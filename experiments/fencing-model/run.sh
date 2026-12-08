@@ -3,6 +3,7 @@
 # Each run is boxed at 10 minutes (tlc.sh). Usage: ./run.sh [name ...]
 cd "$(dirname "$0")"
 A='"TypeOK OneWriterPerEpoch SingleHistory"'
+AL='"TypeOK OneWriterPerEpoch NoStaleAck"'
 AB='"TypeOK OneWriterPerEpoch SingleHistory NoBadPromotion AckedSurvives"'
 variant() {
   name=$1; shift
@@ -25,10 +26,10 @@ variant wit WITMODE=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 MaxNetChanges=2 MaxCr
 # G6: two pending CP proposals built from the same store (no fix).
 variant degraded-nowit-pending DEGRADED=TRUE FORCELOSS=FALSE ADOPT=TRUE MaxEpoch=3
 # degraded: ForceLoss (A only, since B fails by design), its fix, and without ForceLoss.
-variant degraded-nowit-fl DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$A" MaxEpoch=3 ONEPENDING=TRUE
-variant degraded-nowit-flfix DEGRADED=TRUE FORCELOSS=TRUE FLFIX=TRUE ADOPT=TRUE INV="$A" MaxEpoch=3 ONEPENDING=TRUE
+variant degraded-nowit-fl DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$AL" MaxEpoch=3 ONEPENDING=TRUE
+variant degraded-nowit-flfix DEGRADED=TRUE FORCELOSS=TRUE FLFIX=TRUE ADOPT=TRUE INV="$AL" MaxEpoch=3 ONEPENDING=TRUE
 variant degraded-nowit DEGRADED=TRUE ADOPT=TRUE MaxEpoch=3 ONEPENDING=TRUE
-variant degraded-wit-fl WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$A" ONEPENDING=TRUE
+variant degraded-wit-fl WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$AL" ONEPENDING=TRUE
 variant degraded-wit WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE
 # restart (G2): resume from the durable (accepted) conf; "grant" is degraded-nowit.
 variant restart-resume DEGRADED=TRUE ADOPT=TRUE RESTART=resume MaxEpoch=3 ONEPENDING=TRUE

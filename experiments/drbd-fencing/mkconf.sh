@@ -10,7 +10,8 @@ cat > "$STATE/rw.res" <<R
 resource rw {
   options { quorum majority; on-no-quorum $NOQ; on-no-data-accessible $NOQ;
             on-suspended-primary-outdated force-secondary; auto-promote no; }
-  net { $NET }
+  net { $NET ${FENCE_RW:+fencing resource-and-stonith;} }
+  ${FENCE_RW:+handlers { fence-peer "/usr/local/sbin/ask-controller"; unfence-peer "/bin/true"; \}}
   device /dev/drbd0; meta-disk internal;
   on lima-nextgen-drbd-1 { node-id 0; address $IP1:7789; disk /dev/vg0/vw; }
   on lima-nextgen-drbd-2 { node-id 1; address $IP2:7789; disk /dev/vg0/vw; }

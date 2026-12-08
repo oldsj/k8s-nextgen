@@ -1,3 +1,8 @@
 chunk=512KiB shared_buffers=16MB checkpoint_timeout=30s
 fio 4k randwrite iops before snapshot: 119099
 fio 4k randwrite iops after snapshot, 5 s windows: 99559 102503 126195 152451 113756 18355 
+origin before snapshot (60 s, tps per 5 s): 5.0:2229.0 10.0:1624.5 15.0:1351.5 20.0:342.5 25.0:272.7 30.0:278.7 35.0:1497.9 40.0:1470.8 45.0:1835.6 50.0:3446.0 55.0:169.8 60.0:304.7 
+origin after snapshot 1 (90 s): 5.0:1159.8 10.0:3210.6 15.0:4199.8 20.0:4243.2 25.0:3938.2 30.0:3195.6 35.0:1946.6 40.0:2010.4 45.0:2907.1 50.0:4321.6 55.0:3772.5 60.0:2159.6 65.0:3040.4 70.0:2645.9 75.0:4988.5 80.0:2679.8 85.0:2947.6 90.0:1974.5 
+pg_ctl: another server might be running; trying to start server anyway
+branch after snapshot 2 (90 s): 5.0:1171.9 10.0:2000.9 15.0:2172.9 20.0:1853.1 25.0:2113.0 30.0:1249.0 35.0:528.4 40.0:850.6 45.0:1969.2 50.0:1858.2 55.0:830.6 60.0:489.9 65.0:717.9 70.0:1088.1 75.0:637.8 80.0:1512.2 85.0:1750.0 90.0:1819.6 
+pool: 0 6291456 thin-pool 0 1678/16384 3933/6144 - rw discard_passdown queue_if_no_space - 1024   vm_disk_free: 1.8G

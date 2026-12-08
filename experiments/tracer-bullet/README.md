@@ -14,7 +14,7 @@ The real run needs OrbStack with the machine `nextgen-node` running (create and 
 
 1. plans `examples/hello.json` (busybox printing `hello from $(uname -sr)`, then sleeping),
 2. plans and applies a broken changeset to show rejections (P0101, P0102, P0103),
-3. applies `hello` and waits for its outcome: converged after it has run for 3 s,
+3. applies `hello` and waits for its outcome: converged once the node reports it ready (round 3: port 8080 accepts connections; round 1 used "running for 3 s"),
 4. retries the same request ID and gets the original result back,
 5. prints the combined view: declaration, decisions, observations, the container's output, outcome,
 6. applies `examples/crash.json`, which exits 1 at once, and prints the R0102 diagnosis,
@@ -41,6 +41,25 @@ New commands:
 - `tb rollback --to N [--out file]`: the plan for rolling a tenant back to log index N, converted forward through every kind migration since.
 - A kind change is an ordinary `tb plan` / `tb apply` of `{"op":"put","kind":"kind","name":"workload","fields":{...},"migration":{"steps":[...]}}` with `--tenant root`.
 
+## Round 3: readiness, memory and dependencies (`demo3.sh`)
+
+```
+./demo3.sh          # real node (gVisor, with per-instance networking), port 7482, state in run3/
+./demo3.sh --fake   # fake node on the laptop
+```
+
+The design's demonstration step 4: break something five ways and get a diagnosis for each, in the design's message format (`error[CODE]`, the source line, typed facts, `help:`, retries, `more:`). In order:
+
+1. `examples/badimage.json`: an image that does not exist, **R0101**.
+2. `examples/crash.json`: a process that exits on start, **R0102**, then restarted with backoff (5 s, doubling).
+3. `examples/round3/listener.json`: declares port 8080, serves 9090, **R0105** after its `ready_within_s` (8 s), with the port it does listen on and the fix.
+4. `examples/round3/hog.json`: allocates 200 MiB under `memory_mib: 64`, **R0106** with the limit, the peak and what was killed.
+5. `examples/round3/deps.json`: `web` calls `api`; `api` exits because `DB_HOST` is not set. The plan warns (W0201); `api` fails with R0102; `web` starts, waits for `api`, and fails with **R0107**, whose message follows the reference and shows `api`'s diagnosis as the deepest cause. `tb view workload web` and `tb explain workload web` show the same chain.
+
+Then the fixes: `api-fixed.json` (adds `DB_HOST`): `api` converges and `web` becomes ready by itself, with no new decision about `web`, and its R0107 ends; `listener-fixed.json` (declares 9090) and `hog-fixed.json` (`memory_mib: 512`) converge and their diagnoses end. The last step queries every diagnosis with when it opened and ended. The diagnoses of `badimage` and `crash` stay open, and `crash`'s view shows its failures in a row and the next retry.
+
+What round 3 added: readiness from the node's probe replaces the "running for 3 s" rule; `memory_mib`, `ready_within_s` and `env` on the workload kind; addresses assigned by the control plane from the subnet the node announces, and peers written into `/etc/hosts`; restarts as new placement generations with backoff; diagnoses that open and end (`internal/controllers/health.go`); the cause followed along references; plan warnings for calls to workloads that are not ready (`W0201`, `W0202`). Protocol additions are in `PROTOCOL.md`, section 4. `tb server --no-restart` turns restarts off (`demo2.sh` uses it, so round 2's generations stay put) and `--backoff` sets the first wait.
+
 ## The pieces
 
 | Path | What |
@@ -49,9 +68,9 @@ New commands:
 | `internal/store` | raft (go.etcd.io/raft/v3) single member, `raft.db`, apply loop into `state.db` |
 | `internal/model` | seed kinds, validation from the kind object, diff, references, rejections; `kindchange.go` (kind changes, migrations), `rollback.go` (round 2) |
 | `internal/query` | the logical schema and read-only SQL, as of a log index (round 2) |
-| `internal/controllers` | node sessions and observations (in memory), scheduler, outcome controller, diagnoses |
+| `internal/controllers` | node sessions and observations (in memory), scheduler (placement, addresses, restarts), outcome controller; `health.go` (round 3): readiness status, diagnoses that open and end, the cause along references |
 | `internal/api` | client API and node API on one listener |
-| `internal/cli`, `internal/fakenode` | the CLI and a scripted node |
+| `internal/cli`, `internal/fakenode` | the CLI (`diag.go`: diagnosis messages) and a scripted node; the fake node's behaviors (`listen:9090`, `oom:200`, `needenv:DB_HOST`, `waitfor:api`, `exit:1`, `fail`, `late:12s`) resolve against the assignment, so a fix changes what it does |
 | `internal/nodeagent`, `internal/runtime`, `vm/` | the real node agent (skopeo, umoci, runsc) and the machine's setup |
 | `PROTOCOL.md` | the node protocol |
 

@@ -237,6 +237,50 @@ ship arbitrary SQL under `v` until F1 (and the error path generally) is closed.
   (G/`gv`) first; arbitrary SQLite SQL (V) is not confidentiality-clean until its error
   path is scrubbed uniformly.
 
+### Retest after the fix round
+
+Retested on the laptop against the new default (`--exec proc`, a worker per query; macOS, so the kill applies but the cgroups do not). Every result was measured through `./qs query`. Variants are copies of the fixture; the builder's code and data were not changed. Full log: `experiments/query-security/redteam-a/retest.md`.
+
+**The four original findings are blocked.**
+
+| Finding | After the fix (default) | Verdict |
+|---|---|---|
+| F1 schema oracle | Every probe prints `query rejected (ref <random>)`. The wall time of a rejection does not separate a real column, a fake column, a fake table and a query that runs: 15.3, 15.4, 16.9 and 16.9 ms medians (40 runs each, shuffled), all inside the noise. | blocked |
+| F2 hidden-row count | 0.15, 0.14, 0.14, 0.15 and 0.15 ms for 0, 5k, 20k, 40k and 80k hidden rows. It was 0.17 to 21.1 ms. | blocked for that channel |
+| F3 `to_id` of a hidden target | 0 rows | blocked for the row (see N2) |
+| F4 view disclosure | `query rejected` | blocked |
+
+**Attacks on the fixes held** in these places:
+- **The single message:** the reference number is 48 random bits; no SQL path reaches `run/server.log`; the exit code does not depend on data.
+- **The function list:** nothing on it reads outside its arguments.
+- **The co-routine authorizer rule:** it still needs the secret name, which is new in every worker.
+- **The worker:** a query cannot open another file or read the environment. A killed worker leaves no process behind. `proc` leaves no state for the next query.
+- **Pooling:** pooled workers are keyed by **actor** (`tenantSlots(rq.Actor)`), so none is ever shared across actors or tenants.
+- **Total table size:** it leaks nothing measurable at these sizes. 55,000 against 550,000 rows gave 0.20 against 0.15 ms on a one-row query, below one query's 10 µs resolution.
+
+**Three new leaks, all in v, g and gv** (the views are shared):
+
+| Id | Leak | Measured | Severity | Reproduction |
+|---|---|---|---|---|
+| N1 | **Page locality.** The seek skips hidden index entries, but each visible row is still fetched from the `objects` table, whose pages hold whatever rows (any tenant, any kind) were written at the same time. Query time tracks how many other-tenant rows were written between the attacker's own. | Same 50,005 visible rows: 13.7 / 18.7 / 25.9 / 35.0 / 38.5 ms for 0 / 0.25 / 0.5 / 1 / 3 hidden rows interleaved per visible row. Another tenant's `widget` rows interleaved: 37.5 ms. `--as-of` places it in time: 28.3 against 16.6 ms only once the interleaved window is included. About 2 bits a query on the density. Traffic analysis only: no content, and not which tenant. | medium | `redteam-a/repro-N1-interleave.sh` (13.1 against 31.2 ms) |
+| N2 | **The reference guard's cost.** The target-visibility `EXISTS` seeks `objects_id` and walks every version of a hidden target before it fails. The row is not returned, but the time shows the hidden object's version count, which is its owner's write history. | 0.40 against 4.82 ms for 0 against 20,000 past versions of `billing`: about 0.22 µs a version. It needs a reference to a hidden object: a moved target, a withdrawn offer, or any id if writes do not check target visibility. | low to medium | `redteam-a/repro-N2-target-history.sh` |
+| N3 | **`ref_owner` is wrong, not only stale.** The trigger takes the referrer's tenant with `LIMIT 1` on `objects_id`, which is the **earliest** version. It runs only on insert. The readable arm no longer checks that the referrer exists or is readable at the as-of time. | alice reads three `root/b` reference rows (referrer id, `field`, target): (A) an object moved to `root/b` by a new version, whose reference was created **after** the move; (B) an object moved in place; (C) a `root/a` id retired and reused by a `root/b` object. bob, the owner, sees none of them. | **high**: another tenant's rows | `redteam-a/repro-N3-refowner.sh` |
+
+**What would close them:**
+- **N3:**
+  - Do not trust a denormalized owner. Join the referrer's version valid at the as-of time and check that its tenant is readable, as the first construction did, through the `objects_id` seek.
+  - Failing that, keep `from_tenant` per referrer version, and maintain it on every update and move of `objects`.
+- **N2:** check the target with a seek that cannot visit hidden versions: a covering index on `(id, tenant, valid_from)` searched with `tenant IN (readable)`, plus an offered-id arm.
+- **N1:** make a tenant's rows share pages only with that tenant's rows. Either cluster `objects` by tenant (`WITHOUT ROWID` keyed on `(tenant, kind_id, id, valid_from)`), or keep a database per tenant. A covering index would also avoid table pages, but `fields_json` makes it the whole table.
+
+**Verdict:** the fix round closed everything it aimed at, and the worker, the single message and the function list held. But the fixed construction is not yet confidential enough to build on as it stands.
+- **N3** reads another tenant's rows in every mode, the restricted grammar included, from ordinary histories (a move, an id reused).
+- **N1** remains as long as tenants share table pages.
+
+Both are in the views and the physical layout, not in V or G. So the recommendation of `gv` stands, with two conditions:
+- the reference view must be built on the referrer's row as of the query time, never on a denormalized owner;
+- the store's layout must keep each tenant's rows together.
+
 ## Red team B: availability
 
 A second red team, which did not build `qs`, tried to make one tenant (alice) exhaust or stall the control plane or another tenant's (bob's) queries despite the budget. White box: it read the source, but acted only through `qs query` or, for effects between tenants, through a harness that runs the builder's code unchanged in one process the way a control plane would (one connection per query, all tenants at once, the same 64 MB process-wide heap limit and 200 ms deadline). 57 attempts; every one, with its SQL and numbers, is in `experiments/query-security/redteam-b/attempts.md`, and each success has a script there.

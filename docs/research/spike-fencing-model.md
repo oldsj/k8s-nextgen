@@ -33,7 +33,7 @@ One volume with two copies, a and b. Copy a starts as the holder at epoch 1 with
 - **Failures.** Any node can crash and restart, and any set of links can be up, within the bounds. A crash loses only the active flag.
 - **Ghost state for the invariants.** Every acknowledged write records the copy that acknowledged it, its epoch and the log up to it. A flag records whether a copy ever became the active holder while missing an acknowledged write.
 
-Invariants: **A** is `OneWriterPerEpoch` (two acknowledged writes with the same epoch were acknowledged by the same copy) and `SingleHistory` (of any two acknowledged writes, one's history is a prefix of the other's, which catches overlapping authority across epochs). **B** is `NoBadPromotion` (no copy becomes the active holder while missing an acknowledged write) and `AckedSurvives` (every acknowledged write is still in some copy's log).
+Invariants: **A** is `OneWriterPerEpoch` (two acknowledged writes with the same epoch were acknowledged by the same copy) and `SingleHistory` (of any two acknowledged writes, one's history is a prefix of the other's, which catches overlapping authority across epochs). Where data loss is accepted, `SingleHistory` fails by design, so A is checked there as `OneWriterPerEpoch` plus `NoStaleAck`: no copy acknowledges a write alone (degraded, with no replica that could fence it) at an older epoch after another copy has acknowledged at a newer one. **B** is `NoBadPromotion` (no copy becomes the active holder while missing an acknowledged write) and `AckedSurvives` (every acknowledged write is still in some copy's log).
 
 ## 4. Results
 
@@ -49,6 +49,7 @@ Invariants: **A** is `OneWriterPerEpoch` (two acknowledged writes with the same 
 | `wit` at the starting bounds | Witness; CP the only proposer. Bounds 4/2/3/1, any link set | A, B | **Not finished**: no violation in 11.3 million states, to depth 14, when the 10-minute box ran out | 11,281,127 (partial) | 14 (partial) | 10 min | none |
 | `wit`, reduced | As above. Reductions: 3 epochs; the network takes only the ten named partition patterns (section 7, rows 1 to 10); 2 network changes; no crashes | A, B | **Holds** | 1,327,744 | 21 | 4 min 7 s | none |
 | `degraded-nowit-pending` | No witness; degraded proposals allowed; the control plane may propose again while a proposal is pending. Bounds 3/2/3/1 | A | **Violated** (`SingleHistory`) | 97,297 (stopped at the error) | 13 | under 1 min | `out/degraded-nowit-fl-pending.trace.txt` |
+| `degraded-nowit-fl` | No witness; degraded allowed; one pending proposal (G6 fix); "accept data loss" (ForceLoss) allowed: a person may promote a copy that is not current. Bounds 3/2/3/1 | A only (`OneWriterPerEpoch`, `NoStaleAck`), since B fails by design | **Violated** (`NoStaleAck`) | 338,492 (stopped at the error) | 13 | under 1 min | `out/degraded-nowit-fl.trace.txt` |
 
 
 ## 5. The rejected design

@@ -8,7 +8,10 @@ Sourcing: a plain link was opened on that date and the claim was checked against
 
 ## Summary
 
-(Written last.)
+- **Internal protocol (section 1).** One long-lived connection per node, dialled by the agent, with four messages: open a session (the agent's full inventory up, a session number issued by the control plane and ordered by recovery generation, Raft term and counter down), assignments as a full identity list then deltas against a per-node counter, sequence-acknowledged reports, and requests to the node answered on the same connection. Encoding comes second: JSON with zstd in framed HTTP/2 on TLS 1.3, with a format byte so a binary encoding can replace it. Touches design.md's Open questions, "Versions overlap by one" and the unreachable control plane, and ADR 0028.
+- **Machine provider (section 2).** Five operations over machine objects the store already holds: `offerings`, `create` (keyed by the machine's identity, used as the cloud's idempotency token and a tag), `observe` (list by tag, diffed both ways), optional `power`, and idempotent `delete`. Reclaim notices arrive from the provider or from the node agent, whichever is first. Touches design.md's Autoscaling and Open questions, and ADR 0014's Spot bullet.
+- **Self-managed agent upgrades (section 3).** The agent upgrades itself as a planned rollout with canaries: a signed release fetched from the control plane, installed beside the current one, switched by symlink, and watched by the previous version, which switches back unless the new one adopts every instance and reconnects within minutes. Instances survive because their supervisors run outside the agent's unit and the data path lives in the kernel; nodes managed by a package manager can opt out and then block finalize. Touches design.md, ADR 0020, ADR 0014, ADR 0018 and ADR 0013.
+- **IPv6-only inside (section 4).** The design's per-instance IPv4 egress covers clients, as on EKS; it does not cover servers that listen on `0.0.0.0`, which is the commonest failure, nor clustered software that hands out its members' addresses. The node should translate declared IPv4-only ports, the resolver should never answer a name with both A and AAAA records, readiness should test over IPv6, and IPv4 between workloads in general is left unsupported until there is demand. Touches design.md's Networking, Workload unit, Risks and Open questions, and ADR 0023.
 
 ## 1. The internal protocol between the control plane and node agents
 
@@ -325,8 +328,134 @@ What they share (inference):
 
 Each instance has its own IPv6 address on the cluster network. "Each instance also gets a node-local IPv4 address, which its node SNATs for traffic to the internet and to private IPv4 networks. NAT64 is used only on nodes with no IPv4 at all." "Software that can speak only IPv4 to another workload gets a node-local IPv4 alias for that declared dependency, translated by the node" (design.md, Networking and identity; ADR 0023 item 7). The Risks section already says: "Software that must accept IPv4 connections from other workloads, or that carries addresses inside its own protocol, may still break." The open question: "Are per-instance IPv4 egress and per-dependency IPv4 aliases enough for real-world software, or does some software need IPv4 between workloads?"
 
-(Evidence and recommendation follow.)
+Two facts from elsewhere in the design matter here. Each cluster picks "a random ULA /48" ([ADR 0023](../adr/0023-networking.md), item 6), and the default readiness check is that "the ports the workload declared accept connections" (design.md, Workload unit). Slide decks below were converted to text with Ghostscript and quoted from that text; source files were read at their default branches on 2026-12-08.
+
+### The clouds
+
+- **EKS is the model the design copied, and it blocks IPv4 between pods.** "Any Pod-to-Pod communication across the nodes always uses an IPv6 address. VPC CNI configures iptables to handle IPv6 while blocking any IPv4 connections." AWS calls it "a highly opinionated egress-only IPv4 model". The pod's IPv4 address comes from 169.254.172.0/22, is "unique to the worker-node" and is "not advertised beyond the worker-node". The model "requires DNS64 being disabled on subnets where EKS/IPv6 Pods are running", and IPv4 clients reach services through a load balancer that "does IPv4 to IPv6 translation" ([EKS best practices, IPv6](https://docs.aws.amazon.com/eks/latest/best-practices/ipv6.html)). The user guide's own limits: no Windows pods, Nitro instances only, no Outposts, no FSx for Lustre, no custom networking, load balancers in IP mode only, and "Perform a thorough evaluation of your applications, Amazon EKS add-ons, and AWS services that you integrate with before deploying IPv6 clusters"; the address family cannot be changed after creation ([EKS user guide](https://docs.aws.amazon.com/eks/latest/userguide/cni-ipv6.html)).
+- **AKS does not offer IPv6-only**: "Single stack IPv6-only isn't supported for node or pod IP addresses", and "Standard NAT Gateway supports only IPv4" ([AKS dual-stack](https://learn.microsoft.com/en-us/azure/aks/configure-dual-stack)). **GKE's** dual-stack clusters "don't support single-stack IPv6 addresses for Pods or nodes" and "Cloud NAT does not support IPv6 addresses" ([GKE VPC-native](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/alias-ips)); the same page lists "Single-stack IPv6 (Preview)", which, by a news report only, needs "a DNS64 policy for the network" and "a Cloud NAT gateway configured for NAT64" ([IT Brief](https://itbrief.com.au/story/google-adds-single-stack-ipv6-to-kubernetes-engine)). Inference: GKE chose DNS64 and NAT64 where EKS chose a per-pod IPv4 address, and nobody offers IPv4 between pods on an IPv6-only network.
+
+### Operators who turned IPv4 off
+
+- **Meta.** Paul Saab's 2014 deck ([PDF](https://ipv6forum.com/dl/presentations/PaulSaab.pdf)) lists what broke: "ip2long is the devil", "everyone assumes you can split on a ':' to extract a host port", "strcmp(ip1, ip2) == 0", "Java's InetAddress produces different zero compressed string than glibc", "MySQL 5.6 is required for IPv6 client and server", and "ip:port no longer a reasonable way to identify a service". On process: "Problems may not show up at 1%, 5% or 10%, but they do at 100%", "Don't make IPv6 an all or nothing proposition. You will fail", and "New code constantly being written IPv4 only … Solution: Take away IPv4 on development systems in 2014". By 2017 "99 percent of our internal traffic is IPv6" and "half of our clusters are IPv6-only"; IPv4 survived only at the load balancers, which tunnel requests over IPv6, so "all internal requests are IPv6-only" ([Engineering at Meta](https://engineering.fb.com/2017/01/17/production-engineering/legacy-support-on-ipv6-only-infra/)).
+- **Google's corporate network.** Jen Linkova's RIPE 81 talk ([PDF](https://ripe81.ripe.net/wp-content/uploads/presentations/12-RIPE81-The-Day-I-Broke-All-The-Treadmills.pdf)) lists the top complaints on IPv6-only guest Wi-Fi ("Gym Treadmills", "Spotify application on laptops", "3rd-party VPN systems", "StarCraft II") and the lesson that "Happy Eyeballs hide the problems". The 2023 rollout to the office network found that "DNS64 doesn't help if applications: Do not use DNS ("IPv4-literals); Only lookup IPv4 addresses; Fail to operate w/o IPv4 address; Uses DNSSEC", answered with 464XLAT, "Provide applications with a private IPv4 address", and "You do not really operate IPv6 until you turn IPv4 off" ([2024 deck](https://nog.fi/event/11/contributions/93/attachments/79/155/Jen_IPv6-Mostly%20Office_%202024.pdf)). Its RIPE 87 version adds translator problems: blocked fragmentation and ESP headers, and "NAT64 and IPv4 UDP packets with zero checksum: Corrupted IPv6 checksum" ([PDF](https://ripe87.ripe.net/presentations/32-IPv6-Mostly-Office_-JenLinkova_RIPE87.pdf)). Nothing public was found about Google's production network.
+- **Microsoft.** NAT64 tests "helped the product groups to root out some usage of old APIs that caused app failures on IPv6-only", "applications are the big unknown", and vendor bugs were "masked in dual stack" ([RIPE Labs, 2018](https://labs.ripe.net/author/mirjam/microsoft-making-progress-towards-ipv6-only/)); "IPv6-only network is the easy part of this" ([ARIN, 2019](https://www.arin.net/blog/2019/04/03/microsoft-works-toward-ipv6-only-single-stack-network/)).
+- **T-Mobile US and 464XLAT.** Of "the top ~200 free Android apps", "~85+% work on an IPv6-only DNS64/NAT64" network, and with 464XLAT "100% of the ~15% of apps that failed in the initial test now work" ([v6ops, 2012](https://mailarchive.ietf.org/arch/msg/v6ops/zTK5Iq1YwsCmDmLbSafdsvKKu_8/)). What failed was "IPv4 literals", "IPv4 sockets APIs" and peer-to-peer "using IPv4 referrals" ([APNIC 35 deck](https://conference.apnic.net/35/pdf/tmo-ipv6-feb-2013_1361827441.pdf)). The CLAT design itself "only supports IPv4 in the client-server model" and is "not fit for IPv4 peer-to-peer communication or inbound IPv4 connections" ([RFC 6877](https://www.rfc-editor.org/rfc/rfc6877.html)).
+- **Apple** has required since 2016 that apps "support IPv6-only networks", naming as barriers "IP address literals embedded in protocols" such as SIP, FTP and WebSockets, literals in configuration files, `inet_aton` and `sockaddr_in` ([Apple](https://developer.apple.com/support/ipv6), [networking guide](https://developer.apple.com/library/archive/documentation/NetworkingInternetWeb/Conceptual/NetworkingOverview/UnderstandingandPreparingfortheIPv6Transition/UnderstandingandPreparingfortheIPv6Transition.html)).
+
+### What the RFCs measured
+
+- [RFC 6586](https://www.rfc-editor.org/rfc/rfc6586.html) (Ericsson's office, 2012): Skype was "the biggest complaint"; instant messaging failures "appear to be related to passing literal IPv4 addresses in the protocol"; the conclusion was "dual stack should still be our recommended model".
+- [RFC 7269](https://www.rfc-editor.org/rfc/rfc7269.html) (2014): web and email pass; games, messaging and peer-to-peer mostly fail; protocols that "exchange IP address and port parameters within a control session" need a translator that rewrites payloads, and "Most NAT64-CGNs mainly provide an FTP ALG"; IPsec ESP is not translated.
+- [RFC 8683](https://www.rfc-editor.org/rfc/rfc8683.html) (2019): NAT64 "doesn't work when IPv4 literal addresses or non-IPv6-compliant APIs are being used", "464XLAT is the only valid approach to resolve this issue", and "The use of NAT64, in principle, disallows IPv4 incoming connections", with explicit address mappings as the exception.
+- **For inbound IPv4 to a server, one documented design exists.** SIIT-DC builds data centres "on an IPv6-only foundation" and warns that "Higher-level protocols that embed IP addresses as part of their payload are particularly problematic" ([RFC 7755](https://www.rfc-editor.org/rfc/rfc7755.html)). Its Edge Relay runs "inside the operating system of an IPv6 node", and its IPv4 address "SHOULD be considered a regular local address that allows applications running on the same node to use it with IPv4-only API" ([RFC 7756](https://www.rfc-editor.org/rfc/rfc7756.html)).
+
+### Software, by class
+
+- **Listening on `0.0.0.0` means IPv4 only.** nginx's `listen 80` binds IPv4, and the official image adds `listen [::]:80` only when `default.conf` is unchanged, otherwise logging that it "differs from the packaged version" ([nginx](https://nginx.org/en/docs/http/ngx_http_core_module.html#listen), [entrypoint script](https://github.com/nginxinc/docker-nginx/blob/master/entrypoint/10-listen-on-ipv6-by-default.sh)). gunicorn's default becomes `0.0.0.0:$PORT` when `PORT` is set ([config.py](https://github.com/benoitc/gunicorn/blob/master/gunicorn/config.py)). MongoDB's `bindIpAll` binds IPv6 only with `net.ipv6: true` ([MongoDB](https://www.mongodb.com/docs/manual/reference/configuration-options/)). In IPv6-only Kubernetes these surface as readiness failures: the GitLab chart's Sidekiq health server binds `0.0.0.0` and readiness fails with "connection refused" on the pod's IPv6 address ([gitlab#4906](https://gitlab.com/gitlab-org/charts/gitlab/-/issues/4906)); MySQL Router "listens by default on ipv4. This means I cannot deploy mysql-router in single-stack IPv6" ([bug 110473](https://bugs.mysql.com/bug.php?id=110473)). Fly.io's IPv6-only private network has the same rule: "services to be reached over 6PN need to bind to IPv6" ([Fly](https://docs.fly.io/networking/app-services)). Go, Node.js and a Linux socket bound to `::` accept both families by default ([Go net](https://pkg.go.dev/net), [Node net](https://nodejs.org/api/net.html), [`bindv6only`](https://docs.kernel.org/networking/ip-sysctl.html)).
+- **Some JVM software turns IPv6 off.** Cassandra ships `-Djava.net.preferIPv4Stack=true` with the note "comment out this entry to enable IPv6 support" ([jvm-server.options](https://github.com/apache/cassandra/blob/trunk/conf/jvm-server.options)). Hadoop's shipped environment file says "We don't support IPv6 yet/still, so by default the preference is set to IPv4" ([hadoop-env.sh](https://github.com/apache/hadoop/blob/trunk/hadoop-common-project/hadoop-common/src/main/conf/hadoop-env.sh)). With that flag set, Java says "it will not be possible for the application to communicate with IPv6 only hosts" ([Java networking properties](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/net/doc-files/net-properties.html)).
+- **A ULA ranks below IPv4.** In RFC 6724's default table, `::ffff:0:0/96` (IPv4) has precedence 35 and `fc00::/7` precedence 3 ([RFC 6724](https://www.rfc-editor.org/rfc/rfc6724.html)); [RFC 10076](https://www.rfc-editor.org/info/rfc10076) (November 2026) raises ULAs. Go's table still has 35 and 3 ([addrselect.go](https://github.com/golang/go/blob/master/src/net/addrselect.go)), and so does musl's, which "cannot be customized" ([lookup_name.c](https://github.com/kraj/musl/blob/master/src/network/lookup_name.c), a mirror). glibc's built-in table is RFC 3484's, with `::/0` at 40 and IPv4 at 10, and can be changed in `gai.conf` ([getaddrinfo.c](https://github.com/bminor/glibc/blob/master/nss/getaddrinfo.c), a mirror). Java prefers IPv4 by default ([Java networking properties](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/net/doc-files/net-properties.html)). Inference: a name that has both an A and an AAAA record resolves to IPv4 from Alpine, Go and Java images and to IPv6 from Debian images.
+- **Clustered software hands out addresses.** Kafka's advertised listeners are what brokers "advertise to clients and other brokers" ([Kafka](https://kafka.apache.org/40/configuration/broker-configs/)); Redis Cluster redirects with "-MOVED 3999 127.0.0.1:6381" and "does not support NATted environments" ([cluster spec](https://redis.io/docs/latest/operate/oss_and_stack/reference/cluster-spec/), [scaling](https://redis.io/docs/latest/operate/oss_and_stack/management/scaling/)); Sentinels announce "at which port and IP address" they live ([Sentinel](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/)); Elasticsearch picks its publish address by "heuristics based on IPv4/IPv6 stack preference" ([Elastic](https://www.elastic.co/docs/reference/elasticsearch/configuration-reference/networking-settings)); in MySQL Group Replication, if a host name "resolves to both an IPv4 and an IPv6 address, the IPv4 address is always used" ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/group-replication-ipv6.html)). RabbitMQ needs "`-proto_dist inet6_tcp` to tell the node to use IPv6 when connecting to peer nodes" ([RabbitMQ](https://www.rabbitmq.com/docs/networking)), as Elixir clusters on Fly do ([Fly Elixir](https://docs.fly.io/elixir/getting-started/clustering)).
+- **Address ACLs.** In `pg_hba.conf`, "An entry given in IPv4 format will match only IPv4 connections" ([PostgreSQL](https://www.postgresql.org/docs/current/auth-pg-hba-conf.html)).
+
+### Side by side, against this design
+
+The right-hand column is inference: what each class does on a cluster where each instance has its own IPv6 address, a node-local IPv4 address with SNAT, and IPv4 aliases for declared dependencies.
+
+| Class | Examples | Covered by the design now? | What fails |
+|---|---|---|---|
+| IPv4 literals and IPv4-only clients, outbound | Hard-coded addresses, `AF_INET` sockets, A-only lookups | Yes: this is what a per-instance IPv4 address (EKS) or a CLAT (T-Mobile, Google) fixes | Nothing, for one declared dependency |
+| Servers listening on `0.0.0.0` | gunicorn with `PORT`, nginx `listen 80`, Sidekiq health, MySQL Router | No | Peers and readiness arrive over IPv6 and are refused |
+| JVM with IPv4 forced | Cassandra as shipped, Hadoop | No | Cannot reach or accept IPv6 at all; advertises its node-local IPv4 |
+| Clustered software that advertises members | Kafka, Redis Cluster and Sentinel, Cassandra, Elasticsearch, MySQL Group Replication, RabbitMQ | Only if configured for IPv6 | An IPv4 alias covers one address, and peers hand out others |
+| Names with both A and AAAA | Alpine, Go and Java images | Depends on the resolver | Traffic goes through the translator, or not, by libc |
+| Addresses inside the payload | FTP, SIP, peer-to-peer | No | A per-dependency alias does not rewrite payloads |
+| Address ACLs | `pg_hba.conf`, replication allow lists | No | IPv4 rules stop matching IPv6 peers |
+| Through a translator | IPsec ESP, fragments, zero-checksum UDP | Only via SNAT and the alias | Translation drops or corrupts them |
+
+What the sources share (inference):
+
+1. **Per-instance IPv4 egress fixes the class that broke most often for clients**: literals and IPv4-only sockets were the 15% of T-Mobile's apps that 464XLAT fixed, and why Google deployed it. The design's choice is right for clients.
+2. **What is left is server-side, and the most common case is a bind to `0.0.0.0`.** It is easy to miss, because dual stack hides it ("Happy Eyeballs hide the problems") and many vendor docs give `0.0.0.0` as the way to listen on everything. It surfaced first in readiness probes.
+3. **No surveyed operator offers IPv4 between workloads on an IPv6-only network.** EKS blocks it, RFC 6877 and RFC 8683 exclude inbound IPv4, and Meta kept IPv4 at the load balancer. The one design for an IPv4-only server is RFC 7756's relay on the node.
+4. **The instance's own IPv4 address is a new trap.** Software that finds its own address may pick and advertise it, and it means nothing off the node. EKS hides it from the control plane, not from the application.
+5. **Every operator learned by turning IPv4 off where developers work**, not by surveying software.
+
+### Recommendation
+
+**Answer to the open question:** the design is enough for clients, not for servers. It should translate inbound connections to IPv4-only listeners on declared ports, make the resolver's answers depend on the declaration, and say plainly that software which cannot use IPv6 between its own members is not supported.
+
+**What the node translates.**
+
+1. **Outbound IPv4: keep per-instance SNAT as designed.** Inference: the range should be chosen by test, not copied from EKS. A link-local range like EKS's `169.254.172.0/22` has link-local scope under RFC 6724, which changes which family a dual-stack external name is tried in first, and an EKS pod has a route to IPv6 destinations that a ULA cluster without a delegated prefix lacks.
+2. **IPv4 aliases, with the resolver to match.** For a dependency declared IPv4, the node's resolver answers that workload with the alias's A record only. For other workloads' names it answers with AAAA records only, and for external names with A records only unless the cluster has an IPv6 route out. The instance's own host name resolves to its IPv6 address only. A name never has both, so Alpine, Go, Java and Debian images all take the same path, and MySQL Group Replication and Java's local-host lookup find the address that peers can reach.
+3. **Inbound to an IPv4-only listener: a declared port.** A port can be declared `ipv4`. The node then translates connections arriving at the instance's IPv6 address on that port to the instance's IPv4 address, and the source appears as an address from a node-local pool. This is RFC 7756's relay, limited to declared ports. L7 ports need no translation, since the tenant's proxy can connect to the IPv4 address itself.
+4. **No IPv4 between workloads in general.** Cluster-wide IPv4 addresses with one-to-one translation (SIIT-DC, [RFC 7755](https://www.rfc-editor.org/rfc/rfc7755.html)) would keep the mesh IPv6-only and would carry Hadoop. Nobody surveyed offers it, so it waits for demand.
+
+**What the plan and the agent warn about.**
+
+- The default readiness check connects to the instance's IPv6 address, the path peers use. If a port refuses IPv6 and accepts IPv4, the instance is not ready, and its status says so and names the one-line fix. This puts the commonest failure at the first deploy, which is the lesson of every operator above.
+- The plan warns when a workload's arguments or environment bind `0.0.0.0`, which here means the node-local IPv4 address only.
+- The plan warns when `java.net.preferIPv4Stack=true` appears in the image's environment or entrypoint.
+- The plan warns when an IPv4 alias is declared on a dependency with more than one instance on a TCP or database port. A client that is told its peers' addresses, such as Kafka metadata or a Redis redirect, will be handed addresses the alias does not cover.
+- The documentation warns about the classes no check can see: addresses inside payloads, IPv4-only address ACLs, and IPsec through the translator.
+
+**Test first**, on the network spike's harness with no IPv4 between instances, as Meta and Google did:
+
+1. Servers with IPv4-only defaults: gunicorn with `PORT`, nginx with a custom `listen 80`, a Flask or `socketserver` app, the GitLab chart's Sidekiq, MySQL Router.
+2. Clustered data systems, both their own clustering and an IPv4-alias client: Kafka, Redis Cluster and Sentinel, Cassandra, Elasticsearch, MySQL Group Replication, MongoDB replica sets, RabbitMQ and an Elixir cluster.
+3. The same lookup and connect from Alpine, Go, Debian, Java and Node.js 17+ images, against internal names, external dual-stack names and declared aliases.
+4. Traffic through the SNAT and alias translators: fragments, zero-checksum UDP, FTP in both modes, and a VPN client.
+
+**Cost.** An L4 translation path in eBPF for declared IPv4 ports and a source pool per node. The resolver must give each workload different answers by declaration, though it already answers only declared names. An application on a translated port sees its callers as pool addresses, so its own logs and ACLs cannot tell workloads apart; the plan has to say so. Users of software that cannot use IPv6 between its members, Hadoop as shipped, are told no. Inference: a first pass of the test matrix is a few days' work, and it is never finished, because new images keep arriving.
+
+**Sentences to change.**
+
+- design.md, Networking and identity: "IPv4-only applications. Software that can speak only IPv4 to another workload gets a node-local IPv4 alias for that declared dependency, translated by the node." Replace with: "Software that can speak only IPv4 to another workload gets a node-local IPv4 alias for that declared dependency, translated by the node, and its resolver returns only the alias for that name. A port that listens only on IPv4 is declared as such, and the node translates connections to it from IPv6. No name resolves to both an IPv4 and an IPv6 address, and an instance's own host name resolves to its IPv6 address."
+- design.md, Workload unit, "the ports the workload declared accept connections": add "on the instance's IPv6 address".
+- design.md, Risks, "IPv6-only compatibility…": replace with "Per-instance IPv4 egress covers IPv4-only clients, as it does on EKS. Servers that listen only on IPv4 need their port declared, and clustered software that hands out its members' addresses must be configured for IPv6. Software that cannot use IPv6 between its own members, such as Hadoop as shipped, is not supported."
+- design.md, Open questions, "IPv6-only": replace with "IPv6-only. Which software classes fail in practice, from the test list in research/node-edge-open-questions.md; and whether demand appears for IPv4 between workloads by one-to-one translation."
+- [ADR 0023](../adr/0023-networking.md), item 7, "IPv4-only software that calls another workload gets a node-local IPv4 alias for that declared dependency, translated by the node": add the same three rules as design.md (the resolver, declared IPv4 ports, the host name). Alternatives, "Dual-stack inside the cluster. Rejected: two address families everywhere, for a need that per-instance IPv4 egress and per-dependency aliases already meet": change "already meet" to "meet for clients; IPv4-only servers get a declared port translated by the node".
+
+### Not verified
+
+- GKE's own single-stack IPv6 page; only a news report and the alias IP page were read.
+- How EKS pods reach the instance metadata service and CoreDNS over IPv6.
+- Which family dual-stack external names take from an instance whose IPv4 address is link-local; inferred from RFC 6724, not tested.
+- That software which picks its own address skips a link-local IPv4 address; not checked per product.
+- How each runtime that forces IPv4 behaves when the only non-loopback IPv4 address is node-local: whether Cassandra starts, and what it advertises.
+- The nginx image's shipped `default.conf`; inferred from the entrypoint script.
+- RFC 7757 (explicit address mappings), seen only through RFC 8683.
+- Google's production network, and the T-Mobile NANOG 61 figures, found only in search results.
+- None of the failures above was reproduced on this design's network spike.
 
 ## Every sentence to change
 
-(Collected at the end.)
+Each change is worded in full in the section named. This note edits none of these files.
+
+**[design.md](../design.md)**
+
+- Networking and identity, "IPv4-only applications": add the resolver rule, declared IPv4 ports translated by the node, and the instance's host name resolving to IPv6 (section 4).
+- Workload unit, "the ports the workload declared accept connections": add "on the instance's IPv6 address" (section 4).
+- The control plane itself, "Versions overlap by one": add the agent's capability number, with the control plane never older than its agents (section 1).
+- The control plane itself, "Self-managed nodes need an upgrade path for the agent binary…": replace with the self-update mechanism and the operator-managed opt-out (section 3).
+- When the control plane is unreachable: add a fresh grace period after a leader change, and no replacements when most nodes go silent at once (section 1).
+- Autoscaling, "Machines as objects": add the five operations and the machine identity as the idempotency key (section 2).
+- Autoscaling, "Limits live on the machine provider": add offerings with price and availability, and the short avoidance after a capacity failure or reclaim (section 2).
+- Risks, "IPv6-only compatibility": replace with what is covered, what needs a declaration, and what is not supported (section 4).
+- Open questions, "Internal protocol": replace with the decision, stated in the Nodes section (section 1).
+- Open questions, "IPv6-only": narrow to the test results and to demand for IPv4 between workloads (section 4).
+- Open questions, "Machine providers": replace with the five operations, stated under Autoscaling (section 2).
+- Open questions, "Self-managed agent upgrades": remove (section 3).
+
+**ADRs**
+
+- [ADR 0013](../adr/0013-isolation-classes.md), Consequences: each instance's supervisor runs in its own systemd scope, outside the agent's unit (section 3).
+- [ADR 0014](../adr/0014-node-modes-trust-tiers-and-lifecycles.md), first paragraph, "with immutability and upgrades left to them": operating system upgrades only; the agent upgrades itself unless the operator manages it (section 3).
+- ADR 0014, Consequences, the Spot bullet: a reclaim notice from the provider or the node's metadata makes the node away soon (section 2).
+- [ADR 0018](../adr/0018-p384-and-ml-kem-1024-crypto-baseline.md), Consequences, "Node images and artifacts are signed with ECDSA P-384 for now": include the agent binary, with release metadata carrying its version and an expiry (section 3).
+- [ADR 0020](../adr/0020-upgrades-expand-finalize-contract.md), Consequences, "Self-managed nodes need their own upgrade path…": replace with the mechanism, and apply expand and finalize to the agent's local state (section 3).
+- [ADR 0023](../adr/0023-networking.md), item 7: add the resolver rule, declared IPv4 ports and the host name rule (section 4).
+- ADR 0023, Alternatives, "Dual-stack inside the cluster": "already meet" becomes "meet for clients; IPv4-only servers get a declared port translated by the node" (section 4).
+- [ADR 0028](../adr/0028-evidence-outcomes-and-watches.md), "Every observation names its execution": add the control-plane-issued session number, ordered by recovery generation, Raft term and a counter (section 1).
+- ADR 0028, Three places for evidence, "re-reported by nodes after a leader change": becomes "re-sent in full by each node when it opens a session with the new leader" (section 1).

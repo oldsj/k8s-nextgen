@@ -12,7 +12,7 @@ if [ "${LOCKED:-}" != 1 ]; then
   trap release_lock EXIT
 fi
 BIN=${BIN:-/data/bin/layoutbench}
-if [ "$PH" = schema ] || [ "$PH" = shapes-scale ]; then
+if [ "$PH" = schema ] || [ "$PH" = shapes-scale ] || [ "$PH" = cluster ]; then
   # schema size (S = number of kinds) or the union/list/map example at scale (S = services)
   $K exec store-layout -- bash -c "rm -f /data/results/$TAG.txt && $BIN $PH -layout $L -kinds $S -db /data/work-$PH.db -out /data/results/$TAG"
 else

@@ -150,6 +150,13 @@ func renderDiag(d *diagnosis, ind string) []string {
 			p("the instance listens on %s", ints(f.Listening))
 		}
 		for _, pr := range f.Processes {
+			fs := strings.Fields(pr)
+			if len(fs) > 0 && fs[0] == "UID" {
+				continue // runsc ps header
+			}
+			if len(fs) >= 9 { // runsc ps: UID PID PPID PGID C TTY STIME TIME CMD
+				pr = fmt.Sprintf("PID %s, CPU time %s: %s", fs[1], fs[7], strings.Join(fs[8:], " "))
+			}
 			p("process: %s", pr)
 		}
 		output()
@@ -163,9 +170,17 @@ func renderDiag(d *diagnosis, ind string) []string {
 		}
 	case "R0106":
 		if f.ExitCode != nil {
-			p("%s was killed for memory (%s), exit code %d after %.1f s%s", where, f.Killed, *f.ExitCode, f.RunSeconds, inARow(d))
+			who := "its main process was killed for memory"
+			if f.Killed != "" {
+				who = "its main process (" + f.Killed + ") was killed for memory"
+			}
+			p("%s: %s, exit code %d after %.1f s%s", where, who, *f.ExitCode, f.RunSeconds, inARow(d))
 		} else {
-			p("%s: a process inside it (%s) was killed for memory; the main process still runs", where, f.Killed)
+			who := "a process inside it"
+			if f.Killed != "" {
+				who += " (" + f.Killed + ")"
+			}
+			p("%s: %s was killed for memory; the main process still runs", where, who)
 		}
 		if f.OOMKills > 0 {
 			p("kills for memory in this generation: %d", f.OOMKills)

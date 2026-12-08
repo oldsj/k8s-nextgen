@@ -28,3 +28,5 @@ skip-lower       expect=U1 violated                  exit=12  Invariant U1 is vi
 skip-window      expect=holds                        exit=0   No error has been found                  states=428619    depth=36  11s
 agent-ahead      expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=10538     depth=9   1s
 two-binary       expect=SupportedAssignable violated exit=12  Invariant SupportedAssignable is violated states=13009     depth=12  1s
+two-cluster      expect=holds                        exit=0   No error has been found                  states=1712805   depth=44  83s
+away-asis        expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=5564155   depth=31  219s

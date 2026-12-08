@@ -145,7 +145,8 @@ Ack(c) ==
        /\ \A r \in conf[c].cs \ {c} :
             \E m \in msgs : /\ m.t = "rack" /\ m.from = r /\ m.to = c
                             /\ m.e = epoch[c] /\ w \in Range(m.log)
-       /\ acks' = acks \cup {[w |-> w, by |-> c, e |-> epoch[c], hist |-> Upto(log[c], w)]}
+       /\ acks' = acks \cup {[w |-> w, by |-> c, e |-> epoch[c], hist |-> Upto(log[c], w),
+                                n |-> Cardinality(acks) + 1, solo |-> conf[c].cs = {c}]}
   /\ UNCHANGED <<epoch, conf, log, rep, active, store, backup, restored, up, links,
                  msgs, nW, nNet, nCrash, nRestore, badPromo, cutW, cutK>>
 
@@ -351,6 +352,12 @@ TypeOK ==
 \* A: one writer per epoch, and one history overall.
 OneWriterPerEpoch == \A r1, r2 \in acks : r1.e = r2.e => r1.by = r2.by
 SingleHistory == \A r1, r2 \in acks : IsPrefix(r1.hist, r2.hist) \/ IsPrefix(r2.hist, r1.hist)
+\* A, in time: no copy acks alone (degraded, so no replica can fence it) at an
+\* older epoch after another copy acked at a newer one. Used where data loss is
+\* accepted, since SingleHistory fails by design there. A late ack that needed
+\* the replica is not counted: the replica held the write before it moved on.
+NoStaleAck == \A r1, r2 \in acks :
+                (r2.n < r1.n /\ r1.e < r2.e /\ r1.by # r2.by) => ~r1.solo
 \* B: no promotion of a copy that misses an acked write; acked writes survive.
 NoBadPromotion == ~badPromo
 AckedSurvives == \A w \in Acked : \E c \in Copies : w \in Range(log[c])

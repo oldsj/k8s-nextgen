@@ -120,7 +120,7 @@ func (st *State) statusOf(e *Exec, visiting map[string]bool) Status {
 	if ob.OOM != nil && ob.OOM.Killed {
 		f.Killed, f.OOMKills = ob.OOM.Process, ob.OOM.Count
 		if f.Killed == "" {
-			f.Killed = "a process (the node did not say which)"
+			f.Killed = "" // the node did not say which process
 		}
 	}
 	if f.LimitBytes == 0 && e.WF.MemoryMiB > 0 {
@@ -319,6 +319,12 @@ func (st *State) health() error {
 				if open != nil && of.Code == s.Code && of.WorkloadRevision == e.PF.Revision {
 					continue
 				}
+				if open != nil && of.Code == "R0107" && s.Code == "R0105" && st.causeClearedWithin(of, e.WF.ReadyWithin()) {
+					// The callee just became ready; give the caller its ready_within_s
+					// to notice before calling it a port problem (seen on the real
+					// node: web retries api every 2 s, and R0107 flapped to R0105).
+					continue
+				}
 				if open != nil {
 					end(fmt.Sprintf("replaced by %s at generation %d (revision %d)", s.Code, e.PF.Generation, e.PF.Revision))
 				}
@@ -420,4 +426,16 @@ func (v *DiagView) Deepest() *DiagView {
 		v = v.Cause
 	}
 	return v
+}
+
+// causeClearedWithin: the R0107's cause diagnosis is still open (the callee is
+// ready but the health pass has not reached it yet) or ended less than d ago.
+func (st *State) causeClearedWithin(of DiagnosisFields, d time.Duration) bool {
+	cd, _ := st.S.One(`id=?`, of.Facts.CauseDiagnosisID)
+	if cd == nil {
+		return false
+	}
+	var cf DiagnosisFields
+	json.Unmarshal(cd.Fields, &cf)
+	return cf.EndedAt == "" || time.Since(parseT(cf.EndedAt)) < d
 }

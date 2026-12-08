@@ -26,5 +26,13 @@ W-h)   # model rows 5 and 8: W alone, C reaches only W (P+R | C+W)
   at 5; cut_now "1-3 2-3 c1 c2"; ( $NET cut 1 3 & $NET cut 2 3 & $NET cutc 1 & $NET cutc 2 & wait ); log "CUT applied"
   at 20; snap partitioned
   at 30; snap before-heal; $NET heal; log HEAL; finish 10 ;;
+D-c)   # dual primary for a move (P -> R) with C's fence-peer vote added to rw; cut P<->R only.
+  ctl pending 2
+  at 3; for n in 1 2 3; do vm $n "drbdadm net-options --allow-two-primaries=yes rw 2>&1; echo rc=\$?"; done > "$RUN_DIR/dual-on.txt" 2>&1; log "DUAL ON: $(tr '\n' ' ' < "$RUN_DIR/dual-on.txt")"
+  try_primary rw 2; writer_start 2 30000
+  at 8; snap dual
+  at 12; cut_now "1-2"; $NET cut 1 2; log "CUT applied"
+  at 25; snap partitioned
+  at 40; snap before-heal; $NET heal; log HEAL; sleep 15; snap heal-15s; finish 1 20 ;;
 esac
 log "END $S"

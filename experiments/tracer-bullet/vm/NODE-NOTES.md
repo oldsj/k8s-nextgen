@@ -92,3 +92,161 @@ For A to merge into `docs/research/spike-tracer-bullet.md`. (The plan called thi
 ## How to rerun
 
 See `vm/README.md`: `vm/setup.sh`, then `vm/stub-test.sh <hello|crash|badimage|regen|job>`, `vm/restart-test.sh`, `vm/cp-restart-test.sh`.
+
+## Round 3
+
+Round 3 covers the node side of three diagnoses: a declared port the process never listens on, running out of memory, and a dependency that is not ready. It adds per-instance networking under gVisor, the readiness probe, memory limits with out-of-memory evidence, fresh evidence in every report, and restart without losing the address. The setup is the same OrbStack machine as round 1, with gVisor release-20261130.0 (systrap) and kernel 7.2 (OrbStack's), on arm64. All numbers come from that one VM on a laptop. Code: `internal/runtime/net.go`, `internal/runtime/cgroup.go`, and additions to `runtime.go` and `internal/nodeagent/agent.go`. Wire fields: `PROTOCOL.md` section 4, plus B's additions listed below.
+
+### Proof (stub on port 7491, `vm/stub-test.sh <scenario>`, transcripts in `internal/nodeagent/testdata/`)
+
+| Scenario | What it shows | Result |
+|---|---|---|
+| `ready` | busybox `nc -lk -p 8080`: `running`, `ready: true`, with `address`, `address6` and `evidence` | PASS |
+| `wrongport` | declares 8080 but listens on 9090: `ready: false`, reason `port 8080: connection refused at fd54:…`, `listening: [9090]`, `processes` from `runsc ps`, never ready | PASS |
+| `late` | listens after 3 s and stops listening at 8 s: ready goes false, true, false, and each change is reported at once | PASS |
+| `oom` | 64 MiB limit, 1 MiB every 20 ms as PID 1: `exited` 137, `oom.killed`, count 1, peak 67108864 = limit | PASS |
+| `oomhelper` | the allocator is a child; PID 1 survives: `running`, `oom.killed`, output "Killed / helper ended with 137" | PASS |
+| `peers` | `client` reaches `api` by name over IPv4 (/etc/hosts from `peers`), by IPv6 address, and `http://example.com` through SNAT | PASS |
+| `restart3` | generation 2 of the same instance: same `address` and `address6`, ready again | PASS |
+| `hello`, `crash`, `badimage`, `regen` (round 1) | still pass with networking on | PASS |
+
+Also rerun after the round-3 changes: `job`, `restart-test.sh` (the agent is killed and restarted, and the new session re-reports the same container) and `cp-restart-test.sh`. All passed. Integration: A's `demo3.sh` ran against this agent at about 06:04 UTC. The agent log shows OOM kills (137, `oom_kill=1`, peak = 64 MiB, 207–235 ms after launch), readiness changes and new generations restarting.
+
+### How networking under gVisor was made to work
+
+For each container, before `runsc run`, the agent runs plain `ip` commands. There is no CNI plugin.
+
+1. `ip netns add tb-<container id>`.
+2. A veth pair: `tbh<11 hex>` on the host and `eth0` in the namespace, MTU 1500.
+3. In the namespace: `lo` up, then `eth0` gets `<ULA>/128 nodad`, a route to `fe80::1`, and `fd54:9f6f:1b55::/48 via fe80::1`. For IPv4 it gets `10.88.0.N/32`, `10.88.0.1 scope link` and `default via 10.88.0.1`.
+4. On the host side: `fe80::1/64` and `10.88.0.1/32` on every host veth, plus `<ULA>/128 dev tbh… src fd54:9f6f:1b55::1` and `10.88.0.N/32 dev tbh…`.
+5. The OCI spec's `linux.namespaces` network entry gets `"path": "/var/run/netns/tb-<id>"`, and runsc runs with `--network=sandbox` (the default). runsc copies the addresses, routes and MTU of `eth0` into netstack, removes the addresses from the host-side view of the namespace, and moves packets over an AF_PACKET socket.
+6. `/etc/hosts` (own name, then `peers`) and `/etc/resolv.conf` (the node's non-loopback nameservers) are written into the rootfs.
+
+Once per agent start, the agent:
+
+- sets `net.ipv4.ip_forward=1` and `net.ipv6.conf.all.forwarding=1`;
+- creates the nft table `ip tb_nat` with `ip saddr 10.88.0.0/24 oifname != "tbh*" masquerade`;
+- creates a dummy interface `tb0` holding the node's own address in the cluster prefix, `fd54:9f6f:1b55::1`;
+- creates the cgroup `/sys/fs/cgroup/tb`.
+
+Stopping a container deletes its namespace, which removes the veth pair and the routes.
+
+The ULA /48 `fd54:9f6f:1b55::/48` is 40 random bits, picked once. Instances use `fd54:9f6f:1b55:1::/64`. The low 64 bits of an instance's address are sha256(instance_id), so the address is the same in every generation and would be the same on any node.
+
+What the attempts showed, in order:
+
+| Attempt | Result |
+|---|---|
+| `runsc run` with umoci's spec (a network namespace with no path) | Only loopback inside: runsc made a fresh, empty namespace. This is why round 1 had no network. |
+| `--network=host` (round 1) | "Network is unreachable" inside. |
+| Namespace path in the spec plus a veth | Works at once. Inside, `ip addr` shows the scraped `eth0` with both addresses; the node gets "hi" from `nc` over IPv6 and IPv4 in 10–17 ms. |
+| Instance routes `::/0` via `fe80::1` | Inside, `wget http://[2606:4700:4700::1111]/` hung until its 4 s timeout: a ULA has no IPv6 path to the internet. With only the /48 routed, it fails in 29 ms with "Network is unreachable", and names fall back to IPv4. |
+| Instance routes only the /48 | The node's probe to the instance timed out (`timeout after 500ms`) while IPv4 worked. The node chose its OrbStack ULA on `eth0` as the source, and the instance had no route back to it. Fix: give the node an address in the cluster prefix (`tb0`) and add `src` to the host route. |
+| Instance to instance, IPv6, with forwarding off | Refused (nc rc=1). With `net.ipv6.conf.all.forwarding=1` it works, and routing goes veth to veth on the node. Turning forwarding on did not disturb the machine's own IPv6 (systemd-networkd handles router advertisements itself; the kernel's `accept_ra` was already 0, and the default route stayed). |
+| Outbound IPv4 through SNAT | Works: `http://example.com` and `https://api.github.com/zen` from inside. DNS needed a `resolv.conf`: busybox has none, and the machine's own resolver is OrbStack's, reachable from the sandbox. |
+| Writing `/etc/resolv.conf` into the rootfs after the sandbox started | Not seen inside. With the default `--overlay2=root:self`, files must be written before start. |
+
+Other facts:
+
+- **runsc container IDs match by prefix.** `runsc kill tb-nettest` failed with "id "tb-nettest" is ambiguous and could refer to multiple containers" while `tb-nettest2` existed. The protocol's `tb-<instance>-g1` is a prefix of `-g10` to `-g19`. The two rarely coexist, but a real build needs IDs that are not prefixes of each other.
+- The same `fe80::1` and `10.88.0.1` on every host veth is fine on Linux and keeps each instance's configuration identical.
+- No GSO, XDP or MTU flags were needed. The MTU is the veth's 1500; throughput was not measured.
+
+### The readiness probe
+
+- **Interval and timeout:** a probe every `period_ms` (1000) with `timeout_ms` (500), from launch until the process ends. `ready` = the state is `running` (alive 1 s) **and** every declared port accepts. A port accepts when a TCP connect from the node's root namespace to `[address6]:port` completes within the timeout. Each port is also probed at the IPv4 address, reported as `ipv4`.
+- **When not ready:** at most every 5 s the agent runs `runsc exec <id> cat /proc/net/tcp /proc/net/tcp6` and reports the ports in state LISTEN as `listening`, plus up to 10 lines of `runsc ps` as `processes`. Both need the image to have `cat`; a `scratch` image returns `listening_error`.
+- **If the process listens on IPv4 only,** the reason says "accepts at the IPv4 address … only: the process listens on IPv4 only". busybox `nc -l` listens on both families in gVisor, so this case was not hit.
+- **What a TCP connect misses:**
+  - In gVisor the sentry's netstack completes the handshake as soon as a socket listens; the application need not call `accept`. A listener that is deadlocked, or an HTTP server that answers 500, counts as ready.
+  - It checks the path from the node only. It does not check the path a peer, the gateway or a future eBPF or mesh path would use.
+  - It says nothing about TLS or protocol.
+- **Timings:**
+  - Launch to ready: 1008–1201 ms in 7 runs; 4037 ms when the listener started after 3 s. It is bounded below by the protocol's 1 s running rule; the port itself accepts about 100 ms after launch.
+  - A listener going away was reported within one period (5.0 s after it became ready, as scripted).
+
+### Memory and out-of-memory under runsc (`vm/mem-test.sh`, then the agent)
+
+The allocator was busybox `awk` keeping 1 MiB strings, one every 20 ms. The limit was 64 MiB.
+
+| Setup | What happened |
+|---|---|
+| OCI `memory.limit` only; runsc creates `/sys/fs/cgroup/<id>` (`memory.max`=64 MiB, `memory.swap.max`=max) | **No OOM kill in 60 s.** The process reached 1560 MiB and the cgroup's `swap.current` reached 1.5 GiB (the machine has 9 GB of swap). `memory.events`: max 9749, oom_kill 0. |
+| `memory.limit` = `memory.swap` (swap.max=0) | Exit status **137** about 2.3 s after start. `memory.events` oom_kill 1. Kernel: "Memory cgroup out of memory: Killed process N (gvisor_sentry) … shmem-rss:53896kB". The application had printed 48 MiB: about 16 MiB of the 64 MiB went to the sandbox itself. |
+| `--ignore-cgroups` | No limit at all (1736 MiB at 60 s). **gVisor enforces nothing itself**, even though the spec's limit shows inside: `/proc/meminfo` MemTotal = 65536 kB, `free` = 64. |
+| Child allocator, PID 1 `sh` waiting | Only the child died: the shell printed "Killed" and "allocator ended with 137", the sandbox ran on, and runsc exited 0. |
+
+Who kills what:
+
+- The **host kernel's memcg OOM killer** does the killing. gVisor has no OOM killer of its own.
+- Under systrap, each application address space is a host stub process also named `gvisor_sentry`, a child of the sandbox. The kernel picks the stub with the most shmem-rss, which is the biggest application process. The sentry sees that process die by signal 9: the main process gives exit 137, and a child gives 137 to its parent.
+- The sandbox as a whole survived in both runs. That the kernel never picks the sentry itself was observed, not guaranteed.
+
+What the agent sees, and where the evidence is:
+
+- **Exit status:** 137, which is the same as any SIGKILL. Only the cgroup tells them apart.
+- **Evidence:**
+  - `memory.events` `oom_kill`, and `memory.peak` (= the limit).
+  - `dmesg`, with a host PID that does not map to a sandbox PID.
+  - runsc's debug log (only with `--debug`): "Signal 9, PID: 1" and "application exiting with killed by signal 9", never the word OOM.
+  - `runsc events` was not tried.
+- **Which process was killed** is therefore not known from the node: `oom.process` and `oom.pid` stay empty.
+- **A cgroup that runsc creates is deleted the moment `runsc run` returns,** taking the evidence with it. So the agent creates `/sys/fs/cgroup/tb/<id>` itself (memory.max, swap.max=0) and passes it as `linux.cgroupsPath`. runsc joins it and leaves it, so `memory.events` and `memory.peak` are still readable after death. The agent removes the cgroup when it removes the container.
+- **Speed:** with the agent, launch to exit 137 took 1.64 s. The OOM count and the exit were seen on the same 200 ms tick and reported at once. With an allocator that does not sleep, the sandbox died 119 ms after `runsc run`.
+
+### Fresh evidence
+
+- Every observation now carries `evidence: {checked_at, check, runsc_state_at, runsc_state}`.
+  - The exit file is checked every 200 ms. `runsc state` (an exec) runs once a second per live container.
+  - At agent start, each adopted container gets `check: "agent start: runsc state \"running\", exit file absent"` with that moment's time.
+- Every report also carries `agent_started_at`.
+- `readiness.last_probe_at` and `memory.sampled_at` say how old the probe and memory facts are.
+- A control plane can thus refuse an observation whose `checked_at` is older than its dwell time. The verifier's break 9 needs that on A's side.
+
+### Restart without losing the address
+
+- A new generation of an instance waits until every other generation of that instance has stopped and its namespace is gone. Then it sets up the same IPv6 address (from `instance_id`) and the same IPv4 (A's `address`, or the agent's pick reused).
+- In `restart3`, the address was dark for about 1.8 s: g1 was unassigned at 21.47, removed at 21.62, g2 was launched at 22.07 and ready at 23.27.
+
+### Timings
+
+| What | Measured |
+|---|---|
+| Namespace, veth and addresses per container (`ip` called 15 times) | 5–119 ms, median about 35 ms (24 runs) |
+| Node setup once (sysctls, nft, tb0, cgroup) | 6–10 ms |
+| Unpack (unchanged) | 270–600 ms |
+| Launch to first output | 42–84 ms |
+| Launch to ready | 1.0–1.2 s (the 1 s rule dominates) |
+| Node to instance TCP connect | 10–17 ms with `nc` |
+| OOM: launch to exit 137, 64 MiB at 50 MiB/s | 1.64 s |
+| Restart: address dark | about 1.8 s |
+
+### Open decisions and gaps in the design, ADR 0013 and ADR 0023
+
+1. **Who allocates an instance's address.** The design says the address follows the instance through moves, so the control plane must own it. A's protocol has the control plane assign IPv4 from a per-node /24, while the IPv6 comes from the node (a hash of the instance ID). That is the reverse of the design's priorities. The IPv6 address should be in the instance decision; the node-local IPv4 can stay a node matter.
+2. **The node needs an address in the cluster prefix.** Without one, its own traffic to instances (probes, and later the L7 proxy and DNS) uses a source the instance cannot route back to. Neither the design nor ADR 0023 mentions a node address inside the /48.
+3. **Instances get no IPv6 default route.** Inside, only the cluster /48 is routed; with `::/0`, IPv6-first clients hang on AAAA answers. ADR 0023 should say so: IPv6 inside never reaches the internet, and outbound goes over the per-instance IPv4 SNAT.
+4. **IPv4-only listeners.** Software that binds `0.0.0.0` is unreachable at the instance's IPv6 address. The probe names this case, but the design says nothing about it. The options are a diagnosis, a per-instance IPv4 that peers may use, or translation at the node.
+5. **Restart keeps the address, so generations cannot overlap.** A rollout that keeps the address leaves it dark for seconds (1.8 s here). A surge rollout needs a second address. The design should say which one "the address follows the instance" means.
+6. **Memory includes the sandbox.** About 16 MiB of a 64 MiB limit went to gVisor itself. Does the declared memory number include that, or does the node add it on top? Swap must also be switched off explicitly (`memory.swap.max=0`); otherwise a limit only means "swap". ADR 0013 should name both.
+7. **OOM attribution.** The node knows the count and the peak, but not which process died, unless it runs gVisor with debug logging. A diagnosis can say "the main process was killed for memory" only from 137 together with `oom_kill`.
+8. **Readiness is a TCP connect from the node.** In gVisor it passes before the application calls `accept`. The design's "accept connections" should say "complete a TCP handshake", and the HTTP readiness path matters more under a user-space network stack.
+9. **Name resolution.** `peers` go into `/etc/hosts` at start, so a peer that moves needs a restart. The design says resolution happens on the node, which needs a resolver the sandbox reaches (a node DNS at the node's cluster address). A per-instance file is the spike's stand-in.
+10. **ADR 0023's "no CNI plugin" holds.** Networking took 15 `ip` calls, one nft table and two sysctls, with no plugin. Not tested: how the per-tenant L7 proxy and the eBPF L4 path attach to these veths.
+11. **runsc's container IDs are prefix-matched.** The node's naming of sandboxes must avoid IDs that are prefixes of each other.
+
+### What this means for the ADRs (proposed sentences)
+
+- **ADR 0013, Consequences:** "A Sandbox instance's memory limit is the host cgroup of its sandbox, with swap off. gVisor enforces no limit of its own. The kernel kills the largest process inside, which the instance sees as SIGKILL, and the node learns of it only from the cgroup's `oom_kill` count. The limit also covers the sandbox's own memory, about 16 MB here."
+- **ADR 0023, item 6:** add "The node also holds an address in the cluster prefix, the source of its own traffic to instances. An instance routes only the cluster prefix over IPv6; everything else leaves over its node-local IPv4."
+- **ADR 0023, item 7:** add "Software that listens only on IPv4 is not reachable at the instance's address; the plan or the diagnosis says so."
+
+### Not verified in round 3
+
+- `runsc events` as an OOM source.
+- An x86 node.
+- Throughput and GSO.
+- More than two instances at once.
+- IPv4-only listeners (none of the images used had one).
+- The details of A's integrated run (see A's results note).

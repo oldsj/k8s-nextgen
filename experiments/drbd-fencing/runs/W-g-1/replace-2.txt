@@ -1,0 +1,2 @@
+C cannot reach node 2
+rc=4

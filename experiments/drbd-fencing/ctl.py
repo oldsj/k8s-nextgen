@@ -5,6 +5,7 @@ ctl.py serve                      HTTP on 127.0.0.1:8765, GET /fence?res=&from=
 ctl.py reset HOLDER CURRENT       e.g. reset 1 1,2  (epoch back to 1)
 ctl.py degraded on|off            allow the holder to run degraded on one copy
 ctl.py replace RES NODE [START]   propose NODE as new holder; promote it and time one write
+ctl.py pending NODE                mark NODE as the move destination
 ctl.py show
 """
 import fcntl, http.server, json, os, subprocess, sys, time, urllib.parse
@@ -66,6 +67,8 @@ def main():
         locked(f)
     elif cmd == "degraded":
         locked(lambda st: st.update(allow_degraded=sys.argv[2] == "on") or note(st, "allow_degraded " + sys.argv[2]))
+    elif cmd == "pending":   # a move in progress: NODE is the destination (used by the dual-primary run D-c)
+        locked(lambda st: st.update(pending=int(sys.argv[2])) or note(st, "pending " + sys.argv[2]))
     elif cmd == "show":
         print(open(SF).read())
     elif cmd == "replace":

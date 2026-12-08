@@ -1,40 +1,40 @@
-2026/12/08 05:07:22.765347 assignments version=1 instances=1
-2026/12/08 05:07:22.765586 assign tb-obj_regen0000000001-g1 image=docker.io/library/busybox:1.37
-2026/12/08 05:07:22.767943 timing first_report_with_instance seq=2 since_agent_start_ms=16
-2026/12/08 05:07:23.069063 timing tb-obj_regen0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=302
-2026/12/08 05:07:23.154964 timing tb-obj_regen0000000001-g1 launch_to_first_output_ms=86
-2026/12/08 05:07:30.766773 assignments version=2 instances=1
-2026/12/08 05:07:30.767209 assign tb-obj_regen0000000001-g2 image=docker.io/library/busybox:1.37
-2026/12/08 05:07:30.767384 unassigned tb-obj_regen0000000001-g1 (state running): stopping
-2026/12/08 05:07:30.770854 report seq=6: stale obj_regen0000000001 g1 (old_generation)
-2026/12/08 05:07:30.882965 stopped and removed tb-obj_regen0000000001-g1
-2026/12/08 05:07:30.883863 report seq=7: stale obj_regen0000000001 g1 (old_generation)
-2026/12/08 05:07:31.089687 timing tb-obj_regen0000000001-g2 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=321
-2026/12/08 05:07:31.131022 timing tb-obj_regen0000000001-g2 launch_to_first_output_ms=41
-2026/12/08 05:07:44.942162 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=5c8316f6-3648-43f9-8951-40346fd921b3&since=2&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
---- start 2026-12-08T05:07:46.046553956Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
-2026/12/08 05:07:46.057563 agent start node=nextgen-node session=1c1ff08f-21fe-4ae4-9801-d29b62816826 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
-2026/12/08 05:07:46.066491 registered node_id=node_nextgen-node session=1c1ff08f-21fe-4ae4-9801-d29b62816826 after 13ms
-2026/12/08 05:07:46.067115 assignments version=1 instances=1
-2026/12/08 05:07:46.067279 assign tb-obj_job000000000001-g1 image=docker.io/library/hello-world:latest
-2026/12/08 05:07:46.069021 timing first_report_with_instance seq=2 since_agent_start_ms=15
-2026/12/08 05:07:46.075845 timing tb-obj_job000000000001-g1 image=docker.io/library/hello-world:latest pull_ms=0 cached=true unpack_ms=7
-2026/12/08 05:07:46.118245 timing tb-obj_job000000000001-g1 launch_to_first_output_ms=42
-2026/12/08 05:07:46.266857 exited tb-obj_job000000000001-g1 code=0 after 191ms
-2026/12/08 05:08:16.071040 report seq=10: Post "http://host.orb.internal:7481/v1/node/reports": dial tcp <host-ip>:7481: connect: connection refused (retry in 500ms)
-2026/12/08 05:08:16.071031 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=1c1ff08f-21fe-4ae4-9801-d29b62816826&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
---- start 2026-12-08T05:08:17.150313566Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
-2026/12/08 05:08:17.160454 agent start node=nextgen-node session=33fce0de-b6e2-401a-a2b3-a2d07cf87175 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
-2026/12/08 05:08:17.171033 registered node_id=node_nextgen-node session=33fce0de-b6e2-401a-a2b3-a2d07cf87175 after 14ms
-2026/12/08 05:08:17.171674 assignments version=1 instances=1
-2026/12/08 05:08:17.171826 assign tb-obj_steady000000001-g1 image=docker.io/library/busybox:1.37
-2026/12/08 05:08:17.173214 timing first_report_with_instance seq=2 since_agent_start_ms=16
-2026/12/08 05:08:17.482099 timing tb-obj_steady000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=309
-2026/12/08 05:08:17.547285 timing tb-obj_steady000000001-g1 launch_to_first_output_ms=65
---- start 2026-12-08T05:08:30.748972680Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
-2026/12/08 05:08:30.756332 agent start node=nextgen-node session=f54093c6-1bac-48ee-b467-ee7ad22f63a0 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
-2026/12/08 05:08:30.764341 adopt tb-obj_steady000000001-g1 state=running
-2026/12/08 05:08:30.769379 registered node_id=node_nextgen-node session=f54093c6-1bac-48ee-b467-ee7ad22f63a0 after 16ms
-2026/12/08 05:08:30.770005 assignments version=1 instances=1
-2026/12/08 05:08:30.770990 timing first_report_with_instance seq=1 since_agent_start_ms=17
-2026/12/08 05:08:47.180007 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=f54093c6-1bac-48ee-b467-ee7ad22f63a0&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+2026/12/08 06:04:41.406620 assign tb-obj_c859e32480dc3cd8-g1 image=docker.io/library/does-not-exist-tb:0
+2026/12/08 06:04:41.407593 timing first_report_with_instance seq=2 since_agent_start_ms=309
+2026/12/08 06:04:41.948352 pull docker.io/library/does-not-exist-tb:0 failed after 542ms: skopeo copy: exit status 1: time="2026-12-08T01:04:41-05:00" level=fatal msg="initializing source docker://does-not-exist-tb:0: reading manifest 0 in docker.io/library/does-not-exist-tb: requested access to the resource is denied"
+2026/12/08 06:04:42.178505 assignments version=9 instances=2
+2026/12/08 06:04:42.178631 assign tb-obj_3dc54ceee745e9a3-g1 image=docker.io/library/busybox:1.37
+2026/12/08 06:04:42.561110 timing tb-obj_3dc54ceee745e9a3-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=46 unpack_ms=335 addr6=fd54:9f6f:1b55:1:82fa:b0ef:ff34:cdc4 addr4=<host-ip> mem_limit=268435456
+2026/12/08 06:04:42.601808 timing tb-obj_3dc54ceee745e9a3-g1 launch_to_first_output_ms=41
+2026/12/08 06:04:42.708325 exited tb-obj_3dc54ceee745e9a3-g1 code=1 after 148ms oom_kills=0 peak=11010048
+2026/12/08 06:04:43.199874 assignments version=13 instances=3
+2026/12/08 06:04:43.200005 assign tb-obj_5689e95c4c0196cf-g1 image=docker.io/library/busybox:1.37
+2026/12/08 06:04:43.577076 timing tb-obj_5689e95c4c0196cf-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=46 unpack_ms=329 addr6=fd54:9f6f:1b55:1:2252:f384:a207:58c6 addr4=<host-ip> mem_limit=268435456
+2026/12/08 06:04:43.619856 timing tb-obj_5689e95c4c0196cf-g1 launch_to_first_output_ms=43
+--- start 2026-12-08T06:04:45.797846695Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 01:04:45 timing node_net_setup_ms=7 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 06:04:45.814865 agent start node=nextgen-node session=f517adcd-4b45-44de-954b-0af4b28fb1d4 server=http://host.orb.internal:7491 runsc=release-20261130.0 network=sandbox
+2026/12/08 06:04:45.821655 registered node_id=node_nextgen-node session=f517adcd-4b45-44de-954b-0af4b28fb1d4 after 10ms
+2026/12/08 06:04:45.822286 assignments version=1 instances=1
+2026/12/08 06:04:45.822459 assign tb-obj_job000000000001-g1 image=docker.io/library/hello-world:latest
+2026/12/08 06:04:45.824899 timing first_report_with_instance seq=2 since_agent_start_ms=12
+2026/12/08 06:04:45.870998 timing tb-obj_job000000000001-g1 image=docker.io/library/hello-world:latest pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=41 unpack_ms=5 addr6=fd54:9f6f:1b55:1:c948:9f01:929c:4fdf addr4=<host-ip> mem_limit=0
+2026/12/08 06:04:45.891697 timing tb-obj_job000000000001-g1 launch_to_first_output_ms=21
+2026/12/08 06:04:46.025051 exited tb-obj_job000000000001-g1 code=0 after 155ms oom_kills=0 peak=10768384
+2026/12/08 06:05:15.918773 assignments: Get "http://host.orb.internal:7491/v1/node/assignments?node_id=node_nextgen-node&session_id=f517adcd-4b45-44de-954b-0af4b28fb1d4&since=1&wait_ms=20000": dial tcp <host-ip>:7491: connect: connection refused
+--- start 2026-12-08T06:05:16.874366068Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 01:05:16 timing node_net_setup_ms=5 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 06:05:16.888208 agent start node=nextgen-node session=a8e77dab-4c58-4882-905f-231e1231e1f1 server=http://host.orb.internal:7491 runsc=release-20261130.0 network=sandbox
+2026/12/08 06:05:16.904226 registered node_id=node_nextgen-node session=a8e77dab-4c58-4882-905f-231e1231e1f1 after 19ms
+2026/12/08 06:05:16.906218 assignments version=1 instances=1
+2026/12/08 06:05:16.906388 assign tb-obj_steady000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 06:05:16.917336 timing first_report_with_instance seq=2 since_agent_start_ms=32
+2026/12/08 06:05:17.339631 timing tb-obj_steady000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=60 unpack_ms=364 addr6=fd54:9f6f:1b55:1:363c:a8b5:feec:6c62 addr4=<host-ip> mem_limit=0
+2026/12/08 06:05:17.476238 timing tb-obj_steady000000001-g1 launch_to_first_output_ms=144
+--- start 2026-12-08T06:05:30.431854046Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 01:05:30 timing node_net_setup_ms=5 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 06:05:30.444018 agent start node=nextgen-node session=41c62428-ebc6-4872-b22d-d3443a935a62 server=http://host.orb.internal:7491 runsc=release-20261130.0 network=sandbox
+2026/12/08 06:05:30.449012 adopt tb-obj_steady000000001-g1 state=running (agent start: runsc state "running", exit file absent)
+2026/12/08 06:05:30.453418 registered node_id=node_nextgen-node session=41c62428-ebc6-4872-b22d-d3443a935a62 after 12ms
+2026/12/08 06:05:30.454279 assignments version=1 instances=1
+2026/12/08 06:05:30.455339 timing first_report_with_instance seq=1 since_agent_start_ms=13
+2026/12/08 06:05:46.957681 assignments: Get "http://host.orb.internal:7491/v1/node/assignments?node_id=node_nextgen-node&session_id=41c62428-ebc6-4872-b22d-d3443a935a62&since=1&wait_ms=20000": EOF

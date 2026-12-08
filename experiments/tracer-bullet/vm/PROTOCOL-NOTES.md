@@ -18,3 +18,12 @@ Evidence: `internal/nodeagent/testdata/cprestart-2.jsonl` (404, register with th
 - **`starting` can be skipped in effect.** A process that ends within the first second goes `starting -> exited` and may never be `running`. A crash after 0.13 s did exactly that.
 - **Terminal states after an agent restart.** An exit that happens while the agent is down is still reported, with its real exit code and finish time (the exit status is written by a shell outside the agent). If the agent dies while an instance is `pulling`, the new agent starts the pull again for the same container ID rather than reporting `failed`.
 - **`stopped` carries the signal's exit code**, 143 for SIGTERM (busybox `sleep` as PID 1 under gVisor dies on SIGTERM; it does not ignore it as PID 1 would on Linux) and 137 for SIGKILL.
+
+## Round 3 additions by B (on top of PROTOCOL.md section 4; all optional, unknown fields are ignored)
+
+- Register `runtime.network.cidr6`: `fd54:9f6f:1b55:1::/64`, the /64 of the cluster's ULA /48 that instance IPv6 addresses come from.
+- Observation `address6`: the instance's IPv6 address, derived from sha256(instance_id) and so the same in every generation. `address` remains the IPv4 address (A's assignment, or the agent's pick from 10.88.0.0/24). If the control plane sends an IPv6 `address`, the agent uses it as `address6` and picks the IPv4 itself.
+- Peer entries may carry `address6`; the agent writes both families into `/etc/hosts`.
+- `readiness.ports[].ipv4`: the result at the IPv4 address. Readiness itself is judged at `address6`. `readiness.listening_error` appears when `cat /proc/net/tcp*` cannot run in the image. `readiness.type` and `readiness.period_ms` echo the check in force.
+- `memory.limit_hits` (the cgroup's `memory.events` `max`) and `memory.sampled_at`; `oom.source` says where the count came from. `oom.process` and `oom.pid` are never set: the node cannot see which process inside the sandbox was killed.
+- `evidence: {checked_at, check, runsc_state_at, runsc_state}` per observation, and `agent_started_at` per report: what the agent checked about each container, and when.

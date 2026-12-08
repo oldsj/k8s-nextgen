@@ -48,7 +48,12 @@ func rtbSeedx() int {
 		return 1
 	}
 	defer db.Close()
-	for _, a := range strings.Fields("a2 a3 a4 a5 a6 a7 a8 t1 t2 t3 t4 t5 t6 t7 t8") {
+	var actors []string
+	actors = strings.Fields("a2 a3 a4 a5 a6 a7 a8 t1 t2 t3 t4 t5 t6 t7 t8")
+	for i := 1; i <= 64; i++ {
+		actors = append(actors, fmt.Sprintf("x%d", i))
+	}
+	for _, a := range actors {
 		if _, err := db.Exec(`INSERT INTO grants VALUES(?, 'root/a', '2026-01-01T00:00:00Z', '9999-01-01T00:00:00Z')`, a); err != nil {
 			fmt.Println(err)
 			return 1
@@ -116,6 +121,7 @@ type tally struct {
 	tot  []time.Duration
 	late []time.Duration // ElapsedUS - deadline, when over time or killed
 	wall []time.Duration // TotalUS - QueueUS - SpawnUS - deadline, killed or over time
+	queue, run []time.Duration
 }
 
 func (t *tally) add(r *wres) {
@@ -135,6 +141,8 @@ func (t *tally) add(r *wres) {
 	}
 	t.out[o]++
 	t.tot = append(t.tot, time.Duration(r.TotalUS)*time.Microsecond)
+	t.queue = append(t.queue, time.Duration(r.QueueUS)*time.Microsecond)
+	t.run = append(t.run, time.Duration(r.TotalUS-r.QueueUS)*time.Microsecond)
 	if r.Over == "time" || r.Killed {
 		t.late = append(t.late, time.Duration(r.ElapsedUS)*time.Microsecond-defaultBudget.deadline)
 		t.wall = append(t.wall, time.Duration(r.TotalUS-r.QueueUS-r.SpawnUS)*time.Microsecond-defaultBudget.deadline)
@@ -147,8 +155,8 @@ func (t *tally) String() string {
 		ks = append(ks, fmt.Sprintf("%s=%d", k, v))
 	}
 	sort.Strings(ks)
-	return fmt.Sprintf("%s | total p50=%s p99=%s max=%s | past deadline (from Started) p50=%s p99=%s max=%s | past deadline (total-queue-spawn) max=%s",
-		strings.Join(ks, " "), ms(rpct(t.tot, .5)), ms(rpct(t.tot, .99)), ms(rpct(t.tot, 1)),
+	return fmt.Sprintf("%s | queue p50=%s p99=%s | after admission p50=%s p99=%s | total p50=%s p99=%s max=%s | past deadline (from Started) p50=%s p99=%s max=%s | past deadline (total-queue-spawn) max=%s",
+		strings.Join(ks, " "), ms(rpct(t.queue, .5)), ms(rpct(t.queue, .99)), ms(rpct(t.run, .5)), ms(rpct(t.run, .99)), ms(rpct(t.tot, .5)), ms(rpct(t.tot, .99)), ms(rpct(t.tot, 1)),
 		ms(rpct(t.late, .5)), ms(rpct(t.late, .99)), ms(rpct(t.late, 1)), ms(rpct(t.wall, 1)))
 }
 

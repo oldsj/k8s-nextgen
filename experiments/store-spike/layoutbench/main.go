@@ -571,6 +571,8 @@ func main() {
 		schemaBench(*layout, *dbp, *kinds)
 	case "shapes":
 		shapes(*dbp)
+	case "cluster":
+		clusterBench(*dbp, strings.Split(*layout, ","), *kinds, 500)
 	case "shapes-scale":
 		shapesScale(*dbp, *kinds)
 	}

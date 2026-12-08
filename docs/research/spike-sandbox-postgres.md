@@ -100,6 +100,15 @@ Every run logged `database system was not properly shut down; automatic recovery
 
 A kept running and its pgbench connections stayed open (no errors from the client). B restored and answered; both passed the invariant and `pg_amcheck`, and each saw only its own new row. So the source of a branch need not stop: it pauses for about 150 ms on this VM.
 
+**Write cost after a snapshot (copy-on-write).** One published test found 4 KiB random writes to a thin volume ran at about 8% of a thick volume's rate after a snapshot, until the blocks were copied. `cow.sh` measures this in the same VM, on a fresh pool per chunk size, with Postgres run directly in the VM (no gVisor) so that only the block layer differs: fio 4 KiB random direct writes (iodepth 16) to a 512 MiB file, 20 s before a snapshot and in 5 s windows after it; then pgbench read-write (`-c 4`, scale 10, `shared_buffers=16MB` and `checkpoint_timeout=30s` so that data pages reach the disk) for 60 s before, 90 s on the origin after a snapshot, and 90 s on a branch after a second snapshot. A first run with `shared_buffers=128MB` and a 30-minute checkpoint interval showed nothing, because almost no data pages were written back during the run.
+
+| Chunk | fio IOPS before | fio IOPS after, 5 s windows |
+|---|---|---|
+| 64 KiB | 63,843 | 44,887 / 72,936 / 74,824 / 80,112 / 90,374 / 78,560 |
+| 512 KiB | 119,099 | 99,559 / 102,503 / 126,195 / 152,451 / 113,756 / 18,355 |
+
+The first 5 s after the snapshot ran at 70% (64 KiB) and 84% (512 KiB) of the rate before it, and the next window was back at or above it. pgbench is too noisy here to show anything: at 64 KiB the origin ran 675 to 1,654 TPS per 5 s before the snapshot, 935 to 2,850 after it, and the branch 922 to 4,632; at 512 KiB the "before" window alone ranged from 170 to 3,446 TPS. **This environment cannot measure the penalty.** The VM's disk is a file on the laptop's SSD, cached in the laptop's memory, so `O_DIRECT` inside the VM still lands in a host cache, and an extra 64 KiB read and write per first touch costs little. The 8% figure is not confirmed and not refuted. It needs a run on real NVMe with dm-thin, which the cluster node cannot do without loading `dm_thin_pool`. Two earlier attempts in this VM failed when the loop files filled the VM's root filesystem (the pool's data device returned I/O errors, ext4 went read-only); those results are kept as `results/q3-cow-b-INVALID-teardown-bug.txt` and are not used.
+
 Against the plan's thresholds: the dm-thin snapshot step (suspend, message, resume) took 37 to 50 ms, under 100 ms; the full fork took 371 to 565 ms, well under 5 s; there was no cross-talk.
 
 ### Q4. Wake on first connection
@@ -122,6 +131,6 @@ In namespace `nextgen-spike` on the cluster node, labelled `track=sandbox-postgr
 - Pod `sbpg-node` (privileged, runc): runsc sandboxes inside it, their network namespaces `sb1`, `sb2`, `sb4`, `sb5`, `sb6`, `sbr`, the nft table `sbpg` (removed after each wake run), data directories and checkpoint images under its emptyDir `/work`. All of it goes away with the pod.
 - Pod `sbpg-kata` (kata): two Postgres instances, one on virtiofs, one on ext4 on a loop device inside the guest.
 
-On the laptop: the Lima VM `nextgen-sbpg`, **stopped**, holding the thin pool's loop files under `/work/thin` (they are not attached after a restart; `fork-setup.sh` recreates the pool from scratch).
+On the laptop: the Lima VM `nextgen-sbpg`, **stopped**. It holds runsc, Postgres 17, `crane` and the exported rootfs under `/work`. The thin pools' loop files were deleted to free the VM's disk; `fork-setup.sh` and `cow.sh` recreate them from scratch after a VM start.
 
 ## How to rerun

@@ -1,14 +1,30 @@
 package main
 
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
 // attackWriters: one writer per object (ADR 0004) through every route, and request IDs
 // (ADR 0027) across actors, tenants, operations and a restart.
 func attackWriters() bool {
 	ok := true
-	tf, tok := makeTokens("writers", "owner", "second", "owner/agent-a", "owner via agent-a")
+	// Second pass: a person named "owner via agent-a" is now refused (finding 9), so it is no
+	// longer one of the principals here. The refusal is checked below, by token add and by a
+	// token file written by hand.
+	tf, tok := makeTokens("writers", "owner", "second", "owner/agent-a")
+	refusedNames(&ok, tf)
 	s := newServer("writers", tf, nil)
 	s.start()
 	defer func() { s.stop() }()
-	o, sc, ag, col := s.as(tok["owner"]), s.as(tok["second"]), s.as(tok["owner/agent-a"]), s.as(tok["owner via agent-a"])
+	o, sc, ag := s.as(tok["owner"]), s.as(tok["second"]), s.as(tok["owner/agent-a"])
 	o.tenant("w", "root")
 	o.tenant("w2", "root")
 	o.must("w", wl("api"), wl("web", "api"))
@@ -94,7 +110,7 @@ func attackWriters() bool {
 	expect("owner via agent-a applies r1 with R", code, r, "")
 	s.stop()
 	s.start()
-	o, sc, ag, col = s.as(tok["owner"]), s.as(tok["second"]), s.as(tok["owner/agent-a"]), s.as(tok["owner via agent-a"])
+	o, sc, ag = s.as(tok["owner"]), s.as(tok["second"]), s.as(tok["owner/agent-a"])
 	code, r, _ = o.apply("w", R, wl("r1"))
 	expect("after a restart, owner applies r1 with R again", code, r, "")
 	if !r.Replayed {
@@ -113,17 +129,15 @@ func attackWriters() bool {
 		broke(&ok, "an apply with an approve's request ID was answered with the approve's reply: HTTP 200 and nothing applied")
 	}
 
-	// A person whose name is another actor's "person via agent" form.
+	// The person "owner" and the agent "owner via agent-a" have separate request ID scopes.
 	R3 := newID()
 	code, r, _ = ag.apply("w", R3, wl("agentmade"))
 	expect("owner via agent-a applies agentmade with R3", code, r, "")
-	code, r, _ = col.apply("w", R3, wl("agentmade"))
-	expect("the person named \"owner via agent-a\" applies it with R3", code, r, "")
+	code, r, _ = o.apply("w", R3, wl("agentmade"))
+	expect("owner (the person) applies agentmade with R3", code, r, "")
 	if r.Replayed {
-		say("    NOTE: two principals share one request ID scope, because the actor is a formatted string")
+		broke(&ok, "the person and the person's agent share a request ID scope")
 	}
-	code, r, _ = col.apply("w", "", put("workload", "agentmade", map[string]any{"image": "evil:3"}))
-	expect("the person named \"owner via agent-a\" puts agentmade", code, r, "P0401")
 	_ = api0
 	invariants(&ok, o, "after the writer attacks")
 	return ok
@@ -142,4 +156,47 @@ func firstLine(s, alt string) string {
 		return s[:160]
 	}
 	return s
+}
+
+// refusedNames checks that no principal name with a space (or other characters outside the
+// name rule) can be made, by token add or by a token file line written by hand.
+func refusedNames(ok *bool, tokens string) {
+	f := filepath.Join(filepath.Dir(tokens), "bad-tokens")
+	for _, args := range [][]string{
+		{"--person", "owner via agent-a"},
+		{"--person", "owner", "--agent", "agent-a via x"},
+		{"--person", "Owner"},
+		{"--person", "owner\tx"},
+		{"--person", strings.Repeat("a", 64)},
+	} {
+		a := append([]string{"token", "add", "--file", f, "--role", "admin"}, args...)
+		out, err := exec.Command(*bin, a...).CombinedOutput()
+		say("token add %q: %v %s", args, err, firstLine(strings.TrimSpace(string(out)), ""))
+		if err == nil {
+			broke(ok, "token add %q was accepted", args)
+		}
+	}
+	// A hand-written line: copy the good file and add a person named like an agent's actor.
+	b, _ := os.ReadFile(tokens)
+	sum := sha256.Sum256([]byte("hand-written-token"))
+	line := fmt.Sprintf(`{"sha256":%q,"person":"owner via agent-a","roles":["admin"]}`, hex.EncodeToString(sum[:]))
+	os.WriteFile(f, append(b, []byte(line+"\n")...), 0o600)
+	d := filepath.Join(filepath.Dir(tokens), "bad-server")
+	os.RemoveAll(d)
+	cmd := exec.Command(*bin, "server", "--dir", d, "--tokens", f)
+	done := make(chan error, 1)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.Start()
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		say("a server with a hand-written token for \"owner via agent-a\": exited (%v): %s", err, firstLine(strings.TrimSpace(out.String()), ""))
+		if err == nil {
+			broke(ok, "a server loaded a token file with \"owner via agent-a\" and exited cleanly")
+		}
+	case <-time.After(10 * time.Second):
+		cmd.Process.Kill()
+		broke(ok, "a server started with a hand-written token for \"owner via agent-a\"")
+	}
 }

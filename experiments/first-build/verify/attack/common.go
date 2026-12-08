@@ -5,7 +5,8 @@
 //
 //	attack -bin /path/to/nextgen -work /var/tmp/x <attack>
 //
-// Attacks: fail, kills, abandon, writers, fairsim, fair, kinds, hooks, budget.
+// Attacks: fail, kills, abandon, writers, fairsim, fair, kinds, hooks, budget, fixes, and from
+// the second pass fairsim2, fair2, limits, dbdamage, reqid.
 package main
 
 import (
@@ -37,9 +38,11 @@ func main() {
 		"fail": attackFail, "kills": attackKills, "abandon": attackAbandon, "writers": attackWriters,
 		"fairsim": attackFairSim, "fair": attackFair, "kinds": attackKinds, "hooks": attackHooks, "budget": attackBudget,
 		"fixes": attackFixes, // added by the builder after verification
+		// The second pass, at bf71134.
+		"fairsim2": attackFairSim2, "fair2": attackFair2, "limits": attackLimits, "dbdamage": attackDBDamage, "reqid": attackReqID,
 	}
 	if flag.NArg() != 1 || attacks[flag.Arg(0)] == nil {
-		fmt.Fprintln(os.Stderr, "usage: attack -bin B -work W fail|kills|abandon|writers|fairsim|fair|kinds|hooks|budget|fixes")
+		fmt.Fprintln(os.Stderr, "usage: attack -bin B -work W fail|kills|abandon|writers|fairsim|fair|kinds|hooks|budget|fixes|fairsim2|fair2|limits|dbdamage|reqid")
 		os.Exit(2)
 	}
 	os.MkdirAll(*work, 0o755)

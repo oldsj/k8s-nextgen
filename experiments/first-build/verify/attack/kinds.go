@@ -53,12 +53,20 @@ func attackKinds() bool {
 	try("delete kind workload", "root", "", del("kind", "workload"))
 	try("put an outcome object directly", "k", "P0206", put("outcome", "o1", map[string]any{"changeset": "x", "target": "y", "target_rev": "1.1", "state": "converged"}))
 
-	// P0207 in the other direction: a child tenant's kind first, then the parent's.
-	try("kind shadow in k/sub first", "k/sub", "committed", put("kind", "shadow", kindDef(fnote("child"))))
-	try("then kind shadow in k (the parent)", "k", "", put("kind", "shadow", kindDef(fnote("parent"))))
-	o.must("k", put("shadow", "p", map[string]any{"parent": "made in k"}))
-	code, r, _ := o.apply("k/sub", "", put("shadow", "c", map[string]any{"parent": "made in sub"}))
-	say("    an object of shadow in k/sub with the parent's field: HTTP %d %s (k/sub sees its own shadow)", code, firstLine(r.Error, r.short()))
+	// P0207 in the other direction: a child tenant's kind first, then the parent's. Second
+	// pass: this is now refused (finding 10), and the check is that it stays refused, from the
+	// parent and from the grandparent, while a sibling tenant may still use the name.
+	o.tenant("sib", "root/k")
+	o.tenant("deep", "root/k/sub")
+	try("kind shadow in k/sub/deep first", "k/sub/deep", "committed", put("kind", "shadow", kindDef(fnote("child"))))
+	try("then kind shadow in k/sub (the parent)", "k/sub", "P0207", put("kind", "shadow", kindDef(fnote("parent"))))
+	try("then kind shadow in k (the grandparent)", "k", "P0207", put("kind", "shadow", kindDef(fnote("parent"))))
+	try("then kind shadow in root", "root", "P0207", put("kind", "shadow", kindDef(fnote("parent"))))
+	try("then kind shadow in k/sib (a sibling, not above)", "k/sib", "committed", put("kind", "shadow", kindDef(fnote("sibling"))))
+	try("a second revision of shadow in k/sub/deep (kind changes are stage 3)", "k/sub/deep", "P0504", put("kind", "shadow", kindDef(fnote("child"), fnote("more"))))
+	try("both in one changeset: kind twin in k and in a new child", "k", "",
+		put("tenant", "kid", map[string]any{"description": "x"}), put("kind", "twin", kindDef(fnote("a"))))
+	try("then kind twin in k/kid (below k's twin)", "k/kid", "P0207", put("kind", "twin", kindDef(fnote("b"))))
 
 	// Step 9: the schema budget, counted against what the file really gains.
 	have := o.status()["schema_objects"]

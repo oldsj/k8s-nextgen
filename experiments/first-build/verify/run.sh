@@ -19,7 +19,7 @@ POD=${POD:-first-build-dev}
 DEST=${DEST:-/work/stage1-verify}
 STAGE1=${STAGE1:-0}
 ATTACKS="$*"
-[ "$ATTACKS" = all ] && ATTACKS="fairsim fail writers kinds hooks budget abandon fair kills"
+[ "$ATTACKS" = all ] && ATTACKS="fairsim fairsim2 fixes reqid writers kinds limits hooks budget dbdamage abandon fair fair2 fail kills"
 . "$REPO/experiments/local.env"
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/s1verify.XXXXXX")

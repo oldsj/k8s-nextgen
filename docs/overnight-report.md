@@ -1,5 +1,7 @@
 # Overnight report, 2026-12-08
 
+A later report covers the store's verdict and stages 1 and 2 of the build plan: [first-build-report.md](first-build-report.md).
+
 Ten spikes ran overnight against the design's biggest bets. Each was then rerun by an independent agent that tried to refute it. Eight research notes answered open questions from primary sources. Eighteen ADRs, the design sketch and the glossary were rewritten to match what held. A fresh review then checked the rewritten design against the evidence, and its corrections were applied. Everything is committed locally on `main` and nothing is pushed.
 
 **The short version.** The center of the design held: changesets, admission, identities, one writer per object and evidence run end to end in a prototype, on a real container under gVisor. Three things are weaker than they first looked: the store's latency, what an epoch can do, and the tenant query boundary. The first build is buildable by one person, but six choices of yours come before its first stage, and the review proposes cutting its scope.

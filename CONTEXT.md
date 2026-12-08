@@ -198,8 +198,12 @@ How long the control plane waits after losing contact with a node before it repl
 _Avoid_: Lock, heartbeat, fencing token
 
 **Session**:
-One period of contact between a node's agent and the control plane. The control plane orders each node's sessions durably, and only reports in the node's current session count.
+One period of contact between a node's agent and the control plane. The control plane orders each node's sessions durably, by the leader's term and the agent's incarnation, and only reports in the node's current session count. A session expires on a clock that stops while the control plane does not run, never sooner than a grace period after it starts or resumes.
 _Avoid_: Registration, agent connection
+
+**Agent incarnation**:
+The identity a node agent makes once and keeps across its own restarts. The log records which incarnation holds each node.
+_Avoid_: Agent ID, boot ID
 
 **Placement generation**:
 A number on an instance that advances with each new placement, including each restart the control plane decides. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.
@@ -308,6 +312,10 @@ _Avoid_: Dry run, diff, preview
 **Outcome**:
 What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing. It is opened in the changeset's own log entry, and a superseded outcome names the changeset that first replaced it.
 _Avoid_: Status, result, rollout status
+
+**Progress deadline**:
+How long a changeset's target has to converge before its outcome fails. Whether an outcome fails at a deadline or at its first diagnosis is open; the first build assumes a deadline of ten minutes.
+_Avoid_: Timeout
 
 **Diagnosis**:
 A declared kind of failure, with a stable code, the observed facts, the root cause and a fix. Each diagnosis opens and ends as a decision, at a bounded rate.

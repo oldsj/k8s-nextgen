@@ -56,7 +56,7 @@ The decisions within it:
 
 ## Consequences
 
-- Safety does not depend on node clocks. The one clock assumption is that the control plane's own clock runs at close to the right rate while it waits out the lease. The wait only avoids replacing on a brief loss of contact; the epoch prevents two writers. Stepping the nodes' clocks by up to an hour changed nothing in DRBD's fencing.
+- Safety does not depend on node clocks. The one clock assumption is that the control plane's own clock runs at close to the right rate while it waits out the lease. The control plane measures the wait on a clock that stops while the control plane does not run, so a pause lengthens the wait and never shortens it ([ADR 0028](0028-evidence-outcomes-and-watches.md)). The wait only avoids replacing on a brief loss of contact; the epoch prevents two writers. Stepping the nodes' clocks by up to an hour changed nothing in DRBD's fencing.
 - Fencing covers the volume, nothing else. A late copy can still serve stale reads, and anything it does outside its volume, such as calling another service, is not fenced. The plan says so for Replace after lease.
 - Every Portable provider makes a copy without the current grant unable to complete a write and promotes only a current copy, or it does not implement the class.
 - Because replication is synchronous, a write is committed only when the replica has accepted it. A copy that cannot reach its replica blocks instead of diverging, unless the voters let it run degraded.

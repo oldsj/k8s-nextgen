@@ -1574,7 +1574,7 @@ The laptop run of `stage1.sh` stays owed.
 - **More than one instance per workload, moves, or a real scheduler.** Placement is the smallest placeable name. Step 9L places its 20 instances by starting nodes in reverse order.
 - **A real node.** The fake node's behaviours come from a script, and its readiness is a schedule. Readiness probes, adopting real processes, and memory kills of a child are stage 4's.
 - **Evidence across a control-plane restart.** It is in memory by design. Explain says so.
-- **macOS.** No stage 2 step has run on the laptop. The laptop run of `stage1.sh` is also still owed.
+- **macOS.** `scripts/stage1.sh` and `scripts/stage2.sh` each passed once on an Apple laptop at `c4c0ea8`, from a clean export of the commit, at the script's default scale. The unscaled steps (2 and 3 for twenty minutes, and 9L) ran on Linux only.
 - **Long runs and load.** The longest run is 9L's 55 minutes with 20 instances. Nothing measures many nodes, many workloads, or the fair queue under controllers' load beyond a handful of workloads.
 - **Loss and reordering on the wire.** Connections are loopback. A half-open connection that is neither closed nor silent is not tested.
 - **A false pause under load** (a tick over 1 s late) is not provoked. By design it only delays judgments.

@@ -574,3 +574,98 @@ On the real node `web` first went from R0107 to R0105 in the second after `api` 
 - **Design.md, readiness:** state the rule as "the main process runs and every declared port accepts at the instance's address, from a probe at least 1 s after start in a report fresh within a few seconds". Add `ready_within_s` as the deadline, and "a process that listens on IPv4 only is not ready".
 - **Design.md, scheduling:** "`memory_mib` is both what is reserved and the limit; default 256 MiB."
 - **Design.md or ADR on nodes:** "Node sessions are ordered; a replaced session is refused, and evidence counts only from the node the instance is placed on."
+
+## Independent verification of rounds 2 and 3
+
+Done on 2026-12-08 by a verifier that built neither round, on copies of the committed code made with `git archive HEAD experiments/tracer-bullet` into `experiments/.verify/tracer-bullet-r23` (untouched, used for the reruns) and `experiments/.verify/tracer-bullet-r23-hook` (fault injection: `TB_CRASH=before-commit|after-commit|before-reply` in the apply handler, and `TB_CRASH=mid-apply`, which `SIGKILL`s the server halfway through writing a kind change's rows, before the SQLite commit). The patch is `experiments/tracer-bullet/verify/round23/hook.patch`. The real node is the OrbStack machine on the laptop (gVisor, one network namespace per instance), used only through `tb-` objects and cleaned after every script. Scripts are in `experiments/.verify/tracer-bullet-r23-checks/` with transcripts in `out/`; the ones worth keeping are copied to `experiments/tracer-bullet/verify/round23/` (`r1-*.sh`, `r2-*.sh`, `r3-*.sh`, `rerun.sh`, workloads in `wl/`).
+
+### Rerun from clean
+
+| Script | Runs passed | Duration (1, 2, 3) | Output checked |
+|---|---|---|---|
+| `demo.sh` (real node) | 3 of 3 | 9.2 s, 6.7 s, 7.3 s | R0102, R0101, apply to converged 2 s |
+| `demo.sh --fake` | 3 of 3 | 6.4 s, 6.6 s, 7.0 s | the same |
+| `demo2.sh` | 3 of 3 | 16.9 s, 19.6 s, 17.2 s | `SAME ROWS` in both orders, `rewrites 4 objects (root/demo: 3, root/team-b: 1)`, the lossy line, P0303 |
+| `demo3.sh` (real node) | 3 of 3 | 36.8 s, 37.2 s, 47.0 s | R0101, R0102 twice, R0105, R0106, R0107; 6 diagnosis rows; `web is ready` |
+| `demo3.sh --fake` | 3 of 3 | 27.5 s, 28.6 s, 28.4 s | the same |
+| `stretch.sh` | 3 of 3 | 39.7 s, 38.4 s, 39.1 s | exit 0 |
+
+The demos hold. `demo2.sh` runs in under 20 s, not the 30 s the note gives.
+
+### Is round 2 real?
+
+Checked from `raft.db` and `state.db`, not from `tb`'s printing (`r2-checks.sh real`):
+
+- **One entry carrying results: yes.** The r3 migration is one raft entry of 10 rows: the kind row (with the steps stored on it as data), four rewritten workloads in two tenants carrying `ports` values already computed, each with actor `migration:workload@3` and its writer kept, and five outcome rows. `store.go` contains no migration code at all, so the apply loop cannot recompute anything.
+- **History keeps the old shape: yes.** The `history` rows before the migration still hold `port`, the rewritten rows hold `ports`, and `kind_rev` and `input_kind_rev` are as described. No generation changed with `--no-restart`.
+- **As of the migration's index, and one either side:** as of M-1, `port` works and `ports` is an error; as of M and M+1, the reverse. `--at` the entry's own timestamp gives kind revision 3; 1 µs earlier gives 1. Exact.
+
+### Break attempts, round 2 (fake node)
+
+| # | Attempt | Result |
+|---|---|---|
+| 1 | A migration partial on real data: an object with `ports: []` and a fallback of the wrong type (`"eighty"`), a fallback out of range (`0`), and a narrowed `max` with no migration | **Holds.** Each is refused with P0302 naming the object, before proposing: the raft entry count is the same before and after (32, 32). The narrowed range is called "compatible" by the static check and caught by the dynamic one. |
+| 1b | The same wrong-typed fallback when no current object needs it | **Accepted.** The kind stores a migration whose fallback (`"eighty"`) fails the field's own type. The static check asks for a fallback but does not type-check it, so any later conversion that needs it (old-shape input, a rollback) produces an invalid object. |
+| 2 | A kind change racing an old-shape apply of `api`, 10 rounds | **Holds.** Serialized by the admission lock; in both orders `api` ends with `ports: [8081]` at kind revision 3, recorded as written in revision 2. Without `accept_from`, the losing write is refused (P0103). |
+| 3 | `kill -9` in the middle of applying the kind-change entry, and after commit, and before the reply | **Holds.** Mid-apply: committed in raft, nothing in SQLite (kind revision 2, no `ports`); on restart the entry replays whole; the retry replays the same log index. |
+| 4 | Two incompatible changes to one kind in one changeset | **Holds:** P0110. |
+| 5 | Changing the kind of kinds | **Holds:** P0107. |
+| 6 | A kind declared in another tenant, including a name already used in `root` | **Holds** as designed: P0106; kinds are global and live in `root` only. Shadowing is not built. |
+| 7 | **A decision kind changed by a changeset** (rename `diagnosis.code` to `kode`, by an actor `mallory` in `root`) | **Fails.** Accepted. The dynamic check ran on "0 current diagnosis objects" while one existed (it only reads declared objects); no diagnosis row was rewritten; `SELECT kode FROM diagnosis` returns null; the health controller keeps writing `code`; the kind's writer is now `mallory`. ADR 0002's "never holds a current object in a shape that revision does not describe" is broken for decisions. |
+| 8 | A migration renaming the field a reference goes through (`calls` to `deps`) | **Partly.** Refs follow the new path and delete protection holds (P0201 from both `web.deps` and another kind's `route.targets`), R0107 still works (health reads the `refs` table). But W0201 and W0202 vanish and the node's peers (`/etc/hosts`) come from `Fields["calls"]` and are now empty. The plan's "built-in code" line says only "references (plan, delete protection)". |
+| 9 | **A migration renaming `image` to `img`** | **Fails.** The plan lists "image is read by the node assignment" and refuses nothing. After apply every workload in every tenant got a new placement generation (1 to 2 for all five), because the spec hash reads `image` by name; on a real node each would start with an empty image. "A migration restarts nothing" holds only when no field the server reads is renamed. |
+| 10 | A spanning join of `workload_history` and `instance_history` (only workload migrated) | **Wrong.** With `i.kind_rev` last, `port` shows `null`, not `(absent)`; decision rows are stored with `kind_rev` 0. With a literal `3 AS kind_rev`, cells are marked `(absent)` from a value the query made up. The note admits aliases and expressions; joins and the wrong `kind_rev` column are not mentioned. |
+| 11 | A query as of a time the actor had no access | **Cannot be tested:** there is no access model. The tenant is the unauthenticated `X-Tenant` header; any caller sending `root` reads every tenant's history. The coverage line "by the asking actor's rights now" describes rights that do not exist. |
+| 12 | Rollback of `root/demo` across the lossy r4 migration (`api` had `[8080, 9090]`) | **Holds.** `not restorable: workload api: kind revision 4: port: first_of_list drops [9090]`, also in the JSON. A rollback by another actor is refused with P0401. |
+
+**Other tenants' objects.** The claim is true: root's `platform` rewrote team-b's `worker` with no approval. Only the actor applying the kind change saw the plan, which groups the rewrites by tenant. team-b is shown nothing ahead of time. Afterwards it finds an outcome row `converged: shape-only rewrite` in its own tenant, a history entry "rev 2 by team-b (actor migration:workload@3)" in `explain`, and a W0301 on its next apply.
+
+### Break attempts, round 3
+
+| # | Attempt | Node | Result |
+|---|---|---|---|
+| 1 | Where the probe connects | real | **Holds.** The agent runs in the machine's root network namespace and dials the instance's IPv6 ULA address over a host route to the instance's veth. The instance's namespace has `lo` and `eth0` with no kernel address, because gVisor's netstack (`--network=sandbox`) owns it. The process tree is agent, `sh`, `runsc run`, then `runsc-gofer` and `runsc-sandbox` with its `gvisor_sentry` children; `runsc ps` shows `httpd` as PID 1. The reason text names the IPv6 address. The agent also dials the IPv4 address every period (seen as TIME-WAIT from the bridge address). |
+| 2 | A process that listens on IPv4 only (`httpd -p 0.0.0.0:8080`) | real | **Partly.** It is not ready, and R0105 opens. The agent's reason text says "accepts at the IPv4 address ... only". But the structured diagnosis and its help (`listen on [::]:PORT`) never fire. The agent sends `"ipv4": "accepting"` (a string), while the control plane reads `ipv4_accepting` (a bool, as PROTOCOL.md 4.4 specifies), so `IPv4Only` is always empty and the help is the generic "make the process listen on 8080". |
+| 3 | Listens, then stops after 12 s, with a caller every 2 s | real | **Holds for the callee:** not ready within a probe or two, then R0105 after `ready_within_s`. **Callers are not told:** the caller stays ready with no diagnosis, because R0107 needs the caller itself to be not ready. |
+| 4 | Accepts and never answers (`nc -lk -e sleep`) | real | Ready and converged, and so is its caller, whose requests time out. Expected (TCP accept is the rule), but it is the case a TCP probe cannot see. |
+| 5 | A child killed for memory (64 MiB; the main process lives) | real | **Holds, with one wrong line.** R0106 opens: "a process inside it was killed for memory; the main process still runs", "kills for memory in this generation: 1", from the cgroup's `memory.events` `oom_kill` count (the code never knows which process). It clears 30 s later at the same generation. But `explain` also prints "restarted: a new generation is starting", and nothing restarted. |
+| 6 | `memory_mib: 16`, the smallest value allowed, which is about gVisor's own overhead | real | **Not caught.** Accepted with no warning. In one run `httpd` became ready and converged; in another the cgroup recorded `oom_kill 2` within 2 s, and the instance restarts every time. `memory_mib: 8` is refused (P0102). |
+| 7 | A dependency cycle, neither ready | fake | R0107 on each, naming the other. `explain` stops at the repeat, and its "deepest known cause" is the other R0107. The real fault (neither listens on its declared port, an R0105) is hidden by the cycle. |
+| 8 | A chain c → b → a where a exits, then a fixed | fake | **Explain reaches a** (`deepest known cause: a error[R0102]`). After the fix all three end, but **in the wrong order**: c's and b's R0107 end 1 s *before* a's R0102. The fake node lets callers see a as ready before the control plane's freshness rule does. |
+| 9 | Flapping: up 4 s, down 4 s, for 60 s | real | **No damping.** 8 diagnoses opened and 7 cleared: 15 log entries in a minute, two per flap, without bound. ADR 0028 only says "when it starts and when it clears, not on every report" and has no rate limit; the prototype meets the letter. |
+| 10 | Backoff over 12 failures in a row (`--backoff 20ms`) | fake | **Holds.** 20, 40, 80 ... 40.96 s; counts right; one diagnosis across the loop. The 5 min cap is in code, not waited for. |
+| 11 | **Ready for 4 s, then exits 1, for 90 s** | real | **Backoff never grows.** Each ready resets the failures, so every cycle is "1 in a row; waited 5s", a new generation about every 10 s, and two diagnosis entries (R0102 "exits on start" for a process that ran 4 s ready, then "cleared") plus two instance entries: about 24 log entries a minute for ever. |
+
+### Round 1's failures, retested
+
+| Round 1 break | Retest | Fixed? |
+|---|---|---|
+| 2, `kill -9` between commit and the first outcome | Crash hooks before commit, after commit and before the reply: the workload and its outcome share one log index, and each retry replays and converges | Yes |
+| 5, a client disconnect mid-apply | 200 applies with `curl -m 1..12 ms`: 198 committed, 0 without an outcome; retries replayed 198 | Yes |
+| 12, a report from a different node | Refused as `wrong_node`, not stored | Yes |
+| 11, an old session re-registering | 409 `stale_session` while the server is up. **After a `kill -9` restart of the control plane, the replaced session registers first and its `exited` report counts toward health**, writing R0104 to the log before the real session takes over: the "replaced" set is in memory only | Partly |
+| 13, two agents with one node name | The newcomer takes over; the first exits on `stale_session` after about 20 s (the note says so) | No, as stated |
+| 9, a container dying while the agent is down | Real node: an outcome now converges only on a fresh ready probe, so a process that was really ready converges honestly. While the agent is down the view says unknown; when it returns, exit 9 is recorded and R0102 opens (round 1 wrote no diagnosis) | Yes |
+| 16, the same name twice in one changeset | P0110, also for put plus delete of one name | Yes |
+| 17, another actor editing a person's workload | P0401 on put and delete. But `X-Actor` is an unauthenticated header, so sending `owner` passes | Yes, for honest clients |
+
+### Claims the note overstates, omits or gets wrong
+
+- **Wrong:** round 3 decision 10 says R0105 for an IPv4-only listener says "accepts on IPv4 only" with the `[::]` help. With the real agent it never does: the agent and the control plane disagree on the field name and type (`ipv4` string versus `ipv4_accepting` bool). The note lists IPv4-only as not run on the real node; running it shows the protocol mismatch.
+- **Wrong:** "Every stored row records the kind revision its shape follows." Decision rows (placement, instance, outcome, diagnosis) are stored with `kind_rev` 0.
+- **Omitted:** decision kinds can be changed by a changeset, by any `root` actor, and their rows are not migrated or checked (round 2 break 7). Decision 2 mentions seed-kind takeover but not this consequence.
+- **Overstated:** "a change the running server cannot read must be refused" is recommended, but the plan's built-in-readers table is the only guard. It is incomplete: `calls` feeds peers and warnings, and `memory_mib`, `ready_within_s` and `env` are not listed. It refuses nothing, so renaming `image` restarts every workload in every tenant (breaks 8 and 9). "The migration restarts nothing" is true for the demo's migration, not for migrations in general.
+- **Omitted:** a migration's fallback value is not type-checked when no current object needs it (break 1b).
+- **Understated:** decision 15 says absent marking fails after an alias or expression. It also fails on joins and trusts any column named `kind_rev` (break 10).
+- **Overstated:** decision 18 and the coverage line, "by the asking actor's rights now". There are no rights. Tenant and actor are request headers, so P0401 and tenant filtering hold only for clients that tell the truth.
+- **Omitted:** failures in a row reset when the instance is ready, so a process that crashes after becoming ready restarts every 5 s indefinitely, writing about 24 log entries a minute, and is labelled "exits on start". Decision 4's "5 s doubling, cap 5 min" describes only crashes before ready.
+- **Omitted:** flapping writes two diagnosis entries per flap with no bound, and diagnoses in a chain can end callers first.
+- **Omitted:** the smallest `memory_mib` the kind allows (16) is at gVisor's own overhead (NODE-NOTES says about 16 MiB), and the plan does not warn.
+- **Omitted:** callers of a workload that stops listening stay ready with no diagnosis, and a cycle hides the real cause.
+- **Slightly wrong:** a child OOM's `explain` says "restarted: a new generation is starting" when nothing restarted. `demo2.sh` takes under 20 s, not about 30 s.
+- **Not mentioned among round 1's fixes:** the zombie session after a control-plane restart (round 1 break 11 is fixed only while the process stays up).
+- **Confirmed as stated:** one log entry with result rows; history keeps the old shape; as-of exact at the migration index and at `--at` to the microsecond; P0302 and P0303 before proposing; atomic apply under `kill -9`; P0107, P0106, P0110; the lossy rollback plan; the old-shape conversion with W0301 and `input_kind_rev`; the readiness rule (fresh probe, MinUp, `ready_within_s`); R0106 from the cgroup kill counter; backoff doubling; explain following references; and round 1 breaks 2, 5, 9, 12, 16 and 17.
+
+### What the design should learn
+
+Round 2's core claim holds: a kind change is one log entry of results, atomic under a crash, and history keeps its shapes. The gaps are at the edges of "kind". Decision kinds and fields the server's own code reads are part of the server's contract, not data that anyone in `root` may migrate. The server needs to declare which kinds and fields it reads, and the leader should refuse a change to them, not list them in the plan. Readiness works on the real node, and the probe really dials the sandbox's IPv6 address. But the agent and control plane drifted apart on the one field that makes the IPv4-only diagnosis useful, which a protocol test would catch. ADR 0028 needs a damping rule: a rate bound on diagnosis transitions, and a failure counter that does not reset on a short-lived ready, or a flapping or crash-after-ready workload writes to the log without limit. Node sessions need durable ordering that survives a control-plane restart.

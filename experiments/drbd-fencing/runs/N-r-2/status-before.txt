@@ -1,0 +1,14 @@
+== node 1 1796712195.047024000
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-2 role:Secondary
+    peer-disk:UpToDate
+
+gi: 69C7C43A829F102A:0000000000000000:15E7B5D2D277D514:D4BA4F2A0F52700A:1:1:1:1:0:0:0:1:0:1:0:1:0:0
+== node 2 1796712195.159705000
+rn role:Secondary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 role:Primary
+    peer-disk:UpToDate
+
+gi: 69C7C43A829F102A:0000000000000000:E897DDA135496B64:D4BA4F2A0F52700A:1:1:1:0:0:1:0:1:0:1:0:1:0:0

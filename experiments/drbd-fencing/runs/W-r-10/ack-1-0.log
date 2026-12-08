@@ -85,3 +85,21 @@ ACK 41 1796711994.201936892
 BEGIN 42 1796711994.255858862
 ACK 42 1796711994.260485179
 BEGIN 43 1796711994.313720187
+ERR 43 1796712013.587639119 dd: error writing '/dev/drbd0': Input/output error 
+BEGIN 44 1796712014.144489689
+ERR 44 1796712014.145808405 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 45 1796712014.699719127
+ERR 45 1796712014.703708817 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 46 1796712015.260882934
+ERR 46 1796712015.262206525 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 47 1796712015.819531645
+ERR 47 1796712015.821768741 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 48 1796712016.384000934
+ERR 48 1796712016.385448109 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 49 1796712016.942029728
+ERR 49 1796712016.943852322 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 50 1796712017.504326217
+ERR 50 1796712017.505714766 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 51 1796712018.063338979
+ERR 51 1796712018.066014661 dd: failed to open '/dev/drbd0': Read-only file system 
+END 52 1796712018.629564911

@@ -281,6 +281,60 @@ Both are in the views and the physical layout, not in V or G. So the recommendat
 - the reference view must be built on the referrer's row as of the query time, never on a denormalized owner;
 - the store's layout must keep each tenant's rows together.
 
+### Final retest
+
+Retested on the laptop against the second fix round's default: view set `fix2`, `objects` clustered by tenant, a worker per query. One-shot `qs query` turns the read copy off. So the read copy was tested with a harness that runs a long-lived supervisor with a one-second copy, as a server would. The harness is built from a scratch copy of the package. Neither the builder's code nor the fixture was changed. Full log: `experiments/query-security/redteam-a/retest2.md`.
+
+**Earlier findings: all closed.**
+
+| Finding | Measured now | State |
+|---|---|---|
+| F1 to F4 | rejected, flat (0.12 to 0.14 ms for 0 to 80k hidden rows), 0 rows, rejected | closed |
+| N1 page locality | 9.31 against 9.26 ms, contiguous against interleaved hidden rows | closed |
+| N2 hidden target history | 9.74 against 9.47 ms, 0 against 20,000 hidden versions | closed |
+| N3 cross-tenant reference rows | 0 rows for alice in v, g and gv | closed |
+
+**The both-ends check holds.** The test covered:
+- **Referrer side:** moves both ways, an in-place tenant change, and a reused id.
+- **Target side:** a moved target, a withdrawn offer, a retired target, and a reused id.
+
+qs agreed with an independent SQL oracle on every row for alice (v, g, gv) and bob, at eight as-of times on both sides of each change: 32 of 32 comparisons.
+
+**Tenant-first clustering holds.**
+- The primary key's depth is 4 at 50k, 250k and 1.05M rows.
+- alice's queries take the same time at all three sizes: 10.7 ms for a join, 0.11 ms for a count.
+
+**The read copy holds against direct probes.**
+- Every pragma, schema table, `ATTACH` or runtime function that would show the copy's file, size or version is rejected.
+- A copy is served only after `VACUUM INTO` finishes, opened `immutable=1`.
+
+**Four new findings:**
+
+| Id | Leak | Measured | Severity | Reproduction |
+|---|---|---|---|---|
+| N4 | **An offer exposes every past version of the id.** `offers` names an id, not an offering tenant or a version. The offered arm checks only `id IN (offered)` and validity at the as-of time. So the recipient reads, with `--as-of`, versions that belonged to a third tenant before a move, or to an unrelated object before the id was reused. It was in every view set from the start; rounds one and two missed it. | alice reads root/c's `c-secret-db` (`engine=c-private`) and `c-reused-id`, in v, g and gv | **high**: another tenant's rows | `redteam-a/repro-N4-offer-history.sh` |
+| N5 | **The reference view's cost counts the previous owner's references.** `refs_from` is walked on `from_id` for all references up to T, including those made while the id was another tenant's. | 20,000 such references: 10.8 against 16.4 ms (v), 10.1 against 17.5 ms (gv); same 5 rows | low | `redteam-a/repro-N5-ref-prior-owner.sh` |
+| N6 | **The read copy's timing tracks the whole store.** "data as of" is the copy's start, to the nanosecond. The delay until a tenant first sees that copy is the `VACUUM INTO` time, which tracks the whole store. A write lock at the tick makes a copy fail and leaves a gap. | Lag of 58 to 68 ms when idle. After another tenant's 300k-row insert: one copy missing, then 560 to 598 ms. Shows other tenants' write volume to about 1 MB, once a second. | low to medium | `redteam-a/repro-N6-copy-lag.sh` |
+| N7 | **A revoked grant keeps reading.** Grants are resolved from the copy, while "now" is the wall clock. | Revoked grant still read for 281 to 997 ms (8 trials), plus any query in flight | by design; record as the revocation bound | `redteam-a/repro-N6-copy-lag.sh` |
+
+**What would close them:**
+- **N4:** an offer names its offering tenant and a time range, and the offered arm requires the version's tenant to be the offerer and its validity to fall in that range.
+- **N5:** bound the `refs` walk by the referrer version's own window.
+- **N6:**
+  - label and publish copies on a fixed cadence: report the tick, and publish at tick plus a constant larger than the worst copy;
+  - or use a snapshot whose cost does not depend on other tenants.
+- **N7:** resolve grants and offers from the live store, or state the window.
+
+**Verdict:** the construction is sound enough to build on for confidentiality: restricted grammar, guarded views, tenant-first clustering, worker processes, a read-only copy. The core (secret inner views, authorizer, G's grammar, the worker boundary) held through three rounds. Every row leak found (F3, N3, N4) came from one source: a view deciding visibility from something other than "this version, in a readable tenant, at T". The real build must not get these wrong:
+1. Every arm of every view, the offered and reference arms included, checks the tenant of the very version it returns, at the as-of time.
+2. Offers and grants are tenant- and time-scoped, never id-wide.
+3. No denormalized owner.
+4. Every index walk is bounded to readable tenants and the version's own window, so cost never depends on hidden rows.
+5. Tenant-clustered storage.
+6. One rejection message.
+7. Read-copy timing that does not depend on other tenants' data.
+8. A stated revocation bound.
+
 ## Red team B: availability
 
 A second red team, which did not build `qs`, tried to make one tenant (alice) exhaust or stall the control plane or another tenant's (bob's) queries despite the budget. White box: it read the source, but acted only through `qs query` or, for effects between tenants, through a harness that runs the builder's code unchanged in one process the way a control plane would (one connection per query, all tenants at once, the same 64 MB process-wide heap limit and 200 ms deadline). 57 attempts; every one, with its SQL and numbers, is in `experiments/query-security/redteam-b/attempts.md`, and each success has a script there.

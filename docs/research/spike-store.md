@@ -123,6 +123,16 @@ The migration takes `instance` from r1 to r2: adds `zone` (derived from the inst
 
 ### Layouts
 
+**Recommendation: layout A, typed tables per kind revision, behind generated views that are the logical schema.** Reasons, all measured below: on scans B is 3 to 8 times slower (the non-indexed filter takes 32 ms in A, 90 ms with JSONB and 258 ms with JSON text), the whole-kind as-of query is twice as slow, and the 150,000-object migration takes 2.2 times as long (3.0 s against 6.6 s, which matters because that transaction stalls the only apply loop). Indexing a field, or creating a kind with indexed fields, scans only that kind's table in A but all of `obj` in B (68 ms against 429 ms; 7.6 ms against 154 ms). A wrong or absent column fails at prepare time. B's files are 10 to 16% larger. B wins only where nothing is hot: adding an optional field takes 0.4 ms against 1.6 ms, it has fewer schema objects, and lists and maps come free as `json_each` views.
+
+The costs of A: every kind revision and every history partition is a table, so the schema grows with kinds times revisions times partitions, and each schema change costs warm readers about 0.14 s on their next query at this size. That cost also hits B, whose partition and view changes are schema changes too. Kind DDL runs inside the apply loop, in the same transaction as the data, which SQLite supports. Lists and maps as physical child tables multiply rows written and need their own history.
+
+**Hybrid for collections.** Store scalar fields and unions as typed columns. Store lists and maps as JSON columns, presented as child-table views through `json_each`. Make physical child tables only for collections that need an index, such as labels used as selectors.
+
+**Tenant-leading clustering** (`WITHOUT ROWID`, primary key starting with tenant) removes most of the cross-tenant timing effect the query-security red team found. It costs about a third of the write rate in A at 1 KB rows, makes moving an object between tenants 6 times slower, and makes administrator scans about 1.2 times slower. Use it on the tables that tenants query directly (declared objects) if the timing channel is in the threat model. Do not use it on the decision tables, which take machine-rate writes. Measured below.
+
+**What would change this:** B (with JSONB) becomes the better choice if kinds or their revisions churn so often that schema growth and reader schema reloads dominate, for example thousands of tenant-defined kinds with frequent revisions. It also does if write rate at large batches became the store's limit while queries stayed point lookups. A cold-cache measurement, where B's larger files hurt more, would only strengthen A.
+
 Code: `experiments/store-spike/layoutbench/` (its own Go program; no raft). Raw output, including `EXPLAIN QUERY PLAN` for every query, is in `layoutbench/results/`.
 
 **What was compared.** Single process, `modernc.org/sqlite` v1.64.0 (SQLite 3.54.1), WAL, `synchronous=NORMAL`, one writer connection and one reader connection, each with a 1 GiB page cache warmed by reading every table and index before timing (see "Page cache" above). Pod `store-layout`: 3 CPU, 6 GiB, its own 12 GiB `local-path` volume on **the same one VM and shared virtual disk** as the harness. Every number below is from that one VM, with other tracks running untimed work alongside; timed runs held the benchmark lock.
@@ -305,6 +315,7 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 - One partition boundary only (seed in `p0000`, writes in `p0001`). With many partitions, every `UNION ALL` history view grows an arm per partition in both layouts, and in A also per kind revision.
 - Unions, lists and maps were tried on one small kind for correctness, plus one scaled timing. Nested lists, maps of structs and their migrations were not tried.
 - The 0.32 to 0.38 s reader stall near the commit of the SQL-command migration, seen in every layout, was not diagnosed.
+- The clustering comparison used a smaller envelope (50,000 instances and 50,000 filler objects, 500 tenants), and one run per variant.
 - JSONB was tried; STORED generated columns as a middle path were not (they cannot be added with `ALTER TABLE`, so adding one means rebuilding a table).
 
 
@@ -314,14 +325,26 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 - **ADR 0012**, after "A translation layer sits between the logical schema and the physical one": add "Each kind revision is a physical table with typed columns, plus one history table per partition. The logical schema is a set of generated views over them, one per kind and one per kind revision for history. The translation layer resolves a kind's revision at the query's time from a `kind_revs` table, and generates partition-aware SQL: correlated as-of subqueries over a partition union are never generated. Lists and maps appear as child tables (`<kind>_<field>` with the parent's id, a position or key, and the parent's revision in history). A union appears as a tag column plus one column per variant field." The SQL surface open question in `design.md` can point to this.
 - **ADR 0002**, in "History is never migrated": add "Old kind revisions keep their own tables; a migration creates the new revision's table and drops only the old current table, in the same transaction as the rewritten objects (150,000 objects: 3.0 s apply, 251 MiB WAL, readers unblocked, on one VM)."
 - **ADR 0009**, in the consequence on SQLite's local-file behaviors: add "Every schema change (new kind, kind revision, history partition) costs each warm reader connection about 0.14 s at a 1 GB file on its next query, so kind and partition DDL is batched and kept off hot paths."
+- **ADR 0012** (or wherever query isolation is decided, with the query-security spike): "Tables that tenants query are clustered by tenant (`WITHOUT ROWID`, primary key starting with the tenant), so one tenant's query time does not depend on other tenants' rows in that table. Decision tables are not clustered, because clustering costs about a third of their write rate." This applies only if timing side channels between tenants are in scope.
 
 
 ## How to rerun
+
+Everything is in `experiments/store-spike/`. Scripts read the kube context, namespace and node from `experiments/local.env` (not committed).
+
+1. `scripts/deploy.sh` creates the Service and StatefulSet (`k8s/store.yaml`, node substituted from the environment).
+2. Build and copy: `cd storespike && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o storespike .`, then `kubectl cp storespike store-N:/data/bin/storespike` and `kubectl cp scripts/start-member.sh store-N:/data/bin/` for N = 0, 1, 2. The cgo variant is built in a pod: `CGO_ENABLED=1 go build -tags mattn -o /data/bin/storespike-cgo .`.
+3. Seed in every pod (deterministic, 14 s for 5k): `/data/bin/storespike seed --seedsize 5k --out /data/seed/5k.db` and `--seedsize homelab --out /data/seed/homelab.db`.
+4. **Key result:** `scripts/rerun.sh` takes the benchmark lock, runs three members at 2,000 decisions/s for 5 minutes on the 5k envelope and prints per-member p50/p99/max and digests.
+5. Any run: `scripts/run.sh RUN MEMBERS SIZE member-flags...` (examples in `scripts/block-*.txt`); `RAFTBASE=/shm` puts the raft log on the pod's memory-backed `emptyDir`; `BIN=/data/bin/storespike-cgo` selects the cgo driver. Per-second CSVs and per-member summaries land in `results/`; `scripts/phases.py results/RUN-m*.csv` gives the window table, `scripts/summarize.py` the summaries.
+6. Diagnosis of the p99 (for an independent check): the CSV columns `fsync_ms_p99` (raft-log fsync, per second), `apply_tx_ms_max`, `commit_ms_max`, `bg_ckpt_ms` (background checkpoint duration), and `dev_w_ios`, `dev_w_kb`, `dev_busy_ms`, `dev_wait_w_ms` (from `/proc/diskstats` for the device behind `/data`, so they include every pod's I/O on that disk) against `own_w_kb` (this process's writes). Each summary has `raftlog_fsync` (whole-run fsync distribution). CPU profiles: `curl localhost:8080/debug/pprof/profile` inside a pod during a run.
 
 **Layouts** (from `experiments/store-spike/layoutbench/`, with `experiments/local.env` present): `./deploy.sh` creates the `store-layout` pod and volume and copies the binary in; `./seed.sh` seeds A, B and BJ at both sizes (untimed, about 2 minutes); `./run.sh B 5k` runs one full comparison case (writes, reads, DDL, the migration, as-of across it) under the benchmark lock and copies its output to `results/B-5k-rows.txt`; `./batch.sh "A 5k" "B 5k"` runs several cases in one lock hold. `go run . shapes -db /tmp/shapes` prints the unions, lists and maps example on any machine.
 
 
 ## Objects left in the namespace
+
+All labeled `track=store`: Service `store` (headless), StatefulSet `store` (3 pods, `golang:1.26-bookworm` running `sleep infinity`, each with a 1 GiB memory-backed `emptyDir` at `/shm`), and PersistentVolumeClaims `data-store-0`, `data-store-1`, `data-store-2` (`local-path`, 12 GiB requested). The volumes hold seed files, the last run's database and logs. The ConfigMap `bench-lock` is not ours to leave; it is deleted after each hold.
 
 - Pod `store-layout` and PersistentVolumeClaim `store-layout` (12 GiB, `local-path`), both labelled `track=store` (the layout comparison). The volume holds seeded databases in `/data/seed` and results in `/data/results`.
 

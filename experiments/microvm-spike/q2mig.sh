@@ -50,4 +50,4 @@ echo "RESULT,$tag,mem=$mem,fill=$fill,dirty=$dirty,shape=$shape,dt=$dt,total_s=$
 tc qdisc del dev vhB root 2>/dev/null; rm -f $O/plog.*
 # clean shutdown on the destination
 agent 'pkill memload; su postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /pg/data stop -m fast" >/dev/null; sync; umount /pg' >/dev/null 2>&1
-$B/ch-remote --api-socket /tmp/B.sock shutdown-vmm >/dev/null 2>&1; pkill -f "^/work/bin/cloud-hypervisor"; sleep 0.5
+timeout 5 $B/ch-remote --api-socket /tmp/B.sock shutdown-vmm >/dev/null 2>&1; pkill -9 -f "^/work/[b]in/(cloud-hypervisor|ch-remote)"; sleep 0.5

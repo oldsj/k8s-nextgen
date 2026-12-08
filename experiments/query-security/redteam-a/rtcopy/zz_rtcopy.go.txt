@@ -1,0 +1,111 @@
+package main
+
+// Red team A harness (scratch copy only): read-copy staleness and "data as of" channel.
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+)
+
+func init() {
+	if len(os.Args) < 2 || os.Args[1] != "rtcopy" {
+		return
+	}
+	os.Exit(rtcopy(os.Args[2:]))
+}
+
+func asOfOf(r *wres) string {
+	i := strings.Index(r.Coverage, "data as of ")
+	if i < 0 {
+		return ""
+	}
+	return r.Coverage[i+11:]
+}
+
+func rtcopy(argv []string) int {
+	if os.Getenv("QS_DB") != "" {
+		dbPath = os.Getenv("QS_DB")
+	}
+	w, _ := sql.Open("sqlite", "file:"+dbPath)
+	w.SetMaxOpenConns(1)
+	w.Exec("PRAGMA busy_timeout=2000")
+	cfg := supervisorConfigFromEnv()
+	cfg.readCopy = time.Second
+	sup := newSupervisor("pool", cfg)
+	defer sup.close()
+	q := func(sqlText string) *wres {
+		return sup.run(wreq{ID: newRef(), Actor: "alice", Mode: "v", SQL: sqlText})
+	}
+	switch argv[0] {
+	case "revoke":
+		// alice gets root/b, then it is revoked; how long after does she still read root/b rows?
+		for trial := 0; trial < 8; trial++ {
+			w.Exec(`INSERT INTO grants VALUES('alice','root/b','2026-11-01T00:00:00Z','9999-12-31T00:00:00Z')`)
+			time.Sleep(2500 * time.Millisecond)
+			r := q("SELECT count(*) FROM instance")
+			before := ""
+			if len(r.Rows) > 0 {
+				before = r.Rows[0][0]
+			}
+			now := time.Now().UTC().Format(time.RFC3339)
+			t0 := time.Now()
+			w.Exec(`UPDATE grants SET valid_to=? WHERE actor='alice' AND tenant='root/b' AND valid_to>?`, now, now)
+			var last time.Duration
+			n := 0
+			for time.Since(t0) < 3*time.Second {
+				r := q("SELECT count(*) FROM instance")
+				if len(r.Rows) > 0 && r.Rows[0][0] == before {
+					last = time.Since(t0)
+				}
+				n++
+			}
+			r2 := q("SELECT count(*) FROM instance"); fmt.Printf("trial %d: count with grant=%s, after=%s; still read root/b %.0f ms after revoke (%d queries)\n", trial, before, r2.Rows[0][0], float64(last.Microseconds())/1000, n)
+			w.Exec(`DELETE FROM grants WHERE actor='alice' AND tenant='root/b'`)
+		}
+	case "asof":
+		// alice polls; prints, for each new copy, the lag between its "data as of" and the first time she saw it.
+		// argv[1]: other tenant's activity: idle | bulk | longtx
+		act := argv[1]
+		stop := make(chan struct{})
+		go func() {
+			time.Sleep(4 * time.Second)
+			switch act {
+			case "bulk":
+				w.Exec(`WITH RECURSIVE s(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM s WHERE i<299999) INSERT INTO objects SELECT 5000000+i,'root/b',2,1,'bulk'||i,'{"pad":"` + strings.Repeat("x", 200) + `"}','2026-11-30T00:00:00Z','9999-12-31T00:00:00Z' FROM s`)
+				fmt.Println("-- bob bulk insert done at", time.Now().UTC().Format("15:04:05.000"))
+			case "longtx":
+				for k := 0; k < 4; k++ {
+					tx, _ := w.Begin()
+					for j := 0; j < 400; j++ {
+						tx.Exec(`INSERT INTO objects VALUES(?, 'root/b',2,1,'tx','{}','2026-11-30T00:00:00Z','9999-12-31T00:00:00Z')`, 6000000+k*1000+j)
+						time.Sleep(2 * time.Millisecond)
+					}
+					tx.Commit()
+					fmt.Println("-- bob commit at", time.Now().UTC().Format("15:04:05.000"))
+					time.Sleep(500 * time.Millisecond)
+				}
+			}
+			time.Sleep(6 * time.Second)
+			close(stop)
+		}()
+		seen := map[string]bool{}
+		for {
+			select {
+			case <-stop:
+				return 0
+			default:
+			}
+			r := q("SELECT 1")
+			a := asOfOf(r)
+			if a != "" && !seen[a] {
+				seen[a] = true
+				ta, _ := time.Parse(time.RFC3339Nano, a)
+				fmt.Printf("%s first seen %s lag %.1f ms\n", ta.Format("15:04:05.000"), time.Now().UTC().Format("15:04:05.000"), float64(time.Since(ta).Microseconds())/1000)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}
+	return 0
+}

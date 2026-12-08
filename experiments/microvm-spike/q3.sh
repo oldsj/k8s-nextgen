@@ -24,7 +24,10 @@ guest)
   cp --reflink=always $I/$n-root.gold $I/$n-root.ext4; cp --reflink=always $I/$n-data.gold $I/$n-data.ext4
   t0=$(now); if [ $hv = ch ]; then ch_start hA A 2048M 2; else fc_start hA F 2048 2; fi; wait_pg $t0 >/dev/null
   agent 'cat /sys/block/vdb/queue/write_cache' | sed "s/^/$hv vdb write_cache: /"
-  pb() { if [ $where = in ]; then agentlong "su postgres -c '/usr/lib/postgresql/17/bin/pgbench -h 127.0.0.1 -n $* 2>&1'"; else pgbench -h 10.78.0.2 -n "$@" 2>&1; fi; }
+  # inside: the agent drops long-running output, so run pgbench detached into a file and poll for its summary
+  pb() { if [ $where = in ]; then agent "rm -f /tmp/pgb.out; nohup su postgres -c '/usr/lib/postgresql/17/bin/pgbench -h 127.0.0.1 -n $*' > /tmp/pgb.out 2>&1 &" >/dev/null
+           sleep $T; for i in $(seq 120); do agent "cat /tmp/pgb.out" > /tmp/pgb.host 2>/dev/null; grep -q '^tps' /tmp/pgb.host && break; sleep 1; done; cat /tmp/pgb.host
+         else pgbench -h 10.78.0.2 -n "$@" 2>&1; fi; }
   for r in $(seq $R); do echo "$hv-$where rw $r $(pb -c 4 -j 2 -T $T | summ)"; done
   [ "${RWONLY:-0}" = 1 ] || for r in $(seq $R); do echo "$hv-$where ro $r $(pb -S -c 4 -j 2 -T $T | summ)"; done
   pgstop; if [ $hv = ch ]; then ch_stop A; else fc_stop F; fi ;;
@@ -33,6 +36,7 @@ touch)
   for hv in ch fc; do n=$([ $hv = ch ] && echo A || echo F)
     cp --reflink=always $I/$n-root.gold $I/$n-root.ext4; cp --reflink=always $I/$n-data.gold $I/$n-data.ext4
     t0=$(now); if [ $hv = ch ]; then ch_start hA A 2048M 2; else fc_start hA F 2048 2; fi; wait_pg $t0 >/dev/null
-    for r in 1 2 3; do echo "$hv touch $r $(agentlong 'memload -mode=touch -mib=1024 -s=10')"; done
+    for r in 1 2 3; do agent "nohup memload -mode=touch -mib=1024 -s=10 > /tmp/touch.out 2>&1 &" >/dev/null; sleep 11
+      for i in $(seq 60); do agent "cat /tmp/touch.out" > /tmp/touch.host 2>/dev/null; grep -q reads /tmp/touch.host && break; sleep 1; done; echo "$hv touch $r $(cat /tmp/touch.host)"; done
     pgstop; if [ $hv = ch ]; then ch_stop A; else fc_stop F; fi; done ;;
 esac

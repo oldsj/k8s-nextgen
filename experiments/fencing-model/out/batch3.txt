@@ -24,3 +24,16 @@ Semantic processing of module _TLCTrace
 Semantic processing of module Fencing
 Progress(10) at 2026-12-08 01:34:51: 488,187 states generated (488,187 s/min), 105,239 distinct states found (105,239 ds/min), 61,900 states left on queue.
 Error: Invariant NoBadPromotion is violated.
+exit=0 restore-fix
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(10) at 2026-12-08 01:36:04: 345,669 states generated (345,669 s/min), 80,649 distinct states found (80,649 ds/min), 45,360 states left on queue.
+Progress(15) at 2026-12-08 01:37:04: 10,386,434 states generated (10,040,765 s/min), 2,069,809 distinct states found (1,989,160 ds/min), 830,810 states left on queue.

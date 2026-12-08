@@ -55,8 +55,10 @@ Invariants: **A** is `OneWriterPerEpoch` (two acknowledged writes with the same 
 | `degraded-nowit` | No witness; degraded allowed; one pending proposal; no ForceLoss; a restarted copy waits for a grant (an old grant may be redelivered). Bounds 3/2/3/1 | A, B | **Holds** | 1,000,584 | 22 | 37 s | none |
 | `restart-resume` | As `degraded-nowit`, but a restarted copy resumes as holder from its durable configuration, which may be one it accepted in a vote that has not committed | A, B | **Holds** | 950,856 | 21 | 37 s | none |
 | `restart-resume-wit` | As `restart-resume`, with a witness. Bounds 3/2/1/1, named patterns only | A, B | **Holds** | 5,970,112 | 21 | 3 min 30 s | none |
-| `restart-resume-pending` | As `restart-resume`, without the G6 fix (the control plane may propose again while a proposal is pending) | A, B | **Violated** (`NoBadPromotion`) | (stopped at the error) | 11 | 13 s | `out/restart-resume-pending.trace.txt` |
+| `restart-resume-pending` | As `restart-resume`, without the G6 fix (the control plane may propose again while a proposal is pending) | A, B | **Violated** (`NoBadPromotion`) | 405,690 (stopped at the error) | 11 | 13 s | `out/restart-resume-pending.trace.txt` |
 | `restore-asis` | `degraded-nowit` plus: the store may be backed up at any moment and restored once from that backup | A, B | **Violated** (`NoBadPromotion`; the same trace has two writers at epoch 2) | 533,130 (stopped at the error) | 12 | under 1 min | `out/restore-asis.trace.txt` |
+| `restore-fix` at bounds 3/2/3/1 | As `restore-asis`, with the fix: after a restore the control plane neither proposes nor votes until it has read both copies' epochs and configurations | A, B | **Not finished**: no violation in 13.0 million states, to depth 20, when the box ran out | 13,001,839 (partial) | 20 (partial) | 10 min | none |
+| `restore-fix`, reduced | As above, 2 network changes | A, B | **Holds** | 11,605,920 | 25 | 7 min 25 s | none |
 
 
 ## 5. The rejected design

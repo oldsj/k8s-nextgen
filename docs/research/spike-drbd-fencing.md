@@ -2,8 +2,6 @@
 
 Written on 2026-12-08 during the overnight spikes. This note tests the fencing rules of [ADR 0019](../adr/0019-portable-volumes-fencing-and-replication.md) on DRBD 9 under network partitions, with writes in flight. Terms follow [CONTEXT.md](../../CONTEXT.md). P is the primary copy (VM 1), R the replica (VM 2), W a diskless witness (VM 3) and C a stand-in controller (a Python script on the laptop). The code is in [experiments/drbd-fencing/](../../experiments/drbd-fencing/); the plan is [PLAN.md](../../experiments/drbd-fencing/PLAN.md).
 
-Status: in progress. Findings are added as each run finishes.
-
 ## 1. Questions
 
 1. How does the epoch rule map onto DRBD 9 (quorum, `on-no-quorum`, fencing handlers, promotion rules, the diskless tiebreaker)? What does DRBD give, what must the control logic add, and is anything impossible?
@@ -199,9 +197,20 @@ The question: a live move of a microVM may need the source and destination both 
 
 What makes the window safe here is the control logic, not quorum: adding `fencing resource-and-stonith` with C as the handler (D-c) froze both primaries on the cut and C let exactly one continue. DRBD's guide advises quorum *or* fencing, not both; D-c used both on one resource and behaved correctly in one run, which is not enough to rely on. Unverified: whether a move can avoid the window (destination opens read-only until the source is demoted), which Cloud Hypervisor's migration protocol would decide; and what happens when the partition also cuts C from the destination (then both stay frozen, which is safe but stops the VM).
 
+### 3.7 Randomised cut timing (W-r ×12, N-r ×8)
+
+`race.sh` repeats case (a) with the timing randomised: P is cut from R at a random point 2 to 3 s into the write loop, then, after a random stagger of 0 to 6 s, from W (in W) and from C. C proposes R 10 s after the first cut and the cut heals 8 s later. Summary lines are in `runs/race-summary.txt`.
+
+| Config | Runs | R promoted | R refused | Two writers | Acknowledged writes lost | Copies identical after heal |
+|---|---|---|---|---|---|---|
+| W | 12 | 8 (stagger 0.7 to 3.5 s) | 4 (stagger 4.5 to 5.7 s): `(-2) Need access to UpToDate data` | 0 | 0 | 12 of 12, `drbdadm verify` 0 out of sync |
+| N | 8 | 8 (stagger 0.6 to 5.4 s) | 0 | 0 | 0 | 8 of 8 |
+
+The split in W is the interesting part. When P still reached W for more than about 4 s after losing R, P+W kept quorum, P advanced on its own and R became outdated; R then could not be promoted, and P froze only when W was cut too. The volume then waits for P, which is the epoch rule working (R really was missing acknowledged writes), but it means the outcome of an unclean cut depends on its order. In every run P acknowledged 2 to 4 writes after the first cut, all of which are on R, so they were replicated before the cut took effect. Twenty randomised runs are still far short of the research note's 1,000.
+
 ## 4. What could not be verified
 
-- **Races.** One to six runs per case, with the cut at a fixed point in the write loop. That shows each mechanism works; it does not show the absence of a race. The research note's bar (1,000 runs, randomised cut timing, cuts landing mid-write and mid-state-change) was not attempted. The window that matters most, between a cut and the old primary's freeze (2 to 5 s here), was crossed by a write in flight in every W-a and N-a run and never produced an acknowledged write the replica lacked, but six and five samples are not a proof.
+- **Races.** One to six runs per case with the cut at a fixed point, plus 20 runs of case (a) with randomised timing (§3.7). That shows each mechanism works; it does not show the absence of a race. The research note's bar (1,000 runs, cuts landing mid-write and mid-state-change) was not reached. The window that matters most, between a cut and the old primary's freeze (2 to 5 s here), was crossed by a write in flight in every W-a and N-a run and never produced an acknowledged write the replica lacked, but six and five samples are not a proof.
 - **Real networks and failures.** Cuts are iptables DROP rules inside the guests on one laptop's virtual switch: no real NICs, no asymmetric or flapping links, no packet loss short of a full cut, no power loss, no disk failure, no kernel crash. Lima's own SSH to each VM was never cut, so the harness could always act on every node; a real controller could not.
 - **Timeouts.** DRBD's timeouts were shortened (§2); defaults were not run. Detection times scale with them.
 - **Three copies, the move to a third node, wake from zero, a restore of the store.** Not run.
@@ -232,7 +241,7 @@ ADR 0019's bet holds on DRBD 9.3: both configurations, as designed, kept one wri
 
 ## 6. How to rerun
 
-On a Mac with Lima 2.x: `experiments/drbd-fencing/rerun.sh`. It creates or checks the three VMs and installs DRBD (`setup.sh`), starts C (`ctl.py serve`), then runs W-b, W-c and N-d through `batch.sh`, printing one `verify` line per run (pass: `lost_acked_per_copy` all 0, `two_writers` false, `copies_identical` true). `RERUN_DUAL=1` adds the unsafe dual-primary case D-a. Every other case is `./batch.sh <name>` (`scen.sh`), `./neg.sh <name>` (negatives and dual-primary, with their config changes and recoveries) or `./scen3.sh <name>` (W-g, W-h, D-c). `timing.py` rebuilds the timing table from `runs/`. Machine-specific state stays in `~/.cache/nextgen-drbd-spike/`.
+On a Mac with Lima 2.x: `experiments/drbd-fencing/rerun.sh`. It creates or checks the three VMs and installs DRBD (`setup.sh`), starts C (`ctl.py serve`), then runs W-b, W-c and N-d through `batch.sh`, printing one `verify` line per run (pass: `lost_acked_per_copy` all 0, `two_writers` false, `copies_identical` true). `RERUN_DUAL=1` adds the unsafe dual-primary case D-a. Every other case is `./batch.sh <name>` (`scen.sh`), `./neg.sh <name>` (negatives and dual-primary, with their config changes and recoveries) or `./scen3.sh <name>` (W-g, W-h, D-c). `./race.sh N rw|rn` repeats the randomised case (§3.7); `QMR=2 ./mkconf.sh` then `./scen3.sh W-q` reruns the `quorum-minimum-redundancy` check. `timing.py` rebuilds the timing table from `runs/`. Machine-specific state stays in `~/.cache/nextgen-drbd-spike/`.
 
 ## 7. Left behind
 

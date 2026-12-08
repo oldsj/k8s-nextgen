@@ -1,0 +1,1 @@
+{"changes": [{"op": "put", "kind": "workload", "name": "crashready", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", "mkdir -p /www && echo ok > /www/index.html && httpd -f -p 8080 -h /www & echo up; sleep 4; echo dying; exit 1"], "port": 8080}}]}

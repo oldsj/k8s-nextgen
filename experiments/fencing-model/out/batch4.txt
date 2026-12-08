@@ -1,0 +1,13 @@
+exit=12 witany
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(7) at 2026-12-08 01:44:40: 942,421 states generated (942,421 s/min), 47,496 distinct states found (47,496 ds/min), 30,247 states left on queue.
+Progress(11) at 2026-12-08 01:45:40: 16,661,251 states generated (15,718,830 s/min), 678,618 distinct states found (631,122 ds/min), 308,274 states left on queue.

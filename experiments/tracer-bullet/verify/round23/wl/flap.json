@@ -1,0 +1,1 @@
+{"changes": [{"op": "put", "kind": "workload", "name": "flap", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", "mkdir -p /www && echo ok > /www/index.html && while true; do httpd -f -p 8080 -h /www & P=$!; echo up; sleep 4; kill $P; echo down; sleep 4; done"], "port": 8080, "ready_within_s": 3}}]}

@@ -1,0 +1,71 @@
+diff --color -ru tracer-bullet-r23/internal/api/api.go tracer-bullet-r23-hook/internal/api/api.go
+--- tracer-bullet-r23/internal/api/api.go	2026-12-08 01:15:27
++++ tracer-bullet-r23-hook/internal/api/api.go	2026-12-08 01:18:38
+@@ -8,6 +8,8 @@
+ 	"fmt"
+ 	"log"
+ 	"net/http"
++	"os"
++	"syscall"
+ 	"strconv"
+ 	"strings"
+ 	"time"
+@@ -23,6 +25,15 @@
+ 	St *controllers.State
+ }
+ 
++// verify: TB_CRASH=<point> makes the server SIGKILL itself at that point of an apply.
++func crashAt(point string) {
++	if os.Getenv("TB_CRASH") == point {
++		log.Printf("verify: SIGKILL at %s", point)
++		syscall.Kill(os.Getpid(), syscall.SIGKILL)
++		time.Sleep(time.Hour)
++	}
++}
++
+ func writeJSON(w http.ResponseWriter, code int, v any) {
+ 	w.Header().Set("Content-Type", "application/json")
+ 	w.WriteHeader(code)
+@@ -151,14 +162,17 @@
+ 	rows := append(append([]store.Row{}, p.Rows...), a.St.OutcomeRows(csID, p.Rows)...)
+ 	e := store.Entry{Type: "changeset", Tenant: tenant, Actor: actor, RequestID: req.RequestID, ContentHash: hash,
+ 		ChangesetID: csID, Cause: "apply", Rows: rows, Refs: p.RefRows, ClearRefs: p.ClearRefs, Result: resJSON}
++	crashAt("before-commit")
+ 	// Not the request's context: a client that hangs up must not abandon a proposal.
+ 	idx, err := a.S.Propose(context.Background(), e)
++	crashAt("after-commit")
+ 	if err != nil {
+ 		errJSON(w, 500, err)
+ 		return
+ 	}
+ 	res.LogIndex = idx
+ 	a.St.WakeScheduler()
++	crashAt("before-reply")
+ 	writeJSON(w, 200, res)
+ }
+ 
+diff --color -ru tracer-bullet-r23/internal/store/store.go tracer-bullet-r23-hook/internal/store/store.go
+--- tracer-bullet-r23/internal/store/store.go	2026-12-08 01:15:27
++++ tracer-bullet-r23-hook/internal/store/store.go	2026-12-08 01:18:38
+@@ -10,6 +10,7 @@
+ 	"io"
+ 	"log"
+ 	"os"
++	"syscall"
+ 	"path/filepath"
+ 	"sync"
+ 	"time"
+@@ -338,7 +339,12 @@
+ }
+ 
+ func applyEntry(tx *sql.Tx, idx uint64, ent *Entry) error {
+-	for _, r := range ent.Rows {
++	for i, r := range ent.Rows {
++		if i == 2 && r.Kind != "kind" && len(ent.Rows) > 3 && ent.Rows[0].Kind == "kind" && os.Getenv("TB_CRASH") == "mid-apply" {
++			log.Printf("verify: SIGKILL in the middle of applying entry %d (%d rows written)", idx, i)
++			syscall.Kill(os.Getpid(), syscall.SIGKILL)
++			time.Sleep(time.Hour)
++		}
+ 		fields := string(r.Fields)
+ 		if fields == "" {
+ 			fields = "{}"

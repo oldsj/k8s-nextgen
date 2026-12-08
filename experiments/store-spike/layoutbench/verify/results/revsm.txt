@@ -1,0 +1,7 @@
+# vb revsm -db /data/v/kinds/revs -out /data/v/res/revsm.txt at 2026-12-08T10:38:48Z
+revsm layout=A kinds=500 revisions=20 history of one object across all revisions (20 arms): prepare n=50 p50=0.471ms p99=1.746ms max=1.746ms | run (empty tables) n=50 p50=0.036ms p99=10.274ms max=10.274ms | plan lines=157
+revsm layout=A kinds=500 revisions=20 whole kind as of R across all revisions (20 arms): prepare n=50 p50=0.586ms p99=0.723ms max=0.723ms | run (empty tables) n=50 p50=0.054ms p99=0.094ms max=0.094ms | plan lines=201
+revsm layout=A open+first query n=5 p50=946.038ms p99=996.380ms max=996.380ms
+revsm layout=B kinds=500 revisions=20 history of one object across all revisions (20 arms): prepare n=50 p50=0.528ms p99=1.074ms max=1.074ms | run (empty tables) n=50 p50=0.037ms p99=9.415ms max=9.415ms | plan lines=157
+revsm layout=B kinds=500 revisions=20 whole kind as of R across all revisions (20 arms): prepare n=50 p50=0.697ms p99=1.145ms max=1.145ms | run (empty tables) n=50 p50=0.056ms p99=0.111ms max=0.111ms | plan lines=201
+revsm layout=B open+first query n=5 p50=261.176ms p99=269.235ms max=269.235ms

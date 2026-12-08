@@ -1,0 +1,18 @@
+# vb ddltx -db /data/v/ddlA.db -iters 5 -inst 150000 -out /data/v/res/ddltx.txt at 2026-12-08T10:38:22Z
+ddltx warm writer 2.779s reader 3.128s
+ddltx writer 2000-row tx: plain n=5 p50=205.428ms p99=331.922ms max=331.922ms
+ddltx writer 2000-row tx: create kind (table, 3 indexes, 2 history tables, 2 views) + 2,000 rows n=5 p50=209.154ms p99=327.998ms max=327.998ms
+ddltx writer 2000-row tx: next plain tx after create n=5 p50=194.393ms p99=316.510ms max=316.510ms
+ddltx writer 2000-row tx: ALTER TABLE k_workload_r1 ADD COLUMN + 2,000 rows n=5 p50=203.213ms p99=282.950ms max=282.950ms
+ddltx writer 2000-row tx: next plain tx after alter n=5 p50=200.252ms p99=279.864ms max=279.864ms
+ddltx writer 2000-row tx: ALTER TABLE k_instance_r1 ADD COLUMN (the table being written) + 2,000 rows n=5 p50=195.849ms p99=273.196ms max=273.196ms
+ddltx writer 2000-row tx: next plain tx after alter of the written table n=5 p50=189.342ms p99=259.506ms max=259.506ms
+ddltx reader during plain tx n=495 p50=0.075ms p99=0.687ms max=1.067ms | first query after its commit n=5 p50=0.067ms p99=0.069ms max=0.069ms
+ddltx reader during create tx n=492 p50=0.076ms p99=1.293ms max=1.674ms | first query after its commit n=5 p50=0.070ms p99=0.086ms max=0.086ms
+ddltx reader during after-create tx n=472 p50=0.075ms p99=0.539ms max=1.524ms | first query after its commit n=5 p50=0.069ms p99=0.092ms max=0.092ms
+ddltx reader during alter tx n=451 p50=0.073ms p99=1.351ms max=1.875ms | first query after its commit n=5 p50=0.062ms p99=0.083ms max=0.083ms
+ddltx reader during after-alter tx n=450 p50=0.077ms p99=0.547ms max=4.644ms | first query after its commit n=5 p50=0.067ms p99=0.071ms max=0.071ms
+ddltx reader during alter-inst tx n=441 p50=0.075ms p99=1.354ms max=1.919ms | first query after its commit n=5 p50=0.072ms p99=0.075ms max=0.075ms
+ddltx reader during after-alter-inst tx n=430 p50=0.076ms p99=0.685ms max=2.521ms | first query after its commit n=5 p50=0.063ms p99=0.128ms max=0.128ms
+ddltx prepared reader statement after ALTER of its table: err=<nil>, 1.113 ms, columns=11 (view selects fixed columns, so 11 expected)
+ddltx prepared SELECT * on the table itself across an ALTER: columns before=17 after=18 err=<nil>

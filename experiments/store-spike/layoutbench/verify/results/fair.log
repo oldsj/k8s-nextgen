@@ -1,0 +1,22 @@
+# vb fair -a /data/seed/A-5k.db -b /data/v/Bf.db -bj /data/v/BJf.db -runs 30 -out /data/v/res/fair.txt at 2026-12-08T10:37:32Z
+fair layout=A warm=2.709s
+fair layout=A q="nonindexed (view)" n=30 p50=28.338ms p99=30.666ms max=30.666ms plan=["SCAN k_instance_r1"]
+fair layout=A q="scan reading every row: max(rev)" n=30 p50=25.215ms p99=25.647ms max=25.647ms plan=["SEARCH k_instance_r1"]
+fair layout=A q="scan reading reason: count(reason)" n=30 p50=25.929ms p99=29.932ms max=29.932ms plan=["SCAN k_instance_r1"]
+fair layout=A q="tenant_list (view)" n=200 p50=0.392ms p99=0.560ms max=0.797ms plan=["SEARCH k_instance_r1 USING INDEX k_instance_r1_tenant (tenant=?)"]
+fair layout=B warm=5.128s
+fair layout=B q="nonindexed (view)" n=30 p50=250.783ms p99=259.418ms max=259.418ms plan=["SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=B q="scan only: count(*) via the (kind,kind_rev,id) key" n=30 p50=6.858ms p99=11.679ms max=11.679ms plan=["SEARCH obj USING COVERING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=B q="scan reading every row: max(rev)" n=30 p50=39.720ms p99=43.525ms max=43.525ms plan=["SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=B q="scan + json_extract(reason) per row" n=30 p50=247.259ms p99=259.469ms max=259.469ms plan=["SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=B q="nonindexed via VIRTUAL generated column" n=30 p50=251.169ms p99=283.712ms max=283.712ms plan=["SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=B q="nonindexed via STORED generated column (rebuilt table)" n=30 p50=43.585ms p99=46.144ms max=46.144ms plan=["SEARCH obj_s USING INDEX sqlite_autoindex_obj_s_1 (kind=? AND kind_rev=?)"]
+fair layout=B q="tenant_list (view)" n=200 p50=0.971ms p99=1.271ms max=1.624ms plan=["SEARCH obj USING INDEX obj_kind_tenant (kind=? AND tenant=?)"]
+fair layout=B q="tenant_list, rows only: max(rev)" n=200 p50=0.308ms p99=0.374ms max=0.383ms plan=["SEARCH obj USING INDEX obj_kind_tenant (kind=? AND tenant=?)"]
+fair layout=B q="tenant_list via STORED generated columns" n=200 p50=0.417ms p99=0.770ms max=0.945ms plan=["SEARCH obj_s USING INDEX obj_s_kind_tenant (kind=? AND tenant=?)"]
+fair layout=BJ warm=3.508s
+fair layout=BJ q="nonindexed (view)" n=30 p50=87.814ms p99=94.022ms max=94.022ms plan=["SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=BJ q="scan only: count(*) via the (kind,kind_rev,id) key" n=30 p50=6.665ms p99=7.052ms max=7.052ms plan=["SEARCH obj USING COVERING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=BJ q="scan reading every row: max(rev)" n=30 p50=37.480ms p99=38.515ms max=38.515ms plan=["SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=BJ q="nonindexed via VIRTUAL generated column" n=30 p50=88.292ms p99=92.411ms max=92.411ms plan=["SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)"]
+fair layout=BJ q="tenant_list (view)" n=200 p50=0.610ms p99=0.917ms max=1.228ms plan=["SEARCH obj USING INDEX obj_kind_tenant (kind=? AND tenant=?)"]

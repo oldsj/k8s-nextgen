@@ -222,10 +222,45 @@ Settings from `experiments/sandbox-postgres/PLAN.md`: `shared_buffers=512MB`, `m
 |---|---|---|---|---|---|---|---|
 | runc, this pod | 29,196 (29,065 to 29,270) | 836 (652 to 1,548) | 0.137 | 4.79 | 100% | 100% | 3 + 3 |
 | CH v55 guest (hold q3g, 04:40 to 04:45) | 35,838 (35,814 to 35,862) | 527 (410 to 643) | 0.112 | 6.2 to 9.7 | 123% | 63% | 2 + 2 |
+| FC v1.18 guest, `Writeback` (hold H1, 05:30 to 05:35) | 33,457 (33,443 to 33,470) | 526 (412 to 639) | 0.120 | 6.3 to 9.7 | 115% | 63% | 2 + 2 |
 
-The FC guest run was skipped in hold q3g when the CH guest used the hold's time; it is queued for the 05:30 window. The guests got 2 runs per mode, as the sandbox-postgres track's kata rows did, to fit a 10-minute hold.
+The FC guest run was skipped in hold q3g when the CH guest used the hold's time and ran in the next window (hold H1). The guests got 2 runs per mode, as the sandbox-postgres track's kata rows did, to fit a 10-minute hold.
 
 Read-write is bound by `fsync` on the node's shared virtual disk and drifted from 1,548 to 652 over three runs, as the sandbox-postgres track also saw; treat read-write ratios as rough.
+
+What it says:
+
+- **Read-only, in memory: no measurable cost from nested virtualization.** Both guests did more than runc (CH 123%, FC 115%). Read-only pgbench over loopback on a database that fits in `shared_buffers` causes almost no exits to the hypervisor; with nested paging the guest runs at native speed, and the guest's small kernel and loopback are a little cheaper than the pod's. The rows are like-for-like on CPU (2 CPUs or 2 vCPUs for client and server together) and on the network path (loopback in all three).
+- **Read-write, commit-bound: the guests did 63% of runc**, with each commit 6 to 10 ms against runc's 2.6 to 6.1 ms. Every commit's flush leaves the guest (virtio-blk), goes through the nested hypervisor to the VMM and becomes an `fsync` on the image file. runc's own read-write drifted from 1,548 to 652 TPS within the hold, so the ratio is rough: somewhere between 40% and 100%.
+- **FC and CH are the same on read-write and within 7% on read-only.** FC's warm-up run was slower (17,954 against 30,058 TPS): it reads the cold database in more slowly, the same pattern as the Q4 aside.
+
+Beside the sandbox-postgres track's rows (same Postgres settings, same node, same night, `docs/research/spike-sandbox-postgres.md`; its runc and gVisor clients crossed a veth, its kata client used the guest's loopback like these guests):
+
+| Row | RO TPS | RW TPS | Where |
+|---|---|---|---|
+| runc, client over veth | 22,100 | 636 | sandbox-postgres a |
+| runsc systrap, netstack | 9,811 (44%) | 599 (94%) | sandbox-postgres b |
+| runsc KVM (nested), netstack | 12,910 (58%) | 623 (98%) | sandbox-postgres d |
+| kata (Cloud Hypervisor, nested), virtiofs | 31,309 | 840 | sandbox-postgres e |
+| kata, ext4 on an in-guest loop device | 31,545 | 383 | sandbox-postgres f |
+| runc, client over loopback | 29,196 | 836 | this note |
+| CH guest, virtio-blk | 35,838 | 527 | this note |
+| FC guest, virtio-blk `Writeback` | 33,457 | 526 | this note |
+
+So a microVM under nested virtualization keeps Postgres's read-only speed (kata's microVM did the same) and pays on commits, while gVisor loses about half of read-only and keeps commits. Read-write on this shared disk is too noisy to rank anything finer than that.
+
+### Q2, repeated with real fill and dirtying (timed, under the lock)
+
+Same script and settings, now with `memload` running in the guest (checked by the guest's `free -m` saved with each run).
+
+| Run | Guest / filled | Dirty MiB/s | Link | Total, s | Client gap, ms | CH downtime, ms | Left at cutover | CH's own estimate, ms | Pass bw, MiB/s | Checks |
+|---|---|---|---|---|---|---|---|---|---|---|
+| f2g-1 (H1) | 2 GiB / 1.4 | 0 | unshaped | 0.98 | 21 | 19 | 21 MiB | 8 | 2,923 | clean |
+| f3g (H1) | 3 GiB / 2.1 | 0 | unshaped | 1.31 | 22 | 20 | 24 MiB | 9 | 2,733 | clean |
+
+"Checks" = no pgbench errors, invariant holds, `pg_amcheck` clean. A filled 3 GiB guest migrates in 1.3 s inside the 7 GiB pod.
+
+An untimed check (05:00 US Eastern, no lock) before these holds, 2 GiB dirtying 1,024 MiB/s over 512 MiB: 1.68 s total, **413 MiB left at cutover, CH estimated 201 ms of downtime and reported 601 ms**, and the client saw a 604 ms gap. CH stops pre-copy when its estimate is under `downtime_ms` (300 here), and its estimate was a third of the real pause.
 
 ### A 3 GiB migration fits in the pod (untimed)
 

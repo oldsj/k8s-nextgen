@@ -1,0 +1,82 @@
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock taken 05:38:59
+05:38:59
+kata idle_cpu_of_cgroup=0% cpu.max=200000 100000 nproc=3 kernel=6.18.35
+kata dd_1byte_x2M_ms=265 (4M read/write syscalls)
+kata settings: fsync=on full_page_writes=on huge_pages=try jit=on max_connections=50 shared_buffers=65536 synchronous_commit=on wal_sync_method=fdatasync
+kata fsync:  fdatasync 730.473 ops/sec 1369 usecs/op
+kata ro_1client tps=15612.017186 lat_ms=0.064
+kata warm-up done
+kata ro run1 tps=31584.465446 lat_ms=0.127 | before: usage_usec=746899541 nr_throttled=2570 throttled_usec=242169302 | after: usage_usec=817051264 nr_throttled=2920 throttled_usec=275082355 
+kata ro run2 tps=32022.747952 lat_ms=0.125 | before: usage_usec=817055583 nr_throttled=2920 throttled_usec=275082355 | after: usage_usec=887218811 nr_throttled=3270 throttled_usec=308453393 
+kata ro run3 tps=31496.214682 lat_ms=0.127 | before: usage_usec=887223005 nr_throttled=3270 throttled_usec=308453393 | after: usage_usec=957380447 nr_throttled=3620 throttled_usec=339425992 
+kata ro_new_connection_per_txn tps=365.313786 lat_ms=10.949
+kata rw run1 tps=1148.818758 lat_ms=3.482
+kata rw run2 tps=1179.836654 lat_ms=3.390
+kata rw run3 tps=1193.189601 lat_ms=3.352
+runc idle_cpu_of_cgroup=0% cpu.max=200000 100000 nproc=24 kernel=6.18.58-talos
+runc dd_1byte_x2M_ms=3449 (4M read/write syscalls)
+NOTICE:  extension "pg_prewarm" already exists, skipping
+runc settings: fsync=on full_page_writes=on huge_pages=try jit=on max_connections=50 shared_buffers=65536 synchronous_commit=on wal_sync_method=fdatasync
+runc fsync:  fdatasync 908.726 ops/sec 1100 usecs/op
+runc ro_1client tps=7222.441062 lat_ms=0.138
+runc warm-up done
+runc ro run1 tps=21751.429906 lat_ms=0.184 | before: usage_usec=122099515 nr_throttled=200 throttled_usec=5136768 | after: usage_usec=192234001 nr_throttled=551 throttled_usec=13988790 
+runc ro run2 tps=21714.416738 lat_ms=0.184 | before: usage_usec=192239948 nr_throttled=551 throttled_usec=13988790 | after: usage_usec=262348839 nr_throttled=901 throttled_usec=24487069 
+runc ro run3 tps=21569.307669 lat_ms=0.185 | before: usage_usec=262366943 nr_throttled=901 throttled_usec=24487069 | after: usage_usec=332447935 nr_throttled=1251 throttled_usec=35592947 
+runc ro_new_connection_per_txn tps=411.944964 lat_ms=9.710
+runc rw run1 tps=1497.168104 lat_ms=2.672
+runc rw run2 tps=1519.879557 lat_ms=2.632
+runc rw run3 tps=1537.219822 lat_ms=2.602
+05:46:57
+lock dropped 05:46:58

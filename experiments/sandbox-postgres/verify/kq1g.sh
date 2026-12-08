@@ -7,8 +7,8 @@ echo "cgroups: runc pg $(cut -d: -f3 /proc/$(pgrep -of 'pg/runc')/cgroup | cut -
 ROWS="10.77.10.2:a-runc 10.77.2.2:b-runsc-systrap-netstack 10.77.1.2:c-runsc-systrap-host"
 for x in $ROWS; do h=${x%%:*}; l=${x#*:}
   psql -h $h -qAtc "select pg_prewarm('pgbench_accounts'), pg_prewarm('pgbench_accounts_pkey')" >/dev/null; psql -h $h -qc checkpoint
-  pgbench -h $h -n -S -c 4 -j 2 -T 15 postgres >/dev/null 2>&1
-  for i in 1 2 3; do o=$(pgbench -h $h -n -S -c 4 -j 2 -T 30 postgres 2>&1); echo "$l ro run$i tps=$(grep -oP 'tps = \K[0-9.]+' <<<"$o") lat_ms=$(grep -oP 'latency average = \K[0-9.]+' <<<"$o")"; done
+  pgbench -h $h -n -S -c 4 -j 2 -T 10 postgres >/dev/null 2>&1
+  for i in 1 2 3; do o=$(pgbench -h $h -n -S -c 4 -j 2 -T 25 postgres 2>&1); echo "$l ro run$i tps=$(grep -oP 'tps = \K[0-9.]+' <<<"$o") lat_ms=$(grep -oP 'latency average = \K[0-9.]+' <<<"$o")"; done
 done
-for r in 1 2 3; do for x in $ROWS; do h=${x%%:*}; l=${x#*:}
-  o=$(pgbench -h $h -n -c 4 -j 2 -T 15 postgres 2>&1); echo "$l rw round$r tps=$(grep -oP 'tps = \K[0-9.]+' <<<"$o") lat_ms=$(grep -oP 'latency average = \K[0-9.]+' <<<"$o")"; done; done
+for r in 1 2; do for x in $ROWS; do h=${x%%:*}; l=${x#*:}
+  o=$(pgbench -h $h -n -c 4 -j 2 -T 12 postgres 2>&1); echo "$l rw round$r tps=$(grep -oP 'tps = \K[0-9.]+' <<<"$o") lat_ms=$(grep -oP 'latency average = \K[0-9.]+' <<<"$o")"; done; done

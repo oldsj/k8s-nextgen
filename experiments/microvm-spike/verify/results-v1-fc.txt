@@ -10,3 +10,24 @@ VMM output:
 immediately: count=100 max=100
 new insert: 105 ; checkpoint: 
 after 1 min: count=105 max=105 insert=106 chk=
+after 2 min: count=106 max=106 insert=107 chk=
+after 3 min: count=107 max=107 insert=108 chk=
+guest pg.log errors: 2
+2026-12-08 11:44:20.231 UTC [672] FATAL:  the database system is starting up
+2026-12-08 11:44:20.277 UTC [673] FATAL:  the database system is starting up
+guest dmesg errors: [    0.869443] EXT4-fs (vda): mounted filesystem 23debb7b-1354-40f1-ad07-a2459b036687 r/w with ordered data mode. Quota mode: none.
+[    0.870858] VFS: Mounted root (ext4 filesystem) on device 254:0.
+[    0.945180] EXT4-fs (vdb): mounted filesystem 8ddf2117-bfe7-4457-aba7-48e9dcfe09f1 r/w with ordered data mode. Quota mode: none.
+e2fsck -fn on the data disk: Pass 3: Checking directory connectivity Pass 4: Checking reference counts Pass 5: Checking group summary information /work/img/F-data.ext4: 1014/262144 files (0.7% non-contiguous), 46886/1048576 blocks
+== cold boot on the same disk
+cold boot: count=108 max=108 by v: before|100 later1|1 later2|1 later3|1 restored|5
+guest dmesg: [    0.887054] EXT4-fs (vda): mounted filesystem 23debb7b-1354-40f1-ad07-a2459b036687 r/w with ordered data mode. Quota mode: none.
+[    0.888456] VFS: Mounted root (ext4 filesystem) on device 254:0.
+[    0.948512] EXT4-fs (vdb): mounted filesystem 8ddf2117-bfe7-4457-aba7-48e9dcfe09f1 r/w with ordered data mode. Quota mode: none.
+== what the snapshot records about the disk
+total 1048608
+drwxr-xr-x. 2 root root         30 Dec  8 11:44 .
+drwxrwxrwx. 6 root root       4096 Dec  8 11:45 ..
+-rw-r--r--. 1 root root 1073741824 Dec  8 11:44 mem
+-rw-r--r--. 1 root root      25726 Dec  8 11:44 state
+/work/v1stale.sh: line 39: strings: command not found

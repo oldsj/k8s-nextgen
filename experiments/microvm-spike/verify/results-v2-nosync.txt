@@ -1,0 +1,28 @@
+== Unsafe
+guest write_cache: write through
+strace: Process 5124 attached with 5 threads
+200 commits: last id 200
+strace: Process 5124 detached
+strace: Process 5127 detached
+strace: Process 5128 detached
+strace: Process 5129 detached
+strace: Process 5130 detached
+host fsync-family calls total: 0; on data file: 0; on root: 0
+acked before kill: last id 250
+/work/v2cache.sh: line 15:  5124 Killed                  ip netns exec $ns $B/firecracker --api-sock /tmp/$n.sock --config-file /work/$n.json > /work/ser$n.log 2>&1
+killed -9 FC
+after restart: count=psql: error: connection to server at "10.78.0.2", port 5432 failed: FATAL:  no pg_hba.conf entry for host "10.78.0.1", user "postgres", database "postgres", no encryption max=psql: error: connection to server at "10.78.0.2", port 5432 failed: FATAL:  no pg_hba.conf entry for host "10.78.0.1", user "postgres", database "postgres", no encryption beforekill=psql: error: connection to server at "10.78.0.2", port 5432 failed: FATAL:  no pg_hba.conf entry for host "10.78.0.1", user "postgres", database "postgres", no encryption
+== Writeback
+guest write_cache: write back
+strace: Process 21042 attached with 5 threads
+200 commits: last id 200
+strace: Process 21042 detached
+strace: Process 21045 detached
+strace: Process 21046 detached
+strace: Process 21047 detached
+strace: Process 21048 detached
+host fsync-family calls total: 202; on data file: 200; on root: 2
+acked before kill: last id 250
+/work/v2cache.sh: line 15: 21042 Killed                  ip netns exec $ns $B/firecracker --api-sock /tmp/$n.sock --config-file /work/$n.json > /work/ser$n.log 2>&1
+killed -9 FC
+after restart: count=psql: error: connection to server at "10.78.0.2", port 5432 failed: FATAL:  no pg_hba.conf entry for host "10.78.0.1", user "postgres", database "postgres", no encryption max=psql: error: connection to server at "10.78.0.2", port 5432 failed: FATAL:  no pg_hba.conf entry for host "10.78.0.1", user "postgres", database "postgres", no encryption beforekill=psql: error: connection to server at "10.78.0.2", port 5432 failed: FATAL:  no pg_hba.conf entry for host "10.78.0.1", user "postgres", database "postgres", no encryption

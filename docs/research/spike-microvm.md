@@ -382,8 +382,133 @@ Whatever the hypervisor, the platform must:
 
 ## Independent verification
 
-By a separate verifier, 2026-12-08 from 06:40 US Eastern, in its own pod `mvm-verify` (label `track=microvm`, privileged, 3 CPU / 7 GiB limits, 100m / 256 MiB requests because the node had no room for larger requests, emptyDir `/work` capped at 5 GiB). The guest image was built fresh in that pod with the author's `mkimg.sh` (same base image, same CH v55, FC v1.18 and kernel 6.18.62). Scripts: `experiments/microvm-spike/verify/` (`vsetup.sh`, `v1stale.sh`, `v2cache.sh`, `v3hand.sh`, `v4prep.sh`), with the author's `lib.sh` and, for timed runs, `q1snap.sh` and `q2mig.sh`. Raw output is in `verify/results-*.txt`. Each snapshot image was deleted as soon as its result was recorded. The pod is left in place.
+By a separate verifier, 2026-12-08 from 06:40 US Eastern, in its own pod `mvm-verify` (label `track=microvm`, privileged, 3 CPU / 7 GiB limits, 100m / 256 MiB requests because the node had no room for larger requests, emptyDir `/work` capped at 5 GiB). The guest image was built fresh in that pod with the author's `mkimg.sh` (same base image, same CH v55, FC v1.18 and kernel 6.18.62). Scripts: `experiments/microvm-spike/verify/` (`vsetup.sh`, `v1stale.sh`, `v2cache.sh`, `v3hand.sh`, `v4prep.sh`, `v4snap.sh`, `v5hotplug.sh`, `pod.yaml`), with the author's `lib.sh` and, for timed runs, `q1snap.sh` and `q2mig.sh`. Raw output is in `verify/results-*.txt`. Each snapshot image was deleted as soon as its result was recorded. The pod is left in place.
 
 ### 1. Old memory snapshot restored over a changed disk
 
-(in progress)
+**Claim:** restoring an old memory snapshot over a disk that has changed since silently loses acknowledged commits, with no error.
+
+**Firecracker v1.18** (`v1stale.sh fc`, 1 GiB guest, `Writeback`): 100 rows committed one per transaction and acknowledged (ids 1 to 100), checkpoint, pause, full snapshot, resume; 100 more rows committed and acknowledged (ids 101 to 200, `count(*)` = 200); clean Postgres stop, unmount, VMM stop. The disk's SHA-256 changed between snapshot and stop. Then the old snapshot was loaded over that disk:
+
+| When | What Postgres reported |
+|---|---|
+| Snapshot load | HTTP 204, no error; VMM log and serial console silent; first answer after 0.120 s |
+| Immediately | `count(*)` = 100, max id 100 |
+| New writes | 5 inserts acknowledged as ids 101 to 105 (ids reused); `checkpoint` succeeded |
+| After 1, 2, 3 min | one more insert each, all acknowledged; counts 105, 106, 107; no error |
+| Guest `pg.log`, guest `dmesg` | nothing beyond the normal boot lines (no ext4 error, no Postgres error) |
+| Host `e2fsck -fn` after a clean stop | clean |
+| Cold boot on the same disk | **108 rows: the 100 "before" rows plus the 8 written after the restore. The 100 acknowledged rows with ids 101 to 200 are gone**, and ids 101 to 108 now name different rows. |
+
+**Held, on Firecracker**, and worse than the note says in one respect: the restored guest hands out the lost rows' primary keys again, so anything outside the database that recorded an id from the lost commits now points at a different row.
+
+What identifies the disk in a Firecracker snapshot: the `state` file (25 KB) contains the drive ids and host paths (`rootfs`, `data`, `/work/img/F-root.ext4`, `/work/img/F-data.ext4`), the kernel path, the command line and the MAC. The format is binary and I read only its printable strings, so a numeric field cannot be ruled out, but Firecracker loaded it over a changed disk without a word, so whatever it records, it does not check the disk contents. The path is the same before and after the change.
+
+**Cloud Hypervisor v55** (`v1stale.sh ch`, same steps): the restore succeeded with no error in the VMM log, first answer after 0.348 s, `count(*)` = 100, new inserts acknowledged as ids 101 to 105, checkpoints fine, one insert a minute for 3 minutes all acknowledged, no error in `pg.log` or `dmesg` (only the root disk's ext4 journal replay, "recovery complete"), host `e2fsck -fn` clean. Cold boot: **108 rows, the same pattern as Firecracker: 100 acknowledged rows lost, their ids reused.** **Held, on Cloud Hypervisor.**
+
+What identifies the disk in a Cloud Hypervisor snapshot: `config.json` lists each disk by id and host path with its options (`path`, `readonly`, `direct`, `image_type`, `sparse`, `lock_granularity` and so on). There is no size, generation, modification time or content hash. `state.json` holds serialized device state; a text search found no disk key in it, though I did not decode it. CH took its disk lock and opened the file without complaint.
+
+**So neither hypervisor can detect this; the platform must record the disk state itself.** A path is not enough, because the path does not change. The platform has to store, with every memory snapshot, an identifier of the exact disk state the snapshot belongs to (the volume's epoch or generation, or a dm-thin/DRBD snapshot id taken in the same pause) and refuse a restore whose volume has moved on. Restoring an old memory image safely means restoring the matching disk snapshot with it, never the current disk.
+
+### 2. Firecracker drive cache mode
+
+**Claim:** with the default `Unsafe`, 200 guest commits cause 0 host `fsync`; with `Writeback`, 204.
+
+`v2cache.sh Unsafe|Writeback`: FC v1.18, 1 GiB guest, fresh data disk, 200 single-row autocommit inserts, `strace -f -y -e trace=fsync,fdatasync,sync_file_range` attached to the FC process for exactly those commits.
+
+| `cache_type` | Guest `write_cache` | Host fsync-family calls for 200 commits | After 50 more acked commits, `kill -9` of FC, cold boot |
+|---|---|---|---|
+| `Unsafe` (default) | `write through` | **0** (two runs) | all 250 rows present |
+| `Writeback` | `write back` | **200 on the data file** (first run 202: 200 on data, 2 on root) | all 250 rows present |
+
+**Held.** The count is exact for the commits alone (the author's 204 included a few root-disk or background flushes). A hard kill of the VMM loses nothing in either mode, as the author predicted: the writes are already in the host page cache, which outlives the process. So the cost of `Unsafe` is not visible to a process-kill test; it is a host crash or power loss, which could not be tested here. Under `Unsafe` the guest never sends a flush, so nothing forces those pages to the NVMe before the commit is acknowledged.
+
+A trap for anyone repeating the kill test: my first attempt lost the guest's `pg_hba.conf` line in both modes (Postgres then refused connections) because the init script appends it without `fsync` and the guest died within its dirty-writeback window. That is ordinary guest crash behaviour for unsynced files, not a cache-mode effect; the script now runs `sync` in the guest before the test (`results-v2-nosync.txt` keeps the failed attempt).
+
+### 3. Cloud Hypervisor disk handover during live migration
+
+**Claim:** the destination opens the disk only after the source has paused, stopped I/O and unlocked; no write comes from both sides; both hold the file open for about 93 ms.
+
+`v3hand.sh normal` (adapted from the author's `q2disk.sh`): 1 GiB guest, pgbench scale 5, pgbench read-write `-c 4` plus four loops of single-row inserts (1,600 acknowledged ids logged) running through the move; `strace -f -tt -y` on both VMMs for `openat`, `close`, `fcntl`, `flock`, `pwrite*`, `write`, `fsync`, `fdatasync`, `io_uring_enter`; a 2 ms poll of both processes' fds on the data file. CH v55 does its disk I/O through io_uring, so data writes appear as `io_uring_enter` on a ring fd, not as `pwrite`; the timeline below uses those. One run, under strace, so its times are stretched (CH reported a 491 ms downtime against the author's 17 ms unstraced).
+
+| Time (s, one clock) | Event |
+|---|---|
+| 58.98 | source's last `io_uring_enter` (any disk) |
+| ~59.28 | source `paused`, then `snapshotting` |
+| 59.384 | source releases its OFD write lock on the data file (`F_UNLCK`) |
+| 59.414 | destination has the data file open (poll) |
+| 59.464 | destination takes the OFD write lock (`F_WRLCK`) |
+| 59.497 | source closes its last data-file fd |
+| 59.507 | destination's first `io_uring_enter` |
+
+Both had the file open for about 83 ms (author: 93 ms). The source's last disk submission was 0.5 s before the destination's first, and the lock passed cleanly. 1,600 of 1,600 inserts acknowledged, zero errors. **Held as stated** for a successful move: no instant in which both were writing.
+
+**What the source does if the destination fails right after taking the disk** (`v3hand.sh killdst`: the poll `kill -9`s the destination the moment it has the data file open, 35 ms after the source released its lock, before the destination locked it): the source logged `Migration failed: Socket error`, **resumed the VM by itself** ("Resumed VM successfully after failed migration"), Postgres carried on (1,600 of 1,600 inserts acknowledged, pgbench without errors), and `ch-remote send-migration` **exited 0 with no output**. The source's strace shows **no new `F_WRLCK` after its `F_UNLCK`**: it went on writing the disk (io_uring submissions 14 s later) without holding its lock. A second run (`results-v3-killdst2.txt`) confirmed it from the kernel's lock table: one lock on the data file's inode before the move, none on the data or root disk afterwards while the resumed source was running and taking writes. A third run (`v3hand.sh killlock`, `results-v3-killlock.txt`) killed the destination 2 ms after it had taken its `F_WRLCK` on the data file, that is, after it had fully taken the disk: same outcome, the source resumed, wrote on, held no lock, and no client saw an error. So:
+
+- After any failed migration CH v55's source writes on without its disk lock, and the lock no longer protects the disk against a second opener.
+- If the destination is not dead but cut off (partition, hung control plane, a stalled receive that later completes), the source auto-resumes while the destination may still resume the same guest: two writers on one disk. On one host file nothing stops that; with DRBD only the single-primary rule would.
+- The caller cannot tell success from failure by `ch-remote`'s exit code; it must read the event monitor (`migration-finished` against `migration-failed`) or `info`.
+
+**Not in the author's note, and the most important finding in this section.** The platform must fence the old side itself (the volume epoch, or DRBD demote), not rely on CH's lock, and must treat a migration as failed or succeeded only from CH's events.
+
+### 4. Timed reruns (NOT under the lock: taken under contention)
+
+Items 1 to 3 ran until about 07:01, after the last window in which this track may start a hold (minutes 30 to 59, before 07:00), so these ran without the benchmark lock, while other tracks may have been using the disk. No lock was taken in the store track's half hour. Read them as a check of the pattern, not as replacement numbers. Three runs each.
+
+Restore to first answer, 1 GiB idle guest (`v4snap.sh`, like the author's `q1snap.sh` but restoring over the snapshot's own disk instead of reflinked copies, to stay under 5 GiB):
+
+| | Author (under lock, 5 runs) | Verifier (no lock, 3 runs) |
+|---|---|---|
+| FC `File` | 0.106 s (0.097 to 0.133) | 0.107 s (0.102, 0.107, 0.121) |
+| CH `copy` | 0.350 s (0.349 to 0.355) | 0.349 s (0.349, 0.349, 0.352) |
+| CH `ondemand` | 0.200 s (0.195 to 0.221) | 0.194 s (0.187, 0.194, 0.208) |
+| Pause + snapshot, FC / CH | 0.64 s / 0.12 s | 0.57 s (0.56 to 1.01) / 0.11 s |
+
+Live migration, 2 GiB guest, pgbench read-write `-c 4` scale 30, no memory fill (the author's near-idle case), the author's `q2mig.sh` unchanged (`q2mig.sh vN 2048 0 0 0 300`):
+
+| | Author (under lock, 5 runs) | Verifier (no lock, 3 runs) |
+|---|---|---|
+| Total | 0.77 s (0.72 to 0.85) | 0.756 s (0.655, 0.756, 0.792) |
+| Client-seen gap (`select 1` probe) | 21 ms (19 to 28) | 25 ms (23, 25, 26) |
+| CH-reported downtime | 17 ms (16 to 26) | 24 ms (23, 24, 26) |
+| Client errors; invariants; `pg_amcheck` | 0; hold; clean | 0; hold; clean in all 3 |
+
+**Held.** Restores match to within a few milliseconds. The migration pause came out a few milliseconds longer without the lock, within the author's range at the top end. As the author's own correction says, these are near-idle guests: CH sent 2 GiB in one pass at about 3 GiB/s and the last pass carried only 13 to 15 MiB. I did not rerun the filled or dirtied cases.
+
+### 5. Hot-plug (untimed, no lock)
+
+`v5hotplug.sh` is the author's `q4hotplug.sh` with one change to fit the 5 GiB volume (FC reuses CH's disk copies). Read-only pgbench `-c 8` ran across every step; all completed without errors (17,700 to 20,500 TPS).
+
+| | Author | Verifier |
+|---|---|---|
+| CH vCPU 2 to 4 | present in 0.09 s, stay offline, online by hand 0.08 s | present in 0.08 s, still offline after 3 s, online by hand 0.09 s |
+| CH vCPU 4 to 2 | guest offlines them itself, 0.08 s | same, 0.08 s |
+| CH memory +2 GiB (virtio-mem) | MemTotal 984 to 3,032 MiB | same, visible in 0.07 s |
+| CH memory -2 GiB | best-effort | full, MemTotal 1,058 MiB in 0.20 s (the guest was not using it) |
+| FC vCPU change | refused: "not supported after starting the microVM" | same message for `PUT` and `PATCH /machine-config` |
+| FC memory +2 GiB | 0.47 s | 0.19 s, MemTotal 3,032 MiB |
+| FC memory -2 GiB | slow, partial | after 45.6 s still 16 MiB plugged, MemTotal 1,000 MiB |
+
+**Held.** CH adds vCPUs (onlining is the guest's job) and memory; FC adds memory only and cannot change vCPUs. The author's 2.2 GiB fill step did nothing here either: `memload` was not installed in this pod, so "used" stayed at 784 MiB.
+
+### CPU vulnerability mitigations: guest against node
+
+Read from `/sys/devices/system/cpu/vulnerabilities/` in a CH guest (kernel 6.18.62) and on the node, at the same moment. They differ in two lines: `tsa` (node "Mitigation: Clear CPU buffers", guest "Not affected") and `spectre_v2` STIBP (node "always-on", guest "disabled"). `spec_rstack_overflow` is "Vulnerable: Safe RET, no microcode" in both. Clearing CPU buffers on every return from the kernel makes system calls dearer on the node than in the guest, which is the likely reason the note's read-only pgbench in the guests came out at 115 to 123% of the plain container: the comparison is not like for like, and those ratios should not be read as "nesting costs nothing". The read-write 63% stands as the closer measure of nesting cost, roughly.
+
+### What was overstated or missing
+
+- **Item 3 missed the failure path, and it matters most.** On a failed migration CH v55 resumes the source by itself, keeps writing without re-taking its disk lock, and `ch-remote send-migration` exits 0. The note's "no write comes from both sides" is true only for a migration that succeeds.
+- Item 1 is understated: the restored database reuses the lost rows' ids, so external references to them silently point at new rows.
+- "A snapshot records the volume and epoch it was taken with": neither hypervisor can do this; both record only the path. It must be platform metadata.
+- Item 2: 200 `fsync` calls for 200 commits, not 204 (the extra 4 are other flushes). Unchanged in substance.
+- Read-only ratios above 100% come from different kernel mitigations on node and guest, not from the guests being faster.
+
+### Corrected sentences for ADRs 0013 and 0019 (where they differ from the author's)
+
+- **ADR 0019**, snapshots: "A memory snapshot is valid only with the exact volume state it was taken with. Neither Cloud Hypervisor nor Firecracker records or checks that state (both store only the disk path), so the platform stores the volume's epoch, or a volume snapshot taken in the same pause, with each memory snapshot and refuses any restore whose volume has moved on. Restoring over a changed disk loses acknowledged commits with no error and reuses their ids (observed on both)."
+- **ADR 0019**, live moves (replace the author's sentence's last part): "... the source keeps the device open until the move completes (about 0.1 s observed). If the move fails, Cloud Hypervisor resumes the source on its own and writes on without its disk lock, and `ch-remote` reports success; the platform therefore decides the outcome from CH's events and fences the losing side through the volume (epoch or DRBD role), never through CH's lock."
+- **ADR 0013**, Consequences: keep the author's "resume in about 0.1 to 0.35 s from a local snapshot" (reproduced); add "a failed live move resumes the source automatically, so the move protocol must fence the destination before it may resume."
+
+### Objects left in place (verifier)
+
+Pod `mvm-verify` in `nextgen-spike`, labelled `track=microvm` (privileged, 3 CPU / 7 GiB limits, emptyDir `/work` under 5 GiB holding the guest image, a scale-30 data disk and the run directories; every snapshot image deleted). Inside it only: netns `hA`, `hB`, bridges, veths and taps from the author's `net.sh`. No loop device, no module loaded. The benchmark lock was never taken by the verifier.

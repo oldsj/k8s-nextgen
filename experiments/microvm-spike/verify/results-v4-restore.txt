@@ -1,0 +1,9 @@
+RESTORE,fc,run=1,mode=File,snap_s=1.007,first_answer_s=0.121
+RESTORE,fc,run=2,mode=File,snap_s=0.574,first_answer_s=0.107
+RESTORE,fc,run=3,mode=File,snap_s=0.557,first_answer_s=0.102
+RESTORE,ch,run=1,mode=ondemand,snap_s=0.109,first_answer_s=0.194
+RESTORE,ch,run=1,mode=copy,snap_s=0.109,first_answer_s=0.352
+RESTORE,ch,run=2,mode=ondemand,snap_s=0.110,first_answer_s=0.208
+RESTORE,ch,run=2,mode=copy,snap_s=0.110,first_answer_s=0.349
+RESTORE,ch,run=3,mode=ondemand,snap_s=0.119,first_answer_s=0.187
+RESTORE,ch,run=3,mode=copy,snap_s=0.119,first_answer_s=0.349

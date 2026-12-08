@@ -35,5 +35,5 @@ echo "guest dmesg: $(agent 'dmesg | grep -i -E "ext4|error|corrupt" | tail -3')"
 pgstop; stop
 echo "== what the snapshot records about the disk"
 ls -la $d
-if [ $hv = ch ]; then jq -c '.disks' $d/config.json; grep -o -i -E '"(disk|path|generation|version|hash|serial|id)[a-z_]*"' $d/state.json | sort | uniq -c | head -20
-else strings -n 6 $d/state | grep -i -E 'ext4|work|drive|rootfs|data' | head; fi
+if [ $hv = ch ]; then jq -c '.disks' $d/config.json; grep -o -i -E '"(disk|path|generation|version|hash|serial|id)[a-z_]*"' $d/state.json | sort | uniq -c | head -20; rm -rf $d
+else grep -a -o -E '[[:print:]]{5,}' $d/state | head -40 | xargs; rm -rf $d; fi

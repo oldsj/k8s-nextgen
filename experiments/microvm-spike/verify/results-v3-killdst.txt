@@ -1,0 +1,49 @@
+init done
+strace: Process 50661 attached with 15 threads
+send at 12:00:37.492003040
+strace: Process 53880 attached
+send rc=0 
+/work/v3hand.sh: line 23: 50952 Killed                  ip netns exec hB strace -f -tt -y -e trace=$TR -o $O/dst.st $B/cloud-hypervisor --api-socket /tmp/B.sock -v > /work/chB.out 2>&1
+strace: Process 50661 detached
+strace: Process 50664 detached
+strace: Process 50665 detached
+strace: Process 50666 detached
+strace: Process 50667 detached
+strace: Process 50669 detached
+strace: Process 50670 detached
+strace: Process 50671 detached
+strace: Process 50683 detached
+strace: Process 50684 detached
+strace: Process 50685 detached
+strace: Process 50686 detached
+strace: Process 50687 detached
+strace: Process 50688 detached
+load: tps = 105.894273 (without initial connection time) 
+acked inserts: 1600, errors: 0
+src info: {"state":"Running"}  src alive: yes
+db answers: 3719
+data-disk fd poll transitions:
+12:00:31.489730168 src=2 dst=0 ofd=5
+12:00:38.578931961 src=2 dst=1 ofd=3
+12:00:38.578931961 KILLED DST
+src disk syscalls (last):
+53880 12:00:38.543924 fcntl(72</work/img/A-data.ext4>, F_OFD_SETLK, {l_type=F_UNLCK, l_whence=SEEK_SET, l_start=0, l_len=4294967296}) = 0
+dst disk syscalls (first):
+50963 12:00:38.581563 fcntl(73</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+50963 12:00:38.581750 fcntl(73</work/img/A-data.ext4>, F_DUPFD_CLOEXEC, 3) = 74</work/img/A-data.ext4>
+50963 12:00:38.581921 fcntl(74</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+50963 12:00:38.582067 fcntl(74</work/img/A-data.ext4>, F_GETFL) = 0x8002 (flags O_RDWR|O_LARGEFILE)
+50963 12:00:38.582633 close(74</work/img/A-data.ext4>) = 0
+src last io_uring_enter: 50685 12:00:52.556357 io_uring_enter(130<anon_inode:[io_uring]>, 1, 0, 0, NULL, 
+dst first io_uring_enter: 
+cloud-hypervisor:   9.364528s: <migration-worker> INFO:event_monitor/src/lib.rs:113 -- Event: source = vm event = migration-failed 
+cloud-hypervisor:   9.365038s: <vmm> INFO:vmm/src/lib.rs:2377 -- VM check migration event
+cloud-hypervisor:   9.366373s: <vmm> ERROR:vmm/src/lib.rs:2224 -- Migration failed: Socket error: failed to fill whole buffer
+cloud-hypervisor:   9.367043s: <vmm> INFO:virtio-devices/src/device.rs:467 -- Resuming virtio-block
+cloud-hypervisor:   9.368627s: <vmm> INFO:virtio-devices/src/device.rs:467 -- Resuming virtio-block
+cloud-hypervisor:   9.372777s: <vmm> INFO:vmm/src/lib.rs:2179 -- Resumed VM successfully after failed migration
+src lock held now: 2 OFD locks; src fds on data: 2
+src events: 
+  6: Invalid transition: InvalidStateTransition(Running, Running)
+after explicit resume: Running db: 3719
+command terminated with exit code 1

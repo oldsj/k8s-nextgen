@@ -1,0 +1,39 @@
+== CH
+boot: cpus 0-1 MemTotal 984 MiB
+rc=0
+cpu 2->4 present: 0.076 s; online by itself after 3 s: 0-1
+online by hand: 0.091 s (after the add)
+4
+rc=0
+mem 1G->3G visible: 0.073 s, MemTotal 3032 MiB
+pgbench during adds: tps = 18528.153750 (without initial connection time) 
+after 2.2 GiB fill: Mem:            3032         784        1988         480         943        2247
+512MB
+rc=0
+cpu 4->2: 0.079 s
+rc=0
+mem 3G->1G: 0.201 s, MemTotal 1058 MiB
+pgbench during removes: tps = 20479.583051 (without initial connection time) 
+{"cpus":2,"mem":{"size":1073741824,"mergeable":false,"hotplug_method":"VirtioMem","hotplug_size":2147483648,"shared":false,"hugepages":false,"prefault":false,"thp":true},"state":"Running"}
+[    0.403440] virtio_mem virtio4: memory block size: 0x8000000
+[    0.404607] virtio_mem virtio4: subblock size: 0x200000
+[    0.406606] virtio_mem virtio4: plugged size: 0x0
+[    0.407854] virtio_mem virtio4: requested size: 0x0
+[    4.427495] ACPI: CPU2 has been hot-added
+[    4.428369] ACPI: CPU3 has been hot-added
+[    7.646609] virtio_mem virtio4: plugged size: 0x0
+[    7.647308] virtio_mem virtio4: requested size: 0x80000000
+[   35.065565] smpboot: CPU 2 is now offline
+[   35.085050] smpboot: CPU 3 is now offline
+[   35.125861] virtio_mem virtio4: plugged size: 0x80000000
+[   35.126572] virtio_mem virtio4: requested size: 0x0
+== FC
+{"block_size_mib":2,"total_size_mib":2048,"slot_size_mib":128,"plugged_size_mib":0,"requested_size_mib":0}
+MemTotal 984 MiB
+fc mem +2048 plugged: 0.185 s; {"block_size_mib":2,"total_size_mib":2048,"slot_size_mib":128,"plugged_size_mib":2048,"requested_size_mib":2048}; MemTotal 3032 MiB
+pgbench during add: tps = 17780.974605 (without initial connection time) 
+fc mem -2048 unplugged: 45.591 s; {"block_size_mib":2,"total_size_mib":2048,"slot_size_mib":128,"plugged_size_mib":16,"requested_size_mib":0}; MemTotal 1000 MiB
+pgbench during remove: tps = 17669.834453 (without initial connection time) 
+fc vcpu change while running:
+{"fault_message":"The requested operation is not supported after starting the microVM."}
+{"fault_message":"The requested operation is not supported after starting the microVM."}

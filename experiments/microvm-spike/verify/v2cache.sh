@@ -7,7 +7,7 @@ ins() { for i in $(seq $1); do echo "insert into t(v) values('$2') returning id;
 cp --sparse=always $I/data.gold $I/$n-data.ext4
 t0=$(now); FCCACHE=$mode fc_start hA $n 1024 2; wait_q $t0 90 >/dev/null || { echo BOOT FAIL; exit 1; }
 echo "guest write_cache: $(agent 'cat /sys/block/vdb/queue/write_cache')"
-q "create table t(id serial primary key, v text)"; q checkpoint >/dev/null; sleep 2
+q "create table t(id serial primary key, v text)"; q checkpoint >/dev/null; agent sync >/dev/null; sleep 2  # sync: pg_hba.conf is appended unsynced at first boot
 pid=$(cat /work/$n.pid); strace -f -tt -y -e trace=fsync,fdatasync,sync_file_range -o /work/v2-$mode.st -p $pid & sp=$!; sleep 1
 echo "200 commits: last id $(ins 200 c)"; sleep 1; kill $sp; sleep 0.5
 echo "host fsync-family calls total: $(grep -c -E 'fsync|fdatasync|sync_file_range' /work/v2-$mode.st); on data file: $(grep -E 'fsync|fdatasync|sync_file_range' /work/v2-$mode.st | grep -c F-data); on root: $(grep -E 'fsync|fdatasync' /work/v2-$mode.st | grep -c rootfs)"

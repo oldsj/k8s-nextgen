@@ -1,0 +1,76 @@
+init done
+== guest vulnerabilities
+gather_data_sampling:Not affected
+ghostwrite:Not affected
+indirect_target_selection:Not affected
+itlb_multihit:Not affected
+l1tf:Not affected
+mds:Not affected
+meltdown:Not affected
+mmio_stale_data:Not affected
+old_microcode:Not affected
+reg_file_data_sampling:Not affected
+retbleed:Not affected
+spec_rstack_overflow:Vulnerable: Safe RET, no microcode
+spec_store_bypass:Mitigation: Speculative Store Bypass disabled via prctl
+swapgs barriers and __user pointer sanitization
+spectre_v2:Mitigation: Retpolines; IBPB: conditional; IBRS_FW; STIBP: disabled; RSB filling; PBRSB-eIBRS: Not affected; BHI: Not affected
+srbds:Not affected
+tsa:Not affected
+tsx_async_abort:Not affected
+vmscape:Not affected
+== node vulnerabilities
+strace: Process 38154 attached with 15 threads
+gather_data_sampling:Not affected
+ghostwrite:Not affected
+indirect_target_selection:Not affected
+itlb_multihit:Not affected
+l1tf:Not affected
+mds:Not affected
+meltdown:Not affected
+mmio_stale_data:Not affected
+old_microcode:Not affected
+reg_file_data_sampling:Not affected
+retbleed:Not affected
+spec_rstack_overflow:Vulnerable: Safe RET, no microcode
+spec_store_bypass:Mitigation: Speculative Store Bypass disabled via prctl
+swapgs barriers and __user pointer sanitization
+spectre_v2:Mitigation: Retpolines; IBPB: conditional; IBRS_FW; STIBP: always-on; RSB filling; PBRSB-eIBRS: Not affected; BHI: Not affected
+srbds:Not affected
+tsa:Mitigation: Clear CPU buffers
+tsx_async_abort:Not affected
+vmscape:Not affected
+send at 11:54:58.367108245
+strace: Process 41405 attached
+send rc=0 
+/work/v3hand.sh: line 23: 38451 Killed                  ip netns exec hB strace -f -tt -y -e trace=$TR -o $O/dst.st $B/cloud-hypervisor --api-socket /tmp/B.sock -v > /work/chB.out 2>&1
+load: tps = 93.334266 (without initial connection time) 
+acked inserts: 1600, errors: 0
+src info:   src alive: no
+db answers: 3469
+data-disk fd poll transitions:
+11:54:52.364918701 src=2 dst=0 ofd=5
+11:54:59.414829515 src=2 dst=1 ofd=3
+11:54:59.440848201 src=2 dst=2 ofd=3
+11:54:59.495468129 src=0 dst=2 ofd=5
+src disk syscalls (last):
+41405 11:54:59.383660 fcntl(72</work/img/A-data.ext4>, F_OFD_SETLK, {l_type=F_UNLCK, l_whence=SEEK_SET, l_start=0, l_len=4294967296}) = 0
+38178 11:54:59.492968 close(129</work/img/A-data.ext4>) = 0
+38158 11:54:59.497501 close(72</work/img/A-data.ext4>) = 0
+dst disk syscalls (first):
+38462 11:54:59.420823 fcntl(73</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+38462 11:54:59.420966 fcntl(73</work/img/A-data.ext4>, F_DUPFD_CLOEXEC, 3) = 74</work/img/A-data.ext4>
+38462 11:54:59.421107 fcntl(74</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+38462 11:54:59.421252 fcntl(74</work/img/A-data.ext4>, F_GETFL) = 0x8002 (flags O_RDWR|O_LARGEFILE)
+38462 11:54:59.421733 close(74</work/img/A-data.ext4>) = 0
+38462 11:54:59.438509 fcntl(73</work/img/A-data.ext4>, F_DUPFD_CLOEXEC, 3) = 105</work/img/A-data.ext4>
+38462 11:54:59.438650 fcntl(105</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+38462 11:54:59.464247 fcntl(73</work/img/A-data.ext4>, F_OFD_SETLK, {l_type=F_WRLCK, l_whence=SEEK_SET, l_start=0, l_len=4294967296}) = 0
+src last io_uring_enter: 38178 11:54:58.981886 io_uring_enter(130<anon_inode:[io_uring]>, 1, 0, 0, NULL, 
+dst first io_uring_enter: 41861 11:54:59.506799 io_uring_enter(106<anon_inode:[io_uring]>, 1, 0, 0, NULL, 
+cloud-hypervisor:   9.278693s: <migration-worker> INFO:vmm/src/lib.rs:1703 -- Precopy complete: iter=2 curr=22MiB total=1046MiB bw=60.35MiB/s transfer=0.35s overhead=37ms est_downtime=12ms elapsed=0.99s avg_bw=1051.77MiB/s
+cloud-hypervisor:   9.279684s: <migration-worker> INFO:event_monitor/src/lib.rs:113 -- Event: source = vm event = snapshotting 
+cloud-hypervisor:   9.289640s: <migration-worker> INFO:event_monitor/src/lib.rs:113 -- Event: source = vm event = snapshotted 
+cloud-hypervisor:   9.376752s: <migration-worker> INFO:vmm/src/lib.rs:1924 -- Migration completed after 1.1s with a downtime of 491ms (goal was 300ms)
+cloud-hypervisor:   9.379624s: <migration-worker> INFO:event_monitor/src/lib.rs:113 -- Event: source = vm event = migration-finished 
+cloud-hypervisor:   9.380092s: <vmm> INFO:vmm/src/lib.rs:2377 -- VM check migration event

@@ -1,0 +1,56 @@
+init done
+strace: Process 76013 attached with 16 threads
+before send: data-disk inode locks 1
+send at 12:10:34.578906551
+strace: Process 79261 attached
+send rc=0 
+/work/v3hand.sh: line 24: 76393 Killed                  ip netns exec hB strace -f -tt -y -e trace=$TR -o $O/dst.st $B/cloud-hypervisor --api-socket /tmp/B.sock -v > /work/chB.out 2>&1
+strace: Process 76013 detached
+strace: Process 76016 detached
+strace: Process 76017 detached
+strace: Process 76018 detached
+strace: Process 76019 detached
+strace: Process 76021 detached
+strace: Process 76022 detached
+strace: Process 76023 detached
+strace: Process 76035 detached
+strace: Process 76036 detached
+strace: Process 76037 detached
+strace: Process 76038 detached
+strace: Process 76039 detached
+strace: Process 76049 detached
+strace: Process 76075 detached
+load: tps = 67.734259 (without initial connection time) 
+acked inserts: 1380, errors: 0
+src info: {"state":"Running"}  src alive: yes
+db answers: 2739
+data-disk fd poll transitions:
+12:10:28.572676094 src=2 dst=0 ofd=5
+12:10:35.702151627 src=2 dst=1 ofd=3
+12:10:35.719056266 src=2 dst=2 ofd=3
+12:10:35.749659879 KILLED DST after it locked
+src disk syscalls (last):
+79261 12:10:35.650523 fcntl(72</work/img/A-data.ext4>, F_OFD_SETLK, {l_type=F_UNLCK, l_whence=SEEK_SET, l_start=0, l_len=4294967296}) = 0
+dst disk syscalls (first):
+76404 12:10:35.698161 fcntl(73</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+76404 12:10:35.698325 fcntl(73</work/img/A-data.ext4>, F_DUPFD_CLOEXEC, 3) = 74</work/img/A-data.ext4>
+76404 12:10:35.698493 fcntl(74</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+76404 12:10:35.698633 fcntl(74</work/img/A-data.ext4>, F_GETFL) = 0x8002 (flags O_RDWR|O_LARGEFILE)
+76404 12:10:35.699202 close(74</work/img/A-data.ext4>) = 0
+76404 12:10:35.720449 fcntl(73</work/img/A-data.ext4>, F_DUPFD_CLOEXEC, 3) = 105</work/img/A-data.ext4>
+76404 12:10:35.720606 fcntl(105</work/img/A-data.ext4>, F_SETFD, FD_CLOEXEC) = 0
+76404 12:10:35.747647 fcntl(73</work/img/A-data.ext4>, F_OFD_SETLK, {l_type=F_WRLCK, l_whence=SEEK_SET, l_start=0, l_len=4294967296}) = 0
+src last io_uring_enter: 76037 12:10:49.655211 io_uring_enter(130<anon_inode:[io_uring]>, 1, 0, 0, NULL, 
+dst first io_uring_enter: 
+cloud-hypervisor:  11.168320s: <migration-worker> INFO:event_monitor/src/lib.rs:113 -- Event: source = vm event = migration-failed 
+cloud-hypervisor:  11.168888s: <vmm> INFO:vmm/src/lib.rs:2377 -- VM check migration event
+cloud-hypervisor:  11.170339s: <vmm> ERROR:vmm/src/lib.rs:2224 -- Migration failed: Socket error: failed to fill whole buffer
+cloud-hypervisor:  11.171285s: <vmm> INFO:virtio-devices/src/device.rs:467 -- Resuming virtio-block
+cloud-hypervisor:  11.174082s: <vmm> INFO:virtio-devices/src/device.rs:467 -- Resuming virtio-block
+cloud-hypervisor:  11.176357s: <vmm> INFO:vmm/src/lib.rs:2179 -- Resumed VM successfully after failed migration
+data-disk inode 71278166 locks in /proc/locks: 0; root-disk inode 71278154 locks: 0
+src lock held now: 2 OFD locks; src fds on data: 2
+src events: 
+  6: Invalid transition: InvalidStateTransition(Running, Running)
+after explicit resume: Running db: 2819
+command terminated with exit code 1

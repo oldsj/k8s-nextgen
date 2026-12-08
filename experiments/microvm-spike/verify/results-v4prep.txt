@@ -1,0 +1,13 @@
+done in 3.11 s (drop tables 0.00 s, create tables 0.01 s, client-side generate 2.26 s, vacuum 0.13 s, primary keys 0.71 s).
+2.1G	/work
+total 2102744
+     0 lrwxrwxrwx. 1 root root          9 Dec  8 12:01 A-data.gold -> pg30.gold
+505800 -rw-r--r--. 1 root root 2147483648 Dec  8 12:01 A-root.ext4
+     0 lrwxrwxrwx. 1 root root         11 Dec  8 12:01 A-root.gold -> rootfs.ext4
+     0 lrwxrwxrwx. 1 root root         11 Dec  8 11:43 B-root.ext4 -> rootfs.ext4
+ 67760 -rw-r--r--. 1 root root 4294967296 Dec  8 11:43 data.gold
+     0 lrwxrwxrwx. 1 root root          9 Dec  8 12:01 F-data.gold -> pg30.gold
+     0 lrwxrwxrwx. 1 root root         11 Dec  8 12:01 F-root.gold -> rootfs.ext4
+931236 -rw-r--r--. 1 root root 4294967296 Dec  8 12:01 pg30.gold
+570656 -rw-r--r--. 1 root root 2147483648 Dec  8 12:00 rootfs.ext4
+ 27292 -rw-r--r--. 1 root root   27942928 Dec  8 11:43 vmlinux-6.18.62

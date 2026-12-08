@@ -15,7 +15,7 @@ done
 wait
 if [ "$after" -gt 0 ]; then
   sleep "$after"
-  lead=$(K exec store-0 -- curl -s localhost:8080/status | python3 -c 'import json,sys;print(json.load(sys.stdin)["leader"])')
+  lead=$(K exec store-0 -- grep "leader now" /data/v/log/$run-m1.log | tail -1 | sed -E 's/.*leader now ([0-9]+).*/\1/')
   echo "leader is member $lead; killing it at $(date +%T)"
   K exec "store-$((lead-1))" -- pkill -9 -f "storespike-c member"
   echo "killed member $lead" > "results/c-$run-killed.txt"

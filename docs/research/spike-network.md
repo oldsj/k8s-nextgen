@@ -374,3 +374,218 @@ All labelled `track=network`: pods `net-bench-a` and `net-bench-b` (Q6, 1 CPU / 
 ## How to rerun
 
 `experiments/network-spike/scripts/rerun.sh` (needs `experiments/local.env`): recreates the four node pods, then runs `up.sh`, `keys.sh`, Q1, the Q2 proof, a 3-minute rotation with the clean procedure, Q4, and a short Q6 (which deletes the node pods to stay in budget and takes the bench lock in an allowed slice). The other scripts run one question each: `q2-rotate.sh`, `q2-window.sh`, `q3-move.sh moves|delayed|tcp|stale`, `q5-snat.sh`, `q5-ipv4.sh`, `q7-lb.sh`, `q6-bench.sh`. State (the random prefix, keys, pod addresses) is kept outside the repository in `$STATE` (default `/tmp/network-spike-state`). The agent builds with `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build` in `agent/`; `go test -bench . -run x` there gives the primitive costs.
+
+## Independent verification and the real-node tests
+
+An independent verifier reran the key results above and the points the pods could not show, on three Lima VMs on the laptop (Ubuntu 24.04, arm64, kernel 6.8, 2 vCPU and 2 GiB each). The underlay between them is Lima's user-mode network, a userspace switch on the laptop. Each instance is its own network namespace behind a veth, with forwarding on in the node. The author's agent was cross-compiled unchanged for arm64. The scripts are in `experiments/network-spike/verify/`, and every output is in `verify/results/`, with the prefix written as `P` and the underlay addresses as `U1`..`U3`. Like the pod runs, every number here comes from one host.
+
+The two facts from Round 3 of `experiments/tracer-bullet/vm/NODE-NOTES.md` held:
+
+- **The node needs its own address in the cluster prefix.** Each node has `P::n/128` on a dummy link, and the instance's on-link gateway forwards through it.
+- **An instance's IPv6 route covers only the cluster prefix.** Its only IPv6 route is `P::/48 via fe80::1`, and IPv6 to the internet fails at once with "Network is unreachable".
+
+### The author's key results beside the verifier's
+
+| Result in the note | On the VMs | Verdict |
+|---|---|---|
+| Q1: spoofed source gets 0 of 100 replies, receiver frame errors +100; an unrouted destination fails at the sender | Three spoofed sources (a remote instance's address, the receiver's own instance address, an address in no AllowedIPs): 0 of 100 replies each, n2's frame errors +100 each time. Control run: 100 of 100. A rooted node sending as n3's instance: 0 of 50 replies, frame errors +50. An unrouted destination gives "Address unreachable" (`p1-spoof.txt`). | **Held** |
+| Q2: 1,763 / 1,717 bytes per exchange; about 3.2 ms p50 | Same bytes; with `-pfs`, 3,331 / 3,285. The exchange takes 7.1 ms p50 and 24.6 ms p99 with install, and 5.6 ms p50 without. The initiator's compute is 2.5 ms p50; the rest is the userspace switch (`p2-proof.txt`). | **Held** (bytes exact, time is environment) |
+| Q2: the PSK is proven in use | 20/20, 20/20, then 0/20 with handshake 0 when one side's key changes, then 20/20 after repair | **Held** |
+| Q2: the clean rotation procedure (ack, then the initiator re-adds the peer) loses almost nothing | 360 s, both sides rotating, ping at 75/s plus iperf: 13 of 27,001 lost, 1 to 3 at each re-add. Natural rekey with no forced handshake: 11 of 26,951 lost. | **Held**, for traffic in both directions; see below |
+| Q2: when one side never installs, traffic stops 180 s after the last good handshake | Initiations every 5 s from +118 s, all traffic stops at +180 s (`p2-rotate-never.txt`) | **Held** |
+| Q2: one side 70 s late gives a 10.1 s outage; 5 s late with a forced handshake gives about 5 s | 10.11 s and 5.04 s | **Held** |
+| Q2: the clean procedure is lossless | With traffic only from responder to initiator, every rotation cut traffic for 15.2, 15.4 and 15.5 s (61% loss). One packet from the initiator to the peer's node address right after the re-add brought it to 6 of 5,865 lost (`p2-oneway.txt`). | **Partly**: the procedure needs that packet |
+| Q3: routes land in 1 to 2 ms; probe gap 6 to 17 ms | From the route landing on the caller's node to the first reply from the new holder: 6 to 36 ms, median about 14. End-to-end gaps of 270 to 970 ms are the laptop's orchestration (`limactl` about 200 ms a call). A caller on the claiming node switches at the claim. | **Held** (gap a little wider) |
+| Q3: a lagging peer black-holes silently | With forwarding on it does not stay silent, but the effect is the same; see point 3 | **Partly** |
+| Q3: open TCP is reset | Held connections ended 20 ms after the last good round trip: EOF where the old listener was killed (it sent FIN), reset where the namespace was deleted | **Held** (the connection breaks either way) |
+| Q4: allow list at both ends; ingress alone still blocks | Same on the forward path, in all three modes; see point 2 | **Held** |
+| Q4: identity by interface untested | Same-node spoofing reached the target with no guard, and both guards stop it; see point 1 | **Now tested** |
+| Q5: SNAT plus declared outbound is two rules | Declared 1.1.1.1:443 connected (HTTP 301); undeclared refused in 0.2 ms; with no rule, timeout | **Held** |
+| Q5: NAT46 needs a relay or eBPF | Jool SIIT does it in the kernel on a VM; the address map needs care; see point 5 | **Superseded**: the kernel works |
+| Q6: WireGuard 0.49 Gbit/s, ESP-in-UDP 1.1 / 4.5 Gbit/s | WireGuard 1.40 / 1.33 Gbit/s, ESP-in-UDP 1.60 / 1.38, raw ESP 1.76 / 1.66 (1 / 4 streams), under a 2.2 Gbit/s ceiling set by the underlay; see point 6 | **Partly**: the pod ceiling was the environment; the order held here too |
+| Q7: 50/50 split; held connections stay; only new connections move | 45/45 over 2 s; a held connection to the remaining target survived the map change; see point 4 | **Held** |
+| MTU: below 1,340 bytes of IPv4 path, `wg0` cannot carry IPv6 | Held, and on a 1,340-byte path a 1,420-byte `wg0` works only while the underlay passes fragments; see point 7 | **Held** |
+
+### Review of the key exchange
+
+The checks below come from reading `agent/keyx.go` and from attacks run against the built binary (`keyx-mitm.py`, `keyx-attacks.sh`, `results/keyx-attacks.txt`).
+
+**Claims in the code that hold:**
+
+- Each side is implicitly authenticated by its static keys: both the static-ephemeral P-384 ECDHs (es and se) and both encapsulations to the static ML-KEM keys (ssR, ssI) feed the key.
+- A party whose static keys leak cannot use them to impersonate others to that party (resistance to key-compromise impersonation), because the other side's static key is also mixed in.
+- With `-pfs`, the ephemeral ML-KEM key gives forward secrecy against a later leak of the static keys. Without it, forward secrecy comes only from the ephemeral P-384 shares, so it is classical only.
+- The transcript T binds both identities and all public values, and the confirmation tags are checked before anything is installed on the responder.
+
+**What the attacks did:**
+
+| Attack | Result |
+|---|---|
+| Replay of a recorded msg1 | The responder computes msg2 (80 ms, including decapsulation and three ECDHs), then rejects msg3 with "initiator confirmation failed". The PSK is unchanged. **Safe**, but each replay costs the responder a full exchange. |
+| msg3 swallowed in transit | The initiator has already installed the new PSK and re-added the peer; the responder keeps the old one. The initiator logs "no installed message: EOF" and does not roll back. Traffic survives on the old WireGuard session, then dies at the next handshake (0/10 when forced) until a fresh exchange. **A single dropped 48-byte message cuts the pair** for up to the next successful exchange. |
+| ML-KEM and P-384 keys of two nodes swapped in the published file | "responder confirmation failed", nothing installed. **Fails closed.** |
+| WireGuard keys of two nodes swapped in the published file | The exchange succeeds, and nothing notices. n1 installs the PSK on n3's peer entry and re-adds it, so n1 to n3 is cut at once; n2 installs it for n1, so n1 to n2 breaks at the next handshake. **The exchange never ties itself to the WireGuard key it keys.** |
+
+**Problems to fix in the agent, and to state in the ADR:**
+
+1. The exchange binds the ML-KEM and P-384 keys but not the WireGuard public key the PSK is installed for. That key is taken from the published file by name. The transcript should include both WireGuard public keys, and each node should check that its own published WireGuard key matches its device before it serves.
+2. The initiator installs before it sends msg3 and never rolls back. It should install only after the responder's ack, or keep the old PSK and retry, so that a lost message cannot cut a pair.
+3. The ack is one unauthenticated byte. It should be a MAC under the new key.
+4. The counter is carried but never checked, so a replayed msg1 is answered with a full computation. Anyone who can reach the port can name any published key in msg1 and spend about 2.5 ms of the responder's CPU per message, and the server starts unbounded goroutines. It needs a per-peer rate limit and a cookie or a check of the source against the peer's underlay endpoint, as Rosenpass does with cookies.
+5. Port 7000 listens on every address, so instances can reach it through their gateway. It should bind to the underlay address only, or be filtered from instance interfaces.
+6. Nothing orders two overlapping exchanges for the same pair, or two that both sides start at once; the last install wins on each side independently. One side should be the initiator for a pair (for example the lower key), with a sequence number in the transcript.
+7. With traffic flowing only from the responder towards the initiator, the re-add leaves the pair without a session for 15 s. The initiator must send one packet to the peer (its node address) right after re-adding it.
+
+### Results on the VMs, the points the pods could not show
+
+**1. Same-node spoofing** (`q1-srcguard.sh`, `ebpf/srcguard.c`). Instance i11 on n2 sent from i21's address to i21 on the same node, and to the node in IPv4.
+
+| Guard | Spoofed IPv6 to a local instance | Spoofed IPv4 | Legitimate traffic |
+|---|---|---|---|
+| none | 50 of 50 arrive | 20 of 20 arrive | 50 of 50 |
+| nftables, raw prerouting: `iifname . ip6 saddr` must be in a set of (interface, address) | 0 (drop counter 74) | 0 | 50 of 50 |
+| eBPF at tc ingress on the instance's host-side veth, a map from ifindex to its IPv6 and IPv4 address | 0 | 0 | 50 of 50 |
+
+The mesh check does not cover this case, because the traffic never leaves the node. Either guard closes it. The eBPF program also drops traffic from an interface with no entry, which means an instance sends nothing until the agent has written its entry. It must still allow link-local ICMPv6 types 133 to 137 (neighbour discovery) and ARP.
+
+**2. Allow lists on the forward path** (`q2-allow.sh`). This is the Q4 table moved to `forward`, keyed by interface and not by source address:
+
+- egress on the caller's node: (caller interface, target, port);
+- ingress on the target's node: (caller address, target interface, port).
+
+| Check | conntrack | stateless, reply matched by reversed set | stateless with a SYN check on the reversed match |
+|---|---|---|---|
+| A to L (declared) | allowed | allowed | allowed |
+| B to L (undeclared) | rejected at n1 (`permission denied`) | same | same |
+| B to L with n1's egress rules removed | n2 answers with a reset (`connection refused`) | blocked at n2 (the reset is then dropped by n1's own reverse match, so the caller sees a timeout) | same |
+| L opens a connection to A's port 9000 from its declared port | blocked | **allowed** | blocked |
+| B's declaration pushed to both ends, then called at once | allowed on the first try | same | same |
+
+A stateless reverse match without a SYN check lets the target open connections to the caller from its declared port. Without conntrack, the reverse rule must reject a TCP segment that has SYN set and ACK clear. The cost, iperf3 veth to veth on one node over two runs, is indicative only:
+
+| Rules | Run 1 (Gbit/s) | Run 2 (Gbit/s) |
+|---|---|---|
+| no rules | 28.5 | 23.3 |
+| conntrack | 23.0 | 21.1 |
+| stateless with notrack | 24.4 | 21.9 |
+
+Either form costs about 5 to 20%, and the difference between them is within the noise.
+
+**3. The stale route with forwarding on** (`q3-stale.sh`, `results/q3-stale.txt`). X moves from n2 to n3; n1 learns 4 s late, so its caller keeps sending to n2. All variants lost probes for the whole stale window (about 6 s including orchestration), and no variant looped.
+
+| What the old node n2 does with X | What happened | TCP connect from the stale caller |
+|---|---|---|
+| routes X to n3 (it has been told) | n2 forwarded 7,287 packets into the mesh. n3 dropped them all as frame errors (+3,879 counted), because the source is n1's instance, which is not in n2's AllowedIPs on n3. | timeout (3 s) |
+| has no route for X | n2 forwarded them back into `wg0` (the /48 route). WireGuard has no peer for X and answers with ICMPv6, rate-limited: 30 sent, 4,284 suppressed. | timeout |
+| `unreachable X/128` for a grace period | ICMPv6 from the route instead, but also rate-limited: 30 sent, 4,190 suppressed | timeout |
+| routes X to n3, plus a forward rule `iifname wg0 oifname wg0`: reject TCP with a reset, other traffic with ICMPv6 | 2,101 rejected | **refused in 1 ms** |
+| wrongly routes X back to n1 | n1 dropped all of it as frame errors (+3,998): its own instance's address is not in n2's AllowedIPs | timeout |
+
+Forwarding by the old node can never deliver, because the receiver's source check drops packets forwarded with another node's instance address, and that check also stops any loop after one hop. ICMPv6 errors are rate-limited per destination by the kernel (`net.ipv6.icmp.ratelimit`), so a busy caller sees almost none of them. The design should therefore not rely on the old node forwarding. The old node must reject traffic that arrives from the mesh for an address it no longer holds: a TCP reset for TCP (not rate-limited), and ICMPv6 with the rate limit raised for these errors. It must also keep that rule until every peer has acknowledged the route change.
+
+**4. Load balancing by DNAT across two nodes** (`q4-lb.sh`, `lbclient.py`). On n1, at the caller's interface, `P:2::1:9000` is translated by `numgen inc mod 2` to L1 on n2 and L2 on n3. A new connection opens every 20 ms, and two connections are held open.
+
+- **Split:** 45 / 45.
+- **Abrupt removal of L2** (its namespace deleted), with the map updated 3 s later:
+  - in that window, 15 connections failed in about 1 ms with `EHOSTUNREACH`: n3's WireGuard has no peer for the vanished address and answers with ICMPv6;
+  - 4 waited the full 1 s timeout, because the ICMPv6 was rate-limited;
+  - 29 succeeded, 6 of them on L2 before the deletion landed;
+  - the held connection to L2 was reset 53 ms after its last good round trip, and the one to L1 ran its full 10 s (181 round trips).
+- **Drain first** (map updated, L2 removed 2 s later): 1 timeout in about 43 connections, and none refused. 5 connections still reached L2 in the push latency.
+
+The agent must drain before it removes, and the old node should answer for a vanished target as in point 3.
+
+**5. IPv4 SNAT and NAT46 with Jool** (`q5-ipv4.sh`).
+
+- **SNAT:** as Q5 (masquerade plus a declared set on `forward`).
+- **NAT46:** Jool SIIT 4.1 in netfilter mode, with an address map (EAMT): alias `100.64.255.1` is mapped to L, and the caller's IPv4 `100.64.1.11` to a second IPv6 address A' = `P:1:4::11` of instance A. An IPv4-only client reached L through the alias, and L saw A' as the caller. A' must be in A's node's AllowedIPs at L's node (the agent adds it with A).
+- **Round trips on one connection:** direct IPv6 1.02 to 1.10 ms; through Jool 0.82 to 1.30 ms. No cost could be measured at this underlay's noise. The relay in the pods added 0.16 ms.
+- **The map must use a second address.** Mapping the caller's IPv4 to A's own IPv6 address instead makes the alias work, but A's native IPv6 connections to L then hang: Jool translates L's replies to A into IPv4 before routing. So an instance that uses an IPv4 alias needs a second IPv6 address for its translated traffic, and L's allow list must accept A' as A.
+- Masquerade to the internet kept working with Jool loaded.
+
+**6. WireGuard against IPsec throughput** (`q6-bench.sh`, `results/q6-bench.txt`). The setup, which is indicative only:
+
+- n1 to n2, iperf3, 10 s, 3 runs each.
+- WireGuard `wg0` with MTU 1420.
+- IPsec through an xfrm interface (`if_id`), tunnel mode, `rfc4106(gcm(aes))` with a 256-bit key, MTU 1420, both as raw ESP and as ESP-in-UDP.
+- CPU from each guest's `/proc/stat` (2 vCPU, so 20 CPU-s is full per run), and from the laptop's view of each VM process and the user-mode switch.
+- The guests have the ARMv8 AES instructions.
+
+Means of the three runs:
+
+| Tunnel | Streams | Gbit/s | Retransmits | n1 / n2 guest busy CPU-s | Guest CPU-s per GB |
+|---|---|---|---|---|---|
+| plain (no tunnel) | 1 | 2.13 | 0 | 0.9 / 1.9 | 1.1 |
+| plain | 4 | 2.20 | 0 | 0.8 / 3.7 | 1.6 |
+| WireGuard | 1 | 1.40 | 335 | 7.5 / 10.7 | 10.4 |
+| WireGuard | 4 | 1.33 | 1,512 | 7.5 / 10.6 | 10.9 |
+| ESP (raw) | 1 | 1.76 | 0 | 8.2 / 10.1 | 8.3 |
+| ESP (raw) | 4 | 1.66 | 0 | 8.7 / 9.9 | 9.0 |
+| ESP-in-UDP | 1 | 1.60 | 0 | 8.1 / 10.0 | 9.0 |
+| ESP-in-UDP | 4 | 1.38 | 0 | 7.7 / 9.5 | 10.0 |
+
+- The user-mode switch caps everything at about 2.2 Gbit/s, using 1.1 laptop cores.
+- With a tunnel, each receiver has about one vCPU busy, and four streams add nothing on 2 vCPUs.
+- On this arm64 hardware with AES instructions, kernel ESP with AES-256-GCM moved 15 to 25% more per CPU-second than WireGuard, with no retransmits. This is the opposite of the ordering ADR 0024 cites, but it is one CPU type behind a userspace switch.
+- The xfrm interface, raw ESP and ESP-in-UDP all work on a VM.
+- The pods' 0.49 Gbit/s WireGuard ceiling was the pod environment, not WireGuard.
+- Real numbers still need two machines on a real network.
+
+**7. Underlay MTU** (`q7-mtu.sh`). The small path was made with a per-destination route MTU between n1 and n2, so the VMs' own control path kept 1500.
+
+- **WireGuard does not set DF on its outer packets.** On a 1,340-byte path with `wg0` at 1,420, 1,420-byte inner packets arrive as fragments and TCP runs at 995 Mbit/s.
+- **The same path with IPv4 fragments dropped** (as some NATs and firewalls do) is a black hole: 1,280-byte packets pass, 1,420-byte ones vanish with no error to the instance, and TCP moves 0 bytes (36 fragments dropped).
+- **Fix 1:** `wg0` at path minus 60 = 1,280 bytes, which passes 1,280 and rejects 1,281 locally.
+- **Fix 2:** keep `wg0` at 1,420 and put `mtu 1280` on the node's route to that peer's instances. The instance gets Packet Too Big, learns PMTU 1,280, and TCP runs at 1,269 Mbit/s.
+- **On a 1,320-byte path,** `wg0` at 1,260 loses IPv6 entirely (`ip -6 route add` on it: "No such device"). This confirms the floor of 1,340.
+- **The learned PMTU outlives the fix.** After the path was restored, the instance kept its 1,280 PMTU until its route cache was flushed; otherwise it expires after 10 minutes.
+
+So the agent must measure each peer's path MTU itself, because WireGuard's outer packets carry no DF and no ICMP reaches the instance. It should probe with DF-set UDP to the peer's endpoint, and check whether fragments pass. It should then set a per-peer route MTU of path minus 60 (80 over IPv6) on the instance routes via that peer, and refuse the peer below 1,340 (1,360) with that reason.
+
+**Not reached.** Two points from "Needs a real node or VM" were not tested:
+
+- **Item 8, NAT traversal through real NATs.** The VMs share one flat user-mode network.
+- **Item 9, MTU discovery on a real small-MTU path** (PPPoE, a VPN). Point 7 imposed the MTU with routes. Neither was emulated as the real thing.
+
+Also not done:
+
+- the eBPF versions of the allow list, the load balancer and NAT46 (only the source guard was written in eBPF);
+- NIC offload.
+
+### Sentences to change
+
+**ADR 0024 (mesh transport).**
+
+- Beside the note's proposed text: after "The responder acknowledges that it has installed the key, and only then does the initiator re-add the peer to force a handshake under it", add: "and then sends one packet to the peer at once; otherwise a pair whose traffic flows only from responder to initiator has no session for about 15 seconds (measured on VMs). If no acknowledgement arrives, the initiator keeps the old key and retries; it never installs a key the responder has not confirmed."
+- Add to the same paragraph: "The exchange's transcript includes both nodes' WireGuard public keys, and a node checks its own published keys against its device before it serves; otherwise a wrong WireGuard key in the published file is keyed without error and cuts the pair (measured). The exchange listens only on the underlay address, limits the rate per claimed peer, and orders exchanges per pair."
+- In the paragraph that cites published measurements, after "though they come from different CPUs and sources and no head-to-head comparison was found", add: "On arm64 VMs with AES instructions behind a userspace switch, kernel ESP with AES-256-GCM, through an xfrm interface, moved 15 to 25% more per CPU-second than WireGuard (indicative; two VMs on one laptop)."
+
+**ADR 0018 (crypto baseline).** No further change beyond the note's. The exchange is authenticated by the published ML-KEM and P-384 keys as claimed. Forward secrecy against a future quantum attacker needs the ephemeral ML-KEM key (`-pfs`), so make it mandatory. After "authenticated by those keys" add: "with an ephemeral ML-KEM-1024 key in every exchange".
+
+**ADR 0023 (networking).**
+
+- Part 4: after "checked at the receiver" add: "and, on the sending node, by the interface the packet arrives on, so an instance cannot use another local instance's address (measured: without that check, a same-node spoof reaches the target)."
+- Part 6: after "pushed to peers as a route" add: "Each node also holds an address in the cluster prefix. An instance's only IPv6 route is the cluster prefix, through its node."
+- Part 7: change "translated by the node" to "translated in the node's kernel (Jool SIIT with an explicit address map, or eBPF), from a second IPv6 address of the caller that is placed with it, so its native IPv6 connections are unaffected." This replaces the note's relay wording. The relay stays as a fallback where no module can be loaded.
+- Part 7: after "including IPv4-only networks and NAT" use the note's floor sentence, and add: "WireGuard sends its packets without DF, so the agent measures each peer's path MTU and whether fragments pass, and sets the MTU of routes via that peer to the path minus the tunnel overhead; a path that drops fragments is otherwise a silent black hole for packets above it."
+- Consequences, after "Until the change lands, the old node can still claim the address": add "The old node rejects mesh traffic for an address it no longer holds, with a TCP reset or an ICMPv6 error that is not rate-limited, until every peer has applied the change; forwarding to the new holder cannot work, because the receiver's source check drops forwarded packets. Removing a load-balanced target drains it from the callers' maps first."
+- Part 2: after "allow lists built from declared dependencies" add: "keyed by the caller's interface, with conntrack or with a stateless reverse rule that rejects SYN-only segments."
+
+**docs/design.md, Networking and identity.**
+
+- "**Identity: node keys and placements.** Inside the cluster, the receiving node checks each packet's source address against the instances placed on the sending node." Add: "The sending node first checks it against the instance's own interface."
+- "**IPv4-only applications.** ... translated by the node." Change to "translated in the node's kernel from a second IPv6 address of the caller".
+- Transport bullet, after "including IPv4-only networks and NAT": add "whose path carries at least 1,340 bytes; the agent measures each peer's path and sets route MTUs from it".
+
+### How to rerun the verification
+
+Three Linux VMs with `wireguard-tools`, `nftables`, `iperf3`, `tcpdump`, `socat`, `clang`, `libbpf-dev`, `bpftool` and `jool-dkms` installed. In `experiments/network-spike/verify/`, under bash:
+
+1. Set `VM_NAMES` once to the three Lima VM names.
+2. Run `up.sh`, then `keys.sh`. The agent goes to `/usr/local/bin/agent`, built with `GOARCH=arm64`.
+3. Run each script by name. Where the note's parts map:
+   - Part 1: `p1-spoof.sh`, `p2-proof.sh`, `p2-rotate.sh`, `p2-window.sh`, `p2-oneway.sh`, `keyx-attacks.sh`, `p3-move.sh`.
+   - Part 2: `q1-srcguard.sh` to `q7-mtu.sh`.
+4. For `q6-bench.sh`, pass the laptop's process IDs of the two VMs and of the user-mode switch in `VZPIDS` and `USERNET_PID`.
+
+State (prefix, keys, VM names) is kept in `$STATE`, outside the repository. Pipe output through `scrub` from `lib.sh` before saving it.

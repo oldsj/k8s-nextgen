@@ -65,7 +65,7 @@ var sizes = map[string]sizeDef{
 
 // ---------- db ----------
 
-const pragmas = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=cache_size(-131072)"
+const pragmas = "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(30000)&_pragma=cache_size(-1048576)"
 
 func openW(path string) *sql.DB {
 	db, err := sql.Open("sqlite", "file:"+path+"?"+pragmas+"&_txlock=immediate")
@@ -78,8 +78,38 @@ func openW(path string) *sql.DB {
 func openR(path string) *sql.DB {
 	db, err := sql.Open("sqlite", "file:"+path+"?"+pragmas+"&_pragma=query_only(1)")
 	must(err)
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(1) // one reader at a time; it owns a warmed 1 GiB page cache
 	return db
+}
+
+// warm reads every table and index once so the connection's page cache holds
+// the file (the cluster node's OS cache cannot be counted on; see the note).
+func warm(db *sql.DB) time.Duration {
+	s := time.Now()
+	type obj struct{ typ, name, tbl, sql string }
+	var objs []obj
+	rows, err := db.Query(`SELECT type, name, tbl_name, coalesce(sql,'') FROM sqlite_schema WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_stat%'`)
+	must(err)
+	for rows.Next() {
+		var o obj
+		rows.Scan(&o.typ, &o.name, &o.tbl, &o.sql)
+		objs = append(objs, o)
+	}
+	rows.Close()
+	for _, o := range objs {
+		if o.typ == "table" {
+			runQuery(db, fmt.Sprintf(`SELECT * FROM "%s"`, o.name), nil)
+			continue
+		}
+		where := ""
+		if i := strings.Index(strings.ToUpper(o.sql), " WHERE "); i >= 0 {
+			where = o.sql[i:]
+		}
+		if _, _, err := runQuery(db, fmt.Sprintf(`SELECT count(*) FROM "%s" INDEXED BY "%s"%s`, o.tbl, o.name, where), nil); err != nil {
+			report("warm: %s: %v", o.name, err)
+		}
+	}
+	return time.Since(s)
 }
 
 func must(err error) {
@@ -541,6 +571,8 @@ func main() {
 		schemaBench(*layout, *dbp, *kinds)
 	case "shapes":
 		shapes(*dbp)
+	case "shapes-scale":
+		shapesScale(*dbp, *kinds)
 	}
 }
 
@@ -567,6 +599,7 @@ func bench(l L, path string, sz sizeDef, size string, phases []string, mig, outp
 		must(err)
 	}
 	b.reader = openR(path)
+	report("warm writer %s reader %s (untimed)", warm(b.l.db).Round(time.Millisecond), warm(b.reader).Round(time.Millisecond))
 	report("size before db=%s wal=%s", mib(fsize(path)), mib(fsize(path+"-wal")))
 	for _, p := range phases {
 		switch p {
@@ -580,6 +613,8 @@ func bench(l L, path string, sz sizeDef, size string, phases []string, mig, outp
 			b.migrate(mig)
 		case "asof":
 			b.asof()
+		case "flush":
+			b.flush()
 		}
 	}
 }
@@ -1101,4 +1136,22 @@ func (b *benchCtx) digest() {
 		n++
 	}
 	report("mig layout=%s digest rows=%d fnv=%016x (revision-free fields would match across layouts only with equal rev assignment)", b.l.name, n, h)
+}
+
+// flush: does a schema change cost a warm reader its page cache?
+func (b *benchCtx) flush() {
+	scan := `SELECT count(*), sum(length(facts)) FROM instance`
+	pt := `SELECT * FROM instance WHERE id = ?`
+	t := func(q string, a ...any) time.Duration { s := time.Now(); _, _, err := runQuery(b.reader, q, a); must(err); return time.Since(s) }
+	t(scan)
+	warmScan := t(scan)
+	warmPt := t(pt, instID(1))
+	for _, ddl := range []string{`INSERT INTO meta(k, v) VALUES('x', 1) ON CONFLICT(k) DO UPDATE SET v = v + 1`, `CREATE TABLE flush_probe(a)`} {
+		exec(b.l.db, ddl)
+		p1 := t(pt, instID(2))
+		p2 := t(pt, instID(3))
+		sc := t(scan)
+		report("flush layout=%s after %q: first point %sms, second point %sms, instance scan %sms (warm scan %sms, warm point %sms)", b.l.name, ddl, ms(p1), ms(p2), ms(sc), ms(warmScan), ms(warmPt))
+		t(scan)
+	}
 }

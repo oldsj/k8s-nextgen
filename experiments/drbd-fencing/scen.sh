@@ -23,6 +23,14 @@ W-a|W-a-ioerr)   # P cut from R, W and C. C replaces with R.
   at 5; cut_now "1-2 1-3 c1"; ( $NET cut 1 2 & $NET cut 1 3 & $NET cutc 1 & wait ); log "CUT applied"
   at 15; snap partitioned; replace rw 2; writer_start 2 30000
   at 45; snap before-heal; $NET heal; log HEAL; finish 15 ;;
+W-e)   # only P<->R cut (both still see W), C cut from P; C tries to replace with R while P lives.
+  at 5; cut_now "1-2 c1"; ( $NET cut 1 2 & $NET cutc 1 & wait ); log "CUT applied"
+  at 15; snap partitioned; replace rw 2; writer_start 2 30000
+  at 45; snap before-heal; $NET heal; log HEAL; finish 10 ;;
+W-f)   # every pair cut (P, R, W each alone), C cut from P; C tries R.
+  at 5; cut_now "all"; ( $NET cut 1 2 & $NET cut 1 3 & $NET cut 2 3 & $NET cutc 1 & wait ); log "CUT applied"
+  at 15; snap partitioned; replace rw 2; writer_start 2 30000
+  at 45; snap before-heal; $NET heal; log HEAL; finish 10 ;;
 W-b)   # P+W | R+C. C tries to replace with R.
   at 5; cut_now "1-2 2-3 c1"; ( $NET cut 1 2 & $NET cut 2 3 & $NET cutc 1 & wait ); log "CUT applied"
   at 15; snap partitioned; replace rw 2; writer_start 2 30000
@@ -60,7 +68,8 @@ N-c|N-c2)   # P allowed degraded; R lost; P runs on; then P lost; R comes back; 
 N-a)   # P cut from R and C. C replaces with R.
   at 5; cut_now "1-2 c1"; ( $NET cut 1 2 & $NET cutc 1 & wait ); log "CUT applied"
   at 15; snap partitioned; replace rn 2; writer_start 2 30000
-  at 45; snap before-heal; $NET heal; log HEAL; sleep 20; snap heal-20s; finish 5 ;;
+  at 45; snap before-heal; $NET heal; log HEAL; sleep 20; snap heal-20s
+  log "C: demote-stale 1"; vm 1 "drbdadm secondary rn 2>&1; echo rc=\$?" > "$RUN_DIR/demote-stale-1.txt" 2>&1; log "DEMOTE end: $(tr '\n' ' ' < "$RUN_DIR/demote-stale-1.txt")"; finish 5 ;;
 smoke)
   at 20; finish 1 ;;
 smoke-cut)

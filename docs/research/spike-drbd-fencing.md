@@ -64,6 +64,21 @@ resource rn {
 
 Every run below is one to a few repetitions on three VMs on one laptop. That shows the mechanism works as described; it does not show the absence of a race, which would need hundreds of runs with randomised cut timing.
 
+### 3.0 The epoch rule mapped onto DRBD 9
+
+The plan's proposed mapping, with what the runs showed.
+
+| Epoch rule (ADR 0019) | W config: DRBD mechanism | N config: DRBD mechanism | Who provides it | Verdict | Evidence |
+|---|---|---|---|---|---|
+| Each copy holds an epoch | DRBD's data generation UUIDs (`get-gi`). A new current UUID starts when a primary writes without a peer, or when a node is promoted | Same | DRBD holds it; C must record epoch → current UUID itself | **Partly.** The UUIDs order the copies correctly in every heal, but they are not a number C issues; C can only observe them | `status-*.txt` `gi:` lines in every run |
+| A copy rejects writes at an older epoch | Not per write. A primary that cannot reach a majority cannot complete a write (protocol C plus `on-no-quorum suspend-io`); on heal `force-secondary` fails its frozen writes with EIO | A disconnected primary's I/O freezes until `fence-peer` returns 7; on heal DRBD marks the old primary `Outdated` and fails its writes with EIO | DRBD | **Confirmed**, in a different shape: the old copy blocks, then errors, rather than having writes "rejected" by the replica | W-a, N-d, N-a |
+| An advance needs a majority of voters | `quorum majority` with W as diskless tiebreaker; promotion refused without quorum | C's `fence-peer` answer is the third vote: R's promotion calls the handler and is refused unless C says 7 | W: DRBD. N: control logic (C must grant at most one holder per epoch) | **Confirmed** | W-b, W-c, N-c, N-a |
+| Degraded on one copy is an advance | Automatic while P+W hold quorum; P then treats R as outdated and keeps writing even after losing W too | P's handler asks C; C records "epoch+1, copies {P}" and answers 7 | W: DRBD, unprompted. N: control logic | **Confirmed**; in W the advance happens without C, which learns of it afterwards | W-c, N-c |
+| Only a current copy is promoted | R lost quorum when it missed writes and cannot regain it through the diskless W, even after restarts | R's disk says `UpToDate` even when stale; DRBD asks `fence-peer` before promoting, and C refuses | W: DRBD. N: control logic | **Confirmed** | W-c, W-c2, W-c3, N-c |
+| A cut-off copy cannot write once replaced | P loses quorum and freezes within about 4 s | P's handler cannot reach C; frozen | DRBD | **Confirmed** | W-a, N-a, N-d |
+| A stale copy is discarded and resynced on rejoin | `force-secondary`, then automatic resync from the new primary | DRBD fails the old primary's I/O and refuses to connect; C must demote it, then resync is automatic | W: DRBD. N: control logic | **Confirmed**; in N no split brain arises, because the old primary wrote nothing | W-a, N-a |
+| Accepting data loss | `primary --force` | `primary --force` | Control logic, recorded with its actor | see §3.3 | W-b2, N-c2 |
+
 ### 3.1 Partition runs, one row per run
 
 "After cut" means acknowledged after the first cut rule was applied. "Lost" counts acknowledged blocks missing or wrong on either copy after heal and resync. Runs are in `experiments/drbd-fencing/runs/<id>/` (steps, `drbdadm status` snapshots, `get-gi`, events2 and kernel logs, acknowledgement logs, `verify.json`).
@@ -72,6 +87,9 @@ Every run below is one to a few repetitions on three VMs on one laptop. That sho
 |---|---|---|---|---|---|---|---|---|---|---|
 | W-b-1 | W | P+W \| R+C, C proposes R | 89 / 868 | 0 (cannot open: Read-only file system) | 0 | no | no | 0 | yes | yes |
 | W-a-1 | W | P \| R+W+C, C replaces with R | 83 / 3 (all three completed before the cut rules landed; all present on R) | 761 | 0 | no | no | 0 | yes | yes |
+| N-d-1 | N | C cut from P, then P \| R; heal P↔R after 30 s, C 8 s later | 83 / 2 (before the rules landed) then 0 for 31.6 s | n/a | 0 | no | no | 0 | yes | yes |
+| N-c-1 | N | P \| R with degraded allowed; 20 s later C cut from P; C and then `drbdadm primary` try R | 88 / 927 (degraded) | 0 (C refused; DRBD refused) | 0 | no | no | 0 | yes | yes |
+| N-a-1 | N | P \| R+C, C replaces with R; on heal C demotes P | 80 / 4 (before the rules landed; all on R) | 913 | 0 | no | no (DRBD refused to connect two primaries until C acted) | 0 | yes, after C's demote | yes, with C's step |
 | W-c-1 | W | R alone; 20 s later P alone and R+W rejoin; `primary` on R | 89 / 1019 (all degraded) | 0 (promotion refused) | 0 | no | no | 0 | yes | yes |
 | W-c2-1 | W | as W-c, and R restarts its resource (`down`, `up`) before the attempt | 84 / 1082 | 0 (refused) | 0 | no | no | 0 | yes | yes |
 | W-c3-1 | W | as W-c, and both R and W restart their resource | 83 / 1056 | 0 (refused) | 0 | no | no | 0 | yes | yes |
@@ -88,6 +106,12 @@ Every run below is one to a few repetitions on three VMs on one laptop. That sho
 - **P kept writing with no peer at all.** After losing W, P did not lose quorum and did not freeze: it acknowledged writes alone until the heal, 25 to 30 s (451, 520 and 521 writes in the three runs). This is DRBD's documented rule: a node that loses a peer while it still has quorum treats that peer as outdated, and "if all missing nodes are marked as outdated, a partition always has quorum, no matter how small it is" (`drbd.conf-9.0(5)`, `quorum`). In epoch terms, losing R while P and W were together was the advance to "epoch+1, copies {P}", and from then on P is the only current copy and needs no one's vote to keep writing. That matches ADR 0019's "degraded on one copy is an advance" exactly, but it is an advance no one proposed: DRBD made it on its own, with W's vote, and C learns about it only afterwards.
 - **Heal was clean.** R was marked `Outdated`, then resynced from P (about 0.5 s for this volume); no acknowledged write was lost.
 
+**N-d (no witness; R lost while C is unreachable).** C was cut from P 2 s before P was cut from R. P detected the loss of R 4.2 s after the cut and froze at once (`susp-io( no -> fencing )`), then called the handler. The handler's HTTP call timed out after 3 s and it exited 1; DRBD logged `fence-peer helper broken, returned 1` and kept I/O frozen. P's status line: `role:Primary suspended:fencing ... blocked:upper`. No write was acknowledged for 31.6 s. When P↔R was healed (C still unreachable), P reconnected, R was still `UpToDate`, and I/O resumed (`susp-io( fencing -> no ) [after-fencing]`) within 1.6 s; no resync was needed because nothing had been written. This is ADR 0019's "stops writing until the control plane returns", except that it also resumes when the replica returns, which is safe.
+
+**N-c (no witness; P runs degraded with C's grant, then P is lost; promote R?).** C allowed degraded running. P froze 4.1 s after the cut, its handler asked C, C recorded "epoch 2, copies {P}" and answered 7, and P resumed 15 ms later and acknowledged 927 writes alone. Then C was cut from P (P "lost"). `ctl.py replace rn 2` refused: `node 2 is not a current copy` (exit 3). Then, bypassing C, `drbdadm primary rn` directly on R: **DRBD called the `fence-peer` handler on R before promoting** (handler log: `DRBD_CSTATE=Connecting`, node 1 as peer), C answered 1, and DRBD refused: `(-7) Refusing to be Primary while peer is not outdated`. So with `fencing resource-and-stonith`, the no-witness vote gates promotion too, not just a disconnected primary. Without C, R would have been promotable: its own disk said `UpToDate` the whole time, though it lacked 927 acknowledged writes. Heal: R resynced from P; nothing lost.
+
+**N-a (no witness; P cut from R and C; C replaces P with R).** P froze 4.2 s after the cut and its handler could not reach C (exit 1, I/O stays frozen). C set R as the pending holder and ran `drbdadm primary rn` on R; DRBD called R's handler, C granted (epoch 2) and answered 7, and R was primary 25 ms after C's decision (most of it the HTTP round trip) with its first write acknowledged 6 ms later. R wrote 913 blocks. On heal, DRBD alone did the safe thing but did not finish: P's kernel logged `I shall become SyncTarget, but I am primary!`, marked its own disk `Outdated`, failed the write that had been frozen for 42 s with `Input/output error`, and failed every later write the same way. R refused the connection over and over (`Multiple primaries not allowed by config`), so the two stayed apart: no split brain was declared, because P had written nothing new and DRBD's generation UUIDs showed R strictly ahead. After 20 s C ran `drbdadm secondary rn` on P (its `demote-stale`); P connected at once and resynced from R in 0.3 s; verify then found 0 lost, 0 out-of-sync and identical copies. So in N the control logic must demote the old primary after heal; `--discard-my-data` was not needed because the generations did not diverge.
+
 So in the W config, a copy that missed writes cannot be promoted by DRBD alone, even after restarts. The cost is liveness: if P is then lost for good, R+W stay frozen until P returns or someone forces it (see W-b2 below).
 
 ## 4. What could not be verified
@@ -96,7 +120,16 @@ So in the W config, a copy that missed writes cannot be promoted by DRBD alone, 
 
 ## 5. What this means for the ADRs
 
-(pending)
+ADR 0019's bet holds on DRBD 9.3: both configurations kept one writer and lost no acknowledged write in every partition run, and the "no witness" vote can be carried by DRBD's own `fence-peer` hook. The wording should change where it describes a mechanism DRBD does not have.
+
+- **"Each copy of a Portable volume holds an epoch."** DRBD holds no number the store issues; it holds data generation UUIDs, which order copies the same way. Suggest: "Each copy holds the volume's data generation (with DRBD, its generation identifiers), and the store records which generation each epoch began."
+- **"A copy rejects any write carrying an older epoch."** Writes carry nothing. What happens is that a copy without its voters' backing blocks its own writes, then fails them when it meets a newer generation. Suggest: "A copy that has lost the authority to write cannot complete a write: it blocks while cut off and fails its writes once it meets a newer generation."
+- **"the epoch advances … when a volume is allowed to run degraded on one copy" and "the control plane only proposes it."** True for replacement. With a witness, DRBD advances to "one copy" on its own when the replica drops while the primary and witness agree; the control plane is told afterwards (through DRBD's event stream), not asked. Suggest adding: "With a witness, running degraded is decided by the voters without a proposal; the control plane records the advance from the copy's state events."
+- **"This follows DRBD's own quorum rule, in which a former minority cannot regain quorum merely by reconnecting to a diskless tiebreaker."** Confirmed, including across a restart of the minority's DRBD resource (W-c2, W-c3). Keep.
+- **"With two copies and no witness, the voters are the two copies and the control plane."** Confirmed, with the mechanism named: DRBD's `fencing resource-and-stonith` calls a handler both when a primary loses its peer and before a node is promoted while its peer is not known to be outdated; the handler is the control plane's vote. Suggest adding that sentence, and that the control plane must grant at most one holder per epoch (a compare-and-set in the store).
+- **"Because replication is synchronous, a write is committed only when the replica has checked its epoch and accepted it."** The replica checks nothing per write. Suggest: "Because replication is synchronous, a write completes only while the copy is connected to its replica or still holds a majority of the voters; a copy that cannot reach its replica blocks instead of diverging, unless the voters let it run degraded."
+- **Consequences, the no-witness case:** "A volume without a witness that loses its replica while the control plane is unreachable stops writing until the control plane returns." Confirmed (N-d), and it also resumes if the replica returns first. Suggest "until the control plane or the replica returns".
+- **New consequence for the no-witness case:** after a replacement, the old primary stays primary with an outdated disk, failing every write, and DRBD will not reconnect it until the control plane demotes it (N-a). Suggest: "After a replacement without a witness, the control plane demotes the old copy when it reappears; DRBD then resyncs it."
 
 ## 6. How to rerun
 

@@ -37,7 +37,7 @@ func server(args []string) error {
 func main() {
 	log.SetFlags(log.Ltime | log.Lmicroseconds)
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: tb server|fakenode|agent|plan|apply|view|explain|delete ...")
+		fmt.Fprintln(os.Stderr, "usage: tb server|fakenode|agent|plan|apply|view|explain|delete|query|rollback ...")
 		os.Exit(2)
 	}
 	args := os.Args[2:]
@@ -59,6 +59,10 @@ func main() {
 		err = cli.View(args)
 	case "explain":
 		err = cli.Explain(args)
+	case "query":
+		err = cli.Query(args)
+	case "rollback":
+		err = cli.Rollback(args)
 	default:
 		err = fmt.Errorf("unknown mode %q", os.Args[1])
 	}

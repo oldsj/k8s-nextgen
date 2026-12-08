@@ -32,11 +32,11 @@ until psql -Atc 'select 1' >/dev/null 2>&1; do sleep 0.005; [ $(ms $t3 $(now)) -
 timeout 120 $R wait --restore $ID >/dev/null 2>&1; t5=$(now)
 echo "restore_rc=$rc create_restore_ms=$(ms $t2 $t3) first_answer_ms=$(ms $t2 $t4) full_restore_ms=$(ms $t2 $t5)"
 check() {
-  psql -Atc "select 'maxid='||max(id) from w"
+  psql -Atc "select 'maxid='||coalesce(max(id),0) from w"
   psql -Atc "select 'invariant='||((select sum(abalance) from pgbench_accounts)=(select sum(bbalance) from pgbench_branches) and (select sum(bbalance) from pgbench_branches)=(select sum(tbalance) from pgbench_tellers) and (select sum(tbalance) from pgbench_tellers)=(select coalesce(sum(delta),0) from pgbench_history))"
   psql -qc 'create extension if not exists amcheck' >/dev/null
   pg_amcheck -h $IP -U postgres -a --heapallindexed >/tmp/amc.out 2>&1; echo "amcheck_rc=$? $(head -c 300 /tmp/amc.out)"
-  psql -Atc "insert into w(id) select max(id)+1 from w returning 'newwrite='||id" | head -1
+  psql -Atc "insert into w(id) select coalesce(max(id),0)+1 from w returning 'newwrite='||id" | head -1
   psql -Atc "checkpoint" >/dev/null && psql -Atc "select 'walswitch='||pg_switch_wal()" && psql -Atc "checkpoint" >/dev/null && echo checkpoint_ok
 }
 check

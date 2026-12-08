@@ -1,0 +1,9 @@
+00:33:24.980317 fakenode: registered fake-node as node_9f3b111f4bb2 session 7ebe35417c65bbd0
+00:33:25.500815 fakenode: assigned tb-obj_65020b3143eb767a-g1 (web rev 1, docker.io/library/busybox:1.37) behavior ok
+00:33:25.500861 fakenode: assigned tb-obj_e075af24582c60e9-g1 (api rev 1, docker.io/library/busybox:1.37) behavior ok
+00:33:29.601387 fakenode: assigned tb-obj_c39f82ca8407143c-g1 (worker rev 1, docker.io/library/busybox:1.37) behavior ok
+00:33:29.607785 fakenode: assigned tb-obj_d87af3945df62b30-g1 (batch rev 1, docker.io/library/busybox:1.37) behavior ok
+00:33:33.409494 fakenode: assigned tb-obj_bb89a8bf41cff07a-g1 (crash rev 1, docker.io/library/busybox:1.37) behavior exit:1
+00:34:05.827993 fakenode: server does not know this node (restarted?); registering again, same session
+00:34:16.488448 fakenode: server does not know this node (restarted?); registering again, same session
+00:34:38.519333 fakenode: server does not know this node (restarted?); registering again, same session

@@ -70,7 +70,24 @@ The split is not needed. With every link up, the same two proposals race: W vote
 
 ## 7. Partition table
 
-(pending)
+For the drbd-fencing track and the ADR. P is the holder's node, R the replica's node, W the witness, CP the control plane. "Writable" means some copy can still acknowledge new writes once the partition holds and nothing heals; "stops" means no copy can, under the safe rules (sections 4 and 6). The rules assume the fixes in section 6: a copy adopts the highest epoch it sees, degraded mode is an epoch advance, and only the control plane proposes, as ADR 0019 is written. "Stay differs" says whether the Stay behavior changes the answer (Stay never replaces a holder the control plane cannot reach). The last column says whether TLC checked the row (`live.sh`) or it is reasoned from the rules and the safety traces.
+
+| # | Partition | No witness: safe outcome | Writable? | Witness: safe outcome | Writable? | Stay differs? | Checked or reasoned |
+|---|---|---|---|---|---|---|---|
+| 1 | All connected | Nothing changes | Yes | Nothing changes | Yes | No | reasoned |
+| 2 | P alone | CP and R advance the epoch: R holds alone (degraded) | Yes, on R | CP, R and W advance: R holds alone | Yes, on R | Yes: stops | reasoned |
+| 3 | R alone | CP and P advance: P holds alone | Yes | CP, P and W advance: P holds alone | Yes | No | reasoned |
+| 4 | CP alone or down | P and R keep replicating; no advance needed | Yes | Same | Yes | No | reasoned |
+| 5 | W alone | Same as row 1 (no witness) | Yes | P and R keep replicating | Yes | No | reasoned |
+| 6 | P+W \| R+CP | CP and R advance: R holds alone | Yes, on R | CP reaches one voter (R) of three; P cannot reach R | **Stops** | Yes (no witness): stops | reasoned |
+| 7 | P+CP \| R+W | CP and P advance: P holds alone | Yes | CP reaches one voter (P); R and W have a majority but no proposer | **Stops** | No | reasoned |
+| 8 | P+R \| CP+W | P and R keep replicating | Yes | Same | Yes | No | reasoned |
+| 9 | Only the P–R link cut | CP and P advance: P holds alone | Yes | CP, P and W advance: P holds alone | Yes | No | reasoned |
+| 10 | All apart | No majority anywhere | Stops | No majority anywhere | Stops | No | reasoned |
+| 11 | CP down and R dead | P cannot reach R, and no one proposes | Stops | P and W are a majority, but no one proposes | **Stops** | No | reasoned |
+| 12 | P dead | CP and R advance: R holds alone | Yes, on R | CP, R and W advance: R holds alone | Yes, on R | Yes: stops | reasoned |
+
+With the control plane as the only proposer, the witness never makes a partition writable that is not writable without it, and it loses row 7. Rows 6 and 11 are writable with a witness only if a voter other than the control plane may propose running degraded (G4, variant `witany`).
 
 ## 8. What could not be verified
 

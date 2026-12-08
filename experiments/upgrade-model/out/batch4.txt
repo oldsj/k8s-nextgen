@@ -1,0 +1,3 @@
+bingate          expect=U3 violated                  exit=12  Invariant NoFlipBack is violated         states=679       depth=8   1s
+agent-ahead      expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=52896     depth=9   3s
+two-binary       expect=SupportedAssignable violated exit=12  Invariant SupportedAssignable is violated states=253309    depth=12  7s

@@ -1,0 +1,7 @@
+{"changes": [
+  {"op": "put", "kind": "workload", "name": "api", "fields": {
+    "image": "docker.io/library/busybox:1.37",
+    "command": ["sh", "-c", "echo api up; exec sleep 86400"], "port": 8080}},
+  {"op": "put", "kind": "workload", "name": "web", "fields": {
+    "image": "docker.io/library/busybox:1.37",
+    "command": ["sh", "-c", "echo web up; exec sleep 86400"], "port": 80, "calls": ["api"]}}]}

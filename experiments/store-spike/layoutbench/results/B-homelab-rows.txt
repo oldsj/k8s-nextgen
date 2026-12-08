@@ -1,0 +1,84 @@
+# layoutbench bench layout=B size=homelab gomaxprocs=3 at 2026-12-08T05:22:24Z
+warm writer 177ms reader 61ms (untimed)
+size before db=18.2 MiB wal=0.0 MiB
+write layout=B batch=1 batches=2000 rows/s=2064 batch_p50_ms=0.174 batch_p99_ms=11.981 batch_max_ms=32.818 wal=4.0 MiB
+write layout=B batch=100 batches=100 rows/s=8294 batch_p50_ms=5.655 batch_p99_ms=34.420 batch_max_ms=34.420 wal=4.9 MiB
+write layout=B batch=2000 batches=10 rows/s=17402 batch_p50_ms=115.214 batch_p99_ms=127.338 batch_max_ms=127.338 wal=6.8 MiB
+size after writes db=53.4 MiB
+largest: hist_p0001=31.3 MiB, hist_p0000=8.1 MiB, obj=8.1 MiB, requests=1.0 MiB, sqlite_autoindex_requests_1=0.9 MiB, sqlite_autoindex_hist_p0001_1=0.9 MiB, hist_p0001_tenant=0.9 MiB, sqlite_autoindex_hist_p0000_1=0.6 MiB, sqlite_autoindex_obj_1=0.5 MiB, hist_p0000_tenant=0.5 MiB, obj_kind_tenant=0.5 MiB, obj_instance_node=0.1 MiB
+read layout=B q=asof_join_correlated stopped after 20.149s: context deadline exceeded
+read layout=B q=asof_join_correlated runs=2 p50_ms=68542.523 max_ms=68542.523
+read layout=B q=point runs=200 p50_ms=0.041 p99_ms=0.104 max_ms=0.142 avg_rows=1.0
+read layout=B q=point_asof runs=200 p50_ms=0.130 p99_ms=0.248 max_ms=0.276 avg_rows=1.0
+read layout=B q=asof_join runs=200 p50_ms=5.198 p99_ms=10.285 max_ms=10.856 avg_rows=150.0
+read layout=B q=tenant_list runs=200 p50_ms=0.427 p99_ms=2.381 max_ms=2.488 avg_rows=150.0
+read layout=B q=by_node runs=200 p50_ms=0.115 p99_ms=0.253 max_ms=0.292 avg_rows=29.4
+read layout=B q=nonindexed runs=200 p50_ms=4.635 p99_ms=8.845 max_ms=9.187 avg_rows=3.0
+ddl layout=B op=new_kind_with_100_objects tx_ms=7.539 (inside tx before commit 4.179) reader: during n=4 p50=0.083ms max=0.090ms cols=map[11:4] | after n=35 first=18.530ms max=18.530ms cols=map[11:35] | errors=0 | wal_peak=0.1 MiB
+ddl layout=B op=add_optional_field tx_ms=0.351 reader: during n=0 p50=0.000ms max=0.000ms cols=map[] | after n=44 first=0.689ms max=0.689ms cols=map[5:44] | errors=0 | wal_peak=0.1 MiB
+ddl layout=B op=index_existing_field(instance.mem_mib) tx_ms=8.503 reader: during n=4 p50=0.091ms max=0.093ms cols=map[11:4] | after n=44 first=0.657ms max=0.657ms cols=map[11:44] | errors=0 | wal_peak=0.2 MiB
+ddl layout=B new_connection_first_query_ms=0.762 schema_objects=33
+mig layout=B variant=rows objects=3000 leader_eval_ms=18.762 apply_tx_ms=135.276 (commit 54.586) wal_at_commit=7.5 MiB reader: during n=58 p50=0.093ms max=0.768ms cols=map[11:42 12:16] | after n=43 first=0.086ms max=0.216ms cols=map[12:43] | errors=0 | wal_peak=7.5 MiB
+mig layout=B checkpoint_after_ms=0.963 db=56.5 MiB
+mig layout=B digest rows=3000 fnv=d98c5b7dbfa600c6 (revision-free fields would match across layouts only with equal rev assignment)
+asof layout=B X=i001568 R_before=52100 (kind rev 1, cols [workload node cpu_milli mem_mib reason facts actor req_id]) R_after=55100 (kind rev 2, cols [workload node zone cpu mem_mib explanation facts actor req_id])
+asof layout=B Q1 point as of R_before:
+  SQL: SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, cpu_milli, mem_mib, reason, facts, actor, req_id
+  | i001568 | 50741 | t008 | put | w00068 | n00098 | 500 | 2816 | reason-316 | {"cpu_free":50713,"mem_free":127694,"... | scheduler | d2000-1568-1574835639
+
+asof layout=B Q2 point as of R_after:
+  SQL: SELECT * FROM hv_instance_r2 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, zone, cpu, mem_mib, explanation, facts, actor, req_id
+  | i001568 | 53669 | t008 | put | w00068 | n00098 | zone-c | 500m | 2816 | reason-316 | {"cpu_free":50713,"mem_free":127694,"... | migration:instance-r2 | d2000-1568-1574835639
+
+asof layout=B Q3 history of X across the migration:
+  SQL: SELECT 1 AS kind_rev, rev, reason, cpu_milli, NULL AS explanation, NULL AS cpu, NULL AS zone FROM hv_instance_r1 WHERE id = ?1
+UNION ALL
+SELECT 2, rev, NULL, NULL, explanation, cpu, zone FROM hv_instance_r2 WHERE id = ?1
+ORDER BY rev
+  columns: kind_rev, rev, reason, cpu_milli, explanation, cpu, zone
+  | 1 | 1969 | reason-149 | 1350 | NULL | NULL | NULL
+  | 1 | 21625 | reason-623 | 1550 | NULL | NULL | NULL
+  | 1 | 24341 | reason-747 | 900 | NULL | NULL | NULL
+  | 1 | 24602 | reason-149 | 1750 | NULL | NULL | NULL
+  | 1 | 28826 | reason-590 | 300 | NULL | NULL | NULL
+  | 1 | 32533 | reason-077 | 500 | NULL | NULL | NULL
+  | 1 | 37387 | reason-689 | 250 | NULL | NULL | NULL
+  | 1 | 39925 | reason-864 | 1950 | NULL | NULL | NULL
+  | 1 | 42100 | reason-060 | 50 | NULL | NULL | NULL
+  | 1 | 44383 | reason-052 | 1250 | NULL | NULL | NULL
+  | 1 | 45565 | reason-520 | 400 | NULL | NULL | NULL
+  | 1 | 45579 | reason-205 | 750 | NULL | NULL | NULL
+  | 1 | 46673 | reason-960 | 650 | NULL | NULL | NULL
+  | 1 | 48751 | reason-219 | 200 | NULL | NULL | NULL
+  | 1 | 50741 | reason-316 | 500 | NULL | NULL | NULL
+  | 2 | 53669 | NULL | NULL | reason-316 | 500m | zone-c
+
+asof layout=B Q4 count by zone as of 52100 (kind rev 1)  (translation: zone is absent at kind rev 1; the result carries absent=[zone], NULL is a placeholder):
+  SQL: SELECT 52100 AS as_of, NULL AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r1 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 52100 | NULL | 3000
+
+asof layout=B Q4 count by zone as of 55100 (kind rev 2):
+  SQL: SELECT 55100 AS as_of, zone AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r2 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 55100 | zone-a | 1021
+  | 55100 | zone-b | 952
+  | 55100 | zone-c | 1027
+
+asof layout=B Q5 unchecked zone at kind rev 1:
+  SQL: SELECT json_extract(f,'$.zone') AS zone, count(*) FROM hist_p0000 WHERE kind='instance' AND kind_rev=1 GROUP BY 1
+  columns: zone, count(*)
+  | NULL | 3000
+
+asof layout=B Q6 renamed field (explanation) at kind rev 1 through the view:
+  SQL: SELECT explanation FROM hv_instance_r1 LIMIT 1
+ERROR: SQL logic error: no such column: explanation (1)
+asof layout=B q=point_asof_before runs=200 p50_ms=0.124 p99_ms=0.213 avg_rows=1.0
+asof layout=B q=point_asof_after runs=200 p50_ms=0.050 p99_ms=0.186 avg_rows=1.0
+asof layout=B q=asof_join_after runs=200 p50_ms=2.650 p99_ms=4.189 avg_rows=150.0
+asof layout=B q=asof_join_before runs=200 p50_ms=8.203 p99_ms=9.459 avg_rows=150.0
+asof layout=B q=zone_count_before runs=5 p50_ms=241.104 p99_ms=244.485 avg_rows=1.0
+asof layout=B q=zone_count_after runs=5 p50_ms=45.837 p99_ms=51.872 avg_rows=3.0
+./run.sh: line 21: unexpected EOF while looking for matching `"'

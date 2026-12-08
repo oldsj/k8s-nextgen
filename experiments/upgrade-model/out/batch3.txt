@@ -1,0 +1,8 @@
+lag-catch-skip-u34 expect=U3/U4 violated               exit=12  Invariant NoOldWrite is violated         states=39744     depth=11  3s
+steps-lower      expect=U1 violated                  exit=12  Invariant U1 is violated                 states=17        depth=3   1s
+skip-lower       expect=U1 violated                  exit=12  Invariant U1 is violated                 states=7         depth=2   0s
+skip-window      expect=holds                        exit=0   No error has been found                  states=428619    depth=36  13s
+two-binary       expect=SupportedAssignable violated exit=12  Invariant AgentWindow is violated        states=48260     depth=9   2s
+two-cluster      expect=holds                        exit=12  Invariant AgentWindow is violated        states=52567     depth=9   2s
+away-asis        expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=62394     depth=9   3s
+away-recheck     expect=holds                        exit=12  Invariant AgentWindow is violated        states=62254     depth=9   3s

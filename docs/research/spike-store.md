@@ -57,17 +57,155 @@ The planner's probe (`probe/`: one raft member, fsynced log file, batched SQLite
 
 ### B1: sustained replicated decisions
 
+**Single member** (one raft member, so no replication; fsynced raft log plus batched apply), 5,000-node envelope, `synchronous=NORMAL`, modernc, 60 s per step, open loop. Latency is intended-send to applied on the leader. "Applied in window" counts entries applied during the step's own 60 s. Run `b1s-ramp`.
+
+| Members | Size | Sync | Offered/s | Applied in window | p50 ms | p99 ms | max ms | CPU (cores) | Peak WAL |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 5k | NORMAL | 2,000 | 99.9% | 17.7 | 111.8 | 275.5 | 0.50 | 20 MB |
+| 1 | 5k | NORMAL | 5,000 | 99.9% | 59.3 | 125.9 | 168.2 | 0.83 | 23 MB |
+| 1 | 5k | NORMAL | 10,000 | 94.3% | 1,619 | 3,794 | 3,954 | 1.06 | 29 MB |
+| 1 | 5k | NORMAL | 20,000 | 44.7% (about 8,900/s) | 39,260 | 65,699 | 65,949 | 1.25 | 29 MB |
+
+Single member: highest sustained step 5,000/s; saturation at about 9,000 to 9,400 applied/s. p99 at 2,000/s is 112 ms, above the 50 ms go line (the latency is dominated by fsyncs on the shared virtual disk: raft-log fsync p99 was 10 to 30 ms per `Ready`, and apply transactions up to about 100 ms). Apply is not CPU-bound: the process used about one core at saturation.
+
 ### B2: unbatched commits
 
 ### B3: migration during decisions
 
 ### Layouts
 
-(Owned by the layout implementer; `experiments/store-spike/layoutbench/`.)
+Code: `experiments/store-spike/layoutbench/` (its own Go program; no raft). Raw output, including `EXPLAIN QUERY PLAN` for every query, is in `layoutbench/results/`.
+
+**What was compared.** Single process, `modernc.org/sqlite` v1.64.0 (SQLite 3.54.1), WAL, `synchronous=NORMAL`, one writer connection and one reader connection, each with a 1 GiB page cache warmed by reading every table and index before timing (see "Page cache" above). Pod `store-layout`: 3 CPU, 6 GiB, its own 12 GiB `local-path` volume on **the same one VM and shared virtual disk** as the harness. Every number below is from that one VM, with other tracks running untimed work alongside; timed runs held the benchmark lock.
+
+- **A, typed.** One table per kind revision (`k_instance_r1(id PRIMARY KEY, rev, tenant, workload, node, cpu_milli INT, ...)`), history per kind revision and partition (`h_instance_r1_p0000`, `PRIMARY KEY(id, rev)`, index `(tenant, rev)`), and `kind_revs(kind, kind_rev, from_rev, to_rev, cols)` as the ADR 0012 translation table.
+- **B, generic.** `obj(kind, kind_rev, id, rev, tenant, f TEXT JSON, PRIMARY KEY(kind, kind_rev, id))`, index `(kind, tenant)`, partial expression indexes per indexed field (`ON obj(json_extract(f,'$.node')) WHERE kind='instance'`); history `hist_pNNNN(kind, kind_rev, id, rev, tenant, op, f, PRIMARY KEY(kind, id, rev))`.
+- **BJ.** B with `f` stored as JSONB (`jsonb(?)` on write, `json_extract` on read).
+- **Both layouts expose the same logical views**: `instance` (current) and `hv_instance_r1`, `hv_instance_r2` (history per kind revision, a `UNION ALL` with one arm per partition). In A a view is a rename; in B it is `json_extract(f,'$.field') AS field ... WHERE kind='instance' AND kind_rev=1`. So the SQL the query layer generates is **identical text in both layouts**; only the view definitions differ.
+- **Data.** The plan's envelopes, seeded deterministically: 5k = 5,000 nodes, 10,000 workloads, 150,000 instances (about 1 KB, 700 bytes of copied facts), filler to 1,000,000 objects, one history row each, 500 tenants. Homelab = 20,000 objects, 20 tenants. Writes are instance decisions: upsert the current row, insert a history row, insert the request ID, write `applied_index`, in one transaction per batch; rows arrive already decoded (B's time includes `json.Marshal`).
+
+#### 5,000-node size (1,000,000 objects)
+
+| Metric | A typed | B JSON text | BJ JSONB |
+|---|---|---|---|
+| File after seed | 805 MiB | 925 MiB | 866 MiB |
+| File after 113,000 decisions | 905 MiB | 1,051 MiB | 968 MiB |
+| Writes, 1 row per tx (2 runs) | 1,893 / 1,938 rows/s, p99 24 ms | 1,695 / 1,947 rows/s, p99 24 to 27 ms | 1,669 rows/s, p99 26 ms |
+| Writes, 100 rows per tx | 3,794 / 3,820 rows/s, p99 62 to 65 ms | 3,637 / 3,559 rows/s, p99 71 to 89 ms | 3,930 rows/s, p99 62 ms |
+| Writes, 2,000 rows per tx | 10,521 / 10,848 rows/s, p99 227 to 239 ms | 8,840 / 8,733 rows/s, p99 295 to 363 ms | 9,830 rows/s, p99 255 ms |
+| Point lookup, p50 / p99 | 0.03 / 0.09 ms | 0.05 / 0.12 ms | 0.04 / 0.11 ms |
+| Point as-of, p50 / p99 | 0.10 / 0.18 ms | 0.18 / 0.35 ms | 0.17 / 0.24 ms |
+| As-of join (tenant, 300 rows), p50 / p99 | 15.7 / 19.1 ms | 19.2 / 25.4 ms | 17.8 / 21.1 ms |
+| Tenant list (300 rows), p50 / p99 | 0.46 / 3.3 ms | 2.1 / 3.7 ms | 0.71 / 3.4 ms |
+| Indexed field (`node`), p50 / p99 | 0.12 / 0.20 ms | 0.21 / 0.37 ms | 0.16 / 0.29 ms |
+| Non-indexed field (`reason`, 150 rows), p50 / p99 | **32 / 36 ms** | **258 / 314 ms** | **90 / 122 ms** |
+| Whole-kind as-of (count by zone, 150,000 objects + history) | 0.93 s | 1.93 s | 1.59 s |
+| New kind + 100 objects, one tx (DDL and data together) | 7.6 ms | **154 ms** (two partial indexes scan all of `obj`) | 152 ms |
+| Add an optional field (compatible, new kind revision) | 1.6 ms (`ALTER TABLE ADD COLUMN` on current table and current partition) | 0.4 ms (views only) | 0.4 ms |
+| Index an existing field (`instance.mem_mib`) | 68 ms (150,000-row table) | **429 ms** (scans 1,000,000-row `obj`) | 241 ms |
+| Migration r1 to r2, 150,000 objects, one tx, applying row results | **3.0 s** (commit 1.1 s), WAL 251 MiB | **6.6 s** (commit 2.1 s), WAL 316 MiB | 6.5 s (commit 1.8 s), WAL 317 MiB |
+| Same migration as a SQL command on each member | 2.7 s, WAL 251 MiB | 10.8 s, WAL 309 MiB | 8.6 s, WAL 309 MiB |
+| Leader evaluation of that migration (read and compute rows, outside apply) | 0.56 s | 1.08 s | 0.81 s |
+
+All query plans are the same shape in both layouts (`EXPLAIN QUERY PLAN` in `results/*-eqp.txt`): primary key, tenant index, field index and per-partition history index searches. B's extra cost is `json_extract` on every row it touches, which is why it shows most on scans: the non-indexed filter is 8 times slower with JSON text and 3 times with JSONB, and the whole-kind as-of query twice as slow. Write cost is within the run-to-run noise of this disk at 1 and 100 rows per transaction; at 2,000 rows B is about 15 to 20% slower. B's file is 10 to 16% larger (keys repeated in every row).
+
+#### Homelab size (20,000 objects)
+
+Everything is small: point and point as-of under 0.15 ms p99 in all layouts; as-of join (150 rows) p99 5.6 ms A, 10.3 ms B, 7.4 ms BJ; non-indexed filter p99 0.4 ms A, 8.8 ms B, 1.9 ms BJ; the 3,000-object migration 92 ms A, 135 ms B, 130 ms BJ. Homelab write rates varied by more than 2 times between runs of the same layout (A at 1 row per tx: 1,985/s, then 857/s), so they say only that the disk is shared; they do not separate the layouts.
+
+#### DDL at run time
+
+- **DDL and data in one transaction works in both layouts.** SQLite DDL is transactional: `CREATE TABLE`, `CREATE INDEX`, `CREATE VIEW`, `ALTER TABLE ADD COLUMN` and the `kind_revs` row commit or roll back with the objects. A follower applying a "create kind" entry needs no separate step.
+- **Readers are never blocked** by DDL, by index builds or by the 150,000-object migration: a reader polling every 2 ms during each transaction saw p50 under 0.1 ms and max 3 ms (A) and 7.7 ms (B) during the row-result migration, always the old columns before commit and the new ones after, and no errors. During the SQL-command migration one reader query in every layout stalled 0.32 to 0.38 s near the commit (layout-independent; not diagnosed).
+- **A schema change costs the next query on every warm reader connection.** The first query after a committed schema change took 137 ms (A) and 145 to 183 ms (B, BJ) at 5k size, 14 to 19 ms at homelab size, against 0.1 ms otherwise. It scales with the database, not the schema, and it hits both layouts. Every new kind, kind revision and (in A) every history partition is a schema change.
+- In B a kind with indexed fields costs a scan of the whole `obj` table per index at creation, because `CREATE INDEX ... WHERE kind='volume'` still reads every row. In A it builds on an empty table.
+
+#### Unions, lists and maps
+
+Worked example (`layoutbench shapes`, output in `results/shapes.txt`; laptop, correctness only). Logical kind `service` with `endpoint` a union `http{port, path} | tcp{port} | unix{socket}`, `ports` a list of `{name, port}`, and `labels` a map of text to text. Proposed logical tables, **the same in both layouts**:
+
+```
+service(id, rev, tenant, name, endpoint_case, endpoint_http_port, endpoint_http_path, endpoint_tcp_port, endpoint_unix_socket)
+service_ports(service_id, ord, name, port)      -- a list is a child table with its position
+service_labels(service_id, key, value)          -- a map is a child table keyed by the map key
+hv_service, hv_service_ports, hv_service_labels -- history; child rows carry the parent's rev
+```
+
+A tenant writes, in either layout:
+
+```sql
+SELECT name FROM service WHERE endpoint_case = 'http' AND endpoint_http_port = 8080;
+SELECT s.name FROM service s JOIN service_labels l ON l.service_id = s.id
+ WHERE l.key = 'team' AND l.value = 'core';
+SELECT s.name, p.ord, p.name, p.port FROM service s JOIN service_ports p ON p.service_id = s.id ORDER BY s.name, p.ord;
+-- as of rev R: child rows at the parent's resolved revision
+SELECT key, value FROM hv_service_labels WHERE service_id = 'svc-a'
+   AND rev = (SELECT max(rev) FROM hv_service WHERE id = 'svc-a' AND rev <= :R);
+```
+
+Both layouts returned identical rows for all seven queries. In A the child tables are physical (`k_service_r1_ports`, `k_service_r1_labels` with an index on `(key, value)`, and history copies). In B they are views over the stored document: `SELECT o.id AS service_id, l.key, l.value FROM obj o, json_each(o.f,'$.labels') l WHERE o.kind='service'`, and the union columns are `json_extract(f,'$.endpoint.http.port')` with `endpoint_case` from `json_type`.
+
+The awkward parts, as found:
+- **A union is a tag plus one nullable column per variant field.** `endpoint_http_port IS NULL` means "another variant" or "absent", so `endpoint_case` must always be shown. A enforces exclusivity with `CHECK` constraints; B cannot, so the server must validate on write. A union with a list inside a variant needs another child table named after the path.
+- **Lists need an explicit ordinal.** In A, removing or reordering one element rewrites every child row; in B the position is the JSON array index.
+- **Child-table history multiplies writes in A.** Four services cost 28 physical rows in A and 8 in B; changing one label and removing one port cost 12 rows in A (current children deleted and reinserted, and the full child sets copied into history at the new rev) against 2 in B. Writing only changed children would need "rev of the last change" joins in every as-of query.
+- **A map selector is indexable only in A.** B's `json_each` view scans every service of the kind and its labels (`SCAN l VIRTUAL TABLE`). An expression index on `json_extract(f,'$.labels.team')` would help only if the query layer rewrote the join into that expression.
+- **History of child rows is free in B** (they live inside the parent's history row) and costs a second partitioned table per list or map in A.
+
+### Unions, lists and maps at scale
+
+(pending: `layoutbench shapes-scale`, run after the lock hold)
 
 ### As-of across a migration
 
-(Owned by the layout implementer.)
+Migration `instance` r1 to r2 (adds `zone` from the node, renames `reason` to `explanation`, `cpu_milli` 250 becomes `cpu` "250m"), in one transaction, history kept in its old shape: r1 history stays in `h_instance_r1_*` (A) or as `kind_rev=1` rows in `hist_*` (B). Each migrated object gets a new revision and an r2 history row. The digest of the current r2 rows (sorted, all logical columns) was **identical in A, B and BJ** for each variant, so the layouts are interchangeable in content.
+
+**What the query layer generates, in both layouts.** Step 1, resolve the kind revision current at R:
+
+```sql
+SELECT kind_rev, cols FROM kind_revs WHERE kind = 'instance' AND from_rev <= :R AND (to_rev IS NULL OR to_rev >= :R)
+```
+
+Step 2, query that revision's history view. The text is the same in A and B; only the view behind it differs:
+
+```sql
+-- point as of R (Q1 at R before the switch -> r1 columns; Q2 after -> r2 columns)
+SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+-- whole kind as of R (count by zone); zone is not a column of r1, so the layer emits NULL and marks it absent
+SELECT :R AS as_of, NULL AS zone, count(*) FROM (
+  SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+                 FROM hv_instance_r1 WHERE rev <= :R) WHERE rn = 1 AND op = 'put') GROUP BY 2
+-- one object's history across the migration: the column superset, absent columns NULL, kind_rev says which apply
+SELECT 1 AS kind_rev, rev, reason, cpu_milli, NULL AS explanation, NULL AS cpu, NULL AS zone FROM hv_instance_r1 WHERE id = ?1
+UNION ALL
+SELECT 2, rev, NULL, NULL, explanation, cpu, zone FROM hv_instance_r2 WHERE id = ?1 ORDER BY rev
+```
+
+The views behind it:
+
+```sql
+-- A
+CREATE VIEW hv_instance_r1 AS SELECT id, rev, tenant, op, workload, node, cpu_milli, mem_mib, reason, facts, actor, req_id FROM h_instance_r1_p0000
+  UNION ALL SELECT ... FROM h_instance_r1_p0001;
+-- B
+CREATE VIEW hv_instance_r1 AS SELECT id, rev, tenant, op, json_extract(f,'$.workload') AS workload, ..., json_extract(f,'$.reason') AS reason, ...
+  FROM hist_p0000 WHERE kind='instance' AND kind_rev=1 UNION ALL SELECT ... FROM hist_p0001 WHERE kind='instance' AND kind_rev=1;
+```
+
+**What each query returned (5k size; the same shapes in A, B and BJ).** In A, for `i104570`, Q1 before the switch returned the r1 columns `reason = reason-565, cpu_milli = 1900`; Q2 after it returned the r2 columns `explanation = reason-565, cpu = 1900m, zone = zone-a`. The history query returned two r1 rows and one r2 row, with absent columns NULL. Count by zone returned one group of 150,000 with `zone` absent before the switch, and after it zone-a 50,166, zone-b 49,759, zone-c 50,075, identical in all three layouts. Asking the r1 view for `zone` or `explanation` fails at prepare time in **both** layouts (`no such column`), because B's columns are also view columns. Only SQL written against B's raw table, `json_extract(f,'$.zone')`, returns NULL without error, so B is safe only while tenants never see `obj` and `hist` (ADR 0012 already requires that) and the translation layer checks columns against `kind_revs.cols`.
+
+| As-of timing, 5k, p50 / p99 | A | B | BJ |
+|---|---|---|---|
+| Point, before the switch | 0.075 / 0.18 ms | 0.14 / 0.25 ms | 0.13 / 0.25 ms |
+| Point, after | 0.034 / 0.074 ms | 0.053 / 0.11 ms | 0.060 / 0.12 ms |
+| Join for a tenant, before | 15.0 / 20.7 ms | 17.5 / 24.1 ms | 17.1 / 20.3 ms |
+| Join for a tenant, after | 13.9 / 24.8 ms | 16.6 / 19.6 ms | 16.4 / 19.9 ms |
+| Count by zone, whole kind, before (r1) | 0.93 s | 1.93 s | 1.59 s |
+| Count by zone, after (r2) | 0.49 s | 1.20 s | 1.01 s |
+
+**A trap in both layouts.** The obvious as-of join, with a correlated `rev = (SELECT max(rev) FROM hv_x WHERE id = i.id AND rev <= R)` per side, cannot push the correlated `id` term into the arms of a `UNION ALL` partition view, so each subquery scans the whole history: at homelab size 131 ms in A and over 20 s (stopped) in B, against 3 to 5 ms for the `row_number()` form above. The query layer must generate partition-aware SQL, whichever layout: non-correlated filters (`tenant = ?`, `rev <= ?`) are pushed into every arm; correlated ones are not.
+
+Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150,000 objects). Time-travel over a whole large kind needs a budget or a periodic full-state checkpoint per partition; that holds for both layouts.
 
 ### B6: partition drops
 

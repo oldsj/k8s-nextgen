@@ -74,9 +74,30 @@ type WorkloadFields struct {
 	Image     string   `json:"image"`
 	Command   []string `json:"command"`
 	Port      int      `json:"port"`
+	Ports     []int    `json:"ports"` // round 2: workload kind revision 3 renames port to ports
 	Calls     []string `json:"calls"`
 	Isolation string   `json:"isolation"`
 	Lifecycle string   `json:"lifecycle"`
+}
+
+// EffectivePorts reads either shape of the workload kind. The control plane's own
+// code is where "kinds are data" stops: this function had to change for the migration.
+func (w WorkloadFields) EffectivePorts() []int {
+	if len(w.Ports) > 0 {
+		return w.Ports
+	}
+	if w.Port != 0 {
+		return []int{w.Port}
+	}
+	return nil
+}
+
+// SpecHash is what the node runs, independent of the declaration's shape.
+func SpecHash(raw []byte) string {
+	var w WorkloadFields
+	json.Unmarshal(raw, &w)
+	b, _ := json.Marshal([]any{w.Image, w.Command, w.EffectivePorts(), w.Lifecycle, w.Isolation})
+	return string(b)
 }
 
 var Titles = map[string]string{
@@ -163,6 +184,28 @@ func (st *State) schedule() error {
 		if pl != nil && pf.Revision >= w.Revision {
 			continue
 		}
+		if pl != nil && in != nil {
+			// Round 2: a new revision that runs the same thing (a migration that only
+			// reshaped the declaration) moves the decisions to it without a new generation.
+			var prev string
+			st.S.DB.QueryRow(`SELECT fields FROM history WHERE id=? AND revision=?`, w.ID, pf.Revision).Scan(&prev)
+			if prev != "" && SpecHash([]byte(prev)) == SpecHash(w.Fields) {
+				pf.Facts.Reason = fmt.Sprintf("revision %d runs the same as %d (%s); same generation, no restart", w.Revision, pf.Revision, w.Changeset)
+				pf.Revision, inf.Revision = w.Revision, w.Revision
+				e := store.Entry{Type: "decision", Tenant: w.Tenant, Actor: "scheduler",
+					Cause: fmt.Sprintf("%s rev %d has the same runtime spec", w.Name, w.Revision),
+					Rows: []store.Row{
+						{Op: "update", ID: pl.ID, Tenant: w.Tenant, Kind: "placement", Class: "decision", Name: pl.Name,
+							Revision: pl.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(pf), Writer: "scheduler"},
+						{Op: "update", ID: in.ID, Tenant: w.Tenant, Kind: "instance", Class: "decision", Name: in.Name,
+							Revision: in.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(inf), Writer: "scheduler"}}}
+				if _, err := st.S.Propose(context.Background(), e); err != nil {
+					return err
+				}
+				log.Printf("scheduler: %s rev %d same spec, kept generation %d", w.Name, w.Revision, pf.Generation)
+				continue
+			}
+		}
 		n := st.AnyNode()
 		if n == nil {
 			continue
@@ -211,7 +254,11 @@ func (st *State) OpenOutcomes(tenant, csID string, rows []store.Row) error {
 	var out []store.Row
 	for _, r := range rows {
 		f := OutcomeFields{ChangesetID: csID, TargetID: r.ID, TargetName: r.Name, TargetRevision: r.Revision, Op: r.Op, State: "progressing"}
-		out = append(out, store.Row{Op: "insert", ID: store.NewID(), Tenant: tenant, Kind: "outcome", Class: "decision",
+		if r.Kind == "kind" {
+			f.State, f.Detail = "converged", "a kind has nothing to run; it took effect at commit"
+			f.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		out = append(out, store.Row{Op: "insert", ID: store.NewID(), Tenant: r.Tenant, Kind: "outcome", Class: "decision",
 			Name: csID + "/" + r.Name, Revision: 1, BelongsTo: sp(r.ID), Fields: mustJSON(f), Writer: "outcome"})
 	}
 	if len(out) == 0 {
@@ -254,8 +301,14 @@ func (st *State) decideOutcomes() error {
 		}
 		var rows []store.Row
 		now := time.Now().UTC()
+		var by string
 		if w.Revision > of.TargetRevision {
-			of.State, of.SupersededBy = "superseded", w.Changeset
+			// A migration rewrites the shape, not the intent: it does not supersede.
+			st.S.DB.QueryRow(`SELECT changeset FROM history WHERE id=? AND revision>? AND actor NOT LIKE 'migration:%' ORDER BY revision LIMIT 1`,
+				w.ID, of.TargetRevision).Scan(&by)
+		}
+		if by != "" {
+			of.State, of.SupersededBy = "superseded", by
 		} else if of.Op == "retire" {
 			in, _ := st.S.One(`kind='instance' AND belongs_to=?`, w.ID)
 			if in == nil {

@@ -1,0 +1,52 @@
+# layoutbench bench layout=B size=5k gomaxprocs=3 at 2026-12-08T05:30:28Z
+warm writer 3.386s reader 3.052s (untimed)
+size before db=925.0 MiB wal=0.0 MiB
+mig layout=B variant=sql objects=150000 leader_eval_ms=0.000 apply_tx_ms=10842.290 (commit 5912.028) wal_at_commit=309.4 MiB reader: during n=4441 p50=0.098ms max=380.836ms cols=map[11:2164 12:2277] | after n=43 first=0.171ms max=0.172ms cols=map[12:43] | errors=0 | wal_peak=309.4 MiB
+mig layout=B checkpoint_after_ms=34.547 db=1081.8 MiB
+mig layout=B digest rows=150000 fnv=5b2adfaed97e6f7b (revision-free fields would match across layouts only with equal rev assignment)
+asof layout=B X=i098778 R_before=1000000 (kind rev 1, cols [workload node cpu_milli mem_mib reason facts actor req_id]) R_after=1150000 (kind rev 2, cols [workload node zone cpu mem_mib explanation facts actor req_id])
+asof layout=B Q1 point as of R_before:
+  SQL: SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, cpu_milli, mem_mib, reason, facts, actor, req_id
+  | i098778 | 113779 | t278 | put | w08778 | n02061 | 1450 | 3200 | reason-051 | {"cpu_free":47004,"mem_free":169608,"... | scheduler | seed-98778-739081565
+
+asof layout=B Q2 point as of R_after:
+  SQL: SELECT * FROM hv_instance_r2 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, zone, cpu, mem_mib, explanation, facts, actor, req_id
+  | i098778 | 1098779 | t278 | put | w08778 | n02061 | zone-a | 1450m | 3200 | reason-051 | {"cpu_free":47004,"mem_free":169608,"... | migration:instance-r2 | seed-98778-739081565
+
+asof layout=B Q3 history of X across the migration:
+  SQL: SELECT 1 AS kind_rev, rev, reason, cpu_milli, NULL AS explanation, NULL AS cpu, NULL AS zone FROM hv_instance_r1 WHERE id = ?1
+UNION ALL
+SELECT 2, rev, NULL, NULL, explanation, cpu, zone FROM hv_instance_r2 WHERE id = ?1
+ORDER BY rev
+  columns: kind_rev, rev, reason, cpu_milli, explanation, cpu, zone
+  | 1 | 113779 | reason-051 | 1450 | NULL | NULL | NULL
+  | 2 | 1098779 | NULL | NULL | reason-051 | 1450m | zone-a
+
+asof layout=B Q4 count by zone as of 1000000 (kind rev 1)  (translation: zone is absent at kind rev 1; the result carries absent=[zone], NULL is a placeholder):
+  SQL: SELECT 1000000 AS as_of, NULL AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r1 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 1000000 | NULL | 150000
+
+asof layout=B Q4 count by zone as of 1150000 (kind rev 2):
+  SQL: SELECT 1150000 AS as_of, zone AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r2 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 1150000 | zone-a | 49872
+  | 1150000 | zone-b | 49904
+  | 1150000 | zone-c | 50224
+
+asof layout=B Q5 unchecked zone at kind rev 1:
+  SQL: SELECT json_extract(f,'$.zone') AS zone, count(*) FROM hist_p0000 WHERE kind='instance' AND kind_rev=1 GROUP BY 1
+  columns: zone, count(*)
+  | NULL | 150000
+
+asof layout=B Q6 renamed field (explanation) at kind rev 1 through the view:
+  SQL: SELECT explanation FROM hv_instance_r1 LIMIT 1
+ERROR: SQL logic error: no such column: explanation (1)
+asof layout=B q=point_asof_before runs=200 p50_ms=0.121 p99_ms=0.259 avg_rows=1.0
+asof layout=B q=point_asof_after runs=200 p50_ms=0.052 p99_ms=0.244 avg_rows=1.0
+asof layout=B q=asof_join_after runs=200 p50_ms=16.176 p99_ms=19.763 avg_rows=300.0
+asof layout=B q=asof_join_before runs=200 p50_ms=16.321 p99_ms=19.426 avg_rows=300.0
+asof layout=B q=zone_count_before runs=5 p50_ms=1014.518 p99_ms=1039.519 avg_rows=1.0
+asof layout=B q=zone_count_after runs=5 p50_ms=1023.541 p99_ms=1027.258 avg_rows=3.0

@@ -1,0 +1,34 @@
+{
+ "run": "W-b-2-003141",
+ "acks": {
+  "1@0": 817
+ },
+ "acks_after_cut": {
+  "1": 740
+ },
+ "spans_after_cut": {
+  "1": [
+   0.04,
+   50.88
+  ]
+ },
+ "two_writers": false,
+ "lost_acked_per_copy": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "sha256_data_area": {
+  "1": "fdda20cef5e72a15",
+  "2": "fdda20cef5e72a15"
+ },
+ "copies_identical": true,
+ "out_of_sync_kib_after_verify": [
+  0,
+  0
+ ],
+ "split_brain_lines_total_since_boot": [
+  0,
+  0
+ ]
+}

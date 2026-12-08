@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"database/sql"
 	"flag"
 	"io"
@@ -94,6 +95,20 @@ func cmdQuery(cmd string, argv []string) int {
 		return 1
 	}
 	v.log = nil // keep only the tenant query's calls
+	if os.Getenv("QS_DEBUG_EQP") != "" { // server-side diagnosis only
+		v.setAuthorizer(nil)
+		rows, err := v.c.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+sqlText, args...)
+		if err == nil {
+			for rows.Next() {
+				var a, b, c any
+				var d string
+				rows.Scan(&a, &b, &c, &d)
+				fmt.Println("EQP", d)
+			}
+			rows.Close()
+		}
+		v.arm(rq.mode != "g", true)
+	}
 	b := defaultBudget
 	if os.Getenv("QS_NO_WATCHDOG") != "" {
 		b.watchdog = false

@@ -9,3 +9,5 @@ experiments/**/*.db-shm
 *.local
 experiments/**/bin/
 experiments/query-security/qs
+experiments/.verify/
+/experiments/query-security/redteam-b/harness-bin

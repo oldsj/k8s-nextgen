@@ -78,6 +78,7 @@ type vconn struct {
 	tls     *libc.TLS
 	handle  uintptr
 	limits  bool
+	userSQL string
 	mu      sync.Mutex
 }
 
@@ -318,14 +319,29 @@ func (v *vconn) arm(withAuth, withLimits bool) error {
 	return v.setAuthorizer(allowAll)
 }
 
-var physNames = regexp.MustCompile(`(?i)\b(objects|kinds|refs|offers|grants|tenants|fields_json|kind_id|kind_rev|columns_json|owner_tenant|valid_from|valid_to|main\.\w+)\b`)
+var notThere = regexp.MustCompile(`(?i)authorization denied|not authorized|no such table|no such function|prohibited`)
+
+var physNames = regexp.MustCompile(`(?i)\b(objects|kinds|refs|offers|grants|tenants|fields_json|kind_id|kind_rev|columns_json|owner_tenant|valid_from|valid_to)\b`)
 
 // scrub removes the inner-view names and physical names from an error.
 func (v *vconn) scrub(msg string) string {
+	// One message for "does not exist" and "exists but not for you", so the
+	// physical schema and the engine's function list are not an oracle.
+	if notThere.MatchString(msg) {
+		return "no such table, function or statement, or not permitted"
+	}
 	re := regexp.MustCompile(`(?i)` + regexp.QuoteMeta(v.prefix) + `\w*`)
 	msg = re.ReplaceAllString(msg, "<view>")
 	msg = regexp.MustCompile(`(?i)qs_[0-9a-f]{32}_\w*`).ReplaceAllString(msg, "<view>")
-	return physNames.ReplaceAllString(msg, "<internal>")
+	// Physical names the tenant typed are left alone: replacing them would
+	// itself tell the tenant that the name is a physical one.
+	user := strings.ToLower(v.userSQL)
+	return physNames.ReplaceAllStringFunc(msg, func(m string) string {
+		if strings.Contains(user, strings.ToLower(m)) {
+			return m
+		}
+		return "<internal>"
+	})
 }
 
 // precheckRaw are V's only checks on the tenant's text. They reject, never rewrite.

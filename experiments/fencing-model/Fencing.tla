@@ -10,6 +10,7 @@ CONSTANTS a, b, W, CP,
                       \* "twotie": the rejected design (CP counts {a,b,CP}, others {a,b,W}).
           DEGRADED,   \* CP may propose running degraded on one copy
           FORCELOSS,  \* a person may promote a copy that is not current
+          FLFIX,      \* ...but only once the old holder has accepted the new epoch
           REJOIN,     \* "off", "naive" (epoch advance, both copies current at commit),
                       \* "fix" (epoch advance, current only after resync), "noepoch"
           RESTART,    \* "resume": a copy resumes as holder from its durable conf.
@@ -152,23 +153,23 @@ CPKinds ==
   LET H == store.conf.h  S == store.conf.cs  cur == store.cur
       stayOK(h) == ~STAY \/ h = H \/ Reach(CP, H)
   IN  (IF S = Copies
-         THEN {[conf |-> [h |-> h, cs |-> Copies], cur |-> cur] : h \in {x \in cur \ {H} : stayOK(x)}}
+         THEN {[conf |-> [h |-> h, cs |-> Copies], cur |-> cur, oldh |-> CP] : h \in {x \in cur \ {H} : stayOK(x)}}
          ELSE {})
       \cup (IF DEGRADED /\ S = Copies
-              THEN {[conf |-> [h |-> h, cs |-> {h}], cur |-> {h}] : h \in {x \in cur : stayOK(x)}}
+              THEN {[conf |-> [h |-> h, cs |-> {h}], cur |-> {h}, oldh |-> CP] : h \in {x \in cur : stayOK(x)}}
               ELSE {})
       \cup (IF REJOIN \in {"naive", "fix"} /\ S # Copies
               THEN {[conf |-> [h |-> H, cs |-> Copies],
-                     cur |-> IF REJOIN = "naive" THEN Copies ELSE cur]}
+                     cur |-> IF REJOIN = "naive" THEN Copies ELSE cur, oldh |-> CP]}
               ELSE {})
       \cup (IF FORCELOSS
-              THEN {[conf |-> [h |-> h, cs |-> {h}], cur |-> {h}] : h \in Copies \ cur}
+              THEN {[conf |-> [h |-> h, cs |-> {h}], cur |-> {h}, oldh |-> H] : h \in Copies \ cur}
               ELSE {})
 
 \* A voter other than CP may propose degraded for the holder it knows.
 OtherKinds(p) ==
   IF conf[p].cs = Copies /\ (p \in Copies => conf[p].h = p)
-    THEN {[conf |-> [h |-> conf[p].h, cs |-> {conf[p].h}], cur |-> {conf[p].h}]}
+    THEN {[conf |-> [h |-> conf[p].h, cs |-> {conf[p].h}], cur |-> {conf[p].h}, oldh |-> CP]}
     ELSE {}
 
 Propose(p) ==
@@ -178,7 +179,7 @@ Propose(p) ==
   /\ epoch[p] + 1 <= MaxEpoch
   /\ \E k \in (IF p = CP THEN CPKinds ELSE OtherKinds(p)) :
        LET e == epoch[p] + 1
-           pm == [t |-> "prop", from |-> p, e |-> e, conf |-> k.conf, cur |-> k.cur]
+           pm == [t |-> "prop", from |-> p, e |-> e, conf |-> k.conf, cur |-> k.cur, oldh |-> k.oldh]
            self == IF p \in VoterSet(p) THEN {[t |-> "acc", from |-> p, to |-> p, e |-> e]} ELSE {}
        IN /\ msgs' = msgs \cup {pm} \cup self
           /\ epoch' = [epoch EXCEPT ![p] = e]
@@ -206,6 +207,8 @@ Commit(p) ==
     /\ m.t = "prop" /\ m.from = p /\ p \in up
     /\ Majority({v \in Nodes : [t |-> "acc", from |-> v, to |-> p, e |-> m.e] \in msgs}, p)
     /\ (p = CP => m.e > store.e)
+    \* FLFIX: accepting data loss commits only once the old holder has accepted it.
+    /\ (FLFIX /\ m.oldh # CP => [t |-> "acc", from |-> m.oldh, to |-> p, e |-> m.e] \in msgs)
     /\ LET g == [t |-> "grant", from |-> p, e |-> m.e, conf |-> m.conf] IN
        /\ g \notin msgs
        /\ msgs' = msgs \cup {g}

@@ -1,0 +1,68 @@
+# layoutbench bench layout=BJ size=5k gomaxprocs=3 at 2026-12-08T05:28:43Z
+warm writer 3.476s reader 3.329s (untimed)
+size before db=865.5 MiB wal=0.0 MiB
+write layout=BJ batch=1 batches=3000 rows/s=1669 batch_p50_ms=0.189 batch_p99_ms=25.837 batch_max_ms=80.206 wal=4.0 MiB
+write layout=BJ batch=100 batches=300 rows/s=3930 batch_p50_ms=11.973 batch_p99_ms=62.334 batch_max_ms=113.284 wal=6.0 MiB
+write layout=BJ batch=2000 batches=40 rows/s=9830 batch_p50_ms=199.787 batch_p99_ms=255.215 batch_max_ms=255.215 wal=19.9 MiB
+size after writes db=968.3 MiB
+largest: hist_p0000=382.8 MiB, obj=371.7 MiB, hist_p0001=88.5 MiB, sqlite_autoindex_hist_p0000_1=30.7 MiB, sqlite_autoindex_obj_1=27.5 MiB, hist_p0000_tenant=26.3 MiB, obj_kind_tenant=22.2 MiB, requests=3.6 MiB, sqlite_autoindex_requests_1=3.6 MiB, sqlite_autoindex_hist_p0001_1=3.4 MiB, hist_p0001_tenant=3.2 MiB, obj_instance_node=2.5 MiB
+read layout=BJ q=point runs=200 p50_ms=0.044 p99_ms=0.105 max_ms=0.109 avg_rows=1.0
+read layout=BJ q=point_asof runs=200 p50_ms=0.167 p99_ms=0.242 max_ms=0.284 avg_rows=1.0
+read layout=BJ q=asof_join runs=200 p50_ms=17.835 p99_ms=21.058 max_ms=23.041 avg_rows=300.0
+read layout=BJ q=tenant_list runs=200 p50_ms=0.714 p99_ms=3.426 max_ms=3.491 avg_rows=300.0
+read layout=BJ q=by_node runs=200 p50_ms=0.160 p99_ms=0.294 max_ms=0.300 avg_rows=29.9
+read layout=BJ q=nonindexed runs=200 p50_ms=90.430 p99_ms=122.057 max_ms=133.022 avg_rows=149.6
+ddl layout=BJ op=new_kind_with_100_objects tx_ms=151.635 (inside tx before commit 139.051) reader: during n=66 p50=0.082ms max=0.181ms cols=map[11:66] | after n=1 first=144.866ms max=144.866ms cols=map[11:1] | errors=0 | wal_peak=0.1 MiB
+ddl layout=BJ op=add_optional_field tx_ms=0.361 reader: during n=0 p50=0.000ms max=0.000ms cols=map[] | after n=43 first=0.766ms max=0.766ms cols=map[5:43] | errors=0 | wal_peak=0.1 MiB
+ddl layout=BJ op=index_existing_field(instance.mem_mib) tx_ms=240.617 reader: during n=102 p50=0.090ms max=3.421ms cols=map[11:102] | after n=41 first=1.362ms max=2.096ms cols=map[11:41] | errors=0 | wal_peak=1.7 MiB
+ddl layout=BJ new_connection_first_query_ms=0.647 schema_objects=33
+mig layout=BJ variant=rows objects=150000 leader_eval_ms=812.283 apply_tx_ms=6548.448 (commit 1840.206) wal_at_commit=316.6 MiB reader: during n=2743 p50=0.099ms max=7.178ms cols=map[11:2244 12:499] | after n=43 first=0.107ms max=0.152ms cols=map[12:43] | errors=0 | wal_peak=316.6 MiB
+mig layout=BJ checkpoint_after_ms=32.793 db=1156.3 MiB
+mig layout=BJ digest rows=150000 fnv=d8456ba295c7a24b (revision-free fields would match across layouts only with equal rev assignment)
+asof layout=BJ X=i144206 R_before=1113100 (kind rev 1, cols [workload node cpu_milli mem_mib reason facts actor req_id]) R_after=1263100 (kind rev 2, cols [workload node zone cpu mem_mib explanation facts actor req_id])
+asof layout=BJ Q1 point as of R_before:
+  SQL: SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, cpu_milli, mem_mib, reason, facts, actor, req_id
+  | i144206 | 1026841 | t206 | put | w04206 | n02616 | 600 | 7168 | reason-396 | {"cpu_free":21027,"mem_free":40888,"p... | scheduler | d100-144206-2887175932
+
+asof layout=BJ Q2 point as of R_after:
+  SQL: SELECT * FROM hv_instance_r2 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, zone, cpu, mem_mib, explanation, facts, actor, req_id
+  | i144206 | 1257307 | t206 | put | w04206 | n02616 | zone-a | 600m | 7168 | reason-396 | {"cpu_free":21027,"mem_free":40888,"p... | migration:instance-r2 | d100-144206-2887175932
+
+asof layout=BJ Q3 history of X across the migration:
+  SQL: SELECT 1 AS kind_rev, rev, reason, cpu_milli, NULL AS explanation, NULL AS cpu, NULL AS zone FROM hv_instance_r1 WHERE id = ?1
+UNION ALL
+SELECT 2, rev, NULL, NULL, explanation, cpu, zone FROM hv_instance_r2 WHERE id = ?1
+ORDER BY rev
+  columns: kind_rev, rev, reason, cpu_milli, explanation, cpu, zone
+  | 1 | 159207 | reason-208 | 1050 | NULL | NULL | NULL
+  | 1 | 1026841 | reason-396 | 600 | NULL | NULL | NULL
+  | 2 | 1257307 | NULL | NULL | reason-396 | 600m | zone-a
+
+asof layout=BJ Q4 count by zone as of 1113100 (kind rev 1)  (translation: zone is absent at kind rev 1; the result carries absent=[zone], NULL is a placeholder):
+  SQL: SELECT 1113100 AS as_of, NULL AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r1 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 1113100 | NULL | 150000
+
+asof layout=BJ Q4 count by zone as of 1263100 (kind rev 2):
+  SQL: SELECT 1263100 AS as_of, zone AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r2 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 1263100 | zone-a | 50166
+  | 1263100 | zone-b | 49759
+  | 1263100 | zone-c | 50075
+
+asof layout=BJ Q5 unchecked zone at kind rev 1:
+  SQL: SELECT json_extract(f,'$.zone') AS zone, count(*) FROM hist_p0000 WHERE kind='instance' AND kind_rev=1 GROUP BY 1
+  columns: zone, count(*)
+  | NULL | 150000
+
+asof layout=BJ Q6 renamed field (explanation) at kind rev 1 through the view:
+  SQL: SELECT explanation FROM hv_instance_r1 LIMIT 1
+ERROR: SQL logic error: no such column: explanation (1)
+asof layout=BJ q=point_asof_before runs=200 p50_ms=0.132 p99_ms=0.251 avg_rows=1.0
+asof layout=BJ q=point_asof_after runs=200 p50_ms=0.060 p99_ms=0.118 avg_rows=1.0
+asof layout=BJ q=asof_join_after runs=200 p50_ms=16.415 p99_ms=19.900 avg_rows=300.0
+asof layout=BJ q=asof_join_before runs=200 p50_ms=17.054 p99_ms=20.279 avg_rows=300.0
+asof layout=BJ q=zone_count_before runs=5 p50_ms=1588.975 p99_ms=1626.424 avg_rows=1.0
+asof layout=BJ q=zone_count_after runs=5 p50_ms=1014.270 p99_ms=1158.903 avg_rows=3.0

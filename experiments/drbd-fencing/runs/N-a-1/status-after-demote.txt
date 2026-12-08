@@ -1,0 +1,10 @@
+rn role:Secondary
+  disk:Inconsistent open:no
+  lima-nextgen-drbd-2 role:Primary
+    replication:SyncTarget peer-disk:UpToDate
+
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 role:Secondary
+    peer-disk:UpToDate
+

@@ -1,0 +1,15 @@
+{
+ "epoch": 2,
+ "holder": 1,
+ "current": [
+  1
+ ],
+ "pending": null,
+ "allow_degraded": true,
+ "log": [
+  "1796707202.795 allow_degraded on",
+  "1796707211.984 fence from 1: holder runs degraded, epoch 2 current [1] -> 7",
+  "1796707233.231 replace 2 REFUSED: not current [1]",
+  "1796707233.443 fence from 2 refused (holder 1 pending None current [1]) -> 1"
+ ]
+}

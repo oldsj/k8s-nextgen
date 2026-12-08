@@ -1,0 +1,24 @@
+#!/bin/sh
+# Reruns every safety variant in the results note, one TLC run at a time.
+# Each run is boxed at 10 minutes (tlc.sh). Usage: ./run.sh [name ...]
+cd "$(dirname "$0")"
+A='"TypeOK OneWriterPerEpoch SingleHistory"'
+AB='"TypeOK OneWriterPerEpoch SingleHistory NoBadPromotion AckedSurvives"'
+variant() {
+  name=$1; shift
+  if [ -n "$ONLY" ] && ! echo " $ONLY " | grep -q " $name "; then return; fi
+  ./mkcfg.sh "$name" "$@"
+  ./tlc.sh "$name"
+  [ -f "out/$name.trace.json" ] && python3 -I trace.py "out/$name.trace.json" > "out/$name.trace.txt"
+}
+ONLY="$*"
+rm -f out/*.trace.json
+# nowit: as written (G7: epoch changes only by a vote), planted bug, and the G7 fix.
+variant nowit-noadopt
+variant nowit ADOPT=TRUE
+variant nowit-bug ADOPT=TRUE BUG=TRUE
+# twotie: the rejected design, under P+W | R+CP and with no partition.
+variant twotie WITMODE=TRUE PROPOSERS=twotie DEGRADED=TRUE ADOPT=TRUE MaxEpoch=2 MaxCrashes=0 LIVECASE=6 INV="$A" CONS='"EpochConstraint CutFirst"'
+variant twotie-race WITMODE=TRUE PROPOSERS=twotie DEGRADED=TRUE ADOPT=TRUE MaxEpoch=2 MaxCrashes=0 LIVECASE=1 INV="$A"
+# wit: witness, CP the only proposer.
+variant wit WITMODE=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3

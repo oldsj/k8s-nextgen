@@ -168,11 +168,13 @@ func schemaBench(layout, path string, nk int) {
 	report("schema layout=%s kinds=%d partitions=%d create_all_ms=%s schema_objects=%d file=%s", layout, nk, parts, ms(time.Since(s)), countSchema(l.db), mib(fsize(path)))
 	// put a few rows in kind000 so queries return something
 	w := l.newWriter(0)
+	ws := time.Now()
 	tx, _ = l.db.Begin()
 	for i := 0; i < 1000; i++ {
 		w.put(tx, row{mk(0), fmt.Sprintf("o%04d", i), "t1", []any{fmt.Sprint(i % 10), "x", int64(i), "d", int64(i), "g"}}, int64(i+1), "")
 	}
 	must(tx.Commit())
+	report("schema layout=%s insert 1000 rows of one kind (one tx) ms=%s", layout, ms(time.Since(ws)))
 	w.close()
 	checkpoint(l.db)
 	var opens []time.Duration

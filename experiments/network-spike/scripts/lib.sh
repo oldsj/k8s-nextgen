@@ -17,3 +17,10 @@ num() { echo "${1#n}"; }
 # Background processes in a pod, tracked by a pid file /tmp/<name>.pid; output in /tmp/<name>.log.
 bgrun() { local p=$1 name=$2; shift 2; ex $p "[ -f /tmp/$name.pid ] && kill \$(cat /tmp/$name.pid) 2>/dev/null; nohup $* > /tmp/$name.log 2>&1 & echo \$! > /tmp/$name.pid"; }
 bgstop() { ex $1 "[ -f /tmp/$2.pid ] && kill -INT \$(cat /tmp/$2.pid) 2>/dev/null; rm -f /tmp/$2.pid; true"; }
+# The shared benchmark lock (see the overnight rules). lock_take waits; lock_drop releases.
+lock_take() { until kc create configmap bench-lock --from-literal=owner=network >/dev/null 2>&1; do
+  ts=$(kc get configmap bench-lock -o jsonpath='{.metadata.creationTimestamp}' 2>/dev/null)
+  if [ -n "$ts" ] && [ $(( $(date -u +%s) - $(date -u -j -f %Y-%m-%dT%H:%M:%SZ "$ts" +%s 2>/dev/null || date -u -d "$ts" +%s) )) -gt 1800 ]; then
+    echo "lock older than 30 min, taking it"; kc delete configmap bench-lock >/dev/null; fi
+  sleep 30; done; echo "bench lock taken $(date +%T)"; }
+lock_drop() { kc delete configmap bench-lock >/dev/null 2>&1; echo "bench lock released $(date +%T)"; }

@@ -20,6 +20,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// TimeFormat is fixed width, so log times compare as strings.
+const TimeFormat = "2006-01-02T15:04:05.000000Z"
+
 // Row is one object write inside a log entry.
 type Row struct {
 	Op        string          `json:"op"` // insert | update | retire
@@ -32,6 +35,13 @@ type Row struct {
 	BelongsTo *string         `json:"belongs_to"`
 	Fields    json.RawMessage `json:"fields"`
 	Writer    string          `json:"writer"`
+	// Round 2: the kind revision the stored shape follows, the kind revision the
+	// source wrote in (differs when old-shape input was converted), and a per-row
+	// actor (a migration is its own actor while the row keeps its writer).
+	KindRev      int    `json:"kind_rev,omitempty"`
+	InputKindRev int    `json:"input_kind_rev,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+	Cause        string `json:"cause,omitempty"`
 }
 
 // Ref is one reference from an object field to a named object.
@@ -58,6 +68,7 @@ type Entry struct {
 	Refs        []Ref           `json:"refs"`
 	ClearRefs   []string        `json:"clear_refs,omitempty"` // from_ids whose refs are replaced
 	Result      json.RawMessage `json:"result,omitempty"`
+	At          string          `json:"at,omitempty"` // leader's clock at proposal (round 2)
 }
 
 type Store struct {
@@ -77,11 +88,14 @@ const stateSchema = `
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, tenant TEXT, kind TEXT, class TEXT, name TEXT,
   revision INTEGER, belongs_to TEXT, fields TEXT, writer TEXT, changeset TEXT,
-  log_index INTEGER, retired INTEGER DEFAULT 0);
+  log_index INTEGER, retired INTEGER DEFAULT 0, kind_rev INTEGER DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS objects_name ON objects(tenant, kind, name) WHERE retired = 0 AND class = 'declared';
 CREATE TABLE IF NOT EXISTS history(id TEXT, revision INTEGER, tenant TEXT, kind TEXT, class TEXT, name TEXT,
   op TEXT, fields TEXT, writer TEXT, changeset TEXT, actor TEXT, cause TEXT, log_index INTEGER,
+  belongs_to TEXT, kind_rev INTEGER DEFAULT 0, input_kind_rev INTEGER DEFAULT 0, at TEXT,
   PRIMARY KEY(id, revision));
+CREATE INDEX IF NOT EXISTS history_kind ON history(kind, log_index);
+CREATE TABLE IF NOT EXISTS log(idx INTEGER PRIMARY KEY, at TEXT, type TEXT, tenant TEXT, actor TEXT, changeset TEXT, cause TEXT);
 CREATE TABLE IF NOT EXISTS refs(from_id TEXT, path TEXT, target_kind TEXT, target_name TEXT, target_id TEXT,
   PRIMARY KEY(from_id, path));
 CREATE TABLE IF NOT EXISTS changesets(id TEXT PRIMARY KEY, tenant TEXT, actor TEXT, request_id TEXT,
@@ -319,13 +333,13 @@ func applyEntry(tx *sql.Tx, idx uint64, ent *Entry) error {
 		}
 		switch r.Op {
 		case "insert":
-			if _, err := tx.Exec(`INSERT INTO objects(id, tenant, kind, class, name, revision, belongs_to, fields, writer, changeset, log_index)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?)`, r.ID, r.Tenant, r.Kind, r.Class, r.Name, r.Revision, r.BelongsTo, fields, r.Writer, ent.ChangesetID, idx); err != nil {
+			if _, err := tx.Exec(`INSERT INTO objects(id, tenant, kind, class, name, revision, belongs_to, fields, writer, changeset, log_index, kind_rev)
+				VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, r.ID, r.Tenant, r.Kind, r.Class, r.Name, r.Revision, r.BelongsTo, fields, r.Writer, ent.ChangesetID, idx, r.KindRev); err != nil {
 				return fmt.Errorf("insert %s: %w", r.ID, err)
 			}
 		case "update":
-			if _, err := tx.Exec(`UPDATE objects SET revision=?, fields=?, writer=?, changeset=?, log_index=? WHERE id=?`,
-				r.Revision, fields, r.Writer, ent.ChangesetID, idx, r.ID); err != nil {
+			if _, err := tx.Exec(`UPDATE objects SET revision=?, fields=?, writer=?, changeset=?, log_index=?, kind_rev=? WHERE id=?`,
+				r.Revision, fields, r.Writer, ent.ChangesetID, idx, r.KindRev, r.ID); err != nil {
 				return err
 			}
 		case "retire":
@@ -337,8 +351,19 @@ func applyEntry(tx *sql.Tx, idx uint64, ent *Entry) error {
 				return err
 			}
 		}
-		if _, err := tx.Exec(`INSERT OR REPLACE INTO history(id, revision, tenant, kind, class, name, op, fields, writer, changeset, actor, cause, log_index)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.ID, r.Revision, r.Tenant, r.Kind, r.Class, r.Name, r.Op, fields, r.Writer, ent.ChangesetID, ent.Actor, ent.Cause, idx); err != nil {
+		actor, cause := ent.Actor, ent.Cause
+		if r.Actor != "" {
+			actor = r.Actor
+		}
+		if r.Cause != "" {
+			cause = r.Cause
+		}
+		ikr := r.InputKindRev
+		if ikr == 0 {
+			ikr = r.KindRev
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO history(id, revision, tenant, kind, class, name, op, fields, writer, changeset, actor, cause, log_index, belongs_to, kind_rev, input_kind_rev, at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.ID, r.Revision, r.Tenant, r.Kind, r.Class, r.Name, r.Op, fields, r.Writer, ent.ChangesetID, actor, cause, idx, r.BelongsTo, r.KindRev, ikr, ent.At); err != nil {
 			return err
 		}
 	}
@@ -361,6 +386,10 @@ func applyEntry(tx *sql.Tx, idx uint64, ent *Entry) error {
 				return err
 			}
 		}
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO log(idx, at, type, tenant, actor, changeset, cause) VALUES(?,?,?,?,?,?,?)`,
+		idx, ent.At, ent.Type, ent.Tenant, ent.Actor, ent.ChangesetID, ent.Cause); err != nil {
+		return err
 	}
 	if ent.ChangesetID != "" && (ent.Type == "changeset" || ent.Type == "seed") {
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO changesets(id, tenant, actor, request_id, content_hash, result, log_index) VALUES(?,?,?,?,?,?,?)`,
@@ -392,6 +421,9 @@ func (s *Store) Applied() (uint64, <-chan struct{}) {
 // Propose appends an entry to the log and waits until it is applied to state.db.
 func (s *Store) Propose(ctx context.Context, e Entry) (uint64, error) {
 	e.V = 1
+	if e.At == "" {
+		e.At = time.Now().UTC().Format(TimeFormat)
+	}
 	if e.Proposal == "" {
 		e.Proposal = "p_" + RandHex(4)
 	}

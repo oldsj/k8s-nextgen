@@ -86,3 +86,56 @@ The initiator checks `tagR`, installs the PSK, then sends `tagI`; the responder 
 
 **Forward secrecy.** With static ML-KEM keys only, an attacker who records traffic, later steals both nodes' static keys, and can break P-384 (a quantum computer) recovers every past PSK: `ssR` and `ssI` come from the stolen keys, and the ephemeral ECDH falls to the quantum computer. Rosenpass avoids this with an ephemeral KEM key per exchange. The `-pfs` variant does the same with an ephemeral ML-KEM-1024 key; its cost is measured below (about 0.2 ms more and 3.1 kB more per exchange).
 
+**Sizes and time.** `agent keyx run -peer n2 -n 100 -q` from n1, the responder installing on each exchange. Time is from TCP connect to the confirmation sent, and includes installing the PSK on the initiator. Bytes are application bytes including 4-byte length framing, excluding TCP/IP headers.
+
+| Variant | Initiator sends | Responder sends | Total p50 | Total p99 | Initiator CPU work p50 / p99 |
+|---|---|---|---|---|---|
+| Static keys (ADR 0024 as written) | 1,763 B | 1,717 B | 3.25 ms | 18.1 ms | 1.37 / 9.3 ms |
+| Static keys, no install | 1,763 B | 1,717 B | 3.05 ms | 16.7 ms | 1.38 / 1.7 ms |
+| Static + ephemeral ML-KEM (`-pfs`) | 3,331 B | 3,285 B | 3.49 ms | 23.6 ms | 1.55 / 17.5 ms |
+
+The p99 tail is CPU throttling: each pod has a 500m limit, and the exchange arrives in bursts of 100. Installing the PSK through wgctrl took 15 to 90 µs (one outlier of 477 µs). The published record per node is about 2.3 kB (1,568 B ML-KEM key, 97 B P-384 key, 32 B WireGuard key, base64 in JSON); four nodes made a 9.4 kB ConfigMap.
+
+Primitives, `go test -bench . -benchtime 2000x -cpu 1` (`agent/bench_test.go`). Pod column: inside a pod with a 500m CPU limit, so per-operation times are inflated by throttling. Laptop column: Apple M2, for reference.
+
+| Operation | Pod (amd64, throttled) | Laptop (M2) |
+|---|---|---|
+| ML-KEM-1024 key generation | 131 µs | 78 µs |
+| ML-KEM-1024 encapsulate | 103 µs | 62 µs |
+| ML-KEM-1024 parse encapsulation key | 51 µs | 34 µs |
+| ML-KEM-1024 decapsulate | 180 µs | 78 µs |
+| P-384 key generation | 205 µs | 114 µs |
+| P-384 ECDH | 660 µs | 358 µs |
+| HKDF-SHA-384 | 3 µs | 3 µs |
+| Whole exchange, both roles, one goroutine pair | 5.29 ms | 2.94 ms |
+| Whole exchange with ephemeral ML-KEM | 5.74 ms | 3.12 ms |
+
+Each side does three P-384 ECDHs, which dominate. Per pair and rotation this is a few milliseconds of CPU; a node with 100 peers rotating every two minutes spends well under 1% of one core.
+
+**The PSK is really used** (`scripts/q2-proof.sh`, pair n1-n2, 20 pings each step):
+
+| Step | Pings answered |
+|---|---|
+| 1. Exchange, both sides install, initiator re-adds the peer to force a handshake | 20 / 20 (both sides show the same PSK) |
+| 2. n1 alone sets a random PSK, no new handshake | 20 / 20: the old session keeps running |
+| 3. n1 re-adds peer n2 with that random PSK, forcing a handshake | 0 / 20; `latest-handshakes` shows 0 (no handshake ever completes) |
+| 4. New exchange with re-add | 20 / 20 |
+
+Step 2 matches the kernel: `set_peer` in `drivers/net/wireguard/netlink.c` only copies the new PSK into the handshake state; it does not expire the current session. A new PSK is used from the next handshake, which WireGuard starts about 120 s after the last one while traffic flows (REKEY_AFTER_TIME). The only ways to force one from outside are to remove and re-add the peer, or to change the interface's private key, which expires every peer's session.
+
+**Comparison with Rosenpass and NetBird** (read from their sources on 2026-12-08: the Rosenpass whitepaper build of 2026-10-19 and repository; NetBird's documentation "enable post-quantum cryptography", its 2024 post on integrating Rosenpass, and its client code).
+
+| | This spike (ADR 0024) | Rosenpass | NetBird today |
+|---|---|---|---|
+| Static keys | ML-KEM-1024 (1,568 B) + P-384 (97 B) per node | Classic McEliece 460896 (524,160 B public key) | none beyond WireGuard's |
+| Ephemeral | P-384 both sides; ML-KEM-1024 optional (`-pfs`) | Kyber-512, moving to ML-KEM-512 (merged Oct 2026, not yet released) | X25519 + ML-KEM-1024 |
+| Classical component inside the exchange | yes: three P-384 ECDHs | none; "authenticity is based on the security of Classic McEliece alone", and WireGuard supplies the classical half | X25519 |
+| Authentication | static P-384 and static ML-KEM, both, plus confirmation tags | static McEliece only | the exchange rides NetBird's signalling, encrypted with the WireGuard keys; so authenticated by Curve25519 |
+| Where it runs | underlay TCP, outside the tunnel | its own UDP socket on the underlay | inside the tunnel (the older Rosenpass integration also ran inside it) |
+| Messages and bytes | 3 messages, 1,763 + 1,717 B | 3 messages (+ an ack), 1,092 + 1,132 + 176 B | in signalling offer/answer |
+| Rotation | every 60 s in this spike | about every 2 min (responder 120 s, initiator 130 s); a key is overwritten with random bytes after 180 s | at each WireGuard rekey, about every 2 min |
+| Getting the key used | measured below | plain `wg set ... preshared-key`; no forced handshake | the 2024 integration removed and re-added the peer after each new key; current code does a plain update and waits for WireGuard's own rekey, treating the next handshake as the confirmation |
+| DoS protection | none (a forged msg1 costs one decapsulation and three ECDHs) | stateless responder ("biscuits") and cookies | n/a |
+
+Where ADR 0024 differs: it is the only one of the three whose exchange is hybrid in itself and authenticated by keys other than Curve25519, so it still authenticates the pair if Curve25519 falls; NetBird's current design does not (its ML-KEM exchange is authenticated through the WireGuard keys). Rosenpass gets the same independence from WireGuard but only through McEliece, with half-megabyte public keys that the control plane would have to publish per node. Rosenpass also has things this spike lacks and the real agent needs: an ephemeral KEM for forward secrecy, a stateless responder against floods, retransmission, and a symbolic proof (ProVerif). NetBird's "strict" mode (no traffic until the key is in place) is what ADR 0024 requires on Managed and Attested nodes.
+

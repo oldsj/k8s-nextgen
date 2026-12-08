@@ -1,0 +1,130 @@
+== point_asof_before (layout A)
+SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  4 0 MERGE (UNION ALL)
+  6 4 LEFT
+  10 6 SEARCH h_instance_r1_p0000 USING INDEX sqlite_autoindex_h_instance_r1_p0000_1 (id=? AND rev<?)
+  36 4 RIGHT
+  40 36 SEARCH h_instance_r1_p0001 USING INDEX sqlite_autoindex_h_instance_r1_p0001_1 (id=? AND rev<?)
+
+== point_asof_after (layout A)
+SELECT * FROM hv_instance_r2 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  5 0 SEARCH h_instance_r2_p0001 USING INDEX sqlite_autoindex_h_instance_r2_p0001_1 (id=? AND rev<?)
+
+== asof_join_after (layout A)
+WITH i AS MATERIALIZED (SELECT * FROM (SELECT id, op, node, workload, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_instance_r2 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     n AS MATERIALIZED (SELECT * FROM (SELECT id, op, zone, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_node_r1 WHERE rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     w AS MATERIALIZED (SELECT * FROM (SELECT id, op, name, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_workload_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put')
+SELECT i.id, i.node, n.zone, w.name FROM i CROSS JOIN n CROSS JOIN w WHERE n.id = i.node AND w.id = i.workload
+  3 0 MATERIALIZE i
+  5 3 CO-ROUTINE (subquery-1)
+  8 5 CO-ROUTINE (subquery-13)
+  12 8 SEARCH h_instance_r2_p0001 USING INDEX h_instance_r2_p0001_tenant (tenant=? AND rev<?)
+  31 8 USE TEMP B-TREE FOR ORDER BY
+  50 5 SCAN (subquery-13)
+  100 3 SCAN (subquery-1)
+  119 0 MATERIALIZE n
+  121 119 CO-ROUTINE (subquery-3)
+  124 121 CO-ROUTINE (subquery-14)
+  125 124 MERGE (UNION ALL)
+  127 125 LEFT
+  131 127 SCAN h_node_r1_p0000 USING INDEX sqlite_autoindex_h_node_r1_p0000_1
+  151 127 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  168 125 RIGHT
+  172 168 SCAN h_node_r1_p0001 USING INDEX sqlite_autoindex_h_node_r1_p0001_1
+  192 168 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  238 121 SCAN (subquery-14)
+  286 119 SCAN (subquery-3)
+  304 0 MATERIALIZE w
+  306 304 CO-ROUTINE (subquery-5)
+  309 306 CO-ROUTINE (subquery-16)
+  310 309 MERGE (UNION ALL)
+  312 310 LEFT
+  316 312 SEARCH h_workload_r1_p0000 USING INDEX h_workload_r1_p0000_tenant (tenant=? AND rev<?)
+  334 312 USE TEMP B-TREE FOR ORDER BY
+  347 310 RIGHT
+  351 347 SEARCH h_workload_r1_p0001 USING INDEX h_workload_r1_p0001_tenant (tenant=? AND rev<?)
+  369 347 USE TEMP B-TREE FOR ORDER BY
+  411 306 SCAN (subquery-16)
+  459 304 SCAN (subquery-5)
+  477 0 SCAN i
+  483 0 BLOOM FILTER ON n (id=?)
+  493 0 SEARCH n USING AUTOMATIC COVERING INDEX (id=?)
+  501 0 SCAN w
+
+== asof_join_before (layout A)
+WITH i AS MATERIALIZED (SELECT * FROM (SELECT id, op, node, workload, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_instance_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     n AS MATERIALIZED (SELECT * FROM (SELECT id, op, zone, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_node_r1 WHERE rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     w AS MATERIALIZED (SELECT * FROM (SELECT id, op, name, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_workload_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put')
+SELECT i.id, i.node, n.zone, w.name FROM i CROSS JOIN n CROSS JOIN w WHERE n.id = i.node AND w.id = i.workload
+  3 0 MATERIALIZE i
+  5 3 CO-ROUTINE (subquery-1)
+  8 5 CO-ROUTINE (subquery-14)
+  9 8 MERGE (UNION ALL)
+  11 9 LEFT
+  15 11 SEARCH h_instance_r1_p0000 USING INDEX h_instance_r1_p0000_tenant (tenant=? AND rev<?)
+  34 11 USE TEMP B-TREE FOR ORDER BY
+  48 9 RIGHT
+  52 48 SEARCH h_instance_r1_p0001 USING INDEX h_instance_r1_p0001_tenant (tenant=? AND rev<?)
+  71 48 USE TEMP B-TREE FOR ORDER BY
+  114 5 SCAN (subquery-14)
+  164 3 SCAN (subquery-1)
+  183 0 MATERIALIZE n
+  185 183 CO-ROUTINE (subquery-3)
+  188 185 CO-ROUTINE (subquery-16)
+  189 188 MERGE (UNION ALL)
+  191 189 LEFT
+  195 191 SCAN h_node_r1_p0000 USING INDEX sqlite_autoindex_h_node_r1_p0000_1
+  215 191 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  232 189 RIGHT
+  236 232 SCAN h_node_r1_p0001 USING INDEX sqlite_autoindex_h_node_r1_p0001_1
+  256 232 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  302 185 SCAN (subquery-16)
+  350 183 SCAN (subquery-3)
+  368 0 MATERIALIZE w
+  370 368 CO-ROUTINE (subquery-5)
+  373 370 CO-ROUTINE (subquery-18)
+  374 373 MERGE (UNION ALL)
+  376 374 LEFT
+  380 376 SEARCH h_workload_r1_p0000 USING INDEX h_workload_r1_p0000_tenant (tenant=? AND rev<?)
+  398 376 USE TEMP B-TREE FOR ORDER BY
+  411 374 RIGHT
+  415 411 SEARCH h_workload_r1_p0001 USING INDEX h_workload_r1_p0001_tenant (tenant=? AND rev<?)
+  433 411 USE TEMP B-TREE FOR ORDER BY
+  475 370 SCAN (subquery-18)
+  523 368 SCAN (subquery-5)
+  541 0 SCAN i
+  547 0 BLOOM FILTER ON n (id=?)
+  557 0 SEARCH n USING AUTOMATIC COVERING INDEX (id=?)
+  565 0 SCAN w
+
+== zone_count_before (layout A)
+SELECT NULL AS zone, count(*) FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r1 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 1
+  2 0 CO-ROUTINE (subquery-1)
+  5 2 CO-ROUTINE (subquery-6)
+  6 5 MERGE (UNION ALL)
+  8 6 LEFT
+  12 8 SCAN h_instance_r1_p0000 USING INDEX sqlite_autoindex_h_instance_r1_p0000_1
+  41 8 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  67 6 RIGHT
+  71 67 SCAN h_instance_r1_p0001 USING INDEX sqlite_autoindex_h_instance_r1_p0001_1
+  100 67 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  155 2 SCAN (subquery-6)
+  224 0 SCAN (subquery-1)
+  231 0 USE TEMP B-TREE FOR GROUP BY
+
+== zone_count_after (layout A)
+SELECT zone, count(*) FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r2 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 1
+  2 0 CO-ROUTINE (subquery-1)
+  5 2 CO-ROUTINE (subquery-5)
+  9 5 SCAN h_instance_r2_p0001 USING INDEX sqlite_autoindex_h_instance_r2_p0001_1
+  39 5 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  71 2 SCAN (subquery-5)
+  142 0 SCAN (subquery-1)
+  149 0 USE TEMP B-TREE FOR GROUP BY
+

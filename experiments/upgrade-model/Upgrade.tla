@@ -24,8 +24,12 @@ CONSTANTS Members, Agents, AwayAgents,
   RESTORE,      \* "off", "member", "store"
   RESTOREFIX,   \* the cluster version is a floor that a restore never lowers
   REINSTALL,    \* an operator can boot a halted member on the newest image
+  ROLLOUTWIN,   \* the rollout offers a member at most cluster version + 1
   MaxRollbacks, MaxWrites, MaxDecides, MaxAssign, MaxAway, MaxRestore,
   MaxReinstall, MaxLog
+
+VARIABLES log, bin, fb, halted, applied, lay, localCV, leader, reported,
+          aver, away, got, seen, g, n
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
@@ -36,6 +40,8 @@ Known(v) == {"f0"} \cup (IF v >= 1 THEN {"f1"} ELSE {}) \cup (IF v >= 2 THEN {"f
 Needs(v, cv) == CASE v = 0 -> {"f0"}
                   [] v = 1 -> (IF cv < 1 THEN {"f0"} ELSE {"f1"})
                   [] OTHER -> (IF cv < 2 THEN {"f1"} ELSE {"f1", "f2"})
+\* atfinal with the expansion carried inside the finalize entry itself.
+ATFINAL1 == EXPANDGATE = "atfinal1"
 GenericFields == IF EXPANDGATE = "generic" THEN {"f1", "f2"} ELSE {}
 
 Entry(t, v, w, f, a) == [t |-> t, v |-> v, w |-> w, f |-> f, a |-> a]
@@ -46,6 +52,7 @@ LayoutOf(s) == IF s = <<>> THEN {"f0"} ELSE
   LET p == LayoutOf(SubSeq(s, 1, Len(s) - 1))
       e == s[Len(s)]
   IN CASE e.t = "expand"   -> p \cup {ExpF(e.v)}
+       [] e.t = "final" /\ ATFINAL1 -> p \cup {ExpF(e.v)}
        [] e.t = "contract" -> p \ {"f0"}
        [] OTHER            -> p
 Prefix(k) == SubSeq(log, 1, k)
@@ -55,8 +62,6 @@ RowOf(s) == LET ws == {i \in DOMAIN s : s[i].t = "write"}
             IN IF ws = {} THEN {"f0"} ELSE s[Max(ws)].f
 NumAssign(s, a) == Cardinality({i \in DOMAIN s : s[i].t = "assign" /\ s[i].a = a})
 
-VARIABLES log, bin, fb, halted, applied, lay, localCV, leader, reported,
-          aver, away, got, seen, g, n
 vars == <<log, bin, fb, halted, applied, lay, localCV, leader, reported,
           aver, away, got, seen, g, n>>
 mem == <<bin, fb, halted, applied, lay, localCV>>
@@ -105,7 +110,7 @@ Refuse(m, b) ==
 Decodable(e, b) ==
   CASE e.t = "expand"   -> e.v <= b \/ EXPANDGATE = "generic"
     [] e.t = "contract" -> e.v <= b
-    [] e.t = "final"    -> e.v <= b \/ FROZEN
+    [] e.t = "final"    -> e.v <= b \/ (FROZEN /\ ~ATFINAL1)
     [] OTHER            -> TRUE
 
 ------------------------------------------------------------------------
@@ -115,6 +120,7 @@ Upgrade(m) ==
   \E step \in (IF SKIP THEN {1, 2} ELSE {1}) :
     LET nb == bin[m] + step IN
     /\ Quiet /\ ~halted[m] /\ nb <= MaxRel
+    /\ ROLLOUTWIN => nb <= CVOf(log) + 1
     /\ fb' = [fb EXCEPT ![m] = bin[m]]
     /\ bin' = [bin EXCEPT ![m] = nb]
     /\ halted' = [halted EXCEPT ![m] = Refuse(m, nb)]
@@ -136,6 +142,7 @@ ApplyEntry(m) ==
      IF Decodable(e, bin[m]) THEN
        /\ applied' = [applied EXCEPT ![m] = @ + 1]
        /\ lay' = [lay EXCEPT ![m] = CASE e.t = "expand"   -> @ \cup {ExpF(e.v)}
+                                      [] e.t = "final" /\ ATFINAL1 -> @ \cup {ExpF(e.v)}
                                       [] e.t = "contract" -> @ \ {"f0"}
                                       [] OTHER            -> @]
        /\ localCV' = [localCV EXCEPT ![m] = IF e.t = "final" THEN Max({@, e.v}) ELSE @]
@@ -181,7 +188,7 @@ MemberAt(v) == \A m \in Members : IF REPORT = "actual" THEN bin[m] >= v ELSE rep
 
 Expand ==
   LET v == bin[L] IN
-  /\ EXPANDBY = "leader" /\ EXPANDGATE /= "atfinal"
+  /\ EXPANDBY = "leader" /\ EXPANDGATE \notin {"atfinal", "atfinal1"}
   /\ LeaderOK /\ v >= 1 /\ localCV[L] = v - 1 /\ ~HasT(P, "expand", v)
   /\ MemberAt(v)
   /\ AppendE(<<Entry("expand", v, v, {}, NoAgent)>>)
@@ -190,10 +197,10 @@ Expand ==
 Finalize ==
   LET v == bin[L] IN
   /\ LeaderOK /\ v >= 1 /\ localCV[L] = v - 1
-  /\ EXPANDGATE = "atfinal" \/ HasT(P, "expand", v)
+  /\ EXPANDGATE \in {"atfinal", "atfinal1"} \/ HasT(P, "expand", v)
   /\ MemberAt(v)
   /\ \A a \in Agents : ~(seen[a].reach /\ seen[a].ver < v - 1)
-  /\ IF EXPANDGATE = "atfinal" /\ ~HasT(P, "expand", v)
+  /\ IF EXPANDGATE = "atfinal" /\ ~ATFINAL1 /\ ~HasT(P, "expand", v)
        THEN AppendE(<<Entry("expand", v, v, {}, NoAgent), Entry("final", v, v, {}, NoAgent)>>)
        ELSE AppendE(<<Entry("final", v, v, {}, NoAgent)>>)
   /\ UNCHANGED <<mem, leader, reported, agt, n>>
@@ -361,5 +368,7 @@ SupportedAssignable ==
                        => aver[a] >= Ref - 1
 \* Q3 probe: finalize of 2 while the away agent is still on 0.
 NoFinalizeWithAway == ~(ClusterCV = 2 /\ \E a \in AwayAgents : aver[a] = 0)
+\* Probe: some member can still run (refuse: a rollback storm halts all).
+SomeoneRuns == \E m \in Members : ~halted[m]
 EventuallyFinal == <>(ClusterCV = MaxRel)
 =============================================================================

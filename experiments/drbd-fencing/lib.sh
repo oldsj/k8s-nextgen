@@ -30,7 +30,7 @@ writer_start() {  # writer_start NODE START
 }
 writers_stop() { ( for n in $NODES; do vm $n "touch /var/tmp/stop-$RUN" & done; wait ); log "WRITERS STOP"; }
 wait_synced() {  # wait until every node reports UpToDate/Diskless, Connected, no sync
-  local i=0
+  local i=0; sleep 2
   while [ $i -lt ${1:-90} ]; do
     s=$(for n in $NODES; do vm $n "drbdadm status $RES"; done 2>&1)
     if ! echo "$s" | grep -qE 'Inconsistent|Outdated|Consistent|DUnknown|Sync|Connecting|StandAlone|Unconnected|out-of-sync|suspended|quorum:no|done:'; then log "SYNCED after ${i}s"; return 0; fi

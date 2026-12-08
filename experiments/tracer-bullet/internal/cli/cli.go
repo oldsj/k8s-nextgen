@@ -128,7 +128,14 @@ func Plan(args []string) error {
 		Rejections []rejection
 		Warnings   []string
 	}
-	if _, err := c.do("POST", "/v1/plan", cs, &p); err != nil {
+	var raw json.RawMessage
+	if _, err := c.do("POST", "/v1/plan", cs, &raw); err != nil {
+		return err
+	}
+	if strings.Contains(string(raw), `"kind_change"`) || strings.Contains(string(raw), `"converted"`) {
+		return printPlan(c.tenant, raw) // round 2
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
 		return err
 	}
 	fmt.Printf("plan for %s (read at log index %d)\n", c.tenant, p.ReadIndex)
@@ -414,17 +421,22 @@ func View(args []string) error {
 	var wf struct {
 		Image     string   `json:"image"`
 		Port      int      `json:"port"`
+		Ports     []int    `json:"ports"`
 		Calls     []string `json:"calls"`
 		Lifecycle string   `json:"lifecycle"`
 	}
 	json.Unmarshal(d.Fields, &wf)
+	portS := fmt.Sprintf("port %d", wf.Port)
+	if wf.Ports != nil {
+		portS = fmt.Sprintf("ports %v", wf.Ports)
+	}
 	ret := ""
 	if d.Retired {
 		ret = "  (retired)"
 	}
 	fmt.Printf("workload %s  %s  tenant %s%s\n", d.Name, d.ID, d.Tenant, ret)
 	calls, _ := json.Marshal(wf.Calls)
-	fmt.Printf("  declared   rev %d by %s in %s: image %s, port %d, calls %s, lifecycle %s\n", d.Revision, d.Writer, d.Changeset, wf.Image, wf.Port, calls, wf.Lifecycle)
+	fmt.Printf("  declared   rev %d by %s in %s: image %s, %s, calls %s, lifecycle %s\n", d.Revision, d.Writer, d.Changeset, wf.Image, portS, calls, wf.Lifecycle)
 	if p := v.Decisions.Placement; p != nil {
 		var pf struct {
 			Generation int `json:"generation"`

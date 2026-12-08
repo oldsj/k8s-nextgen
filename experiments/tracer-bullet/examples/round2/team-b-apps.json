@@ -1,0 +1,7 @@
+{"changes": [
+  {"op": "put", "kind": "workload", "name": "worker", "fields": {
+    "image": "docker.io/library/busybox:1.37",
+    "command": ["sh", "-c", "echo worker up; exec sleep 86400"], "port": 9000}},
+  {"op": "put", "kind": "workload", "name": "batch", "fields": {
+    "image": "docker.io/library/busybox:1.37",
+    "command": ["sh", "-c", "echo batch up; exec sleep 86400"]}}]}

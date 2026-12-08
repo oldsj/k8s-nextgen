@@ -1,0 +1,143 @@
+BEGIN 0 1796707918.036975823
+ERR 0 1796707918.040332578 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 1 1796707918.613156107
+ERR 1 1796707918.615763278 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 2 1796707919.182823965
+ERR 2 1796707919.186997929 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 3 1796707919.753730116
+ERR 3 1796707919.755852620 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 4 1796707920.316810257
+ERR 4 1796707920.320480387 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 5 1796707920.884418612
+ERR 5 1796707920.886872157 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 6 1796707921.447069709
+ERR 6 1796707921.449383796 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 7 1796707922.009436765
+ERR 7 1796707922.011695477 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 8 1796707922.573151240
+ERR 8 1796707922.576223827 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 9 1796707923.135308420
+ERR 9 1796707923.137974757 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 10 1796707923.695230139
+ERR 10 1796707923.697792351 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 11 1796707924.259528781
+ERR 11 1796707924.260755616 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 12 1796707924.821801962
+ERR 12 1796707924.824567757 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 13 1796707925.386524104
+ERR 13 1796707925.388951399 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 14 1796707925.949475619
+ERR 14 1796707925.952112081 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 15 1796707926.518366851
+ERR 15 1796707926.521560647 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 16 1796707927.077432735
+ERR 16 1796707927.079997031 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 17 1796707927.639471666
+ERR 17 1796707927.642465461 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 18 1796707928.208090855
+ERR 18 1796707928.210319733 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 19 1796707928.770195661
+ERR 19 1796707928.771470204 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 20 1796707929.333269801
+ERR 20 1796707929.334765845 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 21 1796707929.893179978
+ERR 21 1796707929.895287356 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 22 1796707930.462425669
+ERR 22 1796707930.464836589 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 23 1796707931.025259933
+ERR 23 1796707931.027572187 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 24 1796707931.585386486
+ERR 24 1796707931.588047907 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 25 1796707932.147312250
+ERR 25 1796707932.149838461 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 26 1796707932.713960436
+ERR 26 1796707932.716540649 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 27 1796707933.273713947
+ERR 27 1796707933.276318826 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 28 1796707933.832802373
+ERR 28 1796707933.835333918 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 29 1796707934.395622638
+ERR 29 1796707934.397750849 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 30 1796707934.960379239
+ERR 30 1796707934.962955992 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 31 1796707935.526485091
+ERR 31 1796707935.528860261 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 32 1796707936.085816476
+ERR 32 1796707936.088345438 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 33 1796707936.649408909
+ERR 33 1796707936.651903329 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 34 1796707937.213758801
+ERR 34 1796707937.216460721 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 35 1796707937.775800356
+ERR 35 1796707937.778199693 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 36 1796707938.342057209
+ERR 36 1796707938.344429254 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 37 1796707938.900222384
+ERR 37 1796707938.902983471 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 38 1796707939.469412616
+ERR 38 1796707939.471926870 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 39 1796707940.036243678
+ERR 39 1796707940.038573432 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 40 1796707940.600176320
+ERR 40 1796707940.603716533 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 41 1796707941.167156465
+ERR 41 1796707941.170111178 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 42 1796707941.736257656
+ERR 42 1796707941.738616826 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 43 1796707942.299503046
+ERR 43 1796707942.303882011 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 44 1796707942.874222578
+ERR 44 1796707942.877589541 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 45 1796707943.441483224
+ERR 45 1796707943.443947811 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 46 1796707944.009040246
+ERR 46 1796707944.011402791 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 47 1796707944.576487684
+ERR 47 1796707944.579485980 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 48 1796707945.138134863
+ERR 48 1796707945.141581493 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 49 1796707945.701290670
+ERR 49 1796707945.704076174 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 50 1796707946.269716610
+ERR 50 1796707946.272175780 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 51 1796707946.842355055
+ERR 51 1796707946.844891226 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 52 1796707947.401491356
+ERR 52 1796707947.404556361 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 53 1796707947.968892461
+ERR 53 1796707947.970210338 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 54 1796707948.530850683
+ERR 54 1796707948.533389395 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 55 1796707949.099069830
+ERR 55 1796707949.101651376 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 56 1796707949.657826839
+ERR 56 1796707949.660110218 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 57 1796707950.223112108
+ERR 57 1796707950.225948320 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 58 1796707950.787465708
+ERR 58 1796707950.789983212 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 59 1796707951.360666904
+ERR 59 1796707951.363071616 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 60 1796707951.922561709
+ERR 60 1796707951.924776254 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 61 1796707952.486000017
+ERR 61 1796707952.488719937 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 62 1796707953.057112252
+ERR 62 1796707953.059999631 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 63 1796707953.620063892
+ERR 63 1796707953.624757898 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 64 1796707954.181991280
+ERR 64 1796707954.187479746 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 65 1796707954.745833505
+ERR 65 1796707954.748631800 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 66 1796707955.305539890
+ERR 66 1796707955.308238227 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 67 1796707955.866648694
+ERR 67 1796707955.870005199 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 68 1796707956.437040428
+ERR 68 1796707956.440415558 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 69 1796707957.003782865
+ERR 69 1796707957.006174327 dd: failed to open '/dev/drbd0': Read-only file system 
+BEGIN 70 1796707957.565222753
+ERR 70 1796707957.567728256 dd: failed to open '/dev/drbd0': Read-only file system 
+END 71 1796707958.130338896

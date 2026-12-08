@@ -30,7 +30,7 @@ vars == <<db, log, pending, leader, ov, msgs, approvals, nextId,
           sent, envPc, lcCount, expCount, hwm, inherited, probe>>
 
 Ids == 1..MaxIds
-Rids == {<<c, k>> : c \in Clients, k \in 1..Len(Script[c])}
+Rids == UNION {{<<c, k>> : k \in 1..Len(Script[c])} : c \in Clients}
 EnvRid == <<"env", 0>>
 NoRes == <<"none", 0>>
 Absent == [name |-> "-", uses |-> 0, refName |-> "none", refId |-> 0, rsv |-> FALSE, phase |-> "none"]

@@ -1,0 +1,76 @@
+{
+ "applied_index": 2219966,
+ "big_msgs": 0,
+ "ckpt_full": 181,
+ "ckpt_max_gap_ms": 5975,
+ "ckpt_max_ms": 44,
+ "ckpt_mode": "bg",
+ "ckpt_partial": 130,
+ "ckpt_restarts": 0,
+ "digests": [
+  "k_instance_r1:150000:1b96a4362d20e470",
+  "k_instance_r2:0:e3b0c44298fc1c14",
+  "k_scale_r1:10000:bbb380d82b9abfc0"
+ ],
+ "driver": "modernc.org/sqlite",
+ "dropped_msgs": 0,
+ "leader_changes": 0,
+ "member": 1,
+ "migrations": null,
+ "phases": [
+  {
+   "applied": 119998,
+   "apply_span_s": 59.996129456,
+   "dup": 0,
+   "max_ms": 275.519437,
+   "offered": 119998,
+   "p50_ms": 17.720862278902953,
+   "p999_ms": 219.1324347534059,
+   "p99_ms": 111.76371372654461,
+   "phase": "r2000",
+   "t0_span_s": 59.9955
+  },
+  {
+   "applied": 299995,
+   "apply_span_s": 60.071929044,
+   "dup": 0,
+   "max_ms": 168.206087,
+   "offered": 299995,
+   "p50_ms": 59.30554862813319,
+   "p999_ms": 153.42762855163974,
+   "p99_ms": 125.86409423621443,
+   "phase": "r5000",
+   "t0_span_s": 59.9978
+  },
+  {
+   "applied": 599990,
+   "apply_span_s": 63.831743546,
+   "dup": 0,
+   "max_ms": 3953.976158,
+   "offered": 599990,
+   "p50_ms": 1619.2876816758367,
+   "p999_ms": 3947.5872843661045,
+   "p99_ms": 3794.2976589447367,
+   "phase": "r10000",
+   "t0_span_s": 59.9979
+  },
+  {
+   "applied": 1199980,
+   "apply_span_s": 121.983802054,
+   "dup": 0,
+   "max_ms": 65949.292942,
+   "offered": 1199980,
+   "p50_ms": 39260.123893531476,
+   "p999_ms": 65949.292942,
+   "p99_ms": 65698.60249521892,
+   "phase": "r20000",
+   "t0_span_s": 59.99795
+  }
+ ],
+ "propose_errors": 0,
+ "run": "b1s-ramp",
+ "sync": "NORMAL",
+ "term": 2,
+ "was_leader": true,
+ "why": "end"
+}

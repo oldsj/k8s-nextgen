@@ -14,6 +14,7 @@ import (
 
 	"tracerbullet/internal/controllers"
 	"tracerbullet/internal/model"
+	"tracerbullet/internal/query"
 	"tracerbullet/internal/store"
 )
 
@@ -50,6 +51,8 @@ func (a *Server) Handler() http.Handler {
 	m.HandleFunc("GET /v1/changesets/{id}/outcome", a.outcome)
 	m.HandleFunc("GET /v1/view/workload/{name}", a.view)
 	m.HandleFunc("GET /v1/explain/workload/{name}", a.explain)
+	m.HandleFunc("POST /v1/query", a.query)
+	m.HandleFunc("POST /v1/rollback", a.rollback)
 	m.HandleFunc("POST /v1/node/register", a.register)
 	m.HandleFunc("GET /v1/node/assignments", a.assignments)
 	m.HandleFunc("POST /v1/node/reports", a.reports)
@@ -415,7 +418,7 @@ func (a *Server) assignmentSet(nodeID string) []assignment {
 		json.Unmarshal([]byte(wfields), &wf)
 		out = append(out, assignment{InstanceID: in.ID, Generation: inf.PlacementGeneration,
 			Workload: map[string]any{"id": inf.WorkloadID, "tenant": wtenant, "name": wname, "revision": inf.Revision},
-			Image:    wf.Image, Command: wf.Command, Port: wf.Port, Lifecycle: wf.Lifecycle, Desired: inf.Desired})
+			Image:    wf.Image, Command: wf.Command, Port: firstPort(wf.EffectivePorts()), Lifecycle: wf.Lifecycle, Desired: inf.Desired})
 	}
 	return out
 }
@@ -493,4 +496,62 @@ func (a *Server) reports(w http.ResponseWriter, r *http.Request) {
 	log.Printf("node: report seq %d session %.8s: %s", req.Seq, req.SessionID, strings.Join(states, " "))
 	_ = oldSession
 	writeJSON(w, 200, map[string]any{"ack_seq": req.Seq, "stale": stale})
+}
+
+func firstPort(p []int) int {
+	if len(p) == 0 {
+		return 0
+	}
+	return p[0]
+}
+
+// ---- round 2: query and rollback ----
+
+func (a *Server) query(w http.ResponseWriter, r *http.Request) {
+	_, tenant := who(r)
+	var req query.Request
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		errJSON(w, 400, err)
+		return
+	}
+	res, err := query.Run(r.Context(), a.S, tenant, req, a.currentObs)
+	if err != nil {
+		writeJSON(w, 400, map[string]any{"error": err.Error(), "result": res})
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (a *Server) currentObs() []query.ObsRow {
+	var out []query.ObsRow
+	ins, _ := a.S.Query(`kind='instance' AND retired=0`)
+	for _, in := range ins {
+		var inf controllers.InstanceFields
+		json.Unmarshal(in.Fields, &inf)
+		for _, o := range a.St.ObsFor(in.ID) {
+			ok, _ := a.St.Counts(&o, inf.PlacementGeneration)
+			out = append(out, query.ObsRow{InstanceID: o.InstanceID, Generation: o.Generation, State: o.State, Node: o.NodeName,
+				Session: o.SessionID, Seq: o.Seq, AgeS: time.Since(o.ReceivedAt).Seconds(), Counts: ok})
+		}
+	}
+	return out
+}
+
+func (a *Server) rollback(w http.ResponseWriter, r *http.Request) {
+	actor, tenant := who(r)
+	var req struct {
+		ToIndex uint64 `json:"to_index"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ToIndex == 0 {
+		errJSON(w, 400, fmt.Errorf("to_index is required"))
+		return
+	}
+	controllers.Admission.Lock() // a consistent read, like a plan
+	defer controllers.Admission.Unlock()
+	rp, err := model.Rollback(a.S, tenant, actor, req.ToIndex)
+	if err != nil {
+		errJSON(w, 500, err)
+		return
+	}
+	writeJSON(w, 200, rp)
 }

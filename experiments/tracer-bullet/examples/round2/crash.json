@@ -1,0 +1,4 @@
+{"changes": [{"op": "put", "kind": "workload", "name": "crash", "fields": {
+  "image": "docker.io/library/busybox:1.37",
+  "command": ["sh", "-c", "echo starting; echo FATAL: environment variable DB_HOST is not set >&2; exit 1"],
+  "port": 8081}}]}

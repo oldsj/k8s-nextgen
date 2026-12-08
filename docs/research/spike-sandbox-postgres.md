@@ -36,6 +36,15 @@ The thresholds used to judge the results are this spike plan's, not the design's
 
 ### Q2. Checkpoint and restore
 
+**Restoring an image after the data directory changed underneath it** (`underneath.sh`, correctness only, one run). This is the case Agent Substrate avoids by never checkpointing a host bind mount, and the one our design must rule out. Steps: instance U with 100 rows in table `w`; `runsc checkpoint` U; a second, cold Postgres under runsc starts on the same directory, inserts rows 101 to 200, runs pgbench for 5 s and stops cleanly; then U is restored from its old image onto the changed directory.
+
+- The restore succeeded and U answered at once, showing the old state: 100 rows, not the 200 on disk.
+- U accepted a new insert of id 101 and acknowledged it. That id already existed on disk from the other instance.
+- About a minute later U stopped on its own: `LOG:  could not open file "postmaster.pid": No such file or directory`, then `LOG:  performing immediate shutdown because data directory lock file is invalid`. Postgres rechecks its lock file every minute; the other instance's clean shutdown had removed it.
+- A cold start afterwards came up from the other instance's clean shutdown with 200 rows. U's acknowledged insert was gone. `pg_amcheck` and the pgbench invariant passed, but only by luck: U's WAL went to positions already behind the newer checkpoint.
+
+So a memory image is only valid with the exact disk state it was taken against. A restore onto a volume that moved on loses acknowledged commits silently; Postgres's own lock-file check is the only thing that stopped it, and only after up to a minute. The platform must tie each image to a volume snapshot taken while the sandbox was stopped (or paused) and restore only onto that snapshot or a clone of it. This is how Q3's fork does it.
+
 ### Q3. Fork on dm-thin
 
 Run in the Lima VM on the laptop (Ubuntu 24.04 arm64, kernel 6.8, 2 vCPU, 3 GiB, runsc release-20261130.0 arm64, systrap platform, host network per netns). **These numbers are indicative: arm64, in a VM, on a laptop.** Thin pool on two loop files on the VM's disk (data 4 GiB, metadata 64 MiB, 128-sector = 64 KiB blocks), thin volume id 0 of 3 GiB, ext4, PGDATA on it, pgbench scale 10. Scripts: `fork-setup.sh`, `fork.sh`, `fork-reset.sh`.
@@ -97,8 +106,22 @@ Against the plan's thresholds: the dm-thin snapshot step (suspend, message, resu
 
 ## What could not be verified
 
+- **dm-thin under gVisor on amd64.** The cluster node has no `thin-pool` target and loading the module would change the node, so the fork ran only in an arm64 VM on a laptop. The fork's logic (checkpoint, block snapshot, restore onto a clone) does not depend on the architecture, but its timings are indicative only.
+- **DRBD under the thin volume**, as ADR 0019 stacks it. Not tested here.
+- **Restore on another node.** Every restore ran on the machine that took the checkpoint. The docs say restore needs the same runsc build, the same top-level flags and a host with at least the source's CPU features; not tested.
+- **The KVM platform on bare metal.** Row (d) ran with `/dev/kvm` nested under Hyper-V; bare-metal numbers will differ.
+- **An eBPF SYN hold**, which ADR 0023 names. The spike tested an nftables NFQUEUE hold and a userspace proxy instead; the eBPF program was not built.
+- **One machine, one night.** The cluster node is a VM on a shared virtual disk that other tracks used between this spike's timed runs. Read-write TPS on it varied by up to 3x between back-to-back runs of the same row (see Q1), so read-write ratios are rough.
+
 ## What this means for the ADRs
 
 ## Objects left in place
+
+In namespace `nextgen-spike` on the cluster node, labelled `track=sandbox-postgres`:
+
+- Pod `sbpg-node` (privileged, runc): runsc sandboxes inside it, their network namespaces `sb1`, `sb2`, `sb4`, `sb5`, `sb6`, `sbr`, the nft table `sbpg` (removed after each wake run), data directories and checkpoint images under its emptyDir `/work`. All of it goes away with the pod.
+- Pod `sbpg-kata` (kata): two Postgres instances, one on virtiofs, one on ext4 on a loop device inside the guest.
+
+On the laptop: the Lima VM `nextgen-sbpg`, **stopped**, holding the thin pool's loop files under `/work/thin` (they are not attached after a restart; `fork-setup.sh` recreates the pool from scratch).
 
 ## How to rerun

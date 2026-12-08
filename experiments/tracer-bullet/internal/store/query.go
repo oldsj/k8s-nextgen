@@ -29,9 +29,10 @@ type Object struct {
 	Changeset string          `json:"changeset"`
 	LogIndex  uint64          `json:"log_index"`
 	Retired   bool            `json:"retired"`
+	KindRev   int             `json:"kind_rev"`
 }
 
-const objCols = `id, tenant, kind, class, name, revision, coalesce(belongs_to,''), fields, writer, coalesce(changeset,''), log_index, retired`
+const objCols = `id, tenant, kind, class, name, revision, coalesce(belongs_to,''), fields, writer, coalesce(changeset,''), log_index, retired, kind_rev`
 
 func scanObjs(rows *sql.Rows, err error) ([]Object, error) {
 	if err != nil {
@@ -42,7 +43,7 @@ func scanObjs(rows *sql.Rows, err error) ([]Object, error) {
 	for rows.Next() {
 		var o Object
 		var f string
-		if err := rows.Scan(&o.ID, &o.Tenant, &o.Kind, &o.Class, &o.Name, &o.Revision, &o.BelongsTo, &f, &o.Writer, &o.Changeset, &o.LogIndex, &o.Retired); err != nil {
+		if err := rows.Scan(&o.ID, &o.Tenant, &o.Kind, &o.Class, &o.Name, &o.Revision, &o.BelongsTo, &f, &o.Writer, &o.Changeset, &o.LogIndex, &o.Retired, &o.KindRev); err != nil {
 			return nil, err
 		}
 		o.Fields = json.RawMessage(f)

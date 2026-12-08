@@ -1,0 +1,76 @@
+# layoutbench bench layout=BJ size=homelab gomaxprocs=3 at 2026-12-08T05:24:05Z
+warm writer 98ms reader 69ms (untimed)
+size before db=17.1 MiB wal=0.0 MiB
+write layout=BJ batch=1 batches=2000 rows/s=2872 batch_p50_ms=0.167 batch_p99_ms=4.387 batch_max_ms=21.697 wal=4.0 MiB
+write layout=BJ batch=100 batches=100 rows/s=11323 batch_p50_ms=5.443 batch_p99_ms=25.821 batch_max_ms=25.821 wal=4.7 MiB
+write layout=BJ batch=2000 batches=10 rows/s=20435 batch_p50_ms=96.740 batch_p99_ms=111.838 batch_max_ms=111.838 wal=6.0 MiB
+size after writes db=45.8 MiB
+largest: hist_p0001=25.1 MiB, hist_p0000=7.5 MiB, obj=7.4 MiB, requests=1.0 MiB, sqlite_autoindex_requests_1=0.9 MiB, sqlite_autoindex_hist_p0001_1=0.9 MiB, hist_p0001_tenant=0.9 MiB, sqlite_autoindex_hist_p0000_1=0.6 MiB, sqlite_autoindex_obj_1=0.5 MiB, hist_p0000_tenant=0.5 MiB, obj_kind_tenant=0.5 MiB, obj_instance_node=0.1 MiB
+read layout=BJ q=asof_join_correlated stopped after 20.783s: context deadline exceeded
+read layout=BJ q=asof_join_correlated runs=2 p50_ms=67246.469 max_ms=67246.469
+read layout=BJ q=point runs=200 p50_ms=0.039 p99_ms=0.096 max_ms=0.108 avg_rows=1.0
+read layout=BJ q=point_asof runs=200 p50_ms=0.129 p99_ms=0.225 max_ms=0.243 avg_rows=1.0
+read layout=BJ q=asof_join runs=200 p50_ms=3.853 p99_ms=7.399 max_ms=7.719 avg_rows=150.0
+read layout=BJ q=tenant_list runs=200 p50_ms=0.245 p99_ms=1.215 max_ms=1.267 avg_rows=150.0
+read layout=BJ q=by_node runs=200 p50_ms=0.079 p99_ms=0.149 max_ms=0.164 avg_rows=29.4
+read layout=BJ q=nonindexed runs=200 p50_ms=1.276 p99_ms=1.934 max_ms=2.118 avg_rows=3.0
+ddl layout=BJ op=new_kind_with_100_objects tx_ms=7.620 (inside tx before commit 4.153) reader: during n=4 p50=0.078ms max=0.093ms cols=map[11:4] | after n=38 first=14.365ms max=14.365ms cols=map[11:38] | errors=0 | wal_peak=0.1 MiB
+ddl layout=BJ op=add_optional_field tx_ms=0.303 reader: during n=0 p50=0.000ms max=0.000ms cols=map[] | after n=44 first=0.695ms max=0.695ms cols=map[5:44] | errors=0 | wal_peak=0.1 MiB
+ddl layout=BJ op=index_existing_field(instance.mem_mib) tx_ms=4.841 reader: during n=2 p50=0.077ms max=0.077ms cols=map[11:2] | after n=44 first=0.752ms max=0.752ms cols=map[11:44] | errors=0 | wal_peak=0.2 MiB
+ddl layout=BJ new_connection_first_query_ms=0.760 schema_objects=33
+mig layout=BJ variant=rows objects=3000 leader_eval_ms=15.698 apply_tx_ms=130.186 (commit 47.139) wal_at_commit=7.4 MiB reader: during n=56 p50=0.088ms max=0.892ms cols=map[11:43 12:13] | after n=44 first=0.073ms max=0.148ms cols=map[12:44] | errors=0 | wal_peak=7.4 MiB
+mig layout=BJ checkpoint_after_ms=1.065 db=49.6 MiB
+mig layout=BJ digest rows=3000 fnv=d98c5b7dbfa600c6 (revision-free fields would match across layouts only with equal rev assignment)
+asof layout=BJ X=i001201 R_before=52100 (kind rev 1, cols [workload node cpu_milli mem_mib reason facts actor req_id]) R_after=55100 (kind rev 2, cols [workload node zone cpu mem_mib explanation facts actor req_id])
+asof layout=BJ Q1 point as of R_before:
+  SQL: SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, cpu_milli, mem_mib, reason, facts, actor, req_id
+  | i001201 | 47641 | t001 | put | w00001 | n00087 | 1400 | 8192 | reason-344 | {"cpu_free":49783,"mem_free":121125,"... | scheduler | d2000-1201-1837365901
+
+asof layout=BJ Q2 point as of R_after:
+  SQL: SELECT * FROM hv_instance_r2 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  columns: id, rev, tenant, op, workload, node, zone, cpu, mem_mib, explanation, facts, actor, req_id
+  | i001201 | 53302 | t001 | put | w00001 | n00087 | zone-a | 1400m | 8192 | reason-344 | {"cpu_free":49783,"mem_free":121125,"... | migration:instance-r2 | d2000-1201-1837365901
+
+asof layout=BJ Q3 history of X across the migration:
+  SQL: SELECT 1 AS kind_rev, rev, reason, cpu_milli, NULL AS explanation, NULL AS cpu, NULL AS zone FROM hv_instance_r1 WHERE id = ?1
+UNION ALL
+SELECT 2, rev, NULL, NULL, explanation, cpu, zone FROM hv_instance_r2 WHERE id = ?1
+ORDER BY rev
+  columns: kind_rev, rev, reason, cpu_milli, explanation, cpu, zone
+  | 1 | 1602 | reason-969 | 1550 | NULL | NULL | NULL
+  | 1 | 22743 | reason-394 | 550 | NULL | NULL | NULL
+  | 1 | 30842 | reason-389 | 100 | NULL | NULL | NULL
+  | 1 | 31421 | reason-136 | 1800 | NULL | NULL | NULL
+  | 1 | 37991 | reason-090 | 550 | NULL | NULL | NULL
+  | 1 | 38638 | reason-449 | 1650 | NULL | NULL | NULL
+  | 1 | 44746 | reason-544 | 1000 | NULL | NULL | NULL
+  | 1 | 47641 | reason-344 | 1400 | NULL | NULL | NULL
+  | 2 | 53302 | NULL | NULL | reason-344 | 1400m | zone-a
+
+asof layout=BJ Q4 count by zone as of 52100 (kind rev 1)  (translation: zone is absent at kind rev 1; the result carries absent=[zone], NULL is a placeholder):
+  SQL: SELECT 52100 AS as_of, NULL AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r1 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 52100 | NULL | 3000
+
+asof layout=BJ Q4 count by zone as of 55100 (kind rev 2):
+  SQL: SELECT 55100 AS as_of, zone AS zone, count(*) AS n FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r2 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 2 ORDER BY 2
+  columns: as_of, zone, n
+  | 55100 | zone-a | 1021
+  | 55100 | zone-b | 952
+  | 55100 | zone-c | 1027
+
+asof layout=BJ Q5 unchecked zone at kind rev 1:
+  SQL: SELECT json_extract(f,'$.zone') AS zone, count(*) FROM hist_p0000 WHERE kind='instance' AND kind_rev=1 GROUP BY 1
+  columns: zone, count(*)
+  | NULL | 3000
+
+asof layout=BJ Q6 renamed field (explanation) at kind rev 1 through the view:
+  SQL: SELECT explanation FROM hv_instance_r1 LIMIT 1
+ERROR: SQL logic error: no such column: explanation (1)
+asof layout=BJ q=point_asof_before runs=200 p50_ms=0.120 p99_ms=0.210 avg_rows=1.0
+asof layout=BJ q=point_asof_after runs=200 p50_ms=0.048 p99_ms=0.125 avg_rows=1.0
+asof layout=BJ q=asof_join_after runs=200 p50_ms=2.253 p99_ms=2.744 avg_rows=150.0
+asof layout=BJ q=asof_join_before runs=200 p50_ms=6.128 p99_ms=7.178 avg_rows=150.0
+asof layout=BJ q=zone_count_before runs=5 p50_ms=212.555 p99_ms=222.716 avg_rows=1.0
+asof layout=BJ q=zone_count_after runs=5 p50_ms=44.428 p99_ms=48.679 avg_rows=3.0

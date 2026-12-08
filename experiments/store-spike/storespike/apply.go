@@ -202,6 +202,9 @@ func (a *Applier) Apply(ents []*pb.Entry) ([]applied, time.Duration) {
 			}
 			a.switchKind(e.Arg["kind"].(string), argInt(e.Arg, "to"), last)
 		case "mig_switch":
+			for i := range e.Rows { // catch-up rows (chunk-same variant)
+				a.putRow(&e.Rows[i], last)
+			}
 			a.switchKind(e.Arg["kind"].(string), argInt(e.Arg, "to"), last)
 		case "mig_cmd":
 			a.migCmd(e, last)

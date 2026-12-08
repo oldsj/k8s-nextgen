@@ -15,6 +15,7 @@ import (
 )
 
 var stopLoad atomic.Bool
+var migStartRev uint64
 
 func (m *Member) buildMigRows() []Row {
 	rows, err := m.rdb.Query(`SELECT i.id, i.tenant, i.workload, i.node, n.zone, i.cpu_milli, i.mem_mib, i.reason, i.facts, i.actor, i.req_id
@@ -67,6 +68,7 @@ func (m *Member) runB3(g *gen) {
 		m.setExtra("mig_ok", ok)
 		m.setExtra("mig_propose_to_leader_applied_ms", ms(time.Since(t)))
 	case "chunk", "chunk-same":
+		migStartRev = m.applied.Load()
 		rows := m.buildMigRows()
 		m.setExtra("mig_build_ms", ms(time.Since(t)))
 		t1 := time.Now()
@@ -93,7 +95,38 @@ func (m *Member) runB3(g *gen) {
 		m.setExtra("mig_chunks", total)
 		m.setExtra("mig_chunks_applied_ms", ms(time.Since(t1)))
 		e := &Entry{V: 1, Op: "mig_switch", ReqID: "mig-switch", T0: time.Now().UnixNano(), Arg: map[string]any{"kind": "instance", "to": 2}}
+		var hold time.Time
+		if m.o.Mig == "chunk-same" {
+			// Rule: block decisions on the migrating kind, drain them (barrier), then
+			// catch up every instance changed since the migration started, inside the switch entry.
+			hold = time.Now()
+			holdMu.Lock()
+			m.proposeWaitBytes(&Entry{V: 1, Op: "noop", ReqID: "barrier", T0: 0}, time.Minute)
+			tc := time.Now()
+			rs, err := m.rdb.Query(`SELECT i.id, i.tenant, i.workload, i.node, n.zone, i.cpu_milli, i.mem_mib, i.reason, i.facts, i.actor, i.req_id
+				FROM k_instance_r1 i LEFT JOIN k_node_r1 n ON n.id = i.node WHERE i.rev > ?`, migStartRev)
+			if err != nil {
+				log.Fatal(err)
+			}
+			for rs.Next() {
+				var id, tenant, wl, node, reason, facts, actor, req string
+				var zn sql.NullString
+				var cpu, mem int64
+				rs.Scan(&id, &tenant, &wl, &node, &zn, &cpu, &mem, &reason, &facts, &actor, &req)
+				e.Rows = append(e.Rows, Row{Kind: "instance", KindRev: 2, ID: id, Op: "put", SrcRev: 1, Fields: map[string]any{
+					"tenant": tenant, "workload": wl, "node": node, "zone": zn.String, "cpu": fmt.Sprintf("%dm", cpu), "mem_mib": mem,
+					"explanation": reason, "facts": facts, "actor": actor, "req_id": req}})
+			}
+			rs.Close()
+			m.setExtra("catchup_rows", len(e.Rows))
+			m.setExtra("catchup_query_ms", ms(time.Since(tc)))
+		}
 		ok := m.proposeWaitBytes(e, 5*time.Minute)
+		if m.o.Mig == "chunk-same" {
+			curGenKR.Store(2)
+			holdMu.Unlock()
+			m.setExtra("decisions_blocked_ms", ms(time.Since(hold)))
+		}
 		m.setExtra("mig_ok", ok)
 		m.setExtra("mig_propose_to_leader_applied_ms", ms(time.Since(t1)))
 	}

@@ -1,0 +1,7 @@
+rn role:Primary
+  disk:Outdated open:no
+  lima-nextgen-drbd-2 connection:Connecting
+
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:Connecting

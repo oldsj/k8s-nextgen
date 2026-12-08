@@ -1,0 +1,12 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "workload",
+  "fields": {"class": "declared", "accept_from": 2, "fields": [
+    {"name": "image", "type": "string", "required": true},
+    {"name": "command", "type": "list<string>"},
+    {"name": "ports", "type": "list<int>", "min": 1, "max": 65535},
+    {"name": "calls", "type": "list<ref:workload>", "default": []},
+    {"name": "isolation", "type": "enum", "values": ["sandbox"], "default": "sandbox"},
+    {"name": "lifecycle", "type": "enum", "values": ["service", "job"], "default": "service"},
+    {"name": "stop_grace_s", "type": "int", "min": 0, "max": 600, "default": 10}]},
+  "migration": {"steps": [
+    {"rename": "port", "to": "ports"},
+    {"convert": "ports", "fn": "wrap_list"}]}}]}

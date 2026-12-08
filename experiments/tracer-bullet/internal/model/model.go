@@ -28,6 +28,20 @@ type FieldSpec struct {
 type KindSchema struct {
 	Class  string      `json:"class"`
 	Fields []FieldSpec `json:"fields"`
+	// Round 2. Migration turns an object of the previous kind revision into this one
+	// (nil: the change was compatible). AcceptFrom is the oldest kind revision whose
+	// shape the server still accepts as input and converts (0: current only).
+	Migration  *Migration `json:"migration,omitempty"`
+	AcceptFrom int        `json:"accept_from,omitempty"`
+}
+
+func (ks *KindSchema) field(name string) *FieldSpec {
+	for i := range ks.Fields {
+		if ks.Fields[i].Name == name {
+			return &ks.Fields[i]
+		}
+	}
+	return nil
 }
 
 func ip(i int) *int { return &i }
@@ -35,8 +49,10 @@ func ip(i int) *int { return &i }
 // Seed is the first log entry: the kind objects `kind` and `workload`.
 func Seed() store.Entry {
 	kindKind := KindSchema{Class: "declared", Fields: []FieldSpec{
-		{Name: "class", Type: "enum", Values: []string{"declared"}, Required: true},
+		{Name: "class", Type: "enum", Values: []string{"declared", "decision"}, Required: true},
 		{Name: "fields", Type: "list<object>", Required: true},
+		{Name: "migration", Type: "object"},
+		{Name: "accept_from", Type: "int"},
 	}}
 	workload := KindSchema{Class: "declared", Fields: []FieldSpec{
 		{Name: "image", Type: "string", Required: true},
@@ -52,8 +68,17 @@ func Seed() store.Entry {
 			Name: name, Revision: 1, Fields: b, Writer: "system"}
 	}
 	rows := []store.Row{row("kind", kindKind), row("workload", workload)}
-	res, _ := json.Marshal(map[string]any{"changeset_id": "cs_1", "revisions": []map[string]any{
-		{"id": rows[0].ID, "name": "kind", "revision": 1}, {"id": rows[1].ID, "name": "workload", "revision": 1}}})
+	// Round 2: decision kinds are kinds too (round 1 open decision 8). They describe
+	// columns for the query layer; decisions are still not validated on write.
+	for _, d := range decisionKinds() {
+		rows = append(rows, row(d.name, d.ks))
+	}
+	var revs []map[string]any
+	for i := range rows {
+		rows[i].KindRev = 1
+		revs = append(revs, map[string]any{"id": rows[i].ID, "name": rows[i].Name, "revision": 1})
+	}
+	res, _ := json.Marshal(map[string]any{"changeset_id": "cs_1", "revisions": revs})
 	return store.Entry{Type: "seed", Tenant: SystemTenant, Actor: "system", RequestID: "seed", ChangesetID: "cs_1",
 		Cause: "bootstrap", Rows: rows, Result: res}
 }
@@ -68,6 +93,8 @@ type Change struct {
 	Kind   string                     `json:"kind"`
 	Name   string                     `json:"name"`
 	Fields map[string]json.RawMessage `json:"fields,omitempty"`
+	// Round 2: only on a put of a kind object.
+	Migration *Migration `json:"migration,omitempty"`
 }
 
 func (c Changeset) Hash() string {
@@ -109,6 +136,8 @@ type Plan struct {
 	Refs       []RefView   `json:"refs"`
 	Rejections []Rejection `json:"rejections"`
 	Warnings   []string    `json:"warnings"`
+	KindChange *KindChangePlan `json:"kind_change,omitempty"`
+	Converted  []Conversion    `json:"converted,omitempty"`
 	// For apply only.
 	Rows      []store.Row `json:"-"`
 	RefRows   []store.Ref `json:"-"`
@@ -116,15 +145,32 @@ type Plan struct {
 }
 
 func loadSchema(s *store.Store, kind string) (*KindSchema, error) {
+	ks, _, err := LoadKind(s, kind)
+	return ks, err
+}
+
+// LoadKind returns the current revision of a kind and its object.
+func LoadKind(s *store.Store, kind string) (*KindSchema, *store.Object, error) {
 	o, err := s.Declared(SystemTenant, "kind", kind)
 	if err != nil || o == nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var ks KindSchema
 	if err := json.Unmarshal(o.Fields, &ks); err != nil {
+		return nil, nil, err
+	}
+	return &ks, o, nil
+}
+
+// KindAt returns a kind as it was at a given revision of its kind object (from history).
+func KindAt(s *store.Store, kind string, rev int) (*KindSchema, error) {
+	var f string
+	if err := s.DB.QueryRow(`SELECT fields FROM history WHERE kind='kind' AND tenant=? AND name=? AND revision=?`,
+		SystemTenant, kind, rev).Scan(&f); err != nil {
 		return nil, err
 	}
-	return &ks, nil
+	var ks KindSchema
+	return &ks, json.Unmarshal([]byte(f), &ks)
 }
 
 // validate checks fields against the kind object and fills defaults.
@@ -169,6 +215,22 @@ func validate(ks *KindSchema, name string, in map[string]json.RawMessage) (map[s
 			var x []string
 			if json.Unmarshal(v, &x) != nil {
 				bad("a list of strings")
+				continue
+			}
+		case f.Type == "list<int>":
+			var x []int
+			if json.Unmarshal(v, &x) != nil {
+				bad("a list of integers")
+				continue
+			}
+			okr := true
+			for _, n := range x {
+				if (f.Min != nil && n < *f.Min) || (f.Max != nil && n > *f.Max) {
+					okr = false
+				}
+			}
+			if !okr {
+				bad(fmt.Sprintf("a list of integers between %d and %d", *f.Min, *f.Max))
 				continue
 			}
 		case f.Type == "enum":
@@ -225,13 +287,38 @@ func Evaluate(s *store.Store, tenant, writer string, cs Changeset) (*Plan, error
 			creating[c.Kind+"/"+c.Name] = true
 		}
 	}
+	changingKinds := map[string]bool{}
+	for _, c := range cs.Changes {
+		if c.Kind == "kind" {
+			changingKinds[c.Name] = true
+		}
+	}
 	for i, c := range cs.Changes {
-		ks, err := loadSchema(s, c.Kind)
+		if c.Kind == "kind" {
+			if err := evaluateKind(s, p, tenant, writer, c, i); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if changingKinds[c.Kind] {
+			p.Rejections = append(p.Rejections, Rejection{"P0109", fmt.Sprintf("changes[%d]", i),
+				fmt.Sprintf("this changeset also changes the kind %q; put its objects in a later changeset", c.Kind)})
+			continue
+		}
+		ks, kobj, err := LoadKind(s, c.Kind)
 		if err != nil {
 			return nil, err
 		}
-		if ks == nil || c.Kind == "kind" {
+		kindRev := 0
+		if kobj != nil {
+			kindRev = kobj.Revision
+		}
+		if ks == nil {
 			p.Rejections = append(p.Rejections, Rejection{"P0104", fmt.Sprintf("changes[%d].kind", i), fmt.Sprintf("there is no kind %q", c.Kind)})
+			continue
+		}
+		if ks.Class != "declared" {
+			p.Rejections = append(p.Rejections, Rejection{"P0104", fmt.Sprintf("changes[%d].kind", i), fmt.Sprintf("%q is a decision kind; only its controller writes it", c.Kind)})
 			continue
 		}
 		if c.Name == "" {
@@ -264,9 +351,18 @@ func Evaluate(s *store.Store, tenant, writer string, cs Changeset) (*Plan, error
 			rows.Close()
 			p.Diff = append(p.Diff, DiffItem{Op: "retire", Kind: c.Kind, Name: c.Name, ID: cur.ID, FromRevision: cur.Revision})
 			p.Rows = append(p.Rows, store.Row{Op: "retire", ID: cur.ID, Tenant: tenant, Kind: c.Kind, Class: "declared",
-				Name: c.Name, Revision: cur.Revision + 1, Fields: cur.Fields, Writer: writer})
+				Name: c.Name, Revision: cur.Revision + 1, Fields: cur.Fields, Writer: writer, KindRev: cur.KindRev})
 		case "put":
 			fields, rej, refs := validate(ks, c.Name, c.Fields)
+			inputRev := kindRev
+			if len(rej) > 0 {
+				// ADR 0002: a source behind a migration is told, not overridden.
+				if f2, refs2, from, conv := acceptOldShape(s, ks, kindRev, c); conv != nil {
+					fields, rej, refs, inputRev = f2, nil, refs2, from
+					p.Converted = append(p.Converted, *conv)
+					p.Warnings = append(p.Warnings, conv.Message)
+				}
+			}
 			p.Rejections = append(p.Rejections, rej...)
 			if len(rej) > 0 {
 				continue
@@ -281,13 +377,19 @@ func Evaluate(s *store.Store, tenant, writer string, cs Changeset) (*Plan, error
 					d.Fields[k] = FieldDiff{New: v}
 				}
 				p.Rows = append(p.Rows, store.Row{Op: "insert", ID: id, Tenant: tenant, Kind: c.Kind, Class: "declared",
-					Name: c.Name, Revision: 1, Fields: nf, Writer: writer})
+					Name: c.Name, Revision: 1, Fields: nf, Writer: writer, KindRev: kindRev, InputKindRev: inputRev})
 			} else {
 				id = cur.ID
 				d.ID, d.FromRevision = cur.ID, cur.Revision
 				var old map[string]json.RawMessage
 				json.Unmarshal(cur.Fields, &old)
 				for k, v := range fields {
+					if _, had := old[k]; !had {
+						// A field added by a compatible kind change reads as its default.
+						if f := ks.field(k); f != nil && f.Default != nil && jsonEqual(f.Default, v) {
+							continue
+						}
+					}
 					if !jsonEqual(old[k], v) {
 						d.Fields[k] = FieldDiff{Old: old[k], New: v}
 					}
@@ -304,7 +406,7 @@ func Evaluate(s *store.Store, tenant, writer string, cs Changeset) (*Plan, error
 				}
 				d.Op = "update"
 				p.Rows = append(p.Rows, store.Row{Op: "update", ID: id, Tenant: tenant, Kind: c.Kind, Class: "declared",
-					Name: c.Name, Revision: cur.Revision + 1, Fields: nf, Writer: writer})
+					Name: c.Name, Revision: cur.Revision + 1, Fields: nf, Writer: writer, KindRev: kindRev, InputKindRev: inputRev})
 			}
 			p.Diff = append(p.Diff, d)
 			p.ClearRefs = append(p.ClearRefs, id)
@@ -338,4 +440,29 @@ func jsonEqual(a, b json.RawMessage) bool {
 		return string(a) == string(b)
 	}
 	return reflect.DeepEqual(x, y)
+}
+
+type namedKind struct {
+	name string
+	ks   KindSchema
+}
+
+// decisionKinds describe the shapes the controllers write (round 2).
+func decisionKinds() []namedKind {
+	d := func(fs ...string) KindSchema {
+		ks := KindSchema{Class: "decision"}
+		for _, f := range fs {
+			parts := strings.SplitN(f, ":", 2)
+			ks.Fields = append(ks.Fields, FieldSpec{Name: parts[0], Type: parts[1]})
+		}
+		return ks
+	}
+	return []namedKind{
+		{"placement", d("workload_id:string", "revision:int", "instance_id:string", "node_id:string", "generation:int", "facts:object")},
+		{"instance", d("workload_id:string", "revision:int", "placement_generation:int", "node_id:string", "desired:string")},
+		{"outcome", d("changeset_id:string", "target_id:string", "target_name:string", "target_revision:int", "op:string",
+			"state:string", "superseded_by:string", "detail:string", "diagnosis_id:string", "evidence:object", "decided_at:string")},
+		{"diagnosis", d("code:string", "title:string", "target_id:string", "instance_id:string", "generation:int",
+			"started_at:string", "ended_at:string", "facts:object")},
+	}
 }

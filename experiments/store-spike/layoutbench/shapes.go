@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // shapes: a worked example of a union, a list and a map in one kind,
@@ -197,6 +198,74 @@ SELECT 'port', ord, name || ':' || port FROM hv_service_ports WHERE service_id =
 		}
 		// the variant column type, and what a tenant can and cannot index
 		report("typeof(endpoint_http_port) for svc-a: %s", strings.TrimSpace(dumpRows(db, `SELECT typeof(endpoint_http_port), typeof(endpoint_tcp_port) FROM service WHERE id='svc-a'`)))
+		db.Close()
+	}
+}
+
+// shapesScale times the label selector and a list filter with n services.
+func shapesScale(path string, n int) {
+	teams := []string{"core", "data", "web", "infra", "ml", "edge", "pay", "auth", "search", "ops"}
+	for _, lay := range []string{"A", "B"} {
+		p := path + ".scale." + lay
+		os.Remove(p)
+		os.Remove(p + "-wal")
+		db, err := sql.Open("sqlite", "file:"+p+"?"+pragmas)
+		must(err)
+		db.SetMaxOpenConns(1)
+		for _, s := range shapeDDL[lay] {
+			exec(db, s)
+		}
+		r := newGen(sizes["tiny"], 5).r
+		tx, _ := db.Begin()
+		rows := 0
+		for i := 0; i < n; i++ {
+			s := svc{fmt.Sprintf("svc-%06d", i), fmt.Sprintf("app-%d", i), "http", 8000 + r.IntN(100), "/", nil, nil}
+			for j := 0; j < 3; j++ {
+				s.ports = append(s.ports, [2]any{[]string{"http", "metrics", "admin", "grpc"}[r.IntN(4)], 9000 + r.IntN(1000)})
+			}
+			s.labels = [][2]string{{"team", teams[r.IntN(len(teams))]}, {"tier", "web"}, {"env", "prod"}, {"owner", fmt.Sprintf("u%d", r.IntN(500))}, {"region", "r1"}}
+			if lay == "A" {
+				exec(tx, `INSERT INTO k_service_r1 VALUES(?,?,?,?,?,?,?,?,?)`, s.id, i, "t1", s.name, "http", s.epA, "/", nil, nil)
+				rows++
+				for k, pt := range s.ports {
+					exec(tx, `INSERT INTO k_service_r1_ports VALUES(?,?,?,?)`, s.id, k, pt[0], pt[1])
+					rows++
+				}
+				for _, l := range s.labels {
+					exec(tx, `INSERT INTO k_service_r1_labels VALUES(?,?,?)`, s.id, l[0], l[1])
+					rows++
+				}
+			} else {
+				exec(tx, `INSERT INTO obj VALUES('service',1,?,?,?,?)`, s.id, i, "t1", svcJSON(s))
+				rows++
+			}
+		}
+		must(tx.Commit())
+		exec(db, "ANALYZE")
+		for _, q := range []struct{ name, sql string }{
+			{"label selector team=X", `SELECT s.name FROM service s JOIN service_labels l ON l.service_id = s.id WHERE l.key = 'team' AND l.value = ?`},
+			{"port named X", `SELECT s.name FROM service s WHERE EXISTS (SELECT 1 FROM service_ports p WHERE p.service_id = s.id AND p.name = ?)`},
+			{"point with labels", `SELECT l.key, l.value FROM service_labels l WHERE l.service_id = ?`},
+		} {
+			var lat []time.Duration
+			nr := 0
+			for i := 0; i < 50; i++ {
+				arg := any(teams[i%len(teams)])
+				if strings.HasPrefix(q.name, "port") {
+					arg = "grpc"
+				}
+				if strings.HasPrefix(q.name, "point") {
+					arg = fmt.Sprintf("svc-%06d", r.IntN(n))
+				}
+				s := time.Now()
+				k, _, err := runQuery(db, q.sql, []any{arg})
+				must(err)
+				lat = append(lat, time.Since(s))
+				nr += k
+			}
+			st := summarize(lat)
+			report("shapes-scale layout=%s services=%d physical_rows=%d q=%q p50_ms=%s p99_ms=%s avg_rows=%.0f", lay, n, rows, q.name, ms(st.p50), ms(st.p99), float64(nr)/50)
+		}
 		db.Close()
 	}
 }

@@ -437,8 +437,19 @@ type job struct {
 	mk  func(seq, t0 int64, ph string) *Entry
 }
 
+var holdMu sync.RWMutex // chunk-same: the switch blocks decisions on the migrating kind
+
 func (m *Member) propose(e *Entry) []byte {
 	b, _ := json.Marshal(e)
+	if e.Op == "decide" && len(e.Rows) > 0 && e.Rows[0].Kind == "instance" {
+		holdMu.RLock()
+		defer holdMu.RUnlock()
+		// rows built before the switch carry the old kind revision; rebuild them as of now
+		if kr := curGenKR.Load(); kr != 0 && int(kr) != e.Rows[0].KindRev {
+			e.Rows[0] = convertR1(e.Rows[0])
+			b, _ = json.Marshal(e)
+		}
+	}
 	if err := m.n.Propose(contextBG, b); err != nil {
 		m.propErr.Add(1)
 	}
@@ -494,7 +505,12 @@ type gen struct {
 
 func newGen(env envelope, id uint64, kind string) *gen {
 	r := rand.New(rand.NewSource(int64(id) * 7))
-	g := &gen{env: env, id: id, kind: kind, kr: func() int { return 1 }}
+	g := &gen{env: env, id: id, kind: kind, kr: func() int {
+		if v := curGenKR.Load(); v != 0 {
+			return int(v)
+		}
+		return 1
+	}}
 	for i := 0; i < 256; i++ {
 		g.pool = append(g.pool, facts(r))
 	}
@@ -661,4 +677,20 @@ func (m *Member) checkpointer() {
 			m.ckMaxGapMs.Store(g)
 		}
 	}
+}
+
+var curGenKR atomic.Int64
+
+func convertR1(r Row) Row {
+	f := map[string]any{}
+	for k, v := range r.Fields {
+		f[k] = v
+	}
+	n, _ := strconv.Atoi(strings.TrimPrefix(f["node"].(string), "n-"))
+	f["zone"] = zoneOf(n)
+	f["cpu"] = fmt.Sprintf("%vm", f["cpu_milli"])
+	f["explanation"] = f["reason"]
+	delete(f, "cpu_milli")
+	delete(f, "reason")
+	return Row{Kind: r.Kind, KindRev: 2, ID: r.ID, Op: r.Op, Fields: f}
 }

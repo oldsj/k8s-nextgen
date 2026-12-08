@@ -1,0 +1,463 @@
+== asof_join_correlated (layout B)
+SELECT i.id, i.node, n.zone, w.name
+FROM hv_instance_r1 i
+JOIN hv_node_r1 n ON n.id = i.node
+  AND n.rev = (SELECT max(rev) FROM hv_node_r1 WHERE id = i.node AND rev <= ?2)
+JOIN hv_workload_r1 w ON w.id = i.workload
+  AND w.rev = (SELECT max(rev) FROM hv_workload_r1 WHERE id = i.workload AND rev <= ?2)
+WHERE i.tenant = ?1
+  AND i.rev = (SELECT max(rev) FROM hv_instance_r1 WHERE id = i.id AND rev <= ?2)
+  AND i.op = 'put'
+  1 0 COMPOUND QUERY
+  2 1 LEFT-MOST SUBQUERY
+  3 2 COMPOUND QUERY
+  4 3 LEFT-MOST SUBQUERY
+  5 4 COMPOUND QUERY
+  6 5 LEFT-MOST SUBQUERY
+  14 6 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=?)
+  28 6 CORRELATED SCALAR SUBQUERY 3
+  31 28 CO-ROUTINE hv_instance_r1
+  32 31 COMPOUND QUERY
+  33 32 LEFT-MOST SUBQUERY
+  36 33 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  59 32 UNION ALL
+  62 59 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  88 28 SEARCH hv_instance_r1
+  105 6 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  112 6 CORRELATED SCALAR SUBQUERY 1
+  115 112 CO-ROUTINE hv_node_r1
+  116 115 COMPOUND QUERY
+  117 116 LEFT-MOST SUBQUERY
+  120 117 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  138 116 UNION ALL
+  141 138 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  162 112 SEARCH hv_node_r1
+  187 6 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  194 6 CORRELATED SCALAR SUBQUERY 2
+  197 194 CO-ROUTINE hv_workload_r1
+  198 197 COMPOUND QUERY
+  199 198 LEFT-MOST SUBQUERY
+  202 199 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  218 198 UNION ALL
+  221 218 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  240 194 SEARCH hv_workload_r1
+  277 5 UNION ALL
+  285 277 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=?)
+  299 277 CORRELATED SCALAR SUBQUERY 3
+  302 299 CO-ROUTINE hv_instance_r1
+  303 302 COMPOUND QUERY
+  304 303 LEFT-MOST SUBQUERY
+  307 304 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  330 303 UNION ALL
+  333 330 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  359 299 SEARCH hv_instance_r1
+  376 277 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  383 277 CORRELATED SCALAR SUBQUERY 1
+  386 383 CO-ROUTINE hv_node_r1
+  387 386 COMPOUND QUERY
+  388 387 LEFT-MOST SUBQUERY
+  391 388 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  409 387 UNION ALL
+  412 409 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  433 383 SEARCH hv_node_r1
+  458 277 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  465 277 CORRELATED SCALAR SUBQUERY 2
+  468 465 CO-ROUTINE hv_workload_r1
+  469 468 COMPOUND QUERY
+  470 469 LEFT-MOST SUBQUERY
+  473 470 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  489 469 UNION ALL
+  492 489 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  511 465 SEARCH hv_workload_r1
+  548 5 UNION ALL
+  549 548 COMPOUND QUERY
+  550 549 LEFT-MOST SUBQUERY
+  558 550 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=?)
+  572 550 CORRELATED SCALAR SUBQUERY 3
+  575 572 CO-ROUTINE hv_instance_r1
+  576 575 COMPOUND QUERY
+  577 576 LEFT-MOST SUBQUERY
+  580 577 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  603 576 UNION ALL
+  606 603 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  634 572 BLOOM FILTER ON hv_instance_r1 (id=?)
+  658 572 SEARCH hv_instance_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  674 550 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  681 550 CORRELATED SCALAR SUBQUERY 2
+  684 681 CO-ROUTINE hv_workload_r1
+  685 684 COMPOUND QUERY
+  686 685 LEFT-MOST SUBQUERY
+  689 686 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  705 685 UNION ALL
+  708 705 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  729 681 BLOOM FILTER ON hv_workload_r1 (id=?)
+  746 681 SEARCH hv_workload_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  773 550 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  780 550 CORRELATED SCALAR SUBQUERY 1
+  783 780 CO-ROUTINE hv_node_r1
+  784 783 COMPOUND QUERY
+  785 784 LEFT-MOST SUBQUERY
+  788 785 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  806 784 UNION ALL
+  809 806 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  832 780 BLOOM FILTER ON hv_node_r1 (id=?)
+  851 780 SEARCH hv_node_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  890 549 UNION ALL
+  898 890 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=?)
+  912 890 CORRELATED SCALAR SUBQUERY 3
+  915 912 CO-ROUTINE hv_instance_r1
+  916 915 COMPOUND QUERY
+  917 916 LEFT-MOST SUBQUERY
+  920 917 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  943 916 UNION ALL
+  946 943 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  974 912 BLOOM FILTER ON hv_instance_r1 (id=?)
+  998 912 SEARCH hv_instance_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  1014 890 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  1021 890 CORRELATED SCALAR SUBQUERY 1
+  1024 1021 CO-ROUTINE hv_node_r1
+  1025 1024 COMPOUND QUERY
+  1026 1025 LEFT-MOST SUBQUERY
+  1029 1026 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1047 1025 UNION ALL
+  1050 1047 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1073 1021 BLOOM FILTER ON hv_node_r1 (id=?)
+  1092 1021 SEARCH hv_node_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  1119 890 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  1126 890 CORRELATED SCALAR SUBQUERY 2
+  1129 1126 CO-ROUTINE hv_workload_r1
+  1130 1129 COMPOUND QUERY
+  1131 1130 LEFT-MOST SUBQUERY
+  1134 1131 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1150 1130 UNION ALL
+  1153 1150 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1174 1126 BLOOM FILTER ON hv_workload_r1 (id=?)
+  1191 1126 SEARCH hv_workload_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  1230 549 UNION ALL
+  1231 1230 COMPOUND QUERY
+  1232 1231 LEFT-MOST SUBQUERY
+  1233 1232 COMPOUND QUERY
+  1234 1233 LEFT-MOST SUBQUERY
+  1242 1234 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=?)
+  1256 1234 CORRELATED SCALAR SUBQUERY 3
+  1259 1256 CO-ROUTINE hv_instance_r1
+  1260 1259 COMPOUND QUERY
+  1261 1260 LEFT-MOST SUBQUERY
+  1264 1261 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1287 1260 UNION ALL
+  1290 1287 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1316 1256 SEARCH hv_instance_r1
+  1333 1234 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  1340 1234 CORRELATED SCALAR SUBQUERY 1
+  1343 1340 CO-ROUTINE hv_node_r1
+  1344 1343 COMPOUND QUERY
+  1345 1344 LEFT-MOST SUBQUERY
+  1348 1345 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1366 1344 UNION ALL
+  1369 1366 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1390 1340 SEARCH hv_node_r1
+  1415 1234 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  1422 1234 CORRELATED SCALAR SUBQUERY 2
+  1425 1422 CO-ROUTINE hv_workload_r1
+  1426 1425 COMPOUND QUERY
+  1427 1426 LEFT-MOST SUBQUERY
+  1430 1427 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1446 1426 UNION ALL
+  1449 1446 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1468 1422 SEARCH hv_workload_r1
+  1505 1233 UNION ALL
+  1513 1505 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=?)
+  1527 1505 CORRELATED SCALAR SUBQUERY 3
+  1530 1527 CO-ROUTINE hv_instance_r1
+  1531 1530 COMPOUND QUERY
+  1532 1531 LEFT-MOST SUBQUERY
+  1535 1532 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1558 1531 UNION ALL
+  1561 1558 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1587 1527 SEARCH hv_instance_r1
+  1604 1505 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  1611 1505 CORRELATED SCALAR SUBQUERY 1
+  1614 1611 CO-ROUTINE hv_node_r1
+  1615 1614 COMPOUND QUERY
+  1616 1615 LEFT-MOST SUBQUERY
+  1619 1616 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1637 1615 UNION ALL
+  1640 1637 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1661 1611 SEARCH hv_node_r1
+  1686 1505 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  1693 1505 CORRELATED SCALAR SUBQUERY 2
+  1696 1693 CO-ROUTINE hv_workload_r1
+  1697 1696 COMPOUND QUERY
+  1698 1697 LEFT-MOST SUBQUERY
+  1701 1698 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1717 1697 UNION ALL
+  1720 1717 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1739 1693 SEARCH hv_workload_r1
+  1776 1233 UNION ALL
+  1777 1776 COMPOUND QUERY
+  1778 1777 LEFT-MOST SUBQUERY
+  1786 1778 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=?)
+  1800 1778 CORRELATED SCALAR SUBQUERY 3
+  1803 1800 CO-ROUTINE hv_instance_r1
+  1804 1803 COMPOUND QUERY
+  1805 1804 LEFT-MOST SUBQUERY
+  1808 1805 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1831 1804 UNION ALL
+  1834 1831 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1860 1800 SEARCH hv_instance_r1
+  1877 1778 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev=?)
+  1884 1778 CORRELATED SCALAR SUBQUERY 2
+  1887 1884 CO-ROUTINE hv_workload_r1
+  1888 1887 COMPOUND QUERY
+  1889 1888 LEFT-MOST SUBQUERY
+  1892 1889 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1908 1888 UNION ALL
+  1911 1908 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  1930 1884 SEARCH hv_workload_r1
+  1955 1778 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  1962 1778 CORRELATED SCALAR SUBQUERY 1
+  1965 1962 CO-ROUTINE hv_node_r1
+  1966 1965 COMPOUND QUERY
+  1967 1966 LEFT-MOST SUBQUERY
+  1970 1967 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  1988 1966 UNION ALL
+  1991 1988 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  2012 1962 SEARCH hv_node_r1
+  2049 1777 UNION ALL
+  2057 2049 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=?)
+  2071 2049 CORRELATED SCALAR SUBQUERY 3
+  2074 2071 CO-ROUTINE hv_instance_r1
+  2075 2074 COMPOUND QUERY
+  2076 2075 LEFT-MOST SUBQUERY
+  2079 2076 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  2102 2075 UNION ALL
+  2105 2102 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  2133 2071 BLOOM FILTER ON hv_instance_r1 (id=?)
+  2157 2071 SEARCH hv_instance_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  2173 2049 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  2180 2049 CORRELATED SCALAR SUBQUERY 1
+  2183 2180 CO-ROUTINE hv_node_r1
+  2184 2183 COMPOUND QUERY
+  2185 2184 LEFT-MOST SUBQUERY
+  2188 2185 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  2206 2184 UNION ALL
+  2209 2206 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  2232 2180 BLOOM FILTER ON hv_node_r1 (id=?)
+  2251 2180 SEARCH hv_node_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+  2278 2049 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev=?)
+  2285 2049 CORRELATED SCALAR SUBQUERY 2
+  2288 2285 CO-ROUTINE hv_workload_r1
+  2289 2288 COMPOUND QUERY
+  2290 2289 LEFT-MOST SUBQUERY
+  2293 2290 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=?)
+  2309 2289 UNION ALL
+  2312 2309 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=?)
+  2333 2285 BLOOM FILTER ON hv_workload_r1 (id=?)
+  2350 2285 SEARCH hv_workload_r1 USING AUTOMATIC PARTIAL COVERING INDEX (id=?)
+
+== point (layout B)
+SELECT * FROM instance WHERE id = ?
+  3 0 SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=? AND id=?)
+
+== point_asof (layout B)
+SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  4 0 MERGE (UNION ALL)
+  6 4 LEFT
+  10 6 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev<?)
+  55 4 RIGHT
+  59 55 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev<?)
+
+== asof_join (layout B)
+WITH i AS MATERIALIZED (SELECT * FROM (SELECT id, op, node, workload, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_instance_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     n AS MATERIALIZED (SELECT * FROM (SELECT id, op, zone, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_node_r1 WHERE rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     w AS MATERIALIZED (SELECT * FROM (SELECT id, op, name, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_workload_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put')
+SELECT i.id, i.node, n.zone, w.name FROM i CROSS JOIN n CROSS JOIN w WHERE n.id = i.node AND w.id = i.workload
+  3 0 MATERIALIZE i
+  5 3 CO-ROUTINE (subquery-1)
+  8 5 CO-ROUTINE (subquery-14)
+  9 8 MERGE (UNION ALL)
+  11 9 LEFT
+  15 11 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=? AND rev<?)
+  41 11 USE TEMP B-TREE FOR ORDER BY
+  55 9 RIGHT
+  59 55 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=? AND rev<?)
+  85 55 USE TEMP B-TREE FOR ORDER BY
+  128 5 SCAN (subquery-14)
+  178 3 SCAN (subquery-1)
+  197 0 MATERIALIZE n
+  199 197 CO-ROUTINE (subquery-3)
+  202 199 CO-ROUTINE (subquery-16)
+  203 202 MERGE (UNION ALL)
+  205 203 LEFT
+  209 205 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=?)
+  235 205 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  252 203 RIGHT
+  256 252 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=?)
+  282 252 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  328 199 SCAN (subquery-16)
+  376 197 SCAN (subquery-3)
+  394 0 MATERIALIZE w
+  396 394 CO-ROUTINE (subquery-5)
+  399 396 CO-ROUTINE (subquery-18)
+  400 399 MERGE (UNION ALL)
+  402 400 LEFT
+  406 402 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=? AND rev<?)
+  429 402 USE TEMP B-TREE FOR ORDER BY
+  442 400 RIGHT
+  446 442 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=? AND rev<?)
+  469 442 USE TEMP B-TREE FOR ORDER BY
+  511 396 SCAN (subquery-18)
+  559 394 SCAN (subquery-5)
+  577 0 SCAN i
+  583 0 BLOOM FILTER ON n (id=?)
+  593 0 SEARCH n USING AUTOMATIC COVERING INDEX (id=?)
+  604 0 BLOOM FILTER ON w (id=?)
+  614 0 SEARCH w USING AUTOMATIC COVERING INDEX (id=?)
+
+== tenant_list (layout B)
+SELECT id, node, cpu_milli FROM instance WHERE tenant = ?
+  3 0 SEARCH obj USING INDEX obj_kind_tenant (kind=? AND tenant=?)
+
+== by_node (layout B)
+SELECT id, workload FROM instance WHERE node = ?
+  3 0 SEARCH obj USING INDEX obj_instance_node (<expr>=?)
+
+== nonindexed (layout B)
+SELECT id, node FROM instance WHERE reason = ?
+  3 0 SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?)
+
+== point_asof_before (layout B)
+SELECT * FROM hv_instance_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  4 0 MERGE (UNION ALL)
+  6 4 LEFT
+  10 6 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=? AND id=? AND rev<?)
+  55 4 RIGHT
+  59 55 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev<?)
+
+== point_asof_after (layout B)
+SELECT * FROM hv_instance_r2 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1
+  5 0 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=? AND id=? AND rev<?)
+
+== asof_join_after (layout B)
+WITH i AS MATERIALIZED (SELECT * FROM (SELECT id, op, node, workload, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_instance_r2 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     n AS MATERIALIZED (SELECT * FROM (SELECT id, op, zone, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_node_r1 WHERE rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     w AS MATERIALIZED (SELECT * FROM (SELECT id, op, name, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_workload_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put')
+SELECT i.id, i.node, n.zone, w.name FROM i CROSS JOIN n CROSS JOIN w WHERE n.id = i.node AND w.id = i.workload
+  3 0 MATERIALIZE i
+  5 3 CO-ROUTINE (subquery-1)
+  8 5 CO-ROUTINE (subquery-13)
+  12 8 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=? AND rev<?)
+  38 8 USE TEMP B-TREE FOR ORDER BY
+  57 5 SCAN (subquery-13)
+  107 3 SCAN (subquery-1)
+  126 0 MATERIALIZE n
+  128 126 CO-ROUTINE (subquery-3)
+  131 128 CO-ROUTINE (subquery-14)
+  132 131 MERGE (UNION ALL)
+  134 132 LEFT
+  138 134 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=?)
+  164 134 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  181 132 RIGHT
+  185 181 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=?)
+  211 181 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  257 128 SCAN (subquery-14)
+  305 126 SCAN (subquery-3)
+  323 0 MATERIALIZE w
+  325 323 CO-ROUTINE (subquery-5)
+  328 325 CO-ROUTINE (subquery-16)
+  329 328 MERGE (UNION ALL)
+  331 329 LEFT
+  335 331 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=? AND rev<?)
+  358 331 USE TEMP B-TREE FOR ORDER BY
+  371 329 RIGHT
+  375 371 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=? AND rev<?)
+  398 371 USE TEMP B-TREE FOR ORDER BY
+  440 325 SCAN (subquery-16)
+  488 323 SCAN (subquery-5)
+  506 0 SCAN i
+  512 0 BLOOM FILTER ON n (id=?)
+  522 0 SEARCH n USING AUTOMATIC COVERING INDEX (id=?)
+  533 0 BLOOM FILTER ON w (id=?)
+  543 0 SEARCH w USING AUTOMATIC COVERING INDEX (id=?)
+
+== asof_join_before (layout B)
+WITH i AS MATERIALIZED (SELECT * FROM (SELECT id, op, node, workload, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_instance_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     n AS MATERIALIZED (SELECT * FROM (SELECT id, op, zone, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_node_r1 WHERE rev <= ?2) WHERE rn = 1 AND op = 'put'),
+     w AS MATERIALIZED (SELECT * FROM (SELECT id, op, name, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn
+            FROM hv_workload_r1 WHERE tenant = ?1 AND rev <= ?2) WHERE rn = 1 AND op = 'put')
+SELECT i.id, i.node, n.zone, w.name FROM i CROSS JOIN n CROSS JOIN w WHERE n.id = i.node AND w.id = i.workload
+  3 0 MATERIALIZE i
+  5 3 CO-ROUTINE (subquery-1)
+  8 5 CO-ROUTINE (subquery-14)
+  9 8 MERGE (UNION ALL)
+  11 9 LEFT
+  15 11 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=? AND rev<?)
+  41 11 USE TEMP B-TREE FOR ORDER BY
+  55 9 RIGHT
+  59 55 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=? AND rev<?)
+  85 55 USE TEMP B-TREE FOR ORDER BY
+  128 5 SCAN (subquery-14)
+  178 3 SCAN (subquery-1)
+  197 0 MATERIALIZE n
+  199 197 CO-ROUTINE (subquery-3)
+  202 199 CO-ROUTINE (subquery-16)
+  203 202 MERGE (UNION ALL)
+  205 203 LEFT
+  209 205 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=?)
+  235 205 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  252 203 RIGHT
+  256 252 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=?)
+  282 252 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  328 199 SCAN (subquery-16)
+  376 197 SCAN (subquery-3)
+  394 0 MATERIALIZE w
+  396 394 CO-ROUTINE (subquery-5)
+  399 396 CO-ROUTINE (subquery-18)
+  400 399 MERGE (UNION ALL)
+  402 400 LEFT
+  406 402 SEARCH hist_p0000 USING INDEX hist_p0000_tenant (kind=? AND tenant=? AND rev<?)
+  429 402 USE TEMP B-TREE FOR ORDER BY
+  442 400 RIGHT
+  446 442 SEARCH hist_p0001 USING INDEX hist_p0001_tenant (kind=? AND tenant=? AND rev<?)
+  469 442 USE TEMP B-TREE FOR ORDER BY
+  511 396 SCAN (subquery-18)
+  559 394 SCAN (subquery-5)
+  577 0 SCAN i
+  583 0 BLOOM FILTER ON n (id=?)
+  593 0 SEARCH n USING AUTOMATIC COVERING INDEX (id=?)
+  604 0 BLOOM FILTER ON w (id=?)
+  614 0 SEARCH w USING AUTOMATIC COVERING INDEX (id=?)
+
+== zone_count_before (layout B)
+SELECT NULL AS zone, count(*) FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r1 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 1
+  2 0 CO-ROUTINE (subquery-1)
+  5 2 CO-ROUTINE (subquery-6)
+  6 5 MERGE (UNION ALL)
+  8 6 LEFT
+  12 8 SEARCH hist_p0000 USING INDEX sqlite_autoindex_hist_p0000_1 (kind=?)
+  61 8 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  87 6 RIGHT
+  91 87 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=?)
+  140 87 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  195 2 SCAN (subquery-6)
+  264 0 SCAN (subquery-1)
+  271 0 USE TEMP B-TREE FOR GROUP BY
+
+== zone_count_after (layout B)
+SELECT zone, count(*) FROM (SELECT * FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY rev DESC) AS rn FROM hv_instance_r2 WHERE rev <= ?1) WHERE rn = 1 AND op = 'put') GROUP BY 1
+  2 0 CO-ROUTINE (subquery-1)
+  5 2 CO-ROUTINE (subquery-5)
+  9 5 SEARCH hist_p0001 USING INDEX sqlite_autoindex_hist_p0001_1 (kind=?)
+  61 5 USE TEMP B-TREE FOR LAST TERM OF ORDER BY
+  93 2 SCAN (subquery-5)
+  164 0 SCAN (subquery-1)
+  171 0 USE TEMP B-TREE FOR GROUP BY
+

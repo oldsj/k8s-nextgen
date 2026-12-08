@@ -183,6 +183,7 @@ func prepare(meta *sql.DB, v *vconn, rq request) (*scope, string, []any, []strin
 	if err := v.build(ctx, s, rq.guarded); err != nil {
 		return nil, "", nil, nil, err
 	}
+	v.userSQL = rq.sql
 	sqlText, args := rq.sql, []any(nil)
 	var header []string
 	switch rq.mode {

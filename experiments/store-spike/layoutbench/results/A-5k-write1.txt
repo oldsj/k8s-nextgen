@@ -1,0 +1,8 @@
+# layoutbench bench layout=A size=5k gomaxprocs=3 at 2026-12-08T05:31:56Z
+warm writer 2.901s reader 2.769s (untimed)
+size before db=804.8 MiB wal=0.0 MiB
+write layout=A batch=1 batches=3000 rows/s=1938 batch_p50_ms=0.176 batch_p99_ms=24.604 batch_max_ms=36.181 wal=4.0 MiB
+write layout=A batch=100 batches=300 rows/s=3820 batch_p50_ms=14.767 batch_p99_ms=62.631 batch_max_ms=68.650 wal=5.9 MiB
+write layout=A batch=2000 batches=40 rows/s=10848 batch_p50_ms=178.091 batch_p99_ms=227.341 batch_max_ms=227.341 wal=20.8 MiB
+size after writes db=905.4 MiB
+largest: h_filler_r1_p0000=251.0 MiB, k_filler_r1=243.8 MiB, k_instance_r1=117.5 MiB, h_instance_r1_p0000=117.5 MiB, h_instance_r1_p0001=88.5 MiB, sqlite_autoindex_h_filler_r1_p0000_1=19.2 MiB, sqlite_autoindex_k_filler_r1_1=15.5 MiB, h_filler_r1_p0000_tenant=13.6 MiB, k_filler_r1_tenant=10.4 MiB, requests=3.6 MiB, sqlite_autoindex_requests_1=3.6 MiB, sqlite_autoindex_h_instance_r1_p0000_1=3.2 MiB

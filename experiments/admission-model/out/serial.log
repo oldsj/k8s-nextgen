@@ -1,0 +1,90 @@
+TLC2 Version 2026.12.06.053005 (rev: ee917f6)
+Running breadth-first search Model-Checking with fp 11 and seed 2355784186565682966 with 2 workers on 8 cores with 2731MB heap and 64MB offheap memory [pid: 80563] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/Shared/k8s-nextgen/experiments/admission-model/MC.tla
+Parsing file /Users/Shared/k8s-nextgen/experiments/admission-model/Admission.tla
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-12020566458831480944/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Admission
+Semantic errors:
+
+*** Errors: 1
+
+line 33, col 56 to line 33, col 56 of module Admission
+
+Unknown operator: `c'.
+
+
+Semantic processing of module Integers
+Semantic errors:
+
+*** Errors: 1
+
+line 33, col 56 to line 33, col 56 of module Admission
+
+Unknown operator: `c'.
+
+
+Semantic processing of module TLCExt
+Semantic errors:
+
+*** Errors: 1
+
+line 33, col 56 to line 33, col 56 of module Admission
+
+Unknown operator: `c'.
+
+
+Semantic processing of module Json
+Semantic errors:
+
+*** Errors: 1
+
+line 33, col 56 to line 33, col 56 of module Admission
+
+Unknown operator: `c'.
+
+
+Semantic processing of module _JsonTrace
+Semantic errors:
+
+*** Errors: 1
+
+line 33, col 56 to line 33, col 56 of module Admission
+
+Unknown operator: `c'.
+
+
+Semantic processing of module _TLCTrace
+Semantic errors:
+
+*** Errors: 1
+
+line 33, col 56 to line 33, col 56 of module Admission
+
+Unknown operator: `c'.
+
+
+Semantic processing of module MC
+Semantic errors:
+
+*** Errors: 1
+
+line 33, col 56 to line 33, col 56 of module Admission
+
+Unknown operator: `c'.
+
+
+Starting... (2026-12-08 00:24:41)
+Error: Parsing or semantic analysis failed.
+Finished in 00s at (2026-12-08 00:24:41)

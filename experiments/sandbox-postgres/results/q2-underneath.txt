@@ -1,0 +1,21 @@
+before checkpoint: 100|100
+checkpoint rc=0
+on disk after the change: 200|200
+2026-12-08 05:25:01.848 UTC [2] LOG:  checkpoint complete: wrote 1413 buffers (2.2%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.013 s, sync=0.042 s, total=0.070 s; sync files=20, longest=0.009 s, average=0.003 s; distance=11486 kB, estimate=12856 kB; lsn=0/2CE40C0, redo lsn=0/2CE40C0
+2026-12-08 05:25:01.867 UTC [1] LOG:  database system is shut down
+restore rc=0
+after restore: count,max=100|100
+new write: 101
+INSERT 0 1
+pgbench: number of failed transactions: 0 (0.000%)
+tps = 0.223151 (without initial connection time)
+checkpoint: psql: error: connection to server at "10.77.6.2", port 5432 failed: Connection refused
+	Is the server running on that host and accepting TCP/IP connections?
+amcheck: pg_amcheck: error: connection to server at "10.77.6.2", port 5432 failed: Connection refused
+	Is the server running on that host and accepting TCP/IP connections?
+sandbox is not running
+cold restart on that directory:
+2026-12-08 05:26:04.840 UTC [4] LOG:  database system was shut down at 2026-12-08 05:25:01 UTC
+after cold restart: 200|200
+amcheck: 
+invariant: t

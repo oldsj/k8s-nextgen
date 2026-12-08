@@ -5,10 +5,11 @@ M=$1; ID=$2; NS=$3; IP=$4; N=$5; RF=${6:-}
 R=${R:-"/work/gv/runsc --root=/work/rs --network=host --platform=systrap"}
 B=$($R state $ID | jq -r .bundle)
 mkdir -p /work/wake
+# PRECREATE=1: the sandbox is created while asleep (a warm, empty sandbox waits), so waking runs only restore
+if [ "${PRECREATE:-0}" = 1 ]; then PRE=""; else PRE="$R delete $ID; $R create -bundle $B $ID >/dev/null 2>&1 &&"; fi
 cat > /work/restore.sh <<EOS
 #!/bin/bash
-$R delete $ID
-{ $R create -bundle $B $ID && $R restore -detach --image-path=\$(cat /work/wake/img) $RF -bundle $B $ID; } > /work/logs/wake-restore.out 2>&1
+{ $PRE $R restore -detach --image-path=\$(cat /work/wake/img) $RF -bundle $B $ID; } > /work/logs/wake-restore.out 2>&1
 rc=\$?; rm -f /work/asleep; exit \$rc
 EOS
 chmod +x /work/restore.sh
@@ -27,6 +28,7 @@ for k in $(seq $N); do
     timeout 60 $R wait --restore $ID >/dev/null 2>&1
     img=/work/img/wake-$k; rm -rf $img; mkdir -p $img; echo $img > /work/wake/img
     t0=$EPOCHREALTIME; $R checkpoint --image-path=$img $ID; ck=$(awk -v a=$t0 -v b=$EPOCHREALTIME 'BEGIN{printf "%.0f",(b-a)*1000}')
+    if [ "${PRECREATE:-0}" = 1 ]; then $R delete $ID; $R create -bundle $B $ID > /work/logs/wake-create.out 2>&1; fi
     touch /work/asleep; sz=$(du -sm $img | cut -f1); sleep 1
   fi
   s0=$(synr)

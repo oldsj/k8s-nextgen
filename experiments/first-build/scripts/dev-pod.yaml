@@ -1,0 +1,41 @@
+# The shared dev pod for stages 1 and 2 of the first build, on the cluster node.
+# The node and namespace come from experiments/local.env, so none is written here.
+# Create it from the repository root with one command:
+#
+#   source experiments/local.env && envsubst '$SPIKE_NODE' < experiments/first-build/scripts/dev-pod.yaml | kubectl --context "$SPIKE_KCTX" -n "$SPIKE_NS" apply -f -
+#
+# Each implementer works in their own directory under /work, which is an emptyDir on
+# the node's disk (not memory-backed), so fsync reaches the drive. Copy a binary in
+# with `kubectl cp` and run scripts there with TMPDIR=/work/<you>/tmp.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: first-build-dev
+  labels:
+    track: stage1
+spec:
+  nodeSelector:
+    kubernetes.io/hostname: ${SPIKE_NODE}
+  terminationGracePeriodSeconds: 5
+  containers:
+    - name: dev
+      image: golang:1.26-bookworm
+      command: ["sleep", "infinity"]
+      workingDir: /work
+      env:
+        - name: TMPDIR
+          value: /work/tmp
+      resources:
+        requests:
+          cpu: 250m
+          memory: 512Mi
+        limits:
+          cpu: "4"
+          memory: 8Gi
+      volumeMounts:
+        - name: work
+          mountPath: /work
+  volumes:
+    - name: work
+      emptyDir:
+        sizeLimit: 20Gi

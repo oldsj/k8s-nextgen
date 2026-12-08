@@ -3,6 +3,7 @@
 // scripts/stage1a.sh drives. It is deleted when stage 1's applier exists.
 //
 //	kvmember run --dir D [--snapshot-every N] [--checkpoint-every 1s]
+//	             [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true]
 //	kvmember propose --dir D --n 200 --rate 100 --prefix p --out FILE
 //	kvmember check --dir D FILE...
 //	kvmember send --dir D PAYLOAD
@@ -131,7 +132,12 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	dir := fs.String("dir", "", "member directory")
 	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
-	ckpt := fs.Duration("checkpoint-every", time.Second, "background checkpoint period")
+	def := member.DefaultCheckpoints()
+	ckpt := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
+	ckStep := fs.Int64("checkpoint-step", def.StepBytes, "uncopied log bytes that start a background step; 0 leaves only --checkpoint-every")
+	ckRestart := fs.Int64("checkpoint-restart", def.RestartBytes, "log bytes past which the apply loop copies the rest, so the log restarts; 0 turns it off")
+	ckCap := fs.Int64("checkpoint-cap", def.CapBytes, "log or uncopied bytes past which the apply loop waits and copies; 0 turns it off")
+	ckSync := fs.Bool("checkpoint-sync", def.SyncDB, "sync the database file after each background step")
 	fs.Parse(args)
 	if *dir == "" {
 		return errors.New("--dir is required")
@@ -141,8 +147,8 @@ func run(args []string) error {
 	}
 	addrFile := filepath.Join(*dir, "kvmember.addr")
 	os.Remove(addrFile)
-	cp := member.DefaultCheckpoints()
-	cp.Every = *ckpt
+	cp := def
+	cp.Every, cp.StepBytes, cp.RestartBytes, cp.CapBytes, cp.SyncDB = *ckpt, *ckStep, *ckRestart, *ckCap, *ckSync
 	m, err := member.Open(*dir, kv{}, member.Options{Checkpoints: cp, SnapshotEvery: *every})
 	if err != nil {
 		return err

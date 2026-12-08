@@ -318,7 +318,7 @@ func status(args []string) error {
 	}
 	fmt.Printf("leader=%d\nterm=%d\nvoters=%v\napplied=%d\ncommit=%d\nfirst=%d\nlast=%d\nsnapshot=%d\n",
 		st.Leader, st.Term, st.Voters, st.Applied, st.Commit, st.FirstIndex, st.LastIndex, st.Snapshot)
-	fmt.Printf("wal_frames=%d\nwal_peak=%d\ncheckpoints_background=%d\ncheckpoints_apply_loop=%d\nlog_sync=%s\npragmas=%s\n",
-		st.WALFrames, st.WALPeak, st.CheckpointsBackground, st.CheckpointsApplyLoop, st.LogSync, st.Pragmas)
+	fmt.Printf("wal_frames=%d\nwal_peak=%d\nwal_restarts=%d\ncheckpoints_background=%d\ncheckpoints_apply_loop=%d\ncheckpoints_restart=%d\ncheckpoints_backstop=%d\ndb_syncs=%d\nlog_sync=%s\npragmas=%s\n",
+		st.WALFrames, st.WALPeak, st.WALRestarts, st.CheckpointsBackground, st.CheckpointsApplyLoop, st.CheckpointsRestart, st.CheckpointsBackstop, st.DBSyncs, st.LogSync, st.Pragmas)
 	return nil
 }

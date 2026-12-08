@@ -3,7 +3,6 @@ package member
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"time"
 
 	"go.etcd.io/raft/v3"
@@ -11,7 +10,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
-	"github.com/oldsj/k8s-nextgen/internal/store/internal/sqlite"
 )
 
 const (
@@ -315,73 +313,4 @@ func (m *Member) applyConfChange(e *raftpb.Entry) *raftpb.ConfState {
 		cc = c
 	}
 	return m.node.ApplyConfChange(cc)
-}
-
-// checkpointAfterCommit counts the write-ahead log's frames, which the
-// NOOP mode does without copying, and runs a PASSIVE checkpoint here,
-// between transactions, if the policy says so.
-func (m *Member) checkpointAfterCommit() {
-	var busy, frames, done int64
-	if err := m.db.QueryRow(`PRAGMA wal_checkpoint(NOOP)`).Scan(&busy, &frames, &done); err != nil {
-		checkpointError(err)
-		return
-	}
-	m.noteFrames(frames)
-	if !m.opts.Checkpoints.AfterCommit(frames) {
-		return
-	}
-	end := crashpoint.During("checkpoint-mid")
-	err := m.db.QueryRow(`PRAGMA wal_checkpoint(PASSIVE)`).Scan(&busy, &frames, &done)
-	end()
-	if err != nil {
-		checkpointError(err)
-		return
-	}
-	m.ckptApply.Add(1)
-}
-
-func (m *Member) noteFrames(frames int64) {
-	m.walFrames.Store(frames)
-	for {
-		p := m.walPeak.Load()
-		if frames <= p || m.walPeak.CompareAndSwap(p, frames) {
-			return
-		}
-	}
-}
-
-// checkpointer runs the background connection's PASSIVE checkpoints.
-func (m *Member) checkpointer() {
-	defer m.bgDone.Done()
-	every := m.opts.Checkpoints.Background()
-	if every <= 0 {
-		return
-	}
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		select {
-		case <-m.bgStop:
-			return
-		case <-t.C:
-		}
-		var busy, frames, done int64
-		end := crashpoint.During("checkpoint-mid")
-		err := m.bg.QueryRow(`PRAGMA wal_checkpoint(PASSIVE)`).Scan(&busy, &frames, &done)
-		end()
-		if err != nil {
-			checkpointError(err)
-			continue
-		}
-		m.ckptBg.Add(1)
-	}
-}
-
-// checkpointError ends the process on a storage fault. A checkpoint that
-// meets another reports it in its busy column, not as an error.
-func checkpointError(err error) {
-	if sqlite.IsFault(err) {
-		fatal("checkpoint: %v", err)
-	}
-	fmt.Fprintf(os.Stderr, "member: checkpoint: %v\n", err)
 }

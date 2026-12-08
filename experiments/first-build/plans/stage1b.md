@@ -786,3 +786,61 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **Big-endian hosts** are refused.
 - **The test hook** ships in the binary, behind an environment variable.
 - **A seed change** needs a fresh store until v0.1.0.
+
+## Build log
+
+### Slice 1: what was built
+
+**What changed.**
+- `internal/store/member/checkpoint.go` is new. It holds `CheckpointPolicy`, `Background`, `Action`, `Checkpoints` and `DefaultCheckpoints` as the plan gives them, the background goroutine (`checkpointer`), the apply loop's `checkpointAfterCommit`, and `walIndex`, which reads `mxFrame` (byte 16) and `nBackfill` (byte 96) from the `-shm` header in the host's byte order. The old policy (`Background() time.Duration`, `AfterCommit(frames) bool`, `PRAGMA wal_checkpoint(NOOP)` after each commit) is gone from `member.go` and `apply.go`.
+- The member opens the `-shm` and database files once, after both connections, and closes them in `closeFiles` after the connections. It reads `PRAGMA page_size` at open to turn the byte sizes into frames, and refuses to start on a big-endian host.
+- A background step takes `ckMu`, runs `PASSIVE` on the background connection inside `crashpoint.During("checkpoint-mid")`, releases `ckMu`, then syncs the database file with `(*os.File).Sync` when `SyncDB` is set. A failed sync stops the member, as any other storage fault does.
+- A restart (`TryLock`) or backstop (`Lock`) runs `PASSIVE` on the apply connection, also inside `checkpoint-mid`.
+- `Status` adds `WALRestarts`, `CheckpointsRestart`, `CheckpointsBackstop` and `DBSyncs`. `WALFrames` is now `mxFrame` from the header. `kvmember status` prints `wal_restarts`, `checkpoints_restart`, `checkpoints_backstop` and `db_syncs` beside the old lines.
+- `kvmember run` adds `--checkpoint-step`, `--checkpoint-restart`, `--checkpoint-cap` (bytes) and `--checkpoint-sync`. `--checkpoint-every` is now the `Every` floor.
+- `scripts/dev-pod.yaml` is the shared dev pod (below).
+
+**Departures from the plan.**
+- **The page size reaches `Checkpoints` through an unexported method.** The plan says the byte sizes are "turned into frames with the page size read at open" but gives `Checkpoints` no way to receive it. The member calls an unexported `withPageSize` on any policy that has it. `Checkpoints` without it assumes 4,096-byte pages, which is SQLite's default and what the store uses.
+- **A size or duration of 0 turns its trigger off.** `Step` 0 leaves only the `Every` floor, `Every` 0 removes the floor, and `RestartBytes` or `CapBytes` 0 turns that action off. The plan does not say what 0 means. This is what makes the old behaviour reachable with flags.
+- **The sync runs outside `ckMu`,** as in the sizing study, so a restart can take the lock while the background goroutine syncs.
+- **The darwin sync is `F_FULLFSYNC`,** as the plan says. The study's `best.env` used plain `fsync` on the laptop (`CK_BGSYNC=fsync`). On Linux both are `fsync`.
+- **The background step does not count distinct pages or time its steps.** Those were the study's measurements, not part of the shape.
+
+**Checked against documentation.** SQLite's WAL format page (sqlite.org/walformat.html, read 2026-12-08): the header table puts `mxFrame` at 16 and `nBackfill` at 96, in the host's byte order. Section 2.1.2's prose gives 128 for `nBackfill`; the table's 128 is `nBackfillAttempted`, so the prose is taken as an error, as the plan already notes. No new `modernc.org/sqlite` API is used: the code adds only `PRAGMA page_size` and keeps the existing `PRAGMA wal_checkpoint(PASSIVE)`.
+
+**`scripts/stage1a.sh` on Linux: PASS, unchanged.** The cluster node, in the dev pod (a 24-vCPU amd64 VM with NVMe; the pod is limited to 4 CPUs), with `KVMEMBER` set to a binary cross-compiled with `GOOS=linux GOARCH=amd64 CGO_ENABLED=0` and `TMPDIR` on the pod's disk-backed `/work`. It took 35 s. Step 5's `checkpoint-mid@25` fired with `--checkpoint-every 20ms`, and the restart applied each acknowledged entry once. Step 7 printed "33 background, 2 on the apply loop" and a WAL peak of 4,100 frames.
+
+The script does not print the new counters, so step 7's commands were repeated by hand on a fresh directory (3,000 puts at 300 a second, default flags), then `kvmember status`:
+
+| Counter | Value |
+|---|---|
+| `wal_peak` | 4,098 frames |
+| `wal_restarts` | 2 |
+| `checkpoints_background` | 32 |
+| `db_syncs` | 32 |
+| `checkpoints_restart` | 2 |
+| `checkpoints_backstop` | 0 |
+
+**On macOS: not run.** The sizing study's timed benchmark was still running on the laptop (`p2-homelab-5000`), and the build rules forbid syncing work there while it runs. The plan's "Done when" asks for macOS too; that run is still owed.
+
+**Sanity run (not a benchmark; no lock held).** In the dev pod, 18,000 puts through `kvmember propose` at 300 a second, about 60 s, default checkpoints. Latency is the client's, over HTTP on loopback, including the Raft log's fsync.
+
+| Figure | Value |
+|---|---|
+| Acknowledged | 18,000 of 18,000, none failed or lost |
+| Latency p50 / p99 / max | 3.7 ms / 12.1 ms / 32.4 ms |
+| `wal_peak` | 4,099 frames (16 MiB of 4 KiB pages) |
+| `wal_restarts` | 13 |
+| `checkpoints_background` / `db_syncs` | 198 / 198 |
+| `checkpoints_restart` / `checkpoints_backstop` | 13 / 0 |
+
+This is the study's shape: the log restarts each time it reaches 16 MiB, the background copies it in about 1 MiB steps with a database sync after each, and the backstop never runs. About 3 frames are written per entry. One log snapshot (at entry 10,007) ran during the load without stopping restarts.
+
+The old behaviour, with the flags below, for 6,000 puts at 300 a second: p50 3.6 ms, p99 12.0 ms; 20 background checkpoints, 0 database syncs, 4 backstops and 4 restarts.
+
+**Flags for another track.**
+- The new checkpoints are the default: `kvmember run --dir D`. Spelled out, that is `--checkpoint-every 1s --checkpoint-step 1048576 --checkpoint-restart 16777216 --checkpoint-cap 67108864 --checkpoint-sync=true`.
+- The old behaviour, as near as the new code comes: `kvmember run --dir D --checkpoint-every 1s --checkpoint-step 0 --checkpoint-restart 0 --checkpoint-cap 16777216 --checkpoint-sync=false`. The background copies once a second with no database sync, and the apply loop copies after every commit once the log holds 16 MiB, until the log restarts. One difference remains: the old goroutine ran `PASSIVE` every second even with nothing to copy, while the new one skips that.
+
+**The dev pod.** `scripts/dev-pod.yaml` creates `first-build-dev` (label `track=stage1`) on the cluster node, from the image `golang:1.26-bookworm`, with limits of 4 CPUs and 8 GiB and requests of 250m and 512 MiB. `/work` is an `emptyDir` of up to 20 GiB on the node's disk (xfs on the NVMe, not memory). The command to create it is in the file's first lines. Each implementer works in their own directory: copy a binary in with `kubectl cp bin/kvmember-linux-amd64 first-build-dev:/work/<you>/kvmember`, then run a whole script in one `kubectl exec first-build-dev -- bash -c '...'` with `TMPDIR=/work/<you>/tmp`. Slice 1 used `/work/stage1-slice1`.

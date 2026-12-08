@@ -53,30 +53,6 @@ type Applier interface {
 	Apply(tx Tx, index uint64, payload []byte) (result []byte, err error)
 }
 
-// CheckpointPolicy says where write-ahead log checkpoints run.
-type CheckpointPolicy interface {
-	// Background is the period of the checkpointer goroutine's PASSIVE
-	// checkpoint; 0 turns it off.
-	Background() time.Duration
-	// AfterCommit reports whether to run a PASSIVE checkpoint on the
-	// apply loop now, between transactions.
-	AfterCommit(walFrames int64) bool
-}
-
-// Checkpoints is the CheckpointPolicy this package provides: a background
-// checkpoint every Every, and one on the apply loop above Frames frames.
-type Checkpoints struct {
-	Every  time.Duration
-	Frames int64
-}
-
-func (c Checkpoints) Background() time.Duration     { return c.Every }
-func (c Checkpoints) AfterCommit(frames int64) bool { return c.Frames > 0 && frames > c.Frames }
-
-// DefaultCheckpoints runs a background checkpoint every second and one on
-// the apply loop above 4,096 frames (16 MiB of 4 KiB pages).
-func DefaultCheckpoints() Checkpoints { return Checkpoints{Every: time.Second, Frames: 4096} }
-
 // Options are a member's settings. Zero values take the defaults.
 type Options struct {
 	Checkpoints   CheckpointPolicy // DefaultCheckpoints()
@@ -90,9 +66,13 @@ type Status struct {
 	Applied, Commit, FirstIndex, LastIndex uint64
 	Snapshot                               uint64 // the newest log snapshot's index, 0 if none
 	RebuiltFrom                            uint64 // the snapshot the database was rebuilt from at open, 0 if none
-	WALFrames, WALPeak                     int64
+	WALFrames, WALPeak                     int64  // mxFrame now, and its highest since open
+	WALRestarts                            int64  // times mxFrame fell after a commit
 	CheckpointsBackground                  int64
-	CheckpointsApplyLoop                   int64
+	CheckpointsApplyLoop                   int64 // restart plus backstop
+	CheckpointsRestart                     int64
+	CheckpointsBackstop                    int64
+	DBSyncs                                int64 // database file syncs after background steps
 	Pragmas                                string
 	LogSync                                string
 }
@@ -138,14 +118,21 @@ type Member struct {
 	idPrefix [8]byte
 	idNext   atomic.Uint64
 
-	applied     atomic.Uint64
-	lastSnap    atomic.Uint64
-	walFrames   atomic.Int64
-	walPeak     atomic.Int64
-	ckptBg      atomic.Int64
-	ckptApply   atomic.Int64
-	rebuiltFrom uint64
-	pragmas     string
+	applied      atomic.Uint64
+	lastSnap     atomic.Uint64
+	walFrames    atomic.Int64
+	walPeak      atomic.Int64
+	ckptBg       atomic.Int64
+	ckptApply    atomic.Int64
+	ckptRestart  atomic.Int64
+	ckptBackstop atomic.Int64
+	walRestarts  atomic.Int64
+	dbSyncs      atomic.Int64
+	lastMx       int64      // the apply loop's last mxFrame
+	ckMu         sync.Mutex // one checkpoint at a time, background or apply loop
+	shm, dbFile  *os.File   // opened once; closed after the connections
+	rebuiltFrom  uint64
+	pragmas      string
 
 	mu      sync.Mutex
 	closed  bool
@@ -314,8 +301,10 @@ func (m *Member) openDatabase() error {
 	if m.bg, err = sqlite.Open(path, true); err != nil {
 		return err
 	}
-	m.pragmas, err = readPragmas(m.db, m.bg)
-	return err
+	if m.pragmas, err = readPragmas(m.db, m.bg); err != nil {
+		return err
+	}
+	return m.openCheckpointFiles(path)
 }
 
 // rebuild replaces the database with the newest log snapshot's copy, or
@@ -494,7 +483,10 @@ func (m *Member) Status() Status {
 		Applied: m.applied.Load(), Commit: rs.HardState.GetCommit(), FirstIndex: first, LastIndex: last,
 		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom,
 		WALFrames: m.walFrames.Load(), WALPeak: m.walPeak.Load(),
+		WALRestarts:           m.walRestarts.Load(),
 		CheckpointsBackground: m.ckptBg.Load(), CheckpointsApplyLoop: m.ckptApply.Load(),
+		CheckpointsRestart: m.ckptRestart.Load(), CheckpointsBackstop: m.ckptBackstop.Load(),
+		DBSyncs: m.dbSyncs.Load(),
 		Pragmas: m.pragmas, LogSync: logSync,
 	}
 }
@@ -536,6 +528,12 @@ func (m *Member) closeFiles() error {
 	for _, db := range []*sql.DB{m.db, m.bg} {
 		if db != nil {
 			errs = append(errs, db.Close())
+		}
+	}
+	// Only now: closing these drops the process's POSIX locks on the files.
+	for _, f := range []*os.File{m.shm, m.dbFile} {
+		if f != nil {
+			errs = append(errs, f.Close())
 		}
 	}
 	if m.log != nil {

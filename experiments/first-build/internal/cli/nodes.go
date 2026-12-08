@@ -1,0 +1,151 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+// Node prints a node's session info: its recorded incarnation, its open session (empty when
+// none is open) and its refusals since the control plane started.
+func Node(args []string) int {
+	fs := flag.NewFlagSet("node", flag.ContinueOnError)
+	field := fs.String("field", "", "print one value alone: incarnation, session, refusals, agent, expires_in_ms")
+	cf := connFlags(fs)
+	pos, err := Parse(fs, args)
+	if err != nil || len(pos) != 1 {
+		return usageErr("node", "usage: node NAME [--field F]")
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	in, err := c.Node(cx, pos[0])
+	if err != nil {
+		return fail(err)
+	}
+	vals := map[string]string{"name": in.Name, "incarnation": in.Incarnation, "agent": in.Agent, "session": in.Session,
+		"refusals": strconv.Itoa(in.Refusals), "expires_in_ms": strconv.FormatInt(in.ExpiresInMs, 10),
+		"replaced": strings.Join(in.Replaced, ","), "index": in.Index}
+	if *field != "" {
+		v, ok := vals[*field]
+		if !ok {
+			return usageErr("node", fmt.Sprintf("no field %q", *field))
+		}
+		fmt.Fprintln(Out, v)
+		return ExitOK
+	}
+	sess := in.Session
+	if sess == "" {
+		sess = "none open"
+	}
+	fmt.Fprintf(Out, "node %s\n", in.Name)
+	fmt.Fprintf(Out, "  incarnation  %s (agent %s, recorded at %s)\n", in.Incarnation, in.Agent, in.Index)
+	fmt.Fprintf(Out, "  session      %s; expires in %.1f s unless heard\n", sess, float64(in.ExpiresInMs)/1000)
+	fmt.Fprintf(Out, "  refusals     %d since the control plane started\n", in.Refusals)
+	if len(in.Replaced) > 0 {
+		fmt.Fprintf(Out, "  replaced     %s\n", strings.Join(in.Replaced, ", "))
+	}
+	return ExitOK
+}
+
+// View prints a workload's view (plans/stage2.md, "The view"). Slice 6 adds the diagnosis
+// lines.
+func View(args []string) int {
+	fs := flag.NewFlagSet("view", flag.ContinueOnError)
+	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
+	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, flips")
+	cf := connFlags(fs)
+	pos, err := Parse(fs, args)
+	if err != nil || len(pos) != 2 {
+		return usageErr("view", "usage: view workload NAME --tenant T [--field F]")
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	w, err := c.View(cx, TenantPath(*tenant), pos[0], pos[1])
+	if err != nil {
+		return fail(err)
+	}
+	if *field != "" {
+		v, ok := viewField(w, *field)
+		if !ok {
+			return usageErr("view", fmt.Sprintf("no field %q", *field))
+		}
+		fmt.Fprintln(Out, v)
+		return ExitOK
+	}
+	fmt.Fprintf(Out, "workload %s %s rev %s %s in %s\n", w.Name, w.ID, w.Rev, w.State, w.Tenant)
+	ready := w.Ready
+	if h := w.Health; h != nil {
+		ready += fmt.Sprintf(" (report %d from %s in session %s, %.1f s old; %s, ready for %.1f s)",
+			h.Seq, h.Node, h.Session, float64(h.AgeMs)/1000, h.State, float64(h.ReadyForMs)/1000)
+	}
+	fmt.Fprintf(Out, "  ready     %s\n", ready)
+	if in := w.Instance; in != nil {
+		fmt.Fprintf(Out, "  instance  %s %s on %s, generation %d, %s at %s; failures in a row %d",
+			in.Name, in.ID, in.Node, in.Generation, in.State, in.PlacedAt, in.Failures)
+		if in.BackoffMs > 0 {
+			fmt.Fprintf(Out, ", backoff %.1f s", float64(in.BackoffMs)/1000)
+			if in.State == "backoff" {
+				fmt.Fprintf(Out, ", next retry %s", time.UnixMilli(in.BackoffUntil).Format("15:04:05.000"))
+			}
+		}
+		fmt.Fprintln(Out)
+	} else {
+		fmt.Fprintln(Out, "  instance  none placed yet")
+	}
+	if o := w.Outcome; o != nil {
+		line := fmt.Sprintf("  outcome   %s %s for rev %s", o.Changeset, o.State, o.TargetRev)
+		if e := o.Evidence; e != nil && e["generation"] != "" {
+			line += fmt.Sprintf(": generation %s on %s, session %s, report %s, ready for %s ms", e["generation"], e["node"], e["session"], e["seq"], e["ready_for_ms"])
+		}
+		fmt.Fprintln(Out, line)
+	}
+	return ExitOK
+}
+
+func viewField(w view.Workload, name string) (string, bool) {
+	in := w.Instance
+	if in == nil {
+		in = &view.Instance{}
+	}
+	o := w.Outcome
+	if o == nil {
+		o = &view.Outcome{}
+	}
+	switch name {
+	case "ready":
+		return w.Ready, true
+	case "instance.id":
+		return in.ID, true
+	case "instance.generation":
+		return strconv.FormatInt(in.Generation, 10), true
+	case "instance.failures":
+		return strconv.FormatInt(in.Failures, 10), true
+	case "instance.backoff_ms":
+		return strconv.FormatInt(in.BackoffMs, 10), true
+	case "instance.node":
+		return in.Node, true
+	case "instance.state":
+		return in.State, true
+	case "outcome.state":
+		return o.State, true
+	case "outcome.changeset":
+		return o.Changeset, true
+	case "diagnosis.code", "diagnosis.line":
+		return "", true // slice 6
+	case "flips":
+		return strconv.Itoa(w.Flips), true
+	}
+	return "", false
+}

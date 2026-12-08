@@ -1,0 +1,279 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/fakenode"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/timing"
+)
+
+// fakeAgent is the Hello's agent string.
+const fakeAgent = "fake/stage2"
+
+// exitReplaced is fake run's exit code after S0102.
+const exitReplaced = 3
+
+// fakeRun is the fake node as an agent: it opens sessions with the control plane, runs what
+// each Assign says in the simulation, and reports. It logs one line per event to stdout:
+// `refused <code> <message>`, `welcomed <session>`, and on S0102 `replaced by another agent;
+// stopped N instances`, after which it exits 3. It reconnects with full jitter, or after the
+// time a refusal names.
+func fakeRun(args []string) int {
+	fs := flag.NewFlagSet("fake run", flag.ContinueOnError)
+	server := fs.String("server", "", "the control plane's URL")
+	name := fs.String("node", "", "the node's name")
+	token := fs.String("token", "", "the node's bearer token")
+	dir := fs.String("dir", "", "the fake node's state directory")
+	script := fs.String("script", "", "workload=behaviour,...")
+	scale := fs.Int("time-scale", 1, "divide the built-in times by N")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *dir == "" {
+		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
+		return exitError
+	}
+	sc, err := fakenode.ParseScript(*script)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake run:", err)
+		return exitError
+	}
+	t := timing.Real().Scaled(*scale)
+	n, err := fakenode.Open(*dir, sc, fakenode.TimesOf(t))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake run:", err)
+		return exitError
+	}
+	defer n.Close()
+	logf := func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
+	a := &agent{n: n, name: *name, logf: logf, silence: t.Silence, base: t.ReconnectBase, cap: t.ReconnectCap}
+	for {
+		wait, code, done := a.connect(*server, *token)
+		if done {
+			return code
+		}
+		time.Sleep(wait)
+	}
+}
+
+type agent struct {
+	n         *fakenode.Node
+	name      string
+	logf      func(string, ...any)
+	silence   time.Duration
+	base, cap time.Duration
+	attempt   int
+	seq       uint64
+}
+
+// jitter is the next reconnect wait: full jitter over base doubling to cap.
+func (a *agent) jitter() time.Duration {
+	d := a.base << min(a.attempt, 20)
+	if d <= 0 || d > a.cap {
+		d = a.cap
+	}
+	a.attempt++
+	return time.Duration(rand.Int64N(int64(d) + 1))
+}
+
+// connect opens one session and runs it until the connection ends. It returns how long to wait
+// before the next attempt, or done with the process's exit code.
+func (a *agent) connect(server, token string) (time.Duration, int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, err := nodeproto.Dial(ctx, server, token)
+	cancel()
+	if err != nil {
+		return a.jitter(), 0, false
+	}
+	defer c.Close()
+	now := time.Now()
+	hello := nodeproto.Hello{Node: a.name, Incarnation: a.n.Incarnation, Agent: fakeAgent, Capability: 1,
+		Schema: nodeproto.SchemaHash(), Inventory: a.n.Inventory(now)}
+	if err := c.Send(nodeproto.Msg{Hello: &hello}); err != nil {
+		return a.jitter(), 0, false
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	m, err := c.Recv()
+	switch {
+	case err != nil:
+		return a.jitter(), 0, false
+	case m.Refused != nil:
+		r := m.Refused
+		a.logf("refused %s %s", r.Code, r.Message)
+		if r.StopAll {
+			k, err := a.n.StopAll(time.Now())
+			if err != nil {
+				a.logf("stopping the instances failed: %v", err)
+			}
+			a.logf("replaced by another agent; stopped %d instances", k)
+			return 0, exitReplaced, true
+		}
+		if r.RetryAfterMs > 0 {
+			return time.Duration(r.RetryAfterMs)*time.Millisecond + 20*time.Millisecond, 0, false
+		}
+		return a.jitter(), 0, false
+	case m.Welcome == nil:
+		a.logf("the control plane sent %s before Welcome", m.Kind())
+		return a.jitter(), 0, false
+	}
+	w := m.Welcome
+	a.logf("welcomed %s", w.Session)
+	a.attempt = 0
+	if w.SilenceMs > 0 {
+		a.silence = time.Duration(w.SilenceMs) * time.Millisecond
+	}
+	if w.ReconnectMs > 0 && w.ReconnectCapMs > 0 {
+		a.base, a.cap = time.Duration(w.ReconnectMs)*time.Millisecond, time.Duration(w.ReconnectCapMs)*time.Millisecond
+	}
+	a.session(c, w.Session)
+	return a.jitter(), 0, false
+}
+
+// session runs one open session: Assign applies the set, Ping is answered with a report, and
+// a report also goes out whenever the inventory changes, checked every 50 ms.
+func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) {
+	frames := make(chan nodeproto.Msg, 16)
+	errc := make(chan error, 1)
+	go func() {
+		for {
+			c.SetReadDeadline(time.Now().Add(a.silence))
+			m, err := c.Recv()
+			if err != nil {
+				errc <- err
+				return
+			}
+			frames <- m
+		}
+	}()
+	var echo, version uint64
+	report := func(inv []nodeproto.Execution, now time.Time) bool {
+		a.seq++
+		r := nodeproto.Report{Session: sess, Seq: a.seq, Echo: echo, AssignVersion: version, Executions: inv}
+		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
+			return false
+		}
+		a.n.Sent(inv, now)
+		return true
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-errc:
+			a.logf("connection lost: %v", err)
+			return
+		case m := <-frames:
+			now := time.Now()
+			switch {
+			case m.Assign != nil:
+				if err := a.n.Assign(m.Assign.Instances, now); err != nil {
+					a.logf("assign: %v", err)
+				}
+				version = m.Assign.Version
+				inv, _ := a.n.Changed(now)
+				if !report(inv, now) {
+					return
+				}
+			case m.Ping != nil:
+				echo = m.Ping.Tick
+				inv, _ := a.n.Changed(now)
+				if !report(inv, now) {
+					return
+				}
+			case m.Ack != nil:
+				for _, x := range m.Ack.Refused {
+					a.logf("report %d: %s %s", m.Ack.Seq, x.Code, x.Message)
+				}
+			}
+		case now := <-tick.C:
+			inv, changed := a.n.Changed(now)
+			if changed && !report(inv, now) {
+				return
+			}
+			if a.n.DieDue(now) {
+				a.logf("the fake node exits with no goodbye (die)")
+				os.Exit(exitError)
+			}
+		}
+	}
+}
+
+// fakeReport opens a session as a new agent under a node's name and sends one report about
+// one instance. It prints `counted`, or `refused <code> <message>` and exits 2.
+func fakeReport(args []string) int {
+	fs := flag.NewFlagSet("fake report", flag.ContinueOnError)
+	server := fs.String("server", "", "the control plane's URL")
+	name := fs.String("node", "", "the node's name")
+	token := fs.String("token", "", "the node's bearer token")
+	inst := fs.String("instance", "", "the instance the report names")
+	gen := fs.Int64("generation", 1, "its placement generation")
+	ready := fs.Bool("ready", false, "report it ready")
+	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *inst == "" {
+		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
+		return exitError
+	}
+	id, err := ident.Parse(*inst)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
+		return exitError
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c, err := nodeproto.Dial(ctx, *server, *token)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
+		return exitError
+	}
+	defer c.Close()
+	hello := nodeproto.Hello{Node: *name, Incarnation: ident.New(), Agent: fakeAgent + " report", Capability: 1,
+		Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{}}
+	if err := c.Send(nodeproto.Msg{Hello: &hello}); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
+		return exitError
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	m, err := c.Recv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
+		return exitError
+	}
+	if r := m.Refused; r != nil {
+		fmt.Printf("refused %s %s\n", r.Code, r.Message)
+		return 2
+	}
+	if m.Welcome == nil {
+		fmt.Fprintf(os.Stderr, "nextgen fake report: %s before Welcome\n", m.Kind())
+		return exitError
+	}
+	e := nodeproto.Execution{Instance: id, Generation: *gen, State: "running", UpMs: 10_000, Ready: *ready, EverReady: *ready}
+	if *ready {
+		e.ReadyForMs, e.MaxReadyForMs = 9_000, 9_000
+	}
+	r := nodeproto.Report{Session: m.Welcome.Session, Seq: 1, Echo: 0, Executions: []nodeproto.Execution{e}}
+	if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
+		return exitError
+	}
+	for {
+		m, err := c.Recv()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "nextgen fake report: no Ack:", err)
+			return exitError
+		}
+		if m.Ack == nil || m.Ack.Seq != 1 {
+			continue
+		}
+		if len(m.Ack.Refused) == 0 {
+			fmt.Println("counted")
+			return exitOK
+		}
+		for _, x := range m.Ack.Refused {
+			fmt.Printf("refused %s %s\n", x.Code, x.Message)
+		}
+		return 2
+	}
+}

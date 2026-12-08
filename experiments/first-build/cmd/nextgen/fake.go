@@ -14,9 +14,9 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
-const fakeUsage = "fake sim --script S --for D [--dir DIR] [--time-scale N] [--json] | fake exit --dir DIR --workload NAME [--code N]"
+const fakeUsage = "fake run --server URL --node NAME --token T --dir DIR [--script S] [--time-scale N] | fake report --server URL --node NAME --token T --instance ID [--generation G] [--ready] | fake sim --script S --for D [--dir DIR] [--time-scale N] [--json] | fake exit --dir DIR --workload NAME [--code N]"
 
-// runFake is the fake node. Slice 4 builds sim and exit; run and report come with sessions.
+// runFake is the fake node: run and report talk to a control plane; sim runs alone.
 func runFake(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
@@ -27,6 +27,10 @@ func runFake(args []string) int {
 		return fakeSim(args[1:])
 	case "exit":
 		return fakeExit(args[1:])
+	case "run":
+		return fakeRun(args[1:])
+	case "report":
+		return fakeReport(args[1:])
 	}
 	fmt.Fprintf(os.Stderr, "nextgen fake: no command %q\n", args[0])
 	return exitError

@@ -1,0 +1,210 @@
+package controllers
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/decider"
+	"github.com/oldsj/k8s-nextgen/internal/evidence"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+var instancesP = authz.Principal{Controller: admission.Instances}
+
+func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
+
+// reconcileInstance is controller:instances for one workload (plans/stage2.md, "Restarts,
+// backoff and failures in a row"):
+//   - a live workload with no instance gets one, on the placeable node with the smallest name;
+//   - a counted end of the current execution is one decision: a lost execution records its
+//     end and its restart together, with no backoff and no failure; any other end records the
+//     failures in a row and the backoff;
+//   - once wall time passes backoff_until, the restart is one decision: a new placement
+//     generation on the same node;
+//   - a retiring workload's instance is stopped once the node reports the stop or the
+//     execution is gone, or at once if none is running.
+func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error {
+	v, w, gone, err := c.read(ctx, wid)
+	if gone || err != nil {
+		if gone {
+			c.forget(wid)
+		}
+		return err
+	}
+	defer v.Close()
+	if w.State == store.Retired {
+		return nil // the outcomes controller forgets it once its delete's outcome converged
+	}
+	k := c.k
+	inst, has, err := view.InstanceOf(v, k, wid)
+	if err != nil {
+		return err
+	}
+	if has {
+		c.mu.Lock()
+		c.byInst[inst.ID] = wid
+		c.mu.Unlock()
+	}
+	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid}
+	if !has {
+		if w.State != store.Live {
+			return nil
+		}
+		nodes := c.o.Sessions.Placeable()
+		if len(nodes) == 0 {
+			return nil // queued again when a node opens a session
+		}
+		node := nodes[0]
+		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
+		d.Reason = fmt.Sprintf("%s: first placement on %s", name, node)
+		d.Rows = []admission.DecisionRow{
+			{Op: "insert", Kind: "instance", ID: instID, Name: name, Fields: map[string]json.RawMessage{
+				"generation": raw(1), "placement": raw(placeID.String()), "state": raw("placed"), "node": raw(node)}},
+			{Op: "insert", Kind: "placement", ID: placeID, Name: name + ".1", Fields: map[string]json.RawMessage{
+				"instance": raw(instID.String()), "node": raw(node), "generation": raw(1), "reason": raw("first")}},
+		}
+		return c.decide(ctx, instancesP, d)
+	}
+
+	state := view.Str(k.Instance, inst, "state")
+	gen := view.Int(k.Instance, inst, "generation")
+	node := view.Str(k.Instance, inst, "node")
+	failures := view.Int(k.Instance, inst, "failures")
+	update := func(fields map[string]json.RawMessage) admission.DecisionRow {
+		return admission.DecisionRow{Op: "update", Kind: "instance", ID: inst.ID, Prev: inst.Rev, Fields: fields}
+	}
+	restart := func(reason string, backoffMs int64) []admission.DecisionRow {
+		placeID := ident.New()
+		return []admission.DecisionRow{
+			update(map[string]json.RawMessage{"generation": raw(gen + 1), "placement": raw(placeID.String()), "state": raw("placed")}),
+			{Op: "insert", Kind: "placement", ID: placeID, Name: fmt.Sprintf("%s.%d", inst.Name, gen+1), Fields: map[string]json.RawMessage{
+				"instance": raw(inst.ID.String()), "node": raw(node), "generation": raw(gen + 1), "reason": raw(reason), "backoff_ms": raw(backoffMs)}},
+		}
+	}
+
+	if w.State == store.Retiring {
+		switch state {
+		case "backoff":
+			d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and no execution runs", inst.Name)
+		case "placed":
+			end, ok := c.o.Evidence.Ended(inst.ID, gen)
+			if !ok {
+				return nil // the node is told to stop it; wait for its report
+			}
+			d.Reason = fmt.Sprintf("%s: stopped; execution %d %s on %s", inst.Name, gen, describe(end), node)
+		default:
+			return nil
+		}
+		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("stopped")})}
+		return c.decide(ctx, instancesP, d)
+	}
+
+	switch state {
+	case "placed":
+		end, ok := c.o.Evidence.Ended(inst.ID, gen)
+		if !ok {
+			return nil
+		}
+		if end.Lost {
+			d.Reason = fmt.Sprintf("%s: execution %d lost: missing from node %s's inventory in session %s; restart at once as generation %d",
+				inst.Name, gen, node, end.Session, gen+1)
+			d.Rows = restart("lost", 0)
+			d.Rows[0].Fields["last_end"] = raw(lastEnd(end))
+			return c.decide(ctx, instancesP, d)
+		}
+		failures++
+		backoff := c.o.Timing.BackoffBase
+		for i := int64(1); i < failures && backoff < c.o.Timing.BackoffCap; i++ {
+			backoff *= 2
+		}
+		backoff = min(backoff, c.o.Timing.BackoffCap)
+		until := time.Now().Add(backoff)
+		d.Reason = fmt.Sprintf("%s: execution %d ended (%s); failures %d, backoff %s", inst.Name, gen, describe(end), failures, secs(backoff))
+		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("backoff"), "failures": raw(failures),
+			"backoff_ms": raw(backoff.Milliseconds()), "backoff_until": raw(until.UnixMilli()), "last_end": raw(lastEnd(end))})}
+		if err := c.decide(ctx, instancesP, d); err != nil {
+			return err
+		}
+		c.instances.AddAfter(wid, backoff)
+		return nil
+	case "backoff":
+		until := time.UnixMilli(view.Int(k.Instance, inst, "backoff_until"))
+		if wait := time.Until(until); wait > 0 {
+			c.instances.AddAfter(wid, wait)
+			return nil
+		}
+		b := view.Int(k.Instance, inst, "backoff_ms")
+		d.Reason = fmt.Sprintf("%s: restart after backoff %s (failures %d) as generation %d on %s", inst.Name,
+			secs(time.Duration(b)*time.Millisecond), failures, gen+1, node)
+		d.Rows = restart("failure", b)
+		return c.decide(ctx, instancesP, d)
+	}
+	return nil
+}
+
+// decide sends one decision through decider.Do and logs it.
+func (c *Controllers) decide(ctx context.Context, p authz.Principal, d admission.Decision) error {
+	res, err := decider.Do(ctx, c.o.Admit, p, d)
+	if err != nil {
+		c.o.Logf("%s: decision refused, read again later: %v (%s)", p.Controller, err, d.Reason)
+		return err
+	}
+	c.o.Logf("%s: %s at %s", p.Controller, d.Reason, res.Index)
+	return nil
+}
+
+// describe is an execution's end in words: "exit 1 after ready 0.4 s".
+func describe(e evidence.End) string {
+	x := e.Exec
+	switch {
+	case e.Lost:
+		return "lost"
+	case x.PullError != "":
+		return "image pull failed: " + x.PullError
+	case x.Exit != nil && x.Exit.OOMKilled:
+		return fmt.Sprintf("out of memory after %s", secs(time.Duration(x.Exit.RanMs)*time.Millisecond))
+	case x.Exit != nil && x.EverReady:
+		return fmt.Sprintf("exit %d after ready %s", x.Exit.Code, secs(time.Duration(x.MaxReadyForMs)*time.Millisecond))
+	case x.Exit != nil:
+		return fmt.Sprintf("exit %d after %s, never ready", x.Exit.Code, secs(time.Duration(x.Exit.RanMs)*time.Millisecond))
+	case x.State == "stopped":
+		return "stopped"
+	}
+	return x.State
+}
+
+func lastEnd(e evidence.End) map[string]string {
+	x := e.Exec
+	m := map[string]string{"reason": "stopped"}
+	switch {
+	case e.Lost:
+		m["reason"] = "lost"
+	case x.PullError != "":
+		m["reason"], m["error"] = "pull", x.PullError
+	case x.Exit != nil && x.Exit.OOMKilled:
+		m["reason"] = "oom"
+	case x.Exit != nil:
+		m["reason"] = "exit"
+	}
+	if x.Exit != nil {
+		m["code"] = strconv.Itoa(x.Exit.Code)
+		m["ran_ms"] = strconv.FormatInt(x.Exit.RanMs, 10)
+		m["oom"] = strconv.FormatBool(x.Exit.OOMKilled)
+	}
+	m["ever_ready"] = strconv.FormatBool(x.EverReady)
+	m["max_ready_for_ms"] = strconv.FormatInt(x.MaxReadyForMs, 10)
+	m["node"] = e.Node
+	m["session"] = e.Session.String()
+	return m
+}
+
+func secs(d time.Duration) string {
+	return strconv.FormatFloat(d.Seconds(), 'f', -1, 64) + " s"
+}

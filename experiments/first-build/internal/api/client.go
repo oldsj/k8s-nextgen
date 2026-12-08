@@ -16,6 +16,8 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/session"
+	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
 // Client calls the API with one bearer token.
@@ -267,4 +269,18 @@ func (c *Client) CheckOutcomes(ctx context.Context) (CheckReply, error) {
 func (c *Client) TestCrash(ctx context.Context, point string, n int) error {
 	var r CrashRequest
 	return c.post(ctx, "/v1/test/crash", CrashRequest{point, n}, &r)
+}
+
+// Node gives a node's session info.
+func (c *Client) Node(ctx context.Context, name string) (session.Info, error) {
+	var o session.Info
+	err := c.get(ctx, "/v1/node", url.Values{"name": {name}}, &o)
+	return o, err
+}
+
+// View gives a workload's view.
+func (c *Client) View(ctx context.Context, tenant, kind, name string) (view.Workload, error) {
+	var o view.Workload
+	err := c.get(ctx, "/v1/view", url.Values{"tenant": {tenant}, "kind": {kind}, "name": {name}}, &o)
+	return o, err
 }

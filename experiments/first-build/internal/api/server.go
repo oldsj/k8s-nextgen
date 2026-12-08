@@ -16,11 +16,15 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
 // CrashPoints are the crash points this package declares.
@@ -36,6 +40,12 @@ type Server struct {
 	Tokens    *authz.Tokens
 	Authz     authz.Authorizer
 	Budget    store.Budget
+	// Stage 2: the session registry, the evidence and the timing the server runs with. Nodes
+	// nil serves no node routes. Figures adds figures to status.
+	Nodes    *session.Registry
+	Evidence *evidence.Store
+	Timing   timing.Settings
+	Figures  func() []store.Figure
 }
 
 func (s *Server) Handler() http.Handler {
@@ -52,6 +62,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apply", s.auth(authz.Apply, s.apply))
 	mux.HandleFunc("POST /v1/approve", s.auth(authz.Approve, s.approve))
 	mux.HandleFunc("GET /v1/check/outcomes", s.auth(authz.Read, s.checkOutcomes))
+	if s.Nodes != nil {
+		mux.HandleFunc("GET "+nodeproto.Path, s.connect)
+		mux.HandleFunc("GET /v1/node", s.auth(authz.Read, s.node))
+		mux.HandleFunc("GET /v1/view", s.auth(authz.Read, s.view))
+	}
 	if s.TestHooks {
 		mux.HandleFunc("POST /v1/test/crash", s.auth(authz.Admin, s.testCrash))
 	}
@@ -493,6 +508,9 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request, _ authz.Principa
 	figs := st.Figures
 	if s.Admit != nil {
 		figs = append(figs, s.Admit.Figures()...)
+	}
+	if s.Figures != nil {
+		figs = append(figs, s.Figures()...)
 	}
 	out := make([]Figure, 0, len(figs))
 	for _, f := range figs {

@@ -17,12 +17,17 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/api"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/cli"
+	"github.com/oldsj/k8s-nextgen/internal/controllers"
 	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
+	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
+	"github.com/oldsj/k8s-nextgen/internal/runclock"
+	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
-const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--db-check full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true]"
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--db-check full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
 
 func runServer(args []string) int {
 	if err := server(args); err != nil {
@@ -48,6 +53,8 @@ func server(args []string) error {
 	ckRestart := fs.Int64("checkpoint-restart", def.RestartBytes, "log bytes past which the apply loop copies the rest, so the log restarts; 0 turns it off")
 	ckCap := fs.Int64("checkpoint-cap", def.CapBytes, "log or uncopied bytes past which the apply loop waits and copies; 0 turns it off")
 	ckSync := fs.Bool("checkpoint-sync", def.SyncDB, "sync the database file after each background step")
+	scale := fs.Int("time-scale", 1, "divide the stage 2 timings by N (the script runs at 10)")
+	progress := fs.Duration("progress-deadline", 0, "an outcome not converged by then fails (default 10 min, scaled)")
 	if _, err := cli.Parse(fs, args); err != nil {
 		return err
 	}
@@ -111,11 +118,52 @@ func server(args []string) error {
 		fmt.Printf("seed found at index %s: generation %d, %d schema objects\n", seeded.Index, st.Generation, st.SchemaObjects)
 	}
 
+	// Stage 2: the running clock, evidence, sessions and controllers.
+	t := timing.Real().Scaled(*scale)
+	if *progress > 0 {
+		t.ProgressDeadline = *progress
+	}
+	clock := runclock.StartWith(t.PauseTick, t.PauseThreshold)
+	defer clock.Stop()
+	logf := func(format string, args ...any) {
+		fmt.Printf("%s %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
+	}
+	ev := evidence.New(t, clock)
+	var ctrls *controllers.Controllers
+	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.DefaultBudget, Logf: logf,
+		OnPlaceable: func() {
+			if ctrls != nil {
+				ctrls.Poke()
+			}
+		}})
+	if err := reg.Start(ctx); err != nil {
+		return err
+	}
+	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.DefaultBudget, Logf: logf})
+	ev.OnChange = ctrls.EvidenceChanged
+	if err := ctrls.Start(ctx); err != nil {
+		return err
+	}
+	stage2 := func() []store.Figure {
+		count, total := clock.Paused()
+		var last int64
+		if ps := clock.Pauses(); len(ps) > 0 {
+			last = ps[len(ps)-1].Length.Milliseconds()
+		}
+		figs := []store.Figure{{Name: "sessions_open", Value: reg.Open()}, {Name: "pauses", Value: count},
+			{Name: "last_pause_ms", Value: last}, {Name: "running_lag_ms", Value: total.Milliseconds()}}
+		for _, f := range t.Fields() {
+			figs = append(figs, store.Figure{Name: f.Name, Value: f.Value})
+		}
+		return figs
+	}
+
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget}).Handler()}
+	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget,
+		Nodes: reg, Evidence: ev, Timing: t, Figures: stage2}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"

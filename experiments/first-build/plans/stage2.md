@@ -1323,3 +1323,86 @@ It goes on to show each other refusal once (D0103, D0105, D0106, D0104 twice, D0
 ```
 
 On the laptop, outside the scripts, a plan of an image change printed `image (field 1): "...:1.37" -> "...:1.36"    replace: a new placement generation`. The outcome of the earlier changeset then read `state superseded`, with `superseded_by` the new changeset. The laptop run of `stage1.sh` stays owed.
+
+### Slice 5: what was built
+
+**What changed.**
+- **`internal/evidence`.** `Store` keeps, per instance, the last counted report at its current generation and the first counted end. `count.go` applies the seven counting rules in order; the registry applies rules 1 and 2 before it calls `Accept`. `Health` reads `unknown` once the echoed tick is older than `Fresh`, measured on the monotonic clock. `Ended`, `Late` (the last 16) and `Flips` complete it. `OnChange` names each instance whose evidence changed.
+- **`internal/session`.** The registry:
+  - opens sessions in the plan's order: token, Hello within 5 s, node name (S0103), schema (S0105), ready (S0104), then the per-node mutex and the recorded incarnation;
+  - writes `node_session` as `controller:sessions` at a first join and at a takeover, adding the old incarnation to `replaced` (the last 8);
+  - refuses S0101 while the recorded incarnation's session is live, with retry after the time left, and S0102 with `stop_all` for a replaced incarnation;
+  - numbers sessions `(generation, term, N)`, with the generation and term read once at start and N counted in memory;
+  - runs each connection: a reader that counts reports and acks them, and a writer that pings every keepalive and sends the assignment set when it changes.
+- **The long-pause rule.**
+  - A session's deadline is the later of last heard plus `Expiry` and the last resume plus `Grace`, both on the running clock. Every recorded node starts awaiting with the start plus `Grace`.
+  - Nothing is written at expiry. Expiry only lets another incarnation take over.
+  - A report's age is the monotonic time since the tick it echoes was sent. The last 64 ticks are kept per session; an unknown echo is stale.
+- **`internal/controllers`.**
+  - `controller:instances`: first placement, ends, restarts and the stop of a retiring workload's instance.
+  - `controller:outcomes`: convergence.
+  - `controller:retirement`: the tombstone.
+  - Each runs a deduplicated work queue of workload identities with four workers. The store's changes, evidence changes, session openings and closings, and a resync every keepalive queue workloads.
+- **`internal/decider`.** One function, `Do`, which sends a decision until admission answers it (below).
+- **`internal/view`.** Reads shared by the session registry, the controllers and the API: the kinds, field values by name, every tenant and workload, a workload's instance and current outcome, a node's recorded session, a node's assignment set, and the workload view.
+- **`api`.**
+  - `GET /v1/node/connect`, the upgrade route. It checks the token itself: a principal with no node gets 401. It has no body limit or timeout wrapper.
+  - `GET /v1/node?name=`.
+  - `GET /v1/view?tenant=&kind=workload&name=`.
+  - `status` adds `sessions_open`, `pauses`, `last_pause_ms`, `running_lag_ms` and every timing value.
+- **`cli`.** `node NAME [--field F]` and `view workload NAME --tenant T [--field F]`.
+- **`server`.** `--time-scale N` and `--progress-deadline D`. It starts the running clock, evidence, the registry and the controllers after the seed. It logs sessions and decisions to stdout, one timestamped line each.
+- **`fake run` and `fake report`,** in `cmd/nextgen/fake_run.go`.
+
+**Departures.**
+- **Parts of slice 6, built minimally,** because steps 4, 5 and 6 read them. Slice 6 replaces or extends each.
+  - The view: no diagnosis lines, and `diagnosis.code` and `diagnosis.line` print empty.
+  - Outcomes converge, but none fails at the progress deadline yet.
+  - Ends, failures in a row, backoff and restarts follow "Restarts, backoff and failures in a row", without the reset rule.
+  - Retirement.
+- **A connection the agent closes counts as heard at its close.** A connection the control plane closes for silence does not. Without this, a `kill -9` of an agent that last reported up to one keepalive earlier expires its session 2.5 to 3 s later at scale 10, and step 6's window of 3 to 4.5 s fails at its low end. The cost: a closed connection extends the session by at most one keepalive.
+- **What "missing from a full inventory" means.** An instance placed on the node and absent from a report is gone only if the agent had applied an assignment set carrying that generation (the report's `assign_version`). The exception is the Hello of a first join or a takeover, where the new incarnation cannot hold the old one's executions, so every placed instance it lacks is gone. What an incarnation has acknowledged is kept in memory across its sessions, not across a restart.
+- **A Hello's inventory counts as a fresh report,** aged from the moment the Hello arrived. Tick 0 is the Welcome.
+- **The S0101 text for a node with no session since the start** reads `node fake-d has a live session from before the control plane started from another agent ...`. It keeps the prefix step 6 checks.
+- **A placement runs a revision when its copied facts equal the revision's.** Slice 6 may want `derive` here instead.
+- **`Away` was not built.** Health reads unknown by age alone, and nothing read it.
+- **`fake run`** logs an Ack's refusals as `report N: CODE message`, not `refused ...`, which the script reserves for session refusals. After a refusal with a retry time it waits that time plus 20 ms; otherwise it waits full jitter.
+- **`fake report`** uses a fresh incarnation each run, with the agent string `fake/stage2 report`. Its first run under a node name is that node's first join; a second run within the expiry is refused S0101. It sends one report echoing tick 0 and waits for its Ack.
+- **`GET /v1/node` for an unknown node** answers 404 with no code.
+
+**Slice 4's list, decided.**
+- **Stopped executions.** The node keeps a stopped execution until the next `Assign`, as built. For a retiring workload, a counted `stopped` report, or the execution's absence after an acknowledged set, is the end, and the instance becomes `stopped`.
+- **A new generation in `Assign`** starts a new execution at once, as built. Evidence is keyed by instance and generation, so the old generation's reports become late (E0103).
+- **What counts as a change:** as built. `fake run` also sends a full report on every Ping, whether or not it changed.
+- **Wiring `fake run`:** as slice 4 advised. The agent string is `fake/stage2`.
+
+**Q0101 and a controller that stays refused.** `decider.Do` handles every decision, the session registry's included.
+- **Q0101:** nothing was proposed. It waits the `RetryAfter` named, at least 10 ms, and sends the same decision with the same request ID. It never drops the decision.
+- **An unknown result** (the commit deadline, a lost turn): it sends the same decision with the same request ID after 100 ms, doubling to 10 s. If the first commit landed, admission replays it.
+- **A rejection** (D0101 and the rest): `Do` returns it. The work queue retries the workload after 100 ms, doubling to 10 s per workload. That run reads again and decides again, with a new request ID.
+- **A controller refused Q0101 again and again** keeps one decision per worker waiting. Each resends no faster than `RetryAfter`, and its other workloads wait in the queue, deduplicated, so nothing is lost and nothing spins. There is no breaker and no diagnosis, as "Not handled" says.
+- **A `node_session` write** that stays unanswered for 10 s refuses the agent with S0104, and the agent retries.
+
+**`internal/diag`** is not written. Nothing in this slice renders a diagnosis. It fits better alongside the diagnoses controller in slice 6.
+
+**What this means for the ADRs.** Nothing new. The closed-connection rule is a detail of how "last heard" is measured.
+
+**Dependencies.** None added.
+
+**Evidence.** `go vet ./...` and `gofmt` are clean. These results are in the pod, from `/work/stage2-s5`:
+- **`STEPS="4 5 6" scripts/stage2.sh`.** PASS on all 5 runs, step 4(b) included; the last used the final binary. One run printed:
+
+```
+refused E0102 instance 01a25763-0fc6-79f3-a7be-330ae54f11a8 is not placed on node fake-b
+(a) fake-b's report was refused; the only decision since is fake-b's first join
+(b) while fake-a is away: w4b progressing, unknown, nothing written
+after the restart: generation 1's exit recorded, generation 2 placed after 500 ms, converged in session 1.2.3 (fake-a died in 1.2.1)
+C2 refused with S0101, then welcomed; z5 restarted on C2 at generation 2 as lost
+after the restart: C1 refused S0102, stopped 1 instance, exited 3; C2 back in session 1.3.1, z5 still at generation 2
+overlap: C2's generation 2 started 2.4 s before C1 stopped (C1 was stopped by SIGSTOP all that time)
+D2 took over 3.1 s after D1 died, with one node_session decision; d6 at generation 2 as lost, no backoff
+```
+
+- **`scripts/stage1.sh`.** PASS three times, the last with the final binary. A run takes about 31 s.
+
+The laptop run of `stage1.sh` stays owed.

@@ -1,0 +1,360 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"slices"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/decider"
+	"github.com/oldsj/k8s-nextgen/internal/evidence"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+// Serve runs one node connection: the upgrade, the Hello, the session's opening, then the
+// loop. p is the token's principal, which names the node. It returns when the connection ends.
+func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Principal) {
+	nc, err := nodeproto.Accept(w, req)
+	if err != nil {
+		return
+	}
+	defer nc.Close()
+	nc.SetReadDeadline(time.Now().Add(helloWithin))
+	m, err := nc.Recv()
+	if err != nil || m.Hello == nil {
+		return
+	}
+	heardAt := time.Now()
+	h := m.Hello
+	refuse := func(n *node, code string, retry time.Duration, stopAll bool, format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		if n != nil {
+			r.mu.Lock()
+			n.refusals++
+			r.mu.Unlock()
+		}
+		r.logf("node %s: refused %s %s", h.Node, code, msg)
+		nc.Send(nodeproto.Msg{Refused: &nodeproto.Refused{Code: code, Message: msg, RetryAfterMs: retry.Milliseconds(), StopAll: stopAll}})
+	}
+	if h.Node != p.Node {
+		refuse(nil, "S0103", 0, false, "the token is for node %s; the agent says it is node %s", p.Node, h.Node)
+		return
+	}
+	if h.Schema != nodeproto.SchemaHash() {
+		refuse(nil, "S0105", 0, false, "the agent speaks protocol schema %s, the control plane %s", h.Schema, nodeproto.SchemaHash())
+		return
+	}
+	r.mu.Lock()
+	started := r.started
+	var n *node
+	if started {
+		n = r.nodeLocked(h.Node)
+	}
+	r.mu.Unlock()
+	if !started {
+		refuse(nil, "S0104", 200*time.Millisecond, false, "the control plane is starting; retry in 0.2 s")
+		return
+	}
+
+	c, lossAll, ok := r.open(n, nc, h, refuse)
+	if !ok {
+		return
+	}
+	r.logf("node %s: session %s opened for incarnation %s", n.name, c.sess, h.Incarnation)
+	if err := nc.Send(nodeproto.Msg{Welcome: &nodeproto.Welcome{Session: c.sess,
+		PingMs: r.o.Timing.Ping.Milliseconds(), SilenceMs: r.o.Timing.Silence.Milliseconds(),
+		ReconnectMs: r.o.Timing.ReconnectBase.Milliseconds(), ReconnectCapMs: r.o.Timing.ReconnectCap.Milliseconds()}}); err != nil {
+		r.close(n, c, false)
+		return
+	}
+	// The Hello's inventory is the session's first report.
+	r.count(n, c, evidence.Input{Node: n.name, Session: c.sess, TickAt: heardAt, TickKnown: true,
+		Executions: h.Inventory, LossAll: lossAll}, c.version)
+	r.placeableChanged()
+	go r.writer(n, c)
+	r.reader(n, c)
+}
+
+type refuseFunc func(n *node, code string, retry time.Duration, stopAll bool, format string, args ...any)
+
+// open decides the session under the node's mutex: the recorded incarnation, then the write
+// if any, then the new current session. lossAll is true when the Hello's inventory is the
+// whole truth about the node: a first join or a takeover, where the new incarnation cannot
+// hold the old one's executions.
+func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse refuseFunc) (*conn, bool, bool) {
+	n.open.Lock()
+	defer n.open.Unlock()
+	ctx := r.ctx
+	v, err := r.o.Store.Read(ctx, r.o.Budget)
+	if err != nil {
+		refuse(n, "S0104", 200*time.Millisecond, false, "the control plane cannot read its store: %v", err)
+		return nil, false, false
+	}
+	ns, recorded, err := view.ReadNodeSession(v, r.k, h.Node)
+	v.Close()
+	if err != nil {
+		refuse(n, "S0104", 200*time.Millisecond, false, "the control plane cannot read its store: %v", err)
+		return nil, false, false
+	}
+	raw := func(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
+	agent := h.Agent
+	if len(agent) > 128 {
+		agent = agent[:128]
+	}
+	lossAll := false
+	switch {
+	case !recorded:
+		d := admission.Decision{RequestID: ident.New(), Reason: fmt.Sprintf("node %s joined: first session, agent %s", h.Node, agent),
+			Rows: []admission.DecisionRow{{Op: "insert", Kind: "node_session", Name: h.Node, Fields: map[string]json.RawMessage{
+				"node": raw(h.Node), "incarnation": raw(h.Incarnation.String()), "agent": raw(agent)}}}}
+		if !r.decide(n, d, refuse) {
+			return nil, false, false
+		}
+		lossAll = true
+	case ns.Incarnation == h.Incarnation:
+		// The same agent again: no write. It replaces the open session, if any.
+	case slices.Contains(ns.Replaced, h.Incarnation.String()):
+		refuse(n, "S0102", 0, true, "this agent (incarnation %s) was replaced on node %s by incarnation %s at %s; stop every instance",
+			h.Incarnation, h.Node, ns.Incarnation, ns.Object.Index)
+		return nil, false, false
+	default:
+		r.mu.Lock()
+		now := r.o.Clock.Now()
+		dl := r.deadlineLocked(n)
+		live := ""
+		if n.cur != nil {
+			live = " " + n.cur.sess.String()
+		} else {
+			live = " from before the control plane started"
+		}
+		r.mu.Unlock()
+		if now < dl {
+			left := time.Duration(dl - now)
+			refuse(n, "S0101", left, false, "node %s has a live session%s from another agent (incarnation %s); a second agent waits until it expires, %s from now",
+				h.Node, live, ns.Incarnation, secs(left))
+			return nil, false, false
+		}
+		replaced := append(slices.Clone(ns.Replaced), ns.Incarnation.String())
+		if len(replaced) > replacedKept {
+			replaced = replaced[len(replaced)-replacedKept:]
+		}
+		d := admission.Decision{RequestID: ident.New(),
+			Reason: fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s expired", h.Node, h.Incarnation, agent, ns.Incarnation),
+			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
+				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "replaced": raw(replaced)}}}}
+		if !r.decide(n, d, refuse) {
+			return nil, false, false
+		}
+		lossAll = true
+	}
+
+	r.mu.Lock()
+	r.counter++
+	c := &conn{nc: nc, inc: h.Incarnation, kick: make(chan struct{}, 1), done: make(chan struct{}),
+		sess:   nodeproto.SessionNo{Gen: rev.Gen(r.gen), Term: r.term, N: r.counter},
+		sentAt: map[instGen]uint64{}, ticks: []tick{{0, time.Now()}}}
+	old := n.cur
+	n.cur = c
+	n.heard, n.heardSet = r.o.Clock.Now(), true
+	if n.inc != h.Incarnation {
+		n.inc, n.told = h.Incarnation, map[instGen]bool{}
+	}
+	r.mu.Unlock()
+	if old != nil {
+		old.nc.Close() // its reader ends and sees it is no longer current
+	}
+	return c, lossAll, true
+}
+
+// decide writes one node_session decision, waiting out Q0101 with the same request ID. A
+// rejection refuses the agent with S0104, to retry.
+func (r *Registry) decide(n *node, d admission.Decision, refuse refuseFunc) bool {
+	ctx, cancel := context.WithTimeout(r.ctx, 10*time.Second)
+	defer cancel()
+	res, err := decider.Do(ctx, r.o.Admit, authz.Principal{Controller: admission.Sessions}, d)
+	if err != nil {
+		refuse(n, "S0104", 200*time.Millisecond, false, "the control plane could not record the node's session: %v", err)
+		return false
+	}
+	r.logf("node %s: %s at %s", n.name, d.Reason, res.Index)
+	return true
+}
+
+// reader reads frames until the connection ends. Every frame read is a hearing, on the running
+// clock. A connection the agent closed was heard at its close; one silent for Silence is
+// closed, and its session stays current until it expires.
+func (r *Registry) reader(n *node, c *conn) {
+	for {
+		c.nc.SetReadDeadline(time.Now().Add(r.o.Timing.Silence))
+		m, err := c.nc.Recv()
+		r.mu.Lock()
+		current := n.cur == c
+		if current && (err == nil || !errors.Is(err, os.ErrDeadlineExceeded)) {
+			n.heard = r.o.Clock.Now()
+		}
+		r.mu.Unlock()
+		if err != nil || !current {
+			r.close(n, c, err != nil && errors.Is(err, os.ErrDeadlineExceeded))
+			return
+		}
+		if m.Report == nil {
+			continue
+		}
+		if !r.report(n, c, m.Report) {
+			r.close(n, c, false)
+			return
+		}
+	}
+}
+
+func (r *Registry) close(n *node, c *conn, silent bool) {
+	r.mu.Lock()
+	if c.closed {
+		r.mu.Unlock()
+		return
+	}
+	c.closed = true
+	close(c.done)
+	current := n.cur == c
+	r.mu.Unlock()
+	c.nc.Close()
+	if current {
+		why := "closed by the agent"
+		if silent {
+			why = "silent for " + secs(r.o.Timing.Silence)
+		}
+		r.logf("node %s: session %s connection %s; the session stays current until it expires", n.name, c.sess, why)
+		r.placeableChanged()
+	}
+}
+
+// report counts one report (rules 1 and 2 here, the rest in evidence) and acknowledges it.
+// It returns false to close the connection (E0101).
+func (r *Registry) report(n *node, c *conn, rep *nodeproto.Report) bool {
+	r.mu.Lock()
+	if n.cur != c || rep.Session != c.sess {
+		r.mu.Unlock()
+		r.logf("node %s: E0101 a report for session %s on the connection of %s", n.name, rep.Session, c.sess)
+		return false
+	}
+	if rep.Seq <= c.lastSeq {
+		r.mu.Unlock()
+		return c.nc.Send(nodeproto.Msg{Ack: &nodeproto.Ack{Session: c.sess, Seq: rep.Seq, Refused: []nodeproto.ItemRefused{}}}) == nil
+	}
+	c.lastSeq = rep.Seq
+	var at time.Time
+	known := false
+	for _, t := range c.ticks {
+		if t.n == rep.Echo {
+			at, known = t.at, true
+		}
+	}
+	r.mu.Unlock()
+	refused := r.count(n, c, evidence.Input{Node: n.name, Session: c.sess, Seq: rep.Seq, TickAt: at, TickKnown: known,
+		Executions: rep.Executions}, rep.AssignVersion)
+	return c.nc.Send(nodeproto.Msg{Ack: &nodeproto.Ack{Session: c.sess, Seq: rep.Seq, Refused: refused}}) == nil
+}
+
+// count passes one inventory to evidence, with the store's placements as of now.
+func (r *Registry) count(n *node, c *conn, in evidence.Input, assignVersion uint64) []nodeproto.ItemRefused {
+	v, err := r.o.Store.Read(r.ctx, r.o.Budget)
+	if err != nil {
+		return []nodeproto.ItemRefused{}
+	}
+	defer v.Close()
+	return r.o.Evidence.Accept(in, placements{Placements: view.Placements{V: v, K: r.k}, r: r, n: n, c: c, av: assignVersion})
+}
+
+// placements adds the session's side to the store's: whether the agent had applied an
+// assignment set carrying an instance's generation when it sent the report.
+type placements struct {
+	view.Placements
+	r  *Registry
+	n  *node
+	c  *conn
+	av uint64
+}
+
+func (p placements) Told(id ident.ID, gen int64) bool {
+	p.r.mu.Lock()
+	defer p.r.mu.Unlock()
+	k := instGen{id, gen}
+	if p.n.told[k] {
+		return true
+	}
+	if v, ok := p.c.sentAt[k]; ok && v <= p.av {
+		p.n.told[k] = true
+		return true
+	}
+	return false
+}
+
+// writer sends a Ping every keepalive and the assignment set whenever it changes.
+func (r *Registry) writer(n *node, c *conn) {
+	ping := time.NewTicker(r.o.Timing.Ping)
+	defer ping.Stop()
+	r.assign(n, c)
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-c.kick:
+			r.assign(n, c)
+		case <-ping.C:
+			r.mu.Lock()
+			last := c.ticks[len(c.ticks)-1].n
+			t := tick{last + 1, time.Now()}
+			c.ticks = append(c.ticks, t)
+			if len(c.ticks) > ticksKept {
+				c.ticks = c.ticks[len(c.ticks)-ticksKept:]
+			}
+			r.mu.Unlock()
+			if c.nc.Send(nodeproto.Msg{Ping: &nodeproto.Ping{Tick: t.n}}) != nil {
+				r.close(n, c, false)
+				return
+			}
+			r.assign(n, c)
+		}
+	}
+}
+
+// assign sends the node's assignment set if it differs from the last one sent.
+func (r *Registry) assign(n *node, c *conn) {
+	v, err := r.o.Store.Read(r.ctx, r.o.Budget)
+	if err != nil {
+		return
+	}
+	set, err := view.Assignments(v, r.k, n.name)
+	v.Close()
+	if err != nil {
+		return
+	}
+	b, _ := json.Marshal(set)
+	r.mu.Lock()
+	if string(b) == c.lastSet || c.closed {
+		r.mu.Unlock()
+		return
+	}
+	c.lastSet = string(b)
+	c.version++
+	for _, a := range set {
+		k := instGen{a.Instance, a.Generation}
+		if _, ok := c.sentAt[k]; !ok {
+			c.sentAt[k] = c.version
+		}
+	}
+	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set}
+	r.mu.Unlock()
+	if c.nc.Send(nodeproto.Msg{Assign: &msg}) != nil {
+		r.close(n, c, false)
+	}
+}

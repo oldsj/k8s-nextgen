@@ -25,6 +25,8 @@ var modes = map[string]mode{
 	"approve":    {"approve -f FILE --tenant T [--request-id ID]", cli.Approve},
 	"delete":     {"delete KIND NAME --tenant T [--request-id ID]", cli.Delete},
 	"server":     {serverUsage, runServer},
+	"view":       {"view workload NAME --tenant T [--field F]", cli.View},
+	"node":       {"node NAME [--field incarnation|session|refusals]", cli.Node},
 	"get":        {"get KIND NAME --tenant T [--field F] | get --id ID [--at 1.42]", cli.Get},
 	"list":       {"list KIND --tenant T", cli.List},
 	"history":    {"history --id ID", cli.History},

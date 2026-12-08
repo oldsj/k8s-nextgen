@@ -1,0 +1,206 @@
+// Package controllers holds the release's controllers: instances (placement, ends and
+// restarts), outcomes (convergence) and retirement (the tombstone). Each is an actor of its
+// own, runs a work queue of workload identities with four workers, decides from the store and
+// the evidence, and writes only through Admitter.Decide.
+//
+// Diagnoses and the progress deadline come in slice 6.
+package controllers
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/evidence"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/session"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/timing"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+type Options struct {
+	Timing   timing.Settings
+	Store    store.Store
+	Admit    *admission.Admitter
+	Evidence *evidence.Store
+	Sessions *session.Registry
+	Budget   store.Budget
+	Logf     func(format string, args ...any)
+}
+
+type Controllers struct {
+	o   Options
+	k   view.Kinds
+	ctx context.Context
+
+	instances, outcomes, retirement *queue
+
+	mu        sync.Mutex
+	workloads map[ident.ID]bool
+	byInst    map[ident.ID]ident.ID // instance -> workload
+}
+
+func New(o Options) *Controllers {
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	return &Controllers{o: o, instances: newQueue(), outcomes: newQueue(), retirement: newQueue(),
+		workloads: map[ident.ID]bool{}, byInst: map[ident.ID]ident.ID{}}
+}
+
+// Start reads every workload, starts the queues, and follows the store's changes. A resync
+// every keepalive queues every workload again, which covers backoffs and settle times.
+func (c *Controllers) Start(ctx context.Context) error {
+	c.ctx = ctx
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return err
+	}
+	c.k, err = view.LoadKinds(v)
+	v.Close()
+	if err != nil {
+		return err
+	}
+	if err := c.scan(ctx); err != nil {
+		return err
+	}
+	c.instances.run(ctx, c.reconcileInstance)
+	c.outcomes.run(ctx, c.reconcileOutcome)
+	c.retirement.run(ctx, c.reconcileRetirement)
+	go c.watch(ctx)
+	go func() {
+		t := time.NewTicker(max(c.o.Timing.Ping, 100*time.Millisecond))
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				c.Poke()
+			}
+		}
+	}()
+	c.Poke()
+	return nil
+}
+
+func (c *Controllers) scan(ctx context.Context) error {
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	ws, err := view.Workloads(v, c.k)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	for _, w := range ws {
+		c.workloads[w.ID] = true
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// Poke queues every workload with every controller.
+func (c *Controllers) Poke() {
+	c.mu.Lock()
+	ids := make([]ident.ID, 0, len(c.workloads))
+	for id := range c.workloads {
+		ids = append(ids, id)
+	}
+	c.mu.Unlock()
+	for _, id := range ids {
+		c.enqueue(id)
+	}
+}
+
+func (c *Controllers) enqueue(w ident.ID) {
+	c.instances.Add(w)
+	c.outcomes.Add(w)
+	c.retirement.Add(w)
+}
+
+// EvidenceChanged queues the workload of an instance whose evidence changed.
+func (c *Controllers) EvidenceChanged(inst ident.ID) {
+	c.mu.Lock()
+	w, ok := c.byInst[inst]
+	c.mu.Unlock()
+	if ok {
+		c.enqueue(w)
+	}
+}
+
+func (c *Controllers) forget(w ident.ID) {
+	c.mu.Lock()
+	delete(c.workloads, w)
+	for i, x := range c.byInst {
+		if x == w {
+			delete(c.byInst, i)
+		}
+	}
+	c.mu.Unlock()
+}
+
+// watch follows the store's changes: a workload's change queues it, and a change to a
+// decision about one queues the workload it is about. Each also tells the sessions to resend
+// their assignment sets if they changed.
+func (c *Controllers) watch(ctx context.Context) {
+	for ctx.Err() == nil {
+		from := c.o.Store.Status().Applied
+		ch, err := c.o.Store.Subscribe(ctx, from, store.Filter{})
+		if err != nil {
+			time.Sleep(time.Second)
+			continue
+		}
+		c.scan(ctx)
+		c.Poke()
+		for ch2 := range ch {
+			o := ch2.Object
+			switch o.Kind {
+			case c.k.Workload.Kind:
+				c.mu.Lock()
+				c.workloads[o.ID] = true
+				c.mu.Unlock()
+				c.enqueue(o.ID)
+			case c.k.Instance.Kind:
+				c.mu.Lock()
+				w, ok := c.byInst[o.ID]
+				c.mu.Unlock()
+				if !ok {
+					w = view.ID(c.k.Instance, o, "workload")
+				}
+				if !w.IsZero() {
+					c.mu.Lock()
+					c.byInst[o.ID] = w
+					c.mu.Unlock()
+					c.enqueue(w)
+				}
+			default:
+				continue
+			}
+			c.o.Sessions.Kick()
+		}
+	}
+}
+
+// read opens a view and the workload. gone is true once the workload is retired or unknown.
+func (c *Controllers) read(ctx context.Context, w ident.ID) (store.View, store.Object, bool, error) {
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return nil, store.Object{}, false, err
+	}
+	o, err := v.ObjectByID(w)
+	if errors.Is(err, store.ErrNotFound) {
+		v.Close()
+		return nil, store.Object{}, true, nil
+	}
+	if err != nil {
+		v.Close()
+		return nil, store.Object{}, false, err
+	}
+	return v, o, false, nil
+}

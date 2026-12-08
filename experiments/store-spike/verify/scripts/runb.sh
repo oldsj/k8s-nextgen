@@ -12,7 +12,6 @@ for i in 0 1 2; do
     setsid nohup /data/v/bin/storespike-c member --run $run --size 5k --db /data/v/run/$run/store.db --raft /data/v/run/$run/raft \
     --id $((i+1)) --peers $peers $* > /data/v/log/$run-m$((i+1)).log 2>&1 < /dev/null & echo started $i" &
 done
-wait
 if [ "$after" -gt 0 ]; then
   sleep "$after"
   lead=$(K exec store-0 -- grep "leader now" /data/v/log/$run-m1.log | tail -1 | sed -E 's/.*leader now ([0-9]+).*/\1/')
@@ -20,6 +19,7 @@ if [ "$after" -gt 0 ]; then
   K exec "store-$((lead-1))" -- pkill -9 -f "storespike-c member"
   echo "killed member $lead" > "results/c-$run-killed.txt"
 fi
+wait
 for i in 0 1 2; do
   until K exec store-$i -- test -f /data/results/$run-m$((i+1))-summary.json 2>/dev/null; do
     if ! K exec store-$i -- pgrep -f "run $run" >/dev/null 2>&1; then echo "member $((i+1)) exited without summary"; break; fi

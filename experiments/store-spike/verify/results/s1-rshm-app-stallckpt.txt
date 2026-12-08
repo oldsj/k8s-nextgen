@@ -1,0 +1,1 @@
+results/s1-rshm-app-m1-trace.csv: 467 stall episodes, 464 (99%) contain an apply-path checkpoint; 464 checkpoints, 464 inside a stall; checkpoints over 20 ms: 464

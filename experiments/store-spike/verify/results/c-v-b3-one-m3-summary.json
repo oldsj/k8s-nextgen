@@ -1,0 +1,142 @@
+{
+ "applied_index": 29952,
+ "big_msgs": 2,
+ "ckpt_full": 61,
+ "ckpt_max_gap_ms": 1999,
+ "ckpt_max_ms": 108,
+ "ckpt_mode": "bg",
+ "ckpt_partial": 5,
+ "ckpt_restarts": 0,
+ "digests": [
+  "k_instance_r1:150000:9bd1622ba9b9d24f",
+  "k_instance_r2:150000:abcd63a672f82f97",
+  "k_scale_r1:10000:c00d8ea670a88301"
+ ],
+ "driver": "modernc.org/sqlite",
+ "dropped_msgs": 0,
+ "entry_bytes": {
+  "decide": {
+   "bytes": 31872463,
+   "bytes_per_entry": 1064,
+   "bytes_per_row": 1064,
+   "entries": 29946
+  },
+  "end": {
+   "bytes": 57,
+   "bytes_per_entry": 57,
+   "entries": 1
+  },
+  "mig_one": {
+   "bytes": 143100114,
+   "bytes_per_entry": 143100114,
+   "bytes_per_row": 954,
+   "entries": 1
+  }
+ },
+ "entry_bytes_mig_one": 143100114,
+ "leader_changes": 0,
+ "member": 3,
+ "mig_build_ms": 743.621,
+ "mig_ok": true,
+ "mig_propose_to_leader_applied_ms": 8480.285,
+ "mig_total_ms": 9223.909,
+ "migrations": [
+  {
+   "op": "mig_one_rows",
+   "index": 10839,
+   "bytes": 143100114,
+   "rows_apply_ms": 2918.588,
+   "applied_at_s": 32.293752411,
+   "since_propose_ms": 6512.043243
+  }
+ ],
+ "phases": [
+  {
+   "applied": 10000,
+   "apply_span_s": 20.038078666,
+   "dup": 0,
+   "max_ms": 514.295515,
+   "offered": 10000,
+   "p50_ms": 97.29703858433498,
+   "p999_ms": 503.40077306382267,
+   "p99_ms": 389.1451707287784,
+   "phase": "pre",
+   "t0_span_s": 19.996
+  },
+  {
+   "applied": 4612,
+   "apply_span_s": 9.937173542,
+   "dup": 0,
+   "max_ms": 8289.762412,
+   "offered": 4612,
+   "p50_ms": 3794.2976589447367,
+   "p999_ms": 8289.762412,
+   "p99_ms": 8213.686006383294,
+   "phase": "mig",
+   "t0_span_s": 9.222
+  },
+  {
+   "applied": 1,
+   "apply_span_s": 0,
+   "dup": 0,
+   "max_ms": 8480.085781,
+   "offered": 0,
+   "p50_ms": 8480.085781,
+   "p999_ms": 8480.085781,
+   "p99_ms": 8480.085781,
+   "phase": "",
+   "t0_span_s": 0
+  },
+  {
+   "applied": 334,
+   "apply_span_s": 0.004309312,
+   "dup": 0,
+   "max_ms": 808.374333,
+   "offered": 334,
+   "p50_ms": 483.85310752001396,
+   "p999_ms": 808.374333,
+   "p99_ms": 808.374333,
+   "phase": "resub",
+   "t0_span_s": 0.666
+  },
+  {
+   "applied": 15000,
+   "apply_span_s": 29.919410076,
+   "dup": 0,
+   "max_ms": 207.452474,
+   "offered": 15000,
+   "p50_ms": 84.70292728858348,
+   "p999_ms": 194.58333096980732,
+   "p99_ms": 172.78442935165302,
+   "phase": "post",
+   "t0_span_s": 29.998
+  }
+ ],
+ "propose_errors": 0,
+ "raftlog_fsync": {
+  "max_ms": 444.707,
+  "n": 3162,
+  "p50_ms": 18.436785114970633,
+  "p90_ms": 26.332269157826914,
+  "p999_ms": 227.9853851174435,
+  "p99_ms": 44.946194124768404
+ },
+ "resub_all_ms": 668.339,
+ "resub_rows": 150000,
+ "run": "v-b3-one",
+ "subs": {
+  "delivered": 150000,
+  "dropped": 0,
+  "events_by_kind_rev_op": {
+   "instance/r2/mig_one": 150000
+  },
+  "lag_max_ms": 8626.256008999999,
+  "lag_p50_ms": 8626.256008999999,
+  "lag_p99_ms": 8626.256008999999,
+  "subscribers": 5000
+ },
+ "sync": "NORMAL",
+ "term": 2,
+ "was_leader": true,
+ "why": "end"
+}

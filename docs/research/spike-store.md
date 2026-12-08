@@ -807,7 +807,39 @@ The files are in `experiments/store-spike/verify/`. To build the instrumented me
 - For checkpoint attribution, run `scripts/stallckpt.py`.
 - For write amplification, run `python3 scripts/walamp.py SEED.db WORKDIR`.
 - For sync latency, run `syncbench`.
+- The decomposition output of every run cited in this section, the write-amplification counts, and the summaries of the B3 and B8 reruns are in `verify/results/`. Trace CSVs are not kept, because of their size: each run is about 50 MB.
 
 ### Reruns of B3 and B8
 
-Scheduled for the 07:00 store slice with the committed (uninstrumented) binary; results to follow here.
+These reruns ran in the 07:00 store slice, with the lock held, three members, and the author's 5k seed. The binary was built from the committed code (`git archive HEAD`), without the investigation's instrumentation. Each case ran once. The script is `verify/scripts/runb.sh`, run through `hold2.sh`.
+
+- B3 used decisions on `scale` at 500 a second and 5,000 subscribers.
+- B8 ran at 2,000 decisions a second with the generator on member 1, and SIGKILLed the leader 60 s after start.
+
+| Case | Measure | Author | Rerun | Held? |
+|---|---|---|---|---|
+| B3, `mig_chunk` behind one switch | Migration total (build to switch applied on the leader) | 8.1 s | 8.45 s | yes |
+| | Decision p99 / max during migration (leader) | 534 / 801 ms | 691 / 799 ms | yes, still under 1 s |
+| | Decisions applied in the migration window | 98.9% | 97.0% | yes |
+| | Apply per chunk | 15 ms | about 17 ms (max 41) | yes |
+| | Elections; digests on three members; subscriber events | none; equal; 150,000, none dropped | none; equal; 150,000, none dropped | yes |
+| B3, `mig_one` (one entry) | Migration total | 7.6 s | 9.2 s | yes, slower |
+| | Decision p99 during migration (leader) | 6,862 ms | 8,214 ms | yes, slower |
+| | Decisions applied in the migration window | 26.8% | 24.6% | yes |
+| | Apply time of the 143 MB entry on each member | 2.7 to 2.8 s | 2.8 to 3.1 s | yes |
+| | Elections; digests | none; equal | none (two messages over 1 MiB, as before); equal | yes |
+| B8, leader kill at 2,000/s | Longest gap in applied entries (`max_apply_stall_ms`) | 1.62 s | 1.76 s | yes |
+| | Requests issued / applied once / duplicated / lost | 239,998 / 239,998 / 0 / 0 | 239,998 / 239,998 / 0 / 0 | yes |
+| | Re-proposals | 3,304 | 3,706 | yes |
+| | Decision p99 / max over the run | 2.41 / 2.80 s | 2.45 / 2.83 s | yes |
+| | Subscriber events on member 1; digests on survivors | 239,998, none dropped; equal | 239,998, none dropped; equal | yes |
+
+All the author's B3 and B8 conclusions held.
+
+- The chunked migration keeps decisions under a second.
+- The one-entry migration freezes every member's apply loop for about 3 s and pushes p99 to 7 to 8 s.
+- The leader kill loses and duplicates nothing.
+
+One difference is worth noting. In the 30 s after the chunked migration, the leader's p99 was 748 ms, against 142 ms for the author. That window includes the resubscribe storm and the checkpoints of the 143 MB just written. It is the same checkpoint effect as in B1.
+
+The first two B8 attempts did not kill the leader because of bugs in the rerun script, now fixed in `runb.sh`. The first could not reach the status endpoint. The second killed the leader only after the run had ended. Both are kept, as complete runs without a kill, under `experiments/.verify/store/results/b8-first` and `b8-second`, which is not in the repository. Their outputs were not used in the table.

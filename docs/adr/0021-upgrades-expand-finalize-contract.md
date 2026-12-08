@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # The system upgrades itself by expanding first, finalizing, then contracting

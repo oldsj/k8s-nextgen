@@ -161,6 +161,10 @@ The kind of workload that is a long-lived virtual machine with its own disks and
 The kind of workload that is a WebAssembly module, isolated from its node.
 _Avoid_: Component, function
 
+**Gateway class**:
+The fixed set of abilities a gateway has (Built-in, Cloud L4, Managed L7 or Tunnel), implemented by a provider fully or not at all.
+_Avoid_: Ingress class, ingress controller
+
 **Route**:
 A declared way to reach a workload from outside the cluster, stating who may use it (public, signed-in or members) and where it is reachable from (internet or private).
 _Avoid_: Ingress, service, load balancer, endpoint

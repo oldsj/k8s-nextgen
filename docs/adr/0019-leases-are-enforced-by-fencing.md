@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Leases are enforced by fencing at the volume, not by self-stop timers

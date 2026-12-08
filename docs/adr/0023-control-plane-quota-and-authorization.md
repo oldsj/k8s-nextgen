@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Control-plane resources are quota, and every request is authorized against the tenant tree

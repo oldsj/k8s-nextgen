@@ -411,7 +411,14 @@ A layer 4 and layer 7 gateway is part of the network layer. Other core features 
   - **Who:** `public` (anyone), `signed-in` (any user who signs in through the gateway), or `members` (signed-in users with a role on the route's tenant).
   - **Where:** `internet`, or `private`: only on networks the gateway listens on privately, such as a LAN, a cloud's private network or a VPN.
   - The default is `members` and `private`. Being a node on the mesh grants nothing here: joining the mesh as a node and reaching a route are separate grants.
-- **The public address comes from a provider.** A cloud load balancer, an announced address, or an outbound tunnel for a cluster behind NAT.
+- **Gateways have classes.** A cluster can run several gateways, such as one on private networks and one on the internet. Each gateway has a class with fixed abilities, implemented by a provider fully or not at all, as volumes and isolation do. A route names a gateway or gets its tenant's default, and the plan states what the chosen class cannot do. See [ADR 0031](adr/0031-gateway-classes.md).
+
+| Class | Example providers | What it cannot do |
+|---|---|---|
+| **Built-in** (default) | The Go proxy on nodes | Nothing: L7, sign-in, raw TCP and UDP, holding connections while a workload wakes |
+| **Cloud L4** | A cloud TCP load balancer or an announced address in front of built-in gateway nodes | Nothing; it forwards to the built-in class |
+| **Managed L7** | A cloud application load balancer, or a CDN in front | Whatever the provider lacks, such as holding a connection during a wake |
+| **Tunnel** | An outbound tunnel for a cluster behind NAT | Whatever the provider lacks, such as raw UDP |
 - **Certificates are handled.** Public certificates come from a certificate provider (ACME by default). Internal certificates come from the cluster's own authority, and they and every encrypted channel in the system use one algorithm baseline, P-384 with ML-KEM-1024 ([ADR 0018](adr/0018-p384-and-ml-kem-1024-crypto-baseline.md)).
 - **One proxy implementation.** The gateway and the per-tenant L7 proxy are the same Go proxy in the node agent's binary, built on existing libraries (Caddy embedded as a library brings ACME and HTTP/3) rather than a new HTTP stack. The API is routes and declared dependencies, so the data plane can change, for example to Envoy at the edge, without the API changing.
 
@@ -577,7 +584,7 @@ A feature that passes none of these runs on the platform as an ordinary workload
 | Tier | Contents |
 |---|---|
 | **Core** | State store, API, scheduler, autoscaling, node operating system, network (addressing, mesh, identity, policy), gateway, service discovery and DNS, internal certificate authority, secrets, rollouts, delivery from Git, tenancy and quota, access control and approval, policy, volumes, artifact registry, telemetry collection, a recent queryable telemetry window, objectives |
-| **Provider interface, one default shipped** | Machine providers (clouds, bare metal), volume providers, object storage, external secret stores, public certificate issuers, external DNS, identity providers, long-term telemetry storage |
+| **Provider interface, one default shipped** | Machine providers (clouds, bare metal), gateway providers, volume providers, object storage, external secret stores, public certificate issuers, external DNS, identity providers, long-term telemetry storage |
 | **Runs on top** | Workflow engines, databases, queues, dashboards and paging, CI, developer portals, ML platforms |
 
 Kubernetes' own history is the caution. Cloud providers and volume plugins started in the core and were moved out behind interfaces, because every built-in implementation is maintained forever. That is why the middle tier exists.

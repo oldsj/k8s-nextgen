@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # A tenant can run a nested control plane, joined by peering

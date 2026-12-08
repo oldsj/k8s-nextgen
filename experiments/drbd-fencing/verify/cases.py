@@ -2,7 +2,7 @@
 """cases.py NAME [REPEATS]: reruns the note's key cases (and the break cases) as timed step lists.
 Each run: reset to "VM 1 sole primary, all UpToDate", writer on P, steps, heal, resync, verify (every acknowledged
 block read back with O_DIRECT from both backing disks, SHA-256 of both data areas, split-brain lines in the kernel log)."""
-import os, subprocess, sys, time
+import os, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from vlib import *
 CTL = lambda *a: subprocess.run(["python3", os.path.join(HERE, "vctl.py")] + [str(x) for x in a])
 
@@ -12,7 +12,18 @@ def run_steps(name, res, steps, wsleep=0.02, ctl_setup=(), heal_at=None, after_h
     for k, v in ctl_setup: CTL("set", k, v)
     k = 1
     while os.path.exists(os.path.join(RUNS, f"{name}-{k}")): k += 1
-    r = Run(f"{name}-{k}", res); r.snap("before"); T0 = time.time(); r.writer(1, P_START, sleep=wsleep); cut_t = None
+    r = Run(f"{name}-{k}", res)
+    stop_probe = threading.Event()
+    def probe():
+        bad = set()
+        while not stop_probe.is_set():
+            for n in (1, 2, 3):
+                o = vm(n, "echo alive", timeout=6)
+                if "alive" not in o and n not in bad: bad.add(n); r.log("SSH-PROBE node", n, "NOT ANSWERING")
+                elif "alive" in o and n in bad: bad.discard(n); r.log("SSH-PROBE node", n, "back")
+            stop_probe.wait(2)
+    threading.Thread(target=probe, daemon=True).start()
+    r.snap("before"); T0 = time.time(); r.writer(1, P_START, sleep=wsleep); cut_t = None
     for t, act in steps:
         time.sleep(max(0, T0 + t - time.time()))
         kind, *a = act
@@ -22,6 +33,7 @@ def run_steps(name, res, steps, wsleep=0.02, ctl_setup=(), heal_at=None, after_h
                 cmds.setdefault(x, []).append(drop_rules(x, y)); cmds.setdefault(y, []).append(drop_rules(y, x))
             for c in a[1] if len(a) > 1 else []: cmds.setdefault(c, []).append(CUTC)
             par([lambda n=n: sched(n, tc, "; ".join(c)) for n, c in cmds.items()])
+            par([lambda n=n: sched(n, tc + 150, "iptables -F SPIKE") for n in (1, 2, 3)])  # watchdog
             time.sleep(max(0, tc - time.time()) + 0.05); cut_t = cut_t or tc; r.log("CUT", a, "at %.3f" % tc)
         elif kind == "heal2": heal2(*a); r.log("HEAL2", a)
         elif kind == "cutc": vm(a[0], CUTC); r.log("CUTC", a[0])
@@ -39,7 +51,7 @@ def run_steps(name, res, steps, wsleep=0.02, ctl_setup=(), heal_at=None, after_h
         time.sleep(t); o = vm(act[1], act[2]); r.log("AFTER-HEAL CMD", act[1], act[2], "->", sanitize(o).strip().replace("\n", " | ")[:300])
     time.sleep(5); r.snap("heal-5s"); r.stop_writers(); r.wait_synced(90); r.snap("after"); r.collect()
     open(os.path.join(r.dir, "ctl.json"), "w").write(open(os.path.expanduser("~/.cache/nextgen-drbd-verify/vctl.json")).read())
-    return r.verify(cut_t)
+    v = r.verify(cut_t); stop_probe.set(); return v
 
 P, R, W = 1, 2, 3
 CASES = {

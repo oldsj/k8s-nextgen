@@ -1,3 +1,1 @@
-./scripts/run.sh b4-nocap 3 5k --scenario b4 --rate 2000 --dur 6m --subs 5000 --asof 20 --longread 5m --backup --deadline 10m
 ./scripts/run.sh b4-cap30 3 5k --scenario b4 --rate 2000 --dur 6m --subs 5000 --asof 20 --longread 5m --readercap 30s --backup --deadline 10m
-./scripts/kx.sh exec store-0 -- /data/bin/storespike droptime --db /data/run/drop.db --sync NORMAL --rows 50000,500000,2000000 | tee results/droptime.txt

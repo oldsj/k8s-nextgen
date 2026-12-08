@@ -1,0 +1,40 @@
+asis1            expect=U1 violated                  exit=12  Invariant U1 is violated                 states=4291      depth=12  0s
+refuse1          expect=holds                        exit=0   No error has been found                  states=10989     depth=26  1s
+generic1         expect=holds                        exit=0   No error has been found                  states=11754     depth=26  1s
+atfinal1         expect=holds                        exit=0   No error has been found                  states=9525      depth=25  1s
+refuse1np        expect=holds                        exit=0   No error has been found                  states=10989     depth=26  2s
+generic1np       expect=U2 violated (planted)        exit=12  Invariant NoLostField is violated        states=7572      depth=17  1s
+atfinal1np       expect=holds                        exit=0   No error has been found                  states=9525      depth=25  1s
+refuse1lag       expect=holds                        exit=0   No error has been found                  states=323118    depth=31  10s
+generic1lag      expect=holds                        exit=0   No error has been found                  states=372090    depth=31  10s
+generic1lagnp    expect=U2 violated (planted)        exit=12  Invariant NoLostField is violated        states=25333     depth=13  2s
+atfinal1lag      expect=U1 violated                  exit=12  Invariant U1 is violated                 states=8016      depth=10  1s
+onefinal1lag     expect=holds                        exit=0   No error has been found                  states=127362    depth=26  5s
+onefinal1lagnp   expect=holds                        exit=0   No error has been found                  states=127362    depth=26  4s
+refuse1storm     expect=SomeoneRuns violated         exit=12  Invariant SomeoneRuns is violated        states=2356      depth=14  1s
+migrate          expect=U1 violated                  exit=12  Invariant U1 is violated                 states=115       depth=4   1s
+bingate          expect=U3 violated                  exit=12  Invariant NoFlipBack is violated         states=682       depth=8   1s
+clustergate      expect=holds                        exit=0   No error has been found                  states=8307      depth=22  1s
+report-stale-skip expect=U1 violated                  exit=12  Invariant U1 is violated                 states=8648      depth=10  1s
+report-actual-skip expect=U1 violated                  exit=12  Invariant U1 is violated                 states=1376      depth=7   1s
+report-stale-halt expect=holds                        exit=0   No error has been found                  states=323118    depth=31  8s
+report-actual-halt expect=holds                        exit=0   No error has been found                  states=634506    depth=27  17s
+lag-nocatch-halt expect=U3/U4 violated               exit=12  Invariant NoOldWrite is violated         states=54992     depth=10  2s
+lag-catch-skip   expect=U3/U4 violated               exit=12  Invariant U1 is violated                 states=21540     depth=10  2s
+lag-catch-halt   expect=holds                        exit=0   No error has been found                  states=1309998   depth=30  49s
+lag-catch-skip-u34 expect=U3/U4 violated               exit=12  Invariant NoOldWrite is violated         states=41499     depth=11  2s
+steps-lower      expect=U1 violated                  exit=12  Invariant U1 is violated                 states=18        depth=3   1s
+skip-lower       expect=U1 violated                  exit=12  Invariant U1 is violated                 states=7         depth=2   1s
+skip-window      expect=holds                        exit=0   No error has been found                  states=428619    depth=36  13s
+agent-ahead      expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=12406     depth=10  2s
+two-binary       expect=SupportedAssignable violated exit=12  Invariant SupportedAssignable is violated states=12947     depth=12  1s
+two-cluster      expect=holds                        exit=0   No error has been found                  states=1712805   depth=44  83s
+away-asis        expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=5607288   depth=31  235s
+away-recheck     expect=holds                        exit=0   No error has been found                  states=7466779   depth=47  308s
+restore-member-nocatch expect=U3/U4 violated               exit=12  Invariant NoOldWrite is violated         states=62482     depth=10  3s
+restore-member   expect=holds                        exit=0   No error has been found                  states=726279    depth=27  23s
+restore-store    expect=U3/U4 violated               exit=12  Invariant NoFlipBack is violated         states=19226     depth=17  1s
+restore-store-fix expect=holds                        exit=0   No error has been found                  states=27027     depth=25  2s
+live-probe       expect=NoFinalizeWithAway violated  exit=12  Invariant NoFinalizeWithAway is violated states=83990     depth=22  4s
+live-noreinstall expect=temporal violated            exit=13  Temporal property EventuallyFinal was violated states=122541    depth=36  31s
+live-reinstall   expect=holds                        exit=0   No error has been found                  states=277890    depth=37  71s

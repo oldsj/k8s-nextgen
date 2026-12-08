@@ -14,3 +14,10 @@ experiments/.verify/
 /experiments/query-security/qs-linux
 /experiments/tracer-bullet/tb
 /experiments/drbd-fencing/runs/W-q-1/kern-1.log
+/experiments/drbd-fencing/verify/runs/Wa-1/w2.log
+/experiments/drbd-fencing/verify/runs/Wa-2/w2.log
+/experiments/drbd-fencing/verify/runs/Wa-3/w2.log
+/experiments/fencing-model/out/live-nowit-stayFALSE.log
+/experiments/fencing-model/out/live-nowit-stayTRUE.log
+/experiments/drbd-fencing/verify/runs/*/w*.log
+/experiments/fencing-model/out/live-*.log

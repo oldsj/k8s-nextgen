@@ -1,0 +1,13 @@
+1796713745.575 BEGIN Wa-2-020905
+1796713745.721 SNAP before
+1796713745.724 WRITER 1 0
+1796713749.280 CUT [[(1, 2), (1, 3)], [1]] at 1796713749.225
+1796713778.734 SNAP partitioned
+1796713778.736 PROMOTE-LOOP 2 1796713778.734-1796713778.934
+1796713804.247 SNAP before-heal
+1796713924.256 HEAL ALL
+1796713954.268 SNAP heal-5s
+1796713958.715 WRITERS STOPPED [0, 0]
+1796713958.807 SYNCED
+1796713958.902 SNAP after
+1796713960.269 VERIFY {"run": "Wa-2-020905", "acks": {"1": 1169, "2": 29000}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2, "2": 29000}, "last_ack_after_cut_s": {"1": 0.003, "2": 112.748}, "promoted_at": 1796713778.8468363, "p_acks_after_promotion": 0, "sha": {"1": "eb2b64d582f8a758", "2": "eb2b64d582f8a758"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

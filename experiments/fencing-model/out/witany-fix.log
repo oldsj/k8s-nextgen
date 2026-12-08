@@ -37,3 +37,4 @@ Progress(14) at 2026-12-08 01:54:01: 74,124,217 states generated (14,583,441 s/m
 Progress(15) at 2026-12-08 01:55:01: 86,157,576 states generated (12,033,359 s/min), 3,074,873 distinct states found (405,012 ds/min), 988,157 states left on queue.
 Progress(15) at 2026-12-08 01:56:01: 100,018,921 states generated (13,861,345 s/min), 3,520,080 distinct states found (445,207 ds/min), 1,061,584 states left on queue.
 Progress(15) at 2026-12-08 01:57:01: 114,411,946 states generated (14,393,025 s/min), 4,023,864 distinct states found (503,784 ds/min), 1,209,186 states left on queue.
+Progress(16) at 2026-12-08 01:58:01: 127,860,355 states generated (13,448,409 s/min), 4,429,785 distinct states found (405,921 ds/min), 1,246,921 states left on queue.

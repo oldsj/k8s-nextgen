@@ -43,6 +43,7 @@ func main() {
 	fs.StringVar(&o.DKind, "dkind", "instance", "kind decisions write")
 	fs.DurationVar(&o.Deadline, "deadline", 0, "hard exit after")
 	fs.IntVar(&o.Subs, "subs", 0, "subscribers (b4)")
+	fs.Uint64Var(&o.Gen, "gen", 1, "b8: member that runs the generator (never the leader)")
 	fs.Float64Var(&o.AsOfRate, "asof", 0, "as-of queries per second (b4)")
 	fs.DurationVar(&o.LongRead, "longread", 0, "long reader length (b4)")
 	fs.DurationVar(&o.ReaderCap, "readercap", 0, "reader age cap (b4); 0 = none")

@@ -54,7 +54,8 @@ def status_json(n, res):
     except Exception: return None
 
 def status_text(nodes, res):
-    return "\n".join(f"== node {n}\n" + vm(n, f"drbdadm status {res} 2>&1; echo gi: $(drbdadm get-gi {res} 2>&1 | tr '\\n' ' ')") for n in nodes)
+    o = par([lambda n=n: f"== node {n}\n" + vm(n, f"timeout 5 drbdadm status {res} 2>&1; echo gi: $(timeout 5 drbdadm get-gi {res} 2>&1 | tr '\\n' ' ')", timeout=25) for n in nodes])
+    return "\n".join(o)
 
 class Run:
     def __init__(self, name, res):

@@ -1,0 +1,132 @@
+{
+ "applied_index": 27077,
+ "big_msgs": 0,
+ "ckpt_full": 57,
+ "ckpt_max_gap_ms": 1000,
+ "ckpt_max_ms": 70,
+ "ckpt_mode": "bg",
+ "ckpt_partial": 3,
+ "ckpt_restarts": 0,
+ "digests": [
+  "k_instance_r1:150000:9bd1622ba9b9d24f",
+  "k_instance_r2:150000:141a6a398290a690",
+  "k_scale_r1:10000:e1fe0c29c7aa6865"
+ ],
+ "driver": "modernc.org/sqlite",
+ "dropped_msgs": 0,
+ "entry_bytes": {
+  "decide": {
+   "bytes": 28811885,
+   "bytes_per_entry": 1064,
+   "bytes_per_row": 1064,
+   "entries": 27071
+  },
+  "end": {
+   "bytes": 57,
+   "bytes_per_entry": 57,
+   "entries": 1
+  },
+  "mig_cmd": {
+   "bytes": 160,
+   "bytes_per_entry": 160,
+   "entries": 1
+  }
+ },
+ "leader_changes": 0,
+ "member": 1,
+ "migrations": [
+  {
+   "op": "mig_cmd_rows",
+   "index": 10005,
+   "bytes": 160,
+   "rows_apply_ms": 1439.573,
+   "applied_at_s": 25.973788052,
+   "since_propose_ms": 1501.371964
+  }
+ ],
+ "phases": [
+  {
+   "applied": 10000,
+   "apply_span_s": 23.340973068,
+   "dup": 0,
+   "max_ms": 3441.2611549999997,
+   "offered": 0,
+   "p50_ms": 118.60454711631877,
+   "p999_ms": 306.83831143020063,
+   "p99_ms": 261.8835443179089,
+   "phase": "pre",
+   "t0_span_s": 19.99
+  },
+  {
+   "applied": 1,
+   "apply_span_s": 0,
+   "dup": 0,
+   "max_ms": 3439.0240350000004,
+   "offered": 0,
+   "p50_ms": 3439.0240350000004,
+   "p999_ms": 3439.0240350000004,
+   "p99_ms": 3439.0240350000004,
+   "phase": "",
+   "t0_span_s": 0
+  },
+  {
+   "applied": 1723,
+   "apply_span_s": 0.09368124,
+   "dup": 0,
+   "max_ms": 3514.1591519999997,
+   "offered": 0,
+   "p50_ms": 1823.5809330804548,
+   "p999_ms": 3514.1591519999997,
+   "p99_ms": 3505.344537199205,
+   "phase": "mig",
+   "t0_span_s": 3.444
+  },
+  {
+   "applied": 349,
+   "apply_span_s": 0.678395187,
+   "dup": 0,
+   "max_ms": 117.820937,
+   "offered": 0,
+   "p50_ms": 68.12343372121404,
+   "p999_ms": 117.820937,
+   "p99_ms": 113.99898800107552,
+   "phase": "resub",
+   "t0_span_s": 0.696
+  },
+  {
+   "applied": 14999,
+   "apply_span_s": 29.97776631,
+   "dup": 0,
+   "max_ms": 161.807961,
+   "offered": 0,
+   "p50_ms": 65.47811776356596,
+   "p999_ms": 156.49618112267254,
+   "p99_ms": 133.56798371622466,
+   "phase": "post",
+   "t0_span_s": 29.996
+  }
+ ],
+ "propose_errors": 0,
+ "raftlog_fsync": {
+  "max_ms": 476.439,
+  "n": 4300,
+  "p50_ms": 11.017440863598898,
+  "p90_ms": 20.355700518162585,
+  "p999_ms": 52.66162998663384,
+  "p99_ms": 32.74086695257489
+ },
+ "run": "b3-cmd",
+ "subs": {
+  "delivered": 0,
+  "dropped": 0,
+  "events_by_kind_rev_op": {},
+  "lag_max_ms": 0,
+  "lag_p50_ms": 0,
+  "lag_p99_ms": 0,
+  "subscribers": 5000
+ },
+ "sync": "NORMAL",
+ "term": 2,
+ "was_leader": false,
+ "why": "end"
+}

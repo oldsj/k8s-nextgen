@@ -6,7 +6,7 @@
 # Usage: ./live.sh [mode ...]   modes: nowit wit witany (each with and without Stay)
 cd "$(dirname "$0")"
 modes=${*:-"nowit wit witany"}
-common='ADOPT=TRUE DEGRADED=TRUE MaxWrites=1 MaxNetChanges=0 MaxCrashes=0 MaxEpoch=3 LIVECASE=99 INV=NoAckAfterCut'
+common='ADOPT=TRUE DEGRADED=TRUE MaxWrites=1 MaxNetChanges=0 MaxCrashes=0 MaxEpoch=3 LIVECASE=99 INV=NoAckAfterCut CUTFIRST=TRUE ONEPENDING=TRUE'
 for mode in $modes; do
   case $mode in
     nowit) extra="WITMODE=FALSE" ;;

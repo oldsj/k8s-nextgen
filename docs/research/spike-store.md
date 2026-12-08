@@ -8,9 +8,9 @@ Spike run on the night of 2026-12-07 to 2026-12-08. Tests [ADR 0009](../adr/0009
 
 | Benchmark | Threshold (scaled where marked) | Measured | Verdict |
 |---|---|---|---|
-| B1 | | | |
-| B2 | | | |
-| B3 | | | |
+| B1 | Go: 5,000/s for 30 min and p99 at most 50 ms at 2,000/s. No-go: under 2,000/s or p99 over 200 ms at 2,000/s. Scaled: 10 min, not 30 | 3 members: 5,000/s applied (99.5%, 60 s); 2,000/s for 10 min 100% applied, p99 474 ms (273 to 474 ms over four runs); 1 member p99 112 to 148 ms | **no-go** on latency (single node, one shared virtual disk); throughput passes |
+| B2 | Go: 300 unbatched durable commits/s and 5,000/s grouped. No-go: under 100 unbatched | `FULL`: 101/s three members, 168/s one member; grouped 5,000/s (B1) | **between** (unbatched under the go line, at the no-go line with three members) |
+| B3 | Go: applied everywhere in 10 s or less, no election, decision p99 during it at most 2 s. No-go: election or a stall over 10 s | chunks + switch: 8.1 s, no election, p99 534 ms. One entry: 7.6 s, p99 6.9 s. Command: 3.4 s, p99 4.1 s. Chunks with decisions on the same kind: 10.6 s, p99 1.3 s | **go** for chunks + switch; one entry and command miss the p99 line (not no-go: no election, stall under 10 s) |
 | B4 | | | |
 | B6 | | | |
 | B7 | | | not run |
@@ -93,9 +93,36 @@ Numbers are leader-side; followers' p99 was 545 and 556 ms (NORMAL) and 332 ms (
 
 **Entry bytes.** A decision entry is 1,133 bytes of JSON on average, for one row of about 1 KB: the envelope (request ID, tenant, actor, cause, times, kind, revision) costs about 130 bytes. Rows are whole logical field values, not per-field diffs; for this row shape (one changed field, `node`, plus 700 bytes of copied facts that change every decision) a diff would save little. The OVSDB lesson (whole-set values in the log) applies to kinds with large list or map fields, which this spike did not have.
 
+#### Why p99 is about 350 ms at 2,000/s with three members
+
+Two extra runs in the store lock slot (02:00 to 02:29, no other track's timed run could overlap): `b1-2000-diag` (as `b1-ramp`'s first step, 120 s, with commit timing and node disk counters) and `b1-2000-shm` (identical, but every member's raft log on a memory-backed `emptyDir`, so raft fsyncs cost nothing). Per-second numbers on the leader; correlation is between the second's decision p99 and the column.
+
+| Run | p50 ms | p99 ms | max ms | Raft fsync p99 (whole run) | Entries per apply batch (median) | Slowest SQLite `COMMIT` per second, median / p90 / max | corr(p99, slowest commit) | corr(p99, raft fsync p99) | corr(p99, background checkpoint ms) |
+|---|---|---|---|---|---|---|---|---|---|
+| `b1-2000-diag` | 107 | 273 | 424 | 44 ms per second median, 68 max | 46 | 111 / 150 / 306 ms | +0.90 | +0.50 | +0.03 |
+| `b1-2000-shm` | 3.3 | 382 | 887 | 0.002 ms | 3.5 | 93 / 129 / 781 ms | +1.00 | n/a | -0.17 |
+
+What this shows:
+
+1. **The median is the raft log's fsync; the tail is SQLite's commit.** Taking the raft fsync away dropped p50 from 107 ms to 3 ms and left p99 where it was (382 ms). In both runs the second's p99 tracks the slowest SQLite `COMMIT` in that second almost exactly (corr 0.90 and 1.00), and that commit is 90 to 110 ms in a typical second and up to 300 to 780 ms in the worst.
+2. **The commit is slow even for 3 entries.** With the raft log in memory, batches shrank to 3.5 entries and commits still took 93 ms at the per-second max, so it is not batch size. With `synchronous=NORMAL` a WAL commit does not fsync, except when it crosses the `wal_autocheckpoint` (4,096 pages, 16 MiB) and runs the checkpoint itself, which fsyncs both files.
+3. **The disk is busy with our own writes.** In the store slot the node's disk wrote 250 to 310 MB/s and 20,000 to 23,000 write operations/s, busy 83% of each second in the diag run; idle, before the run, it wrote 0.2 MB/s. Three members at 2,000 decisions/s is therefore about 40 to 50 KB written per decision per member, against 1.1 KB of entry: each decision dirties about a dozen 4 KB pages (current-table leaf and its five index leaves, a history leaf and its index, the request-dedup row and index), every commit writes those pages whole into the WAL, and the checkpoint writes them again into the database file. This write amplification, on one virtual disk shared by three members, is the most likely cause of the slow commits (writes stall in the kernel's dirty-page throttling and behind the other members' I/O).
+4. **Not other tracks.** These runs were inside the store slot with the lock held; the disk counters show the I/O is ours (it scales with our load and is near zero before the run). The background checkpointer does not line up with the slow seconds (corr 0.03 and -0.17).
+
+What is not proven: whether the slow commit seconds are the writer's own autocheckpoint or write throttling. Separating them needs one run with `wal_autocheckpoint=0` and a larger background `PASSIVE` interval, and `bpftrace`/`perf` on `fsync` and `balance_dirty_pages` inside a member, neither done. Commands for an independent check:
+
+```
+scripts/run.sh b1-2000-diag 3 5k --steps 2000:120 --deadline 5m
+RAFTBASE=/shm scripts/run.sh b1-2000-shm 3 5k --steps 2000:120 --deadline 5m
+scripts/p99why.py results/b1-2000-diag-m3.csv     # leader is the member whose summary says leader=True
+scripts/p99why.py results/b1-2000-shm-m3.csv
+```
+
+The result for ADR 0009: the latency budget at 2,000 decisions/s is spent in SQLite's page-level write amplification on the apply path, not in raft. Fewer indexes on decision tables, history written as append-only rows without secondary indexes, or larger apply batches with the raft fsync kept would all reduce it; none was tried.
+
 ### B1 verdict
 
-**No-go on this hardware, as measured.** Throughput passes (5,000/s applied for 60 s with three members, and 2,000/s for 10 minutes with 100% applied, no elections), but p99 at 2,000/s is 295 to 474 ms with three members on one shared virtual disk, over the 200 ms no-go line, and 148 ms even single-member. The cause is fsync latency on this disk (raft-log fsync p99 around 47 ms per `Ready` with three members, checkpoints inside apply transactions), not CPU. This is a single-node number and it does not settle whether three machines with their own NVMe would pass; it does say that the design's latency budget depends on fsync latency and on keeping checkpoint I/O off the apply path, and that both need engineering, not defaults.
+**No-go on this hardware, as measured.** Throughput passes (5,000/s applied for 60 s with three members, and 2,000/s for 10 minutes with 100% applied, no elections), but p99 at 2,000/s is 295 to 474 ms with three members on one shared virtual disk, over the 200 ms no-go line, and 148 ms even single-member. The median is set by the raft-log fsync (removing it took p50 from 107 ms to 3 ms) and the tail by slow SQLite commits caused by page-level write amplification on one shared disk (removing the raft fsync left p99 at 382 ms); see the section above. Not CPU. This is a single-node number and it does not settle whether three machines with their own NVMe would pass; it does say that the design's latency budget depends on fsync latency and on keeping checkpoint I/O off the apply path, and that both need engineering, not defaults.
 
 ### B2: unbatched commits
 
@@ -119,7 +146,43 @@ The migration takes `instance` from r1 to r2: adds `zone` (derived from the inst
 | `mig_cmd` | one small entry naming the transform and the binary version; each member converts its own rows in one transaction | OVSDB's 2023 fix (Open vSwitch 3.2): the log carries the bare schema and every server converts locally |
 | `mig_chunk` | 150 entries of 1,000 converted rows into the r2 table, invisible until one `mig_switch` entry flips `kind_revs` | the FoundationDB Record Layer's index build: write-only while built, then marked readable |
 
-(Results below are filled in as runs complete.)
+Runs `b3-one`, `b3-cmd`, `b3-chunk` (three members, 5k envelope, 150,000 instances, lock held, in the 02:00 store slot). Latency is per decision (intended send to leader apply). "Migration total" is from starting to build the rows to the switch being applied on the leader. All three members ended with identical digests of `k_instance_r1`, `k_instance_r2` and `k_scale_r1`, and r1 rows were unchanged (same r1 digest in all three runs). No leader change, no dropped messages.
+
+| Variant | Raft bytes for the migration | Per migrated row | Migration total | Apply time of the migration on each member | Decisions applied in the migration window | Decision p99 during migration (leader) | Decision max | Decision p99 in the 30 s after |
+|---|---|---|---|---|---|---|---|---|
+| `mig_one` | 143.1 MB in one entry | 954 B | 7.6 s | 2.7 to 2.8 s | 26.8% | 6,862 ms | 6,905 ms | 187 ms |
+| `mig_cmd` | 160 B in one entry | 0.001 B | 3.4 s | 1.43 to 1.48 s | 3.5% | 4,061 ms | 3,450 ms (the pre-phase tail also caught it) | 103 ms |
+| `mig_chunk` | 150 entries of 954 KB (143.1 MB) plus a 7 KB switch | 954 B | 8.1 s | 15 ms per chunk, interleaved | 98.9% | 534 ms | 801 ms | 142 ms |
+
+Baseline before the migration (same runs, 500 decisions/s): leader p99 56 to 219 ms. A decision entry is 1,064 bytes in these runs (the scale kind); with the per-row diff (only changed columns) the chunked form would be smaller still, but this spike ships whole rows, as ADR 0003 describes migrations today.
+
+**Homelab envelope** (`b3-one-homelab`, 3,000 instances, `mig_one`, 100 subscribers): the single entry was 2.9 MB, the migration took 182 ms end to end, decision p99 during it was 172 ms (baseline 62 ms) and 3,000 events reached the subscribers within 167 ms. At homelab size the simplest variant is harmless; the problem is purely one of scale.
+
+**Against the precedents.**
+
+- `mig_one` behaves like OVSDB's original conversion: one 143 MB entry froze the apply loop on all three members for about 2.8 s and the whole pipeline (build, replicate, fsync, apply) for 6.9 s, during which only 27% of decisions arrived on time and p99 went to 6.9 s. This agrees with OVSDB's experience in direction. The cluster survived here because the heartbeat timeout was not hit (100 ms tick, election after 10 ticks, heartbeats kept flowing on separate goroutines); with a larger table or a slower disk it would not. Two of the leader's outgoing messages were over 1 MiB (the entry itself to each follower).
+- `mig_cmd` matches OVSDB's fix: the log carries 160 bytes and every member runs the same `INSERT … SELECT` locally. It is the fastest (3.4 s) but it is still one SQLite write transaction of 150,000 rows plus their history, and nothing else can apply while it runs: decisions queued behind it for 1.5 s on every member and p99 reached 4.1 s. OVSDB's fix removed the replication cost, not the local conversion cost; the same is true here. It also requires every member to run the same binary version for the transform (the entry names it), which ADR 0012's upgrade order already has to guarantee.
+- `mig_chunk` plus `mig_switch` matches the Record Layer's write-only index build then mark readable. It costs the same bytes as `mig_one` and takes as long, but decisions kept flowing: 98.9% applied in the window, p99 534 ms against a 56 to 219 ms baseline. It is the only variant that keeps the decision path inside a second.
+
+**Decisions on the migrating kind** (`b3-chunk-same`, the supervisor's extra run): decisions keep writing `instance` at 500/s while the chunks are built and applied. The chunks are built from a snapshot of r1 taken at the start, so decisions that land on r1 afterwards would be lost by the switch. The rule implemented is **catch-up then block**: when the last chunk is applied, the proposer blocks new `instance` decisions (an admission-side lock), proposes a barrier entry so every earlier decision is applied, queries the r1 rows changed since the migration started, converts them, and puts them into the `mig_switch` entry; decisions resume, converted to r2 by the proposer, as soon as the switch is applied. Measured (leader):
+
+| | Value |
+|---|---|
+| Rows changed during the build, carried in the switch | 4,914 (catch-up query 151 ms; switch entry larger accordingly) |
+| Decisions on `instance` blocked | 671 ms |
+| Migration total | 10.6 s (8.1 s with decisions on another kind) |
+| Decisions applied in the migration window | 97.6% |
+| Decision p99 / max during migration | 1,328 / 1,397 ms (switch phase max 1,506 ms) |
+| Decision p99 before / after | 301 / 664 ms |
+| Digests on three members | equal |
+
+Subscribers on `instance` saw r1 decisions until the switch, then 150,000 `mig_chunk` events, 4,914 `mig_switch` catch-up events and r2 decisions, in log order; none dropped. The alternative rules, conflict (reject decisions that touch an already-migrated row) or a longer block (stop the kind for the whole build), were not run: conflict needs per-row tracking of the snapshot and makes decisions fail during a migration; blocking for the whole build would stall `instance` decisions for about 8 s here. Catch-up costs one extra query and a sub-second stall, and scales with the rows changed during the build, not with the kind's size. The p99 before the migration (301 ms) is higher than with decisions on `scale` (56 to 219 ms) because `instance` rows have more indexes, consistent with the write-amplification evidence under B1.
+
+**Subscriptions across the migration** (5,000 subscribers on the leader, one per node):
+
+- `mig_one` and `mig_chunk`: subscriptions survived, and each subscriber received one event per migrated instance on its node (150,000 events in total, none dropped), tagged `instance/r2/mig_one` or `instance/r2/mig_chunk`. Lag from apply to delivery was 7.1 s for `mig_one` (all at once, at the end) and p50 421 ms / p99 794 ms for `mig_chunk`.
+- `mig_cmd`: subscribers received **nothing**. The rows changed inside one local SQL statement and the hub, which publishes from applied entries, never saw them. A watcher on `instance` would keep r1-shaped rows until it resubscribed. Using local conversion therefore needs an explicit "kind revision changed, re-list" event to every subscriber of the kind.
+- **Resubscribe storm** (all 5,000 subscribers re-query their node's `instance` rows from r2 at once, 16 concurrent readers, 150,000 rows): 0.70 to 0.80 s until all were current. Decisions on the leader in that second had p99 712 ms (`mig_cmd`), 907 ms (`mig_one`, still draining the migration backlog) and 114 ms (`mig_chunk`, where the backlog was already gone). The storm itself is cheap; the backlog it lands on is what hurts.
 
 ### Layouts
 

@@ -1,0 +1,17 @@
+lag-catch-halt       PNoLag                     violated(reached)  states=7         depth=2
+two-cluster          PNoWork                    violated(reached)  states=560       depth=6
+two-cluster          PNoWorkOneBehind           violated(reached)  states=20517     depth=13
+two-cluster          PNoContract                violated(reached)  states=682148    depth=26
+two-cluster          PNeverFinal                violated(reached)  states=177218    depth=22
+two-cluster          PNoRollback                violated(reached)  states=6         depth=3
+two-cluster          POldOnNewLayout            violated(reached)  states=13001     depth=12
+two-cluster          PAgentAhead                HOLDS(unreached)   states=1712805   depth=44
+two-cluster          PNoF1Row                   HOLDS(unreached)   states=1712805   depth=44
+two-cluster          PNoDecide                  HOLDS(unreached)   states=1712805   depth=44
+two-cluster          POldRunningAfterFinal      violated(reached)  states=2769      depth=9
+two-cluster          PNoHalt                    violated(reached)  states=4754      depth=10
+away-recheck         PNoAwayAtFinal             violated(reached)  states=532661    depth=22
+away-recheck         PNoQueuedTwoBehind         violated(reached)  states=1892704   depth=26
+away-recheck         PNoQueuedTwoBehindBack     violated(reached)  states=2573621   depth=27
+away-recheck         PNoWorkOneBehind           violated(reached)  states=48694     depth=13
+away-recheck         PNoContract                violated(reached)  states=1892755   depth=26

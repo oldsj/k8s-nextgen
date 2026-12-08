@@ -28,6 +28,7 @@ guest)
   pb() { if [ $where = in ]; then agent "rm -f /tmp/pgb.out; nohup su postgres -c '/usr/lib/postgresql/17/bin/pgbench -h 127.0.0.1 -n $*' > /tmp/pgb.out 2>&1 &" >/dev/null
            sleep $T; for i in $(seq 120); do agent "cat /tmp/pgb.out" > /tmp/pgb.host 2>/dev/null; grep -q '^tps' /tmp/pgb.host && break; sleep 1; done; cat /tmp/pgb.host
          else pgbench -h 10.78.0.2 -n "$@" 2>&1; fi; }
+  echo "$hv-$where warmup(discarded) $(pb -S -c 4 -j 2 -T 20 | summ)"
   for r in $(seq $R); do echo "$hv-$where rw $r $(pb -c 4 -j 2 -T $T | summ)"; done
   [ "${RWONLY:-0}" = 1 ] || for r in $(seq $R); do echo "$hv-$where ro $r $(pb -S -c 4 -j 2 -T $T | summ)"; done
   pgstop; if [ $hv = ch ]; then ch_stop A; else fc_stop F; fi ;;

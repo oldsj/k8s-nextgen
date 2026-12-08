@@ -1,0 +1,22 @@
+m1-rollback-after-final      on onefinal1lag     rc=12  Error: Invariant U1 is violated.         states=8103 depth=10
+m1b-refuse-rollback          on refuse1lag       rc=12  Error: Invariant U1 is violated.         states=8103 depth=10
+m2-no-cv-check               on onefinal1lag     rc=12  Error: Invariant U1 is violated.         states=8103 depth=10
+m2b-no-window                on skip-window      rc=12  Error: Invariant U1 is violated.         states=5 depth=2
+m3-final-member-behind       on onefinal1lag     rc=0  No error has been found                  states=455190 depth=25
+m3b-final-agent-behind       on two-cluster      rc=12  Error: Invariant AgentWindow is violated. states=683667 depth=26
+m4-final-then-expand         on atfinal1lag      rc=12  Error: Invariant U1 is violated.         states=4704 depth=9
+m4b-final-then-expand-nolag  on atfinal1         rc=12  Error: Invariant U1 is violated.         states=1718 depth=9
+m5-preserve-stale            on generic1lag      rc=12  Error: Invariant NoLostField is violated. states=25096 depth=13
+m5b-drop-unknown             on generic1         rc=12  Error: Invariant NoLostField is violated. states=7463 depth=17
+m5c-drop-unknown-C           on onefinal1lag     rc=0  No error has been found                  states=127362 depth=26
+m6-assign-two-behind         on two-cluster      rc=0  No error has been found                  states=1712805 depth=44
+m7-early-contract-agents     on two-cluster      rc=12  Error: Invariant AgentWindow is violated. states=91775 depth=19
+m7b-early-contract-members   on skip-window      rc=0  No error has been found                  states=800985 depth=36
+m8-restore-no-final          on restore-store-fix rc=12  Error: Invariant NoFlipBack is violated. states=18948 depth=17
+m9-no-leader-cv-check        on lag-catch-halt   rc=0  No error has been found                  states=1309998 depth=30
+m10-agent-ahead              on two-cluster      rc=0  No error has been found                  states=1712805 depth=44
+done
+m12-release1-drops-f2 on xg2w rc=0 No error 951126 depth 45
+m6b-assign-two-behind-away on away-recheck rc=0 No error 7500487 depth 47
+x-lagnocatch-u3only on lag-nocatch-halt (inv NoFlipBack only) rc=12 NoFlipBack violated depth 12
+x-clustergate-lag-nocatch on clustergate LAG CATCHUP=FALSE (inv NoFlipBack) rc=12 violated depth 12

@@ -206,3 +206,163 @@ python3 trace.py out/asis1.trace.json   # a counterexample as numbered steps
 ```
 
 The last full rerun (40 variants, about 13 minutes) is in `out/runall.txt`; every variant gave its expected result. `run.sh` holds every variant's settings; `mkcfg.sh` writes the `MC_*.cfg` files from them; `tlc.sh` runs one, waiting while two TLC runs are already going on the laptop.
+
+## Independent verification
+
+Done on 2026-12-08 by a verifier who did not write the model. Everything ran in a copy (`experiments/.verify/upgrade-model/`, jar path fixed there only) on the laptop, TLC as above, `-workers 2` for the rerun and `-workers 1` for probes and mutants. The scripts worth keeping are in `experiments/upgrade-model/verify/`: `UpgradeV.tla` (reachability probes, a module that extends `Upgrade`), `probe.sh`, `mutate.py`, `muts.sh` and `extra.sh`. The original model was not changed. The kept scripts expect the layout of the copy (`probe.sh` and `mutate.py` read `../Upgrade.tla` and `../MC_*.cfg`, and the jar three levels up), so run them from a copy laid out as `experiments/.verify/upgrade-model/{vac,mut}/`. Their outputs are kept beside them (`rerun.txt`, `batch1.txt`, `batch2.txt`, `muts.txt`, `extra.txt`).
+
+### 1. Rerun
+
+`./run.sh` in the copy, all 40 variants, about 14 minutes. **Every variant gave the result and depth the table above states.** Distinct-state counts match exactly for every passing run and for every violation within the few per cent the note allows (violations stop part-way through a level with two workers).
+
+| Variant | Note | Rerun | Match |
+|---|---|---|---|
+| `asis1` | U1 violated, 4,056, depth 12 | U1 violated, 4,291, 12 | yes |
+| `refuse1`, `refuse1np` | holds, 10,989, 26 | holds, 10,989, 26 | yes |
+| `generic1` | holds, 11,754, 26 | holds, 11,754, 26 | yes |
+| `generic1np` | U2 violated, 7,555, 17 | U2 violated, 7,572, 17 | yes |
+| `atfinal1`, `atfinal1np` | holds, 9,525, 25 | holds, 9,525, 25 | yes |
+| `refuse1lag` | holds, 323,118, 31 | holds, 323,118, 31 | yes |
+| `generic1lag` | holds, 372,090, 31 | holds, 372,090, 31 | yes |
+| `generic1lagnp` | U2 violated, 25,364, 13 | U2 violated, 25,333, 13 | yes |
+| `atfinal1lag` | U1 violated, 8,013, 10 | U1 violated, 8,016, 10 | yes |
+| `onefinal1lag`, `onefinal1lagnp` | holds, 127,362, 26 | holds, 127,362, 26 | yes |
+| `refuse1storm` | SomeoneRuns violated, 2,347, 14 | violated, 2,356, 14 | yes |
+| `migrate` | U1 violated, 101, 4 | U1 violated, 115, 4 | yes |
+| `bingate` | U3 violated, 679, 8 | U3 violated, 682, 8 | yes |
+| `clustergate` | holds, 8,307, 22 | holds, 8,307, 22 | yes |
+| `report-stale-skip` / `report-actual-skip` | U1 violated, depth 10 / 7 | U1 violated, 10 / 7 | yes |
+| `report-stale-halt` / `report-actual-halt` | holds, 323,118 / 634,506 | holds, 323,118 / 634,506 | yes |
+| `lag-nocatch-halt` | U4 violated, 10 | U4 violated, 54,992, 10 | yes |
+| `lag-catch-skip` | U1 violated, 10 | U1 violated, 21,540, 10 | yes |
+| `lag-catch-halt` | holds, 1,309,998, 30 | holds, 1,309,998, 30 | yes |
+| `lag-catch-skip-u34` | U4 violated, 11 | U4 violated, 41,499, 11 | yes |
+| `steps-lower` / `skip-lower` | U1 violated, 3 / 2 | U1 violated, 3 / 2 | yes |
+| `skip-window` | holds, 428,619, 36 | holds, 428,619, 36 | yes |
+| `agent-ahead` | U5 violated, 13,349, 10 | U5 violated, 12,406, 10 | yes (the author's own `out/runall.txt` says depth 9; the rerun gives 10) |
+| `two-binary` | SupportedAssignable violated, 12 | violated, 12,947, 12 | yes |
+| `two-cluster` | holds, 1,712,805, 44 | holds, 1,712,805, 44 (83 s) | yes |
+| `away-asis` | U5 violated, 5,609,087, 31 | U5 violated, 5,607,288, 31 | yes |
+| `away-recheck` | holds, 7,466,779, 47 | holds, 7,466,779, 47 (308 s) | yes |
+| `restore-member-nocatch` | U4 violated, 10 | U4 violated, 62,482, 10 | yes |
+| `restore-member` | holds, 726,279, 27 | holds, 726,279, 27 | yes |
+| `restore-store` | U3 violated, 17 | U3 violated, 19,226, 17 | yes |
+| `restore-store-fix` | holds, 27,027, 25 | holds, 27,027, 25 | yes |
+| `live-probe` | probe violated, 22 | violated, 83,990, 22 | yes |
+| `live-noreinstall` | EventuallyFinal violated, 122,541, 36 | violated, 122,541, 36 | yes |
+| `live-reinstall` | holds, 277,890, 37 | holds, 277,890, 37 | yes |
+
+### 2. Is the model vacuous?
+
+Each probe in `UpgradeV.tla` is a state invariant that should be violated if the risky situation is reachable. "Reached" means TLC violated it; "never" means the full state space was explored and it never happened, so the invariant guarding that risk is vacuous in that variant. All runs use the variant's own configuration.
+
+| Probe (risky situation) | Reached in | Never reached in |
+|---|---|---|
+| a member rolls back | every variant probed | |
+| a member's binary is older than the layout it applied (running or halted) | all G2 variants, `report-*-halt`, `skip-window`, `two-cluster` | |
+| the leader's binary is older than another member's | all probed | |
+| finalize is reached (of 1; of 2 in `skip-window`, `two-cluster`) | all probed | |
+| N+1 writes a row before finalize | all G2 variants | |
+| **an N binary writes a row after a row holding f1 (the U2 risk)** | `generic1`, `generic1lag` | `refuse1`, `refuse1np`, `refuse1lag`, `atfinal1`, `atfinal1np`, `onefinal1lag`, `onefinal1lagnp`, `report-*-halt` |
+| **any controller decision** | `clustergate`, `lag-*`, `restore-*` | every G2 variant, `report-*`, `two-cluster` (MaxDecides = 0) |
+| **a running leader on a binary below a behavior already decided, or with a recorded cluster version below it (the U3 risk)** | `restore-member` (binary below, but it cannot act until caught up) | `clustergate`, `lag-catch-halt`, `restore-store-fix` |
+| a running member below the cluster version (U4 risk) | `generic1`, `atfinal1`, all lag variants, `skip-window`, `restore-member`, `two-cluster` (each only transiently, before it applies the finalize and halts) | `refuse1`, `refuse1np` |
+| such a member is the leader | `generic1lag`, `onefinal1lag`, `lag-catch-halt`, `restore-member` (blocked by catch-up) | `refuse1`, `generic1`, `atfinal1` |
+| a store restore; a restore after behavior 1 | `restore-member`, `restore-store-fix` | |
+| an agent receives work; while one behind | `two-cluster`, `away-recheck` | |
+| contraction | `skip-window`, `two-cluster`, `away-recheck` | |
+| an agent is away at cluster version 2; an agent two behind with work queued; the same agent back and reachable | `away-recheck` | |
+| **any row with f1** | G2 variants | `two-cluster` (MaxWrites = 0) |
+| an agent above cluster version + 1 | | `two-cluster` (AGENTWIN on, as intended) |
+
+What this means:
+
+- **U3 (`NoFlipBack`) is vacuous in every variant whose table row says "U1-U4" except `clustergate`, `lag-*` and `restore-*`.** `MaxDecides` defaults to 0, so the G2 variants, the `report-*` variants, `skip-window` and all agent variants append no decision at all. Even where decisions exist, in the passing runs the dangerous state (a leader that can act with a cluster version below a behavior already used) is never reached: catch-up makes U3 hold by construction. U3 is a real test only in the failing runs. I confirmed it bites there: `lag-nocatch-halt` checked for U3 alone is violated in 12 steps (a lagging N+1 member becomes leader and decides at behavior 0 after `decide(1)`), and `clustergate` with lag and no catch-up is violated in 12 steps. The note should say U3 was checked in `bingate`, `clustergate`, `lag-*` and `restore-*` only.
+- **U2 (`NoLostField`) is vacuous under fixes A and C** (no N binary ever writes after an f1 row). `refuse1np`, `atfinal1np` and `onefinal1lagnp` holding therefore shows nothing that is not true by construction. The conclusion "PRESERVE is not needed under A and C" is right, but its evidence is the probe, not the passing run. U2 is a real test only under fix B.
+- **U4 (`NoOldWrite`) is vacuous without `LAG`**: old binaries exist after finalize only until they apply the entry and halt, and `Quiet` stops anyone else acting meanwhile. It is real in the lag and restore variants.
+- **The agent variants (`two-*`, `away-*`) leave U2 and U3 untested** (no writes, no decisions), and U4 is effectively untested too (no lag, so no old member can act after finalize). What they do test: U1 with rollbacks across two releases and the contraction, and U5. Member symmetry is sound here (the model and every invariant treat members alike).
+
+### 3. Mutation
+
+One planted bug at a time, in a copy of `Upgrade.tla`, on the variant named (`mut/muts.sh`).
+
+| # | Planted bug | Base variant | Result | Verdict |
+|---|---|---|---|---|
+| M1 | rollback after fix C's point of no return (start check skipped on rollback) | `onefinal1lag` | U1 violated, depth 10 | caught |
+| M1b | fix A: rollback ignores the "log holds expand(N+1)" check | `refuse1lag` | U1 violated, 10 | caught |
+| M2 | the start check drops "recorded cluster version above my release" | `onefinal1lag` | U1 violated, 10 | caught |
+| M2b | the start check drops the window | `skip-window` | U1 violated, 2 | caught |
+| M3 | finalize proceeds with a member not on N+1 | `onefinal1lag` | **holds** (455,190 states) | not caught by any safety invariant: halting at the finalize entry makes the members check irrelevant to safety. Only liveness (G8) sees it |
+| M3b | finalize ignores reachable agents two behind | `two-cluster` | U5 violated, 26 | caught |
+| M4 | fix C split as finalize then expand (two entries) | `atfinal1lag` | U1 violated, 9 | caught |
+| M4b | same, no lag | `atfinal1` | U1 violated, 9 | caught (fails even without lag, unlike expand-then-finalize) |
+| M5 | fix B: N preserves unknown fields from a one-entry-stale copy of the row | `generic1lag` | U2 violated, 13 | caught |
+| M5b | fix B: N drops unknown fields | `generic1` | U2 violated, 17 | caught |
+| M5c | fix C: N drops unknown fields | `onefinal1lag` | holds | correct, nothing to drop (see U2 above) |
+| M6 | the leader assigns work to an agent two behind the cluster version | `two-cluster` | **holds** (1,712,805) | not caught: the finalize check already keeps every reachable agent within one, so the assign check is never load-bearing |
+| M6b | same | `away-recheck` | **holds** (7,500,487) | not caught: the agent's own recheck makes the assign check redundant here too |
+| M7 | contraction at cluster version 1 instead of 2 | `two-cluster` | U5 violated, 19 | caught, through an agent on release 0 |
+| M7b | same, no agents | `skip-window` | **holds** (800,985) | not caught: by `Needs`, members never read f0 at cluster version 1, so U1 cannot see a premature contraction |
+| M8 | restore fix re-applies expansions but not finalize entries | `restore-store-fix` | U3 violated, 17 | caught |
+| M9 | drop "the leader checks the cluster version before writing" | `lag-catch-halt` | **holds** | not caught: halting plus catch-up already make it redundant |
+| M12 | fix B at releases 0 to 2: a release-1 leader drops f2 | `x-generic2-window` | **holds** (951,126) | not caught: U2 tracks only f1 |
+
+Too weak, therefore: **U2** watches only f1, so it says nothing about N+1 dropping N+2's field; **U1** cannot see a contraction that comes too early unless agents are modelled; no safety invariant states "finalize does not strand a member" (M3), so the leader's member check is unconstrained; the assign-time agent check (M6) and the ADR's own "checks the cluster version before writing" (M9) are redundant in the model, which means the note's fixes rest entirely on halting and catch-up.
+
+### 4. Faithfulness to ADR 0020
+
+The headline sentences are both there, word for word: "Until finalize, an upgrade can be rolled back automatically" and "Expanding changes are applied by one log entry, written once every control-plane member runs N+1 and before finalize, so no member ever reads a shape its binary does not know". Together they do let an N binary start on a layout holding N+1's expansion, and no sentence forbids the rollback. The claim in the second sentence, "no member ever reads a shape its binary does not know", is false as written. That part of G2 is confirmed.
+
+But `asis1` is not a fair reading of the whole ADR. Two sentences show the ADR expects N to run beside N+1's fields: "Release N+1 makes only compatible, expanding changes" and "an N leader preserves fields it does not understand when it writes results". Fields that only an N+1 binary could have written can reach an N leader only through rollback or leadership moving to an N member after the expansion, so the preserve clause exists precisely for the case `asis1` reports. `asis1` models "compatible" as nothing (`Decodable(expand(1), 0)` is false and `KnownShape` forbids any unknown field), which makes it a strawman of the ADR's intent. The fair reading of the ADR is fix B, and fix B holds (`generic1`, `generic1lag`, and at releases 0 to 2 `x-generic2-window`, 951,126 states, which the author did not run). The finding should read: the ADR's justification is wrong, and "compatible" is undefined; once it is defined as "an N binary applies and keeps it without understanding it", the ADR as intended holds. It is not "As written, ADR 0020 breaks U1" without qualification.
+
+The gaps one by one:
+
+| Gap | Real consequence of the ADR as written? | Smallest fix sufficient in the model? |
+|---|---|---|
+| G1 | Partly. The violations need `APPLYUNKNOWN = skip`, which no sentence implies; with halt (the natural reading) the leader's check is irrelevant to safety, as M3 shows. "Advisory" is right. | yes (`report-*-halt`) |
+| G2 | The contradiction is real; "breaks U1 as written" is overstated (above). | A, B and C all hold at releases 0 to 1; A and B also hold at 0 to 2 (`x-refuse2-window` 782,049 states, `x-generic2-window` 951,126). Fix C at 0 to 2 with lagging members, and B likewise, ran 10 minutes without a violation (about 19 M and 23 M distinct states, depth 29 and 23) and did not finish |
+| G3 | Yes. A leader acting on a log it has not applied is a real implementation choice; the rule "lead only when caught up" is standard Raft practice (a new leader applies through its commit index before serving), so it is a clarification more than a design gap. The catch-up rule also protects U3, not only U4 (shown above). | yes (`lag-catch-halt`) |
+| G4 (member) | Yes, it is G3 again. | yes |
+| G4 (store) | The counterexample is real, but U3 "never flips back, even across a restore" is a requirement the ADRs do not state. Restoring to before finalize is going back in time on purpose; re-applying finalize on top of the backup makes the restore not a restore. Keeping the cluster version as a floor is one defensible policy; the other is "a restore to before finalize requires booting binaries that support that cluster version, and the recovery generation tells nodes". The note should present it as a policy choice. | yes (`restore-store-fix`; M8 confirms the finalize re-application is what matters) |
+| G5 | Yes. Nothing enforces "cannot skip a release". | yes (`skip-window`) |
+| G6 | **Overstated.** The ADR says "when it rejoins its agent upgrades before it receives work". `away-asis` lets the agent take queued work without upgrading, which breaks that sentence, so it models less than the ADR. The useful content is that the check must sit on the agent's side (or be ordered in the log), because the leader's finalize check reads observations. The fix is the ADR's own sentence made mechanical. | yes (`away-recheck`) |
+| G7 | Mostly a clarification. The ADR's own "the plan for finalizing N+2 lists every node whose agent is still on N" already implies agents two below the newest binary. `SupportedAssignable` is a probe, not a safety property. | yes |
+| G8 | Yes (liveness). | yes (`live-reinstall`) |
+| G9 | Real but depends on a modelling choice (agents upgrade to the newest member image, and the rollout may hand a member release 2 at cluster version 0). | yes |
+
+### 5. The recommendation
+
+What each fix forbids an operator:
+
+- **A (refuse)**: any rollback after the expand entry. A bad N+1 that fails health checks after expanding takes the whole control plane down (`refuse1storm`). The worst of the three.
+- **B (generic)**: expansions that N cannot carry blindly (renames, type changes, new constraints). Under ADR 0002's own discipline these are already split into "add new" (an expansion) and "drop old" (a contraction), so the restriction costs little. B makes PRESERVE load-bearing (M5 and M5b are caught only because U2 exists, and U2 is too weak beyond f1, M12), and values N rewrites can leave N+1's derived fields stale, so finalize must recompute rows written by N after the expansion.
+- **C (expansion in the finalize entry)**: any use of the new layout before the point of no return. No dual-write, no backfill before finalize.
+
+Variants where C fails, not run by the author:
+
+- **A backfill too large for one entry.** C has two choices. Put the whole backfill in the finalize entry, which moves B3's large-transaction problem into the one entry that cannot be rolled back. Or split it after finalize, which is M4: as soon as finalize is applied, N+1 at the new cluster version reads a field the layout or rows do not yet have. M4b shows that this fails even without lagging members (U1 violated in 9 steps). A chunked backfill under C needs a second switch after finalize, which is the expand/finalize split again. Under B the backfill runs in chunks before finalize, while rollback still works. This is the strongest argument against C as the general rule.
+- **A member that has applied finalize boots its fallback image.** Safe under C: it refuses to start (the probe "binary older than its layout" is reached in `onefinal1lag` only with the member halted, and M1 and M2 show the start check is what makes this safe).
+- **N+1 on N's layout for the whole window.** Safe in the model; the cost is only the backfill problem above.
+- **An expansion that fails to apply.** The note says C finds this "only at finalize, after which there is no binary rollback". That overstates it. Under ADR 0009 the leader evaluates a changeset before proposing it, so a failing expansion is a refused finalize and rollback still works. What C cannot catch before the point of no return is N+1 misbehaving on the new layout.
+
+My pick: **B, defined precisely, with C's rule for the switch.** It is what the ADR already intends ("compatible, expanding changes"; the preserve clause). It is the only fix that lets a large backfill run before the point of no return. And at two releases it holds where the author tested only C. The precise version: an expansion is limited to forms every N binary applies as opaque columns or tables, through a layout-entry encoding frozen from the first release; N preserves them; reads of the new fields are gated on the cluster version; finalize recomputes any N+1-derived field on rows an N binary wrote after the expansion. C is acceptable, and simpler, if benchmark B3 shows a realistic backfill fits in one entry. Choose C over B only on that evidence. Either way, drop A.
+
+### Claims that are overstated, unfaithful or wrong
+
+1. "As written, ADR 0020 breaks U1" (In short, G2). Overstated: `asis1` ignores "compatible" and the preserve clause; the ADR's intended design is fix B, which holds. The real defect is the false justification "so no member ever reads a shape its binary does not know" and the undefined word "compatible".
+2. Results table: "Invariants checked TypeOK, U1-U4" for the G2, `report-*` and `skip-*` variants. U3 is vacuous there (no decisions), U2 is vacuous under A and C, and U4 is vacuous without lag. See section 2.
+3. "Is PRESERVE needed? no (`refuse1np` holds)", and the same for C. The conclusion is right but the evidence is vacuous: no N binary ever writes after an f1 row under A or C.
+4. G6 "as written" (`away-asis`) models less than the ADR's own sentence, which already requires the agent to upgrade before receiving work.
+5. G1's violations rely on `skip`, a reading no sentence suggests. With halt, the leader's check is not needed for safety at all (M3).
+6. G4's store-restore fix is presented as forced. It is one policy among at least two, and U3 across a restore is a new requirement.
+7. Fix C's cost "an expansion that fails to apply is found only at finalize". The leader evaluates before proposing, so a failure to apply is a refused finalize, not a stuck cluster.
+8. Fix C is recommended without a run at two releases with lagging members (mine did not finish in 10 minutes) and without considering that a chunked backfill splits the entry again (M4b).
+9. Minor: the author's own `out/runall.txt` gives `agent-ahead` depth 9; the note says 10, and the rerun gives 10.
+
+### Corrected ADR 0020 sentences (differences from the note's list)
+
+- Instead of the note's item 1 (fix C): "Expanding changes are limited to forms every N binary applies and keeps without understanding them, such as a new table or a new nullable column, encoded so that every release can apply them. They are applied by one log entry, written once every control-plane member runs N+1 and before finalize. An N binary that rolls back after that entry runs on a layout with columns it does not know, which it keeps. Reads of the new fields turn on only at the finalized cluster version, and finalize recomputes N+1's derived fields on any row an N binary wrote after the expansion." (If B3 shows backfills fit in one entry, the note's fix C sentence is an acceptable alternative.)
+- Keep the preserve clause the note's item 2 drops: under B it is load-bearing.
+- Item 7 (G6): keep the ADR's sentence and add only the mechanism: "the agent itself checks its release against the cluster version, through a handshake that is never contracted, before it takes any work, including work queued before it left."
+- Item 9 and the ADR 0009 change (G4): state the floor as a choice: "A restore to before a finalize either re-applies that finalize or requires every member to boot a binary that supports the restored cluster version; the restore's plan says which."
+- Items 3, 4, 5, 6 and 8 stand as written.

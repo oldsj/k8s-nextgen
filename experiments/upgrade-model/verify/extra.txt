@@ -1,0 +1,11 @@
+exit=0 x-generic2-window wall=18s
+392 distinct states found 951126 distinct states found depth of the complete state graph search is 45 No error has been found 
+exit=0 x-refuse2-window wall=15s
+683 distinct states found 782049 distinct states found depth of the complete state graph search is 44 No error has been found 
+exit=124 x-onefinal2-window-lag wall=600s
+042 distinct states found 228 distinct states found 242 distinct states found 308 distinct states found 400 distinct states found 758 distinct states found 765 distinct states found 767 distinct states found 792 distinct states found 855 distinct states found 
+exit=124 x-generic2-window-lag wall=600s
+016 distinct states found 352 distinct states found 402 distinct states found 419 distinct states found 515 distinct states found 666 distinct states found 693 distinct states found 801 distinct states found 926 distinct states found 952 distinct states found 
+exit=12 x-generic2-window-np wall=4s
+82584 distinct states found 969 distinct states found depth of the complete state graph search is 13 Invariant NoLostField is violated 
+done

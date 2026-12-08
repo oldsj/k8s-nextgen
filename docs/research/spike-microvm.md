@@ -59,7 +59,7 @@ CH launched with `--cpus boot=2,max=4 --memory size=1G,hotplug_method=virtio-mem
 
 So both can add memory to a running Postgres in well under a second; only CH can change vCPUs, and its added vCPUs need onlining inside the guest (a udev rule or the guest agent would do it). Removing memory is best-effort in both and slow in FC. None of this grows `shared_buffers`, which only a restart changes: a vertical resize of a database is "more page cache and more CPUs now, bigger `shared_buffers` at the next restart".
 
-An incidental observation, not a measurement (no lock): during the add step the read-only pgbench reached about 6,100 TPS against CH and about 230 TPS against FC. Q3 looks into this.
+An incidental observation, not a measurement (no lock): during the add step the read-only pgbench reached about 6,100 TPS against CH and about 230 TPS against FC. This turned out to be a guest with a cold page cache, not a property of FC; see "The Q4 aside" below.
 
 ### Q2 lead: when the migration destination opens the disk (observed, one run)
 
@@ -173,6 +173,31 @@ The evidence audit read in FC's docs that the default `cache_type: Unsafe` "does
 | `Writeback` | `write back` | 204 |
 
 So under the default a committed transaction reaches only the host's page cache. Killing the FC process loses nothing (the page cache survives the process), which is why a VMM kill test cannot show the gap; a host crash or power loss would lose acknowledged commits, and that could not be tested here. **Every FC run in this note after the gate uses `Writeback` on both drives** (`lib.sh`), and every Portable or Pinned volume attached to FC must too. CH v55 advertises flush and logged "Changing cache mode to writeback" on every boot, so CH needs no setting. The throughput cost of `Writeback` is in Q3.
+
+### The Q4 aside (6,100 against 230 TPS) is a cold guest, not the hypervisor (untimed, indicative)
+
+Script `fcnet.sh`, run without the lock (other tracks may have been running, so read the pattern, not the values). Each configuration is a fresh boot (2 vCPU, 1 GiB, `Writeback` on FC), then four 10 s read-only pgbench runs in this order: from the pod over the tap with `-c 4`, then `-c 8`, then inside the guest to 127.0.0.1 with `-c 4`, then `-c 8`. The "vmem" variants add a virtio-mem device (2 GiB hot-pluggable), as Q4 had; then 2 GiB is plugged and the last two runs repeat.
+
+| Configuration | Out c4 | Out c8 | In c4 | In c8 | After plugging 2 GiB: out c8 / in c8 |
+|---|---|---|---|---|---|
+| FC | 297 | 523 | 770 | 12,233 | |
+| CH | 10,211 | 19,397 | 31,818 | 30,889 | |
+| FC + virtio-mem | 362 | 834 | 16,091 | 28,869 | 17,235 / 28,482 |
+| CH + virtio-mem | 607 | 2,428 | 25,178 | 28,179 | 17,702 / 30,098 |
+
+The first runs after a boot are slow in three of four configurations, **CH with virtio-mem included**, and then all four converge: about 17,000 to 19,000 TPS from outside with `-c 8` and 28,000 to 31,000 inside. The scale-30 database is read from the virtual disk into a guest page cache that is empty after boot, and a read-only run over cold data is bound by virtio-blk reads under nested virtualization. One plain CH boot was fast from the start, so this is not fully explained, but it is not an FC-only effect, not the network path (the slow runs are slow inside the guest too), not the vCPU count (2 in all) and not the cache mode (`Writeback` changes writes, and these are reads). The Q4 aside compared a CH guest that had run for minutes with an FC guest seconds after boot and during a hot-plug. The Q3 guest runs therefore start with a 20 s read-only warm-up that is discarded.
+
+### A 3 GiB migration fits in the pod (untimed)
+
+The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB CH guest with 2.1 GiB filled, pgbench read-write running, migrated from `hA` to `hB` (`q2mig.sh fit3g`). It completed in 2.5 s with 24 ms CH-reported downtime and a 27 ms client-seen gap; no errors, invariant holds, `pg_amcheck` clean. The pod's memory peaked at 4.2 GiB (the destination's pages are populated only as they arrive) with no OOM event. So 3 GiB is in range for the timed matrix; a 5 GiB guest would need the pod's limit raised.
+
+## Stand-ins, and which way each one bends the numbers
+
+- **The migration link is a virtual network inside one pod** (veths and a Linux bridge, all in one kernel, sharing the pod's 3 CPUs). Optimistic on bandwidth and latency: unshaped it carried 1.3 to 2.7 GiB/s with sub-millisecond round trips and no loss, more than a 10 GbE link (about 1.1 GiB/s) and far more than a busy one. Pessimistic in one way: source and destination VMMs, Postgres and pgbench all share the same 3 CPUs, so the copy competes with the workload. The `iii` run shapes the destination's link with `tbf` to 1 Gbit/s, to see a slow link; the computed table carries the measured rates to larger guests and real link speeds.
+- **The disk is one shared file on one host, not a replicated volume.** Optimistic: a migration moves no disk data and needs no device handover, promotion or resync; the destination opens the same file. A real Portable volume (DRBD under dm-thin, ADR 0019) adds the demote/promote and epoch step to the pause, and every write in the guest pays the replication round trip. The disk handover timeline above shows where that step fits, not what it costs.
+- **Nested virtualization on AMD** (KVM inside a Hyper-V guest). Pessimistic for everything that exits to the hypervisor (virtio-blk and virtio-net I/O, timers, interrupts, page faults on lazy restore), which is exactly what a cloud VM node gives, so it is representative of "MicroVM on cloud VMs" and pessimistic for bare metal. Intel nested virtualization or another outer hypervisor may differ.
+- **Snapshot images and disks were in the host's page cache** (just written, on local NVMe). Optimistic for restore: a restore from cold storage or across the network reads the full RAM-sized image first (FC `File` and CH `ondemand` fault it in as touched, so their first answer stays fast but the warm-up after is slower).
+- **Small guests** (1 to 3 GiB) because of the pod's 7 GiB. Larger guests appear only in the computed table, labelled as computed.
 
 ## What this means for the ADRs (from the results so far)
 

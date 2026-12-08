@@ -8,6 +8,7 @@ MaxEpoch=4; MaxWrites=2; MaxNetChanges=3; MaxCrashes=1; LIVECASE=0
 CONS="EpochConstraint"
 INV="TypeOK OneWriterPerEpoch SingleHistory NoBadPromotion AckedSurvives"
 for kv in "$@"; do eval "$kv"; done
+[ "$CUTFIRST" = TRUE ] && CONS="$CONS CutFirst"
 q() { printf '"%s"' "$1"; }
 PROPOSERS=$(q "$PROPOSERS"); REJOIN=$(q "$REJOIN"); RESTART=$(q "$RESTART"); RESTORE=$(q "$RESTORE")
 cat > "MC_$name.cfg" <<CFG

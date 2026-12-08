@@ -44,6 +44,7 @@ type Opts struct {
 	DKind    string
 	Deadline time.Duration
 	Subs     int
+	Gen      uint64
 	AsOfRate float64
 	LongRead time.Duration
 	ReaderCap time.Duration
@@ -105,6 +106,7 @@ type Member struct {
 	phaseOrd []string
 	migs     []migEvent
 	waiters  map[string]chan struct{}
+	pending  *sync.Map // b8: reqID -> *pendingEntry, deleted when applied here
 	extra    map[string]any
 	opBytes, opCount, opRows map[string]int64
 
@@ -189,7 +191,19 @@ func memberCmd(o Opts) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	time.Sleep(3 * time.Second)
-	if m.lead.Load() == o.ID {
+	if o.Scenario == "b8" {
+		// the generator runs on member --gen, which must not be the leader (the leader is killed)
+		if o.Gen == o.ID {
+			for m.lead.Load() == o.ID {
+				to := o.ID%3 + 1
+				log.Printf("b8: generator is leader; transferring leadership to %d", to)
+				m.n.TransferLeadership(contextBG, o.ID, to)
+				time.Sleep(2 * time.Second)
+			}
+			log.Printf("b8: generator member %d, leader %d", o.ID, m.lead.Load())
+			go m.runScenario()
+		}
+	} else if m.lead.Load() == o.ID {
 		log.Printf("leader: running scenario %s", o.Scenario)
 		go m.runScenario()
 	}
@@ -291,6 +305,9 @@ func (m *Member) applyLoop() {
 					p.FirstApply, p.FirstT0 = now, e.T0
 				}
 				p.LastApply, p.LastT0 = now, e.T0
+			}
+			if m.pending != nil && e.ReqID != "" {
+				m.pending.Delete(e.ReqID)
 			}
 			if c := m.waiters[e.ReqID]; c != nil && e.ReqID != "" {
 				close(c)
@@ -627,6 +644,8 @@ func (m *Member) runScenario() {
 		m.runB6(g)
 	case "b4":
 		m.runB4(g)
+	case "b8":
+		m.runB8(g)
 	default:
 		log.Fatalf("unknown scenario %s", m.o.Scenario)
 	}

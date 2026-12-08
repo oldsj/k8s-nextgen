@@ -16,7 +16,7 @@ A summary such as "3 of 3 ready" is a query, not a stored field. The separation 
 
 - **One object with a spec section and a status section, as in Kubernetes.** Rejected: the history of declared state fills with status churn, so it stops being a record of decisions, and the two halves need different write rates and retention that one object cannot give them.
 - **Decisions as declared objects.** Rejected: declared history would fill with machine churn.
-- **Decisions as observed objects.** Rejected: observed state may be lost on restart and expires, so a placement could vanish and explain would lose its middle link.
+- **Decisions as observed objects.** Rejected: observed state may be lost on restart and expires, so a placement could vanish and explain would lose its middle link. Nomad, which keeps only heartbeats off its Raft log, writes every allocation through it, and each allocation copies its job and the placement metrics it was chosen by ([state-model-prior-art.md](../research/state-model-prior-art.md)).
 - **Decisions referring to the observations they used, without copying them.** Rejected: observations expire, so "why" would stop being answerable after a short time.
 
 ## Evidence against
@@ -29,5 +29,6 @@ Omega kept desired and observed state in separate records, and its builders foun
 - The store has three write paths: declared (through changesets, long history), decisions (replicated, current kept, history partitioned) and observed (cheaper, short retention).
 - A decision is larger than a bare choice, because it carries its inputs. Its kind declares which facts it copies.
 - Controllers need hysteresis: a scaling decision changes only when the signal has moved past a threshold for long enough. How much each controller damps is part of its kind.
-- Decision write rates are part of the store's sizing ([research/control-plane-store-ha.md](../research/control-plane-store-ha.md)), and decisions pass through the same per-tenant fair queue and control-plane quota as changesets ([ADR 0022](0022-control-plane-quota-and-authorization.md)).
+- Decision write rates are part of the store's sizing ([research/control-plane-store-ha.md](../research/control-plane-store-ha.md)). Scaling to zero and waking are decisions, so every sleep and every wake is at least one replicated write through the store's single writer. At the 1,000 wakes a second that agent platforms target ([research/agent-platforms.md](../research/agent-platforms.md)), wakes alone are half the 2,000 decisions a second at which benchmark B1 sets its latency limit, and the store's commit latency at that rate on real hardware is not yet known ([ADR 0009](0009-sqlite-under-raft-in-process.md)).
+- Decisions are proposals: they pass the same admission as changesets ([ADR 0027](0027-admission-and-idempotent-requests.md)) and the same per-tenant fair queue and control-plane quota ([ADR 0022](0022-control-plane-quota-and-authorization.md)). A decision admitted between a plan's approval and its apply can take quota the plan needs; whether quota is charged when declared objects are admitted is open in ADR 0027.
 - Explain can answer "why" for as long as decision history is kept, not as long as observations are.

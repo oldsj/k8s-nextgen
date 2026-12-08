@@ -21,7 +21,7 @@ claim() { on $1 "t=\$(date +%s.%N)
   ip -6 route del unreachable $X/128 2>/dev/null; ip -6 route add $X/128 dev vix
   nohup ip netns exec ix agent echo -addr $X -port 9000 -name n$1 >/dev/null 2>&1 &
   echo claim n$1 start \$t ready \$(date +%s.%N)"; }
-release() { on $1 "t=\$(date +%s.%N); ip netns pids ix | xargs -r kill -9; ip netns del ix; ${2:+ip -6 route add unreachable $X/128;} echo release n$1 at \$t"; }
+release() { on $1 "t=\$(date +%s.%N); ip netns pids ix | xargs -r kill -9; ip netns del ix; ${2:+ip -6 route replace unreachable $X/128;} echo release n$1 at \$t"; }
 # route NODE HOLDER [delay] : on NODE, X now lives behind peer HOLDER (if HOLDER is NODE, X is local:
 # remove X from every peer). Every peer list is rewritten explicitly.
 route() { local n=$1 h=$2 d=${3:-0}; local cmd="sleep $d; t=\$(date +%s.%N)"
@@ -76,4 +76,5 @@ tcp)   # a held TCP connection from i11 and from i31 across one move n2 -> n3
   on 3 "nohup ip netns exec i31 agent tcpclient -from $P:1::31 -to $X -i 10ms -d 15s > /tmp/tcp.log 2>&1 &"
   sleep 3; move 2 3; sleep 14
   for i in 1 3; do echo "-- tcp client on n$i"; on $i "cat /tmp/tcp.log"; done ;;
+lib) ;;
 esac

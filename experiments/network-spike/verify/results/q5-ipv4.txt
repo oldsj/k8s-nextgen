@@ -1,0 +1,32 @@
+== (a) SNAT
+no rules, 1.1.1.1:443: 000 in 4.009839s exit 28
+masquerade + declared set, 1.1.1.1:443 (declared): 301 in 0.097710s exit 0
+masquerade + declared set, 9.9.9.9:443 (undeclared): 000 in 0.000191s exit 7
+== (b) NAT46 with Jool SIIT
++---------------------------------------------+--------------------+
+|                                 IPv6 Prefix |        IPv4 Prefix |
++---------------------------------------------+--------------------+
+|                  P:1:4::11/128 |     100.64.1.11/32 |
+|                    P:1::21/128 |    100.64.255.1/32 |
++---------------------------------------------+--------------------+
+IPv4-only client in i11 -> 100.64.255.1:5432: from [P:0001:0004:0000:0000:0011]
+SNAT to the internet with Jool loaded (1.1.1.1:443): 301 in 0.090731s exit 0
+JSTAT_RECEIVED6: 4
+JSTAT_RECEIVED4: 87
+JSTAT_SUCCESS: 10
+JSTAT46_SRC: 12
+JSTAT46_DST: 69
+-- round trips, 2000 on one connection: IPv6 direct vs through the alias
+direct IPv6: 1096 us per round trip   alias via Jool: 1303 us per round trip
+direct IPv6: 1037 us per round trip   alias via Jool: 817 us per round trip
+direct IPv6: 1021 us per round trip   alias via Jool: 1153 us per round trip
+-- the collision if the caller's IPv4 maps to its own address A instead of A'
+Error: The kernel module returned error 22: Malformed IPv4 prefix: null despite being mandatory
+Error: The kernel module returned error 17: Existing EAM [P:1:4::11/128|100.64.1.11/32] already contains prefix 100.64.1.11/32.
+IPv4 client via alias: from [P:0001:0004:0000:0000:0011]
+A's native IPv6 connection to L: from [P:0001:0000:0000:0000:0011]
+ (exit 0)
+-- rerun of the collision with the remove fixed: caller IPv4 mapped to A itself
+IPv4 client via alias: from [P:0001:0000:0000:0000:0011]
+A native IPv6 connection to L: 2026/12/08 05:19:17 socat[70303] W exiting on signal 15
+ (exit 124)

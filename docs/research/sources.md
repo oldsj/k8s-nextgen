@@ -1224,9 +1224,9 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [GC guide](https://go.dev/doc/gc-guide#Memory_limit). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [Go 1.20 notes](https://go.dev/doc/go1.20). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [Go 1.24 notes](https://go.dev/doc/go1.24). Cited in [evidence-audit.md](evidence-audit.md).
+- [Go 1.26 notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 - [Go 1.27 notes](https://go.dev/doc/go1.27). Cited in [evidence-audit.md](evidence-audit.md).
 - [release history](https://go.dev/doc/devel/release). Cited in [evidence-audit.md](evidence-audit.md).
-- [release notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 
 ## goteleport.com
 
@@ -1489,7 +1489,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 
 - [Breaking the Bulkhead: Cross-Namespace Reference Vulnerabilities in Kubernetes Operators](https://arxiv.org/abs/2507.03387). Cited in [k8s-lessons.md](k8s-lessons.md).
 - [Cutler et al., 2024](https://arxiv.org/abs/2403.04651). Cited in [access-and-delegation.md](access-and-delegation.md).
-- [FoundationDB Record Layer](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
+- [Record Layer, SIGMOD 2019](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
 
 ## bytecodealliance.org
 

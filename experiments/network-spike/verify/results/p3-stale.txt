@@ -1,0 +1,67 @@
+######## stale-told
+n3 wg0 RX before:     1226448484 1020760     16       0       0       0 
+release n2 at 1796724611.789056716
+claim n3 start 1796724611.977506540 ready 1796724612.028190180
+route n2 X->n3 applied 1796724612.174487662
+route n3 X->n3 applied 1796724612.175268286
+route n1 X->n3 applied 1796724615.172671310
+-- caller on n1
+05:10:15.179353 answered-by n3 (seq 3852, last reply from "n2" at 05:10:11.797275, gap 3.382078s)
+probe sent=7752 replies=5496 lost=2256 send_errors=0 max_gap=3.382078s (ended 05:10:15.179353)
+-- caller on n2
+05:10:12.180216 answered-by n3 (seq 1605, last reply from "n2" at 05:10:11.799891, gap 380.325ms)
+probe sent=7491 replies=7281 lost=210 send_errors=0 max_gap=380.325ms (ended 05:10:12.180216)
+-- caller on n3
+05:10:12.036555 answered-by n3 (seq 1487, last reply from "n2" at 05:10:11.797063, gap 239.492ms)
+probe sent=7158 replies=6987 lost=171 send_errors=0 max_gap=239.492ms (ended 05:10:12.036555)
+n3 wg0 RX errors/frame now: 0 0 0
+Ip6OutForwDatagrams             23029              0.0
+Icmp6OutDestUnreachs            19                 0.0
+Icmp6InDestUnreachs             232                0.0
+######## stale-untold
+release n2 at 1796724631.227647264
+claim n3 start 1796724631.408786419 ready 1796724631.443529119
+unroute n2 1796724631.597260509
+route n3 X->n3 applied 1796724631.617181829
+route n1 X->n3 applied 1796724634.596899854
+-- caller on n1
+05:10:34.608115 answered-by n3 (seq 3751, last reply from "n2" at 05:10:31.231387, gap 3.376728s)
+probe sent=7805 replies=5646 lost=2159 send_errors=0 max_gap=3.376728s (ended 05:10:34.608115)
+-- caller on n2
+probe sent=8048 replies=1482 lost=6566 send_errors=0 max_gap=30.283ms (ended 05:10:30.203351)
+-- caller on n3
+05:10:31.455348 answered-by n3 (seq 1557, last reply from "n2" at 05:10:31.231797, gap 223.55ms)
+probe sent=7562 replies=7403 lost=159 send_errors=1 max_gap=223.55ms (ended 05:10:31.455348)
+Ip6OutForwDatagrams             17831              0.0
+Icmp6OutDestUnreachs            40                 0.0
+Icmp6InDestUnreachs             26                 0.0
+######## stale-unreach
+release n2 at 1796724650.364761992
+RTNETLINK answers: File exists
+claim n3 start 1796724650.509672619 ready 1796724650.549573082
+route n2 X->n3 applied 1796724650.707867115
+route n3 X->n3 applied 1796724650.702587224
+route n1 X->n3 applied 1796724653.701120357
+-- caller on n1
+05:10:53.709096 answered-by n3 (seq 3906, last reply from "n2" at 05:10:50.363617, gap 3.345479s)
+probe sent=7731 replies=5390 lost=2341 send_errors=0 max_gap=3.345479s (ended 05:10:53.709096)
+-- caller on n2
+05:10:50.714535 answered-by n3 (seq 1553, last reply from "n2" at 05:10:50.370179, gap 344.356ms)
+probe sent=7365 replies=7182 lost=183 send_errors=0 max_gap=344.356ms (ended 05:10:50.714535)
+-- caller on n3
+05:10:50.579148 answered-by n3 (seq 1548, last reply from "n2" at 05:10:50.363704, gap 215.444ms)
+probe sent=7200 replies=7046 lost=154 send_errors=0 max_gap=215.444ms (ended 05:10:50.579148)
+Ip6OutForwDatagrams             22954              0.0
+Icmp6OutRateLimitHost           480                0.0
+Icmp6OutDestUnreachs            19                 0.0
+Icmp6InDestUnreachs             13                 0.0
+######## tcp
+release n2 at 1796724670.804026235
+claim n3 start 1796724670.968829207 ready 1796724671.028626495
+route n1 X->n3 applied 1796724671.205822262
+route n2 X->n3 applied 1796724671.206087005
+route n3 X->n3 applied 1796724671.236637457
+-- tcp client on n1
+05:11:10.816368 tcp read error after 195 ok, last ok 05:11:10.796141 (21ms since): EOF
+-- tcp client on n3
+05:11:10.817008 tcp read error after 185 ok, last ok 05:11:10.797491 (20ms since): EOF

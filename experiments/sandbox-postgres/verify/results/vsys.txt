@@ -1,0 +1,5 @@
+sbpg-kata dd_ms=265 261 261 (4M one-byte read+write syscalls)
+sbpg-kata 20k fork+exec of /bin/true ms=105104
+sbpg-node dd_ms=3488 3476 3498
+sbpg-node 20k fork+exec ms=15124
+(untimed, no lock, 05:12)

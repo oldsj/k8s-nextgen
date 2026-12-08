@@ -251,3 +251,56 @@ Everything is in `experiments/sandbox-postgres/`; results land in `results/`.
 - **Q2:** `./hold.sh sbpg-node q2a.sh`, `q2b.sh`, `q2c.sh` (netstack with the address fix) and `q2d.sh` (leave-running); `underneath.sh` for the restore after the files changed underneath.
 - **Q3 (laptop VM):** `limactl start nextgen-sbpg`, then in the VM `fork-setup.sh` once, `fork.sh` (full fork and disk-only branch), `fork-live.sh` (fork from a running origin), `cow.sh 128` and `cow.sh 1024` (copy-on-write penalty at 64 KiB and 512 KiB chunks). `limactl stop nextgen-sbpg` afterwards.
 - **Q4:** build `wake/` with `GOOS=linux GOARCH=amd64 go build -o bin/ ./...`, copy the binaries to `/work` in `sbpg-node`, then `./hold.sh sbpg-node q4all.sh`.
+
+## Independent verification
+
+Run by a second agent on 2026-12-08, from about 04:50 US Eastern, who did not run the spike. Scripts and raw output: `experiments/sandbox-postgres/verify/` and `verify/results/`. (In progress; timed reruns follow under the benchmark lock.)
+
+**An incident first.** At 05:06 the verifier's volume copies pushed the node pod's 12 GiB emptyDir over its limit and the kubelet evicted `sbpg-node`. The author's runsc state, data directories and checkpoint images were lost. The pod was recreated from the author's `node-pod.yaml` (`verify/vsetup.sh`: runsc release-20261130.0, the same build; runc Postgres in netns `sbr`, runsc netstack `b` in `sb2`, runsc host network `c` in `sb1`, each scale 30, `shared_buffers=512MB`). Every timed rerun below therefore starts from a clean setup. The correctness tests before 05:06 ran on the author's pod beside the author's instances, in their own runsc root.
+
+### Breaking the snapshot story (correctness, no lock)
+
+All on the cluster node under runsc systrap with host networking, pgbench scale 5 or 10, a writer committing one id per transaction and logging the last acknowledged id, `pgbench -c 2` read-write alongside. A "volume copy" here is `cp -a` of the data directory made while the sandbox was paused or stopped, the stand-in for a dm-thin snapshot (the node has no dm-thin). Checks: every acknowledged id present and the ids contiguous; the md5 of a static 100,000-row table taken before; the pgbench invariant; `pg_amcheck -a --heapallindexed`; a new write, `CHECKPOINT`, `pg_switch_wal()`. Where a row says "crash", the sandbox was then killed with SIGKILL and Postgres cold-started on the same directory (crash recovery), and the checks ran again. That is stronger than the author's clean stop.
+
+| Case | Script, runs | Result | Verdict |
+|---|---|---|---|
+| Image and volume paired (stop, restore onto the same directory), under load | `vcons.sh`, 3 | Every check passed after restore and again after SIGKILL and crash recovery; the static table's md5 unchanged | consistent |
+| Checkpoint while one large INSERT (1.5 M rows, about 5 s) runs, at 80% to 105% of its duration | `vbig.sh`, 7 offsets | All or nothing every time: 0 or 1,500,000 rows, `pg_amcheck` clean | consistent, but see the next row |
+| The same, looking at what happens after restore | `vinflight.sh`, 2 | The client got `server closed the connection unexpectedly` (no acknowledgement). Right after restore its backend was still `active` running the INSERT, with 0 rows visible; 8 s later the rows were there: **the statement committed after its client had been told the connection failed.** Postgres only notices a dead client when it next writes to it | silently surprising: a client that retries a failed non-idempotent transaction after a restore applies it twice |
+| Image restored over a volume copy taken about 2 s **earlier** than the image | `vpair.sh` 1 run, `vearly.sh` 3 runs | Restore succeeded and answered. Live, the pgbench invariant was **false** in all 4 runs while `pg_amcheck` passed. After 20 more acknowledged writes and a crash, recovery stopped at a hole in the WAL (`invalid record length at ...: expected at least 24, got 0`) and came up "consistent" with 63, 44 and 64 acknowledged ids **gone** (for example 126 acknowledged, 63 present). In one run the live instance already lacked 28 acknowledged ids and its new writes failed, the invariant true and `pg_amcheck` clean | **silently wrong**: wrong answers while running, acknowledged commits lost after a crash, nothing in any check or log at restore |
+| Image restored over a volume copy taken about 2 s **later** than the image (`checkpoint --leave-running`, then pause and copy) | `vpair.sh`, 1 | Restore succeeded; the instance showed the image's 190 rows, not the 215 acknowledged on the volume; after a crash it came up with 191 rows, invariant and `pg_amcheck` clean. The 25 commits acknowledged between image and copy were lost with no error. `postmaster.pid` on the copy was identical to the image's (same pid 1, path and start time), so Postgres's minute-by-minute lock-file check, which caught the author's case, cannot catch this one | **silently wrong** |
+| Control for the two above: pause, copy, `checkpoint --leave-running`, resume | `vpair.sh`, 1 | all checks pass live and after a crash | consistent |
+| One image restored onto two copies of its paired volume at two new addresses (the fork), both written | `vfork.sh`, 1; inode check `vfd.sh` | Both answer at their new addresses, all checks pass on both, each sees only its own row, and the origin directory's files (md5 of every file) were unchanged. The forked sandbox's open files were 33 inodes on its own copy and 0 on the origin. But both forks have the **same** `system_identifier`, the same timeline, and reached the same WAL position (`0/5C355A0`) after the same switch, so their WAL segment names collide; both carry the origin's physical replication slot `standby1`, which pins WAL in each; both `postmaster.pid` files are byte-identical | consistent per copy; **shared identity** that a WAL archive, a backup store or a replica would confuse |
+| Restore after the address changed, host network | `vfork.sh` | works: the restored listener binds in the new namespace and answers at the new address | consistent |
+| Restore after the address changed, netstack | `vaddr.sh`, 1 | works when the new address is on the interface at `create`: gVisor took `10.77.28.2` and answered there; the old address did not answer | consistent |
+| Restore with a different runsc build (image by release-20261130.0, restored by release-20261207.0, and the reverse) | `vbuild.sh`, 1 each way | refused both ways: `runsc version does not match across checkpoint restore, checkpoint: release-20261130.0 current: release-20261207.0`, exit 128; the same build restores its own image | **detected and refused**: but every image on a node is void once runsc is upgraded there |
+
+So the author's condition ("pass, provided each image is paired with its volume snapshot") holds, and it is necessary: with a copy only two seconds off in either direction the restore succeeds, answers queries and passes `pg_amcheck`, and is wrong. Nothing in runsc or Postgres detects a mismatch in the earlier or later direction; the pairing must be enforced by the platform. The microVM track found the same for Cloud Hypervisor and Firecracker.
+
+### Fork numbers (Lima VM on the laptop, indicative)
+
+Rerun by a helper agent of the verifier with the author's method (`verify/vfork-all.sh`, `verify/vident.sh`; output `verify/results/vfork-runs.txt`, `vfork-run3.txt`). Three other VMs belonging to another track were running on the laptop the whole time, so these timings are noisier than the author's.
+
+| Step (ms) | run 1 | run 2 | run 3 | verifier median | author median |
+|---|---|---|---|---|---|
+| `runsc checkpoint` | 335 | 273 | 550 | 335 | 127 |
+| v0 frozen (suspend to resume) | 139 | 105 | 77 | 105 | 47 |
+| activate and mount v1 | 49 | 55 | 51 | 51 | 28 |
+| restore A and B in parallel | 391 | 125 | 292 | 292 | 91 |
+| **total fork** | 1,200 | 836 | 1,450 | **1,200** | 447 |
+| disk-only branch: v0 frozen | 81 | 73 | 144 | 81 | 41 |
+| disk-only branch: cold start to first answer | 5,887 | 7,050 | 9,302 | 7,050 | 3,562 |
+| **disk-only branch total** | 6,037 | 7,282 | 9,666 | **7,282** | 3,617 |
+
+Every check passed on A, B and the branch in every run. The shape holds (a fork is about a second, a branch several seconds, both far inside the plan's 5 s line for the fork), but the absolute numbers moved by a factor of 2 to 2.7 with the laptop's load, and the volume freeze exceeded the plan's 100 ms line in two of six snapshots (139 and 144 ms). Treat 447 ms and 3.6 s as best cases on an idle laptop, not as typical. The VM confirmed what the node showed: A, B and the branch share `system_identifier` and timeline 1, and B's `postmaster.pid` is A's; no open file crosses volumes (B's sandbox held 680 files on v1, none on v0).
+
+**Copy-on-write penalty: measurable after all.** The author's test hid it twice: its loop devices were buffered, so even `O_DIRECT` writes landed in the VM's page cache, and its 5 s windows averaged over the short dip. With `losetup --direct-io=on`, caches dropped between phases, fio 4 KiB random direct writes over 512 MiB logged every 250 ms (`verify/vcow.sh`, `results/vcow*.txt`):
+
+| Chunk | Queue depth | First second after the snapshot, share of the rate before | Recovery |
+|---|---|---|---|
+| 64 KiB | 16 | 40% and 34% (two runs) | back by about 3 s |
+| 64 KiB | 1 | 39% and 31% | still 25 to 45% at 10 s |
+| 512 KiB | 1 | 10% | about 15% over the first 3 s |
+| 64 KiB, the author's buffered loop | 16 | 4.6% | back by 4 s |
+
+The cost is per first write to each chunk (about 0.2 to 1.5 ms extra at 64 KiB, 3.9 ms at 512 KiB), so it lasts as long as it takes to touch the hot chunks, not a fixed time. The published "about 8% of thick" is plausible for the first second of small writes. Still indicative: the laptop's own cache sits under the VM, and the baseline drifted 2.5-fold between runs.

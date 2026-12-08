@@ -1,7 +1,7 @@
 # Sourced by every verify script. Three Lima VMs on the laptop are the nodes n1..n3.
-# VM names come from the environment (default: the storage spike's three VMs, reused).
+# VM names come from $VM_NAMES (default: the storage spike's three VMs, reused).
 VERIFY=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-VMS=(${VMS:-nextgen-drbd-1 nextgen-drbd-2 nextgen-drbd-3})
+VMS=(${VM_NAMES:-nextgen-drbd-1 nextgen-drbd-2 nextgen-drbd-3})
 STATE=${STATE:-/tmp/network-verify-state}
 mkdir -p "$STATE"
 # The cluster's random ULA /48, made once and kept outside the repository.

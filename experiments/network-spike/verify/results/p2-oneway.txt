@@ -7,3 +7,7 @@ reply gap 15.20 s ending at 1796724383.9
 reply gap 15.44 s ending at 1796724404.8
 reply gap 15.49 s ending at 1796724425.3
 == nudge
+exchange at 1796724449.725151154
+exchange at 1796724470.108785008
+exchange at 1796724490.420621155
+5865 packets transmitted, 5859 received, 0.102302% packet loss, time 74997ms

@@ -1,0 +1,35 @@
+######## told
+variant told: TCP connect from i11 to X:9000 during the stale window: TimeoutError timed out after 3003 ms
+05:14:00.214645 answered-by n3 (seq 5760, last reply from "n2" at 05:13:54.226644, gap 5.988001s)
+probe sent=6435 replies=2196 lost=4239 send_errors=0 max_gap=5.988001s (ended 05:14:00.214645)
+n2 Ip6OutForwDatagrams 7287; n2 Icmp6OutRateLimitHost 343; n2 Icmp6OutDestUnreachs 8; 
+frame errors (dropped by cryptokey routing) during the run: n3 +3879, n1 +0
+i11 Icmp6InDestUnreachs 15; 
+######## untold
+variant untold: TCP connect from i11 to X:9000 during the stale window: TimeoutError timed out after 3002 ms
+05:14:16.417118 answered-by n3 (seq 6065, last reply from "n2" at 05:14:10.397505, gap 6.019612s)
+probe sent=6684 replies=2359 lost=4325 send_errors=0 max_gap=6.019612s (ended 05:14:16.417118)
+n2 Ip6OutForwDatagrams 7810; n2 Icmp6OutRateLimitHost 4284; n2 Icmp6OutDestUnreachs 30; 
+frame errors (dropped by cryptokey routing) during the run: n3 +0, n1 +0
+i11 Icmp6InDestUnreachs 38; 
+######## unreach
+variant unreach: TCP connect from i11 to X:9000 during the stale window: TimeoutError timed out after 3001 ms
+05:14:32.878671 answered-by n3 (seq 5847, last reply from "n2" at 05:14:26.777031, gap 6.10164s)
+probe sent=6392 replies=2168 lost=4224 send_errors=0 max_gap=6.10164s (ended 05:14:32.878671)
+n2 Ip6InNoRoutes 4220; n2 Ip6OutForwDatagrams 3254; n2 Icmp6OutRateLimitHost 4190; n2 Icmp6OutDestUnreachs 30; 
+frame errors (dropped by cryptokey routing) during the run: n3 +0, n1 +0
+i11 Icmp6InDestUnreachs 37; 
+######## rst
+variant rst: TCP connect from i11 to X:9000 during the stale window: ConnectionRefusedError [Errno 111] Connection refused after 1 ms
+05:14:46.209984 answered-by n3 (seq 3921, last reply from "n2" at 05:14:43.285788, gap 2.924195s)
+probe sent=6726 replies=4615 lost=2111 send_errors=0 max_gap=2.924195s (ended 05:14:46.209984)
+n2 Ip6OutForwDatagrams 5735; n2 Icmp6OutRateLimitHost 2084; n2 Icmp6OutDestUnreachs 17; 
+frame errors (dropped by cryptokey routing) during the run: n3 +0, n1 +0
+i11 Icmp6InDestUnreachs 24; 
+counter packets 1 counter packets 2101 ######## bounce
+variant bounce: TCP connect from i11 to X:9000 during the stale window: TimeoutError timed out after 3001 ms
+05:15:02.400685 answered-by n3 (seq 6091, last reply from "n2" at 05:14:56.479261, gap 5.921424s)
+probe sent=6799 replies=2414 lost=4385 send_errors=0 max_gap=5.921424s (ended 05:15:02.400685)
+n2 Ip6OutForwDatagrams 7802; n2 Icmp6OutRateLimitHost 377; n2 Icmp6OutDestUnreachs 8; 
+frame errors (dropped by cryptokey routing) during the run: n3 +0, n1 +3998
+i11 Icmp6InDestUnreachs 12; 

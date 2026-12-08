@@ -1,0 +1,22 @@
+=== mode: ct
+A -> L:9000 (declared):          hi n2i1
+B -> L:9000 (not declared):      connect(5, AF=10 [P:0001:0000:0000:0000:0021]:9000, 28): Permission denied   [n1 egress rejects: packets 2]
+B -> L with n1's egress rules gone (a node that skips its own rules): connect(5, AF=10 [P:0001:0000:0000:0000:0021]:9000, 28): Connection refused   [n2 ingress rejects: packets 1]
+L -> A:9000 from source port 7777, a declared port of L (the target opens a connection to its caller): connect(5, AF=10 [P:0001:0000:0000:0000:0011]:9000, 28): Permission denied
+B -> L right after its declaration is pushed to both ends: hi n2i1  (push + call took .6202 s from the laptop)
+=== mode: stateless-nosyn
+A -> L:9000 (declared):          hi n2i1
+B -> L:9000 (not declared):      connect(5, AF=10 [P:0001:0000:0000:0000:0021]:9000, 28): Permission denied   [n1 egress rejects: packets 2]
+B -> L with n1's egress rules gone (a node that skips its own rules): 2026/12/08 05:17:11 socat[69860] W exiting on signal 15   [n2 ingress rejects: packets 3]
+L -> A:9000 from source port 7778, a declared port of L (the target opens a connection to its caller): hi n1i1
+B -> L right after its declaration is pushed to both ends: hi n2i1  (push + call took .5393 s from the laptop)
+=== mode: stateless
+A -> L:9000 (declared):          hi n2i1
+B -> L:9000 (not declared):      connect(5, AF=10 [P:0001:0000:0000:0000:0021]:9000, 28): Permission denied   [n1 egress rejects: packets 2]
+B -> L with n1's egress rules gone (a node that skips its own rules): 2026/12/08 05:17:18 socat[69934] W exiting on signal 15   [n2 ingress rejects: packets 3]
+L -> A:9000 from source port 7779, a declared port of L (the target opens a connection to its caller): connect(5, AF=10 [P:0001:0000:0000:0000:0011]:9000, 28): Permission denied
+B -> L right after its declaration is pushed to both ends: hi n2i1  (push + call took .6396 s from the laptop)
+=== cost, indicative: iperf3 between two instances on n1 (i11 -> i12, forward path veth to veth), 5 s each
+none: 23345 Mbits/sec
+ct: 21116 Mbits/sec
+stateless: 21911 Mbits/sec

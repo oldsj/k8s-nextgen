@@ -1,0 +1,26 @@
+== split over 100 connections
+     45 n2i1
+     45 n3i1
+== (a) abrupt: L2 removed at 3 s, map updated at 6 s; new connection every 20 ms; two held connections
+after ERR:OSError:113 2
+after ERR:TimeoutError:None 1
+after n2i1 130
+before n2i1 68
+before n3i1 68
+window ERR:OSError:113 15
+window ERR:TimeoutError:None 2
+window n2i1 23
+window n3i1 6
+3.285 ERR:OSError:113 1.3ms
+3.329 ERR:OSError:113 1.0ms
+3.374 ERR:OSError:113 2.0ms
+error latency min/median/max: 1.0ms 1.2ms 1013.1ms
+held 1: tcp ok for 10s, 181 round trips
+held 2: 05:18:00.060233 tcp read error after 60 ok, last ok 05:18:00.008085 (53ms since): read tcp [P:1::11]:57829->[P:2::1]:9000: read: connection reset by peer
+== (b) drain: map updated to L1 only at 3 s, L2 removed at 5 s
+after n2i1 120
+before n2i1 56
+before n3i1 55
+window ERR:TimeoutError:None 1
+window n2i1 37
+window n3i1 5

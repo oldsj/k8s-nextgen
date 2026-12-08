@@ -35,6 +35,7 @@ var modes = map[string]mode{
 	"id":         {"id", cli.ID},
 	"token":      {"token add --file F --person P [--agent A] --role admin", cli.Token},
 	"debug":      {debugUsage, runDebug},
+	"fake":       {fakeUsage, runFake},
 }
 
 // Exit codes: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost.

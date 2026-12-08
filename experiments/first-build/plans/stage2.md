@@ -1019,3 +1019,158 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **The real runtime,** readiness probes, kills for memory of a child process, and adopting instances after an agent restart on a real node are stage 4's.
 - **Step 8 needs `go` and the source tree.** With a prebuilt binary alone it is skipped.
 - **A seed change** needs a fresh store until v0.1.0. Stage 1's script changes with it.
+
+## Build log
+
+### Slice 2: what was built
+
+**What changed.**
+- **`internal/runclock/runclock.go` is new.** It has `Running`, `Pause`, `Start`, `Now`, `LastResume` and `Pauses`, as the plan gives them, and imports nothing of this module.
+  - A goroutine reads the monotonic clock every 100 ms. A gap over 1 s between two readings counts as a pause of the gap less one tick.
+  - `Now`, `LastResume`, `Pauses` and `Paused` fold in any gap themselves first, so a reading right after a pause never counts the pause.
+  - The start counts as a resume. The last 64 pauses are kept.
+- **Added to `runclock` beyond the plan.**
+  - `StartWith(tick, threshold)`, so the server can pass `timing`'s two values.
+  - `Paused()` gives the count since the start and the total, for `status`'s `pauses` field, since the list keeps only 64.
+  - `Lag()` gives `running_lag_ms`.
+  - `Stop()` ends the goroutine.
+  - `Pause.Gap` holds the raw gap between the readings either side.
+- **`internal/timing/timing.go` is new.** It has `Settings`, `Real()`, `Scaled(n)` and `Grace()` with the table's values.
+  - `Scaled` divides every duration except `PauseTick` and `PauseThreshold`, and leaves `Bucket` alone. The server's `--progress-deadline` then overrides the scaled deadline.
+  - `Fields()` lists the values in force as `name_ms` pairs, `grace_ms` included, for `status`.
+- **`cmd/nextgen/debug_clock.go` is new.** It adds `nextgen debug clock [--for D]` with one `case "clock"` in `debug.go`. It prints running time each second, each pause as it is found, and a closing line with monotonic time, running time and the total paused.
+
+**Departure: what "pause 3.0 s" measures.** The plan's rule counts the gap less one tick, because a reading could have come up to a tick before the stop. In the debug command the readings are 50 ms apart, so a 3 s stop counts as 2.9 or 3.0 s depending on where the stop lands. The command therefore prints the gap as its headline and the counted length beside it: `pause 3.0 s (counted 2.9 s, the gap less one tick; ...)`. The clock itself follows the plan's rule. A counted pause is never longer than the real stop, so running time is at most one tick per pause ahead of real running time. A wait on the running clock is still never shorter than in real time.
+
+**Done-when check.** Each run was `nextgen debug clock --for 10s`, with `kill -STOP` 3.3 s in, `sleep 3`, then `kill -CONT`. There were three runs on each machine.
+
+| Machine | Printed pause (gap) | Counted | Running at the end, of 10.0 s monotonic |
+|---|---|---|---|
+| The cluster node, dev pod (`/work/stage2-s2`) | 3.0, 3.0, 3.0 s | 2.9 s each | 7.1 s each |
+| The laptop (busy with the sizing study) | 3.0, 3.0, 3.1 s | 2.9, 2.9, 3.0 s | 7.1 s each |
+
+Running time excludes the counted pause in every run: 10.0 − 2.9 = 7.1 s. The laptop's 3.1 s gap is `sleep 3` running long under the benchmark's load.
+
+### Slice 1: what was built
+
+**What changed.**
+- **`internal/nodeproto` is new**, importing `ident` and `rev` only.
+  - `schema.go` holds the seven messages and their parts exactly as the plan gives them, with `SessionNo.Compare`, `String` ("1.5.3") and `IsZero`. The line step 8 edits is `PortsAccepting []PortResult \`json:"ports_accepting"\` // step 8 renames this field`, as gofmt aligns it.
+  - `conn.go` has the frame codec, `Conn` (`Send`, `Recv`, `SetReadDeadline`, `Close`), `Dial` and `Accept`, with `Format`, `Capability` and `MaxFrame`.
+  - `check.go` has `Check` (the four rules, by reflection from `Msg`) and `SchemaHash`, "sha256:" over a text form of the schema: each struct reached from `Msg`, in field order, with each field's wire name and type. A type that encodes itself as text (an identity) is a leaf named by its Go type. Other named types are named by their encoding, so `rev.Gen` is `uint32`.
+- **`cmd/nextgen/debug_protocol.go` is new,** with one `case "protocol"` in `debug.go`: `nextgen debug protocol [--check] [--hash] [--sample MSG] [--loopback]`. `--check` prints each violation and exits 2, or prints `ok <hash>` on one line.
+- No new dependency. `go.mod` does not change.
+
+**Added beyond the plan, for slice 5.**
+- Constants `Path` (`/v1/node/connect`) and `Upgrade` (`nextgen-node/1`), so the route and the agent cannot disagree.
+- `Schema()`, the text the hash is over, to see what a hash names.
+- `Msg.Kind()` (`"hello"`, `"report"` and so on) and `Conn.RemoteAddr()`, for logs.
+- `UpgradeError{Status, Body}`, returned by `Dial` when the server answers other than 101, so the agent can tell a 401 from a lost connection.
+
+**Departures.**
+- **`Send` has a write timeout of 10 s** (`WriteTimeout`), set before each frame. The plan is silent. Without it a peer that stops reading holds the writer, and the write mutex, for ever. `Send` is safe from several goroutines, so the session's reader (acks) and writer (pings, assignments) can share a `Conn`. `Recv` is for one reader.
+- **`Accept` checks the upgrade headers and answers 426 itself** when they are missing, returning `ErrNotUpgrade`. The token stays the route's job, as the plan's opening order says: the route checks it, then calls `Accept`.
+- **`Dial`'s context bounds only the dial and the upgrade.** It sets a deadline on the connection when the context ends during the handshake, then clears every deadline once the 101 arrives. It speaks `http://` only.
+- **`Send` refuses a `Msg` that does not set exactly one field**, as `Recv` does, so a bad frame fails at its sender.
+- **Unknown fields are dropped** on decode (`encoding/json`'s default), as "Not handled" says.
+
+**Checked against the documentation** (Context7, pkg.go.dev `net/http`): `Hijack`'s connection "may have read or write deadlines already set", and its reader "may contain unprocessed buffered data", so `Accept` clears the deadlines and reads frames through the hijacked `bufio.Reader`. `ReadResponse` reads the 101 from the agent's own `bufio.Reader`, which then carries the frames. `reflect.Type.Fields()` (Go 1.26) walks the structs.
+
+**The done-when commands,** on the laptop (Go 1.26.5, darwin/arm64), built with `nice -n 19 go build -p 2 -o bin/nextgen ./cmd/nextgen`:
+
+```
+$ bin/nextgen debug protocol --check
+ok sha256:0c7d86552902030e72d426cb7fa76774adadb85b9cf538d9dbf9bba196634097
+$ bin/nextgen debug protocol --loopback
+server on http://127.0.0.1:53583, route /v1/node/connect, upgrade nextgen-node/1
+agent: a wrong token is refused: upgrade refused: 401 Unauthorized: no such token
+agent: upgraded
+server: received Hello {"hello":{"node":"fake-a","incarnation":"01a25722-...","agent":"fake/stage2","capability":1,"schema":"sha256:0c7d8655...","inventory":[{"instance":"01a25722-...","generation":1,"state":"running","up_ms":9200,"ready":false,"ready_for_ms":0,"ever_ready":false,"max_ready_for_ms":0,"ports_accepting":[{"port":8080,"accepting":false,"error":"connection refused"}],"listening":[9090],"exit":null,"memory_limit":67108864,"memory_peak":12582912,"pull_error":"","output":["listening on :9090"]}]}}
+agent: received Welcome {"welcome":{"session":{"gen":1,"term":1,"n":1},"ping_ms":5000,"silence_ms":15000,"reconnect_ms":500,"reconnect_cap_ms":30000}}
+server: received Report {"report":{"session":{"gen":1,"term":1,"n":1},"seq":1,"echo":0,"assign_version":1,"executions":[{...as in the Hello...}]}}
+agent: received Ack {"ack":{"session":{"gen":1,"term":1,"n":1},"seq":1,"refused":[]}}
+ok: hello, welcome, report and ack passed through nextgen-node/1
+```
+
+(Identities and the repeated execution are shortened here.)
+
+**The rules catch what they should.** An overlay of `schema.go` that tagged `Ready` as `json:"Ready,omitempty"`, typed `Echo` as `any`, and renamed the tag `ports_accepting` to `open_ports` built, and `--check` printed, with exit 2:
+
+```
+rule 1: Execution.Ready has JSON name "Ready", want lower snake case
+rule 3: Execution.Ready is a bool with omitempty; false or 0 would read as absent
+rule 2: Report.Echo is an interface (interface {}); every field is typed
+```
+
+Its hash was `sha256:5ee82aef...`, not the original's. `GOOS=linux GOARCH=amd64 go vet` passes for both new packages. The loopback was run on the laptop only: it touches no disk, and the cluster node was not needed.
+
+### Slice 4: what was built
+
+**What changed.**
+- **`internal/fakenode` is new.** `go list -deps` shows it imports `nodeproto`, `timing`, `ident` and `rev` of this module, and nothing else.
+  - `script.go`: `Script`, `Behaviour`, `ParseScript` and `ParseBehaviour`, for every behaviour in the plan's table and the `+die:D` modifier. A workload the script does not name behaves `ok`. Script durations are taken as written; only the built-in times are scaled.
+  - `sim.go`: the evaluation. An execution's state is a pure function of its record (assignment, behaviour, start wall time, the built-in times it started with, and a stop time) and the control log's exits, at a wall time.
+  - `node.go`: `Node`, on its state directory. `Open` makes the directory and its `incarnation` on first use, holds `lock` with `flock` (`LOCK_EX|LOCK_NB`, so a second node on the directory fails at once), and adopts every instance in `instances.json`. Then `Assign`, `StopAll`, `Inventory`, `Changed`, `Sent`, `DieDue`, `Held`, `Behaviour`, and `AppendExit` for the control log.
+- **`cmd/nextgen/fake.go` is new,** with one `"fake"` line in the mode table: `nextgen fake sim --script S --for D [--dir DIR] [--time-scale N] [--json]`, and `nextgen fake exit --dir DIR --workload NAME [--code N]`.
+
+**How the simulation reads.** Times are from the start of the process (after the pull).
+- `ok`: the declared port accepts at once; ready from `MinUp`.
+- `fail`: `failed` at the pull's end with a registry-style `pull_error`.
+- `exit:N`, and `needenv:V` without V: exit N (or 1) at the scaled exit-on-start, never ready.
+- `oom:M` over the memory limit: exit 137 with `oom_killed` at exit-on-start, peak at the limit. Under it, it runs as `ok` with peak M MiB.
+- `listen:P`: listens on P only. The declared port never accepts unless it is P.
+- `late:D`: the port accepts from D; ready from the later of D and `MinUp`.
+- `flap:A/B`: ready from `MinUp` for A, not ready for B, repeating. `ready_for_ms` is the time into the current ready phase, and `max_ready_for_ms` is at most A.
+- `crashready:D`: ready at `MinUp`, exits 1 D later, `ever_ready` true.
+- `waitfor:W`: ready while the node's live instance of W is ready (evaluated at the same time, eight levels deep at most).
+- An exit in `control.log` ends the execution of that workload that was running at its time, as having happened then, if it comes before the behaviour's own end. An exit from before the execution's process started is ignored, so it never reaches a later generation.
+
+**Departures.**
+- **The built-in times come from `timing.Settings`** (`FakePull`, `MinUp`, `FakeExitOnStart`, through `TimesOf`), and **each record keeps the times it started with.** So an instance adopted by a node started with another `--time-scale` evaluates as it began. The plan is silent on that case.
+- **`fake sim` takes `--dir`.** The done-when's second run needs a directory to adopt from. Without `--dir` it uses a temporary directory and removes it.
+- **`fake sim` assigns for itself.** With no control plane, each workload the script names gets one instance, `<workload>/0` at generation 1, port 8080, memory 64 MiB, `service`, unless the directory already holds that workload's instance, which it adopts. Its reports carry no session.
+- **`fake exit` is built now, not in slice 5.** It is a dozen lines, and without it the control log could not be tried. Its line is `exit WORKLOAD CODE TIME`, the time in RFC 3339 with nanoseconds, UTC.
+- **Control events are not copied into `instances.json`.** `control.log` is append-only and is read again whenever it grows, so the events are in one place. The evaluation is pure either way.
+- **A stopped execution stays in the inventory, reported `stopped`, until the next `Assign`,** which drops it. The plan says only that it is "then reported `stopped`". A stopped execution keeps the facts it had at the stop, its exit included if it had already exited.
+- **A held instance at a new generation in `Assign` starts a new execution then.** The old one is replaced at once, with no stop of its own. The same generation keeps its execution and takes the new live fields.
+- **`instances.json` is written by rename without a sync.** It must survive the fake node's process, not the machine.
+- **When a report counts as a change:** state, readiness, `ever_ready`, the exit, the pull error, listening ports, port results, and the set of executions. `up_ms`, `ready_for_ms`, `max_ready_for_ms` and output, which count up or only describe, do not.
+- **`+die`:** `Sent(inv, now)` arms the death the first time a sent report shows that instance ready; `DieDue(now)` then fires D later, after recording `died` in `instances.json`, so a node restarted on the directory does not die again. `fake sim` honours it too, exiting 1 with no cleanup.
+- **Limit:** `waitfor`'s `ever_ready` and `max_ready_for_ms` cover only the current ready period, since W's history is not kept. Step 1 does not read them, because `web` never exits.
+
+**The done-when commands,** on the laptop:
+
+```
+$ bin/nextgen fake sim --script 'x=flap:400ms/400ms,y=crashready:400ms' --for 3s --dir $S/sim1
+fake node in .../sim1, incarnation 01a25725-3495-747f-a368-bd1ed8902524; pull 300ms, min up 1s, exit on start 800ms
+assigned x/0 01a25725-3495-7ee0-9e57-ecb1210cba9c generation 1 (flap:400ms/400ms)
+assigned y/0 01a25725-3495-72e9-8827-7fab64d1ad2f generation 1 (crashready:400ms)
++0.000 s report 1: x/0 g1 pulling; y/0 g1 pulling
++0.300 s report 2: x/0 g1 running not ready (up 0 ms); y/0 g1 running not ready (up 0 ms)
++1.300 s report 3: x/0 g1 running ready for 0 ms (up 1000 ms); y/0 g1 running ready for 0 ms (up 1000 ms)
++1.700 s report 4: x/0 g1 running not ready (up 1400 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
++2.100 s report 5: x/0 g1 running ready for 0 ms (up 1800 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
++2.500 s report 6: x/0 g1 running not ready (up 2200 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
++2.900 s report 7: x/0 g1 running ready for 0 ms (up 2600 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
++3.000 s end: x/0 g1 running ready for 100 ms (up 2700 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
+kept 2 instances in .../sim1
+$ bin/nextgen fake sim --script 'x=flap:400ms/400ms,y=crashready:400ms' --for 3s --dir $S/sim1
+fake node in .../sim1, incarnation 01a25725-3495-747f-a368-bd1ed8902524; pull 300ms, min up 1s, exit on start 800ms
+adopted x/0 01a25725-3495-7ee0-9e57-ecb1210cba9c generation 1 (flap:400ms/400ms), assigned 3.0 s ago
+adopted y/0 01a25725-3495-72e9-8827-7fab64d1ad2f generation 1 (crashready:400ms), assigned 3.0 s ago
++0.000 s report 1: x/0 g1 running ready for 134 ms (up 2734 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
++0.301 s report 2: x/0 g1 running not ready (up 3034 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
++0.701 s report 3: x/0 g1 running ready for 34 ms (up 3434 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
+...
++3.001 s end: x/0 g1 running not ready (up 5734 ms); y/0 g1 exited code 1 after 1400 ms, ever ready (longest 400 ms)
+```
+
+The second run keeps the incarnation and both identities. `x` picks up its flap where the wall clock puts it (up 2734 ms, 134 ms into a ready phase), and `y`'s exit is the same fact with the same numbers.
+
+**The other behaviours, the lock, `+die` and the control log,** at `--time-scale 10` (pull 30 ms, `MinUp` 100 ms, exit on start 80 ms), with the script `missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:ok1,ok1=late:300ms,w4b=ok+die:200ms`:
+- At 0.15 s: `api` and `crash` exited code 1 after 80 ms, never ready; `hog` exited code 137 after 80 ms (out of memory); `missing` failed with its pull error; `listener` running, not ready; `w4b` ready.
+- At 0.35 s: `ok1` and `web` ready, and `the fake node exits with no goodbye (die)`, exit 1: 200 ms after `w4b`'s first ready report.
+- A second `fake sim` on the directory while another held it: `state directory ... is held by another fake node`, exit 1. The node that held it did not die again.
+- `fake exit --workload ok1 --code 3`, then `fake sim` on the directory: `ok1/0 g1 exited code 3 after 678 ms, ever ready (longest 378 ms)`.
+
+**For slice 5.** `fake run` should: build the Hello's inventory from `Inventory`; send a report on each `Ping` and whenever `Changed` says so, checking every 50 ms; call `Sent` after each report and exit with no goodbye when `DieDue`; pass each `Assign`'s set to `Assign`; and on `S0102` call `StopAll` and print `replaced by another agent; stopped N instances`. The `Hello.Agent` version string is not fixed by the plan; `debug protocol`'s sample uses `fake/stage2`.

@@ -28,6 +28,10 @@ func runDebug(args []string) int {
 		return debugValidate(args[1:])
 	case "fairq":
 		return debugFairq(args[1:])
+	case "protocol":
+		return debugProtocol(args[1:])
+	case "clock":
+		return debugClock(args[1:])
 	}
 	fmt.Fprintf(os.Stderr, "nextgen debug: no command %q\n", args[0])
 	return exitError

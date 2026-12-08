@@ -1,0 +1,725 @@
+#!/usr/bin/env bash
+# The stage 2 demonstration, and the stage's only test (plans/stage2.md, "The
+# demonstration"). It needs bash 3.2, perl (for millisecond times) and no jq
+# or curl. It works in a fresh temporary directory, prints each step's
+# result, and on any failure prints the step and exits 1.
+#
+#   scripts/stage2.sh
+#   NEXTGEN=/path/to/nextgen scripts/stage2.sh             # a prebuilt binary; step 8 needs go and is skipped without it
+#   NEXTGEN=... TMPDIR=/var/tmp scripts/stage2.sh          # on Linux
+#   STEPS="1 4" scripts/stage2.sh                          # only these steps (setup always runs)
+#   STAGE2_SCALE=1 STEPS="2 3" scripts/stage2.sh           # the long form: real timings, ten minutes each
+#
+# It runs at time scale 10 (STAGE2_SCALE). Only steps 2 and 3 run at other
+# scales. Before running it on the laptop while the sizing study may be
+# running, check `pgrep -f 'verify/sizing|storespike'`.
+#
+# What the script relies on, beyond the plan's command lines and its fixed
+# output lines ("The contract it assumes"). The slice that prints each is in
+# brackets; change this list and the script together.
+#   - [stage 1] `server` writes <dir>/nextgen.addr (host:port) once ready, and
+#     takes `--listen host:port`. Agents dial http://<that address>.
+#   - [stage 1] `token add` prints the token as its last line; `id` prints one
+#     identity; `status --field F` and `get ... --field F` print the value
+#     alone; `apply` and `delete` print `committed` or `replayed` and a line
+#     starting `changeset <id>`; `approve` prints a line `approval <id>`.
+#   - [stage 1] client flags may follow positional arguments.
+#   - [3] `token add --file F --node NAME` prints the token as its last line.
+#   - [3] `decisions --from INDEX [--tenant T] [--workload NAME] [--kind K]`
+#     prints one line per decision, in log order, each naming its controller
+#     (`controller:instances`); with `--count`, a number alone. `--from`
+#     takes `status --field last` as printed, and counts decisions after it.
+#     A diagnosis's opening line names its code (`R0104`), its end's line
+#     contains `ended` and the end reason (`ready`). An execution's end reads
+#     like `ended (exit 1 after ready ...)`, a placement for a lost execution
+#     contains `lost`, a node_session decision names the node, and an
+#     outcome's decision contains `converged` or `failed`.
+#   - [3] `get --id ID --field state` prints `live`, `retiring` or `retired`.
+#   - [5] `node NAME --field F` prints the value alone: `incarnation` (the
+#     identity in the agent's <dir>/incarnation file), `session` (empty when
+#     none is open), `refusals` (a number).
+#   - [5] `fake run` logs, one per line in <dir>/log: `refused <code>
+#     <message>`, `welcomed <session>`, and on S0102 `replaced by another
+#     agent; stopped N instances`, then exits 3. `fake report` prints
+#     `refused E0102 ...` and exits 2, or prints `counted`.
+#   - [5] `status --field F`: `pauses`, `last_pause_ms`.
+#   - [6] `view workload NAME --tenant T` prints the view as plans/stage2.md
+#     shows it: a first line `workload NAME <id> rev R ...`, an `outcome` line
+#     with its state, `generation N` and `session S` once converged, and
+#     `error[CODE]` when it copies a diagnosis, then the diagnosis lines.
+#     `--field` takes ready (ready | not ready | unknown), instance.id,
+#     instance.generation, instance.failures, instance.backoff_ms,
+#     instance.node, outcome.state, outcome.changeset, diagnosis.code,
+#     diagnosis.line, flips.
+#   - [6] `history --id ID` prints one revision a line, with `failures` and
+#     `backoff_ms` as `name=value` or `name: value`.
+#   - [7] `explain` prints the lines the plan fixes: `workload`, `applied:`,
+#     `outcome:`, `decision`, `ran:` and `missing:`.
+#   - [1] `debug protocol --check` prints `ok` and the hash; `--hash` prints
+#     the hash alone; `--sample report` prints a sample report as JSON.
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+EX=$ROOT/examples/stage2
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage2.XXXXXX")
+BIN=${NEXTGEN:-$WORK/nextgen}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9"}
+SCALE=${STAGE2_SCALE:-10}
+STEP=""
+PID=""
+D=$WORK/main
+TOK=$WORK/tokens
+LISTEN=""
+URL=""
+FAKES=""
+SKIPPED=""
+
+say() { printf '%s\n' "$*"; }
+step() { STEP=$1; say ""; say "== $1"; }
+# fail works inside $(...) too: it stops the whole script, not only the subshell.
+fail() {
+	say "FAIL in step \"$STEP\": $*" >&2
+	say "work directory kept: $WORK" >&2
+	kill -TERM $$ 2>/dev/null
+	exit 1
+}
+trap 'exit 1' TERM
+wants() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
+cleanup() {
+	local p
+	for p in $FAKES $PID; do
+		kill -CONT "$p" 2>/dev/null
+		kill -9 "$p" 2>/dev/null
+	done
+	wait 2>/dev/null
+}
+trap cleanup EXIT
+
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+# sleep_ms N: sleep N milliseconds.
+sleep_ms() { sleep "$(awk -v n="$1" 'BEGIN { printf "%.3f", n / 1000 }')"; }
+# scaled_ms N: N real milliseconds at this scale.
+scaled_ms() { say $(($1 / SCALE)); }
+secs() { awk -v n="$1" 'BEGIN { printf "%.1f", n / 1000 }'; }
+
+for s in $STEPS; do
+	case $s in 2 | 3) ;; *) [ "$SCALE" = 10 ] || fail "step $s runs only at scale 10; STAGE2_SCALE=$SCALE is for steps 2 and 3" ;; esac
+done
+GRACE_MS=$(scaled_ms 65000)
+EXPIRY_MS=$(scaled_ms 30000)
+REFILL_MS=$(scaled_ms 100000)
+WATCH_MS=$(scaled_ms 600000)
+PD="$(($(scaled_ms 80000) / 1000))s" # 8 s at scale 10
+
+# serve BIN DIR [FLAGS...]: start a server, wait until it is ready, set PID.
+serve() {
+	local bin=$1 dir=$2 i=0
+	shift 2
+	mkdir -p "$dir"
+	rm -f "$dir/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$bin" server --dir "$dir" --tokens "$TOK" --time-scale "$SCALE" --progress-deadline "$PD" "$@" >>"$dir.out" 2>>"$dir.err" &
+	PID=$!
+	while [ ! -f "$dir/nextgen.addr" ]; do
+		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "server not ready within 30 s"
+		sleep 0.1
+	done
+}
+# start: the main server, on its first address every time, so agents dial the same port.
+start() {
+	serve "$BIN" "$D" $LISTEN
+	if [ -z "$LISTEN" ]; then
+		LISTEN="--listen $(cat "$D/nextgen.addr")"
+		URL="http://$(cat "$D/nextgen.addr")"
+	fi
+}
+alive() { kill -0 "$PID" 2>/dev/null; }
+kill9() {
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	PID=""
+}
+stop() {
+	kill -TERM "$PID"
+	wait "$PID" || fail "server did not stop cleanly"
+	PID=""
+}
+dead() {
+	local i=0
+	while alive; do
+		i=$((i + 1))
+		[ $i -gt 100 ] && fail "server still running after its crash point"
+		sleep 0.1
+	done
+	wait "$PID" 2>/dev/null
+	PID=""
+}
+
+# nx WANT ARGS...: a client command as owner against the main server. Output in
+# $OUT, exit code in $CODE. Fails unless it exits WANT ("any" takes all).
+OUT=""
+CODE=0
+nx() {
+	local want=$1
+	shift
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" "$@" --dir "$D" 2>&1)
+	CODE=$?
+	if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
+		fail "nextgen $* exited $CODE, want $want: $OUT"
+	fi
+}
+has() { case $OUT in *"$1"*) return 0 ;; esac; return 1; }
+need() { has "$1" || fail "${2:-output} lacks \"$1\": $OUT"; }
+needre() { say "$OUT" | grep -Eq "$1" || fail "${2:-output} does not match /$1/: $OUT"; }
+field() { nx 0 status --field "$1"; say "$OUT"; }
+getf() { nx 0 get "$2" "$3" --tenant "$1" --field "$4"; say "$OUT"; }
+# vf TENANT NAME FIELD: one field of a workload's view.
+vf() { nx 0 view workload "$2" --tenant "$1" --field "$3"; say "$OUT"; }
+nodef() { nx 0 node "$1" --field "$2"; say "$OUT"; }
+dec_count() {
+	local from=$1
+	shift
+	nx 0 decisions --from "$from" --count "$@"
+	say "$OUT"
+}
+no_failed() { [ "$(field failed_entries)" = 0 ] || fail "failed_entries is $(field failed_entries)"; }
+uuid() { say "$1" | grep -o '[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}' | head -1; }
+line() { say "$OUT" | grep "^$1" | head -1; }
+ex() { sed "s/NAME/$1/" "$EX/$2" >"$WORK/$1.json"; say "$WORK/$1.json"; }
+tenant() { nx 0 apply -f "$(ex "$1" tenant.json)" --tenant root; }
+
+# waitfor SECS PATTERN ARGS...: run the client command ARGS every 100 ms until
+# its output matches the extended regular expression PATTERN.
+waitfor() {
+	local secs=$1 pat=$2 i=0 n
+	shift 2
+	n=$(awk -v s="$secs" 'BEGIN { printf "%d", s * 10 }')
+	while :; do
+		nx any "$@"
+		[ "$CODE" = 0 ] && say "$OUT" | grep -Eq "$pat" && return 0
+		i=$((i + 1))
+		[ $i -ge "$n" ] && fail "waited $secs s for /$pat/ from nextgen $*; last: $OUT"
+		sleep 0.1
+	done
+}
+
+# fake NAME DIR SCRIPT [BIN]: start a fake node in the background. Its pid is
+# in $FPID, its log in DIR/log.
+FPID=""
+fake() {
+	local name=$1 dir=$2 script=$3 bin=${4:-$BIN} url=${5:-$URL} tok
+	mkdir -p "$dir"
+	tok=$(eval "printf '%s' \"\$TOKEN_$(say "$name" | tr - _)\"")
+	"$bin" fake run --server "$url" --node "$name" --token "$tok" --dir "$dir" --script "$script" --time-scale "$SCALE" >>"$dir/log" 2>&1 &
+	FPID=$!
+	FAKES="$FAKES $FPID"
+}
+stopfake() {
+	kill -CONT "$1" 2>/dev/null
+	kill -TERM "$1" 2>/dev/null
+	wait "$1" 2>/dev/null
+}
+# retire TENANT NAME...: delete each workload and wait for its tombstone.
+retire() {
+	local t=$1 n id
+	shift
+	for n in "$@"; do
+		id=$(getf "$t" workload "$n" id)
+		nx 0 delete workload "$n" --tenant "$t"
+		waitfor 15 '^retired$' get --id "$id" --field state
+	done
+}
+# session_gt A B: true if session number A sorts after B ("1.5.3").
+session_gt() {
+	awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".");
+		for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'
+}
+# outcome_of TENANT NAME: the view's outcome line.
+outcome_of() { nx 0 view workload "$2" --tenant "$1"; say "$OUT" | grep '^ *outcome' | head -1; }
+
+if [ -z "${NEXTGEN:-}" ]; then
+	(cd "$ROOT" && nice -n 19 go vet ./... && nice -n 19 go build -p 2 -o "$BIN" ./cmd/nextgen) || fail "go vet or go build"
+	# Stage 1's import rule, and the fake node's: it shares only the schema
+	# with the control plane (plans/stage2.md, "Package layout").
+	bad=$(cd "$ROOT" && go list -f '{{.ImportPath}} {{join .Imports " "}}' ./... |
+		awk '{p=$1; for (i = 2; i <= NF; i++) {
+			if ($i ~ /internal\/store\/member$/ && p !~ /internal\/store$/ && p !~ /internal\/store\/member$/ && p !~ /cmd\/kvmember$/) print p " imports " $i;
+			if ($i == "modernc.org/sqlite" && p !~ /internal\/store\/internal\/sqlite$/) print p " imports " $i }}')
+	[ -z "$bad" ] || fail "import rule: $bad"
+	bad=$(cd "$ROOT" && go list -deps ./internal/fakenode | grep -E '/internal/(store|admission|session|evidence|controllers|view)(/|$)')
+	[ -z "$bad" ] || fail "the fake node imports the control plane: $bad"
+	go version
+fi
+say "running on $(uname -s) $(uname -m), time scale $SCALE, progress deadline $PD"
+
+# Setup: tokens, the server, the tenants.
+TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
+[ -n "$TOKEN_owner" ] || fail "token add printed no token"
+for n in a b c d e f; do
+	t=$("$BIN" token add --file "$TOK" --node "fake-$n" | tail -1)
+	[ -n "$t" ] || fail "token add --node fake-$n printed no token"
+	eval "TOKEN_fake_$n=\$t"
+done
+start
+say "server at $URL"
+FA=$WORK/fake-a # fake-a keeps one directory, so one incarnation, through steps 1 to 4
+SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:400ms/400ms,crashy=crashready:400ms,w4a=ok,w4b=ok+die:200ms"
+
+if wants 1; then
+	step "1. Five diagnoses"
+	tenant s1
+	fake fake-a "$FA" "$SCRIPT_A"
+	PA=$FPID
+	nx 0 apply -f "$EX/s1.json" --tenant s1
+	for c in 'missing|^ *error\[R0101\] missing: image does-not-exist:1 cannot be pulled' \
+		'crash|^ *error\[R0102\] crash exits on start: code 1 after [0-9.]+ s, before it was ever ready' \
+		'listener|^ *error\[R0105\] listener has run [0-9.]+ s \(ready_within 1 s\); port 8080 does not accept connections' \
+		'hog|^ *error\[R0106\] hog ran out of memory: killed at its limit of 64 MiB after [0-9.]+ s' \
+		'api|^ *error\[R0102\] api exits on start: ' \
+		'web|^ *error\[R0107\] web has run [0-9.]+ s and is not ready; it calls api, which is not ready'; do
+		waitfor 15 "${c#*|}" view workload "${c%%|*}" --tenant s1
+		say "$OUT" | grep -E "${c#*|}" | head -1
+	done
+	nx 0 view workload listener --tenant s1
+	need "the instance listens on 9090" "listener's view"
+	need "declare port 9090, or make the process listen on 8080" "listener's help"
+	nx 0 view workload web --tenant s1
+	needre 'caused by error\[R0102\]' "web's view"
+	need "deepest known cause: error[R0102] in api" "web's view"
+	b0=$(vf s1 missing instance.backoff_ms)
+	for c in missing:R0101 crash:R0102 listener:R0105 hog:R0106 api:R0102 web:R0107; do
+		waitfor 12 '^failed$' view workload "${c%%:*}" --tenant s1 --field outcome.state
+		o=$(outcome_of s1 "${c%%:*}")
+		case $o in *"error[${c#*:}]"*) ;; *) fail "${c%%:*}'s outcome does not copy ${c#*:}: $o" ;; esac
+	done
+	say "all six outcomes failed, each copying its code"
+	[ "$(vf s1 web instance.generation)" = 1 ] || fail "web is at generation $(vf s1 web instance.generation), want 1: a caller is not restarted for its callee"
+	nx 0 view workload web --tenant s1
+	webrev=$(say "$OUT" | sed -n '1s/.* rev \([0-9.]*\).*/\1/p')
+	from=$(field last)
+	nx 0 apply -f "$EX/s1-fix.json" --tenant s1
+	waitfor 15 '^ready$' view workload api --tenant s1 --field ready
+	waitfor 15 '^ready$' view workload web --tenant s1 --field ready
+	waitfor 12 '^converged$' view workload api --tenant s1 --field outcome.state
+	[ "$(vf s1 api instance.failures)" = 0 ] || fail "api's failures in a row are $(vf s1 api instance.failures)"
+	nx 0 decisions --from "$from" --tenant s1 --workload api --kind diagnosis
+	needre 'R0102.*ended.*ready|ended.*ready.*R0102' "api's diagnosis decisions"
+	waitfor 15 'ended.*ready' decisions --from "$from" --tenant s1 --workload web --kind diagnosis
+	nx 0 view workload web --tenant s1
+	[ "$(say "$OUT" | sed -n '1s/.* rev \([0-9.]*\).*/\1/p')" = "$webrev" ] || fail "web's revision changed from $webrev"
+	[ "$(vf s1 web instance.generation)" = 1 ] || fail "web left generation 1"
+	[ "$(vf s1 web outcome.state)" = failed ] || fail "web's first outcome is $(vf s1 web outcome.state), want failed"
+	b1=$(vf s1 missing instance.backoff_ms)
+	[ "${b0:-0}" -gt 0 ] && [ "$b1" -ge $((b0 * 4)) ] || fail "missing's backoff went from $b0 to $b1 ms, want at least two doublings"
+	say "after the fix: api's R0102 ended ready and its outcome converged; web's R0107 ended ready at rev $webrev, generation 1, first outcome still failed; missing's backoff $b0 -> $b1 ms"
+	no_failed
+	retire s1 missing crash listener hog api web
+	stopfake "$PA"
+fi
+
+if wants 2 || wants 3; then
+	label=""
+	wants 2 && label="2. A flap"
+	wants 3 && label="${label:+$label, and }3. A crash after each ready"
+	step "$label (watched together for $(secs "$WATCH_MS") s)"
+	fake fake-a "$FA" "$SCRIPT_A"
+	PA=$FPID
+	from=$(field last)
+	t0=$(now_ms)
+	if wants 2; then
+		tenant s2
+		nx 0 apply -f "$EX/flappy.json" --tenant s2
+	fi
+	if wants 3; then
+		tenant s3
+		nx 0 apply -f "$EX/crashy.json" --tenant s3
+	fi
+	sleep_ms "$WATCH_MS"
+	elapsed=$(($(now_ms) - t0))
+	if wants 2; then
+		tr=$(dec_count "$from" --tenant s2 --workload flappy --kind diagnosis)
+		all=$(dec_count "$from" --tenant s2 --workload flappy)
+		bound=$((6 + elapsed / REFILL_MS))
+		[ "$tr" -le "$bound" ] && [ "$tr" -ge 3 ] || fail "flappy's diagnosis transitions are $tr, want 3 to $bound"
+		[ "$all" = $((tr + 2)) ] || fail "flappy has $all decisions, want its $tr transitions plus 1 placement and 1 outcome"
+		flips=$(vf s2 flappy flips)
+		[ "$flips" -ge 100 ] || fail "flappy flipped $flips times, want at least 100"
+		o=$(outcome_of s2 flappy)
+		case $o in *failed*"error[R0105]"*) ;; *) fail "flappy's outcome: $o" ;; esac
+		say "flappy: $flips flips, $tr diagnosis transitions (bound $bound; the prototype wrote 150 per ten minutes), $all decisions in all"
+	fi
+	if wants 3; then
+		inst=$(vf s3 crashy instance.id)
+		nx 0 history --id "$inst"
+		fails=$(say "$OUT" | sed -n 's/.*failures[=: ]*\([0-9][0-9]*\).*/\1/p')
+		backs=$(say "$OUT" | sed -n 's/.*backoff_ms[=: ]*\([0-9][0-9]*\).*/\1/p' | awk '$1 > 0 && $1 != last { print; last = $1 }' | tr '\n' ' ')
+		say "$fails" | awk 'NR > 1 && $1 < prev { bad = 1 } { prev = $1 } END { exit bad }' || fail "crashy's failures in a row fell: $(say "$fails" | tr '\n' ' ')"
+		maxf=$(say "$fails" | sort -n | tail -1)
+		[ "${maxf:-0}" -ge 7 ] || fail "crashy reached $maxf failures in a row, want at least 7"
+		want=""
+		for b in 5000 10000 20000 40000 80000 160000 300000; do want="$want$((b / SCALE)) "; done
+		case "$backs" in "$want"*) ;; *) fail "crashy's backoff_ms went $backs; want $want" ;; esac
+		nx 0 decisions --from "$from" --tenant s3 --workload crashy --kind diagnosis
+		say "$OUT" | grep -q R0102 && fail "a crashy diagnosis is R0102: $OUT"
+		[ "$(say "$OUT" | grep -c R0104)" -ge 1 ] || fail "no R0104 for crashy: $OUT"
+		opens=$(say "$OUT" | grep -vc ended)
+		[ "$opens" = "$(say "$OUT" | grep -v ended | grep -c R0104)" ] || fail "a crashy diagnosis opened that is not R0104: $OUT"
+		waitfor 5 'crashy exited with code 1 after it had been ready for [0-9.]+ s' view workload crashy --tenant s3
+		tr=$(dec_count "$from" --tenant s3 --workload crashy --kind diagnosis)
+		all=$(dec_count "$from" --tenant s3 --workload crashy)
+		execs=$(vf s3 crashy instance.generation)
+		[ "$all" -le $((2 * execs + tr + 1)) ] || fail "crashy has $all decisions, over 2 x $execs executions + $tr transitions + 1"
+		say "crashy: failures in a row up to $maxf, backoff_ms $backs; every diagnosis R0104; $all decisions for $execs executions and $tr transitions"
+	fi
+	no_failed
+	wants 2 && retire s2 flappy
+	wants 3 && retire s3 crashy
+	stopfake "$PA"
+fi
+
+if wants 4; then
+	step "4. Wrong node; an exit while the agent is away"
+	tenant s4
+	fake fake-a "$FA" "$SCRIPT_A"
+	PA=$FPID
+	nx 0 apply -f "$EX/w4a.json" --tenant s4
+	waitfor 15 '^ready$' view workload w4a --tenant s4 --field ready
+	waitfor 12 '^converged$' view workload w4a --tenant s4 --field outcome.state
+	inst=$(vf s4 w4a instance.id)
+	from=$(field last)
+	OUT=$("$BIN" fake report --server "$URL" --node fake-b --token "$TOKEN_fake_b" --instance "$inst" --generation 1 --ready 2>&1)
+	CODE=$?
+	say "$OUT"
+	[ "$CODE" = 2 ] || fail "fake report exited $CODE, want 2"
+	need "refused E0102 instance $inst is not placed on node fake-b" "fake report"
+	[ "$(vf s4 w4a instance.generation)" = 1 ] && [ "$(vf s4 w4a ready)" = ready ] && [ "$(vf s4 w4a outcome.state)" = converged ] ||
+		fail "w4a changed after fake-b's report"
+	[ "$(dec_count "$from")" = 1 ] || fail "$(dec_count "$from") decisions since fake-b's report, want only its first join"
+	nx 0 decisions --from "$from"
+	need fake-b "the one decision"
+	say "(a) fake-b's report was refused; the only decision since is fake-b's first join"
+
+	nx 0 apply -f "$EX/w4b.json" --tenant s4
+	waitfor 15 '^1$' view workload w4b --tenant s4 --field instance.generation
+	placed=$(field last)
+	old_session=$(nodef fake-a session)
+	i=0
+	while kill -0 "$PA" 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -gt 150 ] && fail "fake-a did not die after w4b's first ready report"
+		sleep 0.1
+	done
+	wait "$PA" 2>/dev/null
+	"$BIN" fake exit --dir "$FA" --workload w4b --code 1 || fail "fake exit"
+	sleep_ms 2000
+	[ "$(vf s4 w4b outcome.state)" = progressing ] || fail "w4b's outcome is $(vf s4 w4b outcome.state) while fake-a is away"
+	[ "$(vf s4 w4b ready)" = unknown ] || fail "w4b reads $(vf s4 w4b ready) while fake-a is away, want unknown"
+	[ "$(dec_count "$placed" --tenant s4 --workload w4b)" = 0 ] || fail "decisions written for w4b while fake-a was away"
+	say "(b) while fake-a is away: w4b progressing, unknown, nothing written"
+	fake fake-a "$FA" "$SCRIPT_A"
+	PA=$FPID
+	waitfor 15 '^converged$' view workload w4b --tenant s4 --field outcome.state
+	[ "$(vf s4 w4b instance.generation)" = 2 ] || fail "w4b is at generation $(vf s4 w4b instance.generation), want 2"
+	[ "$(vf s4 w4b instance.backoff_ms)" = "$((5000 / SCALE))" ] || fail "w4b's backoff is $(vf s4 w4b instance.backoff_ms) ms, want $((5000 / SCALE))"
+	nx 0 decisions --from "$placed" --tenant s4 --workload w4b
+	needre 'ended \(exit 1 after ready' "w4b's decisions"
+	o=$(outcome_of s4 w4b)
+	case $o in *"generation 2"*) ;; *) fail "w4b's outcome does not copy generation 2: $o" ;; esac
+	s=$(say "$o" | sed -n 's/.*session \([0-9.]*\).*/\1/p')
+	session_gt "$s" "$old_session" || fail "w4b converged in session $s, not newer than $old_session"
+	say "after the restart: generation 1's exit recorded, generation 2 placed after $(vf s4 w4b instance.backoff_ms) ms, converged in session $s (fake-a died in $old_session)"
+	no_failed
+	retire s4 w4a w4b
+	stopfake "$PA"
+fi
+
+if wants 5; then
+	step "5. A replaced agent after a restart"
+	tenant s5
+	fake fake-c "$WORK/c1" z5=ok
+	C1=$FPID
+	nx 0 apply -f "$EX/z5.json" --tenant s5
+	waitfor 15 '^converged$' view workload z5 --tenant s5 --field outcome.state
+	kill -STOP "$C1"
+	fake fake-c "$WORK/c2" z5=ok
+	C2=$FPID
+	inc2=""
+	i=0
+	while [ -z "$inc2" ]; do
+		i=$((i + 1))
+		[ $i -gt 50 ] && fail "C2 made no incarnation"
+		sleep 0.1
+		inc2=$(cat "$WORK/c2/incarnation" 2>/dev/null)
+	done
+	waitfor $(((EXPIRY_MS * 3) / 1000 + 5)) "^$inc2\$" node fake-c --field incarnation
+	grep -q '^refused S0101' "$WORK/c2/log" || fail "C2 was not refused first: $(cat "$WORK/c2/log")"
+	grep -q '^welcomed' "$WORK/c2/log" || fail "C2 was not welcomed: $(cat "$WORK/c2/log")"
+	waitfor 10 '^2$' view workload z5 --tenant s5 --field instance.generation
+	t_gen2=$(now_ms)
+	[ "$(vf s5 z5 instance.failures)" = 0 ] || fail "z5's failures are $(vf s5 z5 instance.failures)"
+	say "C2 refused with S0101, then welcomed; z5 restarted on C2 at generation 2 as lost"
+	kill9
+	kill -STOP "$C2"
+	kill -CONT "$C1"
+	start
+	restarted=$(field last)
+	sleep_ms 2000
+	i=0
+	while kill -0 "$C1" 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -gt 100 ] && fail "C1 did not exit after the restart"
+		sleep 0.1
+	done
+	t_stop=$(now_ms)
+	wait "$C1"
+	c1code=$?
+	[ "$c1code" = 3 ] || fail "C1 exited $c1code, want 3"
+	grep -Eq '^refused S0102 .*replaced' "$WORK/c1/log" || fail "C1 was not refused S0102: $(tail -5 "$WORK/c1/log")"
+	grep -q 'replaced by another agent; stopped 1 instances' "$WORK/c1/log" || fail "C1 did not stop its instance: $(tail -5 "$WORK/c1/log")"
+	[ "$(nodef fake-c refusals)" -ge 1 ] || fail "no refusals for fake-c"
+	[ -z "$(nodef fake-c session)" ] || fail "fake-c has session $(nodef fake-c session) before C2 returns"
+	kill -CONT "$C2"
+	waitfor 10 '.' node fake-c --field session
+	[ "$(nodef fake-c incarnation)" = "$inc2" ] || fail "fake-c's incarnation is no longer C2's"
+	[ "$(vf s5 z5 instance.generation)" = 2 ] || fail "z5 left generation 2"
+	[ "$(dec_count "$restarted" --tenant s5 --workload z5)" = 0 ] || fail "decisions for z5 since the restart"
+	say "after the restart: C1 refused S0102, stopped 1 instance, exited 3; C2 back in session $(nodef fake-c session), z5 still at generation 2"
+	say "overlap: C2's generation 2 started $(secs $((t_stop - t_gen2))) s before C1 stopped (C1 was stopped by SIGSTOP all that time)"
+	no_failed
+	retire s5 z5
+	stopfake "$C2"
+fi
+
+if wants 6; then
+	step "6. A second agent under one name"
+	tenant s6
+	fake fake-d "$WORK/d1" d6=ok
+	D1=$FPID
+	nx 0 apply -f "$EX/d6.json" --tenant s6
+	waitfor 15 '^converged$' view workload d6 --tenant s6 --field outcome.state
+	from=$(field last)
+	fake fake-d "$WORK/d2" d6=ok
+	D2=$FPID
+	sleep 5
+	grep -q '^refused S0101 node fake-d has a live session' "$WORK/d2/log" || fail "D2 was not refused S0101: $(cat "$WORK/d2/log")"
+	grep -q '^welcomed' "$WORK/d2/log" && fail "D2 was welcomed while D1 lives"
+	grep '^refused' "$WORK/d2/log" | grep -v S0101 && fail "D2 had another refusal"
+	[ "$(dec_count "$from")" = 0 ] || fail "decisions written while D2 was refused"
+	inc2=$(cat "$WORK/d2/incarnation")
+	t0=$(now_ms)
+	kill -9 "$D1"
+	wait "$D1" 2>/dev/null
+	waitfor 10 "^$inc2\$" node fake-d --field incarnation
+	took=$(($(now_ms) - t0))
+	[ "$took" -ge "$EXPIRY_MS" ] && [ "$took" -le $((EXPIRY_MS * 3 / 2)) ] || fail "D2 took over after $took ms, want $EXPIRY_MS to $((EXPIRY_MS * 3 / 2))"
+	[ "$(dec_count "$from" --kind node_session)" = 1 ] || fail "want one node_session decision"
+	waitfor 10 '^2$' view workload d6 --tenant s6 --field instance.generation
+	nx 0 decisions --from "$from" --tenant s6 --workload d6
+	need lost "d6's restart"
+	[ "$(vf s6 d6 instance.backoff_ms)" = 0 ] && [ "$(vf s6 d6 instance.failures)" = 0 ] || fail "d6 backed off or counted a failure"
+	say "D2 took over $(secs "$took") s after D1 died, with one node_session decision; d6 at generation 2 as lost, no backoff"
+	no_failed
+	retire s6 d6
+	stopfake "$D2"
+fi
+
+if wants 7; then
+	step "7. What happened to the change"
+	tenant s7
+	fake fake-e "$WORK/e" web=late:3s
+	E=$FPID
+	nx 0 approve -f "$EX/web7.json" --tenant s7
+	A1=$(uuid "$(line 'approval ')")
+	[ -n "$A1" ] || fail "approve printed no approval: $OUT"
+	nx 0 test crash reply-before
+	R=$("$BIN" id)
+	nx 4 apply --approval "$A1" --request-id "$R" --tenant s7
+	dead
+	start
+	waitfor 15 '^1$' view workload web --tenant s7 --field instance.generation
+	[ "$(vf s7 web instance.node)" = fake-e ] || fail "web/0 is not on fake-e"
+	W1=$(getf s7 workload web id)
+	kill9
+	kill -STOP "$E"
+	start
+	nx 0 apply --approval "$A1" --request-id "$R" --tenant s7
+	say "$OUT"
+	need replayed "the retry"
+	C1=$(uuid "$(line 'changeset ')")
+	nx 0 delete workload web --tenant s7
+	C2=$(uuid "$(line 'changeset ')")
+	nx 0 apply -f "$EX/web7b.json" --tenant s7
+	W2=$(getf s7 workload web id)
+	[ "$W1" != "$W2" ] || fail "the new web has the old identity"
+	cont=$(field last)
+	kill -CONT "$E"
+	waitfor 20 '^converged$' view workload web --tenant s7 --field outcome.state
+	[ "$(vf s7 web instance.node)" = fake-e ] || fail "the new web is not on fake-e"
+	nx 0 explain --changeset "$C1"
+	say "$OUT"
+	needre "^ *workload web $W1: retired" "explain"
+	need "the name is now $W2" "explain"
+	needre '^ *applied: rev 1\.1' "explain"
+	needre "^ *outcome: superseded by $C2" "explain"
+	needre '^ *decision.*controller:instances.*generation 1.*fake-e' "explain"
+	needre '^ *ran: generation 1 on fake-e: late report .*counted for nothing \(E0105' "explain"
+	needre '^ *missing:' "explain"
+	say "$OUT" | grep '^ *outcome:' | grep -q converged && fail "W1's outcome converged"
+	nx 0 decisions --from "$cont" --target "$W1"
+	n=$(say "$OUT" | grep -c .)
+	[ "$n" -le 1 ] && { [ "$n" = 0 ] || has stopped; } || fail "decisions for W1 after the reconnect: $OUT"
+	say "explain names W1 retired, its name now W2, superseded by $C2, a late report counted for nothing; W2 converged on fake-e"
+	no_failed
+	retire s7 web
+	stopfake "$E"
+fi
+
+if wants 8; then
+	step "8. Renaming a protocol field"
+	SCHEMA=$ROOT/internal/nodeproto/schema.go
+	if ! command -v go >/dev/null 2>&1 || [ ! -f "$SCHEMA" ]; then
+		say "SKIP 8: needs go and the source"
+		SKIPPED="8"
+	else
+		nx 0 debug protocol --check
+		need ok "debug protocol --check"
+		needre 'sha256:[0-9a-f]{64}' "debug protocol --check"
+		H0=$("$BIN" debug protocol --hash)
+		re='^\([[:space:]]*\)PortsAccepting\([[:space:]]*\)\[\]PortResult\([[:space:]]*\)`json:"ports_accepting"`'
+		sed "s/$re/\1PortsOpen\2[]PortResult\3\`json:\"ports_accepting\"\`/" "$SCHEMA" >"$WORK/schema-a.go"
+		sed "s/$re/\1PortsAccepting\2[]int\3\`json:\"ports_accepting\"\`/" "$SCHEMA" >"$WORK/schema-b.go"
+		sed "s/$re/\1PortsAccepting\2[]PortResult\3\`json:\"open_ports\"\`/" "$SCHEMA" >"$WORK/schema-c.go"
+		for v in a b c; do
+			cmp -s "$SCHEMA" "$WORK/schema-$v.go" && fail "overlay $v changed nothing: the PortsAccepting line is not as expected"
+			printf '{"Replace": {"%s": "%s"}}\n' "$SCHEMA" "$WORK/schema-$v.go" >"$WORK/overlay-$v.json"
+			(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-$v.json" -o "$WORK/nextgen-$v" ./cmd/nextgen) >"$WORK/build-$v.txt" 2>&1
+			CODE=$?
+			if [ "$v" = c ]; then
+				[ "$CODE" = 0 ] || fail "overlay c did not build: $(cat "$WORK/build-c.txt")"
+			else
+				[ "$CODE" != 0 ] || fail "overlay $v built"
+				grep -q 'internal/evidence/' "$WORK/build-$v.txt" && grep -q 'internal/fakenode/' "$WORK/build-$v.txt" ||
+					fail "overlay $v's errors do not name both internal/evidence/ and internal/fakenode/: $(cat "$WORK/build-$v.txt")"
+				say "($v) does not build; the errors name internal/evidence/ and internal/fakenode/:"
+				grep -E 'internal/(evidence|fakenode)/' "$WORK/build-$v.txt" | head -4
+			fi
+		done
+		"$WORK/nextgen-c" debug protocol --sample report | grep -q '"open_ports"' || fail "(c)'s sample report has no open_ports"
+		H1=$("$WORK/nextgen-c" debug protocol --hash)
+		[ "$H0" != "$H1" ] || fail "(c) has the same schema hash"
+		# (c)'s own server and fake node, on a store of their own.
+		stop
+		D8=$WORK/s8
+		serve "$WORK/nextgen-c" "$D8"
+		P8=$PID
+		URL8="http://$(cat "$D8/nextgen.addr")"
+		OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$WORK/nextgen-c" apply -f "$(ex s8 tenant.json)" --tenant root --dir "$D8" 2>&1) || fail "tenant s8: $OUT"
+		fake fake-a "$WORK/fake8" "listener=listen:9090,good=ok" "$WORK/nextgen-c" "$URL8"
+		F8=$FPID
+		OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$WORK/nextgen-c" apply -f "$EX/p8.json" --tenant s8 --dir "$D8" 2>&1) || fail "p8: $OUT"
+		i=0
+		while :; do
+			OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$WORK/nextgen-c" view workload listener --tenant s8 --dir "$D8" 2>&1)
+			good=$(NEXTGEN_TOKEN=$TOKEN_owner "$WORK/nextgen-c" view workload good --tenant s8 --field outcome.state --dir "$D8" 2>&1)
+			has "the instance listens on 9090" && [ "$good" = converged ] && break
+			i=$((i + 1))
+			[ $i -gt 150 ] && fail "(c): listener's view: $OUT; good: $good"
+			sleep 0.1
+		done
+		say "(c) builds: the wire name is open_ports, listener's R0105 still says the instance listens on 9090, and good converged"
+		stopfake "$F8"
+		# The mixed pair: (c)'s server, the original fake node.
+		fake fake-b "$WORK/fake8b" good=ok "$BIN" "$URL8"
+		F8B=$FPID
+		i=0
+		until grep -q '^refused S0105' "$WORK/fake8b/log"; do
+			i=$((i + 1))
+			[ $i -gt 100 ] && fail "the mixed pair was not refused S0105: $(cat "$WORK/fake8b/log")"
+			sleep 0.1
+		done
+		l=$(grep '^refused S0105' "$WORK/fake8b/log" | head -1)
+		case $l in *"$H0"*"$H1"* | *"$H1"*"$H0"*) ;; *) fail "S0105 does not name both hashes: $l" ;; esac
+		say "the mixed pair: $l"
+		stopfake "$F8B"
+		kill -TERM "$P8"
+		wait "$P8"
+		PID=""
+		start
+	fi
+fi
+
+if wants 9; then
+	step "9. The control plane returns from a long pause"
+	tenant s9
+	fake fake-f "$WORK/fa9" "h1=ok,h2=ok,h3=ok,p9=late:3s,q9=late:3s"
+	A=$FPID
+	nx 0 apply -f "$EX/s9.json" --tenant s9
+	for h in h1 h2 h3; do waitfor 15 '^converged$' view workload "$h" --tenant s9 --field outcome.state; done
+	incA=$(cat "$WORK/fa9/incarnation")
+	fake fake-f "$WORK/f2" "h1=ok"
+	F2=$FPID
+	hs=""
+	for h in h1 h2 h3; do hs="$hs $(vf s9 "$h" instance.generation)/$(vf s9 "$h" outcome.changeset)"; done
+	# check9 NAME FROM: the checks both halves share.
+	check9() {
+		local w=$1 from=$2 h now n
+		waitfor 10 '^converged$' view workload "$w" --tenant s9 --field outcome.state
+		now=""
+		for h in h1 h2 h3; do now="$now $(vf s9 "$h" instance.generation)/$(vf s9 "$h" outcome.changeset)"; done
+		[ "$now" = "$hs" ] || fail "h1 to h3 changed: [$hs] -> [$now]"
+		for h in h1 h2 h3; do [ "$(vf s9 "$h" outcome.state)" = converged ] || fail "$h is $(vf s9 "$h" outcome.state)"; done
+		[ "$(dec_count "$from" --tenant s9 --kind diagnosis)" = 0 ] || fail "a diagnosis opened"
+		[ "$(nodef fake-f incarnation)" = "$incA" ] || fail "fake-f changed agent"
+		grep -q '^welcomed' "$WORK/f2/log" && fail "F2 opened a session"
+		grep '^refused' "$WORK/f2/log" | grep -v S0101 && fail "F2 had another refusal"
+		n=$(dec_count "$from")
+		[ "$n" -le 1 ] || fail "$n decisions since $from, want at most 1"
+		if [ "$n" = 1 ]; then
+			nx 0 decisions --from "$from"
+			has "$w" && has converged || fail "the one decision is not $w's outcome converging: $OUT"
+		fi
+		say "$w converged though the 8 s deadline passed during the pause; $n decision since (bound: 0 per node plus 1); h1 to h3 unchanged; F2 only refused S0101"
+	}
+
+	nx 0 apply -f "$EX/p9.json" --tenant s9
+	waitfor 10 '^1$' view workload p9 --tenant s9 --field instance.generation
+	[ "$(vf s9 p9 ready)" != ready ] || fail "p9 is ready already"
+	from=$(field last)
+	pauses=$(field pauses)
+	kill -STOP "$PID"
+	sleep 12
+	kill -CONT "$PID"
+	sleep_ms $((GRACE_MS + 2000))
+	[ "$(field pauses)" = $((pauses + 1)) ] || fail "pauses went from $pauses to $(field pauses)"
+	lp=$(field last_pause_ms)
+	[ "$lp" -ge 11000 ] && [ "$lp" -le 13000 ] || fail "last_pause_ms is $lp, want 11000 to 13000"
+	check9 p9 "$from"
+	say "(a) the server paused $(secs "$lp") s"
+
+	nx 0 apply -f "$EX/q9.json" --tenant s9
+	waitfor 10 '^1$' view workload q9 --tenant s9 --field instance.generation
+	from=$(field last)
+	kill9
+	kill -STOP "$A"
+	sleep 12
+	start
+	sleep 2
+	kill -CONT "$A"
+	sleep_ms $((GRACE_MS + 2000))
+	check9 q9 "$from"
+	say "(b) after a kill -9 and a restart while the agent was stopped: F2 was refused while fake-f was awaiting"
+	no_failed
+	retire s9 h1 h2 h3 p9 q9
+	stopfake "$F2"
+	stopfake "$A"
+fi
+
+stop
+say ""
+if [ -n "$SKIPPED" ]; then
+	say "PASS except $SKIPPED (skipped)"
+else
+	say "PASS"
+fi
+rm -rf "$WORK"

@@ -1,0 +1,46 @@
+run=p2-homelab-10 size=homelab rate=10 secs=180 RAFT_SYNC=full SQLITE_FULLFSYNC=1 pagesize=4096 IDFMT=seq DMIX=update IDX=one HIST=idrev SPLIT=0 MAXBATCH=2000 LINGER_US=0 CK_STEP=1048576 CK_RESTART=16777216 CK_CAP=67108864 args=--ckpt inc
+start 2026-12-08 13:29:06 load averages: 14.97 8.33 5.72
+end   2026-12-08 13:32:17 load averages: 3.81 6.14 5.32
+max WAL sampled: 1 MB; max RSS sampled: 173 MB; files at end:  19M
+2026/12/08 13:29:06.109945 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 13:29:06.260286 prepared /Users/Shared/k8s-nextgen/experiments/.verify/store-sizing/w/run/p2-homelab-10/store.db: indexes=[node] split=false
+2026/12/08 13:29:06.263146 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 13:29:06.263170 sizing: page_size=4096 idfmt=seq dmix=update idx=one hist=idrev split=false ckpt=inc step=1048576 restart=16777216 cap=67108864 maxbatch=2000 linger=0s
+2026/12/08 13:29:06.267037 warmed cache in 3.10675ms
+13:29:26 files_kb=20908 wal=1075352 rss_kb=151776 cpu=  9.5 11.56 7.99 5.65
+13:29:56 files_kb=21228 wal=1091832 rss_kb=158928 cpu= 10.8 9.83 7.87 5.69
+13:30:26 files_kb=21612 wal=1091832 rss_kb=166064 cpu= 11.3 7.13 7.41 5.60
+13:30:56 files_kb=22764 wal=1112432 rss_kb=173200 cpu= 13.0 5.83 7.07 5.54
+13:31:26 files_kb=23788 wal=1112432 rss_kb=177280 cpu=  7.6 4.80 6.72 5.46
+13:31:57 files_kb=23788 wal=1112432 rss_kb=177584 cpu= 11.0 3.66 6.27 5.34
+phase r10    offered 1800 applied 1800 (10.0/s over 180 s) p50 6.8 p99 12.7 p99.9 18.1 max 18.8 ms
+raft log sync per Ready: {'max_ms': 11.554, 'n': 1804, 'p50_ms': 4.430704915775017, 'p90_ms': 5.5090246603525515, 'p999_ms': 11.554, 'p99_ms': 6.5837944319443755}
+why=end decisions=1800 cores=0.11 peak_resident=174 MB footprint=161 MB
+bytes/decision: disk 89423  WAL 44716  raft 1159  bg-ckpt pages 10115  stored 928
+db start 17 MB end 19 MB final ckpt 10.813 ms
+[main] WAL peak 1.1 MB (file 1.1 MB) restarts 74 | bg ckpt n 74 p50 12.4 p99 16.0 max 16.0 ms, frames 19281 distinct 4445 (p50 61/ckpt) | restart ckpt n 0 p50 0.0 max 0.0 | backstop ckpt n 0 p50 0.0 p99 0.0 max 0.0 ms
+   pages by b-tree: k_instance_r1 39%, k_instance_r1_node 21%, h_instance_r1_p0001 11%, sqlite_autoindex_h_instance_r1_p0001_1 8%, h_instance_r1_p0001_tenant_rev 7%, requests 4%, requests_rev 4%, sqlite_schema 2%
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-sizing/w/res/p2-homelab-10-trace.csv: 1750 decisions after skipping 5s
+applied latency  p50     6.8  p99    12.2  p99.9    14.8  max    17.8 ms
+raft-commit lat. p50     5.8  p99     9.7  p99.9    12.7  max    16.1 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 12 ms)  share
+gen         0.94     4.2    11.7   1.07 |      2.6 ms   19.4%
+enc         0.04     0.3     1.3   0.05 |      0.1 ms    0.4%
+toraft      0.06     0.4     1.4   0.07 |      0.1 ms    0.7%
+fsync       4.58     6.7    11.7   4.80 |      6.3 ms   46.6%
+repl        0.05     0.1     0.4   0.05 |      0.1 ms    0.5%
+topush      0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+applyq      0.02     0.2     1.4   0.03 |      0.1 ms    0.5%
+exec        0.47     0.8     2.8   0.44 |      0.6 ms    4.6%
+commit      0.36     4.9     5.8   0.53 |      3.7 ms   27.1%
+ckpt        0.01     0.0     0.4   0.01 |      0.0 ms    0.1%
+post        0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=1750 p50 1 p90 1 p99 1 max 1
+entries per SQLite apply tx      : n=1750 p50 1 p90 1 p99 1 max 1
+per apply tx: exec p50 0.5 p99 0.8 max 2.8; COMMIT p50 0.36 p99 4.9 max 5.8; JSON decode p99 0.26 max 1.29 ms
+raft fsync per Ready: p50 4.58 p99 6.7 max 11.7 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 0 episodes, 0 slow decisions (0.00%) over 175 s

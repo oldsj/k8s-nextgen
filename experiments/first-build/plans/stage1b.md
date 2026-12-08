@@ -1,0 +1,788 @@
+# Stage 1b: the store, kinds and changesets
+
+> **Where the code is.** Under `experiments/first-build/`, beside stage 1a. Paths below (`cmd/`, `internal/`, `scripts/`, `examples/`) are relative to that folder.
+
+- **Status:** Plan for implementers. The owner confirms the decisions at the end and may overturn the assumed choices.
+- **Scope:** The rest of [build-plan.md](../../../docs/build-plan.md) stage 1, on top of stage 1a: everything under "Builds", until the stage's script runs its nine "Done when" steps and a tenth step for a runaway writer. Slice 1 first ports the sizing study's checkpoint shape into `member`.
+- **Verified against:**
+  - `modernc.org/sqlite` v1.64.0 (SQLite 3.54.1), the driver's current documentation (Context7):
+    - `_txlock=immediate` makes every write transaction `BEGIN IMMEDIATE`. A read-only `BeginTx` issues a plain `BEGIN`, so the snapshot starts at the first read.
+    - Cancelling a statement's context interrupts it and returns `ctx.Err()`.
+    - An interrupted connection is discarded by `database/sql`, and its replacement parses the whole schema again.
+  - SQLite's documentation:
+    - Every `wal_checkpoint` mode takes the checkpoint lock, `NOOP` included. If another connection holds it, the call returns busy at once.
+    - `PASSIVE` syncs the database file only when it copies every frame.
+    - After a complete checkpoint, the next writer restarts the log if no reader is using it.
+    - The wal-index header has `mxFrame` at byte 16 and `nBackfill` at byte 96, in the host's byte order. That page's prose gives 128 for `nBackfill`, but its own table, and the sizing spike that read it, give 96. Byte 128 is `nBackfillAttempted`.
+  - Go 1.26:
+    - `(*os.File).Sync` is `F_FULLFSYNC` on darwin (`internal/poll/fd_fsync_darwin.go`), which matches the store's `fullfsync=1`.
+    - `binary.NativeEndian` exists.
+  - `etcd-io/raft` v3.7.0: this stage uses no Raft API beyond stage 1a's.
+
+## What it is and is not
+
+**What it is:**
+- A control-plane server with an HTTP API and a command-line tool, built as one binary.
+- People and agents plan and apply changesets of declared objects in tenants. Each changeset passes every check before it is proposed, one proposal at a time.
+- Each applied changeset commits through the log as row-level results. Its outcomes are opened in the same entry.
+
+**What it is not:**
+- It has no controllers, nodes or decisions other than opened outcomes. Outcomes stay `progressing` until stage 2's controller moves them.
+- It does not change an existing kind. Creating kinds is built. Every change to an existing kind is refused, the ones the release reads with their own reason. Kind changes come in stage 3.
+- It has no tenant queries.
+
+**ADR sentences this code tests.**
+- ADR 0001: "the leader refuses a changeset that changes any of them"; the three scenarios (a field the server reads, a decision kind, the kind that describes kinds).
+- ADR 0004: "A put or delete by any actor other than the object's writer is rejected, for every object, kinds included".
+- ADR 0008: identities "never change"; references "may be unresolved when created"; "Dependency ... cannot be deleted while the reference remains"; "Deletion is a retirement".
+- ADR 0009: "row-level results, never SQL statements"; "A committed entry always applies"; checkpoint work off the commit.
+- ADR 0011: the constructs the workload kind uses.
+- ADR 0012: "a fixed set of system columns"; "Schema objects per database file have a budget, enforced at admission".
+- ADR 0022: "an authorization hook (with a single admin role behind it) ... and a simple fair write queue".
+- ADR 0027: request IDs (checked against stored results and in-flight proposals, reply after commit, stored in the same commit, same ID with other content refused, a rejection not stored); an approval bound to the canonical diff.
+
+## Package layout
+
+| Package | What it holds |
+|---|---|
+| `internal/crashpoint` | Stage 1a's package. Adds `Arm`, for arming a point at run time. |
+| `internal/store/raftlog` | Stage 1a's package, unchanged. |
+| `internal/store/member` | Stage 1a's package. Slice 1 changes the checkpoint policy. Slice 3 adds a reader pool and a halt error. |
+| `internal/store/internal/sqlite` | Stage 1a's package. Adds `OpenReader`. The only importer of `modernc.org/sqlite`. |
+| `internal/rev` | Revisions and log indexes, both carrying the recovery generation. |
+| `internal/ident` | Identities: their format, generation and text form. |
+| `internal/kinds` | The type system: values, field identities, the kind that describes kinds as compiled code, the seed, and the release's list of reads. Imports no SQL. |
+| `internal/entry` | The log entry payload: encode, decode and the canonical diff. Imports no SQL. |
+| `internal/store` | The narrow store interface, the applier, generated SQL, the bootstrap, subscriptions, history and as-of reads. The only importer of `member` and `sqlite` (except `cmd/kvmember`). |
+| `internal/authz` | Principals, bearer tokens, the authorization hook and the admin role. |
+| `internal/fairq` | The fair write queue, which is also what makes admission one at a time. |
+| `internal/admission` | Plan, apply, approve, request IDs, every check, and building entries. |
+| `internal/api` | The HTTP server and its client, sharing one set of wire types. |
+| `internal/cli` | The command-line tool's commands. |
+| `cmd/nextgen` | The one binary: `server`, the client commands, `token`, `test` and `debug`. |
+| `cmd/kvmember` | Stage 1a's test binary. It is kept until the owner says otherwise. |
+| `scripts/stage1.sh`, `examples/stage1/` | The demonstration and its changesets. |
+
+`internal/store/member` is importable by the whole module, because of where its `internal` sits. A build check in `scripts/stage1.sh` step 1 enforces the boundary instead: only `internal/store/...` and `cmd/kvmember` may depend on `member`, `internal/store/internal/sqlite` or `modernc.org/sqlite` (`go list -deps`, run only when the script builds).
+
+## Exported interfaces
+
+### `internal/rev`: the recovery generation (assumed choice 1, in one place)
+
+```go
+type Gen uint32 // recovery generation; 1 from the first entry. No restore exists yet, so nothing starts 2.
+
+// Revision is one immutable version of one object: the generation it was written in, and a counter per object.
+type Revision struct{ Gen Gen; N uint64 }
+
+// Index is a log position: a commit point, a read point or a subscription cursor.
+type Index struct{ Gen Gen; I uint64 }
+
+func (a Revision) Compare(b Revision) int // by Gen, then N
+func (a Index) Compare(b Index) int
+func (r Revision) String() string         // "1.7"; the tool prints "rev 7" while Gen is 1
+func (x Index) String() string            // "1.42"
+func ParseRevision(s string) (Revision, error)
+func ParseIndex(s string) (Index, error)
+```
+
+Every revision, log index and cursor in tables, entries and the wire is one of these two types. Nothing compares raw counters.
+
+### `internal/ident`: identities
+
+```go
+type ID [16]byte // RFC 9562 version 7 layout: 48-bit Unix milliseconds, version, variant, 74 random bits
+
+func New() ID                         // leader's clock + crypto/rand; no counter, no monotonic guarantee
+func Parse(s string) (ID, error)      // the hyphenated 36-character form
+func (id ID) String() string
+func (id ID) IsZero() bool
+func (id ID) Time() time.Time         // what the identity reveals
+```
+
+The same format names objects, kind revisions, tenants, changesets, approvals and request IDs. The client makes request IDs (`nextgen id`).
+
+### `internal/kinds`: the type system
+
+```go
+type FieldID uint32 // assumed choice 2: a field's identity, never reused within its kind
+
+// Value is one field's value as stored and replicated. Assumed choice 4: a list or a map is one Value,
+// replaced whole; there is no element-change form.
+type Value struct {
+	Absent bool
+	Int    *int64          // int, bool (0/1), quantity in its base unit (bytes, milliseconds)
+	Str    *string         // string, enum, single reference (the target's name)
+	JSON   json.RawMessage // list or map, canonical JSON
+}
+
+type Type struct {
+	Base   string   // "string" | "int" | "bool" | "enum" | "quantity" | "ref" | "list" | "map"
+	Unit   string   // quantity: "bytes" | "duration"
+	Values []string // enum
+	Min, Max *int64 // int, quantity
+	MaxLen int      // string
+	Ref    string   // ref: the target kind's name, in the same tenant tree
+	Elem   *Type    // list and map elements: a scalar or a ref; maps are keyed by name
+}
+
+type Field struct {
+	ID       FieldID
+	Name     string
+	Type     Type
+	Required bool
+	Default  *Value
+	Effect   string // "live" | "restart" | "replace"
+	Indexed  bool   // decision kinds only; at most one per kind
+}
+
+type Class string // "declared" | "decision"
+
+type KindRev struct {
+	ID        ident.ID // names the tables
+	Kind      ident.ID // the kind object
+	Name      string
+	Tenant    ident.ID
+	N         int // 1 in this stage
+	Class     Class
+	Converges string // "commit" | "controller": when an object's outcome is converged
+	Fields    []Field
+	NextField FieldID
+}
+
+// CheckKind is the compiled code that checks objects of the kind that describes kinds.
+func CheckKind(in json.RawMessage, prev *KindRev) (KindRev, []Rejection) // assigns field identities
+// Validate checks one object's fields against its kind revision and fills defaults.
+func Validate(kr KindRev, fields map[string]json.RawMessage) (map[FieldID]Value, []Rejection)
+func Equal(a, b Value) bool
+
+// Seed builds the bootstrap entry's kinds and objects (assumed choice 5, in one place: seed.go).
+func Seed(gen rev.Gen) SeedSet
+
+// Read is one kind and field the release's own code reads, with the code that reads it.
+type Read struct{ Kind string; Field FieldID; FieldName, Reader string }
+var ReleaseReads []Read // workload image, command, port, calls, lifecycle, isolation, memory, env;
+                        // every field of every decision kind; the tenant kind; the kind that describes kinds
+type Rejection struct{ Code, Object, Field, Message string }
+```
+
+Stage 1 builds the constructs that the seed's kinds use: scalars, quantities with units, enums, lists, maps keyed by name, references, optional fields with defaults, and a change effect per field. The kind that describes kinds already parses records, tagged unions, labels, secrets and CEL constraints. It refuses them with `P0505` ("not built yet"), so adding them later changes no stored kind revision.
+
+### `internal/entry`: the log entry
+
+```go
+type Type string // "bootstrap" | "changeset" | "approval"; stage 2 adds "decision"
+type Op string   // "insert" | "update" | "retire"
+
+type Entry struct {
+	V         int        `json:"v"`   // payload format, 1
+	Gen       rev.Gen    `json:"gen"` // the generation the leader admitted under
+	Type      Type       `json:"type"`
+	Changeset *Changeset `json:"cs,omitempty"`
+	Approval  *Approval  `json:"ap,omitempty"`
+	Request   *Request   `json:"req,omitempty"`
+	KindRevs  []kinds.KindRev `json:"krs,omitempty"` // new kind revisions; the applier generates their tables
+	Rows      []Row      `json:"rows,omitempty"`
+	Refs      []RefSet   `json:"refs,omitempty"`
+	Resolves  []Resolve  `json:"res,omitempty"`
+}
+
+type Row struct {
+	Op      Op                        `json:"op"`
+	KindRev ident.ID                  `json:"kr"`
+	ID      ident.ID                  `json:"id"`
+	Tenant  ident.ID                  `json:"t"`
+	Name    string                    `json:"n"`
+	Rev     rev.Revision              `json:"rev"`
+	Prev    rev.Revision              `json:"prev,omitempty"` // zero for insert; the apply loop's tripwire
+	Writer  string                    `json:"w"`
+	Set     map[kinds.FieldID]kinds.Value `json:"set,omitempty"` // insert: every field; update: changed fields
+	Old     map[kinds.FieldID]kinds.Value `json:"old,omitempty"` // update: those fields' values before
+}
+
+type Obligation int // 1 dependency, 2 belongs to (stage 2); evidence is never a row here
+
+type Ref struct {
+	Pos    int      `json:"pos"`   // index in a list or map's key order; 0 for a single reference
+	Kind   ident.ID `json:"k"`     // the target's kind
+	Tenant ident.ID `json:"t"`
+	Name   string   `json:"n"`
+	Target ident.ID `json:"to,omitempty"` // zero while unresolved
+	Obl    Obligation `json:"o"`
+}
+type RefSet struct{ From ident.ID; Field kinds.FieldID; Refs []Ref } // replaces every ref of (From, Field)
+type Resolve struct{ From ident.ID; Field kinds.FieldID; Pos int; Target ident.ID }
+
+type Changeset struct {
+	ID ident.ID; Tenant ident.ID; Writer, Agent string
+	RequestID ident.ID; Approval ident.ID; DiffHash [32]byte; Changes int
+}
+type Request struct {
+	Actor string; ID ident.ID; Content [32]byte
+	Reply json.RawMessage // built by the leader; the log index is read from the row, never patched in
+}
+type Approval struct {
+	ID ident.ID; Tenant ident.ID; Writer, Agent string
+	Input json.RawMessage; Diff json.RawMessage; DiffHash [32]byte; Policies []string
+}
+
+func Encode(e *Entry) ([]byte, error)
+func Decode(b []byte) (*Entry, error) // unknown V: error; the store halts the member (ADR 0020)
+// Canonical returns the canonical diff of e's rows, refs and resolves: what an approval binds to.
+func Canonical(e *Entry, names Names) (json.RawMessage, [32]byte, error)
+```
+
+### `internal/store`: the narrow interface
+
+No SQLite type, SQL string or `member` type crosses it.
+
+```go
+type Store interface {
+	// Commit proposes one entry and returns once it applied, with its log index.
+	// Failed is set if the apply loop rolled it back, which admission makes unreachable.
+	Commit(ctx context.Context, e *entry.Entry) (Committed, error)
+	// Read opens a snapshot at the latest applied index. Every call on the View counts against b.
+	Read(ctx context.Context, b Budget) (View, error)
+	// Subscribe streams changes after from, in log order. ErrCompacted if from is before the log's first entry.
+	Subscribe(ctx context.Context, from rev.Index, f Filter) (<-chan Change, error)
+	History(ctx context.Context, id ident.ID, b Budget) ([]Object, error) // every revision, oldest first
+	AsOf(ctx context.Context, at rev.Index, id ident.ID, b Budget) (Object, error)
+	Snapshot(ctx context.Context) (rev.Index, error) // a log snapshot, as stage 1a's
+	Status() Status
+	Close() error
+}
+
+func Open(dir string, o Options) (Store, error)
+type Options struct{ Member member.Options; Readers int } // Readers default 4
+type Committed struct{ Index rev.Index; Failed string }
+type Budget struct{ Rows int; Time time.Duration }       // the Time is also the reader's age cap
+var DefaultBudget = Budget{Rows: 10000, Time: 2 * time.Second}
+var ErrBudget, ErrCompacted, ErrNotFound, ErrHalted error
+
+type View interface {
+	Index() rev.Index
+	Tenant(path string) (Tenant, error)                      // "root/demo"
+	Kind(tenant ident.ID, name string) (kinds.KindRev, error) // up the tenant tree
+	KindRev(id ident.ID) (kinds.KindRev, error)
+	Object(tenant, kind ident.ID, name string) (Object, error) // the live object; skips retiring ones
+	ObjectByID(id ident.ID) (Object, error)
+	List(tenant, kind ident.ID, after string, limit int) ([]Object, error)
+	Referrers(target ident.ID) ([]Referrer, error)               // dependency refs that resolve to target
+	Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) // unresolved refs to that name
+	Request(actor string, id ident.ID) (StoredRequest, bool, error)
+	Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error)
+	Outcomes(changeset ident.ID) ([]Object, error)
+	Approval(id ident.ID) (ApprovalRecord, error)
+	SchemaObjects() (int, error)
+	Close() error
+}
+
+type Object struct {
+	ID, Tenant, Kind, KindRev ident.ID
+	Name      string
+	Rev       rev.Revision
+	Index     rev.Index // log index that wrote this revision
+	Writer    string
+	Changeset ident.ID
+	State     State // Live | Retiring (stage 2 adds Retired, the tombstone)
+	Fields    map[kinds.FieldID]kinds.Value
+}
+type Change struct{ Index rev.Index; Op entry.Op; Object Object }
+type Filter struct{ Kind, Tenant ident.ID } // zero matches all
+
+func SchemaObjectsFor(kr kinds.KindRev) int // what one new kind revision adds: 5
+var CrashPoints = []string{"apply-rows"}
+```
+
+The store's applier implements `member.Applier`. The view is a read transaction on a reader connection. Its first statement reads `store_meta.applied_index`, which pins the snapshot and gives `Index()`.
+
+### Additions to `internal/store/member`
+
+```go
+// Read opens a read-only transaction on the reader pool (query_only, 8 MiB cache).
+func (m *Member) Read(ctx context.Context) (*ReadTx, error)
+type ReadTx struct{ /* ... */ }
+func (r *ReadTx) Applied() uint64
+func (r *ReadTx) Query(q string, args ...any) (Rows, error)
+func (r *ReadTx) QueryRow(q string, args ...any) Row
+func (r *ReadTx) Close() error
+
+// ErrHalt, wrapped in an applier's error, stops the member as an undecodable envelope does, instead of
+// recording a failed entry.
+var ErrHalt = errors.New("halt")
+```
+
+`Options` gains `Readers int`. The checkpoint changes are slice 1's, under "Checkpoints" below.
+
+### `internal/authz`
+
+```go
+type Principal struct {
+	Person     string // the writer of what the person or their agent writes
+	Agent      string // an agent acting for Person; recorded as the actor
+	Controller string // stage 2: a controller acting for itself
+	Roles      []string
+}
+// Writer is assumed choice 3, in one place: the person, not the agent.
+func (p Principal) Writer() string
+// Actor names who sent the request: "owner" or "owner via agent-a". Request IDs are scoped to it.
+func (p Principal) Actor() string
+
+type Op string // "read" | "plan" | "apply" | "approve" | "admin"
+type Request struct{ Principal Principal; Tenant string; Op Op }
+type Authorizer interface{ Authorize(ctx context.Context, r Request) error }
+type AdminOnly struct{} // role "admin" may do everything; everyone else is refused with A0101
+
+type Tokens struct{ /* SHA-256 of each token -> Principal */ }
+func LoadTokens(path string) (*Tokens, error) // JSON lines {"sha256","person","agent","roles"}; file must be 0600
+func (t *Tokens) Principal(bearer string) (Principal, bool)
+func AddToken(path string, p Principal) (token string, err error) // used by `nextgen token add`
+
+type Meter interface{ Write(tenant ident.ID, rows, bytes int) } // metering hook; a counter in stage 1
+```
+
+### `internal/fairq`
+
+```go
+type Key struct{ Tenant ident.ID; Actor string }
+type Options struct{ MaxWaiting int } // per actor; default 4
+func New(o Options) *Queue
+// Wait returns when it is k's turn. Only one turn is out at a time: the queue is admission's serializer.
+// *OverShare at once if k already has MaxWaiting turns waiting. ctx.Err() if ctx ends while waiting:
+// the request leaves the queue and is never proposed.
+func (q *Queue) Wait(ctx context.Context, k Key) (*Turn, error)
+func (t *Turn) End()
+type OverShare struct{ Key Key; Waiting int; RetryAfter time.Duration }
+func (q *Queue) Stats() Stats // waiting per tenant, turns served, over-share refusals, recent turn times
+```
+
+### `internal/admission`
+
+```go
+func New(s store.Store, q *fairq.Queue, o Options) *Admitter
+type Options struct{ SchemaBudget int; MaxChanges int; Budget store.Budget } // 10,000; 1,000
+
+// Run waits until the member has applied every entry in its log, writes the seed if the store has none,
+// then opens admission. Nothing is admitted before it returns ready.
+func (a *Admitter) Run(ctx context.Context, ready chan<- struct{}) error
+func (a *Admitter) Plan(ctx context.Context, p authz.Principal, r PlanRequest) (Plan, error) // reads only
+func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest) (Result, error)
+func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequest) (Result, error)
+// Stage 2: func (a *Admitter) Decide(ctx context.Context, p authz.Principal, d Decision) (Result, error)
+
+type Changeset struct{ Changes []Change }
+type Change struct{ Op, Kind, Name string; Fields map[string]json.RawMessage } // op "put" | "delete"
+type PlanRequest struct{ Tenant string; Changeset Changeset }
+type ApplyRequest struct{ Tenant string; RequestID ident.ID; Changeset *Changeset; Approval ident.ID }
+type ApproveRequest struct{ Tenant string; RequestID ident.ID; Changeset Changeset }
+type Plan struct {
+	ReadAt     rev.Index
+	Objects    []ObjectDiff // op, kind, name, identity or "new", field old/new by name and identity
+	References []RefPlan    // field, target, resolved identity | unresolved | new in this changeset
+	Rejections []kinds.Rejection
+	Canonical  json.RawMessage
+	DiffHash   string // "sha256:..."
+}
+type Result struct {
+	Changeset ident.ID; Approval ident.ID; Index rev.Index
+	Objects []ObjectResult // kind, name, identity, revision, op
+	Outcomes int
+	Replayed bool
+	Unchanged bool // nothing to propose; nothing stored
+}
+type Rejected struct{ Rejections []kinds.Rejection } // error: nothing was proposed
+var CrashPoints = []string{"admit-propose"}
+```
+
+### `internal/api`, `internal/cli` and `cmd/nextgen`
+
+```
+POST /v1/plan        {tenant, changeset}                    -> 200 Plan (rejections are data)
+POST /v1/apply       {tenant, request_id, changeset|approval} -> 200 Result | 409 Rejected | 429 OverShare
+POST /v1/approve     {tenant, request_id, changeset}        -> 200 Result with the approval identity | 409
+GET  /v1/object?tenant=&kind=&name=  | ?id=&at=1.42         -> Object (as-of by identity)
+GET  /v1/objects?tenant=&kind=                              -> []Object
+GET  /v1/history?id=                                        -> []Object
+GET  /v1/changesets?tenant=                                 -> []Changeset with outcome counts
+GET  /v1/subscribe?from=1.0&kind=&tenant=                   -> newline-delimited Change
+GET  /v1/status                                             -> member, store, admission and queue figures
+POST /v1/snapshot                                           -> log index of the snapshot
+POST /v1/test/crash  {point, n}                             -> only with NEXTGEN_TEST_HOOKS=1, else 404
+```
+
+Every request carries `Authorization: Bearer <token>`. The server listens on `127.0.0.1:0` unless `--listen` is given, and writes the address to `<dir>/nextgen.addr`.
+
+```
+nextgen server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N]
+               [--snapshot-every N] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B]
+               [--checkpoint-cap B] [--checkpoint-sync=true]
+nextgen plan|apply|approve -f FILE --tenant T [--request-id ID] [--approval A]
+               [--abandon-after D] [--timing] [--dir D | --server URL] [--token T]
+nextgen delete KIND NAME --tenant T [--request-id ID]
+nextgen get KIND NAME --tenant T [--field F] | nextgen get --id ID [--at 1.42]
+nextgen list KIND --tenant T | nextgen history --id ID | nextgen changesets --tenant T
+nextgen subscribe --from 1.0 [--kind K] [--tenant T]
+nextgen status [--field F] | nextgen snapshot | nextgen id
+nextgen token add --file F --person P [--agent A] --role admin       (prints the token once)
+nextgen load --tenant T --concurrency N --duration D --prefix P      (the runaway writer)
+nextgen test crash POINT[@N]                                          (needs NEXTGEN_TEST_HOOKS=1)
+nextgen check outcomes                                                (changesets without an outcome)
+nextgen debug seed | nextgen debug validate -f FILE | nextgen debug fairq
+```
+
+The client reads the token from `--token` or `NEXTGEN_TOKEN`. Exit codes: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost. Output is text in the tracer bullet's style. Rejections print as `error[P0201] api: named twice in one changeset (changes 1 and 2)`.
+
+## The log entry
+
+Stage 1a's envelope stays as it is: a version byte (1), a 16-byte proposal ID, then the payload. The payload is `entry.Entry` as JSON, with its own format version `v: 1`.
+
+**In a sentence:** an entry carries its type, the recovery generation, and the changeset (tenant, writer, agent, request ID, approval, diff hash). It also carries the request's content hash and stored reply, any new kind revisions, and one row per object written (op, kind revision, identity, tenant, name, new and previous revision, writer, values keyed by field identity, and the old values of changed fields). Last come the references each written field now holds and the waiting references the entry resolves.
+
+- **Row-level results only.** The leader assigns identities and revisions, fills defaults, resolves references, opens outcomes and builds the reply. The applier writes what the entry says. For a new kind revision, it generates the tables with a pure function of `kinds.KindRev`. No SQL is in the entry, so another state machine could apply the same log.
+- **Values are tagged** (`{"i":8080}`, `{"s":"api"}`, `{"j":["sh","-c","..."]}`, `{"a":true}` for absent), so the applier needs no kind to decode them, and integers never pass through floats.
+- **Outcomes are rows of the `outcome` decision kind** in the changeset's own entry. There is one row per object changed, with state `progressing`, or `converged` for a kind whose `converges` is `commit` (the tenant kind and tenant-defined kinds). Their writer is `controller:outcomes`, the exempt path of ADR 0004.
+- **The tripwire.** An update's `UPDATE` matches `id`, `gen` and `rev` against `Prev`. If no row matches, the entry fails and is recorded, the same way on every member. Admission makes this unreachable. The script asserts that `failed_entries` stays 0 after every step.
+- **Decoding.** A payload whose `v` this release does not read halts the member through `member.ErrHalt` (ADR 0020). It is not recorded as failed.
+- **Size.** An entry is capped at 8 MiB and a changeset at 1,000 changes. Both are refused at admission.
+
+## The tables
+
+The member creates `store_meta` and `store_failed_entries`, as in stage 1a. The applier creates the other system tables when it applies the bootstrap entry. All the SQL is generated in `internal/store`.
+
+```sql
+-- store_meta gains: generation (1), bootstrap_index, payload_format (1)
+CREATE TABLE store_kind_revs (id BLOB PRIMARY KEY, kind BLOB NOT NULL, n INTEGER NOT NULL,
+  def TEXT NOT NULL, log_index INTEGER NOT NULL) STRICT;
+CREATE TABLE store_changesets (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer TEXT NOT NULL,
+  agent TEXT NOT NULL, request_id BLOB, approval BLOB, diff_hash BLOB NOT NULL, changes INTEGER NOT NULL,
+  gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT;
+CREATE INDEX store_changesets_tenant ON store_changesets(tenant);
+CREATE TABLE store_requests (actor TEXT NOT NULL, id BLOB NOT NULL, content BLOB NOT NULL,
+  changeset BLOB, approval BLOB, reply TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL,
+  PRIMARY KEY (actor, id)) STRICT, WITHOUT ROWID;
+CREATE TABLE store_approvals (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer TEXT NOT NULL,
+  agent TEXT NOT NULL, input TEXT NOT NULL, diff TEXT NOT NULL, diff_hash BLOB NOT NULL,
+  policies TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT;
+CREATE TABLE store_refs (src BLOB NOT NULL, field INTEGER NOT NULL, pos INTEGER NOT NULL,
+  kind BLOB NOT NULL, tenant BLOB NOT NULL, name TEXT NOT NULL, target BLOB, obligation INTEGER NOT NULL,
+  PRIMARY KEY (src, field, pos)) STRICT, WITHOUT ROWID;
+CREATE INDEX store_refs_target ON store_refs(target) WHERE target IS NOT NULL;
+CREATE INDEX store_refs_waiting ON store_refs(tenant, kind, name) WHERE target IS NULL;
+
+-- per kind revision <kr> (32 hex characters of its identity)
+CREATE TABLE k_<kr> (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, name TEXT NOT NULL,
+  gen INTEGER NOT NULL, rev INTEGER NOT NULL, writer TEXT NOT NULL, changeset BLOB NOT NULL,
+  log_index INTEGER NOT NULL, state INTEGER NOT NULL,      -- 0 live, 1 retiring
+  f1 TEXT, f2 INTEGER, f3 TEXT, ...) STRICT;               -- one column per field identity
+CREATE UNIQUE INDEX k_<kr>_name ON k_<kr>(tenant, name) WHERE state = 0;   -- declared kinds
+CREATE INDEX k_<kr>_f<n> ON k_<kr>(f<n>);                                  -- decision kinds: the one indexed field
+CREATE TABLE h_<kr> (... the same columns ..., PRIMARY KEY (id, gen, rev)) STRICT;
+```
+
+- **System columns:** identity, tenant, name, generation, revision, writer, changeset, log index and state. The kind revision is the table. Kind fields may not use these names. Their columns are `f<id>` anyway.
+- **Column types:** strings, enums and single references are `TEXT`. Ints, bools and quantities are `INTEGER`. Lists and maps are `TEXT` holding canonical JSON (assumed choice 4). `NULL` is an absent optional field. Defaults are written out at admission.
+- **Five schema objects per kind revision:** the table, its key index, the name index (or the decision kind's one index), the history table and its key index. `SchemaObjectsFor` returns 5. The budget check adds it to `SELECT count(*) FROM sqlite_schema`.
+- **Keys lead with the identity, never the tenant (assumed choice 6, in one place:** `internal/store/schema.go`, `createTable`). New time-ordered identities append at the right edge of the key and history indexes. The name index and `store_refs_waiting` lead with the tenant because they serve lookups by name, not because rows are stored in tenant order.
+- **History.** Every insert, update and retire also inserts the new revision into `h_<kr>`. `AsOf(at, id)` reads the last history row of `id` with `log_index <= at.I`.
+- **Tenants** are objects of the seed's `tenant` kind. The tenant column holds the tenant's identity, not its path. The root tenant's tenant is itself.
+
+## Where each assumed choice lives
+
+| Assumed choice | The one place | What else follows from it |
+|---|---|---|
+| 1. Recovery generation | `internal/rev` | `gen` columns, `Entry.Gen`, `store_meta.generation` |
+| 2. Field identity | `kinds.FieldID`, assigned in `kinds.CheckKind` | columns `f<id>`, row values keyed by it, the reads list by identity |
+| 3. Person is the writer, agent the actor | `authz.Principal.Writer` | the `writer` column, `Changeset.Agent`, request IDs scoped to `Actor()` |
+| 4. Lists and maps as whole values | `kinds.Value` (no element form) | JSON columns, `RefSet` replacing a field's references whole |
+| 5. The seed in the first entries, on one path | `internal/kinds/seed.go`, proposed by `Admitter.Run` | the bootstrap entry is applied by the same applier as every entry |
+| 6. No tenant-leading keys | `internal/store/schema.go`, `createTable` | the timing channel between tenants stays open |
+| 7. Pure-Go driver | `internal/store/internal/sqlite` | nothing outside the store package imports it |
+
+## The seed
+
+`Admitter.Run` proposes one bootstrap entry after Raft's voter entry and the leader's empty entry (index 3 on a fresh store), unless `store_meta.generation` is set. Before it decides, it waits until the member has applied every entry in its log. A crash after the bootstrap entry is saved therefore never yields a second bootstrap. Applying a bootstrap entry on a bootstrapped store fails and is recorded.
+
+The entry writes:
+- `store_meta.generation = 1` and the system tables.
+- Seven kind objects in the root tenant, each with kind revision 1, field identities and tables:
+  - `kind`, the kind that describes kinds.
+  - `tenant`.
+  - `workload`: `image` string, `command` list of strings, `port` int 1 to 65535, `calls` list of references to `workload` (default empty), `isolation` enum `sandbox`, `lifecycle` enum `service` or `job`, `memory` quantity in bytes (default 256 MiB), `ready_within` quantity in duration (default 10 s), `env` map of strings, `stop_grace` duration (default 10 s), each with its change effect.
+  - The decision kinds `placement`, `instance`, `outcome` and `diagnosis`. `outcome` holds `changeset`, `target`, `target_rev`, `state`, `superseded_by` and `reason`, indexed on `changeset`. The other three have stage 2's first fields, each kind with its one index and the facts it copies.
+- The root tenant object.
+
+The writer of all of it is `release`. Until v0.1.0, a seed change needs a fresh store. There is no upgrade path.
+
+## Admission, in order
+
+Before the queue (in `internal/api`):
+1. The bearer token becomes a principal. A missing or unknown token gets a 401.
+2. The authorization hook runs (`AdminOnly`).
+3. The size limits apply: an 8 MiB body and 1,000 changes.
+4. The request waits in `fairq` for its turn. A client that disconnects while waiting leaves the queue, and nothing is proposed.
+
+From then on, the request runs to its reply with `context.WithoutCancel`, whatever the client does.
+
+In the turn (in `internal/admission`), one turn at a time, every read through one `View`:
+1. Open the view. The previous turn's entry has applied, so the view includes it.
+2. **Request ID.** If a result is stored under (actor, ID), compare content hashes. The same hash returns the stored reply with its log index (`replayed`). A different hash is `P0701`. A retry of the ID in flight cannot exist while turns are serial, but `Admitter` keeps the in-flight ID, so pipelining later cannot skip the check.
+3. **Approval** (apply with `--approval`). Load it, check its tenant, and re-plan its stored input.
+4. **Evaluate each change:**
+   - The tenant exists.
+   - The op is known (`P0203`).
+   - No object is named twice (`P0201`).
+   - The kind resolves up the tenant tree (`P0202`). A tenant kind may not take a name used by a kind above it (`P0207`).
+   - The kind's class is declared (`P0206`).
+   - Kind objects go through `kinds.CheckKind`:
+     - the release's reads (`P0501`, naming the field and its reader)
+     - decision kinds (`P0502`)
+     - the kind that describes kinds (`P0503`)
+     - any other change to an existing kind (`P0504`, "kind changes come in stage 3")
+     - unbuilt constructs (`P0505`)
+   - Fields go through `kinds.Validate` (`P0101` to `P0106`).
+   - A put of a live name is an update of that object. If nothing changes it is `unchanged`: no row and no outcome.
+   - The writer rule (`P0401`): the object's writer must equal `Principal.Writer()`.
+   - Delete exists for workloads only (`P0504` otherwise). It is refused while a dependency resolves to the object (`P0301`, naming each referrer), unless the same changeset removes the reference or retires the referrer.
+5. **References.**
+   - Each reference resolves by name among live objects of its kind in the tenant, or to an object this changeset creates. Otherwise it is unresolved, which is allowed.
+   - Waiting references to a name this changeset creates are resolved in the entry (`Resolves`).
+   - A retiring object's name resolves to nothing, so a new reference to it stays unresolved.
+6. **Schema budget** (`P0601`). The current count plus 5 per new kind revision must stay within `--schema-budget` (default 10,000).
+7. **Build the entry.**
+   - Identities come from `ident.New` and revisions from `rev`.
+   - It holds the outcome rows, the changeset record and the request with its reply.
+   - It holds the canonical diff from `entry.Canonical`. With an approval, that diff must equal the approved one (`P0702`, printing both).
+8. **Rejections.** Any rejection returns `Rejected`. Nothing is proposed or stored, and the turn ends.
+9. **Propose.** Hit `admit-propose`, then `store.Commit`, which returns after apply. End the turn.
+
+An error from `Commit` other than a failed entry means the entry's fate is unknown. On one member that happens only at shutdown, so admission stops and the process exits. The restart settles it.
+
+`Plan` runs the same evaluation on its own view, outside the queue, and proposes nothing. `Approve` takes a turn, evaluates, and commits an `approval` entry holding the input, the canonical diff and its hash, the actor and agent, the tenant and the policies (none in stage 1).
+
+## The canonical diff
+
+- **Derived from the entry's rows, refs and resolves**, never from the plan's display. What is approved is therefore what the leader proposes, which closes the admission model's M9 gap on the leader.
+- **Canonical JSON:** sorted keys, no spaces, and objects ordered by (tenant, kind, name). For each object it gives:
+  - the op
+  - the kind's identity and kind revision
+  - the object's identity, or `"new"`
+  - each changed field by identity, with its old and new value after defaults
+- **Each reference** gives its field and position, the target's tenant, kind and name, and one of `{"id": ...}`, `"unresolved"` or `{"new": name}`.
+- **The rest:** the policies in force (`[]` in stage 1) and the result of every check that can reject (all passed, or the entry would not exist).
+- **Not in it:** revisions, log indexes, timestamps and new identities. So unrelated writes do not change it, and neither do another object's writes.
+- **The hash** is SHA-256 of these bytes, shown as `sha256:<hex>`.
+
+## Checkpoints (slice 1)
+
+This ports the sizing study's checkpointer (`experiments/.verify/store-sizing/verify/storespike/sizing.go`, `bgLoop` and `afterCommit`; settings in `verify/sizing/best.env`). The in-repo `sizing.patch` lacks the database sync after each step, so port from `sizing.go`.
+
+```go
+type CheckpointPolicy interface {
+	Background() Background
+	// AfterCommit runs on the apply loop after each COMMIT, with mxFrame and nBackfill from the WAL index.
+	AfterCommit(logFrames, copied int64) Action
+}
+type Background struct {
+	Poll   time.Duration // how often the goroutine reads the WAL index header; 0 turns it off
+	Step   int64         // uncopied frames that start a PASSIVE step
+	Every  time.Duration // a step runs at least this often while any frame is uncopied
+	SyncDB bool          // sync the database file after each step
+}
+type Action int
+const (
+	None     Action = iota
+	Restart  // TryLock; if the background is idle, PASSIVE on the apply connection, so the next write restarts the log
+	Backstop // Lock, waiting for the background; then PASSIVE on the apply connection
+)
+type Checkpoints struct {
+	Poll time.Duration; Every time.Duration; SyncDB bool
+	StepBytes, RestartBytes, CapBytes int64 // turned into frames with the page size read at open
+}
+func (c Checkpoints) Background() Background
+func (c Checkpoints) AfterCommit(logFrames, copied int64) Action
+	// Backstop if logFrames-copied >= cap || logFrames >= cap
+	// Restart  if logFrames >= restart && logFrames-copied <= step
+func DefaultCheckpoints() Checkpoints // Poll 1 ms, Every 1 s, SyncDB true, 1 MiB, 16 MiB, 64 MiB
+```
+
+- **Reading the WAL index.** The apply loop reads `mxFrame` and `nBackfill` from the `-shm` file's header (bytes 16 and 96, `binary.NativeEndian`). It does not use `PRAGMA wal_checkpoint(NOOP)`, because `NOOP` takes the checkpoint lock and returns busy while a background step runs. The background goroutine reads the same header. A torn read costs one step too many or too few, nothing else. The member refuses to start on a big-endian host.
+- **The background step.** It runs when `mx-bf >= Step`, or when `Every` has passed and `mx > bf`. It takes `ckMu` and runs `PASSIVE` on the background connection inside `crashpoint.During("checkpoint-mid")`. Then, with `SyncDB`, it runs `(*os.File).Sync` on the database file, which is `F_FULLFSYNC` on darwin and `fsync` on Linux. The `Every` floor is new, and it keeps `kvmember --checkpoint-every` meaningful: stage 1a's step 5 sets 20 ms and needs 25 hits of `checkpoint-mid`.
+- **Restart and backstop** run on the apply loop after `COMMIT`, as `AfterCommit` says, with `ckMu` as in the spike: `TryLock` for a restart, `Lock` for the backstop.
+- **Files are opened once.** The `-shm` and database files are opened after the first connection and closed only after every SQLite connection closes. Closing any descriptor of a file drops every POSIX lock the process holds on it, SQLite's own included (SQLite's "How to corrupt", section 2.2).
+- **Status** keeps `checkpoints_background`, `checkpoints_apply_loop` (now restart plus backstop) and `wal_peak`, which `stage1a.sh` reads. It adds `checkpoints_restart`, `checkpoints_backstop`, `wal_restarts` (counted when `mxFrame` falls) and `db_syncs`.
+- **`kvmember run`** keeps `--checkpoint-every` (now `Every`) and adds `--checkpoint-step`, `--checkpoint-restart`, `--checkpoint-cap` and `--checkpoint-sync`. The store-faults track's existing invocations keep working.
+
+## The fair write queue, and its bound
+
+The queue is a ring of tenants that have turns waiting. Inside each tenant is a ring of actors. One turn is out at a time:
+- When a turn ends, the next tenant in the ring gives one turn, from its next actor in that tenant's ring.
+- **A tenant that becomes active joins the ring right after the tenant in service.** The same holds for an actor inside its tenant.
+- **An actor may have at most `MaxWaiting` (4) turns waiting.** A fifth gets `OverShare` at once: HTTP 429 with `error[Q0101] actor loop in tenant root/loop has 4 writes waiting, its share; retry after 40 ms`. The retry time is the waiting turns times the recent mean turn.
+- No tenant has a reserved share. A tenant alone gets every turn, and active tenants get equal rates. This is "orders writes by rate and reserves no quota" in its simplest form. Weights from the tenant tree come with real budgets.
+
+**The bound.** A request from a tenant or actor that had nothing waiting waits for at most the turn in service, then runs its own. That is two turns, however many writes the runaway has sent, because the runaway can hold at most one turn and four waiting, and the newcomer goes ahead of the waiting four.
+- A turn is the admission of one changeset: the checks, the Raft log's sync, and the apply loop's commit. Stage 1a measured 101 to 193 such commits a second, so a turn is about 5 to 10 ms on the laptop's drive. A restart copy on the apply loop (median 21 to 23 ms in the sizing study) can lengthen one.
+- The script therefore states the bound as two of the longest turns the server measured in the window (`admit_recent_max_ms`, over the last 1,000 turns), plus 50 ms for HTTP, decoding and scheduling, and never more than 500 ms.
+- A first-in, first-out queue would put the same request behind every write the runaway has in flight. With 32 concurrent writers, that is about 32 turns. The script prints that figure beside the measured one.
+
+## Crash points
+
+| Point | Where | What it shows |
+|---|---|---|
+| `admit-propose` | `admission`, after every check, before `Commit` | nothing is stored, and a retry applies once |
+| `log-synced` | `member` (stage 1a): the entry is in the log, not applied | the restart applies it, and a retry replays |
+| `apply-rows` | `store` applier: object rows written, refs, changeset, request and outcomes not yet | the transaction is lost whole, and the restart applies it whole |
+| `reply-before` | `api`, after `Apply` returns, before the response | a retry replays the stored reply |
+
+Stage 1a's points (`apply-before`, `apply-mid`, `apply-after`, `checkpoint-mid`, `snapshot-copied`, `snapshot-published`) stay.
+- `crashpoint.Check` gets the union of the packages' lists.
+- `NEXTGEN_CRASH=point@n` still arms at start.
+- `crashpoint.Arm(name, n)` arms at run time, through `POST /v1/test/crash`, which exists only when `NEXTGEN_TEST_HOOKS=1`. Run-time arming makes the hit count start at the changeset under test, whatever entries the leader wrote at start.
+
+## The demonstration: `scripts/stage1.sh`
+
+**How it runs:**
+- It runs on macOS and on Linux, in bash 3.2 with no `jq` or `curl`, like `stage1a.sh`.
+- With `NEXTGEN=<binary>` it uses a prebuilt binary (for example `GOOS=linux go build`, a static binary). Otherwise it builds with `nice -n 19 go build -p 2`, then runs the import check above.
+- It works in `mktemp -d "${TMPDIR:-/tmp}/stage1.XXXXXX"`. On Linux use `TMPDIR=/var/tmp`.
+- It creates three tokens with `nextgen token add`: `owner` (admin), `second` (admin) and `owner via agent-a` (admin). It also creates a `loop` token for step 10.
+- Every step ends by checking `status --field failed_entries` is 0.
+- Examples live in `examples/stage1/`.
+- It reuses stage 1a's helpers: `start`, `kill9`, `stop`, `field` and `run`.
+
+| Step | Runs | Checks |
+|---|---|---|
+| 1. Seed, crash in the seed, log snapshot | Start on an empty directory. Separately, start a second empty directory with `NEXTGEN_CRASH=apply-rows@1`, so the bootstrap's apply dies, then restart it. On the first: create tenant `demo`, `nextgen snapshot`, 20 more puts, `kill -9`, restart, then remove `state.db*` and restart. | `list kind --tenant root` shows the seven kinds with kind revision 1, and `get kind workload` shows field identities. `bootstrap_index` is 3 and `generation` is 1. In the crashed directory the seed exists once and `failed_entries` is 0. After the snapshot the log starts after it. After the restart, voters `[1]`, member 1 leads, and the seed and `demo` are there. After removing the database it prints "rebuilt from snapshot S" and the seed is there. |
+| 2. Demonstration steps 1 to 3, and deletion | `plan -f two-workloads.json` (`web` calls `api`), `apply` with a request ID, `delete workload api`. Then `apply worker.json` (`worker` calls `queue`, which does not exist), then `apply queue.json`. | The plan lists `+ workload api (new)` and `+ workload web (new)` with typed fields after defaults. `web.calls[0] -> api (new in this changeset)`. No rejections. The apply commits one changeset with both objects and two outcomes, and `get workload web --field calls.resolved` is api's identity. The delete is `P0301` naming `web` and its identity, with `last` unchanged. `worker`'s reference is unresolved until `queue` applies, then resolves to queue's identity. |
+| 3. Crash points | For each of `admit-propose`, `log-synced`, `apply-rows` and `reply-before`: create tenant `c-<point>`, `nextgen test crash <point>`, apply `two-workloads.json` with a saved request ID (exit 4), restart, apply the same ID twice. | stderr's last line is `crash point <point>`. The first retry says `committed` for `admit-propose` and `replayed` for the others. The second says `replayed` with the same changeset and identities. `list workload` shows `api` and `web` once each. `changesets` shows one changeset with 2 of 2 outcomes. |
+| 4. Disconnects | For n in 1 to 12: `apply -f d<n>.json --abandon-after <n>ms` with its own request ID, one after another, in tenant `drop`. Then retry all twelve normally. | `nextgen check outcomes` prints `changesets without outcomes: 0` after the abandoned applies and again after the retries. The retries print `replayed` for those that had applied and `committed` for the rest. Twelve objects exist, once each. It prints how many applied while their client was gone. |
+| 5. One object named twice | `apply -f twice.json`, then `apply -f after-twice.json`. | `P0201` and exit 2, with `last` unchanged. The next changeset commits. |
+| 6. Request IDs and writers | Apply `v1.json` with ID R, then apply `v2.json` (other content) with R. As `second`, put `web`. As `owner via agent-a`, put `web` with a new image. | The second apply is `P0701`, with `last` unchanged. `second` gets `P0401 web: its writer is owner`. The agent's put commits: `get web --field writer` is `owner`, and `changesets` shows actor `owner via agent-a`. |
+| 7. Approvals | In tenant `appr`: apply `back.json`. Approve `solo.json` (A1), change unrelated `other`, apply `--approval A1`. Approve `front.json` (`front` calls `back`) (A2), delete `back`, apply `back.json` again (new identity), apply `--approval A2`. Approve `front3.json` (calls `missing`) (A3), apply `missing.json`, apply `--approval A3`. | A1 commits: an unrelated write does not expire it. A2 is `P0702` and prints both diffs, `calls[0]` naming back's old and new identities. A3 is `P0702`: unresolved became resolved. `last` is unchanged by both refusals. |
+| 8. Kinds the release reads | Put `kind-workload-image.json` (renames `image`), `kind-outcome.json` (adds a field to `outcome`) and `kind-kind.json` (changes `kind`). | `P0501 workload.image (field 1): read by this release (runtime spec compare)`, `P0502 outcome: a decision kind changes only with a release`, and `P0503 kind: the kind that describes kinds changes only with a release`. `last` is unchanged by each. |
+| 9. Schema budget | Restart with `--schema-budget` set to `schema_objects + 17`. Put tenant kinds `thing1`, `thing2` and so on in `demo` until refused, at most 20. | `thing1` to `thing3` commit, each adding 5 objects. `thing4` is `P0601 needs 5 schema objects; the file has N of a budget of N+2`. `schema_objects` and `last` are unchanged by the refusal. |
+| 10. A runaway writer | (a) `nextgen load --tenant loop --concurrency 32 --duration 6s` as `loop` in the background. After 1 s, apply `second.json` as `owner` in `demo` with `--timing`. (b) The same with `load` in `demo`, as `loop`. | In both, `load` reports over-share refusals of at least 1 with `Q0101` text, and no other errors. The second's apply time is at most 2 × `admit_recent_max_ms` + 50 and below 500 ms. It prints the time, the bound and the first-in, first-out estimate (32 × `admit_recent_p50_ms`). The runaway kept committing throughout (`applied` > 0 after the second's apply). |
+
+The script ends with `PASS`. It runs nothing timed beyond step 10's single apply, and nothing as heavy as a benchmark. Before running it while the sizing study may be running, check `pgrep -f 'verify/sizing|storespike'`.
+
+## Implementation order
+
+Each slice ends in something runnable. The script grows with the slices.
+
+1. **Checkpoints in `member`.** Packages: `member`, `cmd/kvmember`. *Done when* `scripts/stage1a.sh` passes unchanged on macOS and on Linux, and its step 7 shows `wal_restarts` ≥ 1 and `db_syncs` > 0 in `kvmember status`.
+2. **Types and the entry.** Packages: `rev`, `ident`, `kinds` (seed and reads included), `entry`, and a `cmd/nextgen` with `debug` only. *Done when* `nextgen debug seed` prints the bootstrap entry and its canonical diff, and `nextgen debug validate -f examples/stage1/missing-image.json` prints `P0101`, `P0102` and `P0103` against the in-memory seed.
+3. **The store and the server's read side.** Packages: `store`, `member` (reader pool, `ErrHalt`), `internal/sqlite` (`OpenReader`), `api` and `cli` (read endpoints, `snapshot`, `status`, `id`, `token`), `authz` (tokens and `AdminOnly`), and `cmd/nextgen server`. The bootstrap is proposed by a minimal `Admitter.Run`. *Done when* script step 1 passes.
+4. **Admission.** Packages: `admission`, plus `api` and `cli` write endpoints and commands. The queue is a plain mutex until slice 6. *Done when* script steps 2 and 5 to 9 pass.
+5. **The fair queue.** Package: `fairq`, plus one line in `cmd/nextgen`'s mode table for `debug fairq`, a simulation with a 5 ms admitter. *Done when* `nextgen debug fairq` shows a newcomer's wait of at most two turns behind 32 runaway writers, and over-share refusals.
+6. **Crash points, disconnects and the runaway.** Packages: `crashpoint` (`Arm`), `admission`, `api` (test hook, `reply-before`, wiring `fairq` in place of the mutex), `store` (`apply-rows`), and `cli` (`--abandon-after`, `load`, `check outcomes`, `test crash`). *Done when* the whole script, steps 1 to 10, prints `PASS` on macOS and on Linux with a prebuilt binary.
+
+**What can run in parallel.**
+- **Slices 1 and 2** run in parallel. They share no package.
+- **Slice 5** runs in parallel with slices 3 and 4. It touches only `fairq` and one line of `cmd/nextgen`.
+- **The examples and steps 2 to 10 of `scripts/stage1.sh`** can be written by a second implementer during slice 4, against the commands above. They touch only `scripts/` and `examples/`.
+- **These cannot run in parallel:**
+  - Slice 3 needs slice 1 (both change `member`) and slice 2's types.
+  - Slice 4 needs slice 3 to run, and shares `api` and `cli` with it.
+  - Slice 6 shares `admission`, `api`, `store` and `cli` with slices 3 and 4, so it comes last.
+
+## What stage 2 will need from stage 1
+
+These are here so stage 2 adds to these interfaces instead of reshaping them:
+- **Decisions admitted like changesets.**
+  - `Admitter.Decide` takes a turn in the same queue, keyed by the target's tenant and the controller as actor.
+  - It runs the same writer rule with `Principal.Controller` as the writer, and writes an entry of type `decision` with the same `Row`, `RefSet` and request fields.
+  - A controller's request ID is a time-ordered identity made by the controller, so retries after a control-plane restart replay.
+  - Decisions open no outcomes. Outcome rows already exist, so the outcome controller only updates them, as their writer.
+- **Subscribe.**
+  - `store.Subscribe(from, Filter)` gives row changes in log order, two-part cursors and `ErrCompacted`.
+  - A controller starts with `Read` at index X, then subscribes from X.
+  - Stage 2 needs no other cursor format.
+- **The view.**
+  - Decisions refer to the declared object they belong to through a `store_refs` row with obligation 2. `store_refs_target` already indexes it.
+  - Stage 2 adds `View.Belonging(target, kind)` and the tombstone state `Retired` to `store.State`.
+  - Each decision kind's one index is declared in the seed: `node` on `instance`, `workload` on `placement`, `changeset` on `outcome`, `target` on `diagnosis`.
+- **Retirement.** The retirement controller completes a `retiring` row into a tombstone. Names are already unique among live objects only (assumed choice 10, which the name index fixes now).
+- **Sessions and node credentials** need a principal kind for nodes in `authz`. `Principal` has room for it.
+
+## Decided here, for the owner to confirm
+
+Each is the smallest thing that works.
+
+1. **Identity format.** 128 bits in the RFC 9562 version 7 layout: a 48-bit millisecond time from the leader's clock and 74 random bits, stored as a 16-byte blob and shown in the hyphenated form.
+   - It reveals when its object was created, to the millisecond. History shows that anyway.
+   - It reveals nothing about tenant, name, count or rate, unlike a counter. A changeset's identity reveals when it was admitted.
+   - Nothing orders identities, so a clock step back costs only index locality.
+   - Uniqueness rests on the random bits. A collision would fail at apply.
+2. **Request IDs** use the same format, made by the client (`nextgen id`), and are ordered by their bytes. In stage 1 they are kept with no window and no high-water mark.
+3. **A request's content** is the SHA-256 of canonical JSON of the tenant, the changeset as received, and the approval it names. It is not the canonical diff, so a retry after an unrelated default changes still replays.
+4. **The canonical diff** is as described above: derived from the entry's rows, with old and new values by field identity, and references by identity, as unresolved, or as new.
+5. **An unresolved reference** is a `store_refs` row with no target, holding the target's tenant, kind and name. The leader resolves waiting references in the entry that creates the target. The apply loop never resolves anything.
+6. **The entry payload** is JSON with its own format version, inside stage 1a's envelope. Values are tagged.
+7. **Revisions** count per object, `(generation, n)`, apart from log indexes `(generation, index)`.
+8. **The tenant column** holds the tenant's identity, not its path, so renaming a tenant later rewrites no rows.
+9. **Changesets, approvals and stored requests** are system tables, not kinds. Their history and queries come with stage 3.
+10. **Approvals** are committed through the log, and `apply --approval` applies the approved input re-planned.
+11. **Kind changes.** Stage 1 creates kinds and refuses every change to an existing kind. The release's reads, decision kinds and the kind that describes kinds are refused first, with their own codes. Deleting kinds, tenants and decision objects is refused too.
+12. **The type system** builds what the seed uses. The kind that describes kinds already names records, tagged unions, labels, secrets and CEL, and refuses them.
+13. **Outcomes** open `progressing`, or `converged` for kinds that converge at commit. Nothing moves them in stage 1.
+14. **Delete** commits a retirement that stays `retiring`. Names are unique among live objects. This applies stage 2's assumed choice 10 now, because the name index is created now.
+15. **Authentication** is bearer tokens from a 0600 file of SHA-256 hashes, with one role, `admin`.
+16. **The fair queue:** rings by tenant then actor, four waiting per actor, newcomers next, and 429 over the share.
+17. **A read's budget** is rows and time (10,000 and 2 s by default), and its time is the reader's age cap. A reader interrupted by its budget is discarded, and its replacement parses the schema again.
+18. **The tripwire:** updates match the previous revision, and a mismatch fails the entry.
+19. **The schema budget** defaults to 10,000 objects (about 2,000 kind revisions at 5 each) as a server flag, checked only at admission.
+20. **Admission stops the process** when a proposal's fate is unknown, which one member reaches only at shutdown.
+21. **Crash points armed at run time**, behind `NEXTGEN_TEST_HOOKS=1`.
+22. **The binary** is named `nextgen`. `cmd/kvmember` stays.
+
+## Assumed, for the owner to overturn
+
+1. **Revisions carry a recovery generation** (`internal/rev`). To overturn: drop `Gen` from `rev`. Every `gen` column and `Entry.Gen` go with it, and each counter needs its own restore rule.
+2. **Fields have identities** (`kinds.FieldID`). To overturn: key values and columns by name. A rename then becomes a removal and an addition.
+3. **The person is the writer, and the agent is the actor** (`authz.Principal.Writer`). Groups are not built. To overturn: return the agent from `Writer()`. Step 6's agent put then becomes `P0401`.
+4. **Lists and maps replicate as whole values** (`kinds.Value`). To overturn: add element changes to `Value` and to the applier's merge. References would then update per element.
+5. **The whole seed is in the first entry, on one path** (`kinds/seed.go`). To overturn: split the seed into a genesis entry and a seed changeset through admission, and add a crash point between them.
+6. **No tenant-leading keys** (`store/schema.go`, `createTable`). The timing channel between tenants stays open: a tenant's query time depends on how other tenants' rows interleave with its own. To overturn: lead the key with the tenant. The cost was about a third of the write rate in one run on a decision table.
+7. **The pure-Go driver** (`internal/store/internal/sqlite`). To overturn: change that package only.
+
+## What this means for the ADRs
+
+Not edited here. When the code passes, change these sentences in the same commit as `design.md` and `CONTEXT.md`.
+
+- **ADR 0009, "A committed entry always applies":** replace "`experiments/stage1a/scripts/stage1a.sh`" with "`experiments/first-build/scripts/stage1a.sh`".
+- **ADR 0009, "Checkpoint work stays off the apply loop's commit ...":** replace "Where checkpoints run is open (below)." with "A goroutine copies the log in steps of about 1 MiB and syncs the database file after each. The apply loop copies the rest once the log passes 16 MiB, so its next transaction restarts the log, and past 64 MiB it waits and copies ([store-sizing.md](../research/store-sizing.md))." Then delete the Open bullet "Where checkpoints run." and its counterpart in `design.md`'s open questions.
+- **ADR 0009, Open, "Whether revisions carry a recovery generation":** becomes a decision: "Revisions carry a recovery generation: every revision and log index is two-part from the first entry, and the first build never starts a second generation."
+- **ADR 0009, Open, "Whether list and map fields replicate as element changes":** becomes "List and map fields replicate as whole values, and the references in a changed field are rewritten whole."
+- **ADR 0009, Open, "Which SQLite driver":** becomes "The pure-Go driver, `modernc.org/sqlite`; only the store's SQLite package imports it."
+- **ADR 0001, Open, "What the bootstrap writes ...":** becomes a decision: "The first entry after the voter entry writes the whole seed through the same apply path as every other entry. A bug in the seed is a corrupt store, so the stage 1 script's first step checks the seed."
+- **ADR 0002, Open, "Whether a field has an identity separate from its name":** becomes "Every field has an identity, a number never reused within its kind. Columns and log entries use it, so a rename changes no column."
+- **ADR 0004, Open, "What a writer is for a team, and for an agent acting for a person":** for agents, becomes "An agent's writes carry the person as writer and the agent as actor." Teams stay open.
+- **ADR 0012, Open, "Whether tables tenants query are clustered by tenant":** becomes "Tables are not clustered by tenant. Keys lead with the identity, and the timing channel between tenants stays open."
+- **ADR 0012:** "Every logical table has a fixed set of system columns (identity, tenant, name, revision, writer, changeset, log index, kind revision)" becomes "(identity, tenant, name, recovery generation, revision, writer, changeset, log index, kind revision, state)".
+- **ADR 0008:** after "The store assigns it at creation and it never changes.", add "It is 128 bits, a 48-bit millisecond time and random bits as in UUIDv7, so it reveals when its object was created and nothing else." After "It may be unresolved when created", add "; it is stored with its target's tenant, kind and name, and the leader resolves it in the entry that creates the target".
+- **ADR 0027:** "So "what was approved is what is applied" is unchecked until the diff is derived from the committed rows" becomes "The first build derives the canonical diff from the rows the entry carries, so what was approved is what the leader proposes. Followers do not check it."
+- **ADR 0022:** "a simple fair write queue" becomes "a simple fair write queue: turns go round tenants and then actors, a newly active tenant goes next, and an actor with four writes waiting is told it is over its share".
+- **CONTEXT.md, Recovery generation:** "Whether revisions carry one is not yet decided." becomes "Revisions carry one from the first entry."
+
+## Not handled
+
+- **One member only.** There are no followers, no leader changes and no pipelined admission. Admission's in-flight check is never exercised.
+- **Request results never expire.** There is no window and no per-actor high-water mark, so no request is answered "expired".
+- **No change to an existing kind.** There are no migrations and no history partitions (stage 3).
+- **No tenant queries.** That means no offers, no query workers and no checkpoint gate for long readers. The read budget is the only age cap.
+- **No policy.** No approval is required. Delegation is whatever the token file says.
+- **Constructs not built:** records, tagged unions, labels, secrets and CEL.
+- **References** stay within the tenant. There are no cross-tenant references.
+- **As-of reads** are by identity only, not by name.
+- **Outcomes never converge** for workloads, and **retirements never complete** (stage 2).
+- **No restore.** The generation is always 1.
+- **Authentication** is a token file. The server listens on loopback without TLS.
+- **The timing channel between tenants** stays open (assumed choice 6).
+- **Metering** is counters only. There are no budgets.
+- **Admission's joins and reference checks** are written by hand against the narrow interface. This is the cost of keeping the in-memory fallback reachable.
+- **Whole-value lists** grow entries with list size and rewrite a field's references whole, as OVSDB did before 2021.
+- **Followers do not verify the canonical diff.** The tripwire covers stale revisions only.
+- **Storage faults** beyond stage 1a's handling are the store-faults track's.
+- **Big-endian hosts** are refused.
+- **The test hook** ships in the binary, behind an environment variable.
+- **A seed change** needs a fresh store until v0.1.0.

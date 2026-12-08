@@ -12,3 +12,86 @@ lock held by microvm, waiting
 lock held by microvm, waiting
 lock held by microvm, waiting
 lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock taken 04:45:30
+warm cache nfq cycle=1 ms=131.3 connect_ms=130.6 checkpoint_ms=217 image_mb=502 syn_retrans=0
+warm cache nfq cycle=2 ms=124.4 connect_ms=123.6 checkpoint_ms=201 image_mb=502 syn_retrans=0
+warm cache nfq cycle=3 ms=125.1 connect_ms=124.2 checkpoint_ms=203 image_mb=502 syn_retrans=0
+warm cache nfq cycle=4 ms=135.0 connect_ms=134.1 checkpoint_ms=200 image_mb=502 syn_retrans=0
+warm cache nfq cycle=5 ms=137.4 connect_ms=136.6 checkpoint_ms=198 image_mb=502 syn_retrans=0
+warm cache 2026/12/08 09:45:36 restore+listen took 80.550037ms err=<nil> held=1 
+warm cache 2026/12/08 09:45:37 restore+listen took 88.848879ms err=<nil> held=1 
+warm cache 2026/12/08 09:45:39 restore+listen took 78.983124ms err=<nil> held=1 
+warm direct-io nfq cycle=1 ms=494.5 connect_ms=493.8 checkpoint_ms=195 image_mb=502 syn_retrans=0
+warm direct-io nfq cycle=2 ms=499.1 connect_ms=498.3 checkpoint_ms=198 image_mb=502 syn_retrans=0
+warm direct-io nfq cycle=3 ms=617.8 connect_ms=617.0 checkpoint_ms=195 image_mb=502 syn_retrans=0
+warm direct-io nfq cycle=4 ms=443.2 connect_ms=442.1 checkpoint_ms=203 image_mb=502 syn_retrans=0
+warm direct-io nfq cycle=5 ms=387.0 connect_ms=386.3 checkpoint_ms=195 image_mb=502 syn_retrans=0
+warm direct-io 2026/12/08 09:45:44 restore+listen took 71.387251ms err=<nil> held=1 
+warm direct-io 2026/12/08 09:45:46 restore+listen took 73.283499ms err=<nil> held=1 
+warm direct-io 2026/12/08 09:45:48 restore+listen took 75.792452ms err=<nil> held=1 
+idle cache nfq cycle=1 ms=91.2 connect_ms=90.3 checkpoint_ms=44 image_mb=48 syn_retrans=0
+idle cache nfq cycle=2 ms=89.4 connect_ms=88.6 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle cache nfq cycle=3 ms=87.7 connect_ms=87.0 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle cache nfq cycle=4 ms=88.0 connect_ms=87.3 checkpoint_ms=44 image_mb=48 syn_retrans=0
+idle cache nfq cycle=5 ms=89.0 connect_ms=88.2 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle cache 2026/12/08 09:45:52 restore+listen took 70.799256ms err=<nil> held=1 
+idle cache 2026/12/08 09:45:53 restore+listen took 68.621988ms err=<nil> held=1 
+idle cache 2026/12/08 09:45:54 restore+listen took 70.318806ms err=<nil> held=1 
+idle direct-io nfq cycle=1 ms=113.0 connect_ms=112.3 checkpoint_ms=46 image_mb=48 syn_retrans=0
+idle direct-io nfq cycle=2 ms=109.4 connect_ms=108.6 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle direct-io nfq cycle=3 ms=114.9 connect_ms=114.1 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle direct-io nfq cycle=4 ms=116.1 connect_ms=115.4 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle direct-io nfq cycle=5 ms=103.2 connect_ms=102.4 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle direct-io 2026/12/08 09:45:59 restore+listen took 74.296859ms err=<nil> held=1 
+idle direct-io 2026/12/08 09:46:00 restore+listen took 75.833098ms err=<nil> held=1 
+idle direct-io 2026/12/08 09:46:01 restore+listen took 78.964418ms err=<nil> held=1 
+idle delay=0 proxy cycle=1 ms=82.8 connect_ms=81.8 checkpoint_ms=47 image_mb=48 syn_retrans=0
+idle delay=0 proxy cycle=2 ms=80.3 connect_ms=79.3 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle delay=0 proxy cycle=3 ms=82.6 connect_ms=81.6 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle delay=0 2026/12/08 09:46:03 restore took 62.633548ms err=<nil> 
+idle delay=0 2026/12/08 09:46:04 restore took 61.663529ms err=<nil> 
+idle delay=0 2026/12/08 09:46:05 restore took 62.079437ms err=<nil> 
+idle delay=0 nfq cycle=1 ms=90.2 connect_ms=89.5 checkpoint_ms=46 image_mb=48 syn_retrans=0
+idle delay=0 nfq cycle=2 ms=87.3 connect_ms=86.5 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle delay=0 nfq cycle=3 ms=85.2 connect_ms=84.4 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle delay=0 2026/12/08 09:46:07 restore+listen took 72.150515ms err=<nil> held=1 
+idle delay=0 2026/12/08 09:46:08 restore+listen took 70.055369ms err=<nil> held=1 
+idle delay=0 2026/12/08 09:46:09 restore+listen took 68.586162ms err=<nil> held=1 
+idle delay=0 drop cycle=1 ms=1048.6 connect_ms=1047.9 checkpoint_ms=47 image_mb=48 syn_retrans=1
+idle delay=0 drop cycle=2 ms=1041.3 connect_ms=1040.3 checkpoint_ms=42 image_mb=48 syn_retrans=1
+idle delay=0 drop cycle=3 ms=1030.5 connect_ms=1029.6 checkpoint_ms=44 image_mb=48 syn_retrans=1
+idle delay=1.5 proxy cycle=1 ms=1584.1 connect_ms=1583.1 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle delay=1.5 proxy cycle=2 ms=1586.7 connect_ms=1585.5 checkpoint_ms=45 image_mb=48 syn_retrans=0
+idle delay=1.5 proxy cycle=3 ms=1585.4 connect_ms=1584.4 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle delay=1.5 2026/12/08 09:46:20 restore took 1.563770854s err=<nil> 
+idle delay=1.5 2026/12/08 09:46:22 restore took 1.565282892s err=<nil> 
+idle delay=1.5 2026/12/08 09:46:25 restore took 1.564225313s err=<nil> 
+idle delay=1.5 nfq cycle=1 ms=1589.4 connect_ms=1588.6 checkpoint_ms=47 image_mb=48 syn_retrans=0
+idle delay=1.5 nfq cycle=2 ms=1586.2 connect_ms=1585.5 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle delay=1.5 nfq cycle=3 ms=1591.9 connect_ms=1591.1 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle delay=1.5 2026/12/08 09:46:28 restore+listen took 1.571321223s err=<nil> held=1 
+idle delay=1.5 2026/12/08 09:46:31 restore+listen took 1.569425319s err=<nil> held=1 
+idle delay=1.5 2026/12/08 09:46:34 restore+listen took 1.572560301s err=<nil> held=1 
+idle delay=1.5 drop cycle=1 ms=2043.8 connect_ms=2043.0 checkpoint_ms=46 image_mb=48 syn_retrans=2
+idle delay=1.5 drop cycle=2 ms=2067.2 connect_ms=2066.4 checkpoint_ms=42 image_mb=48 syn_retrans=2
+idle delay=1.5 drop cycle=3 ms=2054.4 connect_ms=2053.5 checkpoint_ms=45 image_mb=48 syn_retrans=2
+lock dropped 04:46:44

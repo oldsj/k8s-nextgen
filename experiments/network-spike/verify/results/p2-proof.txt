@@ -1,0 +1,27 @@
+== 100 exchanges n1->n2, responder installs, initiator installs (no forced handshake)
+exchanges=100 pfs=false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+total  p50=7.065ms p99=24.575ms max=25.006ms
+initiator compute p50=2.521ms p99=6.287ms
+== 100 exchanges, no install on the initiator
+exchanges=100 pfs=false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+total  p50=5.55ms p99=12.813ms max=14.405ms
+initiator compute p50=2.281ms p99=3.975ms
+== 100 exchanges with -pfs
+exchanges=100 pfs=true bytes_sent=3331 bytes_received=3285 (framing incl., TCP/IP headers excl.)
+total  p50=7.386ms p99=14.162ms max=16.864ms
+initiator compute p50=2.867ms p99=4.352ms
+== proof
+1. exchange, initiator re-adds peer n2 to force a handshake:
+exchanges=1 pfs=false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+20 packets transmitted, 20 received, 0% packet loss, time 1028ms
+   psk n1: pyKB/bKc  n2: pyKB/bKc
+2. n1 alone sets a random PSK, no new handshake:
+Warning: writing to world accessible file.
+Consider setting the umask to 077 and trying again.
+20 packets transmitted, 20 received, 0% packet loss, time 1022ms
+3. n1 re-adds peer n2 with that PSK:
+20 packets transmitted, 0 received, 100% packet loss, time 1029ms
+P+k08bjX+YuCbaR6d13tvBCpsIXjevCfM1PKbOhgTgM=	0
+4. new exchange with readd:
+exchanges=1 pfs=false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+20 packets transmitted, 20 received, 0% packet loss, time 1028ms

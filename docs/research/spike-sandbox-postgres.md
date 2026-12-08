@@ -4,7 +4,14 @@ Spike run on the night of 2026-12-07 to 2026-12-08. It tests [ADR 0013](../adr/0
 
 ## Answers
 
-(Filled in as results arrive.)
+| Question | Measured | Verdict |
+|---|---|---|
+| 1. Postgres under runsc, and its cost | Runs (needs a `/dev/shm` tmpfs). Read-only TPS 44% of runc (systrap, netstack), 56% (systrap, host network), 58% (KVM, nested). Read-write 93–98%, fsync-bound. Nested kata (Cloud Hypervisor) read-only 142% of runc. | Viable: above the 30% floor everywhere, near or above the 50% line except netstack read-only (44%). |
+| 2. Checkpoint and restore consistency and time | Warm 500 MB Postgres under load: checkpoint 235 ms, first answer 148 ms after `runsc create`, all checks pass in every run (no acknowledged commit lost, pgbench invariant, `pg_amcheck --heapallindexed`, writes, checkpoint, WAL switch). Open connections are reset. A stale image restored onto a changed directory serves old data and loses writes. Netstack loses its address across restore unless re-added. | Pass, if the image is always paired with the volume snapshot taken with it. |
+| 3. Fork on dm-thin; disk-only branch (arm64 VM, indicative) | Full fork with memory 447 ms median, origin frozen 47 ms, both copies consistent and independent. Disk-only branch 3.6 s to first answer (crash recovery). Copy-on-write penalty not measurable in this VM (4 KiB random writes at 70% and 84% of baseline in the first 5 s, then back). | Pass; the penalty needs real NVMe. |
+| 4. Wake on first connection | Proxy or NFQUEUE hold: 62–131 ms from cache, 0.4–0.5 s past the cache, no client error, no SYN retransmit. Drop (all eBPF can do): +1 s per wake. | Pass with a userspace hold or proxy; eBPF alone does not meet a sub-second wake. |
+
+The demonstration (serverless Postgres with branches) can run on the Sandbox class. "Resume in seconds" in ADR 0013 undersells it: resume measured in the low hundreds of milliseconds.
 
 ## The questions
 
@@ -172,6 +179,40 @@ Programs in `wake/` (Go, built for linux/amd64), driver `wake.sh`, all cells `q4
 
 Every cell also records the client netns's `TcpExtTCPSynRetrans` counter delta, so a SYN retransmit shows up.
 
+"Warm" is instance `a` (scale 30, buffers prewarmed, 502 MB image); "idle" is a fresh scale-1 instance `i` (48 MB image). "cache" restores from the page cache; "direct-io" passes `restore --direct-io=on`, which bypasses the page cache and stands in for an image that is not in the node's memory. Five cycles per cell unless noted; times are from the client's dial to the answer of `select 1`. Raw output: `results/q4a.txt`, `results/q4b.txt`.
+
+| Method | Image | Median ms | Range ms | Client errors | SYN retransmits |
+|---|---|---|---|---|---|
+| running (baseline, no restore) | warm | 14.9 | 13.3–16.0 | 0 | 0 |
+| none (asleep, no hold), 2 cycles | idle | 0.6 | 0.6–0.7 | 2 of 2: `dial tcp 10.77.5.2:5432: connect: connection refused` | 0 |
+| proxy | warm, cache | 128.3 | 121–129 | 0 | 0 |
+| proxy | warm, direct-io | 401.0 | 395–471 | 0 | 0 |
+| proxy | idle, cache | 83.8 | 79–85 | 0 | 0 |
+| proxy | idle, direct-io | 110.5 | 108–117 | 0 | 0 |
+| proxy, sandbox pre-created | warm, cache | 105.7 | 99–112 | 0 | 0 |
+| proxy, sandbox pre-created | idle, cache | 61.7 | 61–63 | 0 | 0 |
+| nfq (SYN held in NFQUEUE) | warm, cache | 131.3 | 124–137 | 0 | 0 |
+| nfq | warm, direct-io | 494.5 | 387–618 | 0 | 0 |
+| nfq | idle, cache | 89.0 | 88–91 | 0 | 0 |
+| nfq | idle, direct-io | 113.0 | 103–116 | 0 | 0 |
+
+**Against the 1-second SYN retransmit line.** Three cycles per cell on the idle image, with no added delay and with 1.5 s slept before the restore to stand for a slow restore:
+
+| Method | Added delay | Median ms | Range ms | SYN retransmits per connection | What the client saw |
+|---|---|---|---|---|---|
+| proxy | 0 | 82.6 | 80–83 | 0 | handshake done at once with the proxy; first read waits |
+| nfq hold | 0 | 87.3 | 85–90 | 0 | one SYN, answered once the listener is up |
+| drop (what an eBPF hook can do) | 0 | 1,041.3 | 1,031–1,049 | 1 | first SYN dropped; the 1 s retransmit connects |
+| proxy | 1.5 s | 1,585.4 | 1,584–1,587 | 0 | waits the full restore, no retransmit |
+| nfq hold | 1.5 s | 1,589.4 | 1,586–1,592 | 0 | one held SYN, no retransmit |
+| drop | 1.5 s | 2,054.4 | 2,044–2,067 | 2 | two SYNs lost; the third, about 2 s in, connects |
+
+No client error in any cell. Holding the SYN (NFQUEUE) costs the same as the proxy, about 5 ms more, and both deliver the answer as soon as the restore ends however long it takes. Dropping adds up to a second on every wake, because the restore (about 70 ms) finishes long before the client's first retransmit at 1 s. With the 1.5 s delay the retransmits came about 1 s apart (connect at about 2.05 s after two retransmits), which fits the kernel's linear SYN timeouts for the first retries (`net.ipv4.tcp_syn_linear_timeouts`, kernel 6.7 and later); older kernels back off to 1 s, 3 s, 7 s. The nfq program's own timer (`restore+listen took`) was 69–89 ms with the cache, about 1.57 s with the delay.
+
+**Pre-created sandbox (warm pool).** Creating the sandbox while asleep, so the wake runs only `runsc restore`, took about 22 ms off every wake: 61.7 against 83.8 ms idle and 105.7 against 128.3 ms warm. `runsc restore` itself took 40–42 ms against 62–68 ms for create plus restore. Agent Substrate's "under 500 ms with a warm pool" holds here even without the pool.
+
+**Verdict.** Wake on first connection works with a hold or a proxy at 60–130 ms from the page cache and about 0.4–0.5 s when the image must be read from disk, all well inside the plan's 2 s line. An eBPF program can only drop the SYN and wake something, so it adds the client's retransmit timeout, about 1 s, to every wake; a userspace hold (NFQUEUE) or the per-tenant proxy is needed for a sub-second wake.
+
 ## What could not be verified
 
 - **dm-thin under gVisor on amd64.** The cluster node has no `thin-pool` target and loading the module would change the node, so the fork ran only in an arm64 VM on a laptop. The fork's logic (checkpoint, block snapshot, restore onto a clone) does not depend on the architecture, but its timings are indicative only.
@@ -185,9 +226,11 @@ Every cell also records the client netns's `TcpExtTCPSynRetrans` counter delta, 
 
 Proposed wording only; no ADR was edited.
 
-- **ADR 0013, line 24**: "The Sandbox class can snapshot, restore on another node with matching CPU features, clone and scale to zero, with resume in seconds." Measured on one node, resume is about 0.15 s from `runsc create` to a query answered for a warm 500 MB Postgres, and the wake-to-answer numbers in Q4 are of the same order. Proposed: "...clone and scale to zero, with resume in a fraction of a second when the image is on the node (measured: 0.15 s for a 500 MB Postgres image in the page cache). Restore on another node is untested." The same change applies to **design.md line 224**, "with resume in seconds rather than the microVM's sub-second resume": the Sandbox class's resume was sub-second too, so the contrast should go.
+- **ADR 0013, line 24**: "The Sandbox class can snapshot, restore on another node with matching CPU features, clone and scale to zero, with resume in seconds." Measured on one node, resume is about 0.15 s from `runsc create` to a query answered for a warm 500 MB Postgres, and a wake through a proxy or an NFQUEUE hold answered the first connection in 60–130 ms (0.4–0.5 s with the image read past the page cache). Proposed: "...clone and scale to zero, with resume in a fraction of a second when the image is on the node (measured: 0.15 s for a 500 MB Postgres image in the page cache). Restore on another node is untested." The same change applies to **design.md line 224**, "with resume in seconds rather than the microVM's sub-second resume": the Sandbox class's resume was sub-second too, so the contrast should go.
 - **ADR 0013, same bullet**: add "A restore resets every open connection; clients must reconnect." (Q2: pgbench's connections died with `connection to client lost`.)
 - **ADR 0019, line 23** (a Sandbox instance gets its Portable volume as a host-mounted filesystem): add "A Sandbox checkpoint holds only memory. Its image is valid only with the volume snapshot taken while the sandbox was stopped or paused for that checkpoint; the node agent must store and restore the two as one unit, and must refuse to restore an image onto any other state of the volume." Q2's restore-after-change test shows why: the stale image served old data, acknowledged a write that was later lost, and Postgres then shut itself down after about 60 s, all without an error at restore time.
+- **ADR 0023, line 10**: L4 in eBPF includes "holding the first connection to wake a scaled-to-zero workload". eBPF cannot hold a packet; it can drop it and signal a waker, and Q4 measured what that costs: every wake waits for the client's SYN retransmit, about 1 s, though the restore takes about 70 ms. Proposed: "...connection metrics, signalling the first connection to a scaled-to-zero workload, which the node agent holds in userspace (an NFQUEUE hold or the tenant's proxy) until the instance is restored, and concurrency signals." A hold and a proxy measured the same (within 5 ms).
+- **design.md, line 389 area (scale to zero for the Sandbox class) and line 617** need no change in substance: wake on connection works for the Sandbox class. The wake path needs the volume snapshot rule above, and with gVisor's netstack the node agent must re-apply the instance's addresses before each restore.
 - **design.md line 704** (the spike decides whether the demonstration runs on the Sandbox class or waits for MicroVM): the demonstration can run on the Sandbox class. Postgres runs under runsc with every consistency check passing after restore, fork and branch; a full fork with memory took 0.45 s and a disk-only branch 3.6 s in the test VM.
 
 ## Objects left in place

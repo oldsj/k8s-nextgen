@@ -1,0 +1,7 @@
+spoof: address of an instance on n3 (n2 peers n3) | 100 packets transmitted, 0 received, 100% packet loss, time 1274ms | before: rx_packets=6 rx_errors=0 frame=0 | after: rx_packets=6 rx_errors=100 frame=100
+spoof: address of n2's own other instance | 100 packets transmitted, 0 received, 100% packet loss, time 1256ms | before: rx_packets=6 rx_errors=100 frame=100 | after: rx_packets=6 rx_errors=200 frame=200
+spoof: address in no peer's AllowedIPs | 100 packets transmitted, 0 received, 100% packet loss, time 1242ms | before: rx_packets=6 rx_errors=200 frame=200 | after: rx_packets=6 rx_errors=300 frame=300
+control: i11's own address | 100 packets transmitted, 100 received, 0% packet loss, time 1161ms | before: rx_packets=6 rx_errors=300 frame=300 | after: rx_packets=106 rx_errors=300 frame=300
+    100 P:1::11
+    100 P:1::21
+rooted node n1 sends as n3's instance | 50 packets transmitted, 0 received, 100% packet loss, time 618ms | before: rx_packets=106 rx_errors=300 frame=300 | after: rx_packets=106 rx_errors=350 frame=350

@@ -17,3 +17,5 @@ onbg() { local n=$1 name=$2; shift 2; on $n "[ -f /tmp/$name.pid ] && kill \$(ca
 onstop() { on $1 "[ -f /tmp/$2.pid ] && kill -INT \$(cat /tmp/$2.pid) 2>/dev/null; pkill -INT -P \$(cat /tmp/$2.pid 2>/dev/null) 2>/dev/null; rm -f /tmp/$2.pid; true"; }
 uip() { cat "$STATE/ip.n$1"; }       # underlay IPv4 of node N
 wgpub() { cat "$STATE/pub.n$1"; }    # WireGuard public key of node N
+# scrub: replace the prefix and underlay addresses in output before it is written to the repository.
+scrub() { sed -e "s/$P/P/g" -e "s/$(cat $STATE/ip.n1 2>/dev/null || echo NONE)/U1/g" -e "s/$(cat $STATE/ip.n2 2>/dev/null || echo NONE)/U2/g" -e "s/$(cat $STATE/ip.n3 2>/dev/null || echo NONE)/U3/g" -e 's/192\.168\.[0-9]*\.[0-9]*/U/g'; }

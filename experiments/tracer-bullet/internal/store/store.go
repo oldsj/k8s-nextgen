@@ -300,7 +300,19 @@ func (s *Store) apply(e *pb.Entry) error {
 			return fmt.Errorf("decode: %w", err)
 		}
 		if err := applyEntry(tx, idx, &ent); err != nil {
-			return err
+			// A committed entry must always apply. If its data breaks a constraint the
+			// leader should have checked, skip its rows and record that, the same way on
+			// every replica, instead of stopping the store for good.
+			tx.Rollback()
+			log.Printf("store: entry %d not applied, recorded as apply-failed: %v", idx, err)
+			if tx, err = s.DB.Begin(); err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if _, err2 := tx.Exec(`INSERT OR REPLACE INTO log(idx, at, type, tenant, actor, changeset, cause) VALUES(?,?,?,?,?,?,?)`,
+				idx, ent.At, "apply-failed", ent.Tenant, ent.Actor, ent.ChangesetID, err.Error()); err2 != nil {
+				return err2
+			}
 		}
 	}
 	if _, err := tx.Exec(`INSERT OR REPLACE INTO meta(key, value) VALUES('applied_index', ?)`, fmt.Sprint(idx)); err != nil {
@@ -442,6 +454,11 @@ func (s *Store) Propose(ctx context.Context, e Entry) (uint64, error) {
 	}
 	select {
 	case idx := <-ch:
+		var typ, cause string
+		s.DB.QueryRow(`SELECT type, cause FROM log WHERE idx=?`, idx).Scan(&typ, &cause)
+		if typ == "apply-failed" {
+			return idx, fmt.Errorf("entry %d committed but not applied: %s", idx, cause)
+		}
 		return idx, nil
 	case <-ctx.Done():
 		s.mu.Lock()

@@ -1,0 +1,115 @@
+== build
+== node: agent in nextgen-node (gVisor)
+agent pid 995, log /var/lib/tbv/agent.log in nextgen-node
+
+== plan: tb plan -f examples/hello.json
+plan for root/demo (read at log index 3)
+  + workload hello (new)
+      calls     []
+      command   sh -c "echo hello from $(uname -sr); exec sleep 86400"
+      image     docker.io/library/busybox:1.37
+      isolation sandbox
+      lifecycle service
+      port      8080
+  references: none   rejections: none
+
+== plan a broken changeset: tb plan -f examples/missing-image.json
+plan for root/demo (read at log index 3)
+  references: none   rejections: 3
+  error[P0101] broken.image: the field "image" is required
+  error[P0102] broken.port: the field "port" must be an integer, got "eighty"
+  error[P0103] broken.replicas: the kind has no field "replicas"
+
+== apply it anyway: rejected, nothing committed
+rejected, nothing committed:
+  error[P0101] broken.image: the field "image" is required
+  error[P0102] broken.port: the field "port" must be an integer, got "eighty"
+  error[P0103] broken.replicas: the kind has no field "replicas"
+tb: rejected
+
+== apply: tb apply -f examples/hello.json --request-id demo-1
+committed changeset cs_2 at log index 4, actor owner, tenant root/demo
+  hello rev 1  progressing  placed on nextgen-node, generation 1   [+0.0s]
+  hello rev 1  progressing  node reports pulling   [+0.3s]
+  hello rev 1  progressing  node reports starting   [+1.3s]
+  hello rev 1  progressing  node reports running   [+2.5s]
+  hello rev 1  converged    running 3.2 s at generation 1 (session fe55f731, seq 5)   [+5.5s]
+  (apply to converged: 6 s wall clock)
+
+== retry with the same request ID
+committed changeset cs_2 at log index 4 (replayed: the original result)
+
+== view: tb view workload hello
+workload hello  obj_d9549d71a32880ea  tenant root/demo
+  declared   rev 1 by owner in cs_2: image docker.io/library/busybox:1.37, port 8080, calls [], lifecycle service
+  decision   placement gen 1 (rev 1) on nextgen-node by scheduler (facts: only registered node, session fe55f731)
+  decision   instance obj_32aae4ba317e156e desired running
+  observed   running, 1 s old, tb-obj_32aae4ba317e156e-g1, session fe55f731 seq 5, counts toward health
+  output     hello from Linux 4.19.0-gvisor
+  outcome    cs_2 converged
+
+== a workload that crashes: tb apply -f examples/crash.json --request-id demo-2
+committed changeset cs_3 at log index 8, actor owner, tenant root/demo
+  crash rev 1  progressing  placed on nextgen-node, generation 1   [+0.0s]
+  crash rev 1  progressing  node reports pulling   [+0.3s]
+  crash rev 1  progressing  node reports exited   [+0.5s]
+  crash rev 1  failed       R0102   [+1.0s]
+
+x crash did not become ready (changeset cs_3)
+
+error[R0102]: the main process exits on start
+  instance obj_25cb4e1256133137 generation 1 on node nextgen-node exited with code 1 after 0.2 s
+  last output:
+      starting
+      FATAL: environment variable DB_HOST is not set
+  the node does not restart it; a new placement generation would.
+  more: tb explain workload crash
+
+== explain: tb explain workload crash
+explain workload crash
+  log 8   workload insert    obj_ecd14c656e0b43c9 rev 1 by owner: image docker.io/library/busybox:1.37   [cause: apply]
+  log 9   outcome insert     obj_4be4c6b29fc2835f rev 1 by outcome: cs_3 progressing   [cause: open outcome for cs_3]
+  log 10  instance insert    obj_25cb4e1256133137 rev 1 by scheduler: gen 1 desired running   [cause: place crash rev 1 (cs_3)]
+  log 10  placement insert   obj_03521df876c9e7e2 rev 1 by scheduler: gen 1 rev 1 on nextgen-node (only registered node, session fe55f731)   [cause: place crash rev 1 (cs_3)]
+  log 11  diagnosis insert   obj_9ac048c3f3f0e3a3 rev 1 by outcome: R0102: the main process exits on start   [cause: cs_3 crash: failed]
+  log 11  outcome update     obj_4be4c6b29fc2835f rev 2 by outcome: cs_3 failed (evidence: exited gen 1 session fe55f731 seq 8)   [cause: cs_3 crash: failed]
+  deepest cause: error[R0102]: the main process exits on start
+
+== an image that does not exist: tb apply -f examples/badimage.json --request-id demo-3
+committed changeset cs_4 at log index 12, actor owner, tenant root/demo
+  badimage rev 1  progressing  placed on nextgen-node, generation 1   [+0.0s]
+  badimage rev 1  progressing  node reports pulling   [+0.3s]
+  badimage rev 1  progressing  node reports failed   [+0.8s]
+  badimage rev 1  failed       R0101   [+1.0s]
+
+x badimage did not become ready (changeset cs_4)
+
+error[R0101]: the image cannot be pulled
+  instance obj_c08f2dc246b719e7 generation 1 on node nextgen-node: image docker.io/library/does-not-exist-tb:0 cannot be pulled
+  the node said:
+      skopeo copy: exit status 1: time="2026-12-08T00:24:20-05:00" level=fatal msg="initializing source docker://does-not-exist-tb:0: reading manifest 0 in docker.io/library/does-not-exist-tb: requested access to the resource is denied"
+  the node does not restart it; a new placement generation would.
+  more: tb explain workload badimage
+
+== a job: hello-world with lifecycle job converges when it exits 0
+committed changeset cs_5 at log index 16, actor owner, tenant root/demo
+  hello-job rev 1  progressing  waiting for the scheduler   [+0.0s]
+  hello-job rev 1  progressing  node reports pulling   [+0.3s]
+  hello-job rev 1  progressing  node reports starting   [+1.0s]
+  hello-job rev 1  progressing  node reports exited   [+1.3s]
+  hello-job rev 1  converged    job exited 0 after 0.1 s at generation 1 (session fe55f731, seq 13)   [+1.5s]
+workload hello-job  obj_a53aa17a675298bc  tenant root/demo
+  declared   rev 1 by owner in cs_5: image docker.io/library/hello-world:latest, port 0, calls [], lifecycle job
+  decision   placement gen 1 (rev 1) on nextgen-node by scheduler (facts: only registered node, session fe55f731)
+  decision   instance obj_8be01cadf5aa0560 desired running
+  observed   exited, 0 s old, tb-obj_8be01cadf5aa0560-g1, session fe55f731 seq 13, counts toward health
+  output     (14 earlier lines not shown)
+  output     
+  output     Share images, automate workflows, and more with a free Docker ID:
+  output      https://hub.docker.com/
+  output     
+  output     For more examples and ideas, visit:
+  output      https://docs.docker.com/get-started/
+  outcome    cs_5 converged
+
+== done (real node). Logs: run/server.log, and 'vm/run-agent.sh log' for the agent

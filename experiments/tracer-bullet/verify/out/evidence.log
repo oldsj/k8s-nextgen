@@ -1,0 +1,168 @@
+agent pid 1654, log /var/lib/tbv/agent.log in nextgen-node
+== apply hello
+committed changeset cs_2 at log index 4, actor owner, tenant root/demo
+  hello rev 1  progressing  placed on nextgen-node, generation 1   [+0.0s]
+  hello rev 1  progressing  node reports pulling   [+0.3s]
+  hello rev 1  progressing  node reports starting   [+0.5s]
+  hello rev 1  progressing  node reports running   [+1.5s]
+  hello rev 1  converged    running 3.1 s at generation 1 (session b5cdf86b, seq 5)   [+4.5s]
+== apply crash
+committed changeset cs_3 at log index 8, actor owner, tenant root/demo
+  crash rev 1  progressing  waiting for the scheduler   [+0.0s]
+  crash rev 1  progressing  node reports pulling   [+0.3s]
+  crash rev 1  progressing  node reports starting   [+0.5s]
+  crash rev 1  progressing  node reports exited   [+0.8s]
+  crash rev 1  failed       R0102   [+1.0s]
+
+x crash did not become ready (changeset cs_3)
+
+error[R0102]: the main process exits on start
+  instance obj_4631afc9b99d47d8 generation 1 on node nextgen-node exited with code 1 after 0.2 s
+  last output:
+      starting
+      FATAL: environment variable DB_HOST is not set
+  the node does not restart it; a new placement generation would.
+  more: tb explain workload crash
+== retry ev-1 three times
+committed changeset cs_2 at log index 4 (replayed: the original result)
+committed changeset cs_2 at log index 4 (replayed: the original result)
+committed changeset cs_2 at log index 4 (replayed: the original result)
+== raft.db: entries, types, hard state
+11|1|11
+Error in 2nd command line argument: malformed JSON
+2|1|11
+== state.db: applied index, rows per log index (history) vs rows per raft entry
+seeded|3
+applied_index|11
+history rows per index == raft entry rows per index: MATCH
+objects: 11  history: 13  raft rows total: 13
+changesets:
+cs_1|system|seed||3
+cs_2|owner|ev-1|ef1ba7db4fd8|4
+cs_3|owner|ev-2|3ce621e4c271|8
+every object's log_index exists in raft.db with its id:
+  (checked)
+== the machine: runsc list, process tree, the sandbox's own uname, output file
+ID                           PID         STATUS      BUNDLE                                            CREATED                               OWNER
+tb-obj_9800b0e7213b720a-g1   1702        running     /var/lib/tbv/bundles/tb-obj_9800b0e7213b720a-g1   2026-12-08T00:25:11.748737421-05:00   root
+container tb-obj_9800b0e7213b720a-g1
+{
+  "ociVersion": "1.2.1",
+  "id": "tb-obj_9800b0e7213b720a-g1",
+  "status": "running",
+  "pid": 1702,
+  "bundle": "/var/lib/tbv/bundles/tb-obj_9800b0e7213b720a-g1",
+  "annotations": {
+    "org.opencontainers.image.architecture": "arm64",
+    "org.opencontainers.image.author": "",
+    "org.opencontainers.image.created": "2024-09-26T21:31:42Z",
+    "org.opencontainers.image.exposedPorts": "",
+    "org.opencontainers.image.os": "linux",
+   1654       1 root     /Users/Shared/k8s-nextgen/experiments/.verify/tracer-bullet/bin/tb-linux-arm64 agent --server http://host.orb.internal:7490 --node nextgen-node
+   1688    1654 root      \_ sh -c 'runsc' '--root' '/run/tbv-runsc' '--network=none' 'run' '--bundle' '/var/lib/tbv/bundles/tb-obj_9800b0e7213b720a-g1' 'tb-obj_9800b0e7213b720a-g1' >> '/var/lib/tbv/l
+   1689    1688 root          \_ runsc --root /run/tbv-runsc --network=none run --bundle /var/lib/tbv/bundles/tb-obj_9800b0e7213b720a-g1 tb-obj_9800b0e7213b720a-g1
+   1697    1689 root              \_ runsc-gofer --root=/run/tbv-runsc --network=none gofer --bundle /var/lib/tbv/bundles/tb-obj_9800b0e7213b720a-g1 --gofer-mount-confs=lisafs:self --spec-fd=3 --mount
+   1702    1689 root              \_ runsc-sandbox --root=/run/tbv-runsc --network=none boot --bundle=/var/lib/tbv/bundles/tb-obj_9800b0e7213b720a-g1 --gofer-mount-confs=lisafs:self --apply-caps=true 
+   1703    1689 root              \_ runsc-fd-parking
+-- runsc exec uname inside the sandbox:
+Linux hello 4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016 aarch64 GNU/Linux
+-- host kernel:
+Linux nextgen-node 7.2.12-orbstack-00394-gbecdd6130068 #1 SMP PREEMPT Thu Oct 22 22:17:17 UTC 2026 aarch64 aarch64 aarch64 GNU/Linux
+-- ps inside the sandbox:
+UID       PID       PPID      PGID      C         TTY       STIME     TIME      CMD
+0         1         0         1         0         ?         00:25     0s        sleep
+-- container log file on the machine:
+hello from Linux 4.19.0-gvisor
+-- crash container log and exit file:
+/var/lib/tbv/logs/tb-obj_14983bfaf6b83939-g1.log:
+starting
+FATAL: environment variable DB_HOST is not set
+/var/lib/tbv/logs/tb-obj_25cb4e1256133137-g1.log:
+starting
+FATAL: environment variable DB_HOST is not set
+/var/lib/tbv/logs/tb-obj_32aae4ba317e156e-g1.log:
+hello from Linux 4.19.0-gvisor
+/var/lib/tbv/logs/tb-obj_4631afc9b99d47d8-g1.log:
+starting
+FATAL: environment variable DB_HOST is not set
+/var/lib/tbv/logs/tb-obj_49433786cdcc705d-g1.log:
+hello from Linux 4.19.0-gvisor
+/var/lib/tbv/logs/tb-obj_5389758e4c051ad2-g1.log:
+
+Hello from Docker!
+This message shows that your installation appears to be working correctly.
+
+To generate this message, Docker took the following steps:
+ 1. The Docker client contacted the Docker daemon.
+ 2. The Docker daemon pulled the "hello-world" image from the Docker Hub.
+    (arm64v8)
+ 3. The Docker daemon created a new container from that image which runs the
+    executable that produces the output you are currently reading.
+ 4. The Docker daemon streamed that output to the Docker client, which sent it
+    to your terminal.
+
+To try something more ambitious, you can run an Ubuntu container with:
+ $ docker run -it ubuntu bash
+
+Share images, automate workflows, and more with a free Docker ID:
+ https://hub.docker.com/
+
+For more examples and ideas, visit:
+ https://docs.docker.com/get-started/
+
+/var/lib/tbv/logs/tb-obj_6c4417b50c5b597b-g1.log:
+hello from Linux 4.19.0-gvisor
+/var/lib/tbv/logs/tb-obj_8be01cadf5aa0560-g1.log:
+
+Hello from Docker!
+This message shows that your installation appears to be working correctly.
+
+To generate this message, Docker took the following steps:
+ 1. The Docker client contacted the Docker daemon.
+ 2. The Docker daemon pulled the "hello-world" image from the Docker Hub.
+    (arm64v8)
+ 3. The Docker daemon created a new container from that image which runs the
+    executable that produces the output you are currently reading.
+ 4. The Docker daemon streamed that output to the Docker client, which sent it
+    to your terminal.
+
+To try something more ambitious, you can run an Ubuntu container with:
+ $ docker run -it ubuntu bash
+
+Share images, automate workflows, and more with a free Docker ID:
+ https://hub.docker.com/
+
+For more examples and ideas, visit:
+ https://docs.docker.com/get-started/
+
+/var/lib/tbv/logs/tb-obj_9800b0e7213b720a-g1.log:
+hello from Linux 4.19.0-gvisor
+/var/lib/tbv/logs/tb-obj_b47a63474db5ec77-g1.log:
+starting
+FATAL: environment variable DB_HOST is not set
+/var/lib/tbv/logs/tb-obj_c7356f06da03d5f9-g1.log:
+
+Hello from Docker!
+This message shows that your installation appears to be working correctly.
+
+To generate this message, Docker took the following steps:
+ 1. The Docker client contacted the Docker daemon.
+ 2. The Docker daemon pulled the "hello-world" image from the Docker Hub.
+    (arm64v8)
+ 3. The Docker daemon created a new container from that image which runs the
+    executable that produces the output you are currently reading.
+ 4. The Docker daemon streamed that output to the Docker client, which sent it
+    to your terminal.
+
+To try something more ambitious, you can run an Ubuntu container with:
+ $ docker run -it ubuntu bash
+
+Share images, automate workflows, and more with a free Docker ID:
+ https://hub.docker.com/
+
+For more examples and ideas, visit:
+ https://docs.docker.com/get-started/
+
+tb-obj_4631afc9b99d47d8-g1.exit
+tb-obj_4631afc9b99d47d8-g1.json
+tb-obj_9800b0e7213b720a-g1.json

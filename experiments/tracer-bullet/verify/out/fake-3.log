@@ -1,0 +1,108 @@
+== build
+== node: fake node on the laptop
+
+== plan: tb plan -f examples/hello.json
+plan for root/demo (read at log index 3)
+  + workload hello (new)
+      calls     []
+      command   sh -c "echo hello from $(uname -sr); exec sleep 86400"
+      image     docker.io/library/busybox:1.37
+      isolation sandbox
+      lifecycle service
+      port      8080
+  references: none   rejections: none
+
+== plan a broken changeset: tb plan -f examples/missing-image.json
+plan for root/demo (read at log index 3)
+  references: none   rejections: 3
+  error[P0101] broken.image: the field "image" is required
+  error[P0102] broken.port: the field "port" must be an integer, got "eighty"
+  error[P0103] broken.replicas: the kind has no field "replicas"
+
+== apply it anyway: rejected, nothing committed
+rejected, nothing committed:
+  error[P0101] broken.image: the field "image" is required
+  error[P0102] broken.port: the field "port" must be an integer, got "eighty"
+  error[P0103] broken.replicas: the kind has no field "replicas"
+tb: rejected
+
+== apply: tb apply -f examples/hello.json --request-id demo-1
+committed changeset cs_2 at log index 4, actor owner, tenant root/demo
+  hello rev 1  progressing  waiting for the scheduler   [+0.0s]
+  hello rev 1  progressing  node reports pulling   [+0.3s]
+  hello rev 1  progressing  node reports running   [+0.5s]
+  hello rev 1  converged    running 3.1 s at generation 1 (session bb77818f, seq 2)   [+3.5s]
+  (apply to converged: 3 s wall clock)
+
+== retry with the same request ID
+committed changeset cs_2 at log index 4 (replayed: the original result)
+
+== view: tb view workload hello
+workload hello  obj_9eeb1db233fa0426  tenant root/demo
+  declared   rev 1 by owner in cs_2: image docker.io/library/busybox:1.37, port 8080, calls [], lifecycle service
+  decision   placement gen 1 (rev 1) on fake-node by scheduler (facts: only registered node, session bb77818f)
+  decision   instance obj_ef33d16100f342cb desired running
+  observed   running, 3 s old, tb-obj_ef33d16100f342cb-g1, session bb77818f seq 2, counts toward health
+  output     hello from fake-node
+  output     listening on 8080
+  outcome    cs_2 converged
+
+== a workload that crashes: tb apply -f examples/crash.json --request-id demo-2
+committed changeset cs_3 at log index 8, actor owner, tenant root/demo
+  crash rev 1  progressing  placed on fake-node, generation 1   [+0.0s]
+  crash rev 1  progressing  node reports pulling   [+0.3s]
+  crash rev 1  progressing  node reports running   [+0.5s]
+  crash rev 1  progressing  node reports exited   [+1.0s]
+  crash rev 1  failed       R0102   [+1.5s]
+
+x crash did not become ready (changeset cs_3)
+
+error[R0102]: the main process exits on start
+  instance obj_a071e957a94da9da generation 1 on node fake-node exited with code 1 after 0.5 s
+  last output:
+      starting
+      FATAL: environment variable DB_HOST is not set
+  the node does not restart it; a new placement generation would.
+  more: tb explain workload crash
+
+== explain: tb explain workload crash
+explain workload crash
+  log 8   workload insert    obj_b3e383a9e3bc2dbe rev 1 by owner: image docker.io/library/busybox:1.37   [cause: apply]
+  log 9   outcome insert     obj_285b00031665950f rev 1 by outcome: cs_3 progressing   [cause: open outcome for cs_3]
+  log 10  instance insert    obj_a071e957a94da9da rev 1 by scheduler: gen 1 desired running   [cause: place crash rev 1 (cs_3)]
+  log 10  placement insert   obj_84c0259fb0acd5e9 rev 1 by scheduler: gen 1 rev 1 on fake-node (only registered node, session bb77818f)   [cause: place crash rev 1 (cs_3)]
+  log 11  diagnosis insert   obj_bdd26b3126e8222e rev 1 by outcome: R0102: the main process exits on start   [cause: cs_3 crash: failed]
+  log 11  outcome update     obj_285b00031665950f rev 2 by outcome: cs_3 failed (evidence: exited gen 1 session bb77818f seq 5)   [cause: cs_3 crash: failed]
+  deepest cause: error[R0102]: the main process exits on start
+
+== an image that does not exist: tb apply -f examples/badimage.json --request-id demo-3
+committed changeset cs_4 at log index 12, actor owner, tenant root/demo
+  badimage rev 1  progressing  placed on fake-node, generation 1   [+0.0s]
+  badimage rev 1  progressing  node reports pulling   [+0.3s]
+  badimage rev 1  progressing  node reports failed   [+0.5s]
+  badimage rev 1  failed       R0101   [+0.8s]
+
+x badimage did not become ready (changeset cs_4)
+
+error[R0101]: the image cannot be pulled
+  instance obj_d0d6b6fd8a34acbd generation 1 on node fake-node: image docker.io/library/does-not-exist-tb:0 cannot be pulled
+  the node said:
+      skopeo: reading manifest 0 in docker.io/library/does-not-exist-tb: requested access to the resource is denied
+  the node does not restart it; a new placement generation would.
+  more: tb explain workload badimage
+
+== a job: hello-world with lifecycle job converges when it exits 0
+committed changeset cs_5 at log index 16, actor owner, tenant root/demo
+  hello-job rev 1  progressing  waiting for the scheduler   [+0.0s]
+  hello-job rev 1  progressing  node reports pulling   [+0.3s]
+  hello-job rev 1  progressing  node reports running   [+0.5s]
+  hello-job rev 1  converged    job exited 0 after 0.5 s at generation 1 (session bb77818f, seq 10)   [+1.0s]
+workload hello-job  obj_df472cc97bcff8f8  tenant root/demo
+  declared   rev 1 by owner in cs_5: image docker.io/library/hello-world:latest, port 0, calls [], lifecycle job
+  decision   placement gen 1 (rev 1) on fake-node by scheduler (facts: only registered node, session bb77818f)
+  decision   instance obj_dc1a2ec16bff2c82 desired running
+  observed   exited, 0 s old, tb-obj_dc1a2ec16bff2c82-g1, session bb77818f seq 10, counts toward health
+  output     Hello from the fake node: a job that exits 0
+  outcome    cs_5 converged
+
+== done (fake node). Logs: run/server.log, run/node.log

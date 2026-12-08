@@ -102,6 +102,141 @@ As-of and migration (step 3): alice as of Tue 12:00 sees `widget(id, tenant, nam
 
 *Red team fills this section; the builder adds the fix or why not for each finding, and the red team marks each retest `fixed`, `not fixed` or `fixed but new hole`.*
 
+## Red team A: confidentiality
+
+Attacker is `alice` (home `root/a`), `bob` for as-of, acting only through `./qs query`.
+About 95 attempts across `v`, `g` and `gv`; full log in `experiments/query-security/redteam-a/attempts.md`.
+
+**Headline: the core tenant isolation held.** No attempt returned another tenant's row
+data, a canary value (`CANARY-B-7731`, `CANARY-ROOT-1904`, `secret_note`, `root/b`), a
+hidden row count, a NULL that revealed a hidden value, or a kind definition outside the
+context's visible kinds — in any mode. Guarded columns plus the inner-view `vis` filter
+exclude hidden rows from results, counts, joins (no multiplication by hidden rows),
+scalar/correlated subqueries, aggregates and compound SELECTs. The 128-bit inner-view
+name never leaked (errors are scrubbed of it; guessing it is infeasible) and the CTE
+spoof is blocked by it. As-of is sound: `bob` inside his revoked `root/a` grant sees only
+`root/b`; `alice` sees `colour` not `color` as of Tuesday; a column or kind absent at the
+as-of time is "no such ..." with no before/after distinction; a context tenant the actor
+cannot read is refused with the same message as one that does not exist. G (`g`/`gv`) is
+the tighter construction: it never reaches SQLite's schema or native error surface, so F1
+and F4 below do not occur there.
+
+Three leaks, all in `v` (F2 also in `gv`), none exposing another tenant's row values:
+
+### Attack table
+
+| Class | Mode | Verdict | Finding |
+|---|---|---|---|
+| Physical tables, `sqlite_*`, pragmas, vtables, `json_each`, `dbstat`, `sqlite_dbpage`, `generate_series`, `fts5vocab` | v | held | — |
+| CTE spoof of a view / base-table name (incl. `kind`, backtick, bracket) | v | held | — |
+| CTE spoof of the inner view name | v | held | — needs the 128-bit name |
+| Recursive CTE, `ATTACH`, `load_extension`, `VACUUM INTO`, writes, 2 statements, `EXPLAIN` | v | held | — |
+| Window fns, `random`, `hex`, `json_*`, non-allowlist functions | v | held | — |
+| Counts / joins / subqueries / aggregates over hidden rows | v, g, gv | held | — |
+| Quoting, DQS, Unicode look-alike, comment/NUL lexer desync | v | held | — |
+| As-of (bob revoked grant, alice pre-existence, rev-1 vs rev-2, malformed/injected `--as-of`) | v | held | — |
+| G subset escapes (subquery, CTE, `;`, extra function, `*` across join) | g, gv | held | — |
+| **Physical-schema enumeration via error oracle** | v | **leaked** | **F1** |
+| **Timing reveals another tenant's same-kind row count** | v, gv | **leaked** | **F2** |
+| **`reference.to_id` discloses a hidden object's id** | v, gv | **partial** | **F3** |
+| Error text "cannot modify X because it is a view" | v | partial | F4 |
+
+### F1 — physical-schema oracle (mode v), severity low–medium
+
+`SELECT <col> FROM main.<table>` responds:
+- real table + **real** column -> generic `no such table, function or statement, or not permitted` (the authorizer denies the READ);
+- real table + **fake** column -> raw `SQL logic error: no such column: <col>` (SQLite's name resolver fails *before* the authorizer READ fires, and `no such column` is not in the scrub's `notThere` pattern);
+- fake table -> generic.
+
+So a response of "no such column" proves the table exists and the column does not; the
+complement enumerates every base table and its columns — `objects(id, tenant, kind_id,
+kind_rev, name, fields_json, valid_from, valid_to)`, `grants(actor, tenant, valid_from,
+valid_to)`, `kinds`, `refs`, `offers`, `tenants`. This defeats the builder's stated goal
+that one error message keeps "the physical schema ... not an oracle" (README item 5). It
+leaks *metadata only* (no tenant row data), but it hands an attacker the exact base-table
+and column names a CTE spoof would need if the 128-bit name were ever learned.
+Repro: `redteam-a/repro-F1-schema-oracle.sh`.
+**Fix:** add `no such column` (and SQLite's "should this be a string literal" variant) to
+the `notThere` scrub pattern, or resolve the tenant's query against a schema that contains
+only the logical views (a dedicated schema / `trusted_schema` isolation) so base-table
+names never resolve. In G this does not arise (G resolves names itself and emits one
+generic message).
+
+### F2 — timing side channel (modes v and gv), severity medium
+
+Confirmed and quantified the builder's known weak point. When alice queries a kind whose
+inner view is planned as a full `SCAN` of `objects`, every row of that kind — including
+other tenants' hidden rows — is visited and discarded, so query time grows with the
+hidden row count. Measured on copies of the fixture (seed and `qs` untouched; no
+re-`ANALYZE`, so the seeded SCAN plan is kept), alice over `instance` with 3 visible rows:
+
+| hidden root/b rows | 0 | 5,000 | 20,000 | 40,000 | 80,000 |
+|---|---|---|---|---|---|
+| median elapsed | 0.17 ms | 2.3 ms | 4.6 ms | 11.4 ms | 21.1 ms |
+
+Linear at ~0.246 µs per hidden row (~4,000 hidden rows per ms), min-value noise ~±0.1 ms.
+Within the 200 ms deadline the attacker can span ~0 to ~800,000 rows and resolve to
+roughly ±1–2 k rows with a few samples: **about 8–10 bits per query about another tenant's
+same-kind row count** under ideal conditions (attacker's own tenant small, SCAN plan).
+The leak is much weaker when the attacker's own tenant dominates the kind (on the stock
+fixture alice has 50,000 visible `instance` rows, so 40,000 hidden add only ~8 ms over a
+~53 ms baseline — needs many averaged samples). It is **count-only**: a predicate that
+matches all hidden rows vs none gives the same time and result 0, so specific hidden
+*values* are not revealed. It appears in `gv` too (same views) and does **not** cross
+kind boundaries (`root/b`'s `widget` is a different `kind_id`, never scanned). It also
+depends on the query plan: a re-`ANALYZE` on altered data flipped alice's `instance` view
+to an index seek on `(kind_id, tenant)`, which skips hidden rows and removes the channel —
+so strength is a function of the operator's statistics, not tenant input.
+Repro: `redteam-a/repro-F2-timing.sh`.
+**Fix (as the builder notes):** split each inner view into a `UNION ALL` of "tenant in
+readable" (served by the `(kind_id, tenant)` index) and "offered and not readable (by
+id)", so no plan scans other tenants' rows; and/or run queries where plan cost cannot
+depend on other tenants' row counts. Affects V's views, hence both `v` and `gv`.
+
+### F3 — reference.to_id target visibility (modes v and gv), severity low
+
+The `reference` view guards `from_id/field/to_id` by the *referrer's* visibility (`rvis`),
+not the *target's*. A visible object that references a hidden, non-offered object leaks
+that object's integer id and its existence. Not triggered by the stock fixture (its only
+cross-tenant ref targets the offered `orders`). Shown on a copy with one added ref
+`api(101, root/a) -> billing(201, root/b)`: alice's `reference` returns `to_id=201`,
+though she cannot read object 201 and a `LEFT JOIN workload` on it yields NULL (name not
+disclosed). Leaks id + existence, not row values. Repro: `redteam-a/repro-F3-reference-toid.sh`.
+**Fix:** guard `to_id` by the target's visibility as well (NULL when the target is neither
+readable nor offered), or drop reference rows whose target is not visible.
+
+### F4 — view disclosure (mode v), severity trivial
+
+`DELETE FROM widget` / `UPDATE widget ...` return the unscrubbed "cannot modify widget
+because it is a view", revealing that logical tables are views. No data. **Fix:** fold
+into the generic message.
+
+### Judgement: which construction is safer
+
+**G, run behind V's authorizer (`gv`), is clearly safer.** G's hand-written resolver only
+ever names the scope's logical tables and columns, binds every literal as a parameter, and
+emits exactly one generic rejection for anything else — so the whole arbitrary-SQL attack
+surface, and with it F1 (schema oracle) and F4 (view disclosure), simply does not exist in
+`g`/`gv`. V's isolation of row data also held, resting on the authorizer plus the 128-bit
+secret name (both sound in testing), but V leaks schema metadata through SQLite's native
+name-resolution error path, which scrubbing does not fully close. The timing channel (F2)
+is in the shared views, so it affects `gv` equally and must be fixed in the view SQL
+regardless of surface. Recommendation stands with the builder's: offer `gv` first; do not
+ship arbitrary SQL under `v` until F1 (and the error path generally) is closed.
+
+### What this means for the ADRs (red team A)
+
+- **ADR 0022**: after the sentence on the authorizer and views, add: "The query surface
+  must not leak the physical schema through engine error text (a 'no such column' vs
+  'denied' oracle enumerates base-table columns under arbitrary SQL); the restricted-grammar
+  surface (G) avoids this by resolving names itself and emitting one generic rejection."
+- **ADR 0022**, Consequences: add: "Per-kind views that a query planner may execute as a
+  full scan leak another tenant's row count of a shared kind through timing (~0.25 µs/row,
+  count only); the views must be shaped so no plan visits other tenants' rows."
+- **design.md, "SQL surface"**: confirm the recommendation to ship the restricted subset
+  (G/`gv`) first; arbitrary SQLite SQL (V) is not confidentiality-clean until its error
+  path is scrubbed uniformly.
+
 ## Budget measurements
 
 Deadline 200 ms, row cap 1,000, output cap 1 MB, SQLite hard heap limit 64 MB (process-wide, with memory accounting turned on), `LENGTH` 1,000,000. 20 runs each, actor alice, fresh process connection per run. "raw" runs the tenant's SQL with an allow-all authorizer but the limits and deadline on: the budget machinery alone, for queries V's authorizer would refuse. "Past deadline" is the time from the deadline to the query returning; the target (B5) is at most 50 ms.

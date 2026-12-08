@@ -147,17 +147,17 @@ func (a *Server) apply(w http.ResponseWriter, r *http.Request) {
 	// The log index is only known after commit; the stored result carries it via a
 	// second field filled at read time from changesets.log_index.
 	resJSON, _ := json.Marshal(res)
+	rows := append(append([]store.Row{}, p.Rows...), a.St.OutcomeRows(csID, p.Rows)...)
 	e := store.Entry{Type: "changeset", Tenant: tenant, Actor: actor, RequestID: req.RequestID, ContentHash: hash,
-		ChangesetID: csID, Cause: "apply", Rows: p.Rows, Refs: p.RefRows, ClearRefs: p.ClearRefs, Result: resJSON}
-	idx, err := a.S.Propose(r.Context(), e)
+		ChangesetID: csID, Cause: "apply", Rows: rows, Refs: p.RefRows, ClearRefs: p.ClearRefs, Result: resJSON}
+	// Not the request's context: a client that hangs up must not abandon a proposal.
+	idx, err := a.S.Propose(context.Background(), e)
 	if err != nil {
 		errJSON(w, 500, err)
 		return
 	}
 	res.LogIndex = idx
-	if err := a.St.OpenOutcomes(tenant, csID, p.Rows); err != nil {
-		log.Printf("apply: open outcomes: %v", err)
-	}
+	a.St.WakeScheduler()
 	writeJSON(w, 200, res)
 }
 

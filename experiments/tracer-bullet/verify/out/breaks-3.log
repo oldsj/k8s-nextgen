@@ -1,0 +1,64 @@
+
+== reference to a workload that does not exist, then create it, then delete the target
+plan for root/demo (read at log index 3)
+  + workload web (new)
+      calls     api
+      image     docker.io/library/busybox:1.37
+      isolation sandbox
+      lifecycle service
+  references: web.calls[0] -> workload api (unresolved)   rejections: none
+{"changeset_id":"cs_2","log_index":4,"revisions":[{"id":"obj_aff63d7650899ca9","name":"web","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+refs: obj_aff63d7650899ca9|calls[0]|api|NULL
+{"changeset_id":"cs_3","log_index":7,"revisions":[{"id":"obj_7015168047c6222a","name":"api","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+refs after api created: calls[0]|api|obj_7015168047c6222a
+-- delete api (still called by web):
+rejected, nothing committed:
+  error[P0201] api: workload api is still referenced by web.calls[0]
+tb: rejected
+-- delete web and api together:
+{"changeset_id":"cs_4","log_index":10,"revisions":[{"id":"obj_aff63d7650899ca9","name":"web","op":"retire","revision":2},{"id":"obj_7015168047c6222a","name":"api","op":"retire","revision":2}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+-- web calls a name in another tenant? put web2 calling api in tenant root/other:
+{"changeset_id":"cs_5","log_index":14,"revisions":[{"id":"obj_dff6f138279063fe","name":"api","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/other"}
+
+{"changeset_id":"cs_6","log_index":19,"revisions":[{"id":"obj_2b6f8da120c20356","name":"web2","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+refs: calls[0]|api|NULL
+
+== malformed changesets
+-- not json
+{"error":"invalid character 'o' in literal null (expecting 'u')"}
+ HTTP400
+-- {"changes":null}
+{"changeset_id":"cs_2","log_index":4,"revisions":[],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+-- {"changes":[{"op":"put","kind":"placement","name":"x","fields":{}}]}
+{"rejections":[{"code":"P0104","path":"changes[0].kind","message":"there is no kind \"placement\""}]}
+ HTTP422
+-- {"changes":[{"op":"zap","kind":"workload","name":"x","fields":{"image":"a"}}]}
+{"rejections":[{"code":"P0105","path":"changes[0].op","message":"op must be put or delete"}]}
+ HTTP422
+-- {"changes":[{"op":"put","kind":"workload","name":"","fields":{"image":"a"}}]}
+{"rejections":[{"code":"P0101","path":"changes[0].name","message":"a name is required"}]}
+ HTTP422
+-- {"changes":[{"op":"put","kind":"workload","name":"../../x y","fields":{"image":"a","command":"notalist"}}]}
+{"rejections":[{"code":"P0102","path":"../../x y.command","message":"the field \"command\" must be a list of strings, got \"notalist\""}]}
+ HTTP422
+-- {"changes":[{"op":"put","kind":"workload","name":"bigport","fields":{"image":"a","port":70000}}]}
+{"rejections":[{"code":"P0102","path":"bigport.port","message":"the field \"port\" must be between 1 and 65535, got 70000"}]}
+ HTTP422
+-- {"changes":[{"op":"put","kind":"kind","name":"evil","fields":{}}]}
+{"rejections":[{"code":"P0104","path":"changes[0].kind","message":"there is no kind \"kind\""}]}
+ HTTP422
+-- put the same name twice in one changeset:
+ HTTP000
+server alive? NO
+00:31:12.187475 node: fake-node registered, session 7929f5cf4262a621
+00:31:12.840725 store: apply 5: insert obj_189c7fc6676969ab: constraint failed: UNIQUE constraint failed: objects.tenant, objects.kind, objects.name (2067)
+-- restart the server on the same files:
+RESTART FAILED
+00:31:12.840725 store: apply 5: insert obj_189c7fc6676969ab: constraint failed: UNIQUE constraint failed: objects.tenant, objects.kind, objects.name (2067)
+00:31:13.874615 store: restart with 5 log entries, commit 5, applied 4
+00:31:13.875380 store: apply 5: insert obj_189c7fc6676969ab: constraint failed: UNIQUE constraint failed: objects.tenant, objects.kind, objects.name (2067)

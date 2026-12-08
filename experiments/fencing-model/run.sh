@@ -22,3 +22,21 @@ variant twotie WITMODE=TRUE PROPOSERS=twotie DEGRADED=TRUE ADOPT=TRUE MaxEpoch=2
 variant twotie-race WITMODE=TRUE PROPOSERS=twotie DEGRADED=TRUE ADOPT=TRUE MaxEpoch=2 MaxCrashes=0 LIVECASE=1 INV="$A"
 # wit: witness, CP the only proposer.
 variant wit WITMODE=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3
+# degraded: ForceLoss (A only, since B fails by design), its fix, and without ForceLoss.
+variant degraded-nowit-fl DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$A"
+variant degraded-nowit-flfix DEGRADED=TRUE FORCELOSS=TRUE FLFIX=TRUE ADOPT=TRUE INV="$A"
+variant degraded-nowit DEGRADED=TRUE ADOPT=TRUE
+variant degraded-wit-fl WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$A"
+variant degraded-wit WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE ADOPT=TRUE
+# restart (G2): resume from the durable (accepted) conf; "grant" is degraded-nowit.
+variant restart-resume DEGRADED=TRUE ADOPT=TRUE RESTART=resume
+# restore (G5): CP's store rolled back to an older backup; then the fix.
+variant restore-asis DEGRADED=TRUE ADOPT=TRUE RESTORE=asis
+variant restore-fix DEGRADED=TRUE ADOPT=TRUE RESTORE=fix
+# witany (G4): any voter may propose degraded; then voters check the holder.
+variant witany WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3
+variant witany-fix WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 VOTECHECK=TRUE
+# rejoin (G8): back to two copies after degraded.
+variant rejoin-noepoch DEGRADED=TRUE ADOPT=TRUE REJOIN=noepoch
+variant rejoin-naive DEGRADED=TRUE ADOPT=TRUE REJOIN=naive
+variant rejoin-fix DEGRADED=TRUE ADOPT=TRUE REJOIN=fix

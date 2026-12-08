@@ -13,7 +13,7 @@ acquire)
       echo "lock held by $owner for ${age}s" >&2
       if [ "$age" -gt 1800 ]; then K delete configmap bench-lock >/dev/null; continue; fi
     fi
-    sleep 30
+    sleep 10
   done
   echo "lock acquired" ;;
 release)

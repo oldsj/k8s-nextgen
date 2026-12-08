@@ -6,7 +6,12 @@ This note takes four open questions from [the design sketch](../design.md) (Open
 
 ## Summary
 
-(Written last.)
+1. **Scale to zero.** Every system that decides idleness from inbound traffic (Knative, KEDA, Fly, Cloud Run) says in its own docs that outbound and background work is invisible to it, and every timer that survives sleep is held by the platform. Neon and Cloudflare changed their rules after experience to count outbound connections. Recommendation: four wake triggers, each watched by the platform while the workload sleeps (inbound connection, message in a declared queue, time, explicit wake). Idle also requires no outbound connection that carried data and no hold, which is a lease the workload renews through the node agent's local socket. Scale to zero is on by default only for a MicroVM container that declares a port, queue or schedule.
+2. **Load balancing.** In both isolation classes the application's `connect()` runs in a kernel the node does not run, so Cilium's socket-level balancing falls back to per-packet translation, and Istio's and Linkerd's in-namespace redirection fails or needs a special mode. Recommendation: every target workload gets one stable dependency address, and an eBPF program at the calling instance's veth or tap translates it per connection to a ready instance. The same hook does load balancing, metrics, concurrency and holding the first SYN for a sleeping target.
+3. **Jobs.** No system offers exactly once when the executor is lost, every default reruns or fails, and most turn missed scheduled runs into one run. Recommendation: a job's cut-off behavior gets job meanings (Wait, Retry after lease, Retry now), with Retry after lease as the default for every job. Missed runs are Skip, Run once (default) or Run each, and overlap is a separate choice. A run that cannot be accounted for is shown as unknown, never as failed, and a late report is recorded against its attempt.
+4. **Outbound by name.** No system that only reads the server name the client sends claims to verify the origin. Address rules built from DNS answers are pooled and cannot tell shared addresses apart, and ECH hides the name. Recommendation: three named levels shown in the plan (address, name, origin). The default for `https://` is name: the node answers DNS only for declared names, and the tenant's proxy reads the server name and dials an address it resolved itself. Origin, which terminates or originates TLS and checks the certificate, is opt-in or a tenant policy.
+
+The changes each recommendation makes to `design.md`, `CONTEXT.md` and the ADRs are collected under "What this means for the design and the ADRs".
 
 ## 1. Scale to zero: what "idle" means and what can wake a workload
 
@@ -62,7 +67,8 @@ The design names one wake trigger, an inbound connection, and one more implied b
 
 - **Default five minutes; queries are activity; replication blocks suspend.** Compute "automatically scales to zero after 5 minutes"; "Logical replication from Neon keeps compute active while subscribers are connected" ([scale to zero](https://neon.com/docs/introduction/scale-to-zero)). "Each query resets that timer", and a pool that "runs keepalive queries can stop the compute from scaling to zero" ([why a cron job keeps Neon awake](https://neon.com/guides/why-cron-job-keeps-neon-awake)).
 - **In-database timers are skipped while asleep.** pg_cron "doesn't wake a compute that has scaled to zero. Its jobs run if something else has woken the compute, and are skipped if not"; a scheduled Function Trigger "fires even while your compute is scaled to zero" (same guide).
-- **The code.** compute_ctl checks every 500 ms (`MONITOR_CHECK_INTERVAL`); a non-idle backend means "the last activity is NOW", while an idle connection counts only from its last state change; and it refuses to suspend "If there are existing (logical) walsenders", "if there is an active logical replication subscription", or "if autovacuum is running" ([monitor.rs](https://github.com/neondatabase/neon/blob/fa504217c61bbcaf5c512d75830564541f917f8f/compute_tools/src/monitor.rs)). The last two were added in 2024 after a maintainer reported "We are now suspending computes with active connections if there were no requests during some time" and a suspended publisher was re-woken at once by its subscriber ([neon#6258](https://github.com/neondatabase/neon/issues/6258), [neon#6570](https://github.com/neondatabase/neon/pull/6570)). Inference: a subscription is an outbound connection the compute holds, so Neon learned to count one kind of outbound activity.
+- **The code.** compute_ctl checks every 500 ms (`MONITOR_CHECK_INTERVAL`); a non-idle backend means "the last activity is NOW", while an idle connection counts only from its last state change; and it refuses to suspend "If there are existing (logical) walsenders", "if there is an active logical replication subscription", or "if autovacuum is running" ([monitor.rs](https://github.com/neondatabase/neon/blob/fa504217c61bbcaf5c512d75830564541f917f8f/compute_tools/src/monitor.rs)).
+- **Learned in 2024.** A maintainer reported in January 2024: "We are now suspending computes with active connections if there were no requests during some time", and an idle publisher, once suspended, was "immediately reactivated" by its subscriber, so it would never scale to zero ([neon#6258](https://github.com/neondatabase/neon/issues/6258)). Within weeks Neon stopped suspending while autovacuum runs ([neon#6322](https://github.com/neondatabase/neon/pull/6322)) and "if there are any active logical replication subscriptions", that is, while the compute pulls changes from another database ([neon#6570](https://github.com/neondatabase/neon/pull/6570)). Inference: a subscription is an outbound connection the compute holds, so Neon learned to count one kind of outbound activity.
 
 ### Agent Substrate and kagent (1.0.1)
 
@@ -93,7 +99,7 @@ The design names one wake trigger, an inbound connection, and one more implied b
 | Substrate, kagent | Explicit call; task boundary | None | Request | Router | Fresh session per run | Not applicable |
 | Durable Objects | Requests, events, outbound connections, pending I/O | 70 to 140 s | Request, socket message, alarm | Platform | Alarm; in-process timers block sleep | Counted, up to 15 min each |
 
-**Inference.** Every system that decides idleness from inbound traffic says, in its own docs, that background and outbound work is invisible to it, and none uses CPU for the last step to zero. Every timer that survives sleep is held by the platform, outside the workload. The two systems that changed their rules after experience, Neon in 2024 and Cloudflare in 2026, both moved toward counting outbound connections as activity, and Cloudflare did it for the case this design's reviewer raised: a stream from a model.
+**Inference.** Every system that decides idleness from inbound traffic says, in its own docs, that background and outbound work is invisible to it, and none uses CPU for the last step to zero. Every timer that survives sleep is held by the platform, outside the workload. The two systems that changed their rules after experience, Neon in 2024 and Cloudflare in 2026, both moved toward counting outbound connections as activity, and Cloudflare did it for the case [agent-platforms.md](agent-platforms.md) raised: a stream from a model.
 
 ### Recommendation
 
@@ -104,7 +110,7 @@ The design names one wake trigger, an inbound connection, and one more implied b
    - **Message in a declared queue.** Watched by the queue's provider; for a queue outside the cluster, a poller in the control plane, as KEDA and Lambda's event pollers do. The plan states the poll interval, which is added to wake time.
    - **Time.** A schedule declared on the workload, and a single wake time an instance sets for itself through the node agent's local socket before it goes idle, as a Durable Object sets its alarm. Watched by the node that holds the snapshot, with a copy in the control plane.
    - **Explicit wake**, an API operation by a person, an agent or a controller.
-2. **Idle.** For the whole idle timeout a workload has no inbound connection, no outbound connection that carried data (TCP keepalive probes excluded), nothing waiting in a declared queue, CPU below a stated threshold, and no hold. The node measures connections at the instance's interface, where section 2's map already tracks them. A hold is a lease the instance renews through the local socket, like Cloudflare's 30-second `keepAlive()`; the same socket takes "idle now", so a workload can sleep at a task boundary as kagent does. The default idle timeout is 5 minutes, Neon's default and KEDA's cooldown.
+2. **Idle.** For the whole idle timeout a workload has no inbound connection, no outbound connection that carried data (TCP keepalive probes excluded), nothing waiting in a declared queue, CPU below a stated threshold, and no hold. The node measures connections at the instance's interface, where section 2's map already tracks them. A hold is a lease the instance renews through the local socket, like Cloudflare's 30-second `keepAlive()`; the same socket takes "idle now", so a workload can sleep at a task boundary as kagent does. CPU can keep a busy workload awake but never makes it idle on its own, for the reason Cloud Run gives. The default idle timeout is 5 minutes, Neon's default and KEDA's cooldown.
 3. **Default.** Scale to zero is on by default for a Container on the MicroVM class that declares at least one inbound port, queue or schedule. A workload with none of these, a worker or a poller, defaults to off, because once asleep only an explicit wake could start it, which is the trap Azure's documentation warns about. The Sandbox class and VMs stay off by default, as now.
 4. **What the plan shows** for a workload with scale to zero on: its wake triggers, its idle timeout, and "While it sleeps nothing in it runs: in-process timers and polling stop. Open connections, such as a database pool, are stale after a wake, and the clock jumps forward." The view shows why a workload is awake ("outbound connection to `api.example.com` carried data 40 s ago") or why it went to sleep.
 
@@ -119,7 +125,7 @@ The design names one wake trigger, an inbound connection, and one more implied b
 
 **Cost.**
 
-- Fewer workloads sleep. An outbound connection with application keepalives, such as a pool that runs `SELECT 1`, keeps its workload awake, as Neon found; the view says why.
+- Fewer workloads sleep. An outbound connection with application keepalives, such as a pool that runs `SELECT 1`, keeps its workload awake, as a keepalive pool keeps a Neon compute awake; the view says why.
 - The node tracks the last data time of every connection at each instance's interface.
 - A poller per external queue runs in the control plane, so queue wakes stop while it is unreachable, and each such wake is late by up to one poll interval.
 - The node agent's local socket gains three calls (hold, idle now, wake at), and a wake time travels with the snapshot when the instance moves.
@@ -340,4 +346,145 @@ From the job specification for v2.1.x ([disconnect](https://developer.hashicorp.
 
 [agent-platforms.md](agent-platforms.md), section 5 item 10, found that Agent Substrate filters DNS to policy names, routes by the authorized name, and does not trust the sandbox's own SNI or Host header, and asked the design to state its mechanism.
 
-(Evidence in progress.)
+### Why a name is hard to check
+
+- **The server's certificate is hidden.** In TLS 1.3, "All handshake messages after the ServerHello are now encrypted" ([RFC 9846](https://www.rfc-editor.org/rfc/rfc9846.txt), which obsoleted RFC 8446 in July 2026 and keeps that text). A box in the path cannot read the certificate to see who answered.
+- **The name the client sends can be hidden too.** Encrypted Client Hello is [RFC 9849](https://www.rfc-editor.org/rfc/rfc9849.txt) (March 2026). The visible "ClientHelloOuter contains innocuous values for sensitive extensions", and clients "SHOULD place the value of ECHConfig.contents.public_name in the "server_name" extension" (sections 3.2 and 6.1). Its configuration comes from DNS, in HTTPS records ([RFC 9848](https://www.rfc-editor.org/rfc/rfc9848.txt)). RFC 9849 says of managed networks that "one approach may be to disable ECH entirely via group policy", and "another approach may be to intercept and decrypt client TLS connections" (section 8.2). Clients without a configuration still send a dummy ("GREASE") ECH extension (section 6.2).
+- **ECH is deployed.** Chrome enabled it by default in version 117 and warns: "If your organization's infrastructure relies on the ability to inspect SNI, for example, filtering, logging, and so on, you should test it" ([Chrome Platform Status](https://chromestatus.com/feature/6196703843581952)). Firefox shipped it in 119 ([release notes](https://www.mozilla.org/en-US/firefox/119.0/releasenotes/)). Cloudflare "enabled ECH for all free zones" ([blog, 2023-09-29](https://blog.cloudflare.com/announcing-encrypted-client-hello/)), with one outer name: "We chose cloudflare-ech.com as the SNI that all websites will share on Cloudflare" ([ECH docs](https://developers.cloudflare.com/ssl/edge-certificates/ech/)). Its advice for a network that must see names: "dropping ECH configurations from HTTPS resource records returned to clients" at the resolver (same page). Its own filtering product says "if the SNI is encrypted, Gateway cannot determine which policy to apply" ([TLS decryption](https://developers.cloudflare.com/cloudflare-one/traffic-controls/http-policies/tls-decryption/)).
+- **One connection can name one site and ask for another.** Domain fronting: "the DNS query and SNI carry one name (the "front domain"), while the HTTP Host header, hidden ... by HTTPS encryption, carries another" ([Fifield et al., 2015](https://www.bamsoftware.com/papers/fronting/)). Providers have narrowed it: CloudFront checks "that the account that owns the certificate we serve for a particular connection always matches the account that owns the request" ([AWS, 2018-04-27](https://aws.amazon.com/blogs/security/enhanced-domain-protections-for-amazon-cloudfront-requests/)); Azure Front Door blocks it "across different Azure subscriptions" with a 421 since January 2024 ([Microsoft, 2023-12-13](https://techcommunity.microsoft.com/t5/azure-networking-blog/prohibiting-domain-fronting-with-azure-front-door-and-azure-cdn/ba-p/4006619)); Cloudflare "returns 421" when the SNI does not match the Host header ([error 421](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-421/)). Inference: each check is scoped to one provider's tenant or to a mismatch, so fronting between two sites of the same customer on the same front end is not addressed.
+
+### Address rules built from DNS answers: Cilium and Google Cloud
+
+- **Cilium `toFQDNs` (1.20.5).** "An L3 CIDR based rule is generated for every toFQDNs rule", from addresses "collected from all DNS responses seen by Cilium on the node" ([layer3.rst](https://github.com/cilium/cilium/blob/v1.20.5/Documentation/security/policy/layer3.rst)). The permission is pooled: "For a given domain name, IPs from responses to all pods managed by a Cilium instance are allowed by policy" ([layer7.rst](https://github.com/cilium/cilium/blob/v1.20.5/Documentation/security/policy/layer7.rst)). The resolver is trusted: "Cilium assumes that the DNS servers used by the cluster can be trusted to return correct answers for policy decisions" ([threat model](https://github.com/cilium/cilium/blob/v1.20.5/Documentation/security/threat-model.rst)). Each name keeps at most 50 addresses per endpoint by default, and "live connections are not expired until they terminate" (layer3.rst). Enforcement "relies on the source pod performing a DNS query before using an IP address", and expired addresses can wait for connection-tracking cleanup that "can take up to 12 hours" ([debugging.rst](https://github.com/cilium/cilium/blob/v1.20.5/Documentation/contributing/development/debugging.rst)). While the agent restarts, "DNS Proxy is not available, and all DNS requests redirected to it will time out" ([host.rst](https://github.com/cilium/cilium/blob/v1.20.5/Documentation/security/policy/host.rst)).
+- **Cilium `serverNames` checks only the claim.** "If not empty, then TLS must be present and one of the provided SNIs must be indicated in the TLS handshake" ([l4.go](https://github.com/cilium/cilium/blob/v1.20.5/pkg/policy/api/l4.go)); it "requires L7 proxy enabled" ([layer4.rst](https://github.com/cilium/cilium/blob/v1.20.5/Documentation/security/policy/layer4.rst)). Only its TLS interception validates the real server: "Cilium must be told the set of CAs that it should trust when validating the new TLS connection to the destination service" ([tls-visibility.rst](https://github.com/cilium/cilium/blob/v1.20.5/Documentation/security/tls-visibility.rst)).
+- **GKE and Cloud NGFW say shared addresses cannot be told apart.** FQDN network policies "are enforced at the IP address and port level, they can't distinguish between multiple domains served by the same IP address" ([GKE](https://cloud.google.com/kubernetes-engine/docs/how-to/fqdn-network-policies)). NGFW FQDN objects hold "a maximum of 32 IPv4 addresses and 32 IPv6 addresses", and "the programmed IP addresses in firewall rules don't contain all possible IP addresses associated with the FQDN"; it advises against records with a TTL "of less than 90 seconds" ([FQDN objects](https://cloud.google.com/firewall/docs/fqdn-objects-overview)).
+
+### Reading the name the client sends: Istio and AWS Network Firewall
+
+- **Istio calls its own egress control best-effort.** `REGISTRY_ONLY` "is not a strong security boundary ... and should be considered best-effort", since "the application may have the ability to remove redirection rules and remove, alter, terminate, or replace the sidecar proxy" ([security best practices](https://istio.io/latest/docs/ops/best-practices/security/#securing-egress-traffic)); and "Istio cannot securely enforce that all egress traffic actually flows through the egress gateways" ([egress gateway](https://istio.io/latest/docs/tasks/traffic-management/egress/egress-gateway/#additional-security-considerations)). A ServiceEntry matches the Host header or the SNI; with resolution `NONE` "the proxy will forward the connection to the IP address to which the connection was bound", and with `DYNAMIC_DNS` it resolves "the host name specified in the Host header or SNI" ([ServiceEntry](https://istio.io/latest/docs/reference/config/networking/service-entry/)). Wildcard egress "can be easily bypassed by a malicious application" ([wildcard hosts](https://istio.io/latest/docs/tasks/traffic-management/egress/wildcard-egress-hosts/)). When Istio originates TLS, "it is important that both caCertificates and subjectAltNames be set" (best practices). Envoy's forward proxy does this itself: it "will automatically perform SAN verification for the resolved host name as well as specify the host name via SNI" ([http_proxy.rst, v1.40.2](https://github.com/envoyproxy/envoy/blob/v1.40.2/docs/root/intro/arch_overview/http/http_proxy.rst)).
+- **AWS Network Firewall offers the claim, the resolved address, both, and full inspection as separate choices.** Domain lists use "the SNI or host header, not the IP addresses", and AWS adds: "to mitigate situations where the SNI or host headers have been manipulated, write separate rules". An allow list that also uses the resolved-domain target "allows traffic only when both conditions match: the SNI or Host header matches the domain, and the destination IP address was resolved for that domain", while a resolved-domain rule alone "is a property of the destination IP address, not of an application protocol" ([domain lists](https://docs.aws.amazon.com/network-firewall/latest/developerguide/stateful-rule-groups-domain-names.html)). The check "closes the gap where a client sets Host: allowed.example.com but connects to an unrelated IP address" ([resolved IP validation](https://docs.aws.amazon.com/network-firewall/latest/developerguide/route53-resolved-ip-validation.html)), but the pool is shared: "A destination IP address that any associated VPC resolved for a domain is considered resolved for all of them" ([how it works](https://docs.aws.amazon.com/network-firewall/latest/developerguide/route53-resolved-ip-validation-how-it-works.html)). TLS inspection drops a connection whose SNI does not match the server certificate, and "Encrypted Client Hello extensions aren't supported", nor is QUIC ([TLS inspection considerations](https://docs.aws.amazon.com/network-firewall/latest/developerguide/tls-inspection-considerations.html)). Its DNS firewall "only filters on the domain name" ([DNS Firewall](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall-overview.html)).
+
+### Proxies that dial the name themselves: Google Secure Web Proxy and agent platforms
+
+- **Secure Web Proxy.** Clients "point directly to the proxy server", and "The proxy also uses Cloud DNS to resolve external web addresses" ([overview](https://cloud.google.com/secure-web-proxy/docs/overview)). The name a rule sees is the one it dials: `host()` is the "Host value used for DNS resolution and upstream connections" ([CEL reference](https://cloud.google.com/secure-web-proxy/docs/cel-matcher-language-reference)). Rules on paths or methods need TLS inspection, after which the proxy "initiates a second TLS connection to the actual destination server"; with certificate pinning "the application detects that the certificate doesn't match its hardcoded expectations and terminates the connection" ([TLS inspection](https://cloud.google.com/secure-web-proxy/docs/tls-inspection-overview)).
+- **Agent Substrate (1.0.1)** answers DNS only for policy names, otherwise `NXDOMAIN`, and states the rule this design needs: the enforcement point "MUST NOT treat an actor-provided HTTP hostname or TLS SNI as proof that the original destination has that name ... it MUST route the traffic to the authorized hostname rather than use the hostname to authorize an arbitrary IP address", and "MUST check the address after resolving the hostname, because an actor can point a public name at any address" ([network egress](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/guides/network-egress.md)). It has three rule kinds: `http`, `https` ("intercepted (man-in-the-middle)") and `tls_passthrough` ("Relayed to the SNI hostname without inspection") ([egress traffic](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/guides/egress-traffic.md)).
+- **Anthropic's sandbox-runtime (0.0.83)** dials what it checked: "the address that passed the check is the one dialed — there is no second lookup". With TLS termination each request goes "upstream over a separate, certificate-verified TLS connection", and `requireHostMatch` answers "421 to a request whose Host header, TLS server name or absolute-form authority does not name the host and port it is sent to". Without termination, "it may be possible to bypass the network filtering through domain fronting" ([README](https://github.com/anthropic-experimental/sandbox-runtime/blob/v0.0.83/README.md)). Claude Code's docs say the same of its sandbox ([sandboxing](https://code.claude.com/docs/en/sandboxing)).
+- **Vercel Sandbox** forwards an ordinary allowed domain "without terminating TLS, so it never decrypts the request and never inspects the HTTP `Host` header", so an allow list "constrains which hostname a connection negotiates, not which application behind that endpoint ultimately serves the request"; address-range rules are separate, and traffic to them "bypasses SNI filtering" ([firewall](https://vercel.com/docs/sandbox/concepts/firewall)).
+- **E2B** filters by Host on port 80 and SNI on port 443, and warns that "On shared infrastructure such as CDNs and object storage, allowing one hostname can also permit access to other destinations on the same endpoint" ([internet access](https://e2b.dev/docs/network/internet-access)).
+- **Others state limits without mechanisms.** GitHub Copilot's firewall: "Sophisticated attacks may bypass the firewall" ([customize the firewall](https://github.com/github/docs/blob/main/content/copilot/how-tos/copilot-on-github/customize-copilot/customize-the-firewall.md)). OpenAI Codex's proxy needs interception to enforce its method policy on HTTPS, and says "If your threat model includes hostile DNS, enforce network egress at a lower layer too" ([network-proxy README, rust-v0.174.0](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/network-proxy/README.md)).
+
+### What each mechanism proves
+
+| Mechanism | What it proves | What defeats it | Who uses it |
+|---|---|---|---|
+| Address rule from DNS answers | The address was returned for some allowed name, recently | Shared front ends; a pool shared across workloads; a lying resolver; address caps | Cilium `toFQDNs`, GKE, Cloud NGFW, AWS resolved-domain alone |
+| Reading the SNI or Host header | Only what the client claims | An allowed name sent to any address; ECH's outer name; fronting | Cilium `serverNames`, Istio with `NONE`, AWS domain lists, Vercel, E2B |
+| Claim plus resolved address | The claim and the address agree | Fronting on a shared front end (inference) | AWS combined allow list |
+| Proxy that dials the name itself | The connection reached an address the proxy resolved for the name | Fronting inside the tunnel | sandbox-runtime, Substrate `tls_passthrough`, Secure Web Proxy |
+| Proxy that terminates or originates TLS | The upstream certificate is valid for the name, and the Host header can be required to match | Clients that will not trust its CA; pinning; client certificates | sandbox-runtime `tlsTerminate`, Substrate `https`, AWS and Google TLS inspection, Cilium interception, Envoy |
+
+**Inference.** No system that only reads the name a client sends claims to verify the origin; every origin check in these sources sits in a component that terminates or originates TLS and validates the upstream certificate. Address rules built from DNS answers are pooled (per node in Cilium, across VPCs in AWS), so one workload's lookup opens an address to its neighbours. Dialing the name, rather than trusting the client's address, closes "allowed name, arbitrary address" but not fronting. The systems that are explicit about this (AWS, Vercel, Substrate, sandbox-runtime) all offer the levels as separate, named choices.
+
+### Recommendation
+
+**A declared external destination is enforced at one of three named levels, and the plan shows the level and what it does not prove. The default for `calls https://name` is the middle level: the node answers DNS only for declared names and dials the declared name itself.**
+
+1. **Address.** `calls 192.168.1.10:5432` or a CIDR. eBPF at the instance's interface allows that address and port, any protocol. A name declared for a protocol with no name in it, such as `calls tcp://db.example.com:5432`, is also an address rule: the node allows the addresses it resolved for that name for that instance, never a pool shared with other instances. Plan: "Anything at this address is reachable, whatever it is."
+2. **Name** (default for `https://` and `http://`).
+   - The node's resolver answers an instance only for names it declared; anything else gets `NXDOMAIN`, as in Substrate. It strips ECH configurations from HTTPS records, as Cloudflare advises and RFC 9849 section 8.2 allows.
+   - eBPF at the instance's interface sends a connection on a declared name's port to the tenant's proxy on the node, in a pass-through mode that reads the ClientHello (or, for `http://`, the Host header) and never decrypts.
+   - The proxy refuses a server name that the instance did not declare. ECH's outer name is refused this way unless it was declared; a dummy ECH extension carries the real name and passes.
+   - The proxy resolves the name itself and dials that address, ignoring the address the instance connected to. It refuses an address inside the cluster's prefix, loopback or link-local unless declared, following Substrate's rule.
+   - UDP to a name-level destination's port is dropped, so QUIC is not used. Inference: clients that support HTTP/3 also speak HTTP/2 over TCP.
+   - Plan: "Connections must name `api.github.com` and go to an address this node resolved for it. A shared front end, such as a CDN, could serve another site over the same connection."
+3. **Origin.** `calls https://api.github.com verified`, or any declaration with a path or method, since neither is visible without decryption. The tenant's proxy terminates TLS with a certificate from a per-tenant authority that the tenant's instances trust, or accepts plain HTTP and originates TLS. It verifies the upstream certificate for the declared name, and answers 421 when the Host header names anything else, as sandbox-runtime does. This is the level at which credentials can be injected at the proxy ([agent-platforms.md](agent-platforms.md), section 5 item 5) and paths or methods restricted. Plan: "Every request is for `api.github.com`, checked against its certificate. The tenant's proxy sees the plaintext."
+4. **Tenant policy** can raise the default to Origin, or forbid Address rules to public addresses. `calls internet` and `outbound: open` are unchanged, and the plan still says what they open.
+
+**What to change.**
+
+- design.md, Networking (286): after "anything undeclared is blocked", add "Each external destination is enforced at one of three levels, shown in the plan: address, name (the default for HTTP and HTTPS) or origin."
+- design.md, Ports are typed by protocol (284): the tenant's proxy is also started when the tenant has outbound by name, and has a pass-through mode that never decrypts.
+- [ADR 0023](../adr/0023-networking.md), decision 8: add the same sentence as design.md 286.
+- ADR 0023, Consequences: "Blocking outbound by hostname needs name-aware filtering on the node, which allows the addresses a declared name resolves to" becomes "A destination declared by name is enforced by the node: its resolver answers each instance only for declared names, and the tenant's proxy reads the server name and dials an address it resolved itself. Addresses resolved for a name are allowed directly only for protocols that carry no name, and only for the instance that resolved them."
+- CONTEXT.md, External destination: add "Each is enforced at one level: address, name or origin." Add an entry **Outbound level** (address, name, origin). Avoid: FQDN policy, SNI filter, egress gateway, MITM.
+- design.md, Open questions (749): remove "Outbound HTTPS by name".
+
+**Cost.**
+
+- Every outbound connection to a named destination passes through a process on the node, and the tenant's proxy runs on almost every node, not only where the tenant serves HTTP.
+- The node's resolver is in the path of every instance's DNS and keeps per-instance answers; it must be as available as the network, a lesson from Cilium's restart gap.
+- QUIC to named destinations is blocked, and workloads lose ECH's privacy toward the networks the node's traffic crosses.
+- Name is not origin. The plan must say so in words, because people will read "`calls https://api.github.com`" as proof that only GitHub is reached.
+- Origin needs a per-tenant authority trusted inside every instance that uses it, breaks clients that pin certificates or present client certificates, and puts the tenant's plaintext in the tenant's proxy, which is already inside a sandbox belonging to that tenant.
+- A connection is checked when it opens. One that lasts beyond a DNS change keeps its address, as in Cilium.
+
+## What this means for the design and the ADRs
+
+This note edits none of these files. Line numbers are for `design.md` as of 2026-12-08.
+
+**design.md**
+
+- Autoscaling (389, 392, 393): wake triggers, the new default for scale to zero, and the new idle definition (section 1).
+- Networking and identity (282): a dependency resolves to its stable dependency address, translated per connection at the caller's interface (section 2).
+- Ports are typed by protocol (284): the tenant's proxy also starts for outbound by name, with a pass-through mode (section 4).
+- Outbound is declared (286): the three outbound levels (section 4).
+- IPv4-only applications (292): the IPv4 alias becomes the IPv4 form of the dependency address (section 2).
+- Nodes (323): the default for a job on a node that went away (section 3).
+- Scheduling (368): the missed-run choice, the overlap choice and the unknown state of a run (section 3).
+- When the control plane is unreachable (476, 492): what a cut-off node can wake, and jobs follow their cut-off behavior instead of being requeued at once (sections 1 and 3).
+- The cut-off behavior table: Replace after lease becomes the default for jobs, and Replace now for stateless services (section 3).
+- Open questions (744, 746, 749, 751): remove the four this note answers.
+
+**CONTEXT.md**
+
+- New entries: **Wake trigger**, **Hold**, **Missed-run choice**, **Overlap choice**, **Outbound level**.
+- External destination: "Each is enforced at one level: address, name or origin."
+- Cut-off behavior: one sentence on what each value means for a job.
+
+**ADRs**
+
+- [ADR 0023](../adr/0023-networking.md): a sentence under decision 1 on the dependency address; "load balancing per connection at the caller's interface" in decision 2; decision 7 and the IPv4 alias; the three outbound levels in decision 8; the Consequences sentence on hostname filtering rewritten; the rejected load-balancing options added to Considered Options.
+- [ADR 0013](../adr/0013-isolation-classes.md), Consequences: Sandbox instances use gVisor's own network stack, never host networking.
+- [ADR 0028](../adr/0028-evidence-outcomes-and-watches.md) needs no change. The unknown state of a run is an application of its rule that observations name their execution and expire to "unknown".
+- [agent-platforms.md](agent-platforms.md), section 5: item 6 (a way to say idle) is answered by the hold and "idle now"; item 10 (hostname enforcement) by the name level; item 5 (credentials at the egress proxy) becomes possible at the origin level.
+
+## Not verified
+
+**Scale to zero**
+
+- Which Knative release added `scale-to-zero-pod-retention-period`, and whether queue-proxy counts any activity other than requests. Only issue #848 implies it does not.
+- Whether Fly's `fly launch` defaults changed after 2023, and how long "every few minutes" is.
+- Neon's suspend decision itself, which is made in its closed-source control plane; `compute_ctl` only reports the last activity time.
+- Who fires a Lambda durable-function wait, and where a Cloudflare alarm is stored.
+- Whether Cloud Run worker pools autoscale. The deploy page says they do not, but release notes show CPU autoscaling in Preview since 2026-11-18.
+- Whether the KEDA HTTP add-on counts a long streaming response as in flight for its whole length.
+- That Agent Substrate has no idle timer. This rests on a search of its source; no document says so.
+- A proof of concept that freezes Knative pods was seen only in search results (search).
+
+**Load balancing**
+
+- No gVisor document says outright that cgroup `connect()` hooks do not see connections made inside a sandbox. The evidence is Cilium's docs and issues and gVisor's AF_PACKET design.
+- Kata support in Istio ambient is on the main branch only; which release ships it is unknown. No ambient document lists Kata or gVisor limits.
+- The TTL of Fly's `.internal` records, and whether Flycast carries raw TCP.
+- The ECS hosts-file mechanism comes from the agent's source code only; AWS's public docs do not describe it.
+- Whether Nomad's native service discovery filters by its native health checks.
+
+**Jobs**
+
+- Whether `kubectl` ever shows `Unknown` for a Pod today. The printer needs the `NodeLost` reason, which is set by a helper (`SetPodTerminationReason`) that the node lifecycle controller read here does not call; other callers were not searched.
+- What Temporal's `Skip` overlap policy does with the missed times of a long outage. The code walks every missed time, but no test of the net effect was found.
+- What Nomad does with a batch allocation that completed while its client was disconnected. The docs do not say.
+- Whether the Kubernetes CronJob controller comment ("it is theoretically possible to have concurrency with Forbid") still matches the code.
+
+**Outbound**
+
+- Whether Cilium `serverNames` dials the original address or the name, and whether it checks the upstream certificate. The code was not read.
+- Whether Vercel's and E2B's firewalls dial the client's address or resolve the server name.
+- How GitHub Copilot's firewall and managed Codex Cloud enforce names (SNI, proxy or interception). Their docs do not say.
+- Google's 2018 change against domain fronting is known only from Signal's account.
+- That Firefox fetches ECH configurations only over DNS over HTTPS (search).
+- Whether Cloudflare blocks fronting between accounts, or only when the SNI and Host header differ.
+- How Google Secure Web Proxy derives `host()` for HTTPS in next-hop mode without inspection.
+- How long AWS keeps a resolved address after the record's TTL; the docs say only "longer".
+- No Istio document or issue discusses SNI spoofing for egress.
+- Whether a ClientHello can be split across several packets often enough to matter for a node that reads it. The recommendation avoids the question by reading it in a proxy, not in eBPF.

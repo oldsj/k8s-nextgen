@@ -590,6 +590,11 @@ func evaluateKind(s *store.Store, p *Plan, tenant, actor string, c Change, i int
 		p.Rejections = append(p.Rejections, Rejection{"P0108", path + ".fields.class", "a kind's class cannot change"})
 		return nil
 	}
+	if kobj.Writer != actor && kobj.Writer != "system" {
+		p.Rejections = append(p.Rejections, Rejection{"P0401", path,
+			fmt.Sprintf("kind %s is written by %s, not %s", c.Name, kobj.Writer, actor)})
+		return nil
+	}
 	newRev := kobj.Revision + 1
 	kp.FromRevision, kp.ToRevision = kobj.Revision, newRev
 	kp.FieldChanges = fieldChanges(old, &nw)

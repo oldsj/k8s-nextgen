@@ -1,0 +1,28 @@
+
+== kill -9 during convergence (after running is reported, before the 3 s rule)
+committed changeset cs_2 at log index 4, actor owner, tenant root/demo
+killed at +1.2 s; outcome row state: progressing
+committed changeset cs_2 at log index 4 (replayed: the original result)
+ done: True [('hello', 'converged', 'running 3.5 s at generation 1')]
+changesets: 2 workloads: 1 outcomes: 1
+
+== client gives up mid-apply (curl -m 0.02), 40 times with new request IDs
+changesets committed: 40
+changesets with no outcome: 0
+server log "not applied" lines: 0
+-- retry each with the same ID: replayed or new?
+ replayed: 40  new: 0
+changesets with no outcome after retries: 0
+
+== same request ID, different content / different actor / same meaning spelled differently
+{"changeset_id":"cs_2","log_index":4,"revisions":[{"id":"obj_5075729cbfcd208a","name":"hello","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+{"error":"request ID r-1 was used for a different changeset"}
+ HTTP409
+{"changeset_id":"cs_3","log_index":7,"revisions":[],"replayed":false,"actor":"alice","tenant":"root/demo"}
+ HTTP200
+{"changeset_id":"cs_2","log_index":4,"revisions":[{"id":"obj_5075729cbfcd208a","name":"hello","op":"insert","revision":1}],"replayed":true,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+{"error":"request ID r-1 was used for a different changeset"}
+ HTTP409
+rows: changesets 3, hello workloads 1

@@ -1,0 +1,92 @@
+agent pid 1883, log /var/lib/tbv/agent.log in nextgen-node
+== 1. a crash unlike the example: prints two custom lines, sleeps 2 s, exits 7
+committed changeset cs_2 at log index 4, actor owner, tenant root/demo
+  oddcrash rev 1  progressing  placed on nextgen-node, generation 1   [+0.0s]
+  oddcrash rev 1  progressing  node reports pulling   [+0.3s]
+  oddcrash rev 1  progressing  node reports starting   [+0.5s]
+  oddcrash rev 1  progressing  node reports running   [+1.5s]
+  oddcrash rev 1  progressing  node reports exited   [+2.5s]
+  oddcrash rev 1  failed       R0102   [+3.0s]
+
+x oddcrash did not become ready (changeset cs_2)
+
+error[R0102]: the main process exits on start
+  instance obj_a216cc1857f5338a generation 1 on node nextgen-node exited with code 7 after 2.2 s
+  last output:
+      pid=1 host=oddcrash kernel=4.19.0-gvisor
+      zebra-42
+  the node does not restart it; a new placement generation would.
+  more: tb explain workload oddcrash
+== 2. hello, then restart the agent while it runs
+  hello rev 1  converged    running 3.5 s at generation 1 (session a58a6dd4, seq 9)   [+5.0s]
+tb-obj_6a88bb0a7854aab1-g1
+agent killed
+tb-obj_6a88bb0a7854aab1-g1
+agent pid 2045, log /var/lib/tbv/agent.log in nextgen-node
+-- after agent restart: containers
+ID                           PID         STATUS      BUNDLE                                            CREATED                               OWNER
+tb-obj_6a88bb0a7854aab1-g1   1980        running     /var/lib/tbv/bundles/tb-obj_6a88bb0a7854aab1-g1   2026-12-08T00:32:48.991774325-05:00   root
+  decision   instance obj_6a88bb0a7854aab1 desired running
+  observed   running, 3 s old, tb-obj_6a88bb0a7854aab1-g1, session dd4211f6 seq 1, counts toward health
+  output     hello from Linux 4.19.0-gvisor
+  outcome    cs_3 converged
+registrations: 2
+== 3. a container that exits while the agent is down
+committed changeset cs_4 at log index 12, actor owner, tenant root/demo
+agent killed
+tb-obj_6a88bb0a7854aab1-g1
+tb-obj_bf3695c5df2e008b-g1
+agent down; waiting 5 s
+agent pid 2152, log /var/lib/tbv/agent.log in nextgen-node
+  converged None None
+== 4. update hello to revision 2 (new generation)
+  hello rev 2  converged    running 3.4 s at generation 2 (session 264c4b78, seq 6)   [+5.0s]
+ID                           PID         STATUS      BUNDLE                                            CREATED                              OWNER
+tb-obj_6a88bb0a7854aab1-g2   2215        running     /var/lib/tbv/bundles/tb-obj_6a88bb0a7854aab1-g2   2026-12-08T00:33:10.02149566-05:00   root
+  decision   placement gen 2 (rev 2) on nextgen-node by scheduler (facts: workload revision 2 replaces 1, session 264c4b78)
+  decision   instance obj_6a88bb0a7854aab1 desired running
+  observed   stopped, 5 s old, tb-obj_6a88bb0a7854aab1-g1, session 264c4b78 seq 3, does not count: old_generation
+  observed   running, 3 s old, tb-obj_6a88bb0a7854aab1-g2, session 264c4b78 seq 6, counts toward health
+  output     hello again from Linux 4.19.0-gvisor, revision 2
+  outcome    cs_3 converged
+  outcome    cs_5 converged
+== 5. delete hello and put it again under the same name
+committed changeset cs_6 at log index 20, actor owner, tenant root/demo
+  hello rev 3  progressing  waiting for the scheduler   [+0.0s]
+  hello rev 3  converged    instance stopped on nextgen-node at generation 2, instance retired (session 264c4b78, seq 7)   [+1.3s]
+  hello rev 1  converged    running 3.1 s at generation 1 (session 264c4b78, seq 11)   [+4.5s]
+workload hello  obj_b735b71166ea03d0  tenant root/demo
+  declared   rev 1 by owner in cs_7: image docker.io/library/busybox:1.37, port 8080, calls [], lifecycle service
+  decision   placement gen 1 (rev 1) on nextgen-node by scheduler (facts: only registered node, session 264c4b78)
+  decision   instance obj_21a62532e5b1aa9c desired running
+  observed   running, 3 s old, tb-obj_21a62532e5b1aa9c-g1, session 264c4b78 seq 11, counts toward health
+  output     hello from Linux 4.19.0-gvisor
+explain workload hello
+  log 8   workload insert    obj_f5a91233a21259cd rev 1 by owner: image docker.io/library/busybox:1.37   [cause: apply]
+  log 9   outcome insert     obj_09208db5c457065f rev 1 by outcome: cs_3 progressing   [cause: open outcome for cs_3]
+  log 10  instance insert    obj_6a88bb0a7854aab1 rev 1 by scheduler: gen 1 desired running   [cause: place hello rev 1 (cs_3)]
+  log 10  placement insert   obj_e553ea34a62e7e28 rev 1 by scheduler: gen 1 rev 1 on nextgen-node (only registered node, session a58a6dd4)   [cause: place hello rev 1 (cs_3)]
+  log 11  outcome update     obj_09208db5c457065f rev 2 by outcome: cs_3 converged (evidence: running gen 1 session a58a6dd4 seq 9)   [cause: cs_3 hello: converged]
+  log 16  workload update    obj_f5a91233a21259cd rev 2 by owner: image docker.io/library/busybox:1.37   [cause: apply]
+  log 17  outcome insert     obj_20386b8fa062af5b rev 1 by outcome: cs_5 progressing   [cause: open outcome for cs_5]
+  log 18  instance update    obj_6a88bb0a7854aab1 rev 2 by scheduler: gen 2 desired running   [cause: place hello rev 2 (cs_5)]
+  log 18  placement update   obj_e553ea34a62e7e28 rev 2 by scheduler: gen 2 rev 2 on nextgen-node (workload revision 2 replaces 1, session 264c4b78)   [cause: place hello rev 2 (cs_5)]
+  log 19  outcome update     obj_20386b8fa062af5b rev 2 by outcome: cs_5 converged (evidence: running gen 2 session 264c4b78 seq 6)   [cause: cs_5 hello: converged]
+  log 20  workload retire    obj_f5a91233a21259cd rev 3 by owner: image docker.io/library/busybox:1.37   [cause: apply]
+  log 21  outcome insert     obj_6dcfe79f65e5a1ca rev 1 by outcome: cs_6 progressing   [cause: open outcome for cs_6]
+  log 22  instance update    obj_6a88bb0a7854aab1 rev 3 by scheduler: gen 2 desired stopped   [cause: workload hello retired in cs_6]
+  log 23  instance retire    obj_6a88bb0a7854aab1 rev 4 by scheduler: gen 2 desired stopped   [cause: instance of retired hello observed stopped at generation 2]
+  log 23  placement retire   obj_e553ea34a62e7e28 rev 3 by scheduler: gen 2 rev 2 on nextgen-node (workload revision 2 replaces 1, session 264c4b78)   [cause: instance of retired hello observed stopped at generation 2]
+  log 24  outcome update     obj_6dcfe79f65e5a1ca rev 2 by outcome: cs_6 converged (evidence: stopped gen 2 session 264c4b78 seq 7)   [cause: cs_6 hello: converged]
+  log 25  workload insert    obj_b735b71166ea03d0 rev 1 by owner: image docker.io/library/busybox:1.37   [cause: apply]
+  log 26  outcome insert     obj_6c6accc5f180800d rev 1 by outcome: cs_7 progressing   [cause: open outcome for cs_7]
+  log 27  instance insert    obj_21a62532e5b1aa9c rev 1 by scheduler: gen 1 desired running   [cause: place hello rev 1 (cs_7)]
+  log 27  placement insert   obj_54c4efed0817201b rev 1 by scheduler: gen 1 rev 1 on nextgen-node (only registered node, session 264c4b78)   [cause: place hello rev 1 (cs_7)]
+  log 28  outcome update     obj_6c6accc5f180800d rev 2 by outcome: cs_7 converged (evidence: running gen 1 session 264c4b78 seq 11)   [cause: cs_7 hello: converged]
+ID                           PID         STATUS      BUNDLE                                            CREATED                              OWNER
+tb-obj_21a62532e5b1aa9c-g1   2281        running     /var/lib/tbv/bundles/tb-obj_21a62532e5b1aa9c-g1   2026-12-08T00:33:16.44361858-05:00   root
+== 6. kill -9 the server while hello2 is converging, restart
+committed changeset cs_8 at log index 29, actor owner, tenant root/demo
+committed changeset cs_8 at log index 29 (replayed: the original result)
+  [('hello2', 'converged', 'running 3.1 s at generation 1')]
+containers: 2

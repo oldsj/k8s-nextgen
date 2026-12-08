@@ -62,6 +62,46 @@ Every run used `-workers 2`. "U1" below is `KnownShape` plus `NoDivergence` (a m
 
 ## The rejected designs
 
+**(a) Each binary migrates the seed on start** (`migrate`, 4 states deep). The ADR's reason holds, and the model needs no second member to show it:
+
+1. All three members run release 0. m1 is the leader.
+2. m1 restarts on release 1. On start it appends `expand(1)`: the layout gains f1.
+3. m1 applies it. Its tables now have f1.
+4. m1's health check fails and it rolls back automatically to release 0, which starts on a layout holding f1, a field it does not know. U1 is violated. Had the change been a contraction, the other members on release 0 would also have lost f0 at step 3.
+
+**(b) Behavior gated on the binary** (`bingate`, 8 states deep, no rollback needed):
+
+1. All members on release 0. m1 leads.
+2. m1 restarts on release 1 (the rollout's first member).
+3. m1 decides with release 1's behavior: `decide(1)`.
+4. to 6. Every member applies it.
+7. Leadership moves to m2, still on release 0.
+8. m2 decides with release 0's behavior: `decide(0)`. The controllers' behavior has flipped back. U3 is violated.
+
+With the gate on the cluster version as written (`clustergate`), U3 holds.
+
+## The rollback-before-finalize problem (G2)
+
+The ADR says rollback is automatic "until finalize", and that expansions are written "once every control-plane member runs N+1 and before finalize". Together these put a release-0 binary on an expanded layout. `asis1`, 12 states deep:
+
+1. All members on release 0; m2 leads.
+2. to 7. Each member restarts on release 1 and reports it.
+8. The leader sees every member on release 1 and appends `expand(1)`.
+9. to 11. Every member applies it: their tables have f1.
+12. m1's health check fails and it rolls back to release 0. Its start check compares the cluster version it recorded (0) with its binary (0) and passes. Release 0 now runs on tables with f1, a field it cannot decode. U1 is violated.
+
+Three fixes were tested, each with and without the clause "an N leader preserves fields it does not understand" (`PRESERVE`), and each with lagging members.
+
+| Fix | Holds? | Rollbacks that become impossible | What an operator sees | Is `PRESERVE` needed? |
+|---|---|---|---|---|
+| A. `refuse`: an N binary refuses to start once its log holds expand(N+1), and halts at that entry if it reaches it later | yes (`refuse1`, `refuse1lag`) | every rollback after the expand entry. The point of no return for binaries moves from finalize to expand. | A member whose new image fails after the expand entry comes back on its fallback and stops: "refuses to start: the store holds release N+1's expansion; boot release N+1". If all three fail health checks (a bad N+1), the whole control plane is down until an operator boots a fixed N+1 (`refuse1storm`: 14 steps, all three members halted). Finalize is then a step with no rollback meaning of its own. | no (`refuse1np` holds) |
+| B. `generic`: expansions are limited to forms an N binary applies without understanding them (a new table, a new nullable column), and N keeps them as opaque columns | yes (`generic1`, `generic1lag`) | none; rollback works until finalize, as the ADR wants | Nothing during the upgrade. The price is in what a release may change: renames, type changes, new constraints and backfilled columns cannot be expansions. | **yes**: without it an N leader drops f1 (`generic1np`, planted bug caught: U2 violated in 17 steps; `generic1lagnp` in 13) |
+| C. `atfinal`: there is no separate expand entry; the finalize entry itself applies the expansion | yes (`onefinal1lag`), but only as one entry: written as two adjacent entries, expand then finalize, it fails (`atfinal1lag`: a lagging member applies the expansion, not yet the finalize, rolls back and starts on f1) | none before finalize; all after, exactly as the ADR says | Nothing new. Rollback works until finalize and is refused after it. The N+1 binary must run on N's layout until finalize, which the ADR already requires ("must work at both the previous and the current cluster version until finalize"). | no (`onefinal1lagnp` holds) |
+
+Fix C's further costs, reasoned rather than modelled: N+1 cannot dual-write its new fields before finalize, so any backfill of a new field happens at or after the finalize entry, in the one transaction or in chunks after it (the B3 question of [ADR 0002](../adr/0002-one-revision-per-kind.md) moves there). An expansion that fails to apply is found only at finalize, after which there is no binary rollback; it can be rehearsed in a nested cluster first, as the ADR already proposes. Fix B has a cost the model does not show: when an N leader rewrites f0 and keeps f1 opaque, f1 may now be stale against f0, so N+1 must recompute derived fields at finalize anyway.
+
+**Recommendation: fix C.** It keeps the ADR's promise (automatic rollback until finalize), drops the need for `PRESERVE`, and puts the only layout change before contraction at the single point of no return. The expansion and the finalize must be one log entry.
+
 ## Findings
 
 | Gap | What the ADR says | What the model forced | Smallest fix | Variant and trace |

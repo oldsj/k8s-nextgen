@@ -1,0 +1,68 @@
+
+=================== crash point: before-commit
+-- apply (server will SIGKILL itself at before-commit):
+ HTTP000
+-- after crash: applied_index 3, raft entries 3, changesets 1
+00:25:54.124976 store: restart with 3 log entries, commit 3, applied 3
+-- retry same request ID:
+{"changeset_id":"cs_2","log_index":5,"revisions":[{"id":"obj_18c43556fe50d5aa","name":"hello","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+-- changesets with request cp-1: 1; workload rows named hello: 1
+-- outcome of cs_2 after up to 15 s:
+ done: True [('hello', 'converged', 'running 3.1 s at generation 1')]
+-- outcome rows for cs_2: 1
+-- placement/instance rows:  instance:running 
+-- view:
+workload hello  obj_18c43556fe50d5aa  tenant root/demo
+  declared   rev 1 by owner in cs_2: image docker.io/library/busybox:1.37, port 8080, calls [], lifecycle service
+  decision   placement gen 1 (rev 1) on fake-node by scheduler (facts: only registered node, session 9f957504)
+  decision   instance obj_5d1da398a78a8051 desired running
+  observed   running, 3 s old, tb-obj_5d1da398a78a8051-g1, session 9f957504 seq 2, counts toward health
+  output     hello from fake-node
+  output     listening on 8080
+  outcome    cs_2 converged
+
+=================== crash point: after-commit
+-- apply (server will SIGKILL itself at after-commit):
+ HTTP000
+-- after crash: applied_index 4, raft entries 4, changesets 2
+00:25:59.614322 store: restart with 4 log entries, commit 4, applied 4
+-- retry same request ID:
+{"changeset_id":"cs_2","log_index":4,"revisions":[{"id":"obj_36081e0c4de2be57","name":"hello","op":"insert","revision":1}],"replayed":true,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+-- changesets with request cp-1: 1; workload rows named hello: 1
+-- outcome of cs_2 after up to 15 s:
+ done: False []
+-- outcome rows for cs_2: 0
+-- placement/instance rows:  instance:running 
+-- view:
+workload hello  obj_36081e0c4de2be57  tenant root/demo
+  declared   rev 1 by owner in cs_2: image docker.io/library/busybox:1.37, port 8080, calls [], lifecycle service
+  decision   placement gen 1 (rev 1) on fake-node by scheduler (facts: only registered node, session 5e8cb7ed)
+  decision   instance obj_dbc5578658ba217d desired running
+  observed   running, 4 s old, tb-obj_dbc5578658ba217d-g1, session 5e8cb7ed seq 4, counts toward health
+  output     hello from fake-node
+  output     listening on 8080
+
+=================== crash point: before-reply
+-- apply (server will SIGKILL itself at before-reply):
+ HTTP000
+-- after crash: applied_index 5, raft entries 5, changesets 2
+00:26:15.739029 store: restart with 5 log entries, commit 5, applied 5
+-- retry same request ID:
+{"changeset_id":"cs_2","log_index":4,"revisions":[{"id":"obj_de5c4f9a3aae620e","name":"hello","op":"insert","revision":1}],"replayed":true,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+-- changesets with request cp-1: 1; workload rows named hello: 1
+-- outcome of cs_2 after up to 15 s:
+ done: True [('hello', 'converged', 'running 3.1 s at generation 1')]
+-- outcome rows for cs_2: 1
+-- placement/instance rows:  instance:running 
+-- view:
+workload hello  obj_de5c4f9a3aae620e  tenant root/demo
+  declared   rev 1 by owner in cs_2: image docker.io/library/busybox:1.37, port 8080, calls [], lifecycle service
+  decision   placement gen 1 (rev 1) on fake-node by scheduler (facts: only registered node, session e2321bb6)
+  decision   instance obj_5f743a1a8bb07b84 desired running
+  observed   running, 3 s old, tb-obj_5f743a1a8bb07b84-g1, session e2321bb6 seq 2, counts toward health
+  output     hello from fake-node
+  output     listening on 8080
+  outcome    cs_2 converged

@@ -90,6 +90,9 @@ The plan's proposed mapping, with what the runs showed.
 | N-d-1 | N | C cut from P, then P \| R; heal P↔R after 30 s, C 8 s later | 83 / 2 (before the rules landed) then 0 for 31.6 s | n/a | 0 | no | no | 0 | yes | yes |
 | N-c-1 | N | P \| R with degraded allowed; 20 s later C cut from P; C and then `drbdadm primary` try R | 88 / 927 (degraded) | 0 (C refused; DRBD refused) | 0 | no | no | 0 | yes | yes |
 | N-a-1 | N | P \| R+C, C replaces with R; on heal C demotes P | 80 / 4 (before the rules landed; all on R) | 913 | 0 | no | no (DRBD refused to connect two primaries until C acted) | 0 | yes, after C's demote | yes, with C's step |
+| W-a-2..5 | W | as W-a-1 (timing repeats) | 80–87 / 3–5 each (all before the rules landed; all on R) | 708–738 | 0 | no | no | 0 | yes | yes, 4 of 4 |
+| W-b-2, W-b-3 | W | as W-b-1 | 77–79 / 740, 747 | 0 (refused: No quorum) | 0 | no | no | 0 | yes | yes, 2 of 2 |
+| W-c-2, W-c-3 | W | as W-c-1 | 77–78 / 897, 909 (400 and 413 with P alone) | 0 (refused: No quorum) | 0 | no | no | 0 | yes | yes, 2 of 2 |
 | W-c-1 | W | R alone; 20 s later P alone and R+W rejoin; `primary` on R | 89 / 1019 (all degraded) | 0 (promotion refused) | 0 | no | no | 0 | yes | yes |
 | W-c2-1 | W | as W-c, and R restarts its resource (`down`, `up`) before the attempt | 84 / 1082 | 0 (refused) | 0 | no | no | 0 | yes | yes |
 | W-c3-1 | W | as W-c, and both R and W restart their resource | 83 / 1056 | 0 (refused) | 0 | no | no | 0 | yes | yes |

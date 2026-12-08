@@ -45,6 +45,16 @@ Left out: several tenants and inherited quota, changesets with several operation
 
 ## What could not be verified
 
+- Changesets with several operations, and ADR 0008's exception for a changeset that changes or removes every referrer of what it deletes. Every request here is one operation.
+- Several tenants, quota inherited down the tenant tree, and delegation.
+- The fair queue per tenant and admission throughput (benchmark B1). The model says nothing about rate.
+- Raft itself: terms, votes, which entries a new leader holds. The model takes "a new leader holds a prefix of the uncommitted entries" as given.
+- Time. A request-ID window is a count of expiries here, not a duration, and an approval has no age.
+- Stale reads: plans are computed against the leader's current view, never a follower snapshot.
+- An unresolved reference resolving later when its target appears (ADR 0008's "dependents wait"). References resolve only when their object is created.
+- A retry with the same ID and different content (`conflict`) is not modelled.
+- Bounds are small (2 clients, quota 1, 2 pending, 1 or 2 leader changes). A pass means no counterexample within them.
+
 ## What this means for the ADRs
 
 ## How to rerun

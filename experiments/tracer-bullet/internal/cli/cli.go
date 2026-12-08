@@ -521,7 +521,11 @@ func Explain(args []string) error {
 	}
 	fmt.Printf("explain workload %s\n", pos[1])
 	for _, s := range e.Chain {
-		fmt.Printf("  log %-3d %-18s %s rev %d by %s: %s   [cause: %s]\n", s.LogIndex, s.Step, s.ObjectID, s.Revision, s.Writer, s.Summary, s.Cause)
+		by := s.Writer
+		if s.Actor != "" && s.Actor != s.Writer {
+			by += " (actor " + s.Actor + ")"
+		}
+		fmt.Printf("  log %-3d %-18s %s rev %d by %s: %s   [cause: %s]\n", s.LogIndex, s.Step, s.ObjectID, s.Revision, by, s.Summary, s.Cause)
 	}
 	if e.Diagnosis != nil {
 		fmt.Printf("  deepest cause: error[%s]: %s\n", e.Diagnosis.Code, e.Diagnosis.Title)

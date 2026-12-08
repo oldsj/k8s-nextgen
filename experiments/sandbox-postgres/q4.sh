@@ -13,3 +13,5 @@ done
 # a pre-created sandbox waiting for the image (the warm-pool idea), proxy only
 PRECREATE=1 ./wake.sh proxy a sb1 10.77.1.2 5 | sed "s/^/warm precreated /"
 PRECREATE=1 ./wake.sh proxy i sb5 10.77.5.2 5 | sed "s/^/idle precreated /"
+# what the client sees when the restore is slow (DELAY adds seconds before the restore), idle image
+for d in 0 1.5; do for m in proxy nfq drop; do DELAY=$d ./wake.sh $m i sb5 10.77.5.2 3 | sed "s/^/idle delay=$d /"; done; done

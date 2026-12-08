@@ -1,0 +1,10 @@
+-- alice changes owner's workload:
+{"changeset_id":"cs_3","log_index":6,"revisions":[{"id":"obj_dd77d3c75be6424a","name":"hello","op":"update","revision":2}],"replayed":false,"actor":"alice","tenant":"root/demo"}
+ HTTP200
+   writer now: alice|2
+-- alice deletes it:
+{"changeset_id":"cs_4","log_index":8,"revisions":[{"id":"obj_dd77d3c75be6424a","name":"hello","op":"retire","revision":3}],"replayed":false,"actor":"alice","tenant":"root/demo"}
+ HTTP200
+cs_2|superseded|cs_4
+cs_3|superseded|cs_4
+cs_4|converged|

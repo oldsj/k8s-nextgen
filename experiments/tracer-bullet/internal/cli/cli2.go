@@ -45,6 +45,7 @@ func Query(args []string) error {
 	at := fs.String("at", "", "time to read as of (RFC 3339)")
 	from := fs.Uint64("from", 0, "start of a span (with --as-of or now as its end): adds <kind>_history tables")
 	schema := fs.Bool("schema", false, "print every table's columns")
+	tsv := fs.Bool("tsv", false, "print only the rows, tab-separated")
 	pos := parseAnywhere(fs, args)
 	if len(pos) != 1 {
 		return fmt.Errorf(`usage: tb query [--as-of N | --at TIME] [--from N] "SELECT ..."`)
@@ -73,6 +74,16 @@ func Query(args []string) error {
 	}
 	if res.Error != "" {
 		return fmt.Errorf("%s", res.Error)
+	}
+	if *tsv {
+		for _, r := range res.Rows {
+			var cs []string
+			for _, v := range r {
+				cs = append(cs, cell(v))
+			}
+			fmt.Println(strings.Join(cs, "\t"))
+		}
+		return nil
 	}
 	when := "now"
 	if res.AsOf < res.ReadIndex {

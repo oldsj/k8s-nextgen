@@ -26,3 +26,22 @@ Date: 2026-12-08, overnight. This spike tested ADR 0013 (MicroVM is the default 
 **Gate result.** Both hypervisors booted the same kernel and image in `hA`; Postgres answered `select version()` from the pod's namespace and the agent answered `uname -r` (`6.18.62+`).
 
 **Measurement notes.** `pg_isready` and `psql` use libpq's `connect_timeout`, which cannot go below 2 s, so a poll against a guest that is not up yet can stall for 2 s. All waits here wrap each probe in `timeout 0.2` and poll every 10 ms. Timed runs held the shared benchmark lock.
+
+## Results
+
+Results are added below as each measurement ends. Scripts are in `experiments/microvm-spike/`.
+
+### Q4. Vertical resize (hot-plug) with Postgres running
+
+Script `q4hotplug.sh`, untimed: "seconds to visible" is a wall-clock poll through the guest agent every 50 ms, so it includes up to about 80 ms of polling overhead. A read-only pgbench (`-S -c 8 -j 4`) ran from outside the guest across every step.
+
+CH launched with `--cpus boot=2,max=4 --memory size=1G,hotplug_method=virtio-mem,hotplug_size=2G`; FC with `"memory-hotplug": {"total_size_mib": 2048}` in the config file.
+
+| Hypervisor | CPU add (2 to 4) | CPU remove (4 to 2) | Memory add (+2 GiB) | Memory remove (-2 GiB) | Postgres and the client |
+|---|---|---|---|---|---|
+| CH v55 | `ch-remote resize --cpus 4`: CPUs 2 and 3 present in the guest within 0.09 s but **stay offline**; online by hand (`echo 1 > .../cpuN/online`) took 0.08 s. Then `nproc` = 4 | `resize --cpus 2`: guest offlines them by itself, 0.08 s | `resize --memory 3G` (virtio-mem): MemTotal 984 to 3,032 MiB in 0.08 s, usable at once (a 2.2 GiB `memload` fill fit) | `resize --memory 1G`: MemTotal back to 1,040 MiB in 1.15 s (56 MiB above the boot size) | No client errors. `shared_buffers` stays 512 MB (needs a restart); the page cache and new backends use the added memory |
+| FC v1.18 | Not possible: `PUT` and `PATCH /machine-config` after boot return "The requested operation is not supported after starting the microVM." | Not possible | `PATCH /hotplug/memory {"requested_size_mib":2048}`: plugged 2,048 MiB in 0.47 s; MemTotal 3,032 MiB | `requested_size_mib: 0`: after 51 s still 8 MiB plugged (MemTotal 992 MiB); unplug is cooperative and the guest could not free the last blocks | No client errors |
+
+So both can add memory to a running Postgres in well under a second; only CH can change vCPUs, and its added vCPUs need onlining inside the guest (a udev rule or the guest agent would do it). Removing memory is best-effort in both and slow in FC. None of this grows `shared_buffers`, which only a restart changes: a vertical resize of a database is "more page cache and more CPUs now, bigger `shared_buffers` at the next restart".
+
+An incidental observation, not a measurement (no lock): during the add step the read-only pgbench reached about 6,100 TPS against CH and about 230 TPS against FC. Q3 looks into this.

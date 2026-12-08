@@ -1,0 +1,56 @@
+
+== a second node registers with the same node name
+committed changeset cs_2 at log index 4, actor owner, tenant root/demo
+  hello rev 1  progressing  placed on fake-node, generation 1   [+0.0s]
+  hello rev 1  progressing  node reports pulling   [+0.3s]
+  hello rev 1  progressing  node reports running   [+0.5s]
+  hello rev 1  converged    running 3.1 s at generation 1 (session 9b70c1a2, seq 2)   [+3.5s]
+first fake node alive? yes   second alive? yes
+00:31:20.638789 fakenode: assigned tb-obj_5f85d5778c123c06-g1 (hello rev 1, docker.io/library/busybox:1.37) behavior ok
+00:31:24.199929 fakenode: assigned tb-obj_5f85d5778c123c06-g1 (hello rev 1, docker.io/library/busybox:1.37) behavior ok
+00:31:26.117789 fakenode: server marks stale: [map[instance_id:obj_5f85d5778c123c06 placement_generation:1 reason:old_session]]
+  decision   placement gen 1 (rev 1) on fake-node by scheduler (facts: only registered node, session 9b70c1a2)
+  decision   instance obj_5f85d5778c123c06 desired running
+  observed   running, 4 s old, tb-obj_5f85d5778c123c06-g1, session c94f9024 seq 2, counts toward health
+  output     hello from fake-node
+-- now the first node's session reconnects after a server restart (both re-register):
+registrations in server log: 4
+
+== an old node's late report after delete and recreate under the same name (raw HTTP node)
+committed changeset cs_2 at log index 4, actor owner, tenant root/demo
+old instance obj_a153e62698e1a77b
+{"ack_seq":1,"stale":[]}
+
+committed changeset cs_3 at log index 7, actor owner, tenant root/demo
+{"ack_seq":2,"stale":[]}
+
+committed changeset cs_4 at log index 13, actor owner, tenant root/demo
+new instance obj_a96c2b983f029688
+-- node restarts as session S2, reports the new instance running
+{"ack_seq":1,"stale":[]}
+
+-- late report from old session S1 (seq 3): old instance running again, and new instance exited
+{"ack_seq":3,"stale":[{"instance_id":"obj_a153e62698e1a77b","placement_generation":1,"reason":"old_session"},{"instance_id":"obj_a96c2b983f029688","placement_generation":1,"reason":"old_session"}]}
+
+workload slow  obj_082759578af5b0de  tenant root/demo
+  declared   rev 1 by owner in cs_4: image docker.io/library/busybox:1.37, port 0, calls [], lifecycle service
+  decision   placement gen 1 (rev 1) on n1 by scheduler (facts: only registered node, session S1)
+  decision   instance obj_a96c2b983f029688 desired running
+  observed   running, 4 s old, , session S2 seq 1, counts toward health
+  output     new one
+  outcome    cs_4 converged
+ done: True [('slow', 'converged', 'running 3.2 s at generation 1')]
+-- the old session S1 re-registers (as an agent does after unknown_node) and reports the new instance exited
+{"ack_seq":4,"stale":[]}
+
+  decision   instance obj_a96c2b983f029688 desired running
+  observed   exited, 1 s old, , session S1 seq 4, counts toward health
+  output     FROM THE OLD SESSION AGAIN
+  outcome    cs_4 converged
+-- a report about an instance on another node? register n2 and have it report obj_a96c2b983f029688:
+{"ack_seq":1,"stale":[]}
+
+  decision   instance obj_a96c2b983f029688 desired running
+  observed   running, 0 s old, , session Z seq 1, counts toward health
+  output     I am n2
+  outcome    cs_4 converged

@@ -14,6 +14,8 @@ finish() {
   for f in "$RUN_DIR"/ack-*.log; do echo "$(basename $f): $(grep -c ^ACK $f) ACK, $(grep -c ^ERR $f) ERR, last: $(tail -1 $f)"; done | tee "$RUN_DIR/acks.txt"
   ctl show > "$RUN_DIR/ctl-state.json" 2>/dev/null; true
 }
+readprobe() { vm 1 "rm -f /var/tmp/readprobe.log; nohup setsid sh -c 'echo RS \$(date +%s.%N); dd if=$DEV of=/dev/null bs=4096 count=1 skip=5 iflag=direct 2>&1; echo RE rc=\$? \$(date +%s.%N)' > /var/tmp/readprobe.log 2>&1 < /dev/null & true"; log "READPROBE on 1 started"; }
+readprobe_get() { vm 1 "cat /var/tmp/readprobe.log" > "$RUN_DIR/readprobe.txt" 2>&1; }
 S=$1; RES=rw; case $S in N-*) RES=rn;; esac
 run_begin $S $RES
 snap before
@@ -22,7 +24,8 @@ case $S in
 W-a|W-a-ioerr)   # P cut from R, W and C. C replaces with R.
   at 5; cut_now "1-2 1-3 c1"; ( $NET cut 1 2 & $NET cut 1 3 & $NET cutc 1 & wait ); log "CUT applied"
   at 15; snap partitioned; replace rw 2; writer_start 2 30000
-  at 45; snap before-heal; $NET heal; log HEAL; finish 15 ;;
+  at 20; readprobe
+  at 45; readprobe_get; snap before-heal; $NET heal; log HEAL; sleep 3; vm 1 "cat /var/tmp/readprobe.log" > "$RUN_DIR/readprobe-after-heal.txt"; finish 12 ;;
 W-e)   # only P<->R cut (both still see W), C cut from P; C tries to replace with R while P lives.
   at 5; cut_now "1-2 c1"; ( $NET cut 1 2 & $NET cutc 1 & wait ); log "CUT applied"
   at 15; snap partitioned; replace rw 2; writer_start 2 30000
@@ -68,7 +71,8 @@ N-c|N-c2)   # P allowed degraded; R lost; P runs on; then P lost; R comes back; 
 N-a)   # P cut from R and C. C replaces with R.
   at 5; cut_now "1-2 c1"; ( $NET cut 1 2 & $NET cutc 1 & wait ); log "CUT applied"
   at 15; snap partitioned; replace rn 2; writer_start 2 30000
-  at 45; snap before-heal; $NET heal; log HEAL; sleep 20; snap heal-20s
+  at 20; readprobe
+  at 45; readprobe_get; snap before-heal; $NET heal; log HEAL; sleep 20; snap heal-20s
   log "C: demote-stale 1"; vm 1 "drbdadm secondary rn 2>&1; echo rc=\$?" > "$RUN_DIR/demote-stale-1.txt" 2>&1; log "DEMOTE end: $(tr '\n' ' ' < "$RUN_DIR/demote-stale-1.txt")"; finish 5 ;;
 smoke)
   at 20; finish 1 ;;

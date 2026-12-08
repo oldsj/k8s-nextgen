@@ -10,7 +10,8 @@
 //	                   log_index, kind_rev, [belongs_to], then the kind's fields
 //	<kind>_history     with --from: every revision written in the span, columns
 //	                   from every kind revision in the span (a column the row's
-//	                   kind revision lacks is absent, not filled in)
+//	                   kind revision lacks is absent, not filled in); also op, actor,
+//	                   cause, at, input_kind_rev (the shape the source wrote in)
 //	reference          from_id, from_kind, from_tenant, from_name, path, to_kind,
 //	                   to_name, to_id (NULL while unresolved)
 //	changeset          id, tenant, actor, request_id, log_index, at
@@ -201,7 +202,7 @@ func Run(ctx context.Context, s *store.Store, tenant string, req Request, obs fu
 			cols, types = append(cols, "belongs_to"), append(types, "TEXT")
 		}
 		for _, f := range kr.ks.Fields {
-			cols, types = append(cols, f.Name), append(types, sqlType(f.Type))
+			cols, types = append(cols, colName(n, f.Name)), append(types, sqlType(f.Type))
 		}
 		if err := createTable(ctx, conn, n, cols, types); err != nil {
 			return nil, err
@@ -279,10 +280,10 @@ func Run(ctx context.Context, s *store.Store, tenant string, req Request, obs fu
 				}
 			}
 			hn := n + "_history"
-			hcols := []string{"id", "tenant", "name", "rev", "op", "writer", "actor", "cause", "changeset", "log_index", "at", "kind_rev"}
-			htypes := []string{"TEXT", "TEXT", "TEXT", "INTEGER", "TEXT", "TEXT", "TEXT", "TEXT", "TEXT", "INTEGER", "TEXT", "INTEGER"}
+			hcols := []string{"id", "tenant", "name", "rev", "op", "writer", "actor", "cause", "changeset", "log_index", "at", "kind_rev", "input_kind_rev"}
+			htypes := []string{"TEXT", "TEXT", "TEXT", "INTEGER", "TEXT", "TEXT", "TEXT", "TEXT", "TEXT", "INTEGER", "TEXT", "INTEGER", "INTEGER"}
 			for _, u := range union {
-				hcols, htypes = append(hcols, u), append(htypes, sqlType(ftype[u]))
+				hcols, htypes = append(hcols, colName(n, u)), append(htypes, sqlType(ftype[u]))
 			}
 			if err := createTable(ctx, conn, hn, hcols, htypes); err != nil {
 				return nil, err
@@ -293,10 +294,10 @@ func Run(ctx context.Context, s *store.Store, tenant string, req Request, obs fu
 				var lack []string
 				for _, k := range revs {
 					if !have[k.rev][u] {
-						if absentCols[hn][u] == nil {
-							absentCols[hn][u] = map[int]bool{}
+						if absentCols[hn][colName(n, u)] == nil {
+							absentCols[hn][colName(n, u)] = map[int]bool{}
 						}
-						absentCols[hn][u][k.rev] = true
+						absentCols[hn][colName(n, u)][k.rev] = true
 						lack = append(lack, fmt.Sprint(k.rev))
 					}
 				}
@@ -308,7 +309,7 @@ func Run(ctx context.Context, s *store.Store, tenant string, req Request, obs fu
 			for _, k := range revs {
 				rv = append(rv, fmt.Sprintf("%d (from log %d)", k.rev, k.logIndex))
 			}
-			hr, err := tx.Query(`SELECT id, tenant, name, revision, op, writer, coalesce(actor,''), coalesce(cause,''), coalesce(changeset,''), log_index, coalesce(at,''), kind_rev, fields
+			hr, err := tx.Query(`SELECT id, tenant, name, revision, op, writer, coalesce(actor,''), coalesce(cause,''), coalesce(changeset,''), log_index, coalesce(at,''), kind_rev, input_kind_rev, fields
 				FROM history WHERE kind=? AND log_index>=? AND log_index<=? ORDER BY log_index, id`, n, res.From, R)
 			if err != nil {
 				return nil, err
@@ -316,15 +317,15 @@ func Run(ctx context.Context, s *store.Store, tenant string, req Request, obs fu
 			var hb [][]any
 			for hr.Next() {
 				var id, ten, name, op, writer, actor, cause, cs, atS, f string
-				var rev, krev int
+				var rev, krev, ikrev int
 				var li int64
-				hr.Scan(&id, &ten, &name, &rev, &op, &writer, &actor, &cause, &cs, &li, &atS, &krev, &f)
+				hr.Scan(&id, &ten, &name, &rev, &op, &writer, &actor, &cause, &cs, &li, &atS, &krev, &ikrev, &f)
 				if !visible(tenant, ten) {
 					continue
 				}
 				var fields map[string]json.RawMessage
 				json.Unmarshal([]byte(f), &fields)
-				vals := []any{id, ten, name, rev, op, writer, actor, cause, cs, li, atS, krev}
+				vals := []any{id, ten, name, rev, op, writer, actor, cause, cs, li, atS, krev, ikrev}
 				for _, u := range union {
 					raw, ok := fields[u]
 					vals = append(vals, colValue(ftype[u], raw, ok))
@@ -535,4 +536,16 @@ func insert(ctx context.Context, c *sql.Conn, name string, cols []string, rows [
 		}
 	}
 	return nil
+}
+
+// systemCols are the columns every logical table has; a kind field with the same
+// name is exposed as <kind>_<field> (only built-in decision kinds can collide).
+var systemCols = map[string]bool{"id": true, "tenant": true, "name": true, "rev": true, "op": true, "writer": true, "actor": true,
+	"cause": true, "changeset": true, "log_index": true, "at": true, "kind_rev": true, "belongs_to": true}
+
+func colName(kind, field string) string {
+	if systemCols[field] {
+		return kind + "_" + field
+	}
+	return field
 }

@@ -204,3 +204,65 @@ vm/stub-test.sh hello # the agent alone against B's stub (also crash, badimage, 
 ```
 
 `demo.sh` builds everything, starts from an empty `run/` and a node with no `tb-*` containers, and cleans up when it ends, so it can be rerun as often as needed. With the real node it exits with a message if the OrbStack machine is missing or not running.
+
+## Independent verification
+
+Done on 2026-12-08 by a verifier that did not build the prototype, on a copy of the committed code (`git archive HEAD experiments/tracer-bullet` into `experiments/.verify/tracer-bullet`). The copy differs from the original in three ways only: the server listens on port 7490; the agent keeps its state in `/var/lib/tbv` with runsc root `/run/tbv-runsc`, so it cannot see or remove the original's containers; and `internal/api/api.go` has a fault-injection hook, `TB_CRASH=before-commit|after-commit|before-reply`, that makes the server `SIGKILL` itself at that point of an apply. Scripts and their output: `experiments/.verify/tracer-bullet-checks/` (`evidence.sh`, `crash-points.sh`, `breaks-fake.sh`, `real-node.sh`, `agent-down-crash.sh`, `writer-and-supersede.sh`, transcripts in `out/`).
+
+### The key result, rerun from clean
+
+| Run | Passed | Whole script | Apply to converged (hello) |
+|---|---|---|---|
+| `demo.sh --fake` 1, 2, 3 | yes, yes, yes | 8.5 s, 7.6 s, 7.9 s | 3.5 s each (printed as 3 or 4 s) |
+| `demo.sh` (real node) 1, 2, 3 | yes, yes, yes | 12.0 s, 8.9 s, 9.0 s | 5.5 s (cold: new state directory, so busybox was pulled), 4.5 s, 4.5 s |
+
+Every step printed what the note shows: rejections P0101 to P0103, `replayed` on the retry, R0102 for `crash`, R0101 for `badimage`, the job converging. The timings in the note hold.
+
+### Is it real?
+
+Checked from the files and the machine, not from `tb`'s printing (`evidence.sh`):
+
+- **The raft log is the write path.** After hello and crash, `raft.db` held 11 entries (a conf change, an empty leader entry, the seed, then 4 entries per workload: changeset, opening outcome, placement, deciding outcome), hard state commit 11, and `state.db` `applied_index` 11. For every log index, the number of `history` rows equals the number of rows in that raft entry's JSON, and every row in `objects` is found by its ID in the raft entry its `log_index` names. Three retries of the same request ID added no entries.
+- **A retry is answered from stored state.** The apply handler reads `changesets` by `(actor, request_id)` under the admission lock and returns the stored result before evaluating anything; the log did not grow.
+- **The container really runs in gVisor.** `runsc list` shows `tb-<instance>-g1` running; the process tree is agent, then a `sh` supervisor, then `runsc run`, then `runsc-sandbox` and `runsc-gofer`; `runsc exec <id> uname -a` prints `Linux hello 4.19.0-gvisor` while the machine's own kernel is `7.2.12-orbstack`; `runsc ps` inside shows `sleep` as PID 1; the line in the view is the content of the container's log file on the machine. On the fake node, by contrast, the output lines and skopeo's error text are hard-coded in `fakenode.go` keyed by script; only the real node proves output and errors.
+- **The diagnosis is built from reported facts.** A crash the demo does not use (prints its own PID, hostname and kernel, then `zebra-42` on stderr, sleeps 2 s, exits 7) gave `R0102 ... exited with code 7 after 2.2 s` with exactly those lines. Only the closing sentence ("the node does not restart it...") is fixed text.
+- **Observations carry generation, session and seq.** After an update to revision 2 the view showed g1 `stopped ... does not count: old_generation` and g2 `running ... counts toward health`. A late report from an old session is answered `stale: old_session` and not stored. But see break attempts 11 and 12: "current" is checked against the reporting node's session, not against the node the instance was placed on.
+
+### Break attempts
+
+| # | Attempt | Claimed by the note? | Result |
+|---|---|---|---|
+| 1 | `kill -9` before the changeset is proposed, restart, retry the ID | yes | **Holds.** Nothing committed; the retry commits once (`cs_2`), one outcome, converged. |
+| 2 | `kill -9` after the changeset commits, before the opening outcome, restart, retry | yes ("server killed ... outcome converges") | **Fails.** The retry says `replayed`, the workload is placed and runs, but the changeset has no outcome row, ever: the outcome call returns `done: false, targets: []` indefinitely. Decision 15 names this window; the "What worked" table says the scenario passed because `stretch.sh` kills the server 0.5 s after the reply, outside the window. |
+| 3 | `kill -9` after the opening outcome, before the reply, restart, retry | yes | **Holds.** Replayed, one changeset, converged. |
+| 4 | `kill -9` while converging (fake node and real node), restart, retry | yes | **Holds.** Node re-registers with the same session; converged 3.5 s after the restart. |
+| 5 | Client gives up mid-apply (no crash): 200 applies with `curl -m` 1 to 12 ms | not tried by the note | **Fails, 13 of 198** committed changesets had no outcome. `Propose` waits on the HTTP request's context; when the client disconnects after the entry is proposed, `Propose` returns an error, the handler skips `OpenOutcomes`, and the entry commits anyway. A retry then replays a result with no outcome. Same hole as 2, without any crash. |
+| 6 | Same request ID, different content | yes | **Holds:** 409. Same content with keys reordered: replayed. Same ID from another actor: a separate changeset (scoped to the actor). Same meaning with a default spelled out (`isolation: sandbox`): 409, as decision 5 says. |
+| 7 | Old node's late report after delete and recreate under the same name (raw HTTP node, session S1 then S2) | yes | **Holds** for the report itself: marked `old_session`, not stored, the new identity converged on S2's evidence. **Fails** for the follow-up (see 11). |
+| 8 | Restart the agent while a container runs (real node) | yes | **Holds.** The container is adopted, not duplicated; new session; its report counts. |
+| 9 | Container exits while the agent is down (real node) | yes (exit code kept) | **Partly.** The exit code (9) is recorded by the supervisor shell and reported after the agent returns. But the outcome had already been decided **converged** on the single `running` report sent before the agent died, 2 s after the process exited: the 3 s rule measures from the first `running` report and does not require a newer one. The later `exited` changes the view, not the outcome, and writes no diagnosis. |
+| 10 | Two applies at once for one name, and one request ID sent twice at once | no | **Holds.** Serialized by the admission lock: create then update (first outcome superseded), or one commit and one replay. |
+| 11 | An old session registers again (as the agent does after `unknown_node`) and reports | no | **Fails.** `Register` accepts any session and makes it current, so the old session's report (`exited`, "FROM THE OLD SESSION") counts toward health. Sessions have no order. |
+| 12 | A second node (different name) reports on an instance placed on the first | no | **Fails.** Accepted and counted toward health: reports are not checked against the instance's placed node. |
+| 13 | A second agent registers with the same node name | no | **Fails quietly.** The newcomer takes over the node's identity; both run the same instance generation until the first agent's long poll returns (up to 20 s) and it exits on `stale_session`. The real agent exits without stopping its containers. |
+| 14 | Reference to a workload that does not exist, then create it, then delete it | no | **Holds.** Stored with `target_id` NULL, resolved when the target is created, delete then rejected with P0201; deleting both in one changeset passes; a same-named target in another tenant does not resolve it. The referrer is placed and run while unresolved (ADR 0008 says dependents wait). |
+| 15 | Malformed changesets (bad JSON, unknown kind or op, empty name, wrong types, port 70000, `kind` itself) | no | **Holds:** 400 or 422 with codes. `{"changes": null}` commits an empty changeset. Names are not validated (`../../x y` is accepted as a name). |
+| 16 | **The same name twice in one changeset** | no | **Fails badly.** Evaluation produces two inserts; the entry commits; the apply loop hits the unique index and calls `log.Fatalf`. On every restart the entry replays and the server dies again: the store is bricked by one request. With more members every replica would die on the same entry. |
+| 17 | Another actor changes or deletes a person's workload | no | Accepted; the object's `writer` silently becomes the new actor (ADR 0004 and 0008 say a writer changes only by a recorded transfer). |
+
+### Claims the note overstates, omits or gets wrong
+
+- **Overstated:** "Server killed with `kill -9` ... outcome converges: yes". True only for a kill after the opening outcome. A kill in the gap after commit (2), or a client that disconnects (5), leaves a committed changeset with no outcome and nothing repairs it. Decision 15 calls this a crash window; it is also reachable without a crash.
+- **Overstated:** "Node reports ... only current ones count: yes". Only the generation and the reporting node's current session are checked. The reporting node is not matched to the placement (12), and an old session can make itself current again (11). ADR 0028's "only evidence that matches the current placement counts" is not met.
+- **Overstated:** decision 9, "converged = running 3 s at the current generation and session". It is "first heard running 3 s ago, last report under 15 s old"; one report can decide it, and the process may be dead (9).
+- **Omitted:** a committed entry that cannot be applied kills the server and every restart (16). The leader's evaluation must guarantee its rows apply (uniqueness within the changeset), and the apply loop needs a defined answer for an entry that fails. This belongs in "What this means for ADR 0009".
+- **Omitted:** node identity is a bare name with no authentication or fencing (13); the old agent leaves its containers running.
+- **Omitted:** ADR 0004 and 0008's single writer is not enforced for declared objects (17); unresolved references do not make dependents wait (14); a delete's plan does not list what will be torn down.
+- **Slightly wrong:** decision 17 says a superseded outcome names "the changeset that wrote the newer revision". It names the changeset of the *current* revision: with two later changes before the controller runs, `cs_2` is "superseded by cs_4", not by `cs_3`, which superseded it first.
+- **Slightly wrong:** the setup points to `vm/FINDINGS.md`; the file is `vm/NODE-NOTES.md`.
+- **Confirmed as stated:** the raft write path and restart by replay, the applied index in each apply transaction, the SQLite settings (checked with a probe: both files in WAL, `synchronous` 1 and 2, busy timeout 5000), request-ID scope and 409, rejections as data, explain from history, delete as retirement (also on the real node, which the note lists as tried by hand), delete and recreate with a new identity (also held on the real node, listed as "not tried"), the timings, and the gVisor facts.
+- **Not checked:** the claim that `RestartNode` with `Config.Applied` set leaves the member unpromotable.
+
+### What the design should learn
+
+The two serious failures are at the boundary between "committed" and "what follows from it". A changeset and its first outcome must be one log entry, and nothing after `Propose` may depend on the client still being connected. A committed entry must always apply: the leader checks every constraint the apply loop enforces, and the apply loop never exits on a data error. Evidence needs the node as well as the generation and session in its key, sessions need an order (or the control plane must issue them), and "converged" needs a fresh report after the dwell time, not only a first one.

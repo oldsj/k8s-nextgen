@@ -217,8 +217,27 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 
 ## What could not be verified
 
+**Layouts** (`layoutbench`):
+- All layout numbers come from one VM on one shared virtual disk, single process, no raft. Write rates at 1 and 100 rows per transaction moved by up to 2 times between runs of the same layout, so only the larger gaps (scans, index builds, migration) separate the layouts.
+- The page caches were warmed before timing. Cold reads would widen B's gap, because its files are larger.
+- One partition boundary only (seed in `p0000`, writes in `p0001`). With many partitions, every `UNION ALL` history view grows an arm per partition in both layouts, and in A also per kind revision.
+- Unions, lists and maps were tried on one small kind for correctness, plus one scaled timing. Nested lists, maps of structs and their migrations were not tried.
+- The 0.32 to 0.38 s reader stall near the commit of the SQL-command migration, seen in every layout, was not diagnosed.
+- JSONB was tried; STORED generated columns as a middle path were not (they cannot be added with `ALTER TABLE`, so adding one means rebuilding a table).
+
+
 ## What this means for the ADRs
+
+**From the layout comparison:**
+- **ADR 0012**, after "A translation layer sits between the logical schema and the physical one": add "Each kind revision is a physical table with typed columns, plus one history table per partition. The logical schema is a set of generated views over them, one per kind and one per kind revision for history. The translation layer resolves a kind's revision at the query's time from a `kind_revs` table, and generates partition-aware SQL: correlated as-of subqueries over a partition union are never generated. Lists and maps appear as child tables (`<kind>_<field>` with the parent's id, a position or key, and the parent's revision in history). A union appears as a tag column plus one column per variant field." The SQL surface open question in `design.md` can point to this.
+- **ADR 0002**, in "History is never migrated": add "Old kind revisions keep their own tables; a migration creates the new revision's table and drops only the old current table, in the same transaction as the rewritten objects (150,000 objects: 3.0 s apply, 251 MiB WAL, readers unblocked, on one VM)."
+- **ADR 0009**, in the consequence on SQLite's local-file behaviors: add "Every schema change (new kind, kind revision, history partition) costs each warm reader connection about 0.14 s at a 1 GB file on its next query, so kind and partition DDL is batched and kept off hot paths."
+
 
 ## How to rerun
 
 ## Objects left in the namespace
+
+- Pod `store-layout` and PersistentVolumeClaim `store-layout` (12 GiB, `local-path`), both labelled `track=store` (the layout comparison). The volume holds seeded databases in `/data/seed` and results in `/data/results`.
+
+

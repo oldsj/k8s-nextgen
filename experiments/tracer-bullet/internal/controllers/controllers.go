@@ -251,16 +251,7 @@ func (st *State) schedule() error {
 // OpenOutcomes writes a progressing outcome for each target of a changeset.
 // Called by apply, after the changeset is applied, under Admission.
 func (st *State) OpenOutcomes(tenant, csID string, rows []store.Row) error {
-	var out []store.Row
-	for _, r := range rows {
-		f := OutcomeFields{ChangesetID: csID, TargetID: r.ID, TargetName: r.Name, TargetRevision: r.Revision, Op: r.Op, State: "progressing"}
-		if r.Kind == "kind" {
-			f.State, f.Detail = "converged", "a kind has nothing to run; it took effect at commit"
-			f.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		}
-		out = append(out, store.Row{Op: "insert", ID: store.NewID(), Tenant: r.Tenant, Kind: "outcome", Class: "decision",
-			Name: csID + "/" + r.Name, Revision: 1, BelongsTo: sp(r.ID), Fields: mustJSON(f), Writer: "outcome"})
-	}
+	out := st.OutcomeRows(csID, rows)
 	if len(out) == 0 {
 		return nil
 	}
@@ -268,6 +259,36 @@ func (st *State) OpenOutcomes(tenant, csID string, rows []store.Row) error {
 		Cause: "open outcome for " + csID, ChangesetID: "", Rows: out})
 	st.kick()
 	return err
+}
+
+// WakeScheduler wakes the scheduler.
+func (st *State) WakeScheduler() { st.kick() }
+
+// OutcomeRows are the opening outcomes for a changeset's targets. Round 2: they go
+// in the changeset's own log entry, so no committed changeset is without an outcome.
+func (st *State) OutcomeRows(csID string, rows []store.Row) []store.Row {
+	var out []store.Row
+	for _, r := range rows {
+		f := OutcomeFields{ChangesetID: csID, TargetID: r.ID, TargetName: r.Name, TargetRevision: r.Revision, Op: r.Op, State: "progressing"}
+		if r.Kind == "kind" {
+			f.State, f.Detail = "converged", "a kind has nothing to run; it took effect at commit"
+			f.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		}
+		if strings.HasPrefix(r.Actor, "migration:") {
+			// A migration that only reshapes the declaration changes nothing that runs.
+			var prev string
+			st.S.DB.QueryRow(`SELECT fields FROM history WHERE id=? AND revision=?`, r.ID, r.Revision-1).Scan(&prev)
+			if prev != "" && SpecHash([]byte(prev)) == SpecHash(r.Fields) {
+				f.State = "converged"
+				f.Detail = fmt.Sprintf("shape-only rewrite by %s; runs the same as revision %d, nothing restarts", r.Actor, r.Revision-1)
+				f.DecidedAt = time.Now().UTC().Format(time.RFC3339Nano)
+			}
+		}
+		out = append(out, store.Row{Op: "insert", ID: store.NewID(), Tenant: r.Tenant, Kind: "outcome", Class: "decision",
+			Name: csID + "/" + r.Name, Revision: 1, BelongsTo: sp(r.ID), Fields: mustJSON(f), Writer: "outcome",
+			Actor: "outcome", Cause: "open outcome for " + csID})
+	}
+	return out
 }
 
 // RunOutcomes decides progressing outcomes from observations.

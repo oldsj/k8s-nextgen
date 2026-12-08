@@ -1,0 +1,6 @@
+T0 1796708107.602902442
+rw: State change failed: (-25) No quorum
+additional info from kernel:
+1 of 2 nodes visible, need 2 for quorum
+Command 'drbdsetup primary rw' terminated with exit code 11
+rc=11 1796708107.612929790

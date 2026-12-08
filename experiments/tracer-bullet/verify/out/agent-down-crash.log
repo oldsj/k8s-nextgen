@@ -1,0 +1,14 @@
+agent pid 2420, log /var/lib/tbv/agent.log in nextgen-node
+  hello rev 1  converged    running 3.5 s at generation 1 (session 884ac49b, seq 5)   [+5.0s]
+committed changeset cs_3 at log index 8, actor owner, tenant root/demo
+running reported at 00:34:01.277; killing the agent
+-- 4 s later, agent still down:
+  outcome: converged running 3.5 s at generation 1
+  exit file on the node: 9
+  observed   running, 5 s old, tb-obj_d2eef30ac07791fe-g1, session 884ac49b seq 8, counts toward health
+-- agent back:
+  decision   instance obj_d2eef30ac07791fe desired running
+  observed   exited, 3 s old, tb-obj_d2eef30ac07791fe-g1, session e42ed572 seq 1, counts toward health
+  output     up
+  output     dying
+  outcome    cs_3 converged

@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 I="TypeOK U1 NoLostField NoFlipBack NoOldWrite"
 IA="$I AgentWindow"
 L="LAG=TRUE MaxRollbacks=2 REINSTALL=TRUE MaxReinstall=1"
-TWO="MaxRel=2 Agents={a1,a2} START=\"window\" EXPANDGATE=\"atfinal1\" MaxAssign=2 MaxWrites=1 AGENTWIN=TRUE"
+TWO="MaxRel=2 Agents={a1,a2} START=\"window\" EXPANDGATE=\"atfinal1\" MaxAssign=2 MaxWrites=0 AGENTWIN=TRUE ROLLOUTWIN=TRUE"
 want=" $* "
 v() { # name expect invariants overrides...
   name=$1; expect=$2; inv=$3; shift 3

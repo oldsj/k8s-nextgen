@@ -280,12 +280,21 @@ func Evaluate(s *store.Store, tenant, writer string, cs Changeset) (*Plan, error
 	p := &Plan{ReadIndex: idx, Diff: []DiffItem{}, Refs: []RefView{}, Rejections: []Rejection{}, Warnings: []string{}}
 	deleting := map[string]bool{}
 	creating := map[string]bool{}
-	for _, c := range cs.Changes {
+	seen := map[string]bool{}
+	for i, c := range cs.Changes {
+		if seen[c.Kind+"/"+c.Name] {
+			p.Rejections = append(p.Rejections, Rejection{"P0110", fmt.Sprintf("changes[%d]", i),
+				fmt.Sprintf("%s %s appears more than once in this changeset", c.Kind, c.Name)})
+		}
+		seen[c.Kind+"/"+c.Name] = true
 		if c.Op == "delete" {
 			deleting[c.Kind+"/"+c.Name] = true
 		} else {
 			creating[c.Kind+"/"+c.Name] = true
 		}
+	}
+	if len(p.Rejections) > 0 {
+		return p, nil
 	}
 	changingKinds := map[string]bool{}
 	for _, c := range cs.Changes {
@@ -328,6 +337,13 @@ func Evaluate(s *store.Store, tenant, writer string, cs Changeset) (*Plan, error
 		cur, err := s.Declared(tenant, c.Kind, c.Name)
 		if err != nil {
 			return nil, err
+		}
+		if cur != nil && cur.Writer != writer {
+			// ADR 0004: one writer per object. Only a kind migration rewrites another
+			// writer's object, and it keeps the writer (see evaluateKind).
+			p.Rejections = append(p.Rejections, Rejection{"P0401", fmt.Sprintf("changes[%d]", i),
+				fmt.Sprintf("%s %s is written by %s, not %s; a writer changes only by a recorded transfer", c.Kind, c.Name, cur.Writer, writer)})
+			continue
 		}
 		switch c.Op {
 		case "delete":

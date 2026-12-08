@@ -1,0 +1,11 @@
+query for root/demo at log index 18 (2026-12-08T05:38:49.554866Z, as of the past); the store is at 25
+  schema   workload          kind workload revision 2 (since log 17)
+  | tenant    | name  | rev | kind_rev | port | stop_grace_s |
+  |-----------|-------|-----|----------|------|--------------|
+  | root/demo | api   | 1   | 1        | 8080 | 10           |
+  | root/demo | crash | 1   | 1        | 8081 | 10           |
+  | root/demo | web   | 2   | 2        | 80   | 30           |
+  (3 rows)
+  coverage observations: none; they are not kept, so there is no table "observation" before now. What ran is known only from decisions (instance desired running) and the evidence copied into outcomes
+  coverage declared objects and decisions: complete from log index 1 (nothing has expired in this prototype)
+  coverage rows: tenant root/demo and its subtree, by the asking actor's rights now

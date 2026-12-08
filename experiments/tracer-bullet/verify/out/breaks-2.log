@@ -1,0 +1,23 @@
+
+== two applies at once for the same name (different IDs), and the same ID twice at once
+{"changeset_id":"cs_3","log_index":7,"revisions":[{"id":"obj_ff23f603a76de4d8","name":"hello","op":"update","revision":2}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+{"changeset_id":"cs_2","log_index":4,"revisions":[{"id":"obj_ff23f603a76de4d8","name":"hello","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+{"changeset_id":"cs_4","log_index":10,"revisions":[{"id":"obj_60bad8b659c540e0","name":"slow","op":"insert","revision":1}],"replayed":true,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+{"changeset_id":"cs_4","log_index":10,"revisions":[{"id":"obj_60bad8b659c540e0","name":"slow","op":"insert","revision":1}],"replayed":false,"actor":"owner","tenant":"root/demo"}
+ HTTP200
+hello rows: obj_ff23f603a76de4d8|2|0  slow rows: 1
+ done: True [('hello', 'superseded', 'cs_3')]
+ done: True [('hello', 'converged', 'running 3.1 s at generation 2')]
+workload hello  obj_ff23f603a76de4d8  tenant root/demo
+  declared   rev 2 by owner in cs_3: image docker.io/library/busybox:1.37, port 8080, calls [], lifecycle service
+  decision   placement gen 2 (rev 2) on fake-node by scheduler (facts: workload revision 2 replaces 1, session 514c18eb)
+  decision   instance obj_43ee5837e51098eb desired running
+  observed   stopped, 5 s old, tb-obj_43ee5837e51098eb-g1, session 514c18eb seq 2, does not count: old_generation
+  observed   running, 5 s old, tb-obj_43ee5837e51098eb-g2, session 514c18eb seq 4, counts toward health
+  output     hello from fake-node
+  output     listening on 8080
+  outcome    cs_2 superseded by cs_3
+  outcome    cs_3 converged

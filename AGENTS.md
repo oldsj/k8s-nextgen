@@ -6,6 +6,7 @@
 
 ```text
 docs/design.md        The design sketch. The entry point.
+docs/build-plan.md    The stages of the first build, each ending in a demonstration.
 CONTEXT.md            The glossary. Each term has an "Avoid" list.
 docs/adr/             Decisions, one per file, numbered 0001 upward with no gaps.
 docs/research/        Research notes behind the decisions, with sources.

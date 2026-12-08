@@ -45,13 +45,37 @@ pgbench scale 30 (about 450 MB, fits in `shared_buffers=512MB`), `-c 4 -j 2`, 60
 | e | kata (Cloud Hypervisor, nested) | – | guest loopback | virtiofs emptyDir | 31,309 (mean of 2) | 840 (1,166 and 513) | 142% | 132% | 0.13 | 5.6 |
 | f | kata (Cloud Hypervisor, nested) | – | guest loopback | ext4 on an in-guest loop device, file on virtiofs | 31,545 (mean of 2) | 383 (467 and 298) | 143% | 60% | 0.13 | 11.0 |
 
-**The kata rows are not like-for-like on the network.** In kata, pgbench and Postgres share the guest and talk over the guest's loopback; in rows a to d the client crosses a veth into another network namespace. The kata container is held to 2 CPUs by its cgroup inside a 3-vCPU guest, so CPU is comparable. A runc read-only run over loopback is in the next hold (below) to separate the two. Kata's runs took 2 instead of 3 repeats per mode to fit a 10-minute lock slot. Row e's read-write fell from 1,166 to 513 TPS between rounds; with virtiofs in between, whether every fsync reached the disk was not verified.
+**The kata rows are not like-for-like on the network.** In kata, pgbench and Postgres share the guest and talk over the guest's loopback; in rows a to d the client crosses a veth into another network namespace. The kata container is held to 2 CPUs by its cgroup inside a 3-vCPU guest, so CPU is comparable. A runc read-only run over loopback inside its own netns gave 22,315 TPS (0.18 ms), the same as over the veth, so the network path does not explain kata's lead: nested kata (Cloud Hypervisor) served read-only queries about 1.4 times as fast as runc in a pod on the same node. Why was not investigated. Kata's runs took 2 instead of 3 repeats per mode to fit a 10-minute lock slot. Row e's read-write fell from 1,166 to 513 TPS between rounds; with virtiofs in between, whether every fsync reached the disk was not verified.
 
 Read-only runs were steady (each row's three runs within 8% of each other). Read-write is bound by fsync on the node's shared virtual disk: every row lands near 600 TPS at about 6.5 ms per transaction, so gVisor's CPU cost disappears behind commit latency. The read-write rounds above ran a, b, c, d back to back, twice, so drift hits every row alike. Earlier back-to-back read-write runs of a single row varied far more (runc: 1,581, 755 and 557 TPS; runsc host network: 420, 492 and 377 TPS) as other tracks' load on the same disk came and went, so read-write figures here are rough. A third interleaved round was cut when the benchmark lock was time-sliced.
 
 Read: gVisor costs read-only throughput most, where each query is a few syscalls and network round trips: systrap with netstack keeps 44% of runc, host networking 56%, and the KVM platform (nested) 58% even with netstack. Under write load that waits on the disk, the cost was within noise of runc on this machine.
 
 ### Q2. Checkpoint and restore
+
+Instance on runsc systrap with host networking in its own netns, PGDATA a bind mount of a host directory. One cycle (`ckpt.sh`): warm the buffers with `pg_prewarm` on `pgbench_accounts` and its index; start a writer that inserts one id per commit and logs the last acknowledged id, and `pgbench -c 2` read-write; after 5 s, `runsc checkpoint` (the sandbox stops); `runsc delete`, `create`, `restore -detach` from the image in the same netns; poll a fresh `select 1` connection every 5 ms; `runsc wait --restore`. Then the checks, then a clean stop (SIGINT to Postgres), a cold `runsc run` on the same directory, and the checks again. All restore timings start at `runsc create`. Under the benchmark lock. Raw output: `results/q2a.txt`, `results/q2b.txt`.
+
+| Image | checkpoint ms | image MB (`pages.img` / kernel state `checkpoint.img`) | create + restore ms | first answer ms | `wait --restore` returns ms | checks |
+|---|---|---|---|---|---|---|
+| warm, scale 30, under load, run 1 | 234 | 505 (529,170,432 B / 240,526 B) | 66 | 151 | 158 | all pass |
+| warm, run 2 | 235 | 502 | 61 | 133 | 140 | all pass |
+| warm, run 3 | 249 | 503 | 64 | 148 | 155 | all pass |
+| **warm, median** | **235** | **503** | **64** | **148** | **155** | |
+| idle, fresh, scale 1 | 135 | 53 | 57 | 97 | 104 | all pass |
+| idle, `restore --background=false` | 53 | 43 | 57 | 98 | 105 | all pass |
+| warm, `checkpoint --compression=flate-best-speed`, `restore --background=false` | 298 | 46 (one 47,531,411 B `checkpoint.img`) | 277 | 319 | 326 | all pass |
+| warm, `restore --background=false` | 229 | 504 | 103 | 146 | 153 | all pass |
+| warm, `restore --direct-io=on` | 235 | 505 | 70 | 368 | 386 | all pass |
+
+Background loading (`restore --background`, on by default, needs an uncompressed image) made no difference to the first answer here: 148 ms with it, 146 ms without. The image was in the page cache in both cases; `--background=false` only moved about 40 ms from after `restore` returns to before. Compression cut the image elevenfold (505 MB to 46 MB, pgbench rows are mostly blank padding, so real data will compress less) and cost about 170 ms on restore. `--direct-io=on`, which bypasses the page cache and so stands in for an image not cached on the node, more than doubled the time to the first answer (368 ms). An image fetched from another node or from object storage would be slower again; not measured.
+
+"All pass" means, after the restore and again after the clean stop and cold restart: `max(id)` in the writer's table at least the last acknowledged id (no acknowledged commit lost); the pgbench invariant `sum(abalance) = sum(bbalance) = sum(tbalance) = sum(delta)`; `pg_amcheck -a --heapallindexed` exit 0; a new insert succeeds; `CHECKPOINT`, `pg_switch_wal()` and a second `CHECKPOINT` succeed. These last three answer the kagent lead (SQLite returned `SQLITE_READONLY_DBMOVED` after a memory restore): Postgres's open data files, its WAL and checkpointer all worked after restore, and a fresh WAL segment could be created. A cold restart after the restored instance's clean shutdown logged `database system was shut down` and needed no recovery.
+
+**Open connections.** Checkpoint succeeded while pgbench's connections were open; `-allow-connected-on-save` was not needed with `--network=host`. After restore those connections were dead: the server logged `LOG:  could not send data to client: Broken pipe` and `FATAL:  connection to client lost`, and pgbench reported `client 1 aborted in command 8 (SQL) of script 0; perhaps the backend died while processing`. Clients must reconnect after a restore, as the docs say.
+
+**Clock.** `CLOCK_REALTIME` in the sandbox follows the host after restore: with 20 s spent checkpointed (`results/q2-clock.txt`), `now()` inside Postgres matched the host clock to within 0.04 s right after restore, and Postgres logged nothing about the jump. Timers inside Postgres simply see 20 s pass at once.
+
+Checkpoint of a 500 MB warm image takes about a quarter of a second, and a restored Postgres answers a fresh connection about 150 ms after `runsc create` starts, with the image in the page cache. Against the plan's thresholds (checkpoint under 5 s; resume "in seconds"), both pass by an order of magnitude.
 
 **Restoring an image after the data directory changed underneath it** (`underneath.sh`, correctness only, one run). This is the case Agent Substrate avoids by never checkpointing a host bind mount, and the one our design must rule out. Steps: instance U with 100 rows in table `w`; `runsc checkpoint` U; a second, cold Postgres under runsc starts on the same directory, inserts rows 101 to 200, runs pgbench for 5 s and stops cleanly; then U is restored from its old image onto the changed directory.
 
@@ -153,6 +177,13 @@ Every cell also records the client netns's `TcpExtTCPSynRetrans` counter delta, 
 
 ## What this means for the ADRs
 
+Proposed wording only; no ADR was edited.
+
+- **ADR 0013, line 24**: "The Sandbox class can snapshot, restore on another node with matching CPU features, clone and scale to zero, with resume in seconds." Measured on one node, resume is about 0.15 s from `runsc create` to a query answered for a warm 500 MB Postgres, and the wake-to-answer numbers in Q4 are of the same order. Proposed: "...clone and scale to zero, with resume in a fraction of a second when the image is on the node (measured: 0.15 s for a 500 MB Postgres image in the page cache). Restore on another node is untested." The same change applies to **design.md line 224**, "with resume in seconds rather than the microVM's sub-second resume": the Sandbox class's resume was sub-second too, so the contrast should go.
+- **ADR 0013, same bullet**: add "A restore resets every open connection; clients must reconnect." (Q2: pgbench's connections died with `connection to client lost`.)
+- **ADR 0019, line 23** (a Sandbox instance gets its Portable volume as a host-mounted filesystem): add "A Sandbox checkpoint holds only memory. Its image is valid only with the volume snapshot taken while the sandbox was stopped or paused for that checkpoint; the node agent must store and restore the two as one unit, and must refuse to restore an image onto any other state of the volume." Q2's restore-after-change test shows why: the stale image served old data, acknowledged a write that was later lost, and Postgres then shut itself down after about 60 s, all without an error at restore time.
+- **design.md line 704** (the spike decides whether the demonstration runs on the Sandbox class or waits for MicroVM): the demonstration can run on the Sandbox class. Postgres runs under runsc with every consistency check passing after restore, fork and branch; a full fork with memory took 0.45 s and a disk-only branch 3.6 s in the test VM.
+
 ## Objects left in place
 
 In namespace `nextgen-spike` on the cluster node, labelled `track=sandbox-postgres`:
@@ -163,3 +194,11 @@ In namespace `nextgen-spike` on the cluster node, labelled `track=sandbox-postgr
 On the laptop: the Lima VM `nextgen-sbpg`, **stopped**. It holds runsc, Postgres 17, `crane` and the exported rootfs under `/work`. The thin pools' loop files were deleted to free the VM's disk; `fork-setup.sh` and `cow.sh` recreate them from scratch after a VM start.
 
 ## How to rerun
+
+Everything is in `experiments/sandbox-postgres/`; results land in `results/`.
+
+- **Key result (Q1 rows a and b, and one checkpoint/restore cycle with every check):** `./rerun.sh`. It reads the context, node and namespace from `experiments/local.env`, applies `node-pod.yaml` if the pod is missing, installs runsc and the tools in the pod, creates the network namespaces, data directories and instances, then takes the shared benchmark lock, runs `bench.sh` on rows a and b and `ckpt.sh a 10.77.1.2 /work/img/rerun load`, and releases the lock. Look for `restore_rc=0`, `first_answer_ms`, `invariant=true`, `amcheck_rc=0` and `checkpoint_ok`.
+- **Q1 other rows:** `q1-node.sh` (rows c and d) and, in the kata pod from `kata-pod.yaml`, `q1-kata.sh`, each run through `./hold.sh <pod> <script>`.
+- **Q2:** `./hold.sh sbpg-node q2a.sh` and `q2b.sh`; `underneath.sh` for the restore after the files changed underneath.
+- **Q3 (laptop VM):** `limactl start nextgen-sbpg`, then in the VM `fork-setup.sh` once, `fork.sh` (full fork and disk-only branch), `fork-live.sh` (fork from a running origin), `cow.sh 128` and `cow.sh 1024` (copy-on-write penalty at 64 KiB and 512 KiB chunks). `limactl stop nextgen-sbpg` afterwards.
+- **Q4:** build `wake/` with `GOOS=linux GOARCH=amd64 go build -o bin/ ./...`, copy the binaries to `/work` in `sbpg-node`, then `./hold.sh sbpg-node q4all.sh`.

@@ -1,0 +1,156 @@
+cool-down: waiting 115s after the last release
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by network, waiting
+lock held by network, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock taken 02:41:39
+== warm compression=flate-best-speed, restore background=false
+NOTICE:  relation "w" already exists, skipping
+NOTICE:  extension "pg_prewarm" already exists, skipping
+checkpoint_rc=0 checkpoint_ms=298
+acked=435 image_mb=46
+  file 28 .
+  file 189 ..
+  file 47531411 checkpoint.img
+a              -1          stopped     /work/b/a             2026-12-08T07:31:58.740551936Z   
+restore_rc=0 create_restore_ms=277 first_answer_ms=319 full_restore_ms=326
+maxid=436
+invariant=true
+NOTICE:  extension "amcheck" already exists, skipping
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=437
+walswitch=0/70A1E080
+checkpoint_ok
+clock_skew_s=0.035
+after clean restart:
+maxid=437
+invariant=true
+NOTICE:  extension "amcheck" already exists, skipping
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=438
+walswitch=0/71001480
+checkpoint_ok
+2026-12-08 07:41:49.037 UTC [4] LOG:  database system was shut down at 2026-12-08 07:41:48 UTC
+2026-12-08 07:41:49.060 UTC [5] FATAL:  the database system is starting up
+2026-12-08 07:41:51.512 UTC [2] LOG:  checkpoint complete: wrote 5 buffers (0.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.006 s, total=0.020 s; sync files=4, longest=0.003 s, average=0.002 s; distance=4 kB, estimate=4 kB; lsn=0/710013F0, redo lsn=0/71001398
+2026-12-08 07:41:51.626 UTC [2] LOG:  checkpoint complete: wrote 0 buffers (0.0%); 0 WAL file(s) added, 1 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.014 s; sync files=0, longest=0.000 s, average=0.000 s; distance=16379 kB, estimate=16379 kB; lsn=0/72000080, redo lsn=0/72000028
+== warm restore background=false
+NOTICE:  relation "w" already exists, skipping
+NOTICE:  extension "pg_prewarm" already exists, skipping
+checkpoint_rc=0 checkpoint_ms=229
+acked=546 image_mb=504
+  file 67 .
+  file 4096 ..
+  file 268629 checkpoint.img
+  file 527568896 pages.img
+  file 80217 pages_meta.img
+a              -1          stopped     /work/b/a             2026-12-08T07:41:48.844338461Z   
+restore_rc=0 create_restore_ms=103 first_answer_ms=146 full_restore_ms=153
+maxid=546
+invariant=true
+NOTICE:  extension "amcheck" already exists, skipping
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=547
+walswitch=0/739CD780
+checkpoint_ok
+clock_skew_s=0.038
+after clean restart:
+maxid=547
+invariant=true
+NOTICE:  extension "amcheck" already exists, skipping
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=548
+walswitch=0/74003018
+checkpoint_ok
+2026-12-08 07:42:00.416 UTC [4] LOG:  database system was shut down at 2026-12-08 07:41:59 UTC
+2026-12-08 07:42:00.423 UTC [5] FATAL:  the database system is starting up
+2026-12-08 07:42:02.908 UTC [2] LOG:  checkpoint complete: wrote 5 buffers (0.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.005 s, sync=0.007 s, total=0.023 s; sync files=4, longest=0.003 s, average=0.002 s; distance=11 kB, estimate=11 kB; lsn=0/74002F88, redo lsn=0/74002F30
+2026-12-08 07:42:03.017 UTC [2] LOG:  checkpoint complete: wrote 0 buffers (0.0%); 0 WAL file(s) added, 1 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.013 s; sync files=0, longest=0.000 s, average=0.000 s; distance=16372 kB, estimate=16372 kB; lsn=0/75000080, redo lsn=0/75000028
+== warm restore direct-io=on
+NOTICE:  relation "w" already exists, skipping
+NOTICE:  extension "pg_prewarm" already exists, skipping
+checkpoint_rc=0 checkpoint_ms=235
+acked=656 image_mb=505
+  file 67 .
+  file 4096 ..
+  file 270005 checkpoint.img
+  file 528900096 pages.img
+  file 85237 pages_meta.img
+a              -1          stopped     /work/b/a             2026-12-08T07:42:00.204277533Z   
+restore_rc=0 create_restore_ms=70 first_answer_ms=368 full_restore_ms=386
+maxid=656
+invariant=true
+NOTICE:  extension "amcheck" already exists, skipping
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=657
+walswitch=0/76A0B818
+checkpoint_ok
+clock_skew_s=0.035
+after clean restart:
+maxid=657
+invariant=true
+NOTICE:  extension "amcheck" already exists, skipping
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=658
+walswitch=0/77002BD0
+checkpoint_ok
+2026-12-08 07:42:11.976 UTC [4] LOG:  database system was shut down at 2026-12-08 07:42:11 UTC
+2026-12-08 07:42:11.998 UTC [5] FATAL:  the database system is starting up
+2026-12-08 07:42:14.480 UTC [2] LOG:  checkpoint complete: wrote 5 buffers (0.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.006 s, total=0.024 s; sync files=4, longest=0.003 s, average=0.002 s; distance=10 kB, estimate=10 kB; lsn=0/77002B40, redo lsn=0/77002AE8
+2026-12-08 07:42:14.602 UTC [2] LOG:  checkpoint complete: wrote 0 buffers (0.0%); 0 WAL file(s) added, 1 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.018 s; sync files=0, longest=0.000 s, average=0.000 s; distance=16373 kB, estimate=16373 kB; lsn=0/78000080, redo lsn=0/78000028
+== warm netstack
+checkpoint_rc=0 checkpoint_ms=243
+acked=106 image_mb=510
+  file 67 .
+  file 4096 ..
+  file 292112 checkpoint.img
+  file 533913600 pages.img
+  file 86567 pages_meta.img
+b           -1          stopped     /work/b/b   2026-12-08T05:14:58.177361753Z   
+restore_rc=0 create_restore_ms=63 first_answer_ms=60393 full_restore_ms=60400
+psql: error: connection to server at "10.77.2.2", port 5432 failed: No route to host
+	Is the server running on that host and accepting TCP/IP connections?
+psql: error: connection to server at "10.77.2.2", port 5432 failed: timeout expired
+psql: error: connection to server at "10.77.2.2", port 5432 failed: No route to host
+	Is the server running on that host and accepting TCP/IP connections?
+amcheck_rc=1 pg_amcheck: error: connection to server at "10.77.2.2", port 5432 failed: No route to host
+	Is the server running on that host and accepting TCP/IP connections?
+psql: error: connection to server at "10.77.2.2", port 5432 failed: timeout expired
+psql: error: connection to server at "10.77.2.2", port 5432 failed: No route to host
+	Is the server running on that host and accepting TCP/IP connections?
+psql: error: connection to server at "10.77.2.2", port 5432 failed: timeout expired
+lock dropped 02:51:29

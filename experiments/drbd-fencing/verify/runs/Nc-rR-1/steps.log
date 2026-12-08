@@ -1,0 +1,12 @@
+1796715952.334 BEGIN Nc-rR-1-024552
+1796715952.347 SNAP before
+1796715952.350 PROMOTE-LOOP 2 1796715972.347-1796715975.347
+1796715952.412 SCHEDULED 16 jobs; T0 1796715956.347, cut 1796715956.347, heal 1796715982.347
+1796715952.418 WRITER 1 0
+1796715954.397 CTL ('allow_degraded', 1)
+1796715984.348 HEALED (scheduled)
+1796715989.359 SNAP heal-5s
+1796715989.437 WRITERS STOPPED [1, 0]
+1796715991.460 SYNCED
+1796715991.470 SNAP after
+1796715992.278 VERIFY {"run": "Nc-rR-1-024552", "acks": {"1": 22980, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 20376, "2": 0}, "last_ack_after_cut_s": {"1": 33.018, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "394d6f19eaa4753a", "2": "394d6f19eaa4753a"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

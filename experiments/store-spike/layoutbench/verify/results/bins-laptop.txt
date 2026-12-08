@@ -1,0 +1,6 @@
+# vb bins -db lap -kinds 10,100,300,600 -out lap/bins.txt at 2026-12-08T07:39:55Z
+# vb bins -db lap -kinds 10,100,300,600 -out lap/bins.txt at 2026-12-08T07:40:02Z
+bins kinds=10 partial_indexes=20 | 1000 rows: upsert (new ids) 7.157 ms, 583 VDBE ops | plain insert 6.944 ms, 246 ops | upsert, all conflicts 7.014 ms | upsert with kind as a bound parameter 7.670 ms, 583 ops | upsert after dropping the other kinds' indexes 4.378 ms, 100 ops
+bins kinds=100 partial_indexes=200 | 1000 rows: upsert (new ids) 80.787 ms, 5353 VDBE ops | plain insert 76.657 ms, 2136 ops | upsert, all conflicts 84.454 ms | upsert with kind as a bound parameter 80.548 ms, 5353 ops | upsert after dropping the other kinds' indexes 4.315 ms, 100 ops
+bins kinds=300 partial_indexes=600 | 1000 rows: upsert (new ids) 1494.388 ms, 15953 VDBE ops | plain insert 1464.950 ms, 6336 ops | upsert, all conflicts 1480.570 ms | upsert with kind as a bound parameter 1484.219 ms, 15953 ops | upsert after dropping the other kinds' indexes 4.550 ms, 100 ops
+bins kinds=600 partial_indexes=1200 | 1000 rows: upsert (new ids) 6378.188 ms, 31853 VDBE ops | plain insert 6321.672 ms, 12636 ops | upsert, all conflicts 6333.464 ms | upsert with kind as a bound parameter 6343.902 ms, 31853 ops | upsert after dropping the other kinds' indexes 7.142 ms, 100 ops

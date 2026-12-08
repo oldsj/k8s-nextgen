@@ -1,0 +1,209 @@
+1796715262.031157 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 45747689: 0->all role( Secondary )
+1796715262.032219 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 45747689 (primary_nodes=0)
+1796715262.032282 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: peer( Primary -> Secondary ) [remote]
+1796715262.032300 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Enabling local AL-updates
+1796715262.050353 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 2525826951: 0->all role( Primary )
+1796715262.050484 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2525826951 (primary_nodes=1)
+1796715262.050505 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: peer( Secondary -> Primary ) [remote]
+1796715262.050517 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Disabling local AL-updates (optimization)
+1796715268.764342 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: PingAck did not arrive in time.
+1796715268.764923 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796715268.764970 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( Diskless -> DUnknown ) repl( Established -> Off )
+1796715268.764987 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3143560039: 1->all empty
+1796715268.765010 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796715268.765061 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796715268.775308 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796715268.775478 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796715268.777530 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796715268.777600 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796715268.777622 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796715268.777646 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796715269.783817 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: PingAck did not arrive in time.
+1796715269.784185 lima-nextgen-drbd-2 kernel: drbd rw: susp-io( no -> quorum )
+1796715269.784272 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connected -> NetworkFailure ) peer( Primary -> Unknown )
+1796715269.784320 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( UpToDate -> Consistent ) quorum( yes -> no )
+1796715269.784434 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796715269.784462 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Enabling local AL-updates
+1796715269.784479 lima-nextgen-drbd-2 kernel: drbd rw: Retrying cluster-wide state change after 32ms
+1796715269.785189 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Terminating sender thread
+1796715269.785306 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796715269.793216 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Connection closed
+1796715269.793305 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796715269.795303 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796715269.795356 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796715269.795398 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Restarting receiver thread
+1796715269.795427 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796715269.819424 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4137535788: 1->all empty
+1796715269.819755 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 4137535788 (0ms)
+1796715269.820131 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( Consistent -> UpToDate ) [lost-peer]
+1796715276.165153 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.232155 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.296165 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.359183 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.421148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.484229 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.547161 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.610151 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.675162 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.740257 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.804283 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.867229 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.930213 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715276.994230 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.057163 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.124244 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.192292 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.256151 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.319182 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.383150 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.445602 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.510241 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.574436 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.641209 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.709154 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.776162 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.840148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.904151 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715277.967154 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.032575 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.097157 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.160179 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.224658 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.288146 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.351223 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.415159 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.479259 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.543159 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.608153 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.672757 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.739148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.803208 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.868400 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.931148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715278.994148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.057188 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.126349 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.191239 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.256164 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.321798 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.385150 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.452162 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.516193 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.581160 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.648169 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.715157 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.780183 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.848233 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.913212 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715279.977148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.040147 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.103149 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.167149 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.231507 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.295157 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.361154 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.424362 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.490212 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.553153 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.618152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.682293 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.744220 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.807152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.869147 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.933227 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715280.996148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.064336 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.128152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.194169 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.259154 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.324149 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.388166 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.455148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.519152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.585152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.653242 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.719151 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.786157 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.855223 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.919150 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715281.985151 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.052152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.115203 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.179151 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.242152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.305159 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.371186 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.437148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.504202 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.567154 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.631350 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.696152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.764154 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.829152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.894152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715282.957149 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.021162 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.087218 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.153148 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.216167 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.279152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.343241 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.407149 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.470228 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.534149 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.600169 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.667152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.731152 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.794149 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.858169 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.920164 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715283.985154 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715284.050168 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715287.620265 lima-nextgen-drbd-2 kernel: drbd rw: 1 of 2 nodes visible, need 2 for quorum
+1796715287.620513 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796715287.620580 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796715287.622256 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4026069395: 1->2 role( Secondary ) conn( Connected )
+1796715287.627360 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 624073ECA721ADB2:D858F362C79B534A:3D5DF732C10D850E:8005D9A3BD4196A8 bits:0 flags:0
+1796715287.627492 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: EC8D3BA71BF81D3E
+1796715287.632034 lima-nextgen-drbd-2 kernel: drbd rw: State change 4026069395: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFF8
+1796715287.632273 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 4026069395 (9ms)
+1796715287.632321 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [connected]
+1796715287.632366 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( UpToDate -> Outdated ) [connected]
+1796715287.632401 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( DUnknown -> Diskless ) repl( Off -> Established ) [connected]
+1796715288.600222 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Handshake to peer 0 successful: Agreed network protocol version 125
+1796715288.600337 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796715288.602169 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 3394598998: 0->1 role( Primary ) conn( Connected )
+1796715288.610158 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796715288.610235 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: self 624073ECA721ADB2:0000000000000000:3D5DF732C10D850E:8005D9A3BD4196A8 bits:0 flags:120
+1796715288.610251 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: peer EC8D3BA71BF81D3F:624073ECA721ADB2:B918DB21C4159F96:CEA3C4006DB25F8E bits:12813 flags:2120
+1796715288.610283 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: uuid_compare()=target-use-bitmap by rule=bitmap-peer
+1796715288.610317 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 3394598998 (primary_nodes=1)
+1796715288.610333 lima-nextgen-drbd-2 kernel: drbd rw: susp-io( quorum -> no ) [remote]
+1796715288.610351 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connecting -> Connected ) peer( Unknown -> Primary ) [remote]
+1796715288.610366 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: quorum( no -> yes ) [remote]
+1796715288.610375 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( DUnknown -> UpToDate ) repl( Off -> WFBitMapT ) [remote]
+1796715288.610384 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Disabling local AL-updates (optimization)
+1796715288.610411 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Setting exposed data uuid: EC8D3BA71BF81D3E
+1796715288.613176 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: receive bitmap stats [Bytes(packets)]: plain 0(0), RLE 69(1), total 69; compression: 99.2%
+1796715288.613212 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: send bitmap stats [Bytes(packets)]: plain 0(0), RLE 69(1), total 69; compression: 99.2%
+1796715288.613227 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-target
+1796715288.614163 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-target exit code 0
+1796715288.614197 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( Outdated -> Inconsistent ) [receive-bitmap]
+1796715288.614216 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: resync-susp( no -> connection dependency ) peer_replication( yes -> no ) [receive-bitmap]
+1796715288.614316 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: repl( WFBitMapT -> SyncTarget ) peer_replication( yes -> no ) [receive-bitmap]
+1796715288.614342 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Began resync as SyncTarget (will sync 51268 KB [12817 bits set]).
+1796715293.349200 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer_replication( no -> yes ) [enable-peer-replication]
+1796715293.349304 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: peer_replication( no -> yes ) [enable-peer-replication]
+1796715293.461168 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Resync done (total 4 sec; paused 0 sec; 15812 K/sec)
+1796715293.461222 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: updated UUIDs EC8D3BA71BF81D3E:0000000000000000:EB8058E0370B0816:09E16C50D92E8CB8
+1796715293.461248 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( Inconsistent -> UpToDate ) [resync-finished]
+1796715293.461265 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: resync-susp( connection dependency -> no ) [resync-finished]
+1796715293.461272 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: repl( SyncTarget -> Established ) [resync-finished]
+1796715293.466509 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm after-resync-target
+1796715293.466542 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm after-resync-target exit code 0
+---net
+1796715266.078086 1796715266.081762 iptables -A SPIKE -s IP1 -j DROP; iptables -A SPIKE -d IP1 -j DROP; iptables -A SPIKE -s IP3 -j DROP; iptables -A SPIKE -d IP3 -j DROP
+1796715272.080052 1796715272.094995 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rw 2>&1; echo gi: $(timeout 5 drbdadm get-gi rw 2>&1)) > /var/tmp/vsnap-partitioned.txt 2>&1
+1796715285.578506 1796715285.594179 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rw 2>&1; echo gi: $(timeout 5 drbdadm get-gi rw 2>&1)) > /var/tmp/vsnap-before-heal.txt 2>&1
+1796715286.083039 1796715286.091848 iptables -F SPIKE
+---handler

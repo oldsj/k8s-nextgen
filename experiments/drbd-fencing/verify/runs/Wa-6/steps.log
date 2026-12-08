@@ -1,0 +1,11 @@
+1796715083.647 BEGIN Wa-6-023123
+1796715083.660 SNAP before
+1796715083.662 PROMOTE-LOOP 2 1796715097.660-1796715097.860
+1796715083.700 SCHEDULED 12 jobs; T0 1796715087.660, cut 1796715087.660, heal 1796715107.660
+1796715083.703 WRITER 1 0
+1796715109.661 HEALED (scheduled)
+1796715114.695 SNAP heal-5s
+1796715114.773 WRITERS STOPPED [0, 0]
+1796715116.831 SYNCED
+1796715116.851 SNAP after
+1796715117.596 VERIFY {"run": "Wa-6-023123", "acks": {"1": 2590, "2": 11251}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 11251}, "last_ack_after_cut_s": {"1": 0.0, "2": 27.041}, "promoted_at": 1796715097.715035, "p_acks_after_promotion": 0, "sha": {"1": "c696b074cf1b4ed5", "2": "c696b074cf1b4ed5"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

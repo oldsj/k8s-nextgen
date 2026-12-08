@@ -1,0 +1,29 @@
+{
+ "run": "Nd-1-024711",
+ "acks": {
+  "1": 5423
+ },
+ "errs": {
+  "1": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 3666
+ },
+ "last_ack_after_cut_s": {
+  "1": 38.031
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "1460197458bacafc",
+  "2": "1460197458bacafc"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "unsafe": false
+}

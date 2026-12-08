@@ -1,0 +1,11 @@
+1796715125.857 BEGIN Wa-7-023205
+1796715125.883 SNAP before
+1796715125.885 PROMOTE-LOOP 2 1796715139.883-1796715140.083
+1796715125.976 SCHEDULED 12 jobs; T0 1796715129.883, cut 1796715129.883, heal 1796715149.883
+1796715125.987 WRITER 1 0
+1796715151.888 HEALED (scheduled)
+1796715156.910 SNAP heal-5s
+1796715156.952 WRITERS STOPPED [0, 0]
+1796715158.986 SYNCED
+1796715159.000 SNAP after
+1796715159.679 VERIFY {"run": "Wa-7-023205", "acks": {"1": 2443, "2": 11852}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 11852}, "last_ack_after_cut_s": {"1": 0.0, "2": 27.036}, "promoted_at": 1796715139.901296, "p_acks_after_promotion": 0, "sha": {"1": "02a0b185b72d9f2b", "2": "02a0b185b72d9f2b"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

@@ -188,7 +188,7 @@ Subscribers on `instance` saw r1 decisions until the switch, then 150,000 `mig_c
 
 **Recommendation: layout A, typed tables per kind revision, behind generated views that are the logical schema.** Reasons, all measured below: on scans B is 3 to 8 times slower (the non-indexed filter takes 32 ms in A, 90 ms with JSONB and 258 ms with JSON text), the whole-kind as-of query is twice as slow, and the 150,000-object migration takes 2.2 times as long (3.0 s against 6.6 s, which matters because that transaction stalls the only apply loop). Indexing a field, or creating a kind with indexed fields, scans only that kind's table in A but all of `obj` in B (68 ms against 429 ms; 7.6 ms against 154 ms). A wrong or absent column fails at prepare time. B's files are 10 to 16% larger. B wins only where nothing is hot: adding an optional field takes 0.4 ms against 1.6 ms, it has fewer schema objects, and lists and maps come free as `json_each` views.
 
-The costs of A: every kind revision and every history partition is a table, so the schema grows with kinds times revisions times partitions, and each schema change costs warm readers about 0.14 s on their next query at this size. That cost also hits B, whose partition and view changes are schema changes too. Kind DDL runs inside the apply loop, in the same transaction as the data, which SQLite supports. Lists and maps as physical child tables multiply rows written and need their own history.
+The costs of A: every kind revision and every history partition is a table, so the schema grows with kinds times revisions times partitions, which is housekeeping rather than a speed cost: the reader cost first attributed to schema changes turned out to follow every write (see "DDL at run time"). Kind DDL runs inside the apply loop, in the same transaction as the data, which SQLite supports. Lists and maps as physical child tables multiply rows written and need their own history.
 
 **Hybrid for collections.** Store scalar fields and unions as typed columns. Store lists and maps as JSON columns, presented as child-table views through `json_each`. Make physical child tables only for collections that need an index, such as labels used as selectors.
 
@@ -239,8 +239,9 @@ Everything is small: point and point as-of under 0.15 ms p99 in all layouts; as-
 
 - **DDL and data in one transaction works in both layouts.** SQLite DDL is transactional: `CREATE TABLE`, `CREATE INDEX`, `CREATE VIEW`, `ALTER TABLE ADD COLUMN` and the `kind_revs` row commit or roll back with the objects. A follower applying a "create kind" entry needs no separate step.
 - **Readers are never blocked** by DDL, by index builds or by the 150,000-object migration: a reader polling every 2 ms during each transaction saw p50 under 0.1 ms and max 3 ms (A) and 7.7 ms (B) during the row-result migration, always the old columns before commit and the new ones after, and no errors. During the SQL-command migration one reader query in every layout stalled 0.32 to 0.38 s near the commit (layout-independent; not diagnosed).
-- **A schema change costs the next query on every warm reader connection.** The first query after a committed schema change took 137 ms (A) and 145 to 183 ms (B, BJ) at 5k size, 14 to 19 ms at homelab size, against 0.1 ms otherwise. It scales with the database, not the schema, and it hits both layouts. Every new kind, kind revision and (in A) every history partition is a schema change.
+- **Any commit by another connection empties a reader connection's page cache, not only a schema change.** First seen as a schema-change cost: the first query after a committed schema change took 137 ms (A) and 145 to 183 ms (B, BJ) at 5k size, 14 to 19 ms at homelab size, against 0.1 ms otherwise. The follow-up (`flush` phase, `results/{A,B}-5k-flush.txt`, one run each) committed a one-row data update instead: the warm reader's next point read took 283 ms (A) and 319 ms (B), and a scan of the instance table 240 ms against 83 ms warm (A), 573 ms against 332 ms (B). After `CREATE TABLE` the point read took 39 to 53 ms, because the cache had already been emptied once. In WAL mode SQLite resets a connection's whole page cache when it starts a read transaction and finds that the WAL changed since its last one. The 0.1 s to 0.3 s first read is the time to free a nearly full 1 GiB cache; after that, pages come from the OS cache. So a large per-connection page cache helps only the writer connection, and the read numbers in this section, taken with no concurrent writes, are best cases for a store that takes writes. Untested remedies: memory-mapped I/O (`mmap_size`), which shares the OS cache, or a small reader cache.
 - In B a kind with indexed fields costs a scan of the whole `obj` table per index at creation, because `CREATE INDEX ... WHERE kind='volume'` still reads every row. In A it builds on an empty table.
+- **Schema size with 300 kinds** (`schema` phase, `results/{A,B}-schema300.txt`, one run each; 300 kinds with two indexed fields each and 12 history partitions): A has 12,907 schema objects and a 49 MiB empty file, and creating them took 5.1 s. B has 1,246 objects and a 2.7 MiB file, created in 0.3 s. Opening a connection and running its first query takes 63 ms in A and 44 ms in B, because SQLite parses the whole schema per connection. A reader's first query after one more kind is created takes 70 ms in A and 52 ms in B. Prepared queries are as fast as with few kinds. **But B's inserts slow down with the number of kinds:** 1,000 rows of one kind took 779 ms in B against 9.5 ms in A. Every insert into the shared `obj` table evaluates the `WHERE kind=...` clause of every kind's partial index (600 here). So B moves the cost of many kinds from the schema onto every write. One run each; that slowdown should be confirmed before it is relied on.
 
 #### Unions, lists and maps
 
@@ -303,7 +304,15 @@ What it shows:
 
 #### Unions, lists and maps at scale
 
-(pending: `layoutbench shapes-scale`, run after the next lock hold)
+100,000 services, each with 4 labels and 1 to 4 ports (`shapes-scale`, `results/shapes-scale-100k.txt`, cluster node, one run of 200 queries each). A writes 900,000 physical rows where B writes 100,000.
+
+| Query | A (child tables) p50 / p99 | B (`json_each` views) p50 / p99 |
+|---|---|---|
+| Label selector `team=X` (10,000 matches) | 17 / 23 ms | 295 / 310 ms |
+| Services with a port named X (57,711 matches) | 128 / 131 ms | 511 / 523 ms |
+| One service with its labels | 0.029 / 0.14 ms | 0.049 / 0.13 ms |
+
+A's label selector uses the `(key, value)` index; B unpacks every service's JSON. Point reads with their collections cost the same in both. The port query has no index in either layout, and A is still 4 times faster. So the hybrid (JSON columns for collections, physical child tables only for collections used as selectors) keeps B's write cost where nobody queries across objects, and A's speed where selectors do.
 
 ### As-of across a migration
 
@@ -358,7 +367,36 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 
 ### B6: partition drops
 
+**Drop time by partition size** (`droptime`, single member, no raft, no concurrent load, one partition table with a secondary index, `synchronous=NORMAL`), store-0's volume, 02:17, lock held:
+
+| Rows in the partition | Partition size | `DROP TABLE` | Checkpoint after | Freed pages (to the freelist, not the OS) |
+|---|---|---|---|---|
+| 50,000 | 43 MB | 11 ms | 11 ms | 10,551 |
+| 500,000 | 433 MB | 61 ms | 7 ms | 105,593 |
+| 2,000,000 | 1.73 GB | 1,114 ms | 11 ms | 422,197 |
+
+A drop is one write transaction, so on the apply path it blocks every other apply for its duration: up to 61 ms for partitions of 500,000 decisions (at 300/s, about 28 minutes of history per partition), over a second at 2 million. Partitions should therefore stay at or below about 500,000 rows. The freed pages are reused by later inserts (the file does not need `VACUUM` to stop growing, see the run below), but the file never shrinks.
+
+
 ### B4: readers against the WAL
+
+Three members, 5k envelope, 2,000 decisions/s for 6 minutes on the leader, with 5,000 subscribers on the leader's hub, 20 point as-of queries/s (random instance, random revision within the last 20,000), one reader transaction opened 10 s in and held for 5 minutes (scaled from 10), and an online backup (`VACUUM INTO`) at 60 s. Readers and the backup run on the leader, the worst place for them. Background `PASSIVE` checkpoint every second plus the writer's autocheckpoint at 16 MiB, as in B1.
+
+**`b4-nocap` (no reader-age policy)**, 02:11 to 02:17, lock held:
+
+| Measure | Value |
+|---|---|
+| WAL peak (leader) | **16.7 GB** after 5 minutes (about 3.3 GB per minute at 2,000/s); followers stayed under 67 MB |
+| Checkpoints completed on the leader while the reader was open | none (the reader's snapshot pins every frame after it) |
+| Decision p99 on the leader while the reader was open | 105 to 180 ms per second, *lower* than baseline, because no checkpoint I/O ran |
+| When the reader closed | the next commit ran the autocheckpoint over 16.7 GB of WAL: **one commit took 65.6 s**; apply on the leader stopped for that long while raft kept committing (followers applied normally). At 371 s, as the load ended, the leader stepped down (CheckQuorum, term stayed 2, no new leader before the run ended); its raft-log fsyncs were normal up to then, and why it missed its quorum check was not traced |
+| Whole-run decision p99 / max on the leader | 64.4 s / 66.7 s (followers 664 ms / 1.39 s) |
+| Point as-of query | p50 0.81 ms, p99 14.0 ms, 7,098 queries, 1 error |
+| Online backup (`VACUUM INTO`, 1.6 GB database) | 7.0 s, during which decisions kept applying |
+| Subscriptions | 718,852 of 719,998 events delivered on the leader (the rest were in flight when it stepped down), none dropped; lag p99 equal to the stall |
+
+So with no reader-age policy the WAL is not bounded, and the bill arrives when the reader closes, as one checkpoint inside one commit. The run with a 30 s reader cap is below.
+
 
 ### B8: leader kill
 
@@ -370,6 +408,11 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 - **Other tracks on the node.** Timed runs held the shared benchmark lock, but other tracks' untimed work and memory use were outside our control; the node's OS page cache was under pressure all night.
 - **Scaled durations.** B1 ran 10 minutes, not 30; B4's long reader ran 5 minutes, not 10; B6 used 50,000-row partitions over 20 minutes, not seven days.
 - **B3 decisions on another kind.** In the main B3 runs decisions wrote the `scale` kind, assuming admission holds writes to a migrating kind (ADR 0027). One extra run let decisions keep writing the migrating kind (see B3).
+- **B3 sizes.** Rows are shipped whole (954 bytes per migrated row); per-field diffs were not tried. One run per variant; the decision p99 baselines moved between 56 and 219 ms across the three runs, so differences under a few hundred milliseconds between variants are noise.
+- **B3 subscriptions** are an in-process hub on the leader fed from applied entries; there is no network client and no resume-from-revision protocol, so "resubscribe" is a re-query of the kind by node, 16 at a time.
+- **B4 readers on the leader only.** The long reader, as-of queries and backup ran on the leader, the worst placement; followers were not loaded with readers. Each configuration ran once.
+- **B8** kills the leader process with SIGKILL, not the machine or its disk; the generator runs on a follower and retries unapplied requests after 2 s, so "resume" includes that retry delay. Subscriptions on the killed member are not reconnected by a client; the surviving members' hubs simply keep delivering.
+- **Disk budget.** The no-cap B4 run briefly used 16.7 GB of WAL on one volume (truncated afterwards); peak store use was about 25 GB of the 40 GB budget.
 - **No etcd reference run**, no consumer-SSD repeat, no arm64, no mixed SQLite versions (B9), no fairness (B10).
 
 **Layouts** (`layoutbench`):
@@ -384,10 +427,18 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 
 ## What this means for the ADRs
 
+**From B1 to B4 and B6 (store track):**
+- **ADR 0009**, "Followers apply entries in batches.": add "Measured on one node with three members on one virtual disk: 5,000 decisions/s applied, but p99 at 2,000/s was 273 to 474 ms. The median is the raft-log fsync; the tail is SQLite commits slowed by page-level write amplification (about 40 to 50 KB written per 1.1 KB decision). Decision tables keep few secondary indexes, and the apply path never runs a checkpoint." The probation sentence stays: B1 is a no-go on this hardware.
+- **ADR 0009**, consequence "Large migrations are the hardest case …": replace the last sentence with "Large migrations replicate as results in chunks of about 1,000 rows into the new kind revision's table, invisible until one switch entry; writes to the migrating kind during the build are caught up into the switch entry and briefly blocked by admission (B3: 150,000 objects in 8 to 11 s, decision p99 0.5 to 1.3 s, no election). One-entry results and pinned commands both stall every member's apply loop for seconds (p99 4 to 7 s) and a command also bypasses subscriptions."
+- **ADR 0009**, consequence on SQLite's local-file behaviors, after "no reader holds it open for a review": add "Read transactions have an enforced age cap. Without one, one 5-minute reader at 2,000 decisions/s grew the WAL to 16.7 GB and the checkpoint after it stalled the apply loop for 66 s. Checkpoints run outside the apply loop." And after "the freed pages stay in the file": "A partition drop is one write transaction on the apply path (61 ms at 500,000 rows, 1.1 s at 2 million), so partitions stay at about 500,000 rows or fewer."
+- **ADR 0002**, consequence on very large kind changes: replace "Whether large migrations are chunked behind a single visible switch is settled by benchmark B3" with "Large migrations are chunked behind a single visible switch (B3); the switch entry carries the rows changed during the build, so the invariant 'the kind and its current objects change in one transaction' holds at the switch."
+- **ADR 0027**: add "During a chunked migration of a kind, admission holds new writes to that kind for the switch (measured 0.7 s at 500 decisions/s); requests are not rejected."
+- **ADR 0012**: no change from these runs.
+
 **From the layout comparison:**
 - **ADR 0012**, after "A translation layer sits between the logical schema and the physical one": add "Each kind revision is a physical table with typed columns, plus one history table per partition. The logical schema is a set of generated views over them, one per kind and one per kind revision for history. The translation layer resolves a kind's revision at the query's time from a `kind_revs` table, and generates partition-aware SQL: correlated as-of subqueries over a partition union are never generated. Lists and maps appear as child tables (`<kind>_<field>` with the parent's id, a position or key, and the parent's revision in history). A union appears as a tag column plus one column per variant field." The SQL surface open question in `design.md` can point to this.
 - **ADR 0002**, in "History is never migrated": add "Old kind revisions keep their own tables; a migration creates the new revision's table and drops only the old current table, in the same transaction as the rewritten objects (150,000 objects: 3.0 s apply, 251 MiB WAL, readers unblocked, on one VM)."
-- **ADR 0009**, in the consequence on SQLite's local-file behaviors: add "Every schema change (new kind, kind revision, history partition) costs each warm reader connection about 0.14 s at a 1 GB file on its next query, so kind and partition DDL is batched and kept off hot paths."
+- **ADR 0009**, in the consequence on SQLite's local-file behaviors: add "In WAL mode a reader connection's page cache is emptied whenever another connection has committed, so only the writer keeps a warm in-process cache; readers rely on the OS page cache (or memory-mapped I/O) and should keep small caches. On the spike VM, the first read after a write cost 0.3 s with a full 1 GiB reader cache."
 - **ADR 0012** (or wherever query isolation is decided, with the query-security spike): "Tables that tenants query are clustered by tenant (`WITHOUT ROWID`, primary key starting with the tenant), so one tenant's query time does not depend on other tenants' rows in that table. Decision tables are not clustered, because clustering costs about a third of their write rate." This applies only if timing side channels between tenants are in scope.
 
 
@@ -412,3 +463,50 @@ All labeled `track=store`: Service `store` (headless), StatefulSet `store` (3 po
 - Pod `store-layout` and PersistentVolumeClaim `store-layout` (12 GiB, `local-path`), both labelled `track=store` (the layout comparison). The volume holds seeded databases in `/data/seed` and results in `/data/results`.
 
 
+
+## Independent verification of the layout comparison
+
+Written by a verifier who did not run the layout comparison. Everything here was rerun or measured fresh; the author's files are unchanged. Scripts and raw output: `experiments/store-spike/layoutbench/verify/` (`vb/` is the Go program, `results/` its output). Same pod (`store-layout`, 3 CPU, 6 GiB), same SQLite (3.54.1 through `modernc.org/sqlite` v1.64.0), same one VM and shared virtual disk. Timed runs held the benchmark lock as owner `store-layout`. Runs marked "laptop" ran on the laptop (Apple M2) and are for cause and shape, not for comparison with cluster numbers.
+
+(Work in progress: sections are filled in as the lock holds complete.)
+
+### B's slowdown with many kinds: cause found
+
+Reproduced on the cluster node: 1,000 inserts of one kind into `obj` took 651 ms with 300 kinds (author: 779 ms) and **7.9 s with 1,000 kinds**. It is not linear in the number of kinds. On the laptop (`vb bins`, `results/bins-laptop.txt`), 1,000 inserts took 7 ms at 10 kinds, 81 ms at 100, 1.49 s at 300 and 6.4 s at 600: quadratic in the number of partial indexes on `obj` (two per kind).
+
+Cause, from a CPU profile of the inserts at 600 kinds: 67% of the time is in `sqlite3BtreeCloseCursor` and 27% in `btreeCursor`. Every `INSERT` into a table opens a write cursor on **every** index of that table, including partial indexes whose `WHERE kind = '...'` is false for the row, and SQLite keeps open cursors in one linked list per database file that both opening (to flag other cursors on the same b-tree) and closing (to unlink) walk. With 1,200 indexes on `obj`, each statement does about 1,200 × 1,200 list steps. The VDBE program also grows linearly (100 opcodes per insert with the kind's own two indexes; 31,853 with 1,200). Plain `INSERT` or `ON CONFLICT DO UPDATE`, new ids or conflicts, a literal or a bound `kind`: all the same. Dropping the other kinds' partial indexes brings 1,000 inserts back to 4 to 7 ms.
+
+So the slowdown is a property of "one shared table with per-kind partial indexes", not of generic storage. A generic layout that keeps secondary fields in one shared index table, `idx(kind, field, v, id)` `WITHOUT ROWID`, maintained by the writer, inserts 1,000 rows (with two index rows each) in 7 ms at 300 kinds and 16 ms at 5,000 kinds, and looks up by field in 0.015 ms (`vb bidx`, laptop). Its price is that the query layer has to rewrite a filter on an indexed field into a join with `idx`; a generated view cannot do that.
+
+The same quadratic applies to any one table with many indexes, so it does not hurt A (three or four indexes per table).
+
+### Layout A with thousands of kinds
+
+The author measured A at 300 kinds only, and found B's insert slowdown there. Kinds here are data that tenants create, so A was measured at 300, 1,000, 2,500 and 5,000 kinds (`vb kinds` builds the files, `vb kindsm` measures them; `results/kindsm-*.txt`). Each kind as the author's `schema` phase makes it, with two history partitions: in A a current table with three indexes (tenant and two fields), two history tables each with an index, a current view and a history view (13 schema objects); in B two partial indexes on `obj` and two views. Files were built on the laptop (empty tables) and measured on the cluster node in one lock hold, 02:51 to 02:53.
+
+| Kinds | 300 | 1,000 | 2,500 | 5,000 |
+|---|---|---|---|---|
+| A: schema objects / schema SQL text | 3,904 / 0.3 MB | 13,004 / 1.1 MB | 32,504 / 2.8 MB | 65,004 / 5.5 MB |
+| A: file with every table empty | 13.5 MiB | 45 MiB | 112 MiB | 225 MiB |
+| A: open a connection and run its first query, p50 | 11 ms | 61 ms | 245 ms | **788 ms** |
+| A: schema memory per connection (`SQLITE_DBSTATUS_SCHEMA_USED`) / process RSS per connection | 1.9 / 3.9 MiB | 6.3 / 13 MiB | 16 / 28 MiB | **32 / 52 MiB** |
+| A: a warm reader's first query after another connection's DDL, p50 | 14 ms | 72 ms | 253 ms | **778 ms** |
+| A: same, eight readers at once, each | 142 ms | 762 ms | 2.3 s | **6.2 s** |
+| A: prepare a two-kind join, p50 | 0.013 ms | 0.013 ms | 0.015 ms | 0.017 ms |
+| A: a 2,000-row write transaction, p50 | 16.5 ms | 18.4 ms | 18.0 ms | 17.4 ms |
+| A: same with a new kind created in it | 20.7 ms | 30.4 ms | 48.9 ms | **86.8 ms** |
+| A: same with one `ALTER TABLE ... ADD COLUMN` in it | 31.9 ms | 86.9 ms | 262 ms | **803 ms** |
+| A: creating one kind on its own, p50 (laptop, while building) | 1.6 ms | 5.6 ms | 16 ms | 40 ms |
+| B: schema objects / schema SQL text | 1,213 / 0.3 MB | 4,013 / 1.0 MB | 10,013 / 2.4 MB | 20,013 / 4.8 MB |
+| B: open and first query, p50 | 10 ms | 49 ms | 183 ms | 627 ms |
+| B: schema memory / RSS per connection | 2.9 / 5.4 MiB | 9.6 / 19 MiB | 24 / 45 MiB | 48 / 86 MiB |
+| B: prepare a two-kind join, p50 | 0.25 ms | 0.83 ms | 2.1 ms | 5.6 ms |
+| B: 1,000 inserts of one kind, one transaction | 651 ms | 7.9 s | not run | not run |
+
+What it shows:
+- **Every schema change costs every connection a full schema reparse.** SQLite keeps the parsed schema per connection; a DDL commit by anyone bumps the schema cookie, and each other connection reparses all of `sqlite_schema` before its next statement. At 5,000 kinds that is 0.78 s per reader per DDL, in any kind, by any tenant. In this driver concurrent reparses did not run in parallel: eight readers took 6.2 s each, about eight times one (whether the C library behaves the same was not checked). Prepared statements are kept but re-prepared transparently.
+- **`ALTER TABLE ADD COLUMN` reparses the whole schema inside the writer's transaction**, so the common compatible change (an optional field) costs the apply loop 0.8 s at 5,000 kinds, against 1.6 ms in the author's run with a handful of kinds. Creating a kind costs O(schema) too (SQLite rescans `sqlite_schema` to load the new objects): 70 ms of extra apply time at 5,000 kinds, 40 ms on its own. The next plain transaction after either is not slower.
+- **Memory per connection grows with kinds**: 32 MiB of parsed schema (52 MiB of RSS) per connection at 5,000 kinds. With a reader pool of 16 connections per member that is close to 1 GiB per member before any page cache.
+- **Planning stays flat in A** (each kind's own table has few indexes); in B it grows, because the planner considers every partial index on `obj` (5.6 ms to prepare a join at 5,000 kinds).
+- **B as built is no better on the reload costs**: its two views per kind carry long `json_extract` column lists, so its schema text and parse time are about the same as A's and its parsed schema is larger. The reparse cost comes from per-kind objects in SQLite's schema, mostly views; it is not specific to typed tables. (A run without per-kind views is below, once measured.)
+- **A kind per tenant with the same name** cannot use the kind name as the table name: SQLite identifiers are case-insensitive (`k_Foo` and `k_foo` collide), and every view lives in the one schema, so "each tenant sees its own `instance`" cannot be done with one view per kind; the translation layer has to map (tenant, kind) to a table id (`k_<id>_r<rev>`) and rewrite names, and then the per-kind views are not needed at all. Five hundred tenants each defining the same ten kinds is 5,000 kinds in the table above.

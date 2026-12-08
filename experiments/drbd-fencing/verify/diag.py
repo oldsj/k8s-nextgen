@@ -1,7 +1,7 @@
 # diag.py MODE: bisects the Lima forwarder failure. MODE cutc | snap | both. Probes VM 1's SSH every 2 s.
 import sys,time; sys.path.insert(0,"."); from vlib import *
 mode=sys.argv[1]; ok,s=reset("rw"); print("reset",ok)
-r=Run("diag-"+mode,"rw"); r.writer(1,P_START,sleep=0.004)
+r=Run("diag-"+mode,"rw"); r.writer(1,P_START,sleep=float(sys.argv[2]) if len(sys.argv)>2 else 0.004)
 tc=time.time()+3; extra = "; "+CUTC if mode in ("cutc","both") else ""
 sched(1, tc, drop_rules(1,2)+"; "+drop_rules(1,3)+extra); sched(2,tc,drop_rules(2,1)); sched(3,tc,drop_rules(3,1))
 for i in range(15):

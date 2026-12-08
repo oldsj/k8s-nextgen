@@ -1,0 +1,8 @@
+# vb kindsm -layout B -db /data/v/kinds/B-300.db -out /data/v/res/kindsm-B300.txt at 2026-12-08T07:52:41Z
+kindsm layout=B kinds=300 schema_objects=1213 schema_sql_bytes=290095 file=2.8 MiB
+kindsm layout=B kinds=300 open+first_query n=8 p50=10.387ms p99=11.348ms max=11.348ms schema_mem_per_conn=2.9 MiB rss_per_conn=5.4 MiB
+kindsm layout=B kinds=300 prepare "SELECT * FROM \"kind00150\" WHERE id = ?" n=200 p50=0.031ms p99=0.062ms max=0.066ms
+kindsm layout=B kinds=300 prepare "SELECT * FROM \"kind00150\" WHERE tenant = ? AND a = ?" n=200 p50=0.093ms p99=0.140ms max=0.180ms
+kindsm layout=B kinds=300 prepare "SELECT * FROM hv_kind00150_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1" n=200 p50=0.036ms p99=0.094ms max=0.098ms
+kindsm layout=B kinds=300 prepare "SELECT x.id, y.id FROM \"kind00150\" x JOIN \"kind00151\" y ON y.a = x.b WHERE x.tenant = ?" n=200 p50=0.250ms p99=0.311ms max=0.356ms
+kindsm layout=B kinds=300 writer 1000-row tx of one kind: 651.415 ms

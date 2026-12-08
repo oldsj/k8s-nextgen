@@ -1,0 +1,26 @@
+exit=0 witany-fix
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(10) at 2026-12-08 02:23:38: 487,348 states generated (487,348 s/min), 164,704 distinct states found (164,704 ds/min), 79,609 states left on queue.
+Progress(16) at 2026-12-08 02:24:38: 8,130,681 states generated (7,643,333 s/min), 2,566,812 distinct states found (2,402,108 ds/min), 677,843 states left on queue.
+exit=0 rejoin-fix
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(14) at 2026-12-08 02:27:16: 363,863 states generated (363,863 s/min), 146,291 distinct states found (146,291 ds/min), 63,273 states left on queue.
+Model checking completed. No error has been found.

@@ -10,9 +10,12 @@ pf, pt = (float(sys.argv[7]), float(sys.argv[8])) if len(sys.argv) > 8 else (0, 
 stop = "/var/tmp/vstop-" + run
 SL = float(os.environ.get("VSLEEP", "0.004"))
 lk = threading.Lock()
+LOC = open("/var/tmp/vw-%s-%s.log" % (run, node), "a", buffering=1)
 def out(s):
     with lk:
-        sys.stdout.write(s + "\n"); sys.stdout.flush()
+        LOC.write(s + "\n")
+        try: sys.stdout.write(s + "\n"); sys.stdout.flush()
+        except OSError: pass
 def worker(t):
     buf = mmap.mmap(-1, 4096); fd = None
     for b in range(start + t, start + count, nt):

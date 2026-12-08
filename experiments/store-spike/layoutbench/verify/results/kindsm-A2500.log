@@ -1,0 +1,10 @@
+# vb kindsm -layout A -db /data/v/kinds/A-2500.db -out /data/v/res/kindsm-A2500.txt at 2026-12-08T07:51:43Z
+kindsm layout=A kinds=2500 schema_objects=32504 schema_sql_bytes=2767673 file=112.4 MiB
+kindsm layout=A kinds=2500 open+first_query n=8 p50=245.294ms p99=254.393ms max=254.393ms schema_mem_per_conn=15.7 MiB rss_per_conn=27.9 MiB
+kindsm layout=A kinds=2500 prepare "SELECT * FROM \"kind01250\" WHERE id = ?" n=200 p50=0.010ms p99=0.047ms max=0.053ms
+kindsm layout=A kinds=2500 prepare "SELECT * FROM \"kind01250\" WHERE tenant = ? AND a = ?" n=200 p50=0.012ms p99=0.042ms max=0.059ms
+kindsm layout=A kinds=2500 prepare "SELECT * FROM hv_kind01250_r1 WHERE id = ?1 AND rev <= ?2 ORDER BY rev DESC LIMIT 1" n=200 p50=0.024ms p99=0.064ms max=0.080ms
+kindsm layout=A kinds=2500 prepare "SELECT x.id, y.id FROM \"kind01250\" x JOIN \"kind01251\" y ON y.a = x.b WHERE x.tenant = ?" n=200 p50=0.015ms p99=0.046ms max=0.051ms
+kindsm layout=A kinds=2500 writer 2000-row tx: plain n=5 p50=17.964ms p99=19.265ms max=19.265ms | with a new kind created in the same tx n=5 p50=48.861ms p99=51.071ms max=51.071ms | next plain tx n=5 p50=17.919ms p99=43.824ms max=43.824ms | with ALTER TABLE ADD COLUMN n=5 p50=262.290ms p99=275.530ms max=275.530ms | next plain tx n=5 p50=18.387ms p99=19.034ms max=19.034ms
+kindsm layout=A kinds=2500 reader point query: steady n=25 p50=0.036ms p99=270.439ms max=270.439ms | first after a kind was created n=5 p50=252.988ms p99=259.359ms max=259.359ms
+kindsm layout=A kinds=2500 8 readers' first query after one DDL, concurrently: n=8 p50=2302.217ms p99=2322.039ms max=2322.039ms, all done in 2322.224

@@ -1,0 +1,34 @@
+{
+ "run": "raceA-2-025316",
+ "acks": {
+  "1": 6017,
+  "2": 24393
+ },
+ "errs": {
+  "1": 4,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 1876,
+  "2": 24393
+ },
+ "last_ack_after_cut_s": {
+  "1": 1.408,
+  "2": 21.02
+ },
+ "promoted_at": 1796716404.9063203,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "b521e07c0a98f99e",
+  "2": "b521e07c0a98f99e"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": false
+}

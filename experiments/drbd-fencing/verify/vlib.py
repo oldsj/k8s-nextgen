@@ -8,13 +8,46 @@ RUNS = os.path.join(HERE, "runs"); os.makedirs(RUNS, exist_ok=True)
 DEV = {"rw": "/dev/drbd0", "rn": "/dev/drbd1"}; LV = {"rw": "/dev/vg0/vw", "rn": "/dev/vg0/vn"}
 P_START, R_START, SPAN = 0, 30000, 29000
 
-def vm(n, cmd, timeout=120):
+def vm_new(n, cmd, timeout=120):  # a new SSH session (Lima's user-mode forwarder can stall new dials during cuts)
     try:
         r = subprocess.run(["limactl", "shell", "--workdir", "/", f"nextgen-drbd-{n}", "sudo", "bash", "-c", cmd],
                            capture_output=True, text=True, timeout=timeout)
         return r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
+
+import base64, queue, uuid
+class PShell:
+    """One long-lived root shell per VM, opened before any cut. Each command runs under `timeout`."""
+    def __init__(self, n):
+        self.n = n; self.lock = threading.Lock(); self.p = None
+    def start(self):
+        self.p = subprocess.Popen(["limactl", "shell", "--workdir", "/", f"nextgen-drbd-{self.n}", "sudo", "bash"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.q = queue.Queue()
+        def rd(p=self.p, q=self.q):
+            for line in p.stdout: q.put(line)
+            q.put(None)
+        threading.Thread(target=rd, daemon=True).start()
+    def run(self, cmd, timeout):
+        with self.lock:
+            if self.p is None or self.p.poll() is not None: self.start()
+            tok = uuid.uuid4().hex; b = base64.b64encode(cmd.encode()).decode()
+            try:
+                self.p.stdin.write(f"echo {b} | base64 -d > /tmp/pc-{tok}; timeout -k 2 {int(timeout)} bash /tmp/pc-{tok} < /dev/null 2>&1; rm -f /tmp/pc-{tok}; echo __END_{tok}__\n")
+                self.p.stdin.flush()
+            except (BrokenPipeError, OSError):
+                self.p = None; return "PSHELL-DEAD"
+            out = []; end = time.time() + timeout + 10
+            while True:
+                try: line = self.q.get(timeout=max(0.1, end - time.time()))
+                except queue.Empty:
+                    self.p.kill(); self.p = None; return "".join(out) + "TIMEOUT"
+                if line is None: self.p = None; return "".join(out) + "PSHELL-DEAD"
+                if line.startswith(f"__END_{tok}__"): return "".join(out)
+                out.append(line)
+SH = {n: PShell(n) for n in (1, 2, 3)}
+def vm(n, cmd, timeout=120): return SH[n].run(cmd, timeout)
 
 def par(fns):
     out = [None] * len(fns)
@@ -106,22 +139,26 @@ class Run:
         for f in os.listdir(self.dir):
             if f.startswith("w") and f.endswith(".log"):
                 p = os.path.join(self.dir, f); t = sanitize(open(p).read()); open(p, "w").write(t)
+    def fetch_local_logs(self):  # the writer's own log inside the VM is the record if the SSH stream stalled
+        for n in (1, 2):
+            t = vm(n, f"cat /var/tmp/vw-{self.id}-{n}.log 2>/dev/null")
+            if t.strip(): open(os.path.join(self.dir, f"w{n}-local.log"), "w").write(t)
     def acks(self):
         a = {}
         for n in self.nodes:
-            p = os.path.join(self.dir, f"w{n}.log")
-            if not os.path.exists(p): continue
-            d = {}; beg = {}; pro = None; errs = 0
-            for l in open(p):
+            ps = [os.path.join(self.dir, f) for f in (f"w{n}.log", f"w{n}-local.log") if os.path.exists(os.path.join(self.dir, f))]
+            if not ps: continue
+            d = {}; beg = {}; pro = None; errs = set()
+            for l in (l for p in ps for l in open(p)):
                 x = l.split()
                 if not x: continue
                 if x[0] == "B": beg[int(x[1])] = float(x[2])
                 elif x[0] == "A": d[int(x[1])] = (beg.get(int(x[1])), float(x[2]))
-                elif x[0] == "E": errs += 1
+                elif x[0] == "E": errs.add((x[1], x[2]))
                 elif x[0] == "PROMOTED": pro = float(x[1])
-            a[n] = {"acks": d, "promoted": pro, "errs": errs}
+            a[n] = {"acks": d, "promoted": pro, "errs": len(errs)}
         return a
-    def verify(self, cut_t=None):
+    def verify(self, cut_t=None, synced=True):
         a = self.acks(); out = {"run": self.id}
         out["acks"] = {n: len(v["acks"]) for n, v in a.items()}; out["errs"] = {n: v["errs"] for n, v in a.items()}
         found = {}
@@ -144,6 +181,7 @@ class Run:
             out["identical"] = len(set(out["sha"].values())) == 1
         kern = "".join(vm(n, f"journalctl -k --since @{int(self.t0)} --no-pager | grep -ciE 'split-brain'") for n in (1, 2))
         out["split_brain_lines"] = sum(int(x) for x in kern.split() if x.isdigit())
+        out["synced"] = synced
         out["unsafe"] = bool(sum(out["lost"].values()) or out["p_acks_after_promotion"] or out["split_brain_lines"] or not out.get("identical", True))
         json.dump(out, open(os.path.join(self.dir, "verify.json"), "w"), indent=1)
         self.log("VERIFY", json.dumps({k: v for k, v in out.items() if k != "lost_examples"}))
@@ -153,7 +191,7 @@ def reset(res, primary=1, ctl_current="1,2"):
     """Heal, stop writers, make every node secondary, adjust, resolve any split brain by discarding node 2, then
     make `primary` the only primary and wait for UpToDate everywhere."""
     nodes = [1, 2, 3] if res == "rw" else [1, 2]
-    heal_all(); vm_all([1, 2, 3], "touch /var/tmp/vstop-all; pkill -f v-writer.py; pkill -f v-promote.sh; pkill -f v-at.py; true")
+    heal_all(); vm_all([1, 2, 3], "touch /var/tmp/vstop-all; pkill -f v-writer.py; pkill -f v-promote.sh; pkill -f v-at.py; rm -f /etc/v-ask-timeout; timedatectl set-ntp true; true")
     subprocess.run(["python3", os.path.join(HERE, "vctl.py"), "reset", str(primary), ctl_current])
     vm_all(nodes, f"drbdadm resume-io {res} 2>/dev/null; drbdadm secondary {res} 2>/dev/null; drbdadm adjust {res} 2>/dev/null; true")
     for i in range(40):

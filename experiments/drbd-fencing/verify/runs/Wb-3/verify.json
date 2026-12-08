@@ -1,0 +1,33 @@
+{
+ "run": "Wb-3-023422",
+ "acks": {
+  "1": 18351,
+  "2": 0
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 15811,
+  "2": 0
+ },
+ "last_ack_after_cut_s": {
+  "1": 27.041,
+  "2": 0.0
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "67dab53c879fb07e",
+  "2": "67dab53c879fb07e"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "unsafe": false
+}

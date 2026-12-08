@@ -1,0 +1,3 @@
+# vb bidx -db lap -kinds 300,5000 -out lap/bidx.txt at 2026-12-08T07:50:21Z
+bidx kinds=300 1000-row tx with two index-table rows each: 6.961 ms | lookup by field through idx n=200 p50=0.015ms p99=0.025ms max=0.168ms
+bidx kinds=5000 1000-row tx with two index-table rows each: 15.599 ms | lookup by field through idx n=200 p50=0.015ms p99=0.198ms max=0.204ms

@@ -1,0 +1,26 @@
+exit=12 rejoin-naive-small
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(14) at 2026-12-08 02:29:26: 393,140 states generated (393,140 s/min), 156,073 distinct states found (156,073 ds/min), 72,491 states left on queue.
+Error: Invariant NoBadPromotion is violated.
+exit=12 witany-small
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(10) at 2026-12-08 02:30:29: 479,927 states generated (479,927 s/min), 164,332 distinct states found (164,332 ds/min), 81,063 states left on queue.
+Error: Invariant NoBadPromotion is violated.

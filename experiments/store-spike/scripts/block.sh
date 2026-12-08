@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # block.sh FILE: inside our half-hour lock slot, run each line of FILE (a shell command, normally scripts/run.sh ...)
-# while at least LEFT_MIN (default 4) minutes of the slot remain; then release.
+# (AT_HOUR=03 waits for 03:00) while at least LEFT_MIN (default 4) minutes of the slot remain; then release.
 cd "$(dirname "$0")/.."
 left=${LEFT_MIN:-4}
-until [ $((10#$(date +%M))) -lt 29 ]; do sleep 10; done
+until [ "$(date +%H)" = "${AT_HOUR:-$(date +%H)}" ] && [ $((10#$(date +%M))) -lt 29 ]; do sleep 10; done
 ./scripts/lock.sh acquire; date
 while read -r line; do
   [ -z "$line" ] && continue

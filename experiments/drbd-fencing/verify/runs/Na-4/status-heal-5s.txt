@@ -1,0 +1,15 @@
+== node 1
+rn role:Secondary
+  disk:Inconsistent open:no
+  lima-nextgen-drbd-2 role:Primary
+    replication:SyncTarget peer-disk:UpToDate done:89.13
+
+gi: D3B3F0D403F8AF8A:0000000000000000:CB9C915100A4C5B8:A845B579DC94332A:0:0:1:0:0:1:0:1:0:1:0:1:0:1
+
+== node 2
+rn role:Primary
+  disk:UpToDate open:yes
+  lima-nextgen-drbd-1 role:Secondary
+    replication:SyncSource peer-disk:Inconsistent done:89.13
+
+gi: A54EE20C294D60D5:D3B3F0D403F8AF8A:A845B579DC94332A:5BFFC9E75197251A:1:1:1:1:0:0:0:1:1:1:0:1:0:1

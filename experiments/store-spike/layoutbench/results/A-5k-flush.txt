@@ -1,0 +1,5 @@
+# layoutbench bench layout=A size=5k gomaxprocs=3 at 2026-12-08T07:30:01Z
+warm writer 2.808s reader 2.802s (untimed)
+size before db=804.8 MiB wal=0.0 MiB
+flush layout=A after "INSERT INTO meta(k, v) VALUES('x', 1) ON CONFLICT(k) DO UPDATE SET v = v + 1": first point 283.083ms, second point 0.078ms, instance scan 240.334ms (warm scan 82.946ms, warm point 0.141ms)
+flush layout=A after "CREATE TABLE flush_probe(a)": first point 38.849ms, second point 0.032ms, instance scan 237.517ms (warm scan 82.946ms, warm point 0.141ms)

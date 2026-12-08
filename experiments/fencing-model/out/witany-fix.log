@@ -1,15 +1,15 @@
 TLC2 Version 2026.12.06.053005 (rev: ee917f6)
-Running breadth-first search Model-Checking with fp 70 and seed -8779543093318122134 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 35692] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 29 and seed -5678100089716169472 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 85363] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file /Users/Shared/k8s-nextgen/experiments/fencing-model/Fencing.tla
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-8174274452415073412/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-9858468566949844165/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
@@ -25,16 +25,18 @@ Linting of module Json
 Linting of module _JsonTrace
 Linting of module _TLCTrace
 Linting of module Fencing
-Starting... (2026-12-08 01:48:58)
+Starting... (2026-12-08 02:23:35)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-12-08 01:48:58.
-Progress(7) at 2026-12-08 01:49:01: 1,031,289 states generated (1,031,289 s/min), 51,034 distinct states found (51,034 ds/min), 31,819 states left on queue.
-Progress(12) at 2026-12-08 01:50:01: 19,067,423 states generated (18,036,134 s/min), 756,420 distinct states found (705,386 ds/min), 330,510 states left on queue.
-Progress(13) at 2026-12-08 01:51:01: 33,862,919 states generated (14,795,496 s/min), 1,286,763 distinct states found (530,343 ds/min), 506,803 states left on queue.
-Progress(13) at 2026-12-08 01:52:01: 47,429,438 states generated (13,566,519 s/min), 1,766,024 distinct states found (479,261 ds/min), 660,328 states left on queue.
-Progress(14) at 2026-12-08 01:53:01: 59,540,776 states generated (12,111,338 s/min), 2,167,342 distinct states found (401,318 ds/min), 753,753 states left on queue.
-Progress(14) at 2026-12-08 01:54:01: 74,124,217 states generated (14,583,441 s/min), 2,669,861 distinct states found (502,519 ds/min), 890,571 states left on queue.
-Progress(15) at 2026-12-08 01:55:01: 86,157,576 states generated (12,033,359 s/min), 3,074,873 distinct states found (405,012 ds/min), 988,157 states left on queue.
-Progress(15) at 2026-12-08 01:56:01: 100,018,921 states generated (13,861,345 s/min), 3,520,080 distinct states found (445,207 ds/min), 1,061,584 states left on queue.
-Progress(15) at 2026-12-08 01:57:01: 114,411,946 states generated (14,393,025 s/min), 4,023,864 distinct states found (503,784 ds/min), 1,209,186 states left on queue.
-Progress(16) at 2026-12-08 01:58:01: 127,860,355 states generated (13,448,409 s/min), 4,429,785 distinct states found (405,921 ds/min), 1,246,921 states left on queue.
+Finished computing initial states: 1 distinct state generated at 2026-12-08 02:23:35.
+Progress(10) at 2026-12-08 02:23:38: 487,348 states generated (487,348 s/min), 164,704 distinct states found (164,704 ds/min), 79,609 states left on queue.
+Progress(16) at 2026-12-08 02:24:38: 8,130,681 states generated (7,643,333 s/min), 2,566,812 distinct states found (2,402,108 ds/min), 677,843 states left on queue.
+Progress(18) at 2026-12-08 02:25:38: 13,991,950 states generated (5,861,269 s/min), 4,398,436 distinct states found (1,831,624 ds/min), 646,169 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.0E-6
+  based on the actual fingerprints:  val = 4.8E-7
+16019768 states generated, 5034560 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 20.
+The average outdegree of the complete state graph is 0 (minimum is 0, the maximum 31 and the 95th percentile is 0).
+Finished in 02min 37s at (2026-12-08 02:26:13)

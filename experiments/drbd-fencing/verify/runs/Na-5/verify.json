@@ -1,0 +1,34 @@
+{
+ "run": "Na-5-025158",
+ "acks": {
+  "1": 2553,
+  "2": 18600
+ },
+ "errs": {
+  "1": 175,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 0,
+  "2": 18600
+ },
+ "last_ack_after_cut_s": {
+  "1": 0.0,
+  "2": 37.064
+ },
+ "promoted_at": 1796716332.712427,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "bd6aad4d461979a8",
+  "2": "bd6aad4d461979a8"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": false
+}

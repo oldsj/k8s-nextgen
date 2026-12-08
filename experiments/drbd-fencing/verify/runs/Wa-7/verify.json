@@ -1,0 +1,33 @@
+{
+ "run": "Wa-7-023205",
+ "acks": {
+  "1": 2443,
+  "2": 11852
+ },
+ "errs": {
+  "1": 4,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 0,
+  "2": 11852
+ },
+ "last_ack_after_cut_s": {
+  "1": 0.0,
+  "2": 27.036
+ },
+ "promoted_at": 1796715139.901296,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "02a0b185b72d9f2b",
+  "2": "02a0b185b72d9f2b"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "unsafe": false
+}

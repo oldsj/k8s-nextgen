@@ -1,0 +1,7 @@
+# layoutbench schema layout=B size=homelab gomaxprocs=3 at 2026-12-08T07:30:26Z
+schema layout=B kinds=300 partitions=12 create_all_ms=299.567 schema_objects=1246 file=2.7 MiB
+schema layout=B insert 1000 rows of one kind (one tx) ms=778.947
+schema layout=B new_connection_first_query p50_ms=43.893 max_ms=48.970
+schema layout=B prepare+run "SELECT * FROM kind000 WHERE id = ?" p50_ms=0.065 p99_ms=0.147
+schema layout=B prepare+run "SELECT * FROM kind000 WHERE a = ?" p50_ms=0.109 p99_ms=0.190
+schema layout=B reader first query after another kind is created ms=51.981

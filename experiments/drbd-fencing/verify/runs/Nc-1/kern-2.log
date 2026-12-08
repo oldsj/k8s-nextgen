@@ -1,0 +1,243 @@
+1796715915.060396 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3621713261: 0->all role( Primary )
+1796715915.063197 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Committing remote state change 3621713261 (primary_nodes=1)
+1796715915.063302 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: peer( Secondary -> Primary ) [remote]
+1796715915.063323 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: Disabling local AL-updates (optimization)
+1796715922.780294 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: PingAck did not arrive in time.
+1796715922.780568 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Connected -> NetworkFailure ) peer( Primary -> Unknown )
+1796715922.780599 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: disk( UpToDate -> Consistent )
+1796715922.780607 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796715922.780614 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: Enabling local AL-updates
+1796715922.780627 lima-nextgen-drbd-2 kernel: drbd rn: Preparing cluster-wide state change 4116994456: 1->all empty
+1796715922.780635 lima-nextgen-drbd-2 kernel: drbd rn: Committing cluster-wide state change 4116994456 (0ms)
+1796715922.780641 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Terminating sender thread
+1796715922.780650 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796715922.787192 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: disk( Consistent -> UpToDate ) [lost-peer]
+1796715922.788823 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Connection closed
+1796715922.788857 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796715922.788868 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796715922.788877 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796715922.789166 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Restarting receiver thread
+1796715922.789392 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796715932.116984 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.128270 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.128358 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.196220 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.206334 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.206385 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.274635 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.284196 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.284287 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.351157 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.361201 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.361286 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.431166 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.441188 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.441299 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.512156 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.522483 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.522531 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.588187 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.597444 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.597495 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.662241 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.673276 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.673475 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.743224 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.754343 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.754395 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.824666 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.848331 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.848416 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.917161 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715932.928240 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715932.928368 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715932.994278 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.004441 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.004499 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.073177 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.085293 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.085369 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.157175 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.168283 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.168385 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.239199 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.250222 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.250312 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.321191 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.330252 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.330293 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.399290 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.409185 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.409330 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.475613 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.485284 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.485334 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.553162 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.564334 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.564387 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.635208 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.645158 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.645208 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.741162 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.750175 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.750282 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.819925 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.830174 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.830244 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.900597 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.909170 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.909220 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715933.976323 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715933.987197 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715933.987282 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.056399 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.067222 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.067270 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.134152 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.143220 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.143272 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.209357 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.218260 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.218307 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.286182 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.296203 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.296302 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.367233 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.375160 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.375217 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.441160 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.449299 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.449367 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.518239 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.526240 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.526294 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.592162 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.600206 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.600291 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.677854 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.692275 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.692363 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.758237 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.766304 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.766383 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.835171 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.843242 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.843286 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.911274 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.920255 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.920341 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715934.987226 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715934.996223 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715934.996268 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715935.065168 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796715935.077163 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796715935.077227 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper broken, returned 1
+1796715943.832166 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Handshake to peer 0 successful: Agreed network protocol version 125
+1796715943.832328 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796715943.833225 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3683785894: 0->1 role( Primary ) conn( Connected )
+1796715943.842181 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796715943.842239 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self 5BFFC9E75197251A:0000000000000000:9B7E4EFE09B706C6:EDB5B536C6D56B3E bits:0 flags:120
+1796715943.842250 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer A845B579DC94332B:5BFFC9E75197251A:EDB5B536C6D56B3E:A9B9B742A7DDEC4A bits:13083 flags:2120
+1796715943.842293 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=target-use-bitmap by rule=bitmap-peer
+1796715943.842312 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Committing remote state change 3683785894 (primary_nodes=1)
+1796715943.842327 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Connecting -> Connected ) peer( Unknown -> Primary ) [remote]
+1796715943.842345 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: disk( UpToDate -> Outdated ) [remote]
+1796715943.842376 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: pdsk( DUnknown -> UpToDate ) repl( Off -> WFBitMapT ) [remote]
+1796715943.842387 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: Disabling local AL-updates (optimization)
+1796715943.842401 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: Setting exposed data uuid: A845B579DC94332A
+1796715943.847157 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: receive bitmap stats [Bytes(packets)]: plain 0(0), RLE 45(1), total 45; compression: 99.5%
+1796715943.847195 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: send bitmap stats [Bytes(packets)]: plain 0(0), RLE 45(1), total 45; compression: 99.5%
+1796715943.847207 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-target
+1796715943.848287 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-target exit code 0
+1796715943.848331 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: disk( Outdated -> Inconsistent ) [receive-bitmap]
+1796715943.848349 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: repl( WFBitMapT -> SyncTarget ) peer_replication( yes -> no ) [receive-bitmap]
+1796715943.848356 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: Began resync as SyncTarget (will sync 52352 KB [13088 bits set]).
+1796715949.436221 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer_replication( no -> yes ) [enable-peer-replication]
+1796715949.547165 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: Resync done (total 5 sec; paused 0 sec; 13460 K/sec)
+1796715949.547224 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: updated UUIDs A845B579DC94332A:0000000000000000:9B7E4EFE09B706C6:EDB5B536C6D56B3E
+1796715949.547235 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: disk( Inconsistent -> UpToDate ) [resync-finished]
+1796715949.547244 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: repl( SyncTarget -> Established ) [resync-finished]
+1796715949.548180 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: helper command: /sbin/drbdadm after-resync-target
+1796715949.549264 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: helper command: /sbin/drbdadm after-resync-target exit code 0
+---net
+1796715919.099148 1796715919.101520 iptables -A SPIKE -s IP1 -j DROP; iptables -A SPIKE -d IP1 -j DROP
+1796715926.100874 1796715926.112964 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-degraded.txt 2>&1
+1796715941.599440 1796715941.608125 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-before-heal.txt 2>&1
+1796715942.099397 1796715942.141282 iptables -F SPIKE
+---handler
+1796715932.119581747 called res=rn peer=0 cstate=Connecting
+1796715932.126570823 answer='1' exit=1
+1796715932.199386649 called res=rn peer=0 cstate=Connecting
+1796715932.205603966 answer='1' exit=1
+1796715932.276213643 called res=rn peer=0 cstate=Connecting
+1796715932.283349553 answer='1' exit=1
+1796715932.353209514 called res=rn peer=0 cstate=Connecting
+1796715932.360692886 answer='1' exit=1
+1796715932.432681787 called res=rn peer=0 cstate=Connecting
+1796715932.440092575 answer='1' exit=1
+1796715932.514395875 called res=rn peer=0 cstate=Connecting
+1796715932.521247366 answer='1' exit=1
+1796715932.589958731 called res=rn peer=0 cstate=Connecting
+1796715932.596103297 answer='1' exit=1
+1796715932.665203750 called res=rn peer=0 cstate=Connecting
+1796715932.671951739 answer='1' exit=1
+1796715932.746419541 called res=rn peer=0 cstate=Connecting
+1796715932.753126780 answer='1' exit=1
+1796715932.829861815 called res=rn peer=0 cstate=Connecting
+1796715932.846888540 answer='1' exit=1
+1796715932.919934827 called res=rn peer=0 cstate=Connecting
+1796715932.927008445 answer='1' exit=1
+1796715932.996794447 called res=rn peer=0 cstate=Connecting
+1796715933.003505061 answer='1' exit=1
+1796715933.076495055 called res=rn peer=0 cstate=Connecting
+1796715933.084362432 answer='1' exit=1
+1796715933.160095581 called res=rn peer=0 cstate=Connecting
+1796715933.166808903 answer='1' exit=1
+1796715933.241669001 called res=rn peer=0 cstate=Connecting
+1796715933.248848995 answer='1' exit=1
+1796715933.323148670 called res=rn peer=0 cstate=Connecting
+1796715933.329724075 answer='1' exit=1
+1796715933.401542765 called res=rn peer=0 cstate=Connecting
+1796715933.408018210 answer='1' exit=1
+1796715933.477589584 called res=rn peer=0 cstate=Connecting
+1796715933.484071821 answer='1' exit=1
+1796715933.556953939 called res=rn peer=0 cstate=Connecting
+1796715933.563333508 answer='1' exit=1
+1796715933.636574463 called res=rn peer=0 cstate=Connecting
+1796715933.643969043 answer='1' exit=1
+1796715933.743289946 called res=rn peer=0 cstate=Connecting
+1796715933.749305719 answer='1' exit=1
+1796715933.823314142 called res=rn peer=0 cstate=Connecting
+1796715933.829777711 answer='1' exit=1
+1796715933.901871779 called res=rn peer=0 cstate=Connecting
+1796715933.908121638 answer='1' exit=1
+1796715933.979038402 called res=rn peer=0 cstate=Connecting
+1796715933.986247230 answer='1' exit=1
+1796715934.059036181 called res=rn peer=0 cstate=Connecting
+1796715934.065916505 answer='1' exit=1
+1796715934.135833966 called res=rn peer=0 cstate=Connecting
+1796715934.141918365 answer='1' exit=1
+1796715934.211329905 called res=rn peer=0 cstate=Connecting
+1796715934.217778266 answer='1' exit=1
+1796715934.289052659 called res=rn peer=0 cstate=Connecting
+1796715934.295272559 answer='1' exit=1
+1796715934.368407763 called res=rn peer=0 cstate=Connecting
+1796715934.374253576 answer='1' exit=1
+1796715934.442281476 called res=rn peer=0 cstate=Connecting
+1796715934.448107539 answer='1' exit=1
+1796715934.519724893 called res=rn peer=0 cstate=Connecting
+1796715934.525680457 answer='1' exit=1
+1796715934.593873609 called res=rn peer=0 cstate=Connecting
+1796715934.599727338 answer='1' exit=1
+1796715934.680860337 called res=rn peer=0 cstate=Connecting
+1796715934.690937863 answer='1' exit=1
+1796715934.759688270 called res=rn peer=0 cstate=Connecting
+1796715934.765475666 answer='1' exit=1
+1796715934.836658599 called res=rn peer=0 cstate=Connecting
+1796715934.842808582 answer='1' exit=1
+1796715934.912162662 called res=rn peer=0 cstate=Connecting
+1796715934.918870651 answer='1' exit=1
+1796715934.989178325 called res=rn peer=0 cstate=Connecting
+1796715934.995035847 answer='1' exit=1
+1796715935.067654004 called res=rn peer=0 cstate=Connecting
+1796715935.076443349 answer='1' exit=1

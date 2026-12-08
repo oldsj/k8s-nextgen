@@ -1,0 +1,7 @@
+# layoutbench shapes-scale layout=A size=homelab gomaxprocs=3 at 2026-12-08T07:30:29Z
+shapes-scale layout=A services=100000 physical_rows=900000 q="label selector team=X" p50_ms=16.826 p99_ms=22.903 avg_rows=10000
+shapes-scale layout=A services=100000 physical_rows=900000 q="port named X" p50_ms=128.231 p99_ms=130.506 avg_rows=57711
+shapes-scale layout=A services=100000 physical_rows=900000 q="point with labels" p50_ms=0.029 p99_ms=0.140 avg_rows=5
+shapes-scale layout=B services=100000 physical_rows=100000 q="label selector team=X" p50_ms=295.330 p99_ms=310.430 avg_rows=10000
+shapes-scale layout=B services=100000 physical_rows=100000 q="port named X" p50_ms=511.346 p99_ms=523.148 avg_rows=57711
+shapes-scale layout=B services=100000 physical_rows=100000 q="point with labels" p50_ms=0.049 p99_ms=0.130 avg_rows=5

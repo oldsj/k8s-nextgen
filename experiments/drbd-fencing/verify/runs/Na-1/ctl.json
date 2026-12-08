@@ -1,0 +1,16 @@
+{
+ "epoch": 2,
+ "holder": 2,
+ "current": [
+  2
+ ],
+ "pending": null,
+ "allow_degraded": false,
+ "mode": "normal",
+ "delay": 0,
+ "log": [
+  "1796715522.239 set pending=2",
+  "1796715523.216 request from lima-nextgen-drbd-2 at 1796715523.215 answered after 0.0s",
+  "1796715523.216 fence from 2: pending granted, epoch 2 -> 7"
+ ]
+}

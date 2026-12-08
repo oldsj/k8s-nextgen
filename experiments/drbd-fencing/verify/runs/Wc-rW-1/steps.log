@@ -1,0 +1,11 @@
+1796715379.736 BEGIN Wc-rW-1-023619
+1796715379.755 SNAP before
+1796715379.757 PROMOTE-LOOP 2 1796715402.755-1796715407.755
+1796715379.848 SCHEDULED 20 jobs; T0 1796715383.755, cut 1796715383.755, heal 1796715412.755
+1796715379.853 WRITER 1 0
+1796715414.759 HEALED (scheduled)
+1796715419.778 SNAP heal-5s
+1796715419.856 WRITERS STOPPED [1, 0]
+1796715421.894 SYNCED
+1796715421.913 SNAP after
+1796715422.730 VERIFY {"run": "Wc-rW-1-023619", "acks": {"1": 24942, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 22338, "2": 0}, "last_ack_after_cut_s": {"1": 36.027, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "e5a1f1fe85b6eba5", "2": "e5a1f1fe85b6eba5"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

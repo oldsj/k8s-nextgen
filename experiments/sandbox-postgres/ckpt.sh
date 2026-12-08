@@ -2,6 +2,7 @@
 # ckpt.sh <id> <ip> <img> [load=1|0] [extra checkpoint flags] [extra restore flags]
 # One checkpoint/restore cycle of a running Postgres under runsc, with consistency checks.
 # Needs table w(id bigint primary key) and pgbench tables. Prints key=value lines.
+# Env PRE: a command run before every create (netstack: re-add the netns address that runsc took).
 ID=$1; IP=$2; IMG=$3; LOAD=${4:-1}; CF=${5:-}; RF=${6:-}
 R=${R:-"/work/gv/runsc --root=/work/rs --network=host --platform=systrap"}
 B=$($R state $ID | jq -r .bundle)
@@ -27,6 +28,7 @@ echo "acked=$acked image_mb=$(du -sm $IMG | cut -f1)"; ls -la $IMG | awk 'NR>1{p
 $R list | grep "^$ID "
 [ -n "${BETWEEN:-}" ] && eval "$BETWEEN"
 $R delete $ID 2>/dev/null
+[ -n "${PRE:-}" ] && eval "$PRE"
 t2=$(now); { $R create -bundle $B $ID && $R restore -detach --image-path=$IMG $RF -bundle $B $ID; } > /work/logs/$ID.restore.out 2>&1; rc=$?; t3=$(now)
 until psql -Atc 'select 1' >/dev/null 2>&1; do sleep 0.005; [ $(ms $t3 $(now)) -gt 60000 ] && break; done; t4=$(now)
 timeout 120 $R wait --restore $ID >/dev/null 2>&1; t5=$(now)
@@ -43,7 +45,7 @@ check
 psql -Atc "select 'clock_skew_s='||round(extract(epoch from now())::numeric - $(date +%s.%N),3)"
 # clean stop and restart, checks again
 $R kill $ID INT; for i in $(seq 100); do $R state $ID 2>/dev/null | jq -e '.status=="stopped"' >/dev/null && break; sleep 0.1; done
-$R delete $ID; $R run -detach -bundle $B $ID > /work/logs/$ID.out 2>&1
-until psql -Atc 'select 1' >/dev/null 2>&1; do sleep 0.05; done
+$R delete $ID; [ -n "${PRE:-}" ] && eval "$PRE"; $R run -detach -bundle $B $ID > /work/logs/$ID.out 2>&1
+t6=$(now); until psql -Atc 'select 1' >/dev/null 2>&1; do sleep 0.05; [ $(ms $t6 $(now)) -gt 60000 ] && { echo restart_timeout; break; }; done
 echo "after clean restart:"; check
 grep -E 'redo|recover|shut down|ERROR|FATAL|PANIC' /work/logs/$ID.out | tail -5

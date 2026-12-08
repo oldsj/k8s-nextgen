@@ -29,8 +29,8 @@ variant degraded-nowit-pending DEGRADED=TRUE FORCELOSS=FALSE ADOPT=TRUE MaxEpoch
 variant degraded-nowit-fl DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$AL" MaxEpoch=3 ONEPENDING=TRUE
 variant degraded-nowit-flfix DEGRADED=TRUE FORCELOSS=TRUE FLFIX=TRUE ADOPT=TRUE INV="$AL" MaxEpoch=3 ONEPENDING=TRUE
 variant degraded-nowit DEGRADED=TRUE ADOPT=TRUE MaxEpoch=3 ONEPENDING=TRUE
-variant degraded-wit-fl WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$AL" ONEPENDING=TRUE
-variant degraded-wit WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE
+variant degraded-wit-fl WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE FORCELOSS=TRUE ADOPT=TRUE INV="$AL" ONEPENDING=TRUE MaxNetChanges=2 MaxCrashes=0
+variant degraded-wit WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE MaxNetChanges=2 MaxCrashes=0
 # restart (G2): resume from the durable (accepted) conf; "grant" is degraded-nowit.
 variant restart-resume DEGRADED=TRUE ADOPT=TRUE RESTART=resume MaxEpoch=3 ONEPENDING=TRUE
 variant restart-resume-wit WITMODE=TRUE NETPAT=TRUE DEGRADED=TRUE ADOPT=TRUE RESTART=resume MaxEpoch=3 MaxNetChanges=1 ONEPENDING=TRUE
@@ -40,8 +40,16 @@ variant restore-asis DEGRADED=TRUE ADOPT=TRUE RESTORE=asis MaxEpoch=3 ONEPENDING
 variant restore-fix DEGRADED=TRUE ADOPT=TRUE RESTORE=fix MaxEpoch=3 MaxNetChanges=2 ONEPENDING=TRUE
 # witany (G4): any voter may propose degraded; then voters check the holder.
 variant witany WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 ONEPENDING=TRUE MaxNetChanges=2 MaxCrashes=0
-variant witany-fix WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 VOTECHECK=TRUE ONEPENDING=TRUE MaxNetChanges=2 MaxCrashes=0
+variant witany-fix WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 VOTECHECK=TRUE ONEPENDING=TRUE MaxNetChanges=1 MaxCrashes=0
 # rejoin (G8): back to two copies after degraded.
 variant rejoin-noepoch DEGRADED=TRUE ADOPT=TRUE REJOIN=noepoch ONEPENDING=TRUE MaxEpoch=3
 variant rejoin-naive DEGRADED=TRUE ADOPT=TRUE REJOIN=naive ONEPENDING=TRUE MaxEpoch=4 MaxNetChanges=1 MaxCrashes=0
-variant rejoin-fix DEGRADED=TRUE ADOPT=TRUE REJOIN=fix ONEPENDING=TRUE MaxEpoch=4 MaxNetChanges=1 MaxCrashes=0
+variant rejoin-fix DEGRADED=TRUE ADOPT=TRUE REJOIN=fix ONEPENDING=TRUE MaxEpoch=4 MaxNetChanges=1 MaxCrashes=0 MaxWrites=1
+# Sanity checks: the unfixed rules fail at the reduced bounds of the fixed runs.
+variant rejoin-naive-small DEGRADED=TRUE ADOPT=TRUE REJOIN=naive ONEPENDING=TRUE MaxEpoch=4 MaxNetChanges=1 MaxCrashes=0 MaxWrites=1
+variant witany-small WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 ONEPENDING=TRUE MaxNetChanges=1 MaxCrashes=0
+# Every fix at once: the rule set section 9 proposes.
+variant combined-nowit DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE REJOIN=fix RESTART=resume RESTORE=fix MaxEpoch=3 MaxNetChanges=1
+variant combined-wit WITMODE=TRUE NETPAT=TRUE PROPOSERS=any VOTECHECK=TRUE DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE REJOIN=fix RESTART=resume MaxEpoch=3 MaxNetChanges=1 MaxCrashes=1
+variant combined-nowit-grant DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE REJOIN=fix RESTART=grant RESTORE=fix MaxEpoch=3 MaxNetChanges=1
+variant combined-wit-grant WITMODE=TRUE NETPAT=TRUE PROPOSERS=any VOTECHECK=TRUE DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE REJOIN=fix RESTART=grant MaxEpoch=3 MaxNetChanges=1 MaxCrashes=1

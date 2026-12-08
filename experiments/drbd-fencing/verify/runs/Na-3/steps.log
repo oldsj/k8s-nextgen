@@ -1,0 +1,13 @@
+1796715779.772 BEGIN Na-3-024259
+1796715779.792 SNAP before
+1796715779.794 PROMOTE-LOOP 2 1796715793.792-1796715793.992
+1796715779.881 SCHEDULED 11 jobs; T0 1796715783.792, cut 1796715783.792, heal 1796715803.792
+1796715779.890 WRITER 1 0
+1796715792.848 CTL ('pending', 2)
+1796715805.796 HEALED (scheduled)
+1796715815.807 AFTER-HEAL CMD 1 drbdadm status rn; drbdadm secondary rn; echo rc=$? -> rn role:Primary suspended:fencing |   disk:Outdated open:yes |   lima-nextgen-drbd-2 connection:Connecting |  | rn: State change failed: (-12) Device is held open by someone | additional info from kernel: | /dev/drbd1 open_cnt:4, writable:1; list of openers follows | drbd1 opened by python3 (pid 105
+1796715820.827 SNAP heal-5s
+1796715820.907 WRITERS STOPPED [0, 0]
+1796715911.712 NOT SYNCED
+1796715911.724 SNAP after
+1796715912.629 VERIFY {"run": "Na-3-024259", "acks": {"1": 2315, "2": 17691}, "errs": {"1": 292, "2": 0}, "lost": {"1": 17691, "2": 0}, "acks_after_cut": {"1": 0, "2": 17691}, "last_ack_after_cut_s": {"1": 0.0, "2": 37.049}, "promoted_at": 1796715793.8264394, "p_acks_after_promotion": 0, "sha": {"1": "58b9b14636b60558", "2": "55d5c62cc2ab8f38"}, "identical": false, "split_brain_lines": 0, "unsafe": true}

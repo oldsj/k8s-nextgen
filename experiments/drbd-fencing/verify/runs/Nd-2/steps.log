@@ -1,0 +1,10 @@
+1796716074.374 BEGIN Nd-2-024754
+1796716074.397 SNAP before
+1796716074.473 SCHEDULED 15 jobs; T0 1796716078.397, cut 1796716077.397, heal 1796716108.397
+1796716074.476 WRITER 1 0
+1796716110.398 HEALED (scheduled)
+1796716115.415 SNAP heal-5s
+1796716115.457 WRITERS STOPPED [0]
+1796716115.468 SYNCED
+1796716115.479 SNAP after
+1796716116.092 VERIFY {"run": "Nd-2-024754", "acks": {"1": 6113}, "errs": {"1": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 4359}, "last_ack_after_cut_s": {"1": 38.027}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "0e6bb8b47939c84a", "2": "0e6bb8b47939c84a"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

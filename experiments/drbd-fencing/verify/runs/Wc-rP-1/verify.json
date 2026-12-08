@@ -1,0 +1,33 @@
+{
+ "run": "Wc-rP-1-023703",
+ "acks": {
+  "1": 8117,
+  "2": 0
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 5545,
+  "2": 0
+ },
+ "last_ack_after_cut_s": {
+  "1": 12.002,
+  "2": 0.0
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "896255074089de8b",
+  "2": "896255074089de8b"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "unsafe": false
+}

@@ -1,0 +1,33 @@
+{
+ "run": "Nc-1-024515",
+ "acks": {
+  "1": 19106,
+  "2": 0
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 16825,
+  "2": 0
+ },
+ "last_ack_after_cut_s": {
+  "1": 30.015,
+  "2": 0.0
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "f1339354ff49d1a9",
+  "2": "f1339354ff49d1a9"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "unsafe": false
+}

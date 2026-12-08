@@ -1,0 +1,53 @@
+1796716074.311755 lima-nextgen-drbd-1 kernel: drbd rn: Preparing cluster-wide state change 888799185: 0->all role( Secondary )
+1796716074.311852 lima-nextgen-drbd-1 kernel: drbd rn: State change 888799185: primary_nodes=0, weak_nodes=0
+1796716074.311899 lima-nextgen-drbd-1 kernel: drbd rn: Committing cluster-wide state change 888799185 (1ms)
+1796716074.311917 lima-nextgen-drbd-1 kernel: drbd rn: role( Primary -> Secondary ) [secondary]
+1796716074.344604 lima-nextgen-drbd-1 kernel: drbd rn: Preparing cluster-wide state change 3317818172: 0->all role( Primary )
+1796716074.345384 lima-nextgen-drbd-1 kernel: drbd rn: State change 3317818172: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFFC
+1796716074.345427 lima-nextgen-drbd-1 kernel: drbd rn: Committing cluster-wide state change 3317818172 (1ms)
+1796716074.345448 lima-nextgen-drbd-1 kernel: drbd rn: role( Secondary -> Primary ) [primary]
+1796716074.345465 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: NONE -> ARMED(promoted)
+1796716074.353485 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: ARMED(promoted) -> MINTING(promoted)
+1796716074.354402 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: MINTING(promoted) -> DISCHARGED(promoted)
+1796716082.448194 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: PingAck did not arrive in time.
+1796716082.448375 lima-nextgen-drbd-1 kernel: drbd rn: susp-io( no -> fencing )
+1796716082.448402 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796716082.448428 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796716082.448441 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: DISCHARGED(promoted) -> ARMED(peer-data-lost)
+1796716082.448456 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Terminating sender thread
+1796716082.448469 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796716082.459395 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Connection closed
+1796716082.459479 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796716082.459495 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm fence-peer
+1796716082.459511 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796716082.459550 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796716082.459578 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Restarting receiver thread
+1796716082.459587 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796716085.470428 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm fence-peer exit code 1 (0x100)
+1796716085.470513 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: fence-peer helper broken, returned 1
+1796716109.781557 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796716109.781658 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796716109.782443 lima-nextgen-drbd-1 kernel: drbd rn: Preparing cluster-wide state change 3729148986: 0->1 role( Primary ) conn( Connected )
+1796716109.789551 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: drbd_sync_handshake:
+1796716109.789596 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: self D3B3F0D403F8AF8A:0000000000000000:CB9C915100A4C5B8:A845B579DC94332A bits:0 flags:120
+1796716109.789607 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: peer D3B3F0D403F8AF8A:0000000000000000:A845B579DC94332A:5BFFC9E75197251A bits:0 flags:120
+1796716109.789614 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: uuid_compare()=no-sync by rule=reconnected
+1796716109.790354 lima-nextgen-drbd-1 kernel: drbd rn: State change 3729148986: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFFC
+1796716109.790376 lima-nextgen-drbd-1 kernel: drbd rn: Committing cluster-wide state change 3729148986 (8ms)
+1796716109.790385 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [connected]
+1796716109.790395 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: pdsk( DUnknown -> UpToDate ) repl( Off -> Established ) [connected]
+1796716109.790402 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: cleared bm UUID and bitmap D3B3F0D403F8AF8A:0000000000000000:CB9C915100A4C5B8:A845B579DC94332A
+1796716109.795962 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: ARMED(peer-data-lost) -> NONE
+1796716109.795990 lima-nextgen-drbd-1 kernel: drbd rn: susp-io( fencing -> no ) [after-fencing]
+1796716109.796001 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm unfence-peer
+1796716109.797393 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm unfence-peer exit code 0
+---net
+1796716077.397088 1796716077.398984 iptables -A SPIKE -p tcp --dport 8766 -j DROP
+1796716078.397218 1796716078.400632 iptables -A SPIKE -s IP2 -j DROP; iptables -A SPIKE -d IP2 -j DROP
+1796716085.398180 1796716085.408892 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-partitioned.txt 2>&1
+1796716098.399091 1796716098.409053 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-held.txt 2>&1
+1796716107.900557 1796716107.909832 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-before-heal.txt 2>&1
+1796716108.401894 1796716108.409805 iptables -F SPIKE
+---handler
+1796716082.461380751 called res=rn peer=1 cstate=NetworkFailure
+1796716085.469793997 answer='' exit=1

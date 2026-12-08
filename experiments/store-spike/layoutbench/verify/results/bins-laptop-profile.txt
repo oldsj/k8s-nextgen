@@ -1,0 +1,16 @@
+File: vb-mac
+Type: cpu
+Time: 2026-12-08 02:40:08 EST
+Duration: 6.56s, Total samples = 5.79s (88.20%)
+Showing nodes accounting for 5.65s, 97.58% of 5.79s total
+Dropped 27 nodes (cum <= 0.03s)
+Showing top 8 nodes out of 48
+      flat  flat%   sum%        cum   cum%
+     3.86s 66.67% 66.67%      3.93s 67.88%  modernc.org/sqlite/lib._sqlite3BtreeCloseCursor
+     1.58s 27.29% 93.96%      1.58s 27.29%  modernc.org/sqlite/lib._btreeCursor
+     0.07s  1.21% 95.16%      0.07s  1.21%  runtime.pthread_cond_signal
+     0.05s  0.86% 96.03%      0.05s  0.86%  runtime.asyncPreempt
+     0.03s  0.52% 96.55%      5.65s 97.58%  modernc.org/sqlite/lib._sqlite3VdbeExec
+     0.03s  0.52% 97.06%      0.03s  0.52%  runtime.(*limiterEvent).stop
+     0.02s  0.35% 97.41%      0.04s  0.69%  modernc.org/libc.Xfree
+     0.01s  0.17% 97.58%      0.04s  0.69%  modernc.org/sqlite/lib._dbMallocRawFinish

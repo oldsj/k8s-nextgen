@@ -1,0 +1,16 @@
+1796714498.378 BEGIN Wa-4-022138
+1796714498.390 SNAP before
+1796714498.392 WRITER 1 0
+1796714498.393 PROMOTE-LOOP 2 1796714511.390-1796714511.590
+1796714501.945 CUT [[(1, 2), (1, 3)], [1]] at 1796714501.890
+1796714519.403 SSH-PROBE node 1 NOT ANSWERING
+1796714554.426 SNAP partitioned
+1796714554.928 PROMOTE window over 2
+1796714605.447 SNAP before-heal
+1796714708.248 HEAL ALL
+1796714708.251 SSH-PROBE node 1 back
+1796714713.271 SNAP heal-5s
+1796714713.315 WRITERS STOPPED [0, 0]
+1796714713.331 SYNCED
+1796714713.345 SNAP after
+1796714714.080 VERIFY {"run": "Wa-4-022138", "acks": {"1": 1193, "2": 29000}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 1, "2": 29000}, "last_ack_after_cut_s": {"1": 0.022, "2": 92.8}, "promoted_at": 1796714511.4475374, "p_acks_after_promotion": 0, "sha": {"1": "93db2baafb5c4c3c", "2": "93db2baafb5c4c3c"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

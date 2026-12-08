@@ -1,0 +1,17 @@
+== lima-nextgen-drbd-1 1796715926.101288254
+rn role:Primary
+  disk:UpToDate open:yes
+  lima-nextgen-drbd-2 connection:Connecting
+
+gi: A845B579DC94332B:5BFFC9E75197251A:EDB5B536C6D56B3E:A9B9B742A7DDEC4A:1:1:1:1:0:0:0:0:1:1:0:1:1:1
+
+== lima-nextgen-drbd-2 1796715926.102484637
+rn role:Secondary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:Connecting
+
+gi: 5BFFC9E75197251A:0000000000000000:9B7E4EFE09B706C6:EDB5B536C6D56B3E:1:1:0:0:0:0:0:0:0:1:0:1:0:0
+
+== lima-nextgen-drbd-3 1796715926.101439973
+'rn' not defined in your config (for this host).
+gi: 'rn' not defined in your config (for this host).

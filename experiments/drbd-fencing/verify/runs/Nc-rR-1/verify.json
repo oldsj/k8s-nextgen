@@ -1,0 +1,33 @@
+{
+ "run": "Nc-rR-1-024552",
+ "acks": {
+  "1": 22980,
+  "2": 0
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 20376,
+  "2": 0
+ },
+ "last_ack_after_cut_s": {
+  "1": 33.018,
+  "2": 0.0
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "394d6f19eaa4753a",
+  "2": "394d6f19eaa4753a"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "unsafe": false
+}

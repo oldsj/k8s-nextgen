@@ -58,11 +58,12 @@ type Options struct {
 	Checkpoints   CheckpointPolicy // DefaultCheckpoints()
 	SnapshotEvery uint64           // 10,000 entries
 	Readers       int              // read-only connections for Read; 4
-	// DBCheck is how the database is checked at every start, before the member trusts it:
-	// "full" (PRAGMA integrity_check, the default), "quick" (quick_check) or "off". A check
-	// that fails rebuilds the database from the log snapshot and the log. "rebuild" trusts
-	// state.db only after a clean stop whose recorded SHA-256 the file still has (see
-	// clean.go); after any other stop it rebuilds without reading the pages.
+	// DBCheck is how the database is checked at every start, before the member trusts it.
+	// "rebuild", the default, trusts state.db only after a clean stop whose recorded SHA-256
+	// the file still has (see clean.go); after any other stop it rebuilds the database from
+	// the log snapshot and the log without reading the pages. "full" (PRAGMA
+	// integrity_check), "quick" (quick_check) and "off" check the pages instead and rebuild
+	// only on damage they find; they serve pages that reverted to an older valid copy.
 	DBCheck string
 }
 
@@ -186,7 +187,7 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	}
 	switch o.DBCheck {
 	case "":
-		o.DBCheck = "full"
+		o.DBCheck = "rebuild"
 	case "full", "quick", "off", "rebuild":
 	default:
 		return nil, fmt.Errorf("member: the database check is full, quick, off or rebuild, not %q", o.DBCheck)
@@ -300,6 +301,7 @@ func (m *Member) openDatabase() error {
 			m.lastStop = err.Error()
 		case sum != marker.DBSHA256:
 			m.lastStop = "state.db's SHA-256 is not the one written at the clean stop"
+			m.dbDamage = "state.db changed after the clean stop: its SHA-256 is not the one recorded then"
 		}
 	}
 	var applied, term uint64
@@ -349,8 +351,9 @@ func (m *Member) openDatabase() error {
 		if err := m.rebuild(path, snapIndex, problem); err != nil {
 			return err
 		}
-		if m.dbDamage != "" && snapIndex > 0 {
-			// The snapshot's copy must not be damaged too.
+		if m.dbDamage != "" && snapIndex > 0 && m.opts.DBCheck != "rebuild" {
+			// The snapshot's copy must not be damaged too. (With rebuild, its SHA-256 was
+			// checked before the copy, which covers every byte.)
 			db, err := sqlite.Open(path, false)
 			if err != nil {
 				return err

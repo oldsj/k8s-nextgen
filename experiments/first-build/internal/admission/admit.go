@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -138,9 +139,28 @@ func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, f
 	return a.run(ctx, a.key(ctx, p, tenant), f)
 }
 
+// ancestors are a tenant's ancestors from the root down, the root included and the tenant
+// left out, for the fair queue. A tenant it cannot read goes directly under the queue's top.
+func (a *Admitter) ancestors(ctx context.Context, tenant ident.ID) []ident.ID {
+	v, err := a.s.Read(ctx, a.o.Budget)
+	if err != nil {
+		return nil
+	}
+	defer v.Close()
+	var up []ident.ID
+	t, err := v.TenantByID(tenant)
+	for i := 0; err == nil && t.Parent != t.ID && i < 64; i++ {
+		if t, err = v.TenantByID(t.Parent); err == nil {
+			up = append(up, t.ID)
+		}
+	}
+	slices.Reverse(up)
+	return up
+}
+
 // run waits for key's turn, runs f on a fresh view, and proposes what f returns.
 func (a *Admitter) run(ctx context.Context, key fairq.Key, f turnFunc) (Result, error) {
-	t, err := a.q.Wait(ctx, key)
+	t, err := a.q.WaitIn(ctx, a.ancestors(ctx, key.Tenant), key)
 	if err != nil {
 		return Result{}, err
 	}
@@ -155,10 +175,20 @@ func (a *Admitter) run(ctx context.Context, key fairq.Key, f turnFunc) (Result, 
 	if err != nil || e == nil {
 		return res, err
 	}
-	if b, err := entry.Encode(e); err != nil {
+	if b, err := entry.Encode(e); errors.Is(err, entry.ErrTooBig) || err == nil && len(b) > entry.MaxBytes {
+		// An update carries each changed field's old value as well as its new one, so the
+		// limit is on old and new together: an object over about half the cap can be updated
+		// only by shrinking it a lot, or deleted.
+		why := ""
+		for _, r := range e.Rows {
+			if len(r.Old) > 0 {
+				why = "; an update counts each changed field's old value as well as its new one"
+				break
+			}
+		}
+		return Result{}, reject(CodeTooBig, "", "the entry is %d bytes, over the limit of %d%s", len(b), entry.MaxBytes, why)
+	} else if err != nil {
 		return Result{}, err
-	} else if len(b) > entry.MaxBytes {
-		return Result{}, reject(CodeTooBig, "", "the entry is %d bytes, over the limit of %d", len(b), entry.MaxBytes)
 	}
 	crashpoint.Hit("admit-propose")
 	cctx, cancel := context.WithTimeout(ctx, a.o.CommitDeadline)

@@ -258,7 +258,7 @@ if wants 1; then
 	pages=$(($(wc -c <"$D/state.db") / 4096))
 	dd if=/dev/zero of="$D/state.db" bs=4096 seek=$((pages / 2)) count=1 conv=notrunc 2>/dev/null || fail "dd"
 	start "$D" $SERVER_FLAGS
-	grep -q "^database check (full) found damage" "$D.out" || fail "a zeroed page $((pages / 2)) of $pages was not found: $(cat "$D.out")"
+	grep -q "^database check ([a-z]*) found damage" "$D.out" || fail "a zeroed page $((pages / 2)) of $pages was not found: $(cat "$D.out")"
 	say "$(grep '^database check' "$D.out" | cut -c1-160)"
 	grep -q "^rebuilt from snapshot $S," "$D.out" || fail "the damaged database was not rebuilt from snapshot $S: $(cat "$D.out")"
 	seed_there "after the damaged page"

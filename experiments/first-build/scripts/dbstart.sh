@@ -103,7 +103,7 @@ EOF
 	done
 	kill9
 	for n in $SUFFIXES; do
-		for mode in full quick rebuild; do
+		for mode in ${MODES:-full quick rebuild}; do
 			T=$W/trial
 			rm -rf "$T" "$T.out" "$T.err"
 			cp -a "$B.u$n" "$T"
@@ -122,11 +122,25 @@ EOF
 				t0=$(now)
 				stopsrv
 				t1=$(now)
+				# A fresh copy of the cleanly stopped directory is not in the page cache
+				# (measured: the first read of a fresh copy is as slow as a cold one), so
+				# starting from it times the hash read cold, as after a reboot.
+				rm -rf "$T.c" "$T.c.out" "$T.c.err"
+				cp -a "$T" "$T.c"
+				sync
 				serve "$T" --db-check rebuild
 				t2=$(now)
 				printf '%-8s after a clean stop: stop %.2f s (sync, hash, marker); start %.2f s | %s | %s\n' rebuild \
 					"$(awk -v a="$t0" -v b="$t1" 'BEGIN{print b-a}')" "$(awk -v a="$t1" -v b="$t2" 'BEGIN{print b-a}')" \
 					"$(grep -E '^database check' "$T.out" | tail -1)" "$(grep -E '^last stop' "$T.out" | tail -1)"
+				stopsrv
+				t0=$(now)
+				serve "$T.c" --db-check rebuild
+				t1=$(now)
+				printf '%-8s after a clean stop, cold: start %.2f s | %s | %s\n' rebuild \
+					"$(awk -v a="$t0" -v b="$t1" 'BEGIN{print b-a}')" \
+					"$(grep -E '^database check' "$T.c.out" | tail -1)" "$(grep -E '^last stop' "$T.c.out" | tail -1)"
+				rm -rf "$T.c"
 			fi
 			stopsrv
 		done

@@ -29,7 +29,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
-const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--db-check full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--db-check rebuild|full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
 
 func runServer(args []string) int {
 	if err := server(args); err != nil {
@@ -48,7 +48,7 @@ func server(args []string) error {
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
 	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
 	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
-	dbCheck := fs.String("db-check", "full", "how the database is checked at start: full (integrity_check), quick (quick_check), off, or rebuild (trust it only after a clean stop whose SHA-256 it still has; otherwise rebuild without reading it); damage rebuilds it from the log snapshot and the log")
+	dbCheck := fs.String("db-check", "rebuild", "how the database is checked at start: rebuild (trust it only after a clean stop whose SHA-256 it still has; otherwise rebuild it from the log snapshot and the log without reading it), or full (integrity_check), quick (quick_check) or off, which rebuild only on damage they find and serve pages that reverted to an older copy")
 	def := store.DefaultCheckpoints()
 	ckEvery := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
 	ckStep := fs.Int64("checkpoint-step", def.StepBytes, "uncopied log bytes that start a background step; 0 leaves only --checkpoint-every")
@@ -145,7 +145,7 @@ func server(args []string) error {
 	buckets := diag.NewBuckets(t.Bucket, t.Refill)
 	started := time.Now()
 	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.DefaultBudget,
-		Buckets: buckets, Logf: logf})
+		Buckets: buckets, Clock: clock, Logf: logf})
 	ev.OnChange = ctrls.EvidenceChanged
 	if err := ctrls.Start(ctx); err != nil {
 		return err

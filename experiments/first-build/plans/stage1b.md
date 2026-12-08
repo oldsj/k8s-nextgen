@@ -781,7 +781,7 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **ADR 0022:** "a simple fair write queue" becomes "a simple fair write queue: the next turn goes to the tenant served least recently, and inside it to the actor served least recently, so leaving and rejoining the queue gains nothing; an actor with four writes waiting is told it is over its share".
 - **ADR 0027:** after "rejects the same ID with different content", add "; the operation (apply or approve) is part of the content, so one ID cannot answer both".
 - **ADR 0009 and ADR 0027:** after "The leader checks every constraint the apply loop enforces", add "including the store engine's own limits: a kind has at most 1,000 fields and field identities up to 1,000,000, so its table stays under SQLite's 2,000 columns".
-- **ADR 0009:** add "At every start the member checks the database's pages (`PRAGMA integrity_check`) before trusting them; damage rebuilds the database from the newest log snapshot and the log."
+- **ADR 0009:** add "At a clean stop the member syncs its database and records the database's size, its SHA-256 and its applied index in a marker file, synced. At start it removes the marker, synced, before opening the database for writing. It trusts the database only if the marker was there and the file still has that size, SHA-256 and applied index; after any other stop it rebuilds the database from the newest log snapshot whose SHA-256 checks, plus the log, without reading the old pages. A disk that loses acknowledged flushes can still lose the marker, which costs a needless rebuild, or lose the marker's removal together with every later write to the database, which leaves exactly the database the marker describes; it can also lose or revert log entries and snapshots, which this does not detect."
 - **CONTEXT.md, Recovery generation:** "Whether revisions carry one is not yet decided." becomes "Revisions carry one from the first entry."
 
 ## Not handled
@@ -806,7 +806,7 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **Big-endian hosts** are refused.
 - **The test hook** ships in the binary, behind an environment variable.
 - **A seed change** needs a fresh store until v0.1.0.
-- **The database check costs every start** a full `integrity_check` (timed in "Fixes after verification"). `--db-check quick` or `off` trades that for weaker detection. A page that is wrong but well formed passes any check.
+- **The database check costs a start** a hash of `state.db` after a clean stop, and a rebuild from the log snapshot and the log after any other stop (timed in "Second fixes after verification"). The page checks, `--db-check full`, `quick` or `off`, remain as flags; a page that is wrong but well formed passes any of them.
 - **A disk stall longer than the commit deadline ends the server.** Admission waits `--commit-deadline` (30 s, shown in `status` as `admit_commit_deadline_ms`) for each proposal to apply. Past it the entry's fate is unknown, so the process exits (decision 20), and the restart and the request ID settle it. A slow disk is therefore an outage, not a slow write.
 
 ## Build log
@@ -1381,7 +1381,7 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 19. **`changesets` pages by 1,000** and counts outcomes with one row each (after verification).
 20. **Principal names** are lower-case letters, digits, `.`, `_` and `-`, so "person via agent" cannot be a person's name (after verification).
 21. **`P0207` looks below as well as above** (after verification).
-22. **The member checks its database's pages at every start** with `integrity_check`, and rebuilds from the log snapshot and the log on damage (after verification; `--db-check quick|off` exists for measurement).
+22. **The member trusts its database at start only after a clean stop it can verify** by the database's SHA-256, and otherwise rebuilds it from the log snapshot and the log (`--db-check rebuild`, the default after the second verification). The page checks `full`, `quick` and `off` remain as flags for measurement.
 
 **What stage 2 can rely on.**
 - **The store's interface:** `Commit` with a stored reply, `Read` with a budget, `Subscribe` from a two-part cursor, `History`, `AsOf`, `Snapshot` and `Status`, over one apply loop that is the only writer.
@@ -1389,7 +1389,7 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 - **Admission's turn:** a key of tenant and actor in the fair queue, the writer rule, the request ID and its stored reply, the commit deadline. `Decide` can be a second entry point to the same turn.
 - **Exactly once across a crash** at the four points the script tests, and the rule that a proposal whose fate is unknown stops the process.
 - **The runaway bound** of two turns for a newcomer tenant, or a newcomer actor when its tenant is the only other one active, against a runaway that writes either way, measured with real turns of about 4 ms. In general, 1 + (k + 1) × (1 + s₁) × … × (1 + s_d) turns, with s_i the siblings at each level of the path that write during the wait. A writer gains nothing against others by spreading over tenants or actors inside its own tenant.
-- **A damaged database is not served** when the damage breaks its structure or makes an index disagree with its table: the start's check rebuilds it from the log snapshot and the log. A table page that is a stale but well-formed copy passes the check, and the member serves it (the verifier's N1). `--db-check rebuild` closes that gap; see "Second fixes after verification".
+- **A damaged database is not served,** including a table page that reverted to a stale but well-formed copy (the verifier's N1): with the default `--db-check rebuild` the member trusts `state.db` only after a clean stop whose SHA-256 it still has, and rebuilds it otherwise. With `--db-check full` the stale page passes the check and is served. See "Second fixes after verification".
 - **The script** as the one test, with `STEPS` to run a subset and the crash and disconnect hooks behind `NEXTGEN_TEST_HOOKS=1`.
 
 ## Fixes after verification
@@ -1518,7 +1518,7 @@ The bound is restated per tenant and per actor. See finding 1.
   - Otherwise: `database check (full): ok in N ms`.
 - **Status** reports `db_check`, `db_check_ms` and `db_damage`.
 - **Flags and tools.**
-  - `--db-check full|quick|off` exists for measurement. Full is the default.
+  - `--db-check full|quick|off` exists for measurement. Full was the default until the second fixes made `rebuild` the default.
   - `nextgen debug dbcheck --db FILE --check full|quick` times a check on a copy.
 
 **Full or quick.** Full checks the B-trees and also that every index matches its table. Pages lost under a lying disk often leave that mismatch, but not always: the verifier put back 35 stale pages one at a time, and 2 table pages passed the full check and were served (finding N1, and "Second fixes after verification"). `quick_check` skips it. The table gives timings in the pod, with a warm page cache. The pod cannot drop caches, because `/proc/sys/vm/drop_caches` is read-only there. The databases are the sizing study's seeds.
@@ -1531,7 +1531,7 @@ The bound is restated per tenant and per actor. See finding 1.
 
 The full check runs at about 17 MB a second. It is bound by the CPU in the pure-Go driver. A larger page cache did not help: 52.4, 51.7, 52.2 and 52.6 s with the connection's own cache and with 64, 256 and 1,024 MiB. So the cache setting was taken out again.
 
-**The decision.** The default is the full check. At the homelab size it adds under a second to a start. At 181 MB it adds about 10 s, and at 900 MB about 52 s. That is a real cost to every restart of a large store, and it is the price of not serving a damaged index. It is listed under "Not handled", and quick, about 30 times faster, is one flag away.
+**The decision, since replaced.** `rebuild` is now the default; see "Second fixes after verification". This was the decision then: the default is the full check. At the homelab size it adds under a second to a start. At 181 MB it adds about 10 s, and at 900 MB about 52 s. That is a real cost to every restart of a large store, and it is the price of not serving a damaged index. It is listed under "Not handled", and quick, about 30 times faster, is one flag away.
 
 **No skip after a clean shutdown.** The member never skips the check. A clean shutdown proves only that the member wrote everything it meant to write. A disk that lies loses pages after the member is gone, or returns stale ones. A marker of a clean shutdown sits on the same disk, so it can survive while the pages it vouches for do not.
 
@@ -1578,7 +1578,7 @@ The full check runs at about 17 MB a second. It is bound by the CPU in the pure-
 
 ## Second fixes after verification
 
-The verifier's second pass, at bf71134, found N1, N2, N3, N6 and N7 in `verify/REPORT.md`. This section fixes the fair queue (N2, N3, N6, N7) and adds a third database check for N1. The default check is unchanged.
+The verifier's second pass, at bf71134, found N1, N2, N3, N6 and N7 in `verify/REPORT.md`. This section fixes the fair queue (N2, N3, N6, N7) and adds a third database check for N1, `rebuild`, which became the default afterwards (see "The default, and the reruns" at the end of this section).
 
 ### A. The fair queue follows the tenant tree
 
@@ -1676,11 +1676,11 @@ Both `turn` and `Decide` go through `run`, so both are covered. The root's paren
 - **Lose or revert log entries or the snapshot.** That is outside the marker's reach. The snapshot's own SHA-256 is checked before a rebuild uses it, and the log's checks are unchanged.
 
 **The `dbdamage` cases.** These were run in the pod in three variants:
-- the default `full`;
+- `full`, the default then;
 - `rebuild` with the damage done after a clean stop, so the marker is present;
 - `rebuild` with the marker removed, as after a crash.
 
-| Case | full (default) | rebuild, marker present | rebuild, no marker |
+| Case | full (the default then) | rebuild, marker present | rebuild, no marker |
 |---|---|---|---|
 | stale table pages (pages 81, 82) | **serves wrong state** (58 and 2 lines differ): N1 | rebuilds, correct | rebuilds, correct |
 | older copy with `store_meta` edited (N4) | **serves wrong state** (61 lines) | rebuilds, correct | rebuilds, correct |
@@ -1738,3 +1738,45 @@ None of the cases was refused. Every rebuild came from a snapshot whose SHA-256 
 - `nextgen-rebuild`, a wrapper that adds `--db-check rebuild` and can remove the marker first.
 
 No dependency was added.
+
+### The default, and the reruns
+
+**`rebuild` is the default database check** for the member and the server, by the coordinator's decision on the numbers above. It was the only setting that served correct state in every `dbdamage` case.
+- **Where it is set:** `member.Options.DBCheck` and `nextgen server --db-check`. `kvmember` has no such flag and takes the member's default.
+- **Status:** `status` shows `db_check` and `last_stop`.
+- **Damage after a clean stop:** when the hash no longer matches, the member reports it as damage, so the server prints `database check (rebuild) found damage, so the database was rebuilt: state.db changed after the clean stop`.
+- **No second check of the snapshot's copy:** under `rebuild`, the page check that the other settings run on the snapshot's copy after a rebuild is skipped. `SnapshotData` checks the snapshot's SHA-256 before the copy, which covers every byte.
+  - The first rerun of `stage1.sh` failed without this: the member refused to start with `unknown database check "rebuild"`.
+- **Step 1 of `stage1.sh`** now accepts the damage line from any check.
+- **The admission call site:** `internal/admission/admit.go` now calls `WaitIn` with the tenant's ancestors. The lines are exactly those given above and nothing else: the `slices` import, the call in `run`, and the method `ancestors`.
+
+**A start after a clean stop, read cold.** `scripts/dbstart.sh` now also copies the cleanly stopped directory and starts from the copy. The hash then reads a file the server has not read; whether the kernel kept the copied pages cached is discussed below the table. `MODES` picks the checks; this run used `MODES=rebuild SUFFIXES=5000`.
+
+| state.db | hash and start, warm | hash and start, fresh copy | rebuild after kill -9, suffix 5,000 |
+|---|---|---|---|
+| 24 MB | 14 ms, 0.31 s | 16 ms, 0.29 s | 2.20 s |
+| 178 MB | 103 ms, 0.43 s | 126 ms, 0.42 s | 2.42 s |
+| 864 MB | 482 ms, 0.78 s | 550 ms, 0.82 s | 2.87 s |
+
+**What the cold numbers mean.**
+- **The hash reads the file sequentially,** at about 1.6 GB/s here, so a cold read costs little more than a warm one.
+- **The fresh copy was cold for the page checks.** They read in tree order and were 10 to 20 times slower on a fresh copy.
+- **I could not verify that it was cold for the hash.** The pod cannot drop the page cache, so a sequential read of a fresh copy may still have been served partly from the cache. On a slower disk, the hash costs one sequential read of `state.db`, about its size divided by the disk's read rate.
+
+**The largest log suffix, and the start time it bounds.**
+- **What sets the suffix.** The member asks for a log snapshot once the applied index passes the last snapshot by `SnapshotEvery`, which defaults to 10,000. The snapshot runs off the apply loop, so entries keep applying while it is written.
+- **The largest suffix** is therefore about 10,000 plus the entries applied while one snapshot is written. Taking a snapshot took 0.2, 0.9 and 4.5 s at 18, 181 and 907 MB. Admission gives one turn at a time, at a p50 of about 3.9 ms in step 10, so about 250 changesets a second. This is an inference from those two measurements: the largest suffix is about 11,200 entries at 907 MB.
+- **The start time it bounds.** At the replay rate measured here, about 0.45 s per 1,000 small changesets, plus the copy of the snapshot, that bounds a start after an unclean stop at about 5.5 s at 907 MB. Measured at 10,000 entries: 4.3 to 4.9 s at every size.
+  - Larger changesets replay more slowly. The bound scales with the bytes in the suffix, not the count.
+  - A snapshot that keeps failing lets the suffix grow without limit. Its failure is logged; nothing caps the suffix.
+- **A smaller interval is not worth its copies at these sizes.** Each log snapshot writes a whole copy of `state.db`: 858 MB every 10,000 entries at the largest size, about 86 KB per entry against entries of a few hundred bytes.
+  - Halving the interval saves at most about 2.3 s of the worst start, and doubles that writing and its sync.
+  - It is worth revisiting only if changesets grow large enough that the replay of 10,000 dominates a start. The interval is unchanged.
+
+**Reruns, in the pod at `/work/stage1-fix3`, with `rebuild` as the default and admission through `WaitIn`:**
+- `stage1a.sh`: PASS.
+- `stage1.sh`, whole: PASS.
+  - **Step 1, the zeroed page:** `database check (rebuild) found damage, so the database was rebuilt: state.db changed after the clean stop ...`, then rebuilt from the snapshot with the seed and demo there.
+  - **Step 10:** (a) 7.4, (b) 7.9, (c) 8.0 and (d) 8.2 ms against bounds of 66 to 78 ms.
+- **The verifier's `fair2`,** against the tree as it stands: G2 with 0, 100 and 1,000 fresh tenants under the attacker's own tenant held the victim to 4.8, 11.8 and 30.4 ms, at 1, 2 and 4 entries ahead. G1 holds for writers of 1 to 8.
+- **The verifier's `dbdamage`,** with the default: "the claim held". Every stale page was rebuilt with correct state, and none was served wrong.

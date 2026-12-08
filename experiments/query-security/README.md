@@ -15,6 +15,17 @@ After both red teams reported, the builder made one fix round (results in `docs/
 - New commands: `qs pair` (red team B's pair experiment against the supervisor: `-exec inproc|proc|pool`), `qs wbench` (worker cost on the design's queries), `qs ckpt` (B2: writer and checkpoint against a long query, `-wal`, `-exec`).
 - Operator knobs added: `QS_PER_TENANT`, `QS_GLOBAL`, `QS_MARGIN_MS`, `QS_CGROUP` (empty disables), `QS_CG_METHOD` (`files` or `systemd`), `QS_WORKER_MEM_MB`, `QS_WORKER_HEAP_MB` (SQLite heap inside a worker, default 48), `QS_LENGTH`, `QS_LOG`.
 
+Second fix round (results in the note, section "Second fix round"). What changed again; where it disagrees with the list above, this list wins:
+
+- **Row layout**: `objects` is a WITHOUT ROWID table with primary key `(tenant, kind_id, id, valid_from)`, so each tenant's rows sit together, plus `objects_tv (tenant, id, valid_from, valid_to)`. `QS_LAYOUT=rowid` (at `qs seed`) gives the earlier rowid table. Re-seed after switching.
+- **Views** (`QS_VIEWS=fix2`, the default): kind views seek the primary key by tenant and kind; `reference` no longer uses `ref_owner`. It shows a reference when the referrer is readable as of the query time and the target is readable or offered, both checked from their own rows. `QS_VIEWS=fix1` gives the first fix round's views (they still use `ref_owner`); `QS_LEGACY=1` gives the first construction.
+- **Admission by tenant**: the slot key is the top-level tenant the actor holds its grant in (e.g. `root/a`), and a free slot goes to the waiting tenant with the fewest queries running. `QS_ADMIT=actor` restores per-actor admission. The queue holds 256 waiters (`QS_QUEUE_DEPTH`).
+- **Read copy**: a long-lived supervisor (pool, `qs pair`, the red team's harness) has its workers read an immutable copy of the store that is refreshed every second (`VACUUM INTO run/readcopy/`), so a query never holds a lock or snapshot on the live store. Results say "data as of <time>". `QS_READ_COPY=0` turns it off; `qs query` and `qs ckpt` turn it off unless it is set.
+- **Output**: workers stream JSON lines, without HTML escaping, and count the encoded bytes against the 1 MB cap (`QS_WIRE_BYTES`); the supervisor reads them through a bounded buffer.
+- **Pool workers** are stopped after a query if their anonymous memory is above 16 MB (`QS_RECYCLE_MB`, `QS_RECYCLE=0` off). A worker killed by the kernel is reported as `over budget: memory`.
+- **Kills** answer at SIGKILL without waiting for the process to be reaped. Tenant `cpu.max` uses a 10 ms period. The supervisor moves itself into `<cgroup>/sup` with `cpu.weight` 10000 (`QS_SUP_WEIGHT=0` off; it was not shown to help).
+- New commands: `qs seedt` (tenants root/u1..u8 for B5), `qs storehold` (B7: `-journal wal|delete -mech none|copy|gate -k 4 -for 10s`). Linux scripts in `run/fix2/` expect `/tmp/qs-fix2/qs` (and `harness2`, red team B's harness built with this code: copy the `.go` files and `redteam-b/harness2/zz_rtb.go` into one directory and build).
+
 The rest of this file describes the first construction as the red teams attacked it; where it disagrees with the list above, the list wins.
 
 ## Build and call

@@ -37,6 +37,10 @@ spec:
           limits: {cpu: "3", memory: 6Gi}
         volumeMounts:
         - {name: data, mountPath: /data}
+        - {name: shm, mountPath: /shm}
+      volumes:
+      - name: shm
+        emptyDir: {medium: Memory, sizeLimit: 1Gi}
   volumeClaimTemplates:
   - metadata:
       name: data

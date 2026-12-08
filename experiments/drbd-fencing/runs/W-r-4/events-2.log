@@ -1,0 +1,45 @@
+2026-12-08T01:34:34.598662-05:00 exists resource name:rw role:Secondary suspended:no force-io-failures:no write-ordering:flush may_promote:no promotion_score:10102
+2026-12-08T01:34:34.598662-05:00 exists connection name:rw peer-node-id:2 conn-name:lima-nextgen-drbd-3 connection:Connected role:Secondary congested:no ap-in-flight:0 rs-in-flight:0
+2026-12-08T01:34:34.598662-05:00 exists connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connected role:Primary congested:no ap-in-flight:0 rs-in-flight:0
+2026-12-08T01:34:34.598662-05:00 exists device name:rw volume:0 minor:0 backing_dev:/dev/vg0/vw disk:UpToDate client:no open:no quorum:yes size:262100 read:3686784 written:54576 al-writes:3 bm-writes:26 upper-pending:0 lower-pending:0 al-suspended:no blocked:no
+2026-12-08T01:34:34.598662-05:00 exists peer-device name:rw peer-node-id:2 conn-name:lima-nextgen-drbd-3 volume:0 replication:Established peer-disk:Diskless peer-client:yes resync-suspended:no received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T01:34:34.598662-05:00 exists path name:rw peer-node-id:2 conn-name:lima-nextgen-drbd-3 local:ipv4:IP2:7789 peer:ipv4:IP3:7789 established:yes
+2026-12-08T01:34:34.598662-05:00 exists peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Established peer-disk:UpToDate peer-client:no resync-suspended:no received:0 sent:892 out-of-sync:0 pending:0 unacked:0
+2026-12-08T01:34:34.598662-05:00 exists path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP2:7789 peer:ipv4:IP1:7789 established:yes
+2026-12-08T01:34:34.598697-05:00 exists -
+2026-12-08T01:34:41.689880-05:00 change resource name:rw may_promote:no promotion_score:0
+2026-12-08T01:34:41.689880-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:NetworkFailure role:Unknown
+2026-12-08T01:34:41.689880-05:00 change device name:rw volume:0 minor:0 backing_dev:/dev/vg0/vw disk:Consistent client:no open:no quorum:yes size:262100 read:3686784 written:54756 al-writes:3 bm-writes:26 upper-pending:0 lower-pending:0
+2026-12-08T01:34:41.689880-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Off peer-disk:DUnknown peer-client:no received:180 sent:892 out-of-sync:0 pending:0 unacked:0
+2026-12-08T01:34:41.695472-05:00 change path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP2:7789 peer:ipv4:IP1:7789 established:no
+2026-12-08T01:34:41.696149-05:00 call helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected
+2026-12-08T01:34:41.696869-05:00 response helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected status:0
+2026-12-08T01:34:41.696892-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Unconnected
+2026-12-08T01:34:41.697789-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connecting
+2026-12-08T01:34:41.725545-05:00 change device name:rw volume:0 minor:0 backing_dev:/dev/vg0/vw disk:Outdated client:no open:no quorum:yes size:262100 read:3686784 written:54756 al-writes:3 bm-writes:26 upper-pending:0 lower-pending:0
+2026-12-08T01:34:57.112026-05:00 change path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP2:7789 peer:ipv4:IP1:7789 established:yes
+2026-12-08T01:34:57.168775-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T01:34:57.174526-05:00 change resource name:rw may_promote:no promotion_score:1
+2026-12-08T01:34:57.174526-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connected role:Primary
+2026-12-08T01:34:57.174526-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:WFBitMapT peer-disk:UpToDate peer-client:no received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T01:34:57.214781-05:00 call helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:0 helper:before-resync-target
+2026-12-08T01:34:57.215970-05:00 response helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:0 helper:before-resync-target status:0
+2026-12-08T01:34:57.216171-05:00 change resource name:rw may_promote:no promotion_score:10001
+2026-12-08T01:34:57.216171-05:00 change device name:rw volume:0 minor:0 backing_dev:/dev/vg0/vw disk:Inconsistent client:no open:no quorum:yes size:262100 read:3686784 written:54756 al-writes:3 bm-writes:26 upper-pending:0 lower-pending:0
+2026-12-08T01:34:57.216171-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:SyncTarget done:0.00 received:0 sent:0 out-of-sync:932 pending:0 unacked:0 dbdt1:0.00 eta:nan
+2026-12-08T01:34:57.216171-05:00 change peer-device name:rw peer-node-id:2 conn-name:lima-nextgen-drbd-3 volume:0 resync-suspended:dependency
+2026-12-08T01:34:57.308654-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55688 al-writes:3 bm-writes:26 upper-pending:0 lower-pending:0
+2026-12-08T01:34:57.778738-05:00 change resource name:rw may_promote:no promotion_score:10102
+2026-12-08T01:34:57.778738-05:00 change device name:rw volume:0 minor:0 backing_dev:/dev/vg0/vw disk:UpToDate client:no open:no quorum:yes size:262100 read:3686784 written:55720 al-writes:3 bm-writes:26 upper-pending:0 lower-pending:3
+2026-12-08T01:34:57.778738-05:00 change peer-device name:rw peer-node-id:2 conn-name:lima-nextgen-drbd-3 volume:0 resync-suspended:no
+2026-12-08T01:34:57.778738-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Established received:968 sent:0 out-of-sync:0 pending:0 unacked:1
+2026-12-08T01:34:57.804034-05:00 call helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:0 helper:after-resync-target
+2026-12-08T01:34:57.805229-05:00 response helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:0 helper:after-resync-target status:0
+2026-12-08T01:34:57.876012-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55728 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0
+2026-12-08T01:34:58.435581-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55756 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0
+2026-12-08T01:34:59.000997-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55784 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0
+2026-12-08T01:34:59.561808-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55816 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0
+2026-12-08T01:35:00.129781-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55844 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0
+2026-12-08T01:35:00.697942-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55876 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0
+2026-12-08T01:35:01.257252-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55908 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0
+2026-12-08T01:35:01.820176-05:00 change device name:rw volume:0 minor:0 size:262100 read:3686784 written:55944 al-writes:3 bm-writes:27 upper-pending:0 lower-pending:0

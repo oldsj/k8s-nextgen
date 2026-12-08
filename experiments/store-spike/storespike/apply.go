@@ -54,6 +54,7 @@ type Applier struct {
 	curRev   map[string]int
 	appliedQ *sql.Stmt
 	reqQ     *sql.Stmt
+	LastCommit time.Duration
 	onMig    func(op string, idx uint64, t0 int64, dur time.Duration, bytes int)
 }
 
@@ -222,7 +223,9 @@ func (a *Applier) Apply(ents []*pb.Entry) ([]applied, time.Duration) {
 	if _, err := a.appliedQ.ExecContext(a.ctx, last); err != nil {
 		log.Fatal(err)
 	}
+	tc := time.Now()
 	a.exec("COMMIT")
+	a.LastCommit = time.Since(tc)
 	return out, time.Since(t)
 }
 

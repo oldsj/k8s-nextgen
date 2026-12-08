@@ -163,3 +163,162 @@ So there is a clean procedure, and it needs one more message than the exchange i
 
 So without a forced handshake, a late side costs nothing as long as it installs within about 60 s of the rekey (before the old session's 180 s limit); after that the pair is cut off until the next 5-second retry after the late side installs. A side that never installs cuts the pair off for good, which is the behaviour ADR 0024 wants on Managed and Attested nodes ("no traffic flows until the key is in place"), and a hazard everywhere else unless the agent falls back.
 
+### Q3: an address that follows a move
+
+`scripts/q3-move.sh`, `agent/ctl.go`. The process does not move: the address does, and a fresh listener on the new node answers. X = `P:1::22` starts on n2. n1 and n3 send UDP probes to X every 1 ms (the reply names the node). `agent ctl` on n4 plays the control plane: it tells the old node to release X (remove it from `inst0`, stop the listener), tells the new node to claim it, then pushes "X is on N" in parallel to every node holding a route to X. Each node applies it with one wgctrl call that adds X/128 to peer N's AllowedIPs; WireGuard removes it from the previous peer by itself (checked with `wg show`: X appears under one peer only). The new holder must already know its callers as peers: n2 and n3 are not peers in the starting topology, so the control plane adds them before the first move (the first run, without that, left n3 unable to reach X on n2 at all).
+
+Ten moves, alternating n2 → n4 → n2, 3 to 5 s apart:
+
+| Measure | Result |
+|---|---|
+| Push to acknowledged, per peer (peer exists) | 0.9 to 1.6 ms (one outlier 45.8 ms); the wgctrl call itself 0.4 to 0.8 ms |
+| Push to all three peers acknowledged | 1.3 to 1.9 ms |
+| Release to all routes acknowledged | 5.6 to 7.4 ms (release and claim each take about 2 ms through the stand-in control plane) |
+| Probe gap per move (last reply from old node to first from new), n1 | 5.8 to 17.4 ms; 55 probes lost of 57,502 over all ten moves |
+| Probe gap per move, n3 | 6.4 to 8.0 ms; about 52 lost in the moves (plus 2,214 at start-up before n3's first reply) |
+| First move to n4, where n1 had no peer n4 | n1's apply took 9.8 ms: add peer and MTU route 4.5 ms, hybrid exchange + install + responder's "installed" 4.9 ms, route 0.4 ms. Probe gap 17.4 ms. |
+
+The new-peer case needed the "installed" acknowledgement from Q2: in the first attempt, without it, n1's first handshake to n4 raced n4's install of the PSK, failed, and n1 got no replies for the 3.2 s until X moved back (WireGuard retries after 5 s).
+
+**A stale peer** (n3's route update delayed 2 s; the others apply at once):
+
+| | Result |
+|---|---|
+| n1 (prompt) | gap 7.5 ms, 6 probes lost |
+| n3 (2 s late) | gap 2.008 s, 1,854 probes lost: its packets still go to n2 |
+| n2 (old holder) | `Ip6InAddrErrors` +1,857: it receives the packets for an address it no longer has and, with forwarding off, drops them silently |
+| ICMPv6 back to n3 | none seen on n3 (0 packets) |
+
+So during the window a stale peer's traffic is black-holed, not refused: the sender learns nothing until the route arrives. With forwarding on, a real node might instead forward or answer with ICMPv6 (see "Needs a real node or VM").
+
+**The stale-claim window** (n3's update delayed 10 s): n2, which has released X, adds X back to its own link and pings n3's instance from X. During the window n3 answers all 5 (it still believes X is behind n2). After n3 applies the move, 0 of 5 are answered and n3's `wg0` frame errors rise by exactly 5. This is the window ADR 0023 names: until the route change lands, the old node can still claim the address, towards exactly the peers that have not yet applied it.
+
+**An open TCP connection** across the move. The old node leaves the socket open (no FIN, no RST), as a frozen or vanished process would. The new node has a listener on X but no state for the connection, so the next segment that reaches it gets a reset:
+
+| Client | Error | Time after last good round trip |
+|---|---|---|
+| n3 | `read: connection reset by peer` | 11 ms |
+| n1 | `read: connection reset by peer` | 219 ms (its segment sent during the switch went to n2 and was dropped; the retransmission reached n4) |
+
+So an address that follows a move keeps new connections working within milliseconds, but an open TCP connection survives only if the connection state moves too (a live move of the process, as ADR 0023 intends for live migration). A restarted instance on a new node resets its clients quickly, which is the better failure.
+
+### Q4: declared dependencies as the only reachability
+
+`scripts/q4-deps.sh`, `agent/resolver.go`. On n1, instance A (`P:1::11`) declares `calls ledger`; instance B (`P:1::12`) declares nothing. The ledger L is `P:1::21` on n2, TCP 5432. Both nodes load the same nftables table `inet mesh`: a set `allow` of `ipv6_addr . ipv6_addr . inet_service` (caller, target, port); an `egress` chain on `output` that accepts members and rejects any other traffic from `P:1::/64` into `P::/48` (`admin-prohibited`); and an `ingress` chain on `input` that accepts members and answers anything else from an instance to an instance with a TCP reset. Established traffic is accepted first. The control plane pushes the same element to both ends (`nft add element inet mesh allow '{ A . L . 5432 }'`). The ingress check keys on the source address, which Q1 showed the mesh makes trustworthy between nodes.
+
+| Caller → L:5432 | Both ends enforcing | n1's egress rules flushed (a node that skips its own rules) |
+|---|---|---|
+| A (declares ledger) | allowed | allowed |
+| B (declares nothing) | blocked at n1: `permission denied` (egress reject counter +2) | blocked at n2: `connection refused` (ingress reject counter +1) |
+
+An allow-list change takes effect on the next packet: adding `B . L . 5432` on both ends and connecting at once succeeded within 60 ms of the start of the command (which includes the connection and five round trips); removing it blocked B again at once.
+
+The resolver listens on the node's own addresses (`P::1` and `100.64.1.1`), reads the declarations on each query, and answers a name only to an instance that declares it:
+
+| Query | Answer |
+|---|---|
+| `dig -b A @P::1 ledger AAAA` | NOERROR, `ledger. 5 IN AAAA P:1::21` |
+| `dig -b B @P::1 ledger AAAA` | NXDOMAIN |
+| `dig -b 100.64.1.11 @100.64.1.1 ledger A` (A's IPv4) | NOERROR, `ledger. 5 IN A 100.64.255.1` (the alias of Q5) |
+| `dig -b 100.64.1.12 @100.64.1.1 ledger A` (B's IPv4) | NXDOMAIN |
+| B again, right after B's declaration is added | NOERROR |
+
+Limits: here the instances are addresses in the node's own namespace, so these rules sit on `output`/`input` and identify an instance by its source address; on one node, B could simply bind A's address. A real node attaches identity to the instance's interface.
+
+**What eBPF would change.** With each instance behind its own veth or tap, a tc program on that interface knows which instance sent a packet without trusting its source address, so the same-node spoofing above disappears, and the allow list becomes a map lookup keyed by (instance, target, port) on that interface's ingress. The same hook works for sandboxes and microVMs, whose traffic arrives on a tap, where nftables `output` never sees it. It can run without conntrack: the allow decision is made per packet, or per connection with a small map of its own, which avoids conntrack's table limits and its cost on every packet. The resolver stays in userspace either way. None of this could run in a pod (no BPF; see below).
+
+### Q5: IPv4 at the edges
+
+`scripts/q5-snat.sh` and `scripts/q5-ipv4.sh`, on n1. Instance A's node-local IPv4 is `100.64.1.11`.
+
+**SNAT and declared outbound.** `curl --interface 100.64.1.11 https://<address>/`:
+
+| Rules on n1 | Destination | Result |
+|---|---|---|
+| none | 1.1.1.1:443 | times out (exit 28): the source is not routable beyond the node |
+| `ip nat` postrouting: `ip saddr 100.64.0.0/10 oif eth0 masquerade` | 9.9.9.9:443 | HTTP 404 (connected) |
+| masquerade + an `output` filter: accept `ip daddr . tcp dport @declared` (`{ 1.1.1.1 . 443 }`), reject the rest from `100.64.0.0/10` | 1.1.1.1:443 (declared) | HTTP 301 (connected) |
+| same | 9.9.9.9:443 (undeclared) | refused at once: `Failed to connect ... after 0 ms` |
+
+So per-instance IPv4 egress, as on EKS, is two nftables rules on the node, and "outbound is declared" for IPv4 literals is a set lookup. Names (`calls https://api.github.com`) need the resolver to fill the set with what the name resolves to; not tested.
+
+**NAT46 in nftables does not exist.** Both forms are refused when the rule is added:
+
+- `ip daddr 100.64.255.1 dnat ip6 to P:1::21` in an `ip` table: `Error: conflicting protocols specified: ip vs. ip6. You must specify ip or ip6 family in dnat statement`.
+- `dnat to P:1::21` in an `ip` table: `Error: Could not resolve hostname: Name has no usable address` (an `ip` table cannot take an IPv6 address).
+
+The kernel's NAT keeps the address family. Jool needs a kernel module, and TAYGA needs `/dev/net/tun`; neither is possible in a pod.
+
+**The alias as a userspace relay** (`agent relay`). The alias `100.64.255.1` is on n1's `inst0`. The relay listens on `100.64.255.1:5432`, maps the caller's IPv4 to its instance's IPv6, and dials `[L]:5432` from that IPv6 address.
+
+| Check | Result |
+|---|---|
+| IPv4-only client: `echo hello \| socat - TCP4:100.64.255.1:5432,bind=100.64.1.11` | `hello ledger` |
+| The caller as seen by L (`ss` on n2) | `[P:1::11]`: A's own IPv6 address, so L's allow list and the mesh's source check see A |
+| Round trips in 5 s, one connection, no pause (pods limited to 500m CPU) | direct IPv6 10,626 (0.47 ms each); through the alias 7,935 (0.63 ms each): about 0.16 ms added per round trip |
+
+### Q7: load balancing by translating a dependency address
+
+`scripts/q7-lb.sh`, on n1. The dependency address `P:2::1` belongs to no instance. One nftables rule in a `nat` `output` chain translates it:
+
+```
+nft add rule ip6 lb out ip6 daddr P:2::1 tcp dport 5432 dnat to numgen inc mod 2 map '{ 0 : L1, 1 : L2 }'
+```
+
+L1 is `P:1::21` on n2 and L2 is `P:1::31` on n3.
+
+| Check | Result |
+|---|---|
+| 100 new connections from A to `P:2::1:5432` | 50 to L1, 50 to L2 |
+| The caller as seen by each target (`ss`) | `[P:1::11]` on both: the translation changes only the destination |
+| Two connections held open, then the rule replaced with `mod 1 map { 0 : L1 }` | 50 new connections all go to L1; both held connections (one on each target) keep working for their full 15 s (147 and 149 round trips): conntrack keeps existing flows where they were |
+
+This is per-node L4 balancing without a virtual-IP proxy. It depends on conntrack; the eBPF version would keep its own flow map. A note on the setup: the first attempt found n1 could not reach n3 at all, because the Q2 "never installs" run had left the n1-n3 pair with different PSKs. One new exchange fixed it, which is the same failure as that run, met again by accident.
+
+<!-- Q6 -->
+
+## What the pod environment could not show
+
+Everything above ran in pods that add only `NET_ADMIN`, as the supervisor required. These could not be done there, and were not faked (found by the planner's probes and confirmed where this run touched them):
+
+- **Nested network namespaces.** `unshare -n` and `ip netns add` fail with EPERM (no `SYS_ADMIN`, and the seccomp profile). So instances are addresses on a dummy link in the node's own namespace, not namespaces behind veths.
+- **Forwarding.** `/proc/sys` is read-only and `net.ipv6.conf.all.forwarding=0`, so a node cannot forward between instances and the mesh, and allow lists sit on `output`/`input` rather than `forward`.
+- **eBPF.** `unprivileged_bpf_disabled=1` and no `CAP_BPF`/`SYS_ADMIN`.
+- **xfrm interfaces** ("Unknown device type"), **raw ESP** (protocol 50 never arrived between pods; the pod network carries only TCP, UDP and ICMP), **userspace TUN** (`/dev/net/tun` absent: no wireguard-go, no TAYGA), **Jool** (not in the kernel; modules cannot load).
+
+## Needs a real node or VM
+
+Each item is a point this spike could not test, stated so it can be scheduled on VMs:
+
+1. **Instance identity from its own interface.** With each instance in its own namespace (or sandbox, or microVM) behind a veth or tap, show that an instance cannot send from another instance's address on the same node: an eBPF (tc) or nftables `iifname` check keyed on the interface. In the pods, two instances on one node could use each other's addresses (shown in Q1: n1 simply added n3's address to its own link; only the receiver stopped it).
+2. **Allow lists on the forward path.** The Q4 rules on `forward` (and in eBPF on tc ingress of each instance interface) instead of `output`/`input`, with conntrack and without it.
+3. **The stale-route case where a node must forward or drop.** In Q3 the old node received packets for an address it no longer held and dropped them silently because forwarding is off. On a real node with forwarding on, the old node could instead forward them to the new holder (over the mesh) or answer with ICMPv6; which one happens, and whether forwarding creates a loop with a stale peer, must be tested with forwarding enabled.
+4. **eBPF data path cost and behaviour.** Allow lists, load balancing (Q7) and the IPv4 alias in eBPF (tc or sockops), compared with nftables: rule-update latency, per-packet cost, and behaviour without conntrack.
+5. **NAT46 in the kernel.** Neither nftables nor anything in a pod translates IPv4 to IPv6 (Q5). Jool (module) or an eBPF NAT46 program needs a VM; the relay in Q5 is the userspace fallback.
+6. **IPsec with xfrm interfaces and raw ESP.** Q6 used ESP-in-UDP with policy-based xfrm. Route-based IPsec (xfrm interfaces), raw ESP on a plain underlay, and NIC crypto offload need a VM or bare metal; offload needs real hardware.
+7. **Throughput with CPU accounted to the right place.** WireGuard's encryption runs in kernel workers that no pod pays for; a VM per node (or a bare-metal node with the agent in a cgroup) can charge it properly. See Q6.
+8. **NAT traversal through real NATs.** Every underlay here was one flat pod network on one host; home and cloud NATs (ADR 0024's gate) were not tested.
+9. **Underlay MTU discovery.** That the agent finds a 1340-byte path or refuses the peer, on a real small-MTU path (PPPoE, a VPN), rather than the pod network's fixed numbers.
+
+## What this means for the ADRs
+
+**ADR 0024 (mesh transport).**
+
+- "each node publishes an ML-KEM-1024 key beside its WireGuard key, and each peer pair runs a hybrid P-384 + ML-KEM-1024 exchange directly between the two nodes and feeds the result into WireGuard's preshared key, rotating every few minutes." Change to: "each node publishes a static ML-KEM-1024 key and a static P-384 key beside its WireGuard key. Each peer pair runs a hybrid exchange directly between the two nodes over the underlay: each side encapsulates to the other's published ML-KEM key, both contribute ephemeral P-384 shares and an ephemeral ML-KEM-1024 key adds forward secrecy, and HKDF-SHA-384 over all the secrets and a transcript of the public values gives WireGuard's preshared key. The exchange is authenticated by the published keys, not by Curve25519, so it still authenticates the pair if Curve25519 is broken. The responder acknowledges that it has installed the key, and only then does the initiator re-add the peer to force a handshake under it; without that, a new key takes effect only at WireGuard's next rekey, up to two minutes later. Keys rotate every few minutes."
+- Consequences, "The control plane only publishes each node's WireGuard and ML-KEM keys": add "and P-384 key (about 2.3 kB per node in all)".
+- Consequences, "Pairs keep rotating their keys while cut off from the control plane": add "A pair whose two sides hold different keys loses all traffic 180 seconds after its last good handshake and stays cut off until they match again (measured), so the agent never rotates without the peer's acknowledgement, and alerts on a pair whose exchange fails."
+- Consequences, "The IPsec target needs ... ESP-in-UDP that works through the same NATs WireGuard does": add "ESP-in-UDP needs the node agent to hold a UDP socket with `UDP_ENCAP_ESPINUDP` set on each side, or the receiver drops the packets; raw ESP did not cross the Kubernetes pod network here at all (planner's probe)." Q6's numbers go beside the sentence about published measurements, marked as from one host in pods.
+
+**ADR 0018 (crypto baseline).** Consequences, "Each node publishes an ML-KEM-1024 key beside its WireGuard key, and each pair of nodes runs a hybrid P-384 + ML-KEM-1024 exchange between themselves": change to "Each node publishes a static ML-KEM-1024 key and a static P-384 key beside its WireGuard key, and each pair of nodes runs a hybrid P-384 + ML-KEM-1024 exchange between themselves, authenticated by those keys".
+
+**ADR 0023 (networking).**
+
+- Part 7, "the tunnels run over any underlay, including IPv4-only networks and NAT": add "whose path carries at least 1,340 bytes of IPv4 (1,360 of IPv6). Below that the inner IPv6 network cannot exist, because Linux refuses IPv6 on a link under 1,280 bytes; the agent measures the path and refuses such a peer with that reason."
+- Part 7, "IPv4-only software that calls another workload gets a node-local IPv4 alias for that declared dependency, translated by the node": change "translated by the node" to "served by a relay in the node agent that connects from the caller's own IPv6 address. The kernel's NAT cannot translate between address families; an eBPF NAT46 can replace the relay later."
+- Consequences, "Until the change lands, the old node can still claim the address": add "Measured on one host, a route push lands on each peer in 1 to 2 ms. A peer that has not applied it sends traffic for the moved address to the old node, which drops it without an error, and still accepts packets from the old node with that address as source. An open TCP connection is reset by the new node unless its state moves with the instance."
+
+**The design's open questions** (`docs/design.md`, networking): whether per-node ML-KEM keys are needed is answered yes, with a P-384 key beside them, if the exchange is to be authenticated independently of Curve25519; and how long a new PSK takes to apply is answered: up to 120 s, or one handshake if the agent forces it as above.
+
+## How to rerun
+
+`experiments/network-spike/scripts/rerun.sh` (needs `experiments/local.env`): recreates the four node pods, then runs `up.sh`, `keys.sh`, Q1, the Q2 proof, a 3-minute rotation with the clean procedure, Q4, and a short Q6 (which deletes the node pods to stay in budget and takes the bench lock in an allowed slice). The other scripts run one question each: `q2-rotate.sh`, `q2-window.sh`, `q3-move.sh moves|delayed|tcp|stale`, `q5-snat.sh`, `q5-ipv4.sh`, `q7-lb.sh`, `q6-bench.sh`. State (the random prefix, keys, pod addresses) is kept outside the repository in `$STATE` (default `/tmp/network-spike-state`). The agent builds with `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build` in `agent/`; `go test -bench . -run x` there gives the primitive costs.

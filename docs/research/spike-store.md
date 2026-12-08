@@ -111,6 +111,16 @@ The plan's thresholds: go at 300 or more unbatched, no-go under 100. Three membe
 
 ### B3: migration during decisions
 
+The migration takes `instance` from r1 to r2: adds `zone` (derived from the instance's node), renames `reason` to `explanation`, changes `cpu_milli` (integer) to `cpu` (text, `"250m"`). Every migrated object gets a new revision and a history row under r2; r1 history is untouched (ADR 0002). Decisions run at 500/s on the `scale` kind throughout; the migration starts 20 s in, and the run continues 30 s after it is applied on the leader. 5,000 subscribers (one per node) are attached to the leader's hub. The three variants and their precedents:
+
+| Variant | What travels through raft | Precedent |
+|---|---|---|
+| `mig_one` | one entry with all 150,000 converted rows | OVSDB's original online `convert`: the leader converts and the result is replicated as one atomic step; it stalled Raft clusters at OVN scale (Launchpad bug 1999605) |
+| `mig_cmd` | one small entry naming the transform and the binary version; each member converts its own rows in one transaction | OVSDB's 2023 fix (Open vSwitch 3.2): the log carries the bare schema and every server converts locally |
+| `mig_chunk` | 150 entries of 1,000 converted rows into the r2 table, invisible until one `mig_switch` entry flips `kind_revs` | the FoundationDB Record Layer's index build: write-only while built, then marked readable |
+
+(Results below are filled in as runs complete.)
+
 ### Layouts
 
 Code: `experiments/store-spike/layoutbench/` (its own Go program; no raft). Raw output, including `EXPLAIN QUERY PLAN` for every query, is in `layoutbench/results/`.
@@ -191,9 +201,36 @@ The awkward parts, as found:
 - **A map selector is indexable only in A.** B's `json_each` view scans every service of the kind and its labels (`SCAN l VIRTUAL TABLE`). An expression index on `json_extract(f,'$.labels.team')` would help only if the query layer rewrote the join into that expression.
 - **History of child rows is free in B** (they live inside the parent's history row) and costs a second partitioned table per list or map in A.
 
-### Unions, lists and maps at scale
+#### Tenant-leading clustering
 
-(pending: `layoutbench shapes-scale`, run after the lock hold)
+Asked for after the query-security red team ([spike-query-security.md](spike-query-security.md)) found that one tenant's query time grows when other tenants' rows share its table pages. Variant per layout (`layoutbench cluster`, output in `results/cluster-50k.txt`): **AC** keeps the current instance table as `WITHOUT ROWID` with `PRIMARY KEY(tenant, id)` and history `PRIMARY KEY(tenant, id, rev)`, plus a unique index on `id` and a history index on `(id, rev)` for lookups by id alone; **BC** does the same to `obj` (`PRIMARY KEY(kind, tenant, id)`) and `hist`. The red team's shape: tenant t1's 50,000 instance rows read with `SELECT * FROM instance WHERE tenant = 't1'`, written either alone or with one row of tenant t2 written between each of t1's. The envelope: 50,000 instances and 50,000 filler objects arriving in random order over 500 tenants. Cluster node, one lock hold, warm cache unless stated.
+
+| | A rowid | AC clustered | B rowid | BC clustered |
+|---|---|---|---|---|
+| t1's 50,000 rows, alone / interleaved, warm p50 | 67 / 85 ms (+28%) | 62 / 67 ms (+8%) | 230 / 250 ms (+9%) | 225 / 238 ms (+6%) |
+| Same, fresh connection (cold SQLite cache) | 132 / 222 ms (+68%) | 125 / 132 ms (+5%) | 317 / 430 ms (+36%) | 307 / 326 ms (+6%) |
+| Writes, 1 / 100 / 2,000 rows per tx (rows/s) | 3,402 / 7,212 / 16,378 | 2,442 / 4,899 / 9,276 | 2,936 / 5,870 / 12,473 | 1,149 / 2,875 / 6,743 |
+| Write p99 per batch at 100 / 2,000 rows | 29 / 136 ms | 34 / 246 ms | 31 / 174 ms | 70 / 344 ms |
+| Seed in random tenant order (rows/s) | 65,782 | 36,145 | 36,512 | 20,810 |
+| File after seed | 98 MiB | 115 MiB | 130 MiB | 162 MiB |
+| Point by (tenant, id), p50 / p99 | 0.035 / 0.093 ms | 0.030 / 0.20 ms | 0.050 / 0.23 ms | 0.041 / 0.28 ms |
+| Point by id only (administrator), p50 / p99 | 0.023 / 0.091 ms | 0.026 / 0.076 ms | 0.041 / 0.13 ms | 0.039 / 0.13 ms |
+| Point as-of, p50 / p99 | 0.064 / 0.13 ms | 0.055 / 0.14 ms | 0.093 / 0.22 ms | 0.078 / 0.15 ms |
+| Tenant list (100 rows), p50 / p99 | 0.26 / 0.77 ms | 0.17 / 0.72 ms | 0.62 / 1.30 ms | 0.51 / 1.03 ms |
+| By node, all tenants (administrator, indexed), p50 | 0.037 ms | 0.041 ms | 0.052 ms | 0.072 ms |
+| Count by node, all tenants (administrator scan), p50 | 5.1 ms | 6.3 ms | 169 ms | 192 ms |
+| Move 100 objects to another tenant, one tx, p50 / p99 | 2.3 / 17 ms | 14.6 / 26 ms | 3.8 / 19 ms | 33.8 / 54 ms |
+
+What it shows:
+- **Clustering removes most of the interleaving effect**: from +28% warm and +68% cold to +5 to 8% in A, and from +36% cold to +6% in B. In B the effect is smaller to begin with because `json_extract` dominates the time, but B's `obj` also interleaves every kind, not only every tenant.
+- **It costs about a third of the write rate in A and about half in B**, larger files, and larger p99 per batch. These are 1 KB rows in a `WITHOUT ROWID` table, which SQLite's documentation advises against for rows larger than about a twentieth of a page (4 KB pages here), and each write also maintains the extra unique index on `id`. A 16 KB page size or moving the facts out of the clustered row might narrow it; not measured.
+- **Administrator queries across tenants cost little more**: indexed lookups the same, a full scan of the kind 1.2 times slower. Reads by (tenant, id), as-of and tenant lists are the same or slightly faster.
+- **Moving an object to another tenant changes its primary key**: it is a delete and an insert in the clustered table, 6 times (A) and 9 times (B) slower per object, still 0.15 to 0.34 ms each. History rows stay under the tenant that wrote them, which is correct, but an object's full history by id then needs the `(id, rev)` index across tenants.
+- With clustering by tenant, a query cannot learn from timing how many rows other tenants have **in that table**. It does not hide totals that show elsewhere (file size, write latency, WAL growth, the cache).
+
+#### Unions, lists and maps at scale
+
+(pending: `layoutbench shapes-scale`, run after the next lock hold)
 
 ### As-of across a migration
 

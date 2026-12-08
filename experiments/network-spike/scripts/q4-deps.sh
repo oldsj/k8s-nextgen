@@ -28,7 +28,7 @@ NFT
 try() { # try <node> <src> -> ok/error
   ex $1 "agent tcpclient -from $2 -to $L -port 5432 -d 200ms -i 50ms 2>&1 | tail -1 | sed 's/.*tcp ok.*/ALLOWED/; s/.*\(connection refused\|reset\|permission denied\|timeout\|unreachable\|prohibited\).*/BLOCKED (\1)/'"
 }
-for n in n1 n2; do rules | ex $n "cat > /tmp/mesh.nft && nft -f /tmp/mesh.nft"; done
+for n in n1 n2; do rules | exi $n "cat > /tmp/mesh.nft && nft -f /tmp/mesh.nft"; done
 # Declared: A calls ledger. The control plane pushes the same element to both ends.
 ex n1 "nft add element inet mesh allow '{ $A . $L . 5432 }'"
 ex n2 "nft add element inet mesh allow '{ $A . $L . 5432 }'"
@@ -42,7 +42,7 @@ ra2=$(try n1 $A); rb2=$(try n1 $B)
 echo "| A (declares ledger) | $ra | $ra2 |"
 echo "| B (declares nothing) | $rb | $rb2 |"
 echo "n2 ingress reject counter: $(ex n2 "nft list chain inet mesh ingress | grep -o 'packets [0-9]*' | tail -1")"
-rules | ex n1 "cat > /tmp/mesh.nft && nft -f /tmp/mesh.nft && nft add element inet mesh allow '{ $A . $L . 5432 }'"
+rules | exi n1 "cat > /tmp/mesh.nft && nft -f /tmp/mesh.nft && nft add element inet mesh allow '{ $A . $L . 5432 }'"
 echo "where B is blocked with both ends on: n1 egress counter $(ex n1 "agent tcpclient -from $B -to $L -port 5432 -d 100ms >/dev/null 2>&1; nft list chain inet mesh egress | grep -o 'packets [0-9]*' | tail -1")"
 echo
 echo "allow-list change: add B . L . 5432 on both ends, then connect at once"

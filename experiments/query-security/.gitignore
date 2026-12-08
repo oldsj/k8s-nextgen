@@ -2,3 +2,5 @@ qs
 run/qs.db*
 qs-linux
 run/server.log
+run/readcopy/
+rtb2-linux

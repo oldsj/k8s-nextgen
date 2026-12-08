@@ -1,0 +1,138 @@
+{
+ "applied_index": 2509,
+ "big_msgs": 0,
+ "ckpt_full": 56,
+ "ckpt_max_gap_ms": 0,
+ "ckpt_max_ms": 74,
+ "ckpt_mode": "bg",
+ "ckpt_partial": 0,
+ "ckpt_restarts": 0,
+ "digests": [
+  "k_instance_r1:3000:47b875b01a66bdf8",
+  "k_instance_r2:3000:8759f169cb64e03b",
+  "k_scale_r1:300:085a07d154598e47"
+ ],
+ "driver": "modernc.org/sqlite",
+ "dropped_msgs": 0,
+ "entry_bytes": {
+  "decide": {
+   "bytes": 2658844,
+   "bytes_per_entry": 1062,
+   "bytes_per_row": 1062,
+   "entries": 2503
+  },
+  "end": {
+   "bytes": 57,
+   "bytes_per_entry": 57,
+   "entries": 1
+  },
+  "mig_cmd": {
+   "bytes": 160,
+   "bytes_per_entry": 160,
+   "entries": 1
+  }
+ },
+ "entry_bytes_mig_cmd": 160,
+ "leader_changes": 0,
+ "member": 2,
+ "mig_ok": true,
+ "mig_propose_to_leader_applied_ms": 44.281,
+ "mig_total_ms": 44.282,
+ "migrations": [
+  {
+   "op": "mig_cmd_rows",
+   "index": 1004,
+   "bytes": 160,
+   "rows_apply_ms": 21.449,
+   "applied_at_s": 24.328004746,
+   "since_propose_ms": 35.862621
+  }
+ ],
+ "phases": [
+  {
+   "applied": 999,
+   "apply_span_s": 19.95265219,
+   "dup": 0,
+   "max_ms": 90.44210799999999,
+   "offered": 999,
+   "p50_ms": 33.395684291626395,
+   "p999_ms": 90.44210799999999,
+   "p99_ms": 69.48590239563832,
+   "phase": "pre",
+   "t0_span_s": 19.96
+  },
+  {
+   "applied": 3,
+   "apply_span_s": 0.013937379,
+   "dup": 0,
+   "max_ms": 64.252285,
+   "offered": 3,
+   "p50_ms": 52.66162998663384,
+   "p999_ms": 64.252285,
+   "p99_ms": 64.252285,
+   "phase": "mig",
+   "t0_span_s": 0.04
+  },
+  {
+   "applied": 1,
+   "apply_span_s": 0,
+   "dup": 0,
+   "max_ms": 44.086414,
+   "offered": 0,
+   "p50_ms": 44.086414,
+   "p999_ms": 44.086414,
+   "p99_ms": 44.086414,
+   "phase": "",
+   "t0_span_s": 0
+  },
+  {
+   "applied": 1,
+   "apply_span_s": 0,
+   "dup": 0,
+   "max_ms": 36.275879,
+   "offered": 1,
+   "p50_ms": 36.275879,
+   "p999_ms": 36.275879,
+   "p99_ms": 36.275879,
+   "phase": "resub",
+   "t0_span_s": 0
+  },
+  {
+   "applied": 1500,
+   "apply_span_s": 29.976976878,
+   "dup": 0,
+   "max_ms": 104.964939,
+   "offered": 1500,
+   "p50_ms": 33.395684291626395,
+   "p999_ms": 99.24297935602168,
+   "p99_ms": 73.73899550947057,
+   "phase": "post",
+   "t0_span_s": 29.98
+  }
+ ],
+ "propose_errors": 0,
+ "raftlog_fsync": {
+  "max_ms": 35.038,
+  "n": 2508,
+  "p50_ms": 5.846221041763401,
+  "p90_ms": 9.403279692238122,
+  "p999_ms": 32.74086695257489,
+  "p99_ms": 19.565263858287757
+ },
+ "resub_all_ms": 21.7,
+ "resub_rows": 3000,
+ "run": "smoke-b3-cmd",
+ "subs": {
+  "delivered": 0,
+  "dropped": 0,
+  "events_by_kind_rev_op": {},
+  "lag_max_ms": 0,
+  "lag_p50_ms": 0,
+  "lag_p99_ms": 0,
+  "subscribers": 100
+ },
+ "sync": "NORMAL",
+ "term": 2,
+ "was_leader": true,
+ "why": "end"
+}

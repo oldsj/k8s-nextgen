@@ -24,3 +24,26 @@ Semantic processing of module _TLCTrace
 Semantic processing of module Fencing
 Progress(11) at 2026-12-08 01:14:47: 473,870 states generated (473,870 s/min), 88,893 distinct states found (88,893 ds/min), 39,741 states left on queue.
 Model checking completed. No error has been found.
+exit=12 restore-asis
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Sexit=143 restore-fix
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing ofexit=1 restore-fix
+Binary file out/restore-fix.log matches
+processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(11) at 2026-12-08 01:13:00: 672,617 states generated (672,617 s/min), 139,595 distinct states found (139,595 ds/min), 78,702 states left on queue.
+Progress(15) at 2026-12-08 01:14:00: 15,078,511 states generated (14,405,894 s/min), 2,632,097 distinct states found (2,492,502 ds/min), 1,089,644 states left on queue.

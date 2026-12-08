@@ -152,7 +152,7 @@ func firstWords(s string) string {
 }
 
 type ohCfg struct {
-	name                                   string
+	name                                     string
 	auth, limits, deadline, guarded, rebuild bool
 }
 

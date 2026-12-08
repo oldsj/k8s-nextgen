@@ -1,0 +1,9 @@
+#!/bin/bash
+# q4.sh : wake on first connection, all cells (node pod, under the bench lock)
+cd /work
+psql -h 10.77.1.2 -U postgres -qAtc "select pg_prewarm('pgbench_accounts'), pg_prewarm('pgbench_accounts_pkey')" >/dev/null
+for x in "a sb1 10.77.1.2 warm" "i sb5 10.77.5.2 idle"; do set -- $x
+  ./wake.sh nfq $1 $2 $3 5 | sed "s/^/$4 cache /"
+  ./wake.sh nfq $1 $2 $3 5 --direct-io=on | sed "s/^/$4 direct-io /"
+done
+for d in 0 1.5; do for m in proxy nfq drop; do DELAY=$d ./wake.sh $m i sb5 10.77.5.2 3 | sed "s/^/idle delay=$d /"; done; done

@@ -1,0 +1,1 @@
+./scripts/run.sh b6 3 5k --scenario b6 --rate 2000 --dur 20m --part 50000 --keep 12 --deadline 26m

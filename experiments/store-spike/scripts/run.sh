@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# usage: run.sh RUN MEMBERS SIZE member-args...   (MEMBERS = 1 or 3)
+# usage: [RAFTBASE=/shm] run.sh RUN MEMBERS SIZE member-args...   (MEMBERS = 1 or 3)
 # Starts the members, waits for every summary, copies results here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ K() { kubectl --context "$SPIKE_KCTX" -n "$SPIKE_NS" "$@"; }
 run=$1; members=$2; size=$3; shift 3
 if [ "$members" = 1 ]; then peers=store-0.store:7000; else peers=store-0.store:7000,store-1.store:7000,store-2.store:7000; fi
 for i in $(seq 0 $((members-1))); do
-  K exec store-$i -- bash /data/bin/start-member.sh "$run" "$size" --id $((i+1)) --peers "$peers" "$@" &
+  K exec store-$i -- env RAFTBASE="${RAFTBASE:-/data/run}" BIN="${BIN:-/data/bin/storespike}" bash /data/bin/start-member.sh "$run" "$size" --id $((i+1)) --peers "$peers" "$@" &
 done
 wait
 for i in $(seq 0 $((members-1))); do

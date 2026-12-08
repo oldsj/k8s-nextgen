@@ -34,6 +34,19 @@ The thresholds used to judge the results are this spike plan's, not the design's
 
 ### Q1. Throughput
 
+pgbench scale 30 (about 450 MB, fits in `shared_buffers=512MB`), `-c 4 -j 2`, 60 s per run, over TCP, client in the same pod (so client and server share the pod's 2 CPUs). Read-only is `-S`. Every server in the node pod sits behind its own veth in its own network namespace, runc included. Taken under the shared benchmark lock. Raw output: `results/q1-*.txt`.
+
+| Row | Runtime | Platform | Network | PGDATA on | RO TPS (median of 3) | RW TPS (mean of 2 interleaved rounds) | RO % of runc | RW % of runc | RO latency ms | RW latency ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| a | runc | – | pod netns via veth | XFS emptyDir | 22,100 | 636 | 100% | 100% | 0.18 | 6.29 |
+| b | runsc | systrap | netstack (`--network=sandbox`) | XFS, bind mount | 9,811 | 599 | 44% | 94% | 0.41 | 6.68 |
+| c | runsc | systrap | host (`--network=host`) | XFS, bind mount | 12,386 | 590 | 56% | 93% | 0.32 | 6.78 |
+| d | runsc | KVM (nested) | netstack | XFS, bind mount | 12,910 | 623 | 58% | 98% | 0.31 | 6.42 |
+
+Read-only runs were steady (each row's three runs within 8% of each other). Read-write is bound by fsync on the node's shared virtual disk: every row lands near 600 TPS at about 6.5 ms per transaction, so gVisor's CPU cost disappears behind commit latency. The read-write rounds above ran a, b, c, d back to back, twice, so drift hits every row alike. Earlier back-to-back read-write runs of a single row varied far more (runc: 1,581, 755 and 557 TPS; runsc host network: 420, 492 and 377 TPS) as other tracks' load on the same disk came and went, so read-write figures here are rough. A third interleaved round was cut when the benchmark lock was time-sliced.
+
+Read: gVisor costs read-only throughput most, where each query is a few syscalls and network round trips: systrap with netstack keeps 44% of runc, host networking 56%, and the KVM platform (nested) 58% even with netstack. Under write load that waits on the disk, the cost was within noise of runc on this machine.
+
 ### Q2. Checkpoint and restore
 
 **Restoring an image after the data directory changed underneath it** (`underneath.sh`, correctness only, one run). This is the case Agent Substrate avoids by never checkpointing a host bind mount, and the one our design must rule out. Steps: instance U with 100 rows in table `w`; `runsc checkpoint` U; a second, cold Postgres under runsc starts on the same directory, inserts rows 101 to 200, runs pgbench for 5 s and stops cleanly; then U is restored from its old image onto the changed directory.

@@ -21,14 +21,14 @@ type kindRev struct {
 }
 
 type scope struct {
-	Actor    string
-	Context  string
-	AsOf     string // RFC 3339, UTC, server-formatted
-	Now      string
-	Readable []string // tenants the actor may read now (sorted)
-	Offered  []int64  // objects offered to a readable tenant, now
+	Actor         string
+	Context       string
+	AsOf          string // RFC 3339, UTC, server-formatted
+	Now           string
+	Readable      []string // tenants the actor may read now (sorted)
+	Offered       []int64  // objects offered to a readable tenant, now
 	OfferedByKind map[int][]int64
-	Kinds    []kindRev
+	Kinds         []kindRev
 }
 
 func (s *scope) key() string {

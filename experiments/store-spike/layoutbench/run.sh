@@ -14,9 +14,9 @@ fi
 BIN=${BIN:-/data/bin/layoutbench}
 if [ "$PH" = schema ] || [ "$PH" = shapes-scale ] || [ "$PH" = cluster ]; then
   # schema size (S = number of kinds) or the union/list/map example at scale (S = services)
-  $K exec store-layout -- bash -c "rm -f /data/results/$TAG.txt && $BIN $PH -layout $L -kinds $S -db /data/work-$PH.db -out /data/results/$TAG"
+  $K exec store-layout -- bash -c "rm -f /data/results/$TAG.txt && timeout ${MAXS:-540} $BIN $PH -layout $L -kinds $S -db /data/work-$PH.db -out /data/results/$TAG"
 else
-  $K exec store-layout -- bash -c "rm -f /data/work.db* /data/results/$TAG.txt && cp /data/seed/$L-$S.db /data/work.db && sync && $BIN bench -layout $L -size $S -db /data/work.db -phases $PH -mig $MIG -out /data/results/$TAG"
+  $K exec store-layout -- bash -c "rm -f /data/work.db* /data/results/$TAG.txt && cp /data/seed/$L-$S.db /data/work.db && sync && timeout ${MAXS:-540} $BIN bench -layout $L -size $S -db /data/work.db -phases $PH -mig $MIG -out /data/results/$TAG"
 fi
 if [ "${LOCKED:-}" != 1 ]; then release_lock; trap - EXIT; fi
 mkdir -p results

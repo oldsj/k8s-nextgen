@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -23,14 +24,19 @@ type wreq struct {
 	AsOf       string
 	Mode       string
 	SQL        string
-	DeadlineMS int // 0: the actor's default
+	DeadlineMS int    // 0: the actor's default
+	DB         string `json:",omitempty"` // read this file instead (a read copy)
+	Immutable  bool   `json:",omitempty"`
 }
 
 type wres struct {
 	ID        string
-	Started   bool `json:",omitempty"` // first line: the worker begins executing
-	Header    []string
-	Rows      [][]string
+	Started   bool       `json:",omitempty"` // first line: the worker begins executing
+	Header    []string   `json:",omitempty"`
+	Row       []string   `json:",omitempty"` // one streamed row
+	Done      bool       `json:",omitempty"` // last line of a result
+	Rows      [][]string `json:"-"`
+	RSSKB     int64      `json:",omitempty"` // the worker's resident memory after the query
 	ElapsedUS int64
 	Over      string
 	Err       string // what the tenant sees
@@ -97,26 +103,90 @@ func runRequest(meta *sql.DB, v *vconn, rq wreq) *wres {
 	return out
 }
 
-// cmdWorker: `qs worker [--one]`. Requests on stdin, results on stdout.
+// cmdWorker: `qs worker [--one]`. Requests on stdin; for each, a Started
+// line, the header, one line per row and a Done line on stdout. The byte cap
+// is applied to the encoded lines (second fix round, B10).
 func cmdWorker(argv []string) int {
 	one := len(argv) > 0 && argv[0] == "--one"
-	meta := openMeta()
-	defer meta.Close()
-	v, err := openV(dbPath)
-	if err != nil {
+	wireCap := defaultBudget.maxBytes
+	if w := os.Getenv("QS_WIRE_BYTES"); w != "" {
+		fmt.Sscan(w, &wireCap)
+	}
+	var meta *sql.DB
+	var v *vconn
+	cur := ""
+	open := func(path string, immutable bool) error {
+		if v != nil && path == cur {
+			return nil
+		}
+		if v != nil {
+			v.close()
+			meta.Close()
+		}
+		dbPath, dbImmutable, cur = path, immutable, path
+		meta = openMeta()
+		var err error
+		v, err = openV(path)
+		return err
+	}
+	if err := open(dbPath, false); err != nil {
 		fmt.Fprintln(os.Stderr, "worker open:", err)
 		return 1
 	}
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 1<<20), 1<<20)
-	enc := json.NewEncoder(os.Stdout)
+	w := bufio.NewWriterSize(os.Stdout, 64*1024)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
 	for in.Scan() {
 		var rq wreq
 		if err := json.Unmarshal(in.Bytes(), &rq); err != nil {
 			return 1
 		}
+		if rq.DB != "" {
+			if err := open(rq.DB, rq.Immutable); err != nil {
+				fmt.Fprintln(os.Stderr, "worker open:", err)
+				return 1
+			}
+		}
 		enc.Encode(wres{ID: rq.ID, Started: true})
-		enc.Encode(runRequest(meta, v, rq))
+		w.Flush()
+		r := runRequest(meta, v, rq)
+		sent := 0
+		var buf bytes.Buffer
+		be := json.NewEncoder(&buf)
+		be.SetEscapeHTML(false)
+		emit := func(x wres) bool {
+			buf.Reset()
+			be.Encode(x)
+			sent += buf.Len()
+			if sent > wireCap {
+				return false
+			}
+			w.Write(buf.Bytes())
+			return true
+		}
+		ok := true
+		if r.Header != nil {
+			ok = emit(wres{Header: r.Header})
+		}
+		for _, row := range r.Rows {
+			if !ok {
+				break
+			}
+			if row == nil {
+				row = []string{}
+			}
+			ok = emit(wres{Row: row})
+		}
+		r.Rows, r.Header = nil, nil
+		if !ok {
+			r.Over = "bytes"
+		}
+		r.Done = true
+		r.RSSKB = rssKB()
+		enc.Encode(r)
+		w.Flush()
 		if one {
 			return 0
 		}

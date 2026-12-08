@@ -1,0 +1,53 @@
+# layoutbench cluster layout=A,AC,B,BC size=homelab gomaxprocs=3 at 2026-12-08T06:33:44Z
+cluster layout=A interleaved=false t1_rows=50000 warm p50_ms=66.990 p99_ms=70.399 | fresh connection p50_ms=132.084 max_ms=133.934 | file=82.3 MiB
+cluster layout=A interleaved=true t1_rows=50000 warm p50_ms=85.494 p99_ms=90.149 | fresh connection p50_ms=222.242 max_ms=224.902 | file=164.6 MiB
+cluster layout=A seed 50000 instances + 50000 filler in random order: 1.52s (65782 rows/s) file=97.8 MiB
+cluster layout=A write batch=1 rows/s=3402 batch_p50_ms=0.121 batch_p99_ms=4.640
+cluster layout=A write batch=100 rows/s=7212 batch_p50_ms=9.133 batch_p99_ms=29.017
+cluster layout=A write batch=2000 rows/s=16378 batch_p50_ms=116.509 batch_p99_ms=135.768
+cluster layout=A q="point (tenant, id)" runs=200 p50_ms=0.035 p99_ms=0.093 avg_rows=1.0
+cluster layout=A q="point by id only (admin)" runs=200 p50_ms=0.023 p99_ms=0.091 avg_rows=1.0
+cluster layout=A q="point as-of (tenant, id, rev)" runs=200 p50_ms=0.064 p99_ms=0.132 avg_rows=1.0
+cluster layout=A q="tenant list (all columns)" runs=200 p50_ms=0.256 p99_ms=0.771 avg_rows=100.0
+cluster layout=A q="by node, all tenants (admin)" runs=200 p50_ms=0.037 p99_ms=0.096 avg_rows=10.1
+cluster layout=A q="count by node, all tenants (admin scan)" runs=10 p50_ms=5.078 p99_ms=5.513 avg_rows=5000.0
+cluster layout=A move 100 objects to another tenant per tx: p50_ms=2.250 p99_ms=16.785 (history rows stay under the old tenant)
+cluster layout=AC interleaved=false t1_rows=50000 warm p50_ms=62.474 p99_ms=64.530 | fresh connection p50_ms=125.382 max_ms=136.461 | file=81.2 MiB
+cluster layout=AC interleaved=true t1_rows=50000 warm p50_ms=67.412 p99_ms=68.810 | fresh connection p50_ms=132.043 max_ms=133.760 | file=166.1 MiB
+cluster layout=AC seed 50000 instances + 50000 filler in random order: 2.767s (36145 rows/s) file=114.5 MiB
+cluster layout=AC write batch=1 rows/s=2442 batch_p50_ms=0.154 batch_p99_ms=12.760
+cluster layout=AC write batch=100 rows/s=4899 batch_p50_ms=24.385 batch_p99_ms=34.257
+cluster layout=AC write batch=2000 rows/s=9276 batch_p50_ms=212.012 batch_p99_ms=245.789
+cluster layout=AC q="point (tenant, id)" runs=200 p50_ms=0.030 p99_ms=0.203 avg_rows=1.0
+cluster layout=AC q="point by id only (admin)" runs=200 p50_ms=0.026 p99_ms=0.076 avg_rows=1.0
+cluster layout=AC q="point as-of (tenant, id, rev)" runs=200 p50_ms=0.055 p99_ms=0.137 avg_rows=1.0
+cluster layout=AC q="tenant list (all columns)" runs=200 p50_ms=0.174 p99_ms=0.719 avg_rows=100.0
+cluster layout=AC q="by node, all tenants (admin)" runs=200 p50_ms=0.041 p99_ms=0.105 avg_rows=10.1
+cluster layout=AC q="count by node, all tenants (admin scan)" runs=10 p50_ms=6.336 p99_ms=10.393 avg_rows=5000.0
+cluster layout=AC move 100 objects to another tenant per tx: p50_ms=14.587 p99_ms=25.854 (history rows stay under the old tenant)
+cluster layout=B interleaved=false t1_rows=50000 warm p50_ms=230.165 p99_ms=250.312 | fresh connection p50_ms=316.540 max_ms=342.455 | file=101.5 MiB
+cluster layout=B interleaved=true t1_rows=50000 warm p50_ms=249.829 p99_ms=255.499 | fresh connection p50_ms=430.280 max_ms=437.282 | file=203.5 MiB
+cluster layout=B seed 50000 instances + 50000 filler in random order: 2.739s (36512 rows/s) file=130.1 MiB
+cluster layout=B write batch=1 rows/s=2936 batch_p50_ms=0.141 batch_p99_ms=3.849
+cluster layout=B write batch=100 rows/s=5870 batch_p50_ms=12.146 batch_p99_ms=31.426
+cluster layout=B write batch=2000 rows/s=12473 batch_p50_ms=155.377 batch_p99_ms=174.424
+cluster layout=B q="point (tenant, id)" runs=200 p50_ms=0.050 p99_ms=0.225 avg_rows=1.0
+cluster layout=B q="point by id only (admin)" runs=200 p50_ms=0.041 p99_ms=0.127 avg_rows=1.0
+cluster layout=B q="point as-of (tenant, id, rev)" runs=200 p50_ms=0.093 p99_ms=0.224 avg_rows=1.0
+cluster layout=B q="tenant list (all columns)" runs=200 p50_ms=0.617 p99_ms=1.298 avg_rows=100.0
+cluster layout=B q="by node, all tenants (admin)" runs=200 p50_ms=0.052 p99_ms=0.112 avg_rows=10.1
+cluster layout=B q="count by node, all tenants (admin scan)" runs=10 p50_ms=168.992 p99_ms=258.805 avg_rows=5000.0
+cluster layout=B move 100 objects to another tenant per tx: p50_ms=3.822 p99_ms=18.722 (history rows stay under the old tenant)
+cluster layout=BC interleaved=false t1_rows=50000 warm p50_ms=224.852 p99_ms=244.286 | fresh connection p50_ms=306.503 max_ms=313.351 | file=98.4 MiB
+cluster layout=BC interleaved=true t1_rows=50000 warm p50_ms=237.851 p99_ms=251.179 | fresh connection p50_ms=326.272 max_ms=329.124 | file=202.4 MiB
+cluster layout=BC seed 50000 instances + 50000 filler in random order: 4.805s (20810 rows/s) file=162.3 MiB
+cluster layout=BC write batch=1 rows/s=1149 batch_p50_ms=0.196 batch_p99_ms=27.607
+cluster layout=BC write batch=100 rows/s=2875 batch_p50_ms=42.322 batch_p99_ms=69.573
+cluster layout=BC write batch=2000 rows/s=6743 batch_p50_ms=291.639 batch_p99_ms=344.189
+cluster layout=BC q="point (tenant, id)" runs=200 p50_ms=0.041 p99_ms=0.282 avg_rows=1.0
+cluster layout=BC q="point by id only (admin)" runs=200 p50_ms=0.039 p99_ms=0.129 avg_rows=1.0
+cluster layout=BC q="point as-of (tenant, id, rev)" runs=200 p50_ms=0.078 p99_ms=0.147 avg_rows=1.0
+cluster layout=BC q="tenant list (all columns)" runs=200 p50_ms=0.514 p99_ms=1.025 avg_rows=100.0
+cluster layout=BC q="by node, all tenants (admin)" runs=200 p50_ms=0.072 p99_ms=0.152 avg_rows=10.1
+cluster layout=BC q="count by node, all tenants (admin scan)" runs=10 p50_ms=191.768 p99_ms=197.639 avg_rows=5000.0
+cluster layout=BC move 100 objects to another tenant per tx: p50_ms=33.758 p99_ms=53.571 (history rows stay under the old tenant)

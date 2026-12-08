@@ -47,6 +47,22 @@ var exprDepth = 16
 // views, old function list, LENGTH 1,000,000, detailed errors). QS_LEGACY=1.
 var legacy = false
 
+// viewSet picks the views: "legacy" (first construction), "fix1" (first fix
+// round: tenant seeks, ref_owner), "fix2" (second fix round, the default).
+// QS_VIEWS; QS_LEGACY=1 implies legacy.
+var viewSet = "fix2"
+
+// dbImmutable: the worker reads a read copy that nothing writes (B7), so
+// SQLite takes no locks on it.
+var dbImmutable = false
+
+func immutableParam() string {
+	if dbImmutable {
+		return "&immutable=1"
+	}
+	return ""
+}
+
 // lengthLimit caps every string and blob. With only linear functions left,
 // one call costs at most a few times this many byte operations.
 var lengthLimit = 100000
@@ -124,7 +140,7 @@ func setupHeap(limit int64) {
 }
 
 func openV(path string) (*vconn, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_defensive=1&_dqs=0")
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_defensive=1&_dqs=0"+immutableParam())
 	if err != nil {
 		return nil, err
 	}
@@ -180,8 +196,12 @@ func validAt(alias, t string) string {
 
 // viewDDL returns the statements that create the views for a scope.
 func (v *vconn) viewDDL(s *scope, guarded bool) []string {
-	if !legacy {
+	switch {
+	case legacy || viewSet == "legacy":
+	case viewSet == "fix1":
 		return v.viewDDLSeek(s, guarded)
+	default:
+		return v.viewDDLTenant(s, guarded)
 	}
 	var out []string
 	guard := func(pred, expr, name string) string {
@@ -323,6 +343,84 @@ func (v *vconn) viewDDLSeek(s *scope, guarded bool) []string {
 		rsql += fmt.Sprintf(" UNION ALL SELECT %s FROM main.refs AS r INDEXED BY refs_from WHERE r.from_id IN %s AND %s AND %s AND EXISTS (SELECT 1 FROM main.objects AS f INDEXED BY objects_id WHERE f.id = r.from_id AND %s AND f.tenant NOT IN %s)",
 			rcols, idList(s.Offered), validAt("r", s.AsOf), tvis, validAt("f", s.AsOf), readable)
 	}
+	add("reference", rsql, tables["reference"])
+	return out
+}
+
+// viewDDLTenant (second fix round). Needs the tenant-clustered layout.
+//   - Kind views read a range of the primary key (tenant IN readable,
+//     kind_id): table pages that hold only readable tenants' rows (N1).
+//   - reference has no stored owner (N3): it is driven from the readable
+//     tenants' own object rows valid at the as-of time (a primary-key seek
+//     on tenant), joined to their references; the target must be visible,
+//     checked with a seek that can only visit readable tenants' versions of
+//     it, or the offered object (N2). References whose referrer is merely
+//     offered are not shown (they point into the owner's tenant).
+func (v *vconn) viewDDLTenant(s *scope, guarded bool) []string {
+	var out []string
+	guard := func(pred, expr, name string) string {
+		if !guarded {
+			return expr + " AS " + qi(name)
+		}
+		return fmt.Sprintf("CASE WHEN %s THEN %s END AS %s", pred, expr, qi(name))
+	}
+	add := func(logical, innerSQL string, cols []string) {
+		inner := v.prefix + logical
+		out = append(out, fmt.Sprintf("CREATE TEMP VIEW %s AS %s", qi(inner), innerSQL))
+		var qc []string
+		for _, c := range cols {
+			qc = append(qc, qi(c))
+		}
+		out = append(out, fmt.Sprintf("CREATE TEMP VIEW %s AS SELECT %s FROM %s", qi(logical), strings.Join(qc, ", "), qi(inner)))
+	}
+	readable := inList(s.Readable)
+	tables := s.tables()
+	for _, k := range s.Kinds {
+		name := strings.ToLower(k.Name)
+		if name == "kind" || name == "reference" {
+			continue
+		}
+		cols := func(vis, own string) string {
+			sel := []string{guard(vis, "o.id", "id"), guard(own, "o.tenant", "tenant"), guard(vis, "o.name", "name")}
+			for _, c := range k.Columns {
+				sel = append(sel, guard(vis, fmt.Sprintf("json_extract(o.fields_json, %s)", q(`$."`+c+`"`)), c))
+			}
+			return strings.Join(sel, ", ")
+		}
+		own := "o.tenant IN " + readable
+		sql := fmt.Sprintf("SELECT %s FROM main.objects AS o INDEXED BY sqlite_autoindex_objects_1 WHERE o.tenant IN %s AND o.kind_id = %d AND o.kind_rev = %d AND %s",
+			cols(own, own), readable, k.ID, k.Revision, validAt("o", s.AsOf))
+		if ids := s.OfferedByKind[k.ID]; len(ids) > 0 {
+			offered := "o.id IN " + idList(ids)
+			sql += fmt.Sprintf(" UNION ALL SELECT %s FROM main.objects AS o INDEXED BY objects_id WHERE o.id IN %s AND o.kind_id = %d AND o.tenant NOT IN %s AND o.kind_rev = %d AND %s",
+				cols(offered, "0"), idList(ids), k.ID, readable, k.Revision, validAt("o", s.AsOf))
+		}
+		add(name, sql, tables[name])
+	}
+	var kp []string
+	for _, k := range s.Kinds {
+		kp = append(kp, fmt.Sprintf("(%d,%d)", k.ID, k.Revision))
+	}
+	if len(kp) == 0 {
+		kp = []string{"(-1,-1)"}
+	}
+	kvis := "(k.kind_id, k.revision) IN (VALUES " + strings.Join(kp, ",") + ")"
+	add("kind", fmt.Sprintf("SELECT %s, %s, %s, %s FROM main.kinds AS k WHERE %s",
+		guard(kvis, "k.name", "name"), guard(kvis, "k.owner_tenant", "owner"), guard(kvis, "k.revision", "revision"),
+		guard(kvis, "k.columns_json", "columns"), kvis), tables["kind"])
+	tvis := fmt.Sprintf("(EXISTS (SELECT 1 FROM main.objects AS t INDEXED BY objects_tv WHERE t.tenant IN %s AND t.id = r.to_id AND %s)", readable, validAt("t", s.AsOf))
+	if len(s.Offered) > 0 {
+		// The offered check seeks only offered ids, so it can never walk a
+		// hidden, non-offered target's versions (N2).
+		tvis += fmt.Sprintf(" OR EXISTS (SELECT 1 FROM main.objects AS t2 INDEXED BY objects_id WHERE t2.id IN %s AND t2.id = r.to_id AND %s)", idList(s.Offered), validAt("t2", s.AsOf))
+	}
+	tvis += ")"
+	rcols := fmt.Sprintf("%s, %s, %s", guard(tvis, "r.from_id", "from_id"), guard(tvis, "r.field", "field"), guard(tvis, "r.to_id", "to_id"))
+	// CROSS JOIN keeps the readable tenants' rows as the outer loop, so the
+	// view never scans other tenants' references; LIMIT -1 keeps the view
+	// from being flattened into a join (it is computed once per query).
+	rsql := fmt.Sprintf("SELECT %s FROM main.objects AS f INDEXED BY objects_tv CROSS JOIN main.refs AS r INDEXED BY refs_from ON r.from_id = f.id WHERE f.tenant IN %s AND %s AND %s AND %s LIMIT -1",
+		rcols, readable, validAt("f", s.AsOf), validAt("r", s.AsOf), tvis)
 	add("reference", rsql, tables["reference"])
 	return out
 }

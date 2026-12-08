@@ -24,7 +24,7 @@ guest)
   cp --reflink=always $I/$n-root.gold $I/$n-root.ext4; cp --reflink=always $I/$n-data.gold $I/$n-data.ext4
   t0=$(now); if [ $hv = ch ]; then ch_start hA A 2048M 2; else fc_start hA F 2048 2; fi; wait_pg $t0 >/dev/null
   agent 'cat /sys/block/vdb/queue/write_cache' | sed "s/^/$hv vdb write_cache: /"
-  pb() { if [ $where = in ]; then agentlong "su postgres -c 'pgbench -h 127.0.0.1 -n $* 2>&1'"; else pgbench -h 10.78.0.2 -n "$@" 2>&1; fi; }
+  pb() { if [ $where = in ]; then agentlong "su postgres -c '/usr/lib/postgresql/17/bin/pgbench -h 127.0.0.1 -n $* 2>&1'"; else pgbench -h 10.78.0.2 -n "$@" 2>&1; fi; }
   for r in $(seq $R); do echo "$hv-$where rw $r $(pb -c 4 -j 2 -T $T | summ)"; done
   [ "${RWONLY:-0}" = 1 ] || for r in $(seq $R); do echo "$hv-$where ro $r $(pb -S -c 4 -j 2 -T $T | summ)"; done
   pgstop; if [ $hv = ch ]; then ch_stop A; else fc_stop F; fi ;;

@@ -1,0 +1,15 @@
+1796711275.492001 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1088613748: 1->all role( Primary )
+1796711275.502380 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 1088613748 (primary_nodes=3)
+1796711275.502452 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: peer( Secondary -> Primary ) [remote]
+1796711286.912457 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 899570590: 0->all empty
+1796711286.918409 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Delaying update of exposed data uuid
+1796711286.954541 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 899570590
+1796711286.954632 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: Executing delayed exposed data uuid update: 53BD41601D4DE402
+1796711286.955350 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1293001301: 1->all empty
+1796711286.956375 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 1293001301 (primary_nodes=3)
+1796711286.956404 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: Multiple UpToDate peers have different current UUIDs
+1796711286.956418 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: lima-nextgen-drbd-2: A70BB3AC1A8FC43C lima-nextgen-drbd-1: 53BD41601D4DE403 
+1796711286.956453 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: Setting exposed data uuid: A70BB3AC1A8FC43C
+1796711286.963609 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: receiver updated UUIDs to exposed data uuid: A18BBB12BEFA1934
+1796711313.329699 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2021271634: 0->1 role( Primary ) conn( Connected )
+1796711313.353481 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 2021271634

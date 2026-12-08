@@ -20,12 +20,28 @@ TW=$(python3 -c 'import time;print(time.time())'); writer_start 1 0
 case $S in
 W-g)   # model row 7: P+C | R+W. C can reach only P.
   at 5; cut_now "1-2 1-3 c2"; ( $NET cut 1 2 & $NET cut 1 3 & $NET cutc 2 & wait ); log "CUT applied"
-  at 20; snap partitioned; replace rw 2; replace rw 1
+  at 20; snap partitioned; replace rw 2
   at 35; snap before-heal; $NET heal; log HEAL; finish 10 ;;
 W-h)   # model rows 5 and 8: W alone, C reaches only W (P+R | C+W)
   at 5; cut_now "1-3 2-3 c1 c2"; ( $NET cut 1 3 & $NET cut 2 3 & $NET cutc 1 & $NET cutc 2 & wait ); log "CUT applied"
   at 20; snap partitioned
   at 30; snap before-heal; $NET heal; log HEAL; finish 10 ;;
+W-q)   # needs QMR=2 config: R lost; does P freeze? Then C lowers quorum-minimum-redundancy to 1 on P and W (C's grant).
+  at 5; cut_now "1-2 2-3"; ( $NET cut 1 2 & $NET cut 2 3 & wait ); log "CUT applied"
+  at 15; snap r-lost
+  at 20; for n in 1 3; do vm $n "drbdadm resource-options --quorum-minimum-redundancy=1 rw 2>&1; echo rc=\$?"; done > "$RUN_DIR/c-grants-degraded.txt" 2>&1; log "C GRANT degraded: $(tr '\n' ' ' < "$RUN_DIR/c-grants-degraded.txt")"
+  at 28; snap granted
+  at 35; snap before-heal; $NET heal; log HEAL; finish 10 ;;
+W-r|N-r)   # race sampling: P cut from R at a random point, from W (W config) and C after a random stagger 0-6 s;
+           # C replaces at cut+10 s; heal at cut+18 s. Settings in run.env.
+  R=$RES; J=$(python3 -c 'import random;print(round(random.uniform(2,3),3))'); G=$(python3 -c 'import random;print(round(random.uniform(0,6),2))')
+  echo "JITTER=$J STAGGER=$G" >> "$RUN_DIR/run.env"
+  at $J; cut_now "1-2 then stagger $G"; $NET cut 1 2; log "CUT 1-2 applied"
+  python3 -c "import time;time.sleep($G)"; ( [ $R = rw ] && $NET cut 1 3 & $NET cutc 1 & wait ); log "CUT rest applied"
+  at $(python3 -c "print($J+10)"); snap partitioned; replace $R 2; writer_start 2 30000
+  at $(python3 -c "print($J+18)"); $NET heal; log HEAL
+  [ $R = rn ] && { sleep 6; vm 1 "drbdadm secondary rn 2>&1; echo rc=\$?" > "$RUN_DIR/demote-stale-1.txt" 2>&1; log "C demote-stale 1"; }
+  finish 6 40 ;;
 D-c)   # dual primary for a move (P -> R) with C's fence-peer vote added to rw; cut P<->R only.
   ctl pending 2
   at 3; for n in 1 2 3; do vm $n "drbdadm net-options --allow-two-primaries=yes rw 2>&1; echo rc=\$?"; done > "$RUN_DIR/dual-on.txt" 2>&1; log "DUAL ON: $(tr '\n' ' ' < "$RUN_DIR/dual-on.txt")"

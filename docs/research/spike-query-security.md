@@ -509,6 +509,111 @@ What each model isolates:
 - **B6** is fixed by construction but was not stress-tested.
 - **Red team B's `repro-b3` to `repro-b5`** build their own harness, which is a copy of the first construction running in process. Run unchanged, they still measure the first construction. The equivalent runs against workers are `run/fix/pair.sh`.
 
+## Second fix round
+
+Both red teams retested the worker construction (their "Retest after the fix round" subsections) and found seven new problems. This round fixes only those. Code in `experiments/query-security/`, raw outputs in `run/fix2/`. Laptop runs used `qs query` (a worker process per query); Linux runs used the Linux VM (7 CPUs, cgroup v2) as root, with red team B's own harness (`redteam-b/harness2/`) built against this code. The earlier constructions still run: `QS_LEGACY=1`, `QS_VIEWS=fix1` (with `QS_LAYOUT=rowid` at seed time, for the old layout), and `--exec inproc`.
+
+### What changed
+
+- **Row layout (N1).** `objects` is now a WITHOUT ROWID table whose primary key is `(tenant, kind_id, id, valid_from)`, plus an index `objects_tv (tenant, id, valid_from, valid_to)`. A tenant's rows sit together in the B-tree whatever order they were written in. Kind views read through the primary key with `INDEXED BY`, seeking `tenant IN (readable) AND kind_id = K`.
+- **References (N3).** The `reference` view no longer reads `ref_owner`; nothing about ownership is stored. A reference row is shown when:
+  - its referrer has a version valid at the query time in a readable tenant (the view starts from those rows and joins `refs` by `from_id`); and
+  - its target has a valid version in a readable tenant, or is an offered object.
+  The view is computed once per query (`CROSS JOIN` to fix the join order, `LIMIT -1` so it is not flattened into the outer query). References whose referrer is only offered to the actor, not readable, are no longer shown: a design choice that keeps the check to one direction.
+- **Target check (N2).** Both target checks seek by `(tenant, id)` or by offered id, as of the query time, so a hidden target that is not offered is never looked up by id: its version history is not walked.
+- **Read copy (B7).** A long-lived supervisor makes an immutable copy of the store every second (`VACUUM INTO`, about 50 ms for the 17 MB fixture) and points new queries at the newest copy (`immutable=1`: no locks, no WAL). A copy is deleted when no query uses it. A tenant query therefore never holds a lock or snapshot on the live store. Results carry "data as of <copy time>", and "now" in a query means that time. `QS_READ_COPY=0` turns it off.
+- **Admission by tenant (B8).** The admission key is the top-level tenant where the actor holds its grant (for example `root/a`), not the actor. Per-tenant cap 4, global cap 16. A free slot goes to the waiting tenant with the fewest queries running, round-robin among equals. The queue holds 256 waiters and then rejects with `over budget: queue`. `QS_ADMIT=actor` restores the old key.
+- **Memory outcome (B9).** After each query a pool worker's anonymous memory (from its cgroup's `memory.stat`) is checked; above 16 MB the worker is stopped and the next query gets a fresh one. A worker the kernel kills is always reported as `over budget: memory`.
+- **Output (B10).** Workers stream one JSON line per row, without HTML escaping, and count the encoded bytes against the 1 MB cap. They stop with `over budget: bytes` at the cap. The supervisor reads lines through a buffer of the cap plus 4 kB and kills a worker that exceeds it.
+- **Kill lateness (B5).**
+  - The supervisor answers as soon as it has sent SIGKILL. It no longer waits for the process to be reaped, which took up to 58 ms for a worker in a CPU-throttled tenant.
+  - Tenant `cpu.max` uses a 10 ms period, not 100 ms.
+  - The supervisor moves itself into its own cgroup with `cpu.weight` 10000 against 100 for all workers together, as asked. It is on by default, but it was not shown to help (below).
+
+### Results
+
+| Finding | Reproduction after the fix | Before |
+|---|---|---|
+| N3 (high) | `repro-N3-refowner.sh`: alice sees 0 rows in modes v, g, gv; bob 0 (target 101 is in root/a, hidden from him) | alice saw bob's reference |
+| N1 (medium) | `repro-N1-interleave.sh`: C50 10.4 ms, I50 11.2 ms. Curve below: flat | C50 13.7 ms, I50 35 ms |
+| N2 (low–medium) | `repro-N2-target-history.sh`: 13.1 ms with 0 hidden target versions, 13.2 ms with 20,000. Control `run/fix2/n2-control.sh`: 20,000 extra versions of the target or of an unrelated hidden object both cost the same as none, within 1 ms | grew with the target's versions |
+| B7 (high) | Their script, read copy on: WAL with alice's 4 slots busy: TRUNCATE 18 of 19, WAL 0.0 MB at the end, insert p99 0.68 ms, 0 failures. Rollback journal, alice busy: 15 of 267 inserts busy at busy_timeout 0 (the copy's own reads), 0 of 261 at 1 s with p99 56 ms | delete: 271 of 276 busy; WAL: TRUNCATE 1 of 19, +12.7 MB in 10 s |
+| B8 (high) | `repro-b8`: 4 and 8 actors of one tenant: bob p99 13 and 16 ms, 0 failures. 48 actors: attacker gets `over:queue` 456 times, bob p99 28 ms, 0 failures, supervisor 22 MB | bob starved |
+| B9 (medium) | `run/fix2/b9.sh`, pool: alice's 109 MB query ends `over budget: bytes` 56 of 56 times, 0 kernel kills. Without recycle (`QS_RECYCLE=0`): 43 bytes and 24 kills. Proc mode: bytes every time | kill every second run |
+| B10 (medium) | `repro-b10`: supervisor peak 26 MB. `run/fix2/b10q.sh`: with `<` (no longer escaped) the 13 rows of 75 kB pass (under the cap); with `"` (escaped to 2 bytes) `over:bytes` 525 of 525; supervisor 26 and 27 MB; bob 0 failures | supervisor 203 MB |
+| B5 residual | Their script: kill lateness max 31 ms (one tenant ×16), 11 ms (×32), 15 ms (8 actors). Eight real tenants ×4 (`run/fix2/b5-tenants.sh`): max 37–49 ms, p99 31–34 ms | max 94 ms; 8 tenants 74–162 ms |
+| B1–B4, B6 | Unchanged: B1 every probe rejected; B2 0 busy; B3 bob p99 16–26 ms; B4 `over:bytes` with 0 OOM kills in pool and proc; B6 0 spurious interrupts (2 of 1,572 victim queries over time at a 10 ms deadline under load) | |
+| F1–F3 | F1 every probe "query rejected"; F2 flat at 0.15–0.25 ms from 0 to 80,000 hidden rows; F3 0 rows | |
+
+N1, the red team's interleaving curve, laptop, median of 15 runs of `qs query` in a worker process. alice's 50,000 `instance` rows are written interleaved with R hidden root/b rows of another kind per visible row (`run/fix2/n1-curve.sh`):
+
+| Hidden rows per visible row | 0 | 0.25 | 0.5 | 1 | 3 |
+|---|---|---|---|---|---|
+| Before (rowid table), `count(*) WHERE node IS NULL` | 21.3 ms | 29.5 ms | 31.0 ms | 42.0 ms | 47.5 ms |
+| After (tenant-clustered), the same | 20.7 ms | 19.0 ms | 18.4 ms | 18.6 ms | 19.2 ms |
+| Before, `count(*)` | 12.2 ms | 16.5 ms | 22.1 ms | 29.5 ms | 34.0 ms |
+| After, `count(*)` | 9.7 ms | 12.9 ms | 11.9 ms | 9.6 ms | 12.6 ms |
+
+After the change the spread is noise; before, the time doubled.
+
+B7, the mechanisms compared (`run/fix2/b7.sh`, `qs storehold`, Linux VM, pool workers). alice keeps 4 slots busy with deadline-length queries for 10 s. A writer inserts a 4 kB row every 20 ms with a PASSIVE checkpoint after each and a TRUNCATE every 25th:
+
+| Journal, mechanism | Inserts failed | Insert p99 | WAL max / at end | bob p99 | Cost |
+|---|---|---|---|---|---|
+| delete, none | 465 of 466 | | | 15 ms | |
+| delete, read copy | 22 of 463 (0 with busy_timeout 200 ms, p99 42 ms) | 1.2 ms | | 22 ms | copy p50 55 ms, max 85 ms, each second |
+| delete, gate | 460 of 463 | | | 149 ms | |
+| WAL, none | 0 | 0.45 ms | 12.2 / 12.2 MB; TRUNCATE 1 of 19 | 20 ms | |
+| **WAL, read copy** | **0** | **1.4 ms** | **0.13 / 0.05 MB; TRUNCATE 18 of 19** | **25 ms** | **copy p50 46 ms, max 73 ms, each second** |
+| WAL, gate | 0 | 1.5 ms | 1.4 / 0 MB | 157 ms | every second, admission stops until running queries finish (quiesce p50 146 ms, max 210 ms), then TRUNCATE |
+
+**The mechanism that works is WAL plus the read copy.** The other candidates:
+
+- **The gate** bounds the WAL but stalls every tenant for up to a deadline each period; bob's p99 goes from 20 to 157 ms.
+- **A per-tenant budget of snapshot-held time** does not bound several tenants together: their snapshots overlap, and the store never gets a reader-free moment.
+- **wal2 and BEGIN CONCURRENT** are not in modernc.org/sqlite (probed: `probes/wal2/`).
+- **PASSIVE checkpoints alone** were already running in the "none" row: they copy pages but cannot reset the WAL while a reader holds an old snapshot. The WAL grew all the same.
+
+The read copy's cost:
+
+- **Copy time.** A full copy every period takes about 50 ms of one CPU per second for 17 MB, growing with the store.
+- **Disk.** One to three copies of the store on disk.
+- **Staleness.** Results are up to one period plus the copy time old, about 1.1 s.
+- **Query cost.** bob's latency did not change measurably (p99 25 against 20 ms).
+
+Cost of the N3 fix, the design's queries in the Linux VM (`run/fix2/wbench-linux.md`, SQLite time p50 in a pool worker):
+
+| Query | First fix round's views | This round's views |
+|---|---|---|
+| Q1 | 0.14 ms | 0.36 ms |
+| Q2 (references) | 0.75 ms | 26.7 ms (24.5 ms in mode gv) |
+| Q3 (as-of) | 120 ms | 59 ms |
+
+Both columns use the new layout. Q2 now costs about 25 ms because the reference view walks every version of the readable tenant's referrers once per query. That cost grows with the size of the reader's own history, not with other tenants'. Q3 halved because the kind view now seeks by tenant and kind in the primary key.
+
+### What stays open
+
+- **B5.** A kill lands up to about 50 ms late with 8 tenants saturating a 7-CPU node. That is inside the 250 ms goal for a 200 ms deadline, only because the margin is 30 ms.
+  - The supervisor's `cpu.weight` made no measurable difference: max 104 and 162 ms with it, 74 and 98 ms without, before the other two changes. It is kept but not relied on.
+  - What helped was answering at SIGKILL and the 10 ms `cpu.max` period.
+  - A killed worker may take tens of ms to exit, and its slot's cgroup can briefly hold it and its replacement together.
+  - With the global cap (16) above the CPU count (7), a ninth tenant waits about 100 ms for a slot even when it is fair.
+- **The read copy does not scale as built.** Copying the whole store every second is fine at 17 MB and not at gigabytes. A real store needs one of:
+  - an incremental copy (a replica that applies the WAL);
+  - a reader that can be moved to a new snapshot without a reader-free moment (`sqlite3_snapshot_*`, compiled into modernc, untested here);
+  - a store whose engine has no reader-held checkpoint (wal2, if a driver ships it).
+  The finding stands for any design where tenant readers share the writer's file.
+- **Staleness is now part of the query contract.** "now" is the copy's time, up to about 1.1 s old. A query cannot see its own tenant's write of the last second.
+- **N3's cost** is about 25 ms per reference query on the fixture, and it grows with the readable tenants' version count. Indexing `refs` by `(to_id)` and checking the referrer second would help when the target is selective; that was not tried.
+- **References with an only-offered referrer** are not shown.
+- **Timing still not measured:**
+  - B-tree depth, which reflects the whole table's size in coarse steps;
+  - CPU and page-cache contention between tenants;
+  - the length of the readable-tenant `IN` list.
+- **macOS:** only the kill applies.
+- **Red team B's harness counts the supervisor's `sup` cgroup as a tenant directory** in its "tenant dir max" figure.
+- **An immediate `over budget: queue`** invites a client to retry in a hot loop. A real API should return a retry-after.
+
 ## Budget measurements
 
 Deadline 200 ms, row cap 1,000, output cap 1 MB, SQLite hard heap limit 64 MB (process-wide, with memory accounting turned on), `LENGTH` 1,000,000. 20 runs each, actor alice, fresh process connection per run. "raw" runs the tenant's SQL with an allow-all authorizer but the limits and deadline on: the budget machinery alone, for queries V's authorizer would refuse. "Past deadline" is the time from the deadline to the query returning; the target (B5) is at most 50 ms.
@@ -600,6 +705,9 @@ Builder's view; the red team's findings may add to it.
 - **ADR 0002**, "An as-of query uses the schema of its time": confirmed as built; add "The query layer resolves the kinds at the as-of time and the rights at the present time, and refuses a context tenant the actor cannot read now with the same message as a tenant that does not exist."
 - **design.md, "SQL surface"** (open question): replace "and whether the tenant filter is enforced by generated per-kind views over a restricted subset of SELECT" with "The tenant filter is enforced by generated per-kind views, behind a restricted subset of SELECT compiled by the server (spike: docs/research/spike-query-security.md)."
 - **design.md, "Tenant code in the control plane"**: add that tenant SQL is tenant code and runs out of process, like WASM controllers: workers on Linux, a long-lived pool per tenant (about 0.1 ms per query) or a process per query (about 4 ms) where a fresh address space per query is worth it.
+- **ADR 0022**, Consequences (second fix round): add "Tenant queries run in worker processes outside the control plane, against a read-only copy of the store that the store refreshes on its own schedule, never against the writer's file; a result names the time its data is from. Admission is per tenant (the tenant an actor acts for, not the actor), with a per-tenant cap, a global cap and a queue that serves the waiting tenant with the fewest running queries first."
+- **ADR 0012**, Consequences: add "Physical rows are clustered by tenant: the tenant is the leading column of the objects table's primary key, so a tenant's query reads only its own pages and its cost is independent of other tenants' rows and write patterns. Nothing derived about ownership is stored beside a row; the visibility of a reference is computed from both ends' own versions at the query's time."
+- **ADR 0009** (storage engine and driver): add "Under WAL, a reader holding a snapshot blocks every checkpoint from resetting the WAL; the driver offers neither wal2 nor BEGIN CONCURRENT, so the store must keep tenant readers off its own file (a periodically refreshed read copy, or a replica) rather than rely on reader-free moments."
 - **Driver (ADR 0009's choice of SQLite library):** `modernc.org/sqlite` works with two additions: turn on memory accounting with `sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1)` before the first open, and interrupt later steps with an own timer. Ask upstream for an exported interrupt or handle.
 
 ## How to rerun
@@ -626,3 +734,14 @@ bash <track>/run/fix/pair.sh                                    # B3, B4, B5 for
 bash <track>/run/fix/mem.sh; bash <track>/run/fix/mem2.sh       # cgroup memory kill and peaks
 bash <track>/run/fix/ckpt.sh                                    # B2: delete journal and WAL, in process and worker
 ```
+
+Second fix round, Linux as root, with binaries in `/tmp/qs-fix2/`: `qs` (this code) and `harness2` (red team B's `zz_rtb.go` built together with this code's `.go` files):
+
+```sh
+bash <track>/run/fix2/rtb-all.sh        # red team B's b3 to b10 with their harness; SCRIPTS=... selects
+bash <track>/run/fix2/b5-tenants.sh     # kill lateness with eight real tenants
+bash <track>/run/fix2/b7.sh             # B7: journals x mechanisms (none, copy, gate)
+bash <track>/run/fix2/b9.sh; bash <track>/run/fix2/b10q.sh
+```
+
+Laptop: `run/fix2/n1-curve.sh <label>` (N1 curve; seed with `QS_LAYOUT=rowid` for the before row) and `run/fix2/n2-control.sh`.

@@ -1,0 +1,7 @@
+./scripts/run.sh b3-one 3 5k --scenario b3 --mig one --dkind scale --rate 500 --subs 5000 --deadline 10m
+./scripts/run.sh b3-cmd 3 5k --scenario b3 --mig cmd --dkind scale --rate 500 --subs 5000 --deadline 6m
+./scripts/run.sh b3-chunk 3 5k --scenario b3 --mig chunk --dkind scale --rate 500 --subs 5000 --deadline 6m
+./scripts/run.sh b1-2000-diag 3 5k --steps 2000:120 --deadline 5m
+RAFTBASE=/shm ./scripts/run.sh b1-2000-shm 3 5k --steps 2000:120 --deadline 5m
+./scripts/run.sh b3-chunk-same 3 5k --scenario b3 --mig chunk-same --dkind instance --rate 500 --subs 5000 --deadline 6m
+./scripts/run.sh b3-one-homelab 3 homelab --scenario b3 --mig one --dkind scale --rate 500 --subs 100 --deadline 4m

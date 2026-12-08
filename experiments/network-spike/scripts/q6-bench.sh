@@ -2,7 +2,7 @@
 # Q6: WireGuard vs kernel ESP-in-UDP (AES-256-GCM) vs plain, between two pods, same inner MTU 1300.
 # Needs net-bench-a/-b running (manifests/gen-bench.sh | kubectl apply -f -). Usage: q6-bench.sh [secs] [repeats]
 . "$(dirname "$0")/lib.sh"
-SECS=${1:-30} REP=${2:-3}
+SECS=${1:-20} REP=${2:-2}   # 3 tunnels x 2 stream counts x REP runs must fit a 10-minute hold
 bx() { p=$1; shift; kc exec "net-$p" -- sh -c "$*"; }
 for p in bench-a bench-b; do until bx $p 'test -f /tmp/ready' 2>/dev/null; do sleep 2; done; done
 IA=$(kc get pod net-bench-a -o jsonpath='{.status.podIP}'); IB=$(kc get pod net-bench-b -o jsonpath='{.status.podIP}')
@@ -34,6 +34,7 @@ echo "checks: wg $(bx bench-a 'ping -c2 -W1 -M do -s 1252 fd00:77::2 | grep -o "
 bx bench-a "grep -c ^cpu /proc/stat" | sed 's/^/cpus visible in \/proc\/stat: /'
 cpu() { bx $1 "cat /sys/fs/cgroup/cpu.stat | awk '/usage_usec|throttled_usec/{printf \"%s \", \$2}'"; }
 host() { bx bench-a "head -1 /proc/stat | awk '{print \$2+\$3+\$4+\$7+\$8, \$5+\$6}'"; } # busy, idle (jiffies)
+lock_take
 echo "| Tunnel | Streams | Run | Gbit/s (receiver) | Retransmits | Sender pod CPU s | Sender throttled s | Receiver pod CPU s | Host busy CPU s (all 24 vCPU) |"
 echo "|---|---|---|---|---|---|---|---|---|"
 for mode in plain wg esp; do
@@ -49,3 +50,4 @@ for mode in plain wg esp; do
       $(echo "(${b1[0]}-${b0[0]})/1000000" | bc -l) $(echo "(${h1[0]}-${h0[0]})/100" | bc -l)
   done; done
 done
+lock_drop

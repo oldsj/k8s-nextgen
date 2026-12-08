@@ -9,7 +9,7 @@ NET='protocol C; rr-conflict retry-connect; verify-alg crc32c; ping-int 3; ping-
 cat > "$STATE/rw.res" <<R
 resource rw {
   options { quorum majority; on-no-quorum $NOQ; on-no-data-accessible $NOQ;
-            on-suspended-primary-outdated force-secondary; auto-promote no; }
+            on-suspended-primary-outdated force-secondary; auto-promote no; ${QMR:+quorum-minimum-redundancy $QMR;} }
   net { $NET ${FENCE_RW:+fencing resource-and-stonith;} }
   ${FENCE_RW:+handlers { fence-peer "/usr/local/sbin/ask-controller"; unfence-peer "/bin/true"; \}}
   device /dev/drbd0; meta-disk internal;

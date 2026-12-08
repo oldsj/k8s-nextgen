@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -31,6 +32,21 @@ CREATE TRIGGER refs_owner AFTER INSERT ON refs BEGIN
   INSERT INTO ref_owner VALUES(NEW.rowid, (SELECT tenant FROM objects WHERE id = NEW.from_id LIMIT 1));
 END;
 `
+
+// schemaFor (second fix round, N1): by default objects is a WITHOUT ROWID
+// table clustered on (tenant, kind_id, id, valid_from), so a tenant's rows
+// share table pages only with that tenant's rows and a kind view reads its
+// rows by a range of the primary key; objects_tv(tenant, id, ...) serves the
+// reference checks.
+// QS_LAYOUT=rowid seeds the layout the first two constructions were built on.
+func schemaFor(layout string) string {
+	if layout == "rowid" {
+		return physicalSchema
+	}
+	return strings.Replace(physicalSchema,
+		"CREATE TABLE objects(id INTEGER, tenant TEXT, kind_id INTEGER, kind_rev INTEGER, name TEXT, fields_json TEXT, valid_from TEXT, valid_to TEXT);",
+		"CREATE TABLE objects(id INTEGER, tenant TEXT, kind_id INTEGER, kind_rev INTEGER, name TEXT, fields_json TEXT, valid_from TEXT, valid_to TEXT, PRIMARY KEY(tenant, kind_id, id, valid_from)) WITHOUT ROWID;\nCREATE INDEX objects_tv ON objects(tenant, id, valid_from, valid_to);", 1)
+}
 
 type seeder struct {
 	tx  *sql.Tx
@@ -77,7 +93,7 @@ func seed(path string) error {
 		return err
 	}
 	defer db.Close()
-	if _, err := db.Exec(physicalSchema); err != nil {
+	if _, err := db.Exec(schemaFor(os.Getenv("QS_LAYOUT"))); err != nil {
 		return err
 	}
 	tx, err := db.BeginTx(context.Background(), nil)

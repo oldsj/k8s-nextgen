@@ -187,7 +187,7 @@ Propose(p) ==
   /\ \E k \in (IF p = CP THEN CPKinds ELSE OtherKinds(p)) :
        LET e == epoch[p] + 1
            pm == [t |-> "prop", from |-> p, e |-> e, conf |-> k.conf, cur |-> k.cur, oldh |-> k.oldh]
-           self == IF p \in VoterSet(p) THEN {[t |-> "acc", from |-> p, to |-> p, e |-> e]} ELSE {}
+           self == IF p \in VoterSet(p) THEN {[t |-> "acc", from |-> p, to |-> p, e |-> e, conf |-> k.conf]} ELSE {}
        IN /\ msgs' = msgs \cup {pm} \cup self
           /\ epoch' = [epoch EXCEPT ![p] = e]
           /\ conf' = IF p \in VoterSet(p) THEN [conf EXCEPT ![p] = k.conf] ELSE conf
@@ -205,17 +205,17 @@ Vote(v) ==
     /\ epoch' = [epoch EXCEPT ![v] = m.e]
     /\ conf' = [conf EXCEPT ![v] = m.conf]
     /\ active' = IF v \in Copies THEN [active EXCEPT ![v] = FALSE] ELSE active
-    /\ msgs' = msgs \cup {[t |-> "acc", from |-> v, to |-> m.from, e |-> m.e]}
+    /\ msgs' = msgs \cup {[t |-> "acc", from |-> v, to |-> m.from, e |-> m.e, conf |-> m.conf]}
     /\ UNCHANGED <<log, rep, store, backup, restored, up, links, nW, nNet, nCrash,
                    nRestore, acks, badPromo, cutW, cutK>>
 
 Commit(p) ==
   \E m \in msgs :
     /\ m.t = "prop" /\ m.from = p /\ p \in up
-    /\ Majority({v \in Nodes : [t |-> "acc", from |-> v, to |-> p, e |-> m.e] \in msgs}, p)
+    /\ Majority({v \in Nodes : [t |-> "acc", from |-> v, to |-> p, e |-> m.e, conf |-> m.conf] \in msgs}, p)
     /\ (p = CP => m.e > store.e)
     \* FLFIX: accepting data loss commits only once the old holder has accepted it.
-    /\ (FLFIX /\ m.oldh # CP => [t |-> "acc", from |-> m.oldh, to |-> p, e |-> m.e] \in msgs)
+    /\ (FLFIX /\ m.oldh # CP => [t |-> "acc", from |-> m.oldh, to |-> p, e |-> m.e, conf |-> m.conf] \in msgs)
     /\ LET g == [t |-> "grant", from |-> p, e |-> m.e, conf |-> m.conf] IN
        /\ g \notin msgs
        /\ msgs' = msgs \cup {g}

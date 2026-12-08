@@ -1,0 +1,5 @@
+DECIDE 1796711688.417133390
+rw: State change failed: (-2) Need access to UpToDate data
+Command 'drbdsetup primary rw' terminated with exit code 17
+PRIMARY_RC 17 1796711688.457693967
+rc=17

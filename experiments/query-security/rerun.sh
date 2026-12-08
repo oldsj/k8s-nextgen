@@ -33,5 +33,8 @@ for r in redteam/repro-*.sh redteam-a/repro-*.sh redteam-b/repro-b1-*.sh redteam
   bash "$r"
   echo "exit $?"
 done
-echo "== red team B's b3 to b5 run their own in-process harness (the first construction);"
-echo "   the worker-process versions are run/fix/pair.sh, on Linux as root."
+echo "== second fix round, laptop parts"
+bash run/fix2/n1-curve.sh after
+sh run/fix2/n2-control.sh
+echo "== red team B's b3 to b10 need Linux as root: run/fix2/rtb-all.sh (their harness"
+echo "   built with this code), run/fix2/b5-tenants.sh, b7.sh, b9.sh, b10q.sh."

@@ -82,3 +82,4 @@ lock held by microvm, waiting
 lock held by microvm, waiting
 lock held by microvm, waiting
 lock taken 01:12:28
+lock dropped 01:33:25 (manual, time-slice rule)

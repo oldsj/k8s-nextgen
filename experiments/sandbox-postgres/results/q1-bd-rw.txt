@@ -1,0 +1,14 @@
+b-runsc-systrap-netstack ro run1 tps=9107.356331 lat_ms=0.439
+b-runsc-systrap-netstack ro run2 tps=9810.934912 lat_ms=0.408
+b-runsc-systrap-netstack ro run3 tps=9856.274511 lat_ms=0.406
+d-runsc-kvm-netstack ro run1 tps=12495.714526 lat_ms=0.320
+d-runsc-kvm-netstack ro run2 tps=12910.041668 lat_ms=0.310
+d-runsc-kvm-netstack ro run3 tps=13052.084076 lat_ms=0.306
+a-runc rw round1 tps=639.036967 lat_ms=6.259
+b-runsc-systrap-netstack rw round1 tps=605.896280 lat_ms=6.602
+c-runsc-systrap-host rw round1 tps=591.849821 lat_ms=6.758
+d-runsc-kvm-netstack rw round1 tps=623.692861 lat_ms=6.413
+a-runc rw round2 tps=633.542315 lat_ms=6.314
+b-runsc-systrap-netstack rw round2 tps=591.192823 lat_ms=6.766
+c-runsc-systrap-host rw round2 tps=588.747666 lat_ms=6.794
+d-runsc-kvm-netstack rw round2 tps=621.778847 lat_ms=6.433

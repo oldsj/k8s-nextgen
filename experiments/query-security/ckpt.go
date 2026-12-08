@@ -48,7 +48,11 @@ func cmdCkpt(argv []string) int {
 			done <- r
 			return
 		}
-		sup := newSupervisor("proc", supervisorConfigFromEnv())
+		cfg := supervisorConfigFromEnv()
+		if os.Getenv("QS_READ_COPY") == "" {
+			cfg.readCopy = 0 // this measures the kill, so read the live store
+		}
+		sup := newSupervisor("proc", cfg)
 		done <- sup.run(rq)
 		sup.close()
 	}()

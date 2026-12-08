@@ -1,0 +1,229 @@
+1796710030.463582 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: PingAck did not arrive in time.
+1796710030.463719 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796710030.463761 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( Diskless -> DUnknown ) repl( Established -> Off )
+1796710030.463778 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796710030.463800 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796710030.463825 lima-nextgen-drbd-1 kernel: drbd rw: Preparing cluster-wide state change 3720281313: 0->all empty
+1796710030.476185 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796710030.476247 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796710030.476266 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796710030.476274 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796710030.476281 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796710030.476292 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796710031.491495 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: PingAck did not arrive in time.
+1796710031.491552 lima-nextgen-drbd-1 kernel: drbd rw: susp-io( no -> quorum )
+1796710031.491575 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796710031.491585 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: quorum( yes -> no )
+1796710031.491591 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796710031.491615 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: DISCHARGED(promoted) -> ARMED(peer-data-lost)
+1796710031.491631 lima-nextgen-drbd-1 kernel: drbd rw: Retrying cluster-wide state change after 31ms
+1796710031.491640 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Terminating sender thread
+1796710031.491653 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796710031.498869 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: helper command: /sbin/drbdadm quorum-lost
+1796710031.498924 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: helper command: /sbin/drbdadm quorum-lost exit code 0
+1796710031.500229 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Connection closed
+1796710031.500252 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796710031.500262 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796710031.500278 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796710031.500315 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Restarting receiver thread
+1796710031.500330 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796710031.525155 lima-nextgen-drbd-1 kernel: drbd rw: Preparing cluster-wide state change 3619875745: 0->all empty
+1796710031.525181 lima-nextgen-drbd-1 kernel: drbd rw: Committing cluster-wide state change 3619875745 (0ms)
+1796710168.410357 lima-nextgen-drbd-1 kernel: INFO: task dd:114243 blocked for more than 122 seconds.
+1796710168.410497 lima-nextgen-drbd-1 kernel:       Tainted: G           OE      6.8.0-124-generic #124-Ubuntu
+1796710168.410536 lima-nextgen-drbd-1 kernel: "echo 0 > /proc/sys/kernel/hung_task_timeout_secs" disables this message.
+1796710168.410546 lima-nextgen-drbd-1 kernel: task:dd              state:D stack:0     pid:114243 tgid:114243 ppid:114236 flags:0x00000404
+1796710168.410557 lima-nextgen-drbd-1 kernel: Call trace:
+1796710168.410576 lima-nextgen-drbd-1 kernel:  __switch_to+0xd8/0x120
+1796710168.410598 lima-nextgen-drbd-1 kernel:  __schedule+0x2a4/0x788
+1796710168.410609 lima-nextgen-drbd-1 kernel:  schedule+0x40/0x168
+1796710168.410625 lima-nextgen-drbd-1 kernel:  __drbd_make_request+0x2b0/0x610 [drbd]
+1796710168.410636 lima-nextgen-drbd-1 kernel:  drbd_submit_bio+0x3c4/0x4b8 [drbd]
+1796710168.410662 lima-nextgen-drbd-1 kernel:  __submit_bio+0x150/0x220
+1796710168.410682 lima-nextgen-drbd-1 kernel:  __submit_bio_noacct+0x68/0x1f0
+1796710168.410690 lima-nextgen-drbd-1 kernel:  submit_bio_noacct_nocheck+0x1e8/0x230
+1796710168.410697 lima-nextgen-drbd-1 kernel:  submit_bio_noacct+0x134/0x668
+1796710168.410720 lima-nextgen-drbd-1 kernel:  submit_bio+0xc0/0x190
+1796710168.410738 lima-nextgen-drbd-1 kernel:  submit_bio_wait+0x64/0xf8
+1796710168.410747 lima-nextgen-drbd-1 kernel:  __blkdev_direct_IO_simple+0x170/0x2b0
+1796710168.410754 lima-nextgen-drbd-1 kernel:  blkdev_direct_IO.part.0+0x98/0xf8
+1796710168.410778 lima-nextgen-drbd-1 kernel:  blkdev_write_iter+0x1d8/0x328
+1796710168.410795 lima-nextgen-drbd-1 kernel:  vfs_write+0x274/0x3a0
+1796710168.410815 lima-nextgen-drbd-1 kernel:  ksys_write+0x80/0x140
+1796710168.410843 lima-nextgen-drbd-1 kernel:  __arm64_sys_write+0x28/0x50
+1796710168.410857 lima-nextgen-drbd-1 kernel:  invoke_syscall+0x7c/0x130
+1796710168.410868 lima-nextgen-drbd-1 kernel:  el0_svc_common.constprop.0+0x114/0x140
+1796710168.410886 lima-nextgen-drbd-1 kernel:  do_el0_svc+0x28/0x58
+1796710168.410904 lima-nextgen-drbd-1 kernel:  el0_svc+0x40/0x1c0
+1796710168.410912 lima-nextgen-drbd-1 kernel:  el0t_64_sync_handler+0x148/0x158
+1796710168.410920 lima-nextgen-drbd-1 kernel:  el0t_64_sync+0x1b0/0x1b8
+1796710291.268447 lima-nextgen-drbd-1 kernel: INFO: task dd:114243 blocked for more than 245 seconds.
+1796710291.271078 lima-nextgen-drbd-1 kernel:       Tainted: G           OE      6.8.0-124-generic #124-Ubuntu
+1796710291.271128 lima-nextgen-drbd-1 kernel: "echo 0 > /proc/sys/kernel/hung_task_timeout_secs" disables this message.
+1796710291.271167 lima-nextgen-drbd-1 kernel: task:dd              state:D stack:0     pid:114243 tgid:114243 ppid:114236 flags:0x00000404
+1796710291.271219 lima-nextgen-drbd-1 kernel: Call trace:
+1796710291.271369 lima-nextgen-drbd-1 kernel:  __switch_to+0xd8/0x120
+1796710291.271389 lima-nextgen-drbd-1 kernel:  __schedule+0x2a4/0x788
+1796710291.271403 lima-nextgen-drbd-1 kernel:  schedule+0x40/0x168
+1796710291.271415 lima-nextgen-drbd-1 kernel:  __drbd_make_request+0x2b0/0x610 [drbd]
+1796710291.271452 lima-nextgen-drbd-1 kernel:  drbd_submit_bio+0x3c4/0x4b8 [drbd]
+1796710291.271468 lima-nextgen-drbd-1 kernel:  __submit_bio+0x150/0x220
+1796710291.271480 lima-nextgen-drbd-1 kernel:  __submit_bio_noacct+0x68/0x1f0
+1796710291.271494 lima-nextgen-drbd-1 kernel:  submit_bio_noacct_nocheck+0x1e8/0x230
+1796710291.271529 lima-nextgen-drbd-1 kernel:  submit_bio_noacct+0x134/0x668
+1796710291.271546 lima-nextgen-drbd-1 kernel:  submit_bio+0xc0/0x190
+1796710291.271557 lima-nextgen-drbd-1 kernel:  submit_bio_wait+0x64/0xf8
+1796710291.271569 lima-nextgen-drbd-1 kernel:  __blkdev_direct_IO_simple+0x170/0x2b0
+1796710291.271581 lima-nextgen-drbd-1 kernel:  blkdev_direct_IO.part.0+0x98/0xf8
+1796710291.271592 lima-nextgen-drbd-1 kernel:  blkdev_write_iter+0x1d8/0x328
+1796710291.271618 lima-nextgen-drbd-1 kernel:  vfs_write+0x274/0x3a0
+1796710291.271634 lima-nextgen-drbd-1 kernel:  ksys_write+0x80/0x140
+1796710291.271668 lima-nextgen-drbd-1 kernel:  __arm64_sys_write+0x28/0x50
+1796710291.271682 lima-nextgen-drbd-1 kernel:  invoke_syscall+0x7c/0x130
+1796710291.271693 lima-nextgen-drbd-1 kernel:  el0_svc_common.constprop.0+0x114/0x140
+1796710291.271705 lima-nextgen-drbd-1 kernel:  do_el0_svc+0x28/0x58
+1796710291.271716 lima-nextgen-drbd-1 kernel:  el0_svc+0x40/0x1c0
+1796710291.271727 lima-nextgen-drbd-1 kernel:  el0t_64_sync_handler+0x148/0x158
+1796710291.271738 lima-nextgen-drbd-1 kernel:  el0t_64_sync+0x1b0/0x1b8
+1796710414.143284 lima-nextgen-drbd-1 kernel: INFO: task dd:114243 blocked for more than 368 seconds.
+1796710414.143486 lima-nextgen-drbd-1 kernel:       Tainted: G           OE      6.8.0-124-generic #124-Ubuntu
+1796710414.143531 lima-nextgen-drbd-1 kernel: "echo 0 > /proc/sys/kernel/hung_task_timeout_secs" disables this message.
+1796710414.143576 lima-nextgen-drbd-1 kernel: task:dd              state:D stack:0     pid:114243 tgid:114243 ppid:114236 flags:0x00000404
+1796710414.143610 lima-nextgen-drbd-1 kernel: Call trace:
+1796710414.143627 lima-nextgen-drbd-1 kernel:  __switch_to+0xd8/0x120
+1796710414.143667 lima-nextgen-drbd-1 kernel:  __schedule+0x2a4/0x788
+1796710414.143685 lima-nextgen-drbd-1 kernel:  schedule+0x40/0x168
+1796710414.143698 lima-nextgen-drbd-1 kernel:  __drbd_make_request+0x2b0/0x610 [drbd]
+1796710414.143710 lima-nextgen-drbd-1 kernel:  drbd_submit_bio+0x3c4/0x4b8 [drbd]
+1796710414.143724 lima-nextgen-drbd-1 kernel:  __submit_bio+0x150/0x220
+1796710414.143873 lima-nextgen-drbd-1 kernel:  __submit_bio_noacct+0x68/0x1f0
+1796710414.143897 lima-nextgen-drbd-1 kernel:  submit_bio_noacct_nocheck+0x1e8/0x230
+1796710414.143907 lima-nextgen-drbd-1 kernel:  submit_bio_noacct+0x134/0x668
+1796710414.143916 lima-nextgen-drbd-1 kernel:  submit_bio+0xc0/0x190
+1796710414.143928 lima-nextgen-drbd-1 kernel:  submit_bio_wait+0x64/0xf8
+1796710414.143936 lima-nextgen-drbd-1 kernel:  __blkdev_direct_IO_simple+0x170/0x2b0
+1796710414.143950 lima-nextgen-drbd-1 kernel:  blkdev_direct_IO.part.0+0x98/0xf8
+1796710414.143969 lima-nextgen-drbd-1 kernel:  blkdev_write_iter+0x1d8/0x328
+1796710414.143978 lima-nextgen-drbd-1 kernel:  vfs_write+0x274/0x3a0
+1796710414.143984 lima-nextgen-drbd-1 kernel:  ksys_write+0x80/0x140
+1796710414.143991 lima-nextgen-drbd-1 kernel:  __arm64_sys_write+0x28/0x50
+1796710414.143997 lima-nextgen-drbd-1 kernel:  invoke_syscall+0x7c/0x130
+1796710414.144012 lima-nextgen-drbd-1 kernel:  el0_svc_common.constprop.0+0x114/0x140
+1796710414.144019 lima-nextgen-drbd-1 kernel:  do_el0_svc+0x28/0x58
+1796710414.144027 lima-nextgen-drbd-1 kernel:  el0_svc+0x40/0x1c0
+1796710414.144033 lima-nextgen-drbd-1 kernel:  el0t_64_sync_handler+0x148/0x158
+1796710414.144039 lima-nextgen-drbd-1 kernel:  el0t_64_sync+0x1b0/0x1b8
+1796710537.028411 lima-nextgen-drbd-1 kernel: INFO: task dd:114243 blocked for more than 491 seconds.
+1796710537.028583 lima-nextgen-drbd-1 kernel:       Tainted: G           OE      6.8.0-124-generic #124-Ubuntu
+1796710537.028618 lima-nextgen-drbd-1 kernel: "echo 0 > /proc/sys/kernel/hung_task_timeout_secs" disables this message.
+1796710537.028646 lima-nextgen-drbd-1 kernel: task:dd              state:D stack:0     pid:114243 tgid:114243 ppid:114236 flags:0x00000404
+1796710537.028662 lima-nextgen-drbd-1 kernel: Call trace:
+1796710537.028687 lima-nextgen-drbd-1 kernel:  __switch_to+0xd8/0x120
+1796710537.028703 lima-nextgen-drbd-1 kernel:  __schedule+0x2a4/0x788
+1796710537.028716 lima-nextgen-drbd-1 kernel:  schedule+0x40/0x168
+1796710537.028753 lima-nextgen-drbd-1 kernel:  __drbd_make_request+0x2b0/0x610 [drbd]
+1796710537.028769 lima-nextgen-drbd-1 kernel:  drbd_submit_bio+0x3c4/0x4b8 [drbd]
+1796710537.028793 lima-nextgen-drbd-1 kernel:  __submit_bio+0x150/0x220
+1796710537.028829 lima-nextgen-drbd-1 kernel:  __submit_bio_noacct+0x68/0x1f0
+1796710537.028866 lima-nextgen-drbd-1 kernel:  submit_bio_noacct_nocheck+0x1e8/0x230
+1796710537.028883 lima-nextgen-drbd-1 kernel:  submit_bio_noacct+0x134/0x668
+1796710537.028896 lima-nextgen-drbd-1 kernel:  submit_bio+0xc0/0x190
+1796710537.028908 lima-nextgen-drbd-1 kernel:  submit_bio_wait+0x64/0xf8
+1796710537.028922 lima-nextgen-drbd-1 kernel:  __blkdev_direct_IO_simple+0x170/0x2b0
+1796710537.028956 lima-nextgen-drbd-1 kernel:  blkdev_direct_IO.part.0+0x98/0xf8
+1796710537.028980 lima-nextgen-drbd-1 kernel:  blkdev_write_iter+0x1d8/0x328
+1796710537.029014 lima-nextgen-drbd-1 kernel:  vfs_write+0x274/0x3a0
+1796710537.029031 lima-nextgen-drbd-1 kernel:  ksys_write+0x80/0x140
+1796710537.029043 lima-nextgen-drbd-1 kernel:  __arm64_sys_write+0x28/0x50
+1796710537.029067 lima-nextgen-drbd-1 kernel:  invoke_syscall+0x7c/0x130
+1796710537.029079 lima-nextgen-drbd-1 kernel:  el0_svc_common.constprop.0+0x114/0x140
+1796710537.029093 lima-nextgen-drbd-1 kernel:  do_el0_svc+0x28/0x58
+1796710537.029135 lima-nextgen-drbd-1 kernel:  el0_svc+0x40/0x1c0
+1796710537.029180 lima-nextgen-drbd-1 kernel:  el0t_64_sync_handler+0x148/0x158
+1796710537.029214 lima-nextgen-drbd-1 kernel:  el0t_64_sync+0x1b0/0x1b8
+1796710782.784313 lima-nextgen-drbd-1 kernel: INFO: task dd:114243 blocked for more than 122 seconds.
+1796710782.784846 lima-nextgen-drbd-1 kernel:       Tainted: G           OE      6.8.0-124-generic #124-Ubuntu
+1796710782.784964 lima-nextgen-drbd-1 kernel: "echo 0 > /proc/sys/kernel/hung_task_timeout_secs" disables this message.
+1796710782.785000 lima-nextgen-drbd-1 kernel: task:dd              state:D stack:0     pid:114243 tgid:114243 ppid:114236 flags:0x0000040c
+1796710782.785062 lima-nextgen-drbd-1 kernel: Call trace:
+1796710782.785132 lima-nextgen-drbd-1 kernel:  __switch_to+0xd8/0x120
+1796710782.785180 lima-nextgen-drbd-1 kernel:  __schedule+0x2a4/0x788
+1796710782.785247 lima-nextgen-drbd-1 kernel:  schedule+0x40/0x168
+1796710782.785281 lima-nextgen-drbd-1 kernel:  __drbd_make_request+0x2b0/0x610 [drbd]
+1796710782.785309 lima-nextgen-drbd-1 kernel:  drbd_submit_bio+0x3c4/0x4b8 [drbd]
+1796710782.785352 lima-nextgen-drbd-1 kernel:  __submit_bio+0x150/0x220
+1796710782.785421 lima-nextgen-drbd-1 kernel:  __submit_bio_noacct+0x68/0x1f0
+1796710782.785486 lima-nextgen-drbd-1 kernel:  submit_bio_noacct_nocheck+0x1e8/0x230
+1796710782.785503 lima-nextgen-drbd-1 kernel:  submit_bio_noacct+0x134/0x668
+1796710782.785520 lima-nextgen-drbd-1 kernel:  submit_bio+0xc0/0x190
+1796710782.785552 lima-nextgen-drbd-1 kernel:  submit_bio_wait+0x64/0xf8
+1796710782.785623 lima-nextgen-drbd-1 kernel:  __blkdev_direct_IO_simple+0x170/0x2b0
+1796710782.785668 lima-nextgen-drbd-1 kernel:  blkdev_direct_IO.part.0+0x98/0xf8
+1796710782.785697 lima-nextgen-drbd-1 kernel:  blkdev_write_iter+0x1d8/0x328
+1796710782.785710 lima-nextgen-drbd-1 kernel:  vfs_write+0x274/0x3a0
+1796710782.785737 lima-nextgen-drbd-1 kernel:  ksys_write+0x80/0x140
+1796710782.785795 lima-nextgen-drbd-1 kernel:  __arm64_sys_write+0x28/0x50
+1796710782.785809 lima-nextgen-drbd-1 kernel:  invoke_syscall+0x7c/0x130
+1796710782.785821 lima-nextgen-drbd-1 kernel:  el0_svc_common.constprop.0+0x114/0x140
+1796710782.785861 lima-nextgen-drbd-1 kernel:  do_el0_svc+0x28/0x58
+1796710782.785889 lima-nextgen-drbd-1 kernel:  el0_svc+0x40/0x1c0
+1796710782.785911 lima-nextgen-drbd-1 kernel:  el0t_64_sync_handler+0x148/0x158
+1796710782.785925 lima-nextgen-drbd-1 kernel:  el0t_64_sync+0x1b0/0x1b8
+1796710905.665802 lima-nextgen-drbd-1 kernel: INFO: task dd:114243 blocked for more than 245 seconds.
+1796710905.665985 lima-nextgen-drbd-1 kernel:       Tainted: G           OE      6.8.0-124-generic #124-Ubuntu
+1796710905.666025 lima-nextgen-drbd-1 kernel: "echo 0 > /proc/sys/kernel/hung_task_timeout_secs" disables this message.
+1796710905.666040 lima-nextgen-drbd-1 kernel: task:dd              state:D stack:0     pid:114243 tgid:114243 ppid:114236 flags:0x0000040c
+1796710905.666055 lima-nextgen-drbd-1 kernel: Call trace:
+1796710905.666078 lima-nextgen-drbd-1 kernel:  __switch_to+0xd8/0x120
+1796710905.666095 lima-nextgen-drbd-1 kernel:  __schedule+0x2a4/0x788
+1796710905.666121 lima-nextgen-drbd-1 kernel:  schedule+0x40/0x168
+1796710905.666172 lima-nextgen-drbd-1 kernel:  __drbd_make_request+0x2b0/0x610 [drbd]
+1796710905.666188 lima-nextgen-drbd-1 kernel:  drbd_submit_bio+0x3c4/0x4b8 [drbd]
+1796710905.666210 lima-nextgen-drbd-1 kernel:  __submit_bio+0x150/0x220
+1796710905.666238 lima-nextgen-drbd-1 kernel:  __submit_bio_noacct+0x68/0x1f0
+1796710905.666252 lima-nextgen-drbd-1 kernel:  submit_bio_noacct_nocheck+0x1e8/0x230
+1796710905.666284 lima-nextgen-drbd-1 kernel:  submit_bio_noacct+0x134/0x668
+1796710905.666332 lima-nextgen-drbd-1 kernel:  submit_bio+0xc0/0x190
+1796710905.666376 lima-nextgen-drbd-1 kernel:  submit_bio_wait+0x64/0xf8
+1796710905.666390 lima-nextgen-drbd-1 kernel:  __blkdev_direct_IO_simple+0x170/0x2b0
+1796710905.666409 lima-nextgen-drbd-1 kernel:  blkdev_direct_IO.part.0+0x98/0xf8
+1796710905.666433 lima-nextgen-drbd-1 kernel:  blkdev_write_iter+0x1d8/0x328
+1796710905.666455 lima-nextgen-drbd-1 kernel:  vfs_write+0x274/0x3a0
+1796710905.666470 lima-nextgen-drbd-1 kernel:  ksys_write+0x80/0x140
+1796710905.666482 lima-nextgen-drbd-1 kernel:  __arm64_sys_write+0x28/0x50
+1796710905.666510 lima-nextgen-drbd-1 kernel:  invoke_syscall+0x7c/0x130
+1796710905.666524 lima-nextgen-drbd-1 kernel:  el0_svc_common.constprop.0+0x114/0x140
+1796710905.666572 lima-nextgen-drbd-1 kernel:  do_el0_svc+0x28/0x58
+1796710905.666587 lima-nextgen-drbd-1 kernel:  el0_svc+0x40/0x1c0
+1796710905.666598 lima-nextgen-drbd-1 kernel:  el0t_64_sync_handler+0x148/0x158
+1796710905.666621 lima-nextgen-drbd-1 kernel:  el0t_64_sync+0x1b0/0x1b8
+1796710985.870809 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796710985.870932 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796710985.875582 lima-nextgen-drbd-1 kernel: drbd rw: Preparing cluster-wide state change 295746018: 0->2 role( Primary ) conn( Connected )
+1796710985.893391 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 886E793520705316:D858F362C79B534A:E06DAB69FAA67364:7F70C6DEE77E4D7A bits:0 flags:0
+1796710985.893529 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 886E793520705316
+1796710985.893572 lima-nextgen-drbd-1 kernel: drbd rw: State change 295746018: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFFA
+1796710985.893615 lima-nextgen-drbd-1 kernel: drbd rw: Committing cluster-wide state change 295746018 (20ms)
+1796710985.893632 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [connected]
+1796710985.893655 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( DUnknown -> Diskless ) repl( Off -> Established ) [connected]
+1796710985.921174 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796710985.921334 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796710985.923260 lima-nextgen-drbd-1 kernel: drbd rw: Preparing cluster-wide state change 623211912: 0->1 role( Primary ) conn( Connected )
+1796710985.931333 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: drbd_sync_handshake:
+1796710985.931457 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: self 886E793520705316:0000000000000000:E06DAB69FAA67364:7F70C6DEE77E4D7A bits:0 flags:520
+1796710985.931483 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer 886E793520705316:0000000000000000:5B2A2DB16A28D9E6:E06DAB69FAA67364 bits:0 flags:120
+1796710985.931519 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: uuid_compare()=no-sync by rule=reconnected
+1796710985.931549 lima-nextgen-drbd-1 kernel: drbd rw: State change 623211912: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFF8
+1796710985.931584 lima-nextgen-drbd-1 kernel: drbd rw: Committing cluster-wide state change 623211912 (8ms)
+1796710985.931612 lima-nextgen-drbd-1 kernel: drbd rw: susp-io( quorum -> uuid ) [connected]
+1796710985.931628 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [connected]
+1796710985.931638 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: quorum( no -> yes ) [connected]
+1796710985.931710 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( DUnknown -> Outdated ) repl( Off -> Established ) [connected]
+1796710985.931749 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: ARMED(peer-data-lost) -> ARMED(peer-data-lost,peer-returned-diskless)
+1796710985.931799 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: cleared bm UUID and bitmap 886E793520705316:0000000000000000:E06DAB69FAA67364:7F70C6DEE77E4D7A
+1796710985.934299 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: ARMED(peer-data-lost,peer-returned-diskless) -> MINTING(peer-data-lost,peer-returned-diskless)
+1796710985.934428 lima-nextgen-drbd-1 kernel: drbd rw: susp-io( uuid -> no ) [susp-uuid]
+1796710985.936213 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Outdated -> UpToDate ) [peer-state]
+1796710985.937269 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: new current UUID: 7F8BA7BC8F65D2AF weak: FFFFFFFFFFFFFFFC
+1796710985.937349 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: MINTING(peer-data-lost,peer-returned-diskless) -> DISCHARGED(peer-data-lost,peer-returned-diskless)
+1796710985.942190 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: updated UUIDs 7F8BA7BC8F65D2AF:0000000000000000:886E793520705316:E06DAB69FAA67364

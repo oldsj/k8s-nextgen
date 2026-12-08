@@ -2,9 +2,24 @@
 
 Date: 2026-12-08, overnight. This spike tested ADR 0013 (MicroVM is the default where a node provides it, and is what makes live moves possible), ADR 0019 (a Portable volume reaches a microVM as virtio-blk; a live move switches disk and memory together) and four open questions in `docs/design.md`: Hypervisor, MicroVM default on cloud VMs, Live move cutover and Vertical resize. Everything ran inside one privileged pod on the cluster node, which is itself a Hyper-V VM. Every number here is therefore **a microVM under nested virtualization** (on AMD), which is what a cloud VM node gives. Nothing was measured on bare metal.
 
+## The finding that matters most
+
+**An old memory snapshot restored over a disk that has changed since silently loses acknowledged commits, with no error anywhere.** In Q1(d) a Firecracker snapshot taken with 100 rows was restored over a disk on which 100 more rows had since been committed and acknowledged. The restore succeeded in 0.12 s, Postgres answered at once and showed the snapshot's 100 rows, accepted new writes and a checkpoint, and `pg_amcheck` and the guest kernel reported nothing. After a clean restart 100 acknowledged rows were gone. The sandbox-postgres track saw the same under gVisor, so this is a property of memory snapshots, not of one hypervisor.
+
+The platform must make this impossible, not merely unlikely: **every memory snapshot is tied to the disk snapshot or volume epoch it was taken with, and a restore is refused onto anything else.** Concretely: take the memory image only while the instance is paused or stopped; record with it the volume's identity and epoch (or the dm-thin snapshot id taken in the same pause); and at restore, check that the volume presented to the VMM is that exact snapshot or a clone of it, at that epoch, and fail the restore otherwise. A scaled-to-zero instance whose volume was written in the meantime (for example by a cold start, a fork that reused the original, or an operator) must cold-boot, never resume.
+
 ## Answers
 
-(Filled in as results arrive; see Results.)
+Status at hand-back (about 06:35 UTC): Q1 and Q4 measured, the Q2 disk-handover question settled by observation, and one untimed migration smoke run. Timed Q2 runs, Q3 and Q5 are scripted (`q2mig.sh`, `q3.sh`, `q5wake.sh`) but not yet run under the lock. Nothing below is computed; everything is measured on the cluster node under nested virtualization.
+
+- **Q1, boot:** VMM start to Postgres accepting connections, median of 5: CH 1.69 s (0.85 to 1.71, bimodal from the client's path; the guest reached init at 0.37 s), FC 1.34 s (1.31 to 1.35; init at 0.78 s).
+- **Q1, snapshot and restore** (1 GiB idle, 5 runs, under the lock): restore to first answer FC `File` 0.106 s (0.097 to 0.133), CH `copy` 0.350 s (0.349 to 0.355), CH `ondemand` 0.200 s (0.195 to 0.221). Pause plus snapshot: CH 0.12 s, FC 0.64 s. Images equal guest RAM. 2 GiB and warm guests are in the Q1(b) table.
+- **Q1, consistency:** a snapshot under write load restores with every acknowledged commit, the pgbench invariant and a clean `pg_amcheck`, on both. Restoring an old snapshot over a disk that moved on silently lost 100 acknowledged rows with no error anywhere.
+- **Q1, FC with a host block device as the drive** (one loop device, detached and removed): snapshot and restore work, checks clean.
+- **FC cache mode:** with the default `Unsafe`, 200 commits caused 0 host `fsync` calls; with `Writeback`, 204. Volumes on FC must use `Writeback`.
+- **Q2, disk handover in a CH live migration:** the destination opens the disk only after the source has paused, stopped I/O and released its lock; no write comes from both sides; but both processes hold the file open for about 93 ms, because the source closes its fds only after `migration-finished`.
+- **Q2, smoke run** (untimed, 1 GiB, light pgbench): client-seen gap 19 ms, CH-reported downtime 19 ms, no errors.
+- **Q4, resize:** CH adds vCPUs (online by hand inside the guest) and memory (virtio-mem, 0.08 s to visible); FC adds memory only (0.47 s), and cannot change vCPUs after boot; memory removal is slow or partial in both.
 
 ## Setup
 
@@ -158,3 +173,19 @@ The evidence audit read in FC's docs that the default `cache_type: Unsafe` "does
 | `Writeback` | `write back` | 204 |
 
 So under the default a committed transaction reaches only the host's page cache. Killing the FC process loses nothing (the page cache survives the process), which is why a VMM kill test cannot show the gap; a host crash or power loss would lose acknowledged commits, and that could not be tested here. **Every FC run in this note after the gate uses `Writeback` on both drives** (`lib.sh`), and every Portable or Pinned volume attached to FC must too. CH v55 advertises flush and logged "Changing cache mode to writeback" on every boot, so CH needs no setting. The throughput cost of `Writeback` is in Q3.
+
+## What this means for the ADRs (from the results so far)
+
+- **ADR 0019**, after "A MicroVM instance gets it as virtio-blk, with ext4 or XFS inside the guest.": add "Under Firecracker the drive uses `cache_type: Writeback`; the default ignores guest flushes (observed: 0 host `fsync` calls for 200 commits)."
+- **ADR 0019**, live moves: add "Cloud Hypervisor's destination opens the disk after the source has paused and released its lock, so no write comes from both sides, but the source keeps the device open until the move completes (about 0.1 s observed). A single-primary DRBD volume therefore needs either a short dual-primary window in which no writes occur, or a Cloud Hypervisor change that closes the source's disks at the point where it already releases their locks. The epoch advances between the source's pause and the destination's open."
+- **ADR 0013**, Consequences: "with resume in seconds" can read "with resume in about 0.1 to 0.35 s from a local snapshot for a MicroVM instance (measured under nested virtualization)", and add "Firecracker cannot change vCPUs after boot; Cloud Hypervisor can hot-add vCPUs and memory."
+- **design.md, Vertical resize:** memory grows live in both hypervisors and vCPUs only in Cloud Hypervisor; `shared_buffers` still needs a restart.
+- **design.md, Hypervisor and Live move cutover:** wait for the timed Q2 and Q3 runs.
+
+## Objects left in place
+
+In namespace `nextgen-spike`, labelled `track=microvm`: pod `mvm-node` (privileged, 3 CPU / 7 GiB limits, emptyDir `/work` with the guest image, about 2.9 GiB). Inside it only: named netns `hA` and `hB`, bridge `sw0`, veths and taps. No loop device, no other host object. The benchmark lock is not held.
+
+## How to rerun
+
+`experiments/microvm-spike/rerun.sh` (creates the pod if missing, runs `setup.sh`, then one boot, one snapshot/restore per hypervisor and one migration under the benchmark lock).

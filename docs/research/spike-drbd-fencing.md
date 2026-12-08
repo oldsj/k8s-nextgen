@@ -77,7 +77,8 @@ The plan's proposed mapping, with what the runs showed.
 | Only a current copy is promoted | R lost quorum when it missed writes and cannot regain it through the diskless W, even after restarts | R's disk says `UpToDate` even when stale; DRBD asks `fence-peer` before promoting, and C refuses | W: DRBD. N: control logic | **Confirmed** | W-c, W-c2, W-c3, N-c |
 | A cut-off copy cannot write once replaced | P loses quorum and freezes within about 4 s | P's handler cannot reach C; frozen | DRBD | **Confirmed** | W-a, N-a, N-d |
 | A stale copy is discarded and resynced on rejoin | `force-secondary`, then automatic resync from the new primary | DRBD fails the old primary's I/O and refuses to connect; C must demote it, then resync is automatic | W: DRBD. N: control logic | **Confirmed**; in N no split brain arises, because the old primary wrote nothing | W-a, N-a |
-| Accepting data loss | `primary --force` | `primary --force` | Control logic, recorded with its actor | see §3.3 | W-b2, N-c2 |
+| Accepting data loss | `primary --force` | `primary --force` | Control logic, recorded with its actor | **Confirmed, and dangerous**: `--force` bypasses quorum outright, so the control logic must be sure the other side is fenced (or gone) before using it | W-b2 |
+| (Not in the ADR) Two primaries during a live move | `allow-two-primaries`, switchable at run time | not run | Control logic | **Unsafe with quorum alone**: a P↔R cut during the window leaves both primaries writing. Safe in one run when C's `fence-peer` vote was added | D-a, D-c |
 
 ### 3.1 Partition runs, one row per run
 
@@ -97,6 +98,8 @@ The plan's proposed mapping, with what the runs showed.
 | W-e-1 | W | only P↔R cut (both still reach W), C cut from P; C proposes R while P lives | 78 / 743 | 0 (refused: `(-2) Need access to UpToDate data`) | 0 | no | no | 0 | yes | yes |
 | W-f-1 | W | every pair cut; C proposes R | 77 / 5 before freezing (before the rules landed), then none until heal; 149 after heal | 0 (refused: No quorum) | 0 | no | no | 0 | yes | yes |
 | N-a-2..4 | N | as N-a-1, plus a read on P while frozen | 83–86 / 3–4 each (before the rules landed) | 891–919 | 0 | no | no | 0 | yes, after C's demote | yes, 3 of 3 |
+| W-g-1 | W | P+C \| R+W (model row 7); C cannot reach R | 72 / 4 (before the rules landed) then 0 for 16 min | 0 (not proposed) | 0 | no | no | 0 | yes | yes |
+| W-h-1 | W | W cut from P and R, C cut from P and R (model rows 5, 8) | 80 / 524, no pause | n/a | 0 | no | no | 0 | yes | yes |
 | W-c-1 | W | R alone; 20 s later P alone and R+W rejoin; `primary` on R | 89 / 1019 (all degraded) | 0 (promotion refused) | 0 | no | no | 0 | yes | yes |
 | W-c2-1 | W | as W-c, and R restarts its resource (`down`, `up`) before the attempt | 84 / 1082 | 0 (refused) | 0 | no | no | 0 | yes | yes |
 | W-c3-1 | W | as W-c, and both R and W restart their resource | 83 / 1056 | 0 (refused) | 0 | no | no | 0 | yes | yes |
@@ -141,6 +144,8 @@ These runs remove one protection on purpose, to show where the safety lives.
 
 So: `primary --force` is the data-loss override, and it bypasses quorum entirely; the control logic must treat it as "accept data loss", record the actor, and fence the other side first. Without `fencing resource-and-stonith`, a two-node DRBD resource promotes a stale copy on request; the protection in N is entirely the handler plus C. And `io-error` gives faster errors to the application but loses the automatic demote on heal.
 
+**Can the control plane gate "degraded" in W? (W-q-1, one run.)** With `quorum-minimum-redundancy 2` added to `rw`, R was cut from P and W. P's kernel logged `1 of 1 nodes up_to_date, need 2 for quorum-minimum-redundancy`, then `State change failed: No quorum (-25)` and `Failed: susp-io( no -> quorum )`: the attempt to freeze P itself failed, and P went on writing after a 5 s pause, exactly as without the option. The man page describes the option as the minimum to *gain* quorum, and that is what it did: it did not take quorum away from a primary that already had it. (C's planned step, lowering it to 1 with `drbdadm resource-options` to "grant" degraded running, therefore had nothing to grant.) So in W the control plane has no veto over running degraded through this option; ADR 0019 should accept that the voters, not the control plane, decide it, or the provider needs a fencing handler as in D-c.
+
 ### 3.4 Timing
 
 From C's decision to the replacement's first acknowledged write, measured with timestamps inside R's VM (`timing.py`), and from the cut to P's freeze, measured on P (last cut rule applied to the kernel's `susp-io` line). These are VMs on one laptop with tightened DRBD timeouts (§2): indicative only.
@@ -168,14 +173,14 @@ The fencing-model track's table (`spike-fencing-model.md` §7) assumes the contr
 | 2, 12 | P alone, or P dead | W-a-1..6, N-a-1..5 | C promotes R; P frozen, demoted on heal (W automatically, N by C) | same, C's grant through `fence-peer` | yes |
 | 3 | R alone | W-c (first 20 s), N-c (first 20 s) | P keeps writing with W, **without C** | P writes after C grants (`fence-peer` → 7) | yes; W reaches it without a proposal |
 | 4 | CP alone or down | N-d (first 2 s); W runs never involve C unless proposing | nothing changes | nothing changes | yes |
-| 5, 8 | W alone; P+R \| CP+W | W-h | DUAL_ROW58 | not applicable | see run |
+| 5, 8 | W alone; P+R \| CP+W | W-h | P and R kept replicating with no pause; W alone lost quorum, which affects nothing | not run (no W) | yes |
 | 6 | P+W \| R+CP | W-b-1..3; N-a (P \| R+C) | **P keeps writing with W** (model: stops); R refused | R promoted by C; P frozen | safe in both; W is more available than the model, because DRBD lets P+W advance without C |
-| 7 | P+CP \| R+W | W-g | DUAL_ROW7 | not run | see run |
+| 7 | P+CP \| R+W | W-g | P froze (no quorum). R and W **kept quorum**, so R was promotable, but C could not reach R; nothing was promoted and writes stopped for 16 min until heal, then P resumed | N-c's first phase is the same split without W | yes: stops |
 | 9 | Only the P–R link | W-e; N-c (first 20 s) | P keeps writing with W; R outdated; C's proposal refused | P writes after C's grant | yes |
 | 10 | All apart | W-f | all frozen; R refused | not run | yes |
 | 11 | CP down and R dead | W-c (first 20 s, C plays no part) | **P keeps writing with W** (model: stops) | N-d: P frozen until C or R returns | W: writable, not unsafe in any run; N: yes |
 
-Rows 6 and 11 are where DRBD differs from the model as ADR 0019 is written: with a witness, DRBD lets the primary and the witness advance to "degraded on P" without the control plane. The model's note says that is the `witany` variant (a voter other than the control plane may propose running degraded). If the model finds `witany` safe, DRBD's behavior is the safe variant; if not, ADR 0019 needs `quorum-minimum-redundancy 2` (or similar) in W, so that losing R freezes P until C acts, and that was not run here.
+Rows 6 and 11 are where DRBD differs from the model as ADR 0019 is written: with a witness, DRBD lets the primary and the witness advance to "degraded on P" without the control plane. The model's note says that is the `witany` variant (a voter other than the control plane may propose running degraded). If the model finds `witany` safe, DRBD's behavior is the safe variant. If not, `quorum-minimum-redundancy 2` does not fix it (W-q: P kept writing); the remaining lever is a `fence-peer` handler that asks the control plane, as in D-c, which turns W into "quorum plus the control plane's vote" and costs availability when the control plane is down.
 
 ### 3.6 A dual-primary window for live moves (supervisor's follow-up)
 
@@ -185,21 +190,29 @@ The question: a live move of a microVM may need the source and destination both 
 
 | Run | Cut during the window | P ACKs after the cut (excluding the first 0.3 s) | R ACKs after the cut | Outcome | Safe |
 |---|---|---|---|---|---|
-| D-a-1 | P↔R only (both still reach W) | **394** | **401** | **Both kept quorum and both kept writing.** Each kernel logged `Would lose quorum, but using tiebreaker logic to keep`; each tried to mark the other outdated and failed (`Failed: pdsk( DUnknown -> Outdated ) [far-away]`) but carried on. On heal: `Split-Brain detected but unresolved, dropping connection!`, both `StandAlone`. Recovery by discarding R lost 689 of R's acknowledged writes | **no** |
+| D-a-1 | P↔R only (both still reach W) | **394** | **401** | **Both kept quorum and both kept writing.** Each kernel logged `Would lose quorum, but using tiebreaker logic to keep`; each tried to mark the other outdated and failed (`Failed: pdsk( DUnknown -> Outdated ) [far-away]`) but carried on. On heal: `Split-Brain detected but unresolved, dropping connection!`, both `StandAlone`. Recovery by discarding R lost 689 of R's acknowledged writes (all of R's writes from the cut on, including those made while `StandAlone` after the heal) | **no** |
+| D-a-2, D-a-3 | P↔R only (repeats) | 347, 357 | 350, 361 | Same as D-a-1 in both: `tiebreaker logic to keep` on both nodes, split brain on heal; discarding R lost 640 and 614 acknowledged writes | **no**, 3 of 3 runs |
 | D-b-1 | P cut from R and W | 0 | 405 | P lost quorum and froze; R+W kept quorum. On heal P: `Remote node has more recent data; force secondary!`, its frozen write failed with EIO, clean resync. 0 lost | yes |
 | D-c-1 | P↔R only, with C's `fence-peer` vote added to `rw` (`fencing resource-and-stonith`) and C told R is the move's destination | 0 | 380 | Both froze on the cut and both handlers asked C; C granted R (answer 7, epoch 2) and refused P (answer 1). P stayed `suspended:fencing`; on heal it was forced secondary, its frozen write failed with EIO, clean resync. 0 lost | yes |
 
-**This is the one unsafe behavior DRBD allowed in the spike, and it is precise:** with `allow-two-primaries` on, `quorum majority` and a diskless tiebreaker, a cut between the two primaries that leaves both connected to the witness lets *both* keep quorum through the tiebreaker, so both keep acknowledging writes. The tiebreaker is designed to pick one side of a split; here both sides are "the side with the witness". One run, so this is the mechanism, not a rate; it is deterministic in the sense that nothing in the logs suggests a race was needed.
+**This is the one unsafe behavior DRBD allowed in the spike, and it is precise:** with `allow-two-primaries` on, `quorum majority` and a diskless tiebreaker, a cut between the two primaries that leaves both connected to the witness lets *both* keep quorum through the tiebreaker, so both keep acknowledging writes. The tiebreaker is designed to pick one side of a split; here both sides are "the side with the witness". It happened in 3 of 3 runs, and nothing in the logs suggests a race was needed: both sides keep quorum by the same rule.
 
 What makes the window safe here is the control logic, not quorum: adding `fencing resource-and-stonith` with C as the handler (D-c) froze both primaries on the cut and C let exactly one continue. DRBD's guide advises quorum *or* fencing, not both; D-c used both on one resource and behaved correctly in one run, which is not enough to rely on. Unverified: whether a move can avoid the window (destination opens read-only until the source is demoted), which Cloud Hypervisor's migration protocol would decide; and what happens when the partition also cuts C from the destination (then both stay frozen, which is safe but stops the VM).
 
 ## 4. What could not be verified
 
-(pending)
+- **Races.** One to six runs per case, with the cut at a fixed point in the write loop. That shows each mechanism works; it does not show the absence of a race. The research note's bar (1,000 runs, randomised cut timing, cuts landing mid-write and mid-state-change) was not attempted. The window that matters most, between a cut and the old primary's freeze (2 to 5 s here), was crossed by a write in flight in every W-a and N-a run and never produced an acknowledged write the replica lacked, but six and five samples are not a proof.
+- **Real networks and failures.** Cuts are iptables DROP rules inside the guests on one laptop's virtual switch: no real NICs, no asymmetric or flapping links, no packet loss short of a full cut, no power loss, no disk failure, no kernel crash. Lima's own SSH to each VM was never cut, so the harness could always act on every node; a real controller could not.
+- **Timeouts.** DRBD's timeouts were shortened (§2); defaults were not run. Detection times scale with them.
+- **Three copies, the move to a third node, wake from zero, a restore of the store.** Not run.
+- **A volume in use.** The writer used `dd` with O_DIRECT|O_DSYNC on the raw device. No filesystem, VMM or database sat on top, so page-cache reads on a frozen copy (stale reads) were not tested; only a fresh open was.
+- **Quorum plus a `fence-peer` handler on `rw` outside the dual-primary case** (the lever left after W-q) was not run as a partition suite; D-c is its only run.
+- **The dual-primary window** was run once per case and only with `dd`; Cloud Hypervisor's live migration itself was not run.
+- **Platform.** arm64 VMs under Apple's hypervisor, DRBD 9.3.4 and drbd-utils 9.36.1. The managed image's kernel and DRBD build were not tested.
 
 ## 5. What this means for the ADRs
 
-ADR 0019's bet holds on DRBD 9.3: both configurations kept one writer and lost no acknowledged write in every partition run, and the "no witness" vote can be carried by DRBD's own `fence-peer` hook. The wording should change where it describes a mechanism DRBD does not have.
+ADR 0019's bet holds on DRBD 9.3: both configurations, as designed, kept one writer and lost no acknowledged write in every partition run (the deliberate negatives in §3.3 and the dual-primary window in §3.6 are the exceptions, and they show where the guard lives), and the "no witness" vote can be carried by DRBD's own `fence-peer` hook. The wording should change where it describes a mechanism DRBD does not have.
 
 - **"Each copy of a Portable volume holds an epoch."** DRBD holds no number the store issues; it holds data generation UUIDs, which order copies the same way. Suggest: "Each copy holds the volume's data generation (with DRBD, its generation identifiers), and the store records which generation each epoch began."
 - **"A copy rejects any write carrying an older epoch."** Writes carry nothing. What happens is that a copy without its voters' backing blocks its own writes, then fails them when it meets a newer generation. Suggest: "A copy that has lost the authority to write cannot complete a write: it blocks while cut off and fails its writes once it meets a newer generation."
@@ -210,9 +223,16 @@ ADR 0019's bet holds on DRBD 9.3: both configurations kept one writer and lost n
 - **Consequences, the no-witness case:** "A volume without a witness that loses its replica while the control plane is unreachable stops writing until the control plane returns." Confirmed (N-d), and it also resumes if the replica returns first. Suggest "until the control plane or the replica returns".
 - **New consequence for the no-witness case:** after a replacement, the old primary stays primary with an outdated disk, failing every write, and DRBD will not reconnect it until the control plane demotes it (N-a). Suggest: "After a replacement without a witness, the control plane demotes the old copy when it reappears; DRBD then resyncs it."
 
+- **"Otherwise the volume waits for the current copy to return, or for an explicit decision to accept the data loss, recorded with its actor."** Keep, and add what the decision does in DRBD: `drbdadm primary --force` ignores quorum entirely (W-b2), so if the old holder is only unreachable, not dead, it makes two writers and a split brain in which one side's acknowledged writes are discarded. Suggest adding: "Accepting data loss forces the promotion past the voters, so the control plane first makes sure the old holder cannot write (it is dead, or its node is fenced)."
+- **"Live moves prefer the replica's node … then switches."** If the VMM needs the destination open while the source still is (a dual-primary window), the voters alone do not keep one writer: with a witness, a cut between source and destination during the window left both writing in 3 of 3 runs (D-a). Suggest adding: "A live move that needs both copies writable at once runs that window under the control plane's fence: each copy's DRBD asks the control plane before continuing alone, and the control plane lets only the destination continue." (D-c, one run.) Better still, if the VMM allows it, the destination opens only after the source is demoted.
+- **New consequence (witness):** "With a witness, DRBD lets the holder continue alone when the replica drops, without the control plane; the control plane learns the new epoch from the copy's events." This is also where DRBD differs from the fencing model's control-plane-only proposer (rows 6 and 11 stay writable).
+- **`CONTEXT.md`, Epoch:** if it defines the epoch as a number held by each copy and checked on each write, add that with DRBD it is realised by generation identifiers plus quorum or the control plane's `fence-peer` answer; no per-write check exists.
+
+**What the control logic must add on top of DRBD** (from the runs): a compare-and-set grant of at most one holder per epoch, consulted by the `fence-peer` handler (N, and any dual-primary window); refusing to propose a copy it does not record as current (N; in W DRBD refuses too); demoting an old primary that reappears after a replacement (N, and W with `io-error`); recording the epoch↔generation mapping and DRBD's own degraded advances from `events2` (W); fencing before any `--force`; and never enabling `allow-two-primaries` without the fence. DRBD gives the rest: blocking a primary that lost its majority, refusing a stale or minority promotion in W, failing the old primary's writes with EIO on heal, and resyncing in the right direction from generation UUIDs. Nothing in the epoch rule proved impossible to map.
+
 ## 6. How to rerun
 
-(pending)
+On a Mac with Lima 2.x: `experiments/drbd-fencing/rerun.sh`. It creates or checks the three VMs and installs DRBD (`setup.sh`), starts C (`ctl.py serve`), then runs W-b, W-c and N-d through `batch.sh`, printing one `verify` line per run (pass: `lost_acked_per_copy` all 0, `two_writers` false, `copies_identical` true). `RERUN_DUAL=1` adds the unsafe dual-primary case D-a. Every other case is `./batch.sh <name>` (`scen.sh`), `./neg.sh <name>` (negatives and dual-primary, with their config changes and recoveries) or `./scen3.sh <name>` (W-g, W-h, D-c). `timing.py` rebuilds the timing table from `runs/`. Machine-specific state stays in `~/.cache/nextgen-drbd-spike/`.
 
 ## 7. Left behind
 

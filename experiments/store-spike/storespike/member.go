@@ -91,6 +91,9 @@ type Member struct {
 	appliedN atomic.Int64
 	lat      *LockedHist
 	fsyncH   *LockedHist
+	fsyncAll *LockedHist
+	ckMsSec  atomic.Int64
+	commitMaxUs, commitSumUs atomic.Int64
 	batchSum atomic.Int64
 	batchCnt atomic.Int64
 	txMaxUs  atomic.Int64
@@ -127,7 +130,7 @@ func (m *Member) setExtra(k string, v any) { m.mu.Lock(); m.extra[k] = v; m.mu.U
 
 func memberCmd(o Opts) {
 	log.Printf("storespike member id=%d GOMAXPROCS=%d driver=%s sync=%s scenario=%s", o.ID, runtime.GOMAXPROCS(0), driverLabel, o.Sync, o.Scenario)
-	m := &Member{o: o, env: envelopes[o.Size], lat: NewLockedHist(), fsyncH: NewLockedHist(), phases: map[string]*PhaseStat{}, waiters: map[string]chan struct{}{}, extra: map[string]any{}, opBytes: map[string]int64{}, opCount: map[string]int64{}, opRows: map[string]int64{}, done: make(chan struct{}), start: time.Now()}
+	m := &Member{o: o, env: envelopes[o.Size], lat: NewLockedHist(), fsyncH: NewLockedHist(), fsyncAll: NewLockedHist(), phases: map[string]*PhaseStat{}, waiters: map[string]chan struct{}{}, extra: map[string]any{}, opBytes: map[string]int64{}, opCount: map[string]int64{}, opRows: map[string]int64{}, done: make(chan struct{}), start: time.Now()}
 	m.phase.Store("")
 	// The database was just copied from a checkpointed seed: stale WAL files from an earlier run must go.
 	os.Remove(o.DB + "-wal")
@@ -215,6 +218,7 @@ func (m *Member) raftLoop() {
 			}
 			if d := m.slog.Save(rd.HardState, rd.Entries, rd.MustSync); d > 0 {
 				m.fsyncH.Add(float64(d.Microseconds()))
+				m.fsyncAll.Add(float64(d.Microseconds()))
 			}
 			if rd.HardState != nil && !raft.IsEmptyHardState(rd.HardState) {
 				m.st.SetHardState(rd.HardState)
@@ -256,6 +260,10 @@ func (m *Member) applyLoop() {
 			}
 		}
 		res, dur := m.ap.Apply(batch)
+		if c := m.ap.LastCommit.Microseconds(); c > m.commitMaxUs.Load() {
+			m.commitMaxUs.Store(c)
+		}
+		m.commitSumUs.Add(m.ap.LastCommit.Microseconds())
 		now := time.Now()
 		m.batchSum.Add(int64(len(batch)))
 		m.batchCnt.Add(1)
@@ -336,6 +344,8 @@ func (m *Member) finish(why string) {
 				"apply_span_s": span, "t0_span_s": float64(p.LastT0-p.FirstT0) / 1e9})
 		}
 		out["phases"] = phs
+		fa := m.fsyncAll.Swap()
+		out["raftlog_fsync"] = map[string]any{"n": fa.n, "p50_ms": fa.Q(.5), "p90_ms": fa.Q(.9), "p99_ms": fa.Q(.99), "p999_ms": fa.Q(.999), "max_ms": fa.MaxMs()}
 		out["migrations"] = m.migs
 		eb := map[string]any{}
 		for op, b := range m.opBytes {
@@ -398,11 +408,15 @@ func (m *Member) metricsLoop() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Fprintln(f, "ts,role,term,phase,offered,applied,p50_ms,p99_ms,max_ms,batch_avg,apply_tx_ms_max,fsync_ms_p99,db_bytes,wal_bytes,raftlog_bytes,rss_bytes,cpu_s,dropped_msgs,leader_changes,applied_index")
+	fmt.Fprintln(f, "ts,role,term,phase,offered,applied,p50_ms,p99_ms,max_ms,batch_avg,apply_tx_ms_max,fsync_ms_p99,db_bytes,wal_bytes,raftlog_bytes,rss_bytes,cpu_s,dropped_msgs,leader_changes,applied_index,bg_ckpt_ms,dev_w_ios,dev_w_kb,dev_busy_ms,dev_wait_w_ms,own_w_kb,commit_ms_max,commit_ms_sum")
+	var prev [4]int64
+	var prevOwn int64
 	tk := time.NewTicker(time.Second)
 	for range tk.C {
 		h := m.lat.Swap()
 		fh := m.fsyncH.Swap()
+		ds := diskStats()
+		own := ownWriteKB()
 		bs, bc := m.batchSum.Swap(0), m.batchCnt.Swap(0)
 		ba := 0.0
 		if bc > 0 {
@@ -412,10 +426,13 @@ func (m *Member) metricsLoop() {
 		if m.isLeader.Load() {
 			role = "leader"
 		}
-		fmt.Fprintf(f, "%.0f,%s,%d,%s,%d,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f,%d,%d,%d,%d,%.2f,%d,%d,%d\n",
+		fmt.Fprintf(f, "%.0f,%s,%d,%s,%d,%d,%.2f,%.2f,%.2f,%.1f,%.1f,%.2f,%d,%d,%d,%d,%.2f,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f,%.1f\n",
 			time.Since(m.start).Seconds(), role, m.term.Load(), m.phase.Load().(string), m.offered.Swap(0), m.appliedN.Swap(0),
 			h.Q(.5), h.Q(.99), h.MaxMs(), ba, float64(m.txMaxUs.Swap(0))/1000, fh.Q(.99),
-			fileSize(m.o.DB), fileSize(m.o.DB+"-wal"), m.slog.total.Load(), rss(), cpuSec(), m.tr.dropped.Load(), m.leadChg.Load(), m.applied.Load())
+			fileSize(m.o.DB), fileSize(m.o.DB+"-wal"), m.slog.total.Load(), rss(), cpuSec(), m.tr.dropped.Load(), m.leadChg.Load(), m.applied.Load(),
+			m.ckMsSec.Swap(0), ds[0]-prev[0], ds[1]-prev[1], ds[2]-prev[2], ds[3]-prev[3], own-prevOwn, float64(m.commitMaxUs.Swap(0))/1000, float64(m.commitSumUs.Swap(0))/1000)
+		prev = ds
+		prevOwn = own
 		f.Sync()
 	}
 }
@@ -664,6 +681,7 @@ func (m *Member) checkpointer() {
 			log.Printf("checkpoint: %v", err)
 			continue
 		}
+		m.ckMsSec.Store(time.Since(t).Milliseconds())
 		if d := time.Since(t).Milliseconds(); d > m.ckMaxMs.Load() {
 			m.ckMaxMs.Store(d)
 		}
@@ -693,4 +711,45 @@ func convertR1(r Row) Row {
 	delete(f, "cpu_milli")
 	delete(f, "reason")
 	return Row{Kind: r.Kind, KindRev: 2, ID: r.ID, Op: r.Op, Fields: f}
+}
+
+// diskStats returns cumulative [writes completed, KB written, io busy ms, write wait ms]
+// for the block device behind /data (whole-node view: includes every pod's I/O on that disk).
+var devName string
+
+func diskStats() [4]int64 {
+	if devName == "" {
+		b, _ := os.ReadFile("/proc/self/mountinfo")
+		for _, l := range strings.Split(string(b), "\n") {
+			f := strings.Fields(l)
+			if len(f) > 9 && f[4] == "/data" {
+				for i, x := range f {
+					if x == "-" && i+2 < len(f) {
+						devName = strings.TrimPrefix(f[i+2], "/dev/")
+					}
+				}
+			}
+		}
+		devName = strings.TrimRightFunc(devName, func(r rune) bool { return r >= '0' && r <= '9' })
+	}
+	b, _ := os.ReadFile("/proc/diskstats")
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) > 13 && f[2] == devName {
+			p := func(i int) int64 { v, _ := strconv.ParseInt(f[i], 10, 64); return v }
+			return [4]int64{p(7), p(9) / 2, p(12), p(10)}
+		}
+	}
+	return [4]int64{}
+}
+
+func ownWriteKB() int64 {
+	b, _ := os.ReadFile("/proc/self/io")
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "write_bytes:") {
+			v, _ := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(l, "write_bytes:")), 10, 64)
+			return v / 1024
+		}
+	}
+	return 0
 }

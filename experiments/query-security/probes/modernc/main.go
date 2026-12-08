@@ -96,7 +96,9 @@ func progress() {
 	q := "WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM r WHERE i < 2000000) SELECT count(*) FROM r"
 	must(c.Raw(func(dc any) error {
 		tls, db := handle(dc)
-		cb := *(*uintptr)(unsafe.Pointer(&struct{ f func(*libc.TLS, uintptr) int32 }{progressCB}))
+		cb := *(*uintptr)(unsafe.Pointer(&struct {
+			f func(*libc.TLS, uintptr) int32
+		}{progressCB}))
 		sqlite3.Xsqlite3_progress_handler(tls, db, 1000, cb, 0)
 		return nil
 	}))

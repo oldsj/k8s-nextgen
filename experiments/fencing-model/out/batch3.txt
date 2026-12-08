@@ -1,0 +1,26 @@
+exit=0 restart-resume-wit
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(9) at 2026-12-08 01:30:20: 386,103 states generated (386,103 s/min), 126,585 distinct states found (126,585 ds/min), 57,179 states left on queue.
+Progress(15) at 2026-12-08 01:31:20: 7,857,405 states generated (7,471,302 s/min), 2,479,914 distinct states found (2,353,329 ds/min), 766,882 states left on queue.
+exit=12 restart-resume-pending
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(10) at 2026-12-08 01:34:51: 488,187 states generated (488,187 s/min), 105,239 distinct states found (105,239 ds/min), 61,900 states left on queue.
+Error: Invariant NoBadPromotion is violated.

@@ -15,7 +15,7 @@ import (
 // errSubset is the one message for anything outside the subset.
 var errSubset = errors.New("query not in the supported subset")
 
-const gMaxDepth = 32 // parser recursion
+const gMaxDepth = 32     // parser recursion
 const gMaxExprDepth = 10 // emitted expression tree, matches SQLITE_LIMIT_EXPR_DEPTH
 const gMaxLike = 64
 
@@ -195,7 +195,7 @@ type gParser struct {
 }
 
 func (p *gParser) peek() token { return p.t[p.p] }
-func (p *gParser) next() token  { t := p.t[p.p]; p.p++; return t }
+func (p *gParser) next() token { t := p.t[p.p]; p.p++; return t }
 func (p *gParser) kw(s string) bool {
 	if t := p.peek(); t.k == tKeyword && t.s == s {
 		p.p++

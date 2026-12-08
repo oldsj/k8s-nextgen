@@ -96,15 +96,9 @@ func startEcho(addr, name string) error {
 	echoes[addr] = append(echoes[addr], func() {
 		uc.Close()
 		ln.Close()
-		// The process does not move: open connections die with it, silently (no RST sent,
-		// as a crashed or frozen process on the old node would leave them).
-		conns.Range(func(k, _ any) bool {
-			if tc, ok := k.(*net.TCPConn); ok {
-				tc.SetLinger(0)
-			}
-			k.(net.Conn).Close()
-			return true
-		})
+		// The process does not move. Its open connections are left as they are (not closed, so no
+		// FIN or RST from the old node): what happens to them is decided by the new node.
+		_ = &conns
 	})
 	echoMu.Unlock()
 	return nil

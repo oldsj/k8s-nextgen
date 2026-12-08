@@ -5,7 +5,7 @@ A=$P:1::11 L=$P:1::21 A4=100.64.1.11
 echo "== SNAT"
 ex n1 "nft delete table ip nat 2>/dev/null; nft delete table ip out4 2>/dev/null; true"
 echo "without masquerade: $(ex n1 "curl -s -o /dev/null -w '%{http_code}' --max-time 5 --interface $A4 https://1.1.1.1/ ; echo ' exit='\$?")"
-ex n1 "nft -f - <<N
+exi n1 "nft -f - <<N
 table ip nat { chain post { type nat hook postrouting priority srcnat; ip saddr 100.64.0.0/10 oif eth0 masquerade; } }
 table ip out4 {
   set declared { type ipv4_addr . inet_service; elements = { 1.1.1.1 . 443 } }

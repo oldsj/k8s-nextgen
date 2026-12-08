@@ -33,13 +33,15 @@ variant degraded-wit-fl WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE FORCEL
 variant degraded-wit WITMODE=TRUE NETPAT=TRUE MaxEpoch=3 DEGRADED=TRUE ADOPT=TRUE ONEPENDING=TRUE
 # restart (G2): resume from the durable (accepted) conf; "grant" is degraded-nowit.
 variant restart-resume DEGRADED=TRUE ADOPT=TRUE RESTART=resume MaxEpoch=3 ONEPENDING=TRUE
+variant restart-resume-wit WITMODE=TRUE NETPAT=TRUE DEGRADED=TRUE ADOPT=TRUE RESTART=resume MaxEpoch=3 MaxNetChanges=1 ONEPENDING=TRUE
+variant restart-resume-pending DEGRADED=TRUE ADOPT=TRUE RESTART=resume MaxEpoch=3
 # restore (G5): CP's store rolled back to an older backup; then the fix.
 variant restore-asis DEGRADED=TRUE ADOPT=TRUE RESTORE=asis MaxEpoch=3 ONEPENDING=TRUE
-variant restore-fix DEGRADED=TRUE ADOPT=TRUE RESTORE=fix MaxEpoch=3 ONEPENDING=TRUE
+variant restore-fix DEGRADED=TRUE ADOPT=TRUE RESTORE=fix MaxEpoch=3 MaxNetChanges=2 ONEPENDING=TRUE
 # witany (G4): any voter may propose degraded; then voters check the holder.
-variant witany WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 ONEPENDING=TRUE
-variant witany-fix WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 VOTECHECK=TRUE ONEPENDING=TRUE
+variant witany WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 ONEPENDING=TRUE MaxNetChanges=2 MaxCrashes=0
+variant witany-fix WITMODE=TRUE PROPOSERS=any DEGRADED=TRUE ADOPT=TRUE NETPAT=TRUE MaxEpoch=3 VOTECHECK=TRUE ONEPENDING=TRUE MaxNetChanges=2 MaxCrashes=0
 # rejoin (G8): back to two copies after degraded.
-variant rejoin-noepoch DEGRADED=TRUE ADOPT=TRUE REJOIN=noepoch ONEPENDING=TRUE
-variant rejoin-naive DEGRADED=TRUE ADOPT=TRUE REJOIN=naive ONEPENDING=TRUE
-variant rejoin-fix DEGRADED=TRUE ADOPT=TRUE REJOIN=fix ONEPENDING=TRUE
+variant rejoin-noepoch DEGRADED=TRUE ADOPT=TRUE REJOIN=noepoch ONEPENDING=TRUE MaxEpoch=3
+variant rejoin-naive DEGRADED=TRUE ADOPT=TRUE REJOIN=naive ONEPENDING=TRUE MaxEpoch=4 MaxNetChanges=1 MaxCrashes=0
+variant rejoin-fix DEGRADED=TRUE ADOPT=TRUE REJOIN=fix ONEPENDING=TRUE MaxEpoch=4 MaxNetChanges=1 MaxCrashes=0

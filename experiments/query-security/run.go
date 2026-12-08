@@ -30,8 +30,8 @@ type result struct {
 	header  []string
 	rows    [][]string
 	elapsed time.Duration
-	over    string // "", time, rows, bytes, memory
-	err     error  // scrubbed SQL error or rejection
+	over    string        // "", time, rows, bytes, memory
+	err     error         // scrubbed SQL error or rejection
 	late    time.Duration // time from deadline to return, when over time
 }
 

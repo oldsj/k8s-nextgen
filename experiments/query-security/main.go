@@ -41,6 +41,7 @@ func main() {
 		fmt.Sscan(d, &exprDepth)
 	}
 	legacy = os.Getenv("QS_LEGACY") != ""
+	viewSet = envOr("QS_VIEWS", viewSet)
 	if l := os.Getenv("QS_LENGTH"); l != "" {
 		fmt.Sscan(l, &lengthLimit)
 	}
@@ -49,6 +50,10 @@ func main() {
 		os.Exit(cmdWorker(os.Args[2:]))
 	case "pair":
 		os.Exit(cmdPair(os.Args[2:]))
+	case "seedt":
+		os.Exit(cmdSeedT(os.Args[2:]))
+	case "storehold":
+		os.Exit(cmdStoreHold(os.Args[2:]))
 	case "wbench":
 		os.Exit(cmdWBench(os.Args[2:]))
 	case "ckpt":
@@ -70,7 +75,7 @@ func main() {
 }
 
 func openMeta() *sql.DB {
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro"+immutableParam())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -106,7 +111,11 @@ func cmdQuery(cmd string, argv []string) int {
 		defer v.close()
 		res = runRequest(meta, v, rq)
 	case "proc":
-		sup := newSupervisor("proc", supervisorConfigFromEnv())
+		cfg := supervisorConfigFromEnv()
+		if os.Getenv("QS_READ_COPY") == "" {
+			cfg.readCopy = 0 // one query per process: a copy would cost more than the query
+		}
+		sup := newSupervisor("proc", cfg)
 		defer sup.close()
 		res = sup.run(rq)
 	default:
@@ -202,4 +211,3 @@ func actionName(a int) string {
 	}
 	return fmt.Sprint(a)
 }
-

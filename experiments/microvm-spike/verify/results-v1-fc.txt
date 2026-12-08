@@ -1,0 +1,12 @@
+A: last acked id 100
+snapshot taken: 1073741824 mem 25726 state
+B: last acked id 200  count=200
+disk sha before stop: 9f956f74d828
+disk sha after clean stop: c9572391c26d
+== restore old snapshot over the current disk
+load: 
+first answer after 0.120 s
+VMM output: 
+immediately: count=100 max=100
+new insert: 105 ; checkpoint: 
+after 1 min: count=105 max=105 insert=106 chk=

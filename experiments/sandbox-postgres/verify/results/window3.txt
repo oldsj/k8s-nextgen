@@ -1,3 +1,13 @@
 lock taken 06:41:59
 06:41:59
 a-runc rw round1 tps=1474.407432 lat_ms=2.713
+b-runsc-systrap-netstack rw round1 tps=907.660416 lat_ms=4.407
+c-runsc-systrap-host rw round1 tps=1058.191415 lat_ms=3.780
+a-runc rw round2 tps=866.623789 lat_ms=4.616
+b-runsc-systrap-netstack rw round2 tps=524.332456 lat_ms=7.629
+c-runsc-systrap-host rw round2 tps=574.417025 lat_ms=6.964
+a-runc rw round3 tps=614.542287 lat_ms=6.509
+b-runsc-systrap-netstack rw round3 tps=545.503376 lat_ms=7.333
+c-runsc-systrap-host rw round3 tps=599.728242 lat_ms=6.670
+06:45:02
+lock dropped 06:45:03

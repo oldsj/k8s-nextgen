@@ -379,3 +379,11 @@ Whatever the hypervisor, the platform must:
 - **Real hosts.** If CH migration on real hosts with a replicated volume adds more than the budget to the pause: the volume handover was observed, not measured with DRBD.
 - **Bare metal, or another outer hypervisor.** A measured nested-virtualization cost much larger than here, especially on commits, would argue for MicroVM only on bare metal and the Sandbox class on cloud VMs.
 - **Large guests with heavy writers.** If production databases are large writers on 10 GbE, the computed table says pre-copy alone fails. That would need throttling or post-copy, which CH does not offer, or a restart-based move.
+
+## Independent verification
+
+By a separate verifier, 2026-12-08 from 06:40 US Eastern, in its own pod `mvm-verify` (label `track=microvm`, privileged, 3 CPU / 7 GiB limits, 100m / 256 MiB requests because the node had no room for larger requests, emptyDir `/work` capped at 5 GiB). The guest image was built fresh in that pod with the author's `mkimg.sh` (same base image, same CH v55, FC v1.18 and kernel 6.18.62). Scripts: `experiments/microvm-spike/verify/` (`vsetup.sh`, `v1stale.sh`, `v2cache.sh`, `v3hand.sh`, `v4prep.sh`), with the author's `lib.sh` and, for timed runs, `q1snap.sh` and `q2mig.sh`. Raw output is in `verify/results-*.txt`. Each snapshot image was deleted as soon as its result was recorded. The pod is left in place.
+
+### 1. Old memory snapshot restored over a changed disk
+
+(in progress)

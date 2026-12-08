@@ -1,0 +1,15 @@
+# Apply with: envsubst < node-pod.yaml | kubectl --context "$SPIKE_KCTX" -n "$SPIKE_NS" apply -f -
+apiVersion: v1
+kind: Pod
+metadata: {name: mvm-verify, labels: {track: microvm}}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "${SPIKE_NODE}"}
+  restartPolicy: Never
+  containers:
+  - name: main
+    image: postgres:17-bookworm
+    command: [sleep, infinity]
+    securityContext: {privileged: true}   # for /dev/kvm, /dev/net/tun and its own netns
+    resources: {requests: {cpu: "100m", memory: 256Mi}, limits: {cpu: "3", memory: 7Gi}}
+    volumeMounts: [{name: work, mountPath: /work}]
+  volumes: [{name: work, emptyDir: {sizeLimit: 5Gi}}]

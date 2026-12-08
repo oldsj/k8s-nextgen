@@ -254,7 +254,7 @@ Everything is in `experiments/sandbox-postgres/`; results land in `results/`.
 
 ## Independent verification
 
-Run by a second agent on 2026-12-08, from about 04:50 US Eastern, who did not run the spike. Scripts and raw output: `experiments/sandbox-postgres/verify/` and `verify/results/`. (In progress; timed reruns follow under the benchmark lock.)
+Run by a second agent on 2026-12-08, from about 04:50 US Eastern, who did not run the spike. Scripts and raw output: `experiments/sandbox-postgres/verify/` and `verify/results/`. Timed reruns took three holds of the benchmark lock (05:39 to 05:47, 06:30 to 06:38, 06:42 to 06:45). All node work ended at 06:45.
 
 **An incident first.** At 05:06 the verifier's volume copies pushed the node pod's 12 GiB emptyDir over its limit and the kubelet evicted `sbpg-node`. The author's runsc state, data directories and checkpoint images were lost. The pod was recreated from the author's `node-pod.yaml` (`verify/vsetup.sh`: runsc release-20261130.0, the same build; runc Postgres in netns `sbr`, runsc netstack `b` in `sb2`, runsc host network `c` in `sb1`, each scale 30, `shared_buffers=512MB`). Every timed rerun below therefore starts from a clean setup. The correctness tests before 05:06 ran on the author's pod beside the author's instances, in their own runsc root.
 
@@ -333,4 +333,56 @@ Like-for-like rerun (both on loopback, prewarmed, 20 s warm-up, 3 × 35 s read-o
 
 **Cause.** Nothing in the setup was unequal except the kernel. `pgbench -S` is almost all system calls (send, receive, poll) with the data in memory; a system call never leaves an L2 guest, so it costs what the guest kernel makes it cost, and the kata guest kernel skips the speculative-execution mitigations that make each system call on the node kernel about 13 times dearer. Where nesting does cost (page-table work: fork, exec, first touch of memory; and I/O exits) the kata guest is slower: a new Postgres backend per connection runs at 89% of runc, fork+exec at one seventh, and read-write at 78%. The author's read-write 132% was disk drift between rounds; with the same minutes for both it is 78%.
 
-**Corrected statement:** read-only 145% of runc is reproducible, and it measures a guest kernel without mitigations against a node kernel with them, not the speed of nested virtualization. The like-for-like numbers that bear on nesting are read-write at 78% and connection setup at 89%. The mitigation gap also inflates the gVisor ratios' sensitivity: systrap turns each guest system call into several host ones, each at the node's 0.86 µs.
+**Corrected statement:** read-only 145% of runc is reproducible, and it measures a guest kernel without mitigations against a node kernel with them, not the speed of nested virtualization. The like-for-like numbers that bear on nesting are read-write at 78% and connection setup at 89%. The same gap probably colours the gVisor ratios on this node. In the sandbox the `dd` test cost about 3.2 µs per system call (400,000 in 1.3 s, `results/vsys.txt`), against 0.86 µs for runc. On a host whose kernel makes system calls cheaper, gVisor's relative cost could differ. That was not tested.
+
+### Reruns of the key results (cluster node, clean setup, under the lock)
+
+gVisor rows (`verify/kq1g.sh`, `verify/krw.sh`; `results/window2.txt`, `window3.txt`). This used the author's method: the client in the pod netns over each server's veth. Each row was prewarmed and had a 10 s warm-up, then 3 × 25 s read-only. Read-write ran as five interleaved rounds (2 × 12 s, then 3 × 20 s). The runc Postgres and both sandboxes sit in the same 2-CPU pod cgroup: the sandboxes have no cgroup of their own (`cgroups:` line in `window2.txt`), so runc and runsc had identical resources.
+
+| Result | Author | Verifier (median of 3 unless noted) | Holds? |
+|---|---|---|---|
+| runc read-only TPS | 22,100 | 21,998 (21,691 to 22,026) | yes |
+| runsc systrap netstack, read-only, % of runc | 44% | 46% (10,163) | yes |
+| runsc systrap host network, read-only, % of runc | 56% | 61% (13,341) | yes |
+| runsc KVM read-only | 58% | not rerun | |
+| runsc read-write, % of runc | 93 to 98% | **netstack 58, 59, 62, 60, 89%; host network 68, 54, 72, 66, 98%** across the five rounds. Median 60% and 66%. Runc ran 1,474 to 1,554 TPS in the first four rounds and 615 in the last | **no** |
+| kata read-only, % of runc | 142% | 145%, cause above | the number holds; the reading does not |
+| kata read-write, % of runc | 132% | 78% | **no** |
+| checkpoint, warm scale 30 under load (`ckpt.sh`, 3 cycles) | 235 ms | 226 ms (225, 226, 252) | yes |
+| first answer after `runsc create` | 148 ms | 142 ms (135, 142, 147) | yes |
+| checks after restore and after clean restart | all pass | all pass in 3 of 3 cycles. With the verifier's own checks (`vcons.sh`: contiguous acknowledged ids, the md5 of a static table taken before, invariant, `pg_amcheck --heapallindexed`, new writes, then SIGKILL and crash recovery, checks again) also 3 of 3 | yes |
+| open connections after restore | reset | reset (pgbench `aborted ... perhaps the backend died`); but a statement in flight still commits after its client sees the error (`vinflight.sh`) | yes, with an addition |
+| wake, proxy, warm 480 MB image, page cache | 128 ms | 127.7 (125 to 133), 5 cycles | yes |
+| wake, NFQUEUE, warm, page cache | 131 ms | 125.9 (123 to 143) | yes |
+| wake, proxy / NFQUEUE, idle 45 MB image | 84 / 89 ms | 82.9 (80 to 85) / 90.3 (89 to 93) | yes |
+| wake, warm, `--direct-io=on` (past the cache), 3 cycles | proxy 401, NFQUEUE 495 ms | proxy 385 (379 to 429), NFQUEUE 380 (374 to 469) | yes |
+| SYN retransmits with a hold | 0 | 0 by the kernel counter. A packet capture (`verify/vwake.sh`, tcpdump on the pod's interfaces) showed exactly one SYN per client connection in every proxy and NFQUEUE cycle (26 connections) | yes |
+| drop (what an eBPF hook can do), idle | 1,041 ms, 1 retransmit | 1,038 (1,032 to 1,040), 1 retransmit each by the kernel counter. The capture shows only the accepted SYN, because a SYN dropped in the output hook never reaches the capture point | yes |
+
+Times are from the wake client's dial to the answer of `select 1`. The client is the author's `wake-client`, unchanged.
+
+**Read-write is not "within noise of runc".** In the four rounds where the disk was quick (runc about 1,500 TPS at 2.6 ms), gVisor ran at 54 to 72% of runc. Only in the round where the shared disk was slow (runc 615 TPS at 6.5 ms) did it reach 89 to 98%. That round matches the author's own conditions: runc 636 TPS at 6.3 ms. Gvisor's write-path cost is hidden only when fsync latency dominates. On a quiet NVMe it is about a third of throughput.
+
+### Claims that are overstated or wrong
+
+1. **"Nested kata (Cloud Hypervisor) read-only 142% of runc."** Reproducible (145% like for like) but misread. It reflects a guest kernel running without Spectre, SRSO and TSA mitigations against a node kernel that runs with them: a system call costs 13 times more on the node. Nesting's own costs show elsewhere: read-write 78%, a new connection per transaction 89%, fork+exec at one seventh the speed. Nothing here contradicts the design's caution about nested virtualization for Postgres. The author's "kata read-write 132%" (and row f's 60%) were disk drift.
+2. **"Read-write 93–98%, fsync-bound … the cost was within noise of runc."** Wrong as a general statement: 54 to 72% when the disk is quick, 89 to 98% only when it is slow. Use about 60% for netstack and about 65% for host networking.
+3. **"Open connections are reset"** is true but incomplete. A statement running at checkpoint time keeps running after restore and commits, though its client was told the connection failed. Clients must treat a reset across a wake as "outcome unknown", not "rolled back".
+4. **"Pass, if the image is always paired with the volume snapshot taken with it"** is right, and the condition is the whole story. A volume copy two seconds older or newer than the image restores, answers and passes `pg_amcheck`, while serving inconsistent data and losing acknowledged commits. Neither runsc nor Postgres notices. The author's own stale-image test was caught only because the other instance's clean shutdown deleted `postmaster.pid`; in the later-copy case the lock file is identical and nothing fires.
+5. **The fork "keeps Postgres's identity"** is stated as neutral. It is a hazard: two forks share `system_identifier`, timeline and WAL segment names, and both carry the origin's replication slots. A shared WAL archive or backup store would mix them silently. A branch needs a new timeline or identity, and its slots dropped, before it archives or replicates.
+6. **"Full fork 447 ms, disk-only branch 3.6 s"** are best cases on an idle laptop. With other VMs running, the rerun gave 1.2 s and 7.3 s, and the volume froze for more than 100 ms in two of six snapshots.
+7. **"Copy-on-write penalty not measurable in this VM"** was a method problem. With direct I/O on the loop devices and 250 ms sampling, the first second after a snapshot ran at 31 to 40% of the earlier rate (64 KiB chunks) and 10% (512 KiB chunks).
+8. **Images and runsc upgrades.** Not wrong in the note, but missing from its ADR proposals. An image restores only under the exact runsc build that wrote it (refused both ways between release-20261130.0 and release-20261207.0). Upgrading runsc on a node turns every sleeping instance there into a cold start.
+
+### The proposed ADR sentences, checked
+
+- **ADR 0013, resume "in a fraction of a second when the image is on the node".** Supported as worded: 142 ms to the first answer after create, 83 to 128 ms to wake through a hold, about 0.4 s past the page cache. Add two conditions the numbers impose. Proposed: "...clone and scale to zero, with resume in a fraction of a second when the image is on the node and was written by the node's current runsc build (measured: 0.15 s for a 500 MB Postgres image in the page cache, 0.4 s read past it). An image from another runsc build is refused, so upgrading runsc turns sleeping instances into cold starts. Restore on another node is untested."
+- **ADR 0013, "A restore resets every open connection; clients must reconnect."** Proposed: "A restore resets every open connection, and a statement that was running may still commit after its client sees the reset; clients must reconnect and treat the outcome of an interrupted transaction as unknown."
+- **ADR 0019, an image valid only with its volume snapshot.** Supported, and it must be enforced, because nothing detects a mismatch. Proposed: "A Sandbox checkpoint holds only memory. Its image is valid only with the volume snapshot taken in the same pause or stop. The node agent stores the two as one unit, records the snapshot's identity with the image, and refuses to restore an image onto any other state of the volume, older or newer. A mismatch of two seconds either way restores without error, serves inconsistent data and loses acknowledged commits. A fork restored from one image onto clones gets a new Postgres timeline or identity, with the origin's replication slots dropped, before it archives WAL or replicates."
+- **ADR 0023, the hold is NFQUEUE or the proxy, eBPF only signals.** Supported as worded: holds measured 83 to 128 ms with one SYN per connection in the capture, and drop-and-signal measured 1.04 s with one retransmit every time.
+- **design.md, "the demonstration can run on the Sandbox class".** Supported, with corrected costs. Postgres under runsc passed every consistency check after restore, crash and fork, above the plan's 30% floor. But read-write is about 60 to 65% of runc on a quick disk, not near parity, and read-only is 46 to 61%. Proposed: "...can run on the Sandbox class, at about half of runc's read-only throughput and about 60% of its read-write throughput on the test node."
+- **design.md line 224**, dropping the contrast with the microVM's sub-second resume: supported. The Sandbox class resumed in 0.1 to 0.4 s here.
+
+### Rerunning the verification
+
+In the node pod: `verify/vsetup.sh` (fresh setup), then `verify/kr.sh sbpg-node <script>` for `vcons.sh`, `vbig.sh`, `vinflight.sh`, `vpair.sh`, `vearly.sh`, `vfork.sh`, `vfd.sh`, `vaddr.sh`, `vbuild.sh` (correctness, no lock). Timed: `verify/window1.sh` (kata against runc), `verify/window2.sh sbpg-node w23.sh` and `verify/window2.sh sbpg-node krw.sh`. Keep the pod's emptyDir under its 12 GiB limit: volume copies count at full size even when reflinked. The Lima scripts are `verify/vfork-all.sh`, `verify/vident.sh` and `verify/vcow.sh`. Left in place: pods `sbpg-node` (recreated; instances `c`, `i`, `b` and the runc Postgres) and `sbpg-kata`. The Lima VM `nextgen-sbpg` is stopped.

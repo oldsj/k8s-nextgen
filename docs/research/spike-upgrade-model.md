@@ -181,7 +181,7 @@ With the recommended rules (fix C, the start window, halt at undecodable entries
 
 ### ADR 0009
 
-- After "A store restore starts a new recovery generation.", add: "It keeps the cluster version: finalize entries after the backup point are re-applied by the restore ([ADR 0020](0020-upgrades-expand-finalize-contract.md))." (G4, `restore-store`)
+- After "A store restore starts a new recovery generation.", add: "It keeps the cluster version: finalize entries after the backup point are re-applied by the restore ([ADR 0020](../adr/0020-upgrades-expand-finalize-contract.md))." (G4, `restore-store`)
 - In "The log entry format is part of the design", add: "Version entries (finalize, contraction) use an encoding frozen from the first release, so every binary can read them and halt." (G3)
 
 ### ADR 0002

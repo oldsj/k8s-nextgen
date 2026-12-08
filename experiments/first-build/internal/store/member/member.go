@@ -58,9 +58,11 @@ type Options struct {
 	Checkpoints   CheckpointPolicy // DefaultCheckpoints()
 	SnapshotEvery uint64           // 10,000 entries
 	Readers       int              // read-only connections for Read; 4
-	// DBCheck is how the database's pages are checked at every start, before the member
-	// trusts them: "full" (PRAGMA integrity_check, the default), "quick" (quick_check) or
-	// "off". A check that fails rebuilds the database from the log snapshot and the log.
+	// DBCheck is how the database is checked at every start, before the member trusts it:
+	// "full" (PRAGMA integrity_check, the default), "quick" (quick_check) or "off". A check
+	// that fails rebuilds the database from the log snapshot and the log. "rebuild" trusts
+	// state.db only after a clean stop whose recorded SHA-256 the file still has (see
+	// clean.go); after any other stop it rebuilds without reading the pages.
 	DBCheck string
 }
 
@@ -71,7 +73,8 @@ type Status struct {
 	Applied, Commit, FirstIndex, LastIndex uint64
 	Snapshot                               uint64        // the newest log snapshot's index, 0 if none
 	RebuiltFrom                            uint64        // the snapshot the database was rebuilt from at open, 0 if none
-	DBCheck                                string        // the start's check: "full", "quick" or "off"
+	DBCheck                                string        // the start's check: "full", "quick", "off" or "rebuild"
+	LastStop                               string        // "clean", or why the files do not show a clean stop
 	DBCheckTime                            time.Duration // how long it took
 	DBDamage                               string        // what a failed check found, "" if none
 	WALFrames, WALPeak                     int64         // mxFrame now, and its highest since open
@@ -148,6 +151,7 @@ type Member struct {
 	rebuiltFrom  uint64
 	dbCheckTime  time.Duration
 	dbDamage     string
+	lastStop     string
 	pragmas      string
 
 	mu      sync.Mutex
@@ -183,9 +187,9 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	switch o.DBCheck {
 	case "":
 		o.DBCheck = "full"
-	case "full", "quick", "off":
+	case "full", "quick", "off", "rebuild":
 	default:
-		return nil, fmt.Errorf("member: the database check is full, quick or off, not %q", o.DBCheck)
+		return nil, fmt.Errorf("member: the database check is full, quick, off or rebuild, not %q", o.DBCheck)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -206,7 +210,7 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	ok := false
 	defer func() {
 		if !ok {
-			m.closeFiles()
+			m.closeFiles(nil)
 		}
 	}()
 	if err := m.lockDir(); err != nil {
@@ -280,21 +284,52 @@ func (m *Member) openDatabase() error {
 	}
 
 	path := filepath.Join(m.dir, "state.db")
+	// Take the clean-stop marker before state.db is opened, so a crash from here on
+	// leaves none.
+	marker, err := m.takeCleanMarker()
+	if err != nil {
+		return err
+	}
+	m.lastStop = whyUnclean(marker, path)
+	if m.opts.DBCheck == "rebuild" && m.lastStop == "" {
+		start := time.Now()
+		sum, err := fileSHA256(path)
+		m.dbCheckTime = time.Since(start)
+		switch {
+		case err != nil:
+			m.lastStop = err.Error()
+		case sum != marker.DBSHA256:
+			m.lastStop = "state.db's SHA-256 is not the one written at the clean stop"
+		}
+	}
 	var applied, term uint64
 	problem := ""
 	if _, err := os.Stat(path); err != nil {
 		problem = "missing"
+	} else if m.opts.DBCheck == "rebuild" && m.lastStop != "" {
+		// After a stop that was not clean, state.db is not read at all: a disk that
+		// acknowledged a flush it did not do can leave pages that are well formed but
+		// stale, which no check of the pages can see.
+		problem = "the last stop was not clean: " + m.lastStop
 	} else if db, err := sqlite.Open(path, false); err != nil {
 		problem = err.Error()
 		m.dbDamage = problem
 	} else {
 		applied, term, err = readApplied(db)
+		how := m.opts.DBCheck
+		if how == "rebuild" {
+			how = "off" // its bytes are the ones written at the clean stop
+			if err == nil && (applied != marker.AppliedIndex || term != marker.AppliedTerm) {
+				err = fmt.Errorf("the last stop was not clean: state.db applied %d at term %d, but the clean-stop marker says %d at term %d",
+					applied, term, marker.AppliedIndex, marker.AppliedTerm)
+			}
+		}
 		if err == nil {
 			// A database that opens and fits the log may still have lost pages: a disk that
 			// acknowledged a flush it did not do. Check the pages before trusting them.
 			start := time.Now()
-			err = checkPages(db, m.opts.DBCheck)
-			m.dbCheckTime = time.Since(start)
+			err = checkPages(db, how)
+			m.dbCheckTime += time.Since(start) // with rebuild, after the hash
 		}
 		if err != nil {
 			m.dbDamage = err.Error()
@@ -328,7 +363,6 @@ func (m *Member) openDatabase() error {
 		}
 	}
 
-	var err error
 	if m.db, err = sqlite.Open(path, false); err != nil {
 		return err
 	}
@@ -583,7 +617,7 @@ func (m *Member) Status() Status {
 		ID: memberID, Leader: rs.Lead, Term: rs.HardState.GetTerm(), Voters: voters,
 		Applied: m.applied.Load(), Commit: rs.HardState.GetCommit(), FirstIndex: first, LastIndex: last,
 		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom,
-		DBCheck: m.opts.DBCheck, DBCheckTime: m.dbCheckTime, DBDamage: m.dbDamage,
+		DBCheck: m.opts.DBCheck, DBCheckTime: m.dbCheckTime, DBDamage: m.dbDamage, LastStop: m.lastStopText(),
 		WALFrames: m.walFrames.Load(), WALPeak: m.walPeak.Load(),
 		WALRestarts:           m.walRestarts.Load(),
 		CheckpointsBackground: m.ckptBg.Load(), CheckpointsApplyLoop: m.ckptApply.Load(),
@@ -622,10 +656,17 @@ func (m *Member) Close() error {
 	}
 	m.subs = nil
 	m.mu.Unlock()
-	return m.closeFiles()
+	index, term, err := readApplied(m.db)
+	if err != nil {
+		return errors.Join(err, m.closeFiles(nil))
+	}
+	return m.closeFiles(func() error { return m.writeCleanMarker(index, term) })
 }
 
-func (m *Member) closeFiles() error {
+// closeFiles closes the connections and files. clean, if given, runs once the
+// connections and the database's files have closed without error, before the
+// log and the directory's lock: Close writes the clean-stop marker there.
+func (m *Member) closeFiles(clean func() error) error {
 	var errs []error
 	for _, db := range []*sql.DB{m.readers, m.db, m.bg} {
 		if db != nil {
@@ -638,6 +679,9 @@ func (m *Member) closeFiles() error {
 			errs = append(errs, f.Close())
 		}
 	}
+	if clean != nil && errors.Join(errs...) == nil {
+		errs = append(errs, clean())
+	}
 	if m.log != nil {
 		errs = append(errs, m.log.Close())
 	}
@@ -648,6 +692,14 @@ func (m *Member) closeFiles() error {
 }
 
 // lockDir keeps a second process out of the member's directory.
+// lastStopText is LastStop for Status.
+func (m *Member) lastStopText() string {
+	if m.lastStop == "" {
+		return "clean"
+	}
+	return "not clean: " + m.lastStop
+}
+
 func (m *Member) lockDir() error {
 	f, err := os.OpenFile(filepath.Join(m.dir, "LOCK"), os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {

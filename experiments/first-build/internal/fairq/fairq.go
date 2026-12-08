@@ -1,35 +1,44 @@
 // Package fairq is the fair write queue, which is also what makes admission
 // one at a time. Only one turn is out at a time.
 //
-// When a turn ends, the next goes to the tenant with turns waiting that was
-// served least recently, and inside it to the actor with turns waiting that
-// was served least recently. One never served counts as served longest ago;
-// ties go by arrival. Each actor's own turns are first in, first out. The
-// queue remembers when each tenant and actor was last served after it has
-// nothing waiting, so leaving and rejoining gains nothing. An actor may have
-// at most MaxWaiting turns waiting; one more is refused at once with
-// *OverShare.
+// Fairness follows the tenant tree. Each tenant is a node, its child tenants
+// and its own actors are its children, and an actor holds that actor's turns
+// first in, first out. When a turn ends, the next is chosen from the top:
+// at each node, among the children with turns waiting, the one served least
+// recently, then the same inside it, down to an actor. A subtree shares its
+// parent's turn: a tenant with a thousand children gets, among its siblings,
+// the same share as a tenant with none. One never served counts as served
+// longest ago; ties go by arrival. A node with nothing waiting keeps the turn
+// it was last served for at least 65,536 turns (Forget), so leaving and
+// rejoining gains nothing. An actor may have at most MaxWaiting turns
+// waiting; one more is refused at once with *OverShare.
 //
 // The bound, in turns, counting the turn in service and the request's own.
-// Say n tenants have turns waiting, and the request's tenant has m actors
-// waiting, its own included.
-//   - A tenant is served after at most one turn of each other waiting tenant
-//     served less recently than it: within 1 + (n-1) + 1 turns. A tenant with
-//     nothing waiting that writes (a newcomer, or a closed-loop writer between
-//     writes) comes back with the time it was last served, so a runaway that
-//     was just served goes behind everyone else.
-//   - An actor is served after at most one turn of each other actor of its
-//     tenant served less recently than it, and each of those tenant turns
-//     waits for the other tenants: within 1 + (n-1) + (m-1)*n + 1 turns.
-//   - A newcomer (never served, or not for 65,536 turns) is served less
-//     recently than anyone served, so it waits only behind earlier newcomers.
-//     A newcomer tenant alone goes next: 2 turns. A newcomer actor in an active
-//     tenant goes at its tenant's next turn: within 1 + (n-1) + 1 turns.
+// Take a request whose actor has nothing else waiting, on the path
+// x1 (a child of the top), x2, ..., xd (its actor). Let s_i be the siblings
+// of x_i that have a turn waiting at some time during the wait and were
+// served less recently than x_i. Each such sibling is chosen at most once
+// before x_i, because once chosen it is served more recently than x_i. Every
+// turn before the request's own goes to one of them at some level, so the
+// request waits at most 1 + s_1 + s_2 + ... + s_d + 1 turns. A request
+// behind k of its actor's own turns waits at most k + 1 times that.
+//
+// What this does and does not stop. A writer that spreads over many tenants
+// or actors inside its own tenant still has one share at its own tenant's
+// level, so it gains nothing against tenants outside it. A writer with N
+// siblings of the victim's tenant (or of any of its ancestors) that write
+// gets N turns to the victim's one each round; only whoever may create
+// tenants at that level can add siblings there, and at the top that is
+// whoever may create tenants directly under the root.
 //
 // The bound counts turns, not time: a large changeset is one long turn.
+//
+// A dispatch costs O(d log w): d levels, and a heap of the w waiting
+// children at each.
 package fairq
 
 import (
+	"container/heap"
 	"context"
 	"fmt"
 	"slices"
@@ -39,7 +48,9 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
 
-// Key names whose turn it is: a tenant, and an actor inside it.
+// Key names whose turn it is: a tenant, and an actor inside it. Wait puts
+// the tenant directly under the queue's top, as a path of one tenant;
+// WaitIn places it under its ancestors.
 type Key struct {
 	Tenant ident.ID
 	Actor  string
@@ -69,39 +80,49 @@ const recentTurns = 1000
 // defaultTurn is the mean turn assumed before any turn has ended.
 const defaultTurn = 10 * time.Millisecond
 
-// forget is how many turns a tenant or actor with nothing waiting is
-// remembered. One forgotten counts as never served: it gains a turn ahead of
-// others only by having written nothing for this many turns.
-const forget = 1 << 16
+// Forget is how many turns a node with nothing waiting is remembered after
+// it was last served, at least. The queue sweeps every sweepEvery turns, so
+// a node is dropped between Forget and Forget + sweepEvery turns after. One
+// forgotten counts as never served: it gains a turn ahead of others only by
+// having written nothing for this many turns.
+const Forget = 1 << 16
+
+const sweepEvery = 1 << 12
+
+// childKey names a child under its parent: a tenant by identity, or an actor
+// by name.
+type childKey struct {
+	actor  bool
+	tenant ident.ID
+	name   string
+}
+
+// node is a tenant or an actor.
+type node struct {
+	parent  *node
+	key     childKey
+	last    int64 // the turn it was last served at; 0 never
+	arrived int64 // when it last went from nothing waiting to waiting
+	waiting int   // turns waiting in it and below
+	hidx    int   // its index in its parent's heap; -1 when not waiting
+	kids    map[childKey]*node
+	ready   kidHeap   // the children with turns waiting
+	waiters []*waiter // an actor's turns
+}
 
 // Queue is the fair write queue.
 type Queue struct {
 	maxWaiting int
 
-	mu      sync.Mutex
-	busy    bool // a turn is out
-	seq     int64
-	tenants map[ident.ID]*tenantQ // every tenant remembered, waiting or not
-	waiting int                   // turns waiting, in all
+	mu     sync.Mutex
+	busy   bool  // a turn is out
+	turns  int64 // turns given; a node's last is one of these
+	arrive int64 // arrivals; a node's arrived is one of these
+	top    *node
 
-	served, refused int64
-	recent          []time.Duration // a ring of the last recentTurns turn times
-	recentNext      int
-}
-
-type tenantQ struct {
-	id      ident.ID
-	last    int64 // the turn it was last served at; 0 never
-	arrived int64 // when it last went from nothing waiting to waiting
-	waiting int
-	actors  map[string]*actorQ
-}
-
-type actorQ struct {
-	name    string
-	last    int64
-	arrived int64
-	waiters []*waiter
+	refused    int64
+	recent     []time.Duration // a ring of the last recentTurns turn times
+	recentNext int
 }
 
 type waiter struct {
@@ -122,46 +143,66 @@ func New(o Options) *Queue {
 	if o.MaxWaiting <= 0 {
 		o.MaxWaiting = 4
 	}
-	return &Queue{maxWaiting: o.MaxWaiting, tenants: map[ident.ID]*tenantQ{}}
+	return &Queue{maxWaiting: o.MaxWaiting, top: newNode(nil, childKey{})}
+}
+
+func newNode(parent *node, k childKey) *node {
+	return &node{parent: parent, key: k, hidx: -1, kids: map[childKey]*node{}}
+}
+
+// actorLocked finds or makes the actor's node.
+func (q *Queue) actorLocked(ancestors []ident.ID, k Key) *node {
+	n := q.top
+	for _, id := range append(slices.Clip(ancestors), k.Tenant) {
+		ck := childKey{tenant: id}
+		c := n.kids[ck]
+		if c == nil {
+			c = newNode(n, ck)
+			n.kids[ck] = c
+		}
+		n = c
+	}
+	ck := childKey{actor: true, name: k.Actor}
+	a := n.kids[ck]
+	if a == nil {
+		a = newNode(n, ck)
+		n.kids[ck] = a
+	}
+	return a
 }
 
 // Wait returns when it is k's turn. It returns *OverShare at once if k
 // already has MaxWaiting turns waiting, and ctx.Err() if ctx ends while it
-// waits: the request leaves the queue and must not be proposed.
+// waits: the request leaves the queue and must not be proposed. The tenant
+// sits directly under the queue's top; it is WaitIn with no ancestors.
 func (q *Queue) Wait(ctx context.Context, k Key) (*Turn, error) {
+	return q.WaitIn(ctx, nil, k)
+}
+
+// WaitIn is Wait with the tenant placed under its ancestors: their
+// identities from the root down, the root included and k.Tenant left out.
+// Callers must give one tenant the same ancestors every time, or it is two
+// nodes.
+func (q *Queue) WaitIn(ctx context.Context, ancestors []ident.ID, k Key) (*Turn, error) {
 	q.mu.Lock()
-	t := q.tenants[k.Tenant]
-	if t == nil {
-		t = &tenantQ{id: k.Tenant, actors: map[string]*actorQ{}}
-		q.tenants[k.Tenant] = t
-	}
-	a := t.actors[k.Actor]
-	if a == nil {
-		a = &actorQ{name: k.Actor}
-		t.actors[k.Actor] = a
-	}
-	if !q.busy && q.waiting == 0 {
-		q.grantLocked(t, a)
-		q.mu.Unlock()
-		return &Turn{q: q, start: time.Now()}, nil
-	}
-	if len(a.waiters) >= q.maxWaiting {
+	a := q.actorLocked(ancestors, k)
+	if q.busy && len(a.waiters) >= q.maxWaiting {
 		q.refused++
 		e := &OverShare{Key: k, Waiting: len(a.waiters), RetryAfter: time.Duration(len(a.waiters)) * q.meanLocked()}
 		q.mu.Unlock()
 		return nil, e
 	}
-	q.seq++
-	if t.waiting == 0 {
-		t.arrived = q.seq
-	}
-	if len(a.waiters) == 0 {
-		a.arrived = q.seq
-	}
 	w := &waiter{ready: make(chan struct{})}
 	a.waiters = append(a.waiters, w)
-	t.waiting++
-	q.waiting++
+	for n := a; n.parent != nil; n = n.parent {
+		n.waiting++
+		if n.waiting == 1 {
+			q.arrive++
+			n.arrived = q.arrive
+			heap.Push(&n.parent.ready, n)
+		}
+	}
+	q.top.waiting++
 	q.dispatchLocked()
 	q.mu.Unlock()
 
@@ -177,16 +218,24 @@ func (q *Queue) Wait(ctx context.Context, k Key) (*Turn, error) {
 		w.turn.End()
 		return nil, ctx.Err()
 	}
-	for i, x := range a.waiters {
-		if x == w {
-			a.waiters = append(a.waiters[:i], a.waiters[i+1:]...)
-			t.waiting--
-			q.waiting--
-			break
-		}
+	if i := slices.Index(a.waiters, w); i >= 0 {
+		a.waiters = slices.Delete(a.waiters, i, i+1)
+		q.leaveLocked(a)
 	}
 	q.mu.Unlock()
 	return nil, ctx.Err()
+}
+
+// leaveLocked takes one waiting turn off a and its ancestors, and takes each
+// node left with nothing waiting out of its parent's heap.
+func (q *Queue) leaveLocked(a *node) {
+	for n := a; n.parent != nil; n = n.parent {
+		n.waiting--
+		if n.waiting == 0 {
+			heap.Remove(&n.parent.ready, n.hidx)
+		}
+	}
+	q.top.waiting--
 }
 
 // End ends the turn and gives the next one. It may be called more than once.
@@ -201,66 +250,78 @@ func (t *Turn) End() {
 	})
 }
 
-// before reports whether (last, arrived) a is served ahead of b.
-func before(alast, aarr, blast, barr int64) bool {
-	if alast != blast {
-		return alast < blast
-	}
-	return aarr < barr
-}
-
-// grantLocked marks t and a served now, and the queue busy.
-func (q *Queue) grantLocked(t *tenantQ, a *actorQ) {
-	q.seq++
-	t.last, a.last = q.seq, q.seq
-	q.busy = true
-	q.served++
-	if q.served%4096 == 0 {
-		q.forgetLocked()
-	}
-}
-
-// dispatchLocked gives the next turn if none is out.
+// dispatchLocked gives the next turn if none is out: down from the top, at
+// each node the waiting child served least recently.
 func (q *Queue) dispatchLocked() {
-	if q.busy || q.waiting == 0 {
+	if q.busy || q.top.waiting == 0 {
 		return
 	}
-	var t *tenantQ
-	for _, x := range q.tenants {
-		if x.waiting > 0 && (t == nil || before(x.last, x.arrived, t.last, t.arrived)) {
-			t = x
+	n := q.top
+	for !n.key.actor {
+		n = n.ready[0]
+	}
+	w := n.waiters[0]
+	n.waiters = n.waiters[1:]
+	q.turns++
+	// Mark the path served now, bottom up, then fix each node's place in its
+	// parent's heap.
+	for x := n; x.parent != nil; x = x.parent {
+		x.last = q.turns
+		x.waiting--
+		if x.waiting == 0 {
+			heap.Remove(&x.parent.ready, x.hidx)
+		} else {
+			heap.Fix(&x.parent.ready, x.hidx)
 		}
 	}
-	var a *actorQ
-	for _, x := range t.actors {
-		if len(x.waiters) > 0 && (a == nil || before(x.last, x.arrived, a.last, a.arrived)) {
-			a = x
-		}
+	q.top.waiting--
+	q.busy = true
+	if q.turns%sweepEvery == 0 {
+		q.forgetLocked(q.top, q.turns-Forget)
 	}
-	w := a.waiters[0]
-	a.waiters = a.waiters[1:]
-	t.waiting--
-	q.waiting--
-	q.grantLocked(t, a)
 	w.granted = true
 	w.turn = &Turn{q: q, start: time.Now()}
 	close(w.ready)
 }
 
-// forgetLocked drops tenants and actors with nothing waiting that were last
-// served more than forget turns ago.
-func (q *Queue) forgetLocked() {
-	old := q.seq - forget
-	for id, t := range q.tenants {
-		for name, a := range t.actors {
-			if len(a.waiters) == 0 && a.last < old {
-				delete(t.actors, name)
-			}
-		}
-		if t.waiting == 0 && t.last < old && len(t.actors) == 0 {
-			delete(q.tenants, id)
+// forgetLocked drops the nodes below n with nothing waiting, nothing
+// remembered below them, and last served before old. It visits every node,
+// once per sweepEvery turns.
+func (q *Queue) forgetLocked(n *node, old int64) {
+	for k, c := range n.kids {
+		q.forgetLocked(c, old)
+		if c.waiting == 0 && len(c.kids) == 0 && c.last < old {
+			delete(n.kids, k)
 		}
 	}
+}
+
+// kidHeap orders waiting children by (last served, arrived).
+type kidHeap []*node
+
+func (h kidHeap) Len() int { return len(h) }
+func (h kidHeap) Less(i, j int) bool {
+	if h[i].last != h[j].last {
+		return h[i].last < h[j].last
+	}
+	return h[i].arrived < h[j].arrived
+}
+func (h kidHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].hidx, h[j].hidx = i, j
+}
+func (h *kidHeap) Push(x any) {
+	n := x.(*node)
+	n.hidx = len(*h)
+	*h = append(*h, n)
+}
+func (h *kidHeap) Pop() any {
+	old := *h
+	n := old[len(old)-1]
+	old[len(old)-1] = nil
+	*h = old[:len(old)-1]
+	n.hidx = -1
+	return n
 }
 
 func (q *Queue) noteLocked(d time.Duration) {
@@ -285,7 +346,7 @@ func (q *Queue) meanLocked() time.Duration {
 
 // Stats is the queue's state for display.
 type Stats struct {
-	Waiting   map[ident.ID]int // turns waiting per tenant
+	Waiting   map[ident.ID]int // turns waiting per tenant, in its own actors
 	Served    int64            // turns given
 	OverShare int64            // turns refused over their actor's share
 	// Over the last 1,000 turns that ended.
@@ -293,16 +354,23 @@ type Stats struct {
 	RecentMean, RecentP50, RecentMax time.Duration
 }
 
-// Stats returns the queue's figures.
+// Stats returns the queue's figures. It visits only the nodes with turns
+// waiting.
 func (q *Queue) Stats() Stats {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	s := Stats{Waiting: map[ident.ID]int{}, Served: q.served, OverShare: q.refused, RecentTurns: len(q.recent)}
-	for id, t := range q.tenants {
-		if t.waiting > 0 {
-			s.Waiting[id] = t.waiting
+	s := Stats{Waiting: map[ident.ID]int{}, Served: q.turns, OverShare: q.refused, RecentTurns: len(q.recent)}
+	var walk func(n *node)
+	walk = func(n *node) {
+		for _, c := range n.ready {
+			if c.key.actor {
+				s.Waiting[n.key.tenant] += len(c.waiters)
+			} else {
+				walk(c)
+			}
 		}
 	}
+	walk(q.top)
 	if len(q.recent) > 0 {
 		s.RecentMean = q.meanLocked()
 		sorted := slices.Clone(q.recent)

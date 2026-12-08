@@ -29,8 +29,17 @@ func debugFairq(args []string) int {
 	turn := fs.Duration("turn", 5*time.Millisecond, "how long the simulated admitter holds each turn")
 	warm := fs.Duration("runaway-for", time.Second, "how long the runaway runs before the newcomer's first request")
 	samples := fs.Int("samples", 20, "the newcomer's requests, one at a time, 50 ms apart")
+	tree := fs.Bool("tree", false, "run the tree cases instead: the queue turn by turn, each request checked against the bound")
 	if err := fs.Parse(args); err != nil {
 		return exitError
+	}
+	if *tree {
+		if !debugFairqTree() {
+			fmt.Println("\nFAIL: a request waited longer than the bound")
+			return exitError
+		}
+		fmt.Println("\nok: every request within 1 + (k+1) x the product of (1 + s_i) over its path")
+		return exitOK
 	}
 	fmt.Printf("fair queue simulation: a %v admitter, %d runaway writers as actor loop, MaxWaiting 4\n", *turn, *writers)
 	ok := true

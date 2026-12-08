@@ -277,6 +277,7 @@ func (s *store) Status() Status {
 	add("snapshot", ms.Snapshot)
 	add("rebuilt_from", ms.RebuiltFrom)
 	add("db_check", ms.DBCheck)
+	add("last_stop", ms.LastStop)
 	add("db_check_ms", float64(ms.DBCheckTime.Microseconds())/1000)
 	if ms.DBDamage != "" {
 		add("db_damage", ms.DBDamage)

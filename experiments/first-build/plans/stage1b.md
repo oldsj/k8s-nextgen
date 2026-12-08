@@ -347,10 +347,13 @@ type Meter interface{ Write(tenant ident.ID, rows, bytes int) } // metering hook
 type Key struct{ Tenant ident.ID; Actor string }
 type Options struct{ MaxWaiting int } // per actor; default 4
 func New(o Options) *Queue
-// Wait returns when it is k's turn. Only one turn is out at a time: the queue is admission's serializer.
+// WaitIn returns when it is k's turn, with k.Tenant placed under its ancestors (identities from the
+// root down, the root included). Only one turn is out at a time: the queue is admission's serializer.
 // *OverShare at once if k already has MaxWaiting turns waiting. ctx.Err() if ctx ends while waiting:
 // the request leaves the queue and is never proposed.
-func (q *Queue) Wait(ctx context.Context, k Key) (*Turn, error)
+func (q *Queue) WaitIn(ctx context.Context, ancestors []ident.ID, k Key) (*Turn, error)
+func (q *Queue) Wait(ctx context.Context, k Key) (*Turn, error) // WaitIn with no ancestors
+const Forget = 1 << 16 // turns a node with nothing waiting is remembered, at least
 func (t *Turn) End()
 type OverShare struct{ Key Key; Waiting int; RetryAfter time.Duration }
 func (q *Queue) Stats() Stats // waiting per tenant, turns served, over-share refusals, recent turn times
@@ -614,20 +617,30 @@ func DefaultCheckpoints() Checkpoints // Poll 1 ms, Every 1 s, SyncDB true, 1 Mi
 
 ## The fair write queue, and its bound
 
-One turn is out at a time. The queue keeps, for each tenant and for each actor in it, the turn at which it was last served:
-- **When a turn ends, the next goes to the tenant with turns waiting that was served least recently**, and inside it to the actor with turns waiting that was served least recently. One never served counts as served longest ago. Ties go by arrival. Each actor's own turns are first in, first out.
-- **A tenant or actor keeps its last-served turn while it has nothing waiting,** for 65,536 turns. So a writer that leaves the queue between writes and rejoins gains nothing: it comes back as the one served most recently. (An earlier rule, "a tenant that becomes active joins right after the tenant in service", let a closed-loop writer that never kept a turn waiting rejoin ahead of a newcomer at every turn, and starve it. The independent verification found it; see "Fixes after verification".)
+One turn is out at a time. Fairness follows the tenant tree, as ADR 0022 takes quota from the tenant tree. (The rule before this, least recently served first among all tenants as one flat list, is in "Fixes after verification"; the verifier's second pass found it let fresh tenants and tenants that rotate jump the queue, findings N2 and N3.)
+- **The tree.** Each tenant is a node. Its children are its child tenants and its own actors. An actor holds that actor's turns, first in, first out. Admission places each turn under the tenant's ancestors, from the root down (`WaitIn`).
+- **When a turn ends, the next is chosen from the top.** At each node, among the children with turns waiting, it takes the one served least recently, then does the same inside it, down to an actor. One never served counts as served longest ago. Ties go by arrival.
+- **A subtree shares its parent's turn.** A tenant with a thousand child tenants, or a thousand actors, gets the same share among its siblings as a tenant with one.
+- **A node keeps the turn it was last served while it has nothing waiting.** It is kept for at least 65,536 turns (`Forget`) and dropped within 4,096 more, because the queue counts turns given and sweeps every 4,096. So a writer that leaves the queue between writes and rejoins gains nothing: it comes back as the one served most recently.
 - **An actor may have at most `MaxWaiting` (4) turns waiting.** A fifth gets `OverShare` at once: HTTP 429 with `error[Q0101] actor loop in tenant root/loop has 4 writes waiting, its share; retry after 40 ms`. The retry time is the waiting turns times the recent mean turn.
-- No tenant has a reserved share. A tenant alone gets every turn, and active tenants get equal rates. This is "orders writes by rate and reserves no quota" in its simplest form. Weights from the tenant tree come with real budgets.
+- **No tenant has a reserved share.** A tenant alone gets every turn. Siblings that keep writing share their parent's turns equally. This is "orders writes by rate and reserves no quota" in its simplest form. Weights from the tenant tree come with real budgets.
 
-**The bound, in turns.** Count the turn in service and the request's own. Say n tenants have turns waiting, and the request's tenant has m actors waiting, its own included.
-- **A tenant** is served after at most one turn of each other waiting tenant served less recently than it: within 1 + (n − 1) + 1 turns.
-- **A newcomer tenant** (never served, or not for 65,536 turns) is served less recently than any other, so it waits only behind earlier newcomers. Alone, it waits for the turn in service and then runs: 2 turns, however many writes the runaway has sent or how it sends them.
-- **An actor** is served after at most one turn of each other actor of its tenant served less recently than it, and each of its tenant's turns waits for the other tenants: within 1 + (n − 1) + (m − 1) × n + 1 turns.
-- **A newcomer actor in an active tenant** goes at its tenant's next turn, behind only earlier newcomers: within 1 + (n − 1) + 1 turns. That is 2 turns when its tenant is the only one active, and 4 with two other tenants active, the verifier's finding 8.
-- **The bound counts turns, not time.** A turn is the admission of one changeset: the checks, the Raft log's sync, and the apply loop's commit, about 4 ms in the dev pod for a small changeset. A changeset of 1,000 objects is one turn of about 0.65 s. Whether a turn should be counted or timed is the owner's choice (the verifier's finding 4).
-- The script states the bound as two of the longest turns the server measured in the window (`admit_recent_max_ms`, over the last 1,000 turns), plus 50 ms for HTTP, decoding and scheduling, and never more than 500 ms. Its newcomer is always in a tenant or actor of its own, with only the runaway's tenant active.
-- A first-in, first-out queue would put the same request behind every write the runaway has in flight. With 32 concurrent writers, that is about 32 turns. The script prints that figure beside the measured one.
+**The bound, in turns.** Count the turn in service and the request's own. Take a request whose path is x₁ (the node below the queue's top) to x_d (its actor), with k of its actor's own turns ahead of it. Let s_i be the number of siblings of x_i that are given a turn during the wait.
+- **Each sibling of x_i is given at most one turn between two turns of x_i.** Once served, it is served more recently than x_i, which is waiting the whole time.
+- **So the request waits at most W ≤ 1 + (k + 1) × (1 + s₁) × (1 + s₂) × … × (1 + s_d) turns.** At each level, every sibling that writes during the wait takes at most one turn for each turn of the request's own branch. The product is the inverse of the request's share of the tree.
+- **The siblings counted are those that write during the wait,** not those waiting when the request arrives. The earlier statement, "n tenants waiting gives n + 1 turns", was false: a writer that keeps 2 requests out, rotating over N tenants, made a victim wait N + 2 turns with only 3 tenants ever waiting (the verifier's N2).
+- **What it gives, from `nextgen debug fairq --tree`.** That command drives the real queue turn by turn and checks every request against W.
+  - **A newcomer tenant** beside one runaway tenant: 2 turns. It has not been served, so the runaway is not given a turn before it, and s = 0.
+  - **A closed-loop writer that was served before,** beside one runaway tenant: 3 turns.
+  - **k runaway actors in the victim's own tenant:** k + 2 turns.
+  - **A writer that rotates over 16, 64 or 256 child tenants of its own tenant:** the victim in a sibling of that tenant waits 3 turns and gets 50 % of turns. Under the flat rule it waited N + 2.
+  - **A writer that makes 1,000 tenants under its own tenant, then writes once into each, every turn of its own:** the victim waits 3 turns and gets 50 %. Under the flat rule it got 0.1 % (the verifier's N3).
+  - **Random load** on a tree three deep, with fresh tenants and actors: 20,000 requests checked, none over W.
+- **The limit that remains.** Siblings at a level are made by whoever may create tenants there. Creating tenants under your own tenant gains nothing against anyone outside it. Only whoever may create tenants directly under the root can add top-level shares, and in stage 1 that is every admin token. 1,000 fresh tenants directly under the root, each writing once, still take 1,000 turns ahead of a victim at the top level (1,003 turns, 0.1 %).
+- **The cost of a dispatch** is O(d log w): d levels, and a heap of the w waiting children at each. `End`, which gives the next turn, took 0.4 to 0.8 µs on the laptop with 1,000 to 20,000 tenants waiting, one or three levels below the root. The flat queue scanned every remembered tenant, 374 µs a turn with 20,000 (the verifier's N7). The sweep that forgets idle nodes is the one cost that grows with every node remembered. It visits every node once every 4,096 turns, under the queue's lock: 6.1 to 6.5 ms with 20,000 tenants, which is about 1.5 µs a turn averaged over the 4,096 turns, and one handoff delayed by about a turn and a half each time it runs.
+- **The bound counts turns, not time.** A turn is the admission of one changeset: the checks, the Raft log's sync, and the apply loop's commit. That is about 4 ms in the dev pod for a small changeset. A changeset of 1,000 objects is one turn of about 0.65 s. Whether a turn should be counted or timed is the owner's choice (the verifier's finding 4).
+- **The script's bound** is two of the longest turns the server measured in the window (`admit_recent_max_ms`, over the last 1,000 turns), plus 50 ms for HTTP, decoding and scheduling, and never more than 500 ms. Its newcomer is always in a tenant or actor of its own, with only the runaway's tenant active.
+- **A first-in, first-out queue** would put the same request behind every write the runaway has in flight. With 32 concurrent writers, that is about 32 turns. The script prints that figure beside the measured one.
 
 ## Crash points
 
@@ -1334,7 +1347,7 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 - At four crash points, from before the proposal to after the commit and before the reply, a retry with the same request ID applies the changeset exactly once and then replays it (step 3).
 - A client that goes away mid-request leaves no changeset without outcomes, and its retry replays (step 4).
 - Admission refuses, with its code and without touching `last`: one object named twice, a request ID reused for other content, a write to another person's object, a stale approval, a change to a kind the release reads, and a kind over the schema budget (steps 5 to 9).
-- A runaway does not delay a newcomer by more than about two turns, whether it writes with 32 connections and is told it is over its share, or with 2 in a closed loop that never keeps a turn waiting. This holds for a newcomer in another tenant, or as another actor in the runaway's tenant, when the runaway's tenant is the only other one active (step 10). With more tenants active, the bound is the one in "The fair write queue, and its bound": per tenant 1 + (n − 1) + 1 turns, per actor 1 + (n − 1) + (m − 1) × n + 1.
+- A runaway does not delay a newcomer by more than about two turns, whether it writes with 32 connections and is told it is over its share, or with 2 in a closed loop that never keeps a turn waiting. This holds for a newcomer in another tenant, or as another actor in the runaway's tenant, when the runaway's tenant is the only other one active (step 10). In general the bound is the one in "The fair write queue, and its bound": 1 + (k + 1) × (1 + s₁) × … × (1 + s_d) turns, where s_i is the number of siblings at each level of the request's path that write during its wait. (Since the second fixes after verification. Step 10 was rerun with admission placing tenants in the tree.)
 - `failed_entries` is 0 after every step.
 
 **What it does not prove.**
@@ -1360,7 +1373,7 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 11. **An outcome row is named after its target.**
 12. **A request's content hash** is over the changeset as decoded and re-encoded, so formatting does not change it.
 13. **One commit deadline** (`--commit-deadline`, 30 s) for the seed and every turn. Past it the server exits (decision 20), so a disk stall longer than it is an outage.
-14. **The fair queue (slice 5, replaced after verification):** least recently served first, among tenants and then among a tenant's actors, remembered for 65,536 turns after a tenant or actor has nothing waiting; newcomers queue among themselves by arrival; the queue names tenants by identity, and the API formats `Q0101` with the path.
+14. **The fair queue (slice 5, replaced twice after verification):** least recently served first at each level of the tenant tree, a subtree sharing its parent's turn; a node is remembered for at least 65,536 turns after it has nothing waiting; newcomers queue among themselves by arrival; the queue names tenants by identity, and the API formats `Q0101` with the path.
 15. **The test surface (slice 6):** `check outcomes` is a route, not a figure; `reply-before` is for `apply` only; `load` retries a refusal after the time it names, and `--pause` makes a closed-loop client.
 16. **Request content includes the operation** (apply or approve), so one request ID cannot answer both (after verification).
 17. **The engine's limits, checked at admission** (after verification): at most 1,000 fields a kind and field identities up to 1,000,000, both `P0104`.
@@ -1375,8 +1388,8 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 - **The entry format** (`v: 1`), the seed's decision kinds with their fields and indexes, and `store_refs` with room for obligation 2.
 - **Admission's turn:** a key of tenant and actor in the fair queue, the writer rule, the request ID and its stored reply, the commit deadline. `Decide` can be a second entry point to the same turn.
 - **Exactly once across a crash** at the four points the script tests, and the rule that a proposal whose fate is unknown stops the process.
-- **The runaway bound** of two turns for a newcomer tenant, or a newcomer actor when its tenant is the only other one active, against a runaway that writes either way, measured with real turns of about 4 ms. With n tenants active, a newcomer actor's bound is n + 1 turns.
-- **A damaged database is not served:** the start's check rebuilds it from the log snapshot and the log.
+- **The runaway bound** of two turns for a newcomer tenant, or a newcomer actor when its tenant is the only other one active, against a runaway that writes either way, measured with real turns of about 4 ms. In general, 1 + (k + 1) × (1 + s₁) × … × (1 + s_d) turns, with s_i the siblings at each level of the path that write during the wait. A writer gains nothing against others by spreading over tenants or actors inside its own tenant.
+- **A damaged database is not served** when the damage breaks its structure or makes an index disagree with its table: the start's check rebuilds it from the log snapshot and the log. A table page that is a stale but well-formed copy passes the check, and the member serves it (the verifier's N1). `--db-check rebuild` closes that gap; see "Second fixes after verification".
 - **The script** as the one test, with `STEPS` to run a subset and the crash and disconnect hooks behind `NEXTGEN_TEST_HOOKS=1`.
 
 ## Fixes after verification
@@ -1508,7 +1521,7 @@ The bound is restated per tenant and per actor. See finding 1.
   - `--db-check full|quick|off` exists for measurement. Full is the default.
   - `nextgen debug dbcheck --db FILE --check full|quick` times a check on a copy.
 
-**Full or quick.** Full checks the B-trees and also that every index matches its table. Pages lost under a lying disk leave exactly that mismatch. `quick_check` skips it. The table gives timings in the pod, with a warm page cache. The pod cannot drop caches, because `/proc/sys/vm/drop_caches` is read-only there. The databases are the sizing study's seeds.
+**Full or quick.** Full checks the B-trees and also that every index matches its table. Pages lost under a lying disk often leave that mismatch, but not always: the verifier put back 35 stale pages one at a time, and 2 table pages passed the full check and were served (finding N1, and "Second fixes after verification"). `quick_check` skips it. The table gives timings in the pod, with a warm page cache. The pod cannot drop caches, because `/proc/sys/vm/drop_caches` is read-only there. The databases are the sizing study's seeds.
 
 | Database | Full | Quick |
 |---|---|---|
@@ -1562,3 +1575,166 @@ The full check runs at about 17 MB a second. It is bound by the CPU in the pure-
 **Builds outside the repository.** Two builds were made in the session's scratch space and are not part of the tree:
 - the old-queue binary used for the comparison;
 - a Linux build of the sizing study's seeder with a stub for its macOS-only sync, used to make the 18 MB and 181 MB seeds.
+
+## Second fixes after verification
+
+The verifier's second pass, at bf71134, found N1, N2, N3, N6 and N7 in `verify/REPORT.md`. This section fixes the fair queue (N2, N3, N6, N7) and adds a third database check for N1. The default check is unchanged.
+
+### A. The fair queue follows the tenant tree
+
+`internal/fairq` is rewritten as a tree, and "The fair write queue, and its bound" above states the new rule, its bound and its proof.
+- Each tenant chooses among its children that have turns waiting, and serves the one served least recently. Those children are its child tenants and its own actors. A subtree shares its parent's turn.
+- The over-share refusal stays per actor.
+
+**API.**
+- `Wait(ctx, Key)` still compiles. It puts the tenant directly under the top, as one path of one tenant.
+- New: `WaitIn(ctx, ancestors []ident.ID, Key)`. It takes the tenant's ancestors from the root down. `Key` stays comparable, because the verifier's `fairsim` compares keys with `==`.
+
+**Each finding.**
+- **N3.** A tenant never served no longer goes first among siblings that are not waiting. Creating 1,000 tenants under your own tenant then gives one share at your level, not 1,000. In the pod, with `fair2` G2 and the admission change below, 0, 100 and 1,000 fresh tenants under root/fz held the victim to 4.5, 11.6 and 32.0 ms, at 1, 3 and 4 entries ahead. Before the change: 5,018 ms and 997 entries.
+- **N2.** The bound is W ≤ 1 + (k+1) × Π(1 + s_i), where s_i counts the distinct siblings at level i given a turn during the wait. It counts siblings that write, level by level, not tenants waiting. At one level it is N + 2 for a writer rotating over N tenants. The verifier's F2 measured exactly that, which now matches the stated bound.
+- **N6.** Turns and arrivals now have separate counters. `Forget` is 65,536 turns. F4 shows a tenant still remembered at 66,000 turns and forgotten by 70,000.
+- **N7.** A dispatch walks one heap per level, so it costs O(d log w): d is the depth, and w is the number of waiting children at each level. `End` takes 0.4 to 0.8 µs a turn with 1,000 to 20,000 tenants waiting, one or three levels deep. That was 374 µs before. The sweep every 4,096 turns still visits every remembered node: 6.1 to 6.5 ms with 20,000 tenants, about 1.5 µs a turn averaged.
+
+**The limit that remains.** Whoever may create tenants directly under the root adds one top-level share each. T4 shows 1,000 fresh tenants under the root give the victim 0.1 % of turns and a wait of 1,003 turns.
+
+**Cases in `nextgen debug fairq --tree`.** It is in the new file `cmd/nextgen/debug_fairq_tree.go`. It drives the real queue turn by turn with `WaitIn` and checks every request against the bound.
+
+| Case | Result |
+|---|---|
+| T1 closed-loop runaway of 1 to 8 writers | 3 turns for the victim in another tenant; k + 2 in the same tenant with one actor per writer |
+| T2 rotation over 16, 64, 256 sub-tenants of the runaway's tenant | 3 turns, 50 % |
+| T3 10, 100, 1,000 fresh tenants under the attacker's tenant | 3 turns, 50 % |
+| T4 the same directly under the root (the limit) | 13, 103, 1,003 turns; 8.3, 1.0, 0.1 % |
+| T5 random load three levels deep, 20,000 requests, 144 tenants | 0 over the bound |
+| T6 cost of `End` | above |
+
+The timed cases in `nextgen debug fairq` still pass: newcomers at most 5.2 ms waiting for their turn, and the 32-writer runaway refused.
+
+**The verifier's attacks on the new queue,** read only:
+- `fairsim`: S1, S2b, S3 and S4 unchanged; S2 "broke" by design, as before.
+- `fairsim2`: F1 holds; F2 and F2c give N + 2, now the stated bound; F3 0.1 % at the top level, the stated limit; F4 as above; F6 1.0 to 1.1 µs a turn. F5's "broke" is measured against the old, false statement.
+- In the pod, `fair` and `fair2` hold, with and without the admission change.
+
+**For the main builder: the admission call site.** I did not edit `internal/admission`. Admission still calls `Wait`, so every tenant sits directly under the top, and N3 is fixed only once this change lands. In `internal/admission/admit.go`:
+- Add `"slices"` to the imports.
+- In `func (a *Admitter) run`, replace `t, err := a.q.Wait(ctx, key)` with `t, err := a.q.WaitIn(ctx, a.ancestors(ctx, key.Tenant), key)`.
+- Add:
+
+```go
+// ancestors are a tenant's ancestors from the root down, the root included and the tenant
+// left out, for the fair queue. A tenant it cannot read goes directly under the queue's top.
+func (a *Admitter) ancestors(ctx context.Context, tenant ident.ID) []ident.ID {
+	v, err := a.s.Read(ctx, a.o.Budget)
+	if err != nil {
+		return nil
+	}
+	defer v.Close()
+	var up []ident.ID
+	t, err := v.TenantByID(tenant)
+	for i := 0; err == nil && t.Parent != t.ID && i < 64; i++ {
+		if t, err = v.TenantByID(t.Parent); err == nil {
+			up = append(up, t.ID)
+		}
+	}
+	slices.Reverse(up)
+	return up
+}
+```
+
+Both `turn` and `Decide` go through `run`, so both are covered. The root's parent is itself, so the root sits at the top. The change was built and run in the pod as a binary outside the repository (`nextgen-tree`): `stage1.sh` passed with it, step 10 at 6.8, 6.2, 8.3 and 9.6 ms. The cost is one read per changeset before it queues. A cache of each tenant's path, kept fresh by the tenant changes, would remove that read.
+
+### B. A third database check: `--db-check rebuild`
+
+**The problem (N1).** `integrity_check` cannot see table pages that reverted to an older valid copy. No structural check can.
+
+**The rule.**
+- With `rebuild`, the member trusts `state.db` only after a clean stop that it can verify.
+- Otherwise it rebuilds `state.db` from the newest verified log snapshot plus the log, by the existing rebuild path.
+
+**The marker.** The new file `internal/store/member/clean.go` holds the code. The marker is a file `CLEAN` in the member's directory, holding the applied index and term, the size of `state.db`, and its SHA-256.
+- **At a clean stop,** `Close` writes the marker after the database connections close without error:
+  - it checks that no non-empty `-wal` is left;
+  - syncs `state.db` and hashes it;
+  - writes the marker to a temporary file, syncs it, renames it and syncs the directory.
+- **At start,** the member takes the marker and removes it, syncing the directory, before `state.db` is opened. So the marker never outlives a run that writes. It trusts `state.db` only if all of these hold:
+  - the marker was there;
+  - there is no `-wal`;
+  - the size and the SHA-256 match;
+  - the applied index and term in the database match the marker.
+
+  If any fails, the member rebuilds.
+- **After a clean stop,** no page check runs. The hash covers every byte.
+- **Status** shows `last_stop`, and the server prints `last stop: clean` or `not clean: <why>`.
+
+**Why the hash.** The verifier's `dbdamage` damages `state.db` after a clean stop. A marker alone would vouch for those pages; the hash catches them.
+
+**What a lying disk can still do:**
+- **Lose the marker's removal** after a start, together with every later write to `state.db`. The database is then exactly the clean-stop copy the marker describes, which is correct; the log replays the rest.
+- **Lose the marker's removal but keep some later writes.** The hash no longer matches, and the member rebuilds.
+- **Lose the marker itself.** The member makes a needless rebuild, which costs time only.
+- **Lose or revert log entries or the snapshot.** That is outside the marker's reach. The snapshot's own SHA-256 is checked before a rebuild uses it, and the log's checks are unchanged.
+
+**The `dbdamage` cases.** These were run in the pod in three variants:
+- the default `full`;
+- `rebuild` with the damage done after a clean stop, so the marker is present;
+- `rebuild` with the marker removed, as after a crash.
+
+| Case | full (default) | rebuild, marker present | rebuild, no marker |
+|---|---|---|---|
+| stale table pages (pages 81, 82) | **serves wrong state** (58 and 2 lines differ): N1 | rebuilds, correct | rebuilds, correct |
+| older copy with `store_meta` edited (N4) | **serves wrong state** (61 lines) | rebuilds, correct | rebuilds, correct |
+| older copy, forked | **serves wrong state** (2 lines) | rebuilds, correct | rebuilds, correct |
+| stale `store_meta` page (page 2) | serves correct state, but `failed_entries` reads 61 | rebuilds, correct | rebuilds, correct |
+| zeroed index page, truncation, stale `-wal`, other pages | rebuilds | rebuilds, correct | rebuilds, correct |
+| killed during a write (control) | rebuilds | rebuilds, correct | rebuilds, correct |
+
+None of the cases was refused. Every rebuild came from a snapshot whose SHA-256 checked.
+
+**Start times after an unclean stop.** These were measured in the dev pod with `scripts/dbstart.sh`, which is new.
+- **The databases.** `state.db` is inflated with the 18, 181 and 907 MB seeds from "Fixes after verification", copied in under the prefix `spike_`. A log snapshot is taken first.
+- **The log suffix.** Updates to 8 workloads, one changeset each, build a suffix of 5,000 entries (the usual size: the mean between snapshots at the default `--snapshot-every` of 10,000) or 10,000 (the largest). Then the server is killed with -9.
+- **The two times.** "Ready" is the server answering. "Caught up" is applied reaching the last entry.
+
+| state.db | suffix | full: ready (check) | quick: ready (check) | rebuild: ready | rebuild: clean stop, then start |
+|---|---|---|---|---|---|
+| 24 MB | 5,000 | 1.15 s (0.87 s) | 1.07 s (0.79 s) | 2.31 s | 0.05 s, 0.28 s |
+| 32 MB | 10,000 | 1.41 s (1.13 s) | 1.33 s (1.04 s) | 4.26 s | 0.06 s, 0.28 s |
+| 178 MB | 5,000 | 10.7 s (10.4 s) | 11.0 s (10.7 s) | 2.61 s | 0.17 s, 0.35 s |
+| 190 MB | 10,000 | 9.5 s (9.2 s) | 9.5 s (9.2 s) | 4.93 s | 0.20 s, 0.39 s |
+| 863 MB | 5,000 | 45.0 s (44.7 s) | 46.6 s (46.3 s) | 2.84 s | 0.62 s, 0.71 s |
+| 871 MB | 10,000 | 48.1 s (47.8 s) | 45.8 s (45.5 s) | 4.77 s | 0.59 s, 0.73 s |
+
+"Caught up" came within 0.03 s of "ready" in every run.
+
+**What the numbers mean.**
+- **The page checks ran over a cold page cache.** Each trial starts from a fresh copy of the directory, and a fresh copy's pages were not in the cache. The same is true after a real crash and reboot. Over a warm cache, the same 181 MB seed took 0.83 s for `full` and 0.37 s for `quick`. Run directly on that seed, the first check after a copy took 8.7 to 9.4 s, whichever kind it was. Cold, `quick` saves nothing, because both checks read every page in tree order. That `cp` leaves the copy out of the cache is an inference from these times; I did not trace it.
+- **`rebuild` costs the replay of the suffix,** about 0.45 s per 1,000 entries here. It also costs a sequential read and copy of the snapshot, which grows slowly with size: 2.3, 2.6 and 2.8 s at 5,000 entries.
+- **Where the costs cross.** At 18 MB `rebuild` is slower than the checks. From 181 MB it is faster than either check, and at 907 MB about ten times faster. These are small `load`-style changesets; larger entries replay more slowly.
+- **The clean path costs a hash of `state.db` twice:** once at the stop and once at the start. At 907 MB that was 0.6 s and 0.7 s, both with a warm cache. A start after a clean shutdown and a reboot reads the file cold, sequentially. I did not measure that case.
+
+**Runs, in the pod at `/work/stage1-fix2`:**
+- `stage1a.sh`: PASS.
+- `stage1.sh`: PASS, step 10 at 10.0, 9.8, 11.3 and 9.9 ms.
+- `stage1.sh` with the admission change: PASS.
+- `fair` and `fair2`: hold, as above.
+- `dbdamage` in three variants: as above.
+- `dbstart.sh`: exit 0.
+
+**Files.**
+- New:
+  - `internal/store/member/clean.go`;
+  - `cmd/nextgen/debug_fairq_tree.go`;
+  - `scripts/dbstart.sh`.
+- Changed:
+  - `internal/fairq/fairq.go`, rewritten;
+  - `internal/store/member/member.go`, for the rebuild option, `last_stop` and writing the marker at close;
+  - `internal/store/store.go`, for the `last_stop` field;
+  - `cmd/nextgen/server.go`, for the flag's help text and the `last stop` line;
+  - `cmd/nextgen/debug_fairq.go`, for the `--tree` flag.
+
+**Builds outside the repository,** in the session's scratch space:
+- `nextgen-tree`, with the admission change applied to a copy of the tree;
+- `nextgen-rebuild`, a wrapper that adds `--db-check rebuild` and can remove the marker first.
+
+No dependency was added.

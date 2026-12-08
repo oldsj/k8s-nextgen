@@ -16,7 +16,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [kubernetes/community: API conventions, "Label, selector, and annotation conventions"](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md). Cited in [combined-view.md](combined-view.md), [k8s-lessons.md](k8s-lessons.md).
 - [grafana/grafana-app-sdk: app SDK README](https://github.com/grafana/grafana-app-sdk). Cited in [cue.md](cue.md).
 - [neondatabase/autoscaling: ARCHITECTURE.md](https://github.com/neondatabase/autoscaling/blob/main/ARCHITECTURE.md). Cited in [neon.md](neon.md).
-- [aurae-runtime/aurae: Aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
+- [aurae-runtime/aurae: aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
 - [kubernetes/community: Changing the API](https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api_changes.md). Cited in [k8s-lessons.md](k8s-lessons.md).
 - [cleverca22/not-os](https://github.com/cleverca22/not-os). Cited in [node-os.md](node-os.md).
 - [cloudnative-pg/cloudnative-pg: CloudNativePG storage](https://github.com/cloudnative-pg/cloudnative-pg/blob/main/docs/src/storage.md). Cited in [volume-storage.md](volume-storage.md).

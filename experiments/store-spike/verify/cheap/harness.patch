@@ -1,0 +1,58 @@
+--- storespike/seed.go.orig	2026-12-08 07:53:23
++++ storespike/seed.go	2026-12-08 07:53:23
+@@ -11,7 +11,7 @@
+ )
+ 
+ func openWriter(path, sync string) *sql.DB {
+-	db, err := sql.Open(driverName, path)
++	db, err := sql.Open(driverName, path+dsnSuffix())
+ 	if err != nil {
+ 		log.Fatal(err)
+ 	}
+@@ -23,9 +23,24 @@
+ 			log.Fatalf("%s: %v", p, err)
+ 		}
+ 	}
++	var ff, cff int
++	var sy string
++	db.QueryRow("PRAGMA fullfsync").Scan(&ff)
++	db.QueryRow("PRAGMA checkpoint_fullfsync").Scan(&cff)
++	db.QueryRow("PRAGMA synchronous").Scan(&sy)
++	log.Printf("writer pragmas: synchronous=%s fullfsync=%d checkpoint_fullfsync=%d", sy, ff, cff)
+ 	return db
+ }
+ 
++// dsnSuffix: SQLITE_FULLFSYNC=1 sets PRAGMA fullfsync and checkpoint_fullfsync on every connection
++// (on macOS SQLite then uses F_FULLFSYNC; by default it uses plain fsync, which reaches only the drive's cache).
++func dsnSuffix() string {
++	if os.Getenv("SQLITE_FULLFSYNC") == "1" {
++		return "?_pragma=fullfsync(1)&_pragma=checkpoint_fullfsync(1)"
++	}
++	return ""
++}
++
+ func seedCmd(size, out string) {
+ 	env, ok := envelopes[size]
+ 	if !ok {
+--- storespike/main.go.orig	2026-12-08 07:53:23
++++ storespike/main.go	2026-12-08 07:53:23
+@@ -10,7 +10,7 @@
+ )
+ 
+ func openReader(path string) *sql.DB {
+-	db, err := sql.Open(driverName, path)
++	db, err := sql.Open(driverName, path+dsnSuffix())
+ 	if err != nil {
+ 		log.Fatal(err)
+ 	}
+--- storespike/member.go.orig	2026-12-08 08:01:47
++++ storespike/member.go	2026-12-08 08:01:47
+@@ -624,7 +624,7 @@
+ 		if el >= dur || stopLoad.Load() {
+ 			break
+ 		}
+-		due := int64(rate * el.Seconds())
++		due := int64(rate*el.Seconds()) + 1 // entry k is due at k/rate (the committed harness released it one interval late)
+ 		for ; sent < due; sent++ {
+ 			t0 := start.Add(time.Duration(float64(sent) / rate * 1e9)).UnixNano()
+ 			ph := phase()

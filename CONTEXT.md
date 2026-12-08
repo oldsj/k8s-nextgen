@@ -113,7 +113,7 @@ A tenant's share of the control plane itself: write rate, changeset size, query 
 _Avoid_: Rate limit, API priority, throttling
 
 **Query worker**:
-A process outside the control plane that runs one tenant's queries under operating-system limits and never reads the writer's file. A query is charged to the tenant its actor authenticated as.
+A process outside the control plane that runs one tenant's queries under operating-system limits, and says what time its data is from. Where it reads is not yet decided. A query is charged to the tenant its actor authenticated as.
 _Avoid_: Executor, query sandbox
 
 **Offer**:
@@ -202,16 +202,24 @@ One period of contact between a node's agent and the control plane. The control 
 _Avoid_: Registration, agent connection
 
 **Placement generation**:
-A number on an instance that advances with each new placement, including each restart. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.
+A number on an instance that advances with each new placement, including each restart the control plane decides. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.
 _Avoid_: Attempt, restart count
 
 **Epoch**:
-A number the control plane grants for a Portable volume, advanced whenever the authority to write moves: a replacement, a move, or running degraded on one copy. An advance needs a majority of the volume's voters. A copy that has lost its voters' backing cannot complete a write.
+The authority to write a Portable volume, which the control plane grants and records in the store as a number, advanced whenever that authority moves: a replacement, a move, or running degraded on one copy. An advance needs a majority of the volume's voters. A copy that has lost its voters' backing cannot complete a write. On DRBD the copies carry the epoch in DRBD's generation identifiers, not as a number. The epoch does not identify a volume's state, because writes do not move it.
 _Avoid_: Fencing token, generation, term
 
 **Witness**:
-A node that votes on a Portable volume's epoch but holds none of its data. With a witness, the volume's voters are its two copies and the witness; the control plane proposes every change of holder, and on DRBD the holder and the witness can run the volume degraded without it.
+A node that votes on a Portable volume's epoch but holds none of its data. With a witness, DRBD counts the volume's two copies and the witness as its voters. The control plane proposes every change of holder; whether the holder and the witness may also run the volume degraded without it is not yet decided.
 _Avoid_: Tiebreaker, arbitrator, quorum device
+
+**Holder**:
+The copy of a Portable volume that takes writes under the current epoch. The other copy is its replica.
+_Avoid_: Owner, master
+
+**Voter**:
+One of the parties whose majority an epoch advance needs. Without a witness they are a Portable volume's two copies and the control plane; with one, DRBD counts the two copies and the witness.
+_Avoid_: Tiebreaker, quorum member
 
 **Objective**:
 A declared target for how a workload must behave, such as an error rate or a response time.
@@ -225,6 +233,10 @@ _Avoid_: Disk, PVC, persistent volume, mount
 
 **Portable volume**:
 A volume that can be snapshotted, cloned and moved, and so follows its instance.
+
+**Memory image**:
+The saved memory and process state of a sleeping or moving instance, written by its runtime. It is valid only with the volume snapshot taken in the same pause, and restores only under the runtime build that wrote it.
+_Avoid_: Memory snapshot, VM snapshot
 
 **Pinned volume**:
 A volume that is a raw disk on one node and keeps its instance there.
@@ -324,6 +336,10 @@ _Avoid_: Idempotency token, transaction ID, nonce
 **Revision**:
 One immutable version of one object.
 _Avoid_: Version, generation
+
+**Recovery generation**:
+A number each store restore would start, carried in every revision, cursor, placement, session and credential, so nothing issued before the restore sorts after it. Whether revisions carry one is not yet decided.
+_Avoid_: Generation, epoch, restore count
 
 **Source**:
 A Git repository and ref that the cluster evaluates into changesets.

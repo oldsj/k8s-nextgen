@@ -11,16 +11,16 @@ Kinds being data does not mean any kind can change at any time. The control plan
 The decision:
 
 - **The kind that describes kinds is the server's type system.** Every kind object is checked by code compiled into the server: field names, known types, enum values, defaults that validate, and reference targets that exist. That kind changes only with a server release, never by a changeset.
-- **Decision kinds are kinds too.** Placements, instances, outcomes and diagnoses have kind objects in the seed changeset, and each declares which facts its decisions copy ([ADR 0003](0003-declared-decisions-and-observed.md)).
+- **Decision kinds are kinds too.** Placements, instances, outcomes and diagnoses have kind objects in the seed changeset, and each declares which facts its decisions copy ([ADR 0003](0003-declared-decisions-and-observed.md)). The prototype built neither: its decision rows carried no kind revision ([spike-tracer-bullet.md](../research/spike-tracer-bullet.md)).
 - **Each release declares what its own code reads.** The server lists the kinds and fields the control plane's own code reads, decision kinds included, and the leader refuses a changeset that changes any of them. Such a change ships in a release, through expand and finalize ([ADR 0020](0020-upgrades-expand-finalize-contract.md)).
-- **The plan for a kind change shows everything it touches:** every object it rewrites, grouped by tenant; every other kind that refers to it; every writer whose last write used an older shape; and the control plane's own code that reads a changed field.
+- **The plan for a kind change shows everything it touches:** every object it rewrites, grouped by tenant; every other kind that refers to it; and every writer whose last write used an older shape. A change to a field the control plane's own code reads never reaches a plan: it is rejected, and the rejection names the code that reads the field.
 
 ## Considered Options
 
 - **Go structs compiled into the binary.** Rejected: a new kind needs a new binary, extension kinds become a second-class mechanism, and a schema change cannot be planned.
 - **An external schema language (Protobuf, CUE) compiled in at build time.** Rejected for the same reason: the schema still lives outside the store.
 - **A kind that describes kinds and is checked by its own previous revision.** Rejected: one changeset could change the rules used to check it.
-- **Listing the server's own readers in the plan without refusing the change.** Rejected: a plan that names `image` as read by node assignment and refuses nothing still restarts every workload ([spike-tracer-bullet.md](../research/spike-tracer-bullet.md)).
+- **Listing the server's own readers in the plan without refusing the change.** Rejected: a plan that names `image` as read by the code that tells nodes what to run, and refuses nothing, still restarts every workload ([spike-tracer-bullet.md](../research/spike-tracer-bullet.md)).
 
 ## Consequences
 

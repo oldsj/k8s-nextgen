@@ -1,0 +1,54 @@
+run=r1-10 size=homelab LOC=disk RAFT_SYNC=full SQLITE_FULLFSYNC=1 args=--steps 10:180 --deadline 5m --sendfirst --applyfirst
+start 2026-12-08 07:55:29 load averages: 2.71 2.54 2.91
+end   2026-12-08 07:58:40 load averages: 3.03 3.25 3.17
+max WAL sampled: 0 MB; files at end:  20M
+2026/12/08 07:55:29.930899 storespike member id=1 GOMAXPROCS=4 driver=modernc.org/sqlite sync=NORMAL scenario=steps
+2026/12/08 07:55:29.932379 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 07:55:29.948680 warmed cache in 16.07875ms
+07:55:29 files_kb=17848 wal=0 2.71 2.54 2.91
+07:55:50 files_kb=19616 wal=519152 2.53 2.51 2.89
+07:56:20 files_kb=20000 wal=572712 2.32 2.46 2.86
+07:56:50 files_kb=20384 wal=580952 6.99 3.70 3.31
+07:57:20 files_kb=21600 wal=638632 5.12 3.56 3.26
+07:57:50 files_kb=22624 wal=638632 3.98 3.42 3.23
+07:58:20 files_kb=22624 wal=638632 3.33 3.32 3.19
+phase r10    offered 1799 applied 1799 (10.0/s over 180 s) p50 101.2 p99 114.0 p99.9 128.4 max 166.0 ms
+raft log sync per Ready: {'max_ms': 16.647, 'n': 1803, 'p50_ms': 4.5193190140905175, 'p90_ms': 5.5090246603525515, 'p999_ms': 11.69179638397806, 'p99_ms': 6.454700423474877}
+bg checkpoints full/partial 186 0 max ms 24
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-cheap/w/res/r1-10-trace.csv: 1749 decisions after skipping 5s
+applied latency  p50   100.2  p99   112.1  p99.9   122.5  max   166.0 ms
+raft-commit lat. p50    98.6  p99   109.9  p99.9   122.3  max   162.0 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 112 ms)  share
+gen        93.19   104.9   157.3  95.74 |    108.9 ms   91.8%
+enc         0.04     0.1     0.4   0.05 |      0.0 ms    0.0%
+toraft      0.07     0.2     1.3   0.07 |      0.0 ms    0.0%
+fsync       4.65     6.5    16.7   4.84 |      6.5 ms    5.5%
+repl        0.05     0.2     0.5   0.05 |      0.0 ms    0.0%
+topush      0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+applyq      0.02     0.5     1.5   0.05 |      0.2 ms    0.2%
+exec        0.53     1.0     5.8   0.53 |      0.7 ms    0.6%
+commit      0.46     5.6    13.8   0.87 |      2.3 ms    2.0%
+ckpt        0.02     0.0     0.1   0.02 |      0.0 ms    0.0%
+post        0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=1749 p50 1 p90 1 p99 1 max 1
+entries per SQLite apply tx      : n=1749 p50 1 p90 1 p99 1 max 1
+per apply tx: exec p50 0.5 p99 1.0 max 5.8; COMMIT p50 0.46 p99 5.6 max 13.8; JSON decode p99 0.43 max 1.85 ms
+raft fsync per Ready: p50 4.65 p99 6.5 max 16.7 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 840 episodes, 1749 slow decisions (100.00%) over 175 s
+  episode length ms: p50 99  p90 199  max 69899;  decisions per episode p50 1 max 699
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+      69899    699     166   gen=157  (fsync 5, repl 0, applyq 0, exec 0, commit 4, ckpt 0)  at 5.0
+       1800     18     106   gen=94  (fsync 5, repl 0, applyq 0, exec 1, commit 6, ckpt 0)  at 75.4
+        800      8     105   gen=94  (fsync 4, repl 0, applyq 0, exec 1, commit 5, ckpt 0)  at 77.9
+        600      6     103   gen=96  (fsync 6, repl 0, applyq 0, exec 1, commit 1, ckpt 0)  at 77.3
+        500      5     104   gen=94  (fsync 4, repl 0, applyq 0, exec 1, commit 5, ckpt 0)  at 79.0
+        500      5     105   gen=95  (fsync 4, repl 0, applyq 0, exec 0, commit 5, ckpt 0)  at 74.9
+        399      4     103   gen=93  (fsync 5, repl 0, applyq 0, exec 1, commit 5, ckpt 0)  at 102.8
+        300      3     104   gen=94  (fsync 4, repl 0, applyq 0, exec 1, commit 5, ckpt 0)  at 79.9
+        299      3     101   gen=95  (fsync 5, repl 0, applyq 0, exec 1, commit 1, ckpt 0)  at 80.4
+        299      3     105   gen=94  (fsync 6, repl 0, applyq 0, exec 1, commit 5, ckpt 0)  at 86.0
+  share of slow decisions in the largest 1/5/20 episodes: 40% / 42% / 45%

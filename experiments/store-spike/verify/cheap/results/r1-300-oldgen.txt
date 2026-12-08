@@ -1,0 +1,54 @@
+run=r1-300 size=homelab LOC=disk RAFT_SYNC=full SQLITE_FULLFSYNC=1 args=--steps 300:180 --deadline 5m --sendfirst --applyfirst
+start 2026-12-08 07:58:40 load averages: 3.03 3.25 3.17
+end   2026-12-08 08:01:51 load averages: 2.36 2.88 3.03
+max WAL sampled: 16 MB; files at end:  97M
+2026/12/08 07:58:40.999076 storespike member id=1 GOMAXPROCS=4 driver=modernc.org/sqlite sync=NORMAL scenario=steps
+2026/12/08 07:58:41.000640 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 07:58:41.016916 warmed cache in 16.077167ms
+07:58:41 files_kb=17848 wal=0 3.03 3.25 3.17
+07:59:01 files_kb=46592 wal=16962072 2.81 3.18 3.15
+07:59:31 files_kb=64000 wal=16962072 3.32 3.27 3.18
+08:00:01 files_kb=82432 wal=16982672 2.81 3.15 3.14
+08:00:31 files_kb=100864 wal=16982672 2.78 3.10 3.12
+08:01:01 files_kb=119296 wal=17633632 2.42 2.98 3.08
+08:01:31 files_kb=137728 wal=17633632 2.50 2.94 3.06
+phase r300   offered 53999 applied 53999 (300.0/s over 180 s) p50 11.9 p99 50.6 p99.9 65.5 max 77.9 ms
+raft log sync per Ready: {'max_ms': 38.884, 'n': 42086, 'p50_ms': 4.013025951482295, 'p90_ms': 4.7959374923049705, 'p999_ms': 11.237789680870875, 'p99_ms': 8.02560867493275}
+bg checkpoints full/partial 177 9 max ms 90
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-cheap/w/res/r1-300-trace.csv: 52499 decisions after skipping 5s
+applied latency  p50    11.9  p99    49.6  p99.9    65.2  max    77.9 ms
+raft-commit lat. p50    11.1  p99    18.3  p99.9    32.2  max    50.2 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 50 ms)  share
+gen         4.51     5.9    36.5   4.56 |      4.8 ms    8.5%
+enc         0.02     0.1     2.7   0.02 |      0.0 ms    0.0%
+toraft      2.57     6.8    38.6   2.42 |      3.2 ms    5.6%
+fsync       4.06     8.3    39.0   4.28 |      5.4 ms    9.5%
+repl        0.03     0.1    18.6   0.03 |      0.0 ms    0.1%
+topush      0.00     0.0     0.3   0.00 |      0.0 ms    0.0%
+applyq      0.02    23.0    55.0   0.62 |     25.3 ms   44.3%
+exec        0.31     1.9    10.7   0.40 |      1.5 ms    2.6%
+commit      0.42    10.5    58.7   0.88 |     16.7 ms   29.3%
+ckpt        0.01     0.0     0.8   0.01 |      0.0 ms    0.0%
+post        0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=40919 p50 1 p90 2 p99 3 max 12
+entries per SQLite apply tx      : n=40007 p50 1 p90 2 p99 3 max 17
+per apply tx: exec p50 0.3 p99 1.2 max 10.7; COMMIT p50 0.40 p99 2.2 max 58.7; JSON decode p99 0.42 max 6.54 ms
+raft fsync per Ready: p50 4.05 p99 8.2 max 39.0 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 119 episodes, 508 slow decisions (0.97%) over 175 s
+  episode length ms: p50 63  p90 74  max 135;  decisions per episode p50 4 max 15
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+        135     15      76   commit=47  (fsync 4, repl 0, applyq 16, exec 1, commit 47, ckpt 0)  at 109.3
+         85     11      78   applyq=53  (fsync 4, repl 0, applyq 53, exec 3, commit 12, ckpt 0)  at 129.3
+         79      9      76   applyq=55  (fsync 4, repl 0, applyq 55, exec 2, commit 7, ckpt 0)  at 89.3
+         78      7      67   commit=31  (fsync 6, repl 0, applyq 1, exec 0, commit 31, ckpt 0)  at 110.6
+         78      9      71   applyq=50  (fsync 4, repl 0, applyq 50, exec 2, commit 8, ckpt 0)  at 155.2
+         77      9      74   applyq=52  (fsync 5, repl 0, applyq 52, exec 2, commit 8, ckpt 0)  at 95.2
+         76      8      69   applyq=48  (fsync 4, repl 0, applyq 48, exec 2, commit 9, ckpt 0)  at 82.3
+         75      8      69   applyq=46  (fsync 5, repl 0, applyq 46, exec 2, commit 9, ckpt 0)  at 162.2
+         75      8      71   applyq=46  (fsync 4, repl 0, applyq 46, exec 2, commit 12, ckpt 0)  at 101.2
+         74      8      71   applyq=46  (fsync 4, repl 0, applyq 46, exec 5, commit 9, ckpt 0)  at 92.9
+  share of slow decisions in the largest 1/5/20 episodes: 3% / 10% / 32%

@@ -1,0 +1,2 @@
+run=r2-out size=homelab LOC=disk RAFT_SYNC=full SQLITE_FULLFSYNC=1 args=--steps 2000:180 --sendfirst --applyfirst --deadline 5m --ckpt bgonly
+start 2026-12-08 08:15:00 load averages: 3.54 3.10 2.98

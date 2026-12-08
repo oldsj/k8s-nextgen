@@ -1,6 +1,5 @@
-diff --color -uN storespike/apply.go storespike/apply.go
---- storespike/apply.go	2026-12-08 09:09:27
-+++ storespike/apply.go	2026-12-08 09:32:23
+--- storespike/apply.go	2026-12-08 15:32:22
++++ storespike/apply.go	2026-12-08 15:32:22
 @@ -67,6 +67,13 @@
  		log.Fatal(err)
  	}
@@ -25,9 +24,8 @@ diff --color -uN storespike/apply.go storespike/apply.go
  	}
  	tc := time.Now()
  	a.tExecd = tc.UnixNano()
-diff --color -uN storespike/member.go storespike/member.go
---- storespike/member.go	2026-12-08 09:36:27
-+++ storespike/member.go	2026-12-08 09:36:07
+--- storespike/member.go	2026-12-08 15:32:22
++++ storespike/member.go	2026-12-08 15:32:22
 @@ -138,7 +138,19 @@
  	// The database was just copied from a checkpointed seed: stale WAL files from an earlier run must go.
  	os.Remove(o.DB + "-wal")
@@ -194,9 +192,8 @@ diff --color -uN storespike/member.go storespike/member.go
  	g := newGen(m.env, m.o.ID, m.o.DKind)
  	switch m.o.Scenario {
  	case "steps":
-diff --color -uN storespike/raftio.go storespike/raftio.go
---- storespike/raftio.go	2026-12-08 09:09:27
-+++ storespike/raftio.go	2026-12-08 09:32:23
+--- storespike/raftio.go	2026-12-08 15:32:22
++++ storespike/raftio.go	2026-12-08 15:32:22
 @@ -29,6 +29,7 @@
  	segs  []segInfo // closed segments
  	cur   segInfo
@@ -213,9 +210,8 @@ diff --color -uN storespike/raftio.go storespike/raftio.go
  	var d time.Duration
  	if sync {
  		t := time.Now()
-diff --color -uN storespike/schema.go storespike/schema.go
---- storespike/schema.go	2026-12-08 09:09:27
-+++ storespike/schema.go	2026-12-08 09:32:23
+--- storespike/schema.go	2026-12-08 15:32:22
++++ storespike/schema.go	2026-12-08 15:32:22
 @@ -56,7 +56,11 @@
  	}
  	var out []string
@@ -244,9 +240,8 @@ diff --color -uN storespike/schema.go storespike/schema.go
  func scaleID(i int) string    { return fmt.Sprintf("s-%05d", i) }
  func tenantID(i int) string   { return fmt.Sprintf("t-%03d", i) }
  func zoneOf(node int) string  { return fmt.Sprintf("z%d", node%3) }
-diff --color -uN storespike/seed.go storespike/seed.go
---- storespike/seed.go	2026-12-08 09:36:27
-+++ storespike/seed.go	2026-12-08 09:32:23
+--- storespike/seed.go	2026-12-08 15:32:22
++++ storespike/seed.go	2026-12-08 15:32:22
 @@ -18,6 +18,9 @@
  	db.SetMaxOpenConns(1)
  	db.SetMaxIdleConns(1)
@@ -257,10 +252,9 @@ diff --color -uN storespike/seed.go storespike/seed.go
  	for _, p := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=" + sync, "PRAGMA journal_size_limit=67108864", "PRAGMA cache_size=-1048576", "PRAGMA busy_timeout=10000"} {
  		if _, err := db.Exec(p); err != nil {
  			log.Fatalf("%s: %v", p, err)
-diff --color -uN storespike/sizing.go storespike/sizing.go
 --- storespike/sizing.go	1969-12-31 19:00:00
-+++ storespike/sizing.go	2026-12-08 09:36:07
-@@ -0,0 +1,415 @@
++++ storespike/sizing.go	2026-12-08 15:32:22
+@@ -0,0 +1,451 @@
 +package main
 +
 +// Sizing study additions (store-sizing.md): bounded incremental checkpoints, WAL accounting,
@@ -356,7 +350,9 @@ diff --color -uN storespike/sizing.go storespike/sizing.go
 +	peakMx  atomic.Int64
 +	peakFile atomic.Int64
 +	bgH, appH, rstH *LockedHist
-+	rstN atomic.Int64
++	rstN, rstFrames atomic.Int64
++	dbf     *os.File
++	bgSyncH *LockedHist
 +	bgN, appN, bgFrames, bgPages, appFrames atomic.Int64
 +	pageHits map[uint32]int32 // distinct pages written per checkpoint, summed by page
 +	phMu    sync.Mutex
@@ -377,7 +373,7 @@ diff --color -uN storespike/sizing.go storespike/sizing.go
 +func frames(b int64) uint32 { return uint32((b + pageSize - 1) / pageSize) }
 +
 +func newTarget(name, path string, bg, app *sql.Conn, appSchema string) *ckTarget {
-+	t := &ckTarget{name: name, path: path, bg: bg, app: app, appSchema: appSchema, bgH: NewLockedHist(), appH: NewLockedHist(), rstH: NewLockedHist(), distH: NewLockedHist(), pageHits: map[uint32]int32{}}
++	t := &ckTarget{name: name, path: path, bg: bg, app: app, appSchema: appSchema, bgH: NewLockedHist(), appH: NewLockedHist(), rstH: NewLockedHist(), bgSyncH: NewLockedHist(), distH: NewLockedHist(), pageHits: map[uint32]int32{}}
 +	return t
 +}
 +
@@ -463,9 +459,25 @@ diff --color -uN storespike/sizing.go storespike/sizing.go
 +			log.Printf("bg checkpoint %s: %v", t.name, err)
 +			continue
 +		}
++		if bgSync != "none" { // SQLite syncs the database file only when a checkpoint copies the whole log;
++			// sync it here after each partial checkpoint, so the final copy before a restart has little left to flush
++			if t.dbf == nil {
++				t.dbf, _ = os.OpenFile(t.path, os.O_RDWR, 0)
++			}
++			if t.dbf != nil {
++				ts := time.Now()
++				if bgSync == "full" {
++					raftSyncWith(t.dbf, "full")
++				} else {
++					syscall.Fsync(int(t.dbf.Fd()))
++				}
++				t.bgSyncH.Add(float64(time.Since(ts).Microseconds()))
++			}
++		}
++		dur = time.Since(t0)
 +		t.bgH.Add(float64(dur.Microseconds()))
 +		t.bgN.Add(1)
-+		if uint32(ck) > bf {
++		if ck >= 0 && uint32(ck) > bf {
 +			t.bgFrames.Add(int64(uint32(ck) - bf))
 +		}
 +		t.bgPages.Add(int64(n))
@@ -498,11 +510,19 @@ diff --color -uN storespike/sizing.go storespike/sizing.go
 +		return false
 +	}
 +	t0 := time.Now()
-+	_, _, _, err := ckpt(t.app, t.appSchema)
++	var err error
++	if h == t.rstH && rstConn == "bg" { // the apply loop holds the lock and waits, the copy runs on the background connection
++		_, _, _, err = ckpt(t.bg, "main")
++	} else {
++		_, _, _, err = ckpt(t.app, t.appSchema)
++	}
 +	dur := time.Since(t0)
 +	t.mu.Unlock()
 +	if err != nil {
 +		log.Printf("apply-loop checkpoint %s: %v", t.name, err)
++	}
++	if h == t.rstH {
++		t.rstFrames.Add(int64(mx - bf))
 +	}
 +	h.Add(float64(dur.Microseconds()))
 +	n.Add(1)
@@ -518,7 +538,7 @@ diff --color -uN storespike/sizing.go storespike/sizing.go
 +		"bg_n": t.bgN.Load(), "bg_p50_ms": bh.Q(.5), "bg_p99_ms": bh.Q(.99), "bg_max_ms": bh.MaxMs(),
 +		"bg_frames": t.bgFrames.Load(), "bg_distinct_pages": t.bgPages.Load(),
 +		"bg_distinct_p50": dh.Q(.5) * 1000, "bg_distinct_max": dh.MaxMs() * 1000,
-+		"rst_n": t.rstN.Load(), "rst_p50_ms": rh.Q(.5), "rst_p99_ms": rh.Q(.99), "rst_max_ms": rh.MaxMs(),
++		"rst_n": t.rstN.Load(), "rst_p50_ms": rh.Q(.5), "rst_p99_ms": rh.Q(.99), "rst_max_ms": rh.MaxMs(), "rst_frames": t.rstFrames.Load(), "bg_sync": bgSync, "bg_sync_p50_ms": t.bgSyncH.Swap().Q(.5),
 +		"app_n": t.appN.Load(), "app_p50_ms": ah.Q(.5), "app_p99_ms": ah.Q(.99), "app_max_ms": ah.MaxMs(), "app_frames": t.appFrames.Load(),
 +	}
 +	if ckPages && db != nil && len(t.pageHits) > 0 {
@@ -606,6 +626,12 @@ diff --color -uN storespike/sizing.go storespike/sizing.go
 +		mustExec(db, "DETACH d")
 +	}
 +	mustExec(db, "PRAGMA wal_checkpoint(TRUNCATE)")
++	if idxSet != "three" { // dropped index pages would otherwise be reused all over the file by history appends
++		t := time.Now()
++		mustExec(db, "VACUUM")
++		mustExec(db, "PRAGMA wal_checkpoint(TRUNCATE)")
++		log.Printf("vacuumed in %v", time.Since(t))
++	}
 +	log.Printf("prepared %s: indexes=%v split=%v", path, instanceIndexes(), splitDB)
 +}
 +
@@ -676,3 +702,20 @@ diff --color -uN storespike/sizing.go storespike/sizing.go
 +}
 +
 +var appCkBytes = int64(envInt("APP_CK_BYTES", 16<<20)) // ckpt=app: checkpoint after COMMIT once this much WAL is not backfilled (the cheap case: 4,096 frames of 4 KiB)
++
++var rstConn = envStr("CK_RESTART_CONN", "app")
++
++var bgSync = envStr("CK_BGSYNC", "none") // none | fsync | full: sync the database file after each background checkpoint
+--- storespike/sync_darwin.go	2026-12-08 15:32:22
++++ storespike/sync_darwin.go	2026-12-08 15:32:22
+@@ -22,3 +22,10 @@
+ 	}
+ 	return f.Sync()
+ }
++
++func raftSyncWith(f *os.File, mode string) error {
++	if mode == "full" {
++		return f.Sync()
++	}
++	return syscall.Fsync(int(f.Fd()))
++}

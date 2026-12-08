@@ -182,3 +182,248 @@ From `experiments/fencing-model/`, with `tools/tla2tools.jar` installed (see the
 - The `combined-*` variants run every fix together, the rule set section 9 proposes; `-small` and `-n0` are the reduced bounds that finished, and the `combined-*-small` variants without `-grant` are their sanity checks.
 - `tlc.sh` deletes `states/<name>` when a run ends; the log keeps the result.
 - TLC uses `-workers 2` (the laptop was shared with other model-checking tracks); the early runs used 4. Run times in section 4 are from whichever applied and are only a rough guide.
+
+## Independent verification
+
+A second agent checked this note on the laptop the same night, without changing the model. Everything it ran is in `experiments/.verify/fencing-model/` (logs in `out/`, quick runs in `out/q/`, summaries `out/summary.txt`, `out/quick.txt`, `out/sim.txt`); the reusable scripts and the verifier's copy of the spec are in `experiments/fencing-model/verify/`. `FencingX.tla` is `Fencing.tla` plus three things: a `MUT` constant that plants one bug at a time, a `NETK` constant that restricts the network to one link set, and reachability invariants (`R_*`) and action properties (`P_*`) that should fail. With `MUT = "none"` and `NETK = 99` it is the original model. All runs used TLC 2026.12.06 with `-workers 2` (long runs, at most two at a time; for a few minutes once, three) or `-workers 1` (quick runs).
+
+**Verdict in one paragraph.** The key results hold. Every counterexample in section 6 reproduces, the rejected design fails exactly as section 5 says, and every fix holds where the note says it holds; four runs the note left unfinished (`restore-fix`, `rejoin-fix`, `combined-wit-grant-small`, and `wit` at its starting bounds) finish and hold. But several claims are overstated (V8), two of section 9's fixes conflict (G3 and G4), and the harness has three defects that weaken what the passing runs show: `NETPAT` does nothing, invariant A cannot fail at one write, and three epochs cannot reach the G1/G8 case. With a witness and partitions, every fix together holds: partitions turn out to add no reachable states the invariants can see, so the all-links-up runs the note did finish already cover them (V6).
+
+### V1. Rerun
+
+The track was copied to `experiments/.verify/fencing-model/` and rerun there (`laneA2.sh`; `v.sh` runs one variant and deletes `states/<name>`). "Note" is section 4's figure.
+
+| Variant | Note | Rerun | Distinct (note / rerun) | Depth (note / rerun) | Same? |
+|---|---|---|---|---|---|
+| `nowit-noadopt` | Violated NoBadPromotion | Violated NoBadPromotion | 3,126,465 / 4,670,317 | 15 / 17 | same outcome |
+| `nowit` | Holds | Holds | 10,576,632 / 11,859,600 | 27 / 27 | same outcome |
+| `nowit-bug` | Violated NoBadPromotion | Violated NoBadPromotion | 669,653 / 597,710 | 14 / 13 | same outcome |
+| `twotie` | Violated OneWriterPerEpoch | Violated OneWriterPerEpoch | 3,977 / 4,433 | 15 / 14 | same outcome |
+| `twotie-race` | Violated OneWriterPerEpoch | Violated OneWriterPerEpoch | 16,463 / 26,986 | 14 / 13 | same outcome |
+| `twotie-B` | Violated NoBadPromotion | Violated NoBadPromotion | 315,653 / 15,696 | 12 / 11 | same outcome |
+| `wit` | Holds | Holds | 1,327,744 / 1,492,352 | 21 / 21 | same outcome |
+| `degraded-nowit-pending` | Violated SingleHistory | Violated NoBadPromotion | 97,297 / 383,732 | 13 / 11 | same outcome, other invariant first |
+| `degraded-nowit-fl` | Violated NoStaleAck | Violated NoStaleAck | 338,492 / 332,267 | 13 / 13 | same outcome |
+| `degraded-nowit-flfix` | Holds | Holds | 1,484,256 / 1,452,384 | 23 / 22 | same outcome |
+| `degraded-wit-fl` | Violated NoStaleAck | Violated NoStaleAck | 1,496,518 / 1,496,515 | 15 / 15 | same outcome |
+| `degraded-wit` | Holds | Holds | 1,899,648 / 1,899,648 | 21 / 21 | yes, exactly |
+| `degraded-nowit` | Holds | Holds | 1,000,584 / 1,000,584 | 22 / 22 | yes, exactly |
+| `restart-resume` | Holds | Holds | 950,856 / 950,856 | 21 / 21 | yes, exactly |
+| `restart-resume-wit` | Holds | Holds | 5,970,112 / 5,970,112 | 21 / 21 | yes, exactly |
+| `restart-resume-pending` | Violated NoBadPromotion | Violated NoBadPromotion | 405,690 / 391,372 | 11 / 11 | same outcome |
+| `restore-asis` | Violated NoBadPromotion | Violated NoBadPromotion | 533,130 / 533,448 | 12 / 12 | same outcome |
+| `restore-fix` | Holds | Holds | 11,605,920 / 11,605,920 | 25 / 25 | yes, exactly |
+| `witany` | Violated NoBadPromotion | Violated NoBadPromotion | 2,008,269 / 1,890,778 | 13 / 13 | same outcome |
+| `witany-fix` | Holds | Holds | 5,034,560 / 5,034,560 | 20 / 20 | yes, exactly |
+| `rejoin-noepoch` | Violated NoBadPromotion | Violated NoBadPromotion | 501,899 / 500,879 | 12 / 12 | same outcome |
+| `rejoin-naive` | Violated NoBadPromotion | Violated NoBadPromotion | 335,414 / 358,399 | 14 / 14 | same outcome |
+| `rejoin-fix` | Holds | Holds | 1,903,344 / 1,903,344 | 28 / 28 | yes, exactly |
+| `rejoin-naive-small` | Violated NoBadPromotion | Violated NoBadPromotion | 162,081 / 161,569 | 14 / 14 | same outcome |
+| `witany-small` | Violated NoBadPromotion | Violated NoBadPromotion | 1,236,086 / 1,161,141 | 13 / 13 | same outcome |
+| `combined-nowit` | Violated NoBadPromotion | Violated NoBadPromotion | 12,749,954 / 10,260,815 | 16 / 16 | same outcome |
+| `combined-wit` | Violated NoBadPromotion | Violated NoBadPromotion | 2,805,380 / 2,805,640 | 11 / 11 | same outcome |
+| `combined-nowit-grant-small` | Holds | Holds | 12,950,568 / 12,950,568 | 28 / 28 | yes, exactly |
+| `combined-nowit-small` | Violated NoBadPromotion | Violated NoBadPromotion | 3,527,174 / 3,526,586 | 16 / 16 | same outcome |
+| `combined-wit-small` | Violated NoBadPromotion | Violated NoBadPromotion | 1,420,920 / 1,399,067 | 11 / 11 | same outcome |
+| `combined-wit-grant-n0` | Holds | Holds | 618,588 / 618,588 | 24 / 24 | yes, exactly |
+| `combined-wit-grant-w2n0` | Holds | Holds | 5,353,731 / 5,353,731 | 27 / 27 | yes, exactly |
+| `combined-wit-n0` | Violated NoBadPromotion | Violated NoBadPromotion | 37,893 / 35,393 | 11 / 11 | same outcome |
+
+Outcomes all reproduce, and every passing row reproduces to the state from `restart-resume` on. Where a violation's state count differs, it is either because the row ran on the older model (V2.2) or because TLC with 2 workers stops at a point that depends on thread timing; violation counts are not reproducible at 2 workers, and the depth is the stable figure. `twotie-B`'s 315,653 in the note is 20 times the rerun's 15,696, which fits the older model.
+
+The rows the note left unfinished, rerun unreduced with a 20-minute box:
+
+| Variant | Bounds | Note | Rerun | Distinct | Depth | Time |
+|---|---|---|---|---|---|---|
+| `rejoin-fix` | 4/2/1/0 | not finished in 10 min | **Holds** | 22,850,592 | 31 | 15 min 37 s |
+| `restore-fix` | 3/2/3/1 | not finished in 10 min | **Holds** | 17,408,880 | 26 | 17 min 45 s |
+| `witany-fix` | 3/2/2/0 | not finished in 10 min | not finished in 20 min | 8,466,957 (partial) | 18 | 20 min |
+| `combined-wit-grant-small` | 3/1/1/1 | not finished in 10 min | **Holds** (3-hour box) | 39,589,632 | 25 | 51 min 15 s |
+| `wit` | 4/2/3/1 | not finished in 10 min | not rerun with partitions; covered by `g-wit-e4n0` (4/2/0/1): **holds**, 1,977,983 states (V6) | | | |
+| `combined-nowit-grant`, `combined-wit-grant` | 3/2/1/1 | not finished in 10 min | not rerun with partitions; covered by the all-links-up runs (V6) | | | |
+
+`witany-fix`, `wit`, `combined-nowit-grant` and `combined-wit-grant` would not finish in 20 minutes with partitions. They do not need to: V6 shows that partitions add no states the safety invariants can see.
+
+### V2. Problems in the harness
+
+1. **`NETPAT` does nothing.** `Fencing.tla` defines `LinkChoices` (line 60) but `Net` (line 287) still picks from `SUBSET Pairs`, so no run was ever restricted to the ten named partition patterns. `wit` gives the same 1,492,352 states with `NETPAT=TRUE` and `FALSE`. Every row in section 4 that lists "named patterns only" as a reduction checked every link set instead. That makes those results stronger than stated, not weaker, but the stated reductions are wrong, and the "named patterns" lever was never available to finish the witness runs. (V6 shows it would not have mattered: partitions add nothing to the safety runs.)
+2. **The early rows come from an older model.** `Fencing.tla` was last changed at 01:16; the logs for `nowit-noadopt`, `nowit`, `nowit-bug`, `twotie*`, `wit` and `degraded-nowit-fl*` are older (00:01 to 01:08), and their traces show votes without a configuration. Rerun on the current model, the outcomes are the same but every state count and several depths differ (table V1). Rows from 01:13 on reproduce to the state.
+3. **One write makes invariant A vacuous.** `Ack` records each write at most once (`w \notin Acked`), so with `MaxWrites = 1` there is at most one acknowledged write and `OneWriterPerEpoch`, `SingleHistory` and `NoStaleAck` cannot fail. TLC confirms it: `Cardinality(acks) <= 1` holds over the whole of `rejoin-fix` reduced (1,903,344 states) and `combined-wit-grant-n0` (618,588). Every result at 1 write (`rejoin-fix` reduced, `rejoin-naive-small`, `combined-nowit-grant-small`, `combined-wit-grant-small`, `combined-wit-grant-n0`, `combined-*-small`) checks only invariant B.
+4. **Three epochs cannot reach a promotion after a rejoin.** Degraded (epoch 2), rejoin (epoch 3) and a failover (epoch 4) need four. Every `combined-*` run uses `MaxEpoch = 3`, so the G1/G8 fix is never exercised in them (V6 adds 4-epoch runs): "the replica becomes holder at the newest epoch after the holder acknowledged a write alone" is unreachable in `combined-wit-grant-n0` (checked over all 618,588 states) and reachable in `rejoin-fix` (epoch 4).
+5. **"Every fix together" leaves out G3.** No `combined-*` variant sets `FORCELOSS`, so the accept-data-loss rule and its fix are never combined with the others, and the note never ran the fix with a witness (`degraded-wit-fl` is the unfixed failure only; the verifier's `f-degraded-wit-flfix` holds, V6).
+6. **The table's invariant for `degraded-nowit-pending` is wrong.** The note says A only and `SingleHistory`; `run.sh` checks A and B, and the rerun stops at `NoBadPromotion` first. Both fail, as section 6 says.
+
+### V3. Reachability: are the passing runs vacuous?
+
+Each check is a property that the scenario it names never happens; TLC should violate it. All were checked in the passing variants (`reach.sh`, `reach2.sh`; results in `out/quick.txt`, names `r-<variant>-<check>`).
+
+| Check (TLC should find it) | Variants where it was found (states to the first example) |
+|---|---|
+| The holder is cut off from the replica | `nowit`, `wit`, `degraded-nowit`, `degraded-wit`, `witany-fix`, `combined-nowit-grant-small` (2 steps each) |
+| The replica becomes holder; two copies have been active | `nowit`, `wit`, `degraded-nowit`, `degraded-wit` |
+| A failover after an acknowledged write | all of the above, `restore-fix`, `witany-fix`, `combined-wit-grant-w2n0`, `combined-nowit-grant-small` |
+| A degraded holder acknowledges a write alone | `degraded-*`, `restore-fix`, `witany-fix`, `rejoin-fix`, both `combined-*` |
+| Both copies acknowledge writes (at different epochs) | `nowit`, `wit`, `degraded-wit`, `witany-fix`, `restart-resume`, `combined-wit-grant-w2n0` |
+| A copy writes while a newer grant exists (`P_NoLateWrite`); a copy is active at an old epoch | `nowit`, `wit`, `degraded-*`, `witany-fix`, `combined-*` |
+| A copy crashes and restarts; a restarted copy becomes holder (`P_NoRestartToHolder`, `P_NoRestartThenHolder`) | `nowit`, `degraded-nowit`, `restart-resume`, `restart-resume-wit`, `combined-*` |
+| The store is restored; the restored control plane commits an advance (`P_NoCommitAfterRestore`) | `restore-fix`, `combined-nowit-grant-small` |
+| The witness or the holder commits an advance | `wit`, `degraded-wit`, `witany-fix`, `restart-resume-wit`, `combined-wit-grant-w2n0` |
+| A forced (accept data loss) promotion commits | `degraded-nowit-flfix` |
+| A rejoined replica is counted current | `rejoin-fix`, `combined-nowit-grant-small`, `combined-wit-grant-w2n0` |
+
+Two checks were **not** violated, and they expose real limits:
+
+- **At most one write is acknowledged** (`Cardinality(acks) <= 1`) **holds** over the whole of `rejoin-fix` reduced (1,903,344 states) and `combined-wit-grant-n0` (618,588). `Ack` acknowledges each write once, so at one write there is never a second acknowledgement to conflict with, and `OneWriterPerEpoch`, `SingleHistory` and `NoStaleAck` are vacuous. Every row at 1 write checks invariant B only.
+- **A promotion of the replica at the newest epoch after the holder acknowledged a write alone** holds over `combined-wit-grant-n0` and `restart-resume`, and did not finish within the box in `combined-nowit-grant-small` and `combined-wit-grant-w2n0`. It is found in `rejoin-fix` (760,897 states) because that run has 4 epochs: degraded (2), rejoin (3), failover (4). With 3 epochs, the case the rejoin fix exists for cannot happen, so the `combined-*` rows do not exercise G1/G8 at all.
+
+### V4. Mutation: do the invariants catch planted bugs?
+
+Each mutation is one `MUT` value in `FencingX.tla`, run against a base variant that holds unmutated (`mut.sh`, `mut3.sh`, `mut2.sh`). Base variants: `nw3` = `nowit` at 3/2/1/0; `dn` = `degraded-nowit`; `wit1`, `dw1` = `wit`, `degraded-wit` at 1 network change; `waf` = `witany-fix` reduced; `rj` = `rejoin-fix` reduced; `rf1` = `restore-fix` at 1 network change.
+
+| Mutation | Planted bug | Missed in | Caught in (first invariant, states to the error) | Invariants that catch it alone |
+|---|---|---|---|---|
+| `BUG` (the note's) | A copy accepts any older-epoch write | none | `nowit-bug`: `NoBadPromotion`, 597,710 | |
+| `oldwrite` | A copy accepts an older-epoch write if its log is longer | `nw3` (454,000), `dn` (1,000,584); also each invariant alone in `nw3` | `nw3` at 3 writes (`f-oldwrite-w3`): `NoBadPromotion`, 143,249 | |
+| `earlyack` | The holder acknowledges before the replica has the write | none | `nw3`: `NoBadPromotion`, 10,828; `dn`: 17,715 | |
+| `stalegrant` | A copy accepts a grant older than its epoch | none | `nw3`: `NoBadPromotion`, 774,304; `dn`: 226,516 | |
+| `novotefence` | A copy that votes for a new epoch keeps acting as holder | none | `nw3`: `OneWriterPerEpoch`, 113,486; `dn`: `AckedSurvives`, 39,286 | |
+| `nopersist` | A restart forgets the copy's epoch (and the witness's configuration) | none | `dw1c`: `AckedSurvives`, 802,205; `dn`: 94,218 | |
+| no one-pending (G6 removed) | The control plane proposes again while a proposal is pending | `waf` (no violation in 12.4 million states, 22 minutes) | `rj`: `NoBadPromotion`, 432,353 | `NoBadPromotion`, `AckedSurvives` (A alone not within 5 minutes) |
+| `noncurrent` | The control plane promotes a copy that is not current | `dn` (1,000,584) | `rj`: `NoBadPromotion`, 145,941 | at 2 writes: `SingleHistory`, `NoBadPromotion`, `AckedSurvives` |
+| `rejoinany` | A replica counts as current after a resync acknowledged at any epoch | none | `rj`: `NoBadPromotion`, 596,217 | at 2 writes: `NoBadPromotion` (the others not within 5 minutes) |
+| `holderonly` | After a restore, reconcile only the holder the restored store names | none | `rf1`: `NoBadPromotion`, 560,294 | |
+| `cpvoter` | With a witness, the control plane also counts its own vote | `wit1` (1,698,368), `dw1` (2,478,464) | `waf`: `NoBadPromotion`, 887,814 | `NoBadPromotion`, `AckedSurvives` |
+| `votetwice` | A voter accepts a second configuration at the same epoch | `nw3` (454,000), `wit1` (746,176) | `waf`: `NoBadPromotion`, 835,160 | |
+| `holderprop` | With a witness, the holder (not the witness) may propose degraded; no voter check | none | `f-holderprop-novc`: `NoBadPromotion`, 667,437 | |
+
+Invariant B (`NoBadPromotion`, `AckedSurvives`) catches almost everything first; invariant A on its own catches only `novotefence` and `noncurrent` within the box. That is expected, because a second writer usually shows up first as a promoted copy missing a write. It also means A adds little beyond B at these bounds.
+
+What the misses mean:
+
+- **`oldwrite` needs three writes.** A copy that accepts an older-epoch write is caught by the note's own `BUG` switch (which accepts any older write) at 2 writes, but a narrower bug, accepting an older write only when its log is longer, is missed at 2 writes in both bases and every invariant alone, and caught at 3 (`f-oldwrite-w3`: `NoBadPromotion`, 143,249 states; unmutated at 3 writes holds, 351,816). Two writes is too few to tell a rollback from a stale duplicate. This is a bound problem, not a weak invariant.
+- **`cpvoter` and `votetwice` are harmless when the control plane is the only proposer.** Counting the control plane as a fourth voter, or letting a voter vote twice at one epoch, never produces two holders when only one proposer exists and it keeps one proposal pending: there is nothing for a second majority to agree on. Both are caught as soon as other voters may propose (`waf`). So the invariants are not too weak; instead the `wit` and `degraded-wit` passes say nothing about whether the witness's voting rules are right, because with one proposer they barely matter.
+- **`noncurrent` is harmless without rejoin.** The control plane promotes only from a two-copy configuration, and after a degraded advance nothing restores two copies except rejoin, so "promote any copy" equals "promote a current copy" in `dn`. Caught in `rj`.
+- **The G6 mutation with a witness was not caught in 22 minutes** (`f-waf-pend`: no violation in 12.4 million states, depth 17). Without a witness, removing one-pending fails within seconds (`m-none-rj-pend`). Either the G4 voter check also covers G6 when other voters propose, or the bug is deeper than the box; not settled.
+
+No invariant was found to be too weak for a bug the bounds can reach: every miss is explained by the bounds or by the base variant.
+
+### V5. Faithfulness to ADR 0019
+
+Sentence by sentence, with what the model does with it.
+
+| ADR 0019 sentence | Model | Faithful? |
+|---|---|---|
+| "Each copy of a Portable volume holds an epoch." | `epoch[c]`, durable. | Yes. |
+| "The epoch advances whenever the authority to write moves: when an instance is replaced, when it moves to another node, and when a volume is allowed to run degraded on one copy." | Replace and degraded proposals (`CPKinds`). A move is a replace. | Yes. |
+| "A copy rejects any write carrying an older epoch." | `RecvRepl` rejects `m.e < epoch[r]`. In the "as written" run a copy's epoch changes only by a vote or a grant, never by a write it accepts. | **A reading, not the text.** The ADR does not say how a copy's epoch changes. See G7 below. |
+| "A cut-off copy keeps running under every cut-off behavior" | Copies never stop on their own. | Yes. |
+| "An epoch advance needs acceptance from a majority of the volume's voters, and the control plane only proposes it." | `Vote`/`Commit`. In `wit`, the control plane is the **only** proposer. | Partly. "Only proposes" can be read as "proposes but does not decide" as well as "is the only proposer". The ADR's own Consequences sentence ("A volume without a witness that loses its replica while the control plane is unreachable stops writing") implies that *with* a witness it does not stop, so the ADR expects the holder and witness to advance without the control plane. The `wit` variant is the narrower reading; `witany` is closer to the ADR's intent and to DRBD. |
+| "With two copies and no witness, the voters are the two copies and the control plane. With a diskless witness, the voters are the two copies and the witness, and the control plane is not a voter." | `Voters`. | Yes. |
+| "only one side of a partition can hold a majority" | Majorities of one three-member set. | Yes. |
+| "The control plane promotes only a copy known to be current." | `cur` in the store; `REJOIN` variants decide how a copy becomes current. | The `rejoin-noepoch` and `rejoin-naive` failures model a control plane that marks a copy current before it is; that contradicts "known to be current" rather than following from it. They show the ADR leaves the mechanism open, not that the ADR fails. |
+| "or for an explicit decision to accept the data loss, recorded with its actor" | `FORCELOSS`: a forced promotion that still needs a majority. | Yes; and DRBD's `--force` (W-b2) is worse, since it skips the vote. |
+| Consequences: "After a restore, volumes whose holders cannot be reached stay unavailable until those holders are reconciled or fenced." | `RESTORE=asis`: the restored control plane proposes and votes at once, reading nothing. | **Stricter than the ADR.** The sentence implies that the control plane reconciles holders it can reach. The model's "as is" reads nothing. The fair test is the ADR's literal sentence, reconcile from the holder the restored store names (`MUT = "holderonly"`): it fails too (below). |
+| Restart of a copy | Not in the ADR. `RESTART=resume` versus `grant`. | Fair: the ADR is silent. |
+| Concurrent proposals | Not in the ADR. | Fair: the ADR is silent. |
+
+**Each gap in section 6.**
+
+| Gap | Counterexample a real consequence? | Fix sufficient, and stated correctly in section 9? |
+|---|---|---|
+| G7 | Yes under the model's reading (a copy's epoch moves only by a vote). Reproduced (`nowit-noadopt`, 4,670,317 states, depth 17). But the research note's step 2 ("persists the highest epoch it has accepted") already gives the fix, and the ADR's "rejects any write carrying an older epoch" is open to it, so "as written fails" is a reading of the ADR, not the ADR. | Sufficient: `nowit` holds (11,859,600 states). `stalegrant` (accept a grant older than the copy's epoch) is caught, so the section 9 sentence's "highest epoch it has seen, whether from a vote, a grant or a replicated write" is the right scope. Correctly stated. |
+| G6 | Yes; reproduced (`degraded-nowit-pending`, `NoBadPromotion` first, 383,732 states). The note lists `SingleHistory`; the rerun with A and B stops at B first, and both fail. | Sufficient without a witness (`degraded-nowit` holds). Correctly stated. DRBD has no analogue (one outstanding `fence-peer` call per resource). |
+| G3 | Yes; reproduced, with and without a witness, and DRBD shows the same thing (W-b2). | The first form (the degraded holder accepts the new epoch) holds without a witness (`degraded-nowit-flfix`) and, newly checked here, with one (`f-degraded-wit-flfix`: holds, 2,912,384 states, 3/2/2/0). **But it conflicts with G4's voter check**: a degraded holder, and a control plane or witness that voted for the degraded configuration, refuse any configuration whose holder is not in {holder}, so a forced promotion of the other copy never gets a majority. With the voter check, a forced promotion after a degraded acknowledgement is unreachable (`f-vc-forceloss2`, no witness, 1,101,624 states; `f-vcwit-forceloss`, witness, no example in 4,455,532 states, to depth 18, before the 15-minute box ran out); without it, reachable (`f-novc-forceloss2`, `f-novcwit-forceloss`). Section 9 must exempt a recorded data-loss decision from the voter check, or say that data loss can be accepted only by the powered-off path. Not checked in any `combined-*` run. |
+| G5 | Yes, and stronger than the note shows. The note's "as is" reconciles nothing, which is stricter than the ADR (whose sentence implies reconciling reachable holders). The fair test is the ADR's literal sentence: reconcile from the holder the restored store names. That also fails (`holderonly`, `NoBadPromotion`, 560,294 states): the restored store names the old holder, which is reachable and at epoch 1, while the copy promoted after the backup is not read. | Sufficient: the fix holds unreduced (`restore-fix-full`, 3/2/3/1, 17,408,880 states, 1,065 s; the note said it did not finish in 10 minutes). Correctly stated: "both copies" is necessary, as `holderonly` shows. |
+| G2 | Yes; reproduced (`restart-resume-pending`, `combined-nowit`, `combined-wit`). | Sufficient. The note's passing rows are at 1 write (invariant B only, V2.3), but every fix together also holds at 2 writes, with and without a witness (`combined-wit-grant-w2n0`, `g-cnwg-w2n0`; V6). `nopersist` (a restart forgets the epoch) is caught. Correctly stated. |
+| G4 | Yes: letting the holder and witness propose with no voter check fails (`witany`). Newly: restricting proposals to the holder, as DRBD does, also fails without the voter check (`f-holderprop-novc`, 667,437 states): after a holder's degraded advance at epoch 2, a control-plane proposal for b at epoch 2 that b accepted lets b propose degraded on itself at epoch 3, and a votes for it. A narrower rule needs no voter check at all. If only the **active** holder may propose running degraded on itself, and the witness only votes (DRBD's shape), the model holds with a witness (`f-activeprop-novc`, 3/2/1/0, 2,949,632 states) and with every other fix (`g-cap-e3w2`, 3/2/0/1, 3,509,280 states; at 4 epochs it did not finish in 40 minutes). It also needs no configuration on the witness (G9). It was not checked together with G3. | The voter check is necessary and, at the reduced bounds, sufficient. Section 6's second rule, "only the control plane promotes; the holder or the witness may only propose degraded on the current holder", is already what `witany` does, but section 9 drops it from the ADR text; it should stay. The voter check conflicts with G3 (above). `witany-fix` at 2 network changes did not finish in 20 minutes (8,466,957 states, depth 18), but by V6 the 1-change run that holds already covers it. |
+| G1, G8 | The failures model a control plane that counts a copy as current when it is not, which contradicts "known to be current" rather than following from it. The ADR is underspecified, not wrong. `rejoinany` (count a copy current after a resync acknowledged at any epoch) is caught. | Sufficient: holds unreduced (`rejoin-fix-full`, 4/2/1/0, 22,850,592 states, 937 s; the note said unfinished). The reduced row (1 write) checks B only. "Make the rejoin an epoch advance as well" is not forced by any counterexample (the note says so); it is a reasonable choice, and DRBD does the equivalent with a new current UUID. |
+| G9 | Not a counterexample; it follows from G4's voter check, which needs the configuration. | Correct, conditional on G4. |
+
+### V6. Every fix together, with a witness and partitions
+
+**Result: partitions add nothing to the safety runs, so the all-links-up runs already cover them.** In this model a network change can only take reachable states away, never add them:
+
+- Every use of the link set is a guard that a link is *up* (`Reach` in `RecvRepl`, `Vote`, `RecvGrant`, the rejoin and reconcile steps, and Stay). No action needs a link to be down, and no action's effect depends on the links.
+- Messages stay in `msgs` forever and delivery is never forced, so "the link is down" and "the message has not been delivered yet" look the same to every other variable.
+
+So any run with partitions can be replayed with every link up: drop the `Net` steps, and every other step is still enabled with the same effect. The states reachable with partitions, ignoring `links` and `nNet`, are a subset of those reachable with every link up, and the five invariants do not mention links. TLC's counts confirm it exactly. `combined-wit-grant-small` (3/1/1/1, any link set), which the note could not finish, finishes here and holds with 39,589,632 states (51 minutes at 2 workers), and that is exactly 64 × 618,588: the states of `combined-wit-grant-n0`, once for each of the 64 link sets. Restricting the one network change to a single link set (`NETK`) gives exactly 2 × the all-links-up count, whatever the set: 1,237,176 at 1 write for both "only P–R cut" and "P+W | R+CP", and 10,707,462 at 2 writes for both.
+
+What this means:
+
+- `combined-wit-grant-w2n0` (holds, 3/2/0/1) **is** the check of every fix together with a witness and any partitions at 3 epochs, 2 writes and 1 crash. The unreduced `combined-wit-grant` (3/2/1/1) would have 64 × 5,353,731 = 342.6 million states and holds for the same reason. Section 8's "checked only piece by piece" and section 9's "with partitions each piece holds on its own" understate what was shown.
+- `NETPAT`, `MaxNetChanges` and the per-pattern split are dead weight for safety. They matter only for the liveness table (section 7). The bound effort is better spent on epochs, writes and crashes.
+- The other side of the coin is that the model cannot express a failure that *needs* a partition, such as a timeout or lease that fires because a link is down. Section 8 already says the model has no clocks. Partitions matter in the model only through liveness.
+
+With that, the effort went into larger all-links-up bounds instead:
+
+| Run | Rule set | Bounds | Result | Distinct | Depth | Time |
+|---|---|---|---|---|---|---|
+| `combined-wit-grant-small` | Witness, every fix but G3 and restore (the note's rule set) | 3/1/any link set/1 | **Holds** | 39,589,632 | 25 | 51 min |
+| `combined-wit-grant-w2n0` (rerun) | as above | 3/2/0/1, which covers 3/2/any/1 | **Holds** | 5,353,731 | 27 | 5 min |
+| `g-cwg-e4w1` | as above | 4/1/0/1 | **Holds** (the rejoin-then-failover path is reachable: `r-cwg-e4w1-live`) | 20,755,308 | 32 | 18 min |
+| `g-cwg-e4w2` | as above | 4/2/0/1 | not finished in 40 min | 54,702,474 (partial) | 22 | 40 min |
+| `g-cap-e3w2` | Witness, every fix, but only the active holder proposes degraded and there is no voter check (DRBD's shape) | 3/2/0/1 | **Holds** | 3,509,280 | 27 | 2.5 min |
+| `g-cap-e4w2` | as above | 4/2/0/1 | not finished in 40 min | 55,123,575 (partial) | 24 | 40 min |
+| `g-wit-e4n0` | Witness, control plane the only proposer (`wit`) | 4/2/0/1, which covers the note's 4/2/3/1 | **Holds** | 1,977,983 | 27 | 3 min (1 worker) |
+| `g-cnwg-w2n0` | No witness, every fix including restore | 3/2/0/1, which covers `combined-nowit-grant` at 3/2/1/1 | **Holds** | 15,597,585 | 30 | 21 min (1 worker) |
+| `g-cnwg-e4w1` | as above | 4/1/0/1 | not finished in 30 min (rejoin-then-failover reachable: `r-cnwg-e4w1-live`) | 44,360,555 (partial) | 25 | 30 min |
+| `f-combined-nowit-fl` | No witness, every fix plus G3 (forced promotion with the holder's acceptance); A only, since B fails by design | 3/2/1/0 | **Holds** | 28,589,256 | 29 | 19 min |
+| `f-degraded-wit-flfix` | Witness, G3 fix, control plane the only proposer; A only | 3/2/2/0 | **Holds** | 2,912,384 | 21 | 8 min |
+
+**What is still unchecked.** Every fix together is never checked with G3 (accepting data loss) and the G4 voter check at once, because the two conflict (V5). Restore (G5) is never checked with a witness. The active-holder-only rule is not checked with G3. More than 1 crash, and 2 writes with 4 epochs, were not checked exhaustively. Three copies are not modelled.
+
+**Simulation (random traces, not exhaustive).** `sim-cwg-big` (witness, every fix but G3 and restore, bounds 5/3/4/2) ran 2,212,317 random traces, 606 million states checked, mean length 24, in 1 hour, with no violation. `sim-cnwg-big` (no witness, every fix including restore, bounds 5/3/4/2) ran 3,696,255 traces, 223 million states, in 40 minutes, with no violation. These are samples. They raise confidence at bounds beyond exhaustive reach and prove nothing.
+
+### V7. Agreement with the DRBD runs, row by row
+
+Model: section 7 (`live.sh`, control plane the only proposer, one step to the final partition). The verifier reran `live.sh` at one worker (`liveq.sh`, `out/liveq.txt`) and got section 7 exactly: no witness, writable everywhere but 10 and 11; witness, 6, 7, 10 and 11 stop; witness with other proposers, 7 and 10 stop; with Stay, 2 and 12 (and 6 without a witness) also stop. DRBD: `spike-drbd-fencing.md`, sections 3.1 to 3.7, which use a diskless tiebreaker, `fence-peer` and the control plane's grant.
+
+| # | Partition | Model, no witness | DRBD, no witness | Model, witness | DRBD, witness | Differ? |
+|---|---|---|---|---|---|---|
+| 1 | All connected | writable | writable | writable | writable | no |
+| 2 | P alone | R holds alone | R promoted after C's `fence-peer` grant (N-a) | R holds alone | R promoted by C (W-a) | outcome no. With a staggered cut (section 3.7, 4 of 12 witness runs) P and W advanced first and R was refused; the model reaches that only through row 9 and a proposal |
+| 3 | R alone | P holds after CP's vote | P writes after C's grant (N-c) | P holds after CP's proposal | P keeps writing with W, **no proposal from C** (W-c) | outcome no; **mechanism yes** (witness) |
+| 4 | CP alone or down | writable | writable | writable | writable | no |
+| 5 | W alone | n/a | n/a | writable | writable, no pause (W-h) | no |
+| 6 | P+W \| R+CP | R holds alone | R promoted (as row 2) | **stops** | **P keeps writing with W**; R refused (W-b) | **yes** |
+| 7 | P+CP \| R+W | P holds | P writes after C's grant | stops | stops: R and W keep quorum but nothing promotes R (W-g) | no |
+| 8 | P+R \| CP+W | writable | not run | writable | writable (W-h) | no |
+| 9 | Only P–R cut | P holds | P writes after C's grant (N-c) | P holds after CP's proposal | P keeps writing with W, **no proposal**; C's proposal of R refused (W-e) | outcome no; **mechanism yes** |
+| 10 | All apart | stops | not run | stops | all frozen (W-f) | no |
+| 11 | CP down and R dead | stops | stops until C or R returns (N-d) | **stops** | **P keeps writing with W** (W-c) | **yes** |
+| 12 | P dead | R holds | not run as a death (approximated by row 2's cut) | R holds | as row 2 | no |
+
+Every difference is in the witness column, and every one has the same cause: DRBD lets the holder and the witness continue on their own (quorum is the holder plus the tiebreaker, no proposer needed), and the model's `wit` rule set lets only the control plane advance an epoch. The model's `witany` rule set (holder or witness may propose degraded on the current holder, with the voter check) matches DRBD on rows 3, 6, 9 and 11, and it is the reading the ADR's Consequences sentence implies. DRBD also shows the control plane cannot veto that step (W-q). So **the ADR should follow DRBD: with a witness, the holder and the witness may advance to degraded without the control plane**, and section 9's G4 rules, which make that safe, belong in the ADR rather than as an option. The one thing to keep from the model is row 2's staggered cut: DRBD refusing R there is the safe outcome, which the model also gives.
+
+Outside the model: DRBD's dual-primary window during a promotion (D-a) has no counterpart, because the model's copies stop acting as holder the instant they vote. And DRBD's `--force` (W-b2) skips the vote entirely, which is worse than the model's `FORCELOSS` and is exactly G3.
+
+### V8. Claims that are overstated, unfaithful or wrong
+
+Confirmed:
+
+- **The two-tiebreaker design gives two writers, with or without a partition** (sections 5 and 9). Reproduced: `twotie` (`OneWriterPerEpoch`, 4,433 states), `twotie-race` with every link up (26,986 states), `twotie-B` (`NoBadPromotion`). "No partition" means no link is cut; the control plane still has to suspect the holder, which in an asynchronous system a slow link can cause. Fair.
+- **Accepting data loss leaves a degraded holder writing** (G3). Reproduced with and without a witness, and DRBD's `--force` does the same (W-b2).
+- **A restored control plane votes again** (G5). Reproduced, and the ADR's own sentence fails too (V5, `holderonly`).
+- **A rejoined replica is counted current before resync** (G1, G8), as a gap the ADR leaves open (V5).
+- **The partition table** (section 7) reproduces exactly.
+
+Overstated, unfaithful or wrong:
+
+1. **"`nowit` as written fails" and "the rule as written is not enough" (sections 4, 6, 9).** Overstated for G7. The failing run assumes a copy's epoch changes only by a vote, a reading the ADR does not force; the research note's own step 2 ("persists the highest epoch it has accepted") is the fix. Better: "ADR 0019 does not say how a copy's epoch moves; unless a copy adopts the highest epoch it sees from a vote, a grant or a write, B fails." The other gaps (G6, G3, G5, G2) are real failures of the text or of its silence.
+2. **"The witness as written buys nothing for availability and loses row 7" (sections 6, 7, 9).** True of the model's `wit` reading (the control plane is the only proposer) and not of the ADR, whose Consequences sentence implies the witness keeps a volume writable when the control plane is down, and not of DRBD, where the holder and witness go degraded on their own and the control plane cannot stop them (W-c, W-q). Better: "If only the control plane may propose, the witness adds nothing to availability; the ADR's own Consequences assume it may, and that needs the G4 rules."
+3. **Section 9's G3 and G4 sentences contradict each other.** With the G4 voter check, the degraded holder, and whichever voters accepted the degraded configuration, refuse a configuration whose holder they left behind, so a recorded data-loss decision can never gain a majority (`f-vc-forceloss2` holds over 1,101,624 states; `f-vcwit-forceloss` no example in 4,455,532 states, to depth 18, before the 15-minute box ran out; both found within seconds without the check). The data-loss sentence needs an exemption: "A voter's check of the holder does not apply to a proposal that carries a recorded decision to accept data loss; such a proposal commits only once the degraded holder has accepted it or its node is known to be powered off."
+4. **Section 4's "named patterns only" reductions** (`wit`, `degraded-wit*`, `restart-resume-wit`, `witany*`, `combined-wit*`) did not happen: `NETPAT` is never read by `Net` (V2.1). Those runs covered every link set. The results stand; the stated reductions are wrong.
+5. **Section 4's state counts and depths for the first 11 rows** are from an earlier model (V2.2). Outcomes reproduce; counts do not.
+6. **"Every fix together holds without a witness at 3/1/1/1" (sections 6, 9)** is narrower than it reads: at 1 write invariant A cannot fail (V2.3), at 3 epochs the rejoin fix is never exercised (V2.4), and G3 is not in it (V2.5). With 4 epochs, so that the rejoin fix is exercised, every fix with a witness holds at 1 write (`g-cwg-e4w1`, 4/1/0/1, 20,755,308 states), and TLC confirms that rejoin followed by failover after a degraded acknowledgement is reachable there (`r-cwg-e4w1-live`). Without a witness at the same bounds: no violation in 44.4 million states, to depth 25, but it did not finish in 30 minutes, although the rejoin-then-failover path is reachable there (`r-cnwg-e4w1-live`). Every fix without a witness plus the G3 fix holds for invariant A (`f-combined-nowit-fl`, 3/2/1/0, 28,589,256 states).
+7. **`restore-fix` and `rejoin-fix` "did not finish" at the starting bounds** (section 4, section 8). Both finish and hold in under 20 minutes at 2 workers (`restore-fix-full`, 17,408,880 states; `rejoin-fix-full`, 22,850,592). Section 8 can drop them from the unverified list.
+8. **G4's fix as written in section 9 omits half of section 6's rule** ("only the control plane promotes; the holder or witness may only propose degraded on the current holder"). Both halves are needed: proposals limited to the holder but with no voter check fail (`f-holderprop-novc`). A simpler alternative also holds: only the active holder proposes degraded, and the witness only votes (`f-activeprop-novc`, `g-cap-e3w2`). It matches DRBD, needs neither the voter check nor G9, and does not block the data-loss path the way the voter check does (V5).
+9. **`degraded-nowit-pending`'s invariant** is listed as A only and `SingleHistory`; `run.sh` checks A and B and the rerun stops on `NoBadPromotion`.
+10. **"With all six in place the model holds … with partitions each piece holds on its own" (section 9)** understates the result. The all-links-up runs already cover every partition (V6), so with a witness, every fix together (G3 aside) holds at 3/2/any/1, and at 4/1/any/1.
+
+Suggested ADR sentences, replacing or amending section 9's:
+
+- Fencing: "Each copy persists the highest epoch it has seen, from a vote, a grant or a replicated write, and rejects any write carrying an older one. A copy that sees a higher epoch stops acting as holder. A restarted copy keeps its persisted epoch and writes again only under a configuration it has been granted." (unchanged from section 9; confirmed)
+- One authority per volume, with a witness: "The holder or the witness may propose running degraded on the current holder; only the control plane proposes moving the holder. A voter refuses a configuration whose holder is not among the copies of the configuration it last accepted, unless the proposal carries a recorded decision to accept data loss."
+- Accepting data loss: "That decision takes effect only once the degraded holder has accepted the new epoch, or once its node is known to be powered off and its copy will be discarded, not resumed, when it returns."
+- Consequences, restore: section 9's sentence, kept: the control plane reads **both** copies; reading only the holder the restored store names is not enough.
+- Consequences, witness: "With a witness, the holder and the witness can run degraded without the control plane, so a volume that loses its replica while the control plane is unreachable keeps writing; a partition that leaves the holder with the control plane and the replica with the witness stops writing."

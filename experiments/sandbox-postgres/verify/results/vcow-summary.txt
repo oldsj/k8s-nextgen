@@ -1,0 +1,28 @@
+chunk=64KiB loop_direct_io=on /dev/loop0   1
+  first write to unprovisioned blocks (1G-1.5G), qd16 10s  31398 iops, clat mean 495 us, p99 2998 us
+  overwrite of provisioned blocks, qd16 15s (baseline) mean(last 5 s)=39846
+  overwrite right after snapshot 1, qd16 15s    1 s means: 16117 20546 24229 62260 44333 41419 34011 40309 35675 50475  (             41392 iops, clat mean 377 us, p99 2506 us)
+  overwrite, snapshot 1 long done, qd16 10s (recovered)   51853 iops, clat mean 301 us, p99 1679 us
+  overwrite baseline qd1 10s                    mean(last 5 s)=8325
+  overwrite right after snapshot 2, qd1 20s     1 s means: 3229 2718 3715 4593 5198 5735 5658 4679 5298 7200  (              5411 iops, clat mean 149 us, p99 823 us)
+chunk=64KiB loop_direct_io=off /dev/loop0   0
+  first write to unprovisioned blocks (1G-1.5G), qd16 10s  50159 iops, clat mean 307 us, p99 2211 us
+  overwrite of provisioned blocks, qd16 15s (baseline) mean(last 5 s)=80354
+  overwrite right after snapshot 1, qd16 15s    1 s means: 3692 4914 19405 44172 72311 60484 65463 51359 62869 61306  (             47157 iops, clat mean 328 us, p99 3915 us)
+  overwrite, snapshot 1 long done, qd16 10s (recovered)   56872 iops, clat mean 273 us, p99 2965 us
+  overwrite baseline qd1 10s                    mean(last 5 s)=7931
+  overwrite right after snapshot 2, qd1 20s     1 s means: 1532 2378 2715 2841 2753 4085 6972 5468 6077 6771  (              3863 iops, clat mean 190 us, p99 1974 us)
+chunk=512KiB loop_direct_io=on /dev/loop0   1
+  first write to unprovisioned blocks (1G-1.5G), qd16 10s  14259 iops, clat mean 1100 us, p99 13434 us
+  overwrite of provisioned blocks, qd16 15s (baseline) mean(last 5 s)=16730
+  overwrite right after snapshot 1, qd16 15s    1 s means: 10545 13894 19359 16561 12497 15504 11998 13047 19523 20260  (             16663 iops, clat mean 944 us, p99 10420 us)
+  overwrite, snapshot 1 long done, qd16 10s (recovered)   17632 iops, clat mean 895 us, p99 11468 us
+  overwrite baseline qd1 10s                    mean(last 5 s)=2212
+  overwrite right after snapshot 2, qd1 20s     1 s means: 231 352 391 857 1029 2276 1240 1678 2006 1589  (              1540 iops, clat mean 585 us, p99 9371 us)
+chunk=64KiB loop_direct_io=on /dev/loop0   1
+  first write to unprovisioned blocks (1G-1.5G), qd16 10s  13997 iops, clat mean 1110 us, p99 9502 us
+  overwrite of provisioned blocks, qd16 15s (baseline) mean(last 5 s)=16036
+  overwrite right after snapshot 1, qd16 15s    1 s means: 5400 6191 15680 16510 26514 15490 15979 15087 15221 26027  (             15517 iops, clat mean 1003 us, p99 9502 us)
+  overwrite, snapshot 1 long done, qd16 10s (recovered)   22582 iops, clat mean 698 us, p99 7110 us
+  overwrite baseline qd1 10s                    mean(last 5 s)=1474
+  overwrite right after snapshot 2, qd1 20s     1 s means: 464 387 321 258 418 517 745 391 340 531  (              558 iops, clat mean 1608 us, p99 30015 us)

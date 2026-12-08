@@ -1,0 +1,9 @@
+== plain
+exchange at 1796724368.633068778
+exchange at 1796724389.200237826
+exchange at 1796724409.727709894
+5505 packets transmitted, 2153 received, 60.8901% packet loss, time 75005ms
+reply gap 15.20 s ending at 1796724383.9
+reply gap 15.44 s ending at 1796724404.8
+reply gap 15.49 s ending at 1796724425.3
+== nudge

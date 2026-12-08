@@ -1,0 +1,35 @@
+s_md5_before=c13d8239e19231f2e9e996482834c5e1
+slot=standby1
+acked=51
+restore_rc=0
+restore_rc=0
+answers at new address 10.77.25.2
+answers at new address 10.77.26.2
+old address 10.77.24.2 does not answer (expected: its netns has no server)
+== fork at 10.77.25.2
+w: count=51 max=51 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=52
+CHECKPOINT
+walswitch=0/5C355A0
+sysid=7716871790749528218
+slots=standby1:0/14F84B0
+tags=10.77.25.2
+server_addr=10.77.25.2/32
+== fork at 10.77.26.2
+w: count=51 max=51 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=52
+CHECKPOINT
+walswitch=0/5C355A0
+sysid=7716871790749528218
+slots=standby1:0/14F84B0
+tags=10.77.26.2
+server_addr=10.77.26.2/32
+== f1: postmaster.pid 1 /var/lib/postgresql/data 1796724230 
+== f2: postmaster.pid 1 /var/lib/postgresql/data 1796724230 
+origin directory unchanged by both forks' writes

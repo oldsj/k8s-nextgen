@@ -1,0 +1,20 @@
+== 1. no guard
+  legit pings from i11 own address: 50 received
+  IPv4 spoofed pings (20) reaching n1's input: packets 20
+  seen at n2's i21: spoofed requests 50
+     50 P:1::11
+     50 P:1::12
+== 2. nftables guard (inet table, prerouting at raw priority, set of ifname . address)
+1
+  legit pings from i11 own address: 50 received
+  IPv4 spoofed pings (20) reaching n1's input: packets 0
+  seen at n2's i21: spoofed requests 0
+     50 P:1::11
+		counter packets 74 bytes 7264 drop
+== 3. tc eBPF guard (clsact ingress on vi11 and vi12, map ifindex -> addresses)
+2
+  legit pings from i11 own address: 50 received
+  IPv4 spoofed pings (20) reaching n1's input: packets 0
+  seen at n2's i21: spoofed requests 0
+     50 P:1::11
+"key":1,"values":[{"cpu":0,"value":40

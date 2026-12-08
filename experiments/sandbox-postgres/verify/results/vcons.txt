@@ -1,0 +1,58 @@
+s_md5_before=c13d8239e19231f2e9e996482834c5e1
+cycle 1 checkpoint_rc=0 ms=193
+acked=86 pgbench: aborted in command 6 (SQL) of script 0; perhaps the backend died while processing
+restore_rc=0
+-- after restore
+w: count=86 max=86 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=87
+CHECKPOINT
+walswitch=0/9AD9EF8
+-- after SIGKILL and cold start (crash recovery): 2 recovery lines
+w: count=87 max=87 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=88
+CHECKPOINT
+walswitch=0/A001860
+cycle 2 checkpoint_rc=0 ms=112
+acked=173 pgbench: aborted in command 10 (SQL) of script 0; perhaps the backend died while processing
+restore_rc=0
+-- after restore
+w: count=173 max=173 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=174
+CHECKPOINT
+walswitch=0/CCC4318
+-- after SIGKILL and cold start (crash recovery): 2 recovery lines
+w: count=174 max=174 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=175
+CHECKPOINT
+walswitch=0/D002E40
+cycle 3 checkpoint_rc=0 ms=128
+acked=260 pgbench: aborted in command 10 (SQL) of script 0; perhaps the backend died while processing
+restore_rc=0
+-- after restore
+w: count=260 max=260 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=261
+CHECKPOINT
+walswitch=0/FBA6400
+-- after SIGKILL and cold start (crash recovery): 2 recovery lines
+w: count=261 max=261 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=262
+CHECKPOINT
+walswitch=0/10002430

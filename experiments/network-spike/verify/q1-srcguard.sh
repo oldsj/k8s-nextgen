@@ -6,10 +6,10 @@
 SPOOF6=$P:1::12; SPOOF4=100.64.1.12
 on 2 "nft flush ruleset; ip netns exec i21 pkill tcpdump; true"
 attempt() { # sends 50 pings from i11 as i12 (v6) and 50 legit; counts what n2's i21 sees
-  on 2 "nohup ip netns exec i21 timeout 8 tcpdump -ni eth0 -w /tmp/sg.pcap icmp6 >/dev/null 2>&1 &"; sleep 1.5
+  on 2 "pkill -x tcpdump; rm -f /tmp/sg.pcap; nohup ip netns exec i21 timeout 8 tcpdump -ni eth0 -w /tmp/sg.pcap icmp6 >/dev/null 2>&1 &"; sleep 1.5
   on 1 "ip netns exec i11 ip -6 addr add $SPOOF6/128 dev eth0 nodad; ip netns exec i11 ip addr add $SPOOF4/32 dev eth0
         ip netns exec i11 ping -q -c 50 -i 0.01 -W1 -I $SPOOF6 $P:1::21 >/dev/null 2>&1
-        ip netns exec i11 ping -c 50 -i 0.01 -W1 $P:1::21 | grep -o '[0-9]* received'
+        ip netns exec i11 ping -c 50 -i 0.01 -W1 -I $P:1::11 $P:1::21 | grep -o '[0-9]* received' | sed 's/^/  legit pings from i11 own address: /'
         nft add table inet obs; nft add chain inet obs in '{ type filter hook input priority 0; }'
         nft add rule inet obs in ip saddr $SPOOF4 icmp type echo-request counter
         ip netns exec i11 ping -q -c 20 -i 0.01 -W1 -I $SPOOF4 100.64.0.1 >/dev/null 2>&1
@@ -19,7 +19,7 @@ attempt() { # sends 50 pings from i11 as i12 (v6) and 50 legit; counts what n2's
   sleep 6
   on 2 "echo \"  seen at n2's i21: spoofed requests \$(tcpdump -nr /tmp/sg.pcap 2>/dev/null | grep -c '$SPOOF6 > .*echo request')\""
 }
-cnt6() { on 2 "tcpdump -nr /tmp/sg.pcap 2>/dev/null | grep 'echo request' | awk '{print \$2}' | sort | uniq -c"; }
+cnt6() { on 2 "tcpdump -nr /tmp/sg.pcap 2>/dev/null | grep 'echo request' | awk '{print \$3}' | sort | uniq -c"; }
 echo "== 1. no guard"; attempt; cnt6
 echo "== 2. nftables guard (inet table, prerouting at raw priority, set of ifname . address)"
 on 1 "nft -f - <<EOF
@@ -49,7 +49,7 @@ rm -f /sys/fs/bpf/tc/globals/ident /sys/fs/bpf/tc/globals/counts
 for v in vi11 vi12; do tc qdisc replace dev \$v clsact; tc filter replace dev \$v ingress bpf da obj /tmp/srcguard.o sec tc; done
 for x in 1 2; do
   idx=\$(cat /sys/class/net/vi1\$x/ifindex)
-  bpftool map update pinned /sys/fs/bpf/tc/globals/ident key \$(le32 \$idx) value \$(hex16 $P:1::1\$x) \$(hex16 100.64.1.1\$x) any
+  bpftool map update pinned /sys/fs/bpf/tc/globals/ident key hex \$(le32 \$idx) value hex \$(hex16 $P:1::1\$x) \$(hex16 100.64.1.1\$x) any
 done
 bpftool map dump pinned /sys/fs/bpf/tc/globals/ident | grep -c key"
 attempt; cnt6

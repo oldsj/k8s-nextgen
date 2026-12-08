@@ -1,0 +1,6 @@
+responder late by 5 s; kick='readd'; exchange 5 s after start (last handshake at +0, rekey due at +120)
+exchange at +7 s
+exchanges=1 pfs=false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+2774 packets transmitted, 2463 received, 11.2112% packet loss, time 34997ms
+
+reply gap 5.04 s ending at +12.4 s; 

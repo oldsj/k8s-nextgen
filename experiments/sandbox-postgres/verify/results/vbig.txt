@@ -1,0 +1,8 @@
+insert alone takes 5231 ms
+offset=0.80x checkpoint_rc=0 client_acked=0 client='server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while process' rows_after_restore=0 amcheck_rc=0 rows_after_crash_restart=0
+offset=0.90x checkpoint_rc=0 client_acked=0 client='server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while process' rows_after_restore=0 amcheck_rc=0 rows_after_crash_restart=1500000
+offset=0.95x checkpoint_rc=0 client_acked=0 client='server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while process' rows_after_restore=0 amcheck_rc=0 rows_after_crash_restart=1500000
+offset=0.98x checkpoint_rc=0 client_acked=0 client='server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while process' rows_after_restore=0 amcheck_rc=0 rows_after_crash_restart=1500000
+offset=1.00x checkpoint_rc=0 client_acked=0 client='server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while process' rows_after_restore=0 amcheck_rc=0 rows_after_crash_restart=1500000
+offset=1.02x checkpoint_rc=0 client_acked=0 client='server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while process' rows_after_restore=0 amcheck_rc=0 rows_after_crash_restart=1500000
+offset=1.05x checkpoint_rc=0 client_acked=0 client='server closed the connection unexpectedly 	This probably means the server terminated abnormally 	before or while process' rows_after_restore=0 amcheck_rc=0 rows_after_crash_restart=1500000

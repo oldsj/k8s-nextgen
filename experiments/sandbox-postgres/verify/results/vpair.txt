@@ -1,0 +1,74 @@
+s_md5_before=c13d8239e19231f2e9e996482834c5e1
+acked at pause=50, at end of load=61
+== case same: restore onto copy /work/vpg/c2-same
+restore_rc=0
+-- live after restore
+w: count=51 max=51 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=52
+CHECKPOINT
+walswitch=0/5C2EDA0
+live_count_w=52
+-- after crash restart (acked before image=50, max after restore writes=52)
+2026-12-08 10:02:12.023 UTC [5] FATAL:  the database system is starting up
+2026-12-08 10:02:12.072 UTC [6] FATAL:  the database system is starting up
+2026-12-08 10:02:12.129 UTC [7] FATAL:  the database system is starting up
+2026-12-08 10:02:12.178 UTC [8] FATAL:  the database system is starting up
+w: count=52 max=52 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=53
+CHECKPOINT
+walswitch=0/6000FA8
+acked before image=138
+== case early: restore onto copy /work/vpg/c2-early
+restore_rc=0
+-- live after restore
+w: count=139 max=139 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=false
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=140
+CHECKPOINT
+walswitch=0/659F668
+live_count_w=140
+-- after crash restart (acked before image=138, max after restore writes=140)
+2026-12-08 10:02:36.269 UTC [5] FATAL:  the database system is starting up
+2026-12-08 10:02:36.323 UTC [6] FATAL:  the database system is starting up
+2026-12-08 10:02:36.377 UTC [7] FATAL:  the database system is starting up
+2026-12-08 10:02:36.430 UTC [8] FATAL:  the database system is starting up
+w: count=140 max=140 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=141
+CHECKPOINT
+walswitch=0/70025C0
+acked at image=189
+acked at copy=215
+== case late: restore onto copy /work/vpg/c2-late
+restore_rc=0
+-- live after restore
+w: count=190 max=190 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=191
+CHECKPOINT
+walswitch=0/6D7FBE8
+live_count_w=191
+-- after crash restart (acked before image=189, max after restore writes=191)
+2026-12-08 10:02:58.549 UTC [5] FATAL:  the database system is starting up
+2026-12-08 10:02:58.622 UTC [6] FATAL:  the database system is starting up
+2026-12-08 10:02:58.683 UTC [7] FATAL:  the database system is starting up
+2026-12-08 10:02:58.753 UTC [8] FATAL:  the database system is starting up
+w: count=191 max=191 missing_upto_acked=0 contiguous=true
+s_md5=c13d8239e19231f2e9e996482834c5e1
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed 
+newwrite=192
+CHECKPOINT
+walswitch=0/7001298

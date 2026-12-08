@@ -1,0 +1,9 @@
+old: runsc version release-20261130.0  new: runsc version release-20261207.0
+checkpoint (old build) rc=0
+restore with NEW build rc=128 restoring container: restoring container "g9": runsc version does not match across checkpoint restore, checkpoint: release-20261130.0 current: release-20261207.0 
+answers: psql: error: connection to server at "10.77.29.2", port 5432 failed: Connection refused
+checkpoint (new build) rc=0
+restore with OLD build rc=128 restoring container: restoring container "g9": runsc version does not match across checkpoint restore, checkpoint: release-20261207.0 current: release-20261130.0 
+answers: psql: error: connection to server at "10.77.29.2", port 5432 failed: Connection refused
+control: new build restores its own image rc=0
+answers: 0

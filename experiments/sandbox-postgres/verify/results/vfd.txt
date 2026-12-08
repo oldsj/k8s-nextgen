@@ -1,0 +1,1 @@
+open inodes total=112 in_f1_copy=33 in_origin=0

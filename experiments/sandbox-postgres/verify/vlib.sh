@@ -10,7 +10,7 @@ net() { [ -e /var/run/netns/$1 ] || /work/mknet.sh $1 $2; }             # net <n
 ip_of() { echo 10.77.$1.2; }
 newdb() { rm -rf $1; /work/initdb.sh $1; }                               # newdb <pgdata>
 bundle() { /work/bundle.sh $1 $2 $3 >/dev/null; }                        # bundle <dir> <pgdata> <netns>
-waitup() { local t=$(now); until psql -h $1 -Atc 'select 1' >/dev/null 2>&1; do sleep 0.01; [ $(ms $t $(now)) -gt ${2:-60000} ] && { echo "TIMEOUT waiting for $1"; return 1; }; done; }
+waitup() { local t=$(now); until psql -h $1 -Atc 'select 1' >/dev/null 2>&1; do sleep 0.01; [ $(ms $t $(now)) -gt ${2:-60000} ] && { echo "TIMEOUT waiting for $1"; return 1; }; done; return 0; }
 stopc() { $R kill $1 ${2:-INT} 2>/dev/null; for i in $(seq 200); do $R state $1 2>/dev/null | jq -e '.status=="stopped"' >/dev/null 2>&1 && break; sleep 0.1; done; $R delete -force $1 2>/dev/null; }
 restore() { $R delete -force $1 2>/dev/null; $R create -bundle $2 $1 > /work/logs/v-$1.restore 2>&1 && $R restore -detach --image-path=$3 -bundle $2 $1 >> /work/logs/v-$1.restore 2>&1; echo "restore_rc=$?"; }
 # copy a stopped or paused instance's data dir: the stand-in for a volume snapshot (reflink if XFS allows it)
@@ -34,4 +34,4 @@ setup() { newdb $2; net $3 $4; bundle /work/vb/$1 $2 $3; $R delete -force $1 2>/
 load() { local h=$1; local st=$(psql -h $h -Atc 'select coalesce(max(id),0) from w'); echo $st > /work/logs/acked.$h
   ( i=$st; while :; do i=$((i+1)); psql -h $h -qAtc "insert into w(id) values ($i)" >/dev/null 2>&1 && echo $i > /work/logs/acked.$h || break; done ) & WP=$!
   pgbench -h $h -n -c 2 -j 1 -T 600 postgres > /work/logs/pgb.$h 2>&1 & PP=$!; }
-unload() { wait $WP 2>/dev/null; kill $PP 2>/dev/null; wait $PP 2>/dev/null; }
+unload() { kill $WP 2>/dev/null; wait $WP 2>/dev/null; kill $PP 2>/dev/null; wait $PP 2>/dev/null; }

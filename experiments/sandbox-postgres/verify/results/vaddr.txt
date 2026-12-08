@@ -1,0 +1,8 @@
+s_md5_before=c13d8239e19231f2e9e996482834c5e1
+checkpoint rc=0
+v8 addr before create: ev8@if30         UP             10.77.28.2/24 fe80::e068:8cff:fe24:d4a4/64 
+restore_rc=0
+v8 addr after restore: ev8@if30         UP             
+connect 10.77.28.2: 10.77.28.2
+connect 10.77.27.2: psql: error: connection to server at "10.77.27.2", port 5432 failed: timeout expired
+arp/neigh in v8: 

@@ -1,0 +1,83 @@
+== full fork
+checkpoint_ms=550 suspend_ms=48 create_snap_ms=6 resume_ms=22 v0_frozen_ms=77 activate_mount_v1_ms=51 restore_both_ms=292 total_fork_ms=1450 image_mb=146
+acked_before_fork=3000506
+A wrote A-1796723886
+INSERT 0 1
+B wrote B-1796723886
+INSERT 0 1
+A sees: A-1796723886  B sees: B-1796723886
+  [10.77.1.2] number of failed transactions: 0 (0.000%)
+  [10.77.1.2] tps = 194.821701 (without initial connection time)
+  [10.77.2.2] number of failed transactions: 0 (0.000%)
+  [10.77.2.2] tps = 201.634094 (without initial connection time)
+  [10.77.1.2] maxid=3000507 rows_w=510
+  [10.77.1.2] invariant=t
+  [10.77.1.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.1.2] sysid=7716869267852293926 checkpoint=CHECKPOINT walswitch=0/13A57558
+  [10.77.2.2] maxid=3000507 rows_w=510
+  [10.77.2.2] invariant=t
+  [10.77.2.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.2.2] sysid=7716869267852293926 checkpoint=CHECKPOINT walswitch=0/13A50C88
+  [A] acked_ok=yes  [B] acked_ok=yes
+== disk-only branch
+suspend_call_ms=110 v0_frozen_ms=144 activate_mount_ms=219 cold_start_to_answer_ms=9302 snapshot_to_first_answer_ms=9666
+acked_at_snapshot=3000550 C_maxid=3000550
+2026-12-08 04:58:50.758 EST [4] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-12-08 04:58:50.859 EST [4] LOG:  redo starts at 0/13A57470
+2026-12-08 04:58:51.690 EST [4] LOG:  redo done at 0/144D3128 system usage: CPU: user: 0.28 s, system: 0.03 s, elapsed: 0.83 s
+2026-12-08 04:58:53.282 EST [1] LOG:  database system is ready to accept connections
+  [10.77.3.2] maxid=3000550 rows_w=553
+  [10.77.3.2] invariant=t
+  [10.77.3.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.3.2] sysid=7716869267852293926 checkpoint=CHECKPOINT walswitch=0/14807450
+C wrote 3000551
+INSERT 0 1
+######## vident run 3
+-- A (10.77.1.2 on /vols/v0)
+sysid=7716869267852293926
+timeline=1 redo_lsn=0/13A57470
+slots=0
+inv=true w_rows=594 w_max=3000591 w_md5=0bb60d26f434a14b0ce5eaa9a100d59e
+amcheck_rc=0
+write=4000591 ckpt=CHECKPOINT wal=0/14864708
+postmaster.pid: 1 /var/lib/postgresql/data 1796723639 
+pid inside sandbox: 776 backend start: 2026-12-08 04:53:59.876819-05
+-- B (10.77.2.2 on /vols/v1)
+sysid=7716869267852293926
+timeline=1 redo_lsn=0/13A50BA0
+slots=0
+inv=true w_rows=510 w_max=3000507 w_md5=054dc310f27bbc07730fad97837e79d0
+amcheck_rc=0
+write=4000507 ckpt=CHECKPOINT wal=0/14013030
+postmaster.pid: 1 /var/lib/postgresql/data 1796723639 
+pid inside sandbox: 688 backend start: 2026-12-08 04:53:59.876819-05
+-- C (10.77.3.2 on /vols/v2)
+sysid=7716869267852293926
+timeline=1 redo_lsn=0/14807368
+slots=0
+inv=true w_rows=554 w_max=3000551 w_md5=49f37053910ce9b6dc376341570041e9
+amcheck_rc=0
+write=4000551 ckpt=CHECKPOINT wal=0/15003138
+postmaster.pid: 1 /var/lib/postgresql/data 1796723924 
+pid inside sandbox: 107 backend start: 2026-12-08 04:58:45.306299-05
+-- open files of each sandbox's host processes, by volume
+-- mount sources seen by each runsc process (any pointing at another volume?)
+4960 gofer 
+4961 gofer 
+4965 boot 
+4969 boot 
+4975        1 /vols/v0       1 /vols/v1       1 /vols/v2 
+4976        1 /vols/v0       1 /vols/v1       1 /vols/v2 
+5202 gofer 
+5206 boot 
+5207        1 /vols/v0       1 /vols/v1       1 /vols/v2 
+######## vfd
+A sandbox pid 4969
+B sandbox pid 4965
+C sandbox pid 5206
+pid 4960 gofer --bundle /work/b/B fds:  cwd: /root root: /root
+pid 4961 gofer --bundle /work/b/A fds:  cwd: /root root: /root
+pid 4965 boot --bundle=/work/b/B fds:  cwd: / root: /
+pid 4969 boot --bundle=/work/b/A fds:  cwd: / root: /
+pid 5202 gofer --bundle /work/b/C fds:  cwd: /root root: /root
+pid 5206 boot --bundle=/work/b/C fds:  cwd: / root: /

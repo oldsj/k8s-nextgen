@@ -1,0 +1,6 @@
+run 1 client saw: server closed the connection unexpectedly
+  right after restore: rows=0 active: active insert into big select g, repe wait=-
+  8 s later: rows=1500000 active: 0
+run 2 client saw: server closed the connection unexpectedly
+  right after restore: rows=0 active: active insert into big select g, repe wait=-
+  8 s later: rows=1500000 active: 0

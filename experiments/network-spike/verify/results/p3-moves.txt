@@ -1,0 +1,54 @@
+release n2 at 1796724271.827765536
+claim n3 start 1796724272.007436275 ready 1796724272.062061750
+route n1 X->n3 applied 1796724272.279172167
+route n2 X->n3 applied 1796724272.297082499
+route n3 X->n3 applied 1796724272.386550572
+release n3 at 1796724276.599489055
+claim n2 start 1796724276.820796814 ready 1796724276.909042411
+route n1 X->n2 applied 1796724277.087194000
+route n3 X->n2 applied 1796724277.116426590
+route n2 X->n2 applied 1796724277.149951061
+release n2 at 1796724281.329758013
+claim n3 start 1796724281.497697191 ready 1796724281.551617357
+route n3 X->n3 applied 1796724281.736369000
+route n2 X->n3 applied 1796724281.763327199
+route n1 X->n3 applied 1796724281.801800182
+release n3 at 1796724285.986227352
+claim n2 start 1796724286.140218511 ready 1796724286.259544704
+route n3 X->n2 applied 1796724286.479808590
+route n1 X->n2 applied 1796724286.488626226
+route n2 X->n2 applied 1796724286.559712037
+release n2 at 1796724290.730751683
+claim n3 start 1796724290.873175476 ready 1796724290.920873780
+route n2 X->n3 applied 1796724291.109527479
+route n1 X->n3 applied 1796724291.109809078
+route n3 X->n3 applied 1796724291.137209153
+release n3 at 1796724295.440232467
+claim n2 start 1796724295.656741312 ready 1796724295.898901136
+route n3 X->n2 applied 1796724296.109381996
+route n2 X->n2 applied 1796724296.162152795
+route n1 X->n2 applied 1796724296.196185513
+-- caller on n1
+05:04:32.319099 answered-by n3 (seq 2236, last reply from "" at 00:00:00.000000, gap 2562047h47m16.854775807s)
+05:04:46.505882 answered-by n2 (seq 11011, last reply from "n3" at 05:04:45.996366, gap 509.516ms)
+05:04:51.116495 answered-by n3 (seq 13961, last reply from "n2" at 05:04:50.740520, gap 375.976ms)
+05:04:56.200069 answered-by n2 (seq 17192, last reply from "n3" at 05:04:55.460703, gap 739.366ms)
+probe sent=25477 replies=19228 lost=6249 send_errors=3 max_gap=5.196977s (ended 05:04:41.807964)
+-- caller on n2
+05:04:28.393182 answered-by n2 (seq 1, last reply from "" at 00:00:00.000000, gap 2562047h47m16.854775807s)
+05:04:32.324012 answered-by n3 (seq 1926, last reply from "n2" at 05:04:31.832602, gap 491.41ms)
+05:04:36.917906 answered-by n2 (seq 4702, last reply from "n3" at 05:04:36.609162, gap 308.744ms)
+05:04:41.773100 answered-by n3 (seq 7194, last reply from "n2" at 05:04:41.329534, gap 443.566ms)
+05:04:46.268776 answered-by n2 (seq 10181, last reply from "n3" at 05:04:46.002450, gap 266.326ms)
+05:04:51.121183 answered-by n3 (seq 12842, last reply from "n2" at 05:04:50.745030, gap 376.153ms)
+05:04:55.905234 answered-by n2 (seq 15982, last reply from "n3" at 05:04:55.466543, gap 438.691ms)
+probe sent=24028 replies=22809 lost=1219 send_errors=2 max_gap=491.41ms (ended 05:04:32.324012)
+-- caller on n3
+05:04:28.681640 answered-by n2 (seq 1, last reply from "" at 00:00:00.000000, gap 2562047h47m16.854775807s)
+05:04:32.068031 answered-by n3 (seq 1865, last reply from "n2" at 05:04:31.829624, gap 238.407ms)
+05:04:37.129735 answered-by n2 (seq 4360, last reply from "n3" at 05:04:36.603934, gap 525.8ms)
+05:04:41.561496 answered-by n3 (seq 6745, last reply from "n2" at 05:04:41.325827, gap 235.669ms)
+05:04:46.505674 answered-by n2 (seq 9730, last reply from "n3" at 05:04:45.997487, gap 508.187ms)
+05:04:50.926204 answered-by n3 (seq 12528, last reply from "n2" at 05:04:50.740963, gap 185.242ms)
+05:04:56.133452 answered-by n2 (seq 15653, last reply from "n3" at 05:04:55.461871, gap 671.58ms)
+probe sent=24154 replies=22976 lost=1178 send_errors=0 max_gap=671.58ms (ended 05:04:56.133452)

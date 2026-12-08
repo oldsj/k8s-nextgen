@@ -243,6 +243,10 @@ func (v *view) each(f func(scan func(...any) error) error, q string, args ...any
 	return budgetErr(rows.Err())
 }
 
+// MaxTenantDepth is how many tenants deep below the root the view resolves names and kinds.
+// Admission refuses a tenant deeper than this (P0208), so every tenant that exists is usable.
+const MaxTenantDepth = 64
+
 func (v *view) KindRev(id ident.ID) (kinds.KindRev, error) { return v.s.kindRev(v.r, id) }
 
 func (v *view) Tenant(path string) (Tenant, error) {
@@ -279,8 +283,8 @@ func (v *view) TenantByID(id ident.ID) (Tenant, error) {
 			}
 			break
 		}
-		if depth > 64 {
-			return Tenant{}, fmt.Errorf("tenant %s: deeper than 64", t.ID)
+		if depth > MaxTenantDepth {
+			return Tenant{}, fmt.Errorf("tenant %s: deeper than %d", t.ID, MaxTenantDepth)
 		}
 		var parent []byte
 		var name string
@@ -304,7 +308,7 @@ func (v *view) Kind(tenant ident.ID, name string) (kinds.KindRev, error) {
 	if err := v.bootstrapped(); err != nil {
 		return kinds.KindRev{}, err
 	}
-	for depth := 0; depth <= 64; depth++ {
+	for depth := 0; depth <= MaxTenantDepth; depth++ {
 		var id []byte
 		err := v.row(`SELECT id FROM store_kind_revs WHERE tenant = ? AND name = ? ORDER BY n DESC LIMIT 1`, b(tenant), name).Scan(&id)
 		if err == nil {

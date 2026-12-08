@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/derive"
@@ -23,6 +24,7 @@ const (
 	CodeNoObject     = "P0205" // a delete of an object that is not there
 	CodeNotDeclared  = "P0206" // the kind's class is not declared
 	CodeShadow       = "P0207" // a tenant kind takes a name a kind above or below it uses
+	CodeTooDeep      = "P0208" // a tenant deeper than store.MaxTenantDepth below the root
 	CodeDepended     = "P0301" // a delete while a dependency resolves to the object
 	CodeWriter       = "P0401" // the object's writer is someone else
 	CodeSchemaBudget = "P0601" // the schema budget
@@ -126,6 +128,13 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		if kr.Class != kinds.Declared {
 			reject(CodeNotDeclared, c.Name, "", "%s is a %s kind; only controllers write its objects", kr.Name, kr.Class)
 			continue
+		}
+		if c.Kind == "tenant" && c.Op == "put" {
+			if d := strings.Count(t.Path, "/") + 1; d > store.MaxTenantDepth {
+				reject(CodeTooDeep, c.Name, "", "tenant %s/%s would be %d deep below the root; tenants nest at most %d deep",
+					t.Path, c.Name, d, store.MaxTenantDepth)
+				continue
+			}
 		}
 		if c.Kind == "kind" {
 			pd, err := a.kindChange(v, t, kindKind, c, n, gen, writer, reject)

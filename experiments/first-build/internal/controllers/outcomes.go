@@ -78,10 +78,10 @@ func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error 
 			return c.decide(ctx, v, outcomesP, d)
 		}
 	}
-	// The progress deadline (assumed choice 8), from the outcome's creation, and never within
-	// the grace after this control plane started.
+	// The progress deadline (assumed choice 8): the later of the outcome's creation plus
+	// ProgressDeadline and the last resume or start plus Grace (rule 3 of the long pause).
 	deadline := out.ID.Time().Add(c.o.Timing.ProgressDeadline)
-	if g := c.started.Add(c.o.Timing.Grace()); g.After(deadline) {
+	if g := c.lastResume().Add(c.o.Timing.Grace()); g.After(deadline) {
 		deadline = g
 	}
 	if wait := time.Until(deadline); wait > 0 {

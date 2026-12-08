@@ -156,3 +156,15 @@ func (s *Store) addLate(id ident.ID, l Late) {
 	}
 	s.late[id] = ls
 }
+
+// NotAccepting lists the declared ports the node reported as not accepting connections in an
+// execution: what R0105 names.
+func NotAccepting(x nodeproto.Execution) []int {
+	var out []int
+	for _, p := range x.PortsAccepting {
+		if !p.Accepting {
+			out = append(out, p.Port)
+		}
+	}
+	return out
+}

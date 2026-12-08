@@ -1500,3 +1500,116 @@ changeset 01a25776-c953-... in root/s7 at index 1.7, 1 changes, by owner, reques
 ```
 
 The laptop run of `stage1.sh` stays owed.
+
+### Slice 8: what was built
+
+**What changed.**
+- **Rule 3 of the long pause, for a pause as well as a start.** An outcome's progress deadline is the later of its creation plus `ProgressDeadline` and the control plane's last resume plus `Grace`. Slices 6 and 7 pushed it only past the start, so a SIGSTOP longer than the deadline failed `p9` on return (step 9's first run). The controllers now take the running clock (`controllers.Options.Clock`) and read `LastResume`, which folds in a pause that has just ended, before the ticker sees it.
+- **R0105 names the ports the node reported as not accepting** (`evidence.NotAccepting`, read from `PortsAccepting`). It falls back to the declared port when the report names none. The diagnosis now depends on the protocol field step 8 renames, as the plan says, so overlays (a) and (b) fail in `internal/evidence/` as well as `internal/fakenode/`. Before this, only the fake node used the field, and step 8 failed.
+- **`debug protocol` accepts `--dir` and ignores it,** as every client command does, because the script's `nx` adds it.
+- **`scripts/stage2.sh`** gains three settings, none in the default run:
+  - `STAGE2_LITERAL=1` gives the write-rate table's own workloads: `flappy=flap:4s/4s` and `crashy=crashready:4s`, not 0.4 s.
+  - `STAGE2_WATCH_S` sets steps 2 and 3's watch. When it is longer than ten scaled minutes, the script marks the log at ten minutes and counts each workload's decisions in each window. At scale 1 with `STAGE2_LITERAL=1`, it checks them against the table: flappy 14 then 6, crashy 27 then 10.
+  - **Step 9L**, at scale 1 only: the owner's incident unscaled. Five fake nodes start from `fake-e` down to `fake-a`, and each gets four `ok` workloads once its session opens, so each node holds four instances (placement takes the smallest name). Once all 20 have converged, the server gets SIGSTOP for `STAGE2_PAUSE_S` (default 2,400 s), then SIGCONT, then ten minutes are watched. It checks that `pauses` rose by 1, that every instance's node, identity, generation, state and outcome changeset are unchanged, that all 20 outcomes are still `converged`, that no diagnosis opened, and that there are at most 5 decisions (1 per node). It prints every decision written from the pause to the end of the watch.
+- **The verifier's second pass on stage 1, the small items.**
+  - **N5.** `entry.Encode` wraps a new `entry.ErrTooBig`, and admission turns it into `P0603` (HTTP 409), not a 500. The real limit is on the encoded entry, 8 MiB (`entry.MaxBytes`). That counts the JSON of every row, its references and the request. An update row carries each changed field's old value as well as its new one, so an object above about 4 MiB can be updated only by shrinking it a long way, or by deleting it. The refusal of an update says so.
+  - **N8.** Admission refuses a tenant deeper than `store.MaxTenantDepth` (64) below the root, with the new code `P0208`: `tenant root/... would be 65 deep below the root; tenants nest at most 64 deep`. The view's two walks use the same constant, so every tenant that exists can be used.
+  - **Text that is not UTF-8.** The API checks every request body before decoding it. It refuses invalid bytes, overlong encodings and `\u` escapes of a lone surrogate with HTTP 400 and the new code `P0107`, naming the byte offset (`kinds.CheckText`). Go's decoder would otherwise store U+FFFD in their place, silently. A valid surrogate pair and an escaped backslash before `u` pass.
+  - **Request-ID scopes.** `Principal.Actor()` now returns `controller:` plus the controller's name, whatever name the principal was built with. Every controller in the release is already named with that prefix (`admission.Sessions` and the rest). Person, agent and node names match `^[a-z0-9][a-z0-9._-]{0,62}$`, with no colon or space, so a person's scope cannot begin `controller:` or `node:`, and `p via a` can only be an agent. The four forms cannot collide.
+
+**Departures.**
+- **R0105's `ports` fact** comes from the report, not the declaration, when the report names a port that does not accept. The first line is the same for one declared port.
+- **Step 9L is not in the default run.** It takes about 55 minutes.
+- **`P0107` and `P0208`** are codes the plan did not name.
+
+**The other implementer's change** (commit 1145634 and the "rebuild" default after it) landed during this slice. Since then the member rebuilds its database from the log snapshot and the log after every unclean stop. Steps 5, 7 and 9(b) kill the server and restart it. All three passed with no change to the script, and no output line it checks moved.
+
+**What this means for the ADRs.** Nothing beyond the list above. The long-pause rule is already there: ADR 0028's "No deadline passes until the nodes have had a grace period to report after the control plane starts or resumes" is what is now built.
+
+**Dependencies.** None added.
+
+**Evidence.** All runs were in the dev pod on the cluster node, with a prebuilt binary and the source tree, under `/work/stage2-s8`.
+- **The whole script, before the stage 1 leftovers:** PASS 3 times in 3. The runs differed only in times, log indices, report numbers in step 7's explain (report 5 or 6 of session 1.5.1) and step 6's takeover wait (3.0 or 3.1 s).
+- **The whole script, final code, with the other implementer's change in the tree:** PASS 3 times in 3. Steps 2 and 3 printed the same counts in every run: flappy 150 flips, 11 transitions (bound 12), 13 decisions; crashy 7 failures in a row, backoffs `500 … 30000`, 24 decisions for 7 executions and 9 transitions. D2 took over after 3.2, 3.1 and 3.0 s. Step 9(a) counted the 12 s stop as 11.9 s each time.
+- **Step 9 at scale 10:** `p9` and `q9` converged after the 8 s deadline had passed during the stop, with 1 decision each since the noted index: their own outcome converging. `h1` to `h3` kept their generations and outcome changesets. F2 logged only `S0101`.
+- **Step 8:** `ok` and the hash. Overlays (a) and (b) fail with errors in `internal/evidence/evidence.go` and `internal/fakenode/sim.go`. (c) builds, shows `open_ports`, keeps `the instance listens on 9090`, and converges `good`. The mixed pair is refused `S0105` with both hashes.
+- **Steps 2 and 3, literal, unscaled, 20 minutes** (`STAGE2_SCALE=1 STAGE2_LITERAL=1 STAGE2_WATCH_S=1200`): PASS.
+
+  | Workload | First 10 minutes | Table | Next 10 minutes | Table |
+  |---|---|---|---|---|
+  | flappy (ready 4 s, not ready 4 s) | 13 | 14 | 6 | 6 |
+  | crashy (crash 4 s after each ready) | 24 | 27 | 8 | 10 |
+
+  flappy flipped 150 times and made 17 diagnosis transitions in 20 minutes (bound `6 + 1200/100` = 18). crashy reached 9 failures in a row, with backoffs `5000 10000 20000 40000 80000 160000 300000`, and had 32 decisions for 9 executions and 13 transitions. The second window shows the steady state: flappy's bucket refills one transition per 100 s, and crashy runs two executions per 10 minutes at the 5-minute cap.
+- **Step 9L, unscaled, a 40-minute SIGSTOP** (`STAGE2_SCALE=1 STEPS=9L`, Grace 65 s, Expiry 30 s): PASS, twice, run side by side.
+  - **Five nodes with four instances each:** the server was stopped from 21:29:54 to 22:09:54 UTC and watched to 22:19:54. `last_pause_ms` was 2,399,903.
+  - **The first version of the step,** before the nodes were started in reverse order: all 20 instances on `fake-a`, and four nodes holding sessions with nothing placed. Stopped from 21:27:21 to 22:07:21; `last_pause_ms` 2,399,905.
+  - **Every decision written from the stop to ten minutes after the resume: none, in both runs.** Every session's expiry passed 80 times over during the stop. On the resume every session was still within Grace, the agents' next reports arrived, and nothing was due. No instance moved or restarted (node, identity, generation and state unchanged), all 20 outcomes stayed `converged`, and no diagnosis opened. The decider counted 0 refusals and 0 resends; the longest wait was 19 and 25 ms, from the setup.
+  - The plan's bound on return is 1 decision per node, for a takeover after Grace. Here it is 0, because every agent was healthy and reported within Grace. In Kubernetes the same stop lapses every lease at once.
+  - Both runs used a binary built before the last two changes in this slice (the wording of `P0603` for updates, and the other implementer's rebuild default). Neither touches a session, an outcome or the clock.
+- **The verifier's `limits` attack,** rebuilt from `verify/attack` and run against the final binary: "the claim held".
+  - An update of an 8,385,024-byte command to another of the same length: `P0603 the entry is 16771254 bytes, over the limit of 8388608; an update counts each changed field's old value as well as its new one`, HTTP 409. Half the length: 12,578,742 bytes, `P0603`. 1,000 workloads of 7,600 bytes: `P0603`.
+  - The deepest tenant the attack can make is now usable: a workload and a kind in it commit, and its workload reads back. The next tenant down is refused `P0208`.
+  - Invalid UTF-8, a lone surrogate escape and an overlong encoding: HTTP 400 `P0107`, and nothing is stored.
+  - `failed_entries` stayed 0.
+
+The laptop run of `stage1.sh` stays owed.
+
+## Stage 2: state at the end
+
+**What the script proves,** on Linux, in the dev pod, with a prebuilt binary and the source tree: three runs in three, twice (before and after the stage 1 leftovers and the other implementer's rebuild default).
+- **Diagnoses** (step 1). Five failures each show their own code and first line from the node's evidence: a pull that fails (R0101), an exit on start (R0102), a port nobody listens on, naming the port the process does listen on (R0105), memory (R0106), and a caller whose callee is down (R0107, with the callee's cause as the deepest known). Each outcome fails at the progress deadline, copying the code. After a fix, the diagnosis ends `ready`, the fixed workload's new outcome converges, and the caller is not restarted for its callee. Backoff doubles.
+- **The write rate is bounded** (steps 2 and 3). A flapping workload writes no instance row for readiness, and its diagnosis transitions stay within `6 + T/100 s`. A crash loop's failures in a row never fall, its backoff doubles to the cap, and every diagnosis is R0104, never R0102. Unscaled, with the table's own 4 s workloads over 20 minutes: flappy 13 then 6 decisions (table 14, 6), crashy 24 then 8 (table 27, 10).
+- **Only counted evidence decides** (step 4). A report from the wrong node is refused `E0102` and changes nothing. An exit while the agent is away writes nothing until the agent returns. Then the end is recorded from the agent's report, the next generation starts after backoff, and the outcome converges in a newer session.
+- **Session order survives a restart** (step 5). A replaced agent that reaches the restarted control plane first is refused `S0102`, stops its instances and exits. It never opens a session.
+- **A second agent under one name waits** (step 6). It is refused `S0101` while the first lives, and takes over after expiry, 3.0 to 3.2 s at scale 10, with one `node_session` decision. The instance restarts as lost, with no backoff.
+- **Explain tells what happened to a change** (step 7), across a lost reply, two control-plane restarts and a replaced workload: the decision, what ran, the late reports that counted for nothing and why, and what is missing.
+- **The protocol schema is one set of types** (step 8). Renaming a field's Go name or type breaks the build in both the control plane's evidence and the fake node. Renaming its wire name changes nothing visible. Two builds with different schemas refuse each other with `S0105`, naming both hashes.
+- **A long pause decides nothing** (step 9, and 9L unscaled). After a 12 s SIGSTOP at scale 10, or a kill and restart while the agent is stopped, no instance is replaced or restarted, no outcome fails, no diagnosis opens, and the only decision is the outcome still progressing converging. A second agent never takes the node over. Unscaled, a 40-minute SIGSTOP over 5 nodes and 20 healthy instances wrote no decision at all in the ten minutes after the resume.
+- `failed_entries` is 0 after every step, every step retires its workloads, and every step therefore exercises retirement and the tombstone.
+
+**What it does not prove.**
+- **Anything with more than one member,** as for stage 1.
+- **More than one instance per workload, moves, or a real scheduler.** Placement is the smallest placeable name. Step 9L places its 20 instances by starting nodes in reverse order.
+- **A real node.** The fake node's behaviours come from a script, and its readiness is a schedule. Readiness probes, adopting real processes, and memory kills of a child are stage 4's.
+- **Evidence across a control-plane restart.** It is in memory by design. Explain says so.
+- **macOS.** No stage 2 step has run on the laptop. The laptop run of `stage1.sh` is also still owed.
+- **Long runs and load.** The longest run is 9L's 55 minutes with 20 instances. Nothing measures many nodes, many workloads, or the fair queue under controllers' load beyond a handful of workloads.
+- **Loss and reordering on the wire.** Connections are loopback. A half-open connection that is neither closed nor silent is not tested.
+- **A false pause under load** (a tick over 1 s late) is not provoked. By design it only delays judgments.
+- **Storage faults** beyond what stage 1 and the member's start check cover.
+
+**Decided along the way, for the owner to confirm.** The plan's 24 decisions and its four assumed choices (8 to 11, above) stand. These are the departures and choices made while building, from every slice, merged:
+1. **The running clock's pause** is the gap less one tick; `debug clock` prints both (slice 2). `runclock` also has `StartWith`, `Paused`, `Lag` and `Stop`.
+2. **`Send` has a 10 s write timeout.** `Accept` answers 426 itself without the upgrade headers. `Dial`'s context bounds only the dial and upgrade. `Send` refuses a message that sets no field or two. Unknown fields are dropped (slice 1).
+3. **The fake node:** built-in times from `timing.Settings`, kept per record; `fake sim --dir` and its own assignments; `fake exit` with a control log; `instances.json` written by rename without a sync; what counts as a change; `+die` armed at the first ready report; a stopped execution kept until a report has shown it stopped (slices 4 and 6).
+4. **Decision rows hold identities, not references by name,** and a controller may give an insert's identity. Row names allow `/` and `.`. Updates carry only what changes. Copied facts are overwritten by admission. The rules for a live, retiring and retired target (D0102), D0105 on generations, D0106 on sessions. `entry.Decision.Notes` holds one line per row. `Decide` is in-process only. `decisions` takes `--controller` and `--target` (slice 3).
+5. **A connection the agent closes counts as heard at its close** (slice 5). The cost is at most one keepalive more before expiry.
+6. **"Missing from a full inventory"** counts only generations the agent acknowledged, except at a first join or takeover (slice 5).
+7. **A Hello's inventory is a fresh report,** aged from its arrival (slice 5).
+8. **A placement runs a revision when its copied facts equal the revision's** (slice 5).
+9. **`decider.Do`** waits out `Q0101` and resends after an unknown result with the same request ID. A rejection goes back to the work queue, which reads again with a new request ID. A `node_session` write unanswered for 10 s refuses the agent `S0104` (slice 5).
+10. **Controllers close their view before deciding,** because the store has four read connections (slice 6).
+11. **Step 1 retires `web` before `api`,** and step 7 allows the three decisions the retirement order puts after the reconnect (slice 6).
+12. **The view's outcome line** reads `outcome   changeset C <state> at <index> for rev R` (slice 6).
+13. **Explain's `ran:` covers this control plane's run only,** and `--field` reads the first target (slice 7).
+14. **Rule 3 is measured from the last resume as well as the start** (slice 8). The plan said so; slices 6 and 7 had built only the start.
+15. **R0105 names the ports the node reported as not accepting,** and falls back to the declared port (slice 8).
+16. **New codes:** `P0107` for text that is not UTF-8, refused before decoding; `P0208` for a tenant deeper than 64 (slice 8).
+17. **An entry over the cap is `P0603`, HTTP 409,** and an update's refusal says that old values count (slice 8).
+18. **A controller's request-ID scope always begins `controller:`** (slice 8).
+
+**What this means for the ADRs.** The list under "What this means for the ADRs" above stands, with the items that rest on assumed choices 8 to 11 waiting for the owner. Slice 8 adds nothing to it.
+
+**What stage 3 can rely on.**
+- **The protocol:** `nextgen-node/1` over an HTTP/1.1 upgrade, Go types in `internal/nodeproto` checked by four rules, and a schema hash both ends compare. Hello, Welcome, Assign, Report, Ack and Ping, with sessions numbered (generation, term, counter).
+- **Session order in the log:** a `node_session` decision at first join and at takeover only. A replaced agent is told to stop. A second agent waits for expiry.
+- **The long-pause rule,** built in all five parts: a running clock, session deadlines at least last resume plus Grace, freshness on the control plane's clock, wall-time deadlines pushed past the last resume or start, nothing written at expiry, and decisions only on reports received after the resume.
+- **Decisions admitted like changesets:** `admission.Decide` in the fair queue, one writer per kind, stored replies by request ID, and `decider.Do` for retries.
+- **The write-rate bound,** measured unscaled: at most 14 and 27 decisions in a workload's first ten minutes, and 6 and 10 in a later ten, for a flap and a crash loop.
+- **Diagnoses declared on the kind revision,** damped by a bucket of 6 refilled every 100 s, with messages rendered on read.
+- **Outcomes** that converge on one counted fresh report ready for the settle time, fail at the progress deadline, and are superseded by admission.
+- **Retirement and the tombstone,** and name reuse at once (assumed choice 10).
+- **The view and explain,** as data, with what is missing stated.
+- **The fake node,** which survives its own restart on the same directory, and the script, with `STEPS`, the scale, and the long forms (`STAGE2_LITERAL`, `STAGE2_WATCH_S`, step 9L).
+- **What stage 3 must not assume:** evidence surviving a restart; more than one instance or node per workload; any node but the fake one.

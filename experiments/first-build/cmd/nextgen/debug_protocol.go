@@ -27,6 +27,7 @@ func debugProtocol(args []string) int {
 	hash := fs.Bool("hash", false, "print the schema hash")
 	sample := fs.String("sample", "", "print a sample message: hello, welcome, refused, assign, report, ack or ping")
 	loop := fs.Bool("loopback", false, "run Hello, Welcome, Report and Ack through an upgrade on 127.0.0.1")
+	fs.String("dir", "", "accepted and ignored, as every client command takes it")
 	if fs.Parse(args) != nil || fs.NArg() > 0 || (!*check && !*hash && *sample == "" && !*loop) {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+debugProtocolUsage)
 		return exitError

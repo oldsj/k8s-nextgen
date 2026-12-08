@@ -9,6 +9,12 @@
 #   NEXTGEN=... TMPDIR=/var/tmp scripts/stage2.sh          # on Linux
 #   STEPS="1 4" scripts/stage2.sh                          # only these steps (setup always runs)
 #   STAGE2_SCALE=1 STEPS="2 3" scripts/stage2.sh           # the long form: real timings, ten minutes each
+#   STAGE2_SCALE=1 STAGE2_LITERAL=1 STAGE2_WATCH_S=1200 STEPS="2 3" scripts/stage2.sh
+#   STAGE2_SCALE=1 STEPS=9L scripts/stage2.sh    # the owner's incident, unscaled: a 40-minute
+#                                   # SIGSTOP (STAGE2_PAUSE_S) over 5 fake nodes and 20 healthy
+#                                   # instances, then ten minutes watched
+#                                   # the write-rate table's own workloads (4 s, not 0.4 s), for
+#                                   # twenty minutes, each ten-minute window checked against it
 #
 # It runs at time scale 10 (STAGE2_SCALE). Only steps 2 and 3 run at other
 # scales. Before running it on the laptop while the sizing study may be
@@ -70,6 +76,7 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9"}
 SCALE=${STAGE2_SCALE:-10}
+LITERAL=${STAGE2_LITERAL:-0}
 STEP=""
 PID=""
 D=$WORK/main
@@ -108,12 +115,14 @@ scaled_ms() { say $(($1 / SCALE)); }
 secs() { awk -v n="$1" 'BEGIN { printf "%.1f", n / 1000 }'; }
 
 for s in $STEPS; do
-	case $s in 2 | 3) ;; *) [ "$SCALE" = 10 ] || fail "step $s runs only at scale 10; STAGE2_SCALE=$SCALE is for steps 2 and 3" ;; esac
+	case $s in 2 | 3) ;; 9L) [ "$SCALE" = 1 ] || fail "step 9L runs only at scale 1" ;; *) [ "$SCALE" = 10 ] || fail "step $s runs only at scale 10; STAGE2_SCALE=$SCALE is for steps 2, 3 and 9L" ;; esac
 done
 GRACE_MS=$(scaled_ms 65000)
 EXPIRY_MS=$(scaled_ms 30000)
 REFILL_MS=$(scaled_ms 100000)
 WATCH_MS=$(scaled_ms 600000)
+TEN_MS=$WATCH_MS # ten minutes, scaled
+[ -n "${STAGE2_WATCH_S:-}" ] && WATCH_MS=$((STAGE2_WATCH_S * 1000))
 PD="$(($(scaled_ms 80000) / 1000))s" # 8 s at scale 10
 
 # serve BIN DIR [FLAGS...]: start a server, wait until it is ready, set PID.
@@ -269,7 +278,9 @@ done
 start
 say "server at $URL"
 FA=$WORK/fake-a # fake-a keeps one directory, so one incarnation, through steps 1 to 4
-SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:400ms/400ms,crashy=crashready:400ms,w4a=ok,w4b=ok+die:200ms"
+FLAP=400ms
+[ "$LITERAL" = 1 ] && FLAP=4s # the write-rate table's workloads: ready 4 s, not ready 4 s; a crash 4 s after each ready
+SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:$FLAP/$FLAP,crashy=crashready:$FLAP,w4a=ok,w4b=ok+die:200ms"
 
 if wants 1; then
 	step "1. Five diagnoses"
@@ -340,8 +351,29 @@ if wants 2 || wants 3; then
 		tenant s3
 		nx 0 apply -f "$EX/crashy.json" --tenant s3
 	fi
-	sleep_ms "$WATCH_MS"
+	mid=""
+	if [ "$WATCH_MS" -gt "$TEN_MS" ]; then
+		# A longer watch: mark the end of the first ten minutes, so each window is counted.
+		sleep_ms "$TEN_MS"
+		mid=$(field last)
+		sleep_ms $((WATCH_MS - TEN_MS))
+	else
+		sleep_ms "$WATCH_MS"
+	fi
 	elapsed=$(($(now_ms) - t0))
+	# windows TENANT WORKLOAD FIRST LATER: with a mark, count each window's decisions and check
+	# them against the write-rate table's bounds (only at scale 1 with the table's workloads).
+	windows() {
+		[ -n "$mid" ] || return 0
+		local w1 w2
+		w1=$(($(dec_count "$from" --tenant "$1" --workload "$2") - $(dec_count "$mid" --tenant "$1" --workload "$2")))
+		w2=$(dec_count "$mid" --tenant "$1" --workload "$2")
+		say "$2: $w1 decisions in the first $(secs "$TEN_MS") s (table: $3), $w2 in the next $(secs $((elapsed - TEN_MS))) s (table: $4)"
+		if [ "$SCALE" = 1 ] && [ "$LITERAL" = 1 ]; then
+			[ "$w1" -le "$3" ] || fail "$2 wrote $w1 decisions in its first ten minutes, over the table's $3"
+			[ "$w2" -le "$4" ] || fail "$2 wrote $w2 decisions in its second ten minutes, over the table's $4"
+		fi
+	}
 	if wants 2; then
 		tr=$(dec_count "$from" --tenant s2 --workload flappy --kind diagnosis)
 		all=$(dec_count "$from" --tenant s2 --workload flappy)
@@ -349,10 +381,13 @@ if wants 2 || wants 3; then
 		[ "$tr" -le "$bound" ] && [ "$tr" -ge 3 ] || fail "flappy's diagnosis transitions are $tr, want 3 to $bound"
 		[ "$all" = $((tr + 2)) ] || fail "flappy has $all decisions, want its $tr transitions plus 1 placement and 1 outcome"
 		flips=$(vf s2 flappy flips)
-		[ "$flips" -ge 100 ] || fail "flappy flipped $flips times, want at least 100"
+		minflips=100
+		[ "$LITERAL" = 1 ] && minflips=$((elapsed / 8000)) # one flip each 4 s; allow half
+		[ "$flips" -ge "$minflips" ] || fail "flappy flipped $flips times, want at least $minflips"
 		o=$(outcome_of s2 flappy)
 		case $o in *failed*"error[R0105]"*) ;; *) fail "flappy's outcome: $o" ;; esac
 		say "flappy: $flips flips, $tr diagnosis transitions (bound $bound; the prototype wrote 150 per ten minutes), $all decisions in all"
+		windows s2 flappy 14 6
 	fi
 	if wants 3; then
 		inst=$(vf s3 crashy instance.id)
@@ -376,6 +411,7 @@ if wants 2 || wants 3; then
 		execs=$(vf s3 crashy instance.generation)
 		[ "$all" -le $((2 * execs + tr + 1)) ] || fail "crashy has $all decisions, over 2 x $execs executions + $tr transitions + 1"
 		say "crashy: failures in a row up to $maxf, backoff_ms $backs; every diagnosis R0104; $all decisions for $execs executions and $tr transitions"
+		windows s3 crashy 27 10
 	fi
 	no_failed
 	wants 2 && retire s2 flappy
@@ -723,6 +759,65 @@ if wants 9; then
 	retire s9 h1 h2 h3 p9 q9
 	stopfake "$F2"
 	stopfake "$A"
+fi
+
+if wants 9L; then
+	PAUSE_S=${STAGE2_PAUSE_S:-2400}
+	step "9L. The owner's incident: a $PAUSE_S s pause, unscaled, over 5 nodes and 20 healthy instances"
+	tenant sl
+	names=""
+	for i in $(seq -w 1 20); do names="$names l$i"; done
+	script=$(for n in $names; do printf '%s=ok,' "$n"; done)
+	script=${script%,}
+	# Placement takes the placeable node with the smallest name, so nodes start from fake-e down
+	# to fake-a, each given four workloads once its session opens: four instances on each node.
+	LF=""
+	set -- $names
+	for n in e d c b a; do
+		fake "fake-$n" "$WORK/l-$n" "$script"
+		LF="$LF $FPID"
+		waitfor 30 '.' node "fake-$n" --field session
+		cs="$WORK/sl-$n.json"
+		printf '{"changes": [' >"$cs"
+		sep=""
+		for w in "$1" "$2" "$3" "$4"; do
+			printf '%s\n  {"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sleep", "3600"], "ready_within": "1s", "port": 8080}}' "$sep" "$w" >>"$cs"
+			sep=","
+		done
+		printf ']}\n' >>"$cs"
+		nx 0 apply -f "$cs" --tenant sl
+		for w in "$1" "$2" "$3" "$4"; do waitfor 120 '^converged$' view workload "$w" --tenant sl --field outcome.state; done
+		shift 4
+	done
+	# snap: each instance's node, identity, generation and state, and its outcome's changeset.
+	snap() { for n in $names; do printf '%s %s %s %s %s %s\n' "$n" "$(vf sl "$n" instance.node)" "$(vf sl "$n" instance.id)" "$(vf sl "$n" instance.generation)" "$(vf sl "$n" instance.state)" "$(vf sl "$n" outcome.changeset)"; done; }
+	before=$(snap)
+	say "placed: $(say "$before" | awk '{ c[$2]++ } END { for (k in c) printf "%s %d, ", k, c[k] }' | sed 's/, $//')"
+	from=$(field last)
+	pauses=$(field pauses)
+	kill -STOP "$PID"
+	say "paused the server at $(date -u +%H:%M:%S) for $PAUSE_S s"
+	sleep "$PAUSE_S"
+	kill -CONT "$PID"
+	say "resumed at $(date -u +%H:%M:%S); watching $(secs "$TEN_MS") s"
+	sleep_ms "$TEN_MS"
+	[ "$(field pauses)" = $((pauses + 1)) ] || fail "pauses went from $pauses to $(field pauses)"
+	lp=$(field last_pause_ms)
+	say "last_pause_ms $lp; decision_refusals $(field decision_refusals), decision_resends $(field decision_resends), decision_longest_wait_ms $(field decision_longest_wait_ms)"
+	after=$(snap)
+	[ "$after" = "$before" ] || fail "an instance moved, restarted or changed outcome: $(diff <(say "$before") <(say "$after") | grep '^[<>]')"
+	for n in $names; do [ "$(vf sl "$n" outcome.state)" = converged ] || fail "$n's outcome is $(vf sl "$n" outcome.state)"; done
+	[ "$(dec_count "$from" --tenant sl --kind diagnosis)" = 0 ] || fail "a diagnosis opened"
+	nx 0 decisions --from "$from"
+	all=$OUT
+	n=$(dec_count "$from")
+	say "every decision written from the pause to ten minutes after the resume ($n; bound: 1 per node for a takeover, here 0):"
+	say "$all" | sed 's/^/    /'
+	[ "$n" -le 5 ] || fail "$n decisions after the resume, over 1 per node"
+	say "no instance replaced or restarted; all 20 outcomes still converged; $n decisions"
+	no_failed
+	retire sl $names
+	for p in $LF; do stopfake "$p"; done
 fi
 
 stop

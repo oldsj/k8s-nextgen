@@ -213,7 +213,10 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 	}
 	facts["ready_within"] = ms(within)
 	ports := []string{}
-	if view.Has(k.Workload, w, "port") {
+	for _, p := range evidence.NotAccepting(h.Exec) {
+		ports = append(ports, strconv.Itoa(p))
+	}
+	if len(ports) == 0 && view.Has(k.Workload, w, "port") {
 		ports = append(ports, ms(view.Int(k.Workload, w, "port")))
 	}
 	b, _ := json.Marshal(ports)

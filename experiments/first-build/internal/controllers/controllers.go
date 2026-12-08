@@ -15,6 +15,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/timing"
@@ -29,6 +30,7 @@ type Options struct {
 	Sessions *session.Registry
 	Budget   store.Budget
 	Buckets  *diag.Buckets
+	Clock    *runclock.Clock // the running clock: its last resume pushes wall-time deadlines
 	Logf     func(format string, args ...any)
 }
 
@@ -238,4 +240,17 @@ func (v *onceView) Close() error {
 	var err error
 	v.once.Do(func() { err = v.View.Close() })
 	return err
+}
+
+// lastResume is the wall time of the control plane's last resume or start (rule 3 of the long
+// pause). It folds in a pause that has just ended, even before the clock's ticker sees it.
+func (c *Controllers) lastResume() time.Time {
+	if c.o.Clock == nil {
+		return c.started
+	}
+	_, wall := c.o.Clock.LastResume()
+	if wall.Before(c.started) {
+		return c.started
+	}
+	return wall
 }

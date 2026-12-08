@@ -169,6 +169,10 @@ func (h *Hash) UnmarshalText(b []byte) error {
 	return err
 }
 
+// ErrTooBig means the encoded entry is over MaxBytes. Encode still returns the bytes, so the
+// caller can say how big it was.
+var ErrTooBig = errors.New("the entry is over the cap")
+
 // ErrFormat means the payload's format is one this release does not read. The store halts the
 // member on it (ADR 0020); it is never recorded as a failed entry.
 var ErrFormat = errors.New("payload format not read by this release")
@@ -179,7 +183,7 @@ func Encode(e *Entry) ([]byte, error) {
 	}
 	b, err := json.Marshal(e)
 	if err == nil && len(b) > MaxBytes {
-		err = fmt.Errorf("encode: %d bytes is over the entry cap of %d", len(b), MaxBytes)
+		err = fmt.Errorf("encode: %d bytes is over the entry cap of %d: %w", len(b), MaxBytes, ErrTooBig)
 	}
 	return b, err
 }

@@ -17,6 +17,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
@@ -45,7 +46,9 @@ func (p Principal) Writer() string {
 func (p Principal) Actor() string {
 	switch {
 	case p.Controller != "":
-		return p.Controller
+		// Every controller's scope starts "controller:", whatever name it was built with, so it
+		// cannot equal a person's or an agent's scope: their names cannot hold a colon.
+		return "controller:" + strings.TrimPrefix(p.Controller, "controller:")
 	case p.Node != "":
 		return "node:" + p.Node
 	case p.Agent != "":

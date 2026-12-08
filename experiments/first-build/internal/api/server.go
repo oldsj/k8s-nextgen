@@ -544,6 +544,9 @@ func body(w http.ResponseWriter, r *http.Request, v any) error {
 	if err != nil {
 		return bad("the body: %v", err)
 	}
+	if where := kinds.CheckText(b); where != "" {
+		return bad("error[%s] the body holds text that is not valid UTF-8: %s", kinds.CodeText, where)
+	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return bad("the body is not JSON of the right shape: %v", err)
 	}

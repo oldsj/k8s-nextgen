@@ -1,0 +1,2 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "kind", "fields": {
+  "class": "declared", "fields": [{"name": "class", "type": {"base": "string"}, "required": true}]}}]}

@@ -1,0 +1,4 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "outcome", "fields": {
+  "class": "decision", "fields": [
+    {"name": "changeset", "type": {"base": "string"}, "required": true, "indexed": true, "effect": "live"},
+    {"name": "note", "type": {"base": "string"}, "effect": "live"}]}}]}

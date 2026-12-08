@@ -1,0 +1,196 @@
+// Package entry holds the log entry's payload: encode, decode and the canonical diff. It imports
+// no SQL. The payload sits inside stage 1a's envelope (a version byte and a proposal ID).
+//
+// An entry carries row-level results only. The leader assigns identities and revisions, fills
+// defaults, resolves references, opens outcomes and builds the reply; the applier writes what
+// the entry says, and generates a new kind revision's tables from kinds.KindRev alone. No SQL
+// is in the entry, so another state machine could apply the same log.
+package entry
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+)
+
+// Format is the payload format this release reads and writes.
+const Format = 1
+
+// MaxBytes caps one encoded entry. Admission refuses a changeset whose entry would pass it.
+const MaxBytes = 8 << 20
+
+type Type string // "bootstrap" | "changeset" | "approval"; stage 2 adds "decision"
+
+const (
+	Bootstrap    Type = "bootstrap"
+	ChangesetT   Type = "changeset"
+	ApprovalT    Type = "approval"
+	OutcomeWrite      = "controller:outcomes" // the writer of outcome rows, ADR 0004's exempt path
+)
+
+type Op string // "insert" | "update" | "retire"
+
+const (
+	Insert Op = "insert"
+	Update Op = "update"
+	Retire Op = "retire"
+)
+
+type Entry struct {
+	V         int             `json:"v"`   // payload format, 1
+	Gen       rev.Gen         `json:"gen"` // the generation the leader admitted under
+	Type      Type            `json:"type"`
+	Changeset *Changeset      `json:"cs,omitempty"`
+	Approval  *Approval       `json:"ap,omitempty"`
+	Request   *Request        `json:"req,omitempty"`
+	KindRevs  []kinds.KindRev `json:"krs,omitempty"` // new kind revisions; the applier generates their tables
+	Rows      []Row           `json:"rows,omitempty"`
+	Refs      []RefSet        `json:"refs,omitempty"`
+	Resolves  []Resolve       `json:"res,omitempty"`
+}
+
+type Row struct {
+	Op      Op                            `json:"op"`
+	KindRev ident.ID                      `json:"kr"`
+	ID      ident.ID                      `json:"id"`
+	Tenant  ident.ID                      `json:"t"`
+	Name    string                        `json:"n"`
+	Rev     rev.Revision                  `json:"rev"`
+	Prev    rev.Revision                  `json:"prev,omitzero"` // zero for insert; the apply loop's tripwire
+	Writer  string                        `json:"w"`
+	Set     map[kinds.FieldID]kinds.Value `json:"set,omitempty"` // insert: every field; update: changed fields
+	Old     map[kinds.FieldID]kinds.Value `json:"old,omitempty"` // update: those fields' values before
+}
+
+// Obligation is what a resolved reference obliges: 1 dependency, 2 belongs to (stage 2).
+// Evidence is never a row here.
+type Obligation int
+
+const (
+	Dependency Obligation = 1
+	BelongsTo  Obligation = 2
+)
+
+type Ref struct {
+	Pos    int        `json:"pos"` // index in a list or a map's key order; 0 for a single reference
+	Kind   ident.ID   `json:"k"`   // the target's kind
+	Tenant ident.ID   `json:"t"`
+	Name   string     `json:"n"`
+	Target ident.ID   `json:"to,omitzero"` // zero while unresolved
+	Obl    Obligation `json:"o"`
+}
+
+// RefSet replaces every reference of (From, Field). Lists and maps are whole values (assumed
+// choice 4), so their references are rewritten whole.
+type RefSet struct {
+	From  ident.ID      `json:"from"`
+	Field kinds.FieldID `json:"f"`
+	Refs  []Ref         `json:"refs"`
+}
+
+// Resolve gives a waiting reference its target, in the entry that creates the target.
+type Resolve struct {
+	From   ident.ID      `json:"from"`
+	Field  kinds.FieldID `json:"f"`
+	Pos    int           `json:"pos"`
+	Target ident.ID      `json:"to"`
+}
+
+type Changeset struct {
+	ID        ident.ID `json:"id"`
+	Tenant    ident.ID `json:"t"`
+	Writer    string   `json:"w"`
+	Agent     string   `json:"agent,omitempty"`
+	RequestID ident.ID `json:"req,omitzero"`
+	Approval  ident.ID `json:"ap,omitzero"`
+	DiffHash  Hash     `json:"diff"`
+	Changes   int      `json:"changes"`
+}
+
+type Request struct {
+	Actor   string          `json:"actor"`
+	ID      ident.ID        `json:"id"`
+	Content Hash            `json:"content"`
+	Reply   json.RawMessage `json:"reply"` // built by the leader; the log index is read from the row, never patched in
+}
+
+type Approval struct {
+	ID       ident.ID        `json:"id"`
+	Tenant   ident.ID        `json:"t"`
+	Writer   string          `json:"w"`
+	Agent    string          `json:"agent,omitempty"`
+	Input    json.RawMessage `json:"input"`
+	Diff     json.RawMessage `json:"diff"`
+	DiffHash Hash            `json:"diff_hash"`
+	Policies []string        `json:"policies"`
+}
+
+// Hash is a SHA-256, shown as "sha256:<hex>".
+type Hash [32]byte
+
+func Sum(b []byte) Hash { return sha256.Sum256(b) }
+
+func (h Hash) String() string { return "sha256:" + hex.EncodeToString(h[:]) }
+
+func (h Hash) MarshalText() ([]byte, error) { return []byte(h.String()), nil }
+
+func (h *Hash) UnmarshalText(b []byte) error {
+	s, ok := strings.CutPrefix(string(b), "sha256:")
+	if !ok || len(s) != 64 {
+		return fmt.Errorf("%q is not sha256:<64 hex digits>", b)
+	}
+	_, err := hex.Decode(h[:], []byte(s))
+	return err
+}
+
+// ErrFormat means the payload's format is one this release does not read. The store halts the
+// member on it (ADR 0020); it is never recorded as a failed entry.
+var ErrFormat = errors.New("payload format not read by this release")
+
+func Encode(e *Entry) ([]byte, error) {
+	if e.V != Format {
+		return nil, fmt.Errorf("encode: format %d: %w", e.V, ErrFormat)
+	}
+	b, err := json.Marshal(e)
+	if err == nil && len(b) > MaxBytes {
+		err = fmt.Errorf("encode: %d bytes is over the entry cap of %d", len(b), MaxBytes)
+	}
+	return b, err
+}
+
+func Decode(b []byte) (*Entry, error) {
+	var v struct {
+		V int `json:"v"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil {
+		return nil, fmt.Errorf("decode: %v: %w", err, ErrFormat)
+	}
+	if v.V != Format {
+		return nil, fmt.Errorf("decode: format %d: %w", v.V, ErrFormat)
+	}
+	var e Entry
+	if err := json.Unmarshal(b, &e); err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
+	}
+	return &e, nil
+}
+
+// FromSeed builds the bootstrap entry from the seed: its kind revisions and one insert per
+// object, at revision 1 of the seed's generation.
+func FromSeed(s kinds.SeedSet) *Entry {
+	e := &Entry{V: Format, Gen: s.Gen, Type: Bootstrap, KindRevs: s.KindRevs}
+	for _, o := range s.Objects {
+		e.Rows = append(e.Rows, Row{
+			Op: Insert, KindRev: o.KindRev, ID: o.ID, Tenant: o.Tenant, Name: o.Name,
+			Rev: rev.Revision{Gen: s.Gen, N: 1}, Writer: s.Writer, Set: o.Fields,
+		})
+	}
+	return e
+}

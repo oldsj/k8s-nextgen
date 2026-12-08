@@ -844,3 +844,135 @@ The old behaviour, with the flags below, for 6,000 puts at 300 a second: p50 3.6
 - The old behaviour, as near as the new code comes: `kvmember run --dir D --checkpoint-every 1s --checkpoint-step 0 --checkpoint-restart 0 --checkpoint-cap 16777216 --checkpoint-sync=false`. The background copies once a second with no database sync, and the apply loop copies after every commit once the log holds 16 MiB, until the log restarts. One difference remains: the old goroutine ran `PASSIVE` every second even with nothing to copy, while the new one skips that.
 
 **The dev pod.** `scripts/dev-pod.yaml` creates `first-build-dev` (label `track=stage1`) on the cluster node, from the image `golang:1.26-bookworm`, with limits of 4 CPUs and 8 GiB and requests of 250m and 512 MiB. `/work` is an `emptyDir` of up to 20 GiB on the node's disk (xfs on the NVMe, not memory). The command to create it is in the file's first lines. Each implementer works in their own directory: copy a binary in with `kubectl cp bin/kvmember-linux-amd64 first-build-dev:/work/<you>/kvmember`, then run a whole script in one `kubectl exec first-build-dev -- bash -c '...'` with `TMPDIR=/work/<you>/tmp`. Slice 1 used `/work/stage1-slice1`.
+
+### Slice 2: what was built
+
+**What exists.** Five packages and five examples, all new. Nothing in `member`, `cmd/kvmember`, `scripts/` or `go.mod` changed, and no dependency was added.
+- `internal/rev`: `Gen`, `Revision`, `Index`, compare, parse, text form `1.7`, and `Revision.Next`. Assumed choice 1 lives here.
+- `internal/ident`: the version 7 layout from the clock and `crypto/rand`, the hyphenated form, `Time`, and `Compare` by bytes for request IDs.
+- `internal/kinds`:
+  - `types.go`: `Value` (assumed choice 4) with its tagged JSON, `Type`, `Field`, `KindRev`, `Rejection` and `Equal`.
+  - `validate.go`: `Validate`, with codes P0101 to P0106.
+  - `kindkind.go`: the kind that describes kinds as compiled code, and `CheckKind`, with P0501 to P0505. Field identities are assigned here (assumed choice 2).
+  - `seed.go`: `Seed` (assumed choice 5).
+  - `reads.go`: `ReleaseReads`.
+- `internal/entry`: `Entry` and its parts, `Encode`, `Decode` (an unknown `v` returns `ErrFormat`), `FromSeed`, and `Canonical`.
+- `cmd/nextgen`: a mode table with `debug` only. `debug seed` builds the seed, encodes and decodes the bootstrap entry, and prints it with its canonical diff. `debug validate -f FILE` checks each put against the in-memory seed.
+- `examples/stage1/`: `missing-image.json`; `two-workloads.json` for step 2; `kind-workload-image.json`, `kind-outcome.json` and `kind-kind.json` for step 8.
+
+**How the rejection codes split.**
+- `Validate`:
+  - P0101: a required field is missing.
+  - P0102: a value has the wrong type.
+  - P0103: the kind has no such field.
+  - P0104: a value is out of range or too long.
+  - P0105: a value is not one of the enum's values.
+  - P0106: a reference or map key is not a valid name.
+- `CheckKind` uses the same codes for a malformed kind, and its own:
+  - P0501: a read of this release, naming the field, its identity and its reader.
+  - P0502: a decision kind, changed or newly created by a tenant.
+  - P0503: the kind that describes kinds.
+  - P0504: any other change to an existing kind.
+  - P0505: records, tagged unions, labels, secrets, CEL constraints, and a list or map inside a list or map. A tenant kind with `converges: controller` also gets P0505.
+- A put identical to the stored kind is unchanged: no rejection. The exceptions are `kind` and the decision kinds, refused whatever the content. The writer rule would refuse them anyway, since their writer is `release`.
+
+**The kind's authored form.** Each field is `{"id"?, "name", "type": {"base", "unit", "values", "min", "max", "max_len", "ref", "elem"}, "required", "default", "effect", "indexed"}`.
+- A field keeps its identity by `id`, or by name if it has no `id`. A new field takes `next_field`, so no identity is reused.
+- `effect` defaults to `replace`, and `converges` to `commit`.
+- `next_field` is accepted on input and ignored, so a kind read back can be put again.
+- The stored `fields` value holds the compiled records, identities included. Their defaults are in tagged form.
+
+**Departures from the plan, and why.**
+1. **`KindRev` gains `Copies []string`** (`"workload.image"` and so on). The plan asks the seed's decision kinds to name "the facts it copies" (ADR 0003), and its `KindRev` had no place for them. The kind that describes kinds has a `copies` field (identity 4) to match.
+2. **System-column names are refused for tenant kinds only.** The plan reserves `changeset` and `state`, yet gives the seed's `outcome` fields with those names (and `instance` and `diagnosis` a `state`). Columns are `f<id>`, so nothing clashes in SQL. Stage 3's query layer must tell a system column from a release kind's field of the same name. CheckKind found this itself: the seed failed to check until the exemption.
+3. **Hashes are `entry.Hash`,** a named `[32]byte` that encodes as `sha256:<hex>`. A bare `[32]byte` encodes as 32 numbers in JSON. `Canonical` returns `Hash`.
+4. **`entry.Names`, which the plan left undefined,** has three methods: `KindRev(id)`, `KindName(kind)` and `TenantPath(id)`. `Canonical` looks in the entry first, for the kind revisions, kinds and tenants it creates. `entry.MapNames` implements it over maps. Slice 3's view should implement it.
+5. **`entry.FromSeed(kinds.SeedSet)` builds the bootstrap entry.** `kinds` cannot import `entry`. The seed's content stays in `seed.go` alone.
+6. **The canonical diff leaves out decision-kind rows.** Those are the outcomes the leader opens: they carry the changeset's new identity and nothing the approver chose. The plan said "derived from the entry's rows" without saying which.
+7. **Optional identities and revisions use the `omitzero` JSON option** (Go 1.24 and later) instead of `omitempty`, which never omits an array or a struct.
+8. **JSON keeps `encoding/json`'s HTML escaping** (`&&` is stored as `&&`). Every path that makes a stored value goes through `encoding/json`, so the bytes agree for `Equal` and for the hash. Turning the escaping off would need one encoder on every path, the applier's included.
+9. **The seed's own choices.**
+   - `command` and `port` are optional with no default. `isolation` defaults to `sandbox`, and `lifecycle` to `service`.
+   - `memory` takes 16 MiB to 64 GiB, `ready_within` 1 s to 600 s, and `stop_grace` up to 300 s.
+   - The tenant kind has one optional `description`.
+   - The decision kinds have `converges: commit`. Decisions open no outcomes, so it is never used.
+   - Stage 2's fields are as follows. Each list ends with the kind's one index.
+     - `placement`: workload, node, generation, image, memory and isolation, the last three copied. Index: `workload`.
+     - `instance`: workload, placement, node, state, failures, ready_within and stop_grace. Index: `node`.
+     - `diagnosis`: target, code, state, facts, root_cause and fix. Index: `target`.
+10. **`ReleaseReads`.**
+    - The workload's eight reads name the code stages 2 and 4 will add, for example `runtime spec compare` for `image`.
+    - The tenant kind is read as a whole (field 0), so any change to it is P0501.
+    - Every field of each decision kind, and of the kind that describes kinds, is generated from the seed.
+    - `init` panics if a listed identity drifts from the seed.
+11. **`debug validate` checks puts only, against the seed.** It reads no store, so it checks no names, writers or reference targets. Reference targets in a kind (ADR 0001, "reference targets that exist") are admission's check in slice 4, because `CheckKind` has no store.
+
+**What this means for the ADRs.** Nothing beyond the list above. The code disagrees with no ADR sentence.
+
+**For slices 3 and 4.**
+- Admission needs the references in a value. `kinds` has no helper yet. Slice 4 adds one, such as `kinds.Refs(kr, vals)`, giving the field, position, target kind and name.
+- The `k_<kr>` table may keep the system column `state`, since tenant kinds cannot use the name.
+- The bootstrap entry is 12,415 bytes.
+
+**Output.** From `nice -n 19 go build -p 2 -o bin/nextgen ./cmd/nextgen` on the laptop. Identities differ on every run. The canonical diff's hash does not, because the seed's identities are all `"new"` in it.
+
+```
+$ bin/nextgen debug validate -f examples/stage1/missing-image.json; echo "exit $?"
+error[P0101] broken.image: the field "image" is required
+error[P0102] broken.port: the field "port" must be an integer, got "eighty"
+error[P0103] broken.replicas: the kind workload has no field "replicas"
+exit 2
+
+$ bin/nextgen debug seed
+bootstrap entry: 12415 bytes, 7 kind revisions, 8 rows, generation 1
+  + kind kind 01a256fd-0391-7690-b0b6-ec10185618c6 rev 1.1
+  + kind tenant 01a256fd-0391-7f2e-a26b-3173874b1722 rev 1.1
+  + kind workload 01a256fd-0391-7efb-b568-06349e13e723 rev 1.1
+  + kind placement 01a256fd-0391-7748-9ee9-8ceec5fd1216 rev 1.1
+  + kind instance 01a256fd-0391-74ae-83c1-2e6fda1bf98c rev 1.1
+  + kind outcome 01a256fd-0391-7946-8584-bd31a53335f3 rev 1.1
+  + kind diagnosis 01a256fd-0391-77eb-9c88-766df3847fad rev 1.1
+  + tenant root 01a256fd-0391-773b-851e-1803aad42263 rev 1.1
+
+{ "v": 1, "gen": 1, "type": "bootstrap", "krs": [ ... ], "rows": [ ... ] }   (1,248 lines, indented)
+
+canonical diff:
+{"checks":"passed","objects":[{"fields":{"1":{"new":{"s":"decision"}},"2":{"new":{"s":"commit"}},"3":{"new":{"j":[{"effect":"live","id":1,"indexed":true,"name":"target", ...   (6,157 bytes on one line)
+sha256:b11b16421a40d22653d24a4fdcc3462d65585975ecd31b12f67f227a3f7f5ba5
+```
+
+Step 8's three files, through `debug validate` against the seed, give:
+
+```
+error[P0501] workload.image (field 1): read by this release (runtime spec compare)
+error[P0502] outcome: a decision kind changes only with a release
+error[P0503] kind: the kind that describes kinds changes only with a release
+```
+
+### Slice 5: what was built
+
+**What changed.**
+- `internal/fairq/fairq.go` is new, with the plan's API: `Key`, `Options` (`MaxWaiting`, default 4), `New`, `Queue.Wait`, `Turn.End`, `OverShare` and `Queue.Stats`. It imports only `ident`.
+  - A ring of tenants with turns waiting, and a ring of actors inside each tenant. A turn that ends gives the next one to the next tenant in the ring, from that tenant's next actor. Each actor's own turns are first-in, first-out.
+  - A tenant that becomes active is inserted right after the tenant in service, and an actor right after the actor in service. When the one in service leaves the ring because it has nothing left waiting, its position moves back one, so a newcomer still lands where it was.
+  - A fifth waiting turn for one actor gets `*OverShare` at once. `RetryAfter` is the waiting turns times the mean of the last 1,000 turns, or 10 ms per turn before any turn has ended.
+  - A caller whose context ends while waiting leaves the queue. If its turn was granted in the same instant, the turn is passed on unused, and the caller still gets `ctx.Err()`.
+  - `Stats` gives waiting turns per tenant, turns served, over-share refusals, and the p50, mean and max of the last 1,000 turn times. These are the server's `admit_recent_p50_ms` and `admit_recent_max_ms` once slice 6 wires the queue in.
+- `cmd/nextgen/debug_fairq.go` is new. It runs `nextgen debug fairq [--writers 32] [--turn 5ms] [--runaway-for 1s] [--samples 20]`.
+- `cmd/nextgen/debug.go` gains one `case "fairq"` in `runDebug`'s switch. Nothing else of slice 2's files changed. `debugUsage` does not list `fairq` yet, so slice 2's owner can add it when they next edit that line.
+
+**Departures from the plan.**
+- **`debug fairq` is a case in `runDebug`, not a line in the mode table.** `debug` is one mode, and its subcommands are dispatched in `debug.go`.
+- **`OverShare.Error()` names the tenant by its identity.** The queue knows no tenant paths. The API formats the `Q0101` text with the tenant's path, as the simulation does.
+- **Newcomers do not queue among themselves.** Two tenants that become active during the same turn are both inserted right after the tenant in service, so the later one goes first. That is the plan's rule taken literally. The bound for a single newcomer is unchanged.
+
+**The simulation.** The runaway is 32 goroutines writing as actor `loop` in tenant `root/loop`. Each holds its turn for 5 ms and, when refused, sleeps for `RetryAfter`. After 1 s, actor `owner` makes 20 requests one at a time, 50 ms apart, each holding its turn for 5 ms. Case (a) puts `owner` in another tenant, `root/demo`. Case (b) puts it in the runaway's own tenant. The check is that the whole request, from `Wait` to `End`, takes at most twice the longest turn plus 1 ms for scheduling. It also requires at least one over-share refusal, and that the runaway is still committing afterwards.
+
+| Machine | Case | Wait for the turn, max | Whole request, max | Bound | Refusals | First-in, first-out estimate |
+|---|---|---|---|---|---|---|
+| The laptop (busy with the sizing benchmark) | (a) | 6.4 ms | 11.6 ms (1.40 longest turns) | 2 × longest + 1 ms | about 2,700 | 32 × p50 ≈ 180 ms |
+| The laptop | (b) | 5.6 ms | 11.2 ms (1.36) | 2 × longest + 1 ms | about 2,800 | ≈ 180 ms |
+| The cluster node, dev pod | (a) | 3.5 ms | 9.0 ms (1.42) | 13.6 ms | 2,839 | 167.9 ms |
+| The cluster node, dev pod | (b) | 4.3 ms | 9.8 ms (1.37) | 15.3 ms | 2,816 | 168.2 ms |
+
+Both cases pass on both machines, and every refusal prints as `error[Q0101] actor loop in tenant root/loop has 4 writes waiting, its share; retry after 40 ms`. Turns ran 5.2 to 5.7 ms at the median: the 5 ms sleep plus wake-up. This is a simulation with no store and no disk, so it shows the queue's ordering, not admission's real turn time.

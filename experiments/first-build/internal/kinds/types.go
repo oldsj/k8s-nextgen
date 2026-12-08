@@ -1,0 +1,185 @@
+// Package kinds is the type system: values, field identities, the kind that describes kinds as
+// compiled code, the seed and the release's list of reads. It imports no SQL.
+package kinds
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+)
+
+// FieldID is a field's identity, never reused within its kind (assumed choice 2). Columns and
+// log entries use it, so a rename changes no column. kinds.CheckKind assigns it.
+type FieldID uint32
+
+// Value is one field's value as stored and replicated.
+//
+// Assumed choice 4 lives here: a list or a map is one Value, replaced whole. There is no
+// element-change form.
+type Value struct {
+	Absent bool
+	Int    *int64          // int, bool (0/1), quantity in its base unit (bytes, milliseconds)
+	Str    *string         // string, enum, single reference (the target's name)
+	JSON   json.RawMessage // list or map, canonical JSON
+}
+
+func IntValue(i int64) Value   { return Value{Int: &i} }
+func StrValue(s string) Value  { return Value{Str: &s} }
+func AbsentValue() Value       { return Value{Absent: true} }
+func JSONValue(b []byte) Value { return Value{JSON: json.RawMessage(b)} }
+
+// MarshalJSON writes the tagged form: {"i":8080}, {"s":"api"}, {"j":[...]} or {"a":true}.
+// The applier needs no kind to decode it, and integers never pass through floats.
+func (v Value) MarshalJSON() ([]byte, error) {
+	switch {
+	case v.Int != nil:
+		return fmt.Appendf(nil, `{"i":%d}`, *v.Int), nil
+	case v.Str != nil:
+		s, err := json.Marshal(*v.Str)
+		return append(append([]byte(`{"s":`), s...), '}'), err
+	case v.JSON != nil:
+		var b bytes.Buffer
+		if err := json.Compact(&b, v.JSON); err != nil {
+			return nil, err
+		}
+		return append(append([]byte(`{"j":`), b.Bytes()...), '}'), nil
+	}
+	return []byte(`{"a":true}`), nil
+}
+
+func (v *Value) UnmarshalJSON(b []byte) error {
+	var t struct {
+		I *int64          `json:"i"`
+		S *string         `json:"s"`
+		J json.RawMessage `json:"j"`
+		A bool            `json:"a"`
+	}
+	if err := json.Unmarshal(b, &t); err != nil {
+		return err
+	}
+	n := 0
+	for _, set := range []bool{t.I != nil, t.S != nil, t.J != nil, t.A} {
+		if set {
+			n++
+		}
+	}
+	if n != 1 {
+		return errors.New("a value has exactly one of i, s, j or a")
+	}
+	*v = Value{Absent: t.A, Int: t.I, Str: t.S, JSON: t.J}
+	return nil
+}
+
+// Equal compares two values as stored. JSON values are canonical, so bytes compare.
+func Equal(a, b Value) bool {
+	switch {
+	case a.Absent || b.Absent:
+		return a.Absent == b.Absent
+	case a.Int != nil || b.Int != nil:
+		return a.Int != nil && b.Int != nil && *a.Int == *b.Int
+	case a.Str != nil || b.Str != nil:
+		return a.Str != nil && b.Str != nil && *a.Str == *b.Str
+	}
+	return bytes.Equal(a.JSON, b.JSON)
+}
+
+// Type is one field's type. Records, tagged unions, labels and secrets are named by the kind
+// that describes kinds and refused with P0505 until they are built.
+type Type struct {
+	Base   string   `json:"base"`             // "string" | "int" | "bool" | "enum" | "quantity" | "ref" | "list" | "map"
+	Unit   string   `json:"unit,omitempty"`   // quantity: "bytes" | "duration" (milliseconds)
+	Values []string `json:"values,omitempty"` // enum
+	Min    *int64   `json:"min,omitempty"`    // int, quantity
+	Max    *int64   `json:"max,omitempty"`
+	MaxLen int      `json:"max_len,omitempty"` // string
+	Ref    string   `json:"ref,omitempty"`     // ref: the target kind's name, in the same tenant tree
+	Elem   *Type    `json:"elem,omitempty"`    // list and map elements: a scalar or a ref; maps are keyed by name
+}
+
+type Field struct {
+	ID       FieldID `json:"id"`
+	Name     string  `json:"name"`
+	Type     Type    `json:"type"`
+	Required bool    `json:"required,omitempty"`
+	Default  *Value  `json:"default,omitempty"`
+	Effect   string  `json:"effect"`            // "live" | "restart" | "replace"
+	Indexed  bool    `json:"indexed,omitempty"` // decision kinds only; at most one per kind
+}
+
+type Class string
+
+const (
+	Declared Class = "declared"
+	Decision Class = "decision"
+)
+
+// KindRev is one revision of one kind. Its identity names the kind revision's tables.
+type KindRev struct {
+	ID        ident.ID `json:"id"`
+	Kind      ident.ID `json:"kind"` // the kind object
+	Name      string   `json:"name"`
+	Tenant    ident.ID `json:"tenant"`
+	N         int      `json:"n"` // 1 in this stage
+	Class     Class    `json:"class"`
+	Converges string   `json:"converges"` // "commit" | "controller": when an object's outcome is converged
+	Fields    []Field  `json:"fields"`
+	NextField FieldID  `json:"next_field"`
+	// Copies names the facts a decision kind copies from the declared object it is about, as
+	// "kind.field" (ADR 0003). Empty for declared kinds.
+	Copies []string `json:"copies,omitempty"`
+}
+
+// Field returns the field with identity id.
+func (kr KindRev) Field(id FieldID) (Field, bool) {
+	for _, f := range kr.Fields {
+		if f.ID == id {
+			return f, true
+		}
+	}
+	return Field{}, false
+}
+
+// FieldByName returns the field named name.
+func (kr KindRev) FieldByName(name string) (Field, bool) {
+	for _, f := range kr.Fields {
+		if f.Name == name {
+			return f, true
+		}
+	}
+	return Field{}, false
+}
+
+// Rejection is one reason a change is refused. Object is the object's name; Field is a path
+// inside it, such as "image" or "fields[2].type".
+type Rejection struct {
+	Code    string `json:"code"`
+	Object  string `json:"object"`
+	Field   string `json:"field,omitempty"`
+	Message string `json:"message"`
+}
+
+// String prints as "error[P0101] broken.image: the field "image" is required".
+func (r Rejection) String() string {
+	at := r.Object
+	if r.Field != "" {
+		if at != "" {
+			at += "."
+		}
+		at += r.Field
+	}
+	return fmt.Sprintf("error[%s] %s: %s", r.Code, at, r.Message)
+}
+
+// Canonical re-encodes JSON with sorted keys and no spaces, keeping numbers exact.
+func Canonical(raw []byte) ([]byte, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var x any
+	if err := d.Decode(&x); err != nil {
+		return nil, err
+	}
+	return json.Marshal(x)
+}

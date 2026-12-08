@@ -21,7 +21,7 @@ func attackFair() bool {
 	s.start()
 	defer s.stop()
 	o := s.as(tok["owner"])
-	for _, t := range []string{"L", "A", "B", "R"} {
+	for _, t := range []string{"tl", "ta", "tb", "tr"} {
 		o.tenant(t, "root")
 	}
 
@@ -82,23 +82,23 @@ func attackFair() bool {
 	for i := 0; i < 8; i++ {
 		ls = append(ls, fmt.Sprintf("l%d", i))
 	}
-	wg := runaway("L", ls, 8, &stop, &com, &ref)
+	wg := runaway("tl", ls, 8, &stop, &com, &ref)
 	time.Sleep(time.Second)
-	base := show("idle baseline unavailable; newcomer in A (runaway in L)", sample("A", "a", 15, 5*time.Second))
-	show("newcomer in B (runaway in L)", sample("B", "b", 15, 5*time.Second))
-	show("newcomer actor n in L itself", sample("L", "n", 15, 5*time.Second))
+	base := show("idle baseline unavailable; newcomer in A (runaway in L)", sample("ta", "a", 15, 5*time.Second))
+	show("newcomer in B (runaway in L)", sample("tb", "b", 15, 5*time.Second))
+	show("newcomer actor n in L itself", sample("tl", "n", 15, 5*time.Second))
 	stop.Store(true)
 	wg.Wait()
 	say("phase 1 runaway: committed %d, refused over share %d", com.Load(), ref.Load())
 	_ = base
 
 	// Phase 2: a runaway with only two closed-loop writers, in R and then in A's own tenant.
-	for _, rt := range []string{"R", "A"} {
+	for _, rt := range []string{"tr", "ta"} {
 		var stop2 atomic.Bool
 		var c2, r2 atomic.Int64
 		wg2 := runaway(rt, []string{"r"}, 2, &stop2, &c2, &r2)
 		time.Sleep(time.Second)
-		worst := show(fmt.Sprintf("2 closed-loop writers in %s; newcomer h in A", rt), sample("A", "h", 10, 5*time.Second))
+		worst := show(fmt.Sprintf("2 closed-loop writers in %s; newcomer h in A", rt), sample("ta", "h", 10, 5*time.Second))
 		stop2.Store(true)
 		wg2.Wait()
 		say("    runaway committed %d, refused %d", c2.Load(), r2.Load())

@@ -131,13 +131,8 @@ func attackAbandon() bool {
 		replied, _ := rawApply(s, tok["owner"], body, 40*time.Millisecond)
 		time.Sleep(2 * turn)
 		code, r, _ := o.apply("ab", id, bigChangeset(pfx, 1000)...)
-		cs := ""
-		for _, c := range o.changesets("ab") {
-			if c.RequestID == id {
-				cs = fmt.Sprintf("%d of %d outcomes", c.Outcomes, c.Changes)
-			}
-		}
-		if r.Replayed && cs == "1000 of 1000 outcomes" {
+		cs := fmt.Sprintf("reply names %d outcomes; changesets without outcomes %d", r.Outcomes, o.withoutOutcomes())
+		if r.Replayed && r.Outcomes == 1000 && o.withoutOutcomes() == 0 {
 			committed++
 		} else {
 			say("(b) trial %d: replied before leaving %v; retry %d %s; changeset %q", i, replied, code, r.short(), cs)
@@ -147,6 +142,8 @@ func attackAbandon() bool {
 	if committed != 10 {
 		broke(&ok, "only %d of 10 abandoned turns committed with their outcomes", committed)
 	}
+	code, body, _ := o.call("GET", "/v1/changesets?tenant=root/ab", nil)
+	say("GET /v1/changesets for tenant ab (about 25 changesets, 22 of 1,000 objects): HTTP %d %s", code, firstLine(string(body), ""))
 	invariants(&ok, o, "after the abandons")
 	return ok
 }

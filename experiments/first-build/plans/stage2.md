@@ -1174,3 +1174,41 @@ The second run keeps the incarnation and both identities. `x` picks up its flap 
 - `fake exit --workload ok1 --code 3`, then `fake sim` on the directory: `ok1/0 g1 exited code 3 after 678 ms, ever ready (longest 378 ms)`.
 
 **For slice 5.** `fake run` should: build the Hello's inventory from `Inventory`; send a report on each `Ping` and whenever `Changed` says so, checking every 50 ms; call `Sent` after each report and exit with no goodbye when `DieDue`; pass each `Assign`'s set to `Assign`; and on `S0102` call `StopAll` and print `replaced by another agent; stopped N instances`. The `Hello.Agent` version string is not fixed by the plan; `debug protocol`'s sample uses `fake/stage2`.
+
+### The script: `scripts/stage2.sh` and `examples/stage2/`
+
+**What was written.** All nine steps of the demonstration, in the style of `scripts/stage1.sh`.
+- **The header** lists every command line and output line the script relies on beyond the plan's fixed lines, each marked with the slice that prints it. Change the list and the script together.
+- **Settings.** `NEXTGEN=` takes a prebuilt binary; otherwise the script runs a niced `go vet` and build. `STEPS=` runs a subset. `STAGE2_SCALE` is the time scale, default 10; scales other than 10 are refused except for steps 2 and 3.
+- **The build checks** are stage 1's import rule, plus the fake node's: `go list -deps ./internal/fakenode` must name none of `store`, `admission`, `session`, `evidence`, `controllers` or `view`.
+- **Server.** It runs with `NEXTGEN_TEST_HOOKS=1 --time-scale 10 --progress-deadline 8s`, and on every restart reuses its first address with `--listen`, so agents redial the same port.
+- **Helpers.** `fake`, `waitfor` (polls every 100 ms against an extended regular expression), `dec_count`, `vf`, `nodef` and `retire`. `retire` deletes a workload and waits for its tombstone.
+- **Step endings.** Every step ends with `failed_entries` 0 and retires its workloads.
+- **Step 8** builds the three overlays with `go build -overlay`. It runs (c)'s binary on a store of its own and pairs (c)'s server with the original fake node for `S0105`. It prints `SKIP 8: needs go and the source` when `go` or `internal/nodeproto/schema.go` is missing. The script then ends `PASS except 8 (skipped)`. With `NEXTGEN=` set and `go` present, step 8 still runs, against the source tree.
+- **`examples/stage2/`** holds the plan's 13 files, each with `ready_within: "1s"`, plus two more:
+  - `p8.json`, for step 8's `listener` and `good`;
+  - `tenant.json`, the template the script fills for each tenant.
+  - The workload files validate with stage 1's `debug validate` against the current seed. The new fields the plan adds (`ready_within`, `calls`, `env`, `memory`) are not in the seed yet, so this check proves only the file shape.
+
+**What was checked.**
+- `bash -n` passes.
+- shellcheck at warning level gives one false positive: `TOKEN_fake_b` is set through `eval`.
+
+**Unrun.** No step has run. They need slices 3 to 7 (tokens for nodes, `decisions`, `node`, `view`, `explain` and the fake node's agent). The lines below are guesses about output the plan leaves open; check them first when the script first runs.
+- **Step 1.** The view's first line carries `rev R`.
+- **Step 3.** `history --id` prints `failures` and `backoff_ms` as `name=value` or `name: value`.
+- **Step 4.** `w4b` is still `progressing` and `unknown` 2 s after fake-a dies. That holds only while the agent's session is in grace (6.5 s at scale 10).
+- **Step 5.** C2's takeover is awaited for up to 3 × expiry plus 5 s.
+- **Step 7.** `decisions --target`: the plan does not list this flag, and step 7 needs it to show that no decision for W1 follows the reconnect.
+- **Step 9.** The one allowed decision is recognised by naming the workload and `converged`.
+
+### The macOS runs owed from stage 1
+
+The sizing study had finished, with no `verify/sizing` or `storespike` process left. Each script then ran once on the laptop:
+
+| Script | Result | Time |
+|---|---|---|
+| `scripts/stage1a.sh` | PASS | 37 s |
+| `scripts/stage1.sh` | PASS, all ten steps | 20 s |
+
+In `stage1a.sh`'s step 7 smoke load, 3,000 puts at 300 a second gave p50 7.5 ms, p99 20.6 ms and max 37.1 ms under `F_FULLFSYNC`, with none lost.

@@ -41,8 +41,12 @@ func main() {
 		// The second pass, at bf71134.
 		"fairsim2": attackFairSim2, "fair2": attackFair2, "limits": attackLimits, "dbdamage": attackDBDamage, "reqid": attackReqID,
 	}
+	// The stage 2 pass (REPORT-stage2.md): each file registers its attacks in stage2Attacks.
+	for k, f := range stage2Attacks {
+		attacks[k] = f
+	}
 	if flag.NArg() != 1 || attacks[flag.Arg(0)] == nil {
-		fmt.Fprintln(os.Stderr, "usage: attack -bin B -work W fail|kills|abandon|writers|fairsim|fair|kinds|hooks|budget|fixes|fairsim2|fair2|limits|dbdamage|reqid")
+		fmt.Fprintln(os.Stderr, "usage: attack -bin B -work W fail|kills|abandon|writers|fairsim|fair|kinds|hooks|budget|fixes|fairsim2|fair2|limits|dbdamage|reqid, or a stage 2 attack (REPORT-stage2.md)")
 		os.Exit(2)
 	}
 	os.MkdirAll(*work, 0o755)

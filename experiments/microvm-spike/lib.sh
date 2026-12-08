@@ -6,7 +6,7 @@ export PGCONNECT_TIMEOUT=2 PGDATABASE=postgres PGUSER=postgres
 now() { date +%s.%N; }
 el() { echo "$(now) - $1" | bc -l | xargs printf '%.3f'; }   # seconds since $1
 # fresh disk copies for guest NAME
-mkdisks() { cp --sparse=always $I/rootfs.ext4 $I/$1-root.ext4; cp --sparse=always $I/data.ext4 $I/$1-data.ext4; }
+mkdisks() { cp --sparse=always $I/rootfs.ext4 $I/$1-root.ext4; cp --sparse=always $I/data.gold $I/$1-data.ext4; }
 # wait until Postgres in the guest answers pg_isready; prints seconds since $1; timeout $2 (default 60)
 wait_pg() { local t0=$1 lim=${2:-60}; while ! timeout 0.2 pg_isready -q -h 10.78.0.2 2>/dev/null; do sleep 0.01; [ "$(el $t0 | cut -d. -f1)" -ge $lim ] && { echo TIMEOUT; return 1; }; done; el $t0; }
 wait_q() { local t0=$1; until timeout 0.3 psql -qAt -h 10.78.0.2 -U postgres -c 'select 1' >/dev/null 2>&1; do sleep 0.01; [ "$(el $t0 | cut -d. -f1)" -ge 60 ] && { echo TIMEOUT; return 1; }; done; el $t0; }

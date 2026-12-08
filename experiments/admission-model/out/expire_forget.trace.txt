@@ -1,0 +1,7 @@
+ 1. Init: db: #1 t uses 0 live; leader n1
+ 2. Send(c=c1): req c1/1 update t
+ 3. Admit: pending=[apply c1/1 #1=t uses 0 live]
+ 4. Commit(): stored <<"c1", 1>>=ok/1; commit rev 1 [apply c1/1 #1=t uses 0 live]; pending=; reply c1/1 ok/1
+ 5. Expire(r=['c1', 1]): stored <<"c1", 1>>=none/0
+ 6. Admit: pending=[apply c1/1 #1=t uses 0 live]
+ 7. Commit(): stored <<"c1", 1>>=ok/2; commit rev 2 [apply c1/1 #1=t uses 0 live]; pending=; reply c1/1 ok/2

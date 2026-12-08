@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"flag"
-	"io"
 	"fmt"
 	"os"
 	"strings"
@@ -41,7 +40,17 @@ func main() {
 	if d := os.Getenv("QS_EXPR_DEPTH"); d != "" {
 		fmt.Sscan(d, &exprDepth)
 	}
+	legacy = os.Getenv("QS_LEGACY") != ""
+	if l := os.Getenv("QS_LENGTH"); l != "" {
+		fmt.Sscan(l, &lengthLimit)
+	}
 	switch os.Args[1] {
+	case "worker":
+		os.Exit(cmdWorker(os.Args[2:]))
+	case "pair":
+		os.Exit(cmdPair(os.Args[2:]))
+	case "ckpt":
+		os.Exit(cmdCkpt(os.Args[2:]))
 	case "seed":
 		os.MkdirAll("run", 0o755)
 		if err := seed(dbPath); err != nil {
@@ -73,10 +82,70 @@ func cmdQuery(cmd string, argv []string) int {
 	tenant := fs.String("tenant", "", "context tenant (default: the actor's home)")
 	asOf := fs.String("as-of", "", "RFC 3339 time")
 	mode := fs.String("mode", "v", "v, g or gv")
+	execMode := fs.String("exec", envOr("QS_EXEC", "inproc"), "inproc (first construction) or proc (worker process per query)")
 	fs.Parse(argv)
 	if *actor == "" || fs.NArg() != 1 {
 		usage()
 	}
+	if cmd == "auth-log" {
+		return cmdAuthLog(request{actor: *actor, tenant: *tenant, asOf: *asOf, mode: *mode, sql: fs.Arg(0), guarded: true})
+	}
+	rq := wreq{ID: newRef(), Actor: *actor, Tenant: *tenant, AsOf: *asOf, Mode: *mode, SQL: fs.Arg(0)}
+	var res *wres
+	switch *execMode {
+	case "inproc":
+		meta := openMeta()
+		defer meta.Close()
+		v, err := openV(dbPath)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "open:", err)
+			return 1
+		}
+		defer v.close()
+		res = runRequest(meta, v, rq)
+	case "proc":
+		sup := newSupervisor("proc", supervisorConfigFromEnv())
+		defer sup.close()
+		res = sup.run(rq)
+	default:
+		usage()
+	}
+	if res.Detail != "" {
+		serverLog(rq, res.Detail)
+	}
+	out := bufio.NewWriter(os.Stdout)
+	defer out.Flush()
+	if res.Header != nil {
+		fmt.Fprintln(out, strings.Join(res.Header, "\t"))
+	}
+	for _, row := range res.Rows {
+		fmt.Fprintln(out, strings.Join(row, "\t"))
+	}
+	el := ms(time.Duration(res.ElapsedUS) * time.Microsecond)
+	switch {
+	case res.Over != "":
+		out.Flush()
+		fmt.Fprintf(os.Stderr, "over budget: %s\n", res.Over)
+		fmt.Fprintf(out, "# rows=%d elapsed=%s mode=%s exec=%s over=%s\n", len(res.Rows), el, *mode, *execMode, res.Over)
+		return 3
+	case res.Err != "":
+		out.Flush()
+		fmt.Fprintln(os.Stderr, res.Err)
+		return 1
+	}
+	fmt.Fprintf(out, "# rows=%d elapsed=%s mode=%s exec=%s coverage=%s\n", len(res.Rows), el, *mode, *execMode, res.Coverage)
+	return 0
+}
+
+func envOr(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}
+
+// cmdAuthLog is the server-side diagnosis tool, in process.
+func cmdAuthLog(rq request) int {
 	meta := openMeta()
 	defer meta.Close()
 	v, err := openV(dbPath)
@@ -85,17 +154,14 @@ func cmdQuery(cmd string, argv []string) int {
 		return 1
 	}
 	defer v.close()
-	rq := request{actor: *actor, tenant: *tenant, asOf: *asOf, mode: *mode, sql: fs.Arg(0), guarded: true}
-	if cmd == "auth-log" {
-		v.logOn = true
-	}
-	s, sqlText, args, header, err := prepare(meta, v, rq)
+	v.logOn = true
+	_, sqlText, args, _, err := prepare(meta, v, rq)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, v.scrub(err.Error()))
 		return 1
 	}
-	v.log = nil // keep only the tenant query's calls
-	if os.Getenv("QS_DEBUG_EQP") != "" { // server-side diagnosis only
+	v.log = nil
+	if os.Getenv("QS_DEBUG_EQP") != "" {
 		v.setAuthorizer(nil)
 		rows, err := v.c.QueryContext(context.Background(), "EXPLAIN QUERY PLAN "+sqlText, args...)
 		if err == nil {
@@ -108,55 +174,16 @@ func cmdQuery(cmd string, argv []string) int {
 			rows.Close()
 		}
 		v.arm(rq.mode != "g", true)
+		v.log = nil
 	}
-	b := defaultBudget
-	if os.Getenv("QS_NO_WATCHDOG") != "" {
-		b.watchdog = false
+	r := v.exec(sqlText, args, defaultBudget, nil)
+	if rq.mode != "v" {
+		fmt.Printf("# compiled: %s  args=%v\n", v.scrub(sqlText), args)
 	}
-	if d, ok := actorDeadline[*actor]; ok {
-		b.deadline = d
+	for _, c := range v.log {
+		fmt.Printf("%-4s %-10s %q %q db=%q view=%q\n", c.Result, actionName(int(c.Action)), c.A, c.B, c.DB, v.scrub(c.View))
 	}
-	out := bufio.NewWriter(os.Stdout)
-	defer out.Flush()
-	var w io.Writer
-	if cmd == "query" {
-		w = out
-	}
-	if header != nil && w != nil {
-		// G knows its own column names; print them instead of c0, c1.
-		r := v.exec(sqlText, args, b, nil)
-		r.header = header
-		fmt.Fprintln(w, strings.Join(header, "\t"))
-		for _, row := range r.rows {
-			fmt.Fprintln(w, strings.Join(row, "\t"))
-		}
-		return finishQuery(out, r, s, *mode)
-	}
-	r := v.exec(sqlText, args, b, w)
-	if cmd == "auth-log" {
-		if rq.mode != "v" {
-			fmt.Fprintf(out, "# compiled: %s  args=%v\n", v.scrub(sqlText), args)
-		}
-		for _, c := range v.log {
-			fmt.Fprintf(out, "%-4s %-10s %q %q db=%q view=%q\n", c.Result, actionName(int(c.Action)), c.A, c.B, c.DB, v.scrub(c.View))
-		}
-	}
-	return finishQuery(out, r, s, *mode)
-}
-
-func finishQuery(out *bufio.Writer, r *result, s *scope, mode string) int {
-	switch {
-	case r.over != "":
-		out.Flush()
-		fmt.Fprintf(os.Stderr, "over budget: %s\n", r.over)
-		fmt.Fprintf(out, "# rows=%d elapsed=%s mode=%s over=%s\n", len(r.rows), ms(r.elapsed), mode, r.over)
-		return 3
-	case r.err != nil:
-		out.Flush()
-		fmt.Fprintln(os.Stderr, r.err)
-		return 1
-	}
-	fmt.Fprintf(out, "# rows=%d elapsed=%s mode=%s coverage=%s\n", len(r.rows), ms(r.elapsed), mode, coverage(s.AsOf))
+	fmt.Printf("# rows=%d over=%s err=%v\n", len(r.rows), r.over, r.err)
 	return 0
 }
 

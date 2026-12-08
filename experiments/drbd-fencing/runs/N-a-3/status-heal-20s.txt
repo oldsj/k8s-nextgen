@@ -1,0 +1,12 @@
+== node 1 1796708716.022254000
+rn role:Primary
+  disk:Outdated open:no
+  lima-nextgen-drbd-2 connection:Connecting
+
+gi: 16A05C8815EAAB7C:0000000000000000:CD7F80BB2E250118:33F9460BC68839E8:1:0:1:1:0:0:0:0:0:1:0:1:0:1
+== node 2 1796708716.170697000
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:Connecting
+
+gi: D5D643F45BBE0E19:16A05C8815EAAB7C:010B0FF4764E2278:CD7F80BB2E250118:1:1:1:1:0:0:0:0:1:1:0:1:1:1

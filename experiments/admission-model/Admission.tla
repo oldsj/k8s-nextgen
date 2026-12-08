@@ -21,6 +21,7 @@ CONSTANTS Clients, Nodes, MaxIds, Quota, Script, EnvScript, InitObjs,
           DECISIONS,     \* "admitted" | "bypass"
           RETIRINGREF,   \* "refuse" | "allow": may a new reference resolve to a retiring object
           RETIRINGNAME,  \* "refuse" | "allow": may a retiring object's name be reused
+          RESINDIFF,     \* TRUE: a name-based diff still records whether each reference resolved
           STORERESULT    \* FALSE plants a bug: commit without storing the result
 
 VARIABLES db, log, pending, leader, ov, msgs, approvals, nextId,
@@ -126,7 +127,8 @@ InPending(r) == \E j \in 1..Len(pending) : pending[j].rid = r
 Reply(r, res) == [type |-> "rep", rid |-> r, body |-> NoBody, appr |-> FALSE, res |-> res]
 
 \* Re-plan at apply: does the approval still stand?
-DiffSame(e, a) == DIFF = "identity" => e.idd = a.idd
+DiffSame(e, a) == IF DIFF = "identity" THEN e.idd = a.idd
+                  ELSE RESINDIFF => e.idd.rsv = a.idd.rsv
 ApprCheck(S, r, e) ==
   LET a == approvals[r] IN
   /\ DiffSame(e, a)
@@ -290,6 +292,12 @@ AtMostOnce == \A r \in Rids :                                               \* Q
 OneResult == \A m1, m2 \in msgs :                                           \* Q5
                  (m1.type = "rep" /\ m2.type = "rep" /\ m1.rid = m2.rid
                   /\ m1.res[1] # "expired" /\ m2.res[1] # "expired") => m1.res = m2.res
+
+\* G3 alternative: promise one result only for applied requests (a rejection is
+\* "not applied"; a retry is a new attempt).
+OneAppliedResult == \A m1, m2 \in msgs :
+                 (m1.type = "rep" /\ m2.type = "rep" /\ m1.rid = m2.rid
+                  /\ m1.res[1] = "ok" /\ m2.res[1] = "ok") => m1.res = m2.res
 
 \* Probes, expected to fail so that TLC prints a trace.
 NoUnrelatedInvalidation == "unrel" \notin probe

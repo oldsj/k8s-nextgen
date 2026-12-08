@@ -1,0 +1,9 @@
+ 1. Init: db: ; leader n1
+ 2. Send(c=c1): req c1/1 create x
+ 3. Send(c=c2): req c2/1 create y
+ 4. Admit: pending=[apply c1/1 #1=x uses 1 live]; overlay n1 #1=x uses 1 live; reply c1/1 ok/0
+ 5. LeaderChange(n=n2,k=0): pending=; leader n2
+ 6. Admit: pending=[apply c2/1 #2=y uses 1 live]; overlay n2 #2=y uses 1 live; reply c2/1 ok/0
+ 7. Admit: pending=[apply c2/1 #2=y uses 1 live] [reject c1/1]
+ 8. Commit(): db #2=y uses 1 live; stored <<"c2", 1>>=ok/0; commit rev 1 [apply c2/1 #2=y uses 1 live]; pending=[reject c1/1]
+ 9. Commit(): stored <<"c1", 1>>=rejected/0; commit rev 2 [reject c1/1]; pending=; reply c1/1 rejected/0

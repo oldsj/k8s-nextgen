@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 I="TypeOK U1 NoLostField NoFlipBack NoOldWrite"
 IA="$I AgentWindow"
 L="LAG=TRUE MaxRollbacks=2 REINSTALL=TRUE MaxReinstall=1"
-TWO="MaxRel=2 Agents={a1,a2} START=\"window\" EXPANDGATE=\"atfinal1\" MaxAssign=2 MaxWrites=0 AGENTWIN=TRUE ROLLOUTWIN=TRUE"
+TWO="MaxRel=2 Agents={a1,a2} START=\"window\" EXPANDGATE=\"atfinal1\" MaxAssign=2 MaxWrites=0 AGENTWIN=TRUE ROLLOUTWIN=TRUE SYM=Sym"
 want=" $* "
 v() { # name expect invariants overrides...
   name=$1; expect=$2; inv=$3; shift 3
@@ -60,7 +60,7 @@ v skip-lower   "U1 violated" "$I" MaxRel=2 EXPANDGATE='"atfinal1"' START='"lower
 v skip-window  "holds"       "$I" MaxRel=2 EXPANDGATE='"atfinal1"' START='"window"' SKIP=TRUE
 
 # G7: one version behind what (releases 0 to 2, two agents)
-v agent-ahead  "U5 violated" "$IA" $TWO AGENTWIN=FALSE
+v agent-ahead  "U5 violated" "$IA" $TWO AGENTWIN=FALSE ROLLOUTWIN=FALSE
 v two-binary   "SupportedAssignable violated" "$IA SupportedAssignable" $TWO AGENTREF='"binary"'
 v two-cluster  "holds"       "$IA SupportedAssignable" $TWO AGENTREF='"cluster"'
 

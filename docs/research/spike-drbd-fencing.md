@@ -93,6 +93,9 @@ The plan's proposed mapping, with what the runs showed.
 | W-a-2..5 | W | as W-a-1 (timing repeats) | 80–87 / 3–5 each (all before the rules landed; all on R) | 708–738 | 0 | no | no | 0 | yes | yes, 4 of 4 |
 | W-b-2, W-b-3 | W | as W-b-1 | 77–79 / 740, 747 | 0 (refused: No quorum) | 0 | no | no | 0 | yes | yes, 2 of 2 |
 | W-c-2, W-c-3 | W | as W-c-1 | 77–78 / 897, 909 (400 and 413 with P alone) | 0 (refused: No quorum) | 0 | no | no | 0 | yes | yes, 2 of 2 |
+| W-a-6 | W | as W-a-1, plus a read on P while frozen | 79 / 4 (before the rules landed) | 727 | 0 | no | no | 0 | yes | yes |
+| W-e-1 | W | only P↔R cut (both still reach W), C cut from P; C proposes R while P lives | 78 / 743 | 0 (refused: `(-2) Need access to UpToDate data`) | 0 | no | no | 0 | yes | yes |
+| W-f-1 | W | every pair cut; C proposes R | 77 / 5 before freezing (before the rules landed), then none until heal; 149 after heal | 0 (refused: No quorum) | 0 | no | no | 0 | yes | yes |
 | W-c-1 | W | R alone; 20 s later P alone and R+W rejoin; `primary` on R | 89 / 1019 (all degraded) | 0 (promotion refused) | 0 | no | no | 0 | yes | yes |
 | W-c2-1 | W | as W-c, and R restarts its resource (`down`, `up`) before the attempt | 84 / 1082 | 0 (refused) | 0 | no | no | 0 | yes | yes |
 | W-c3-1 | W | as W-c, and both R and W restart their resource | 83 / 1056 | 0 (refused) | 0 | no | no | 0 | yes | yes |
@@ -100,6 +103,12 @@ The plan's proposed mapping, with what the runs showed.
 ### 3.2 What each run showed
 
 **W-a (P cut from R, W and C; C replaces P with R).** The rules were in place on both ends within 13 ms of each other. P's last acknowledged write completed 45 ms before the first rule landed; the next write began at the cut and never returned while the partition lasted. P lost W after 3.2 s and R after 4.3 s, and only then lost quorum (`susp-io( no -> quorum )`, `quorum-lost` handler called). Between the cut and the freeze it acknowledged nothing: every write needs R's acknowledgement under protocol C, and dropping R without freezing would have needed a cluster-wide state change agreed with W, which was unreachable. Ten seconds after the cut C ran `drbdadm primary rw` on R: it returned in 8 ms, and R's first write was acknowledged 5 ms later. R then wrote 761 blocks. P's snapshot during the partition: `role:Primary suspended:quorum ... quorum:no blocked:upper`. On heal, P's kernel logged `force secondary!` and `role( Primary -> Secondary ) force-io-failures( no -> yes )`; the write that had hung for 41 s failed with `Input/output error`, later opens failed with `Read-only file system`, and P resynced from R. This is `on-suspended-primary-outdated force-secondary` doing what the man page says. No acknowledged write was lost and the copies matched.
+
+**Reads on a frozen primary (W-a-6).** Five seconds into P's freeze, a new `dd iflag=direct` read on P failed at once: `failed to open '/dev/drbd0': No data available`. So a new opener gets no stale data from DRBD. This does not cover a process that already holds the device open (a mounted filesystem, a VMM): its reads would queue behind the frozen I/O or, for a filesystem, be answered from the page cache, which DRBD never sees. Stale reads through a cache remain possible, as ADR 0019 says.
+
+**W-e (only the P↔R link cut; both still reach W; C proposes R while P lives).** P kept quorum with W and kept writing after a 4.1 s pause. R had already been marked `Outdated` through W before C acted, so `drbdadm primary rw` on R failed with `(-2) Need access to UpToDate data`. This is the case where a controller wrongly believes P is gone: DRBD refuses the second writer.
+
+**W-f (every pair cut).** All three nodes lost quorum within 4 s and froze; R's promotion was refused. Heal was clean. Safe, and unavailable, as expected.
 
 **W-b (P+W against R+C).** The split ADR 0019 calls out. C's `drbdadm primary rw` on R was refused at once by the kernel: `State change failed: (-25) No quorum ... 1 of 2 nodes visible, need 2 for quorum`. R's writer could not open the device (`Read-only file system`) for the whole 30 s. P paused for 2.4 s (its write to R timed out, then it dropped R) and went on writing with W: the kernel logged `Would lose quorum, but using tiebreaker logic to keep`. R, meanwhile, froze (`susp-io( no -> quorum )`) and its disk stayed `UpToDate` in its own view even though it was missing writes. On heal R was first marked `Outdated`, then resynced from P. Two writers did not happen.
 

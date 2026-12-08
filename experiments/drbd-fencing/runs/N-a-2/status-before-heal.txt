@@ -1,0 +1,12 @@
+== node 1 1796708793.788904000
+rn role:Primary suspended:fencing
+  disk:UpToDate open:yes blocked:upper
+  lima-nextgen-drbd-2 connection:Connecting
+
+gi: D5D643F45BBE0E18:0000000000000000:010B0FF4764E2278:CD7F80BB2E250118:1:1:1:1:0:0:0:0:0:1:0:1:0:0
+== node 2 1796708793.918321000
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:Connecting
+
+gi: C865249BAF4BD8AB:D5D643F45BBE0E18:16A05C8815EAAB7C:010B0FF4764E2278:1:1:1:1:0:0:0:0:1:1:0:1:1:1

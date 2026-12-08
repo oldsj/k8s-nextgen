@@ -1,16 +1,15 @@
 #!/bin/bash
 # Q2 lead: when does the migration destination open and lock the disk, and does the source still write it then?
 # One CH migration hA -> hB, 2 GiB guest, 1.4 GiB filled, pgbench read-write load. Both VMMs under strace with
-# io_uring and AIO disabled on the disks so every disk write is a visible pwritev/pwrite64 syscall.
+# CH v55 has no switch to turn io_uring off, so disk I/O shows as io_uring_enter on each disk's ring fd.
 source /work/lib.sh
 O=/work/out/disk; rm -rf $O; mkdir -p $O
 cp --reflink=always $I/A-root.gold $I/A-root.ext4; cp --reflink=always $I/A-data.gold $I/A-data.ext4
-export DISKOPT=",disable_io_uring=on,disable_aio=on"
 t0=$(now); ch_start hA A 2048M 2 -v; wait_pg $t0 >/dev/null; SP=$(cat /work/A.pid)
 agent "nohup memload -mode=fill -mib=1400 >/dev/null 2>&1 &"; sleep 4
-strace -f -tt -p $SP -e trace=openat,close,fcntl,pwritev,pwrite64,pwritev2,fsync,fdatasync,write -o $O/src.strace & STA=$!
+strace -f -tt -p $SP -e trace=openat,close,fcntl,write,fsync,fdatasync,io_uring_setup,io_uring_enter -o $O/src.strace & STA=$!
 rm -f /tmp/B.sock /work/evB.log
-ip netns exec hB strace -f -tt -e trace=openat,close,fcntl,pwritev,pwrite64,pwritev2,fsync,fdatasync,write -o $O/dst.strace \
+ip netns exec hB strace -f -tt -e trace=openat,close,fcntl,write,fsync,fdatasync,io_uring_setup,io_uring_enter -o $O/dst.strace \
   $B/cloud-hypervisor --api-socket /tmp/B.sock --event-monitor path=/work/evB.log -v >/work/chB.out 2>&1 &
 for i in $(seq 200); do [ -S /tmp/B.sock ] && break; sleep 0.02; done
 DP=$(pgrep -f "^/work/bin/cloud-hypervisor --api-socket /tmp/B.sock")

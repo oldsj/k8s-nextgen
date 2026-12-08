@@ -37,4 +37,7 @@ ScriptApprQ == [c \in C1 |-> << Item(Cr("x", 1, "none"), TRUE) >>]
 EnvPolU     == << Pol("unrelated") >>
 EnvPolR     == << Pol("relevant") >>
 EnvDecide   == << Decide >>
+\* all the fixes together: approved plan with a reference, a rival, a retirement, a relevant policy change, a decision
+ScriptAll   == Two(<< Item(Cr("x", 1, "t"), TRUE), Item(Upd("x"), FALSE) >>, << Item(Cr("y", 1, "none"), FALSE) >>)
+EnvAll      == << Del("t"), Pol("relevant"), Decide >>
 =============================================================================

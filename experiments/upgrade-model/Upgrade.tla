@@ -327,16 +327,16 @@ Next ==
                        \/ Rejoin(a) \/ Observe(a)
 
 Spec == Init /\ [][Next]_vars
+Sym == Permutations(Members)
 
 \* Liveness (variant live): fairness on everything but the away agent,
 \* rollbacks, restores and the bounded writes and decisions.
 Fair ==
   /\ \A m \in Members : WF_vars(Upgrade(m)) /\ WF_vars(Report(m))
                         /\ WF_vars(ApplyEntry(m)) /\ WF_vars(Reinstall(m))
-  /\ \A m \in Members : WF_vars(Lead(m))
+  /\ \A m \in Members : WF_vars(halted[leader] /\ Lead(m))
   /\ WF_vars(Expand) /\ WF_vars(Finalize)
-  /\ \A a \in Agents \ AwayAgents : WF_vars(AgentUpgrade(a)) /\ WF_vars(Observe(a))
-  /\ \A a \in AwayAgents : WF_vars(Observe(a))
+  /\ \A a \in Agents : WF_vars(AgentUpgrade(a)) /\ WF_vars(Observe(a))
 LiveSpec == Spec /\ Fair
 
 ------------------------------------------------------------------------

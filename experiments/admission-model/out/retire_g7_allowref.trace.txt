@@ -1,0 +1,6 @@
+ 1. Init: db: #1 t uses 0 live; leader n1
+ 2. Send(c=c1): req c1/1 create x ref t
+ 3. EnvStep(): pending=[env env #1=t uses 0 retiring]; overlay n1 #1=t uses 0 retiring
+ 4. Admit: pending=[env env #1=t uses 0 retiring] [apply c1/1 #2=x uses 0 ref t->#1 live]; overlay n1 #2=x uses 0 ref t->#1 live
+ 5. Commit(): db #1=t uses 0 retiring; commit rev 1 [env env #1=t uses 0 retiring]; pending=[apply c1/1 #2=x uses 0 ref t->#1 live]
+ 6. Commit(): db #2=x uses 0 ref t->#1 live; stored <<"c1", 1>>=ok/2; commit rev 2 [apply c1/1 #2=x uses 0 ref t->#1 live]; pending=; reply c1/1 ok/2

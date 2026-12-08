@@ -1,0 +1,7 @@
+ 1. Init: db: #1 t uses 0 live; leader n1
+ 2. Send(c=c1): req c1/1 create x ref t approved; approval <<"c1", 1>>: diff {"name": "x", "uses": 1, "refName": "t", "refId": 1, "rsv": true, "op": "create", "tgt": 0}, policy ver 0, approvers 1
+ 3. Admit: pending=[apply c1/1 approved #2=x uses 1 ref t->#1 live]; overlay n1 #2=x uses 1 ref t->#1 live
+ 4. LeaderChange(n=n2,k=1): leader n2
+ 5. EnvStep(): pending=[apply c1/1 approved #2=x uses 1 ref t->#1 live] [env env #1=t uses 0 retiring]; overlay n2 #1=t uses 0 retiring
+ 6. Commit(): db #2=x uses 1 ref t->#1 live; stored <<"c1", 1>>=ok/1; commit rev 1 [apply c1/1 approved #2=x uses 1 ref t->#1 live]; pending=[env env #1=t uses 0 retiring]; reply c1/1 ok/1
+ 7. Commit(): db #1=t uses 0 retiring; commit rev 2 [env env #1=t uses 0 retiring]; pending=

@@ -1,0 +1,4 @@
+ 1. Init: db: ; leader n1
+ 2. Send(c=c1): req c1/1 create x approved; approval <<"c1", 1>>: diff {"name": "x", "uses": 1, "refName": "none", "refId": 0, "rsv": false, "op": "create", "tgt": 0}, policy ver 0, approvers 1
+ 3. EnvStep(): pending=[env env policy+1/0]
+ 4. Admit: pending=[env env policy+1/0] [reject c1/1 approved]; probe=["unrel"]

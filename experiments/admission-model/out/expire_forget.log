@@ -1,0 +1,1048 @@
+TLC2 Version 2026.12.06.053005 (rev: ee917f6)
+Running breadth-first search Model-Checking with fp 25 and seed 1078709884684628253 with 1 worker on 8 cores with 1820MB heap and 64MB offheap memory [pid: 66165] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/Shared/k8s-nextgen/experiments/admission-model/MC.tla
+Parsing file /Users/Shared/k8s-nextgen/experiments/admission-model/Admission.tla
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-7388632214721042938/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Admission
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module MC
+Linting of module Admission
+Linting of module TLCExt
+Linting of module Json
+Linting of module _JsonTrace
+Linting of module _TLCTrace
+Linting of module MC
+Starting... (2026-12-08 00:46:25)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-08 00:46:25.
+Error: Invariant AtMostOnce is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ leader = "n1"
+/\ approvals = ( <<"c1", 1>> :>
+      [ idd |->
+            [ name |-> "-",
+              uses |-> 0,
+              refName |-> "none",
+              refId |-> 0,
+              rsv |-> FALSE,
+              op |-> "none",
+              tgt |-> 0 ],
+        ver |-> 0,
+        approvers |-> 0 ] )
+/\ expCount = 0
+/\ log = <<>>
+/\ ov = [ n1 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ],
+  n2 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ] ]
+/\ db = [ obj |->
+      << [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "live" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ] >>,
+  pol |-> [ver |-> 0, need |-> 1],
+  res |-> (<<"c1", 1>> :> <<"none", 0>>) ]
+/\ nextId = 2
+/\ envPc = 1
+/\ pending = <<>>
+/\ lcCount = 0
+/\ msgs = {}
+/\ probe = {}
+/\ sent = [c1 |-> 0]
+/\ hwm = [c1 |-> 0]
+/\ inherited = 0
+
+State 2: <Send("c1") line 160, col 3 to line 170, col 104 of module Admission>
+/\ leader = "n1"
+/\ approvals = ( <<"c1", 1>> :>
+      [ idd |->
+            [ name |-> "-",
+              uses |-> 0,
+              refName |-> "none",
+              refId |-> 0,
+              rsv |-> FALSE,
+              op |-> "none",
+              tgt |-> 0 ],
+        ver |-> 0,
+        approvers |-> 0 ] )
+/\ expCount = 0
+/\ log = <<>>
+/\ ov = [ n1 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ],
+  n2 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ] ]
+/\ db = [ obj |->
+      << [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "live" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ] >>,
+  pol |-> [ver |-> 0, need |-> 1],
+  res |-> (<<"c1", 1>> :> <<"none", 0>>) ]
+/\ nextId = 2
+/\ envPc = 1
+/\ pending = <<>>
+/\ lcCount = 0
+/\ msgs = { [ body |->
+        [ name |-> "t",
+          uses |-> 0,
+          op |-> "update",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"none", 0>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "req" ] }
+/\ probe = {}
+/\ sent = [c1 |-> 1]
+/\ hwm = [c1 |-> 0]
+/\ inherited = 0
+
+State 3: <Next line 268, col 6 to line 268, col 29 of module Admission>
+/\ leader = "n1"
+/\ approvals = ( <<"c1", 1>> :>
+      [ idd |->
+            [ name |-> "-",
+              uses |-> 0,
+              refName |-> "none",
+              refId |-> 0,
+              rsv |-> FALSE,
+              op |-> "none",
+              tgt |-> 0 ],
+        ver |-> 0,
+        approvers |-> 0 ] )
+/\ expCount = 0
+/\ log = <<>>
+/\ ov = [ n1 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ],
+  n2 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ] ]
+/\ db = [ obj |->
+      << [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "live" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ] >>,
+  pol |-> [ver |-> 0, need |-> 1],
+  res |-> (<<"c1", 1>> :> <<"none", 0>>) ]
+/\ nextId = 2
+/\ envPc = 1
+/\ pending = << [ kind |-> "apply",
+     idd |->
+         [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           op |-> "update",
+           tgt |-> 1 ],
+     need |-> 0,
+     appr |-> FALSE,
+     rows |->
+         { [ rec |->
+                 [ name |-> "t",
+                   uses |-> 0,
+                   refName |-> "none",
+                   refId |-> 0,
+                   rsv |-> FALSE,
+                   phase |-> "live" ],
+             id |-> 1 ] },
+     dver |-> 0,
+     dneed |-> 0,
+     res |-> <<"none", 0>>,
+     rid |-> <<"c1", 1>> ] >>
+/\ lcCount = 0
+/\ msgs = { [ body |->
+        [ name |-> "t",
+          uses |-> 0,
+          op |-> "update",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"none", 0>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "req" ] }
+/\ probe = {}
+/\ sent = [c1 |-> 1]
+/\ hwm = [c1 |-> 0]
+/\ inherited = 0
+
+State 4: <Commit line 224, col 3 to line 238, col 88 of module Admission>
+/\ leader = "n1"
+/\ approvals = ( <<"c1", 1>> :>
+      [ idd |->
+            [ name |-> "-",
+              uses |-> 0,
+              refName |-> "none",
+              refId |-> 0,
+              rsv |-> FALSE,
+              op |-> "none",
+              tgt |-> 0 ],
+        ver |-> 0,
+        approvers |-> 0 ] )
+/\ expCount = 0
+/\ log = << [ kind |-> "apply",
+     idd |->
+         [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           op |-> "update",
+           tgt |-> 1 ],
+     need |-> 1,
+     appr |-> FALSE,
+     rows |->
+         { [ rec |->
+                 [ name |-> "t",
+                   uses |-> 0,
+                   refName |-> "none",
+                   refId |-> 0,
+                   rsv |-> FALSE,
+                   phase |-> "live" ],
+             id |-> 1 ] },
+     dver |-> 0,
+     dneed |-> 0,
+     res |-> <<"ok", 1>>,
+     rid |-> <<"c1", 1>> ] >>
+/\ ov = [ n1 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ],
+  n2 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ] ]
+/\ db = [ obj |->
+      << [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "live" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ] >>,
+  pol |-> [ver |-> 0, need |-> 1],
+  res |-> (<<"c1", 1>> :> <<"ok", 1>>) ]
+/\ nextId = 2
+/\ envPc = 1
+/\ pending = <<>>
+/\ lcCount = 0
+/\ msgs = { [ body |->
+        [ name |-> "-",
+          uses |-> 0,
+          op |-> "none",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"ok", 1>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "rep" ],
+  [ body |->
+        [ name |-> "t",
+          uses |-> 0,
+          op |-> "update",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"none", 0>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "req" ] }
+/\ probe = {}
+/\ sent = [c1 |-> 1]
+/\ hwm = [c1 |-> 0]
+/\ inherited = 0
+
+State 5: <Expire(<<"c1", 1>>) line 258, col 3 to line 264, col 108 of module Admission>
+/\ leader = "n1"
+/\ approvals = ( <<"c1", 1>> :>
+      [ idd |->
+            [ name |-> "-",
+              uses |-> 0,
+              refName |-> "none",
+              refId |-> 0,
+              rsv |-> FALSE,
+              op |-> "none",
+              tgt |-> 0 ],
+        ver |-> 0,
+        approvers |-> 0 ] )
+/\ expCount = 1
+/\ log = << [ kind |-> "apply",
+     idd |->
+         [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           op |-> "update",
+           tgt |-> 1 ],
+     need |-> 1,
+     appr |-> FALSE,
+     rows |->
+         { [ rec |->
+                 [ name |-> "t",
+                   uses |-> 0,
+                   refName |-> "none",
+                   refId |-> 0,
+                   rsv |-> FALSE,
+                   phase |-> "live" ],
+             id |-> 1 ] },
+     dver |-> 0,
+     dneed |-> 0,
+     res |-> <<"ok", 1>>,
+     rid |-> <<"c1", 1>> ] >>
+/\ ov = [ n1 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ],
+  n2 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ] ]
+/\ db = [ obj |->
+      << [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "live" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ] >>,
+  pol |-> [ver |-> 0, need |-> 1],
+  res |-> (<<"c1", 1>> :> <<"none", 0>>) ]
+/\ nextId = 2
+/\ envPc = 1
+/\ pending = <<>>
+/\ lcCount = 0
+/\ msgs = { [ body |->
+        [ name |-> "-",
+          uses |-> 0,
+          op |-> "none",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"ok", 1>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "rep" ],
+  [ body |->
+        [ name |-> "t",
+          uses |-> 0,
+          op |-> "update",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"none", 0>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "req" ] }
+/\ probe = {}
+/\ sent = [c1 |-> 1]
+/\ hwm = [c1 |-> 0]
+/\ inherited = 0
+
+State 6: <Next line 268, col 6 to line 268, col 29 of module Admission>
+/\ leader = "n1"
+/\ approvals = ( <<"c1", 1>> :>
+      [ idd |->
+            [ name |-> "-",
+              uses |-> 0,
+              refName |-> "none",
+              refId |-> 0,
+              rsv |-> FALSE,
+              op |-> "none",
+              tgt |-> 0 ],
+        ver |-> 0,
+        approvers |-> 0 ] )
+/\ expCount = 1
+/\ log = << [ kind |-> "apply",
+     idd |->
+         [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           op |-> "update",
+           tgt |-> 1 ],
+     need |-> 1,
+     appr |-> FALSE,
+     rows |->
+         { [ rec |->
+                 [ name |-> "t",
+                   uses |-> 0,
+                   refName |-> "none",
+                   refId |-> 0,
+                   rsv |-> FALSE,
+                   phase |-> "live" ],
+             id |-> 1 ] },
+     dver |-> 0,
+     dneed |-> 0,
+     res |-> <<"ok", 1>>,
+     rid |-> <<"c1", 1>> ] >>
+/\ ov = [ n1 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ],
+  n2 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ] ]
+/\ db = [ obj |->
+      << [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "live" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ] >>,
+  pol |-> [ver |-> 0, need |-> 1],
+  res |-> (<<"c1", 1>> :> <<"none", 0>>) ]
+/\ nextId = 2
+/\ envPc = 1
+/\ pending = << [ kind |-> "apply",
+     idd |->
+         [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           op |-> "update",
+           tgt |-> 1 ],
+     need |-> 0,
+     appr |-> FALSE,
+     rows |->
+         { [ rec |->
+                 [ name |-> "t",
+                   uses |-> 0,
+                   refName |-> "none",
+                   refId |-> 0,
+                   rsv |-> FALSE,
+                   phase |-> "live" ],
+             id |-> 1 ] },
+     dver |-> 0,
+     dneed |-> 0,
+     res |-> <<"none", 0>>,
+     rid |-> <<"c1", 1>> ] >>
+/\ lcCount = 0
+/\ msgs = { [ body |->
+        [ name |-> "-",
+          uses |-> 0,
+          op |-> "none",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"ok", 1>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "rep" ],
+  [ body |->
+        [ name |-> "t",
+          uses |-> 0,
+          op |-> "update",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"none", 0>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "req" ] }
+/\ probe = {}
+/\ sent = [c1 |-> 1]
+/\ hwm = [c1 |-> 0]
+/\ inherited = 0
+
+State 7: <Commit line 224, col 3 to line 238, col 88 of module Admission>
+/\ leader = "n1"
+/\ approvals = ( <<"c1", 1>> :>
+      [ idd |->
+            [ name |-> "-",
+              uses |-> 0,
+              refName |-> "none",
+              refId |-> 0,
+              rsv |-> FALSE,
+              op |-> "none",
+              tgt |-> 0 ],
+        ver |-> 0,
+        approvers |-> 0 ] )
+/\ expCount = 1
+/\ log = << [ kind |-> "apply",
+     idd |->
+         [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           op |-> "update",
+           tgt |-> 1 ],
+     need |-> 1,
+     appr |-> FALSE,
+     rows |->
+         { [ rec |->
+                 [ name |-> "t",
+                   uses |-> 0,
+                   refName |-> "none",
+                   refId |-> 0,
+                   rsv |-> FALSE,
+                   phase |-> "live" ],
+             id |-> 1 ] },
+     dver |-> 0,
+     dneed |-> 0,
+     res |-> <<"ok", 1>>,
+     rid |-> <<"c1", 1>> ],
+   [ kind |-> "apply",
+     idd |->
+         [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           op |-> "update",
+           tgt |-> 1 ],
+     need |-> 1,
+     appr |-> FALSE,
+     rows |->
+         { [ rec |->
+                 [ name |-> "t",
+                   uses |-> 0,
+                   refName |-> "none",
+                   refId |-> 0,
+                   rsv |-> FALSE,
+                   phase |-> "live" ],
+             id |-> 1 ] },
+     dver |-> 0,
+     dneed |-> 0,
+     res |-> <<"ok", 2>>,
+     rid |-> <<"c1", 1>> ] >>
+/\ ov = [ n1 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ],
+  n2 |->
+      [ obj |->
+            << [ name |-> "t",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "live" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ],
+               [ name |-> "-",
+                 uses |-> 0,
+                 refName |-> "none",
+                 refId |-> 0,
+                 rsv |-> FALSE,
+                 phase |-> "none" ] >>,
+        pol |-> [ver |-> 0, need |-> 1] ] ]
+/\ db = [ obj |->
+      << [ name |-> "t",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "live" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ],
+         [ name |-> "-",
+           uses |-> 0,
+           refName |-> "none",
+           refId |-> 0,
+           rsv |-> FALSE,
+           phase |-> "none" ] >>,
+  pol |-> [ver |-> 0, need |-> 1],
+  res |-> (<<"c1", 1>> :> <<"ok", 2>>) ]
+/\ nextId = 2
+/\ envPc = 1
+/\ pending = <<>>
+/\ lcCount = 0
+/\ msgs = { [ body |->
+        [ name |-> "-",
+          uses |-> 0,
+          op |-> "none",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"ok", 1>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "rep" ],
+  [ body |->
+        [ name |-> "-",
+          uses |-> 0,
+          op |-> "none",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"ok", 2>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "rep" ],
+  [ body |->
+        [ name |-> "t",
+          uses |-> 0,
+          op |-> "update",
+          ref |-> "none",
+          kind |-> "none" ],
+    appr |-> FALSE,
+    res |-> <<"none", 0>>,
+    rid |-> <<"c1", 1>>,
+    type |-> "req" ] }
+/\ probe = {}
+/\ sent = [c1 |-> 1]
+/\ hwm = [c1 |-> 0]
+/\ inherited = 0
+
+"CounterExample written: out/expire_forget.trace.json"
+20 states generated, 13 distinct states found, 1 states left on queue.
+The depth of the complete state graph search is 7.
+Finished in 00s at (2026-12-08 00:46:26)
+Trace exploration spec path: ./MC_TTrace_1796708785.tla

@@ -66,7 +66,20 @@ The planner's probe (`probe/`: one raft member, fsynced log file, batched SQLite
 | 1 | 5k | NORMAL | 10,000 | 94.3% | 1,619 | 3,794 | 3,954 | 1.06 | 29 MB |
 | 1 | 5k | NORMAL | 20,000 | 44.7% (about 8,900/s) | 39,260 | 65,699 | 65,949 | 1.25 | 29 MB |
 
+Whether another track's timed run overlapped `b1s-ramp`: no; we held the benchmark lock for it. Untimed work by other tracks (builds, seeding) was not excluded, and the clean single-member 2,000/s point was rerun below (`b1s-2000`).
+
 Single member: highest sustained step 5,000/s; saturation at about 9,000 to 9,400 applied/s. p99 at 2,000/s is 112 ms, above the 50 ms go line (the latency is dominated by fsyncs on the shared virtual disk: raft-log fsync p99 was 10 to 30 ms per `Ready`, and apply transactions up to about 100 ms). Apply is not CPU-bound: the process used about one core at saturation.
+
+**Three members** (the real B1 shape), same settings, run `b1-ramp`, held the lock. Latency on the leader (member 3 lines are within 15% of it; followers apply the same batches slightly later). No leader change, term stayed 2, digests of `k_instance_r1` equal on all three members after 2.2 million entries.
+
+| Members | Size | Sync | Offered/s | Applied in window (leader) | p50 ms | p99 ms | max ms | CPU (leader cores) | Peak WAL |
+|---|---|---|---|---|---|---|---|---|---|
+| 3 | 5k | NORMAL | 2,000 | 99.7% | 111.8 | 352.5 | 624.6 | 0.52 | 21 MB |
+| 3 | 5k | NORMAL | 5,000 | 99.5% | 332.1 | 638.4 | 827.5 | 0.85 | 40 MB |
+| 3 | 5k | NORMAL | 10,000 | 65.1% | 16,427 | 33,508 | 33,543 | 1.01 | 40 MB |
+| 3 | 5k | NORMAL | 20,000 | 33.0% | 81,688 | 116,172 | 116,172 | 1.28 | 40 MB |
+
+Throughput holds to 5,000/s (applied at least 99% of offered) but **latency does not**: p99 is 352 ms at 2,000/s, over the 200 ms no-go line. Under the plan's definition ("highest sustained" needs p99 under 200 ms) no tested step qualifies. Where the time goes, at 2,000/s on the leader: raft-log fsync p99 averaged 47 ms per second (max 125 ms) with three members fsyncing on one virtual disk, against 10 to 30 ms single-member; apply transactions of about 25 to 80 entries took 85 to 520 ms (the writer's own checkpoint every 16 MiB of WAL, which fsyncs, sits inside one of them). The members are not CPU-bound (half a core at 2,000/s).
 
 ### B2: unbatched commits
 
@@ -216,6 +229,12 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 ### Drivers
 
 ## What could not be verified
+
+- **One node, one disk.** All three members are pods on one VM and write to one Hyper-V virtual disk. Fsync latency there is shared and worse than three machines with their own NVMe; network round trips are better. Every three-member number is a single-node number.
+- **Other tracks on the node.** Timed runs held the shared benchmark lock, but other tracks' untimed work and memory use were outside our control; the node's OS page cache was under pressure all night.
+- **Scaled durations.** B1 ran 10 minutes, not 30; B4's long reader ran 5 minutes, not 10; B6 used 50,000-row partitions over 20 minutes, not seven days.
+- **B3 decisions on another kind.** In the main B3 runs decisions wrote the `scale` kind, assuming admission holds writes to a migrating kind (ADR 0027). One extra run let decisions keep writing the migrating kind (see B3).
+- **No etcd reference run**, no consumer-SSD repeat, no arm64, no mixed SQLite versions (B9), no fairness (B10).
 
 **Layouts** (`layoutbench`):
 - All layout numbers come from one VM on one shared virtual disk, single process, no raft. Write rates at 1 and 100 rows per transaction moved by up to 2 times between runs of the same layout, so only the larger gaps (scans, index builds, migration) separate the layouts.

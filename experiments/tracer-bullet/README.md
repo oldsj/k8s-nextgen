@@ -25,13 +25,30 @@ It stops the server and the agent and removes the node's `tb-*` containers when 
 
 `./stretch.sh` runs the harder scenarios on the fake node: lose the apply reply, `kill -9` and restart the server on the same files, retry the request ID, supersede a change before it converges, delete as retirement, put a name again and get a new identity, with a node that reports late.
 
+## Round 2: history and kind changes (`demo2.sh`)
+
+```
+./demo2.sh        # both orders, fake node, port 7481, state in run2/
+./demo2.sh a      # order A only: query, then migrate
+./demo2.sh b      # order B only: migrate, then query
+```
+
+The design's demonstration steps 5 and 6, on the fake node. Two sources write workloads: `owner` in `root/demo` (`api`, `web` which calls `api`, `crash`) and `team-b` in `root/team-b` (`worker`, `batch`). The actor `platform` in tenant `root` changes the `workload` kind twice: revision 2 adds `stop_grace_s` (compatible, no migration); revision 3 renames `port` to `ports` and makes it a list, with a migration (`examples/round2/kind-workload-r3-migration.json`). Order A queries first and migrates after; order B migrates first and queries the past after. Both show: the design's example queries (every workload failing with R0102, what depends on `api`, the instances running at a point); an as-of query before the migration with the old columns, identical whichever order it ran in; one after with the new columns; a query spanning the migration that names its schema and marks cells `(absent)`; the plan that refuses the change without a migration and the plan that lists every rewritten object in both tenants and the writers still on the old shape; no restart caused by the migration. Order A also applies an old-shape changeset after the migration (accepted, converted, warned), shows a later kind change refused as not total and then flagged as lossy, one writer per object enforced, and a rollback of `root/demo` to before both kind changes, as a plan.
+
+New commands:
+
+- `tb query [--as-of N | --at TIME] [--from N] [--tsv] "SELECT ..."`: read-only SQL over the logical schema. Tables: one per kind (`workload`, `placement`, `instance`, `outcome`, `diagnosis`) with columns `id, tenant, name, rev, writer, changeset, log_index, kind_rev`, `belongs_to` for decisions, then the kind's fields as of the read point; `<kind>_history` with `--from` (every revision in the span, in its own shape); `reference`, `changeset`, `kind`; and `observation` for current reads only. The surface is in `internal/query/query.go`'s package comment.
+- `tb rollback --to N [--out file]`: the plan for rolling a tenant back to log index N, converted forward through every kind migration since.
+- A kind change is an ordinary `tb plan` / `tb apply` of `{"op":"put","kind":"kind","name":"workload","fields":{...},"migration":{"steps":[...]}}` with `--tenant root`.
+
 ## The pieces
 
 | Path | What |
 |---|---|
-| `cmd/tb` | one binary: `server`, `fakenode`, `agent`, `plan`, `apply`, `delete`, `view`, `explain` |
+| `cmd/tb` | one binary: `server`, `fakenode`, `agent`, `plan`, `apply`, `delete`, `view`, `explain`, `query`, `rollback` |
 | `internal/store` | raft (go.etcd.io/raft/v3) single member, `raft.db`, apply loop into `state.db` |
-| `internal/model` | seed kinds, validation from the kind object, diff, references, rejections |
+| `internal/model` | seed kinds, validation from the kind object, diff, references, rejections; `kindchange.go` (kind changes, migrations), `rollback.go` (round 2) |
+| `internal/query` | the logical schema and read-only SQL, as of a log index (round 2) |
 | `internal/controllers` | node sessions and observations (in memory), scheduler, outcome controller, diagnoses |
 | `internal/api` | client API and node API on one listener |
 | `internal/cli`, `internal/fakenode` | the CLI and a scripted node |

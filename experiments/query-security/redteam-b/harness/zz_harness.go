@@ -199,6 +199,7 @@ func race(argv []string) int {
 	attack := fs.String("attack", "", "attack SQL (alice, v)")
 	victim := fs.String("vsql", "SELECT count(*) FROM workload", "victim SQL (alice, v)")
 	dur := fs.Duration("for", 20*time.Second, "")
+	load := fs.Int("load", 0, "background CPU-bound attack queries (own connections)")
 	fs.Parse(argv)
 	setupHeap(64 << 20)
 	a, err := prep("alice", "v", *attack)
@@ -207,6 +208,18 @@ func race(argv []string) int {
 		return 1
 	}
 	t0 := time.Now()
+	for i := 0; i < *load; i++ {
+		l, err := prep("alice", "v", "SELECT count(*) FROM instance a, instance b")
+		if err != nil {
+			fmt.Println(err)
+			return 1
+		}
+		go func() {
+			for time.Since(t0) < *dur {
+				l.v.exec(l.sql, l.args, l.b, nil)
+			}
+		}()
+	}
 	res := map[string]int{}
 	var vlat []time.Duration
 	for time.Since(t0) < *dur {

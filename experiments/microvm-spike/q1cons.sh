@@ -45,8 +45,10 @@ stale) gold F; start fc
   pgstop; kill_vmm fc ;;
 loop) gold F; cp --reflink=always $I/F-data.gold /work/loopback.img
   losetup --help 2>&1 | grep -i autoclear
-  LOOP=$(losetup --find --show /work/loopback.img) || { echo "losetup failed"; exit 1; }
-  trap "losetup -d $LOOP 2>/dev/null; echo trap: detached $LOOP" EXIT
+  # Talos uses loop0-7; --find allocates loop8 in the kernel, whose node is missing from the pod's /dev: make the node (pod tmpfs only)
+  L=$(losetup -f); [ -b $L ] || mknod $L b 7 ${L#/dev/loop}
+  trap "losetup -d $L 2>/dev/null; echo trap: detached $L" EXIT
+  LOOP=$(losetup --show $L /work/loopback.img) || { echo "losetup failed"; exit 1; }
   echo "loop device: $LOOP; $(losetup -l $LOOP | tail -1)"; ls -la $LOOP || exit 1
   fc_cfg F 1024 2 ""; sed -i "s#$I/F-data.ext4#$LOOP#" /work/F.json
   rm -f /tmp/F.sock; ip netns exec hA $B/firecracker --api-sock /tmp/F.sock --config-file /work/F.json >/work/serF.log 2>&1 & echo $! >/work/F.pid
@@ -58,5 +60,6 @@ loop) gold F; cp --reflink=always $I/F-data.gold /work/loopback.img
   echo "snapshot with block-device drive: $(ls -la /work/loopsnap | tail -2 | tr '\n' ' ')"; kill_vmm fc
   restore fc /work/loopsnap; echo "  rows $(psql -h 10.78.0.2 -Atc 'select count(*) from w')"; checks 50
   pgstop; kill_vmm fc
-  losetup -d $LOOP && echo "detached $LOOP"; losetup -l | grep -c loopback.img; trap - EXIT ;;
+  losetup -d $LOOP && echo "detached $LOOP"; echo "still bound: $(losetup -l | grep -c loopback.img)"; trap - EXIT
+  perl -e 'open(my $f,"<","/dev/loop-control") or die $!; my $r=ioctl($f,0x4C81,$ARGV[0]+0); print "LOOP_CTL_REMOVE $ARGV[0]: ",(defined $r ? "ok" : "failed $!"),"\n"' ${LOOP#/dev/loop}; ls /sys/block | grep -c loop ;;
 esac

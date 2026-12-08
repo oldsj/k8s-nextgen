@@ -45,3 +45,62 @@ CH launched with `--cpus boot=2,max=4 --memory size=1G,hotplug_method=virtio-mem
 So both can add memory to a running Postgres in well under a second; only CH can change vCPUs, and its added vCPUs need onlining inside the guest (a udev rule or the guest agent would do it). Removing memory is best-effort in both and slow in FC. None of this grows `shared_buffers`, which only a restart changes: a vertical resize of a database is "more page cache and more CPUs now, bigger `shared_buffers` at the next restart".
 
 An incidental observation, not a measurement (no lock): during the add step the read-only pgbench reached about 6,100 TPS against CH and about 230 TPS against FC. Q3 looks into this.
+
+### Q2 lead: when the migration destination opens the disk (observed, one run)
+
+The evidence audit said the destination opens the disk while the source still holds it, so a replicated volume would need both sides writable for a moment. Script `q2disk.sh` settles it by observation: one CH migration of a 2 GiB guest (1.4 GiB filled) with pgbench read-write running, both VMMs under `strace -f -tt` (`open` was not in the traced set, so opens come from a 5 ms poll of `/proc/<pid>/fd`; locks, closes, event-monitor writes and `io_uring_enter` were traced). CH v55 has no switch to turn io_uring off, so disk I/O shows as `io_uring_enter` on each disk's ring. strace slowed both VMMs (the migration took 0.9 s with 244 ms downtime here, more than without strace). All times are one wall clock, one host.
+
+| Time (s) | Side | What happened |
+|---|---|---|
+| 42.443 | source | `send-migration` |
+| 42.456 | dest | `migration-receive-started` (no disk open yet) |
+| 43.117 | source | **last disk I/O submission** (`io_uring_enter` on the data disk's ring) |
+| 43.119 | source | `migration-memory-iteration 0` ends; `pausing` 43.121 |
+| 43.128 | source | `paused` (vCPUs and virtio-block paused) |
+| 43.255 | source | **releases both disk locks** (`fcntl F_OFD_SETLK F_UNLCK`), then `snapshotting` 43.256 |
+| 43.295 | dest | **opens the data disk** (first fd seen), `io_uring_setup` 43.298 |
+| 43.315 | dest | disks `activated` |
+| 43.348 | dest | **takes both write locks** (`F_OFD_SETLK F_WRLCK`, whole file); `restoring` 43.347 |
+| 43.365 | dest | `resumed`; **first disk I/O** (`io_uring_enter`) 43.365 |
+| 43.368 | source | `migration-finished` |
+| 43.388 | source | **closes its disk fds** (fd count 0) |
+
+So:
+
+- The destination opens the disk only at the end, after the source has paused, stopped issuing I/O and dropped its lock. It does not open it at the start of the migration.
+- **No write can come from both sides.** The source's last submission (43.117) is before its pause; the destination's first (43.365) is after it took the lock. Between those, nobody writes.
+- **But both processes hold the file open at once for about 93 ms** (43.295 to 43.388): the source closes its fds only after `migration-finished`. On a plain file that is harmless. On a DRBD device in single-primary mode with auto-promote, the open for writing by the destination would fail while the source is still Primary with the device open. So with stock CH v55 an exclusive-writer volume needs either a short dual-primary window (no writes happen in it, as shown) or a small CH change: close (not just unlock) the disk fds at the snapshot step, where it already releases the lock. A third option, outside CH: the node agent demotes the source after `paused`; that fails while CH still holds the device open.
+- The natural place for ADR 0019's epoch advance is between the source's `paused` event and the destination's open: the source has already stopped writing, and the destination writes nothing until `resumed`.
+
+### Q1(c). Consistency of a snapshot taken under write load (correctness, untimed)
+
+Script `q1cons.sh load ch|fc`. A 1 GiB guest; a writer commits one row per transaction (`insert ... returning id`, each in its own `psql` call) and logs every acknowledged id; pgbench read-write (`-c 4 -j 2`) runs alongside. After 10 s: pause, snapshot, kill the VMM, restore (CH `copy`, FC `File`), run the checks; then a clean stop, a cold boot on the same disk, and the checks again. FC drives used `cache_type: Writeback`.
+
+| Hypervisor | Acks before snapshot | After restore: max(id) / last ack | pgbench invariant | `pg_amcheck -a` | After cold boot on the same disk |
+|---|---|---|---|---|---|
+| CH | 248 | 249 / 248 (one in-flight commit was in the image) | holds | clean | 249 / 248, invariant holds, amcheck clean |
+| FC | 105 | 105 / 105 | holds | clean | 105 / 105, invariant holds, amcheck clean |
+
+No acknowledged commit was lost, and nothing was corrupted, in either. A snapshot leaves the disk in place and the image matches it, because the guest is paused while the image is written and the disk is not touched until the restore. (FC took fewer acks in the same 10 s because every commit's flush became a host `fsync` under Writeback; see the cache-mode section.)
+
+### Q1(d). Restoring a snapshot over a disk that moved on (negative case, FC, untimed)
+
+Script `q1cons.sh stale`. Snapshot S taken with table `w` holding ids 1 to 100 (checkpointed). The VMM was killed, a fresh boot on the same disk inserted ids 101 to 200 and ran pgbench for 5 s, then stopped cleanly. Then S was restored over that disk.
+
+- The restore succeeded in 0.12 s and Postgres answered at once, showing **100 rows**: the memory image's view, not the disk's 200.
+- It accepted `insert` of ids 201 to 300, a `CHECKPOINT` and 10 s of pgbench, with no error from Postgres, and the guest kernel logged no ext4 error. `pg_amcheck` reported nothing.
+- After a clean stop and a cold boot: **200 rows, max id 300**. The 100 rows committed and acknowledged on the disk in between were silently lost, while the database looked healthy throughout.
+
+This is the same result the sandbox-postgres track found for gVisor. A memory image is valid only with the exact disk state it was taken with. So a live move or a restore must switch the disk and the memory together, and the platform must never restore an image onto a volume that has been written since: tie each image to the volume snapshot (or epoch) it was taken at, and refuse otherwise.
+
+### Q1, FC snapshot with the data disk on a host block device (one loop device)
+
+Script `q1cons.sh loop`, correctness only. With the supervisor's permission, one loop device backed by a 4 GiB copy of the data disk in the pod's own emptyDir. The node's Talos already uses `loop0` to `loop7`, so `losetup --find` allocated **`/dev/loop8`** in the kernel; its device node did not exist in the pod's `/dev` (created after the pod started), so the node was made in the pod's own `/dev` with `mknod` and the file bound with `losetup --show /dev/loop8 <file>`. util-linux `losetup` has no option to set autoclear on a plain setup, so the device was detached explicitly, with a `trap` as backup.
+
+The FC drive pointed at `/dev/loop8` (`cache_type: Writeback`). The guest saw it as `vdb` and mounted PGDATA from it. A table of 50 rows, pgbench read-write running, pause, full snapshot (memory file 1.0 GiB, state file 25 KB), kill, restore: first answer after 0.115 s; 50 rows, invariant holds, `pg_amcheck` clean. **So an FC snapshot works with a host block device as the drive**, which is how a DRBD or dm-thin volume would reach it.
+
+Cleanup, recorded: `losetup -d /dev/loop8` at 05:43 UTC (`losetup -l` then showed no binding to the file); the kernel's empty `loop8` index, which `--find` had created, was then removed with `LOOP_CTL_REMOVE` on `/dev/loop-control`, and `/sys/block` again lists only `loop0` to `loop7`. The pod's `/dev/loop8` node and the backing file were deleted. Nothing else was created on the node.
+
+### An incident: the pod was evicted for disk use
+
+At about 05:44 UTC the kubelet evicted `mvm-node`: "Usage of EmptyDir volume "work" exceeds the limit "9Gi"." The kubelet counts every reflinked copy at its full size, and gold copies, snapshot files and per-guest disk copies added up. Everything in `/work` was lost; the results above had already been copied into this note. The pod was recreated and rebuilt with `setup.sh`, which keeps one set of guest disks (CH and FC never run at once) and one gold data disk, about 2.9 GiB in all, and the snapshot script now deletes each snapshot after its restores.

@@ -27,6 +27,7 @@ type scope struct {
 	Now      string
 	Readable []string // tenants the actor may read now (sorted)
 	Offered  []int64  // objects offered to a readable tenant, now
+	OfferedByKind map[int][]int64
 	Kinds    []kindRev
 }
 
@@ -102,16 +103,19 @@ func resolve(db *sql.DB, actor, context, asOf, now string) (*scope, error) {
 	}
 	s.Context = context
 	// Offers to readable tenants, now.
-	rows, err = db.Query(`SELECT object_id, tenant FROM offers WHERE valid_from <= ? AND valid_to > ?`, now, now)
+	rows, err = db.Query(`SELECT f.object_id, f.tenant, (SELECT o.kind_id FROM objects o WHERE o.id = f.object_id LIMIT 1) FROM offers f WHERE f.valid_from <= ? AND f.valid_to > ?`, now, now)
 	if err != nil {
 		return nil, err
 	}
+	s.OfferedByKind = map[int][]int64{}
 	for rows.Next() {
 		var id int64
 		var t string
-		rows.Scan(&id, &t)
+		var k sql.NullInt64
+		rows.Scan(&id, &t, &k)
 		if set[t] {
 			s.Offered = append(s.Offered, id)
+			s.OfferedByKind[int(k.Int64)] = append(s.OfferedByKind[int(k.Int64)], id)
 		}
 	}
 	rows.Close()

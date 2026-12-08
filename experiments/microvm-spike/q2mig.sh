@@ -6,7 +6,8 @@
 source /work/lib.sh
 tag=$1 mem=$2 fill=$3 dirty=$4 shape=$5 dt=${6:-300}
 O=/work/mig/$tag; rm -rf $O; mkdir -p $O; echo 'select 1;' > /work/sel1.sql
-pkill -f "^/work/bin/cloud-hypervisor"; sleep 0.5
+pkill -f "^/work/[b]in/cloud-hypervisor"; sleep 0.5
+cp --reflink=always $I/A-root.gold $I/A-root.ext4; cp --reflink=always $I/A-data.gold $I/A-data.ext4
 ip netns exec hB tc qdisc del dev inhB root 2>/dev/null; tc qdisc del dev vhB root 2>/dev/null
 t0=$(now); ch_start hA A ${mem}M 2 -v; wait_pg $t0 >/dev/null || { echo "RESULT,$tag,boot-failed"; exit 1; }
 psql -h 10.78.0.2 -U postgres -Atc "select count(*) from pgbench_branches" >/dev/null 2>&1 || pgbench -i -q -s 30 -h 10.78.0.2 -U postgres >/dev/null 2>&1

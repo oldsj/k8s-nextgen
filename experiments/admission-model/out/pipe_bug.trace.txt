@@ -1,0 +1,6 @@
+ 1. Init: db: #1 t uses 0 live; leader n1
+ 2. Send(c=c1): req c1/1 create x ref t
+ 3. Admit: pending=[apply c1/1 #2=x uses 1 ref t->#1 live]; overlay n1 #2=x uses 1 ref t->#1 live
+ 4. Commit(): db #2=x uses 1 ref t->#1 live; commit rev 1 [apply c1/1 #2=x uses 1 ref t->#1 live]; pending=; reply c1/1 ok/1
+ 5. Admit: pending=[reject c1/1]
+ 6. Commit(): commit rev 2 [reject c1/1]; pending=; reply c1/1 rejected/0

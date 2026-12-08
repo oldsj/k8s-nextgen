@@ -1,0 +1,13 @@
+{
+ "epoch": 2,
+ "holder": 2,
+ "current": [
+  2
+ ],
+ "pending": null,
+ "allow_degraded": false,
+ "log": [
+  "1796708665.796 replace 2: pending",
+  "1796708665.929 fence from 2: pending replacement granted, epoch 2 -> 7"
+ ]
+}

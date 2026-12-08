@@ -1,0 +1,40 @@
+chunk=64KiB shared_buffers=16MB checkpoint_timeout=30s
+fio 4k randwrite iops before snapshot: 36453
+fio 4k randwrite iops after snapshot, 5 s windows: 21116 30990 32862 36718 39014 31056 
+origin before snapshot (60 s, tps per 5 s): 5.0:521.8 10.0:777.3 15.0:858.1 20.0:1408.6 25.0:1596.3 30.0:1546.8 35.0:1608.2 40.0:1258.0 45.0:1131.8 50.0:1069.4 55.0:1313.3 60.0:1340.4 
+origin after snapshot 1 (90 s): 5.0:897.0 10.0:2461.2 15.0:4245.8 20.0:2513.8 25.0:1881.9 30.0:1930.6 35.0:1283.2 40.0:1402.5 45.0:1123.4 50.0:898.8 55.0:998.8 60.0:838.4 65.0:1091.9 70.0:877.4 75.0:1322.6 80.0:1479.6 85.0:1241.0 90.0:1231.2 
+pg_ctl: another server might be running; trying to start server anyway
+branch after snapshot 2 (90 s): 5.0:600.2 10.0:790.8 17.3:460.6 
+pool: 0 6291456 thin-pool 0 1828/16384 26201/49152 - rw discard_passdown queue_if_no_space - 1024 
+pg_ctl: could not open PID file "/cow/b/pg/postmaster.pid": Input/output error
+device-mapper: create ioctl on cpool  failed: Device or resource busy
+Command failed.
+device-mapper: message ioctl on cpool  failed: File exists
+Command failed.
+Warning: could not erase sector 2: Input/output error
+Warning: could not read block 0: Input/output error
+Warning: could not erase sector 0: Input/output error
+mkfs.ext4: Input/output error while writing out and closing file system
+mount: /cow/o: can't read superblock on /dev/mapper/co.
+       dmesg(1) may have more information after failed mount system call.
+chunk=512KiB shared_buffers=16MB checkpoint_timeout=30s
+fio 4k randwrite iops before snapshot: 49088
+device-mapper: message ioctl on cpool  failed: Operation not supported
+Command failed.
+fio 4k randwrite iops after snapshot, 5 s windows: 47044 37783 43319 46986 41107 38679 
+device-mapper: message ioctl on cpool  failed: Operation not supported
+Command failed.
+origin before snapshot (60 s, tps per 5 s): 5.0:2239.3 10.0:2434.3 15.0:2729.6 20.0:2587.6 25.0:2846.4 30.0:2953.0 35.0:2718.1 40.0:2645.3 45.0:3320.0 50.0:3109.5 55.0:3263.1 60.0:3103.8 
+device-mapper: message ioctl on cpool  failed: Operation not supported
+Command failed.
+origin after snapshot 1 (90 s): 5.0:3047.6 10.0:2839.4 15.0:3243.6 20.0:2812.2 25.0:3472.1 30.0:3594.9 35.0:3065.7 40.0:3095.6 45.0:3663.0 50.0:3283.4 55.0:3576.4 60.0:3031.9 65.0:2222.3 70.0:2053.4 75.0:2078.0 80.0:3017.6 85.0:2878.8 90.0:2521.8 
+device-mapper: message ioctl on cpool  failed: Operation not supported
+Command failed.
+device-mapper: create ioctl on cb  failed: Device or resource busy
+Command failed.
+mount: /cow/b: /dev/mapper/cb already mounted on /cow/b.
+       dmesg(1) may have more information after failed mount system call.
+pg_ctl: could not open PID file "/cow/b/pg/postmaster.pid": Input/output error
+branch after snapshot 2 (90 s): 
+pool: 0 6291456 thin-pool Fail
+pg_ctl: could not open PID file "/cow/b/pg/postmaster.pid": Input/output error

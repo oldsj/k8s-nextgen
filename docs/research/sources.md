@@ -41,7 +41,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [kagent-dev/kagent: architecture](https://github.com/kagent-dev/kagent/blob/v1.0.1/docs/architecture/README.md). Cited in [access-and-delegation.md](access-and-delegation.md), [agent-platforms.md](agent-platforms.md).
 - [agent-substrate/substrate: architecture](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/concepts/architecture.md). Cited in [agent-platforms.md](agent-platforms.md), [runtime-open-questions.md](runtime-open-questions.md).
 - [neondatabase/autoscaling: ARCHITECTURE.md](https://github.com/neondatabase/autoscaling/blob/main/ARCHITECTURE.md). Cited in [neon.md](neon.md).
-- [aurae-runtime/aurae: Aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
+- [aurae-runtime/aurae: aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
 - [kubernetes/kubernetes: base.go](https://github.com/kubernetes/kubernetes/blob/1713caffe1c7b5c1a8c96d96864bafd21663cb15/staging/src/k8s.io/apiserver/pkg/cel/environment/base.go#L36-L48). Cited in [store-evolution.md](store-evolution.md).
 - [etcd-io/bbolt: bbolt](https://github.com/etcd-io/bbolt/tree/9f2846f7fc3d49f0933ca0a18dc98d4ab78675cd). Cited in [store-evolution.md](store-evolution.md).
 - [apache/airflow: best-practices.rst](https://github.com/apache/airflow/blob/3.4.0/airflow-core/docs/best-practices.rst). Cited in [runtime-open-questions.md](runtime-open-questions.md).
@@ -857,9 +857,9 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [#78888](https://go.dev/issue/78888). Cited in [evidence-audit.md](evidence-audit.md).
 - [GC guide](https://go.dev/doc/gc-guide) (search only). Cited in [evidence-audit.md](evidence-audit.md).
 - [Go 1.24 notes](https://go.dev/doc/go1.24). Cited in [evidence-audit.md](evidence-audit.md).
-- [Go 1.26 notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 - [Go 1.27 notes](https://go.dev/doc/go1.27). Cited in [evidence-audit.md](evidence-audit.md).
 - [release history](https://go.dev/doc/devel/release). Cited in [evidence-audit.md](evidence-audit.md).
+- [release notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 
 ## gvisor.dev
 
@@ -1036,7 +1036,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 
 - [Breaking the Bulkhead: Cross-Namespace Reference Vulnerabilities in Kubernetes Operators](https://arxiv.org/abs/2507.03387). Cited in [k8s-lessons.md](k8s-lessons.md).
 - [Cutler et al., 2024](https://arxiv.org/abs/2403.04651). Cited in [access-and-delegation.md](access-and-delegation.md).
-- [FoundationDB Record Layer](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
+- [Record Layer, SIGMOD 2019](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
 
 ## clickhouse.com
 

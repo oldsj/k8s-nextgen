@@ -266,3 +266,158 @@ Checked from the files and the machine, not from `tb`'s printing (`evidence.sh`)
 ### What the design should learn
 
 The two serious failures are at the boundary between "committed" and "what follows from it". A changeset and its first outcome must be one log entry, and nothing after `Propose` may depend on the client still being connected. A committed entry must always apply: the leader checks every constraint the apply loop enforces, and the apply loop never exits on a data error. Evidence needs the node as well as the generation and session in its key, sessions need an order (or the control plane must issue them), and "converged" needs a fresh report after the dwell time, not only a first one.
+
+## Round 2: history and kind changes
+
+Done on 2026-12-08 by a second implementer, on the fake node only, on top of round 1's code (round 1's `demo.sh` and `demo.sh --fake` still pass, rerun at the end of this round; so does `stretch.sh`). It builds the two steps of the design's first demonstration that round 1 skipped: step 5, query the state as it was before, and step 6, change a kind incompatibly with a migration, as a changeset. It runs them in both orders, as [ADR 0002](../adr/0002-one-revision-per-kind.md) requires. It tests ADRs [0001](../adr/0001-kinds-are-objects.md), [0002](../adr/0002-one-revision-per-kind.md) and [0012](../adr/0012-sql-over-a-logical-schema.md) by building them. Rerun: `experiments/tracer-bullet/demo2.sh` (both orders, about 30 s, port 7481, state in `run2/`).
+
+### What was built
+
+- **`tb query`**: read-only SQL over a logical schema, now or as of a log index (`--as-of N`) or a time (`--at`), and over a span (`--from N`). Each kind is a table; its columns are the kind revision current at the read point. Tables: `workload`, `placement`, `instance`, `outcome`, `diagnosis` (system columns `id, tenant, name, rev, writer, changeset, log_index, kind_rev`, `belongs_to` for decisions, then the kind's fields), `reference` (a reference is a join), `changeset`, `kind`, and `observation` for current reads only. With `--from`, `<kind>_history` holds every revision written in the span, each in its own shape. The SQL surface is one `SELECT` or `WITH ... SELECT` in SQLite's dialect; lists and copied facts are JSON text. For each query the logical tables are copied from history, in one read transaction, into a private in-memory SQLite database opened `query_only`, so the physical tables cannot be reached at all. Results state the schema of each table they use and their coverage.
+- **Kind changes through plan and apply.** A put of `kind workload` in tenant `root` is a changeset like any other. Round 1's seed now also holds kind objects for the four decision kinds (round 1's open decision 8), so the query layer has their columns. Every stored row records the kind revision its shape follows, and the kind revision its source wrote in.
+- **Migrations as data**: a list of steps, stored on the new kind revision: `rename` a field, `convert` a field with a built-in function (`wrap_list`, `first_of_list`, `int_to_string`, `string_to_int`, `join_words`), set a `default` where absent, `drop` a field. The leader checks and runs it on every current object under the admission lock, and the log entry carries the rewritten rows, not the steps to run.
+- **`tb rollback --to N`**: the plan for rolling one tenant back to its declared state at log index N, converted forward through every kind migration since.
+- **The scheduler compares what runs, not revision numbers**: a new revision whose runtime spec is unchanged moves the placement and instance to it at the same generation, so a migration restarts nothing.
+
+### What works
+
+| Check | Order A (query, then migrate) | Order B (migrate, then query) |
+|---|---|---|
+| Every workload failing with R0102 (a join of `workload` and `diagnosis`) | yes, now | yes, as of a time before the migration |
+| What depends on `api` (`reference` joined to `workload`) | yes, now | yes, as of a time |
+| The instances running at a point, with the workload revision each ran | yes, as of log 18 | yes, as of log 18 and now |
+| A compatible change (new optional field with a default) plans and applies with no migration and rewrites nothing | yes | yes |
+| An incompatible change without a migration is refused, listing every object it would break | yes (P0301, P0302) | yes |
+| With a migration, the plan lists every rewritten object in both tenants with old and new values and its writer, and the writers still on the old shape | yes | yes |
+| The kind and its 4 objects in 2 tenants change in one log entry; each rewrite is its own history row with actor `migration:workload@3` and the object's writer kept | yes | yes |
+| The migration restarts nothing (same placement generation before and after) | yes | yes |
+| As of before the migration: the old columns (`port`), and the same rows as a query run before the migration | yes (compared in the same run) | yes (compared with order A's) |
+| As of after: the new columns (`ports`); asking for `port` now is an error, not a null | yes | yes |
+| A query spanning the migration names its schema and marks `port`/`ports` absent per row | yes | yes |
+| A changeset in the old shape after the migration: accepted, converted, the plan says so; a converted write is recorded as written in revision 2 | yes | not run |
+| A later kind change with a partial function and no fallback is refused as not total (P0303); with a fallback it plans and names what is lost per object | yes | not run |
+| A tenant rollback to before both kind changes, converted forward, shown as a plan | yes | not run |
+| Another actor cannot change a person's workload (P0401); the migration is the only exception | yes | not run |
+
+### Real output (order A, from `demo2.sh`)
+
+The plan for the incompatible change, with its migration:
+
+```
+plan for root (read at log index 20)
+  kind change: workload revision 2 -> 3, incompatible with migration
+      field + ports (list<int> min 1 max 65535)
+      field - port (int min 1 max 65535)
+    migration (recorded as actor migration:workload@3):
+      1. rename port to ports
+      2. convert ports with wrap_list
+    check: static: field types flow through every step to exactly the new kind's fields (total over every old shape)
+    check: deterministic: steps come from a closed set of built-in pure functions; no clock, no randomness, no reads of other objects
+    check: dynamic: ran on all 5 current workload objects; 5 pass the new kind
+    rewrites 4 objects (root/demo: 3, root/team-b: 1):
+      ~ root/demo/api rev 1 -> 2, writer stays owner: port 8080 -> absent, ports absent -> [8080]
+      ~ root/team-b/worker rev 1 -> 2, writer stays team-b: port 9000 -> absent, ports absent -> [9000]
+      ~ root/demo/crash rev 1 -> 2, writer stays owner: port 8081 -> absent, ports absent -> [8081]
+      ~ root/demo/web rev 2 -> 3, writer stays owner: port 80 -> absent, ports absent -> [80]
+    valid as they are, not rewritten: root/team-b/batch
+    lossy: nothing is lost
+    writer still on the old shape: team-b (last wrote kind revision 1 at log 9; tenants root/team-b; objects worker,batch)
+    writer still on the old shape: owner (last wrote kind revision 2 at log 18; tenants root/demo; objects web)
+    old shapes accepted and converted from kind revision 2 until a later change contracts
+    kinds that refer to workload: workload.calls
+    built-in code: port is read by the node assignment (this build also reads ports)
+    the kind (revision 2 -> 3) and 4 objects in 2 tenants change in one log entry
+  rejections: none
+```
+
+As of log 18, before the migration; the same rows came back when this ran again after it, and in order B, where it first ran after it:
+
+```
+query for root/demo at log index 18 (..., as of the past); the store is at 20
+  schema   workload          kind workload revision 2 (since log 17)
+  | tenant    | name  | rev | kind_rev | port | stop_grace_s |
+  | root/demo | api   | 1   | 1        | 8080 | 10           |
+  | root/demo | crash | 1   | 1        | 8081 | 10           |
+  | root/demo | web   | 2   | 2        | 80   | 30           |
+  coverage observations: none; they are not kept, so there is no table "observation" before now. What ran is known only from decisions (instance desired running) and the evidence copied into outcomes
+```
+
+Spanning the migration:
+
+```
+  span: log 18 to 25
+  schema   workload_history  kind workload revisions 2 (from log 17), 3 (from log 21): the union of their columns; port absent under revision 3; ports absent under revision 2
+  | name | rev | kind_rev | input_kind_rev | actor                | writer | port     | ports    |
+  | web  | 2   | 2        | 2              | owner                | owner  | 80       | (absent) |
+  | api  | 2   | 3        | 3              | migration:workload@3 | owner  | (absent) | [8080]   |
+  | web  | 3   | 3        | 3              | migration:workload@3 | owner  | (absent) | [80]     |
+  3 cells are absent: the row's kind revision has no such column (not null, not filled in)
+```
+
+The old shape after the migration (`web` with `port: 80`): the source is told, not overridden. The diff is `= workload web (unchanged, from rev 3)`, with the warning `W0301 workload web is written in the shape of kind revision 2; workload is now at revision 3. The server converted it with the kind's migration (port 80 -> absent, ports absent -> [80]).` team-b's old-shape write of `worker` with a new port committed as revision 3 with `input_kind_rev 2`, and the next kind plan lists team-b as still on the old shape.
+
+The rollback of `root/demo` to log 4:
+
+```
+  note: workload api was written under kind revision 1; converted forward to 3 (revision 2: compatible, nothing to convert; revision 3: rename port to ports, convert ports with wrap_list)
+  note: kinds are not rolled back: they belong to the root tenant, and this rolls back one tenant's declared objects
+  not restorable: nothing (every migration since is lossless for these objects)
+  ~ workload api (update, from rev 3)
+      ports        8080 9090 -> 8080
+  ~ workload web (update, from rev 3)
+      stop_grace_s 30 -> 10
+  - workload crash (retire, from rev 2)
+```
+
+A later change back to one port with `first_of_list` and no fallback: `error[P0303] migration.steps[1]: the migration is not total: first_of_list is partial (an empty list has no first element); give a "value" to use there`. With a fallback: `lossy: workload api in root/demo: port: first_of_list drops [9090]`.
+
+### Decisions the ADRs leave open or get wrong (round 2)
+
+1. **What validates a change to a kind: the bootstrap.** The kind of kinds is not validated by a kind object. Kind objects are checked by the type system compiled into the server (field names, known types, enum values, defaults that validate, reference targets that exist). `kind` itself cannot be changed by a changeset (P0107); it changes with the server version. Recommended: say so in ADR 0001. The alternative, a self-describing `kind` validated by its own previous revision, lets one changeset change the rules used to check it.
+2. **Who may change a kind, and what happens in other tenants.** Kinds live in `root` here, and only the kind's writer may change it (seed kinds, written by `system`, can be taken over by any `root` actor: a gap). A `root` kind is seen by every tenant, so the migration rewrote team-b's `worker` without team-b taking part; the plan only groups the rewrites by tenant. Open: whether tenants that hold objects of a kind must approve, or are only told; tenant-local kinds and a kind name shadowing a parent's were not built.
+3. **Compatible means two checks pass with no migration.** Statically, every old field keeps its type and every new field is optional or has a default; dynamically, every current object validates against the new kind (this catches a narrowed range or enum). A compatible change rewrites nothing. The default of a field it adds is filled when read (in queries and in the diff, so re-applying an unchanged object is still `unchanged`). So a stored row can lack a field its kind has. ADR 0002's "never holds a current object in a shape that revision does not describe" holds only if "describes" includes defaults; say so.
+4. **How a migration is expressed.** An ordered list of four step types (rename, convert with a built-in function, default, drop), stored on the new kind revision. It cannot express: a value computed from other objects (the store track's `zone` from the instance's node is a derivation, not a migration); conditions ("if lifecycle is job"); splitting one object into two or merging two; moving objects between kinds or tenants; changing what a reference points at; arbitrary expressions (CEL was not used: it always terminates, but checking that it is total over a type is not free); records, which this prototype's type system lacks (so `command` list to a record was not tried).
+5. **How totality and determinism are checked.** Totality: each built-in function declares its input and output types and whether it is total; the checker flows each field's type through the steps and requires the result to equal the new kind's fields exactly (no field left over, none missing without a default); a partial function needs a fallback value (P0303), and the plan lists every object where the fallback is used. Then the leader runs the migration on every current object and validates each result against the new kind (P0302 on failure), before proposing. Determinism: only built-in pure functions. **Finding:** replicas do not need the migration to be deterministic, because the log carries the rewritten rows, not the steps. Determinism is needed for three other things: the plan and the apply must agree (ADR 0027 binds approval to the diff); old-shape input is converted later with the same steps; and a rollback converts past state forward with them. That is why the migration is stored on the kind revision.
+6. **What the plan for a kind change shows.** Field changes; the steps and the actor they will be recorded under; the checks and what they found; every rewritten object with tenant, writer, old and new values; objects valid as they are; what is lost, per object; the writers whose last write used an older shape; how long old shapes are accepted; kinds that refer to this one; the control plane's own code that reads a changed field; and that it is one log entry. ADR 0001 says "every object and every other kind the change affects"; the writers and the built-in code are the two it misses.
+7. **The control plane's code reads core kinds.** The node assignment and the view read `port`; they had to change to read `ports` before the migration could apply (`EffectivePorts` in `controllers.go`). The plan lists built-in readers from a hand-written table. ADR 0001's third consequence is real: a core kind's shape is a contract with the server's code, and a change the running server cannot read must be refused, which means each server version declares the kind revisions it reads.
+8. **Revisions, restarts and outcomes for rewritten objects.** Each rewritten object gets a new revision (so history has its own entry, as ADR 0002 asks). The scheduler compares the runtime spec, not the revision: same spec, same generation, no restart. A migration's rewrite does not supersede an earlier changeset's outcome. The outcome of a shape-only rewrite converges at commit, with that reason. That gives `crash`, which is failing, a converged outcome for its migrated revision: an outcome says the change took effect, not that the workload is healthy. Open: whether rewrites should have outcomes at all. Related: web's change of `stop_grace_s` also did not restart it, because the spec comparison is hard-coded; the design's per-field change effect (live, restart, replace) is what should decide.
+9. **Which writers are on the old shape.** Every history row records the kind revision its source wrote in (`input_kind_rev`). A migration's rewrites are not writes by the source and are excluded. The plan lists each actor whose latest write is older than the new revision. Only actors are known, so "a source" and "a client" cannot be told apart, and an actor that wrote once long ago and never again is listed for ever.
+10. **Old shapes after an incompatible change.** The kind revision states the oldest shape it still accepts (`accept_from`). Input that fails the current kind but passes an accepted older one is converted forward through the stored migrations, stored in the new shape, recorded as written in the old one, and the plan shows both forms with a warning (W0301). If the converted form equals the stored one the diff is `unchanged`. This makes one changeset do the data side of expand and contract at once while the input side stays open; contracting is a later kind change that raises `accept_from` (not run). Without `accept_from` old shapes are refused.
+11. **A kind and its objects in one changeset.** Refused (P0109): objects would be validated against the old revision. Allowing it needs a rule for the order of evaluation inside a changeset.
+12. **What a query sees while a migration is in flight.** Here a migration is one log entry and one SQLite transaction, and a query reads from one read transaction, so it sees all of the old or all of the new. The store track's layout run measured the same at 3,000 objects: readers during the migration saw either the old or the new column count, never a mix (`experiments/store-spike/layoutbench/results/A-homelab-rows.txt`). If large migrations are chunked behind a switch entry (benchmark B3), queries and the read point must ignore the staged rows until the switch; a query's read point must be a log index, never "whatever is in the tables".
+13. **The read point.** A log index. A time is resolved to the last entry at or before it, using the leader's clock written into each entry when it is proposed (`log` table). Nothing keeps those times monotonic across leaders; a real build needs that or must say an `--at` answer is approximate.
+14. **System columns and field names share a namespace.** The decision kinds have a field `revision` (the workload revision a placement was made from), which collided with the object's own revision, so the object's revision is `rev`. Field names that collide with system columns are refused for new kinds; the built-in decision kinds' `op` field on outcomes appears as `outcome_op`. The logical schema needs a fixed, documented set of system columns before any kind is written.
+15. **SQL has no "absent".** ADR 0002 says a column absent on one side of a span is reported as absent, not filled in. SQL has one NULL. The prototype keeps NULL in SQL and marks a cell `(absent)` in the answer when the result includes `kind_rev` and the column is a field the row's kind revision lacks. After an alias or an expression it cannot tell. A real build needs either a typed marker in the wire format with a rule that spanning queries carry the row's kind revision, or a function such as `absent(col)`.
+16. **Which schema a span uses.** The union of the columns of every kind revision in the span, for `<kind>_history`; the plain kind tables use the schema at the end. The answer names both. Note the asymmetry with decision 3: as of a point, a compatible field reads as its default; across a span, the same row shows it absent, because the row was written before the field existed.
+17. **The past has no observations.** "The instances running at a point" is answered from instance decisions (desired running), which is what was decided, not what ran. The only record of what ran is the evidence copied into outcomes. The coverage line says so. ADR 0002's "results state their coverage" works, but the design's example query should say "desired" or join outcomes' evidence.
+18. **Authorization on old rows.** Rows are filtered by the asking tenant's subtree now; kind rows from `root` are visible to all. Nothing else was built.
+19. **The physical schema behind the logical one.** The prototype copies the logical tables into an in-memory database per query, which isolates the physical tables completely and costs a full copy of the visible state per query: right for a spike, wrong for a store. The store track measures typed tables per kind revision with a `kind_revs` table (its layout A) and generic tables with views (layout B); this round did not redo that.
+20. **Rollback.** One tenant's declared objects at a past index, converted forward through the migrations since, with deletes for objects created later. An object deleted since comes back under a new identity (ADR 0008); one whose name now belongs to another identity gets a new revision of that identity; a different actor applying it would change writers (noted, and now refused by P0401). Kinds are not rolled back. Design.md's "rolling back is one step" for a kind is not true when the change was incompatible: going back is a new kind change with its own migration, which can be lossy (the `first_of_list` example).
+
+### Round 1 findings fixed in this round
+
+From the independent verification above:
+
+- **Break 16, the same name twice in one changeset:** fixed. Evaluation rejects it (P0110). The apply loop no longer exits on an entry whose rows break a constraint: it rolls back that entry's rows, records the index in the `log` table as `apply-failed` with the error, advances the applied index, and the proposer gets an error. The skip path was not exercised, because evaluation now rejects the only known trigger.
+- **Breaks 2 and 5, a committed changeset with no outcome:** fixed. The opening outcomes are rows in the changeset's own log entry, and `Propose` no longer uses the HTTP request's context. `stretch.sh` now shows the workload insert and its outcome at the same log index.
+- **Break 17, one writer per object:** fixed for declared objects. A put or delete by an actor other than the object's writer is refused (P0401). A kind migration is the only path that rewrites another writer's object, and it keeps the writer.
+
+### What could not be verified (round 2)
+
+- **Size.** A handful of objects. The one-entry migration and the per-query copy were not measured; the store track's B3 and layout runs cover size.
+- **More than one member.** The claim that replicas do not need deterministic migrations rests on the log carrying rows, which round 1 built; it was not run on replicas.
+- **Contracting** (raising `accept_from`) and a kind change refused because the running server cannot read it: designed, not run.
+- **A record type** and therefore `command` list to a record.
+- **The real node.** Round 2 ran on the fake node only. The real node runs round 1's `demo.sh` unchanged with this code.
+
+### What this means for the ADRs (round 2)
+
+- **ADR 0001, Consequences:** add "The kind of kinds is the server's type system: kind objects are validated by it, and it changes only with the server version, not by a changeset." And: "A core kind's shape is also a contract with the control plane's own code. The plan for a kind change lists the built-in code that reads each changed field, and a change the running server cannot read is refused." And extend "Its plan must show every object and every other kind the change affects" with "and every writer still on the old shape".
+- **ADR 0002, decision paragraph,** after "must carry a migration in the same changeset": add "A migration is a list of declarative steps (rename, set a default, drop, convert with a built-in function), stored on the new kind revision. The leader checks it for totality against the old and new kinds, runs it on every current object before proposing, and the log entry carries the rewritten rows. A compatible change rewrites nothing, and a field it adds reads as its default."
+- **ADR 0002, "A source behind a migration is told, not overridden":** replace "Until the contracting changeset, the server accepts the old shape and converts it" with "The kind revision names the oldest shape it accepts. Input in an accepted older shape is converted forward through the stored migrations, and recorded with the kind revision it was written in; that record is how the plan for a contracting change lists the writers still on the old shape."
+- **ADR 0002, "A migration is its own actor":** add "A rewrite that changes nothing that runs restarts nothing and does not supersede the outcome of an earlier changeset."
+- **ADR 0002, "An as-of query uses the schema of its time":** add "A query over a span uses the union of the columns of the kind revisions in it, and every row carries the kind revision it was written under. SQL has no absent value, so absence is marked in the answer, not in SQL."
+- **ADR 0002, new bullet on other tenants:** "A change to a kind rewrites objects in every tenant that sees the kind. The plan groups the rewrites by tenant." Then decide whether those tenants approve or are only told.
+- **ADR 0002, Consequences, rollback:** add "Rolling back an incompatible kind change is a new kind change with its own migration, which may be lossy." Design.md's "Rolling back is one step" (Changing a kind) should say this.
+- **ADR 0012, Consequences:** add "Every logical table has a fixed set of system columns (identity, tenant, name, revision, writer, changeset, log index, kind revision), and kind fields may not use those names." And: "A query's read point is a log index; a time is resolved to the last entry at or before it by the time recorded in the entry."
+- **Design.md, the first demonstration's example query** ("the instances that were running a given revision"): the past holds decisions, not observations, so it answers "desired running"; say so, or have outcomes keep what ran.

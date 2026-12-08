@@ -1,0 +1,3 @@
+RS 1796708566.288300111
+dd: failed to open '/dev/drbd1': Wrong medium type
+RE rc=1 1796708566.290227170

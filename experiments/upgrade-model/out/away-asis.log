@@ -1,15 +1,15 @@
 TLC2 Version 2026.12.06.053005 (rev: ee917f6)
-Running breadth-first search Model-Checking with fp 53 and seed 1636389400755639751 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 99179] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 123 and seed 1165447467568085072 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 23631] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file /Users/Shared/k8s-nextgen/experiments/upgrade-model/Upgrade.tla
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-1372302154329418656/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-14421347468161595359/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
@@ -25,14 +25,19 @@ Linting of module Json
 Linting of module _JsonTrace
 Linting of module _TLCTrace
 Linting of module Upgrade
-Starting... (2026-12-08 00:32:02)
+Starting... (2026-12-08 00:41:40)
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 3 distinct states generated at 2026-12-08 00:32:02.
+Finished computing initial states: 3 states generated, with 1 of them distinct at 2026-12-08 00:41:40.
+Progress(15) at 2026-12-08 00:41:43: 248,609 states generated (248,609 s/min), 106,432 distinct states found (106,432 ds/min), 35,074 states left on queue.
+Progress(25) at 2026-12-08 00:42:43: 5,184,376 states generated (4,935,767 s/min), 1,623,670 distinct states found (1,517,238 ds/min), 468,126 states left on queue.
+Progress(27) at 2026-12-08 00:43:43: 10,485,725 states generated (5,301,349 s/min), 2,953,514 distinct states found (1,329,844 ds/min), 733,222 states left on queue.
+Progress(29) at 2026-12-08 00:44:43: 16,235,019 states generated (5,749,294 s/min), 4,062,919 distinct states found (1,109,405 ds/min), 825,972 states left on queue.
+Progress(30) at 2026-12-08 00:45:43: 23,140,286 states generated (6,905,267 s/min), 5,089,270 distinct states found (1,026,351 ds/min), 734,430 states left on queue.
 Error: Invariant AgentWindow is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ leader = m2
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ log = <<>>
@@ -55,7 +60,7 @@ State 1: <Initial predicate>
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
 State 2: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
-/\ leader = m2
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ log = <<>>
@@ -77,8 +82,8 @@ State 2: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
-State 3: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
-/\ leader = m2
+State 3: <Upgrade(m2) line 122, col 5 to line 130, col 68 of module Upgrade>
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ log = <<>>
@@ -92,19 +97,19 @@ State 3: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
 /\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
 /\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = (a1 :> 0 @@ a2 :> 0)
-/\ halted = (m1 :> TRUE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 2 @@ m2 :> 0 @@ m3 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
 /\ got = (a1 :> 0 @@ a2 :> 0)
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
-State 4: <Assign(a1) line 236, col 3 to line 240, col 45 of module Upgrade>
-/\ leader = m2
+State 4: <Report(m1) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<[v |-> 0, t |-> "assign", w |-> 0, f |-> {}, a |-> a1]>>
+/\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ log = <<>>
 /\ g = [ hiCV |-> 0,
   hiBeh |-> 0,
   f1w |-> FALSE,
@@ -112,22 +117,22 @@ State 4: <Assign(a1) line 236, col 3 to line 240, col 45 of module Upgrade>
   bad3 |-> FALSE,
   bad4 |-> FALSE,
   bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
 /\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = (a1 :> 0 @@ a2 :> 0)
-/\ halted = (m1 :> TRUE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 2 @@ m2 :> 0 @@ m3 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
 /\ got = (a1 :> 0 @@ a2 :> 0)
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
-State 5: <ApplyEntry(m2) line 140, col 3 to line 156, col 60 of module Upgrade>
-/\ leader = m2
+State 5: <Report(m2) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<[v |-> 0, t |-> "assign", w |-> 0, f |-> {}, a |-> a1]>>
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ log = <<>>
 /\ g = [ hiCV |-> 0,
   hiBeh |-> 0,
   f1w |-> FALSE,
@@ -135,22 +140,22 @@ State 5: <ApplyEntry(m2) line 140, col 3 to line 156, col 60 of module Upgrade>
   bad3 |-> FALSE,
   bad4 |-> FALSE,
   bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 0)
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = (a1 :> 0 @@ a2 :> 0)
-/\ halted = (m1 :> TRUE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 2 @@ m2 :> 0 @@ m3 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
 /\ got = (a1 :> 0 @@ a2 :> 0)
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
-State 6: <ApplyEntry(m3) line 140, col 3 to line 156, col 60 of module Upgrade>
-/\ leader = m2
+State 6: <Upgrade(m3) line 122, col 5 to line 130, col 68 of module Upgrade>
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<[v |-> 0, t |-> "assign", w |-> 0, f |-> {}, a |-> a1]>>
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ log = <<>>
 /\ g = [ hiCV |-> 0,
   hiBeh |-> 0,
   f1w |-> FALSE,
@@ -158,22 +163,22 @@ State 6: <ApplyEntry(m3) line 140, col 3 to line 156, col 60 of module Upgrade>
   bad3 |-> FALSE,
   bad4 |-> FALSE,
   bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = (a1 :> 0 @@ a2 :> 0)
-/\ halted = (m1 :> TRUE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 2 @@ m2 :> 0 @@ m3 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
 /\ got = (a1 :> 0 @@ a2 :> 0)
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
-State 7: <AgentUpgrade(a1) line 251, col 3 to line 255, col 68 of module Upgrade>
-/\ leader = m2
+State 7: <Report(m3) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<[v |-> 0, t |-> "assign", w |-> 0, f |-> {}, a |-> a1]>>
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<>>
 /\ g = [ hiCV |-> 0,
   hiBeh |-> 0,
   f1w |-> FALSE,
@@ -181,22 +186,22 @@ State 7: <AgentUpgrade(a1) line 251, col 3 to line 255, col 68 of module Upgrade
   bad3 |-> FALSE,
   bad4 |-> FALSE,
   bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
-/\ aver = (a1 :> 1 @@ a2 :> 0)
-/\ halted = (m1 :> TRUE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 2 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 0 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
 /\ got = (a1 :> 0 @@ a2 :> 0)
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
 State 8: <AgentUpgrade(a1) line 251, col 3 to line 255, col 68 of module Upgrade>
-/\ leader = m2
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<[v |-> 0, t |-> "assign", w |-> 0, f |-> {}, a |-> a1]>>
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<>>
 /\ g = [ hiCV |-> 0,
   hiBeh |-> 0,
   f1w |-> FALSE,
@@ -204,42 +209,572 @@ State 8: <AgentUpgrade(a1) line 251, col 3 to line 255, col 68 of module Upgrade
   bad3 |-> FALSE,
   bad4 |-> FALSE,
   bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
-/\ aver = (a1 :> 2 @@ a2 :> 0)
-/\ halted = (m1 :> TRUE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 2 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
 /\ got = (a1 :> 0 @@ a2 :> 0)
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
 /\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
 
-State 9: <Receive(a1) line 243, col 3 to line 248, col 66 of module Upgrade>
-/\ leader = m2
+State 9: <Finalize line 199, col 3 to line 206, col 48 of module Upgrade>
+/\ leader = m1
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<[v |-> 0, t |-> "assign", w |-> 0, f |-> {}, a |-> a1]>>
-/\ g = [ hiCV |-> 0,
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 10: <ApplyEntry(m1) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ localCV = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 11: <ApplyEntry(m2) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f0"})
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 12: <ApplyEntry(m3) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 13: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 1 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 14: <Report(m1) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 1 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 15: <Upgrade(m2) line 122, col 5 to line 130, col 68 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 1 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 16: <Report(m2) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 1)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 17: <Upgrade(m3) line 122, col 5 to line 130, col 68 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 1)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 18: <Report(m3) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 19: <Observe(a1) line 269, col 3 to line 271, col 68 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = <<[v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"]>>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 20: <Assign(a2) line 236, col 3 to line 240, col 45 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2] >>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 21: <ApplyEntry(m1) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2] >>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 2 @@ m2 :> 1 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 22: <ApplyEntry(m2) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2] >>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 1)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 23: <ApplyEntry(m3) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2] >>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 24: <GoAway(a2) line 258, col 3 to line 261, col 65 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2] >>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> TRUE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+
+State 25: <Observe(a2) line 269, col 3 to line 271, col 68 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2] >>
+/\ g = [ hiCV |-> 1,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> TRUE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> FALSE])
+
+State 26: <Finalize line 199, col 3 to line 206, col 48 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2],
+   [v |-> 2, t |-> "final", w |-> 2, f |-> {}, a |-> "none"] >>
+/\ g = [ hiCV |-> 2,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ localCV = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> TRUE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> FALSE])
+
+State 27: <ApplyEntry(m1) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f2", "f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2],
+   [v |-> 2, t |-> "final", w |-> 2, f |-> {}, a |-> "none"] >>
+/\ g = [ hiCV |-> 2,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 3 @@ m2 :> 2 @@ m3 :> 2)
+/\ localCV = (m1 :> 2 @@ m2 :> 1 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> TRUE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> FALSE])
+
+State 28: <ApplyEntry(m2) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = (m1 :> {"f1", "f2", "f0"} @@ m2 :> {"f1", "f2", "f0"} @@ m3 :> {"f1", "f0"})
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2],
+   [v |-> 2, t |-> "final", w |-> 2, f |-> {}, a |-> "none"] >>
+/\ g = [ hiCV |-> 2,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 3 @@ m2 :> 3 @@ m3 :> 2)
+/\ localCV = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 1)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> TRUE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> FALSE])
+
+State 29: <ApplyEntry(m3) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m1
+/\ lay = ( m1 :> {"f1", "f2", "f0"} @@
+  m2 :> {"f1", "f2", "f0"} @@
+  m3 :> {"f1", "f2", "f0"} )
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2],
+   [v |-> 2, t |-> "final", w |-> 2, f |-> {}, a |-> "none"] >>
+/\ g = [ hiCV |-> 2,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 3 @@ m2 :> 3 @@ m3 :> 3)
+/\ localCV = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> TRUE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> FALSE])
+
+State 30: <Rejoin(a2) line 264, col 3 to line 266, col 68 of module Upgrade>
+/\ leader = m1
+/\ lay = ( m1 :> {"f1", "f2", "f0"} @@
+  m2 :> {"f1", "f2", "f0"} @@
+  m3 :> {"f1", "f2", "f0"} )
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2],
+   [v |-> 2, t |-> "final", w |-> 2, f |-> {}, a |-> "none"] >>
+/\ g = [ hiCV |-> 2,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 3 @@ m2 :> 3 @@ m3 :> 3)
+/\ localCV = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 0)
+/\ away = (a1 :> FALSE @@ a2 :> FALSE)
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> FALSE])
+
+State 31: <Receive(a2) line 243, col 3 to line 248, col 66 of module Upgrade>
+/\ leader = m1
+/\ lay = ( m1 :> {"f1", "f2", "f0"} @@
+  m2 :> {"f1", "f2", "f0"} @@
+  m3 :> {"f1", "f2", "f0"} )
+/\ reported = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ log = << [v |-> 1, t |-> "final", w |-> 1, f |-> {}, a |-> "none"],
+   [v |-> 0, t |-> "assign", w |-> 2, f |-> {}, a |-> a2],
+   [v |-> 2, t |-> "final", w |-> 2, f |-> {}, a |-> "none"] >>
+/\ g = [ hiCV |-> 2,
   hiBeh |-> 0,
   f1w |-> FALSE,
   bad2 |-> FALSE,
   bad3 |-> FALSE,
   bad4 |-> FALSE,
   bad5 |-> TRUE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
-/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
-/\ aver = (a1 :> 2 @@ a2 :> 0)
-/\ halted = (m1 :> TRUE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 2 @@ m2 :> 0 @@ m3 :> 0)
-/\ got = (a1 :> 1 @@ a2 :> 0)
+/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 1, aw |-> 1, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 3 @@ m2 :> 3 @@ m3 :> 3)
+/\ localCV = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ fb = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
+/\ aver = (a1 :> 1 @@ a2 :> 0)
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 2 @@ m2 :> 2 @@ m3 :> 2)
+/\ got = (a1 :> 0 @@ a2 :> 1)
 /\ away = (a1 :> FALSE @@ a2 :> FALSE)
-/\ seen = (a1 :> [ver |-> 0, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> TRUE])
+/\ seen = (a1 :> [ver |-> 1, reach |-> TRUE] @@ a2 :> [ver |-> 0, reach |-> FALSE])
 
 "CounterExample written: out/away-asis.trace.json"
-178894 states generated, 62394 distinct states found, 38738 states left on queue.
-The depth of the complete state graph search is 9.
-Finished in 02s at (2026-12-08 00:32:04)
-Trace exploration spec path: ./Upgrade_TTrace_1796707921.tla
+27500362 states generated, 5609087 distinct states found, 613150 states left on queue.
+The depth of the complete state graph search is 31.
+Finished in 04min 43s at (2026-12-08 00:46:23)
+Trace exploration spec path: ./Upgrade_TTrace_1796708500.tla

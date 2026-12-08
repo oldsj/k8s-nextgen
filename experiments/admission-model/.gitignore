@@ -1,1 +1,3 @@
 states/
+MC_TTrace_*
+out/*.trace.json

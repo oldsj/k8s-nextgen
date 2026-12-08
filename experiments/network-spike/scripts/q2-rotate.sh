@@ -9,13 +9,15 @@ a=$(num $A) b=$(num $B); SRC=$P:1::${a}1 DST=$P:1::${b}1
 PUBB=$(cat $STATE/pub.$B)
 out=$STATE/rot-$NAME.txt; : > $out
 log() { echo "$*" | tee -a $out; }
-bgrun $B keyx agent keyx serve $ROPTS
+bgrun $B keyx agent keyx serve
 bgrun $B iperfs iperf3 -s -B $DST -1
 sleep 1
 log "scenario $NAME: initiator $A, responder $B ($ROPTS), $SECS s, rotation every 60 s"
 # One exchange with a forced handshake first, so every run starts from matching keys in use.
 ex $A "agent keyx run -peer $B -q -kick readd >/dev/null"
 sleep 1
+bgrun $B keyx agent keyx serve $ROPTS   # the scenario's responder behaviour starts after the matching start
+ex $A "ping -c2 -W1 -I $SRC $DST >/dev/null"
 ex $A "wg show wg0 latest-handshakes | grep $PUBB" | awk '{print "start handshake", $2}' | tee -a $out
 bgrun $A hsmon "sh -c 'while true; do echo \$(date +%s) \$(wg show wg0 latest-handshakes | grep $PUBB | cut -f2); sleep 1; done'"
 bgrun $A cap "timeout $((SECS+5)) tcpdump -ni eth0 -w /tmp/rot.pcap udp port 51820 and dst $(cat $STATE/ip.$B)"

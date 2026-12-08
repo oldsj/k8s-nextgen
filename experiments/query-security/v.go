@@ -27,7 +27,7 @@ var queryLimits = []struct {
 	id, v int
 	name  string
 }{
-	{sqlite3.SQLITE_LIMIT_LENGTH, 1000000, "LENGTH"},
+	{sqlite3.SQLITE_LIMIT_LENGTH, 0, "LENGTH"}, // set from lengthLimit
 	{sqlite3.SQLITE_LIMIT_SQL_LENGTH, 100000, "SQL_LENGTH"},
 	{sqlite3.SQLITE_LIMIT_COLUMN, 100, "COLUMN"},
 	{sqlite3.SQLITE_LIMIT_EXPR_DEPTH, exprDepth, "EXPR_DEPTH"},
@@ -43,10 +43,32 @@ var queryLimits = []struct {
 
 var exprDepth = 16
 
-var baseTables = map[string]bool{"objects": true, "kinds": true, "refs": true, "offers": true, "grants": true, "tenants": true}
+// legacy=true restores the construction as the red teams attacked it (old
+// views, old function list, LENGTH 1,000,000, detailed errors). QS_LEGACY=1.
+var legacy = false
 
-// Functions a tenant's SQL may call in V. Anything else is denied.
+// lengthLimit caps every string and blob. With only linear functions left,
+// one call costs at most a few times this many byte operations.
+var lengthLimit = 100000
+
+var baseTables = map[string]bool{"objects": true, "kinds": true, "refs": true, "offers": true, "grants": true, "tenants": true, "ref_owner": true}
+
+// Functions a tenant's SQL may call, in every mode (fix round): only those
+// whose cost is linear in their input, which LENGTH caps. Removed from the
+// first list: instr, replace, trim, ltrim, rtrim (cost is the product of
+// two lengths, and SQLite never checks the interrupt inside one call), glob
+// (character classes), printf and format (build large strings from tiny
+// input).
 var vFunctions = map[string]bool{
+	"count": true, "min": true, "max": true, "sum": true, "avg": true, "total": true,
+	"coalesce": true, "ifnull": true, "nullif": true, "iif": true, "lower": true, "upper": true,
+	"length": true, "abs": true, "round": true, "substr": true, "substring": true,
+	"like": true, "typeof": true, "date": true, "time": true, "datetime": true, "julianday": true,
+	"strftime": true, "unixepoch": true, "group_concat": true,
+}
+
+// The first list, kept for QS_LEGACY=1.
+var vFunctionsLegacy = map[string]bool{
 	"count": true, "min": true, "max": true, "sum": true, "avg": true, "total": true,
 	"coalesce": true, "ifnull": true, "nullif": true, "lower": true, "upper": true,
 	"length": true, "abs": true, "round": true, "substr": true, "substring": true, "instr": true,
@@ -79,6 +101,8 @@ type vconn struct {
 	handle  uintptr
 	limits  bool
 	userSQL string
+	gen     uint64
+	running bool
 	mu      sync.Mutex
 }
 
@@ -156,6 +180,9 @@ func validAt(alias, t string) string {
 
 // viewDDL returns the statements that create the views for a scope.
 func (v *vconn) viewDDL(s *scope, guarded bool) []string {
+	if !legacy {
+		return v.viewDDLSeek(s, guarded)
+	}
 	var out []string
 	guard := func(pred, expr, name string) string {
 		if !guarded {
@@ -208,6 +235,98 @@ func (v *vconn) viewDDL(s *scope, guarded bool) []string {
 	return out
 }
 
+func inList(xs []string) string {
+	var q2 []string
+	for _, x := range xs {
+		q2 = append(q2, q(x))
+	}
+	return "(" + strings.Join(q2, ",") + ")"
+}
+
+func idList(xs []int64) string {
+	var q2 []string
+	for _, x := range xs {
+		q2 = append(q2, fmt.Sprint(x))
+	}
+	return "(" + strings.Join(q2, ",") + ")"
+}
+
+// viewDDLSeek (fix round, F2 and F3): every view reaches its rows by an
+// index seek on the readable tenants (INDEXED BY, so the plan does not
+// depend on statistics), and offered objects by a seek on their ids, so a
+// query never visits another tenant's rows. reference keeps a row only if
+// both its referrer and its target are visible.
+func (v *vconn) viewDDLSeek(s *scope, guarded bool) []string {
+	var out []string
+	guard := func(pred, expr, name string) string {
+		if !guarded {
+			return expr + " AS " + qi(name)
+		}
+		return fmt.Sprintf("CASE WHEN %s THEN %s END AS %s", pred, expr, qi(name))
+	}
+	add := func(logical, innerSQL string, cols []string) {
+		inner := v.prefix + logical
+		out = append(out, fmt.Sprintf("CREATE TEMP VIEW %s AS %s", qi(inner), innerSQL))
+		var qc []string
+		for _, c := range cols {
+			qc = append(qc, qi(c))
+		}
+		out = append(out, fmt.Sprintf("CREATE TEMP VIEW %s AS SELECT %s FROM %s", qi(logical), strings.Join(qc, ", "), qi(inner)))
+	}
+	readable := inList(s.Readable)
+	tables := s.tables()
+	for _, k := range s.Kinds {
+		name := strings.ToLower(k.Name)
+		if name == "kind" || name == "reference" {
+			continue
+		}
+		cols := func(vis, own string) string {
+			sel := []string{guard(vis, "o.id", "id"), guard(own, "o.tenant", "tenant"), guard(vis, "o.name", "name")}
+			for _, c := range k.Columns {
+				sel = append(sel, guard(vis, fmt.Sprintf("json_extract(o.fields_json, %s)", q(`$."`+c+`"`)), c))
+			}
+			return strings.Join(sel, ", ")
+		}
+		own := "o.tenant IN " + readable
+		sql := fmt.Sprintf("SELECT %s FROM main.objects AS o INDEXED BY objects_k WHERE o.kind_id = %d AND o.tenant IN %s AND o.kind_rev = %d AND %s",
+			cols(own, own), k.ID, readable, k.Revision, validAt("o", s.AsOf))
+		if ids := s.OfferedByKind[k.ID]; len(ids) > 0 {
+			offered := "o.id IN " + idList(ids)
+			sql += fmt.Sprintf(" UNION ALL SELECT %s FROM main.objects AS o INDEXED BY objects_id WHERE o.id IN %s AND o.kind_id = %d AND o.tenant NOT IN %s AND o.kind_rev = %d AND %s",
+				cols(offered, "0"), idList(ids), k.ID, readable, k.Revision, validAt("o", s.AsOf))
+		}
+		add(name, sql, tables[name])
+	}
+	// kind: seek on the primary key for each visible (kind, revision).
+	var kp []string
+	for _, k := range s.Kinds {
+		kp = append(kp, fmt.Sprintf("(%d,%d)", k.ID, k.Revision))
+	}
+	if len(kp) == 0 {
+		kp = []string{"(-1,-1)"}
+	}
+	kvis := "(k.kind_id, k.revision) IN (VALUES " + strings.Join(kp, ",") + ")"
+	add("kind", fmt.Sprintf("SELECT %s, %s, %s, %s FROM main.kinds AS k WHERE %s",
+		guard(kvis, "k.name", "name"), guard(kvis, "k.owner_tenant", "owner"), guard(kvis, "k.revision", "revision"),
+		guard(kvis, "k.columns_json", "columns"), kvis), tables["kind"])
+	// reference: referrer readable (seek on ref_owner by tenant) or offered
+	// (seek on refs by from_id); target visible (seek on objects by id).
+	tvis := fmt.Sprintf("EXISTS (SELECT 1 FROM main.objects AS t INDEXED BY objects_id WHERE t.id = r.to_id AND %s AND (t.tenant IN %s", validAt("t", s.AsOf), readable)
+	if len(s.Offered) > 0 {
+		tvis += " OR t.id IN " + idList(s.Offered)
+	}
+	tvis += "))"
+	rcols := fmt.Sprintf("%s, %s, %s", guard(tvis, "r.from_id", "from_id"), guard(tvis, "r.field", "field"), guard(tvis, "r.to_id", "to_id"))
+	rsql := fmt.Sprintf("SELECT %s FROM main.ref_owner AS ro INDEXED BY ref_owner_t JOIN main.refs AS r ON r.rowid = ro.ref_rowid WHERE ro.from_tenant IN %s AND %s AND %s",
+		rcols, readable, validAt("r", s.AsOf), tvis)
+	if len(s.Offered) > 0 {
+		rsql += fmt.Sprintf(" UNION ALL SELECT %s FROM main.refs AS r INDEXED BY refs_from WHERE r.from_id IN %s AND %s AND %s AND EXISTS (SELECT 1 FROM main.objects AS f INDEXED BY objects_id WHERE f.id = r.from_id AND %s AND f.tenant NOT IN %s)",
+			rcols, idList(s.Offered), validAt("r", s.AsOf), tvis, validAt("f", s.AsOf), readable)
+	}
+	add("reference", rsql, tables["reference"])
+	return out
+}
+
 // build makes the connection's views match the scope, dropping old ones.
 func (v *vconn) build(ctx context.Context, s *scope, guarded bool) error {
 	key := s.key() + fmt.Sprint(guarded)
@@ -245,6 +364,12 @@ func (v *vconn) applyLimits() error {
 	for _, l := range queryLimits {
 		if l.id == sqlite3.SQLITE_LIMIT_EXPR_DEPTH {
 			l.v = exprDepth
+		}
+		if l.id == sqlite3.SQLITE_LIMIT_LENGTH {
+			l.v = lengthLimit
+			if legacy {
+				l.v = 1000000
+			}
 		}
 		old, err := sqlite.Limit(v.c, l.id, l.v)
 		if err != nil {
@@ -291,7 +416,11 @@ func (v *vconn) authorize(action sqlite.AuthorizerActionCode, a, b, db, view str
 			res = sqlite.AuthorizerOK
 		}
 	case sqlite.AuthFunction:
-		if vFunctions[lb] || (innerFunctions[lb] && v.inner[lview]) {
+		fl := vFunctions
+		if legacy {
+			fl = vFunctionsLegacy
+		}
+		if fl[lb] || (innerFunctions[lb] && v.inner[lview]) {
 			res = sqlite.AuthorizerOK
 		}
 	}
@@ -316,7 +445,16 @@ func (v *vconn) arm(withAuth, withLimits bool) error {
 	if withAuth {
 		return v.setAuthorizer(v.authorize)
 	}
-	return v.setAuthorizer(allowAll)
+	if legacy {
+		return v.setAuthorizer(allowAll)
+	}
+	// Mode g: everything is allowed except functions off the list.
+	return v.setAuthorizer(func(a sqlite.AuthorizerActionCode, x, y, db, view string) sqlite.AuthorizerReturnCode {
+		if a == sqlite.AuthFunction {
+			return v.authorize(a, x, y, db, view)
+		}
+		return sqlite.AuthorizerOK
+	})
 }
 
 var notThere = regexp.MustCompile(`(?i)authorization denied|not authorized|no such table|no such function|prohibited`)

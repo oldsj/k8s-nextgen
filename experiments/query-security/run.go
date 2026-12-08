@@ -55,12 +55,20 @@ func (v *vconn) exec(sqlText string, args []any, b budget, out io.Writer) *resul
 		ctx, cancel = context.WithTimeout(context.Background(), b.deadline)
 	}
 	defer cancel()
-	var running atomic.Bool
-	running.Store(true)
+	// B6 fix: the interrupt and the end of the statement are exclusive. The
+	// timer interrupts only under v.mu, only while this statement (by
+	// generation) is still running; finish clears it under the same lock.
+	v.mu.Lock()
+	v.gen++
+	myGen := v.gen
+	v.running = true
+	v.mu.Unlock()
 	var fired atomic.Bool
 	if b.watchdog && b.deadline > 0 {
 		t := time.AfterFunc(b.deadline, func() {
-			if running.Load() {
+			v.mu.Lock()
+			defer v.mu.Unlock()
+			if v.running && v.gen == myGen {
 				fired.Store(true)
 				v.interrupt()
 			}
@@ -68,7 +76,9 @@ func (v *vconn) exec(sqlText string, args []any, b budget, out io.Writer) *resul
 		defer t.Stop()
 	}
 	finish := func(err error) *result {
-		running.Store(false)
+		v.mu.Lock()
+		v.running = false
+		v.mu.Unlock()
 		r.elapsed = time.Since(start)
 		if err != nil {
 			r.over = classify(err, ctx, fired.Load())

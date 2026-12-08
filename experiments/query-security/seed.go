@@ -22,6 +22,14 @@ CREATE INDEX objects_k ON objects(kind_id, tenant, valid_from);
 CREATE INDEX objects_id ON objects(id, valid_from);
 CREATE TABLE refs(from_id INTEGER, field TEXT, to_id INTEGER, valid_from TEXT, valid_to TEXT);
 CREATE TABLE offers(object_id INTEGER, tenant TEXT, valid_from TEXT, valid_to TEXT);
+CREATE INDEX refs_from ON refs(from_id, valid_from);
+-- Fix round (F2): the referrer's tenant, kept by a trigger, so the reference
+-- view can seek by tenant instead of scanning every tenant's references.
+CREATE TABLE ref_owner(ref_rowid INTEGER PRIMARY KEY, from_tenant TEXT);
+CREATE INDEX ref_owner_t ON ref_owner(from_tenant, ref_rowid);
+CREATE TRIGGER refs_owner AFTER INSERT ON refs BEGIN
+  INSERT INTO ref_owner VALUES(NEW.rowid, (SELECT tenant FROM objects WHERE id = NEW.from_id LIMIT 1));
+END;
 `
 
 type seeder struct {

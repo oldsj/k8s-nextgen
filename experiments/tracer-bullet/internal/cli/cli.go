@@ -16,6 +16,7 @@ import (
 
 type client struct {
 	server, actor, tenant string
+	file                  string // the changeset file, for source lines in diagnoses
 }
 
 func (c *client) do(method, path string, body any, out any) (int, error) {
@@ -200,6 +201,7 @@ func Apply(args []string) error {
 	if err != nil {
 		return err
 	}
+	c.file = *file
 	return c.apply(cs, *rid, *noWait)
 }
 
@@ -261,21 +263,6 @@ type observation struct {
 	Seq         int64    `json:"seq"`
 }
 
-type diagnosis struct {
-	Code       string `json:"code"`
-	Title      string `json:"title"`
-	InstanceID string `json:"instance_id"`
-	Generation int    `json:"generation"`
-	Facts      struct {
-		ExitCode   *int     `json:"exit_code"`
-		RunSeconds float64  `json:"run_seconds"`
-		LastOutput []string `json:"last_output"`
-		NodeName   string   `json:"node_name"`
-		Error      string   `json:"error"`
-		Image      string   `json:"image"`
-	} `json:"facts"`
-}
-
 type target struct {
 	Name       string       `json:"name"`
 	Revision   int          `json:"revision"`
@@ -322,7 +309,7 @@ func (c *client) waitOutcome(csID string, max time.Duration) error {
 		if o.Done {
 			for _, t := range o.Targets {
 				if t.State == "failed" && t.Diagnosis != nil {
-					printDiagnosis(csID, t.Name, t.Diagnosis, t.Evidence)
+					printDiagnosis(csID, t.Name, t.Diagnosis, srcLine(c.file, t.Name))
 				}
 			}
 			if failed {
@@ -345,26 +332,12 @@ func codeOf(d *diagnosis) string {
 	return d.Code
 }
 
-func printDiagnosis(csID, name string, d *diagnosis, ev *observation) {
-	fmt.Printf("\nx %s did not become ready (changeset %s)\n\n", name, csID)
-	fmt.Printf("error[%s]: %s\n", d.Code, d.Title)
-	switch d.Code {
-	case "R0101":
-		fmt.Printf("  instance %s generation %d on node %s: image %s cannot be pulled\n", d.InstanceID, d.Generation, d.Facts.NodeName, d.Facts.Image)
-		fmt.Printf("  the node said:\n      %s\n", strings.TrimSpace(lastLine(d.Facts.Error)))
-	default:
-		code := "?"
-		if d.Facts.ExitCode != nil {
-			code = fmt.Sprint(*d.Facts.ExitCode)
-		}
-		fmt.Printf("  instance %s generation %d on node %s exited with code %s after %.1f s\n", d.InstanceID, d.Generation, d.Facts.NodeName, code, d.Facts.RunSeconds)
-		fmt.Printf("  last output:\n")
-		for _, l := range d.Facts.LastOutput {
-			fmt.Printf("      %s\n", l)
-		}
+func shortT(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return s
 	}
-	fmt.Printf("  the node does not restart it; a new placement generation would.\n")
-	fmt.Printf("  more: tb explain workload %s\n", name)
+	return t.Local().Format("15:04:05")
 }
 
 func lastLine(s string) string {
@@ -409,6 +382,25 @@ func View(args []string) error {
 		} `json:"observations"`
 		Output []string `json:"output"`
 		Error  string   `json:"error"`
+		Status struct {
+			State  string `json:"state"`
+			Detail string `json:"detail"`
+		} `json:"status"`
+		Diagnosis *diagnosis   `json:"diagnosis"`
+		Ended     []*diagnosis `json:"ended_diagnoses"`
+		Current   *struct {
+			Address  string `json:"address"`
+			Address6 string `json:"address6"`
+			Memory   *struct {
+				LimitBytes int64 `json:"limit_bytes"`
+				PeakBytes  int64 `json:"peak_bytes"`
+			} `json:"memory"`
+			Readiness *struct {
+				Reason      string `json:"reason"`
+				LastProbeAt string `json:"last_probe_at"`
+				Probes      int    `json:"probes"`
+			} `json:"readiness"`
+		} `json:"current"`
 	}
 	code, err := c.do("GET", "/v1/view/workload/"+pos[1], nil, &v)
 	if err != nil {
@@ -453,9 +445,21 @@ func View(args []string) error {
 		fmt.Printf("  decision   placement: none yet\n")
 	}
 	if in := v.Decisions.Instance; in != nil {
-		var inf struct{ Desired string }
+		var inf struct {
+			Desired       string `json:"desired"`
+			Address       string `json:"address"`
+			Failures      int    `json:"failures"`
+			RestartReason string `json:"restart_reason"`
+		}
 		json.Unmarshal(in.Fields, &inf)
-		fmt.Printf("  decision   instance %s desired %s\n", in.ID, inf.Desired)
+		extra := ""
+		if inf.Address != "" {
+			extra += ", address " + inf.Address
+		}
+		if inf.Failures > 0 {
+			extra += fmt.Sprintf(", %d failures in a row before this generation (%s)", inf.Failures, inf.RestartReason)
+		}
+		fmt.Printf("  decision   instance %s desired %s%s\n", in.ID, inf.Desired, extra)
 	}
 	if len(v.Observations) == 0 {
 		fmt.Printf("  observed   not yet known (no report)\n")
@@ -490,10 +494,31 @@ func View(args []string) error {
 		}
 		fmt.Printf("  outcome    %s %s%s\n", off.ChangesetID, off.State, extra)
 	}
-	for _, dg := range v.Decisions.Diagnoses {
-		var df diagnosis
-		json.Unmarshal(dg.Fields, &df)
-		fmt.Printf("  diagnosis  error[%s]: %s (generation %d)\n", df.Code, df.Title, df.Generation)
+	if cur := v.Current; cur != nil {
+		line := ""
+		if cur.Address6 != "" || cur.Address != "" {
+			line += fmt.Sprintf("address %s %s", cur.Address6, cur.Address)
+		}
+		if cur.Memory != nil && cur.Memory.LimitBytes > 0 {
+			line += fmt.Sprintf("  memory limit %s, peak %s", mib(cur.Memory.LimitBytes), mib(cur.Memory.PeakBytes))
+		}
+		if cur.Readiness != nil && cur.Readiness.Probes > 0 {
+			line += fmt.Sprintf("  probes %d, last %s", cur.Readiness.Probes, shortT(cur.Readiness.LastProbeAt))
+		}
+		if line != "" {
+			fmt.Printf("  observed   %s\n", strings.TrimSpace(line))
+		}
+	}
+	fmt.Printf("  now        %s: %s\n", v.Status.State, v.Status.Detail)
+	for _, d := range v.Ended {
+		fmt.Printf("  diagnosis  error[%s] %s, generation %d (rev %d), opened %s, ended %s: %s\n", d.Code, d.Title, d.Generation, d.WorkloadRevision, shortT(d.StartedAt), shortT(d.EndedAt), d.EndReason)
+	}
+	if d := v.Diagnosis; d != nil {
+		fmt.Printf("  diagnosis  open since %s:\n", shortT(d.StartedAt))
+		fmt.Printf("    error[%s]: %s\n", d.Code, d.Title)
+		for _, l := range renderDiag(d, "      ") {
+			fmt.Println(l)
+		}
 	}
 	return nil
 }
@@ -511,6 +536,7 @@ func Explain(args []string) error {
 			LogIndex                            int64 `json:"log_index"`
 		}
 		Diagnosis *diagnosis
+		Open      *diagnosis
 		Error     string
 	}
 	if _, err := c.do("GET", "/v1/explain/workload/"+pos[1], nil, &e); err != nil {
@@ -527,8 +553,18 @@ func Explain(args []string) error {
 		}
 		fmt.Printf("  log %-3d %-18s %s rev %d by %s: %s   [cause: %s]\n", s.LogIndex, s.Step, s.ObjectID, s.Revision, by, s.Summary, s.Cause)
 	}
-	if e.Diagnosis != nil {
-		fmt.Printf("  deepest cause: error[%s]: %s\n", e.Diagnosis.Code, e.Diagnosis.Title)
+	if d := e.Open; d != nil {
+		fmt.Printf("  open diagnosis, followed along references:\n")
+		for x := d; x != nil; x = x.Cause {
+			fmt.Printf("    %s error[%s]: %s (generation %d, since %s)\n", x.Workload, x.Code, x.Title, x.Generation, shortT(x.StartedAt))
+		}
+		dp := deepest(d)
+		fmt.Printf("  deepest known cause: %s error[%s]: %s\n", dp.Workload, dp.Code, dp.Title)
+		for _, l := range renderDiag(dp, "    ") {
+			fmt.Println(l)
+		}
+	} else if e.Diagnosis != nil {
+		fmt.Printf("  no diagnosis open; the last one: error[%s]: %s\n", e.Diagnosis.Code, e.Diagnosis.Title)
 	}
 	return nil
 }

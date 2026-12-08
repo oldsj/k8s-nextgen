@@ -49,6 +49,8 @@ func main() {
 		os.Exit(cmdWorker(os.Args[2:]))
 	case "pair":
 		os.Exit(cmdPair(os.Args[2:]))
+	case "wbench":
+		os.Exit(cmdWBench(os.Args[2:]))
 	case "ckpt":
 		os.Exit(cmdCkpt(os.Args[2:]))
 	case "seed":
@@ -82,7 +84,7 @@ func cmdQuery(cmd string, argv []string) int {
 	tenant := fs.String("tenant", "", "context tenant (default: the actor's home)")
 	asOf := fs.String("as-of", "", "RFC 3339 time")
 	mode := fs.String("mode", "v", "v, g or gv")
-	execMode := fs.String("exec", envOr("QS_EXEC", "inproc"), "inproc (first construction) or proc (worker process per query)")
+	execMode := fs.String("exec", envOr("QS_EXEC", "proc"), "proc (worker process per query, the fix round) or inproc (the first construction)")
 	fs.Parse(argv)
 	if *actor == "" || fs.NArg() != 1 {
 		usage()

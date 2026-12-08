@@ -9,15 +9,15 @@ td=internal/nodeagent/testdata
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/tb-agent-linux-arm64 ./internal/nodeagent/cmd/agent || exit 1
 go build -o bin/stubcp ./internal/nodeagent/cmd/stubcp || exit 1
 vm/run-agent.sh stop >/dev/null
-bin/stubcp --listen 127.0.0.1:7481 --scenario steady --expect-sessions 2 --duration 30s > $td/restart.jsonl &
+bin/stubcp --listen 127.0.0.1:7491 --scenario steady --expect-sessions 2 --duration 30s > $td/restart.jsonl &
 stub=$!
 sleep 0.3
-vm/run-agent.sh start bin/tb-agent-linux-arm64 http://host.orb.internal:7481
+vm/run-agent.sh start bin/tb-agent-linux-arm64 http://host.orb.internal:7491
 sleep 10
 echo "== kill the agent"; vm/run-agent.sh kill
 sleep 3
 echo "== restart"; t0=$(date +%s)
-vm/run-agent.sh start bin/tb-agent-linux-arm64 http://host.orb.internal:7481
+vm/run-agent.sh start bin/tb-agent-linux-arm64 http://host.orb.internal:7491
 wait $stub; rc=$?
 echo "== containers after restart"; orb -m "${TB_MACHINE:-nextgen-node}" -u root runsc --root /run/tb-runsc list
 n=$(orb -m "${TB_MACHINE:-nextgen-node}" -u root runsc --root /run/tb-runsc list -quiet | grep -c '^tb-')

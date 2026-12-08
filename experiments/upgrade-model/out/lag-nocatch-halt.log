@@ -1,15 +1,15 @@
 TLC2 Version 2026.12.06.053005 (rev: ee917f6)
-Running breadth-first search Model-Checking with fp 87 and seed -7977673360684203240 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 95701] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 10 and seed 7905345284769426556 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 19823] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file /Users/Shared/k8s-nextgen/experiments/upgrade-model/Upgrade.tla
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2152901148487430275/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-6612650128017501800/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
@@ -25,10 +25,10 @@ Linting of module Json
 Linting of module _JsonTrace
 Linting of module _TLCTrace
 Linting of module Upgrade
-Starting... (2026-12-08 00:30:50)
+Starting... (2026-12-08 01:01:03)
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 3 distinct states generated at 2026-12-08 00:30:50.
+Finished computing initial states: 3 distinct states generated at 2026-12-08 01:01:04.
 Error: Invariant NoOldWrite is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -263,7 +263,7 @@ State 10: <WriteRow line 218, col 3 to line 221, col 45 of module Upgrade>
 /\ seen = <<>>
 
 "CounterExample written: out/lag-nocatch-halt.trace.json"
-253662 states generated, 56053 distinct states found, 29700 states left on queue.
+287524 states generated, 62529 distinct states found, 32473 states left on queue.
 The depth of the complete state graph search is 10.
-Finished in 02s at (2026-12-08 00:30:52)
-Trace exploration spec path: ./Upgrade_TTrace_1796707849.tla
+Finished in 02s at (2026-12-08 01:01:05)
+Trace exploration spec path: ./Upgrade_TTrace_1796709663.tla

@@ -1,0 +1,7 @@
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-2 connection:StandAlone
+
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:StandAlone

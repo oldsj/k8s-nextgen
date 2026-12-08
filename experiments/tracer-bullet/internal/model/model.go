@@ -61,6 +61,11 @@ func Seed() store.Entry {
 		{Name: "calls", Type: "list<ref:workload>", Default: json.RawMessage(`[]`)},
 		{Name: "isolation", Type: "enum", Values: []string{"sandbox"}, Default: json.RawMessage(`"sandbox"`)},
 		{Name: "lifecycle", Type: "enum", Values: []string{"service", "job"}, Default: json.RawMessage(`"service"`)},
+		// Round 3: the one memory number (design, Scheduling), the time the instance
+		// has to become ready before it is diagnosed, and environment variables.
+		{Name: "memory_mib", Type: "int", Min: ip(16), Max: ip(65536), Default: json.RawMessage(`256`)},
+		{Name: "ready_within_s", Type: "int", Min: ip(1), Max: ip(600), Default: json.RawMessage(`10`)},
+		{Name: "env", Type: "list<string>", Default: json.RawMessage(`[]`)},
 	}}
 	row := func(name string, ks KindSchema) store.Row {
 		b, _ := json.Marshal(ks)
@@ -475,10 +480,11 @@ func decisionKinds() []namedKind {
 	}
 	return []namedKind{
 		{"placement", d("workload_id:string", "revision:int", "instance_id:string", "node_id:string", "generation:int", "facts:object")},
-		{"instance", d("workload_id:string", "revision:int", "placement_generation:int", "node_id:string", "desired:string")},
+		{"instance", d("workload_id:string", "revision:int", "placement_generation:int", "node_id:string", "desired:string",
+			"address:string", "failures:int", "restart_reason:string")},
 		{"outcome", d("changeset_id:string", "target_id:string", "target_name:string", "target_revision:int", "op:string",
 			"state:string", "superseded_by:string", "detail:string", "diagnosis_id:string", "evidence:object", "decided_at:string")},
 		{"diagnosis", d("code:string", "title:string", "target_id:string", "instance_id:string", "generation:int",
-			"started_at:string", "ended_at:string", "facts:object")},
+			"workload_revision:int", "started_at:string", "ended_at:string", "end_reason:string", "facts:object")},
 	}
 }

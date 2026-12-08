@@ -1,17 +1,19 @@
---- start 2026-12-08T05:07:22.744877680Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
-2026/12/08 05:07:22.754299 agent start node=nextgen-node session=5c8316f6-3648-43f9-8951-40346fd921b3 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
-2026/12/08 05:07:22.764424 registered node_id=node_nextgen-node session=5c8316f6-3648-43f9-8951-40346fd921b3 after 13ms
-2026/12/08 05:07:22.765347 assignments version=1 instances=1
-2026/12/08 05:07:22.765586 assign tb-obj_regen0000000001-g1 image=docker.io/library/busybox:1.37
-2026/12/08 05:07:22.767943 timing first_report_with_instance seq=2 since_agent_start_ms=16
-2026/12/08 05:07:23.069063 timing tb-obj_regen0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=302
-2026/12/08 05:07:23.154964 timing tb-obj_regen0000000001-g1 launch_to_first_output_ms=86
-2026/12/08 05:07:30.766773 assignments version=2 instances=1
-2026/12/08 05:07:30.767209 assign tb-obj_regen0000000001-g2 image=docker.io/library/busybox:1.37
-2026/12/08 05:07:30.767384 unassigned tb-obj_regen0000000001-g1 (state running): stopping
-2026/12/08 05:07:30.770854 report seq=6: stale obj_regen0000000001 g1 (old_generation)
-2026/12/08 05:07:30.882965 stopped and removed tb-obj_regen0000000001-g1
-2026/12/08 05:07:30.883863 report seq=7: stale obj_regen0000000001 g1 (old_generation)
-2026/12/08 05:07:31.089687 timing tb-obj_regen0000000001-g2 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=321
-2026/12/08 05:07:31.131022 timing tb-obj_regen0000000001-g2 launch_to_first_output_ms=41
-2026/12/08 05:07:44.942162 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=5c8316f6-3648-43f9-8951-40346fd921b3&since=2&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+--- start 2026-12-08T06:01:37.425982268Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 01:01:37 timing node_net_setup_ms=6 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 06:01:37.442571 agent start node=nextgen-node session=2237fad2-c3a0-439d-89a4-6a06c73d1c21 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 06:01:37.448820 registered node_id=node_nextgen-node session=2237fad2-c3a0-439d-89a4-6a06c73d1c21 after 9ms
+2026/12/08 06:01:37.449393 assignments version=1 instances=1
+2026/12/08 06:01:37.449532 assign tb-obj_regen0000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 06:01:37.450255 timing first_report_with_instance seq=2 since_agent_start_ms=10
+2026/12/08 06:01:37.818158 timing tb-obj_regen0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=51 unpack_ms=316 addr6=fd54:9f6f:1b55:1:50e1:c942:4b8d:5e29 addr4=10.88.0.82 mem_limit=0
+2026/12/08 06:01:37.859188 timing tb-obj_regen0000000001-g1 launch_to_first_output_ms=41
+2026/12/08 06:01:45.451431 assignments version=2 instances=1
+2026/12/08 06:01:45.451710 assign tb-obj_regen0000000001-g2 image=docker.io/library/busybox:1.37
+2026/12/08 06:01:45.451855 unassigned tb-obj_regen0000000001-g1 (state running): stopping
+2026/12/08 06:01:45.451931 tb-obj_regen0000000001-g2 waits for the previous generation of obj_regen0000000001 to stop
+2026/12/08 06:01:45.456346 report seq=7: stale obj_regen0000000001 g1 (old_generation)
+2026/12/08 06:01:45.636335 stopped and removed tb-obj_regen0000000001-g1
+2026/12/08 06:01:45.638402 report seq=8: stale obj_regen0000000001 g1 (old_generation)
+2026/12/08 06:01:45.956202 timing tb-obj_regen0000000001-g2 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=204 net_setup_ms=26 unpack_ms=272 addr6=fd54:9f6f:1b55:1:50e1:c942:4b8d:5e29 addr4=10.88.0.82 mem_limit=0
+2026/12/08 06:01:45.999654 timing tb-obj_regen0000000001-g2 launch_to_first_output_ms=43
+2026/12/08 06:01:59.654494 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=2237fad2-c3a0-439d-89a4-6a06c73d1c21&since=2&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

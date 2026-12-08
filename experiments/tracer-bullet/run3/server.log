@@ -1,0 +1,77 @@
+01:00:10.767105 store: seed changeset applied
+01:00:10.767306 server: listening on 127.0.0.1:7482, state in run3
+01:00:10.826783 node: fake-node registered, session 340583eda7b901de
+01:00:10.832798 scheduler: placed badimage rev 1 instance obj_a41bbb9353ddf7d1 gen 1 on fake-node addr 10.88.0.2 (log 5) 
+01:00:10.833176 node: report seq 1 session 340583ed: obj_a41bbb93/g1=pulling
+01:00:11.229266 node: report seq 2 session 340583ed: obj_a41bbb93/g1=failed
+01:00:11.268886 health: badimage: R0101 opens at generation 1
+01:00:11.269669 outcome: cs_2 badimage failed R0101: the image cannot be pulled
+01:00:11.346903 scheduler: placed crash rev 1 instance obj_261f43f255fbab1d gen 1 on fake-node addr 10.88.0.3 (log 9) 
+01:00:11.347323 node: report seq 3 session 340583ed: obj_a41bbb93/g1=failed obj_261f43f2/g1=pulling
+01:00:11.728991 node: report seq 4 session 340583ed: obj_261f43f2/g1=running obj_a41bbb93/g1=failed
+01:00:12.229208 node: report seq 5 session 340583ed: obj_a41bbb93/g1=failed obj_261f43f2/g1=exited
+01:00:12.269561 health: crash: R0102 opens at generation 1
+01:00:12.270355 outcome: cs_3 crash failed R0102: the main process exits on start
+01:00:12.374501 scheduler: placed listener rev 1 instance obj_50745d68ba865382 gen 1 on fake-node addr 10.88.0.4 (log 13) 
+01:00:12.377259 node: report seq 6 session 340583ed: obj_a41bbb93/g1=failed obj_261f43f2/g1=exited obj_50745d68/g1=pulling
+01:00:12.729752 node: report seq 7 session 340583ed: obj_a41bbb93/g1=failed obj_261f43f2/g1=exited obj_50745d68/g1=running
+01:00:13.830286 node: report seq 8 session 340583ed: obj_a41bbb93/g1=failed obj_261f43f2/g1=exited obj_50745d68/g1=running
+01:00:16.271589 scheduler: placed badimage rev 1 instance obj_a41bbb9353ddf7d1 gen 2 on fake-node addr 10.88.0.2 (log 14) generation 1 ended (image pull failed), 1 in a row; waited 5s
+01:00:16.273550 node: report seq 9 session 340583ed: obj_a41bbb93/g1=failed obj_261f43f2/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=pulling
+01:00:16.628823 node: report seq 10 session 340583ed: obj_261f43f2/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:17.268979 scheduler: placed crash rev 1 instance obj_261f43f255fbab1d gen 2 on fake-node addr 10.88.0.3 (log 15) generation 1 ended (exit code 1), 1 in a row; waited 5s
+01:00:17.269740 node: report seq 11 session 340583ed: obj_a41bbb93/g2=failed obj_261f43f2/g2=pulling obj_261f43f2/g1=exited obj_50745d68/g1=running
+01:00:17.630284 node: report seq 12 session 340583ed: obj_261f43f2/g2=running obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:18.129229 node: report seq 13 session 340583ed: obj_261f43f2/g2=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:20.770976 health: listener: R0105 opens at generation 1
+01:00:20.772264 outcome: cs_4 listener failed R0105: a declared port does not accept connections
+01:00:20.967186 scheduler: placed hog rev 1 instance obj_085494f810ba922a gen 1 on fake-node addr 10.88.0.5 (log 19) 
+01:00:20.969471 node: report seq 14 session 340583ed: obj_261f43f2/g2=exited obj_085494f8/g1=pulling obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:21.329171 node: report seq 15 session 340583ed: obj_261f43f2/g2=exited obj_085494f8/g1=running obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:21.829854 node: report seq 16 session 340583ed: obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:22.269142 health: hog: R0106 opens at generation 1
+01:00:22.270583 outcome: cs_5 hog failed R0106: the instance ran out of memory
+01:00:22.531707 scheduler: placed api rev 1 instance obj_4681d60ec228e0dd gen 1 on fake-node addr 10.88.0.6 (log 23) 
+01:00:22.534289 scheduler: placed web rev 1 instance obj_0bce101ad11e2659 gen 1 on fake-node addr 10.88.0.7 (log 24) 
+01:00:22.534821 node: report seq 17 session 340583ed: obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed obj_4681d60e/g1=pulling
+01:00:22.537539 node: report seq 18 session 340583ed: obj_0bce101a/g1=pulling obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed obj_4681d60e/g1=pulling
+01:00:22.929526 node: report seq 19 session 340583ed: obj_0bce101a/g1=running obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed obj_4681d60e/g1=running
+01:00:23.433726 node: report seq 20 session 340583ed: obj_0bce101a/g1=running obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed obj_4681d60e/g1=exited
+01:00:23.772272 health: api: R0102 opens at generation 1
+01:00:23.773417 outcome: cs_6 api failed R0102: the main process exits on start
+01:00:24.129026 node: report seq 21 session 340583ed: obj_4681d60e/g1=exited obj_0bce101a/g1=running obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:26.768367 scheduler: placed badimage rev 1 instance obj_a41bbb9353ddf7d1 gen 3 on fake-node addr 10.88.0.2 (log 27) generation 2 ended (image pull failed), 2 in a row; waited 10s
+01:00:26.769509 node: report seq 22 session 340583ed: obj_4681d60e/g1=exited obj_0bce101a/g1=running obj_a41bbb93/g3=pulling obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_a41bbb93/g2=failed
+01:00:27.137296 node: report seq 23 session 340583ed: obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_4681d60e/g1=exited
+01:00:27.269884 scheduler: placed hog rev 1 instance obj_085494f810ba922a gen 2 on fake-node addr 10.88.0.5 (log 28) generation 1 ended (exit code 137 (out of memory)), 1 in a row; waited 5s
+01:00:27.271781 node: report seq 24 session 340583ed: obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g2=exited obj_085494f8/g1=exited obj_50745d68/g1=running obj_085494f8/g2=pulling obj_4681d60e/g1=exited
+01:00:27.629706 node: report seq 25 session 340583ed: obj_50745d68/g1=running obj_085494f8/g2=running obj_4681d60e/g1=exited obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g2=exited
+01:00:28.129174 node: report seq 26 session 340583ed: obj_085494f8/g2=exited obj_4681d60e/g1=exited obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g2=exited obj_50745d68/g1=running
+01:00:28.270215 scheduler: placed crash rev 1 instance obj_261f43f255fbab1d gen 3 on fake-node addr 10.88.0.3 (log 29) generation 2 ended (exit code 1), 2 in a row; waited 10s
+01:00:28.271384 node: report seq 27 session 340583ed: obj_4681d60e/g1=exited obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g2=exited obj_261f43f2/g3=pulling obj_50745d68/g1=running obj_085494f8/g2=exited
+01:00:28.629868 node: report seq 28 session 340583ed: obj_085494f8/g2=exited obj_4681d60e/g1=exited obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g3=running obj_50745d68/g1=running
+01:00:28.770336 scheduler: placed api rev 1 instance obj_4681d60ec228e0dd gen 2 on fake-node addr 10.88.0.6 (log 30) generation 1 ended (exit code 1), 1 in a row; waited 5s
+01:00:28.771458 node: report seq 29 session 340583ed: obj_4681d60e/g2=pulling obj_261f43f2/g3=running obj_50745d68/g1=running obj_085494f8/g2=exited obj_4681d60e/g1=exited obj_0bce101a/g1=running obj_a41bbb93/g3=failed
+01:00:29.130391 node: report seq 30 session 340583ed: obj_a41bbb93/g3=failed obj_4681d60e/g2=running obj_261f43f2/g3=exited obj_50745d68/g1=running obj_085494f8/g2=exited obj_0bce101a/g1=running
+01:00:29.631052 node: report seq 31 session 340583ed: obj_4681d60e/g2=exited obj_261f43f2/g3=exited obj_50745d68/g1=running obj_085494f8/g2=exited obj_0bce101a/g1=running obj_a41bbb93/g3=failed
+01:00:31.269448 health: web: R0107 opens at generation 1
+01:00:31.270381 outcome: cs_6 web failed R0107: a workload it calls is not ready
+01:00:31.445202 scheduler: placed api rev 2 instance obj_4681d60ec228e0dd gen 3 on fake-node addr 10.88.0.6 (log 34) 
+01:00:31.446116 node: report seq 32 session 340583ed: obj_4681d60e/g2=exited obj_261f43f2/g3=exited obj_50745d68/g1=running obj_085494f8/g2=exited obj_4681d60e/g3=pulling obj_0bce101a/g1=running obj_a41bbb93/g3=failed
+01:00:31.829498 node: report seq 33 session 340583ed: obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g3=exited obj_50745d68/g1=running obj_085494f8/g2=exited obj_4681d60e/g3=running
+01:00:32.269359 health: web ready: R0107 ends
+01:00:32.929816 node: report seq 34 session 340583ed: obj_4681d60e/g3=running obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_261f43f2/g3=exited obj_50745d68/g1=running obj_085494f8/g2=exited
+01:00:33.270187 health: api ready: R0102 ends
+01:00:33.270869 outcome: cs_7 api converged ready at generation 3: the main process runs and port 8080 accepts connections
+01:00:33.518150 scheduler: placed listener rev 2 instance obj_50745d68ba865382 gen 2 on fake-node addr 10.88.0.4 (log 39) 
+01:00:33.519083 node: report seq 35 session 340583ed: obj_4681d60e/g3=running obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_50745d68/g2=pulling obj_261f43f2/g3=exited obj_50745d68/g1=stopped obj_085494f8/g2=exited
+01:00:33.829630 node: report seq 36 session 340583ed: obj_50745d68/g2=running obj_261f43f2/g3=exited obj_085494f8/g2=exited obj_4681d60e/g3=running obj_0bce101a/g1=running obj_a41bbb93/g3=failed
+01:00:35.028586 node: report seq 37 session 340583ed: obj_085494f8/g2=exited obj_4681d60e/g3=running obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_50745d68/g2=running obj_261f43f2/g3=exited
+01:00:35.271789 health: listener ready: R0105 ends
+01:00:35.272500 outcome: cs_8 listener converged ready at generation 2: the main process runs and port 9090 accepts connections
+01:00:35.301982 scheduler: placed hog rev 2 instance obj_085494f810ba922a gen 3 on fake-node addr 10.88.0.5 (log 43) 
+01:00:35.302753 node: report seq 38 session 340583ed: obj_50745d68/g2=running obj_261f43f2/g3=exited obj_085494f8/g3=pulling obj_085494f8/g2=exited obj_4681d60e/g3=running obj_0bce101a/g1=running obj_a41bbb93/g3=failed
+01:00:35.629161 node: report seq 39 session 340583ed: obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_50745d68/g2=running obj_261f43f2/g3=exited obj_085494f8/g3=running obj_4681d60e/g3=running
+01:00:36.729349 node: report seq 40 session 340583ed: obj_4681d60e/g3=running obj_0bce101a/g1=running obj_a41bbb93/g3=failed obj_50745d68/g2=running obj_261f43f2/g3=exited obj_085494f8/g3=running
+01:00:36.769964 health: hog ready: R0106 ends
+01:00:36.771061 outcome: cs_9 hog converged ready at generation 3: the main process runs (no declared ports)

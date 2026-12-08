@@ -1,0 +1,196 @@
+1796708977.816761 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: PingAck did not arrive in time.
+1796708977.817356 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Connected -> NetworkFailure ) peer( Primary -> Unknown )
+1796708977.817425 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: disk( UpToDate -> Consistent )
+1796708977.817453 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796708977.817482 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: Enabling local AL-updates
+1796708977.817569 lima-nextgen-drbd-2 kernel: drbd rn: Preparing cluster-wide state change 654600715: 1->all empty
+1796708977.817612 lima-nextgen-drbd-2 kernel: drbd rn: Committing cluster-wide state change 654600715 (0ms)
+1796708977.819197 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Terminating sender thread
+1796708977.819267 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796708977.820190 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: disk( Consistent -> UpToDate ) [lost-peer]
+1796708977.824172 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Connection closed
+1796708977.824302 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796708977.827281 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796708977.827354 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796708977.827412 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Restarting receiver thread
+1796708977.827461 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796708984.326277 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer
+1796708984.346432 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm fence-peer exit code 7 (0x700)
+1796708984.346562 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: fence-peer helper returned 7 (peer was stonithed)
+1796708984.346604 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: pdsk( DUnknown -> Outdated ) [primary]
+1796708984.346619 lima-nextgen-drbd-2 kernel: drbd rn: Preparing cluster-wide state change 1569231216: 1->all role( Primary )
+1796708984.346634 lima-nextgen-drbd-2 kernel: drbd rn: Committing cluster-wide state change 1569231216 (0ms)
+1796708984.346667 lima-nextgen-drbd-2 kernel: drbd rn: role( Secondary -> Primary ) [primary]
+1796708984.346741 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: gen-obligation: DISCHARGED(promoted) -> ARMED(promoted)
+1796708984.360195 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: gen-obligation: ARMED(promoted) -> MINTING(promoted)
+1796708984.368348 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: new current UUID: D4BA4F2A0F52700B weak: FFFFFFFFFFFFFFFD
+1796708984.368445 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: gen-obligation: MINTING(promoted) -> DISCHARGED(promoted)
+1796708989.530178 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1: md_sync_timer expired! Worker calls drbd_md_sync().
+1796709016.233365 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Handshake to peer 0 successful: Agreed network protocol version 125
+1796709016.233624 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796709016.233665 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3651219657: 0->1 role( Primary ) conn( Connected )
+1796709016.233708 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709016.241346 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709016.241464 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:488 flags:2120
+1796709016.241521 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:0 flags:120
+1796709016.241598 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709016.243217 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3651219657
+1796709017.253177 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3311517917: 0->1 role( Primary ) conn( Connected )
+1796709017.253392 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709017.256994 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709017.257148 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:505 flags:2120
+1796709017.257211 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709017.257299 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709017.265330 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3311517917
+1796709018.281354 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 1104443916: 0->1 role( Primary ) conn( Connected )
+1796709018.281512 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709018.295386 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709018.295553 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:520 flags:2120
+1796709018.295758 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709018.295795 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709018.297321 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 1104443916
+1796709019.302320 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3927755291: 0->1 role( Primary ) conn( Connected )
+1796709019.302405 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709019.307262 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709019.307321 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:536 flags:2120
+1796709019.307397 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709019.307435 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709019.308242 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3927755291
+1796709020.329162 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 1155346968: 0->1 role( Primary ) conn( Connected )
+1796709020.330328 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709020.334155 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709020.334257 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:553 flags:2120
+1796709020.334316 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709020.334364 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709020.336367 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 1155346968
+1796709021.350248 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3213631113: 0->1 role( Primary ) conn( Connected )
+1796709021.350359 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709021.356297 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709021.356356 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:571 flags:2120
+1796709021.356415 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709021.356450 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709021.356477 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3213631113
+1796709022.373236 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 259413489: 0->1 role( Primary ) conn( Connected )
+1796709022.373386 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709022.378254 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709022.378349 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:588 flags:2120
+1796709022.378395 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709022.378469 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709022.379437 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 259413489
+1796709023.398311 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3985382234: 0->1 role( Primary ) conn( Connected )
+1796709023.398440 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709023.404408 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709023.404483 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:605 flags:2120
+1796709023.404535 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709023.404607 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709023.406377 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3985382234
+1796709024.423209 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 1675182412: 0->1 role( Primary ) conn( Connected )
+1796709024.423307 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709024.429267 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709024.429310 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:623 flags:2120
+1796709024.429342 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709024.429352 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709024.429360 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 1675182412
+1796709025.446290 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 1572175872: 0->1 role( Primary ) conn( Connected )
+1796709025.446428 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709025.452370 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709025.452540 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:640 flags:2120
+1796709025.452567 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709025.452581 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709025.455476 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 1572175872
+1796709026.473208 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 4056621210: 0->1 role( Primary ) conn( Connected )
+1796709026.473350 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709026.483876 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709026.483998 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:658 flags:2120
+1796709026.484017 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709026.484056 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709026.490190 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 4056621210
+1796709026.498654 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: meta connection shut down by peer.
+1796709026.498814 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Connecting -> NetworkFailure )
+1796709026.498849 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: sock was shut down by peer
+1796709026.498858 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Terminating sender thread
+1796709026.498881 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796709026.510732 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Connection closed
+1796709026.510780 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796709026.511203 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796709026.511227 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796709026.511292 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Restarting receiver thread
+1796709026.511327 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796709027.560206 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Handshake to peer 0 successful: Agreed network protocol version 125
+1796709027.560279 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796709027.561246 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3873459279: 0->1 role( Primary ) conn( Connected )
+1796709027.561267 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709027.569633 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709027.569716 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:677 flags:2120
+1796709027.569737 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709027.569753 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709027.575250 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3873459279
+1796709028.586291 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 2538222760: 0->1 role( Primary ) conn( Connected )
+1796709028.586380 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709028.592167 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709028.592194 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:695 flags:2120
+1796709028.592201 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709028.592216 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709028.592233 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 2538222760
+1796709029.611355 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 976030691: 0->1 role( Primary ) conn( Connected )
+1796709029.611878 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709029.618293 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709029.618369 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:713 flags:2120
+1796709029.618422 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709029.618440 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709029.623152 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 976030691
+1796709030.631432 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3899371766: 0->1 role( Primary ) conn( Connected )
+1796709030.631596 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709030.637300 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709030.637437 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:729 flags:2120
+1796709030.637475 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709030.637520 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709030.637534 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3899371766
+1796709031.654317 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3521349958: 0->1 role( Primary ) conn( Connected )
+1796709031.654439 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709031.660290 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709031.660371 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:745 flags:2120
+1796709031.660437 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709031.660460 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709031.660471 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3521349958
+1796709032.683406 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 3541643973: 0->1 role( Primary ) conn( Connected )
+1796709032.683509 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709032.687476 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709032.687565 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:761 flags:2120
+1796709032.687612 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709032.687635 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709032.690409 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 3541643973
+1796709033.704208 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 2507580046: 0->1 role( Primary ) conn( Connected )
+1796709033.704299 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709033.710233 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709033.710321 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:778 flags:2120
+1796709033.710395 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709033.710514 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709033.710545 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 2507580046
+1796709034.734664 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 591583298: 0->1 role( Primary ) conn( Connected )
+1796709034.734783 lima-nextgen-drbd-2 kernel: drbd rn: State change failed: Multiple primaries not allowed by config (-1)
+1796709034.742205 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709034.742327 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:793 flags:2120
+1796709034.742375 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709034.742394 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709034.745246 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Aborting remote state change 591583298
+1796709035.757881 lima-nextgen-drbd-2 kernel: drbd rn: Preparing remote state change 2988971621: 0->1 role( Secondary ) conn( Connected )
+1796709035.769406 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796709035.769480 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: self D4BA4F2A0F52700B:15E7B5D2D277D514:C865249BAF4BD8AA:D5D643F45BBE0E18 bits:809 flags:2120
+1796709035.769490 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: peer 15E7B5D2D277D514:0000000000000000:D5D643F45BBE0E18:16A05C8815EAAB7C bits:1 flags:2120
+1796709035.769498 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796709035.772498 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: Committing remote state change 2988971621 (primary_nodes=2)
+1796709035.772616 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [remote]
+1796709035.772676 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: repl( Off -> WFBitMapS ) [remote]
+1796709035.774174 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: send bitmap stats [Bytes(packets)]: plain 0(0), RLE 30(1), total 30; compression: 99.7%
+1796709035.776233 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: receive bitmap stats [Bytes(packets)]: plain 0(0), RLE 32(1), total 32; compression: 99.7%
+1796709035.776297 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-source
+1796709035.777220 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-source exit code 0
+1796709035.777257 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: pdsk( Outdated -> Inconsistent ) repl( WFBitMapS -> SyncSource ) replication( yes -> no ) [receive-bitmap]
+1796709035.777299 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: Began resync as SyncSource (will sync 3244 KB [811 bits set]).
+1796709036.022203 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: replication( no -> yes ) [enable-replication]
+1796709036.241210 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: updated UUIDs D4BA4F2A0F52700B:0000000000000000:15E7B5D2D277D514:C865249BAF4BD8AA
+1796709036.244185 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: Resync done (total 1 sec; paused 0 sec; 3260 K/sec)
+1796709036.244341 lima-nextgen-drbd-2 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-1: pdsk( Inconsistent -> UpToDate ) repl( SyncSource -> Established ) [resync-finished]
+1796709036.245571 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm unfence-peer
+1796709036.246175 lima-nextgen-drbd-2 kernel: drbd rn lima-nextgen-drbd-1: helper command: /sbin/drbdadm unfence-peer exit code 0

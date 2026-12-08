@@ -1,15 +1,15 @@
 TLC2 Version 2026.12.06.053005 (rev: ee917f6)
-Running breadth-first search Model-Checking with fp 27 and seed -725845942536859192 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 94618] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 66 and seed -6724095901257006038 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 18130] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file /Users/Shared/k8s-nextgen/experiments/upgrade-model/Upgrade.tla
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13588121846467596882/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-2265428231677723399/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
@@ -25,14 +25,14 @@ Linting of module Json
 Linting of module _JsonTrace
 Linting of module _TLCTrace
 Linting of module Upgrade
-Starting... (2026-12-08 00:30:14)
+Starting... (2026-12-08 01:00:30)
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 3 distinct states generated at 2026-12-08 00:30:14.
+Finished computing initial states: 3 distinct states generated at 2026-12-08 01:00:30.
 Error: Invariant U1 is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
-/\ leader = m1
+/\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ log = <<>>
@@ -55,7 +55,7 @@ State 1: <Initial predicate>
 /\ seen = <<>>
 
 State 2: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
-/\ leader = m1
+/\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ log = <<>>
@@ -78,7 +78,7 @@ State 2: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
 /\ seen = <<>>
 
 State 3: <Report(m1) line 159, col 3 to line 161, col 46 of module Upgrade>
-/\ leader = m1
+/\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
 /\ log = <<>>
@@ -100,79 +100,10 @@ State 3: <Report(m1) line 159, col 3 to line 161, col 46 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 4: <Upgrade(m2) line 122, col 5 to line 130, col 68 of module Upgrade>
-/\ leader = m1
+State 4: <Rollback(m1) line 133, col 3 to line 137, col 75 of module Upgrade>
+/\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<>>
-/\ g = [ hiCV |-> 0,
-  hiBeh |-> 0,
-  f1w |-> FALSE,
-  bad2 |-> FALSE,
-  bad3 |-> FALSE,
-  bad4 |-> FALSE,
-  bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ aver = <<>>
-/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
-/\ got = <<>>
-/\ away = <<>>
-/\ seen = <<>>
-
-State 5: <Upgrade(m3) line 122, col 5 to line 130, col 68 of module Upgrade>
-/\ leader = m1
-/\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
-/\ log = <<>>
-/\ g = [ hiCV |-> 0,
-  hiBeh |-> 0,
-  f1w |-> FALSE,
-  bad2 |-> FALSE,
-  bad3 |-> FALSE,
-  bad4 |-> FALSE,
-  bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ aver = <<>>
-/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
-/\ got = <<>>
-/\ away = <<>>
-/\ seen = <<>>
-
-State 6: <Report(m3) line 159, col 3 to line 161, col 46 of module Upgrade>
-/\ leader = m1
-/\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 1)
-/\ log = <<>>
-/\ g = [ hiCV |-> 0,
-  hiBeh |-> 0,
-  f1w |-> FALSE,
-  bad2 |-> FALSE,
-  bad3 |-> FALSE,
-  bad4 |-> FALSE,
-  bad5 |-> FALSE ]
-/\ n = [w |-> 0, rb |-> 0, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
-/\ aver = <<>>
-/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
-/\ got = <<>>
-/\ away = <<>>
-/\ seen = <<>>
-
-State 7: <Rollback(m3) line 133, col 3 to line 137, col 75 of module Upgrade>
-/\ leader = m1
-/\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
-/\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 1)
 /\ log = <<>>
 /\ g = [ hiCV |-> 0,
   hiBeh |-> 0,
@@ -187,13 +118,82 @@ State 7: <Rollback(m3) line 133, col 3 to line 137, col 75 of module Upgrade>
 /\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = <<>>
 /\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ bin = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ got = <<>>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 8: <Report(m2) line 159, col 3 to line 161, col 46 of module Upgrade>
-/\ leader = m1
+State 5: <Upgrade(m2) line 122, col 5 to line 130, col 68 of module Upgrade>
+/\ leader = m2
+/\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
+/\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
+/\ log = <<>>
+/\ g = [ hiCV |-> 0,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 1, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = <<>>
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 0)
+/\ got = <<>>
+/\ away = <<>>
+/\ seen = <<>>
+
+State 6: <Report(m2) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m2
+/\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ log = <<>>
+/\ g = [ hiCV |-> 0,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 1, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = <<>>
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 0)
+/\ got = <<>>
+/\ away = <<>>
+/\ seen = <<>>
+
+State 7: <Upgrade(m3) line 122, col 5 to line 130, col 68 of module Upgrade>
+/\ leader = m2
+/\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
+/\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ log = <<>>
+/\ g = [ hiCV |-> 0,
+  hiBeh |-> 0,
+  f1w |-> FALSE,
+  bad2 |-> FALSE,
+  bad3 |-> FALSE,
+  bad4 |-> FALSE,
+  bad5 |-> FALSE ]
+/\ n = [w |-> 0, rb |-> 1, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
+/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
+/\ aver = <<>>
+/\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
+/\ bin = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
+/\ got = <<>>
+/\ away = <<>>
+/\ seen = <<>>
+
+State 8: <Report(m3) line 159, col 3 to line 161, col 46 of module Upgrade>
+/\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
 /\ log = <<>>
@@ -210,13 +210,13 @@ State 8: <Report(m2) line 159, col 3 to line 161, col 46 of module Upgrade>
 /\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = <<>>
 /\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ bin = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
 /\ got = <<>>
 /\ away = <<>>
 /\ seen = <<>>
 
 State 9: <Expand line 191, col 3 to line 195, col 48 of module Upgrade>
-/\ leader = m1
+/\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
 /\ log = <<[v |-> 1, t |-> "expand", w |-> 1, f |-> {}, a |-> "none"]>>
@@ -233,13 +233,13 @@ State 9: <Expand line 191, col 3 to line 195, col 48 of module Upgrade>
 /\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = <<>>
 /\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ bin = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
 /\ got = <<>>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 10: <ApplyEntry(m3) line 140, col 3 to line 156, col 60 of module Upgrade>
-/\ leader = m1
+State 10: <ApplyEntry(m1) line 140, col 3 to line 156, col 60 of module Upgrade>
+/\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
 /\ log = <<[v |-> 1, t |-> "expand", w |-> 1, f |-> {}, a |-> "none"]>>
@@ -251,18 +251,18 @@ State 10: <ApplyEntry(m3) line 140, col 3 to line 156, col 60 of module Upgrade>
   bad4 |-> FALSE,
   bad5 |-> FALSE ]
 /\ n = [w |-> 0, rb |-> 1, d |-> 0, as |-> 0, aw |-> 0, rs |-> 0, re |-> 0]
-/\ applied = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 1)
+/\ applied = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
 /\ localCV = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ fb = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
 /\ aver = <<>>
 /\ halted = (m1 :> FALSE @@ m2 :> FALSE @@ m3 :> FALSE)
-/\ bin = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
+/\ bin = (m1 :> 0 @@ m2 :> 1 @@ m3 :> 1)
 /\ got = <<>>
 /\ away = <<>>
 /\ seen = <<>>
 
 "CounterExample written: out/report-stale-skip.trace.json"
-34822 states generated, 7808 distinct states found, 3327 states left on queue.
+34877 states generated, 7829 distinct states found, 3340 states left on queue.
 The depth of the complete state graph search is 10.
-Finished in 01s at (2026-12-08 00:30:15)
-Trace exploration spec path: ./Upgrade_TTrace_1796707813.tla
+Finished in 01s at (2026-12-08 01:00:31)
+Trace exploration spec path: ./Upgrade_TTrace_1796709630.tla

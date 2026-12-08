@@ -1,0 +1,12 @@
+--- start 2026-12-08T05:58:32.637281727Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 00:58:32 timing node_net_setup_ms=12 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 05:58:32.662387 agent start node=nextgen-node session=b59844e9-d283-476d-8430-141b7adc2a7f server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 05:58:32.674851 registered node_id=node_nextgen-node session=b59844e9-d283-476d-8430-141b7adc2a7f after 18ms
+2026/12/08 05:58:32.675745 assignments version=1 instances=1
+2026/12/08 05:58:32.675983 assign tb-obj_ready0000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 05:58:32.681749 timing first_report_with_instance seq=2 since_agent_start_ms=24
+2026/12/08 05:58:33.269220 timing tb-obj_ready0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=119 unpack_ms=471 addr6=fd54:9f6f:1b55:1:865c:da06:e7ba:26d5 addr4=<host-ip> mem_limit=0
+2026/12/08 05:58:33.352581 timing tb-obj_ready0000000001-g1 launch_to_first_output_ms=84
+2026/12/08 05:58:34.276045 ready tb-obj_ready0000000001-g1 false -> true ()
+2026/12/08 05:58:34.276074 timing tb-obj_ready0000000001-g1 launch_to_ready_ms=1008 probes=2
+2026/12/08 05:58:44.866175 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=b59844e9-d283-476d-8430-141b7adc2a7f&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

@@ -1,0 +1,13 @@
+ 1. Init: epoch={"a":1,"b":1,"CP":1} holder=a
+ 2. Next(): log[a]=[1]; send {"t":"repl","log":[1],"e":1,"from":"a","to":"b"}
+ 3. Next(): epoch[CP]=2; conf[CP]={"h":"a","cs":["a"]}; send {"t":"acc","e":2,"from":"CP","to":"CP"}; send {"t":"prop","conf":{"h":"a","cs":["a"]},"e":2,"cur":["a"],"from":"CP","oldh":"CP"}
+ 4. Next(): epoch[b]=2; conf[b]={"h":"a","cs":["a"]}; send {"t":"acc","e":2,"from":"b","to":"CP"}
+ 5. Next(): epoch[CP]=3; conf[CP]={"h":"b","cs":["b"]}; send {"t":"acc","e":3,"from":"CP","to":"CP"}; send {"t":"prop","conf":{"h":"b","cs":["b"]},"e":3,"cur":["b"],"from":"CP","oldh":"CP"}
+ 6. Next(): store={"conf":{"h":"a","cs":["a"]},"e":2,"cur":["a"]}; send {"t":"grant","conf":{"h":"a","cs":["a"]},"e":2,"from":"CP"}
+ 7. Next(): epoch[a]=2; conf[a]={"h":"a","cs":["a"]}
+ 8. Next(): acks=[{"w":1,"e":2,"by":"a","hist":[1]}]
+ 9. Next(): epoch[a]=3; active[a]=false; conf[a]={"h":"b","cs":["b"]}; send {"t":"acc","e":3,"from":"a","to":"CP"}
+10. Next(): store={"conf":{"h":"b","cs":["b"]},"e":3,"cur":["b"]}; send {"t":"grant","conf":{"h":"b","cs":["b"]},"e":3,"from":"CP"}
+11. Next(): epoch[b]=3; active[b]=true; conf[b]={"h":"b","cs":["b"]}; badPromo=true
+12. Next(): log[b]=[2]
+13. Next(): acks=[{"w":1,"e":2,"by":"a","hist":[1]},{"w":2,"e":3,"by":"b","hist":[2]}]

@@ -17,6 +17,7 @@ func cmdCkpt(argv []string) int {
 	fs := flag.NewFlagSet("ckpt", flag.ExitOnError)
 	execM := fs.String("exec", "proc", "inproc or proc")
 	dur := fs.Duration("for", 3*time.Second, "how long the writer runs")
+	wal := fs.Bool("wal", false, "switch the database to WAL first")
 	fs.Parse(argv)
 	os.Setenv("QS_LEGACY", "1") // the worker needs instr to run long
 	legacy = true
@@ -27,6 +28,10 @@ func cmdCkpt(argv []string) int {
 	}
 	w.SetMaxOpenConns(1)
 	var jm string
+	if *wal {
+		w.QueryRow("PRAGMA journal_mode=wal").Scan(&jm)
+	}
+	w.Exec("PRAGMA busy_timeout=0")
 	w.QueryRow("PRAGMA journal_mode").Scan(&jm)
 	fmt.Println("journal_mode:", jm)
 	long := "SELECT count(*), instr(printf('%.*c', 800000, 'a'), printf('%.*c', 400000, 'a') || 'b') FROM workload"
@@ -76,7 +81,11 @@ func cmdCkpt(argv []string) int {
 		}
 		fmt.Printf("%6.0f ms  %s  %s\n", ms64(at), ins, res)
 	}
-	fmt.Printf("first write+checkpoint that went through: %.0f ms after the query started\n", ms64(firstOK))
+	if firstOK < 0 {
+		fmt.Printf("no write+checkpoint went through in %v\n", *dur)
+	} else {
+		fmt.Printf("first write+checkpoint that went through: %.0f ms after the query started\n", ms64(firstOK))
+	}
 	return 0
 }
 

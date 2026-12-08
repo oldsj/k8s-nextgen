@@ -17,6 +17,7 @@ CONSTANTS a, b, W, CP,
                       \* "grant": it waits for a grant (an old grant may be redelivered).
           RESTORE,    \* "off", "asis", "fix"
           ADOPT,      \* G7: a replica adopts a higher epoch from a replicated write
+          ONEPENDING, \* CP proposes only when it has no uncommitted proposal
           VOTECHECK,  \* a voter refuses a holder outside its own conf's copies
           STAY,       \* no replacement while CP cannot reach the holder
           BUG,        \* planted bug: a copy accepts writes from a lower epoch
@@ -54,19 +55,21 @@ CutFor(k) == CASE k = 2  -> {p \in Pairs : a \notin p}
                [] k = 9  -> Pairs \ {{a, b}}
                [] k = 10 -> {}
                [] OTHER  -> Pairs
-CutLinks == CutFor(LIVECASE)
 \* NETPAT: the network only takes the named partition patterns (a reduction).
 LinkChoices == IF NETPAT THEN {CutFor(k) : k \in 1..10} ELSE SUBSET Pairs
-Dead == CASE LIVECASE = 11 -> {CP, b}
-          [] LIVECASE = 12 -> {a}
-          [] OTHER         -> {}
+DeadFor(k) == CASE k = 11 -> {CP, b}
+                [] k = 12 -> {a}
+                [] OTHER  -> {}
+\* LIVECASE = 99: the cut picks any of the twelve cases (run with -continue).
+LiveCases == IF LIVECASE = 99 THEN 1..12 ELSE {LIVECASE}
 
 VARIABLES epoch, conf, log, rep, active, store, backup, restored,
-          up, links, msgs, nW, nNet, nCrash, nRestore, acks, badPromo, cutW
+          up, links, msgs, nW, nNet, nCrash, nRestore, acks, badPromo, cutW, cutK
 
 vars == <<epoch, conf, log, rep, active, store, backup, restored,
-          up, links, msgs, nW, nNet, nCrash, nRestore, acks, badPromo, cutW>>
+          up, links, msgs, nW, nNet, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
+Dead == IF cutK > 0 THEN DeadFor(cutK) ELSE {}
 Link(x, y)  == x = y \/ {x, y} \in links
 Reach(x, y) == x \in up /\ y \in up /\ Link(x, y)
 Acked == {r.w : r \in acks}
@@ -87,6 +90,7 @@ Init ==
   /\ acks = {}
   /\ badPromo = FALSE
   /\ cutW = -1
+  /\ cutK = 0
 
 ----------------------------------------------------------------------------
 (* The data path: protocol C, the replica mirrors the holder's log.       *)
@@ -102,7 +106,7 @@ Write(c) ==
        /\ msgs' = msgs \cup ReplMsgs(c, l)
   /\ nW' = nW + 1
   /\ UNCHANGED <<epoch, conf, rep, active, store, backup, restored, up, links,
-                 nNet, nCrash, nRestore, acks, badPromo, cutW>>
+                 nNet, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
 \* Resend the whole log (resync after a rejoin or a reconnect).
 Sync(c) ==
@@ -111,7 +115,7 @@ Sync(c) ==
   /\ ~(ReplMsgs(c, log[c]) \subseteq msgs)
   /\ msgs' = msgs \cup ReplMsgs(c, log[c])
   /\ UNCHANGED <<epoch, conf, log, rep, active, store, backup, restored, up, links,
-                 nW, nNet, nCrash, nRestore, acks, badPromo, cutW>>
+                 nW, nNet, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
 RecvRepl(r) ==
   \E m \in msgs :
@@ -130,7 +134,7 @@ RecvRepl(r) ==
                           ELSE UNCHANGED <<epoch, conf>>
          ELSE UNCHANGED <<active, epoch, conf>>
     /\ UNCHANGED <<store, backup, restored, up, links, nW, nNet, nCrash, nRestore,
-                   acks, badPromo, cutW>>
+                   acks, badPromo, cutW, cutK>>
 
 \* The holder acknowledges w once every other copy in its conf has acked a
 \* replicated log containing w at the holder's epoch.
@@ -143,7 +147,7 @@ Ack(c) ==
                             /\ m.e = epoch[c] /\ w \in Range(m.log)
        /\ acks' = acks \cup {[w |-> w, by |-> c, e |-> epoch[c], hist |-> Upto(log[c], w)]}
   /\ UNCHANGED <<epoch, conf, log, rep, active, store, backup, restored, up, links,
-                 msgs, nW, nNet, nCrash, nRestore, badPromo, cutW>>
+                 msgs, nW, nNet, nCrash, nRestore, badPromo, cutW, cutK>>
 
 ----------------------------------------------------------------------------
 (* Authority: proposals, votes, commits, grants.                          *)
@@ -176,6 +180,7 @@ Propose(p) ==
   /\ p \in up /\ p \in Proposers
   /\ (p = CP \/ DEGRADED)
   /\ ~(p = CP /\ restored)
+  /\ (ONEPENDING /\ p = CP => epoch[CP] = store.e)   \* G6 fix: no new proposal while one is pending
   /\ epoch[p] + 1 <= MaxEpoch
   /\ \E k \in (IF p = CP THEN CPKinds ELSE OtherKinds(p)) :
        LET e == epoch[p] + 1
@@ -186,7 +191,7 @@ Propose(p) ==
           /\ conf' = IF p \in VoterSet(p) THEN [conf EXCEPT ![p] = k.conf] ELSE conf
           /\ active' = IF p \in Copies THEN [active EXCEPT ![p] = FALSE] ELSE active
   /\ UNCHANGED <<log, rep, store, backup, restored, up, links, nW, nNet, nCrash,
-                 nRestore, acks, badPromo, cutW>>
+                 nRestore, acks, badPromo, cutW, cutK>>
 
 Vote(v) ==
   \E m \in msgs :
@@ -200,7 +205,7 @@ Vote(v) ==
     /\ active' = IF v \in Copies THEN [active EXCEPT ![v] = FALSE] ELSE active
     /\ msgs' = msgs \cup {[t |-> "acc", from |-> v, to |-> m.from, e |-> m.e]}
     /\ UNCHANGED <<log, rep, store, backup, restored, up, links, nW, nNet, nCrash,
-                   nRestore, acks, badPromo, cutW>>
+                   nRestore, acks, badPromo, cutW, cutK>>
 
 Commit(p) ==
   \E m \in msgs :
@@ -214,7 +219,7 @@ Commit(p) ==
        /\ msgs' = msgs \cup {g}
     /\ store' = IF p = CP THEN [e |-> m.e, conf |-> m.conf, cur |-> m.cur] ELSE store
     /\ UNCHANGED <<epoch, conf, log, rep, active, backup, restored, up, links, nW,
-                   nNet, nCrash, nRestore, acks, badPromo, cutW>>
+                   nNet, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
 RecvGrant(c) ==
   \E m \in msgs :
@@ -226,7 +231,7 @@ RecvGrant(c) ==
     /\ active' = [active EXCEPT ![c] = TRUE]
     /\ badPromo' = (badPromo \/ ~(Acked \subseteq Range(log[c])))
     /\ UNCHANGED <<log, rep, store, backup, restored, up, links, msgs, nW, nNet,
-                   nCrash, nRestore, acks, cutW>>
+                   nCrash, nRestore, acks, cutW, cutK>>
 
 \* Rejoin without an epoch advance: CP tells the holder to replicate again.
 RejoinNoEpoch ==
@@ -236,7 +241,7 @@ RejoinNoEpoch ==
      /\ store' = [store EXCEPT !.conf = [h |-> H, cs |-> Copies], !.cur = Copies]
      /\ conf' = IF conf[H] = store.conf THEN [conf EXCEPT ![H] = [h |-> H, cs |-> Copies]] ELSE conf
   /\ UNCHANGED <<epoch, log, rep, active, backup, restored, up, links, msgs, nW,
-                 nNet, nCrash, nRestore, acks, badPromo, cutW>>
+                 nNet, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
 \* REJOIN = "fix": a copy becomes current once it has acked the holder's
 \* resync at the store's epoch, and the holder reports it.
@@ -246,7 +251,7 @@ MarkCurrent(c) ==
   /\ \E m \in msgs : m.t = "rack" /\ m.from = c /\ m.to = store.conf.h /\ m.e = store.e
   /\ store' = [store EXCEPT !.cur = @ \cup {c}]
   /\ UNCHANGED <<epoch, conf, log, rep, active, backup, restored, up, links, msgs,
-                 nW, nNet, nCrash, nRestore, acks, badPromo, cutW>>
+                 nW, nNet, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
 ----------------------------------------------------------------------------
 (* Failures and the store restore.                                        *)
@@ -258,7 +263,7 @@ Crash(n) ==
   /\ nCrash' = nCrash + 1
   /\ active' = IF n \in Copies THEN [active EXCEPT ![n] = FALSE] ELSE active
   /\ UNCHANGED <<epoch, conf, log, rep, store, backup, restored, links, msgs, nW,
-                 nNet, nRestore, acks, badPromo, cutW>>
+                 nNet, nRestore, acks, badPromo, cutW, cutK>>
 
 Restart(n) ==
   /\ n \notin up /\ n \notin Dead
@@ -270,7 +275,7 @@ Restart(n) ==
                    THEN badPromo \/ ~(Acked \subseteq Range(log[n]))
                    ELSE badPromo
   /\ UNCHANGED <<epoch, conf, log, rep, store, backup, restored, links, msgs, nW,
-                 nNet, nCrash, nRestore, acks, cutW>>
+                 nNet, nCrash, nRestore, acks, cutW, cutK>>
 
 Net ==
   /\ LIVECASE = 0
@@ -280,14 +285,16 @@ Net ==
        /\ links' = L
   /\ nNet' = nNet + 1
   /\ UNCHANGED <<epoch, conf, log, rep, active, store, backup, restored, up, msgs,
-                 nW, nCrash, nRestore, acks, badPromo, cutW>>
+                 nW, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
 \* Liveness: one step from a healthy state to the final partition.
 Cut ==
   /\ LIVECASE > 0 /\ cutW < 0
-  /\ links' = CutLinks
-  /\ up' = up \ Dead
-  /\ active' = [c \in Copies |-> active[c] /\ c \notin Dead]
+  /\ \E k \in LiveCases :
+       /\ cutK' = k
+       /\ links' = CutFor(k)
+       /\ up' = up \ DeadFor(k)
+       /\ active' = [c \in Copies |-> active[c] /\ c \notin DeadFor(k)]
   /\ cutW' = nW
   /\ UNCHANGED <<epoch, conf, log, rep, store, backup, restored, msgs, nW, nNet,
                  nCrash, nRestore, acks, badPromo>>
@@ -297,7 +304,7 @@ TakeBackup ==
   /\ backup # [st |-> store, cpe |-> epoch[CP]]
   /\ backup' = [st |-> store, cpe |-> epoch[CP]]
   /\ UNCHANGED <<epoch, conf, log, rep, active, store, restored, up, links, msgs,
-                 nW, nNet, nCrash, nRestore, acks, badPromo, cutW>>
+                 nW, nNet, nCrash, nRestore, acks, badPromo, cutW, cutK>>
 
 RestoreCP ==
   /\ RESTORE # "off" /\ nRestore = 0
@@ -308,7 +315,7 @@ RestoreCP ==
   /\ restored' = (RESTORE = "fix")
   /\ nRestore' = 1
   /\ UNCHANGED <<log, rep, active, backup, up, links, msgs, nW, nNet, nCrash,
-                 acks, badPromo, cutW>>
+                 acks, badPromo, cutW, cutK>>
 
 \* The fix: after a restore, CP neither proposes nor votes until it has
 \* read both copies' epochs and configurations.
@@ -321,7 +328,7 @@ Reconcile ==
         /\ conf' = [conf EXCEPT ![CP] = conf[x]]
   /\ restored' = FALSE
   /\ UNCHANGED <<log, rep, active, backup, up, links, msgs, nW, nNet, nCrash,
-                 nRestore, acks, badPromo, cutW>>
+                 nRestore, acks, badPromo, cutW, cutK>>
 
 ----------------------------------------------------------------------------
 

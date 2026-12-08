@@ -1,0 +1,16 @@
+rw role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-2 connection:StandAlone
+  lima-nextgen-drbd-3 role:Secondary
+    peer-disk:Diskless peer-client:yes
+
+rw role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:StandAlone
+  lima-nextgen-drbd-3 connection:Connecting
+
+rw role:Secondary
+  disk:Diskless client:yes open:no
+  lima-nextgen-drbd-1 role:Primary
+    peer-disk:UpToDate
+  lima-nextgen-drbd-2 connection:Connecting

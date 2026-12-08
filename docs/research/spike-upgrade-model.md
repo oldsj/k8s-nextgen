@@ -14,10 +14,17 @@ Overnight spike, 2026-12-08. Track `upgrade-model`. Throwaway TLA+ model of [ADR
 3. Informally: once every reachable member and agent is upgraded, is finalize eventually possible with an away node present?
 4. What does ADR 0020 leave unspecified? Each choice the model forces is a finding. Where the rule as written breaks an invariant, find the smallest change that restores it.
 
+## In short
+
+- As written, ADR 0020 breaks U1: automatic rollback "until finalize" and expansions written "before finalize" put an N binary on a layout it cannot read (`asis1`). The fix recommended here is to apply the expansion in the finalize entry itself; it keeps rollback until finalize and needs no "preserve unknown fields" rule.
+- Both rejected designs fail as the ADR says: migrate-on-start breaks U1 in 4 steps, gating behavior on the binary breaks U3 in 8.
+- Eight more gaps, each with a counterexample and a fix that the model then passes: the leader's "every member runs N+1" check is advisory (G1); a fallback image must record the cluster version as it applies, halt at entries it cannot decode, and lead only when caught up (G3); restores must not lower the cluster version (G4); "cannot skip a release" needs a start window (G5); queued work reaches an agent that was away through a finalize (G6); "one version behind" must mean the cluster version (G7); a halted member blocks finalize for ever (G8); agents can run ahead of the cluster version (G9).
+- With an away agent, finalize is still reached (question 3), as long as halted members are reinstalled.
+
 ## Setup
 
 - The laptop: an 8-core Apple M2 with 24 GB, macOS, on a light load. TLC 2026.12.06 (`tla2tools.jar`, installed by the fencing-model track) on Temurin Java 25.0.4. Every run uses `-workers 2 -deadlock`, a 6 GB heap, and a 10-minute box. At most two TLC runs on the laptop at a time.
-- Bounds (unless a row says otherwise): 3 members, releases 0 to 1 without agents or 0 to 2 with 2 agents, 1 or 2 rollbacks, 2 row writes, 0 or 2 controller decisions, 2 assignments, 1 away-and-rejoin, 1 restore, log length at most 14. All bounds are in action guards, none in a `CONSTRAINT`.
+- Bounds (unless a row says otherwise): 3 members, releases 0 to 1 without agents or 0 to 2 with 2 agents, 1 or 2 rollbacks, 2 row writes, 0 or 2 controller decisions, 2 assignments, 1 away-and-rejoin, 1 restore, log length at most 14. All bounds are in action guards, none in a `CONSTRAINT`. Reductions, all stated in the results table: the agent variants (`two-*`, `away-*`) have no row writes and use symmetry over members; the restore variants have no rollbacks, so their traces show the restore and not a rollback; the liveness runs have no writes, assignments or symmetry.
 - Commands: `./mkcfg.sh NAME "INVARIANTS" KEY=VALUE...` writes `MC_NAME.cfg`; `./tlc.sh NAME` runs it; `python3 trace.py out/NAME.trace.json` prints a counterexample as numbered steps; `./run.sh` reruns every variant.
 
 ## Model
@@ -26,12 +33,13 @@ Overnight spike, 2026-12-08. Track `upgrade-model`. Throwaway TLA+ model of [ADR
 - **Shapes are fields.** f0 is what release 0 needs, release 1's expansion adds f1, release 2's adds f2, and release 2's contraction removes f0. `Known(v)` is what binary v can decode (f0..fv). `Needs(v, cv)` is what binary v reads at cluster version cv: v0 reads f0; v1 reads f0 below cluster version 1 and f1 from it; v2 reads f1 below 2 and f1 and f2 from it. Agents read work the same way. This leaves out the content of migrations and backfills.
 - **Row results, never re-run.** A row write records the fields the leader wrote. The leader writes every field it knows that the layout has, plus, with `PRESERVE`, the current row's fields it cannot decode. Replicas apply entries; they never recompute.
 - **Version entries.** Each entry records the binary that wrote it. Each member keeps `localCV`, the cluster version it recorded as it applied finalize entries. An entry a binary cannot decode either halts it (`halt`) or is skipped (`skip`). `FROZEN` makes finalize entries decodable by every binary.
+- **Restarts are atomic.** An upgrade or an automatic rollback (to the previous image, at any moment, bounded in number) is one step followed by the start check; a member that fails it is halted until an operator reinstalls it. The leader appends the expand and finalize entries when every member reports the new release; it checks agents only by its observations.
 - **Observations are outside the log** ([ADR 0028](../adr/0028-evidence-outcomes-and-watches.md)): the leader's view of each member's binary (`reported`) and of each agent's version and reachability (`seen`) are refreshed by their own actions and are stale in between.
 - **The invariants are checked by ghosts** set when an entry is appended: U2 a write without f1 after one with f1; U3 a decision with a lower behavior version than one before it; U4 an entry by a binary below the highest cluster version ever finalized; U5 an agent receiving work while more than one version behind the cluster version or needing a field the layout lacks. The "ever" ghosts survive a store restore on purpose: they are what nodes and users outside the store have already seen.
 
 ## Results
 
-Every run used `-workers 2`. "U1" below is `KnownShape` plus `NoDivergence` (a member's tables match the log prefix it has applied). `L` marks runs with lagging members (`LAG`), 2 rollbacks and 1 operator reinstall; the others apply each entry on every member before anything else happens and allow 1 rollback.
+Every run used `-workers 2`. "U1" below is `KnownShape` plus `NoDivergence` (a member's tables match the log prefix it has applied). `L` marks runs with lagging members (`LAG`), 2 rollbacks and 1 operator reinstall; the others apply each entry on every member before anything else happens and allow 1 rollback. For a violation, the state count is how far TLC got before it stopped and varies by a few per cent between runs with two workers; the depth and trace length do not.
 
 | Variant | Setting | Invariants checked | Result | Distinct states | Depth | Run time | Trace |
 |---|---|---|---|---|---|---|---|
@@ -50,7 +58,7 @@ Every run used `-workers 2`. "U1" below is `KnownShape` plus `NoDivergence` (a m
 | `onefinal1lag` | fix C: the finalize entry itself carries the expansion, L | TypeOK, U1-U4 | holds | 127,362 | 26 | 5 s | |
 | `onefinal1lagnp` | fix C, L, without `PRESERVE` | TypeOK, U1-U4 | holds | 127,362 | 26 | 4 s | |
 | `migrate` | rejected design a: each binary appends its expansion on start, L | TypeOK, U1-U4 | **U1 violated** | 101 | 4 | 1 s | `out/migrate.trace.json` |
-| `bingate` | rejected design b: behavior gated on the leader's binary, 2 decisions | TypeOK, U1-U4 | **U3 violated** | 1,250 | 8 | 1 s | `out/bingate.trace.json` |
+| `bingate` | rejected design b: behavior gated on the leader's binary, 2 decisions, no rollbacks | TypeOK, U1-U4 | **U3 violated** | 679 | 8 | 1 s | `out/bingate.trace.json` |
 | `clustergate` | behavior gated on the cluster version (as written), 2 decisions | TypeOK, U1-U4 | holds | 8,307 | 22 | 2 s | |
 | `report-stale-skip` | fix A, L, expand checked against the leader's last reports; an undecodable entry is skipped | TypeOK, U1-U4 | **U1 violated** (G1) | 7,808 | 10 | 2 s | `out/report-stale-skip.trace.json` |
 | `report-actual-skip` | same, checked against true binaries | TypeOK, U1-U4 | **U1 violated** (G1) | 1,310 | 7 | 1 s | `out/report-actual-skip.trace.json` |
@@ -59,6 +67,22 @@ Every run used `-workers 2`. "U1" below is `KnownShape` plus `NoDivergence` (a m
 | `lag-nocatch-halt` | fix C, L, 2 decisions; a lagging member may lead | TypeOK, U1-U4 | **U4 violated** (G3) | 56,053 | 10 | 3 s | `out/lag-nocatch-halt.trace.json` |
 | `lag-catch-skip` | fix C, L, leader fully applied; undecodable entries skipped | TypeOK, U1-U4 | **U1 violated** (G3) | 20,379 | 10 | 2 s | `out/lag-catch-skip.trace.json` |
 | `lag-catch-halt` | fix C, L, leader fully applied; halt at undecodable entries | TypeOK, U1-U4 | holds | 1,309,998 | 30 | 37 s | |
+| `lag-catch-skip-u34` | as `lag-catch-skip`, checking only U3 and U4 | TypeOK, U3, U4 | **U4 violated** (G3) | 39,744 | 11 | 3 s | `out/lag-catch-skip-u34.trace.json` |
+| `steps-lower` | releases 0 to 2, fix C, start check as written | TypeOK, U1-U4 | **U1 violated** (G5): 0 to 1 to 2 before finalize of 1 | 17 | 3 | 1 s | `out/steps-lower.trace.json` |
+| `skip-lower` | same, an upgrade may jump two releases | TypeOK, U1-U4 | **U1 violated** (G5) | 7 | 2 | 0 s | |
+| `skip-window` | jumps allowed; a binary refuses to start above cluster version + 1 | TypeOK, U1-U4 | holds | 428,619 | 36 | 13 s | |
+| `agent-ahead` | releases 0 to 2, 2 agents, fix C, window; agents upgrade to the newest member image | TypeOK, U1-U5 | **U5 violated** (G9) | 13,349 | 10 | 1 s | `out/agent-ahead.trace.json` |
+| `two-binary` | as `two-cluster`, agents checked against the leader's binary | + SupportedAssignable | **SupportedAssignable violated** (G7) | 12,783 | 12 | 1 s | `out/two-binary.trace.json` |
+| `two-cluster` | releases 0 to 2, 2 agents, 2 assignments, fix C, window for members and agents, agents checked against the cluster version; member symmetry, no row writes | TypeOK, U1-U5, SupportedAssignable | holds | 1,712,805 | 44 | 138 s | |
+| `away-asis` | `two-cluster` with a2 able to go away and rejoin once | TypeOK, U1-U5 | **U5 violated** (G6) | 5,609,087 | 31 | 283 s | `out/away-asis.trace.json` |
+| `away-recheck` | same; the agent checks its version against the cluster version before taking work | TypeOK, U1-U5 | holds | 7,466,779 | 47 | 363 s | |
+| `restore-member-nocatch` | releases 0 to 1, fix C, L but no rollbacks, 2 decisions, 1 write; a member restored from an old backup and image; leader need not be caught up | TypeOK, U1-U4 | **U4 violated** (G4, via G3) | 56,957 | 10 | 5 s | `out/restore-member-nocatch.trace.json` |
+| `restore-member` | same, leader caught up and halt at undecodable entries | TypeOK, U1-U4 | holds | 726,279 | 27 | 27 s | |
+| `restore-store` | same bounds, no lag; the store restored to an earlier log prefix | TypeOK, U1-U4 | **U3 violated** (G4) | 18,619 | 17 | 2 s | `out/restore-store.trace.json` |
+| `restore-store-fix` | same; the restore re-applies finalize entries up to the highest cluster version reached | TypeOK, U1-U4 | holds | 27,027 | 25 | 2 s | |
+| `live-probe` | releases 0 to 2, 2 agents, a2 may go away; 1 rollback, no writes or assignments; probe | NoFinalizeWithAway | **violated**, as expected: finalize of 2 with a2 away on 0 (Q3) | 83,316 | 22 | 3 s | `out/live-probe.trace.json` |
+| `live-noreinstall` | same, `LiveSpec`, property `<>(cluster version = 2)` | EventuallyFinal | **violated** (G8) | 122,541 | 36 | 23 s | `out/live-noreinstall.trace.json` |
+| `live-reinstall` | same, an operator may reinstall a halted member (fair) | EventuallyFinal | holds | 277,890 | 37 | 93 s | |
 
 ## The rejected designs
 
@@ -102,6 +126,10 @@ Fix C's further costs, reasoned rather than modelled: N+1 cannot dual-write its 
 
 **Recommendation: fix C.** It keeps the ADR's promise (automatic rollback until finalize), drops the need for `PRESERVE`, and puts the only layout change before contraction at the single point of no return. The expansion and the finalize must be one log entry.
 
+## Question 3: finalize with an away node
+
+Yes, in the model. `live-probe` reaches cluster version 2 with a2 still on release 0 and away (22 steps: members go to 1, finalize, members go to 2, a2 goes away and is observed unreachable, finalize). Under weak fairness for upgrades, reports, observations, applying entries, finalize and operator reinstall, with the away agent free to stay away for ever, `<>(cluster version = 2)` holds (`live-reinstall`, 277,890 states). It fails only while a member is halted on an older release and nobody reinstalls it (G8). The away agent then gets no work until it upgrades (G6's fix).
+
 ## Findings
 
 | Gap | What the ADR says | What the model forced | Smallest fix | Variant and trace |
@@ -109,19 +137,72 @@ Fix C's further costs, reasoned rather than modelled: N+1 cannot dual-write its 
 | G1. Who decides "every member runs N+1" | 0020: the expand entry is "written once every control-plane member runs N+1". | Whatever the leader checks, a member can roll back after the check: with the leader's last reports the rollback lands before the check and is not seen (`report-stale-skip`, 10 steps: m3 reports 1, rolls back to 0, the leader expands on the stale report, m3 applies the entry); with the true binaries it lands just after (`report-actual-skip`, 7 steps). A member that skips an entry it cannot decode then diverges from the log. Both readings hold once a member halts at such an entry (`report-*-halt`). | The leader's check is advisory. Every member checks each version entry as it applies it, and halts at one above its binary. | `report-*`, traces in `out/` |
 | G2. Rollback between expand and finalize | 0020: rollback is automatic "until finalize"; expansions are written "before finalize, so no member ever reads a shape its binary does not know". | Both cannot hold. A member rolls back after applying the expansion and release 0 starts on f1 (`asis1`, 12 steps, above). | The finalize entry itself applies the expansion (fix C). Separate entries are not enough when members lag (`atfinal1lag`). | `asis1`, `onefinal1lag` |
 | G3. How the fallback image learns finalize has passed | 0020: "The previous binary checks the cluster version before writing anything." | It can only check the version it has applied. A lagging member that rolls back before applying the finalize entry checks 0, leads, and writes as release 0 after finalize (`lag-nocatch-halt`, 10 steps). If it can lead only once fully applied but skips the finalize entry it cannot decode, it still writes as release 0 (`lag-catch-skip-u34`, 11 steps) or diverges (`lag-catch-skip`). Holds with both rules (`lag-catch-halt`, 1.3 M states). | A member records the cluster version durably as it applies a finalize entry; a binary halts at any entry it cannot decode (in particular a finalize above its own release); a member leads only once it has applied the whole log. Version entries use an encoding every release decodes, so "halt" is a decision, not a parse failure. | `lag-*` |
-| G7. "One version behind" what | 0020: "the control plane supports agents one version behind", and finalizing N+2 is refused "while any reachable node" is on N. | Measured against the leader's binary, a leader on release 2 at cluster version 1 refuses agents on 0, which the cluster still supports (`two-binary`, 12 steps). Measured against the cluster version, it holds (`two-cluster`, 1.7 M states, member symmetry). Before finalize of N+2, a binary must therefore serve agents two releases below itself. | "One version behind the cluster version", and say that a binary serves agents down to cluster version minus one, which is two below itself until finalize. | `two-binary`, `two-cluster` |
-| G9 (new). Agents ahead of the cluster version | 0020 says nothing about an agent newer than the cluster version. | An agent upgraded to the newest image any member holds can be two releases ahead of the cluster version, for example when a member was handed release 2 and refused to start; it then reads f1 at cluster version 0 (`agent-ahead`, 10 steps). | An agent, like a member, runs at most cluster version + 1; the agent rollout offers only that. | `agent-ahead` |
+| G4. Restores | 0009: "A store restore starts a new recovery generation." 0020 says nothing about restores. | A member restored from an old backup with an old image is G3 again: it starts on release 0 with cluster version 0 recorded and, if it may lead before catching up, writes after finalize (`restore-member-nocatch`, 10 steps). With G3's rules it halts as it catches up (`restore-member` holds, 726,279 states). A store restored to before finalize lowers the cluster version under binaries that have already switched: `restore-store`, 17 steps: finalize(1), a decision with release 1's behavior, the store is restored to the empty log, every member's recorded cluster version drops to 0, and the next decision uses release 0's behavior again. Release 0 binaries would also be allowed back. | The cluster version is a floor a restore never lowers: restoring to before a finalize re-applies that finalize (with its expansion) on top of the backup as part of the restore (`restore-store-fix` holds). A restore also refuses a member image below the cluster version. | `restore-*` |
 | G5. Skipping a release | 0020: "A release that needs a contraction cannot skip the release before it." Nothing enforces it. | Nothing stops a member reaching release 2 before release 1 is finalized, by skipping or simply by two upgrades in a row (`steps-lower`, 3 steps: m1 goes 0 to 1 to 2, and release 2 reads f1, which cluster version 0 lacks). | A binary refuses to start more than one release above the cluster version it has recorded (`skip-window` holds, 428,619 states). The rollout also offers a member only release CV+1. | `steps-lower`, `skip-lower`, `skip-window` |
+| G6. An agent away on N through finalize of N+2 | 0020: an away node "does not block finalize ... when it rejoins its agent upgrades before it receives work". | Work assigned before the agent left is still queued for it. `away-asis`, 31 steps: at cluster version 1 the leader assigns work to a2 (on release 0, one behind, allowed); a2 goes away; the leader observes it unreachable and finalizes release 2; a2 rejoins and takes the old assignment while two behind. The finalize check reads observed reachability, which is not in the log, so it cannot be ordered with the assignments. | The agent compares its version with the cluster version, read from a handshake surface that is never contracted, before it takes any work; if it is more than one behind it upgrades first, and its queued work is requeued. | `away-asis`, `away-recheck` |
+| G7. "One version behind" what | 0020: "the control plane supports agents one version behind", and finalizing N+2 is refused "while any reachable node" is on N. | Measured against the leader's binary, a leader on release 2 at cluster version 1 refuses agents on 0, which the cluster still supports (`two-binary`, 12 steps). Measured against the cluster version, it holds (`two-cluster`, 1.7 M states, member symmetry). Before finalize of N+2, a binary must therefore serve agents two releases below itself. | "One version behind the cluster version", and say that a binary serves agents down to cluster version minus one, which is two below itself until finalize. | `two-binary`, `two-cluster` |
+| G8. Members that are down | 0020: finalize needs "every control-plane member" on N+1; an away node "does not block finalize". | A member can be left halted on its fallback: in `live-noreinstall` m3 reports release 1, rolls back to 0, the leader finalizes release 1 on the stale report, and m3 halts at the finalize entry (safe, by G3's rule). It reports 0 for ever, so finalize of release 2 never happens, though every reachable agent and the other members have upgraded. With a fair operator reinstall it holds (`live-reinstall`). | Say that a member halted on an older release blocks finalize until an operator reinstalls it on the current release or removes it from the control plane, and that the plan for finalize names it. Unlike an away node, it is not skipped, because it holds a copy of the store. | `live-noreinstall`, `live-reinstall` |
+| G9 (new). Agents ahead of the cluster version | 0020 says nothing about an agent newer than the cluster version. | An agent upgraded to the newest image any member holds can be two releases ahead of the cluster version, for example when a member was handed release 2 and refused to start; it then reads f1 at cluster version 0 (`agent-ahead`, 10 steps). | An agent, like a member, runs at most cluster version + 1; the agent rollout offers only that. | `agent-ahead` |
 
 ## Upgrade timeline
 
+With the recommended rules (fix C, the start window, halt at undecodable entries, agents checked against the cluster version). Under fix C the expand point and the finalize point are one entry, so the plan's "after expand" row merges with "after finalize".
+
+| Log point | Binaries that may run | May roll back to | Agent versions that may receive work | What a fallback image does there |
+|---|---|---|---|---|
+| Before finalize of N+1 (cluster version N; layout of N) | N, N+1 | N+1 to N, automatically | N-1, N, N+1 | N starts and runs normally |
+| After finalize of N+1 (cluster version N+1; the same entry added N+1's fields) | N+1, N+2 | N+2 to N+1 only | N, N+1, N+2 | N refuses to start (recorded cluster version above its release), or halts at the finalize entry if it had not applied it |
+| After finalize of N+2 (cluster version N+2; N+2's fields added) | N+2, N+3 | N+3 to N+2 only | N+1, N+2, N+3 | N+1 refuses to start or halts at the entry |
+| After N+2's contraction (N's fields removed) | N+2, N+3 | N+3 to N+2 only | N+1, N+2, N+3 | as above; an agent still on N cannot read work and must upgrade before it takes any |
+
 ## What could not be verified
 
+- **Raft itself.** Leadership is a variable and the log is the committed log. Membership changes (adding or removing a member, which G8's fix needs) are not modelled.
+- **Large chunked migrations** (benchmark B3). An expansion is one entry. Under fix C a long backfill happens at or after finalize; whether it is one transaction or chunks behind one switch is still B3's question.
+- **Several kinds changing in one release**, and field contents. Fields are present or absent; a value made stale by an N leader under fix B is reasoned, not modelled.
+- **Timing.** No clocks, timeouts or health-check delays; rollback is a nondeterministic step.
+- **Real binaries.** No code ran; "halt", "refuse to start" and "record the cluster version" are assumptions about code not yet written.
+- **The self-managed agent upgrade path.** Agents upgrade in one step with no rollback of their own.
+- **Bounds.** Small: 3 members, at most 2 rollbacks, 1 or 2 writes and decisions, 2 assignments, 1 away period, 1 restore, 14 log entries. The agent variants use member symmetry and no row writes; see the table.
+
 ## What this means for the ADRs
+
+### ADR 0020
+
+1. Replace "Expanding changes are applied by one log entry, written once every control-plane member runs N+1 and before finalize, so no member ever reads a shape its binary does not know." with: "Expanding changes are applied by the finalize entry itself, in the same log entry, so no member ever runs a binary older than a layout it has applied. Until finalize, N+1 runs on N's layout. Contracting changes are applied at or after the finalize entry of the next release." (G2, fix C. Fix A, refusing N once the expansion is in the log, moves the point of no return to the expand entry and lets a bad N+1 take the whole control plane down. Fix B, expansions N can apply blindly, keeps rollback but forbids renames, type changes and backfills as expansions and makes the preserve clause load-bearing.)
+2. In "Code that reads a core kind must work at both the previous and the current cluster version until finalize, and an N leader preserves fields it does not understand when it writes results", drop the clause after the comma. Under fix C no N binary ever sees an N+1 field (`onefinal1lagnp` holds). Keep the mixed-version test.
+3. Replace "The previous binary checks the cluster version before writing anything. If finalize has passed it refuses to start, so a node that boots its fallback image after finalize stops instead of corrupting the store." with: "Every member records the cluster version durably as it applies a finalize entry. A binary refuses to start if that version is above its release or more than one release below it; it halts at any log entry it cannot decode or whose version is above its release; and it becomes leader only once it has applied the whole log. Version entries use an encoding every release can decode. So a node that boots its fallback image after finalize stops, even if it had not yet applied the finalize entry." (G3, G5)
+4. After "written once every control-plane member runs N+1" (as reworded), add: "The leader's check of members' releases is advisory, since a member can roll back just after it; each member enforces the rule as it applies the entry." (G1)
+5. After "A release that needs a contraction cannot skip the release before it", add: "The start check above enforces it, and the rollout offers a member only the release after the cluster version." (G5)
+6. Replace "the control plane supports agents one version behind" with "the control plane supports agents one version behind the cluster version, so until finalize a binary serves agents two releases below itself; an agent, like a member, runs at most one release above the cluster version." (G7, G9)
+7. Replace "when it rejoins its agent upgrades before it receives work" with "before an agent takes any work, including work queued before it left, it compares its release with the cluster version through a handshake that is never contracted; if it is more than one release behind, it upgrades first and its queued work is requeued. The finalize check reads observed reachability, so it cannot by itself keep work from a node that returns." (G6)
+8. Add: "A control-plane member halted on an older release is not away: it blocks finalize until an operator reinstalls it on the current release or removes it from the control plane, and the finalize plan names it." (G8)
+9. Add: "A restore never lowers the cluster version. Restoring the store to before a finalize re-applies that finalize, with its expansion, as part of the restore; a member is never restored onto an image older than the cluster version." (G4)
+
+### ADR 0009
+
+- After "A store restore starts a new recovery generation.", add: "It keeps the cluster version: finalize entries after the backup point are re-applied by the restore ([ADR 0020](0020-upgrades-expand-finalize-contract.md))." (G4, `restore-store`)
+- In "The log entry format is part of the design", add: "Version entries (finalize, contraction) use an encoding frozen from the first release, so every binary can read them and halt." (G3)
+
+### ADR 0002
+
+- No sentence is wrong. For core kinds, "expanding first" now means "at the finalize of the release that needs it"; the first Consequence could say so in a parenthesis.
+
+### ADR 0028
+
+- No change. The model confirms that observations outside the log cannot order the finalize check against assignments; G6's fix puts the check on the agent instead.
+
+### docs/design.md
+
+- "The control plane itself", bullets "Expand, finalize, contract" and "Versions overlap by one" repeat ADR 0020's wording and need the same changes (1, 6 and 7 above).
 
 ## How to rerun
 
 ```sh
 cd experiments/upgrade-model
-./run.sh
+./run.sh                    # every variant, one line each; about 15 minutes on the laptop
+./run.sh asis1 onefinal1lag # only the named variants
+python3 trace.py out/asis1.trace.json   # a counterexample as numbered steps
 ```
+
+`run.sh` holds every variant's settings; `mkcfg.sh` writes the `MC_*.cfg` files from them; `tlc.sh` runs one, waiting while two TLC runs are already going on the laptop.

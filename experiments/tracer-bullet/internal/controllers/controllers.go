@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"time"
 
@@ -33,6 +34,12 @@ type InstanceFields struct {
 	PlacementGeneration int    `json:"placement_generation"`
 	NodeID              string `json:"node_id"`
 	Desired             string `json:"desired"`
+	// Round 3. Address is assigned by the control plane from the node's subnet and
+	// kept across generations on that node. Failures counts the generations in a row
+	// that ended in a failure before this one; a restart is a new generation.
+	Address       string `json:"address,omitempty"`
+	Failures      int    `json:"failures,omitempty"`
+	RestartReason string `json:"restart_reason,omitempty"`
 }
 
 type OutcomeFields struct {
@@ -57,17 +64,44 @@ type DiagnosisFacts struct {
 	NodeName   string   `json:"node_name"`
 	Error      string   `json:"error,omitempty"`
 	Image      string   `json:"image,omitempty"`
+	FinishedAt string   `json:"finished_at,omitempty"`
+	// Round 3.
+	Attempt     int      `json:"attempt,omitempty"` // failures in a row, this one included, when it opened
+	Ports       []int    `json:"ports,omitempty"`
+	WaitedS     float64  `json:"waited_s,omitempty"`
+	ReadyWithin int      `json:"ready_within_s,omitempty"`
+	Reason      string   `json:"reason,omitempty"`
+	Listening   []int    `json:"listening,omitempty"`
+	Processes   []string `json:"processes,omitempty"`
+	Address     string   `json:"address,omitempty"`
+	Address6    string   `json:"address6,omitempty"`
+	IPv4Only    []int    `json:"ipv4_only,omitempty"`
+	LimitBytes  int64    `json:"limit_bytes,omitempty"`
+	PeakBytes   int64    `json:"peak_bytes,omitempty"`
+	Killed      string   `json:"killed,omitempty"`
+	OOMKills    int      `json:"oom_kills,omitempty"`
+	// R0107: the reference followed.
+	CauseWorkload    string `json:"cause_workload,omitempty"`
+	CauseWorkloadID  string `json:"cause_workload_id,omitempty"`
+	CauseDiagnosisID string `json:"cause_diagnosis_id,omitempty"`
+	CauseCode        string `json:"cause_code,omitempty"`
+	CauseState       string `json:"cause_state,omitempty"`
 }
 
 type DiagnosisFields struct {
-	Code       string         `json:"code"`
-	Title      string         `json:"title"`
-	TargetID   string         `json:"target_id"`
-	InstanceID string         `json:"instance_id"`
-	Generation int            `json:"generation"`
-	StartedAt  string         `json:"started_at"`
-	EndedAt    string         `json:"ended_at,omitempty"`
-	Facts      DiagnosisFacts `json:"facts"`
+	Code       string `json:"code"`
+	Title      string `json:"title"`
+	TargetID   string `json:"target_id"`
+	InstanceID string `json:"instance_id"`
+	Generation int    `json:"generation"`
+	// Round 3: the workload revision it is about; started and ended on the control
+	// plane's clock; ended_at is when the diagnosis cleared (round 1 used it for the
+	// process's exit, which is now facts.finished_at).
+	WorkloadRevision int            `json:"workload_revision"`
+	StartedAt        string         `json:"started_at"`
+	EndedAt          string         `json:"ended_at,omitempty"`
+	EndReason        string         `json:"end_reason,omitempty"`
+	Facts            DiagnosisFacts `json:"facts"`
 }
 
 type WorkloadFields struct {
@@ -78,6 +112,17 @@ type WorkloadFields struct {
 	Calls     []string `json:"calls"`
 	Isolation string   `json:"isolation"`
 	Lifecycle string   `json:"lifecycle"`
+	// Round 3.
+	MemoryMiB    int      `json:"memory_mib"`
+	ReadyWithinS int      `json:"ready_within_s"`
+	Env          []string `json:"env"`
+}
+
+func (w WorkloadFields) ReadyWithin() time.Duration {
+	if w.ReadyWithinS <= 0 {
+		return 10 * time.Second
+	}
+	return time.Duration(w.ReadyWithinS) * time.Second
 }
 
 // EffectivePorts reads either shape of the workload kind. The control plane's own
@@ -96,7 +141,7 @@ func (w WorkloadFields) EffectivePorts() []int {
 func SpecHash(raw []byte) string {
 	var w WorkloadFields
 	json.Unmarshal(raw, &w)
-	b, _ := json.Marshal([]any{w.Image, w.Command, w.EffectivePorts(), w.Lifecycle, w.Isolation})
+	b, _ := json.Marshal([]any{w.Image, w.Command, w.EffectivePorts(), w.Lifecycle, w.Isolation, w.MemoryMiB, w.Env})
 	return string(b)
 }
 
@@ -105,6 +150,9 @@ var Titles = map[string]string{
 	"R0102": "the main process exits on start",
 	"R0103": "the job exits with an error",
 	"R0104": "the main process exits",
+	"R0105": "a declared port does not accept connections",
+	"R0106": "the instance ran out of memory",
+	"R0107": "a workload it calls is not ready",
 }
 
 func mustJSON(v any) json.RawMessage {
@@ -120,7 +168,7 @@ func sp(s string) *string { return &s }
 // RunScheduler places every live workload whose placement is missing or older than
 // its revision on the one registered node, and stops instances of retired workloads.
 func (st *State) RunScheduler() {
-	t := time.NewTicker(2 * time.Second)
+	t := time.NewTicker(500 * time.Millisecond)
 	for {
 		select {
 		case <-t.C:
@@ -139,6 +187,8 @@ func (st *State) schedule() error {
 	if err != nil {
 		return err
 	}
+	// Round 3: callees first, so a caller's assignment can name its callee's address.
+	wls = st.calleesFirst(wls)
 	for _, w := range wls {
 		pl, _ := st.S.One(`kind='placement' AND belongs_to=? AND retired=0`, w.ID)
 		in, _ := st.S.One(`kind='instance' AND belongs_to=? AND retired=0`, w.ID)
@@ -182,6 +232,9 @@ func (st *State) schedule() error {
 			continue
 		}
 		if pl != nil && pf.Revision >= w.Revision {
+			if err := st.restartOrReset(&w, pl, pf, in, inf); err != nil {
+				return err
+			}
 			continue
 		}
 		if pl != nil && in != nil {
@@ -206,46 +259,211 @@ func (st *State) schedule() error {
 				continue
 			}
 		}
+		if pl == nil && st.unresolved(w.ID) != "" {
+			continue // ADR 0008: an unresolved reference makes its dependent wait
+		}
 		n := st.AnyNode()
 		if n == nil {
 			continue
 		}
-		instID := store.NewID()
-		if in != nil {
-			instID = in.ID
-		}
-		gen := pf.Generation + 1
 		reason := "only registered node"
 		if pl != nil {
 			reason = fmt.Sprintf("workload revision %d replaces %d", w.Revision, pf.Revision)
 		}
-		npf := PlacementFields{WorkloadID: w.ID, Revision: w.Revision, InstanceID: instID, NodeID: n.ID, Generation: gen,
-			Facts: PlacementFacts{NodeName: n.Name, SessionID: n.Session, RegisteredAt: n.RegisteredAt.Format(time.RFC3339), Reason: reason}}
-		ninf := InstanceFields{WorkloadID: w.ID, Revision: w.Revision, PlacementGeneration: gen, NodeID: n.ID, Desired: "running"}
-		var rows []store.Row
-		if pl == nil {
-			rows = append(rows, store.Row{Op: "insert", ID: store.NewID(), Tenant: w.Tenant, Kind: "placement", Class: "decision",
-				Name: w.Name, Revision: 1, BelongsTo: sp(w.ID), Fields: mustJSON(npf), Writer: "scheduler"})
-		} else {
-			rows = append(rows, store.Row{Op: "update", ID: pl.ID, Tenant: w.Tenant, Kind: "placement", Class: "decision",
-				Name: w.Name, Revision: pl.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(npf), Writer: "scheduler"})
-		}
-		if in == nil {
-			rows = append(rows, store.Row{Op: "insert", ID: instID, Tenant: w.Tenant, Kind: "instance", Class: "decision",
-				Name: w.Name, Revision: 1, BelongsTo: sp(w.ID), Fields: mustJSON(ninf), Writer: "scheduler"})
-		} else {
-			rows = append(rows, store.Row{Op: "update", ID: instID, Tenant: w.Tenant, Kind: "instance", Class: "decision",
-				Name: w.Name, Revision: in.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(ninf), Writer: "scheduler"})
-		}
-		e := store.Entry{Type: "decision", Tenant: w.Tenant, Actor: "scheduler",
-			Cause: fmt.Sprintf("place %s rev %d (%s)", w.Name, w.Revision, w.Changeset), Rows: rows}
-		idx, err := st.S.Propose(context.Background(), e)
-		if err != nil {
+		if err := st.place(&w, pl, pf, in, inf, n, reason, 0, ""); err != nil {
 			return err
 		}
-		log.Printf("scheduler: placed %s rev %d instance %s gen %d on %s (log %d)", w.Name, w.Revision, instID, gen, n.Name, idx)
 	}
 	return nil
+}
+
+// place writes a new placement generation for w on node n, in one log entry.
+func (st *State) place(w *store.Object, pl *store.Object, pf PlacementFields, in *store.Object, inf InstanceFields, n *Node, reason string, failures int, restartReason string) error {
+	instID := store.NewID()
+	if in != nil {
+		instID = in.ID
+	}
+	gen := pf.Generation + 1
+	addr := ""
+	if in != nil && inf.NodeID == n.ID {
+		addr = inf.Address
+	}
+	if addr == "" {
+		addr = st.allocAddress(n)
+	}
+	npf := PlacementFields{WorkloadID: w.ID, Revision: w.Revision, InstanceID: instID, NodeID: n.ID, Generation: gen,
+		Facts: PlacementFacts{NodeName: n.Name, SessionID: n.Session, RegisteredAt: n.RegisteredAt.Format(time.RFC3339), Reason: reason}}
+	ninf := InstanceFields{WorkloadID: w.ID, Revision: w.Revision, PlacementGeneration: gen, NodeID: n.ID, Desired: "running",
+		Address: addr, Failures: failures, RestartReason: restartReason}
+	var rows []store.Row
+	if pl == nil {
+		rows = append(rows, store.Row{Op: "insert", ID: store.NewID(), Tenant: w.Tenant, Kind: "placement", Class: "decision",
+			Name: w.Name, Revision: 1, BelongsTo: sp(w.ID), Fields: mustJSON(npf), Writer: "scheduler"})
+	} else {
+		rows = append(rows, store.Row{Op: "update", ID: pl.ID, Tenant: w.Tenant, Kind: "placement", Class: "decision",
+			Name: w.Name, Revision: pl.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(npf), Writer: "scheduler"})
+	}
+	if in == nil {
+		rows = append(rows, store.Row{Op: "insert", ID: instID, Tenant: w.Tenant, Kind: "instance", Class: "decision",
+			Name: w.Name, Revision: 1, BelongsTo: sp(w.ID), Fields: mustJSON(ninf), Writer: "scheduler"})
+	} else {
+		rows = append(rows, store.Row{Op: "update", ID: instID, Tenant: w.Tenant, Kind: "instance", Class: "decision",
+			Name: w.Name, Revision: in.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(ninf), Writer: "scheduler"})
+	}
+	cause := fmt.Sprintf("place %s rev %d (%s)", w.Name, w.Revision, w.Changeset)
+	if restartReason != "" {
+		cause = fmt.Sprintf("restart %s: %s", w.Name, restartReason)
+	}
+	e := store.Entry{Type: "decision", Tenant: w.Tenant, Actor: "scheduler", Cause: cause, Rows: rows}
+	idx, err := st.S.Propose(context.Background(), e)
+	if err != nil {
+		return err
+	}
+	log.Printf("scheduler: placed %s rev %d instance %s gen %d on %s addr %s (log %d) %s", w.Name, w.Revision, instID, gen, n.Name, addr, idx, restartReason)
+	return nil
+}
+
+// Backoff is the wait before restart number k (k failures in a row): base, 2x, 4x, ...
+// capped at 5 minutes. With the default 5 s base, the 4th failure waits 40 s.
+func (st *State) Backoff(k int) time.Duration {
+	d := st.BackoffBase
+	for i := 1; i < k && d < 5*time.Minute; i++ {
+		d *= 2
+	}
+	return min(d, 5*time.Minute)
+}
+
+// NextRetry says when the scheduler will restart the current execution, if it will.
+func (st *State) NextRetry(wf WorkloadFields, inf InstanceFields, ob *Observation) (time.Time, bool) {
+	if st.NoRestart || wf.Lifecycle == "job" || ob == nil || (ob.State != "exited" && ob.State != "failed") || ob.TerminalAt.IsZero() {
+		return time.Time{}, false
+	}
+	return ob.TerminalAt.Add(st.Backoff(inf.Failures + 1)), true
+}
+
+// restartOrReset: an instance whose current execution ended (a service) gets a new
+// generation after its backoff; one that is ready again has its failure count reset.
+// Both are scheduler decisions on the instance it writes (ADR 0004).
+func (st *State) restartOrReset(w *store.Object, pl *store.Object, pf PlacementFields, in *store.Object, inf InstanceFields) error {
+	if in == nil {
+		return nil
+	}
+	var wf WorkloadFields
+	json.Unmarshal(w.Fields, &wf)
+	ob := st.Obs(in.ID, inf.PlacementGeneration)
+	if ob == nil {
+		return nil
+	}
+	if ok, _ := st.Counts(ob, inf.PlacementGeneration, inf.NodeID); !ok {
+		return nil
+	}
+	if inf.Failures > 0 && st.isReady(ob) {
+		inf.Failures, inf.RestartReason = 0, ""
+		e := store.Entry{Type: "decision", Tenant: w.Tenant, Actor: "scheduler",
+			Cause: fmt.Sprintf("%s ready at generation %d; failures in a row reset", w.Name, inf.PlacementGeneration),
+			Rows: []store.Row{{Op: "update", ID: in.ID, Tenant: w.Tenant, Kind: "instance", Class: "decision", Name: in.Name,
+				Revision: in.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(inf), Writer: "scheduler"}}}
+		_, err := st.S.Propose(context.Background(), e)
+		return err
+	}
+	due, ok := st.NextRetry(wf, inf, ob)
+	if !ok || time.Now().Before(due) {
+		return nil
+	}
+	n := st.NodeByID(inf.NodeID)
+	if n == nil {
+		n = st.AnyNode()
+	}
+	if n == nil {
+		return nil
+	}
+	k := inf.Failures + 1
+	what := "image pull failed"
+	if ob.State == "exited" {
+		what = fmt.Sprintf("exit code %s", codeStr(ob.ExitCode))
+		if ob.OOM != nil && ob.OOM.Killed {
+			what += " (out of memory)"
+		}
+	}
+	rr := fmt.Sprintf("generation %d ended (%s), %d in a row; waited %s", inf.PlacementGeneration, what, k, st.Backoff(k))
+	return st.place(w, pl, pf, in, inf, n, "restart on the same node", k, rr)
+}
+
+func codeStr(c *int) string {
+	if c == nil {
+		return "?"
+	}
+	return fmt.Sprint(*c)
+}
+
+// allocAddress picks the lowest free host address in the node's subnet, skipping
+// .0, .1 (gateway) and every address held by a live instance on that node.
+func (st *State) allocAddress(n *Node) string {
+	cidr := n.NodeCIDR()
+	if cidr == "" {
+		return ""
+	}
+	_, ipn, err := net.ParseCIDR(cidr)
+	if err != nil || ipn.IP.To4() == nil {
+		return ""
+	}
+	used := map[string]bool{}
+	ins, _ := st.S.Query(`kind='instance' AND retired=0 AND json_extract(fields,'$.node_id')=?`, n.ID)
+	for _, in := range ins {
+		var f InstanceFields
+		json.Unmarshal(in.Fields, &f)
+		used[f.Address] = true
+	}
+	base := ipn.IP.To4()
+	ones, bits := ipn.Mask.Size()
+	size := 1 << (bits - ones)
+	for i := 2; i < size-1; i++ {
+		ip := net.IPv4(base[0], base[1], base[2], base[3]+byte(i)).String()
+		if i > 255 {
+			break
+		}
+		if !used[ip] {
+			return ip
+		}
+	}
+	return ""
+}
+
+// calleesFirst orders workloads so that a workload comes after those it calls.
+func (st *State) calleesFirst(wls []store.Object) []store.Object {
+	byID := map[string]int{}
+	for i, w := range wls {
+		byID[w.ID] = i
+	}
+	deps := map[string][]string{}
+	rows, err := st.S.DB.Query(`SELECT from_id, target_id FROM refs WHERE target_id IS NOT NULL`)
+	if err == nil {
+		for rows.Next() {
+			var f, t string
+			rows.Scan(&f, &t)
+			deps[f] = append(deps[f], t)
+		}
+		rows.Close()
+	}
+	var out []store.Object
+	seen := map[string]bool{}
+	var visit func(id string)
+	visit = func(id string) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		for _, d := range deps[id] {
+			if _, ok := byID[d]; ok {
+				visit(d)
+			}
+		}
+		out = append(out, wls[byID[id]])
+	}
+	for _, w := range wls {
+		visit(w.ID)
+	}
+	return out
 }
 
 // OpenOutcomes writes a progressing outcome for each target of a changeset.
@@ -295,6 +513,12 @@ func (st *State) OutcomeRows(csID string, rows []store.Row) []store.Row {
 func (st *State) RunOutcomes() {
 	t := time.NewTicker(500 * time.Millisecond)
 	for range t.C {
+		Admission.Lock()
+		err := st.health()
+		Admission.Unlock()
+		if err != nil {
+			log.Printf("health: %v", err)
+		}
 		if err := st.decideOutcomes(); err != nil {
 			log.Printf("outcome: %v", err)
 		}
@@ -347,73 +571,25 @@ func (st *State) decideOutcomes() error {
 				continue
 			}
 		} else {
-			pl, _ := st.S.One(`kind='placement' AND belongs_to=?`, w.ID)
-			if pl == nil {
+			// Round 3: converged when the current execution is ready (or a job is
+			// done) on fresh, matching evidence; failed when a diagnosis is open for
+			// this revision or a later one. The diagnosis itself is the health pass's.
+			e := st.ExecOf(w)
+			if e.Pl == nil || e.PF.Revision < of.TargetRevision {
 				continue
 			}
-			var pf PlacementFields
-			json.Unmarshal(pl.Fields, &pf)
-			if pf.Revision < of.TargetRevision {
-				continue
-			}
-			ob := st.Obs(pf.InstanceID, pf.Generation)
-			if ob == nil {
-				continue
-			}
-			if ok, _ := st.Counts(ob, pf.Generation); !ok {
-				continue
-			}
-			var wf WorkloadFields
-			json.Unmarshal(w.Fields, &wf)
-			job := wf.Lifecycle == "job"
-			started := parseT(ob.StartedAt)
-			runFor := func() float64 {
-				end := parseT(ob.FinishedAt)
-				if end.IsZero() {
-					end = ob.ReceivedAt
+			s := st.StatusOf(e)
+			if s.State == "ready" || s.State == "done" {
+				of.State, of.Detail, of.Evidence = "converged", s.Detail, e.Ob
+			} else if d := st.OpenDiagnosis(w.ID); d != nil {
+				var df DiagnosisFields
+				json.Unmarshal(d.Fields, &df)
+				if df.WorkloadRevision < of.TargetRevision {
+					continue
 				}
-				if started.IsZero() {
-					return 0
-				}
-				return end.Sub(started).Seconds()
-			}
-			var diag *DiagnosisFields
-			switch ob.State {
-			case "running":
-				if !job && now.Sub(ob.FirstRunning) >= 3*time.Second {
-					of.State, of.Detail = "converged", fmt.Sprintf("running %.1f s at generation %d", now.Sub(ob.FirstRunning).Seconds(), pf.Generation)
-				}
-			case "exited":
-				rs := runFor()
-				if job && ob.ExitCode != nil && *ob.ExitCode == 0 {
-					of.State, of.Detail = "converged", fmt.Sprintf("job exited 0 after %.1f s at generation %d", rs, pf.Generation)
-				} else {
-					code := "R0104"
-					if job {
-						code = "R0103"
-					} else if rs < 10 {
-						code = "R0102"
-					}
-					of.State = "failed"
-					diag = &DiagnosisFields{Code: code, Title: Titles[code], StartedAt: ob.StartedAt, EndedAt: ob.FinishedAt,
-						Facts: DiagnosisFacts{ExitCode: ob.ExitCode, RunSeconds: rs, LastOutput: ob.LastOutput, NodeName: ob.NodeName}}
-				}
-			case "failed":
-				of.State = "failed"
-				diag = &DiagnosisFields{Code: "R0101", Title: Titles["R0101"], StartedAt: now.Format(time.RFC3339),
-					Facts: DiagnosisFacts{NodeName: ob.NodeName, Error: ob.Error, Image: wf.Image, LastOutput: ob.LastOutput}}
-			}
-			if of.State == "progressing" {
+				of.State, of.DiagnosisID, of.Evidence, of.Detail = "failed", d.ID, e.Ob, df.Code+": "+df.Title
+			} else {
 				continue
-			}
-			of.Evidence = ob
-			if diag != nil {
-				diag.TargetID, diag.InstanceID, diag.Generation = w.ID, pf.InstanceID, pf.Generation
-				did := store.NewID()
-				of.DiagnosisID = did
-				rows = append(rows, store.Row{Op: "insert", ID: did, Tenant: w.Tenant, Kind: "diagnosis", Class: "decision",
-					Name: fmt.Sprintf("%s/%s/g%d", diag.Code, w.Name, pf.Generation), Revision: 1, BelongsTo: sp(w.ID),
-					Fields: mustJSON(diag), Writer: "outcome"})
 			}
 		}
 		of.DecidedAt = now.Format(time.RFC3339Nano)

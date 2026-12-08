@@ -414,6 +414,12 @@ func (v *vconn) authorize(action sqlite.AuthorizerActionCode, a, b, db, view str
 			res = sqlite.AuthorizerOK
 		case ldb == "main" && baseTables[la] && v.inner[lview]:
 			res = sqlite.AuthorizerOK
+		case ldb == "" && lview == "" && v.inner[la]:
+			// Fix round: an inner view that is a UNION ALL is run as a
+			// co-routine, and SQLite reports reading the co-routine's rows
+			// under the inner view's (secret) name with no database. The
+			// base-table reads inside it are still gated above.
+			res = sqlite.AuthorizerOK
 		}
 	case sqlite.AuthFunction:
 		fl := vFunctions

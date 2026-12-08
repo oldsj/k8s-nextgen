@@ -41,7 +41,7 @@ trap stop EXIT
 start() {
   stop
   rm -rf run2 && mkdir -p run2
-  "$TB" server --dir run2 --listen 127.0.0.1:$PORT > run2/server.log 2>&1 &
+  "$TB" server --dir run2 --listen 127.0.0.1:$PORT --no-restart > run2/server.log 2>&1 &
   SERVER_PID=$!
   for i in $(seq 50); do curl -sf -o /dev/null -X POST -d '{"changes":[]}' $TB_SERVER/v1/plan && break; sleep 0.1; done
   "$TB" fakenode --server $TB_SERVER --node fake-node --script crash=exit:1 > run2/node.log 2>&1 &

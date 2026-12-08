@@ -1,0 +1,10 @@
+--- start 2026-12-08T05:58:51.072643585Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 00:58:51 timing node_net_setup_ms=8 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 05:58:51.091312 agent start node=nextgen-node session=1a9f9506-f981-4255-bf79-9ecd80909984 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 05:58:51.102049 registered node_id=node_nextgen-node session=1a9f9506-f981-4255-bf79-9ecd80909984 after 14ms
+2026/12/08 05:58:51.103473 assignments version=1 instances=1
+2026/12/08 05:58:51.103741 assign tb-obj_wrongport000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 05:58:51.105414 timing first_report_with_instance seq=2 since_agent_start_ms=17
+2026/12/08 05:58:51.499817 timing tb-obj_wrongport000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=62 unpack_ms=332 addr6=fd54:9f6f:1b55:1:39e:9836:d7d9:ab60 addr4=10.88.0.5 mem_limit=0
+2026/12/08 05:58:51.585578 timing tb-obj_wrongport000001-g1 launch_to_first_output_ms=86
+2026/12/08 05:59:06.251617 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=1a9f9506-f981-4255-bf79-9ecd80909984&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

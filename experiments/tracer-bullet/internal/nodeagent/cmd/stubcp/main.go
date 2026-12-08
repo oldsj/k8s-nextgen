@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	rt "tracerbullet/internal/runtime"
 )
 
 const helloCmd = "echo hello from $(uname -sr); exec sleep 86400"
@@ -28,6 +30,28 @@ type inst struct {
 	Command             []string       `json:"command"`
 	Port                int            `json:"port,omitempty"`
 	Desired             string         `json:"desired"`
+	// round 3
+	Ports       []int             `json:"ports,omitempty"`
+	Readiness   map[string]any    `json:"readiness,omitempty"`
+	MemoryBytes int64             `json:"memory_bytes,omitempty"`
+	Address     string            `json:"address,omitempty"`
+	Peers       []map[string]any  `json:"peers,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
+	Lifecycle   string            `json:"lifecycle,omitempty"`
+}
+
+// svc is a round-3 assignment: declared ports with a tcp readiness check.
+func svc(id string, gen int, name string, ports []int, cmd string) inst {
+	i := mk(id, gen, name, busybox, []string{"sh", "-c", cmd})
+	i.Port, i.Ports = 0, ports
+	if len(ports) > 0 {
+		i.Port = ports[0]
+		i.Readiness = map[string]any{"type": "tcp", "ports": ports, "period_ms": 1000, "timeout_ms": 500}
+	} else {
+		i.Readiness = map[string]any{"type": "none"}
+	}
+	i.Lifecycle = "service"
+	return i
 }
 
 type step struct {
@@ -53,6 +77,27 @@ func scenarios() map[string][]step {
 	r2.Workload = map[string]any{"id": "obj_wregen", "tenant": "root/demo", "name": "regen", "revision": 2}
 	job := mk("obj_job000000000001", 1, "job", "docker.io/library/hello-world:latest", nil)
 	steady := mk("obj_steady000000001", 1, "steady", busybox, []string{"sh", "-c", helloCmd})
+	// round 3
+	serve := "echo serving on 8080; exec nc -lk -p 8080 -e echo hello-from-web"
+	ready := svc("obj_ready0000000001", 1, "web", []int{8080}, serve)
+	wrong := svc("obj_wrongport000001", 1, "wrongport", []int{8080}, "echo serving on 9090; exec nc -lk -p 9090 -e echo hi")
+	late := svc("obj_late00000000001", 1, "late", []int{8080},
+		"echo listening after 3 s, stopping at 8 s; sleep 3; nc -lk -p 8080 -e echo hi & sleep 5; kill $!; echo stopped listening; exec sleep 86400")
+	alloc := `awk "BEGIN{while(1){a[n++]=sprintf(\"%1048576s\",\"\"); if(n%8==0){print n \" MiB\"; fflush()}; system(\"sleep 0.02\")}}"`
+	oom := svc("obj_oom000000000001", 1, "oom", nil, "echo allocating 1 MiB per 20 ms; exec "+alloc)
+	oom.MemoryBytes = 64 << 20
+	oomh := svc("obj_oomhelper000001", 1, "oomhelper", nil, "echo main stays; "+alloc+"; echo helper ended with $?; exec sleep 86400")
+	oomh.MemoryBytes = 64 << 20
+	peerA := svc("obj_peera0000000001", 1, "api", []int{8080}, serve)
+	peerA.Address = "10.88.0.20"
+	peerB := svc("obj_peerb0000000001", 1, "client", nil,
+		"cat /etc/hosts; while true; do echo \"api over IPv4 name: $(nc -w 2 api 8080 </dev/null)\"; echo \"api over IPv6: $(nc -w 2 $API6 8080 </dev/null)\"; echo \"internet: $(wget -q -T 5 -O- http://example.com/ 2>&1 | grep -o '<title>[^<]*' | head -1)\"; sleep 3; done")
+	peerB.Address = "10.88.0.21"
+	peerB.Peers = []map[string]any{{"name": "api", "address": "10.88.0.20", "ports": []int{8080}}}
+	peerB.Env = map[string]string{"API6": rt.Address6("obj_peera0000000001").String()}
+	re1 := svc("obj_restart00000001", 1, "restart", []int{8080}, serve)
+	re2 := re1
+	re2.PlacementGeneration = 2
 	return map[string][]step{
 		"hello":    {{0, []inst{hello}}, {10 * time.Second, nil}},
 		"crash":    {{0, []inst{crash}}},
@@ -60,6 +105,14 @@ func scenarios() map[string][]step {
 		"regen":    {{0, []inst{r1}}, {8 * time.Second, []inst{r2}}},
 		"job":      {{0, []inst{job}}},
 		"steady":   {{0, []inst{steady}}},
+		// round 3
+		"ready":     {{0, []inst{ready}}},
+		"wrongport": {{0, []inst{wrong}}},
+		"late":      {{0, []inst{late}}},
+		"oom":       {{0, []inst{oom}}},
+		"oomhelper": {{0, []inst{oomh}}},
+		"peers":     {{0, []inst{peerA, peerB}}},
+		"restart3":  {{0, []inst{re1}}, {8 * time.Second, []inst{re2}}},
 	}
 }
 
@@ -72,6 +125,27 @@ type obs struct {
 	ExitCode            *int     `json:"exit_code"`
 	Error               string   `json:"error"`
 	LastOutput          []string `json:"last_output"`
+	Address             string   `json:"address"`
+	Address6            string   `json:"address6"`
+	Ready               *bool    `json:"ready"`
+	Readiness           *struct {
+		Reason    string `json:"reason"`
+		Listening []int  `json:"listening"`
+		Since     string `json:"since"`
+	} `json:"readiness"`
+	Processes []string `json:"processes"`
+	Memory    *struct {
+		LimitBytes int64 `json:"limit_bytes"`
+		PeakBytes  int64 `json:"peak_bytes"`
+	} `json:"memory"`
+	OOM *struct {
+		Killed bool  `json:"killed"`
+		Count  int64 `json:"count"`
+	} `json:"oom"`
+	Evidence *struct {
+		CheckedAt string `json:"checked_at"`
+		Check     string `json:"check"`
+	} `json:"evidence"`
 }
 
 type report struct {
@@ -130,7 +204,7 @@ func reply(w http.ResponseWriter, status int, v any) {
 }
 
 func main() {
-	listen := flag.String("listen", "127.0.0.1:7481", "listen address")
+	listen := flag.String("listen", "127.0.0.1:7491", "listen address")
 	name := flag.String("scenario", "hello", "hello, crash, badimage, regen, job or steady")
 	dur := flag.Duration("duration", 0, "run time before the check (default per scenario)")
 	sessions := flag.Int("expect-sessions", 1, "steady: sessions that must report the same running container")
@@ -142,7 +216,9 @@ func main() {
 	}
 	if *dur == 0 {
 		*dur = map[string]time.Duration{"hello": 20 * time.Second, "crash": 15 * time.Second, "badimage": 20 * time.Second,
-			"regen": 22 * time.Second, "job": 30 * time.Second, "steady": 60 * time.Second}[*name]
+			"regen": 22 * time.Second, "job": 30 * time.Second, "steady": 60 * time.Second,
+			"ready": 12 * time.Second, "wrongport": 15 * time.Second, "late": 14 * time.Second, "oom": 12 * time.Second,
+			"oomhelper": 12 * time.Second, "peers": 16 * time.Second, "restart3": 20 * time.Second}[*name]
 	}
 	s := &server{steps: sc, seen: map[string]bool{}, out: json.NewEncoder(os.Stdout), changed: make(chan struct{})}
 
@@ -393,6 +469,72 @@ func check(name string, reps []report, wantSessions int) []string {
 		if _, ok := get("tb-obj_regen0000000001-g2", "running"); !ok {
 			p = append(p, "g2 never running")
 		}
+	case "ready":
+		o, ok := find(reps, "tb-obj_ready0000000001-g1", func(o obs) bool { return o.State == "running" && o.Ready != nil && *o.Ready })
+		if !ok {
+			p = append(p, "never running and ready")
+		} else if o.Address6 == "" || o.Address == "" || o.Evidence == nil {
+			p = append(p, "ready observation without address, address6 or evidence")
+		}
+	case "wrongport":
+		o, ok := find(reps, "tb-obj_wrongport000001-g1", func(o obs) bool {
+			return o.State == "running" && o.Ready != nil && !*o.Ready && o.Readiness != nil && hasInt(o.Readiness.Listening, 9090)
+		})
+		if !ok {
+			p = append(p, "no running, not-ready observation listing 9090 as listening")
+		} else if !strings.Contains(o.Readiness.Reason, "8080") || len(o.Processes) == 0 {
+			p = append(p, "reason does not name 8080, or no processes: "+o.Readiness.Reason)
+		}
+		if _, bad := find(reps, "tb-obj_wrongport000001-g1", func(o obs) bool { return o.Ready != nil && *o.Ready }); bad {
+			p = append(p, "reported ready")
+		}
+	case "late":
+		cid := "tb-obj_late00000000001-g1"
+		seq := []bool{}
+		for _, r := range reps {
+			for _, o := range r.Observations {
+				if o.ContainerID == cid && o.State == "running" && o.Ready != nil && (len(seq) == 0 || seq[len(seq)-1] != *o.Ready) {
+					seq = append(seq, *o.Ready)
+				}
+			}
+		}
+		if fmt.Sprint(seq) != "[false true false]" {
+			p = append(p, fmt.Sprintf("ready sequence %v, want [false true false]", seq))
+		}
+	case "oom":
+		o, ok := find(reps, "tb-obj_oom000000000001-g1", func(o obs) bool { return o.State == "exited" })
+		if !ok || o.ExitCode == nil || *o.ExitCode != 137 || o.OOM == nil || !o.OOM.Killed || o.Memory == nil || o.Memory.PeakBytes < o.Memory.LimitBytes*9/10 {
+			p = append(p, "no exited 137 with oom.killed and peak near the limit")
+		}
+	case "oomhelper":
+		if _, ok := find(reps, "tb-obj_oomhelper000001-g1", func(o obs) bool {
+			return o.State == "running" && o.OOM != nil && o.OOM.Killed && has(o.LastOutput, "helper ended with 137")
+		}); !ok {
+			p = append(p, "no running observation with oom.killed and the helper's 137")
+		}
+	case "peers":
+		if _, ok := find(reps, "tb-obj_peera0000000001-g1", func(o obs) bool { return o.Ready != nil && *o.Ready && o.Address == "10.88.0.20" }); !ok {
+			p = append(p, "api never ready at 10.88.0.20")
+		}
+		o, ok := find(reps, "tb-obj_peerb0000000001-g1", func(o obs) bool {
+			return has(o.LastOutput, "api over IPv4 name: hello-from-web") && has(o.LastOutput, "api over IPv6: hello-from-web")
+		})
+		if !ok {
+			p = append(p, "client did not reach api over both families")
+		} else if !has(o.LastOutput, "internet: <title>") {
+			p = append(p, "client did not reach the internet (outbound IPv4 through SNAT)")
+		}
+	case "restart3":
+		o1, ok1 := find(reps, "tb-obj_restart00000001-g1", func(o obs) bool { return o.Ready != nil && *o.Ready })
+		o2, ok2 := find(reps, "tb-obj_restart00000001-g2", func(o obs) bool { return o.Ready != nil && *o.Ready })
+		if !ok1 || !ok2 {
+			p = append(p, "a generation never ready")
+		} else if o1.Address6 != o2.Address6 || o1.Address != o2.Address {
+			p = append(p, fmt.Sprintf("address changed across generations: %s %s -> %s %s", o1.Address6, o1.Address, o2.Address6, o2.Address))
+		}
+		if _, ok := get("tb-obj_restart00000001-g1", "stopped"); !ok {
+			p = append(p, "g1 never stopped")
+		}
 	case "job":
 		o, ok := get("tb-obj_job000000000001-g1", "exited")
 		if !ok || o.ExitCode == nil || *o.ExitCode != 0 || !has(o.LastOutput, "Hello from Docker") {
@@ -400,4 +542,27 @@ func check(name string, reps []report, wantSessions int) []string {
 		}
 	}
 	return p
+}
+
+// find returns the last observation of the container that matches.
+func find(reps []report, cid string, f func(obs) bool) (obs, bool) {
+	var got obs
+	ok := false
+	for _, r := range reps {
+		for _, o := range r.Observations {
+			if o.ContainerID == cid && f(o) {
+				got, ok = o, true
+			}
+		}
+	}
+	return got, ok
+}
+
+func hasInt(xs []int, x int) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }

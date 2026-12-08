@@ -1,0 +1,17 @@
+--- start 2026-12-08T05:59:56.332105647Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 00:59:56 timing node_net_setup_ms=5 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 05:59:56.345758 agent start node=nextgen-node session=6e0aef57-af47-4160-91dc-4d61c049ce66 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 05:59:56.351602 registered node_id=node_nextgen-node session=6e0aef57-af47-4160-91dc-4d61c049ce66 after 8ms
+2026/12/08 05:59:56.352188 assignments version=1 instances=2
+2026/12/08 05:59:56.352290 assign tb-obj_peera0000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 05:59:56.352324 assign tb-obj_peerb0000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 05:59:56.354017 timing first_report_with_instance seq=2 since_agent_start_ms=10
+2026/12/08 05:59:56.715125 timing tb-obj_peera0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=55 unpack_ms=307 addr6=fd54:9f6f:1b55:1:b887:8ebf:f894:671d addr4=10.88.0.20 mem_limit=0
+2026/12/08 05:59:56.761505 timing tb-obj_peera0000000001-g1 launch_to_first_output_ms=46
+2026/12/08 05:59:57.013416 timing tb-obj_peerb0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=55 unpack_ms=604 addr6=fd54:9f6f:1b55:1:dace:db90:e469:e7be addr4=10.88.0.21 mem_limit=0
+2026/12/08 05:59:57.079648 timing tb-obj_peerb0000000001-g1 launch_to_first_output_ms=66
+2026/12/08 05:59:57.754298 ready tb-obj_peera0000000001-g1 false -> true ()
+2026/12/08 05:59:57.754327 timing tb-obj_peera0000000001-g1 launch_to_ready_ms=1039 probes=2
+2026/12/08 05:59:58.154781 ready tb-obj_peerb0000000001-g1 false -> true ()
+2026/12/08 05:59:58.154829 timing tb-obj_peerb0000000001-g1 launch_to_ready_ms=1141 probes=0
+2026/12/08 06:00:12.522867 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=6e0aef57-af47-4160-91dc-4d61c049ce66&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

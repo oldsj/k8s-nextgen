@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"tracerbullet/internal/api"
 	"tracerbullet/internal/cli"
@@ -21,12 +22,15 @@ func server(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	dir := fs.String("dir", "run", "state directory")
 	listen := fs.String("listen", "127.0.0.1:7480", "listen address")
+	noRestart := fs.Bool("no-restart", false, "never restart an instance whose process ended (round 3)")
+	backoff := fs.Duration("backoff", 5*time.Second, "first restart backoff; doubles per failure in a row, capped at 5 min")
 	fs.Parse(args)
 	s, err := store.Open(*dir, model.Seed)
 	if err != nil {
 		return err
 	}
 	st := controllers.NewState(s)
+	st.NoRestart, st.BackoffBase = *noRestart, *backoff
 	go st.RunScheduler()
 	go st.RunOutcomes()
 	a := &api.Server{S: s, St: st}

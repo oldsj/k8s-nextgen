@@ -1,10 +1,11 @@
---- start 2026-12-08T05:06:45.036581103Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
-2026/12/08 05:06:45.046378 agent start node=nextgen-node session=13e656f3-42c3-4568-b087-d84f4d8abc82 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
-2026/12/08 05:06:45.056530 registered node_id=node_nextgen-node session=13e656f3-42c3-4568-b087-d84f4d8abc82 after 14ms
-2026/12/08 05:06:45.057344 assignments version=1 instances=1
-2026/12/08 05:06:45.057638 assign tb-obj_crash0000000001-g1 image=docker.io/library/busybox:1.37
-2026/12/08 05:06:45.058802 timing first_report_with_instance seq=2 since_agent_start_ms=15
-2026/12/08 05:06:45.372197 timing tb-obj_crash0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=313
-2026/12/08 05:06:45.412601 timing tb-obj_crash0000000001-g1 launch_to_first_output_ms=40
-2026/12/08 05:06:45.458838 exited tb-obj_crash0000000001-g1 code=1 after 87ms
-2026/12/08 05:07:00.227764 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=13e656f3-42c3-4568-b087-d84f4d8abc82&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+--- start 2026-12-08T06:00:59.860208152Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 01:00:59 timing node_net_setup_ms=10 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 06:00:59.889063 agent start node=nextgen-node session=e48f5ba0-3e51-4a7b-a5cb-c85e8fb5099e server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 06:00:59.900008 registered node_id=node_nextgen-node session=e48f5ba0-3e51-4a7b-a5cb-c85e8fb5099e after 15ms
+2026/12/08 06:00:59.900863 assignments version=1 instances=1
+2026/12/08 06:00:59.901122 assign tb-obj_crash0000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 06:00:59.902954 timing first_report_with_instance seq=2 since_agent_start_ms=17
+2026/12/08 06:01:00.295046 timing tb-obj_crash0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=54 unpack_ms=338 addr6=fd54:9f6f:1b55:1:b7ef:770d:262a:2b30 addr4=10.88.0.185 mem_limit=0
+2026/12/08 06:01:00.339411 timing tb-obj_crash0000000001-g1 launch_to_first_output_ms=44
+2026/12/08 06:01:00.501075 exited tb-obj_crash0000000001-g1 code=1 after 207ms oom_kills=0 peak=10899456
+2026/12/08 06:01:15.032930 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=e48f5ba0-3e51-4a7b-a5cb-c85e8fb5099e&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

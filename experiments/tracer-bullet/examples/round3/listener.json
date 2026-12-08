@@ -1,0 +1,4 @@
+{"changes": [{"op": "put", "kind": "workload", "name": "listener", "fields": {
+  "image": "docker.io/library/busybox:1.37",
+  "command": ["sh", "-c", "mkdir -p /www && echo ok > /www/index.html && echo serving on 9090 && exec httpd -f -p 9090 -h /www"],
+  "port": 8080, "ready_within_s": 8}}]}

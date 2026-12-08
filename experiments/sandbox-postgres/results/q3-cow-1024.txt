@@ -1,0 +1,3 @@
+chunk=512KiB shared_buffers=16MB checkpoint_timeout=30s
+fio 4k randwrite iops before snapshot: 119099
+fio 4k randwrite iops after snapshot, 5 s windows: 99559 102503 126195 152451 113756 18355 

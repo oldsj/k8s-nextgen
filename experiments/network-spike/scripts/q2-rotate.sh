@@ -1,5 +1,6 @@
 #!/bin/bash
 # Q2(d): rotate the PSK every 60 s under ping -i 0.01 and iperf3 -b 50M, and count what is lost.
+# Initiator options in $IOPTS (e.g. IOPTS="-kick ackreadd").
 # Usage: q2-rotate.sh NAME INITIATOR RESPONDER SECONDS [responder keyx options...]
 #   e.g. q2-rotate.sh prompt n1 n2 1200 ;  q2-rotate.sh late5s n3 n4 1200 -delay 5s
 #        q2-rotate.sh never n1 n3 600 -noinstall ;  q2-rotate.sh kick n2 n4 600 -kick readd
@@ -23,7 +24,7 @@ bgrun $A hsmon "sh -c 'while true; do echo \$(date +%s) \$(wg show wg0 latest-ha
 bgrun $A cap "timeout $((SECS+5)) tcpdump -ni eth0 -w /tmp/rot.pcap udp port 51820 and dst $(cat $STATE/ip.$B)"
 bgrun $A ping "ping -D -i 0.01 -W1 -w $SECS -I $SRC $DST"
 bgrun $A iperf "iperf3 -c $DST -B $SRC -b 50M -t $SECS -i 60"
-ex $A "agent keyx run -peer $B -q -n $((SECS/60)) -every 60s" >> $out 2>&1 &
+ex $A "agent keyx run -peer $B -q -n $((SECS/60)) -every 60s $IOPTS" >> $out 2>&1 &
 sleep $((SECS+8))
 wait
 ex $A "tail -2 /tmp/ping.log" | tee -a $out

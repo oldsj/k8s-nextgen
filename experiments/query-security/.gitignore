@@ -1,2 +1,4 @@
 qs
 run/qs.db*
+qs-linux
+run/server.log

@@ -81,7 +81,33 @@ Single member: highest sustained step 5,000/s; saturation at about 9,000 to 9,40
 
 Throughput holds to 5,000/s (applied at least 99% of offered) but **latency does not**: p99 is 352 ms at 2,000/s, over the 200 ms no-go line. Under the plan's definition ("highest sustained" needs p99 under 200 ms) no tested step qualifies. Where the time goes, at 2,000/s on the leader: raft-log fsync p99 averaged 47 ms per second (max 125 ms) with three members fsyncing on one virtual disk, against 10 to 30 ms single-member; apply transactions of about 25 to 80 entries took 85 to 520 ms (the writer's own checkpoint every 16 MiB of WAL, which fsyncs, sits inside one of them). The members are not CPU-bound (half a core at 2,000/s).
 
+**Sustained runs** (one lock hold, back to back). Since no step met the p99 line, the 10-minute run used 2,000/s, the lowest ramp step (the plan caps it at 5,000/s; 5,000/s already showed p99 638 ms in the ramp).
+
+| Run | Members | Sync | Offered/s | Length | Applied in window | p50 ms | p99 ms | p99.9 ms | max ms | Leader changes | Digests equal |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `b1s-2000` (clean rerun of the single-member point) | 1 | NORMAL | 2,000 | 60 s | 99.9% | 25.8 | 147.5 | 237.2 | 293.0 | 0 | n/a |
+| `b1-2000-10m` | 3 | NORMAL | 2,000 | 10 min | 100.0% | 101.2 | 474.4 | 1,068 | 1,587 | 0 | yes |
+| `b1-2000-full` | 3 | FULL | 2,000 | 5 min | 99.9% | 162.8 | 294.9 | 455.9 | 682.0 | 0 | yes |
+
+Numbers are leader-side; followers' p99 was 545 and 556 ms (NORMAL) and 332 ms (FULL). The FULL run having a lower p99 than the NORMAL run is run-to-run variance on the shared disk, not a property of FULL: the 10-minute run covers more checkpoint and fsync spikes. The database grew 1.9 MB/s at 2,000/s (about 935 bytes per decision, almost all history), WAL stayed under 31 MB, resident memory reached 2.5 GB per member (1 GiB of it the page cache). Over 1.2 million decisions the three members' `k_instance_r1` digests were equal.
+
+**Entry bytes.** A decision entry is 1,133 bytes of JSON on average, for one row of about 1 KB: the envelope (request ID, tenant, actor, cause, times, kind, revision) costs about 130 bytes. Rows are whole logical field values, not per-field diffs; for this row shape (one changed field, `node`, plus 700 bytes of copied facts that change every decision) a diff would save little. The OVSDB lesson (whole-set values in the log) applies to kinds with large list or map fields, which this spike did not have.
+
+### B1 verdict
+
+**No-go on this hardware, as measured.** Throughput passes (5,000/s applied for 60 s with three members, and 2,000/s for 10 minutes with 100% applied, no elections), but p99 at 2,000/s is 295 to 474 ms with three members on one shared virtual disk, over the 200 ms no-go line, and 148 ms even single-member. The cause is fsync latency on this disk (raft-log fsync p99 around 47 ms per `Ready` with three members, checkpoints inside apply transactions), not CPU. This is a single-node number and it does not settle whether three machines with their own NVMe would pass; it does say that the design's latency budget depends on fsync latency and on keeping checkpoint I/O off the apply path, and that both need engineering, not defaults.
+
 ### B2: unbatched commits
+
+One proposer, closed loop: propose one decision, wait until it is applied on the leader, repeat, for 60 s. Through raft, so every commit is a raft-log fsync on a quorum plus an SQLite commit.
+
+| Run | Members | Sync | Commits/s | p50 ms | p99 ms | max ms |
+|---|---|---|---|---|---|---|
+| `b2-normal` | 3 | NORMAL | 153 | 5.7 | 16.1 | 321.9 |
+| `b2-full` | 3 | FULL | 101 | 8.5 | 25.8 | 277.5 |
+| `b2s-full` | 1 | FULL | 168 | 5.2 | 14.8 | 80.1 |
+
+The plan's thresholds: go at 300 or more unbatched, no-go under 100. Three members with `FULL` sit on the no-go line (101/s); single member with `FULL` is 168/s, in between. The research note's B2 is a single machine writing SQLite directly; ours goes through raft and our own fsynced log, so each commit pays two fsyncs (log and, with `FULL`, the WAL). The disk itself does about 430 `O_DSYNC` 4 KB writes/s (planner's `dd`), so 168 commits/s at two fsyncs each is close to what it allows. **Grouped:** B1 above is the grouped number (5,000/s applied single and three-member).
 
 ### B3: migration during decisions
 
@@ -254,6 +280,9 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 
 
 ## How to rerun
+
+**Layouts** (from `experiments/store-spike/layoutbench/`, with `experiments/local.env` present): `./deploy.sh` creates the `store-layout` pod and volume and copies the binary in; `./seed.sh` seeds A, B and BJ at both sizes (untimed, about 2 minutes); `./run.sh B 5k` runs one full comparison case (writes, reads, DDL, the migration, as-of across it) under the benchmark lock and copies its output to `results/B-5k-rows.txt`; `./batch.sh "A 5k" "B 5k"` runs several cases in one lock hold. `go run . shapes -db /tmp/shapes` prints the unions, lists and maps example on any machine.
+
 
 ## Objects left in the namespace
 

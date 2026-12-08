@@ -1,0 +1,34 @@
+01:00:10.827173 fakenode: registered fake-node as node_9f3b111f4bb2 session 340583eda7b901de
+01:00:10.833004 fakenode: assigned tb-obj_a41bbb9353ddf7d1-g1 (badimage rev 1, docker.io/library/does-not-exist-tb:0) behavior fail
+01:00:11.347137 fakenode: assigned tb-obj_261f43f255fbab1d-g1 (crash rev 1, docker.io/library/busybox:1.37) behavior exit:1
+01:00:12.376182 fakenode: assigned tb-obj_50745d68ba865382-g1 (listener rev 1, docker.io/library/busybox:1.37) behavior listen:9090
+01:00:16.272750 fakenode: assigned tb-obj_a41bbb9353ddf7d1-g2 (badimage rev 1, docker.io/library/does-not-exist-tb:0) behavior fail
+01:00:16.272772 fakenode: unassigned tb-obj_a41bbb9353ddf7d1-g1, failed
+01:00:16.273747 fakenode: server marks stale: [map[instance_id:obj_a41bbb9353ddf7d1 placement_generation:1 reason:old_generation]]
+01:00:17.269381 fakenode: assigned tb-obj_261f43f255fbab1d-g2 (crash rev 1, docker.io/library/busybox:1.37) behavior exit:1
+01:00:17.269395 fakenode: unassigned tb-obj_261f43f255fbab1d-g1, exited
+01:00:17.269833 fakenode: server marks stale: [map[instance_id:obj_261f43f255fbab1d placement_generation:1 reason:old_generation]]
+01:00:20.968416 fakenode: assigned tb-obj_085494f810ba922a-g1 (hog rev 1, docker.io/library/busybox:1.37) behavior oom:200
+01:00:22.533862 fakenode: assigned tb-obj_4681d60ec228e0dd-g1 (api rev 1, docker.io/library/busybox:1.37) behavior needenv:DB_HOST
+01:00:22.536324 fakenode: assigned tb-obj_0bce101ad11e2659-g1 (web rev 1, docker.io/library/busybox:1.37) behavior waitfor:api
+01:00:26.768920 fakenode: assigned tb-obj_a41bbb9353ddf7d1-g3 (badimage rev 1, docker.io/library/does-not-exist-tb:0) behavior fail
+01:00:26.768935 fakenode: unassigned tb-obj_a41bbb9353ddf7d1-g2, failed
+01:00:26.769646 fakenode: server marks stale: [map[instance_id:obj_a41bbb9353ddf7d1 placement_generation:2 reason:old_generation]]
+01:00:27.270697 fakenode: assigned tb-obj_085494f810ba922a-g2 (hog rev 1, docker.io/library/busybox:1.37) behavior oom:200
+01:00:27.270747 fakenode: unassigned tb-obj_085494f810ba922a-g1, exited
+01:00:27.271984 fakenode: server marks stale: [map[instance_id:obj_085494f810ba922a placement_generation:1 reason:old_generation]]
+01:00:28.270890 fakenode: assigned tb-obj_261f43f255fbab1d-g3 (crash rev 1, docker.io/library/busybox:1.37) behavior exit:1
+01:00:28.270902 fakenode: unassigned tb-obj_261f43f255fbab1d-g2, exited
+01:00:28.271499 fakenode: server marks stale: [map[instance_id:obj_261f43f255fbab1d placement_generation:2 reason:old_generation]]
+01:00:28.770962 fakenode: assigned tb-obj_4681d60ec228e0dd-g2 (api rev 1, docker.io/library/busybox:1.37) behavior needenv:DB_HOST
+01:00:28.770976 fakenode: unassigned tb-obj_4681d60ec228e0dd-g1, exited
+01:00:28.771585 fakenode: server marks stale: [map[instance_id:obj_4681d60ec228e0dd placement_generation:1 reason:old_generation]]
+01:00:31.445724 fakenode: assigned tb-obj_4681d60ec228e0dd-g3 (api rev 2, docker.io/library/busybox:1.37) behavior needenv:DB_HOST
+01:00:31.445738 fakenode: unassigned tb-obj_4681d60ec228e0dd-g2, exited
+01:00:31.446273 fakenode: server marks stale: [map[instance_id:obj_4681d60ec228e0dd placement_generation:2 reason:old_generation]]
+01:00:33.518592 fakenode: assigned tb-obj_50745d68ba865382-g2 (listener rev 2, docker.io/library/busybox:1.37) behavior listen:9090
+01:00:33.518605 fakenode: unassigned tb-obj_50745d68ba865382-g1, stopped
+01:00:33.519226 fakenode: server marks stale: [map[instance_id:obj_50745d68ba865382 placement_generation:1 reason:old_generation]]
+01:00:35.302339 fakenode: assigned tb-obj_085494f810ba922a-g3 (hog rev 2, docker.io/library/busybox:1.37) behavior oom:200
+01:00:35.302351 fakenode: unassigned tb-obj_085494f810ba922a-g2, exited
+01:00:35.302858 fakenode: server marks stale: [map[instance_id:obj_085494f810ba922a placement_generation:2 reason:old_generation]]

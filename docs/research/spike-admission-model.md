@@ -167,3 +167,174 @@ Reasoned, not modelled: the smallest rule that removes this is that quota is cha
     python3 trace.py out/applied_quota.trace.json   # a trace as numbered steps
 
 `run.sh` writes `cfg/<variant>.cfg` from its table and calls `tlc.sh`. Exit 0 is a pass, 12 an invariant violation. `Admission.tla` is the model, `MC.tla` the scripts.
+
+## Independent verification
+
+Done on 2026-12-08 by a verifier who did not write the model, on the same laptop and with the same TLC jar (one worker for short runs, two for the long probe runs on `combined`, which waited for a slot). The original model was not edited. Everything ran in a scratch copy under `experiments/.verify/admission-model/`. The scripts worth keeping, and their raw output, are in `experiments/admission-model/verify/` (`setup.sh` rebuilds the scratch copy; `results/` holds the outputs).
+
+### Rerun
+
+`./run.sh` in the copy, with only the jar path changed. Every row matches the note's table: same result, same distinct states, same depth.
+
+| Variant | Note | Rerun | Distinct (note / rerun) | Depth (note / rerun) | Match |
+|---|---|---|---|---|---|
+| `serial` | holds | holds | 377 / 377 | 15 / 15 | yes |
+| `pipe` | OneResult violated | OneResult violated | 115 / 115 | 8 / 8 | yes |
+| `pipe_narrow` | holds | holds | 495 / 495 | 16 / 16 | yes |
+| `pipe_rs` | holds | holds | 471 / 471 | 16 / 16 | yes |
+| `serial_big` | holds | holds | 981 / 981 | 17 / 17 | yes |
+| `pipe_rs_big` | holds | holds | 1,243 / 1,243 | 18 / 18 | yes |
+| `pipe_bug` | OneResult violated | OneResult violated | 63 / 63 | 6 / 6 | yes |
+| `applied_quota` | QuotaOK violated | QuotaOK violated | 61 / 61 | 7 / 7 | yes |
+| `applied_ref` | NoDangling violated | NoDangling violated | 57 / 57 | 7 / 7 | yes |
+| `applied_name` | NameUnique violated | NameUnique violated | 57 / 57 | 7 / 7 | yes |
+| `leader_committed` | QuotaOK violated | QuotaOK violated | 81 / 81 | 8 / 8 | yes |
+| `leader_stale` | QuotaOK violated | QuotaOK violated | 143 / 143 | 8 / 8 | yes |
+| `leader_wait` | holds | holds | 211 / 211 | 11 / 11 | yes |
+| `leader_rebuild2` | holds | holds | 197 / 197 | 11 / 11 | yes |
+| `dedupe` | AtMostOnce violated | AtMostOnce violated | 12 / 12 | 6 / 6 | yes |
+| `earlyreply` | OneResult violated | OneResult violated | 76 / 76 | 9 / 9 | yes |
+| `reject` | OneResult violated | OneResult violated | 96 / 96 | 9 / 9 | yes |
+| `reject_stored` | holds | holds | 126 / 126 | 10 / 10 | yes |
+| `expire_forget` | AtMostOnce violated | AtMostOnce violated | 13 / 13 | 7 / 7 | yes |
+| `expire_hwm` | holds | holds | 12 / 12 | 7 / 7 | yes |
+| `identity_name` | ApplyIsApproved violated | ApplyIsApproved violated | 83 / 83 | 6 / 6 | yes |
+| `identity_name_rsv` | ApplyIsApproved violated | ApplyIsApproved violated | 365 / 365 | 10 / 10 | yes |
+| `identity_id` | holds | holds | 461 / 461 | 12 / 12 | yes |
+| `retire_g6_name` | ApplyIsApproved violated | ApplyIsApproved violated | 54 / 54 | 6 / 6 | yes |
+| `retire_g6_id` | holds | holds | 72 / 72 | 8 / 8 | yes |
+| `retire_g7_allowref` | NoDangling violated | NoDangling violated | 109 / 109 | 6 / 6 | yes |
+| `retire_g7_allowname` | NameUnique violated | NameUnique violated | 127 / 127 | 6 / 6 | yes |
+| `retire_g7_refuse` | holds | holds | 261 / 261 | 11 / 11 | yes |
+| `policy_strict_u` | invariants hold; probe fails | NoUnrelatedInvalidation violated | 17 / 17 | 4 / 4 | yes |
+| `policy_strict_r` | holds | holds | 92 / 92 | 8 / 8 | yes |
+| `policy_results_u` | holds, probe holds | holds | 100 / 100 | 8 / 8 | yes |
+| `policy_results_r` | holds | holds | 92 / 92 | 8 / 8 | yes |
+| `policy_nocount_r` | ApplyIsApproved violated | ApplyIsApproved violated | 66 / 66 | 6 / 6 | yes |
+| `decisions_bypass` | QuotaOK violated | QuotaOK violated | 42 / 42 | 6 / 6 | yes |
+| `decisions_admitted` | holds | holds | 48 / 48 | 8 / 8 | yes |
+| `combined` | holds | holds | 467,329 / 467,329 | 24 / 24 | yes |
+| `combined_bug` | NoDangling violated | NoDangling violated | 1,139 / 1,139 | 7 / 7 | yes |
+| `decisions_admitted_probe` | probe fails | NoDecisionInvalidation violated | 15 / 15 | 4 / 4 | yes |
+
+The probe-only rows (`policy_strict_u` and `decisions_admitted_probe`) stop at the probe, so they do not check Q1 to Q5 over the whole state space. `policy_strict_u` without the probe holds (97 distinct states), so the note's "invariants hold" is right.
+
+### Reachability: is the model vacuous?
+
+`verify/Probe.tla` extends `MC` with two ghost variables: a set of event tags, and a count of inherited entries still pending since the last leader change. Each `P_*` probe below states that something never happens. TLC should violate it wherever the variant claims to exercise that thing. R means reached (violated, as wanted); a dot means unreachable in that variant. Each cell is a separate run of `probe.sh`.
+
+| Probe: never ... | serial | serial_big | pipe_narrow | pipe_rs | pipe_rs_big | leader_wait | leader_rebuild2 | reject_stored | expire_hwm | identity_id | retire_g6_id | retire_g7_refuse | policy_strict_r | policy_results_u | policy_results_r | decisions_admitted |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| two entries pending | . | . | R | R | R | R | R | R | . | R | R | R | R | R | R | R |
+| quota full | R | R | R | R | R | R | R | R | . | . | . | . | R | R | R | R |
+| a leader change | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R |
+| a leader change that keeps an entry | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R |
+| a leader change that drops an entry | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R |
+| an admission on top of inherited entries | . | . | R | R | R | . | R | R | . | R | R | R | R | R | R | R |
+| a retry while its entry is in flight | . | . | R | R | R | R | R | R | R | R | R | R | R | R | R | R |
+| a rejection | R | R | R | R | R | R | R | R | . | . | . | R | . | . | . | R |
+| a rejected ID later applied | . | . | **R** | . | . | . | . | . | . | . | . | . | . | . | . | . |
+| an approved apply refused by re-plan | . | . | . | . | . | . | . | . | . | R | R | . | R | . | R | . |
+| an approved apply committed | . | . | . | . | . | . | . | . | . | R | R | . | R | R | R | R |
+| a resolved reference applied | R | R | R | R | R | . | . | . | . | R | R | R | . | . | . | . |
+| a retiring object | R | R | R | R | R | . | . | R | . | R | R | R | . | . | . | . |
+| an "expired" reply | . | . | . | . | . | . | . | . | R | . | . | . | . | . | . | . |
+| an approved apply after a policy change | . | . | . | . | . | . | . | . | . | . | . | . | R | R | R | . |
+| a decision applied | . | . | . | . | . | . | . | . | . | . | . | . | . | . | . | R |
+| every other-actor write admitted | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R | R |
+| overlay ≠ applied + pending (consistency, must hold) | . | . | . | . | . | . | . | . | . | . | . | . | . | . | . | . |
+
+On `combined` (`verify/ProbeX.tla`, two workers), all twelve probes were reached: an approved apply committed; one committed after another actor's write had been accepted while the approval waited; one after a relevant policy change; one alongside a decision; one alongside a retiring object. Also a decision, an "expired" reply, an admission on top of inherited entries, a re-plan refusal, a rejection, and every other-actor write admitted. `combined` is not vacuous.
+
+What the probes found:
+
+- **The base script never produces a quota rejection.** In `ScriptBasic` both quota-taking creates are named `x`, and the name check runs before the quota check, so the second create is always refused for its name. Quota does fill, but `serial`, `serial_big`, `pipe_rs` and `pipe_rs_big` never exercise Q1's check: removing the quota check (mutation M1 below) leaves all four passing. Q1 is covered by the quota scripts (`leader_*`, `reject_stored`, `decisions_admitted`, `combined`) and, for the serial and pipelined rules, by two runs added here, `serial_quota` and `pipe_quota`, which both hold.
+- **With `MaxPending = 2`, a retry can be admitted only while its own entry is at the head of pending**, because admission needs fewer than two entries pending. So the G2 fix is checked only in its trivial form in the `pipe*` variants at that bound; `pipe_rs_big` and `combined` (three pending) check it properly (M7).
+- **"An approved plan waits while an unrelated write lands" is reached only in `combined`.** `pipe_rs` has no approved item, although the Approvals table cites it.
+- `OverlayOK` (the leader's overlay equals applied state plus pending, outside the `wait` variant) holds in every variant, which supports the model's central construction.
+
+### Mutation
+
+`verify/mutate.sh` plants one bug at a time in a fresh copy of `Admission.tla`, then checks the named variants with the standard invariants.
+
+| Bug planted | Caught by (variant: invariant) | Survives in | Verdict |
+|---|---|---|---|
+| M1 drop the quota check | `leader_rebuild2`, `reject_stored`, `decisions_admitted`, `combined`: QuotaOK | `serial`, `serial_big`, `pipe_rs`, `pipe_rs_big` | Q1 is vacuous in the base script (above) |
+| M2 the delete's referrer check reads applied state, not the overlay | `pipe_rs`, `pipe_rs_big`, `retire_g6_id`, `retire_g7_refuse`, `combined`: NoDangling | `serial` | fine: in serial the overlay is applied state |
+| M3 forget to store an applied result | `serial`, `pipe_rs`, `reject_stored`, `combined`: OneResult; `expire_hwm`: AtMostOnce | none | fine |
+| M4 a new reference may resolve to a retiring object | `pipe_rs`, `identity_id`, `retire_g6_id`, `retire_g7_refuse`, `combined`: NoDangling | none | fine |
+| M5 skip the approval re-check at apply | `identity_id`, `retire_g6_id`, `policy_results_r`, `combined`: ApplyIsApproved | `decisions_admitted` | fine: nothing changes the diff there |
+| M6 a decision skips admission | `decisions_admitted`, `combined`: QuotaOK | none | fine |
+| M7 the ID-in-flight check looks only at the head of pending | `pipe_rs_big`, `combined`: OneResult | `serial`, `pipe_rs` | fine at three pending; vacuous at two (above) |
+| M8 approval sufficiency checked against applied policy, not the overlay | `policy_results_r`, `combined`: ApplyIsApproved | `policy_results_u` | fine |
+| M9 the committed row refers to a different identity than the diff names | none | `pipe_rs`, `identity_id`, `retire_g6_id`, `combined` (578,494 states) | **ApplyIsApproved is too weak** |
+| M10 the high-water mark is not recorded on expiry | `expire_hwm`: AtMostOnce | none | fine |
+| M11 a stored rejection is also replied to at once | `pipe_rs`, `reject_stored`: OneResult | none | fine |
+| M12 admission counts a retiring object's quota as free | `reject_stored`: QuotaOK | `pipe_rs` | fine (no retiring object holds quota there) |
+| M13 the shared `Holds` helper ignores retiring objects | none | `pipe_rs`, `reject_stored`, `retire_g7_refuse` | invariants share definitions with admission |
+| M14 the rebuilt overlay drops the last inherited entry | `pipe_rs`, `pipe_rs_big`, `combined`: NoDangling; `leader_rebuild2`: QuotaOK | none | fine |
+
+Too weak:
+
+- **ApplyIsApproved (Q4)** compares the diff label the entry carries with the approval. It never compares the rows that commit. With the identity diff it is the admission check itself (`DiffSame` is `e.idd = a.idd`), so it catches a skipped or wrong re-check, but not a diff that misdescribes what is written (M9 survives everything, including `combined`). Q4 as stated, "what is applied ... is exactly the approved diff", is not what the model checks. A stronger form would derive the diff from the committed rows.
+- **QuotaOK, NoDangling and NameUnique** are written with the same helpers (`Holds`, `Used`, the phase rules) that admission uses. A wrong helper changes the check and the invariant together (M13). This is acceptable for a design model, but the invariants check that admission is applied consistently, not that the helpers are right.
+
+### Extra runs
+
+| Run | Setting | Result |
+|---|---|---|
+| `serial_aswritten` | first build, rules as written: rejections not stored, ID checked against committed results only | holds (287 states), but the base script never frees anything a rejection depended on |
+| `serial_aswritten_reject` | same, the `reject` script (quota freed after a rejection) | **OneResult violated**: G3 applies to the first build |
+| `serial_aswritten_dedupe` | same, the `dedupe` script | holds (8 states): G2 does not arise when admission waits for pending to drain |
+| `serial_quota`, `pipe_quota` | the note's fixes, two plans racing for the last unit | hold (68 and 78 states) |
+| `serial_leader_committed` | serial, `NEWLEADER = "committed"` | QuotaOK violated, but only because that switch freezes the new leader's overlay at election and never adds inherited entries when they commit: a model artefact, not G1. The note's pipelined `leader_committed` trace is the real race (y admitted while x is still pending) |
+| `retire_g6_name_rsv` | name diff that records whether each reference resolved, target retired before apply | holds (72 states) |
+| `g7_allowname_liveunique` | a retiring object's name may be reused; uniqueness required among live objects only | holds (338 states) |
+| `decisions_charged` | quota-charging fix: a decision takes no new quota (it allocates within its declared object's charge) | holds; the approved plan is never refused (probe unreached, 113 states) |
+| `decisions_declared_rival` | an approved plan races a machine-rate *declared* create for the last unit | invariants hold; the approved plan is refused (probe reached) |
+
+### Faithfulness to ADR 0027 and ADR 0008
+
+The model is a fair reading of the core rule: admission against applied state plus accepted proposals, results stored in the commit, and re-planning at apply. Things it assumes or omits that the note does not list:
+
+- ADR 0027's precondition list includes types, offers and roles; only references, uniqueness, quota and an approver count are modelled.
+- "A plan records the revision it read, and apply re-plans from it" (0027, Consequences) is not modelled; the approval holds the diff, not a revision.
+- Request IDs are per-client sequence numbers, and each client has one request outstanding. ADR 0027 says only "an ID scoped to its actor". The G4 fix depends on this (below).
+- Decisions have no target and never retire, so ADR 0008's "belongs to ... retired with its target" is absent, and a decision holds its quota for ever.
+- 0008's rename, tombstones and offer withdrawal are absent.
+
+Each gap in turn:
+
+| Gap | Real consequence of the ADR as written? | Fix sufficient in the model? |
+|---|---|---|
+| G1 | Partly. Both failing readings (`committed`, `stale`) contradict 0027's "every earlier accepted proposal ... not only applied ones". The gap is the missing mechanism: how a new leader knows the accepted set. It does not affect the first build, which admits only when nothing is pending, inherited entries included | Yes: `leader_rebuild2`, `leader_wait`, and admissions on top of inherited entries are reached; M14 is caught |
+| G2 | Yes, for pipelining only. The first build is immune (`serial_aswritten_dedupe`) | Yes (M7 caught at three pending) |
+| G3 | Yes, including in the first build (`serial_aswritten_reject`) | The stored-rejection fix, yes. The narrowed promise holds only for the weaker invariant, and its wording in the note is wrong (below) |
+| G4 | Yes: the ADR is silent on ID lifetime | Yes in the model, under its assumption of ordered IDs with one request in flight per actor |
+| G5 | Mostly a clarification. 0008's Consequences already say "every ... reference carries the identity" and the plan resolves names to identities, so a name diff is already unfaithful to 0008. Against 0027 alone it is a fair finding | Yes (`identity_id`) |
+| G6 | **No, a strawman.** 0008 says an unresolved reference is one "the plan flags", so a diff that hides whether a reference resolved contradicts 0008. A name diff that records resolution holds (`retire_g6_name_rsv`). G6 is not a separate gap | n/a |
+| G7 | References: yes; M4 is caught everywhere. Names: **a design choice, not a forced finding.** The failure comes from NameUnique counting retiring objects, which encodes the answer. Allowing reuse with uniqueness among live objects holds (`g7_allowname_liveunique`), and identities keep the two objects apart | References yes; names either way |
+| G8 | Weakly. `nocount` is not a fair reading of 0027, which lists policy among the preconditions. The real finding is that design.md's "if anything that was approved has changed" differs from 0027 | Yes |
+| G9 | Weakly. `bypass` contradicts 0027's "every precondition" once decisions are proposals, which the log makes them. Worth stating | Yes (M6 caught) |
+
+### Reasoned claims
+
+- **Refusal arithmetic.** Correct: 1 − e^(−0.25) = 22.1% and 1 − e^(−2.5) = 91.8%. It assumes changes arrive as a Poisson process at a working-day rate, and that the window runs from plan to apply, which matches the model (the approval is recorded when the plan is made).
+- **The quota-charging fix (Q4).** Modelled in `decisions_charged`: once decisions take no new quota, a decision can no longer defeat the approved plan. But that is true by construction, as the note says. `decisions_declared_rival` shows the limit: a machine-rate writer of *declared* objects (an autoscaler or a Git sync that raises a declared count) still refuses the approved plan in the same way. The fix removes starvation by decisions only, and only if growth beyond the declared count never happens through decisions. It also keeps rollout surge headroom reserved whenever it is charged at admission. The note's "machine-rate decisions cannot starve an approved plan" is correct as far as it goes; it should not be read as "approved plans cannot be starved".
+
+### Claims that are overstated, unfaithful or wrong
+
+1. **"`serial` (first build) holds Q1–Q5" is overstated.** It runs with the note's fixes (rejections stored, IDs checked against the overlay, overlay rebuilt). Under the first build as written, Q5 fails (`serial_aswritten_reject`), and Q1 is never exercised by its script (M1 survives). The note should also say that G1 and G2 arise only once admission is pipelined, while G3 and G4 apply to the first build.
+2. **The Approvals table cites `pipe_rs` for "Unrelated write elsewhere: stands".** `pipe_rs` has no approved item; only `combined` covers this scenario.
+3. **The G3 fix's wording is wrong.** "A rejection is not stored: it means not applied" fails in `pipe_narrow`. There, an ID answered "rejected" later applies, with no new action by the client: c2's delete of t is rejected, a leader change drops the entry that blocked it, and a delayed copy of the same request deletes t (`P_rejThenApplied`). The narrowed promise is consistent, but a rejection is not final.
+4. **The G4 fix silently needs ordered IDs.** A high-water mark per actor assumes IDs are ordered per actor, and that an actor's lower IDs are finished before a higher one expires; the model's clients are sequential. With random IDs there is no high-water mark, and with several requests in flight an unapplied lower ID would be answered "expired". Either the ADR requires ordered IDs, or "expired" must be documented as "unknown".
+5. **"A retry of an ID in flight waits for its commit"** should be "waits until that entry commits or a leader change drops it". A dropped entry never commits, and the model re-evaluates the retry after the drop.
+6. **G6 and the name half of G7 are not consequences of the ADRs** (see the gap table). The proposed 0008 sentence "it keeps its name until the retirement completes" is one valid choice, not a fix the model forces. It also costs something the note does not mention: a recreate under the same name waits for the whole retirement, which can be long when a node is away. That sits uneasily with 0008's own scenario "delete and recreate under one name with a late report from the old instance's node".
+7. **"Each passing variant has a failing twin, which serves as its planted-bug check"** overstates. The twins flip design switches the author anticipated; independent bugs M9 and M13 survive every variant.
+
+Corrected ADR sentences, where they differ from "What this means for the ADRs":
+
+- ADR 0027, request IDs: in place of "a retry of an ID in flight waits for its commit", use "a retry of an ID in flight waits until that entry commits or is dropped by a leader change". In place of "A rejection is not stored: it means not applied, and a retry with the same ID is a new attempt", use "A rejection is not stored and is not final: it means that attempt did not apply, and a retry or a delayed copy of the same request may still apply. Only an applied result is returned on a retry." In place of the high-water-mark sentence, use "Request IDs are ordered per actor. Results are kept for a window; after it the server keeps the highest expired ID per actor and answers a retry at or below it as expired, which does not say whether it applied, and never applies it again."
+- ADR 0027, the quota open item: add "Machine-rate writers of declared objects can still refuse an approved plan; charging at admission only stops decisions from doing so."
+- ADR 0008: keep "a new reference to it stays unresolved". Record name reuse during a retirement as an open choice rather than adding "it keeps its name until the retirement completes", or add that sentence together with its cost: a recreate under the same name waits for the retirement.
+- The note's proposed ADR 0027 re-plan sentence and its G1, G2 (apart from the wording above), G5, G8 and G9 sentences are confirmed as stated.

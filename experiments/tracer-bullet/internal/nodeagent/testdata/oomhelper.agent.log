@@ -1,0 +1,13 @@
+--- start 2026-12-08T05:59:35.665240320Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 00:59:35 timing node_net_setup_ms=7 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 05:59:35.683415 agent start node=nextgen-node session=ab57ea09-b3fa-4d59-891a-383b8dcdf7bd server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 05:59:35.694273 registered node_id=node_nextgen-node session=ab57ea09-b3fa-4d59-891a-383b8dcdf7bd after 15ms
+2026/12/08 05:59:35.695486 assignments version=1 instances=1
+2026/12/08 05:59:35.695765 assign tb-obj_oomhelper000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 05:59:35.698135 timing first_report_with_instance seq=2 since_agent_start_ms=18
+2026/12/08 05:59:36.099158 timing tb-obj_oomhelper000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=60 unpack_ms=341 addr6=fd54:9f6f:1b55:1:f8d4:26b3:e5f2:acb9 addr4=10.88.0.250 mem_limit=67108864
+2026/12/08 05:59:36.142101 timing tb-obj_oomhelper000001-g1 launch_to_first_output_ms=43
+2026/12/08 05:59:37.299693 ready tb-obj_oomhelper000001-g1 false -> true ()
+2026/12/08 05:59:37.299723 timing tb-obj_oomhelper000001-g1 launch_to_ready_ms=1201 probes=0
+2026/12/08 05:59:37.704002 oom tb-obj_oomhelper000001-g1: memory.events oom_kill=1 limit=67108864 peak=67108864
+2026/12/08 05:59:47.832425 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=ab57ea09-b3fa-4d59-891a-383b8dcdf7bd&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

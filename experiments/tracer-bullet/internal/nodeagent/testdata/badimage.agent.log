@@ -1,8 +1,9 @@
---- start 2026-12-08T05:07:01.380384912Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
-2026/12/08 05:07:01.389981 agent start node=nextgen-node session=1cccf8a2-0205-4b62-9644-79a857cb36ed server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
-2026/12/08 05:07:01.399738 registered node_id=node_nextgen-node session=1cccf8a2-0205-4b62-9644-79a857cb36ed after 13ms
-2026/12/08 05:07:01.400404 assignments version=1 instances=1
-2026/12/08 05:07:01.400574 assign tb-obj_badimg000000001-g1 image=docker.io/library/does-not-exist-tb:0
-2026/12/08 05:07:01.402222 timing first_report_with_instance seq=2 since_agent_start_ms=15
-2026/12/08 05:07:02.349487 pull docker.io/library/does-not-exist-tb:0 failed after 949ms: skopeo copy: exit status 1: time="2026-12-08T00:07:02-05:00" level=fatal msg="initializing source docker://does-not-exist-tb:0: reading manifest 0 in docker.io/library/does-not-exist-tb: requested access to the resource is denied"
-2026/12/08 05:07:21.577807 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=1cccf8a2-0205-4b62-9644-79a857cb36ed&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+--- start 2026-12-08T06:01:16.133843461Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 01:01:16 timing node_net_setup_ms=13 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 06:01:16.159420 agent start node=nextgen-node session=0b39ad6a-43b8-4443-8ff3-85efe7b6298a server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 06:01:16.172009 registered node_id=node_nextgen-node session=0b39ad6a-43b8-4443-8ff3-85efe7b6298a after 16ms
+2026/12/08 06:01:16.173088 assignments version=1 instances=1
+2026/12/08 06:01:16.173374 assign tb-obj_badimg000000001-g1 image=docker.io/library/does-not-exist-tb:0
+2026/12/08 06:01:16.174781 timing first_report_with_instance seq=2 since_agent_start_ms=19
+2026/12/08 06:01:16.805033 pull docker.io/library/does-not-exist-tb:0 failed after 631ms: skopeo copy: exit status 1: time="2026-12-08T01:01:16-05:00" level=fatal msg="initializing source docker://does-not-exist-tb:0: reading manifest 0 in docker.io/library/does-not-exist-tb: requested access to the resource is denied"
+2026/12/08 06:01:36.316596 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=0b39ad6a-43b8-4443-8ff3-85efe7b6298a&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

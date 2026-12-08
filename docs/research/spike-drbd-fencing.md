@@ -96,6 +96,7 @@ The plan's proposed mapping, with what the runs showed.
 | W-a-6 | W | as W-a-1, plus a read on P while frozen | 79 / 4 (before the rules landed) | 727 | 0 | no | no | 0 | yes | yes |
 | W-e-1 | W | only P↔R cut (both still reach W), C cut from P; C proposes R while P lives | 78 / 743 | 0 (refused: `(-2) Need access to UpToDate data`) | 0 | no | no | 0 | yes | yes |
 | W-f-1 | W | every pair cut; C proposes R | 77 / 5 before freezing (before the rules landed), then none until heal; 149 after heal | 0 (refused: No quorum) | 0 | no | no | 0 | yes | yes |
+| N-a-2..4 | N | as N-a-1, plus a read on P while frozen | 83–86 / 3–4 each (before the rules landed) | 891–919 | 0 | no | no | 0 | yes, after C's demote | yes, 3 of 3 |
 | W-c-1 | W | R alone; 20 s later P alone and R+W rejoin; `primary` on R | 89 / 1019 (all degraded) | 0 (promotion refused) | 0 | no | no | 0 | yes | yes |
 | W-c2-1 | W | as W-c, and R restarts its resource (`down`, `up`) before the attempt | 84 / 1082 | 0 (refused) | 0 | no | no | 0 | yes | yes |
 | W-c3-1 | W | as W-c, and both R and W restart their resource | 83 / 1056 | 0 (refused) | 0 | no | no | 0 | yes | yes |
@@ -118,13 +119,63 @@ The plan's proposed mapping, with what the runs showed.
 - **P kept writing with no peer at all.** After losing W, P did not lose quorum and did not freeze: it acknowledged writes alone until the heal, 25 to 30 s (451, 520 and 521 writes in the three runs). This is DRBD's documented rule: a node that loses a peer while it still has quorum treats that peer as outdated, and "if all missing nodes are marked as outdated, a partition always has quorum, no matter how small it is" (`drbd.conf-9.0(5)`, `quorum`). In epoch terms, losing R while P and W were together was the advance to "epoch+1, copies {P}", and from then on P is the only current copy and needs no one's vote to keep writing. That matches ADR 0019's "degraded on one copy is an advance" exactly, but it is an advance no one proposed: DRBD made it on its own, with W's vote, and C learns about it only afterwards.
 - **Heal was clean.** R was marked `Outdated`, then resynced from P (about 0.5 s for this volume); no acknowledged write was lost.
 
+So in the W config, a copy that missed writes cannot be promoted by DRBD alone, even after restarts. The cost is liveness: if P is then lost for good, R+W stay frozen until P returns or someone forces it (see W-b2 below).
+
 **N-d (no witness; R lost while C is unreachable).** C was cut from P 2 s before P was cut from R. P detected the loss of R 4.2 s after the cut and froze at once (`susp-io( no -> fencing )`), then called the handler. The handler's HTTP call timed out after 3 s and it exited 1; DRBD logged `fence-peer helper broken, returned 1` and kept I/O frozen. P's status line: `role:Primary suspended:fencing ... blocked:upper`. No write was acknowledged for 31.6 s. When P↔R was healed (C still unreachable), P reconnected, R was still `UpToDate`, and I/O resumed (`susp-io( fencing -> no ) [after-fencing]`) within 1.6 s; no resync was needed because nothing had been written. This is ADR 0019's "stops writing until the control plane returns", except that it also resumes when the replica returns, which is safe.
 
 **N-c (no witness; P runs degraded with C's grant, then P is lost; promote R?).** C allowed degraded running. P froze 4.1 s after the cut, its handler asked C, C recorded "epoch 2, copies {P}" and answered 7, and P resumed 15 ms later and acknowledged 927 writes alone. Then C was cut from P (P "lost"). `ctl.py replace rn 2` refused: `node 2 is not a current copy` (exit 3). Then, bypassing C, `drbdadm primary rn` directly on R: **DRBD called the `fence-peer` handler on R before promoting** (handler log: `DRBD_CSTATE=Connecting`, node 1 as peer), C answered 1, and DRBD refused: `(-7) Refusing to be Primary while peer is not outdated`. So with `fencing resource-and-stonith`, the no-witness vote gates promotion too, not just a disconnected primary. Without C, R would have been promotable: its own disk said `UpToDate` the whole time, though it lacked 927 acknowledged writes. Heal: R resynced from P; nothing lost.
 
 **N-a (no witness; P cut from R and C; C replaces P with R).** P froze 4.2 s after the cut and its handler could not reach C (exit 1, I/O stays frozen). C set R as the pending holder and ran `drbdadm primary rn` on R; DRBD called R's handler, C granted (epoch 2) and answered 7, and R was primary 25 ms after C's decision (most of it the HTTP round trip) with its first write acknowledged 6 ms later. R wrote 913 blocks. On heal, DRBD alone did the safe thing but did not finish: P's kernel logged `I shall become SyncTarget, but I am primary!`, marked its own disk `Outdated`, failed the write that had been frozen for 42 s with `Input/output error`, and failed every later write the same way. R refused the connection over and over (`Multiple primaries not allowed by config`), so the two stayed apart: no split brain was declared, because P had written nothing new and DRBD's generation UUIDs showed R strictly ahead. After 20 s C ran `drbdadm secondary rn` on P (its `demote-stale`); P connected at once and resynced from R in 0.3 s; verify then found 0 lost, 0 out-of-sync and identical copies. So in N the control logic must demote the old primary after heal; `--discard-my-data` was not needed because the generations did not diverge.
 
-So in the W config, a copy that missed writes cannot be promoted by DRBD alone, even after restarts. The cost is liveness: if P is then lost for good, R+W stay frozen until P returns or someone forces it (see W-b2 below).
+**N-a repeats and reads (N-a-2..4).** Three more runs gave the same sequence: P froze, C's grant promoted R, DRBD on its own failed P's writes with EIO and kept the two apart until C demoted P, then a clean resync (0 lost, 0 out-of-sync, identical copies each time). A read opened on P during its freeze (`dd iflag=direct`) blocked and was still blocked 25 s later. Unlike the W config, where the open failed at once, the no-witness freeze holds readers too. (A fourth repeat, `runs/N-a-2-invalid-P-not-primary`, is void: a harness bug left P secondary at the start.)
+
+### 3.3 Negatives: what happens without the guard
+
+These runs remove one protection on purpose, to show where the safety lives.
+
+| Run | What was removed | Observed | Two writers | Acknowledged writes lost |
+|---|---|---|---|---|
+| W-b2-1 | As W-b, then `drbdadm primary --force rw` on R (the "accept data loss" path) | `--force` **overrides quorum**: R became primary at once, without quorum, and wrote 539 blocks while P wrote 682 with W. On heal both stayed `StandAlone` (split brain). Recovery per the DRBD guide (§7.5: R `secondary`, `connect --discard-my-data`) resynced R from P | **yes** | 539 (all of R's), by the recovery choice |
+| N-c2-1 | As N-c, with `fencing dont-care` (no handler, so no vote from C) | P did not freeze when R dropped; `drbdadm primary rn` on the stale R **succeeded** (R's disk said `UpToDate`). Both wrote; on heal the kernel logged `uuid_compare()=split-brain-auto-recover` and `initial-split-brain`, both `StandAlone`. Recovery discarded R | **yes** | 451 (all of R's), by the recovery choice |
+| W-a-ioerr-1 | As W-a, with `on-no-quorum io-error` instead of `suspend-io` | P failed writes with `Input/output error` 4 s after the cut instead of freezing, so no write hung. But `on-suspended-primary-outdated` applies only to a suspended primary: on heal P stayed `Primary` (`quorum:no`) and DRBD refused to connect it (`I shall become SyncTarget, but I am primary!`, `Multiple primaries not allowed` 122 times) until C demoted it; then a clean resync | no | 0 |
+
+So: `primary --force` is the data-loss override, and it bypasses quorum entirely; the control logic must treat it as "accept data loss", record the actor, and fence the other side first. Without `fencing resource-and-stonith`, a two-node DRBD resource promotes a stale copy on request; the protection in N is entirely the handler plus C. And `io-error` gives faster errors to the application but loses the automatic demote on heal.
+
+### 3.4 Timing
+
+From C's decision to the replacement's first acknowledged write, measured with timestamps inside R's VM (`timing.py`), and from the cut to P's freeze, measured on P (last cut rule applied to the kernel's `susp-io` line). These are VMs on one laptop with tightened DRBD timeouts (§2): indicative only.
+
+| Measure | Config | n | min | median | max |
+|---|---|---|---|---|---|
+| decide -> primary (ms) | W | 6 | 5.6 | 10.4 | 22.3 |
+| primary -> first write acked (ms) | W | 6 | 5.3 | 8.0 | 28.5 |
+| decide -> first write acked (ms) | W | 6 | 12.6 | 18.2 | 50.8 |
+| cut -> P frozen (s) | W | 6 | 2.2 | 4.9 | 5.0 |
+| decide -> primary (ms) | N | 5 | 23.0 | 25.4 | 40.6 |
+| primary -> first write acked (ms) | N | 5 | 6.2 | 7.2 | 29.2 |
+| decide -> first write acked (ms) | N | 5 | 29.6 | 31.6 | 69.7 |
+| cut -> P frozen (s) | N | 5 | 4.0 | 4.0 | 4.0 |
+
+The decision itself is fast: 13 to 51 ms in W, 30 to 70 ms in N (where R's `fence-peer` handler makes an HTTP round trip to C). What dominates a real replacement is everything before the decision: detecting the loss (about 4 to 5 s here with `ping-int 3`, `timeout 2`; longer with DRBD's defaults of `ping-int 10`, `timeout 6`, not measured) plus ADR 0019's lease. The cut-to-freeze time is also the window in which the old primary can still acknowledge a write only if the replica acknowledges it too: no run showed an acknowledged write that R lacked.
+
+### 3.5 Coverage of the fencing model's partition table
+
+The fencing-model track's table (`spike-fencing-model.md` §7) assumes the control plane is the only proposer. DRBD's W config does not work that way: P and W advance to "degraded on P" on their own. Where that changes the outcome it is marked.
+
+| Model row | Partition | Run(s) | Observed with witness (W) | Observed without witness (N) | Model's safe outcome matched? |
+|---|---|---|---|---|---|
+| 1 | All connected | smoke-1 | writes replicate | (as W) | yes |
+| 2, 12 | P alone, or P dead | W-a-1..6, N-a-1..5 | C promotes R; P frozen, demoted on heal (W automatically, N by C) | same, C's grant through `fence-peer` | yes |
+| 3 | R alone | W-c (first 20 s), N-c (first 20 s) | P keeps writing with W, **without C** | P writes after C grants (`fence-peer` → 7) | yes; W reaches it without a proposal |
+| 4 | CP alone or down | N-d (first 2 s); W runs never involve C unless proposing | nothing changes | nothing changes | yes |
+| 5, 8 | W alone; P+R \| CP+W | W-h | DUAL_ROW58 | not applicable | see run |
+| 6 | P+W \| R+CP | W-b-1..3; N-a (P \| R+C) | **P keeps writing with W** (model: stops); R refused | R promoted by C; P frozen | safe in both; W is more available than the model, because DRBD lets P+W advance without C |
+| 7 | P+CP \| R+W | W-g | DUAL_ROW7 | not run | see run |
+| 9 | Only the P–R link | W-e; N-c (first 20 s) | P keeps writing with W; R outdated; C's proposal refused | P writes after C's grant | yes |
+| 10 | All apart | W-f | all frozen; R refused | not run | yes |
+| 11 | CP down and R dead | W-c (first 20 s, C plays no part) | **P keeps writing with W** (model: stops) | N-d: P frozen until C or R returns | W: writable, not unsafe in any run; N: yes |
+
+Rows 6 and 11 are where DRBD differs from the model as ADR 0019 is written: with a witness, DRBD lets the primary and the witness advance to "degraded on P" without the control plane. The model's note says that is the `witany` variant (a voter other than the control plane may propose running degraded). If the model finds `witany` safe, DRBD's behavior is the safe variant; if not, ADR 0019 needs `quorum-minimum-redundancy 2` (or similar) in W, so that losing R freezes P until C acts, and that was not run here.
 
 ## 4. What could not be verified
 

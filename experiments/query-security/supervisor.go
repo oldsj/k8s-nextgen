@@ -33,7 +33,7 @@ type supConfig struct {
 
 func supervisorConfigFromEnv() supConfig {
 	c := supConfig{perTenant: 4, global: 16, queueMax: 2 * time.Second, margin: 30 * time.Millisecond,
-		cgRoot: "/sys/fs/cgroup/qs", cgMethod: "files", workerMem: 128 << 20, tenantCPU: 2, workerHeap: 64}
+		cgRoot: "/sys/fs/cgroup/qs", cgMethod: "files", workerMem: 128 << 20, tenantCPU: 2, workerHeap: 48}
 	fmt.Sscan(envOr("QS_PER_TENANT", "4"), &c.perTenant)
 	fmt.Sscan(envOr("QS_GLOBAL", "16"), &c.global)
 	if m := os.Getenv("QS_MARGIN_MS"); m != "" {
@@ -48,6 +48,9 @@ func supervisorConfigFromEnv() supConfig {
 	if m := os.Getenv("QS_WORKER_MEM_MB"); m != "" {
 		fmt.Sscan(m, &c.workerMem)
 		c.workerMem <<= 20
+	}
+	if h := os.Getenv("QS_WORKER_HEAP_MB"); h != "" {
+		fmt.Sscan(h, &c.workerHeap)
 	}
 	if !cgroupsSupported() {
 		c.cgRoot = ""

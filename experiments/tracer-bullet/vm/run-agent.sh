@@ -30,7 +30,10 @@ stop)
   in_vm "$kill_agent
     for id in \$(\$R list -quiet | grep '^tb-'); do \$R kill \$id SIGKILL 2>/dev/null; \$R delete --force \$id; echo deleted \$id; done
     pkill -f '^runsc.* run --bundle /var/lib/tb/bundles/tb-' 2>/dev/null || true
-    rm -rf /var/lib/tb/bundles/tb-* /var/lib/tb/state/tb-*; echo agent stopped, tb containers removed"
+    rm -rf /var/lib/tb/bundles/tb-* /var/lib/tb/state/tb-*
+    for n in \$(ip netns list | awk '/^tb-/{print \$1}'); do ip netns del \$n; done
+    for c in /sys/fs/cgroup/tb/tb-*; do [ -d \$c ] && rmdir \$c; done
+    echo agent stopped, tb containers, namespaces and cgroups removed"
   ;;
 status)
   in_vm "cat /var/lib/tb/agent.pid 2>/dev/null && ps -o pid,etime,cmd -p \$(cat /var/lib/tb/agent.pid) || echo no agent; \$R list"

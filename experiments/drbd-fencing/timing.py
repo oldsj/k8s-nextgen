@@ -5,7 +5,7 @@ import glob, os, re, statistics as S
 D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
 rows = {}
 for sc in ("W-a", "N-a"):
-    for r in sorted(glob.glob(f"{D}/{sc}-[0-9]*")):
+    for r in sorted([r for r in glob.glob(f"{D}/{sc}-[0-9]*") if "invalid" not in r]):
         try:
             t = open(f"{r}/replace-2.txt").read()
             dec = float(re.search(r"DECIDE (\S+)", t).group(1)); pri = float(re.search(r"PRIMARY_RC 0 (\S+)", t).group(1))

@@ -3,6 +3,7 @@
 package controllers
 
 import (
+	"fmt"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -45,19 +46,70 @@ type Observation struct {
 	FirstRunning time.Time `json:"first_running_at,omitempty"` // server clock
 	PrevState    string   `json:"prev_state,omitempty"`
 	Stale        string   `json:"stale,omitempty"` // reason when it does not count
+	// Round 3 (PROTOCOL.md section 4.3).
+	Address   string     `json:"address,omitempty"`
+	Address6  string     `json:"address6,omitempty"`
+	Ready     *bool      `json:"ready,omitempty"`
+	Readiness *Readiness `json:"readiness,omitempty"`
+	Processes []string   `json:"processes,omitempty"`
+	Memory    *MemoryObs `json:"memory,omitempty"`
+	OOM       *OOMObs    `json:"oom,omitempty"`
+	// Server clock: when this execution was first heard in a terminal state.
+	TerminalAt time.Time `json:"terminal_at,omitempty"`
+	OOMSeenAt  time.Time `json:"oom_seen_at,omitempty"` // when the oom count last rose
 }
+
+type PortProbe struct {
+	Port      int    `json:"port"`
+	Accepting bool   `json:"accepting"`
+	Error     string `json:"error,omitempty"`
+	IPv4      *bool  `json:"ipv4_accepting,omitempty"`
+}
+
+type Readiness struct {
+	Ready       bool        `json:"ready"`
+	Reason      string      `json:"reason,omitempty"`
+	Since       string      `json:"since,omitempty"`
+	LastProbeAt string      `json:"last_probe_at,omitempty"`
+	Probes      int         `json:"probes,omitempty"`
+	Ports       []PortProbe `json:"ports,omitempty"`
+	Listening   []int       `json:"listening,omitempty"`
+}
+
+type MemoryObs struct {
+	LimitBytes   int64 `json:"limit_bytes"`
+	PeakBytes    int64 `json:"peak_bytes"`
+	CurrentBytes int64 `json:"current_bytes"`
+}
+
+type OOMObs struct {
+	Killed  bool   `json:"killed"`
+	Count   int    `json:"count"`
+	Process string `json:"process,omitempty"`
+	PID     int    `json:"pid,omitempty"`
+	At      string `json:"at,omitempty"`
+}
+
+func terminal(state string) bool { return state == "exited" || state == "failed" || state == "stopped" }
 
 type State struct {
 	S       *store.Store
 	mu      sync.Mutex
 	nodes   map[string]*Node // by name
+	// Round 3 (verifier break 11): sessions that were replaced, per node name. An
+	// old session may not make itself current again. In memory only, like sessions.
+	replaced map[string]map[string]bool
+	// Restart policy (round 3).
+	BackoffBase time.Duration
+	NoRestart   bool
 	obs     map[string]*Observation
 	Kick    chan struct{}
 	changed chan struct{} // closed on observation change
 }
 
 func NewState(s *store.Store) *State {
-	return &State{S: s, nodes: map[string]*Node{}, obs: map[string]*Observation{},
+	return &State{S: s, nodes: map[string]*Node{}, obs: map[string]*Observation{}, replaced: map[string]map[string]bool{},
+		BackoffBase: 5 * time.Second,
 		Kick: make(chan struct{}, 1), changed: make(chan struct{})}
 }
 
@@ -73,17 +125,38 @@ func NodeID(name string) string {
 	return "node_" + hex.EncodeToString(h[:6])
 }
 
-// Register makes session the node's current session.
+// Register makes session the node's current session. It returns nil if the
+// session was already replaced by a newer one (round 3, verifier break 11).
 func (st *State) Register(name, session string, runtime any) *Node {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if st.replaced[name][session] {
+		return nil
+	}
 	n, ok := st.nodes[name]
 	if !ok || n.Session != session {
+		if ok {
+			if st.replaced[name] == nil {
+				st.replaced[name] = map[string]bool{}
+			}
+			st.replaced[name][n.Session] = true
+		}
 		n = &Node{ID: NodeID(name), Name: name, Session: session, RegisteredAt: time.Now().UTC(), Runtime: runtime}
 		st.nodes[name] = n
+	} else if runtime != nil {
+		n.Runtime = runtime
 	}
 	st.kick()
-	return n
+	c := *n
+	return &c
+}
+
+// NodeCIDR is the instance subnet the node announced at register, or "".
+func (n *Node) NodeCIDR() string {
+	m, _ := n.Runtime.(map[string]any)
+	net, _ := m["network"].(map[string]any)
+	c, _ := net["cidr"].(string)
+	return c
 }
 
 // NodeByID returns a copy of the node, or nil.
@@ -160,6 +233,9 @@ func (st *State) Report(nodeID, session string, seq int64, obs []Observation) (s
 				o.Stale = "retired"
 			} else if f.PlacementGeneration != o.Generation {
 				o.Stale = "old_generation"
+			} else if f.NodeID != nodeID {
+				// Round 3 (verifier break 12): evidence must come from the placed node.
+				o.Stale = "wrong_node"
 			}
 		}
 		if o.Stale != "" {
@@ -174,8 +250,13 @@ func (st *State) Report(nodeID, session string, seq int64, obs []Observation) (s
 		o.NodeID, o.NodeName, o.SessionID, o.Seq, o.ReceivedAt = nodeID, nodeName, session, seq, now
 		k := obsKey(o.InstanceID, o.Generation)
 		prev := st.obs[k]
+		if o.Stale == "wrong_node" {
+			continue // never stored under the placed execution's key
+		}
 		if prev != nil && prev.SessionID == session {
 			o.FirstRunning = prev.FirstRunning
+			o.TerminalAt = prev.TerminalAt
+			o.OOMSeenAt = prev.OOMSeenAt
 			o.PrevState = prev.PrevState
 			if prev.State != o.State {
 				o.PrevState = prev.State
@@ -184,7 +265,16 @@ func (st *State) Report(nodeID, session string, seq int64, obs []Observation) (s
 		if o.State == "running" && o.FirstRunning.IsZero() {
 			o.FirstRunning = now
 		}
-		if prev == nil || prev.State != o.State || prev.SessionID != session {
+		if o.OOM != nil && o.OOM.Count > 0 && (prev == nil || prev.OOM == nil || prev.OOM.Count < o.OOM.Count || prev.SessionID != session) {
+			if prev == nil || prev.SessionID != session || prev.OOM == nil || prev.OOM.Count < o.OOM.Count {
+				o.OOMSeenAt = now
+				changed = true
+			}
+		}
+		if terminal(o.State) && o.TerminalAt.IsZero() {
+			o.TerminalAt = now
+		}
+		if prev == nil || prev.State != o.State || prev.SessionID != session || readyOf(prev) != readyOf(&o) {
 			changed = true
 		}
 		oc := o
@@ -223,10 +313,21 @@ func (st *State) ObsFor(inst string) []Observation {
 	return out
 }
 
+func readyOf(o *Observation) string {
+	if o.Ready == nil {
+		return "?"
+	}
+	return fmt.Sprint(*o.Ready)
+}
+
 // Counts says whether an observation counts toward current health, and why not.
-func (st *State) Counts(o *Observation, currentGen int) (bool, string) {
+// Round 3: the observation must also come from the node the instance is placed on.
+func (st *State) Counts(o *Observation, currentGen int, placedNode string) (bool, string) {
 	if o.Generation != currentGen {
 		return false, "old_generation"
+	}
+	if placedNode != "" && o.NodeID != placedNode {
+		return false, "wrong_node"
 	}
 	n := st.NodeByID(o.NodeID)
 	if n == nil || n.Session != o.SessionID {
@@ -239,3 +340,7 @@ func (st *State) Counts(o *Observation, currentGen int) (bool, string) {
 }
 
 const ObsExpiry = 15 * time.Second
+
+// FreshFor: a report older than this cannot decide ready or converged (round 3,
+// verifier break 9). One heartbeat (5 s) plus slack.
+const FreshFor = 6 * time.Second

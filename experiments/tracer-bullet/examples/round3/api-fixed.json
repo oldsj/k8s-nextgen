@@ -1,0 +1,2 @@
+{"changes": [
+  {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", "echo api starting; if [ -z \"$DB_HOST\" ]; then echo FATAL: environment variable DB_HOST is not set >&2; exit 1; fi; mkdir -p /www && echo api ok > /www/index.html && echo \"api serving on 8080, db $DB_HOST\" && exec httpd -f -p 8080 -h /www"], "port": 8080, "env": ["DB_HOST=db.internal"]}}]}

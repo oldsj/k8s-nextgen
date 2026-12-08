@@ -458,6 +458,7 @@ func cmdKeyx(args []string) {
 	via := fs.String("via", "underlay", "underlay or tunnel address of the peer")
 	tunnelAddr := fs.String("tunnel", "", "peer's tunnel address when -via tunnel")
 	quiet := fs.Bool("q", false, "no per-exchange lines")
+	ack := fs.Bool("ack", false, "serve: install, then send an installed message (msg4)")
 	fs.Parse(args[1:])
 	quietInstall = *quiet
 	k := loadKeys(*static, *pubs)
@@ -486,6 +487,13 @@ func cmdKeyx(args []string) {
 				if !*quiet {
 					log.Printf("responded to %s counter=%d compute=%s psk=%x..", r.Peer.Node, r.Counter, r.Compute, r.PSK[:4])
 				}
+				if *ack {
+					// Install (after any delay), then tell the initiator: both sides now hold the key.
+					conn.SetDeadline(time.Now().Add(o.delay + 10*time.Second))
+					install(o, r.Peer.WG, r.PSK, r.Counter)
+					writeMsg(conn, []byte{1})
+					return
+				}
 				go install(o, r.Peer.WG, r.PSK, r.Counter)
 			}()
 		}
@@ -511,9 +519,30 @@ func cmdKeyx(args []string) {
 			counter := uint64(time.Now().UnixNano())
 			var before func([32]byte)
 			if !*noInstall {
-				before = func(psk [32]byte) { install(installOpts{dev: *dev, kick: *kick}, peer.WG, psk, counter) }
+				ik := *kick
+				if ik == "ackreadd" {
+					ik = ""
+				}
+				before = func(psk [32]byte) { install(installOpts{dev: *dev, kick: ik}, peer.WG, psk, counter) }
 			}
 			r, err := k.initiate(conn, peer, counter, *pfs, before)
+			if err == nil && *kick == "ackreadd" {
+				// Wait for the responder's "installed", then re-add the peer here: the next packet
+				// starts a handshake that both sides can complete under the new key.
+				conn.SetDeadline(time.Now().Add(2 * time.Minute))
+				if _, aerr := readMsg(conn); aerr != nil {
+					log.Printf("no installed message: %v", aerr)
+				} else {
+					c, _ := wgctrl.New()
+					pk, _ := wgtypes.ParseKey(peer.WG)
+					_, p := lastHS(c, *dev, pk)
+					psk := wgtypes.Key(r.PSK)
+					c.ConfigureDevice(*dev, wgtypes.Config{Peers: []wgtypes.PeerConfig{
+						{PublicKey: pk, Remove: true},
+						{PublicKey: pk, PresharedKey: &psk, Endpoint: p.Endpoint, ReplaceAllowedIPs: true, AllowedIPs: p.AllowedIPs}}})
+					c.Close()
+				}
+			}
 			conn.Close()
 			if err != nil {
 				log.Printf("exchange failed: %v", err)

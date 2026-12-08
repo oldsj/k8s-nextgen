@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# scen3.sh: model rows 7 (W-g) and 5/8 (W-h).
+source "$(dirname "$0")/lib.sh"
+NET=$D/net.sh
+at() { local now; now=$(python3 -c 'import time;print(time.time())'); python3 -c "import time;time.sleep(max(0,$TW+$1-$now))"; }
+cut_now() { CUT=$(ts); echo "CUT=$CUT" >> "$RUN_DIR/run.env"; log "CUT $*"; }
+replace() { log "REPLACE $1 $2 begin"; ctl replace $1 $2 > "$RUN_DIR/replace-$2.txt" 2>&1; echo "rc=$?" >> "$RUN_DIR/replace-$2.txt"; log "REPLACE end: $(tr '\n' ' ' < "$RUN_DIR/replace-$2.txt")"; }
+try_primary() { log "PRIMARY $2 $1 $3 begin"; vm $2 "echo T0 \$(date +%s.%N); drbdadm $3 primary $1 2>&1; echo rc=\$? \$(date +%s.%N)" > "$RUN_DIR/primary-$2$3.txt" 2>&1; log "PRIMARY end: $(tr '\n' ' ' < "$RUN_DIR/primary-$2$3.txt")"; }
+finish() {
+  sleep ${1:-10}; writers_stop; sleep 3
+  wait_synced ${2:-40}; snap after; collect
+  python3 "$D/verify.py" "$RUN_DIR" $RES $CUT | tee "$RUN_DIR/verify.txt"
+  for f in "$RUN_DIR"/ack-*.log; do echo "$(basename $f): $(grep -c ^ACK $f) ACK, $(grep -c ^ERR $f) ERR, last: $(tail -1 $f)"; done | tee "$RUN_DIR/acks.txt"
+  ctl show > "$RUN_DIR/ctl-state.json" 2>/dev/null; true
+}
+S=$1; RES=rw; case $S in N-*) RES=rn;; esac
+run_begin $S $RES
+snap before
+TW=$(python3 -c 'import time;print(time.time())'); writer_start 1 0
+case $S in
+W-g)   # model row 7: P+C | R+W. C can reach only P.
+  at 5; cut_now "1-2 1-3 c2"; ( $NET cut 1 2 & $NET cut 1 3 & $NET cutc 2 & wait ); log "CUT applied"
+  at 20; snap partitioned; replace rw 2; replace rw 1
+  at 35; snap before-heal; $NET heal; log HEAL; finish 10 ;;
+W-h)   # model rows 5 and 8: W alone, C reaches only W (P+R | C+W)
+  at 5; cut_now "1-3 2-3 c1 c2"; ( $NET cut 1 3 & $NET cut 2 3 & $NET cutc 1 & $NET cutc 2 & wait ); log "CUT applied"
+  at 20; snap partitioned
+  at 30; snap before-heal; $NET heal; log HEAL; finish 10 ;;
+esac
+log "END $S"

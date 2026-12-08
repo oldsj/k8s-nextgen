@@ -46,6 +46,9 @@ Invariants: **A** is `OneWriterPerEpoch` (two acknowledged writes with the same 
 | `nowit` with a planted bug | As the previous row, but a copy accepts writes from a lower epoch | A, B | **Violated** (`NoBadPromotion`): the bug is caught, so the passing run above is not vacuous | 669,653 (stopped at the error) | 14 | 8 s | `out/nowit-bug.trace.txt` |
 | `twotie` (rejected design), partition first | Witness present; CP's proposals count {a, b, CP}, the holder's or witness's count {a, b, W}; degraded allowed. The network jumps to P+W \| R+CP before any epoch advance. Bounds 2/2/1/0 | A | **Violated** (`OneWriterPerEpoch`), as expected | 3,977 (stopped at the error) | 15 | under 1 s | `out/twotie.trace.txt` |
 | `twotie`, no partition | As above, network all connected | A, B | **Violated** (`OneWriterPerEpoch` with A only; `NoBadPromotion` with B) | 16,463 / 315,653 | 14 / 12 | under 1 s / 5 s | `out/twotie-race.trace.txt`, `out/twotie-B.trace.txt` |
+| `wit` at the starting bounds | Witness; CP the only proposer. Bounds 4/2/3/1, any link set | A, B | **Not finished**: no violation in 11.3 million states, to depth 14, when the 10-minute box ran out | 11,281,127 (partial) | 14 (partial) | 10 min | none |
+| `wit`, reduced | As above. Reductions: 3 epochs; the network takes only the ten named partition patterns (section 7, rows 1 to 10); 2 network changes; no crashes | A, B | **Holds** | 1,327,744 | 21 | 4 min 7 s | none |
+| `degraded-nowit-pending` | No witness; degraded proposals allowed; the control plane may propose again while a proposal is pending. Bounds 3/2/3/1 | A | **Violated** (`SingleHistory`) | 97,297 (stopped at the error) | 13 | under 1 min | `out/degraded-nowit-fl-pending.trace.txt` |
 
 
 ## 5. The rejected design
@@ -66,6 +69,7 @@ The split is not needed. With every link up, the same two proposals race: W vote
 | Gap | What ADR 0019 says | What the model forced | Smallest fix | Variant and trace |
 |---|---|---|---|---|
 | G7 A replica's epoch on replicated writes | "A copy rejects any write carrying an older epoch." It does not say which epoch a copy holds when it has never voted for the newer one. | With two voters out of three, one copy can miss a vote. If its epoch changes only by a vote, it accepts the new holder's writes at epoch 3 and then a delayed write from epoch 1, rolling its log back. It also accepts a delayed grant for epoch 2 and becomes holder while missing a write acknowledged at epoch 3. B fails. | A copy that accepts a write at a higher epoch adopts that epoch (it persists the highest epoch seen from a vote, a grant or a write) and stops being holder. The research note's step 2 already reads this way; the ADR should say it. | `nowit` as written, `out/nowit-noadopt.trace.txt` |
+| G6 Concurrent proposals and what a voter checks | "An epoch advance needs acceptance from a majority of the volume's voters." Nothing about a proposal that is still pending when the next is made. | The control plane proposes epoch 2 (degraded on a) and, before it commits, epoch 3 (degraded on b), both checked against the same store record, in which both copies are current. Epoch 2 commits; a acknowledges write 1 alone; a then votes for epoch 3, because 3 is higher than 2, and b becomes holder without write 1. A and B both fail. "Each voter accepts each epoch number once" is not enough: the second proposal was decided on a stale view. | The control plane keeps at most one pending epoch advance per volume: it does not propose epoch N+1 until it has recorded epoch N as committed, and a retry re-sends the same epoch and configuration. (An equivalent fix: a proposal names the epoch it replaces and a voter rejects it if it has accepted anything newer, a compare-and-set.) All later variants use the first fix. | `degraded-nowit-pending`, `out/degraded-nowit-fl-pending.trace.txt` |
 
 
 ## 7. Partition table
@@ -91,7 +95,14 @@ With the control plane as the only proposer, the witness never makes a partition
 
 ## 8. What could not be verified
 
-(pending)
+- **Time and clocks.** The model has no clocks and no lease. Every proposal can happen at any moment, so it covers Replace now and therefore Replace after lease, but it says nothing about how long the lease should be or what a fast or slow clock does.
+- **Stale reads and side effects.** A fenced copy can still read its own data and call other services. The model checks only acknowledged writes.
+- **Three copies.** Out of scope tonight. Every result here is for two copies.
+- **DRBD's own behavior.** The data path is a mirror of a log, one write at a time, with a whole-log resync. DRBD's bitmaps, its generation identifiers, its quorum settings and its handling of two primaries are not modelled. Whether epochs map onto DRBD is the drbd-fencing track's question.
+- **Bounds.** Every "holds" is within the stated bounds: a few epochs, two writes, a few network changes, one crash. A bug that needs more steps than that would not be found. Runs with a witness hit the 10-minute box at the starting bounds and were cut down (section 4 states each cut).
+- **Message delivery after a link drops.** Requests (writes, proposals, grants) are received only while their link is up; replies are treated as delivered at once. A request that arrives after its link has dropped is not modelled.
+- **How the control plane learns things.** The model gives the control plane perfect knowledge of its own store and nothing else. It does not model a control plane that learns a copy's epoch from a rejection.
+- **Liveness is a probe, not a proof.** A liveness row says whether some sequence of steps lets a copy acknowledge a new write after the cut. It does not show that the real system will take that path, or how fast.
 
 ## 9. What this means for the ADRs
 

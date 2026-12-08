@@ -1,0 +1,23 @@
+--- start 2026-12-08T06:00:13.434297192Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 01:00:13 timing node_net_setup_ms=8 (forwarding, nft table tb_nat, cgroup /sys/fs/cgroup/tb)
+2026/12/08 06:00:13.455154 agent start node=nextgen-node session=3b977b74-8460-4eb1-a79d-1c69eb77b81d server=http://host.orb.internal:7481 runsc=release-20261130.0 network=sandbox
+2026/12/08 06:00:13.468891 registered node_id=node_nextgen-node session=3b977b74-8460-4eb1-a79d-1c69eb77b81d after 18ms
+2026/12/08 06:00:13.472292 assignments version=1 instances=1
+2026/12/08 06:00:13.472514 assign tb-obj_restart00000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 06:00:13.490618 timing first_report_with_instance seq=2 since_agent_start_ms=39
+2026/12/08 06:00:13.888546 timing tb-obj_restart00000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=0 net_setup_ms=69 unpack_ms=340 addr6=fd54:9f6f:1b55:1:82e4:df92:c320:b1a1 addr4=10.88.0.132 mem_limit=0
+2026/12/08 06:00:13.958535 timing tb-obj_restart00000001-g1 launch_to_first_output_ms=75
+2026/12/08 06:00:15.070943 ready tb-obj_restart00000001-g1 false -> true ()
+2026/12/08 06:00:15.071006 timing tb-obj_restart00000001-g1 launch_to_ready_ms=1187 probes=2
+2026/12/08 06:00:21.470110 assignments version=2 instances=1
+2026/12/08 06:00:21.470227 assign tb-obj_restart00000001-g2 image=docker.io/library/busybox:1.37
+2026/12/08 06:00:21.470285 unassigned tb-obj_restart00000001-g1 (state running): stopping
+2026/12/08 06:00:21.470389 tb-obj_restart00000001-g2 waits for the previous generation of obj_restart00000001 to stop
+2026/12/08 06:00:21.471779 report seq=9: stale obj_restart00000001 g1 (old_generation)
+2026/12/08 06:00:21.621538 stopped and removed tb-obj_restart00000001-g1
+2026/12/08 06:00:21.622589 report seq=10: stale obj_restart00000001 g1 (old_generation)
+2026/12/08 06:00:22.109834 timing tb-obj_restart00000001-g2 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true wait_prev_gen_ms=203 net_setup_ms=71 unpack_ms=362 addr6=fd54:9f6f:1b55:1:82e4:df92:c320:b1a1 addr4=10.88.0.132 mem_limit=0
+2026/12/08 06:00:22.150858 timing tb-obj_restart00000001-g2 launch_to_first_output_ms=42
+2026/12/08 06:00:23.269638 ready tb-obj_restart00000001-g2 false -> true ()
+2026/12/08 06:00:23.269684 timing tb-obj_restart00000001-g2 launch_to_ready_ms=1160 probes=2
+2026/12/08 06:00:33.648264 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=3b977b74-8460-4eb1-a79d-1c69eb77b81d&since=2&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

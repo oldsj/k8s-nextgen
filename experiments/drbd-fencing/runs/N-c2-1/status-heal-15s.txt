@@ -1,0 +1,12 @@
+== node 1 1796709134.596615000
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-2 connection:StandAlone
+
+gi: E897DDA135496B65:D4BA4F2A0F52700A:C865249BAF4BD8AA:D5D643F45BBE0E18:1:1:1:1:0:0:0:0:0:0:0:1:1:1
+== node 2 1796709134.841684000
+rn role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:StandAlone
+
+gi: FA952DA434DE596D:D4BA4F2A0F52700A:15E7B5D2D277D514:C865249BAF4BD8AA:1:1:1:1:0:0:0:0:0:0:0:1:1:1

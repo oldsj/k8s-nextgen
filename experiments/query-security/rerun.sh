@@ -23,11 +23,15 @@ q --actor alice --as-of 2026-12-01T12:00:00Z "SELECT color FROM widget"
 q --actor bob --as-of 2026-12-01T12:00:00Z --tenant root/a "SELECT * FROM widget"
 echo "== budget"
 q --actor alice "SELECT 1 UNION ALL SELECT count(*) FROM instance a, instance b WHERE a.name = b.name || ''"
-q --actor alice "SELECT length(k) FROM (SELECT printf('%.*c', 900000, 'x') || name AS k FROM instance ORDER BY k)"
-echo "== red team repros"
+QS_LEGACY=1 q --actor alice "SELECT length(k) FROM (SELECT printf('%.*c', 900000, 'x') || name AS k FROM instance ORDER BY k)"
+echo "== fix round: worker cost on the design's queries"
+./qs wbench -n 10
+echo "== red team repros (against the default: worker per query, fixed construction)"
 shopt -s nullglob
-for r in redteam/repro-*.sh; do
+for r in redteam/repro-*.sh redteam-a/repro-*.sh redteam-b/repro-b1-*.sh redteam-b/repro-b2-*.sh; do
   echo "---- $r"
   bash "$r"
   echo "exit $?"
 done
+echo "== red team B's b3 to b5 run their own in-process harness (the first construction);"
+echo "   the worker-process versions are run/fix/pair.sh, on Linux as root."

@@ -41,5 +41,8 @@ asu $PG/pg_ctl -D /cow/o/pg -m fast -w stop >/dev/null   # origin idle while the
 dmsetup create cb --table "0 $((2*1024*1024*2)) thin /dev/mapper/cpool 2"; mount /dev/mapper/cb /cow/b
 asu $PG/pg_ctl -D /cow/b/pg -o "${O/5440/5441}" -l /work/logs/cow-b.log -w start >/dev/null
 echo "branch after snapshot 2 (90 s): $(run 5441 90)"
-echo "pool: $(dmsetup status cpool)"
-asu $PG/pg_ctl -D /cow/b/pg -m fast -w stop >/dev/null
+echo "pool: $(dmsetup status cpool)  vm_disk_free: $(df -h / | tail -1 | awk "{print \$4}")"
+asu $PG/pg_ctl -D /cow/b/pg -m fast -w stop >/dev/null; umount /cow/o 2>/dev/null
+# teardown, so the next run starts clean and the VM's disk is returned
+sync; umount /cow/o /cow/b 2>/dev/null; dmsetup remove cb; dmsetup remove co; dmsetup remove cpool
+losetup -d $DATA $META; rm -f /work/thin/cdata /work/thin/cmeta

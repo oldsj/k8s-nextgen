@@ -104,3 +104,14 @@ Cleanup, recorded: `losetup -d /dev/loop8` at 05:43 UTC (`losetup -l` then showe
 ### An incident: the pod was evicted for disk use
 
 At about 05:44 UTC the kubelet evicted `mvm-node`: "Usage of EmptyDir volume "work" exceeds the limit "9Gi"." The kubelet counts every reflinked copy at its full size, and gold copies, snapshot files and per-guest disk copies added up. Everything in `/work` was lost; the results above had already been copied into this note. The pod was recreated and rebuilt with `setup.sh`, which keeps one set of guest disks (CH and FC never run at once) and one gold data disk, about 2.9 GiB in all, and the snapshot script now deletes each snapshot after its restores.
+
+### FC drive cache mode: the default ignores guest flushes (observed)
+
+The evidence audit read in FC's docs that the default `cache_type: Unsafe` "does not advertise `VIRTIO_BLK_F_FLUSH`. Guest flushes are ignored", while `Writeback` turns each guest flush into an `fsync` on the backing file. Observed with FC v1.18 and a Postgres guest: 200 single-row commits (`psql -c insert`, each its own transaction with `fsync=on`), with `strace -c -e fsync,fdatasync` on the FC process.
+
+| `cache_type` | What the guest sees (`/sys/block/vdb/queue/write_cache`) | Host `fsync` calls for 200 commits |
+|---|---|---|
+| `Unsafe` (default) | `write through` (so the guest sends no flushes) | **0** |
+| `Writeback` | `write back` | 204 |
+
+So under the default a committed transaction reaches only the host's page cache. Killing the FC process loses nothing (the page cache survives the process), which is why a VMM kill test cannot show the gap; a host crash or power loss would lose acknowledged commits, and that could not be tested here. **Every FC run in this note after the gate uses `Writeback` on both drives** (`lib.sh`), and every Portable or Pinned volume attached to FC must too. CH v55 advertises flush and logged "Changing cache mode to writeback" on every boot, so CH needs no setting. The throughput cost of `Writeback` is in Q3.

@@ -1,15 +1,15 @@
 TLC2 Version 2026.12.06.053005 (rev: ee917f6)
-Running breadth-first search Model-Checking with fp 117 and seed 1315251070570443496 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 93205] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 75 and seed 4016917374077082380 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 16859] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
 Parsing file /Users/Shared/k8s-nextgen/experiments/upgrade-model/Upgrade.tla
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
-Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-15615640480917214132/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-13461531142983001433/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
 Semantic processing of module Naturals
 Semantic processing of module Integers
 Semantic processing of module Sequences
@@ -25,10 +25,10 @@ Linting of module Json
 Linting of module _JsonTrace
 Linting of module _TLCTrace
 Linting of module Upgrade
-Starting... (2026-12-08 00:29:47)
+Starting... (2026-12-08 01:00:13)
 Computing initial states...
 Computed 2 initial states...
-Finished computing initial states: 3 distinct states generated at 2026-12-08 00:29:47.
+Finished computing initial states: 3 distinct states generated at 2026-12-08 01:00:13.
 Error: Invariant NoLostField is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -54,7 +54,7 @@ State 1: <Initial predicate>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 2: <Upgrade(m1) line 121, col 5 to line 128, col 68 of module Upgrade>
+State 2: <Upgrade(m1) line 122, col 5 to line 130, col 68 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 0 @@ m2 :> 0 @@ m3 :> 0)
@@ -77,7 +77,7 @@ State 2: <Upgrade(m1) line 121, col 5 to line 128, col 68 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 3: <Report(m1) line 157, col 3 to line 159, col 46 of module Upgrade>
+State 3: <Report(m1) line 159, col 3 to line 161, col 46 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
@@ -100,7 +100,7 @@ State 3: <Report(m1) line 157, col 3 to line 159, col 46 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 4: <Upgrade(m2) line 121, col 5 to line 128, col 68 of module Upgrade>
+State 4: <Upgrade(m2) line 122, col 5 to line 130, col 68 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 0 @@ m3 :> 0)
@@ -123,7 +123,7 @@ State 4: <Upgrade(m2) line 121, col 5 to line 128, col 68 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 5: <Report(m2) line 157, col 3 to line 159, col 46 of module Upgrade>
+State 5: <Report(m2) line 159, col 3 to line 161, col 46 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
@@ -146,7 +146,7 @@ State 5: <Report(m2) line 157, col 3 to line 159, col 46 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 6: <Upgrade(m3) line 121, col 5 to line 128, col 68 of module Upgrade>
+State 6: <Upgrade(m3) line 122, col 5 to line 130, col 68 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 0)
@@ -169,7 +169,7 @@ State 6: <Upgrade(m3) line 121, col 5 to line 128, col 68 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 7: <Report(m3) line 157, col 3 to line 159, col 46 of module Upgrade>
+State 7: <Report(m3) line 159, col 3 to line 161, col 46 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
@@ -192,7 +192,7 @@ State 7: <Report(m3) line 157, col 3 to line 159, col 46 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 8: <Expand line 189, col 3 to line 193, col 48 of module Upgrade>
+State 8: <Expand line 191, col 3 to line 195, col 48 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
@@ -215,7 +215,7 @@ State 8: <Expand line 189, col 3 to line 193, col 48 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 9: <ApplyEntry(m2) line 138, col 3 to line 154, col 60 of module Upgrade>
+State 9: <ApplyEntry(m2) line 140, col 3 to line 156, col 60 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
@@ -238,7 +238,7 @@ State 9: <ApplyEntry(m2) line 138, col 3 to line 154, col 60 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 10: <WriteRow line 216, col 3 to line 219, col 45 of module Upgrade>
+State 10: <WriteRow line 218, col 3 to line 221, col 45 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
@@ -262,7 +262,7 @@ State 10: <WriteRow line 216, col 3 to line 219, col 45 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 11: <Rollback(m2) line 131, col 3 to line 135, col 75 of module Upgrade>
+State 11: <Rollback(m2) line 133, col 3 to line 137, col 75 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
@@ -286,7 +286,7 @@ State 11: <Rollback(m2) line 131, col 3 to line 135, col 75 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 12: <ApplyEntry(m2) line 138, col 3 to line 154, col 60 of module Upgrade>
+State 12: <ApplyEntry(m2) line 140, col 3 to line 156, col 60 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
@@ -310,7 +310,7 @@ State 12: <ApplyEntry(m2) line 138, col 3 to line 154, col 60 of module Upgrade>
 /\ away = <<>>
 /\ seen = <<>>
 
-State 13: <WriteRow line 216, col 3 to line 219, col 45 of module Upgrade>
+State 13: <WriteRow line 218, col 3 to line 221, col 45 of module Upgrade>
 /\ leader = m2
 /\ lay = (m1 :> {"f0"} @@ m2 :> {"f1", "f0"} @@ m3 :> {"f0"})
 /\ reported = (m1 :> 1 @@ m2 :> 1 @@ m3 :> 1)
@@ -336,7 +336,7 @@ State 13: <WriteRow line 216, col 3 to line 219, col 45 of module Upgrade>
 /\ seen = <<>>
 
 "CounterExample written: out/generic1lagnp.trace.json"
-133969 states generated, 25364 distinct states found, 6568 states left on queue.
+133254 states generated, 25264 distinct states found, 6580 states left on queue.
 The depth of the complete state graph search is 13.
-Finished in 01s at (2026-12-08 00:29:48)
-Trace exploration spec path: ./Upgrade_TTrace_1796707787.tla
+Finished in 01s at (2026-12-08 01:00:14)
+Trace exploration spec path: ./Upgrade_TTrace_1796709613.tla

@@ -12,3 +12,4 @@ experiments/query-security/qs
 experiments/.verify/
 /experiments/query-security/redteam-b/harness-bin
 /experiments/query-security/qs-linux
+/experiments/tracer-bullet/tb

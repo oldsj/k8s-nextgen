@@ -28,7 +28,9 @@ import (
 var Root = "/var/lib/tb"
 
 // RunscFlags are global flags given to every runsc call that creates a sandbox.
-var RunscFlags = []string{"--network=none"}
+// Round 3: "--network=sandbox" (netstack on the container's own namespace,
+// prepared by NetSetup); "--network=none" gives round 1's behaviour.
+var RunscFlags = []string{"--network=sandbox"}
 
 // RunscRoot is runsc's state directory, fixed so that an agent started from a
 // different environment (runsc's default follows XDG_RUNTIME_DIR, which is
@@ -116,6 +118,13 @@ type Spec struct {
 	Image    string
 	Command  []string // empty: the image's entrypoint and cmd
 	Hostname string
+	// Round 3
+	NetNS       string   // network namespace path; empty: the spec's own (empty) namespace
+	Hosts       []string // /etc/hosts lines
+	Resolvers   []string // /etc/resolv.conf nameservers
+	Env         []string // KEY=VALUE, appended
+	MemoryBytes int64    // 0: no limit
+	Cgroup      string   // linux.cgroupsPath
 }
 
 // Prepare unpacks the image into a fresh bundle and patches config.json.
@@ -148,8 +157,63 @@ func Prepare(id string, s Spec) error {
 	if s.Hostname != "" {
 		cfg["hostname"] = s.Hostname
 	}
+	if len(s.Env) > 0 {
+		env, _ := proc["env"].([]any)
+		for _, e := range s.Env {
+			env = append(env, e)
+		}
+		proc["env"] = env
+	}
+	lx, _ := cfg["linux"].(map[string]any)
+	if lx == nil {
+		lx = map[string]any{}
+		cfg["linux"] = lx
+	}
+	if s.NetNS != "" {
+		nss, _ := lx["namespaces"].([]any)
+		for i, n := range nss {
+			if m, ok := n.(map[string]any); ok && m["type"] == "network" {
+				m["path"] = s.NetNS
+				nss[i] = m
+			}
+		}
+		lx["namespaces"] = nss
+	}
+	if s.Cgroup != "" {
+		lx["cgroupsPath"] = s.Cgroup
+	}
+	if s.MemoryBytes > 0 {
+		res, _ := lx["resources"].(map[string]any)
+		if res == nil {
+			res = map[string]any{}
+		}
+		// swap is memory+swap in OCI: equal to the limit means no swap
+		res["memory"] = map[string]any{"limit": s.MemoryBytes, "swap": s.MemoryBytes}
+		lx["resources"] = res
+	}
+	etc := filepath.Join(dir, "rootfs", "etc")
+	os.MkdirAll(etc, 0o755)
+	// Written before start: with the default overlay (root:self) a file the
+	// host writes into rootfs after the sandbox started is not seen inside.
+	if len(s.Hosts) > 0 {
+		writeReplacing(filepath.Join(etc, "hosts"), strings.Join(s.Hosts, "\n")+"\n")
+	}
+	if len(s.Resolvers) > 0 {
+		var b strings.Builder
+		for _, r := range s.Resolvers {
+			b.WriteString("nameserver " + r + "\n")
+		}
+		writeReplacing(filepath.Join(etc, "resolv.conf"), b.String())
+	}
 	out, _ := json.MarshalIndent(cfg, "", "  ")
 	return os.WriteFile(p, out, 0o644)
+}
+
+// writeReplacing replaces a file that may be a symlink in the image (an
+// absolute symlink would point out of the rootfs).
+func writeReplacing(p, content string) {
+	os.Remove(p)
+	os.WriteFile(p, []byte(content), 0o644)
 }
 
 func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -258,6 +322,50 @@ func Remove(id string) {
 	os.RemoveAll(bundleDir(id))
 	os.Remove(exitPath(id))
 	os.Remove(metaPath(id))
+	NetTeardown(id)
+	CgroupRemove(id)
+}
+
+// Exec runs a command inside the running container and returns its output.
+func Exec(id string, args ...string) (string, error) {
+	out, err := runsc(append([]string{"exec", id}, args...)...).CombinedOutput()
+	return string(out), err
+}
+
+// PS returns `runsc ps` lines (header first).
+func PS(id string) []string {
+	out, err := runsc("ps", id).Output()
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+}
+
+// Listening returns the TCP ports the sandbox listens on, read from
+// /proc/net/tcp and tcp6 inside it (needs a cat in the image).
+func Listening(id string) ([]int, error) {
+	out, err := Exec(id, "cat", "/proc/net/tcp", "/proc/net/tcp6")
+	if err != nil {
+		return nil, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
+	}
+	seen := map[int]bool{}
+	var ports []int
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 4 || f[3] != "0A" { // 0A = LISTEN
+			continue
+		}
+		i := strings.LastIndex(f[1], ":")
+		if i < 0 {
+			continue
+		}
+		n, err := strconv.ParseInt(f[1][i+1:], 16, 32)
+		if err == nil && !seen[int(n)] {
+			seen[int(n)] = true
+			ports = append(ports, int(n))
+		}
+	}
+	return ports, nil
 }
 
 // Tail returns the last n lines of the container's output, each cut to max bytes.

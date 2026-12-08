@@ -171,3 +171,89 @@ ACK 84 1796708848.568800545
 BEGIN 85 1796708848.622998860
 ACK 85 1796708848.636882401
 BEGIN 86 1796708848.689496910
+ERR 86 1796708891.156425528 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 87 1796708891.715603496
+ERR 87 1796708891.718954401 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 88 1796708892.278083034
+ERR 88 1796708892.280964768 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 89 1796708892.849506819
+ERR 89 1796708892.852544429 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 90 1796708893.410279384
+ERR 90 1796708893.413226618 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 91 1796708893.977758092
+ERR 91 1796708893.979527482 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 92 1796708894.537713316
+ERR 92 1796708894.539841459 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 93 1796708895.100289021
+ERR 93 1796708895.103246131 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 94 1796708895.660587581
+ERR 94 1796708895.663564858 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 95 1796708896.225294514
+ERR 95 1796708896.229229174 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 96 1796708896.795706622
+ERR 96 1796708896.799270654 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 97 1796708897.356593729
+ERR 97 1796708897.358919500 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 98 1796708897.919059475
+ERR 98 1796708897.922789134 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 99 1796708898.484323871
+ERR 99 1796708898.487877861 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 100 1796708899.055355401
+ERR 100 1796708899.060517239 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 101 1796708899.618766530
+ERR 101 1796708899.621293386 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 102 1796708900.178709254
+ERR 102 1796708900.180506936 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 103 1796708900.738800228
+ERR 103 1796708900.741228791 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 104 1796708901.307841698
+ERR 104 1796708901.312041611 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 105 1796708901.873849767
+ERR 105 1796708901.875861243 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 106 1796708902.441316973
+ERR 106 1796708902.446683688 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 107 1796708903.011285702
+ERR 107 1796708903.013412679 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 108 1796708903.573583779
+ERR 108 1796708903.575294211 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 109 1796708904.134011589
+ERR 109 1796708904.137209576 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 110 1796708904.694206106
+ERR 110 1796708904.698405060 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 111 1796708905.258756244
+ERR 111 1796708905.260485509 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 112 1796708905.833865435
+ERR 112 1796708905.836466208 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 113 1796708906.399262414
+ERR 113 1796708906.400845136 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 114 1796708906.956855323
+ERR 114 1796708906.959320054 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 115 1796708907.520442578
+ERR 115 1796708907.522015050 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 116 1796708908.085346761
+ERR 116 1796708908.089258962 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 117 1796708908.653077177
+ERR 117 1796708908.655511907 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 118 1796708909.219121953
+ERR 118 1796708909.222027104 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 119 1796708909.780804816
+ERR 119 1796708909.783800175 dd: error writing '/dev/drbd1': Input/output error 
+BEGIN 120 1796708910.347160344
+ERR 120 1796708910.349567574 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 121 1796708910.906882106
+ERR 121 1796708910.909435879 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 122 1796708911.467025746
+ERR 122 1796708911.468815512 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 123 1796708912.027791892
+ERR 123 1796708912.029538449 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 124 1796708912.593618332
+ERR 124 1796708912.595986520 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 125 1796708913.156751540
+ERR 125 1796708913.159437564 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 126 1796708913.723060235
+ERR 126 1796708913.726327972 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 127 1796708914.286882157
+ERR 127 1796708914.290683691 dd: failed to open '/dev/drbd1': Read-only file system 
+BEGIN 128 1796708914.855341037
+ERR 128 1796708914.858223688 dd: failed to open '/dev/drbd1': Read-only file system 
+END 129 1796708915.418491745

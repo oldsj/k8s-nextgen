@@ -1,0 +1,277 @@
+1796709201.858905 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: PingAck did not arrive in time.
+1796709201.859011 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796709201.859028 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796709201.859046 lima-nextgen-drbd-3 kernel: drbd rw: Preparing cluster-wide state change 4215249953: 2->all empty
+1796709201.859382 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Terminating sender thread
+1796709201.859419 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796709201.867351 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Connection closed
+1796709201.867405 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796709201.867431 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796709201.867443 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796709201.867449 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Restarting receiver thread
+1796709201.868565 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796709202.882366 lima-nextgen-drbd-3 kernel: drbd rw: Retrying cluster-wide state change after 321ms
+1796709202.882467 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2160725087: 0->all empty
+1796709202.884360 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2160725087 (primary_nodes=1)
+1796709202.888375 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: receiver updated UUIDs to exposed data uuid: 7F70C6DEE77E4D7A
+1796709203.216471 lima-nextgen-drbd-3 kernel: drbd rw: Preparing cluster-wide state change 1535469539: 2->all empty
+1796709203.216551 lima-nextgen-drbd-3 kernel: drbd rw: State change 1535469539: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFFA
+1796709203.216570 lima-nextgen-drbd-3 kernel: drbd rw: Committing cluster-wide state change 1535469539 (0ms)
+1796709227.139350 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796709227.139459 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796709227.140369 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3679060527: 1->2 role( Primary ) conn( Connected )
+1796709227.149420 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709227.149454 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709227.149463 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709227.149473 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3679060527
+1796709228.162577 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3148184454: 0->1 role( Primary ) conn( Connected )
+1796709228.172453 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 3148184454
+1796709228.214542 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 587053792: 1->2 role( Primary ) conn( Connected )
+1796709228.220454 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709228.220494 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709228.220536 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709228.220557 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 587053792
+1796709229.237484 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 187251082: 1->2 role( Primary ) conn( Connected )
+1796709229.244392 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709229.244538 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709229.244566 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709229.244594 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 187251082
+1796709230.265406 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3859258361: 1->2 role( Primary ) conn( Connected )
+1796709230.271465 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709230.271507 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709230.271514 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709230.271523 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3859258361
+1796709231.285500 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 813178531: 1->2 role( Primary ) conn( Connected )
+1796709231.291354 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709231.291386 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709231.291402 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709231.291413 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 813178531
+1796709232.309450 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3034943993: 1->2 role( Primary ) conn( Connected )
+1796709232.315436 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709232.315487 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709232.315518 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709232.315531 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3034943993
+1796709233.337487 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3598912150: 1->2 role( Primary ) conn( Connected )
+1796709233.347421 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709233.347479 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709233.347489 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709233.347508 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3598912150
+1796709234.356366 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3667790213: 1->2 role( Primary ) conn( Connected )
+1796709234.362446 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709234.362475 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709234.362483 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709234.362499 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3667790213
+1796709235.380444 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 443936389: 1->2 role( Primary ) conn( Connected )
+1796709235.386474 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709235.386540 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709235.387375 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709235.387422 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 443936389
+1796709236.406401 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2584171721: 1->2 role( Primary ) conn( Connected )
+1796709236.412436 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709236.412478 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709236.412490 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709236.412505 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 2584171721
+1796709237.428425 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1787164974: 1->2 role( Primary ) conn( Connected )
+1796709237.434446 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709237.434569 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709237.434592 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709237.434659 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1787164974
+1796709237.441318 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: meta connection shut down by peer.
+1796709237.441371 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Connecting -> NetworkFailure )
+1796709237.441393 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: sock was shut down by peer
+1796709237.442579 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Terminating sender thread
+1796709237.442642 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796709237.448343 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Connection closed
+1796709237.448420 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796709237.448429 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796709237.448436 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796709237.448442 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Restarting receiver thread
+1796709237.449374 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796709238.470423 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796709238.470537 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796709238.471369 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1632888493: 1->2 role( Primary ) conn( Connected )
+1796709238.480383 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709238.480486 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709238.480526 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709238.480546 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1632888493
+1796709239.560460 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 311623801: 1->2 role( Primary ) conn( Connected )
+1796709239.570365 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709239.570497 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709239.571370 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709239.571418 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 311623801
+1796709240.629429 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2126598543: 1->2 role( Primary ) conn( Connected )
+1796709240.635389 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709240.635496 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709240.635517 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709240.635548 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 2126598543
+1796709241.657437 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 627677390: 1->2 role( Primary ) conn( Connected )
+1796709241.663438 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709241.663518 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709241.663541 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709241.663548 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 627677390
+1796709242.676401 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2038463920: 1->2 role( Primary ) conn( Connected )
+1796709242.682431 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709242.682478 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709242.682490 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709242.682497 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 2038463920
+1796709243.703417 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 4223927134: 1->2 role( Primary ) conn( Connected )
+1796709243.709373 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709243.709417 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709243.709439 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709243.709449 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 4223927134
+1796709244.727432 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2152287759: 1->2 role( Primary ) conn( Connected )
+1796709244.733367 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709244.733403 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709244.733412 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709244.733420 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 2152287759
+1796709245.753641 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 4225005526: 1->2 role( Primary ) conn( Connected )
+1796709245.759417 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709245.759465 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709245.759476 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709245.759483 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 4225005526
+1796709246.774364 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3014542910: 1->2 role( Primary ) conn( Connected )
+1796709246.780425 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709246.780458 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709246.780466 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709246.780476 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3014542910
+1796709247.798499 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3383211940: 1->2 role( Primary ) conn( Connected )
+1796709247.804555 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709247.804637 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709247.805605 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709247.805676 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3383211940
+1796709248.824392 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2987214144: 1->2 role( Primary ) conn( Connected )
+1796709248.830424 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709248.830475 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709248.830493 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709248.830503 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 2987214144
+1796709248.836189 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: meta connection shut down by peer.
+1796709248.836221 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Connecting -> NetworkFailure )
+1796709248.836230 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: sock was shut down by peer
+1796709248.836389 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Terminating sender thread
+1796709248.836427 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796709248.845352 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Connection closed
+1796709248.845378 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796709248.845400 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796709248.845409 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796709248.845415 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Restarting receiver thread
+1796709248.846438 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796709249.909377 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796709249.909505 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796709249.910361 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 906465356: 1->2 role( Primary ) conn( Connected )
+1796709249.916538 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709249.916572 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709249.919346 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709249.919369 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 906465356
+1796709250.934384 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3824345804: 1->2 role( Primary ) conn( Connected )
+1796709250.940503 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709250.940535 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709250.944404 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709250.944433 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3824345804
+1796709251.957551 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1577583084: 1->2 role( Primary ) conn( Connected )
+1796709251.963553 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709251.963610 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709251.967120 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709251.967154 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1577583084
+1796709252.983404 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2084851686: 1->2 role( Primary ) conn( Connected )
+1796709252.989423 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709252.989492 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709252.989503 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709252.989511 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 2084851686
+1796709254.009384 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1797748961: 1->2 role( Primary ) conn( Connected )
+1796709254.015426 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709254.015594 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709254.015614 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709254.015637 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1797748961
+1796709255.032440 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 4111754717: 1->2 role( Primary ) conn( Connected )
+1796709255.038379 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709255.038491 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709255.040375 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709255.040451 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 4111754717
+1796709256.055512 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 641006147: 1->2 role( Primary ) conn( Connected )
+1796709256.061471 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709256.061536 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709256.061547 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709256.061555 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 641006147
+1796709257.081635 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 593295828: 1->2 role( Primary ) conn( Connected )
+1796709257.086442 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709257.086666 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709257.088439 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709257.088520 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 593295828
+1796709258.101387 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1443403234: 1->2 role( Primary ) conn( Connected )
+1796709258.107375 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709258.107465 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709258.107477 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709258.107493 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1443403234
+1796709259.126399 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 97770502: 1->2 role( Primary ) conn( Connected )
+1796709259.132415 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709259.132488 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709259.132509 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709259.132525 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 97770502
+1796709260.151515 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3257370487: 1->2 role( Primary ) conn( Connected )
+1796709260.157476 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709260.157510 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709260.157517 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709260.157523 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3257370487
+1796709260.163286 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: meta connection shut down by peer.
+1796709260.163313 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Connecting -> NetworkFailure )
+1796709260.164543 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: sock was shut down by peer
+1796709260.164558 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Terminating sender thread
+1796709260.164564 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796709260.170366 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Connection closed
+1796709260.170385 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796709260.170397 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796709260.170405 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796709260.170411 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Restarting receiver thread
+1796709260.171437 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796709261.189380 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796709261.189520 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796709261.191464 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 424615137: 1->2 role( Primary ) conn( Connected )
+1796709261.199393 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709261.199437 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709261.199448 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709261.199456 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 424615137
+1796709262.263467 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1244927065: 1->2 role( Primary ) conn( Connected )
+1796709262.269416 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709262.269450 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709262.269489 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709262.269513 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1244927065
+1796709263.288515 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1617901220: 1->2 role( Primary ) conn( Connected )
+1796709263.294492 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709263.294524 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709263.294532 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709263.294540 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1617901220
+1796709264.314507 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2508219331: 1->2 role( Primary ) conn( Connected )
+1796709264.321426 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709264.321545 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709264.321563 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709264.321579 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 2508219331
+1796709265.338500 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 287237390: 1->2 role( Primary ) conn( Connected )
+1796709265.344473 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709265.344536 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709265.347511 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709265.347542 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 287237390
+1796709266.357414 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1098391055: 1->2 role( Primary ) conn( Connected )
+1796709266.363360 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709266.363399 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709266.363407 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709266.363414 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1098391055
+1796709267.381417 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 664686809: 1->2 role( Primary ) conn( Connected )
+1796709267.387349 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709267.387382 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709267.387409 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709267.387418 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 664686809
+1796709268.410512 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1362344274: 1->2 role( Primary ) conn( Connected )
+1796709268.416497 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709268.416531 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709268.416537 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709268.416546 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1362344274
+1796709269.429477 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3803510002: 1->2 role( Primary ) conn( Connected )
+1796709269.435485 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709269.435520 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709269.435549 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709269.435559 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3803510002
+1796709270.453458 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1835253910: 1->2 role( Primary ) conn( Connected )
+1796709270.459457 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: my exposed UUID: 7F70C6DEE77E4D7A
+1796709270.459532 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:D858F362C79B534A:5845C302A50546F6:36FBB6C0A1D195E8 bits:0 flags:120
+1796709270.461364 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Current UUID of peer does not match my exposed UUID.
+1796709270.461431 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 1835253910

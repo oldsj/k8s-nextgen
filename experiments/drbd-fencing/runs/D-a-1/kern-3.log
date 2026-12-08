@@ -1,0 +1,11 @@
+1796709546.625403 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3625660353: 1->all role( Primary )
+1796709546.627450 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 3625660353 (primary_nodes=3)
+1796709546.627526 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: peer( Secondary -> Primary ) [remote]
+1796709559.290535 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 274662098: 1->all empty
+1796709559.297733 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 274662098
+1796709559.299463 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1102361622: 0->all empty
+1796709559.299517 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 1102361622 (primary_nodes=3)
+1796709559.300465 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: receiver updated UUIDs to exposed data uuid: 002B69ABC88E7D54
+1796709559.303430 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: receiver updated UUIDs to exposed data uuid: E06DAB69FAA67364
+1796709585.410691 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3760334669: 0->1 role( Primary ) conn( Connected )
+1796709585.432799 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 3760334669

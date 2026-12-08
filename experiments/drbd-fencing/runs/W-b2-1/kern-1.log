@@ -1,0 +1,128 @@
+1796709201.859326 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 4215249953: 2->all empty
+1796709202.879900 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: PingAck did not arrive in time.
+1796709202.880001 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: Would lose quorum, but using tiebreaker logic to keep
+1796709202.880017 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796709202.880162 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796709202.880181 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: DISCHARGED(promoted) -> ARMED(peer-data-lost)
+1796709202.880200 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Terminating sender thread
+1796709202.880222 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796709202.882579 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 4215249953
+1796709202.882758 lima-nextgen-drbd-1 kernel: drbd rw: Preparing cluster-wide state change 2160725087: 0->all empty
+1796709202.882798 lima-nextgen-drbd-1 kernel: drbd rw: State change 2160725087: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFFA
+1796709202.882815 lima-nextgen-drbd-1 kernel: drbd rw: Committing cluster-wide state change 2160725087 (0ms)
+1796709202.882827 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: ARMED(peer-data-lost) -> MINTING(peer-data-lost)
+1796709202.888188 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: new current UUID: 7F70C6DEE77E4D7B weak: FFFFFFFFFFFFFFFE
+1796709202.888314 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: MINTING(peer-data-lost) -> DISCHARGED(peer-data-lost)
+1796709202.888348 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Connection closed
+1796709202.891163 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796709202.892348 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796709202.892390 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796709202.892422 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Restarting receiver thread
+1796709202.892470 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796709203.215194 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1535469539: 2->all empty
+1796709203.215265 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Committing remote state change 1535469539 (primary_nodes=1)
+1796709227.140370 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3679060527: 1->2 role( Primary ) conn( Connected )
+1796709227.148182 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3679060527
+1796709228.160295 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796709228.160354 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796709228.160363 lima-nextgen-drbd-1 kernel: drbd rw: Preparing cluster-wide state change 3148184454: 0->1 role( Primary ) conn( Connected )
+1796709228.170180 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: drbd_sync_handshake:
+1796709228.170214 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: self 7F70C6DEE77E4D7B:532A11C2D87DFFAC:EF21460233A90566:580E0C7A5D3419B4 bits:435 flags:2120
+1796709228.170225 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: peer CFFD90199DF767F7:532A11C2D87DFFAC:5845C302A50546F6:36FBB6C0A1D195E8 bits:295 flags:2120
+1796709228.170234 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: uuid_compare()=split-brain-auto-recover by rule=bitmap-both
+1796709228.170253 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: helper command: /sbin/drbdadm initial-split-brain
+1796709228.170278 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: helper command: /sbin/drbdadm initial-split-brain exit code 0
+1796709228.170298 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Split-Brain detected but unresolved, dropping connection!
+1796709228.170617 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: helper command: /sbin/drbdadm split-brain
+1796709228.173060 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: helper command: /sbin/drbdadm split-brain exit code 0
+1796709228.173076 lima-nextgen-drbd-1 kernel: drbd rw: Aborting cluster-wide state change 3148184454 (10ms) rv = -27
+1796709228.173095 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( Connecting -> Disconnecting ) [connect-failed]
+1796709228.173105 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Terminating sender thread
+1796709228.173115 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796709228.179225 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Connection closed
+1796709228.179250 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796709228.179259 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796709228.179266 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: conn( Disconnecting -> StandAlone ) [disconnected]
+1796709228.179276 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-2: Terminating receiver thread
+1796709228.213197 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 587053792: 1->2 role( Primary ) conn( Connected )
+1796709228.219192 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 587053792
+1796709229.237208 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 187251082: 1->2 role( Primary ) conn( Connected )
+1796709229.244376 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 187251082
+1796709230.265209 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3859258361: 1->2 role( Primary ) conn( Connected )
+1796709230.270203 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3859258361
+1796709231.284221 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 813178531: 1->2 role( Primary ) conn( Connected )
+1796709231.290217 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 813178531
+1796709232.308218 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3034943993: 1->2 role( Primary ) conn( Connected )
+1796709232.314192 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3034943993
+1796709233.336212 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3598912150: 1->2 role( Primary ) conn( Connected )
+1796709233.346203 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3598912150
+1796709234.356297 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3667790213: 1->2 role( Primary ) conn( Connected )
+1796709234.361189 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3667790213
+1796709235.380258 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 443936389: 1->2 role( Primary ) conn( Connected )
+1796709235.387390 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 443936389
+1796709236.406380 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 2584171721: 1->2 role( Primary ) conn( Connected )
+1796709236.411191 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 2584171721
+1796709237.428193 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1787164974: 1->2 role( Primary ) conn( Connected )
+1796709237.433162 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1787164974
+1796709238.471325 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1632888493: 1->2 role( Primary ) conn( Connected )
+1796709238.480402 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1632888493
+1796709239.560336 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 311623801: 1->2 role( Primary ) conn( Connected )
+1796709239.571409 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 311623801
+1796709240.628195 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 2126598543: 1->2 role( Primary ) conn( Connected )
+1796709240.635369 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 2126598543
+1796709241.657241 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 627677390: 1->2 role( Primary ) conn( Connected )
+1796709241.663179 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 627677390
+1796709242.676293 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 2038463920: 1->2 role( Primary ) conn( Connected )
+1796709242.681181 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 2038463920
+1796709243.703303 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 4223927134: 1->2 role( Primary ) conn( Connected )
+1796709243.709378 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 4223927134
+1796709244.727300 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 2152287759: 1->2 role( Primary ) conn( Connected )
+1796709244.732166 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 2152287759
+1796709245.753564 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 4225005526: 1->2 role( Primary ) conn( Connected )
+1796709245.758208 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 4225005526
+1796709246.774246 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3014542910: 1->2 role( Primary ) conn( Connected )
+1796709246.780387 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3014542910
+1796709247.798328 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3383211940: 1->2 role( Primary ) conn( Connected )
+1796709247.805369 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3383211940
+1796709248.824308 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 2987214144: 1->2 role( Primary ) conn( Connected )
+1796709248.829164 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 2987214144
+1796709249.910293 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 906465356: 1->2 role( Primary ) conn( Connected )
+1796709249.919357 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 906465356
+1796709250.934373 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3824345804: 1->2 role( Primary ) conn( Connected )
+1796709250.944321 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3824345804
+1796709251.956249 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1577583084: 1->2 role( Primary ) conn( Connected )
+1796709251.967375 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1577583084
+1796709252.983378 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 2084851686: 1->2 role( Primary ) conn( Connected )
+1796709252.988158 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 2084851686
+1796709254.008229 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1797748961: 1->2 role( Primary ) conn( Connected )
+1796709254.015218 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1797748961
+1796709255.032272 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 4111754717: 1->2 role( Primary ) conn( Connected )
+1796709255.039186 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 4111754717
+1796709256.054241 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 641006147: 1->2 role( Primary ) conn( Connected )
+1796709256.060207 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 641006147
+1796709257.081255 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 593295828: 1->2 role( Primary ) conn( Connected )
+1796709257.087207 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 593295828
+1796709258.101357 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1443403234: 1->2 role( Primary ) conn( Connected )
+1796709258.107326 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1443403234
+1796709259.126371 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 97770502: 1->2 role( Primary ) conn( Connected )
+1796709259.132612 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 97770502
+1796709260.150257 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3257370487: 1->2 role( Primary ) conn( Connected )
+1796709260.156228 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3257370487
+1796709261.190254 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 424615137: 1->2 role( Primary ) conn( Connected )
+1796709261.199394 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 424615137
+1796709262.262203 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1244927065: 1->2 role( Primary ) conn( Connected )
+1796709262.268209 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1244927065
+1796709263.287260 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1617901220: 1->2 role( Primary ) conn( Connected )
+1796709263.293253 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1617901220
+1796709264.314330 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 2508219331: 1->2 role( Primary ) conn( Connected )
+1796709264.321384 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 2508219331
+1796709265.337278 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 287237390: 1->2 role( Primary ) conn( Connected )
+1796709265.346318 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 287237390
+1796709266.356201 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1098391055: 1->2 role( Primary ) conn( Connected )
+1796709266.363386 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1098391055
+1796709267.381333 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 664686809: 1->2 role( Primary ) conn( Connected )
+1796709267.387397 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 664686809
+1796709268.409270 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 1362344274: 1->2 role( Primary ) conn( Connected )
+1796709268.415308 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 1362344274
+1796709269.428244 lima-nextgen-drbd-1 kernel: drbd rw: Preparing remote state change 3803510002: 1->2 role( Primary ) conn( Connected )
+1796709269.434258 lima-nextgen-drbd-1 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 3803510002

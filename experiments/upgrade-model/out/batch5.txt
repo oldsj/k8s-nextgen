@@ -1,0 +1,4 @@
+restore-member-nocatch expect=U3/U4 violated               exit=12  Invariant NoOldWrite is violated         states=56957     depth=10  5s
+restore-member   expect=holds                        exit=0   No error has been found                  states=726279    depth=27  27s
+restore-store    expect=U3/U4 violated               exit=12  Invariant NoFlipBack is violated         states=18619     depth=17  2s
+restore-store-fix expect=holds                        exit=0   No error has been found                  states=27027     depth=25  2s

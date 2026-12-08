@@ -1,0 +1,2 @@
+{"changes": [
+  {"op": "put", "kind": "workload", "name": "hog", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", "echo allocating 200 MiB; awk 'BEGIN{while(n<200){a[n++]=sprintf(\"%1048576s\",\"\"); if(n%50==0){print n \" MiB\"; fflush()}}; print \"holding 200 MiB\"; fflush(); system(\"sleep 86400\")}'"], "memory_mib": 64}}]}

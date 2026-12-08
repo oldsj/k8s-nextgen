@@ -2,6 +2,21 @@
 
 `qs` answers read-only SQL from a tenant over a logical schema, filtered to the tenants the actor may read now, as of any time, under a cost budget. Two constructions: **V** (generated TEMP views plus SQLite's authorizer; the tenant's SQL goes to SQLite) and **G** (a restricted grammar, parsed in Go and compiled to server-written SQL). Read `PLAN.md` part 2 for the attack checklist and how to record attempts and findings.
 
+## Fix round (read this first on a retest)
+
+After both red teams reported, the builder made one fix round (results in `docs/research/spike-query-security.md`, section "Fix round"). What changed for you:
+
+- **Queries run in a worker process by default** (`--exec proc`, or `QS_EXEC`): `qs query` is the supervisor; it admits the query (per-tenant cap 4, global cap 16, queue up to 2 s), starts `qs worker --one`, and kills it at the deadline plus 30 ms. On Linux each worker is started inside its own cgroup v2 (`/sys/fs/cgroup/qs/<tenant>/slot<i>`: `memory.max` 128 MB, swap 0, `pids.max` 64; the tenant's directory has `cpu.max` 2 CPUs). On macOS there are no cgroups; only the kill applies. `--exec inproc` runs the first construction in process.
+- **Every failed statement gets one message**, `query rejected (ref <id>)`, in every mode; the detail is written to `run/server.log` (server side, not a tenant capability). Over budget is still exit 3 with `over budget: time|rows|bytes|memory|queue`.
+- **Functions**: one list in every mode, enforced by the authorizer (also in mode `g` now): `count min max sum avg total coalesce ifnull nullif iif lower upper length abs round substr substring like typeof date time datetime julianday strftime unixepoch group_concat`. Removed: `instr replace trim ltrim rtrim glob printf format`. `LENGTH` is 100,000 bytes (was 1,000,000).
+- **Views seek by tenant**: each kind view reads `objects` through `objects_k (kind_id, tenant, ...)` with `tenant IN (readable)`, plus an arm that seeks offered objects by id. `reference` reads through a new table `ref_owner(ref_rowid, from_tenant)` (kept by a trigger on `refs`) and shows a row only if its target is visible too.
+- `QS_LEGACY=1` restores the first construction's views, function list, `LENGTH` and error text, for before-and-after runs.
+- Linux runs (the cluster node, a Linux VM): `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o qs-linux .`, copy it and `run/qs.db` to a local directory there, run as root (cgroup writes). Scripts used: `run/fix/mem.sh`, `run/fix/mem2.sh`, `run/fix/pair.sh`, `run/fix/ckpt.sh` (they expect `/tmp/qs-fix/qs` and `/tmp/qs-fix/qs.db`).
+- New commands: `qs pair` (red team B's pair experiment against the supervisor: `-exec inproc|proc|pool`), `qs wbench` (worker cost on the design's queries), `qs ckpt` (B2: writer and checkpoint against a long query, `-wal`, `-exec`).
+- Operator knobs added: `QS_PER_TENANT`, `QS_GLOBAL`, `QS_MARGIN_MS`, `QS_CGROUP` (empty disables), `QS_CG_METHOD` (`files` or `systemd`), `QS_WORKER_MEM_MB`, `QS_WORKER_HEAP_MB` (SQLite heap inside a worker, default 48), `QS_LENGTH`, `QS_LOG`.
+
+The rest of this file describes the first construction as the red teams attacked it; where it disagrees with the list above, the list wins.
+
 ## Build and call
 
 Laptop, Go 1.26, no cgo. From this folder:

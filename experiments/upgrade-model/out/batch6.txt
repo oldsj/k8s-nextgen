@@ -1,1 +1,2 @@
 away-asis        expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=5609087   depth=31  283s
+away-recheck     expect=holds                        exit=0   No error has been found                  states=7466779   depth=47  363s

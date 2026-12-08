@@ -1,0 +1,933 @@
+2026-12-08T00:51:13.163923-05:00 exists resource name:rn role:Secondary suspended:no force-io-failures:no write-ordering:flush may_promote:no promotion_score:10102
+2026-12-08T00:51:13.163923-05:00 exists connection name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connected role:Primary congested:no ap-in-flight:0 rs-in-flight:0
+2026-12-08T00:51:13.163923-05:00 exists device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1331360 written:19328 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0 al-suspended:no blocked:no
+2026-12-08T00:51:13.163923-05:00 exists peer-device name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Established peer-disk:UpToDate peer-client:no resync-suspended:no received:0 sent:3532 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:51:13.163923-05:00 exists path name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP2:7790 peer:ipv4:IP1:7790 established:yes
+2026-12-08T00:51:13.163987-05:00 exists -
+2026-12-08T00:51:23.226286-05:00 change resource name:rn may_promote:no promotion_score:0
+2026-12-08T00:51:23.226286-05:00 change connection name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:NetworkFailure role:Unknown
+2026-12-08T00:51:23.226286-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:Consistent client:no open:no quorum:yes size:262100 read:1331360 written:19648 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:23.226286-05:00 change peer-device name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Off peer-disk:DUnknown peer-client:no received:320 sent:3532 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:51:23.230423-05:00 change path name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP2:7790 peer:ipv4:IP1:7790 established:no
+2026-12-08T00:51:23.231439-05:00 change resource name:rn may_promote:yes promotion_score:10101
+2026-12-08T00:51:23.231439-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1331360 written:19648 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:1
+2026-12-08T00:51:23.233659-05:00 call helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected
+2026-12-08T00:51:23.235209-05:00 response helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected status:0
+2026-12-08T00:51:23.235244-05:00 change connection name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Unconnected
+2026-12-08T00:51:23.242875-05:00 change connection name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connecting
+2026-12-08T00:51:44.537861-05:00 change resource name:rn role:Primary may_promote:no promotion_score:10101
+2026-12-08T00:51:44.591517-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes size:262100 read:1331360 written:19648 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:44.602283-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19648 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:44.826036-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:44.827766-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19652 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:44.884654-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:44.898775-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19656 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:44.961778-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:44.963587-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19660 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.033296-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.035384-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19664 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.093793-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.095164-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19668 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.158943-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.161793-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19672 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.220838-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.222635-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19676 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.279024-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.282668-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19680 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.346006-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.352731-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19684 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.417531-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.442520-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19688 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.498746-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.506588-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19692 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.565163-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.566325-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19696 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.625129-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.628739-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19700 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.697946-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.707703-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19704 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.770867-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.772058-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19708 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.832562-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.833992-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19712 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.893720-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.896882-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19716 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:45.953154-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:45.955540-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19720 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.013709-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.026876-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19724 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.086404-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.090659-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19728 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.147848-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.150732-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19732 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.207083-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.208418-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19736 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.265730-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.267382-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19740 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.332739-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.333950-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19744 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.397851-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.414419-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19748 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.483768-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.519296-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19752 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.592192-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.594241-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19756 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.651875-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.660215-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19760 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.716738-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.738872-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19764 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.816852-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.833911-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19768 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.892435-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.894243-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19772 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:46.951001-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:46.952295-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19776 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.015488-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.029613-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19780 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.093292-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.095544-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19784 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.154399-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.156977-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19788 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.214210-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.227754-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19792 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.298779-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.324818-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19796 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.402331-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.407792-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19800 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.464479-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.478004-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19804 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.538023-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.539719-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19808 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.610348-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.612090-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19812 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.685596-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.709607-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19816 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.767110-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.769273-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19820 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.827626-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.830664-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19824 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.907442-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.913479-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19828 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:47.969926-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:47.977687-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19832 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.036786-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.038696-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19836 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.109340-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.124769-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19840 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.196795-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.214352-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19844 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.273052-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.274542-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19848 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.329483-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.332734-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19852 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.406079-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.434989-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19856 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.494774-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.504668-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19860 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.566502-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.567700-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19864 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.635124-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.647625-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19868 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.714018-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.716069-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19872 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.774956-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.777945-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19876 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.838001-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.839883-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19880 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.898051-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.900383-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19884 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:48.956403-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:48.957685-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19888 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.039755-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.074166-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19892 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.130846-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.132568-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19896 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.192686-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.194587-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19900 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.253726-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.301822-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19904 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.360330-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.362650-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19908 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.418335-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.419817-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19912 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.501513-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.533774-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19916 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.596415-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.601169-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19920 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.660445-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.665780-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19924 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.727748-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.745455-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19928 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.808662-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:49.814450-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19932 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:49.879648-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes size:262100 read:1332432 written:19932 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:2
+2026-12-08T00:51:49.945299-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19936 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.002562-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.003954-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19940 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.068299-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.070129-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19944 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.131946-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.168894-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19948 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.232037-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.233867-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19952 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.292036-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.293538-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19956 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.348909-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.352053-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19960 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.419413-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.420743-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19964 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.484794-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.489777-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19968 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.549841-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.551252-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19972 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.611483-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.626292-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19976 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.704429-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.717918-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19980 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.775455-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.777089-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19984 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.836898-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.839030-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19988 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.894796-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.896668-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19992 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:50.961333-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:50.963083-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:19996 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.032480-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.034015-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20000 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.094243-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.097503-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20004 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.153284-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.154732-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20008 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.215940-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.217454-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20012 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.279487-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.282570-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20016 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.339345-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.342287-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20020 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.403452-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.433406-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20024 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.506000-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.536854-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20028 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.608528-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.609985-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20032 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.668585-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.670053-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20036 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.727685-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.729202-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20040 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.801444-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.809959-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20044 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.872975-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.914116-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20048 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:51.974252-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:51.992459-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20052 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.054711-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.064715-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20056 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.129169-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.146991-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20060 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.214470-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.215887-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20064 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.294278-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.319661-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20068 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.395497-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.413165-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20072 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.479114-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.508265-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20076 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.591309-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.608283-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20080 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.664319-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.667402-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20084 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.731314-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.783165-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20088 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.846494-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.847864-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20092 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.903475-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.905130-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20096 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:52.963318-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:52.966699-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20100 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.024627-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.026668-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20104 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.090469-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.111048-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20108 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.183370-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.224825-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20112 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.281600-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.286099-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20116 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.342218-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.344978-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20120 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.409292-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.410054-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20124 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.468236-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.469858-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20128 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.527379-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.529244-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20132 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.588077-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.589555-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20136 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.646540-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.648966-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20140 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.707011-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.708353-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20144 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.779702-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.825224-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20148 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.882010-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.884571-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20152 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.943672-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.945301-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20156 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:53.999028-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:53.999988-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20160 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.060464-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.062993-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20164 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.133814-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.151273-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20168 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.216554-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.222777-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20172 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.284602-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.285405-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20176 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.344802-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.346908-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20180 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.404803-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.407342-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20184 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.466517-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.468182-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20188 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.528364-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.530298-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20192 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.590478-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.593061-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20196 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.649483-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.650964-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20200 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.711886-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.714294-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20204 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.775386-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.777098-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20208 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.835407-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.837077-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20212 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.893406-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.896038-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20216 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:54.963195-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:54.970835-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20220 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.030067-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.031632-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20224 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.092307-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.094409-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20228 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.201197-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.217209-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20232 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.275036-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.278962-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20236 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.333659-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.335061-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20240 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.411630-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.443452-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20244 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.507451-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.509573-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20248 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.575343-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.577217-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20252 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.640782-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.665226-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20256 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.736503-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.738075-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20260 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.803776-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.807293-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20264 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.880113-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.926968-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20268 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:55.984267-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:55.985407-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20272 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.042133-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.045348-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20276 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.113214-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.126429-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20280 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.197548-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.210399-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20284 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.270827-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.274338-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20288 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.330557-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.332514-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20292 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.390797-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.396423-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20296 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.452727-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.459646-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20300 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.528432-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.536585-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20304 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.598940-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.600002-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20308 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.661341-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.662877-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20312 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.718840-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.722078-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20316 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.782267-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.783519-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20320 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.840570-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.842028-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20324 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.902573-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.904654-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20328 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:56.961710-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:56.963632-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20332 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.019746-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.022413-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20336 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.093069-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.098413-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20340 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.158292-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.159992-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20344 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.219765-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.221941-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20348 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.282561-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.288678-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20352 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.346262-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.348904-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20356 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.405515-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.409521-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20360 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.467340-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.468874-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20364 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.526638-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.528434-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20368 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.591758-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.593053-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20372 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.649468-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.650977-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20376 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.708529-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.710704-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20380 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.766131-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.767409-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20384 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.831275-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.836725-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20388 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.906391-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.915607-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20392 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:57.980188-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:57.987084-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20396 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.043656-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.045256-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20400 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.116952-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.118540-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20404 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.191681-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.216166-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20408 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.282624-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.286025-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20412 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.342401-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.344021-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20416 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.407767-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.443444-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20420 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.502697-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.505458-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20424 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.561601-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.562710-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20428 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.629372-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.634473-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20432 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.710300-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.724126-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20436 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.784537-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.786073-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20440 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.844896-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.846291-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20444 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.901652-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.907158-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20448 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:58.965255-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:58.968061-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20452 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.024200-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.025758-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20456 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.086715-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.089600-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20460 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.146458-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.148222-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20464 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.205341-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.224710-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20468 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.290591-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.307180-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20472 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.367264-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.378359-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20476 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.438918-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.440963-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20480 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.499816-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.508494-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20484 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.566479-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.572383-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20488 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.634378-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.676796-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20492 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.731985-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.734285-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20496 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.791236-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.792947-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20500 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.847549-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.863277-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20504 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.924785-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:51:59.932466-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20508 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:51:59.999972-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.029114-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20512 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.094402-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.102787-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20516 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.159718-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.161939-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20520 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.217930-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.220443-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20524 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.280416-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.284265-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20528 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.339554-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.342040-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20532 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.418891-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.451276-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20536 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.510831-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.513481-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20540 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.576338-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.578596-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20544 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.640290-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.648835-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20548 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.719117-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.730169-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20552 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.792822-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.794110-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20556 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.850116-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.851372-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20560 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.912185-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.915125-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20564 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:00.971016-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:00.975168-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20568 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.034606-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.035934-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20572 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.094349-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.096373-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20576 al-writes:3 bm-writes:18 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.111773-05:00 change path name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP2:7790 peer:ipv4:IP1:7790 established:yes
+2026-12-08T00:52:01.121514-05:00 change peer-device name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 received:0 sent:0 out-of-sync:928 pending:0 unacked:0
+2026-12-08T00:52:01.121583-05:00 call helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:1 helper:initial-split-brain
+2026-12-08T00:52:01.123365-05:00 response helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:1 helper:initial-split-brain status:0
+2026-12-08T00:52:01.123478-05:00 call helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:1 helper:split-brain
+2026-12-08T00:52:01.125922-05:00 response helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 minor:1 helper:split-brain status:0
+2026-12-08T00:52:01.126775-05:00 change connection name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Disconnecting
+2026-12-08T00:52:01.133605-05:00 change path name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP2:7790 peer:ipv4:IP1:7790 established:no
+2026-12-08T00:52:01.135328-05:00 call helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected
+2026-12-08T00:52:01.136198-05:00 response helper name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected status:0
+2026-12-08T00:52:01.136224-05:00 change connection name:rn peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:StandAlone
+2026-12-08T00:52:01.152495-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes size:262100 read:1332432 written:20576 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.154990-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20580 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.218500-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.222694-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20584 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.280730-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.281886-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20588 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.342905-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.344657-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20592 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.417185-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.424269-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20596 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.485443-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.519538-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20600 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.583306-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.606243-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20604 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.665108-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.668647-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20608 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.726209-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.729441-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20612 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.788649-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.793894-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20616 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.853496-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.858677-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20620 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:01.944054-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:01.948591-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20624 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.005811-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.007433-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20628 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.062061-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.065052-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20632 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.122783-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.124217-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20636 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.183121-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.185626-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20640 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.246124-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.248044-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20644 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.305778-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.307534-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20648 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.361661-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.363132-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20652 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.416348-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.417814-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20656 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.471232-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.472584-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20660 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.525703-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.526812-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20664 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.580117-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.581188-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20668 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.638836-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.640084-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20672 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.695231-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.696989-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20676 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.756948-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.758390-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20680 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.814723-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.816100-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20684 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.875340-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.876938-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20688 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.934489-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.935710-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20692 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:02.996151-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:02.997455-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20696 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.055294-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.056628-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20700 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.112630-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.114225-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20704 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.169163-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.170760-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20708 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.227183-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.229728-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20712 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.289922-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.292985-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20716 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.351041-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.353173-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20720 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.415017-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.416557-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20724 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.472948-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.475386-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20728 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.533214-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.535300-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20732 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.593732-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.595613-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20736 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.653757-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.659639-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20740 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.719376-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.725560-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20744 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.782507-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.785038-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20748 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.845938-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.848100-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20752 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.904730-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.920762-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20756 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:03.982516-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:03.991265-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20760 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.050229-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.051552-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20764 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.107398-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.108728-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20768 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.163892-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.166288-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20772 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.222440-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.224924-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20776 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.282517-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.284216-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20780 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.342622-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.344419-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20784 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.401290-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.402719-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20788 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.461927-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.463544-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20792 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.518795-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.520086-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20796 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.578166-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.581104-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20800 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.640146-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.642955-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20804 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.701573-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.709063-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20808 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.766113-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.767570-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20812 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.826681-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.828512-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20816 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.886705-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.888211-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20820 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:04.944620-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:04.946475-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20824 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.005934-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.007469-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20828 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.066690-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.068385-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20832 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.125895-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.127456-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20836 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.187099-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.188785-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20840 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.247265-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.248597-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20844 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.306811-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.308238-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20848 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.364249-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.365561-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20852 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.425720-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.433061-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20856 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.490712-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.492526-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20860 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.549884-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.551222-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20864 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.605942-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.608884-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20868 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.666679-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.668434-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20872 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.726762-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.729563-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20876 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.786469-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.787897-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20880 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.843826-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.845094-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20884 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.902459-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.903582-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20888 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:05.961969-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:05.976875-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20892 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.031582-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.035526-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20896 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.091281-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.092843-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20900 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.155385-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.158360-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20904 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.220938-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.231093-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20908 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.286733-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.289170-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20912 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.352183-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.357183-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20916 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.417029-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.418442-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20920 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.476207-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.478264-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20924 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.538399-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.539948-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20928 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.598605-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.603279-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20932 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.661331-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.662276-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20936 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.723165-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.724693-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20940 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.784709-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.797208-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20944 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.853250-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.854251-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20948 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.913930-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.915380-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20952 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:06.985936-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:06.987104-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20956 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.043750-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.045040-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20960 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.105729-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.107298-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20964 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.165111-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.167675-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20968 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.223705-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.226078-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20972 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.290793-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.292424-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20976 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.356756-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.358892-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20980 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.418998-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.420343-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20984 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.480643-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.483153-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20988 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.539896-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.542117-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20992 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.602612-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.605166-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:20996 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.681172-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.732939-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21000 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.793830-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.802401-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21004 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:07.881865-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:07.970046-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21008 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.032170-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.034917-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21012 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.094713-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.099097-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21016 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.160416-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.167765-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21020 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.221764-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.223312-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21024 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.298834-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.347588-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21028 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.407024-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.409596-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21032 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.468083-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.479373-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21036 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.543465-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.544963-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21040 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.600816-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.601639-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21044 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.664068-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.666203-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21048 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.726630-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.735355-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21052 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.794038-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.795392-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21056 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.861697-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.879101-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21060 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:08.939894-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:08.941962-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21064 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.003678-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.034073-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21068 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.101822-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.117610-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21072 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.175122-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.184277-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21076 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.242720-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.262514-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21080 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.327392-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.332261-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21084 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.392557-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.395481-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21088 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.450349-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.451787-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21092 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.517204-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.544014-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21096 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.610716-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.614542-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21100 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.676584-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.678383-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21104 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.737098-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.741598-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21108 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.804879-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.808242-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21112 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:09.899541-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:09.947892-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21116 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.007340-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.010188-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21120 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.073657-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.076485-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21124 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.135603-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.209169-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21128 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.270794-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.275592-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21132 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.330868-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.332290-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21136 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.394807-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.408371-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21140 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.486122-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.495847-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21144 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.556542-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.563808-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21148 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.624460-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.626183-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21152 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.683472-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.685291-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21156 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.746545-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.748902-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21160 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.806937-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.837869-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21164 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.900563-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.902082-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21168 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:10.962324-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:10.966047-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21172 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.022118-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.023657-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21176 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.082608-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.084064-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21180 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.144025-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.145396-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21184 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.206679-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.208322-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21188 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.263461-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.264787-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21192 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.325640-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.333889-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21196 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.394444-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.396332-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21200 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.453053-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.454948-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21204 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.515988-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.517937-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21208 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.579552-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.581438-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21212 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.655628-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.657088-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21216 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.714703-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.716171-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21220 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.776122-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.777277-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21224 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.833973-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.835410-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21228 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:11.907565-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:11.958490-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21232 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.036291-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.118332-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21236 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.181701-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.192548-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21240 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.251175-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.253135-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21244 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.325332-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.331296-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21248 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.434569-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.437824-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21252 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.509654-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.513415-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21256 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.592926-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.610052-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21260 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.705565-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.748918-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21264 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.813547-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.816343-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21268 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.886336-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.908567-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21272 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:12.992630-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:12.993692-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21276 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.049631-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.051909-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21280 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.114070-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.116007-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21284 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.175703-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.177024-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21288 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.236104-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.239361-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21292 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.301834-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.304779-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21296 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.360716-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.363663-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21300 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.424998-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.426559-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21304 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.492260-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.493859-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21308 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.550436-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.551985-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21312 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.610360-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.612413-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21316 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.694479-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.710233-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21320 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.783208-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.817025-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21324 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.896564-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.916800-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21328 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:13.996581-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:13.999653-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21332 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.061252-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.062948-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21336 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.119041-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.178612-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21340 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.265804-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.269276-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21344 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.326355-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.327734-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21348 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.408977-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.436456-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21352 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.497178-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.498065-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21356 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.560241-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.576865-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21360 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.640323-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.667211-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21364 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.732417-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.745387-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21368 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.805486-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.807269-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21372 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.866434-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.868582-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21376 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.923814-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.925677-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21380 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:14.980783-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:14.982035-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21384 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.042184-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.043830-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21388 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.106919-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.108646-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21392 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.172020-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.173230-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21396 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.232894-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.234843-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21400 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.301424-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.304700-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21404 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.368069-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.371738-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21408 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.428241-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.434615-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21412 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.495610-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.503570-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21416 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.568869-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.572314-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21420 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.632949-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.654105-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21424 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.716216-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.728503-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21428 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.784085-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.789323-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21432 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.848483-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.850158-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21436 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:15.913490-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:15.919845-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21440 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:16.008894-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:16.012658-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21444 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:16.080852-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:16.102207-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21448 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0
+2026-12-08T00:52:16.165748-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:yes quorum:yes
+2026-12-08T00:52:16.229590-05:00 change device name:rn volume:0 minor:1 backing_dev:/dev/vg0/vn disk:UpToDate client:no open:no quorum:yes size:262100 read:1332432 written:21452 al-writes:3 bm-writes:19 upper-pending:0 lower-pending:0

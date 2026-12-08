@@ -1,0 +1,40 @@
+TLC2 Version 2026.12.06.053005 (rev: ee917f6)
+Running breadth-first search Model-Checking with fp 113 and seed -108282778477967709 with 2 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 20859] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/Shared/k8s-nextgen/experiments/fencing-model/Fencing.tla
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-11057311853992402498/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Linting of module TLCExt
+Linting of module Json
+Linting of module _JsonTrace
+Linting of module _TLCTrace
+Linting of module Fencing
+Starting... (2026-12-08 00:40:19)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-08 00:40:19.
+Progress(6) at 2026-12-08 00:40:22: 103,666 states generated (103,666 s/min), 6,416 distinct states found (6,416 ds/min), 4,654 states left on queue.
+Progress(11) at 2026-12-08 00:41:22: 13,343,270 states generated (13,239,604 s/min), 560,857 distinct states found (554,441 ds/min), 273,560 states left on queue.
+Progress(12) at 2026-12-08 00:42:22: 26,683,593 states generated (13,340,323 s/min), 1,044,628 distinct states found (483,771 ds/min), 448,470 states left on queue.
+Progress(13) at 2026-12-08 00:43:22: 38,036,396 states generated (11,352,803 s/min), 1,453,646 distinct states found (409,018 ds/min), 590,662 states left on queue.
+Progress(14) at 2026-12-08 00:44:22: 50,305,355 states generated (12,268,959 s/min), 1,877,750 distinct states found (424,104 ds/min), 708,363 states left on queue.
+Progress(14) at 2026-12-08 00:45:22: 63,358,084 states generated (13,052,729 s/min), 2,292,005 distinct states found (414,255 ds/min), 792,686 states left on queue.
+Progress(14) at 2026-12-08 00:46:22: 76,314,550 states generated (12,956,466 s/min), 2,737,641 distinct states found (445,636 ds/min), 909,295 states left on queue.
+Progress(15) at 2026-12-08 00:47:22: 91,683,095 states generated (15,368,545 s/min), 3,195,531 distinct states found (457,890 ds/min), 958,501 states left on queue.
+Progress(15) at 2026-12-08 00:48:22: 104,995,505 states generated (13,312,410 s/min), 3,617,869 distinct states found (422,338 ds/min), 1,019,131 states left on queue.
+Progress(16) at 2026-12-08 00:49:22: 114,796,736 states generated (9,801,231 s/min), 3,955,065 distinct states found (337,196 ds/min), 1,121,589 states left on queue.

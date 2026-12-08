@@ -304,6 +304,144 @@ What held: every interruptible query run alone stopped within 10 ms of the deadl
 - **ADR 0012**: add "Functions offered in tenant SQL are limited to those whose cost is linear in their input, with string sizes capped well below SQLite's default."
 - **design.md, "Tenant code in the control plane"**: tenant SQL needs the same isolation as tenant WASM: its own process, memory and CPU limits, and a kill.
 
+## Fix round
+
+After both red teams reported, the builder made one round of fixes. The new construction sits beside the old ones. `QS_LEGACY=1` restores the first construction's views, function list, `LENGTH` and error text. `--exec inproc` restores running queries inside the process. Modes v, g and gv all still run. Raw outputs are in `experiments/query-security/run/fix/`.
+
+The default is now `--exec proc`.
+
+### What changed
+
+- **Worker processes.** `qs query` now acts as a supervisor standing in for the control plane. Each tenant query runs in a worker (`qs worker`), which:
+  - opens the database read-only;
+  - reports when it starts executing;
+  - is killed at the deadline plus 30 ms.
+
+  On Linux each worker starts directly inside its own cgroup v2 using `clone3(CLONE_INTO_CGROUP)` (Go's `SysProcAttr.UseCgroupFD`). The cgroups are `/sys/fs/cgroup/qs/<tenant>/slot<i>`:
+
+  | Level | Limits |
+  |---|---|
+  | Each slot | `memory.max` 128 MB, `memory.swap.max` 0, `pids.max` 64 |
+  | The tenant's directory | `cpu.max` 2 CPUs; `memory.max` 4 × 128 MB |
+
+  Inside a worker, SQLite's own heap limit is 48 MB. When it is hit, the worker fails gracefully with "out of memory" and the kernel never has to step in. A kernel kill shows up as `oom_kill` in the slot's `memory.events`, and the supervisor reports it as `over budget: memory`.
+
+  I tried two ways of placing a worker in a cgroup:
+  - **Direct cgroup file writes:** used by default.
+  - **`systemd-run --scope -p MemoryMax=... -p MemorySwapMax=0 -p CPUQuota=...`** (`QS_CG_METHOD=systemd`): also works. The kernel's OOM killer killed a worker in a run scope at 128 MB. It costs 49 to 83 ms per start, against about 4 ms for direct writes.
+
+  There are two worker models:
+  - **proc:** a new process per query.
+  - **pool:** long-lived workers, one per tenant slot, each running one query at a time. A killed worker is replaced on its slot's next query.
+
+  Everything was measured on the cluster node: a Linux arm64 VM with 7 CPUs and cgroup v2. macOS has no cgroups, so on the laptop only the kill applies.
+- **Admission per tenant.** Each tenant gets a semaphore of 4 worker slots. There is also a global cap of 16. A query waits in its tenant's queue for at most 2 s, then ends with `over budget: queue`.
+- **Functions.** One list now applies in every mode, enforced by the authorizer. Mode g used to run with allow-all; it now uses a function-only filter. The list keeps only functions whose cost is linear in their input:
+
+  `count min max sum avg total coalesce ifnull nullif iif lower upper length abs round substr substring like typeof date time datetime julianday strftime unixepoch group_concat`
+
+  - Removed: `instr`, `replace`, `trim`, `ltrim` and `rtrim` (quadratic), `glob`, and `printf` and `format` (they amplify a short input into a long string).
+  - `LENGTH` drops from 1,000,000 to 100,000.
+  - Recursive CTEs were already denied, so a long string can come only from stored data or `group_concat`, and stops at 100 kB.
+  - `LIKE` is kept. Its worst case is a 50-byte pattern of `%x%x…` or `%%%…` against an 87 kB string built with `group_concat`, and it took at most 8 ms in total.
+- **F1.** Every failed statement in every mode now gets one message: `query rejected (ref <id>)`. The detail goes to `run/server.log` on the server side. This also covers F4's "cannot modify ... view".
+- **F2.** Each kind's inner view now reads `objects INDEXED BY objects_k` with `kind_id = K AND tenant IN (<readable>)`. A second `UNION ALL` arm seeks offered objects by id (`INDEXED BY objects_id`) and exists only when an offered object of that kind exists. The plan is `SEARCH o USING INDEX objects_k (kind_id=? AND tenant=? AND valid_from<?)`.
+
+  `reference` now reads a new table `ref_owner(ref_rowid PRIMARY KEY, from_tenant)`, indexed on `(from_tenant, ref_rowid)` and filled by an `AFTER INSERT` trigger on `refs`. I added this table instead of changing `refs` because the red teams' scripts insert five-column rows into `refs`. Offered referrers are reached by a seek on a new index `refs_from`.
+
+  One side effect needed an authorizer change. A `UNION ALL` view runs as a co-routine, and SQLite reports reading the co-routine's rows under the inner view's name, with no database and no view argument. The authorizer now allows exactly that: a `READ` with an empty database and empty view whose table is one of this connection's secret inner-view names. The reads of the base tables inside the co-routine are still checked by the old rule.
+- **F3.** A `reference` row is now returned only if its target is visible too. The check is `EXISTS` over `objects` at the as-of time, with the target's tenant readable or the target offered.
+- **B6.** The watchdog's interrupt and the end of a statement now exclude each other under the connection's mutex. A per-statement generation number makes sure a timer that fires late never interrupts the next statement. This fix is by construction only; I did not stress-test it.
+
+### Results
+
+| Finding | Fix | The reproduction after the fix |
+|---|---|---|
+| F1 schema oracle (v) | One generic rejection in every mode; the detail is logged on the server | `repro-F1`: all six probes (real column, fake column, `actor`, `tenant`, `password`, `bogus`) print `query rejected (ref …)`. With `QS_LEGACY=1` it still prints `no such column: bogus`. **Fixed** for error text. The timing of a rejection was not measured. |
+| F2 timing (v, gv) | Inner views seek on `(kind_id, tenant)`; offered objects by id | `repro-F2` medians for 0 / 5,000 / 20,000 / 40,000 / 80,000 hidden rows. Before (`QS_LEGACY=1`): 0.16 / 1.30 / 6.50 / 11.21 / 23.30 ms. After, in process: 0.20 / 0.17 / 0.16 / 0.23 / 0.18 ms. After, in a worker: 0.11 / 0.12 / 0.12 / 0.12 / 0.12 ms. **Fixed for this channel.** |
+| F3 `reference.to_id` (v, gv) | Target visibility required | `repro-F3`: 0 rows. It was `101 peer 201` before, and still is with `QS_LEGACY=1`. **Fixed.** |
+| F4 view disclosure | Covered by F1's single message | `DELETE FROM widget` prints `query rejected (ref …)`. **Fixed.** |
+| B1 uninterruptible call | Function list; `LENGTH` 100 kB; the worker is killed at deadline + 30 ms | `repro-b1`: all five cases are rejected in 18 to 38 ms. They took up to 6.7 s before. With the old function list in a worker (`QS_LEGACY=1 QS_EXEC=proc`), the worker was killed and the query reported `over budget: time` at 232 to 238 ms, with 263 to 394 ms wall time including process start. **Fixed: the function list closes it and the kill bounds it.** |
+| B2 long reader blocks writers | Kill bounds how long a reader holds the database | The fixture uses SQLite's default **rollback (DELETE) journal**, not WAL. `qs ckpt` runs the old 6.5 s `instr` query against a writer that tries every 100 ms; the delete and WAL rows below were each run in process and in a worker. **Fixed** for anything the kill can reach; see the rows after this table. |
+| B3 heap flood | Worker per query or pool: each query has its own process, heap and cgroup; per-tenant cap 4 | `qs pair`, alice ×32 `count(*) FROM instance` against bob's query (red team B's experiment, run against the supervisor). **Fixed.** See the comparison table below. |
+| B4 heap hold | Same as B3 | `qs pair` with `QS_LEGACY=1` (the attack needs `printf`): alice's query now fails `over budget: memory` inside her own worker on every run. **Fixed.** See the comparison table below. |
+| B5 late abort under load | Per-tenant cap 4 and `cpu.max` 2 CPUs per tenant; kill at deadline + 30 ms | `qs pair`, alice ×16 cross joins (v) and alice ×32 joins (gv). **Fixed for the victim**: bob saw no failures in pool or proc. alice's queries queue behind her own cap; see the comparison table below. |
+| B6 watchdog race | Mutex plus generation number | Not retested; the fix is by construction. |
+
+**B2 in detail.** In each run the old `instr` query starts at 0 ms and a writer tries every 100 ms.
+
+| Journal | Where the query runs | What the writer sees |
+|---|---|---|
+| Delete | In process | `database is locked` until the query ends at 6.5 s |
+| Delete | Worker | Locked until the worker is killed at 234 ms; the next write, at 306 ms, succeeds |
+| WAL | In process | Every `wal_checkpoint(TRUNCATE)` returns busy=1 until the query ends at 6.5 s |
+| WAL | Worker | Killed at 233 ms; at 306 ms the checkpoint returns busy=0, log=0, so the killed worker released its snapshot and the log was truncated |
+
+**B3, B4 and B5: the victim's latency.** bob's query ran in each setup while alice attacked. From `run/fix/pair-linux.txt`, on the cluster node:
+
+| Experiment | bob alone (p50) | In process (first construction) | Pool | Proc |
+|---|---|---|---|---|
+| B3: alice ×32 `count(*)` | 5 to 14 ms | 0 successes; 10 over time | p50 8.8 ms, p99 27 ms, 0 failures | p50 18 ms, p99 47 ms, 0 failures |
+| B4: alice holds about 63 MB of heap | 6 to 9 ms | p50 37 ms, p99 83 ms; 2 out of memory | p50 11 ms, p99 22 ms, 0 failures | p50 10 ms, p99 20 ms, 0 failures |
+| B5: alice ×16 cross joins (v) | 6 to 10 ms | p50 98 ms, p99 194 ms | p99 29 ms, 0 failures | p99 43 ms, 0 failures |
+| B5: alice ×32 joins (gv) | 6 to 16 ms | 3 successes; 10 over time | p99 24 ms, 0 failures | p99 43 ms, 0 failures |
+
+**B3, B4 and B5: the attacker's side.**
+- **B3:** alice's own queries in pool and proc wait in her queue, with a p50 of 400 to 490 ms end to end. None went over budget, because only 4 run at once.
+- **B4:** inside a worker, alice's query fails on SQLite's own 48 MB limit. No other tenant has a heap it can fill.
+- **B5, before:** in process, aborts came up to 43 ms (v) and 110 ms (gv) past the deadline.
+- **B5, after:** in a worker, 7 to 15 of each run's queries were killed. Every query ended at most 53 to 67 ms past its deadline: the 30 ms margin, plus about 25 to 35 ms to kill and reap the process and read its pipe.
+
+**Memory limits, measured** (`run/fix/mem.sh` and `mem2.sh`, on the cluster node). The test is a sort of 5,000 keys of 99 kB.
+
+| Setup | Peak | Outcome |
+|---|---|---|
+| In process, no SQLite heap limit | 213 MB RSS at the 200 ms deadline | Over time |
+| Worker, no SQLite heap limit, no cgroup limit (512 MB cgroup) | 389 MB | Over time |
+| Worker, no SQLite heap limit, `memory.max` 128 MB | 128 MB | Killed by the kernel at 74 ms (`oom_kill 1`), reported as `over budget: memory` |
+| Worker, SQLite heap 64 MB | 138 MB in its cgroup | SQLite "out of memory" |
+| Worker, SQLite heap 32 MB | 70 MB in its cgroup | SQLite "out of memory" |
+
+The modernc allocator roughly doubles SQLite's accounted heap in RSS. So a worker's SQLite heap limit should be under half its `memory.max`, which is why the defaults are 48 MB and 128 MB. A trivial query peaks at 3 MB in its cgroup, and `count(*)` over 50,000 rows at 7 MB.
+
+### What a worker costs
+
+All figures are medians of 20 runs. "Spawn" is the time from starting the process until the worker reports it is executing, which includes opening SQLite. "SQLite" is the query's own execution time. From `run/fix/wbench-linux.md` and `run/fix/wbench-laptop.md`:
+
+| Setup | Q1 | Q2 | Q3 | Spawn |
+|---|---|---|---|---|
+| Cluster node, in process | 3.0 ms | 2.3 ms | 54 ms | none |
+| Cluster node, proc with cgroup | 8.9 ms | 9.6 ms | 67 ms | 4.1 to 4.3 ms |
+| Cluster node, proc without cgroup | 8.4 ms | 10.2 ms | 69 ms | 4.2 to 5.1 ms |
+| Cluster node, proc via `systemd-run --scope` | 77 ms | 55 ms | 146 ms | 49 to 83 ms |
+| Cluster node, pool with cgroup | 0.79 ms | 0.75 ms | 58 ms | none; the worker is already running |
+| Laptop, proc (no cgroups) | 12.9 ms | 13.0 ms | 67 ms | 8.6 to 8.9 ms |
+| Laptop, pool | 0.70 ms | 1.82 ms | 57 ms | none |
+
+- **The in-process figures include opening SQLite and building the views**, which a long-lived pool worker does not redo.
+- **Placing a worker in a cgroup at clone time costs nothing measurable.**
+- **Q3 is dominated by its JSON-field scan**, as before: 52 to 64 ms on the laptop now, against 44 ms in the first measurement. This is noise between runs plus the forced index. It was not investigated further.
+
+What each model isolates:
+- **Proc:** every query gets a fresh address space, heap, page cache, views and connection. Nothing one query does survives into the next, including a memory-safety bug in SQLite. It costs about 4 ms on Linux (9 ms on macOS) per query.
+- **Pool:** isolates tenants from each other: separate processes, cgroups and heaps. It does not isolate one tenant's consecutive queries in the same slot; the views and connection are rebuilt only when the scope changes. It costs nothing per query, and a kill moves the restart cost to that slot's next query. A pool would also want a restart every N queries; I did not build that.
+
+### What remains open
+
+- **Timing beyond F2's channel.**
+  - B-tree depth still grows with the whole table: about one level per hundredfold more rows. A seek therefore leaks the table's total size in coarse steps.
+  - Other tenants' load is visible in a query's latency: CPU contention and the shared page cache.
+  - Neither was measured.
+  - The fix also relies on `INDEXED BY` and a hand-written `IN` list of readable tenants. A tenant with a very large readable set gets a long `IN` list; that was not measured.
+- **`ref_owner` is maintained only on insert.** If an object's tenant changes, or a reference is inserted before its referrer, `from_tenant` is stale or NULL. NULL fails closed. A stale tenant shows the old tenant a reference, but only when its target is also visible to them. A real store must maintain it through the object's history.
+- **The authorizer now allows a co-routine read under a secret inner-view name.** This rests on the 128-bit secret prefix, as the base-table rule already did.
+- **F1 residual:** a rejection and an over-budget result are still told apart, as intended. Whether the timing of a rejection reveals which check failed was not measured.
+- **CPU fairness across many tenants.** `cpu.max` caps each tenant at 2 CPUs, but the global cap of 16 is above the node's 7 CPUs. With many tenants busy at once, each gets less than its cap. Only two tenants were measured.
+- **The kill's own lateness.** Killed queries end 53 to 67 ms past the deadline: inside the 250 ms goal for a 200 ms deadline, but only because the margin is 30 ms. Under heavier node load this was not measured.
+- **macOS:** only the kill applies; there are no memory or CPU limits. Production must run workers on Linux.
+- **B6** is fixed by construction but was not stress-tested.
+- **Red team B's `repro-b3` to `repro-b5`** build their own harness, which is a copy of the first construction running in process. Run unchanged, they still measure the first construction. The equivalent runs against workers are `run/fix/pair.sh`.
+
 ## Budget measurements
 
 Deadline 200 ms, row cap 1,000, output cap 1 MB, SQLite hard heap limit 64 MB (process-wide, with memory accounting turned on), `LENGTH` 1,000,000. 20 runs each, actor alice, fresh process connection per run. "raw" runs the tenant's SQL with an allow-all authorizer but the limits and deadline on: the budget machinery alone, for queries V's authorizer would refuse. "Past deadline" is the time from the deadline to the query returning; the target (B5) is at most 50 ms.
@@ -389,10 +527,12 @@ Builder's view; the red team's findings may add to it.
 
 - **ADR 0012**, Consequences, after "A translation layer sits between the logical schema and the physical one": add "The first query surface is a restricted subset of SELECT, parsed and compiled by the server into SQL over per-kind views; arbitrary SQLite SQL is not offered until it has been attacked."
 - **ADR 0022**, Context, replace "so the filtering is done by the server's query layer, which already translates the logical schema to the physical one" with "so the filtering is done by the server's query layer: per-kind views carry the tenant filter, SQLite's authorizer allows base-table reads only from inside those views (by a secret view name, since a CTE can take a view's name), and a deadline enforced by `sqlite3_interrupt` on every step, row, byte, length and heap limits bound each query."
-- **ADR 0022**, Consequences: add "SQLite's hard heap limit is per process, so query memory cannot be isolated from the store inside one process; the query engine either runs in its own process or accepts that a query near the limit can fail another's allocation."
+- **ADR 0022**, Consequences (after the fix round): add "Tenant queries do not run in the control plane's process. Each runs in a worker process that opens the store read-only, under operating-system limits (a cgroup v2 per worker: memory with no swap, CPU per tenant, a process count) and is killed at its deadline plus a small margin; admission caps concurrent queries per tenant and in total. In-process limits (SQLite's heap limit, `sqlite3_interrupt`) stay as the graceful first line, not the bound: the heap limit is per process and one function call never checks the interrupt. Killing a worker releases its read lock or WAL snapshot, so the kill also bounds how long a query can hold back writers and checkpoints."
+- **ADR 0022 or design.md**, the per-kind views: add "A tenant's views reach rows only through an index seek on the tenant (and offered objects by id), so a query never visits another tenant's rows and its cost does not depend on them; references are visible only when both ends are."
+- **ADR 0012**: add "Every failed tenant statement gets one message with a reference; the detail is logged on the server only."
 - **ADR 0002**, "An as-of query uses the schema of its time": confirmed as built; add "The query layer resolves the kinds at the as-of time and the rights at the present time, and refuses a context tenant the actor cannot read now with the same message as a tenant that does not exist."
 - **design.md, "SQL surface"** (open question): replace "and whether the tenant filter is enforced by generated per-kind views over a restricted subset of SELECT" with "The tenant filter is enforced by generated per-kind views, behind a restricted subset of SELECT compiled by the server (spike: docs/research/spike-query-security.md)."
-- **design.md, "Tenant code in the control plane"**: add that tenant SQL is tenant code in the control plane: its memory limit is process-wide in SQLite, which argues for running queries out of process like WASM controllers.
+- **design.md, "Tenant code in the control plane"**: add that tenant SQL is tenant code and runs out of process, like WASM controllers: workers on Linux, a long-lived pool per tenant (about 0.1 ms per query) or a process per query (about 4 ms) where a fresh address space per query is worth it.
 - **Driver (ADR 0009's choice of SQLite library):** `modernc.org/sqlite` works with two additions: turn on memory accounting with `sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1)` before the first open, and interrupt later steps with an own timer. Ask upstream for an exported interrupt or handle.
 
 ## How to rerun
@@ -407,4 +547,15 @@ go run ./probes/modernc spoof      # also: progress, heap, heap-memstatus, vtabs
 (cd probes/ncruces && go run .)    # the same checks on ncruces/go-sqlite3
 ```
 
-Raw outputs of the builder's runs: `experiments/query-security/run/bench-budget.md`, `run/bench-overhead.md`.
+Raw outputs of the builder's runs: `experiments/query-security/run/bench-budget.md`, `run/bench-overhead.md`; the fix round's in `run/fix/`.
+
+Fix round, on a Linux machine with cgroup v2, as root (cgroup writes):
+
+```sh
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o qs-linux .   # on the laptop
+mkdir -p /tmp/qs-fix && cp qs-linux /tmp/qs-fix/qs && cp run/qs.db /tmp/qs-fix/qs.db
+cd /tmp/qs-fix && QS_DB=$PWD/qs.db ./qs wbench -n 20           # worker cost; QS_CG_METHOD=systemd for systemd-run
+bash <track>/run/fix/pair.sh                                    # B3, B4, B5 for inproc, pool, proc
+bash <track>/run/fix/mem.sh; bash <track>/run/fix/mem2.sh       # cgroup memory kill and peaks
+bash <track>/run/fix/ckpt.sh                                    # B2: delete journal and WAL, in process and worker
+```

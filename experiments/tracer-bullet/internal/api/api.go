@@ -71,6 +71,7 @@ func (a *Server) plan(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 500, err)
 		return
 	}
+	p.Warnings = append(p.Warnings, a.depWarnings(tenant, cs)...)
 	writeJSON(w, 200, p)
 }
 
@@ -170,7 +171,7 @@ type TargetOutcome struct {
 	Detail    string                       `json:"detail,omitempty"`
 	Superseded string                      `json:"superseded_by,omitempty"`
 	Evidence  *controllers.Observation     `json:"evidence,omitempty"`
-	Diagnosis *controllers.DiagnosisFields `json:"diagnosis,omitempty"`
+	Diagnosis *controllers.DiagView        `json:"diagnosis,omitempty"`
 	Progress  string                       `json:"progress"`
 }
 
@@ -188,9 +189,7 @@ func (a *Server) outcomeOnce(csID string) ([]TargetOutcome, bool, error) {
 			Detail: of.Detail, Superseded: of.SupersededBy, Evidence: of.Evidence}
 		if of.DiagnosisID != "" {
 			if d, _ := a.S.One(`id=?`, of.DiagnosisID); d != nil {
-				var df controllers.DiagnosisFields
-				json.Unmarshal(d.Fields, &df)
-				t.Diagnosis = &df
+				t.Diagnosis = a.St.ViewDiagnosis(d)
 			}
 		}
 		if of.State == "progressing" {
@@ -204,23 +203,11 @@ func (a *Server) outcomeOnce(csID string) ([]TargetOutcome, bool, error) {
 
 // progress describes where a progressing target is, for the CLI.
 func (a *Server) progress(of controllers.OutcomeFields) string {
-	pl, _ := a.S.One(`kind='placement' AND belongs_to=?`, of.TargetID)
-	if pl == nil {
-		if a.St.AnyNode() == nil {
-			return "waiting for a node to register"
-		}
-		return "waiting for the scheduler"
+	w, _ := a.S.One(`id=?`, of.TargetID)
+	if w == nil {
+		return ""
 	}
-	var pf controllers.PlacementFields
-	json.Unmarshal(pl.Fields, &pf)
-	if pf.Revision < of.TargetRevision {
-		return "waiting for the scheduler"
-	}
-	ob := a.St.Obs(pf.InstanceID, pf.Generation)
-	if ob == nil {
-		return fmt.Sprintf("placed on %s, generation %d", pf.Facts.NodeName, pf.Generation)
-	}
-	return fmt.Sprintf("node reports %s", ob.State)
+	return a.St.StatusOf(a.St.ExecOf(w)).Detail
 }
 
 func (a *Server) outcome(w http.ResponseWriter, r *http.Request) {
@@ -283,14 +270,34 @@ func (a *Server) buildView(wl *store.Object) map[string]any {
 		var inf controllers.InstanceFields
 		json.Unmarshal(in.Fields, &inf)
 		for _, o := range a.St.ObsFor(in.ID) {
-			ok, why := a.St.Counts(&o, inf.PlacementGeneration)
+			ok, why := a.St.Counts(&o, inf.PlacementGeneration, inf.NodeID)
 			obsv = append(obsv, ObsView{Observation: o, AgeS: time.Since(o.ReceivedAt).Seconds(), Counts: ok, Why: why})
 			if o.Generation == inf.PlacementGeneration {
 				output = o.LastOutput
 			}
 		}
 	}
-	return map[string]any{"declaration": wl, "decisions": decisions, "observations": obsv, "output": output}
+	// Round 3: the status now, the open diagnosis with its cause followed along
+	// references, and the diagnoses that ended.
+	var open *controllers.DiagView
+	var ended []*controllers.DiagView
+	for i := range diags {
+		dv := a.St.ViewDiagnosis(&diags[i])
+		if dv.Open {
+			open = dv
+		} else {
+			ended = append(ended, dv)
+		}
+	}
+	status := a.St.StatusOf(a.St.ExecOf(wl))
+	var cur *controllers.Observation
+	if in != nil {
+		var inf controllers.InstanceFields
+		json.Unmarshal(in.Fields, &inf)
+		cur = a.St.Obs(in.ID, inf.PlacementGeneration)
+	}
+	return map[string]any{"declaration": wl, "decisions": decisions, "observations": obsv, "output": output,
+		"status": status, "diagnosis": open, "ended_diagnoses": ended, "current": cur}
 }
 
 func (a *Server) explain(w http.ResponseWriter, r *http.Request) {
@@ -335,7 +342,11 @@ func (a *Server) explain(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 	}
-	writeJSON(w, 200, map[string]any{"chain": chain, "diagnosis": diag})
+	var dv *controllers.DiagView
+	if d := a.St.OpenDiagnosis(objs[len(objs)-1].ID); d != nil {
+		dv = a.St.ViewDiagnosis(d)
+	}
+	writeJSON(w, 200, map[string]any{"chain": chain, "diagnosis": diag, "open": dv})
 }
 
 func summarize(kind, fields string) string {
@@ -351,7 +362,16 @@ func summarize(kind, fields string) string {
 	case "instance":
 		var f controllers.InstanceFields
 		json.Unmarshal([]byte(fields), &f)
-		return fmt.Sprintf("gen %d desired %s", f.PlacementGeneration, f.Desired)
+		s := fmt.Sprintf("gen %d desired %s", f.PlacementGeneration, f.Desired)
+		if f.Address != "" {
+			s += " address " + f.Address
+		}
+		if f.RestartReason != "" {
+			s += "; restart: " + f.RestartReason
+		} else if f.Failures == 0 {
+			s += ""
+		}
+		return s
 	case "outcome":
 		var f controllers.OutcomeFields
 		json.Unmarshal([]byte(fields), &f)
@@ -366,7 +386,14 @@ func summarize(kind, fields string) string {
 	case "diagnosis":
 		var f controllers.DiagnosisFields
 		json.Unmarshal([]byte(fields), &f)
-		return f.Code + ": " + f.Title
+		if f.EndedAt != "" {
+			return f.Code + " ended: " + f.EndReason
+		}
+		s := fmt.Sprintf("%s opens: %s (generation %d, revision %d)", f.Code, f.Title, f.Generation, f.WorkloadRevision)
+		if f.Facts.CauseWorkload != "" {
+			s += fmt.Sprintf("; calls %s, which is not ready (%s)", f.Facts.CauseWorkload, firstNonEmpty(f.Facts.CauseCode, f.Facts.CauseState))
+		}
+		return s
 	}
 	return ""
 }
@@ -387,6 +414,10 @@ func (a *Server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n := a.St.Register(req.NodeName, req.SessionID, req.Runtime)
+	if n == nil {
+		writeJSON(w, 409, map[string]string{"error": "stale_session"})
+		return
+	}
 	log.Printf("node: %s registered, session %s", n.Name, n.Session)
 	writeJSON(w, 200, map[string]any{"node_id": n.ID, "session_id": n.Session, "poll_wait_ms": 20000, "heartbeat_ms": 5000})
 }
@@ -400,6 +431,46 @@ type assignment struct {
 	Port       int            `json:"port,omitempty"`
 	Lifecycle  string         `json:"lifecycle,omitempty"`
 	Desired    string         `json:"desired"`
+	// Round 3 (PROTOCOL.md section 4.2).
+	Ports       []int             `json:"ports"`
+	Readiness   map[string]any    `json:"readiness"`
+	MemoryBytes int64             `json:"memory_bytes,omitempty"`
+	Address     string            `json:"address,omitempty"`
+	Peers       []peer            `json:"peers"`
+	Env         map[string]string `json:"env,omitempty"`
+}
+
+type peer struct {
+	Name     string `json:"name"`
+	Address  string `json:"address,omitempty"`
+	Address6 string `json:"address6,omitempty"`
+	Ports    []int  `json:"ports,omitempty"`
+}
+
+// peersOf: one entry per workload this one calls, with its current instance's
+// address (a decision) and IPv6 address (as last reported by its node).
+func (a *Server) peersOf(tenant string, calls []string) []peer {
+	out := []peer{}
+	for _, name := range calls {
+		p := peer{Name: name}
+		if t, _ := a.S.Declared(tenant, "workload", name); t != nil {
+			var tf controllers.WorkloadFields
+			json.Unmarshal(t.Fields, &tf)
+			p.Ports = tf.EffectivePorts()
+			if in, _ := a.S.One(`kind='instance' AND belongs_to=? AND retired=0`, t.ID); in != nil {
+				var inf controllers.InstanceFields
+				json.Unmarshal(in.Fields, &inf)
+				p.Address = inf.Address
+				for _, o := range a.St.ObsFor(in.ID) {
+					if o.Address6 != "" {
+						p.Address6 = o.Address6
+					}
+				}
+			}
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func (a *Server) assignmentSet(nodeID string) []assignment {
@@ -416,9 +487,24 @@ func (a *Server) assignmentSet(nodeID string) []assignment {
 		}
 		var wf controllers.WorkloadFields
 		json.Unmarshal([]byte(wfields), &wf)
+		ports := wf.EffectivePorts()
+		rd := map[string]any{"type": "none"}
+		if len(ports) > 0 && wf.Lifecycle != "job" {
+			rd = map[string]any{"type": "tcp", "ports": ports, "period_ms": 1000, "timeout_ms": 500}
+		}
+		env := map[string]string{}
+		for _, kv := range wf.Env {
+			k, v, _ := strings.Cut(kv, "=")
+			env[k] = v
+		}
+		if ports == nil {
+			ports = []int{}
+		}
 		out = append(out, assignment{InstanceID: in.ID, Generation: inf.PlacementGeneration,
 			Workload: map[string]any{"id": inf.WorkloadID, "tenant": wtenant, "name": wname, "revision": inf.Revision},
-			Image:    wf.Image, Command: wf.Command, Port: firstPort(wf.EffectivePorts()), Lifecycle: wf.Lifecycle, Desired: inf.Desired})
+			Image:    wf.Image, Command: wf.Command, Port: firstPort(ports), Lifecycle: wf.Lifecycle, Desired: inf.Desired,
+			Ports: ports, Readiness: rd, MemoryBytes: int64(wf.MemoryMiB) << 20, Address: inf.Address,
+			Peers: a.peersOf(wtenant, wf.Calls), Env: env})
 	}
 	return out
 }
@@ -498,6 +584,13 @@ func (a *Server) reports(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ack_seq": req.Seq, "stale": stale})
 }
 
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
 func firstPort(p []int) int {
 	if len(p) == 0 {
 		return 0
@@ -529,7 +622,7 @@ func (a *Server) currentObs() []query.ObsRow {
 		var inf controllers.InstanceFields
 		json.Unmarshal(in.Fields, &inf)
 		for _, o := range a.St.ObsFor(in.ID) {
-			ok, _ := a.St.Counts(&o, inf.PlacementGeneration)
+			ok, _ := a.St.Counts(&o, inf.PlacementGeneration, inf.NodeID)
 			out = append(out, query.ObsRow{InstanceID: o.InstanceID, Generation: o.Generation, State: o.State, Node: o.NodeName,
 				Session: o.SessionID, Seq: o.Seq, AgeS: time.Since(o.ReceivedAt).Seconds(), Counts: ok})
 		}
@@ -554,4 +647,60 @@ func (a *Server) rollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, rp)
+}
+
+// depWarnings (round 3): a plan warns, as a prediction, when a workload calls one
+// that is not ready now or that this changeset creates. It does not block.
+func (a *Server) depWarnings(tenant string, cs model.Changeset) []string {
+	var out []string
+	inCS := map[string]bool{}
+	for _, c := range cs.Changes {
+		if c.Op == "put" && c.Kind == "workload" {
+			inCS[c.Name] = true
+		}
+	}
+	for _, c := range cs.Changes {
+		if c.Op != "put" || c.Kind != "workload" {
+			continue
+		}
+		var calls []string
+		json.Unmarshal(c.Fields["calls"], &calls)
+		for _, callee := range calls {
+			if inCS[callee] {
+				t, _ := a.S.Declared(tenant, "workload", callee)
+				if t == nil {
+					out = append(out, fmt.Sprintf("W0201 %s calls %s, which this changeset creates. They start together; %s is not started after %s and waits for it, and until %s is ready, %s's diagnosis names %s's.", c.Name, callee, c.Name, callee, callee, c.Name, callee))
+					continue
+				}
+			}
+			t, _ := a.S.Declared(tenant, "workload", callee)
+			if t == nil {
+				continue // the model's reference check already reports it as unresolved
+			}
+			s := a.St.StatusOf(a.St.ExecOf(t))
+			if s.State == "ready" || s.State == "done" {
+				continue
+			}
+			msg := fmt.Sprintf("W0202 %s calls %s, which is not ready now (%s).", c.Name, callee, s.Detail)
+			if d := a.St.OpenDiagnosis(t.ID); d != nil {
+				dv := a.St.ViewDiagnosis(d)
+				msg = fmt.Sprintf("W0202 %s calls %s, which is not ready now: error[%s] %s since %s", c.Name, callee, dv.Code, dv.Title, shortT(dv.StartedAt))
+				if dv.TimesInARow > 1 {
+					msg += fmt.Sprintf(", %d times in a row", dv.TimesInARow)
+				}
+				msg += "."
+			}
+			msg += fmt.Sprintf(" %s will start and wait; until %s is ready, %s's diagnosis will name %s's.", c.Name, callee, c.Name, callee)
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+func shortT(s string) string {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return s
+	}
+	return t.Local().Format("15:04:05")
 }

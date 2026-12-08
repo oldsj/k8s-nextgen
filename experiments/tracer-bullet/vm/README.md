@@ -21,6 +21,14 @@ vm/run-agent.sh stop                                          # kill the agent, 
 
 `vm/run-agent.sh start [binary] [server]` runs `<binary> agent --server <server> --node nextgen-node` as root in the machine, detached (`setsid`), logging to `/var/lib/tb/agent.log`. Other subcommands: `kill` (the agent only; containers keep running, for the restart test), `status`, `log [N]`. Extra agent flags go in `TB_AGENT_FLAGS`.
 
+## Round 3: networking, readiness, memory (what A needs to know)
+
+- The agent now gives every container its own network namespace (`--network=sandbox`, the default; `TB_AGENT_FLAGS=--network=none` restores round 1). It registers `runtime.network = {cidr: 10.88.0.0/24, gateway: 10.88.0.1, cidr6: fd54:9f6f:1b55:1::/64}`. It uses an assigned IPv4 `address` from that /24, or picks one itself. Every instance also gets an IPv6 `address6` derived from its `instance_id`. Both addresses stay the same across generations.
+- It reads the protocol's section 4 fields: `ports`, `readiness`, `memory_bytes`, `address`, `peers` (written to `/etc/hosts`, `address6` too if given), `env`, `lifecycle`. It reports `address`, `address6`, `ready`, `readiness` (with per-port `ipv4` results), `processes`, `memory`, `oom` and `evidence` (what was checked and when).
+- Run it against the real server exactly as before: `vm/run-agent.sh start` (the default server is `http://host.orb.internal:7480`).
+- `vm/run-agent.sh stop` now also removes `tb-*` network namespaces and `/sys/fs/cgroup/tb/tb-*`.
+- What it sets up once on the machine: IPv4 and IPv6 forwarding, the nft table `ip tb_nat` (masquerade 10.88.0.0/24), the dummy interface `tb0` with `fd54:9f6f:1b55::1`, and the cgroup `/sys/fs/cgroup/tb`.
+
 ## Prove the agent against the stub control plane
 
 ```sh
@@ -29,7 +37,9 @@ vm/restart-test.sh         # kill the agent mid-run, restart it: same container 
 vm/cp-restart-test.sh      # stub down 6 s (report retried with the same seq), fresh stub (re-register, same session), another session registers (agent exits 3)
 ```
 
-Each writes the stub's transcript (one JSON line per request with its response) to `internal/nodeagent/testdata/<scenario>.jsonl` and the agent's log beside it. The stub listens on `127.0.0.1:7481`; it can be run alone with `go run ./internal/nodeagent/cmd/stubcp --scenario hello`.
+Each writes the stub's transcript (one JSON line per request with its response) to `internal/nodeagent/testdata/<scenario>.jsonl` and the agent's log beside it. The stub listens on `127.0.0.1:7491`; it can be run alone with `go run ./internal/nodeagent/cmd/stubcp --scenario hello`.
+
+Round 3 scenarios (same script): `ready` (port 8080 accepts: ready), `wrongport` (declares 8080, listens on 9090: not ready, `listening: [9090]`, `runsc ps`), `late` (ready, then not ready when the listener goes), `oom` (64 MiB limit, allocator as PID 1: `exited` 137, `oom.killed`, peak = limit), `oomhelper` (a child is OOM-killed, PID 1 lives on: `running`, `oom.killed`), `peers` (two instances: client reaches api by name over IPv4, by IPv6 address, and the internet through SNAT), `restart3` (generation 2 of the same instance keeps both addresses). `vm/mem-test.sh <cg|cgswap|ignore|helper> [MiB]` runs the raw runsc memory experiments without the agent.
 
 These scripts run `vm/run-agent.sh stop` first, which kills any agent in the machine, so do not run them while a demo is using the real node.
 

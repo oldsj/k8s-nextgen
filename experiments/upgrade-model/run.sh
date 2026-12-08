@@ -15,7 +15,7 @@ v() { # name expect invariants overrides...
   out=$(./tlc.sh "$name")
   rc=$(echo "$out" | sed -n 's/^exit=\([0-9]*\).*/\1/p')
   wall=$(echo "$out" | sed -n 's/.*wall=\([0-9]*s\).*/\1/p')
-  res=$(grep -oE "Invariant [A-Za-z0-9]+ is violated|Temporal properties were violated|No error has been found" "out/$name.log" | head -1)
+  res=$(grep -oE "Invariant [A-Za-z0-9]+ is violated|Temporal property [A-Za-z]+ was violated|No error has been found" "out/$name.log" | head -1)
   ds=$(grep -oE "[0-9]+ distinct states found" "out/$name.log" | tail -1 | cut -d' ' -f1)
   dp=$(grep -oE "depth of the complete state graph search is [0-9]+" "out/$name.log" | grep -oE "[0-9]+$")
   printf "%-16s expect=%-28s exit=%-3s %-40s states=%-9s depth=%-3s %s\n" "$name" "$expect" "$rc" "$res" "$ds" "$dp" "$wall"
@@ -69,7 +69,7 @@ v away-asis    "U5 violated" "$IA" $TWO AwayAgents={a2} MaxAway=1 RECHECK=FALSE
 v away-recheck "holds"       "$IA" $TWO AwayAgents={a2} MaxAway=1 RECHECK=TRUE
 
 # G4: restores
-R="EXPANDGATE=\"atfinal1\" MaxDecides=2 MaxWrites=1 MaxRestore=1 MaxRollbacks=1"
+R="EXPANDGATE=\"atfinal1\" MaxDecides=2 MaxWrites=1 MaxRestore=1 MaxRollbacks=0"
 v restore-member-nocatch "U3/U4 violated" "$I" $R RESTORE='"member"' CATCHUP=FALSE LAG=TRUE
 v restore-member         "holds"          "$I" $R RESTORE='"member"' LAG=TRUE
 v restore-store          "U3/U4 violated" "$I" $R RESTORE='"store"'

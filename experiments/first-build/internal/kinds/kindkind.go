@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -25,6 +27,7 @@ const (
 	KindFieldFields    FieldID = 3
 	KindFieldCopies    FieldID = 4
 	KindFieldNext      FieldID = 5
+	KindFieldDiagnoses FieldID = 6
 )
 
 // systemColumns are the names every kind's table already uses. A tenant's kind may not take
@@ -58,8 +61,9 @@ func kindKind() KindRev {
 			{ID: KindFieldFields, Name: "fields", Type: Type{Base: "list", Elem: &Type{Base: "record"}}, Required: true, Effect: "live"},
 			{ID: KindFieldCopies, Name: "copies", Type: Type{Base: "list", Elem: &Type{Base: "string"}}, Default: ptr(JSONValue([]byte("[]"))), Effect: "live"},
 			{ID: KindFieldNext, Name: "next_field", Type: Type{Base: "int", Min: i64(1)}, Effect: "live"},
+			{ID: KindFieldDiagnoses, Name: "diagnoses", Type: Type{Base: "list", Elem: &Type{Base: "record"}}, Default: ptr(JSONValue([]byte("[]"))), Effect: "live"},
 		},
-		NextField: 6,
+		NextField: 7,
 	}
 }
 
@@ -73,7 +77,14 @@ func (kr KindRev) Values() map[FieldID]Value {
 		copies = []string{}
 	}
 	cp, _ := json.Marshal(copies)
+	diags := kr.Diagnoses
+	if diags == nil {
+		diags = []DiagnosisDecl{}
+	}
+	dg, _ := json.Marshal(diags)
+	dg, _ = Canonical(dg)
 	return map[FieldID]Value{
+		KindFieldDiagnoses: JSONValue(dg),
 		KindFieldClass:     StrValue(string(kr.Class)),
 		KindFieldConverges: StrValue(kr.Converges),
 		KindFieldFields:    JSONValue(fields),
@@ -88,6 +99,7 @@ type kindInput struct {
 	Fields      json.RawMessage `json:"fields"`
 	Copies      []string        `json:"copies"`
 	NextField   json.RawMessage `json:"next_field"` // accepted so a kind read back can be put again; the server sets it
+	Diagnoses   json.RawMessage `json:"diagnoses"`
 	Labels      json.RawMessage `json:"labels"`
 	Constraints json.RawMessage `json:"constraints"`
 }
@@ -166,8 +178,18 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 	if len(ki.Constraints) > 0 {
 		add(CodeNotBuilt, "constraints", "CEL constraints are not built yet")
 	}
+	var diags []DiagnosisDecl
+	if len(ki.Diagnoses) > 0 && string(ki.Diagnoses) != "null" && string(ki.Diagnoses) != "[]" {
+		if !release {
+			add(CodeNotBuilt, "diagnoses", "a tenant kind cannot declare diagnoses until tenant controllers are built")
+		} else if err := json.Unmarshal(ki.Diagnoses, &diags); err != nil {
+			add(CodeType, "diagnoses", "not a list of diagnosis declarations: %v", err)
+		} else {
+			checkDiagnoses(diags, add)
+		}
+	}
 
-	kr := KindRev{N: 1, Class: Class(ki.Class), Converges: ki.Converges, Copies: ki.Copies}
+	kr := KindRev{N: 1, Class: Class(ki.Class), Converges: ki.Converges, Copies: ki.Copies, Diagnoses: diags}
 	switch kr.Class {
 	case Declared:
 	case Decision:
@@ -313,7 +335,8 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 		kr.NextField = prev.NextField
 	}
 	changed := changedFields(*prev, kr)
-	whole := prev.Class != kr.Class || prev.Converges != kr.Converges || !reflect.DeepEqual(prev.Copies, kr.Copies)
+	whole := prev.Class != kr.Class || prev.Converges != kr.Converges || !reflect.DeepEqual(prev.Copies, kr.Copies) ||
+		!reflect.DeepEqual(prev.Diagnoses, kr.Diagnoses)
 	if len(changed) == 0 && !whole {
 		return *prev, nil
 	}
@@ -457,3 +480,93 @@ func sortedKeys[V any](m map[string]V) []string {
 
 func ptr[T any](v T) *T  { return &v }
 func i64(n int64) *int64 { return &n }
+
+var (
+	diagCode    = regexp.MustCompile(`^[A-Z][0-9]{4}$`)
+	placeholder = regexp.MustCompile(`\{([a-z][a-z0-9_]*)\}`)
+)
+
+// checkDiagnoses checks a release kind's declarations: unique codes, typed facts, and
+// placeholders that name declared facts.
+func checkDiagnoses(ds []DiagnosisDecl, add func(code, field, format string, a ...any)) {
+	codes := map[string]bool{}
+	for i, d := range ds {
+		path := fmt.Sprintf("diagnoses[%d]", i)
+		if !diagCode.MatchString(d.Code) || codes[d.Code] {
+			add(CodeType, path+".code", "%q is not a code such as R0101, or is declared twice", d.Code)
+		}
+		codes[d.Code] = true
+		if d.Title == "" || d.Message == "" {
+			add(CodeRequired, path, "a diagnosis needs a title and a message")
+		}
+		facts := map[string]bool{}
+		for j, f := range d.Facts {
+			fp := fmt.Sprintf("%s.facts[%d]", path, j)
+			if !fieldName.MatchString(f.Name) || facts[f.Name] {
+				add(CodeType, fp, "%q is not a fact name, or is named twice", f.Name)
+			}
+			facts[f.Name] = true
+			switch {
+			case f.Type.Base == "int" || f.Type.Base == "string":
+			case f.Type.Base == "quantity" && (f.Type.Unit == "bytes" || f.Type.Unit == "duration"):
+			case f.Type.Base == "list" && f.Type.Elem != nil && f.Type.Elem.Base == "string":
+			default:
+				add(CodeType, fp+".type", "a fact is an int, a quantity, a string or a list of strings")
+			}
+		}
+		first, _, _ := strings.Cut(d.Message, "\n")
+		for _, text := range []string{d.Message, d.Help} {
+			for _, m := range placeholder.FindAllStringSubmatch(text, -1) {
+				if !facts[m[1]] {
+					add(CodeType, path, "{%s} names no declared fact", m[1])
+				}
+			}
+		}
+		for _, m := range placeholder.FindAllStringSubmatch(first, -1) {
+			for _, f := range d.Facts {
+				if f.Name == m[1] && !f.Required {
+					add(CodeType, path+".message", "the first line names {%s}, which is optional; it names required facts only", m[1])
+				}
+			}
+		}
+	}
+}
+
+// CheckFacts checks a diagnosis's stored facts against its declaration: every required fact
+// present, none undeclared, each parsing as its type. It returns one line per problem.
+func CheckFacts(d DiagnosisDecl, facts map[string]string) []string {
+	var out []string
+	declared := map[string]FactDecl{}
+	for _, f := range d.Facts {
+		declared[f.Name] = f
+		if _, ok := facts[f.Name]; !ok && f.Required {
+			out = append(out, fmt.Sprintf("%s needs the fact %q", d.Code, f.Name))
+		}
+	}
+	for _, k := range sortedKeys(facts) {
+		f, ok := declared[k]
+		if !ok {
+			out = append(out, fmt.Sprintf("%s declares no fact %q", d.Code, k))
+			continue
+		}
+		v := facts[k]
+		var bad bool
+		switch f.Type.Base {
+		case "int":
+			_, err := strconv.ParseInt(v, 10, 64)
+			bad = err != nil
+		case "quantity":
+			if _, err := strconv.ParseInt(v, 10, 64); err != nil {
+				_, err = quantity(f.Type.Unit, v)
+				bad = err != nil
+			}
+		case "list":
+			var xs []string
+			bad = json.Unmarshal([]byte(v), &xs) != nil
+		}
+		if bad {
+			out = append(out, fmt.Sprintf("%s's fact %s is %q, not %s", d.Code, k, v, describe(f.Type)))
+		}
+	}
+	return out
+}

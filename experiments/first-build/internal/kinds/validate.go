@@ -264,3 +264,34 @@ func contains(xs []string, x string) bool {
 	}
 	return false
 }
+
+// ValidateSome checks only the fields given, as an update to an existing object: each is
+// converted to its stored form, null makes an optional field absent, and an unknown name is
+// refused. Fields not given keep their values, so no default is filled.
+func ValidateSome(kr KindRev, fields map[string]json.RawMessage) (map[FieldID]Value, []Rejection) {
+	out := map[FieldID]Value{}
+	var rej []Rejection
+	for _, k := range sortedKeys(fields) {
+		f, ok := kr.FieldByName(k)
+		if !ok {
+			rej = append(rej, Rejection{Code: CodeUnknown, Field: k, Message: fmt.Sprintf("the kind %s has no field %q", kr.Name, k)})
+			continue
+		}
+		raw := fields[k]
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			if f.Required {
+				rej = append(rej, Rejection{Code: CodeRequired, Field: f.Name, Message: fmt.Sprintf("the field %q is required", f.Name)})
+				continue
+			}
+			out[f.ID] = AbsentValue()
+			continue
+		}
+		v, code, msg := convert(f.Type, raw)
+		if code != "" {
+			rej = append(rej, Rejection{Code: code, Field: f.Name, Message: fmt.Sprintf("the field %q %s", f.Name, msg)})
+			continue
+		}
+		out[f.ID] = v
+	}
+	return out, rej
+}

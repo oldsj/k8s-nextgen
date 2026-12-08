@@ -145,6 +145,36 @@ func (c *Client) Changesets(ctx context.Context, tenant string) ([]Changeset, er
 	}
 }
 
+// DecisionQuery filters Decisions. After is a log index as status prints it ("57") or with
+// its generation ("1.57").
+type DecisionQuery struct {
+	After, Tenant, Workload, Target, Kind, Controller string
+}
+
+// Decisions lists every decision the query matches, in log order, a page at a time.
+func (c *Client) Decisions(ctx context.Context, dq DecisionQuery) ([]Decision, error) {
+	var all []Decision
+	after := dq.After
+	for {
+		q := url.Values{}
+		for k, v := range map[string]string{"after": after, "tenant": dq.Tenant, "workload": dq.Workload,
+			"target": dq.Target, "kind": dq.Kind, "controller": dq.Controller} {
+			if v != "" {
+				q.Set(k, v)
+			}
+		}
+		var o []Decision
+		if err := c.get(ctx, "/v1/decisions", q, &o); err != nil {
+			return all, err
+		}
+		all = append(all, o...)
+		if len(o) < decisionPage {
+			return all, nil
+		}
+		after = o[len(o)-1].Index.String()
+	}
+}
+
 func (c *Client) Status(ctx context.Context) ([]Figure, error) {
 	var o []Figure
 	err := c.get(ctx, "/v1/status", nil, &o)

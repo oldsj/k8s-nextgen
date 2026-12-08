@@ -9,6 +9,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store/member"
 )
 
@@ -67,9 +68,21 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 	}
 
 	var changeset []byte
-	if e.Changeset != nil {
+	type rowSum struct {
+		Op   entry.Op     `json:"op"`
+		Kind string       `json:"kind"`
+		ID   ident.ID     `json:"id"`
+		Name string       `json:"name"`
+		Rev  rev.Revision `json:"rev"`
+		Note string       `json:"note,omitempty"`
+	}
+	var sums []rowSum
+	switch {
+	case e.Changeset != nil:
 		changeset = b(e.Changeset.ID)
-	} else {
+	case e.Decision != nil:
+		changeset = b(e.Decision.ID) // a decision's rows name the decision that wrote them
+	default:
 		changeset = b(ident.ID{}) // the bootstrap, and approvals, belong to no changeset
 	}
 	for i, r := range e.Rows {
@@ -80,6 +93,11 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		if err := writeRow(tx, kr, r, gen, idx, changeset); err != nil {
 			return nil, fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
 		}
+		note := ""
+		if e.Decision != nil && i < len(e.Decision.Notes) {
+			note = e.Decision.Notes[i]
+		}
+		sums = append(sums, rowSum{r.Op, kr.Name, r.ID, r.Name, r.Rev, note})
 	}
 	crashpoint.Hit("apply-rows")
 
@@ -121,6 +139,17 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		if err := tx.Exec(`INSERT INTO store_approvals (id, tenant, writer, agent, input, diff, diff_hash, policies, gen, log_index)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(ap.ID), b(ap.Tenant), ap.Writer, ap.Agent, string(ap.Input), string(ap.Diff),
 			ap.DiffHash[:], pol, gen, idx); err != nil {
+			return nil, err
+		}
+	}
+	if d := e.Decision; d != nil {
+		rows, err := jsonText(sums)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Exec(`INSERT INTO store_decisions (id, tenant, target, controller, request_id, reason, rows, gen, log_index)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(d.ID), b(d.Tenant), nullID(d.Target), d.Controller, nullID(d.RequestID),
+			d.Reason, rows, gen, idx); err != nil {
 			return nil, err
 		}
 	}
@@ -184,12 +213,17 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 			return err
 		}
 		return tx.Exec(fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`, h, cols, marks), args...)
-	case entry.Update, entry.Retire:
+	case entry.Update, entry.Retire, entry.Tombstone:
 		set := []string{"gen = ?", "rev = ?", "writer = ?", "changeset = ?", "log_index = ?"}
 		args := []any{int64(r.Rev.Gen), int64(r.Rev.N), r.Writer, changeset, idx}
-		if r.Op == entry.Retire {
+		switch r.Op {
+		case entry.Retire:
 			set = append(set, "state = ?")
 			args = append(args, int(Retiring))
+		case entry.Tombstone:
+			// Only a retiring object is tombstoned; the tripwire matches its revision too.
+			set = append(set, "state = ?")
+			args = append(args, int(Retired))
 		}
 		for _, f := range kr.Fields {
 			if v, ok := r.Set[f.ID]; ok {
@@ -204,7 +238,11 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 		for i := range vals {
 			ptrs[i] = &vals[i]
 		}
-		q := fmt.Sprintf(`UPDATE %s SET %s WHERE id = ? AND gen = ? AND rev = ? RETURNING %s`, t, strings.Join(set, ", "), cols)
+		where := "id = ? AND gen = ? AND rev = ?"
+		if r.Op == entry.Tombstone {
+			where += fmt.Sprintf(" AND state = %d", Retiring)
+		}
+		q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s RETURNING %s`, t, strings.Join(set, ", "), where, cols)
 		if err := tx.QueryRow(q, args...).Scan(ptrs...); err != nil {
 			if errors.Is(err, member.ErrNoRows) {
 				return fmt.Errorf("tripwire: no row %s at revision %s", r.ID, r.Prev)

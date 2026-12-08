@@ -353,6 +353,45 @@ func Changesets(args []string) int {
 	return ExitOK
 }
 
+// Decisions prints controller decisions after a log index, one line each, in log order.
+func Decisions(args []string) int {
+	const usage = "usage: decisions --from INDEX [--tenant T] [--workload NAME | --target ID] [--kind K] [--controller C] [--count]"
+	fs := flag.NewFlagSet("decisions", flag.ContinueOnError)
+	var q api.DecisionQuery
+	fs.StringVar(&q.After, "from", "0", "print decisions after this log index: 57 (status --field last) or 1.57")
+	fs.StringVar(&q.Tenant, "tenant", "", "only decisions about this tenant's objects")
+	fs.StringVar(&q.Workload, "workload", "", "only decisions about this live workload (needs --tenant)")
+	fs.StringVar(&q.Target, "target", "", "only decisions about the object with this identity")
+	fs.StringVar(&q.Kind, "kind", "", "only decisions that write a row of this kind")
+	fs.StringVar(&q.Controller, "controller", "", "only this controller's decisions, as controller:instances")
+	count := fs.Bool("count", false, "print the number of decisions alone")
+	cf := connFlags(fs)
+	if _, err := Parse(fs, args); err != nil || (q.Workload != "" && q.Tenant == "") {
+		return usageErr("decisions", usage)
+	}
+	if q.Tenant != "" {
+		q.Tenant = TenantPath(q.Tenant)
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	ds, err := c.Decisions(cx, q)
+	if err != nil {
+		return fail(err)
+	}
+	if *count {
+		fmt.Fprintln(Out, len(ds))
+		return ExitOK
+	}
+	for _, d := range ds {
+		fmt.Fprintln(Out, d)
+	}
+	return ExitOK
+}
+
 // Subscribe prints each change as it is applied, until interrupted.
 func Subscribe(args []string) int {
 	fs := flag.NewFlagSet("subscribe", flag.ContinueOnError)
@@ -445,21 +484,25 @@ func ID(args []string) int {
 // Token adds a token to a token file and prints it, alone, as its last line.
 func Token(args []string) int {
 	if len(args) == 0 || args[0] != "add" {
-		return usageErr("token", "usage: token add --file F --person P [--agent A] --role admin")
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME)")
 	}
 	fs := flag.NewFlagSet("token add", flag.ContinueOnError)
 	file := fs.String("file", "", "the token file (0600)")
 	person := fs.String("person", "", "the person the token stands for")
 	agent := fs.String("agent", "", "an agent acting for the person")
+	node := fs.String("node", "", "a node agent's token, for this node; its role is node")
 	var roles []string
 	fs.Func("role", "a role; admin is the only one built (repeatable)", func(s string) error {
 		roles = append(roles, s)
 		return nil
 	})
-	if _, err := Parse(fs, args[1:]); err != nil || *file == "" || *person == "" {
-		return usageErr("token", "usage: token add --file F --person P [--agent A] --role admin")
+	if _, err := Parse(fs, args[1:]); err != nil || *file == "" || (*person == "") == (*node == "") {
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME)")
 	}
-	p := authz.Principal{Person: *person, Agent: *agent, Roles: roles}
+	if *node != "" && len(roles) == 0 {
+		roles = []string{"node"}
+	}
+	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles}
 	tok, err := authz.AddToken(*file, p)
 	if err != nil {
 		return fail(err)

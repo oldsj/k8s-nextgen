@@ -3,10 +3,13 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
 )
 
 // Object is an object as the API shows it: system attributes with names resolved, then each
@@ -61,6 +64,37 @@ type Changeset struct {
 	Changes   int       `json:"changes"`
 	Outcomes  int       `json:"outcomes"`
 	Index     rev.Index `json:"index"`
+}
+
+// Decision is one controller decision, as `decisions` lists it.
+type Decision struct {
+	ID         ident.ID            `json:"id"`
+	Index      rev.Index           `json:"index"`
+	Controller string              `json:"controller"`
+	Tenant     string              `json:"tenant"`
+	Target     ident.ID            `json:"target,omitzero"`
+	TargetKind string              `json:"target_kind,omitempty"`
+	TargetName string              `json:"target_name,omitempty"`
+	RequestID  ident.ID            `json:"request_id,omitzero"`
+	Reason     string              `json:"reason"`
+	Rows       []store.DecisionRow `json:"rows"`
+}
+
+// String is the decision's line: "<index> <controller> <target>: <reason> [<row>, ...]".
+func (d Decision) String() string {
+	what := "the cluster"
+	if d.TargetName != "" {
+		what = d.TargetKind + " " + d.TargetName
+	}
+	rows := make([]string, 0, len(d.Rows))
+	for _, r := range d.Rows {
+		s := string(r.Op) + " " + r.Kind + " " + r.Name
+		if r.Note != "" {
+			s += " " + r.Note
+		}
+		rows = append(rows, s)
+	}
+	return fmt.Sprintf("%s %s %s: %s [%s]", d.Index, d.Controller, what, d.Reason, strings.Join(rows, ", "))
 }
 
 type Change struct {

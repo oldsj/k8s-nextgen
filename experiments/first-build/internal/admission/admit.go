@@ -135,7 +135,12 @@ type turnFunc func(ctx context.Context, v store.View) (*entry.Entry, Result, err
 // turn waits for the actor's turn in the tenant, runs f on a fresh view, and proposes what f
 // returns. Once the turn starts it runs to its reply whatever the client does.
 func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, f turnFunc) (Result, error) {
-	t, err := a.wait(ctx, p, tenant)
+	return a.run(ctx, a.key(ctx, p, tenant), f)
+}
+
+// run waits for key's turn, runs f on a fresh view, and proposes what f returns.
+func (a *Admitter) run(ctx context.Context, key fairq.Key, f turnFunc) (Result, error) {
+	t, err := a.q.Wait(ctx, key)
 	if err != nil {
 		return Result{}, err
 	}
@@ -170,8 +175,8 @@ func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, f
 	return res, nil
 }
 
-// wait takes a turn in the fair queue, keyed by the tenant's identity and the actor.
-func (a *Admitter) wait(ctx context.Context, p authz.Principal, tenant string) (*fairq.Turn, error) {
+// key is a changeset's turn in the fair queue: the tenant's identity and the actor.
+func (a *Admitter) key(ctx context.Context, p authz.Principal, tenant string) fairq.Key {
 	var key fairq.Key
 	key.Actor = p.Actor()
 	if v, err := a.s.Read(ctx, a.o.Budget); err == nil {
@@ -180,7 +185,7 @@ func (a *Admitter) wait(ctx context.Context, p authz.Principal, tenant string) (
 		}
 		v.Close()
 	}
-	return a.q.Wait(ctx, key)
+	return key
 }
 
 // replay returns the stored reply if (actor, id) has one for the same content, and P0701 if

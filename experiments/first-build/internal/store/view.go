@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/entry"
@@ -39,6 +40,13 @@ type View interface {
 	// WithoutOutcomes counts changesets, and those with no outcome row: always 0 while every
 	// changeset's entry writes its outcomes.
 	WithoutOutcomes() (changesets, without int, err error)
+	// Belonging lists the objects of the decision kind kind (the kind object's identity) that
+	// belong to target, through their belongs-to references.
+	Belonging(target, kind ident.ID) ([]Object, error)
+	// ByIndex lists the objects of the decision kind kind whose one indexed field is v.
+	ByIndex(kind ident.ID, v kinds.Value) ([]Object, error)
+	// Decisions lists up to limit decision records after the log index after, in log order.
+	Decisions(after rev.Index, f DecisionFilter, limit int) ([]DecisionRecord, error)
 	Close() error
 }
 
@@ -75,6 +83,34 @@ type ChangesetRecord struct {
 	DiffHash            entry.Hash
 	Changes             int
 	Index               rev.Index
+}
+
+// DecisionFilter narrows Decisions. Zero fields match all. Kind matches a record that wrote
+// any row of that kind (by name).
+type DecisionFilter struct {
+	Tenant, Target ident.ID
+	Kind           string
+	Controller     string
+}
+
+// DecisionRecord is one decision as store_decisions keeps it.
+type DecisionRecord struct {
+	ID, Tenant, Target ident.ID
+	Controller         string
+	RequestID          ident.ID
+	Reason             string
+	Rows               []DecisionRow
+	Index              rev.Index
+}
+
+// DecisionRow is one object a decision wrote.
+type DecisionRow struct {
+	Op   entry.Op     `json:"op"`
+	Kind string       `json:"kind"`
+	ID   ident.ID     `json:"id"`
+	Name string       `json:"name"`
+	Rev  rev.Revision `json:"rev"`
+	Note string       `json:"note,omitempty"`
 }
 
 type ApprovalRecord struct {
@@ -635,4 +671,101 @@ func (v *view) KindTenants(name string) ([]ident.ID, error) {
 		return err
 	}, `SELECT DISTINCT tenant FROM store_kind_revs WHERE name = ?`, name)
 	return out, err
+}
+
+func (v *view) Belonging(target, kind ident.ID) ([]Object, error) {
+	var ids []ident.ID
+	err := v.each(func(scan func(...any) error) error {
+		var id []byte
+		err := scan(&id)
+		ids = append(ids, ident.ID(id))
+		return err
+	}, `SELECT DISTINCT r.src FROM store_refs r JOIN store_objects o ON o.id = r.src JOIN store_kind_revs k ON k.id = o.kind_rev
+		WHERE r.target = ? AND r.obligation = ? AND k.kind = ? ORDER BY r.src`, b(target), int(entry.BelongsTo), b(kind))
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Object, 0, len(ids))
+	for _, id := range ids {
+		o, err := v.ObjectByID(id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (v *view) ByIndex(kind ident.ID, val kinds.Value) ([]Object, error) {
+	kr, err := v.currentRev(kind)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range kr.Fields {
+		if f.Indexed {
+			return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), table(kr.ID), col(f.ID)), toSQL(val))
+		}
+	}
+	return nil, fmt.Errorf("kind %s has no indexed field", kr.Name)
+}
+
+// decisionBatch is how many records Decisions reads at a time while it filters by kind.
+const decisionBatch = 500
+
+func (v *view) Decisions(after rev.Index, f DecisionFilter, limit int) ([]DecisionRecord, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	var out []DecisionRecord
+	for {
+		q := `SELECT id, tenant, target, controller, request_id, reason, rows, gen, log_index FROM store_decisions
+			WHERE (gen > ? OR (gen = ? AND log_index > ?))`
+		args := []any{int64(after.Gen), int64(after.Gen), int64(after.I)}
+		if !f.Target.IsZero() {
+			q += ` AND target = ?`
+			args = append(args, b(f.Target))
+		}
+		if !f.Tenant.IsZero() {
+			q += ` AND tenant = ?`
+			args = append(args, b(f.Tenant))
+		}
+		if f.Controller != "" {
+			q += ` AND controller = ?`
+			args = append(args, f.Controller)
+		}
+		q += ` ORDER BY gen, log_index LIMIT ?`
+		args = append(args, decisionBatch)
+		n := 0
+		err := v.each(func(scan func(...any) error) error {
+			var id, t, target, req []byte
+			var rows string
+			var gen, idx int64
+			var d DecisionRecord
+			if err := scan(&id, &t, &target, &d.Controller, &req, &d.Reason, &rows, &gen, &idx); err != nil {
+				return err
+			}
+			n++
+			d.ID, d.Tenant = ident.ID(id), ident.ID(t)
+			copy(d.Target[:], target)
+			copy(d.RequestID[:], req)
+			d.Index = rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}
+			after = d.Index
+			if err := json.Unmarshal([]byte(rows), &d.Rows); err != nil {
+				return fmt.Errorf("decision %s: its rows: %w", d.ID, err)
+			}
+			if f.Kind != "" && !slices.ContainsFunc(d.Rows, func(r DecisionRow) bool { return r.Kind == f.Kind }) {
+				return nil
+			}
+			if len(out) < limit {
+				out = append(out, d)
+			}
+			return nil
+		}, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		if n < decisionBatch || len(out) >= limit {
+			return out, nil
+		}
+	}
 }

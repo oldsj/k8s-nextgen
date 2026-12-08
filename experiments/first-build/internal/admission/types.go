@@ -57,6 +57,9 @@ type ObjectDiff struct {
 	Name   string      `json:"name"`
 	ID     ident.ID    `json:"id,omitzero"` // zero for a new object
 	Fields []FieldDiff `json:"fields"`
+	// Derives says what the object derives, for a kind a controller converges: the instance
+	// a new workload makes, or what its retirement stops (internal/derive).
+	Derives []string `json:"derives,omitempty"`
 }
 
 type FieldDiff struct {
@@ -64,6 +67,9 @@ type FieldDiff struct {
 	Name string          `json:"name"`
 	Old  json.RawMessage `json:"old,omitempty"` // absent for a new object
 	New  json.RawMessage `json:"new"`
+	// Effect is a changed field's effect on what runs, for a kind a controller converges:
+	// "replace: a new placement generation", "restart: ..." or "live: ...".
+	Effect string `json:"effect,omitempty"`
 }
 
 // RefPlan is one reference after the changeset: state "resolved", "unresolved" or "new" (an
@@ -95,6 +101,7 @@ func (r RefPlan) String() string {
 type Result struct {
 	Changeset ident.ID       `json:"changeset,omitzero"`
 	Approval  ident.ID       `json:"approval,omitzero"`
+	Decision  ident.ID       `json:"decision,omitzero"`
 	Index     rev.Index      `json:"index"`
 	Objects   []ObjectResult `json:"objects"`
 	Outcomes  int            `json:"outcomes"`

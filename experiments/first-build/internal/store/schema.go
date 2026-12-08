@@ -37,6 +37,12 @@ var systemTables = []string{
 		PRIMARY KEY (src, field, pos)) STRICT, WITHOUT ROWID`,
 	`CREATE INDEX store_refs_target ON store_refs(target) WHERE target IS NOT NULL`,
 	`CREATE INDEX store_refs_waiting ON store_refs(tenant, kind, name) WHERE target IS NULL`,
+	// One row per decision entry (stage 2): who decided what about which declared object, and
+	// why. rows lists the objects it wrote as JSON, for display and the kind filter.
+	`CREATE TABLE store_decisions (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, target BLOB, controller TEXT NOT NULL,
+		request_id BLOB, reason TEXT NOT NULL, rows TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT`,
+	`CREATE INDEX store_decisions_index ON store_decisions(gen, log_index)`,
+	`CREATE INDEX store_decisions_target ON store_decisions(target, gen, log_index) WHERE target IS NOT NULL`,
 }
 
 // SchemaObjectsFor is what one new kind revision adds to the database file: the table and its

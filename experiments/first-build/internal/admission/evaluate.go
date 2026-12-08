@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -330,10 +331,30 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			fd := FieldDiff{ID: f.ID, Name: f.Name, New: kinds.Display(f, nv)}
 			if ov, ok := pd.row.Old[f.ID]; ok {
 				fd.Old = kinds.Display(f, ov)
+				if pd.kr.Converges == "controller" {
+					fd.Effect = derive.Effect(f)
+				}
 			}
 			od.Fields = append(od.Fields, fd)
 		}
+		if pd.kr.Name == "workload" {
+			lc := ""
+			if f, ok := pd.kr.FieldByName("lifecycle"); ok && pd.vals[f.ID].Str != nil {
+				lc = *pd.vals[f.ID].Str
+			}
+			od.Derives = derive.Lines(string(pd.row.Op), pd.row.Name, lc)
+		}
 		ev.plan.Objects = append(ev.plan.Objects, od)
+
+		// The object's earlier progressing outcome, if any, is superseded by this changeset:
+		// only the current revision's changeset can hold one.
+		if pd.row.Op != entry.Insert && pd.kr.Converges == "controller" {
+			rows, err := a.supersede(v, pd.row.ID, csID, gen)
+			if err != nil {
+				return nil, err
+			}
+			e.Rows = append(e.Rows, rows...)
+		}
 
 		state := "progressing"
 		if pd.kr.Converges == "commit" {
@@ -491,4 +512,44 @@ func (a *Admitter) kindBelow(v store.View, t store.Tenant, name string) (string,
 		}
 	}
 	return "", nil
+}
+
+// supersede writes the updates that mark target's progressing outcomes superseded by the
+// changeset csID. It reads the outcomes of the changeset that wrote target's current revision.
+func (a *Admitter) supersede(v store.View, target, csID ident.ID, gen rev.Gen) ([]entry.Row, error) {
+	cur, err := v.ObjectByID(target)
+	if err != nil {
+		return nil, err
+	}
+	if cur.Changeset.IsZero() {
+		return nil, nil
+	}
+	outs, err := v.Outcomes(cur.Changeset)
+	if err != nil {
+		return nil, err
+	}
+	var rows []entry.Row
+	for _, o := range outs {
+		kr, err := v.KindRev(o.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		get := func(name string) string {
+			f, _ := kr.FieldByName(name)
+			if s := o.Fields[f.ID].Str; s != nil {
+				return *s
+			}
+			return ""
+		}
+		if get("target") != target.String() || get("state") != "progressing" {
+			continue
+		}
+		stateF, _ := kr.FieldByName("state")
+		byF, _ := kr.FieldByName("superseded_by")
+		set := map[kinds.FieldID]kinds.Value{stateF.ID: kinds.StrValue("superseded"), byF.ID: kinds.StrValue(csID.String())}
+		old := map[kinds.FieldID]kinds.Value{stateF.ID: o.Fields[stateF.ID], byF.ID: o.Fields[byF.ID]}
+		rows = append(rows, entry.Row{Op: entry.Update, KindRev: o.KindRev, ID: o.ID, Tenant: o.Tenant, Name: o.Name,
+			Rev: o.Rev.Next(gen), Prev: o.Rev, Writer: entry.OutcomeWrite, Set: set, Old: old})
+	}
+	return rows, nil
 }

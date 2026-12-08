@@ -48,11 +48,17 @@ func (s *store) Subscribe(ctx context.Context, from rev.Index, f Filter) (<-chan
 				if kr, err := s.cachedKindRev(ctx, r.KindRev); err == nil {
 					o.Kind = kr.Kind
 				}
-				if cs != nil {
+				switch {
+				case cs != nil:
 					o.Changeset = cs.ID
+				case e.Decision != nil:
+					o.Changeset = e.Decision.ID
 				}
-				if r.Op == entry.Retire {
+				switch r.Op {
+				case entry.Retire:
 					o.State = Retiring
+				case entry.Tombstone:
+					o.State = Retired
 				}
 				select {
 				case out <- Change{Index: o.Index, Op: r.Op, Object: o}:

@@ -29,11 +29,12 @@ var modes = map[string]mode{
 	"list":       {"list KIND --tenant T", cli.List},
 	"history":    {"history --id ID", cli.History},
 	"changesets": {"changesets --tenant T", cli.Changesets},
+	"decisions":  {"decisions --from INDEX [--tenant T] [--workload NAME | --target ID] [--kind K] [--count]", cli.Decisions},
 	"subscribe":  {"subscribe --from 1.0 [--kind K] [--tenant T]", cli.Subscribe},
 	"status":     {"status [--field F]", cli.Status},
 	"snapshot":   {"snapshot", cli.Snapshot},
 	"id":         {"id", cli.ID},
-	"token":      {"token add --file F --person P [--agent A] --role admin", cli.Token},
+	"token":      {"token add --file F (--person P [--agent A] --role admin | --node NAME)", cli.Token},
 	"debug":      {debugUsage, runDebug},
 	"fake":       {fakeUsage, runFake},
 }

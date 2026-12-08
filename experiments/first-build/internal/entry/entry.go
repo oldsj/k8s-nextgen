@@ -26,21 +26,25 @@ const Format = 1
 // MaxBytes caps one encoded entry. Admission refuses a changeset whose entry would pass it.
 const MaxBytes = 8 << 20
 
-type Type string // "bootstrap" | "changeset" | "approval"; stage 2 adds "decision"
+type Type string // "bootstrap" | "changeset" | "approval" | "decision"
 
 const (
 	Bootstrap    Type = "bootstrap"
 	ChangesetT   Type = "changeset"
 	ApprovalT    Type = "approval"
+	DecisionT    Type = "decision"
 	OutcomeWrite      = "controller:outcomes" // the writer of outcome rows, ADR 0004's exempt path
 )
 
-type Op string // "insert" | "update" | "retire"
+type Op string // "insert" | "update" | "retire" | "tombstone"
 
 const (
 	Insert Op = "insert"
 	Update Op = "update"
 	Retire Op = "retire"
+	// Tombstone ends a retiring declared object's retirement: its state becomes retired and its
+	// writer stays. Only a decision by controller:retirement writes one.
+	Tombstone Op = "tombstone"
 )
 
 type Entry struct {
@@ -49,6 +53,7 @@ type Entry struct {
 	Type      Type            `json:"type"`
 	Changeset *Changeset      `json:"cs,omitempty"`
 	Approval  *Approval       `json:"ap,omitempty"`
+	Decision  *Decision       `json:"dec,omitempty"`
 	Request   *Request        `json:"req,omitempty"`
 	KindRevs  []kinds.KindRev `json:"krs,omitempty"` // new kind revisions; the applier generates their tables
 	Rows      []Row           `json:"rows,omitempty"`
@@ -112,6 +117,20 @@ type Changeset struct {
 	Approval  ident.ID `json:"ap,omitzero"`
 	DiffHash  Hash     `json:"diff"`
 	Changes   int      `json:"changes"`
+}
+
+// Decision is a controller's decision record: who decided what about which declared object,
+// and why. Its rows are the entry's rows; it opens no outcome and has no canonical diff.
+type Decision struct {
+	ID         ident.ID `json:"id"`
+	Tenant     ident.ID `json:"t"`
+	Target     ident.ID `json:"target,omitzero"` // zero for a node_session decision
+	Controller string   `json:"c"`
+	RequestID  ident.ID `json:"req,omitzero"`
+	Reason     string   `json:"reason"`
+	// Notes are one short line per row, in row order, for the decision's display: "R0104
+	// open", "lost node fake-a generation 3", "converged". Admission writes them.
+	Notes []string `json:"notes,omitempty"`
 }
 
 type Request struct {

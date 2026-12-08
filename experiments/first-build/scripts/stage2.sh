@@ -25,15 +25,20 @@
 #     starting `changeset <id>`; `approve` prints a line `approval <id>`.
 #   - [stage 1] client flags may follow positional arguments.
 #   - [3] `token add --file F --node NAME` prints the token as its last line.
-#   - [3] `decisions --from INDEX [--tenant T] [--workload NAME] [--kind K]`
-#     prints one line per decision, in log order, each naming its controller
-#     (`controller:instances`); with `--count`, a number alone. `--from`
-#     takes `status --field last` as printed, and counts decisions after it.
-#     A diagnosis's opening line names its code (`R0104`), its end's line
-#     contains `ended` and the end reason (`ready`). An execution's end reads
-#     like `ended (exit 1 after ready ...)`, a placement for a lost execution
-#     contains `lost`, a node_session decision names the node, and an
-#     outcome's decision contains `converged` or `failed`.
+#   - [3] `decisions --from INDEX [--tenant T] [--workload NAME | --target ID]
+#     [--kind K]` prints one line per decision, in log order:
+#     `<index> <controller> <kind> <name>: <reason> [<op> <kind> <name> <note>, ...]`.
+#     Each names its controller (`controller:instances`); with `--count`, a
+#     number alone. `--from` takes `status --field last` as printed (or
+#     1.57), and counts decisions after it. `--workload` names a live
+#     workload in the tenant; `--target` takes any object's identity, live,
+#     retiring or retired. A diagnosis row's note is its code and `open`
+#     (`R0104 open`), or its code, `ended` and the end reason (`R0102 ended
+#     ready`). A placement's note starts with its reason (`lost node fake-a
+#     generation 3`), a node_session's names the node, and an outcome's is
+#     its state (`converged`, `failed`). [5]/[6]: an execution's end is in
+#     the decision's reason, written by the controller, like `ended (exit 1
+#     after ready ...)`.
 #   - [3] `get --id ID --field state` prints `live`, `retiring` or `retired`.
 #   - [5] `node NAME --field F` prints the value alone: `incarnation` (the
 #     identity in the agent's <dir>/incarnation file), `session` (empty when

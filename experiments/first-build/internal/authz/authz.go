@@ -24,7 +24,8 @@ import (
 type Principal struct {
 	Person     string // the writer of what the person or their agent writes
 	Agent      string // an agent acting for Person; recorded as the actor
-	Controller string // stage 2: a controller acting for itself
+	Controller string // stage 2: a controller acting for itself, "controller:instances"
+	Node       string // stage 2: a node agent; its token names the node, not the agent
 	Roles      []string
 }
 
@@ -37,12 +38,16 @@ func (p Principal) Writer() string {
 	return p.Person
 }
 
-// Actor names who sent the request: "owner" or "owner via agent-a". Request IDs are scoped to it.
-// The string is unambiguous because ValidName refuses spaces in every name it joins.
+// Actor names who sent the request: "owner", "owner via agent-a", "controller:instances" or
+// "node:fake-a". Request IDs are scoped to it. The string is unambiguous because ValidName
+// refuses spaces and colons in every name a token holds, so only the release's controllers and
+// node principals carry a colon, each with its own prefix.
 func (p Principal) Actor() string {
 	switch {
 	case p.Controller != "":
 		return p.Controller
+	case p.Node != "":
+		return "node:" + p.Node
 	case p.Agent != "":
 		return p.Person + " via " + p.Agent
 	}
@@ -56,7 +61,7 @@ var principalName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
 // ValidName checks the names a principal is made of.
 func (p Principal) ValidName() error {
-	for _, n := range []struct{ what, v string }{{"person", p.Person}, {"agent", p.Agent}, {"controller", p.Controller}} {
+	for _, n := range []struct{ what, v string }{{"person", p.Person}, {"agent", p.Agent}, {"node", p.Node}} {
 		if n.v != "" && !principalName.MatchString(n.v) {
 			return fmt.Errorf("%s %q is not a name (lower-case letters, digits, '.', '_' and '-', at most 63)", n.what, n.v)
 		}
@@ -72,6 +77,9 @@ const (
 	Apply   Op = "apply"
 	Approve Op = "approve"
 	Admin   Op = "admin"
+	// Node is opening a session as a node agent: the role node, for its own node only. The
+	// session checks that the Hello names the token's node.
+	Node Op = "node"
 )
 
 type Request struct {
@@ -92,7 +100,13 @@ var ErrDenied = errors.New("A0101")
 type AdminOnly struct{}
 
 func (AdminOnly) Authorize(_ context.Context, r Request) error {
-	if slices.Contains(r.Principal.Roles, "admin") {
+	if r.Op == Node {
+		if r.Principal.Node != "" && slices.Contains(r.Principal.Roles, "node") {
+			return nil
+		}
+		return fmt.Errorf("error[%w] %s may not open a node's session: only a node token may", ErrDenied, r.Principal.Actor())
+	}
+	if r.Principal.Node == "" && slices.Contains(r.Principal.Roles, "admin") {
 		return nil
 	}
 	where := ""
@@ -111,13 +125,15 @@ type tokenLine struct {
 	SHA256 string   `json:"sha256"`
 	Person string   `json:"person"`
 	Agent  string   `json:"agent,omitempty"`
+	Node   string   `json:"node,omitempty"`
 	Roles  []string `json:"roles"`
 }
 
 // Tokens maps the SHA-256 of each bearer token to its principal. The file never holds a token.
 type Tokens struct{ byHash map[[32]byte]Principal }
 
-// LoadTokens reads a token file: JSON lines of {"sha256","person","agent","roles"}. The file
+// LoadTokens reads a token file: JSON lines of {"sha256","person","agent","node","roles"}. A
+// line has a person or a node, not both; a node's role is node. The file
 // must not be readable or writable by group or others.
 func LoadTokens(path string) (*Tokens, error) {
 	fi, err := os.Stat(path)
@@ -147,13 +163,11 @@ func LoadTokens(path string) (*Tokens, error) {
 		} else {
 			copy(h[:], x)
 		}
-		if l.Person == "" {
-			return nil, fmt.Errorf("%s line %d: no person", path, n)
-		}
-		if err := (Principal{Person: l.Person, Agent: l.Agent}).ValidName(); err != nil {
+		p := Principal{Person: l.Person, Agent: l.Agent, Node: l.Node, Roles: l.Roles}
+		if err := p.check(); err != nil {
 			return nil, fmt.Errorf("%s line %d: %v", path, n, err)
 		}
-		t.byHash[h] = Principal{Person: l.Person, Agent: l.Agent, Roles: l.Roles}
+		t.byHash[h] = p
 	}
 	return t, sc.Err()
 }
@@ -172,17 +186,14 @@ func (t *Tokens) Principal(bearer string) (Principal, bool) {
 // AddToken makes a new token for p, appends its hash to the file (created 0600), and returns
 // the token. It is shown once and never stored.
 func AddToken(path string, p Principal) (string, error) {
-	if p.Person == "" {
-		return "", errors.New("a token needs a person")
-	}
-	if err := p.ValidName(); err != nil {
+	if err := p.check(); err != nil {
 		return "", err
 	}
 	var raw [32]byte
 	rand.Read(raw[:])
 	token := base64.RawURLEncoding.EncodeToString(raw[:])
 	h := sha256.Sum256([]byte(token))
-	line, err := json.Marshal(tokenLine{SHA256: hex.EncodeToString(h[:]), Person: p.Person, Agent: p.Agent, Roles: p.Roles})
+	line, err := json.Marshal(tokenLine{SHA256: hex.EncodeToString(h[:]), Person: p.Person, Agent: p.Agent, Node: p.Node, Roles: p.Roles})
 	if err != nil {
 		return "", err
 	}
@@ -203,4 +214,23 @@ func AddToken(path string, p Principal) (string, error) {
 		return "", err
 	}
 	return token, f.Close()
+}
+
+// check is what a token's principal must be: a person (with an agent or not) and any roles but
+// node, or a node with the role node alone.
+func (p Principal) check() error {
+	if p.Controller != "" {
+		return errors.New("a token cannot stand for a controller")
+	}
+	switch {
+	case p.Node != "" && (p.Person != "" || p.Agent != ""):
+		return errors.New("a token stands for a person or a node, not both")
+	case p.Node != "" && !slices.Equal(p.Roles, []string{"node"}):
+		return fmt.Errorf("a node's token has the role node alone, not %v", p.Roles)
+	case p.Node == "" && p.Person == "":
+		return errors.New("a token needs a person or a node")
+	case p.Node == "" && slices.Contains(p.Roles, "node"):
+		return errors.New("the role node is for node tokens (--node)")
+	}
+	return p.ValidName()
 }

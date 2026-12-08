@@ -3,6 +3,8 @@ package kinds
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
@@ -57,41 +59,106 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":16777216,"max":68719476736},"default":"256Mi","effect":"restart"},
 		{"name":"ready_within","type":{"base":"quantity","unit":"duration","min":1000,"max":600000},"default":"10s","effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"restart"},
-		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"}]}`},
-	// The decision kinds. Each has its one index, and names the facts it copies (ADR 0003).
-	// placement, instance and diagnosis hold stage 2's first fields.
+		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"}],
+		"diagnoses":` + workloadDiagnoses + `}`},
+	// The decision kinds (stage 2's fields). Each has its one index, names the facts it copies
+	// (ADR 0003), and refers to the declared object it is about by identity, as text: a name
+	// can be reused while a retiring object still holds it. The belongs-to reference is in
+	// store_refs, written by admission. A copied field has the same name and type as its source.
+	{"node_session", `{"class":"decision","converges":"commit","fields":[
+		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"},
+		{"name":"incarnation","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
+		{"name":"since_session","type":{"base":"string","max_len":64},"effect":"live"},
+		{"name":"agent","type":{"base":"string","max_len":128},"effect":"live"},
+		{"name":"replaced","type":{"base":"list","elem":{"base":"string"}},"default":[],"effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
-		"copies":["workload.image","workload.memory","workload.isolation"],"fields":[
-		{"name":"workload","type":{"base":"ref","ref":"workload"},"required":true,"indexed":true,"effect":"live"},
+		"copies":["workload.image","workload.command","workload.port","workload.isolation","workload.lifecycle","workload.memory","workload.env"],"fields":[
+		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
+		{"name":"workload_rev","type":{"base":"string","max_len":32},"effect":"live"},
+		{"name":"reason","type":{"base":"enum","values":["first","failure","lost","revision"]},"required":true,"effect":"live"},
+		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"image","type":{"base":"string","max_len":512},"effect":"live"},
-		{"name":"memory","type":{"base":"quantity","unit":"bytes"},"effect":"live"},
-		{"name":"isolation","type":{"base":"enum","values":["sandbox"]},"effect":"live"}]}`},
-	{"instance", `{"class":"decision","converges":"commit",
-		"copies":["workload.ready_within","workload.stop_grace"],"fields":[
-		{"name":"workload","type":{"base":"ref","ref":"workload"},"required":true,"effect":"live"},
+		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"live"},
+		{"name":"port","type":{"base":"int","min":1,"max":65535},"effect":"live"},
+		{"name":"isolation","type":{"base":"enum","values":["sandbox"]},"effect":"live"},
+		{"name":"lifecycle","type":{"base":"enum","values":["service","job"]},"effect":"live"},
+		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":16777216,"max":68719476736},"effect":"live"},
+		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
+		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"}]}`},
+	{"instance", `{"class":"decision","converges":"commit","fields":[
+		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
+		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
 		{"name":"placement","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
-		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"},
-		{"name":"state","type":{"base":"enum","values":["starting","ready","exited","failed"]},"required":true,"effect":"live"},
+		{"name":"state","type":{"base":"enum","values":["placed","backoff","stopped","done"]},"required":true,"effect":"live"},
 		{"name":"failures","type":{"base":"int","min":0},"default":0,"effect":"live"},
-		{"name":"ready_within","type":{"base":"quantity","unit":"duration"},"effect":"live"},
-		{"name":"stop_grace","type":{"base":"quantity","unit":"duration"},"effect":"live"}]}`},
+		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"backoff_until","type":{"base":"int","min":0},"effect":"live"},
+		{"name":"last_end","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
+		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"}]}`},
 	{"outcome", `{"class":"decision","converges":"commit","fields":[
 		{"name":"changeset","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"target","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"target_rev","type":{"base":"string","max_len":32},"required":true,"effect":"live"},
 		{"name":"state","type":{"base":"enum","values":["progressing","converged","failed","superseded"]},"required":true,"effect":"live"},
 		{"name":"superseded_by","type":{"base":"string","max_len":36},"effect":"live"},
-		{"name":"reason","type":{"base":"string","max_len":1024},"effect":"live"}]}`},
+		{"name":"reason","type":{"base":"string","max_len":1024},"effect":"live"},
+		{"name":"evidence","type":{"base":"map","elem":{"base":"string"}},"effect":"live"}]}`},
 	{"diagnosis", `{"class":"decision","converges":"commit","fields":[
-		{"name":"target","type":{"base":"ref","ref":"workload"},"required":true,"indexed":true,"effect":"live"},
+		{"name":"target","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
+		{"name":"target_rev","type":{"base":"string","max_len":32},"required":true,"effect":"live"},
+		{"name":"instance","type":{"base":"string","max_len":36},"effect":"live"},
+		{"name":"generation","type":{"base":"int","min":1},"effect":"live"},
 		{"name":"code","type":{"base":"string","max_len":16},"required":true,"effect":"live"},
 		{"name":"state","type":{"base":"enum","values":["open","ended"]},"required":true,"effect":"live"},
 		{"name":"facts","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"live"},
-		{"name":"root_cause","type":{"base":"string","max_len":1024},"effect":"live"},
-		{"name":"fix","type":{"base":"string","max_len":1024},"effect":"live"}]}`},
+		{"name":"end_reason","type":{"base":"enum","values":["ready","replaced","retired"]},"effect":"live"},
+		{"name":"replaced_by","type":{"base":"string","max_len":36},"effect":"live"}]}`},
 }
+
+// workloadDiagnoses are the seven declarations on the workload kind (plans/stage2.md, "The
+// seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
+const workloadDiagnoses = `[
+	{"code":"R0101","title":"the image cannot be pulled",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"image","type":{"base":"string"},"required":true},
+	          {"name":"error","type":{"base":"string"}}],
+	 "message":"{workload}: image {image} cannot be pulled\nthe node said: {error}",
+	 "help":"check the image's name and tag; the node could not read its manifest"},
+	{"code":"R0102","title":"the process exits on start",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"code","type":{"base":"int"},"required":true},
+	          {"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true}],
+	 "message":"{workload} exits on start: code {code} after {ran}, before it was ever ready",
+	 "help":"the process ends before it is ready; its last output says why"},
+	{"code":"R0103","title":"the job exited with an error",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"code","type":{"base":"int"},"required":true},
+	          {"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true}],
+	 "message":"{workload}: the job exited with code {code} after {ran}",
+	 "help":"a job succeeds only with exit code 0; its last output says why"},
+	{"code":"R0104","title":"the process exited after it was ready",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"code","type":{"base":"int"},"required":true},
+	          {"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true},
+	          {"name":"ready_for","type":{"base":"quantity","unit":"duration"},"required":true}],
+	 "message":"{workload} exited with code {code} after it had been ready for {ready_for}",
+	 "help":"the process starts and then fails; its last output says why"},
+	{"code":"R0105","title":"a declared port does not accept connections",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true},
+	          {"name":"ready_within","type":{"base":"quantity","unit":"duration"},"required":true},
+	          {"name":"ports","type":{"base":"list","elem":{"base":"string"}},"required":true},
+	          {"name":"listening","type":{"base":"list","elem":{"base":"string"}}}],
+	 "message":"{workload} has run {ran} (ready_within {ready_within}); port {ports} does not accept connections\nthe instance listens on {listening}",
+	 "help":"declare port {listening}, or make the process listen on {ports}"},
+	{"code":"R0106","title":"the process ran out of memory",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"memory","type":{"base":"quantity","unit":"bytes"},"required":true},
+	          {"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true}],
+	 "message":"{workload} ran out of memory: killed at its limit of {memory} after {ran}",
+	 "help":"raise memory above {memory}, or make the process use less; memory is both what is reserved and the limit"},
+	{"code":"R0107","title":"a workload it calls is not ready",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true},
+	          {"name":"callee","type":{"base":"string"},"required":true},{"name":"callee_id","type":{"base":"string"},"required":true},
+	          {"name":"callee_code","type":{"base":"string"}}],
+	 "message":"{workload} has run {ran} and is not ready; it calls {callee}, which is not ready",
+	 "help":"fix {callee} first; {workload} is not restarted for this, so it becomes ready by itself once {callee} is"}]`
 
 // seedDefs compiles the seed's kinds without identities: the kind that describes kinds first,
 // then the rest through the same code that checks a tenant's kind. It panics on a bug in the
@@ -106,10 +173,24 @@ func seedDefs() []KindRev {
 		kr.Name = k.name
 		out = append(out, kr)
 	}
+	byName := map[string]KindRev{}
+	for _, kr := range out {
+		byName[kr.Name] = kr
+	}
+	for _, kr := range out {
+		for _, c := range kr.Copies {
+			src, field, _ := strings.Cut(c, ".")
+			sf, ok1 := byName[src].FieldByName(field)
+			df, ok2 := kr.FieldByName(field)
+			if !ok1 || !ok2 || !reflect.DeepEqual(sf.Type, df.Type) || df.Required {
+				panic(fmt.Sprintf("the seed's kind %s copies %s, but has no optional field of the same name and type", kr.Name, c))
+			}
+		}
+	}
 	return out
 }
 
-// Seed builds what the bootstrap entry writes: seven kind objects in the root tenant, each
+// Seed builds what the bootstrap entry writes: eight kind objects in the root tenant, each
 // with kind revision 1, and the root tenant object. Its writer is the release.
 func Seed(gen rev.Gen) SeedSet {
 	s := SeedSet{Gen: gen, Writer: ReleaseWriter, Root: ident.New()}

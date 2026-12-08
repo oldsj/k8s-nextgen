@@ -1212,3 +1212,114 @@ The sizing study had finished, with no `verify/sizing` or `storespike` process l
 | `scripts/stage1.sh` | PASS, all ten steps | 20 s |
 
 In `stage1a.sh`'s step 7 smoke load, 3,000 puts at 300 a second gave p50 7.5 ms, p99 20.6 ms and max 37.1 ms under `F_FULLFSYNC`, with none lost.
+
+### Slice 3: what was built
+
+**Done when, met.** In the dev pod, on a fresh store each time:
+- `scripts/stage1.sh` passed twice, all ten steps, including the fixes' cases. The second run took 31 s. Step 1 now reads `seed: 8 kinds at kind revision 1, generation 1, bootstrap_index 3, schema objects 61`.
+- `nextgen debug decide` prints `committed`, then `replayed`, then the stale update's refusal:
+
+```
+committed decision 01a25751-967a-... at index 1.7: insert instance api/0 rev 1.1, insert placement api/0.1 rev 1.1
+  placement api/0.1 image = "docker.io/library/busybox:1.37"
+  placement api/0.1 port = 8080
+  placement api/0.1 workload_rev = "1.1"
+replayed decision 01a25751-967a-... from index 1.7
+committed update of api/0 from rev 1.1 to 1.2
+error[D0101] api/0: stale: instance api/0 is at rev 1.2, decided from 1.1
+```
+
+It goes on to show each other refusal once (D0103, D0105, D0106, D0104 twice, D0102), a diagnosis that commits, the owner's delete, and `controller:retirement`'s tombstone: `workload api is retired, writer owner`. A server started on the same directory then lists the five decisions with `decisions`.
+
+**What was built.**
+- **`kinds`.**
+  - The stage 2 fields of `placement`, `instance`, `outcome` and `diagnosis`, and the new kind `node_session`, as the plan's table gives them. The seed has eight kinds.
+  - `KindRev.Diagnoses`, `DiagnosisDecl` and `FactDecl`. The kind that describes kinds gains field 6, `diagnoses`. A tenant kind that declares any is refused with P0505. A release kind's declarations are checked: unique codes, fact types (int, quantity, string, list of strings), placeholders that name declared facts, and a first message line that names required facts only.
+  - The seven declarations on `workload`, R0101 to R0107. Messages and help use `{fact}` placeholders; slice 6's renderer fills them.
+  - `CheckFacts(decl, facts)`, for D0104, and `ValidateSome`, which checks only the fields an update gives.
+  - `seedDefs` panics if a copied field is not an optional field with the same name and type as its source.
+- **`entry`.** Type `decision`, op `tombstone`, and `Entry.Decision{ID, Tenant, Target, Controller, RequestID, Reason, Notes}`.
+- **`store`.**
+  - The table `store_decisions`, indexed by log index and by target.
+  - State `Retired = 2`. The applier writes a tombstone only over a retiring row at the matching revision; its tripwire checks both.
+  - A decision's rows carry the decision's identity in the changeset column.
+  - The view gains `Belonging`, `ByIndex` and `Decisions`. `Decisions` filters tenant, target and controller in SQL and the kind in Go, 500 records at a time.
+  - `Status.Term` and the figure `decisions`.
+- **`admission`.**
+  - `Decide` (in `decide.go`), with D0101 to D0106.
+  - Superseding in `Apply`: an update or retirement of a kind that converges by controller marks the object's progressing outcome `superseded`, with `superseded_by` the new changeset. It reads the outcomes of the changeset that wrote the current revision. The canonical diff leaves decision-kind rows out, so approvals still match.
+  - `Plan` prints derived lines through `internal/derive`: `derives: instance api/0 (service), placed when a node has a session` under a new workload, `stops: ...` under a deleted one, and each changed field's effect after its line (`replace: a new placement generation`). `internal/derive` is a stub of `Instances`, `NeedsNewGeneration`, `Effect` and `Lines`; slice 6 adds `Copies` and `Runs`.
+- **`authz`.** `Principal.Node`, whose actor is `node:<name>`; op `node`. `AdminOnly` grants op `node` only to a node principal with role `node`, and refuses a node principal everything else. A token line has a person or a node, never both; a node's role is `node` alone; no token stands for a controller.
+- **`api` and `cli`.**
+  - `GET /v1/decisions`, and `decisions --from INDEX [--tenant T] [--workload NAME | --target ID] [--kind K] [--controller C] [--count]`.
+  - `token add --file F --node NAME`.
+  - `get --id ID --field state` prints `retired` for a tombstone.
+- **`debug decide [--dir D]`.**
+
+**The queue key, and its bound.** A decision's turn is keyed `fairq.Key{Tenant: the target's tenant, Actor: the controller}`. A `node_session` decision has no target and uses the root tenant.
+- **One actor among the tenant's writers.** Each controller is one actor of its own in the tenant: `controller:instances` and `controller:diagnoses` are two actors, apart from the people and agents who write there. The queue's rule then gives the bounds in `internal/fairq`'s package comment. With n tenants waiting and m actors waiting in the request's tenant, the controllers counted among the m:
+  - **The tenant's own writers.** A person or agent in the tenant is served within 1 + (n−1) + (m−1)·n + 1 turns, however many decisions a controller has queued.
+  - **Other tenants.** Another tenant is served within 1 + (n−1) + 1 = n + 1 turns, whatever the controllers write.
+  - **The cost.** Every controller active in a tenant adds one to m. In a tenant where all five controllers are waiting alongside one person, m = 6, and the person waits up to 2 + (n−1) + 5n turns.
+- **No collisions.** `controller:x` cannot collide with a person, agent or node name, because a token's names may not contain a colon, and a node's actor is `node:<name>`.
+- **Waiting turns.** A controller may have at most `MaxWaiting` (4) turns waiting. One more is refused with Q0101, and slices 5 and 6 must retry after `RetryAfter`.
+
+**Request IDs.** A decision's content hash covers the operation `decide` and the decision as received, so one ID cannot answer an apply, an approval and a decision. It is scoped to the controller as actor. The same ID with the same content replays, as `debug decide` shows; with other content it is P0701.
+
+**Engine limits for decision rows.** A decision admission accepts always applies:
+- **Size.** At most `MaxChanges` (1,000) rows, a reason of 1 to 1,024 bytes, and an entry within `entry.MaxBytes`, which the turn checks as before.
+- **Kinds.** Every row's kind is a release decision kind, whose field counts and identities the seed fixes. The only exception is the tombstone, which takes the declared object's own kind revision.
+- **Values.** Each value is converted by the kind's type: integers fit SQLite's INTEGER, and strings are within `max_len`.
+- **Identities.** An insert's identity is unused in `store_objects`, and no identity appears twice in one decision. Either would otherwise break a primary key at apply.
+- **Updates and tombstones.**
+  - An update names an object of the row's kind and writes to that object's own kind revision table.
+  - Its Prev is the stored revision, so the tripwire matches.
+  - A tombstone's target is retiring at that revision.
+- **References.** At most one belongs-to reference per row and field, so `store_refs`' key holds.
+
+**Departures from the plan.**
+- **Identities, not references by name.** A decision row holds the identity of the declared object it is about (and of instances and placements) as a string field (`max_len` 36), not a `ref` by name. Names are reused while a retiring object still holds one (assumed choice 10), so a name could point at the wrong workload. The belongs-to reference (obligation 2) is still written in `store_refs`, by admission, on the field that holds the target's identity, so `Belonging` and dependency checks work as planned. `placement` therefore gains a field `workload`, which is its index.
+- **Identities on insert.** A controller may give an insert's identity, so an instance and its placement in one decision can name each other. Admission checks the identity is not zero and not used. Without one, admission makes one.
+- **Row names.** A decision row's name matches `^[a-z0-9][a-z0-9./_-]{0,252}$`, so `api/0` and `api/0.1` are names.
+- **Updates give only what changes.** Updates are validated by `ValidateSome`. Null makes an optional field absent and is refused for a required one. An update may not set the target's field or a copied fact.
+- **Copies.**
+  - Copied facts on an insert are overwritten with the target revision's values, whatever the controller sent; `debug decide` sends a wrong `image` to show it.
+  - `workload_rev` is set by admission.
+  - A copied field and its source must have the same name and type, and the seed checks this.
+- **The target's state (D0102).**
+  - A live target takes any row but a tombstone.
+  - A retiring target takes updates, outcome inserts and the tombstone. It refuses placement, instance and diagnosis inserts: nothing new is placed or opened.
+  - A retired target takes outcome updates only.
+  - A target in another tenant than the decision's is also D0102. So is a row of a kind that belongs to a declared object in a decision with no target.
+- **D0105.** The placement's generation must be the stored instance's plus one, or 1 when the instance is inserted in the same decision. When the same decision also writes the instance's generation, the two must match.
+- **D0106** looks up `node_session` by its `node` index, or a session inserted in the same decision.
+- **Notes.** `entry.Decision.Notes` holds one short line per row, which admission writes, for the `decisions` line: `R0104 open`, `R0102 ended ready`, `lost node fake-a generation 3`, `converged`, `retired`. The plan has no such field. Without it, the line would need each row's history read back.
+- **Not over HTTP.** `Decide` needs a controller principal. It is called in-process, as the controllers will be, and no endpoint takes a decision.
+- **Extra flags.** `decisions` also takes `--controller`. `--workload` resolves a live workload by name; for a retiring or retired one, use `--target`.
+
+**`stage2.sh`.**
+- **Step 7's `--target`** is built as the step uses it; the step is unchanged.
+- **The header's `[3]` entry** now gives the line's form. It also says what each row's note holds, and that an execution's end (`ended (exit 1 after ready ...)`) is in the decision's reason, which the controller of slices 5 and 6 writes.
+- **Other lines.** The script's other uses of `decisions` (steps 2, 3, 4, 6 and 9) match the notes as built.
+
+**For slices 5 and 6.**
+- Controllers call `admission.Decide` with `authz.Principal{Controller: admission.Instances}` and the other names in `decide.go`.
+- Give `Tenant` (the target's tenant identity), `Target` and a fresh `RequestID` per decision. Keep the same ID when retrying after an unknown result.
+- A refusal comes back as `*admission.Rejected`; D0101 means re-read and decide again.
+- **Retirement** is a decision by `controller:retirement` with one `tombstone` row of the target, at its retiring revision.
+- **Superseding** is done by `Apply`. `controller:outcomes` only moves progressing outcomes to `converged` or `failed`.
+
+**Evidence.** `go vet ./...` is clean and `gofmt` is clean. These results are in the pod, from `/work/stage2-s3`:
+- **`stage1.sh`.** Two PASS runs; the second took 31 s.
+- **`debug decide`.** Its output is as above.
+- **`decisions` through a server** on `debug decide`'s directory:
+
+```
+1.6 controller:sessions the cluster: fake-a joined [insert node_session fake-a node fake-a incarnation 01a25753-...]
+1.7 controller:instances workload api: first placement of api/0 on fake-a [insert instance api/0 placed generation 1 node fake-a, insert placement api/0.1 first node fake-a generation 1]
+1.8 controller:instances workload api: api/0 is stopped [update instance api/0 stopped generation 1 node fake-a]
+1.9 controller:diagnoses workload api: api exited after ready [insert diagnosis api/0 R0104 open]
+1.11 controller:retirement workload api: api/0 stopped [tombstone workload api retired]
+```
+
+On the laptop, outside the scripts, a plan of an image change printed `image (field 1): "...:1.37" -> "...:1.36"    replace: a new placement generation`. The outcome of the earlier changeset then read `state superseded`, with `superseded_by` the new changeset. The laptop run of `stage1.sh` stays owed.

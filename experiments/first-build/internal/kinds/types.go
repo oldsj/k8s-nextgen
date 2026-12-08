@@ -131,6 +131,39 @@ type KindRev struct {
 	// Copies names the facts a decision kind copies from the declared object it is about, as
 	// "kind.field" (ADR 0003). Empty for declared kinds.
 	Copies []string `json:"copies,omitempty"`
+	// Diagnoses are the failures this kind's controllers can report about its objects (ADR
+	// 0017). Only the release's kinds declare any until tenant controllers exist.
+	Diagnoses []DiagnosisDecl `json:"diagnoses,omitempty"`
+}
+
+// DiagnosisDecl declares one diagnosis: a stable code, typed facts, and the message and help
+// rendered from them when the diagnosis is read. {fact} in Message and Help is a placeholder.
+// Message's first line names stored facts only; a later line whose placeholder names a fact
+// the diagnosis lacks is left out when rendered.
+type DiagnosisDecl struct {
+	Code    string     `json:"code"` // "R0105"
+	Title   string     `json:"title"`
+	Facts   []FactDecl `json:"facts"`
+	Message string     `json:"message"`
+	Help    string     `json:"help"`
+}
+
+// FactDecl is one typed fact of a diagnosis. A diagnosis row stores every fact as text: an
+// integer, a quantity in its base unit, a string, or a JSON list of strings.
+type FactDecl struct {
+	Name     string `json:"name"`
+	Type     Type   `json:"type"`
+	Required bool   `json:"required,omitempty"`
+}
+
+// Diagnosis returns the declaration of code.
+func (kr KindRev) Diagnosis(code string) (DiagnosisDecl, bool) {
+	for _, d := range kr.Diagnoses {
+		if d.Code == code {
+			return d, true
+		}
+	}
+	return DiagnosisDecl{}, false
 }
 
 // Field returns the field with identity id.

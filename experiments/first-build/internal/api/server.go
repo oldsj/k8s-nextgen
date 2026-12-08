@@ -44,6 +44,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/objects", s.auth(authz.Read, s.objects))
 	mux.HandleFunc("GET /v1/history", s.auth(authz.Read, s.history))
 	mux.HandleFunc("GET /v1/changesets", s.auth(authz.Read, s.changesets))
+	mux.HandleFunc("GET /v1/decisions", s.auth(authz.Read, s.decisions))
 	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
 	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
 	mux.HandleFunc("POST /v1/snapshot", s.auth(authz.Admin, s.snapshot))
@@ -323,6 +324,104 @@ func (s *Server) changesets(w http.ResponseWriter, r *http.Request, _ authz.Prin
 		p := authz.Principal{Person: c.Writer, Agent: c.Agent}
 		out = append(out, Changeset{ID: c.ID, Writer: c.Writer, Agent: c.Agent, Actor: p.Actor(), RequestID: c.RequestID,
 			Approval: c.Approval, DiffHash: c.DiffHash.String(), Changes: c.Changes, Outcomes: n, Index: c.Index})
+	}
+	return writeJSON(w, out)
+}
+
+// decisionPage is the most decisions one request returns; the client pages.
+const decisionPage = 1000
+
+// decisions lists decisions after a log index ("57", in the current generation, or "1.57"),
+// filtered by tenant, target (an identity, or a workload's name in the tenant), kind and
+// controller.
+func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	q := r.URL.Query()
+	v, err := s.read(r)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	after := rev.Index{Gen: v.Index().Gen}
+	if a := q.Get("after"); a != "" {
+		if strings.Contains(a, ".") {
+			x, err := rev.ParseIndex(a)
+			if err != nil {
+				return bad("after: %v", err)
+			}
+			after = x
+		} else {
+			n, err := strconv.ParseUint(a, 10, 64)
+			if err != nil {
+				return bad("after: %q is a log index, such as 57 or 1.57", a)
+			}
+			after.I = n
+		}
+	}
+	limit := decisionPage
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 {
+			return bad("limit must be a positive integer")
+		}
+		limit = min(n, decisionPage)
+	}
+	var f store.DecisionFilter
+	f.Kind, f.Controller = q.Get("kind"), q.Get("controller")
+	if t := q.Get("tenant"); t != "" {
+		tn, err := v.Tenant(t)
+		if err != nil {
+			return err
+		}
+		f.Tenant = tn.ID
+	}
+	if t := q.Get("target"); t != "" {
+		id, err := ident.Parse(t)
+		if err != nil {
+			return bad("target: %v", err)
+		}
+		f.Target = id
+	}
+	if wl := q.Get("workload"); wl != "" {
+		if f.Tenant.IsZero() {
+			return bad("workload needs tenant")
+		}
+		root, err := v.Tenant("root")
+		if err != nil {
+			return err
+		}
+		kr, err := v.Kind(root.ID, "workload")
+		if err != nil {
+			return err
+		}
+		o, err := v.Object(f.Tenant, kr.Kind, wl)
+		if err != nil {
+			return err
+		}
+		if !f.Target.IsZero() && f.Target != o.ID {
+			return bad("workload %s is %s, not the target %s", wl, o.ID, f.Target)
+		}
+		f.Target = o.ID
+	}
+	recs, err := v.Decisions(after, f, limit)
+	if err != nil {
+		return err
+	}
+	out := []Decision{}
+	for _, d := range recs {
+		x := Decision{ID: d.ID, Index: d.Index, Controller: d.Controller, Target: d.Target, RequestID: d.RequestID,
+			Reason: d.Reason, Rows: d.Rows}
+		if t, err := v.TenantByID(d.Tenant); err == nil {
+			x.Tenant = t.Path
+		}
+		if !d.Target.IsZero() {
+			if o, err := v.ObjectByID(d.Target); err == nil {
+				x.TargetName = o.Name
+				if kr, err := v.KindRev(o.KindRev); err == nil {
+					x.TargetKind = kr.Name
+				}
+			}
+		}
+		out = append(out, x)
 	}
 	return writeJSON(w, out)
 }

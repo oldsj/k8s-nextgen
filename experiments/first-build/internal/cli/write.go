@@ -101,9 +101,16 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 		default:
 			fmt.Fprintf(w, "= %s %s %s (unchanged)\n", o.Kind, o.Name, o.ID)
 		}
+		for _, d := range o.Derives {
+			fmt.Fprintf(w, "    %s\n", d)
+		}
 		for _, f := range o.Fields {
+			effect := ""
+			if f.Effect != "" {
+				effect = "    " + f.Effect
+			}
 			if f.Old != nil {
-				fmt.Fprintf(w, "    %s (field %d): %s -> %s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New))
+				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
 			} else {
 				fmt.Fprintf(w, "    %s (field %d) = %s\n", f.Name, f.ID, Plain(f.New))
 			}

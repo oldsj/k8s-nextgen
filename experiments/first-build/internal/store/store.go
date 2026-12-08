@@ -66,15 +66,19 @@ type State int
 
 const (
 	Live     State = 0
-	Retiring State = 1 // stage 2 adds Retired, the tombstone
+	Retiring State = 1
+	Retired  State = 2 // the tombstone: kept as long as the object's history
 )
 
 // CheckFile is the member's start-up page check, for measuring it (nextgen debug dbcheck).
 var CheckFile = member.CheckFile
 
 func (s State) String() string {
-	if s == Retiring {
+	switch s {
+	case Retiring:
 		return "retiring"
+	case Retired:
+		return "retired"
 	}
 	return "live"
 }
@@ -107,6 +111,8 @@ type Status struct {
 	Last           uint64
 	SchemaObjects  int
 	FailedEntries  int
+	Term           uint64 // the Raft term the member leads in, from its saved state
+	Decisions      int
 	Figures        []Figure
 }
 
@@ -242,7 +248,7 @@ func (s *store) seedInfo(q querier) (*seedInfo, error) {
 
 func (s *store) Status() Status {
 	ms := s.m.Status()
-	st := Status{Last: ms.LastIndex}
+	st := Status{Last: ms.LastIndex, Term: ms.Term}
 	st.Applied = rev.Index{Gen: s.generation(), I: ms.Applied}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -253,6 +259,9 @@ func (s *store) Status() Status {
 		}
 		r.QueryRow(`SELECT count(*) FROM sqlite_schema`).Scan(&st.SchemaObjects)
 		r.QueryRow(`SELECT count(*) FROM store_failed_entries`).Scan(&st.FailedEntries)
+		if st.Generation != 0 {
+			r.QueryRow(`SELECT count(*) FROM store_decisions`).Scan(&st.Decisions)
+		}
 		r.Close()
 	}
 	add := func(n string, v any) { st.Figures = append(st.Figures, Figure{n, v}) }
@@ -276,6 +285,7 @@ func (s *store) Status() Status {
 	add("payload_format", entry.Format)
 	add("schema_objects", st.SchemaObjects)
 	add("failed_entries", st.FailedEntries)
+	add("decisions", st.Decisions)
 	add("wal_frames", ms.WALFrames)
 	add("wal_peak", ms.WALPeak)
 	add("wal_restarts", ms.WALRestarts)

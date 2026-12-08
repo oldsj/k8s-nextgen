@@ -15,6 +15,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
@@ -44,6 +45,8 @@ type Server struct {
 	// nil serves no node routes. Figures adds figures to status.
 	Nodes    *session.Registry
 	Evidence *evidence.Store
+	Buckets  *diag.Buckets
+	Started  time.Time // when this control plane started, for explain
 	Timing   timing.Settings
 	Figures  func() []store.Figure
 }
@@ -66,6 +69,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET "+nodeproto.Path, s.connect)
 		mux.HandleFunc("GET /v1/node", s.auth(authz.Read, s.node))
 		mux.HandleFunc("GET /v1/view", s.auth(authz.Read, s.view))
+		mux.HandleFunc("GET /v1/explain", s.auth(authz.Read, s.explain))
 	}
 	if s.TestHooks {
 		mux.HandleFunc("POST /v1/test/crash", s.auth(authz.Admin, s.testCrash))

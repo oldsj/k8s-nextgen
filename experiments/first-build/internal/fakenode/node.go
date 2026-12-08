@@ -150,8 +150,10 @@ func (n *Node) Assign(set []nodeproto.Assignment, now time.Time) error {
 	for _, r := range n.st.Instances {
 		a, ok := want[r.Assignment.Instance]
 		switch {
-		case !ok && r.StoppedAt != nil:
+		case !ok && r.StoppedAt != nil && r.StopSent:
 			continue // stopped and reported under an earlier set: dropped
+		case !ok && r.StoppedAt != nil:
+			// stopped, but no report has shown it yet: kept until one does
 		case !ok:
 			t := now
 			r.StoppedAt = &t
@@ -238,6 +240,12 @@ func signature(e nodeproto.Execution) string {
 // Sent tells the node a report carrying inv went out at now. The first one that shows an
 // instance with a +die modifier ready arms the node's death, once per directory.
 func (n *Node) Sent(inv []nodeproto.Execution, now time.Time) {
+	for _, e := range inv {
+		if r := n.record(e.Instance); r != nil && r.StoppedAt != nil && e.State == "stopped" && !r.StopSent {
+			r.StopSent = true
+			n.save()
+		}
+	}
 	if n.st.Died || !n.dieAt.IsZero() {
 		return
 	}

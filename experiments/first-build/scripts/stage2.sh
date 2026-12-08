@@ -319,7 +319,7 @@ if wants 1; then
 	[ "${b0:-0}" -gt 0 ] && [ "$b1" -ge $((b0 * 4)) ] || fail "missing's backoff went from $b0 to $b1 ms, want at least two doublings"
 	say "after the fix: api's R0102 ended ready and its outcome converged; web's R0107 ended ready at rev $webrev, generation 1, first outcome still failed; missing's backoff $b0 -> $b1 ms"
 	no_failed
-	retire s1 missing crash listener hog api web
+	retire s1 missing crash listener hog web api
 	stopfake "$PA"
 fi
 
@@ -572,8 +572,13 @@ if wants 7; then
 	needre '^ *missing:' "explain"
 	say "$OUT" | grep '^ *outcome:' | grep -q converged && fail "W1's outcome converged"
 	nx 0 decisions --from "$cont" --target "$W1"
-	n=$(say "$OUT" | grep -c .)
-	[ "$n" -le 1 ] && { [ "$n" = 0 ] || has stopped; } || fail "decisions for W1 after the reconnect: $OUT"
+	# W1's retirement finishes after the reconnect: its instance stopped, then the tombstone,
+	# then the delete's outcome. Nothing else, and no decision makes W1's instance ready.
+	say "$OUT" | grep -v 'controller:instances .*\[update instance [^ ]* stopped' |
+		grep -v 'controller:retirement .*\[tombstone workload web retired\]' |
+		grep -v 'controller:outcomes .*\[update outcome [^ ]* converged\]' | grep -q . &&
+		fail "decisions for W1 after the reconnect: $OUT"
+	[ "$(say "$OUT" | grep -c 'controller:instances')" -le 1 ] || fail "more than one instance decision for W1 after the reconnect: $OUT"
 	say "explain names W1 retired, its name now W2, superseded by $C2, a late report counted for nothing; W2 converged on fake-e"
 	no_failed
 	retire s7 web

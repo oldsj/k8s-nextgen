@@ -1406,3 +1406,97 @@ D2 took over 3.1 s after D1 died, with one node_session decision; d6 at generati
 - **`scripts/stage1.sh`.** PASS three times, the last with the final binary. A run takes about 31 s.
 
 The laptop run of `stage1.sh` stays owed.
+
+### Slice 6: what was built
+
+**What changed.**
+- **`internal/derive`.** `Copies` (image, command, port, isolation, lifecycle, memory, env) and `Runs(placement, revision)`, which compares those facts by name. `controller:instances` and `controller:outcomes` both use `Runs`; the slice 5 copy in `outcomes.go` is gone.
+- **`controller:instances`.**
+  - A revision that needs a new generation (`Runs` false) restarts the instance at once on the same node, with reason `revision`, from `placed` or `backoff`. The same decision resets failures in a row and `backoff_ms` to 0.
+  - The reset rule: a counted fresh report showing the instance ready for at least `ResetAfter` resets failures in a row and `backoff_ms` to 0, in one decision.
+- **`controller:outcomes`.** A progressing outcome not converged by the progress deadline fails. Its reason is `not converged within 8 s; error[CODE]`, and its evidence copies the open diagnosis's identity, code and facts. With no diagnosis open, it says what is missing, such as `no counted report since session 1.2.4 seq 15`. Only a progressing outcome is ever written, so a decided one never changes.
+- **`controller:diagnoses`,** in `internal/controllers/diagnoses.go`. It runs its own queue with four workers, like the other three.
+  - It reads the instance's current generation in the evidence. A counted end gives R0101, R0102, R0103, R0104 or R0106. A lost end, a stop and a job's exit 0 give nothing.
+  - A running, not-ready execution, fresh and up at least `ready_within`, gives R0107 if a callee has an open diagnosis or a fresh not-ready report, and R0105 otherwise. A callee whose evidence is unknown blames nothing.
+  - One diagnosis is open per workload. A different code, or the same code at a new revision, replaces it in one decision (two rows). The same code with other facts writes nothing.
+  - It ends `ready` on a fresh ready report, if the bucket holds two. It ends `retired` when the workload starts retiring, whatever the bucket.
+  - A diagnosis row's change queues every workload's diagnoses (for R0107's callers) and the target's outcome.
+- **`internal/diag`.**
+  - `Render` gives a diagnosis's first line from its stored facts, its further lines and its help. A line or help naming a missing fact is dropped. Durations render in seconds to a tenth, bytes in the largest binary unit that divides them, and lists joined with commas.
+  - `Buckets` is the damping bucket: 6 transitions, one more every `Refill`. An opening spends one, an end one, a replacement two. An end waits until two are in hand. A new revision refills it.
+  - After a start, a workload's bucket is rebuilt from its `controller:diagnoses` decisions in the last 6 × `Refill`, each costing its row count. So a restart does not refill it.
+- **The view.**
+  - The outcome line names its changeset, the log index of its decision, and its reason.
+  - A `now` line gives the last counted report: `running 9.2 s, not ready (report 0.3 s old, session 1.5.1 seq 18)`. With no instance it says `waiting for a node with a session`.
+  - The open diagnosis follows: its first line, its further lines, then the live facts (failures in a row, next retry, R0107's cause chain and deepest known cause), its help, and `damped: ...` while an end waits for the bucket.
+  - `--field diagnosis.code` and `diagnosis.line` print their values.
+- **The cause chain** is followed when read. Each callee's open diagnosis adds `caused by error[CODE] ...  (name)`. It stops at the first code that is not R0107, which is the deepest known cause. A callee seen twice prints `cycle:`. A callee with no diagnosis prints its last report. A gone callee says so.
+- **The decision counters.** `decider.Do` counts Q0101 refusals, resends after an unknown result, and the longest a decision waited from first send to answer. `status` shows them as `decision_refusals`, `decision_resends` and `decision_longest_wait_ms`. The server logs them once a minute when they change, and at shutdown.
+- **`history --id`** already printed every field as `name = value`, so step 3 reads `failures` and `backoff_ms` from it unchanged.
+
+**Where the progress deadline sits (assumed choice 8).** Its value is in one place: `ProgressDeadline` in `timing.Real()` (`internal/timing/timing.go`), 10 minutes, scaled with the rest. `server --progress-deadline` overrides it. The rule that applies it is in one place too: `reconcileOutcome` in `internal/controllers/outcomes.go`. The deadline runs from the outcome's creation, which is its identity's time. Following rule 3 of the long pause, it never passes within `Grace` of the control plane's start.
+
+**Departures.**
+- **Controllers close their store view before deciding.** The store has four read connections. In slice 5 every worker held its view open while `decider.Do` waited for the commit, and admission needs a read of its own. With a fourth queue, sixteen workers held all four connections until the 2 s read budget freed them. The session writer could not read the assignment set, so agents timed out every 2 s and every decision was late. Step 1's first run failed this way. `decide` now closes the view first; a second close is a no-op. The cost: a decision is made from a view that is closed by the time it commits. That was already so in effect, since admission checks each row's previous revision.
+- **The fake node keeps a stopped execution until a report has shown it stopped.** Slice 4 dropped it at the next `Assign`. When a retiring workload's instance left the set and a new one joined within milliseconds, as in step 7, the stop was never reported. The instance was never `stopped`, and retirement hung. A record now carries `stop_sent`.
+- **Two script changes.**
+  - Step 1 retired `api` before `web`. The store refuses that with P0301, since `web` calls `api`, so step 1 now retires `web` first.
+  - Step 7 allowed at most one decision about W1 after the reconnect, containing `stopped`. But the plan's retirement order puts three there: the instance stopped, the tombstone, then the delete's outcome converged. Explain must then show W1 retired. The step now allows exactly those three kinds, and at most one instance decision. This keeps the plan's claim that no later decision makes W1's instance ready.
+- **The view's outcome line** now begins `outcome   changeset C <state> at <index> for rev R`, adding the word `changeset` and the decision's index, as the plan's sample shows.
+- **R0105 with no declared port** has an empty `ports` fact, so its first line shows `?` there. The plan does not say what it should say.
+
+**What this means for the ADRs.** Nothing new. The read-connection lesson belongs to the build: a controller must not hold a read while its decision waits.
+
+**Dependencies.** None added.
+
+**Evidence.** `go vet` and `gofmt` are clean on `internal/...` and `cmd/...`. These results are in the pod, from `/work/stage2-s6`:
+- **`STEPS="1 2 3 4 5 6 7"` at scale 10: PASS.** flappy flipped 150 times, with 11 diagnosis transitions against a bound of 12, and 13 decisions in all. crashy reached 7 failures in a row, with backoffs `500 1000 2000 4000 8000 16000 30000`, every opening R0104, and 24 decisions for 7 executions and 9 transitions.
+- **`STEPS="2 3"` unscaled (`STAGE2_SCALE=1`), watched for 600 s: PASS.**
+
+| Workload | Decisions in its first ten minutes | Plan's bound |
+|---|---|---|
+| flappy | 13 (1 placement, 11 diagnosis transitions, 1 outcome) | 14 |
+| crashy | 24 (7 executions, 9 diagnosis transitions, 1 outcome) | 27 |
+
+  - flappy flipped 1497 times. crashy's backoffs went `5000 10000 20000 40000 80000 160000 300000`.
+  - The controllers met 0 Q0101 refusals and 0 unknown results. The longest any decision waited was 17 ms.
+  - At scale 1 the fake's behaviours are not scaled. flappy flipped every 0.4 s, not the table's 4 s, and crashy crashed 0.4 s after each ready, so the load was ten times the table's.
+  - The run covered the first ten minutes only. The "any later ten minutes" bound (6 and 10) was not measured.
+- **`scripts/stage1.sh`: PASS.**
+
+### Slice 7: what was built
+
+**What changed.**
+- **`internal/view/explain.go`.** Explain returns data, `Explanation{Subject, Changeset, Targets}`, with one `Story` per target.
+  - A story holds: the object now (kind, name, identity, state), the identity its name resolves to now if another, the revision the changeset applied and its index, the outcome, the decisions about that revision, what each generation ran, the diagnoses of that revision, and what is missing.
+  - A story covers the log from the changeset's revision up to the next changeset that wrote the target.
+  - **Decisions** are those targeting the object in that range, each with its index, controller, reason and rows, as `decisions` prints them.
+  - **Ran** lists, per generation placed in range: the counted end, the last counted report, and each late report with its code and why it counted for nothing.
+  - **Missing** always says that reports from before this control plane started are not kept, with the start time. It adds any generation with no counted report.
+  - `ByChangeset`, `ByRequest` (actor and request ID, the caller's actor by default) and `ByObject`.
+- **`store.View.Changeset(id)`** reads one changeset's record by identity.
+- **`GET /v1/explain?changeset= | request=&actor= | id= | tenant=&kind=&name=`.**
+- **`nextgen explain --changeset C | --request R [--actor A] | --id ID | KIND NAME --tenant T [--json] [--field outcome|name_now|state]`.** It prints the changeset's line, then each story: `workload web W1: retired; the name is now W2`, `applied:`, `outcome:`, `decision`, `ran:`, `diagnosis:` and `missing:` lines.
+
+**Departures.**
+- **Evidence is in memory,** so `ran:` covers this control plane's run only. The `missing:` line says so every time.
+- **`--field`** reads the first target only.
+
+**What this means for the ADRs.** Nothing new.
+
+**Dependencies.** None added.
+
+**Evidence.** Step 7, at scale 10 in the pod: PASS on 5 runs of 5, with the final binary. Every run printed the same story: the first-placement decision at 1.9, the stop counted from report 5 or 6 of session 1.4.1, and two E0105 late reports. One run's explain:
+
+```
+changeset 01a25776-c953-... in root/s7 at index 1.7, 1 changes, by owner, request 01a25776-c945-..., approval 01a25776-c924-...
+  workload web 01a25776-c953-7baa-...: retired; the name is now 01a25776-cec9-...
+    applied: rev 1.1 at index 1.7
+    outcome: superseded by 01a25776-ceb1-...
+    decision 1.9 controller:instances: web/0: first placement on fake-e [insert instance web/0 placed generation 1 node fake-e, insert placement web/0.1 first node fake-e generation 1]
+    ran: generation 1 on fake-e: ended, stopped (session 1.4.1, report 6)
+    ran: generation 1 on fake-e: late report (session 1.4.1, report 0, running, at 21:02:13.736) counted for nothing (E0105: the workload was retiring; a report counts only toward stopping)
+    missing: reports from before this control plane started (at 21:02:13.482) are not kept
+```
+
+The laptop run of `stage1.sh` stays owed.

@@ -10,6 +10,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/decider"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -28,6 +29,10 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 //     failures in a row and the backoff;
 //   - once wall time passes backoff_until, the restart is one decision: a new placement
 //     generation on the same node;
+//   - a revision that needs a new generation restarts the instance at once on the same node,
+//     with reason revision, and resets its failures in a row;
+//   - one counted fresh report showing the instance ready for ResetAfter resets the failures
+//     in a row (the reset rule);
 //   - a retiring workload's instance is stopped once the node reports the stop or the
 //     execution is gone, or at once if none is running.
 func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error {
@@ -70,7 +75,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			{Op: "insert", Kind: "placement", ID: placeID, Name: name + ".1", Fields: map[string]json.RawMessage{
 				"instance": raw(instID.String()), "node": raw(node), "generation": raw(1), "reason": raw("first")}},
 		}
-		return c.decide(ctx, instancesP, d)
+		return c.decide(ctx, v, instancesP, d)
 	}
 
 	state := view.Str(k.Instance, inst, "state")
@@ -103,13 +108,38 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			return nil
 		}
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("stopped")})}
-		return c.decide(ctx, instancesP, d)
+		return c.decide(ctx, v, instancesP, d)
+	}
+
+	if state == "placed" || state == "backoff" {
+		p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+		if err != nil {
+			return err
+		}
+		if !derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w)) {
+			d.Reason = fmt.Sprintf("%s: revision %s needs a new generation; restart as generation %d on %s, failures in a row reset",
+				inst.Name, w.Rev, gen+1, node)
+			d.Rows = restart("revision", 0)
+			d.Rows[0].Fields["failures"] = raw(0)
+			d.Rows[0].Fields["backoff_ms"] = raw(0)
+			return c.decide(ctx, v, instancesP, d)
+		}
 	}
 
 	switch state {
 	case "placed":
 		end, ok := c.o.Evidence.Ended(inst.ID, gen)
 		if !ok {
+			// The reset rule: one counted fresh report showing the instance ready for ResetAfter
+			// resets the failures in a row.
+			h := c.o.Evidence.Health(inst.ID, gen)
+			readyFor := time.Duration(h.Exec.ReadyForMs) * time.Millisecond
+			if failures > 0 && h.State == evidence.Ready && readyFor >= c.o.Timing.ResetAfter {
+				d.Reason = fmt.Sprintf("%s: ready for %s at generation %d (session %s, report %d); failures in a row %d reset to 0",
+					inst.Name, secs(readyFor), gen, h.Session, h.Seq, failures)
+				d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"failures": raw(0), "backoff_ms": raw(0)})}
+				return c.decide(ctx, v, instancesP, d)
+			}
 			return nil
 		}
 		if end.Lost {
@@ -117,7 +147,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 				inst.Name, gen, node, end.Session, gen+1)
 			d.Rows = restart("lost", 0)
 			d.Rows[0].Fields["last_end"] = raw(lastEnd(end))
-			return c.decide(ctx, instancesP, d)
+			return c.decide(ctx, v, instancesP, d)
 		}
 		failures++
 		backoff := c.o.Timing.BackoffBase
@@ -129,7 +159,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		d.Reason = fmt.Sprintf("%s: execution %d ended (%s); failures %d, backoff %s", inst.Name, gen, describe(end), failures, secs(backoff))
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("backoff"), "failures": raw(failures),
 			"backoff_ms": raw(backoff.Milliseconds()), "backoff_until": raw(until.UnixMilli()), "last_end": raw(lastEnd(end))})}
-		if err := c.decide(ctx, instancesP, d); err != nil {
+		if err := c.decide(ctx, v, instancesP, d); err != nil {
 			return err
 		}
 		c.instances.AddAfter(wid, backoff)
@@ -144,13 +174,16 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		d.Reason = fmt.Sprintf("%s: restart after backoff %s (failures %d) as generation %d on %s", inst.Name,
 			secs(time.Duration(b)*time.Millisecond), failures, gen+1, node)
 		d.Rows = restart("failure", b)
-		return c.decide(ctx, instancesP, d)
+		return c.decide(ctx, v, instancesP, d)
 	}
 	return nil
 }
 
-// decide sends one decision through decider.Do and logs it.
-func (c *Controllers) decide(ctx context.Context, p authz.Principal, d admission.Decision) error {
+// decide closes the view the decision was made from, then sends the decision through
+// decider.Do and logs it. The view is closed first because the store has few read
+// connections and admission needs one: a worker must not hold one while its decision waits.
+func (c *Controllers) decide(ctx context.Context, v store.View, p authz.Principal, d admission.Decision) error {
+	v.Close()
 	res, err := decider.Do(ctx, c.o.Admit, p, d)
 	if err != nil {
 		c.o.Logf("%s: decision refused, read again later: %v (%s)", p.Controller, err, d.Reason)

@@ -105,11 +105,35 @@ func View(args []string) int {
 		fmt.Fprintln(Out, "  instance  none placed yet")
 	}
 	if o := w.Outcome; o != nil {
-		line := fmt.Sprintf("  outcome   %s %s for rev %s", o.Changeset, o.State, o.TargetRev)
-		if e := o.Evidence; e != nil && e["generation"] != "" {
+		line := fmt.Sprintf("  outcome   changeset %s %s for rev %s", o.Changeset, o.State, o.TargetRev)
+		if o.DecidedAt != "" {
+			line = fmt.Sprintf("  outcome   changeset %s %s at %s for rev %s", o.Changeset, o.State, o.DecidedAt, o.TargetRev)
+		}
+		switch e := o.Evidence; {
+		case e != nil && e["generation"] != "":
 			line += fmt.Sprintf(": generation %s on %s, session %s, report %s, ready for %s ms", e["generation"], e["node"], e["session"], e["seq"], e["ready_for_ms"])
+		case o.Reason != "":
+			line += ": " + o.Reason
 		}
 		fmt.Fprintln(Out, line)
+	}
+	if w.Now != "" {
+		fmt.Fprintf(Out, "  now       %s\n", w.Now)
+	}
+	if d := w.Diagnosis; d != nil {
+		fmt.Fprintf(Out, "  %s\n", d.Line)
+		for _, l := range d.More {
+			fmt.Fprintf(Out, "    %s\n", l)
+		}
+		for _, l := range d.Live {
+			fmt.Fprintf(Out, "    %s\n", l)
+		}
+		if d.Help != "" {
+			fmt.Fprintf(Out, "    help: %s\n", d.Help)
+		}
+		if d.Damped != "" {
+			fmt.Fprintf(Out, "    %s\n", d.Damped)
+		}
 	}
 	return ExitOK
 }
@@ -142,8 +166,16 @@ func viewField(w view.Workload, name string) (string, bool) {
 		return o.State, true
 	case "outcome.changeset":
 		return o.Changeset, true
-	case "diagnosis.code", "diagnosis.line":
-		return "", true // slice 6
+	case "diagnosis.code":
+		if w.Diagnosis == nil {
+			return "", true
+		}
+		return w.Diagnosis.Code, true
+	case "diagnosis.line":
+		if w.Diagnosis == nil {
+			return "", true
+		}
+		return w.Diagnosis.Line, true
 	case "flips":
 		return strconv.Itoa(w.Flips), true
 	}

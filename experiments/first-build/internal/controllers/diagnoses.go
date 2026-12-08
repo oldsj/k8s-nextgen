@@ -1,0 +1,244 @@
+package controllers
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/evidence"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+var diagnosesP = authz.Principal{Controller: admission.Diagnoses}
+
+// candidate is what the evidence says about a workload's instance now: a code with its facts,
+// ready, or nothing to judge.
+type candidate struct {
+	code  string
+	facts map[string]string
+	ready bool
+}
+
+// reconcileDiagnosis is controller:diagnoses for one workload (plans/stage2.md, "Opening and
+// ending"). One diagnosis is open per workload, keyed by code and revision:
+//   - it opens on a counted report that shows its condition: fresh for R0105 and R0107, any
+//     counted event for the rest;
+//   - a different code, or the same code at a new revision, replaces it in one decision;
+//   - the same code with different facts writes nothing;
+//   - it ends `ready` on a fresh counted report showing the instance ready, if the bucket holds
+//     two; otherwise the end waits and the view says it is damped;
+//   - it ends `retired` when retirement starts, whatever the bucket.
+func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) error {
+	v, w, gone, err := c.read(ctx, wid)
+	if gone || err != nil {
+		return err
+	}
+	defer v.Close()
+	if w.State == store.Retired {
+		c.o.Buckets.Forget(wid)
+		return nil
+	}
+	k := c.k
+	open, hasOpen, err := view.OpenDiagnosis(v, k, wid)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	if err := c.loadBucket(v, w, now); err != nil {
+		return err
+	}
+	end := func(reason string) admission.DecisionRow {
+		return admission.DecisionRow{Op: "update", Kind: "diagnosis", ID: open.ID, Prev: open.Rev, Fields: map[string]json.RawMessage{
+			"state": raw("ended"), "end_reason": raw(reason)}}
+	}
+	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid}
+	if w.State == store.Retiring {
+		if !hasOpen {
+			return nil
+		}
+		d.Reason = fmt.Sprintf("%s: retiring; %s ends", w.Name, view.Str(k.Diagnosis, open, "code"))
+		d.Rows = []admission.DecisionRow{end("retired")}
+		if err := c.decide(ctx, v, diagnosesP, d); err != nil {
+			return err
+		}
+		c.o.Buckets.Spend(wid, 1, now)
+		return nil
+	}
+	inst, has, err := view.InstanceOf(v, k, wid)
+	if err != nil || !has {
+		return err
+	}
+	cand := c.candidate(v, w, inst)
+	switch {
+	case cand.ready:
+		if !hasOpen {
+			c.o.Buckets.ClearDamped(wid)
+			return nil
+		}
+		ok, wait := c.o.Buckets.CanEnd(wid, now)
+		if !ok {
+			c.o.Buckets.SetDamped(wid, wait, now)
+			c.diagnoses.AddAfter(wid, wait+10*time.Millisecond)
+			return nil
+		}
+		code := view.Str(k.Diagnosis, open, "code")
+		d.Reason = fmt.Sprintf("%s: ready; %s ends", w.Name, code)
+		d.Rows = []admission.DecisionRow{end("ready")}
+		if err := c.decide(ctx, v, diagnosesP, d); err != nil {
+			return err
+		}
+		c.o.Buckets.Spend(wid, 1, now)
+		return nil
+	case cand.code == "":
+		return nil
+	}
+	c.o.Buckets.ClearDamped(wid)
+	if hasOpen && view.Str(k.Diagnosis, open, "code") == cand.code && view.Str(k.Diagnosis, open, "target_rev") == w.Rev.String() {
+		return nil // the same code: the view shows the live facts
+	}
+	newID := ident.New()
+	gen := view.Int(k.Instance, inst, "generation")
+	ins := admission.DecisionRow{Op: "insert", Kind: "diagnosis", ID: newID, Name: inst.Name, Fields: map[string]json.RawMessage{
+		"target": raw(wid.String()), "target_rev": raw(w.Rev.String()), "instance": raw(inst.ID.String()),
+		"generation": raw(gen), "code": raw(cand.code), "state": raw("open"), "facts": raw(cand.facts)}}
+	line := ""
+	if decl, ok := k.Workload.Diagnosis(cand.code); ok {
+		line = diag.Render(decl, cand.facts).Line()
+	}
+	cost := 1
+	if hasOpen {
+		e := end("replaced")
+		e.Fields["replaced_by"] = raw(newID.String())
+		d.Rows = []admission.DecisionRow{e, ins}
+		d.Reason = fmt.Sprintf("%s: %s replaces %s: %s", w.Name, cand.code, view.Str(k.Diagnosis, open, "code"), line)
+		cost = 2
+	} else {
+		d.Rows = []admission.DecisionRow{ins}
+		d.Reason = fmt.Sprintf("%s: opens %s", w.Name, line)
+	}
+	if err := c.decide(ctx, v, diagnosesP, d); err != nil {
+		return err
+	}
+	c.o.Buckets.Spend(wid, cost, now)
+	return nil
+}
+
+// loadBucket rebuilds a workload's bucket after a start, and refills it on a new revision.
+func (c *Controllers) loadBucket(v store.View, w store.Object, now time.Time) error {
+	b := c.o.Buckets
+	if !b.Known(w.ID) {
+		recs, err := v.Decisions(rev.Index{}, store.DecisionFilter{Target: w.ID, Kind: "diagnosis", Controller: admission.Diagnoses}, 0)
+		if err != nil {
+			return err
+		}
+		var past []diag.Transition
+		for _, r := range recs {
+			past = append(past, diag.Transition{At: r.ID.Time(), Cost: len(r.Rows)})
+		}
+		b.Load(w.ID, w.Rev.String(), past, now)
+	}
+	b.Revision(w.ID, w.Rev.String(), now)
+	return nil
+}
+
+// candidate reads the instance's current generation in the evidence.
+func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
+	k := c.k
+	gen := view.Int(k.Instance, inst, "generation")
+	ms := func(n int64) string { return strconv.FormatInt(n, 10) }
+	facts := map[string]string{"workload": w.Name}
+	if end, ok := c.o.Evidence.Ended(inst.ID, gen); ok && !end.Lost {
+		x := end.Exec
+		p, _ := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+		switch {
+		case x.PullError != "":
+			facts["image"], facts["error"] = view.Str(k.Placement, p, "image"), x.PullError
+			return candidate{code: "R0101", facts: facts}
+		case x.Exit == nil:
+			return candidate{} // stopped
+		case x.Exit.OOMKilled:
+			facts["memory"], facts["ran"] = ms(view.Int(k.Placement, p, "memory")), ms(x.Exit.RanMs)
+			return candidate{code: "R0106", facts: facts}
+		case view.Str(k.Placement, p, "lifecycle") == "job":
+			if x.Exit.Code == 0 {
+				return candidate{}
+			}
+			facts["code"], facts["ran"] = strconv.Itoa(x.Exit.Code), ms(x.Exit.RanMs)
+			return candidate{code: "R0103", facts: facts}
+		case x.EverReady:
+			facts["code"], facts["ran"], facts["ready_for"] = strconv.Itoa(x.Exit.Code), ms(x.Exit.RanMs), ms(x.MaxReadyForMs)
+			return candidate{code: "R0104", facts: facts}
+		}
+		facts["code"], facts["ran"] = strconv.Itoa(x.Exit.Code), ms(x.Exit.RanMs)
+		return candidate{code: "R0102", facts: facts}
+	}
+	if view.Str(k.Instance, inst, "state") != "placed" {
+		return candidate{}
+	}
+	h := c.o.Evidence.Health(inst.ID, gen)
+	switch {
+	case h.State == evidence.Ready:
+		return candidate{ready: true}
+	case h.State != evidence.NotReady || h.Exec.State != "running":
+		return candidate{}
+	}
+	within := view.Int(k.Workload, w, "ready_within")
+	if h.Exec.UpMs < within {
+		return candidate{}
+	}
+	facts["ran"] = ms(h.Exec.UpMs)
+	var calls []string
+	view.JSON(k.Workload, w, "calls", &calls)
+	for _, name := range calls {
+		callee, err := v.Object(w.Tenant, k.Workload.Kind, name)
+		if err != nil {
+			continue
+		}
+		notReady, code := c.calleeNotReady(v, callee)
+		if notReady {
+			facts["callee"], facts["callee_id"] = name, callee.ID.String()
+			if code != "" {
+				facts["callee_code"] = code
+			}
+			return candidate{code: "R0107", facts: facts}
+		}
+	}
+	facts["ready_within"] = ms(within)
+	ports := []string{}
+	if view.Has(k.Workload, w, "port") {
+		ports = append(ports, ms(view.Int(k.Workload, w, "port")))
+	}
+	b, _ := json.Marshal(ports)
+	facts["ports"] = string(b)
+	if len(h.Exec.Listening) > 0 {
+		var l []string
+		for _, p := range h.Exec.Listening {
+			l = append(l, strconv.Itoa(p))
+		}
+		b, _ := json.Marshal(l)
+		facts["listening"] = string(b)
+	}
+	return candidate{code: "R0105", facts: facts}
+}
+
+// calleeNotReady: a callee is not ready when it has an open diagnosis, or a fresh report
+// shows it not ready. A callee whose evidence is unknown is not yet known to be not ready.
+func (c *Controllers) calleeNotReady(v store.View, callee store.Object) (bool, string) {
+	if o, ok, err := view.OpenDiagnosis(v, c.k, callee.ID); err == nil && ok {
+		return true, view.Str(c.k.Diagnosis, o, "code")
+	}
+	inst, has, err := view.InstanceOf(v, c.k, callee.ID)
+	if err != nil || !has {
+		return false, ""
+	}
+	h := c.o.Evidence.Health(inst.ID, view.Int(c.k.Instance, inst, "generation"))
+	return h.State == evidence.NotReady, ""
+}

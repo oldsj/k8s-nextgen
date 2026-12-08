@@ -16,6 +16,7 @@ package decider
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -28,23 +29,45 @@ const (
 	BackoffCap  = 10 * time.Second
 )
 
+// Counters since the process started, for status: Q0101 refusals met, resends after an
+// unknown result, and the longest a decision waited from its first send to its answer.
+var (
+	Refusals    atomic.Int64
+	Unknown     atomic.Int64
+	LongestWait atomic.Int64 // nanoseconds
+)
+
+func noteWait(d time.Duration) {
+	for {
+		cur := LongestWait.Load()
+		if int64(d) <= cur || LongestWait.CompareAndSwap(cur, int64(d)) {
+			return
+		}
+	}
+}
+
 // Do sends d until admission commits, replays or rejects it, or ctx ends.
 func Do(ctx context.Context, a *admission.Admitter, p authz.Principal, d admission.Decision) (admission.Result, error) {
 	backoff := BackoffBase
+	start := time.Now()
 	for {
 		res, err := a.Decide(ctx, p, d)
 		if err == nil {
+			noteWait(time.Since(start))
 			return res, nil
 		}
 		var rej *admission.Rejected
 		if errors.As(err, &rej) || ctx.Err() != nil {
+			noteWait(time.Since(start))
 			return res, err
 		}
 		wait := backoff
 		var over *fairq.OverShare
 		if errors.As(err, &over) {
+			Refusals.Add(1)
 			wait = max(over.RetryAfter, 10*time.Millisecond)
 		} else {
+			Unknown.Add(1)
 			backoff = min(2*backoff, BackoffCap)
 		}
 		select {

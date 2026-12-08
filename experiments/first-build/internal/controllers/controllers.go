@@ -1,9 +1,8 @@
-// Package controllers holds the release's controllers: instances (placement, ends and
-// restarts), outcomes (convergence) and retirement (the tombstone). Each is an actor of its
+// Package controllers holds the release's controllers: instances (placement, ends,
+// restarts and resets), diagnoses (with the damping bucket), outcomes (convergence and the
+// progress deadline) and retirement (the tombstone). Each is an actor of its
 // own, runs a work queue of workload identities with four workers, decides from the store and
 // the evidence, and writes only through Admitter.Decide.
-//
-// Diagnoses and the progress deadline come in slice 6.
 package controllers
 
 import (
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/session"
@@ -28,6 +28,7 @@ type Options struct {
 	Evidence *evidence.Store
 	Sessions *session.Registry
 	Budget   store.Budget
+	Buckets  *diag.Buckets
 	Logf     func(format string, args ...any)
 }
 
@@ -35,8 +36,11 @@ type Controllers struct {
 	o   Options
 	k   view.Kinds
 	ctx context.Context
+	// started is when this control plane's controllers started: no progress deadline passes
+	// within the grace after it.
+	started time.Time
 
-	instances, outcomes, retirement *queue
+	instances, outcomes, retirement, diagnoses *queue
 
 	mu        sync.Mutex
 	workloads map[ident.ID]bool
@@ -47,7 +51,10 @@ func New(o Options) *Controllers {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	return &Controllers{o: o, instances: newQueue(), outcomes: newQueue(), retirement: newQueue(),
+	if o.Buckets == nil {
+		o.Buckets = diag.NewBuckets(o.Timing.Bucket, o.Timing.Refill)
+	}
+	return &Controllers{o: o, instances: newQueue(), outcomes: newQueue(), retirement: newQueue(), diagnoses: newQueue(),
 		workloads: map[ident.ID]bool{}, byInst: map[ident.ID]ident.ID{}}
 }
 
@@ -55,6 +62,7 @@ func New(o Options) *Controllers {
 // every keepalive queues every workload again, which covers backoffs and settle times.
 func (c *Controllers) Start(ctx context.Context) error {
 	c.ctx = ctx
+	c.started = time.Now()
 	v, err := c.o.Store.Read(ctx, c.o.Budget)
 	if err != nil {
 		return err
@@ -70,6 +78,7 @@ func (c *Controllers) Start(ctx context.Context) error {
 	c.instances.run(ctx, c.reconcileInstance)
 	c.outcomes.run(ctx, c.reconcileOutcome)
 	c.retirement.run(ctx, c.reconcileRetirement)
+	c.diagnoses.run(ctx, c.reconcileDiagnosis)
 	go c.watch(ctx)
 	go func() {
 		t := time.NewTicker(max(c.o.Timing.Ping, 100*time.Millisecond))
@@ -122,6 +131,7 @@ func (c *Controllers) enqueue(w ident.ID) {
 	c.instances.Add(w)
 	c.outcomes.Add(w)
 	c.retirement.Add(w)
+	c.diagnoses.Add(w)
 }
 
 // EvidenceChanged queues the workload of an instance whose evidence changed.
@@ -179,6 +189,17 @@ func (c *Controllers) watch(ctx context.Context) {
 					c.mu.Unlock()
 					c.enqueue(w)
 				}
+			case c.k.Diagnosis.Kind:
+				// A diagnosis's change can change its callers' (R0107) and its outcome's.
+				if t := view.ID(c.k.Diagnosis, o, "target"); !t.IsZero() {
+					c.outcomes.Add(t)
+				}
+				c.mu.Lock()
+				for w := range c.workloads {
+					c.diagnoses.Add(w)
+				}
+				c.mu.Unlock()
+				continue
 			default:
 				continue
 			}
@@ -189,10 +210,11 @@ func (c *Controllers) watch(ctx context.Context) {
 
 // read opens a view and the workload. gone is true once the workload is retired or unknown.
 func (c *Controllers) read(ctx context.Context, w ident.ID) (store.View, store.Object, bool, error) {
-	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	sv, err := c.o.Store.Read(ctx, c.o.Budget)
 	if err != nil {
 		return nil, store.Object{}, false, err
 	}
+	v := &onceView{View: sv}
 	o, err := v.ObjectByID(w)
 	if errors.Is(err, store.ErrNotFound) {
 		v.Close()
@@ -203,4 +225,17 @@ func (c *Controllers) read(ctx context.Context, w ident.ID) (store.View, store.O
 		return nil, store.Object{}, false, err
 	}
 	return v, o, false, nil
+}
+
+// onceView is a view whose Close may be called more than once: decide closes it before the
+// decision waits, and the reconcile's deferred Close is then a no-op.
+type onceView struct {
+	store.View
+	once sync.Once
+}
+
+func (v *onceView) Close() error {
+	var err error
+	v.once.Do(func() { err = v.View.Close() })
+	return err
 }

@@ -284,3 +284,11 @@ func (c *Client) View(ctx context.Context, tenant, kind, name string) (view.Work
 	err := c.get(ctx, "/v1/view", url.Values{"tenant": {tenant}, "kind": {kind}, "name": {name}}, &o)
 	return o, err
 }
+
+// Explain asks what happened. q holds one of changeset, request (with actor), id, or tenant,
+// kind and name.
+func (c *Client) Explain(ctx context.Context, q url.Values) (view.Explanation, error) {
+	var o view.Explanation
+	err := c.get(ctx, "/v1/explain", q, &o)
+	return o, err
+}

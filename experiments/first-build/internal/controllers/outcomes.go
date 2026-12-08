@@ -9,9 +9,9 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
-	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -21,16 +21,14 @@ var (
 	retirementP = authz.Principal{Controller: admission.Retirement}
 )
 
-// copiedFacts are the workload fields a placement copies; a placement runs a revision whose
-// values for these equal its own.
-var copiedFacts = []string{"image", "command", "port", "isolation", "lifecycle", "memory", "env"}
-
 // reconcileOutcome is controller:outcomes for one workload:
 //   - the current revision's progressing outcome converges on one counted, fresh report showing
 //     the instance ready for the settle time, at a generation that runs that revision;
 //   - a retired workload's delete outcome converges once the tombstone is written.
+//   - a progressing outcome not converged by the progress deadline fails, copying the open
+//     diagnosis (its identity, code and facts), or saying what evidence is missing.
 //
-// Failing an outcome at the progress deadline comes with diagnoses in slice 6.
+// An outcome never changes once decided: only a progressing one is written.
 func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error {
 	v, w, gone, err := c.read(ctx, wid)
 	if gone || err != nil {
@@ -56,53 +54,77 @@ func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error 
 		return err
 	}
 	inst, has, err := view.InstanceOf(v, k, wid)
-	if err != nil || !has || view.Str(k.Instance, inst, "state") != "placed" {
-		return err
-	}
-	gen := view.Int(k.Instance, inst, "generation")
-	p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
 	if err != nil {
 		return err
 	}
-	if !runs(k, p, w) {
+	var gen int64
+	var h evidence.Health
+	if has {
+		gen = view.Int(k.Instance, inst, "generation")
+		h = c.o.Evidence.Health(inst.ID, gen)
+		p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+		if err != nil {
+			return err
+		}
+		if view.Str(k.Instance, inst, "state") == "placed" && derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w)) &&
+			h.State == evidence.Ready && time.Duration(h.Exec.ReadyForMs)*time.Millisecond >= c.o.Timing.Settle {
+			ev := map[string]string{"node": h.Node, "session": h.Session.String(), "seq": strconv.FormatUint(h.Seq, 10),
+				"generation": strconv.FormatInt(gen, 10), "ready_for_ms": strconv.FormatInt(h.Exec.ReadyForMs, 10)}
+			d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid,
+				Reason: fmt.Sprintf("%s: ready for %s at generation %d on %s (session %s, report %d)", w.Name,
+					secs(time.Duration(h.Exec.ReadyForMs)*time.Millisecond), gen, h.Node, h.Session, h.Seq),
+				Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: out.ID, Prev: out.Rev, Fields: map[string]json.RawMessage{
+					"state": raw("converged"), "evidence": raw(ev)}}}}
+			return c.decide(ctx, v, outcomesP, d)
+		}
+	}
+	// The progress deadline (assumed choice 8), from the outcome's creation, and never within
+	// the grace after this control plane started.
+	deadline := out.ID.Time().Add(c.o.Timing.ProgressDeadline)
+	if g := c.started.Add(c.o.Timing.Grace()); g.After(deadline) {
+		deadline = g
+	}
+	if wait := time.Until(deadline); wait > 0 {
+		c.outcomes.AddAfter(wid, wait+10*time.Millisecond)
 		return nil
 	}
-	h := c.o.Evidence.Health(inst.ID, gen)
-	if h.State != evidence.Ready || time.Duration(h.Exec.ReadyForMs)*time.Millisecond < c.o.Timing.Settle {
-		return nil
+	reason := "not converged within " + secs(c.o.Timing.ProgressDeadline)
+	ev := map[string]string{}
+	if dg, ok, err := view.OpenDiagnosis(v, k, wid); err != nil {
+		return err
+	} else if ok {
+		code := view.Str(k.Diagnosis, dg, "code")
+		reason += "; error[" + code + "]"
+		ev["diagnosis"], ev["code"] = dg.ID.String(), code
+		b, _ := json.Marshal(view.Facts(k, dg))
+		ev["facts"] = string(b)
+	} else {
+		m := missing(has, view.Str(k.Instance, inst, "state"), gen, h)
+		reason += "; " + m
+		ev["missing"] = m
 	}
-	ev := map[string]string{"node": h.Node, "session": h.Session.String(), "seq": strconv.FormatUint(h.Seq, 10),
-		"generation": strconv.FormatInt(gen, 10), "ready_for_ms": strconv.FormatInt(h.Exec.ReadyForMs, 10)}
 	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid,
-		Reason: fmt.Sprintf("%s: ready for %s at generation %d on %s (session %s, report %d)", w.Name,
-			secs(time.Duration(h.Exec.ReadyForMs)*time.Millisecond), gen, h.Node, h.Session, h.Seq),
+		Reason: fmt.Sprintf("%s: rev %s %s", w.Name, view.Str(k.Outcome, out, "target_rev"), reason),
 		Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: out.ID, Prev: out.Rev, Fields: map[string]json.RawMessage{
-			"state": raw("converged"), "evidence": raw(ev)}}}}
-	return c.decide(ctx, outcomesP, d)
+			"state": raw("failed"), "reason": raw(reason), "evidence": raw(ev)}}}}
+	return c.decide(ctx, v, outcomesP, d)
 }
 
-// runs says whether a placement runs the workload's current revision: its copied facts equal
-// the workload's.
-func runs(k view.Kinds, p, w store.Object) bool {
-	for _, name := range copiedFacts {
-		pf, ok1 := k.Placement.FieldByName(name)
-		wf, ok2 := k.Workload.FieldByName(name)
-		if !ok1 || !ok2 {
-			continue
-		}
-		a, b := p.Fields[pf.ID], w.Fields[wf.ID]
-		if norm(a) == norm(b) {
-			continue
-		}
-		return false
+// missing says what evidence a failed outcome lacked, when no diagnosis was open.
+func missing(has bool, state string, gen int64, h evidence.Health) string {
+	switch {
+	case !has:
+		return "no instance placed: waiting for a node with a session"
+	case state == "backoff":
+		return fmt.Sprintf("generation %d ended; waiting to restart", gen)
+	case h.Node == "":
+		return fmt.Sprintf("no counted report about generation %d", gen)
+	case h.State == evidence.Unknown:
+		return fmt.Sprintf("no counted report since session %s seq %d", h.Session, h.Seq)
+	case h.State == evidence.Ready:
+		return fmt.Sprintf("ready for %s at generation %d, less than the settle time", secs(time.Duration(h.Exec.ReadyForMs)*time.Millisecond), gen)
 	}
-	return true
-}
-
-// norm treats a missing value as absent, for comparing.
-func norm(v kinds.Value) string {
-	b, _ := json.Marshal(v)
-	return string(b)
+	return fmt.Sprintf("generation %d not ready (session %s seq %d)", gen, h.Session, h.Seq)
 }
 
 // convergeDelete converges the progressing outcomes of a retired workload's revisions: the
@@ -113,6 +135,7 @@ func (c *Controllers) convergeDelete(ctx context.Context, v store.View, w store.
 		return err
 	}
 	seen := map[ident.ID]bool{}
+	var ds []admission.Decision
 	for _, h := range hist {
 		if h.Changeset.IsZero() || seen[h.Changeset] {
 			continue
@@ -126,13 +149,15 @@ func (c *Controllers) convergeDelete(ctx context.Context, v store.View, w store.
 			if view.ID(c.k.Outcome, o, "target") != w.ID || view.Str(c.k.Outcome, o, "state") != "progressing" {
 				continue
 			}
-			d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: w.ID,
+			ds = append(ds, admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: w.ID,
 				Reason: fmt.Sprintf("%s: retired; the tombstone is written", w.Name),
 				Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: o.ID, Prev: o.Rev, Fields: map[string]json.RawMessage{
-					"state": raw("converged")}}}}
-			if err := c.decide(ctx, outcomesP, d); err != nil {
-				return err
-			}
+					"state": raw("converged")}}}})
+		}
+	}
+	for _, d := range ds {
+		if err := c.decide(ctx, v, outcomesP, d); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -163,5 +188,5 @@ func (c *Controllers) reconcileRetirement(ctx context.Context, wid ident.ID) err
 	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid,
 		Reason: fmt.Sprintf("%s: every instance stopped (%d)", w.Name, len(insts)),
 		Rows:   []admission.DecisionRow{{Op: "tombstone", Kind: "workload", ID: wid, Name: w.Name, Prev: w.Rev}}}
-	return c.decide(ctx, retirementP, d)
+	return c.decide(ctx, v, retirementP, d)
 }

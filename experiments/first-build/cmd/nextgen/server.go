@@ -19,6 +19,8 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/cli"
 	"github.com/oldsj/k8s-nextgen/internal/controllers"
 	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
+	"github.com/oldsj/k8s-nextgen/internal/decider"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
@@ -46,7 +48,7 @@ func server(args []string) error {
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
 	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
 	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
-	dbCheck := fs.String("db-check", "full", "how the database's pages are checked at start: full (integrity_check), quick (quick_check) or off; damage rebuilds it from the log snapshot and the log")
+	dbCheck := fs.String("db-check", "full", "how the database is checked at start: full (integrity_check), quick (quick_check), off, or rebuild (trust it only after a clean stop whose SHA-256 it still has; otherwise rebuild without reading it); damage rebuilds it from the log snapshot and the log")
 	def := store.DefaultCheckpoints()
 	ckEvery := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
 	ckStep := fs.Int64("checkpoint-step", def.StepBytes, "uncopied log bytes that start a background step; 0 leaves only --checkpoint-every")
@@ -99,6 +101,7 @@ func server(args []string) error {
 	} else {
 		fmt.Printf("database check (%v): ok in %v ms\n", fig["db_check"], fig["db_check_ms"])
 	}
+	fmt.Printf("last stop: %v\n", fig["last_stop"])
 	if r := fig["rebuilt_from"]; r != uint64(0) {
 		fmt.Printf("rebuilt from snapshot %v, and entries %v..%v\n", r, r.(uint64)+1, fig["last"])
 	}
@@ -139,11 +142,32 @@ func server(args []string) error {
 	if err := reg.Start(ctx); err != nil {
 		return err
 	}
-	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.DefaultBudget, Logf: logf})
+	buckets := diag.NewBuckets(t.Bucket, t.Refill)
+	started := time.Now()
+	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.DefaultBudget,
+		Buckets: buckets, Logf: logf})
 	ev.OnChange = ctrls.EvidenceChanged
 	if err := ctrls.Start(ctx); err != nil {
 		return err
 	}
+	// The decision counters, logged when they change, at most once a minute: the run's record of
+	// how often controllers met Q0101 and the longest a decision waited.
+	go func() {
+		last := ""
+		for done := false; !done; {
+			select {
+			case <-ctx.Done():
+				done, last = true, ""
+			case <-time.After(time.Minute):
+			}
+			line := fmt.Sprintf("decisions: Q0101 refusals %d, resends after an unknown result %d, longest wait %d ms",
+				decider.Refusals.Load(), decider.Unknown.Load(), time.Duration(decider.LongestWait.Load()).Milliseconds())
+			if line != last {
+				logf("%s", line)
+				last = line
+			}
+		}
+	}()
 	stage2 := func() []store.Figure {
 		count, total := clock.Paused()
 		var last int64
@@ -151,7 +175,9 @@ func server(args []string) error {
 			last = ps[len(ps)-1].Length.Milliseconds()
 		}
 		figs := []store.Figure{{Name: "sessions_open", Value: reg.Open()}, {Name: "pauses", Value: count},
-			{Name: "last_pause_ms", Value: last}, {Name: "running_lag_ms", Value: total.Milliseconds()}}
+			{Name: "last_pause_ms", Value: last}, {Name: "running_lag_ms", Value: total.Milliseconds()},
+			{Name: "decision_refusals", Value: decider.Refusals.Load()}, {Name: "decision_resends", Value: decider.Unknown.Load()},
+			{Name: "decision_longest_wait_ms", Value: time.Duration(decider.LongestWait.Load()).Milliseconds()}}
 		for _, f := range t.Fields() {
 			figs = append(figs, store.Figure{Name: f.Name, Value: f.Value})
 		}
@@ -163,7 +189,7 @@ func server(args []string) error {
 		return err
 	}
 	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget,
-		Nodes: reg, Evidence: ev, Timing: t, Figures: stage2}).Handler()}
+		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, Timing: t, Figures: stage2}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"

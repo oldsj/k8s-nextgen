@@ -55,3 +55,25 @@ func Lines(op, workload, lifecycle string) []string {
 	}
 	return out
 }
+
+// Copies are the workload facts a placement copies: every field whose change needs a new
+// generation. Live fields (calls, ready_within, stop_grace) are read from the workload when used.
+var Copies = []string{"image", "command", "port", "isolation", "lifecycle", "memory", "env"}
+
+// Runs says whether a placement runs a workload revision: its copied facts equal the
+// revision's, by name. A fact missing on either side reads as absent.
+func Runs(placement, revision map[string]kinds.Value) bool {
+	for _, name := range Copies {
+		a, b := placement[name], revision[name]
+		if a.Int == nil && a.Str == nil && a.JSON == nil {
+			a = kinds.AbsentValue()
+		}
+		if b.Int == nil && b.Str == nil && b.JSON == nil {
+			b = kinds.AbsentValue()
+		}
+		if !kinds.Equal(a, b) {
+			return false
+		}
+	}
+	return true
+}

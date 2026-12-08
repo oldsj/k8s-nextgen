@@ -269,3 +269,45 @@ func assignment(k Kinds, w, in, p store.Object) nodeproto.Assignment {
 	}
 	return a
 }
+
+// Diagnoses lists a workload's diagnoses, oldest first.
+func Diagnoses(v store.View, k Kinds, workload ident.ID) ([]store.Object, error) {
+	objs, err := v.Belonging(workload, k.Diagnosis.Kind)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(objs, func(a, b store.Object) int { return a.ID.Compare(b.ID) })
+	return objs, nil
+}
+
+// OpenDiagnosis is the workload's open diagnosis, if any. There is at most one.
+func OpenDiagnosis(v store.View, k Kinds, workload ident.ID) (store.Object, bool, error) {
+	ds, err := Diagnoses(v, k, workload)
+	if err != nil {
+		return store.Object{}, false, err
+	}
+	for i := len(ds) - 1; i >= 0; i-- {
+		if Str(k.Diagnosis, ds[i], "state") == "open" {
+			return ds[i], true, nil
+		}
+	}
+	return store.Object{}, false, nil
+}
+
+// Facts are a diagnosis's stored facts.
+func Facts(k Kinds, o store.Object) map[string]string {
+	m := map[string]string{}
+	JSON(k.Diagnosis, o, "facts", &m)
+	return m
+}
+
+// Named gives an object's fields by name.
+func Named(kr kinds.KindRev, o store.Object) map[string]kinds.Value {
+	m := map[string]kinds.Value{}
+	for _, f := range kr.Fields {
+		if v, ok := o.Fields[f.ID]; ok {
+			m[f.Name] = v
+		}
+	}
+	return m
+}

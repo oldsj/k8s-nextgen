@@ -1,0 +1,310 @@
+package view
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+)
+
+// Explanation is what explain returns (plans/stage2.md, "Explain"): the subject asked about,
+// the changeset if there is one, and one story per target. It is data; the CLI prints it.
+type Explanation struct {
+	Subject   string          `json:"subject"` // "changeset 01a3..." | "object 01a4..."
+	Changeset *ChangesetFacts `json:"changeset,omitempty"`
+	Targets   []Story         `json:"targets"`
+}
+
+// ChangesetFacts are the changeset's own record.
+type ChangesetFacts struct {
+	ID        string `json:"id"`
+	Tenant    string `json:"tenant"`
+	Writer    string `json:"writer"`
+	Agent     string `json:"agent,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Approval  string `json:"approval,omitempty"`
+	Changes   int    `json:"changes"`
+	Index     string `json:"index"`
+}
+
+// Story is what happened to one target: the object now, the revision the changeset applied,
+// its outcome, the decisions about that revision, what its executions reported, what evidence
+// is missing, and its diagnoses. Every line names its source: a log index, or a node, session
+// and report.
+type Story struct {
+	Object    ObjectFacts    `json:"object"`
+	NameNow   string         `json:"name_now,omitempty"` // the identity the name resolves to now, if another
+	Applied   string         `json:"applied,omitempty"`  // "rev 1.1 at index 1.12"
+	Outcome   string         `json:"outcome,omitempty"`  // "superseded by <changeset>"
+	Decisions []DecisionFact `json:"decisions"`
+	Ran       []string       `json:"ran"`
+	Late      []string       `json:"late,omitempty"`
+	Missing   []string       `json:"missing"`
+	Diagnosis []string       `json:"diagnosis,omitempty"`
+}
+
+type ObjectFacts struct {
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	ID    string `json:"id"`
+	State string `json:"state"` // live | retiring | retired
+	Rev   string `json:"rev"`
+}
+
+// DecisionFact is one decision about the target, as `decisions` prints it.
+type DecisionFact struct {
+	Index      string              `json:"index"`
+	Controller string              `json:"controller"`
+	Reason     string              `json:"reason"`
+	Rows       []store.DecisionRow `json:"rows"`
+}
+
+func (d DecisionFact) String() string {
+	rows := make([]string, 0, len(d.Rows))
+	for _, r := range d.Rows {
+		s := string(r.Op) + " " + r.Kind + " " + r.Name
+		if r.Note != "" {
+			s += " " + r.Note
+		}
+		rows = append(rows, s)
+	}
+	return fmt.Sprintf("%s %s: %s [%s]", d.Index, d.Controller, d.Reason, strings.Join(rows, ", "))
+}
+
+// Explainer holds what explain reads besides one view: each object's history, the evidence,
+// and when this control plane started (reports from before it are not kept).
+type Explainer struct {
+	History func(id ident.ID) ([]store.Object, error)
+	Live    Live
+	Started time.Time
+}
+
+// ByChangeset explains a changeset: one story per outcome's target.
+func (e Explainer) ByChangeset(v store.View, k Kinds, cs ident.ID) (Explanation, error) {
+	rec, ok, err := v.Changeset(cs)
+	if err != nil {
+		return Explanation{}, err
+	}
+	if !ok {
+		return Explanation{}, fmt.Errorf("changeset %s: %w", cs, store.ErrNotFound)
+	}
+	ex := Explanation{Subject: "changeset " + cs.String(), Changeset: &ChangesetFacts{ID: cs.String(), Writer: rec.Writer,
+		Agent: rec.Agent, Changes: rec.Changes, Index: rec.Index.String()}}
+	if t, err := v.TenantByID(rec.Tenant); err == nil {
+		ex.Changeset.Tenant = t.Path
+	}
+	if !rec.RequestID.IsZero() {
+		ex.Changeset.RequestID = rec.RequestID.String()
+	}
+	if !rec.Approval.IsZero() {
+		ex.Changeset.Approval = rec.Approval.String()
+	}
+	outs, err := v.Outcomes(cs)
+	if err != nil {
+		return ex, err
+	}
+	for _, o := range outs {
+		s, err := e.story(v, k, ID(k.Outcome, o, "target"), cs, &o)
+		if err != nil {
+			return ex, err
+		}
+		ex.Targets = append(ex.Targets, s)
+	}
+	return ex, nil
+}
+
+// ByRequest explains the changeset a request committed.
+func (e Explainer) ByRequest(v store.View, k Kinds, actor string, req ident.ID) (Explanation, error) {
+	r, ok, err := v.Request(actor, req)
+	if err != nil {
+		return Explanation{}, err
+	}
+	if !ok || r.Changeset.IsZero() {
+		return Explanation{}, fmt.Errorf("request %s by %s committed no changeset: %w", req, actor, store.ErrNotFound)
+	}
+	ex, err := e.ByChangeset(v, k, r.Changeset)
+	ex.Subject = fmt.Sprintf("request %s by %s, changeset %s", req, actor, r.Changeset)
+	return ex, err
+}
+
+// ByObject explains one object across all its revisions.
+func (e Explainer) ByObject(v store.View, k Kinds, id ident.ID) (Explanation, error) {
+	s, err := e.story(v, k, id, ident.ID{}, nil)
+	if err != nil {
+		return Explanation{}, err
+	}
+	return Explanation{Subject: "object " + id.String(), Targets: []Story{s}}, nil
+}
+
+// story tells what happened to target. With a changeset, it covers the revision the
+// changeset wrote, up to the next changeset that wrote the target.
+func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.Object) (Story, error) {
+	st := Story{Decisions: []DecisionFact{}, Ran: []string{}, Missing: []string{}}
+	o, err := v.ObjectByID(target)
+	if err != nil {
+		return st, err
+	}
+	kr, err := v.KindRev(o.KindRev)
+	if err != nil {
+		return st, err
+	}
+	st.Object = ObjectFacts{Kind: kr.Name, Name: o.Name, ID: o.ID.String(), State: o.State.String(), Rev: o.Rev.String()}
+	if o.State != store.Live {
+		if now, err := v.Object(o.Tenant, o.Kind, o.Name); err == nil && now.ID != o.ID {
+			st.NameNow = now.ID.String()
+		}
+	}
+	// The range of the log this story covers.
+	var from, until rev.Index
+	appliedRev := ""
+	if !cs.IsZero() && e.History != nil {
+		hist, err := e.History(target)
+		if err != nil {
+			return st, err
+		}
+		for i, h := range hist {
+			if h.Changeset != cs {
+				continue
+			}
+			st.Applied = fmt.Sprintf("rev %s at index %s", h.Rev, h.Index)
+			appliedRev = h.Rev.String()
+			from = h.Index
+			for _, n := range hist[i+1:] {
+				if !n.Changeset.IsZero() && n.Changeset != cs {
+					until = n.Index
+					break
+				}
+			}
+			break
+		}
+	}
+	if out != nil {
+		switch state := Str(k.Outcome, *out, "state"); state {
+		case "superseded":
+			st.Outcome = "superseded by " + Str(k.Outcome, *out, "superseded_by")
+		case "progressing":
+			st.Outcome = "progressing"
+		default:
+			st.Outcome = fmt.Sprintf("%s at %s", state, out.Index)
+			if r := Str(k.Outcome, *out, "reason"); r != "" {
+				st.Outcome += ": " + r
+			}
+			ev := map[string]string{}
+			JSON(k.Outcome, *out, "evidence", &ev)
+			if ev["generation"] != "" {
+				st.Outcome += fmt.Sprintf(": generation %s on %s, session %s, report %s, ready for %s ms",
+					ev["generation"], ev["node"], ev["session"], ev["seq"], ev["ready_for_ms"])
+			}
+		}
+	}
+	recs, err := v.Decisions(from, store.DecisionFilter{Target: target}, 0)
+	if err != nil {
+		return st, err
+	}
+	gens := map[int64]string{} // the generations placed in range, with their nodes
+	for _, r := range recs {
+		if !until.IsZero() && r.Index.Compare(until) >= 0 {
+			break
+		}
+		st.Decisions = append(st.Decisions, DecisionFact{Index: r.Index.String(), Controller: r.Controller, Reason: r.Reason, Rows: r.Rows})
+	}
+	if kr.Name == "workload" {
+		e.ran(v, k, target, &st, gens, from, until)
+		ds, err := Diagnoses(v, k, target)
+		if err != nil {
+			return st, err
+		}
+		for _, d := range ds {
+			if appliedRev != "" && Str(k.Diagnosis, d, "target_rev") != appliedRev {
+				continue
+			}
+			code := Str(k.Diagnosis, d, "code")
+			line := "error[" + code + "]"
+			if decl, ok := k.Workload.Diagnosis(code); ok {
+				line = diag.Render(decl, Facts(k, d)).Line()
+			}
+			state := Str(k.Diagnosis, d, "state")
+			if state == "ended" {
+				state = "ended " + Str(k.Diagnosis, d, "end_reason")
+			}
+			st.Diagnosis = append(st.Diagnosis, fmt.Sprintf("%s (%s, at %s)", line, state, d.Index))
+		}
+	}
+	st.Missing = append(st.Missing, fmt.Sprintf("reports from before this control plane started (at %s) are not kept",
+		e.Started.Format("15:04:05.000")))
+	return st, nil
+}
+
+// ran tells, per generation placed for the target, what the counted evidence and the late
+// reports say. The evidence is in memory: it covers this control plane's run only.
+func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens map[int64]string, from, until rev.Index) {
+	inst, has, err := InstanceOf(v, k, target)
+	if err != nil || !has {
+		st.Missing = append(st.Missing, "no instance was placed")
+		return
+	}
+	ps, _ := v.Belonging(target, k.Placement.Kind)
+	slices.SortFunc(ps, func(a, b store.Object) int { return a.Index.Compare(b.Index) })
+	for _, p := range ps {
+		if !from.IsZero() && p.Index.Compare(from) < 0 || !until.IsZero() && p.Index.Compare(until) >= 0 {
+			continue
+		}
+		gens[Int(k.Placement, p, "generation")] = Str(k.Placement, p, "node")
+	}
+	ev := e.Live.Evidence
+	if ev == nil {
+		return
+	}
+	keys := make([]int64, 0, len(gens))
+	for g := range gens {
+		keys = append(keys, g)
+	}
+	slices.Sort(keys)
+	late := ev.Late(inst.ID)
+	for _, g := range keys {
+		node := gens[g]
+		counted := false
+		if end, ok := ev.Ended(inst.ID, g); ok {
+			counted = true
+			what := "lost: missing from the node's inventory"
+			if !end.Lost {
+				what = "ended, " + end.Exec.State
+				if x := end.Exec.Exit; x != nil {
+					what += fmt.Sprintf(" with code %d after %s", x.Code, diag.Seconds(x.RanMs))
+				}
+			}
+			st.Ran = append(st.Ran, fmt.Sprintf("generation %d on %s: %s (session %s, report %d)", g, node, what, end.Session, end.Seq))
+		}
+		if h := ev.Health(inst.ID, g); h.Node != "" {
+			counted = true
+			st.Ran = append(st.Ran, fmt.Sprintf("generation %d on %s: last counted report: %s", g, node, nowLine(h)))
+		}
+		for _, l := range late {
+			if l.Generation != g {
+				continue
+			}
+			st.Ran = append(st.Ran, fmt.Sprintf("generation %d on %s: late report (session %s, report %d, %s, at %s) counted for nothing (%s: %s)",
+				g, l.Node, l.Session, l.Seq, l.State, l.At.Format("15:04:05.000"), l.Code, lateWhy(l.Code)))
+		}
+		if !counted {
+			st.Missing = append(st.Missing, fmt.Sprintf("no counted report about generation %d on %s", g, node))
+		}
+	}
+}
+
+func lateWhy(code string) string {
+	switch code {
+	case "E0103":
+		return "it names a generation that is not the instance's current one"
+	case "E0104":
+		return "not fresh, so it does not judge current state"
+	case "E0105":
+		return "the workload was retiring; a report counts only toward stopping"
+	}
+	return "refused"
+}

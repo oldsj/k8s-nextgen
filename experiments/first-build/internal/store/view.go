@@ -30,6 +30,7 @@ type View interface {
 	RefsFrom(id ident.ID) ([]Referrer, error)                       // the refs an object holds
 	Request(actor string, id ident.ID) (StoredRequest, bool, error)
 	Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error)
+	Changeset(id ident.ID) (ChangesetRecord, bool, error)
 	Outcomes(changeset ident.ID) ([]Object, error)
 	Approval(id ident.ID) (ApprovalRecord, error)
 	SchemaObjects() (int, error)
@@ -526,6 +527,27 @@ func (v *view) Changesets(tenant ident.ID, after ident.ID, limit int) ([]Changes
 	}, `SELECT id, tenant, writer, agent, request_id, approval, diff_hash, changes, gen, log_index FROM store_changesets
 		WHERE tenant = ? AND id > ? ORDER BY id LIMIT ?`, b(tenant), b(after), limit)
 	return out, err
+}
+
+// Changeset reads one changeset's record by its identity.
+func (v *view) Changeset(id ident.ID) (ChangesetRecord, bool, error) {
+	var cid, t, req, ap, hash []byte
+	var c ChangesetRecord
+	var gen, idx int64
+	err := v.row(`SELECT id, tenant, writer, agent, request_id, approval, diff_hash, changes, gen, log_index FROM store_changesets WHERE id = ?`, b(id)).
+		Scan(&cid, &t, &c.Writer, &c.Agent, &req, &ap, &hash, &c.Changes, &gen, &idx)
+	if errors.Is(err, ErrNotFound) {
+		return ChangesetRecord{}, false, nil
+	}
+	if err != nil {
+		return ChangesetRecord{}, false, err
+	}
+	c.ID, c.Tenant = ident.ID(cid), ident.ID(t)
+	copy(c.RequestID[:], req)
+	copy(c.Approval[:], ap)
+	copy(c.DiffHash[:], hash)
+	c.Index = rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}
+	return c, true, nil
 }
 
 func (v *view) Outcomes(changeset ident.ID) ([]Object, error) {

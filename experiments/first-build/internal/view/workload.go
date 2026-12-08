@@ -1,25 +1,38 @@
 package view
 
 import (
+	"fmt"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
 
+// Live is what the view reads besides the store: the counted evidence and the damping
+// buckets. Either may be nil.
+type Live struct {
+	Evidence   *evidence.Store
+	Buckets    *diag.Buckets
+	FlipWindow time.Duration
+}
+
 // Workload is a workload's view: its revision, readiness from evidence, its instance and
-// placement from decisions, and its current outcome. Slice 6 adds diagnoses.
+// placement from decisions, its current outcome and its open diagnosis.
 type Workload struct {
-	Name     string    `json:"name"`
-	ID       string    `json:"id"`
-	Tenant   string    `json:"tenant"`
-	Rev      string    `json:"rev"`
-	State    string    `json:"state"`
-	Ready    string    `json:"ready"` // ready | not ready | unknown
-	Health   *Health   `json:"health,omitempty"`
-	Instance *Instance `json:"instance,omitempty"`
-	Outcome  *Outcome  `json:"outcome,omitempty"`
-	Flips    int       `json:"flips"`
+	Name      string     `json:"name"`
+	ID        string     `json:"id"`
+	Tenant    string     `json:"tenant"`
+	Rev       string     `json:"rev"`
+	State     string     `json:"state"`
+	Ready     string     `json:"ready"` // ready | not ready | unknown
+	Health    *Health    `json:"health,omitempty"`
+	Now       string     `json:"now,omitempty"` // "running 9.2 s, not ready (report 0.3 s old, session 1.5.1 seq 18)"
+	Instance  *Instance  `json:"instance,omitempty"`
+	Outcome   *Outcome   `json:"outcome,omitempty"`
+	Diagnosis *Diagnosis `json:"diagnosis,omitempty"`
+	Flips     int        `json:"flips"`
 }
 
 type Health struct {
@@ -27,6 +40,7 @@ type Health struct {
 	Session    string `json:"session"`
 	Seq        uint64 `json:"seq"`
 	AgeMs      int64  `json:"age_ms"`
+	UpMs       int64  `json:"up_ms"`
 	ReadyForMs int64  `json:"ready_for_ms"`
 	State      string `json:"exec_state"`
 }
@@ -52,10 +66,27 @@ type Outcome struct {
 	TargetRev string            `json:"target_rev"`
 	Reason    string            `json:"reason,omitempty"`
 	Evidence  map[string]string `json:"evidence,omitempty"`
+	DecidedAt string            `json:"decided_at,omitempty"` // the log index of its decision
+}
+
+// Diagnosis is the open diagnosis, rendered. Line, More and Help come from its stored facts
+// only; Live holds what is read now: failures in a row, the next retry, the cause chain and
+// whether its end is damped.
+type Diagnosis struct {
+	ID        string            `json:"id"`
+	Code      string            `json:"code"`
+	TargetRev string            `json:"target_rev"`
+	Facts     map[string]string `json:"facts"`
+	Line      string            `json:"line"` // "error[R0105] listener has run ..."
+	More      []string          `json:"more,omitempty"`
+	Help      string            `json:"help,omitempty"`
+	Live      []string          `json:"live,omitempty"`
+	Deepest   string            `json:"deepest,omitempty"` // "error[R0102] in api"
+	Damped    string            `json:"damped,omitempty"`
 }
 
 // BuildWorkload reads one workload's view.
-func BuildWorkload(v store.View, k Kinds, ev *evidence.Store, flipWindow time.Duration, w store.Object) (Workload, error) {
+func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, error) {
 	out := Workload{Name: w.Name, ID: w.ID.String(), Rev: w.Rev.String(), State: w.State.String(), Ready: evidence.Unknown}
 	if t, err := v.TenantByID(w.Tenant); err == nil {
 		out.Tenant = t.Path
@@ -74,15 +105,18 @@ func BuildWorkload(v store.View, k Kinds, ev *evidence.Store, flipWindow time.Du
 			in.PlacedAt = p.Index.String()
 		}
 		out.Instance = in
-		if ev != nil {
-			h := ev.Health(inst.ID, in.Generation)
+		if live.Evidence != nil {
+			h := live.Evidence.Health(inst.ID, in.Generation)
 			out.Ready = h.State
 			if h.Node != "" {
 				out.Health = &Health{Node: h.Node, Session: h.Session.String(), Seq: h.Seq, AgeMs: h.Age.Milliseconds(),
-					ReadyForMs: h.Exec.ReadyForMs, State: h.Exec.State}
+					UpMs: h.Exec.UpMs, ReadyForMs: h.Exec.ReadyForMs, State: h.Exec.State}
+				out.Now = nowLine(h)
 			}
-			out.Flips = ev.Flips(inst.ID, flipWindow)
+			out.Flips = live.Evidence.Flips(inst.ID, live.FlipWindow)
 		}
+	} else if w.State == store.Live {
+		out.Now = "waiting for a node with a session"
 	}
 	if o, ok, err := CurrentOutcome(v, k, w); err != nil {
 		return out, err
@@ -90,7 +124,114 @@ func BuildWorkload(v store.View, k Kinds, ev *evidence.Store, flipWindow time.Du
 		oc := &Outcome{ID: o.ID.String(), Changeset: Str(k.Outcome, o, "changeset"), State: Str(k.Outcome, o, "state"),
 			TargetRev: Str(k.Outcome, o, "target_rev"), Reason: Str(k.Outcome, o, "reason")}
 		JSON(k.Outcome, o, "evidence", &oc.Evidence)
+		if oc.State != "progressing" {
+			oc.DecidedAt = o.Index.String()
+		}
 		out.Outcome = oc
 	}
+	dg, ok, err := OpenDiagnosis(v, k, w.ID)
+	if err != nil || !ok {
+		return out, err
+	}
+	d := &Diagnosis{ID: dg.ID.String(), Code: Str(k.Diagnosis, dg, "code"), TargetRev: Str(k.Diagnosis, dg, "target_rev"), Facts: Facts(k, dg)}
+	if decl, ok := k.Workload.Diagnosis(d.Code); ok {
+		r := diag.Render(decl, d.Facts)
+		d.Line, d.More, d.Help = r.Line(), r.More, r.Help
+	}
+	if in := out.Instance; in != nil {
+		if in.Failures > 0 {
+			d.Live = append(d.Live, fmt.Sprintf("failures in a row %d", in.Failures))
+		}
+		if in.State == "backoff" && in.BackoffUntil > 0 {
+			wait := max(0, time.Until(time.UnixMilli(in.BackoffUntil)).Milliseconds())
+			d.Live = append(d.Live, fmt.Sprintf("next retry in %s (backoff %s)", diag.Seconds(wait), diag.Seconds(in.BackoffMs)))
+		}
+	}
+	if d.Code == "R0107" {
+		causes, deepest := causeChain(v, k, live, w, d.Facts)
+		d.Live = append(d.Live, causes...)
+		d.Deepest = deepest
+		if deepest != "" {
+			d.Live = append(d.Live, "deepest known cause: "+deepest)
+		}
+	}
+	if live.Buckets != nil {
+		if dm := live.Buckets.Damping(w.ID); dm != nil && out.Ready == evidence.Ready {
+			d.Damped = fmt.Sprintf("damped: ready now for %s; ends when the bucket refills, in %s",
+				diag.Seconds(time.Since(dm.ReadySince).Milliseconds()), diag.Seconds(max(0, time.Until(dm.EndsAt).Milliseconds())))
+		}
+	}
+	out.Diagnosis = d
 	return out, nil
+}
+
+// nowLine is what the latest counted report says: "running 9.2 s, not ready (report 0.3 s
+// old, session 1.5.1 seq 18)".
+func nowLine(h evidence.Health) string {
+	s := h.Exec.State
+	if s == "running" {
+		s += " " + diag.Seconds(h.Exec.UpMs)
+		if h.Exec.Ready {
+			s += ", ready for " + diag.Seconds(h.Exec.ReadyForMs)
+		} else {
+			s += ", not ready"
+		}
+	}
+	stale := ""
+	if h.State == evidence.Unknown {
+		stale = ", not fresh"
+	}
+	return fmt.Sprintf("%s (report %s old%s, session %s seq %d)", s, diag.Seconds(h.Age.Milliseconds()), stale, h.Session, h.Seq)
+}
+
+// causeChain follows R0107 through calls when read: one "caused by" line per callee, until a
+// callee's cause is not R0107, is unknown, or repeats (a cycle).
+func causeChain(v store.View, k Kinds, live Live, w store.Object, facts map[string]string) ([]string, string) {
+	var lines []string
+	deepest := ""
+	seen := map[ident.ID]bool{w.ID: true}
+	for depth := 0; depth < 16; depth++ {
+		id, err := ident.Parse(facts["callee_id"])
+		if err != nil {
+			return lines, deepest
+		}
+		name := facts["callee"]
+		if seen[id] {
+			lines = append(lines, "cycle: "+name+" is already in this chain")
+			return lines, deepest
+		}
+		seen[id] = true
+		callee, err := v.ObjectByID(id)
+		if err != nil || callee.State == store.Retired {
+			lines = append(lines, fmt.Sprintf("caused by %s, which is gone", name))
+			return lines, deepest
+		}
+		dg, ok, err := OpenDiagnosis(v, k, id)
+		if err != nil {
+			return lines, deepest
+		}
+		if !ok {
+			msg := "not ready"
+			if inst, has, _ := InstanceOf(v, k, id); has && live.Evidence != nil {
+				if h := live.Evidence.Health(inst.ID, Int(k.Instance, inst, "generation")); h.Node != "" {
+					msg = nowLine(h)
+				}
+			}
+			lines = append(lines, fmt.Sprintf("caused by %s: %s, with no diagnosis open", name, msg))
+			return lines, deepest
+		}
+		code := Str(k.Diagnosis, dg, "code")
+		f := Facts(k, dg)
+		line := "error[" + code + "]"
+		if decl, ok := k.Workload.Diagnosis(code); ok {
+			line = diag.Render(decl, f).Line()
+		}
+		lines = append(lines, fmt.Sprintf("caused by %s  (%s)", line, name))
+		if code != "R0107" {
+			deepest = fmt.Sprintf("error[%s] in %s", code, name)
+			return lines, deepest
+		}
+		facts = f
+	}
+	return lines, deepest
 }

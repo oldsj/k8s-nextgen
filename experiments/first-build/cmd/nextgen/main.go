@@ -27,6 +27,7 @@ var modes = map[string]mode{
 	"server":     {serverUsage, runServer},
 	"view":       {"view workload NAME --tenant T [--field F]", cli.View},
 	"node":       {"node NAME [--field incarnation|session|refusals]", cli.Node},
+	"explain":    {"explain --changeset C | --request R [--actor A] | --id ID | KIND NAME --tenant T [--json] [--field F]", cli.Explain},
 	"get":        {"get KIND NAME --tenant T [--field F] | get --id ID [--at 1.42]", cli.Get},
 	"list":       {"list KIND --tenant T", cli.List},
 	"history":    {"history --id ID", cli.History},

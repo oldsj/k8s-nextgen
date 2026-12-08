@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -70,9 +72,87 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 	if err != nil {
 		return err
 	}
-	out, err := view.BuildWorkload(v, k, s.Evidence, s.Timing.FlipWindow, o)
+	out, err := view.BuildWorkload(v, k, view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow}, o)
 	if err != nil {
 		return err
+	}
+	return writeJSON(w, out)
+}
+
+// explain answers GET /v1/explain?changeset= | request=&actor= | id= | tenant=&kind=&name=:
+// what happened, as data (view.Explanation). A request is looked up under actor, or under the
+// caller's own actor when none is given.
+func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
+	q := r.URL.Query()
+	v, err := s.read(r)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	k, err := view.LoadKinds(v)
+	if err != nil {
+		return err
+	}
+	e := view.Explainer{
+		History: func(id ident.ID) ([]store.Object, error) { return s.Store.History(r.Context(), id, s.Budget) },
+		Live:    view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow},
+		Started: s.Started,
+	}
+	id := func(name string) (ident.ID, error) {
+		x, err := ident.Parse(q.Get(name))
+		if err != nil {
+			return x, bad("%s: %v", name, err)
+		}
+		return x, nil
+	}
+	var out view.Explanation
+	switch {
+	case q.Get("changeset") != "":
+		cs, err := id("changeset")
+		if err != nil {
+			return err
+		}
+		out, err = e.ByChangeset(v, k, cs)
+		if err != nil {
+			return err
+		}
+	case q.Get("request") != "":
+		req, err := id("request")
+		if err != nil {
+			return err
+		}
+		actor := q.Get("actor")
+		if actor == "" {
+			actor = p.Actor()
+		}
+		out, err = e.ByRequest(v, k, actor, req)
+		if err != nil {
+			return err
+		}
+	case q.Get("id") != "":
+		x, err := id("id")
+		if err != nil {
+			return err
+		}
+		out, err = e.ByObject(v, k, x)
+		if err != nil {
+			return err
+		}
+	case q.Get("name") != "":
+		t, kr, err := kindIn(v, q.Get("tenant"), q.Get("kind"))
+		if err != nil {
+			return err
+		}
+		o, err := v.Object(t.ID, kr.Kind, q.Get("name"))
+		if err != nil {
+			return err
+		}
+		out, err = e.ByObject(v, k, o.ID)
+		if err != nil {
+			return err
+		}
+	default:
+		return bad("explain needs changeset, request, id, or tenant, kind and name")
 	}
 	return writeJSON(w, out)
 }

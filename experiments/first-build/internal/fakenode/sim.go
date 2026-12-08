@@ -26,6 +26,7 @@ type record struct {
 	Start      time.Time            `json:"start"` // wall time the execution was assigned; the pull starts then
 	Times      Times                `json:"times"`
 	StoppedAt  *time.Time           `json:"stopped_at"`
+	StopSent   bool                 `json:"stop_sent"` // a report showing it stopped went out
 }
 
 // exitEvent is one line of control.log: the workload's process exits with Code at At.

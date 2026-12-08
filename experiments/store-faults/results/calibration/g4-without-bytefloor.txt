@@ -1,0 +1,4 @@
+bw=25 dist=none expect=40.00ms big n=50 size=1048576 p10=41.495 p50=41.764 p90=42.535 max=43.421 ms
+bw=25 dist=const:5 expect=45.00ms big n=50 size=1048576 p10=46.137 p50=46.508 p90=47.392 max=49.172 ms
+bw=200 dist=none expect=5.00ms big n=50 size=1048576 p10=6.389 p50=6.749 p90=8.065 max=9.955 ms
+bw=200 dist=const:5 expect=10.00ms big n=50 size=1048576 p10=11.191 p50=11.605 p90=12.650 max=21.548 ms

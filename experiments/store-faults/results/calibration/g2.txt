@@ -1,0 +1,4 @@
+hold: locked
+hold: committed <nil>
+write: waited 2.033 s for the lock; commit <nil>
+check: integrity ok, rows 2

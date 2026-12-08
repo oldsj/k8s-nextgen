@@ -1,0 +1,1 @@
+dir=/mem/cal-raw mode=append n=20000 rate=242085/s p50=0.003ms p90=0.004ms p99=0.016ms p99.9=0.048ms max=0.201ms

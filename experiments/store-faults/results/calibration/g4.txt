@@ -1,0 +1,4 @@
+bw=25 dist=none bytefloor=1.646 expect=40.00ms big n=50 size=1048576 p10=39.703 p50=39.938 p90=40.776 max=41.401 ms
+bw=25 dist=const:5 bytefloor=1.646 expect=45.00ms big n=50 size=1048576 p10=44.403 p50=44.692 p90=45.347 max=46.907 ms
+bw=200 dist=none bytefloor=1.646 expect=5.00ms big n=50 size=1048576 p10=4.707 p50=4.934 p90=5.795 max=8.667 ms
+bw=200 dist=const:5 bytefloor=1.646 expect=10.00ms big n=50 size=1048576 p10=9.412 p50=9.718 p90=10.688 max=12.434 ms

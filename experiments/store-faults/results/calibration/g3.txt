@@ -1,0 +1,10 @@
+base target p50=1.500 p90=5.100 p99=18.100 p99.9=60.800 
+base achieved dir=/mem/cal/mnt mode=append n=20000 rate=366/s p50=1.566ms p90=5.148ms p99=18.112ms p99.9=59.890ms max=119.443ms
+trim target p50=1.500 p90=8.123 p99=56.110 p99.9=188.480 
+trim achieved dir=/mem/cal/mnt mode=append n=20000 rate=212/s p50=1.588ms p90=8.152ms p99=54.935ms p99.9=185.763ms max=369.897ms
+dumps target p50=1.500 p90=9.807 p99=88.690 p99.9=297.920 
+dumps achieved dir=/mem/cal/mnt mode=append n=20000 rate=161/s p50=1.643ms p90=9.873ms p99=86.480ms p99.9=293.417ms max=584.630ms
+qd32 target p50=1.500 p90=13.626 p99=197.290 p99.9=662.720 
+qd32 achieved dir=/mem/cal/mnt mode=append n=20000 rate=95/s p50=1.639ms p90=13.634ms p99=190.359ms p99.9=652.643ms max=1300.197ms
+starved target p50=1.500 p90=10.875 p99=114.030 p99.9=383.040 
+starved achieved dir=/mem/cal/mnt mode=append n=20000 rate=138/s p50=1.616ms p90=10.896ms p99=110.623ms p99.9=377.276ms max=751.465ms

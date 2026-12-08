@@ -1,0 +1,31 @@
+# One store-faults pod. __NAME__, __CPU__, __MEM__, __SHM__, __NODE__ and
+# __SEC__ are filled in by scripts/pods.sh.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: __NAME__
+  labels: {track: store-faults}
+spec:
+  nodeSelector: {kubernetes.io/hostname: __NODE__}
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  containers:
+  - name: main
+    image: golang:1.26-bookworm
+    command: ["sleep", "infinity"]
+    resources:
+      requests: {cpu: "__CPU__", memory: "__MEM__"}
+      limits: {cpu: "__CPU__", memory: "__MEM__"}
+    securityContext:
+__SEC__
+    volumeMounts:
+    - {name: mem, mountPath: /mem}
+    - {name: work, mountPath: /work}
+    - {name: fuse, mountPath: /dev/fuse}
+  volumes:
+  - name: mem
+    emptyDir: {medium: Memory, sizeLimit: __SHM__}
+  - name: work
+    emptyDir: {sizeLimit: 12Gi}
+  - name: fuse
+    hostPath: {path: /dev/fuse, type: CharDevice}

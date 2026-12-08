@@ -1,0 +1,1 @@
+dir=/mem/cal/mnt mode=append n=20000 rate=3158/s p50=0.300ms p90=0.377ms p99=0.681ms p99.9=1.270ms max=4.745ms

@@ -1,0 +1,16 @@
+# The baseline with every delay doubled (scenario 6b).
+# plane, 16 days to 2026-12-08 (PLAN.md, "The disk being emulated").
+# quantile	ms	(log-linear between points)
+0	1
+0.30	2
+0.50	3
+0.67	4
+0.90	10.2
+0.962	16
+0.99	36.2
+0.999	121.6
+0.99924	128
+0.99985	256
+0.9999954	1024
+0.99999958	2000
+1	4000

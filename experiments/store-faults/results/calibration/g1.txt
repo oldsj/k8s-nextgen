@@ -1,0 +1,45 @@
+
+== 1. Build
+running on Linux x86_64
+
+== 2. Start empty
+member 1 leads at term 2; voters [1]; log 1..2; applied 2
+pragmas: journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000
+
+== 3. Propose and read back
+sent 200 at 100 a second: acknowledged 200, failed 0, lost 0; latency p50 3.1 ms, p99 4.9 ms, max 5.1 ms
+acknowledged 200, each applied once at its index; unacknowledged 0: 0 applied once, 0 never, 0 twice
+applied = commit = last log index = 203
+subscription from 1: 203 entries, no gap
+
+== 4. A failed entry
+entry 204 failed: "constraint failed: UNIQUE constraint failed: kv.key (1555)"
+entry 205 failed: "panic: on request"
+entry 206 applied: ok
+the failed entry's row rolled back
+after kill -9 and restart: the same two failed (entries 204 and 205), nothing applied twice, member leads at term 3
+
+== 5. Crash points
+crash log-synced: acknowledged 47, each applied once at its index; unacknowledged 353: 1 applied once, 352 never, 0 twice; applied = commit = last log index = 52
+crash apply-before: acknowledged 95, each applied once at its index; unacknowledged 705: 2 applied once, 703 never, 0 twice; applied = commit = last log index = 105
+crash apply-mid: acknowledged 143, each applied once at its index; unacknowledged 1057: 3 applied once, 1054 never, 0 twice; applied = commit = last log index = 159
+crash apply-after: acknowledged 191, each applied once at its index; unacknowledged 1409: 5 applied once, 1404 never, 0 twice; applied = commit = last log index = 215
+crash checkpoint-mid: acknowledged 302, each applied once at its index; unacknowledged 1698: 5 applied once, 1693 never, 0 twice; applied = commit = last log index = 332
+crash snapshot-copied: acknowledged 384, each applied once at its index; unacknowledged 2016: 6 applied once, 2010 never, 0 twice; applied = commit = last log index = 422
+crash snapshot-published: acknowledged 484, each applied once at its index; unacknowledged 2316: 7 applied once, 2309 never, 0 twice; applied = commit = last log index = 531
+
+== 6. Restart from a log snapshot
+snapshot at 210; log now 211..210
+log now 211..230 after 20 more puts; entry 1, the voter entry, is gone
+after kill -9 and restart: voters [1]; leads at term 5
+database rebuilt from snapshot 210 and entries 211..232
+acknowledged 221, each applied once at its index; unacknowledged 0: 0 applied once, 0 never, 0 twice; failed 1, none applied
+applied = commit = last log index = 233
+
+== 7. Smoke load (a smoke figure, not a benchmark)
+sent 3000 at 300 a second: acknowledged 3000, failed 0, lost 0; latency p50 3.0 ms, p99 5.2 ms, max 14.4 ms
+checkpoints: 36 background, 0 on the apply loop, 0 inside a commit (wal_autocheckpoint=0)
+WAL peak 3604 frames; log sync: fsync
+
+PASS
+g1 rc=0

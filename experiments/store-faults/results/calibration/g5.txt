@@ -1,0 +1,9 @@
+stallsync n=250 slowest=19.981 s
+ok cut honest seed=0 files=1 pagesBack=17 pagesKept=0 names=0
+cutverify: size 65536 (want 65536), equal=true
+cutverify rc=0
+ok cut torn seed=3 files=1 pagesBack=8 pagesKept=9 names=1
+torn, strict: cmp: /mem/cal/mnt/iobench.dat: No such file or directory
+total 0
+drwxr-xr-x. 2 root root  40 Dec  8 19:41 .
+drwxr-xr-x. 5 root root 200 Dec  8 19:41 ..

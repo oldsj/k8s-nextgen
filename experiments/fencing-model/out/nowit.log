@@ -1,0 +1,622 @@
+TLC2 Version 2026.12.06.053005 (rev: ee917f6)
+Running breadth-first search Model-Checking with fp 20 and seed 4673311019398670867 with 4 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 31371] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/Shared/k8s-nextgen/experiments/fencing-model/Fencing.tla
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-16627326955464555249/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Linting of module TLCExt
+Linting of module Json
+Linting of module _JsonTrace
+Linting of module _TLCTrace
+Linting of module Fencing
+Starting... (2026-12-08 00:00:51)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-08 00:00:51.
+Progress(12) at 2026-12-08 00:00:54: 1,180,689 states generated (1,180,689 s/min), 269,370 distinct states found (269,370 ds/min), 159,609 states left on queue.
+Error: Invariant NoBadPromotion is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ epoch = (a :> 1 @@ b :> 1 @@ CP :> 1)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 0
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = {[t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP]}
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 2: <Write(a) line 94, col 3 to line 100, col 63 of module Fencing>
+/\ epoch = (a :> 1 @@ b :> 1 @@ CP :> 1)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 3: <Propose(CP) line 170, col 3 to line 183, col 49 of module Fencing>
+/\ epoch = (a :> 1 @@ b :> 1 @@ CP :> 2)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> b, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 4: <Vote(a) line 186, col 3 to line 197, col 51 of module Fencing>
+/\ epoch = (a :> 2 @@ b :> 1 @@ CP :> 2)
+/\ nRestore = 0
+/\ active = (a :> FALSE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> b, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> b, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 5: <Commit(CP) line 200, col 3 to line 209, col 65 of module Fencing>
+/\ epoch = (a :> 2 @@ b :> 1 @@ CP :> 2)
+/\ nRestore = 0
+/\ active = (a :> FALSE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> b, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> b, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 6: <Propose(CP) line 170, col 3 to line 183, col 49 of module Fencing>
+/\ epoch = (a :> 2 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> FALSE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> b, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 7: <Vote(a) line 186, col 3 to line 197, col 51 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> FALSE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 8: <Commit(CP) line 200, col 3 to line 209, col 65 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> FALSE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 9: <RecvGrant(a) line 212, col 3 to line 221, col 49 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 1
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 10: <Write(a) line 94, col 3 to line 100, col 63 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 2
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1, 2>> @@ b :> <<>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1, 2>>,
+    e |-> 3,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 11: <RecvRepl(b) line 111, col 3 to line 127, col 41 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 2
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1, 2>> @@ b :> <<1, 2>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, cur |-> {a, b}]
+/\ acks = {}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 3)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [t |-> "rack", log |-> <<1, 2>>, e |-> 3, from |-> b, to |-> a],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1, 2>>,
+    e |-> 3,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 12: <Ack(a) line 132, col 3 to line 140, col 67 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 2
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1, 2>> @@ b :> <<1, 2>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, cur |-> {a, b}]
+/\ acks = {[w |-> 2, e |-> 3, by |-> a, hist |-> <<1, 2>>]}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 3)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [t |-> "rack", log |-> <<1, 2>>, e |-> 3, from |-> b, to |-> a],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1, 2>>,
+    e |-> 3,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 13: <RecvRepl(b) line 111, col 3 to line 127, col 41 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 1 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> FALSE)
+/\ nW = 2
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> a, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1, 2>> @@ b :> <<1>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, cur |-> {a, b}]
+/\ acks = {[w |-> 2, e |-> 3, by |-> a, hist |-> <<1, 2>>]}
+/\ nNet = 0
+/\ badPromo = FALSE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [t |-> "rack", log |-> <<1>>, e |-> 1, from |-> b, to |-> a],
+  [t |-> "rack", log |-> <<1, 2>>, e |-> 3, from |-> b, to |-> a],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1, 2>>,
+    e |-> 3,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+State 14: <RecvGrant(b) line 212, col 3 to line 221, col 49 of module Fencing>
+/\ epoch = (a :> 3 @@ b :> 2 @@ CP :> 3)
+/\ nRestore = 0
+/\ active = (a :> TRUE @@ b :> TRUE)
+/\ nW = 2
+/\ conf = ( a :> [h |-> a, cs |-> {a, b}] @@
+  b :> [h |-> b, cs |-> {a, b}] @@
+  CP :> [h |-> a, cs |-> {a, b}] )
+/\ log = (a :> <<1, 2>> @@ b :> <<1>>)
+/\ store = [conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, cur |-> {a, b}]
+/\ acks = {[w |-> 2, e |-> 3, by |-> a, hist |-> <<1, 2>>]}
+/\ nNet = 0
+/\ badPromo = TRUE
+/\ restored = FALSE
+/\ rep = (a :> 1 @@ b :> 1)
+/\ msgs = { [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> a, cs |-> {a, b}], e |-> 3, from |-> CP],
+  [t |-> "grant", conf |-> [h |-> b, cs |-> {a, b}], e |-> 2, from |-> CP],
+  [t |-> "acc", e |-> 2, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 2, from |-> CP, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> a, to |-> CP],
+  [t |-> "acc", e |-> 3, from |-> CP, to |-> CP],
+  [ t |-> "prop",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    e |-> 3,
+    cur |-> {a, b},
+    from |-> CP ],
+  [ t |-> "prop",
+    conf |-> [h |-> b, cs |-> {a, b}],
+    e |-> 2,
+    cur |-> {a, b},
+    from |-> CP ],
+  [t |-> "rack", log |-> <<1>>, e |-> 1, from |-> b, to |-> a],
+  [t |-> "rack", log |-> <<1, 2>>, e |-> 3, from |-> b, to |-> a],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1>>,
+    e |-> 1,
+    from |-> a,
+    to |-> b ],
+  [ t |-> "repl",
+    conf |-> [h |-> a, cs |-> {a, b}],
+    log |-> <<1, 2>>,
+    e |-> 3,
+    from |-> a,
+    to |-> b ] }
+/\ links = {{a, b}, {a, CP}, {b, CP}}
+/\ cutW = -1
+/\ up = {a, b, CP}
+/\ nCrash = 0
+/\ backup = [st |-> [conf |-> [h |-> a, cs |-> {a, b}], e |-> 1, cur |-> {a, b}], cpe |-> 1]
+
+"CounterExample written: out/nowit.trace.json"
+15160654 states generated, 3126465 distinct states found, 1619821 states left on queue.
+The depth of the complete state graph search is 15.
+Finished in 38s at (2026-12-08 00:01:29)
+Trace exploration spec path: ./Fencing_TTrace_1796706051.tla

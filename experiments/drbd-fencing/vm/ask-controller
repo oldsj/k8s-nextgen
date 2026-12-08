@@ -1,0 +1,8 @@
+#!/bin/bash
+# fence-peer handler: asks the controller C over HTTP. Exit code = C's answer, or 1 if C is unreachable.
+L=/var/tmp/handler.log
+echo "$(date +%s.%N) called $(env | grep ^DRBD_ | tr '\n' ' ')" >> $L
+A=$(curl -s -m 3 "http://host.lima.internal:8765/fence?res=$DRBD_RESOURCE&from=$(hostname)")
+rc=${A:-1}; case "$rc" in [0-9]|[0-9][0-9]) ;; *) rc=1;; esac
+echo "$(date +%s.%N) answer='$A' exit=$rc" >> $L
+exit $rc

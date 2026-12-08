@@ -1,1 +1,8 @@
 docs/research/sources/
+experiments/*/bin/
+experiments/*/run/
+experiments/*/tools/
+experiments/*/states/
+experiments/**/*.db
+experiments/**/*.db-wal
+experiments/**/*.db-shm

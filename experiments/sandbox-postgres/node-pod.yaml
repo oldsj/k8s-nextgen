@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Pod
+metadata: {name: sbpg-node, labels: {track: sandbox-postgres}}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "${SPIKE_NODE}"}
+  restartPolicy: Never
+  containers:
+  - name: main
+    image: postgres:17-bookworm
+    command: [sleep, infinity]
+    securityContext: {privileged: true}
+    resources: {requests: {cpu: "2", memory: 5Gi}, limits: {cpu: "2", memory: 5Gi}}
+    volumeMounts: [{name: work, mountPath: /work}]
+  volumes: [{name: work, emptyDir: {sizeLimit: 12Gi}}]

@@ -218,7 +218,7 @@ A workload can be checkpointed, restored, moved and forked, within what the clas
 An instance has an isolation class, from a closed set, handled like volume classes. No instance runs without one: there is no plain-container class. See [ADR 0013](adr/0013-isolation-classes.md) and [ADR 0024](adr/0024-no-unsandboxed-workloads.md).
 
 - **MicroVM** is the default where the node provides it. It needs hardware virtualization on the node, which bare-metal machines (including ARM boards) and most Intel cloud VMs provide.
-- **Sandbox** is a user-space kernel in front of the node's kernel, in the style of gVisor, for nodes that cannot run microVMs, such as ARM VMs on public clouds. It has weaker isolation and cannot be snapshotted, forked or moved live, and the plan says so.
+- **Sandbox** is a user-space kernel in front of the node's kernel, in the style of gVisor, for nodes that cannot run microVMs, such as ARM VMs on public clouds. It has weaker isolation and a narrower system-call surface. It can snapshot, restore on another node with matching CPU features, clone from a snapshot and scale to zero, with resume in seconds rather than the microVM's sub-second resume. It cannot move live: a move is stop, copy and restore, with every open connection reset, and the plan says so ([research/isolation-without-kvm.md](research/isolation-without-kvm.md)).
 
 A tenant's policy can require the microVM class, and the scheduler then places its workloads only on nodes that provide it. The first build runs instances in the Sandbox class, because it needs no KVM and runs anywhere, including a Linux VM on a Mac. The MicroVM class follows soon after.
 
@@ -273,7 +273,7 @@ The cluster network has one encrypted encapsulation between nodes, no CNI plugin
 
 - **Addressing: IPv6 inside.** Each cluster picks a random unique local /48 when it is created, or uses a delegated global prefix. Each instance has its own address, which follows it through live moves and is pushed as a route to the nodes that need it. There is no pod CIDR planning, and addresses carry no tenant bits.
 - **Transport: an encrypted mesh between nodes.** A node opens tunnels on demand to the peers its placements need, and learns no others. It caches their endpoints and keys, so a cut-off node can still reach peers it knows. Blind relays are used only where NAT requires them. All node-to-node traffic is encrypted, including workload traffic. The tunnels run over whatever the underlay offers, including IPv4-only networks and NAT, so IPv6-only inside does not require IPv6 outside. The mesh starts on WireGuard with a post-quantum preshared key, and the target is kernel IPsec keyed by the node agent ([ADR 0027](adr/0027-mesh-transport.md)).
-- **Identity: node keys and placements.** Inside the cluster, the receiving node checks each packet's source address against the instances placed on the sending node. Short-lived per-workload credentials cover L7, buckets, the gateway and peering. A node can obtain addresses and credentials only for instances placed on it.
+- **Identity: node keys and placements.** Inside the cluster, the receiving node checks each packet's source address against the instances placed on the sending node. Short-lived per-workload credentials cover L7, buckets, the gateway and peering. By default they live 12 hours and are renewed hourly, so they outlast a control-plane outage of up to about 11 hours; a tenant can shorten them. A node can obtain addresses and credentials only for instances placed on it.
 - **Policy: declared dependencies.** "A calls B" is one object that drives service discovery, authorization and the dependency graph. There is no separate mesh.
 
 A workload reaches only what it declares. Declaring "calls `ledger`" gives its instances a local name, `ledger`, that resolves on the node to healthy instances of the target. A target that is not declared does not resolve at all. Discovery, authorization and the dependency graph are the same fact, so they cannot disagree, and default deny needs no extra policy. Resolution and load balancing happen on the node, which keeps the control plane out of the request path.
@@ -310,7 +310,7 @@ Each node has a trust tier, which says whose workloads it may run. Attested is p
 | Self-managed | A stock Linux whose operator has root |
 | Personal device | A laptop or desktop |
 
-- **A tenant's placement policy states a minimum tier.** By default workloads land on Managed or better. Personal devices run only tenants that explicitly allow them, typically a development tenant.
+- **A tenant's placement policy states a minimum tier.** The cluster's default minimum is set when it is created, from the tier of the nodes it starts with, ignoring personal devices: a homelab of self-managed machines defaults to Self-managed, and a cluster on the managed image defaults to Managed. Adding nodes never lowers it, and the plan always shows it. Personal devices run only tenants that explicitly allow them, typically a development tenant.
 - **Placement is the control.** No transport or credential limits a node with root to less than the instances placed on it. A node learns only the peers its placements need, and can obtain addresses and credentials only for instances placed on it.
 - **Only an Attested node holds the offline secret cache.** On any other node, after a cold boot while cut off, workloads that need secrets wait for the control plane.
 
@@ -405,15 +405,15 @@ A rollout is a controller's decision, written to the controller's own object. Wh
 
 A layer 4 and layer 7 gateway is part of the network layer. Other core features depend on it: it is the IPv4 edge, it holds connections while a scaled-to-zero workload resumes, it shifts traffic during a rollout, and it enforces identity policy on requests.
 
-- **Routes are objects.** A workload is private unless a route points to it. A route names a hostname or a port, the workload it reaches, and an audience, and goes through the same plan and apply as anything else.
-- **One object for HTTP and raw ports.** A route carries HTTP, or raw TCP or UDP, with the same audiences. There is no second mechanism for databases, SSH or game servers.
-- **The audience is one of three.** A tenant's policy can forbid any of them.
-  - **Members** is the default: people with the right role, who sign in through the gateway. The route is not published to the internet. Being a node on the mesh grants nothing here: joining the mesh as a node and reaching a private route are separate grants.
-  - **Authenticated** is reachable from the internet, and the gateway requires a login first.
-  - **Public** is open to the internet.
+- **Routes are objects.** A workload is private unless a route points to it. A route names a hostname or a port, the workload it reaches, who may use it and where it is reachable from, and goes through the same plan and apply as anything else.
+- **One object for HTTP and raw ports.** A route carries HTTP, or raw TCP or UDP, with the same settings. There is no second mechanism for databases, SSH or game servers.
+- **Who and where are separate settings.** A tenant's policy can forbid any value. See [ADR 0030](adr/0030-sign-in-and-route-reach.md).
+  - **Who:** `public` (anyone), `signed-in` (any user who signs in through the gateway), or `members` (signed-in users with a role on the route's tenant).
+  - **Where:** `internet`, or `private`: only on networks the gateway listens on privately, such as a LAN, a cloud's private network or a VPN.
+  - The default is `members` and `private`. Being a node on the mesh grants nothing here: joining the mesh as a node and reaching a route are separate grants.
 - **The public address comes from a provider.** A cloud load balancer, an announced address, or an outbound tunnel for a cluster behind NAT.
 - **Certificates are handled.** Public certificates come from a certificate provider (ACME by default). Internal certificates come from the cluster's own authority, and they and every encrypted channel in the system use one algorithm baseline, P-384 with ML-KEM-1024 ([ADR 0018](adr/0018-p384-and-ml-kem-1024-crypto-baseline.md)).
-- **The proxy is an implementation detail.** The API is routes and declared dependencies. The data plane behind it (Envoy or another proxy) can change without the API changing.
+- **One proxy implementation.** The gateway and the per-tenant L7 proxy are the same Go proxy in the node agent's binary, built on existing libraries (Caddy embedded as a library brings ACME and HTTP/3) rather than a new HTTP stack. The API is routes and declared dependencies, so the data plane can change, for example to Envoy at the edge, without the API changing.
 
 ### Delivery from Git
 
@@ -520,7 +520,7 @@ Every change has an actor: a person, a source or a controller.
 - **Every request is authorized against the tree.** Because queries are SQL, every query is filtered to the tenants the actor may read. SQLite has no row-level security, so the server's query layer does the filtering. See [ADR 0023](adr/0023-control-plane-quota-and-authorization.md).
 - **Access is checked at plan time.** The plan states what the actor may not change, and what needs approval and from whom, before anything is applied.
 - **Approval is a property of the changeset.** Two-person review needs no outside tool.
-- **People come from an external identity provider.** Sources and controllers have identities issued by the cluster.
+- **People sign in with built-in passkeys or an external provider.** The cluster keeps a small list of users with passkeys (WebAuthn), so the first admin and a homelab need nothing external. Organizations connect an OIDC provider through the identity provider interface. No identity service is shipped. Sources and controllers have identities issued by the cluster. See [ADR 0030](adr/0030-sign-in-and-route-reach.md).
 
 ### Secrets
 
@@ -591,7 +591,7 @@ Kubernetes' own history is the caution. Cloud providers and volume plugins start
 | Time travel: query or diff the cluster at any past time, roll a tenant back | State store |
 | Referential integrity; "what depends on this" as a lookup | Data model |
 | Non-disruptive node drains, spot reclaims and continuous bin-packing | Live moves of microVMs |
-| Scale to zero with millisecond resume | MicroVM snapshots, built-in network layer |
+| Scale to zero with fast resume | MicroVM and sandbox snapshots, built-in network layer |
 | Replica, size and node scaling that never conflict | Autoscaling in the scheduler |
 | Fleet operating system upgrade as one planned, non-disruptive change | Nodes in the state store, live moves |
 | Containers and long-lived VMs on the same nodes, network and policy | VM primitive |
@@ -721,7 +721,6 @@ None of these needs an answer before the first build. Each is settled by prototy
 - **Managed image hardware.** Which platforms join the supported list after virtual machines, and in what order? The image is a kernel plus the node agent as its only userland, so each platform's boot process, firmware and device handling is this project's work ([research/node-os.md](research/node-os.md)).
 - **Hypervisor.** Which hypervisor runs the microVMs? Firecracker documents snapshots but no live migration, and requires identical hardware and software on restore. Cloud Hypervisor documents live migration. The move feature depends on this choice.
 - **IPv6-only.** Are per-instance IPv4 egress and per-dependency IPv4 aliases enough for real-world software, or does some software need IPv4 between workloads?
-- **Credential lifetimes.** How long per-workload credentials live, between fast revocation and riding out a control-plane outage ([ADR 0025](adr/0025-networking.md)).
 - **Machine providers.** What is the interface a machine provider implements?
 - **Roles and delegation.** What a role contains, a fixed set of roles or permissions per kind and operation, is not decided. Nor is how an agent acting on someone's behalf is delegated rights ([ADR 0023](adr/0023-control-plane-quota-and-authorization.md)).
 - **Self-managed agent upgrades.** How the node agent binary on a self-managed node is upgraded and rolled back ([ADR 0021](adr/0021-upgrades-expand-finalize-contract.md)).

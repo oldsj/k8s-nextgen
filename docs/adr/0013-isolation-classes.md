@@ -13,4 +13,4 @@ MicroVMs need hardware virtualization on the node. As of December 2026 that excl
 ## Consequences
 
 - Every instance is sandboxed, but a separate kernel per instance is true only on nodes that provide the microVM class. A tenant that needs it must say so in policy.
-- Once the sandbox class exists it may be what most cloud users get, which would make snapshot, fork and live moves the exception.
+- The sandbox class can snapshot, restore, clone and scale to zero, but cannot move live. If it is what most cloud users get, live moves become the exception there.

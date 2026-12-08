@@ -416,7 +416,7 @@ Late reports (rules 4 and 5) are kept in memory, the last 16 per instance, for e
 - **The end of an execution** is one decision (`controller:instances`). It records the end's facts and the failures in a row, plus `backoff_ms` and `backoff_until` (wall time, from the leader's clock): the recorded backoff.
 - **A restart is a new placement generation**, written once wall time passes `backoff_until`. It is one decision: a new placement row and the instance's new generation.
 - **Backoff.** 5 s, doubling, capped at 5 minutes (design.md's runtime defaults). Backoff is `5 s × 2^(failures − 1)`, capped.
-- **Failures in a row.** They count up on each failed end: any end of a service, or a job's non-zero exit. A lost execution is not a failure, restarts at once, and writes its end and its restart in one entry.
+- **Failures in a row.** They count up on each failed end: any end of a service, or a job's non-zero exit. A lost execution at a first join or a takeover is not a failure: the node really restarted. It restarts at once, and writes its end and its restart in one entry. An execution lost from an agent that had acknowledged a set carrying it is a failure, with the usual backoff.
 - **Decided: the reset rule.** Failures in a row reset to zero only when an execution has been ready continuously for 10 minutes (twice the backoff cap). The proof is a counted fresh report with `ready_for_ms` of at least 10 minutes, and the reset is one decision. A new workload revision that changes a field needing a new generation also resets them, in its restart decision.
   - A workload that fails more often than every ten minutes keeps backing off up to the cap, however briefly it was ready in between.
   - **Cost:** a workload that crashed twice and then recovered waits the full ten minutes before its next crash is treated as a first. The script scales it to 60 s.
@@ -515,7 +515,7 @@ The seed's decision kinds take these fields. Changing a decision kind needs a fr
 - **The same node.** Restarts and new generations stay on the instance's node. Moves are not built.
 - **Callers start at once** (assumed choice 11). `placeable` never looks at `calls`.
 - **Retiring workloads.** A retiring workload's instances leave its node's assignment set at once. That needs no write, because the set is derived. The instance becomes `stopped` when its node reports the stop, or the execution is gone from a full inventory.
-- **Lost executions.** For each instance placed on a node at its current generation, missing from a full inventory (a Hello, or any report after it), the instance records a lost end and a restart in one entry.
+- **Lost executions.** For each instance placed on a node at its current generation, missing from a full inventory (a Hello, or any report after it), the instance records a lost end and a restart in one entry. After an acknowledged set (not a first join or takeover), the loss is a failure in a row with the usual backoff instead.
 
 ### The write rate, and its bound
 
@@ -590,15 +590,16 @@ type FactDecl struct{ Name string; Type Type; Required bool }
 
 - **One diagnosis is open per workload**, keyed by code and revision.
 - **It opens** on a counted report that shows its condition: fresh for R0105 and R0107, and any counted event for the rest.
-- **A different code, or the same code at a new revision,** replaces it: one entry ends the old one (`replaced`, naming the new) and opens the new one.
+- **A different code, or the same code at a new revision,** replaces it: one entry ends the old one (`replaced`, naming the new) and opens the new one. A replacement waits for the bucket, as an end does.
 - **The same code with different facts writes nothing.** The view shows the live facts.
 - **It ends** when a fresh counted report shows the instance ready (`ready`), or when retirement starts (`retired`).
 
 ### Decided: the damping bound
 
 - **Each workload has a bucket of 6 transitions, refilled by one every 100 s.** Opening and ending each spend one. A replacement spends two.
-- **An end needs two in the bucket**, so the opening that may follow it always has one. So **a failure always shows at once. Only an end waits**, for at most 200 s.
+- **Every diagnosis decision for a workload draws on its one bucket,** whatever the codes. **An end and a replacement each need two in the bucket**, so the opening that may follow an end always has one. So **a failure where none was open always shows at once. Only an end or a replacement waits**, for at most 200 s.
 - While an end waits, the view shows the instance ready and the diagnosis `damped: ready now for 3.1 s; ends when the bucket refills, in 42 s`.
+- While a replacement waits, the stored diagnosis is stale, and the view shows the live code under it: `damped: now error[R0107] web has run 51.7 s and is not ready; it calls api, which is not ready; it replaces R0105 when the bucket refills, in 42 s`.
 - **A new revision of the workload refills the bucket.** That extra rate is bounded by the changesets themselves, which the fair queue bounds.
 - **After a restart** the bucket is rebuilt from the workload's diagnosis transitions in the last 600 s, read by identity time through the `target` index. A restart therefore does not refill it.
 - **The bound:** at most `6 + ⌊T / 100 s⌋` transitions in any window `T`: 12 in any ten minutes, against the prototype's 150. **Cost:** a workload that really recovered while damped shows its diagnosis open for up to 200 s more. The view says why.
@@ -939,9 +940,9 @@ Each is the smallest thing that works.
 8. **Session timing:** keepalive 5 s, silence 15 s, FreshFor 15 s, Expiry 30 s, reconnect cap 30 s, Grace 65 s.
 9. **Decisions:** an instance per running copy; a placement per generation, insert only; no readiness in the log. An execution costs at most three entries.
 10. **The facts a placement copies:** the workload's revision, image, command, port, isolation, lifecycle, memory and env. Live fields are read live.
-11. **Backoff:** 5 s, doubling, capped at 5 minutes, recorded as `backoff_until`. A lost execution restarts at once and is not a failure.
+11. **Backoff:** 5 s, doubling, capped at 5 minutes, recorded as `backoff_until`. A lost execution restarts at once and is not a failure, at a first join or takeover only; after an acknowledged set it is a failure.
 12. **The reset rule:** failures in a row reset after 10 minutes of continuous readiness, shown by a counted report, or with a revision that needs a new generation.
-13. **The damping bound:** a bucket of 6 transitions per workload, refilled one per 100 s. An end needs two, so openings never wait. A revision refills it. That gives 12 in any ten minutes.
+13. **The damping bound:** a bucket of 6 transitions per workload, refilled one per 100 s, which every diagnosis decision draws on. An end or a replacement needs two, so openings never wait. A revision refills it. That gives 12 in any ten minutes.
 14. **The settle time:** an outcome converges on one counted fresh report showing ready for 10 s.
 15. **Exits on start** is decided by whether the execution was ever ready, not by how long it ran.
 16. **Diagnoses are declared on the kind revision.** Facts are typed in the declaration and stored as strings. Messages are rendered when read, and the first line uses stored facts only.
@@ -1613,3 +1614,44 @@ The laptop run of `stage1.sh` stays owed.
 - **The view and explain,** as data, with what is missing stated.
 - **The fake node,** which survives its own restart on the same directory, and the script, with `STEPS`, the scale, and the long forms (`STAGE2_LITERAL`, `STAGE2_WATCH_S`, step 9L).
 - **What stage 3 must not assume:** evidence surviving a restart; more than one instance or node per workload; any node but the fake one.
+
+## Fixes after verification
+
+An independent verifier attacked stage 2 at `e2db63d` (`verify/REPORT-stage2.md`). This section takes findings 1, 3 and 5. Finding 2 (the log's torn tail) is the other implementer's. Findings 4, 6, 7 and 8 stay open. Each fix was checked with the verifier's own reproducing case, built from this tree and run in the dev pod under `/work/stage2-s8/v`. The verifier's `run.sh` archives a commit, so a scratch copy of its steps was used.
+
+### Finding 1 (high): the damping bound was false when the code alternates
+
+**What was wrong.** A caller of a flapping callee swings between R0105 and R0107. Only an end checked the bucket. A replacement spent two and was never refused, so the caller wrote 106 decisions in ten scaled minutes against the table's 14.
+
+**What changed.** Every diagnosis decision for a workload draws on its one bucket (`internal/diag/bucket.go`, `internal/controllers/diagnoses.go`). A replacement needs two in the bucket, as an end does. When the bucket is short, nothing is written: the stored diagnosis goes stale, and the controller looks again when the bucket refills. The view shows the live code under the stored one, as `damped: now <line>; it replaces <code> when the bucket refills, in N s` (`internal/view/workload.go`). An opening where none is open still never waits. "Decided: the damping bound" and "Opening and ending" now say this. The bound's formula and the write-rate table are unchanged: they now hold whatever the codes do.
+
+**Cost.** While a code alternates faster than the bucket refills, the stored diagnosis can name the code before last for up to 200 s. The view shows the current one.
+
+**Evidence.** `rate`, case `alt`: three callers of callees flapping at 0.4/0.4 s, 1.3/0.7 s and 4/4 s. Each caller now wrote 8 decisions in the first ten scaled minutes and 3 in the next (table: 14 and 6), with 9 diagnosis decisions in twenty scaled minutes (bound 18). Before: 106 and 90.
+
+### Finding 3 (medium): a lost execution restarted at once, with no backoff
+
+**What was wrong.** An agent that acknowledged its set but left an execution out of its reports caused a restart at once, every time: 60 to 80 decisions for one workload in a scaled minute.
+
+**What changed.** `evidence.End` gains `Dropped`: lost from an agent that had acknowledged a set carrying the generation, not at a first join or takeover. The instances controller treats a dropped execution as a failed end: failures in a row rise by one, with the usual backoff. A loss at a first join or a takeover is unchanged: the node really restarted, so it restarts at once and is not a failure. The end's description names the node and session.
+
+**Evidence.** `proto`, case T11: 4 decisions for the workload in one scaled minute, generation 3 to 5. Before: generation 6 to 86. Every other `proto` case held, except T8, which is finding 4 and still open.
+
+### Finding 5 (medium): a writer to a missing tenant took half the turns
+
+**What was wrong.** A request whose tenant did not resolve was keyed to the zero tenant, which ranks beside every real tenant at the top of the queue's tree. Every such request was refused with P0204 inside its turn, but the writer still took half of all turns. A failed ancestry read flattened the tree the same way.
+
+**What changed** (`internal/admission/admit.go`).
+- **The key.** `key` refuses a tenant that does not resolve with `P0204`, before any turn.
+- **A failed read.** A failed read in `key` or `ancestors` is returned as an error, not a zero or empty key.
+- **Ancestry.** `ancestors` refuses a tenant whose ancestry does not resolve with `P0204`.
+
+The fair queue is unchanged.
+
+**Cost.**
+- **A write that races its tenant's creation is refused `P0204`,** and the client retries. The verifier's R3b (create `root/a/n<i>`, then write into it 200 µs later in parallel) now refuses all 50 writes. Before, 38 committed, because they queued under the zero tenant.
+- **A retry with a request ID** whose tenant has since been deleted gets `P0204`, not its stored reply.
+
+**Evidence.** `fairtree`, case R3: with the missing-tenant writer running, the 8 honest tenants took 100 % of turns (1,441 in 6 s), against 50 % before. All 70,210 of the writer's requests were refused, and none took a turn. R1 and R2 held as before.
+
+**The whole script after the three fixes:** `scripts/stage2.sh` PASS once, with the same counts as before.

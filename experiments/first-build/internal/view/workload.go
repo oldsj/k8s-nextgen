@@ -156,7 +156,10 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		}
 	}
 	if live.Buckets != nil {
-		if dm := live.Buckets.Damping(w.ID); dm != nil && out.Ready == evidence.Ready {
+		if dm := live.Buckets.Damping(w.ID); dm != nil && dm.Code != "" && dm.Code != d.Code {
+			d.Damped = fmt.Sprintf("damped: now %s; it replaces %s when the bucket refills, in %s",
+				dm.Line, d.Code, diag.Seconds(max(0, time.Until(dm.EndsAt).Milliseconds())))
+		} else if dm != nil && dm.Code == "" && out.Ready == evidence.Ready {
 			d.Damped = fmt.Sprintf("damped: ready now for %s; ends when the bucket refills, in %s",
 				diag.Seconds(time.Since(dm.ReadySince).Milliseconds()), diag.Seconds(max(0, time.Until(dm.EndsAt).Milliseconds())))
 		}

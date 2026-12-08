@@ -39,10 +39,13 @@ type Health struct {
 type End struct {
 	Generation int64
 	Lost       bool // missing from a full inventory of the node it was placed on
-	Exec       nodeproto.Execution
-	Node       string
-	Session    nodeproto.SessionNo
-	Seq        uint64
+	// Dropped: lost from an agent that had acknowledged a set carrying this generation, not at
+	// a first join or takeover. The node did not restart, so the execution failed.
+	Dropped bool
+	Exec    nodeproto.Execution
+	Node    string
+	Session nodeproto.SessionNo
+	Seq     uint64
 }
 
 // Late is a report kept for explain that counted for nothing, or only toward stopping.

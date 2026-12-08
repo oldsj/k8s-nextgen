@@ -130,7 +130,7 @@ func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 		if r.end != nil {
 			continue
 		}
-		end := &End{Generation: pl.Generation, Lost: !pl.Retiring, Node: in.Node, Session: in.Session, Seq: in.Seq,
+		end := &End{Generation: pl.Generation, Lost: !pl.Retiring, Dropped: !pl.Retiring && !in.LossAll, Node: in.Node, Session: in.Session, Seq: in.Seq,
 			Exec: nodeproto.Execution{Instance: pl.Instance, Generation: pl.Generation, State: "stopped"}}
 		r.end = end
 		changed = append(changed, pl.Instance)

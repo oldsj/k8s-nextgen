@@ -8,9 +8,11 @@ import (
 )
 
 // Buckets are the damping buckets, one per workload (plans/stage2.md, "Decided: the damping
-// bound"): Size transitions, refilled by one every Refill. Opening and ending each spend one,
-// a replacement two. An end needs two in the bucket, so the opening that may follow it always
-// has one: a failure always shows at once, and only an end waits.
+// bound"): Size transitions, refilled by one every Refill. Every diagnosis decision for a
+// workload draws on its one bucket: opening and ending each spend one, a replacement two. An
+// end and a replacement each need two in the bucket, so the opening that may follow an end
+// always has one: a failure where none was open always shows at once. A replacement or an end
+// that finds the bucket short waits, and the stored diagnosis goes stale until it refills.
 //
 // They live in memory. After a restart each is rebuilt from the workload's diagnosis
 // transitions in the last Size × Refill, so a restart does not refill it. A new revision of the
@@ -30,10 +32,12 @@ type bucket struct {
 	damped *Damped
 }
 
-// Damped is an end waiting for the bucket.
+// Damped is an end or a replacement waiting for the bucket.
 type Damped struct {
-	ReadySince time.Time // when the controller first saw the instance ready while it waited
+	ReadySince time.Time // an end: when the controller first saw the instance ready while it waited
 	EndsAt     time.Time // when the bucket holds two again
+	Code       string    // a replacement: the code that would replace the stored one
+	Line       string    // a replacement: that code's first line, from the live facts
 }
 
 // Transition is one past diagnosis transition, for rebuilding a bucket: its time and its cost
@@ -100,7 +104,8 @@ func (b *Buckets) Revision(w ident.ID, rev string, now time.Time) {
 	}
 }
 
-// CanEnd says whether an end may be written now, and if not how long until it may.
+// CanEnd says whether an end or a replacement may be written now, and if not how long until
+// it may.
 func (b *Buckets) CanEnd(w ident.ID, now time.Time) (bool, time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -111,8 +116,8 @@ func (b *Buckets) CanEnd(w ident.ID, now time.Time) (bool, time.Duration) {
 	return false, time.Duration((2 - bk.tokens) * float64(b.Refill))
 }
 
-// Spend takes n transitions from the bucket. An opening is never refused, so the level can
-// fall below zero by a replacement's second transition at most.
+// Spend takes n transitions from the bucket. An opening is never refused; it follows an end,
+// which needed two, so the level stays at zero or above.
 func (b *Buckets) Spend(w ident.ID, n int, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -126,10 +131,19 @@ func (b *Buckets) SetDamped(w ident.ID, wait time.Duration, now time.Time) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	bk := b.get(w, now)
-	if bk.damped == nil {
+	if bk.damped == nil || bk.damped.Code != "" {
 		bk.damped = &Damped{ReadySince: now}
 	}
 	bk.damped.EndsAt = now.Add(wait)
+}
+
+// SetDampedReplace records a replacement waiting for the bucket: the code and line it would
+// write.
+func (b *Buckets) SetDampedReplace(w ident.ID, code, line string, wait time.Duration, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	bk := b.get(w, now)
+	bk.damped = &Damped{Code: code, Line: line, EndsAt: now.Add(wait)}
 }
 
 func (b *Buckets) ClearDamped(w ident.ID) {

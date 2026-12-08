@@ -31,7 +31,8 @@ type candidate struct {
 // ending"). One diagnosis is open per workload, keyed by code and revision:
 //   - it opens on a counted report that shows its condition: fresh for R0105 and R0107, any
 //     counted event for the rest;
-//   - a different code, or the same code at a new revision, replaces it in one decision;
+//   - a different code, or the same code at a new revision, replaces it in one decision, if the
+//     bucket holds two; otherwise the replacement waits and the view says it is damped;
 //   - the same code with different facts writes nothing;
 //   - it ends `ready` on a fresh counted report showing the instance ready, if the bucket holds
 //     two; otherwise the end waits and the view says it is damped;
@@ -100,10 +101,24 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 	case cand.code == "":
 		return nil
 	}
-	c.o.Buckets.ClearDamped(wid)
 	if hasOpen && view.Str(k.Diagnosis, open, "code") == cand.code && view.Str(k.Diagnosis, open, "target_rev") == w.Rev.String() {
+		c.o.Buckets.ClearDamped(wid)
 		return nil // the same code: the view shows the live facts
 	}
+	if hasOpen {
+		// A replacement draws on the same bucket as an end, so a code that alternates is held to
+		// the bound. Until it refills, the stored diagnosis is stale and the view says so.
+		if ok, wait := c.o.Buckets.CanEnd(wid, now); !ok {
+			line := ""
+			if decl, ok := k.Workload.Diagnosis(cand.code); ok {
+				line = diag.Render(decl, cand.facts).Line()
+			}
+			c.o.Buckets.SetDampedReplace(wid, cand.code, line, wait, now)
+			c.diagnoses.AddAfter(wid, wait+10*time.Millisecond)
+			return nil
+		}
+	}
+	c.o.Buckets.ClearDamped(wid)
 	newID := ident.New()
 	gen := view.Int(k.Instance, inst, "generation")
 	ins := admission.DecisionRow{Op: "insert", Kind: "diagnosis", ID: newID, Name: inst.Name, Fields: map[string]json.RawMessage{

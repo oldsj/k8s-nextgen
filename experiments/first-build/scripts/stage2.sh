@@ -256,7 +256,7 @@ if [ -z "${NEXTGEN:-}" ]; then
 	(cd "$ROOT" && nice -n 19 go vet ./... && nice -n 19 go build -p 2 -o "$BIN" ./cmd/nextgen) || fail "go vet or go build"
 	# Stage 1's import rule, and the fake node's: it shares only the schema
 	# with the control plane (plans/stage2.md, "Package layout").
-	bad=$(cd "$ROOT" && go list -f '{{.ImportPath}} {{join .Imports " "}}' ./... |
+	bad=$(cd "$ROOT" && go list -f '{{.ImportPath}} {{join .Imports " "}}' ./cmd/... ./internal/... |
 		awk '{p=$1; for (i = 2; i <= NF; i++) {
 			if ($i ~ /internal\/store\/member$/ && p !~ /internal\/store$/ && p !~ /internal\/store\/member$/ && p !~ /cmd\/kvmember$/) print p " imports " $i;
 			if ($i == "modernc.org/sqlite" && p !~ /internal\/store\/internal\/sqlite$/) print p " imports " $i }}')

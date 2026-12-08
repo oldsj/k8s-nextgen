@@ -142,7 +142,8 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			}
 			return nil
 		}
-		if end.Lost {
+		if end.Lost && !end.Dropped {
+			// A first join or a takeover: the node really restarted, so this is not a failure.
 			d.Reason = fmt.Sprintf("%s: execution %d lost: missing from node %s's inventory in session %s; restart at once as generation %d",
 				inst.Name, gen, node, end.Session, gen+1)
 			d.Rows = restart("lost", 0)
@@ -197,6 +198,8 @@ func (c *Controllers) decide(ctx context.Context, v store.View, p authz.Principa
 func describe(e evidence.End) string {
 	x := e.Exec
 	switch {
+	case e.Dropped:
+		return fmt.Sprintf("lost: missing from node %s's reports after it acknowledged the set, in session %s", e.Node, e.Session)
 	case e.Lost:
 		return "lost"
 	case x.PullError != "":

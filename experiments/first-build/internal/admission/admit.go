@@ -136,15 +136,19 @@ type turnFunc func(ctx context.Context, v store.View) (*entry.Entry, Result, err
 // turn waits for the actor's turn in the tenant, runs f on a fresh view, and proposes what f
 // returns. Once the turn starts it runs to its reply whatever the client does.
 func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, f turnFunc) (Result, error) {
-	return a.run(ctx, a.key(ctx, p, tenant), f)
+	key, err := a.key(ctx, p, tenant)
+	if err != nil {
+		return Result{}, err
+	}
+	return a.run(ctx, key, f)
 }
 
 // ancestors are a tenant's ancestors from the root down, the root included and the tenant
 // left out, for the fair queue. A tenant it cannot read goes directly under the queue's top.
-func (a *Admitter) ancestors(ctx context.Context, tenant ident.ID) []ident.ID {
+func (a *Admitter) ancestors(ctx context.Context, tenant ident.ID) ([]ident.ID, error) {
 	v, err := a.s.Read(ctx, a.o.Budget)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer v.Close()
 	var up []ident.ID
@@ -154,13 +158,25 @@ func (a *Admitter) ancestors(ctx context.Context, tenant ident.ID) []ident.ID {
 			up = append(up, t.ID)
 		}
 	}
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, reject(CodeNoTenant, tenant.String(), "no such tenant")
+	}
+	if err != nil {
+		// A failed read must not flatten the tree: the request would queue as a top-level
+		// tenant beside every real one. It is refused, and the client retries.
+		return nil, fmt.Errorf("the tenant's ancestry could not be read: %w", err)
+	}
 	slices.Reverse(up)
-	return up
+	return up, nil
 }
 
 // run waits for key's turn, runs f on a fresh view, and proposes what f returns.
 func (a *Admitter) run(ctx context.Context, key fairq.Key, f turnFunc) (Result, error) {
-	t, err := a.q.WaitIn(ctx, a.ancestors(ctx, key.Tenant), key)
+	up, err := a.ancestors(ctx, key.Tenant)
+	if err != nil {
+		return Result{}, err
+	}
+	t, err := a.q.WaitIn(ctx, up, key)
 	if err != nil {
 		return Result{}, err
 	}
@@ -205,17 +221,26 @@ func (a *Admitter) run(ctx context.Context, key fairq.Key, f turnFunc) (Result, 
 	return res, nil
 }
 
-// key is a changeset's turn in the fair queue: the tenant's identity and the actor.
-func (a *Admitter) key(ctx context.Context, p authz.Principal, tenant string) fairq.Key {
-	var key fairq.Key
-	key.Actor = p.Actor()
-	if v, err := a.s.Read(ctx, a.o.Budget); err == nil {
-		if t, err := v.Tenant(tenant); err == nil {
-			key.Tenant = t.ID
-		}
-		v.Close()
+// key is a changeset's turn in the fair queue: the tenant's identity and the actor. A tenant
+// that does not resolve is refused P0204 here, before it takes a turn: queued under no tenant,
+// it would rank beside every real tenant at the top of the tree. A failed read is an error, for
+// the same reason.
+func (a *Admitter) key(ctx context.Context, p authz.Principal, tenant string) (fairq.Key, error) {
+	key := fairq.Key{Actor: p.Actor()}
+	v, err := a.s.Read(ctx, a.o.Budget)
+	if err != nil {
+		return key, err
 	}
-	return key
+	defer v.Close()
+	t, err := v.Tenant(tenant)
+	if errors.Is(err, store.ErrNotFound) {
+		return key, reject(CodeNoTenant, tenant, "no such tenant")
+	}
+	if err != nil {
+		return key, err
+	}
+	key.Tenant = t.ID
+	return key, nil
 }
 
 // replay returns the stored reply if (actor, id) has one for the same content, and P0701 if

@@ -75,7 +75,7 @@ What deleting a declared object starts: no new decisions, no new reference resol
 _Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:
-The one actor allowed to change a given object. A kind migration rewrites an object's shape without changing its writer.
+The one actor allowed to change a given object. A kind migration rewrites an object's shape without changing its writer. Whether an agent acting for a person writes as the person or as itself is not yet decided; the first build assumes the person, with the agent recorded as the actor.
 _Avoid_: Owner, manager, field manager
 
 **Migration**:
@@ -109,7 +109,7 @@ A point in a tree of tenants that owns objects, quota and policy. Names are uniq
 _Avoid_: Namespace, project, account, organization
 
 **Control-plane quota**:
-A tenant's share of the control plane itself: write rate, changeset size, query cost, evaluation, subscriptions and history storage.
+A tenant's share of the control plane itself: write rate, changeset size, query cost, evaluation, subscriptions and history storage. Writes pass a fair write queue that follows the tenant tree, one changeset a turn.
 _Avoid_: Rate limit, API priority, throttling
 
 **Query worker**:
@@ -330,7 +330,7 @@ The log entry that makes a large migration's new kind revision current, after it
 _Avoid_: Cutover, flip
 
 **Request ID**:
-An identifier an actor attaches to an apply, so that a retry gets the stored reply instead of applying twice. Request IDs are ordered per actor, and a retry whose stored reply has expired is answered as expired.
+An identifier an actor attaches to an apply, so that a retry gets the stored reply instead of applying twice. The operation is part of the request's content, so one ID cannot answer both an apply and an approve. Request IDs are ordered per actor, and a retry whose stored reply has expired is answered as expired.
 _Avoid_: Idempotency token, transaction ID, nonce
 
 **Revision**:
@@ -338,7 +338,7 @@ One immutable version of one object.
 _Avoid_: Version, generation
 
 **Recovery generation**:
-A number each store restore would start, carried in every revision, cursor, placement, session and credential, so nothing issued before the restore sorts after it. Whether revisions carry one is not yet decided.
+A number each store restore would start, carried in every revision, cursor, placement, session and credential, so nothing issued before the restore sorts after it. Whether revisions carry one is not yet decided; the first build assumes they do, from the first entry.
 _Avoid_: Generation, epoch, restore count
 
 **Source**:
@@ -350,7 +350,7 @@ An actor's recorded consent to a changeset, required by policy before it can be 
 _Avoid_: Review, sign-off
 
 **Canonical diff**:
-The exact form of a plan's differences that an approval binds to, naming every resolved reference by identity. An approval stands at apply only if the canonical diff and every check that can reject come out the same.
+The exact form of a plan's differences that an approval binds to, naming every resolved reference by identity. It is derived from the rows the log entry carries, not from the plan's display. An approval stands at apply only if the canonical diff and every check that can reject come out the same.
 _Avoid_: Hash, fingerprint, plan digest
 
 **Bundle**:

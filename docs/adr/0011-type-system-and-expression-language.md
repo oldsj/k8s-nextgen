@@ -16,3 +16,7 @@ Kinds are objects, so the types that describe them live in the store and are eva
 
 - The set of constructs is closed, so a shape it cannot describe cannot be a kind.
 - CEL becomes part of the public surface: kind authors and policy authors both write it.
+
+## Open
+
+- **What a text field does with bytes that are not valid UTF-8.** In the first build, invalid UTF-8, a lone surrogate escape and an overlong encoding each commit with every bad sequence replaced by U+FFFD, and the same request sent again replays. So the value stored is not the value sent, and nothing says so ([REPORT.md](../../experiments/first-build/verify/REPORT.md), the `limits` attack). NUL bytes commit and read back exactly. Whether such input is refused, kept as bytes, or replaced with a warning is not decided.

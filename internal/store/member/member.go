@@ -1,0 +1,600 @@
+// Package member is one store member: a Raft log on disk, the Raft loop,
+// and the apply loop that is the only writer to the member's SQLite
+// database. Entries carry an opaque payload, which the Applier interprets.
+//
+// Under the member's directory: raft/ and snap/ hold the log (package
+// raftlog), state.db the database, LOCK keeps a second process out.
+package member
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"go.etcd.io/raft/v3"
+	"go.etcd.io/raft/v3/raftpb"
+
+	"github.com/oldsj/k8s-nextgen/internal/store/internal/sqlite"
+	"github.com/oldsj/k8s-nextgen/internal/store/raftlog"
+)
+
+// Reply is what a proposer hears once its entry is applied.
+type Reply struct {
+	Index  uint64
+	Result []byte
+	Failed string // the applier's reason when the entry failed; "" when applied
+}
+
+// Entry is one applied log entry, as a subscriber sees it.
+type Entry struct {
+	Index    uint64
+	Payload  []byte
+	Internal bool   // Raft's own entry (empty or voter change), with no payload
+	Failed   string // the applier's reason when the entry failed
+}
+
+// Applier gives entries their meaning. Apply must be deterministic. An
+// error or a panic fails the entry: its writes roll back and it is
+// recorded as failed, the same way on every member.
+type Applier interface {
+	Apply(tx Tx, index uint64, payload []byte) (result []byte, err error)
+}
+
+// CheckpointPolicy says where write-ahead log checkpoints run.
+type CheckpointPolicy interface {
+	// Background is the period of the checkpointer goroutine's PASSIVE
+	// checkpoint; 0 turns it off.
+	Background() time.Duration
+	// AfterCommit reports whether to run a PASSIVE checkpoint on the
+	// apply loop now, between transactions.
+	AfterCommit(walFrames int64) bool
+}
+
+// Checkpoints is the CheckpointPolicy this package provides: a background
+// checkpoint every Every, and one on the apply loop above Frames frames.
+type Checkpoints struct {
+	Every  time.Duration
+	Frames int64
+}
+
+func (c Checkpoints) Background() time.Duration     { return c.Every }
+func (c Checkpoints) AfterCommit(frames int64) bool { return c.Frames > 0 && frames > c.Frames }
+
+// DefaultCheckpoints runs a background checkpoint every second and one on
+// the apply loop above 4,096 frames (16 MiB of 4 KiB pages).
+func DefaultCheckpoints() Checkpoints { return Checkpoints{Every: time.Second, Frames: 4096} }
+
+// Options are a member's settings. Zero values take the defaults.
+type Options struct {
+	Checkpoints   CheckpointPolicy // DefaultCheckpoints()
+	SnapshotEvery uint64           // 10,000 entries
+}
+
+// Status is a member's state for display.
+type Status struct {
+	ID, Leader, Term                       uint64
+	Voters                                 []uint64
+	Applied, Commit, FirstIndex, LastIndex uint64
+	Snapshot                               uint64 // the newest log snapshot's index, 0 if none
+	RebuiltFrom                            uint64 // the snapshot the database was rebuilt from at open, 0 if none
+	WALFrames, WALPeak                     int64
+	CheckpointsBackground                  int64
+	CheckpointsApplyLoop                   int64
+	Pragmas                                string
+	LogSync                                string
+}
+
+var (
+	ErrCompacted     = errors.New("member: index is below the log's first entry")
+	ErrClosed        = errors.New("member: closed")
+	ErrDropped       = errors.New("member: proposal dropped; it will not apply")
+	ErrLeaderChanged = errors.New("member: leadership changed; the entry may or may not apply")
+)
+
+// CrashPoints are the crash points this package declares.
+var CrashPoints = []string{
+	"log-synced", "apply-before", "apply-mid", "apply-after",
+	"checkpoint-mid", "snapshot-copied", "snapshot-published",
+}
+
+const (
+	memberID        = 1
+	envelopeVersion = 1
+	envelopeSize    = 1 + 16 // version, proposal ID
+)
+
+// Member is one store member.
+type Member struct {
+	dir     string
+	lock    *os.File
+	log     *raftlog.Log
+	node    raft.Node
+	db, bg  *sql.DB // the apply loop's connection, and the background one
+	applier Applier
+	opts    Options
+
+	applyq    chan *group
+	stop      chan struct{} // closed to stop the Raft loop
+	raftDone  chan struct{}
+	applyDone chan struct{}
+	bgStop    chan struct{} // closed to stop the checkpointer and snapshotter
+	bgDone    sync.WaitGroup
+	snapWake  chan struct{}
+	snapMu    sync.Mutex // one log snapshot at a time
+
+	idPrefix [8]byte
+	idNext   atomic.Uint64
+
+	applied     atomic.Uint64
+	lastSnap    atomic.Uint64
+	walFrames   atomic.Int64
+	walPeak     atomic.Int64
+	ckptBg      atomic.Int64
+	ckptApply   atomic.Int64
+	rebuiltFrom uint64
+	pragmas     string
+
+	mu      sync.Mutex
+	closed  bool
+	leader  bool
+	waiters map[[16]byte]chan answer
+	subs    []*subscriber
+}
+
+type answer struct {
+	reply Reply
+	err   error
+}
+
+// group is the committed entries of one Ready, handed to the apply loop.
+type group struct {
+	ents []*raftpb.Entry
+	done chan struct{} // closed once they are applied
+}
+
+// Open opens the member in dir, or bootstraps it if dir holds no log,
+// rebuilds the database if it must, and returns once the member leads.
+func Open(dir string, a Applier, o Options) (*Member, error) {
+	if o.Checkpoints == nil {
+		o.Checkpoints = DefaultCheckpoints()
+	}
+	if o.SnapshotEvery == 0 {
+		o.SnapshotEvery = 10_000
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	m := &Member{
+		dir: dir, applier: a, opts: o,
+		applyq:    make(chan *group, 64),
+		stop:      make(chan struct{}),
+		raftDone:  make(chan struct{}),
+		applyDone: make(chan struct{}),
+		bgStop:    make(chan struct{}),
+		snapWake:  make(chan struct{}, 1),
+		waiters:   map[[16]byte]chan answer{},
+	}
+	if _, err := rand.Read(m.idPrefix[:]); err != nil {
+		return nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			m.closeFiles()
+		}
+	}()
+	if err := m.lockDir(); err != nil {
+		return nil, err
+	}
+	var err error
+	if m.log, err = raftlog.Open(dir); err != nil {
+		return nil, err
+	}
+	if err := m.openDatabase(); err != nil {
+		return nil, err
+	}
+	if s, ok := m.log.LastSnapshot(); ok {
+		m.lastSnap.Store(s.GetIndex())
+	}
+
+	cfg := &raft.Config{
+		ID:                        memberID,
+		ElectionTick:              10,
+		HeartbeatTick:             1,
+		Storage:                   m.log.Storage(),
+		MaxSizePerMsg:             1 << 20,
+		MaxInflightMsgs:           256,
+		MaxCommittedSizePerReady:  8 << 20,
+		MaxUncommittedEntriesSize: 64 << 20,
+		CheckQuorum:               true,
+		PreVote:                   true,
+		// Applied stays unset, so raft hands back every committed entry
+		// after the snapshot, voter changes included. The apply loop skips
+		// what the database already holds but still applies the voters.
+	}
+	if m.log.Fresh() {
+		m.node = raft.StartNode(cfg, []raft.Peer{{ID: memberID}})
+	} else {
+		m.node = raft.RestartNode(cfg)
+	}
+	go m.raftLoop()
+	go m.applyLoop()
+	m.bgDone.Add(2)
+	go m.checkpointer()
+	go m.snapshotter()
+
+	// A one-member election need not wait out the election timeout.
+	for deadline := time.Now().Add(10 * time.Second); !m.isLeader(); {
+		if time.Now().After(deadline) {
+			ok = true // Close closes the files
+			m.Close()
+			return nil, errors.New("member: did not become leader within 10 s")
+		}
+		m.node.Campaign(context.Background())
+		time.Sleep(100 * time.Millisecond)
+	}
+	ok = true
+	return m, nil
+}
+
+// openDatabase refuses a database that does not fit the log, rebuilds one
+// that is missing, damaged or behind the newest log snapshot, and opens
+// both connections.
+func (m *Member) openDatabase() error {
+	st := m.log.Storage()
+	hs, _, _ := st.InitialState()
+	first, _ := st.FirstIndex()
+	last, _ := st.LastIndex()
+	snapIndex := first - 1
+	if hs.GetCommit() > last {
+		return fmt.Errorf("member: refusing to start: the hard state's commit %d is past the last log entry %d", hs.GetCommit(), last)
+	}
+	if hs.GetCommit() < snapIndex {
+		return fmt.Errorf("member: refusing to start: the hard state's commit %d is below the log snapshot at %d", hs.GetCommit(), snapIndex)
+	}
+
+	path := filepath.Join(m.dir, "state.db")
+	var applied, term uint64
+	problem := ""
+	if _, err := os.Stat(path); err != nil {
+		problem = "missing"
+	} else if db, err := sqlite.Open(path, false); err != nil {
+		problem = err.Error()
+	} else {
+		applied, term, err = readApplied(db)
+		db.Close()
+		if err != nil {
+			problem = err.Error()
+		}
+	}
+	if problem == "" && m.log.Fresh() && applied > 0 {
+		return fmt.Errorf("member: refusing to start: the log is empty but %s has applied index %d", path, applied)
+	}
+	if problem != "" || applied < snapIndex {
+		if problem == "" {
+			problem = fmt.Sprintf("applied index %d is behind the log snapshot at %d", applied, snapIndex)
+		}
+		if err := m.rebuild(path, snapIndex, problem); err != nil {
+			return err
+		}
+	}
+
+	var err error
+	if m.db, err = sqlite.Open(path, false); err != nil {
+		return err
+	}
+	if err := createStoreTables(m.db); err != nil {
+		return err
+	}
+	if applied, term, err = readApplied(m.db); err != nil {
+		return err
+	}
+	if applied > last {
+		return fmt.Errorf("member: refusing to start: the database's applied index %d is past the last log entry %d", applied, last)
+	}
+	if applied > 0 {
+		if t, err := st.Term(applied); err != nil || t != term {
+			return fmt.Errorf("member: refusing to start: the database applied index %d at term %d, but the log holds term %d there (%v)", applied, term, t, err)
+		}
+	}
+	m.applied.Store(applied)
+	if m.bg, err = sqlite.Open(path, true); err != nil {
+		return err
+	}
+	m.pragmas, err = readPragmas(m.db, m.bg)
+	return err
+}
+
+// rebuild replaces the database with the newest log snapshot's copy, or
+// with nothing when there is no snapshot, in which case the log still
+// begins at index 1. The old database goes first, so a crash part way
+// leaves it missing, never mixed with another's write-ahead log.
+func (m *Member) rebuild(path string, snapIndex uint64, why string) error {
+	if snapIndex > 0 || !m.log.Fresh() {
+		fmt.Fprintf(os.Stderr, "member: rebuilding %s: %s\n", path, why)
+	}
+	src := ""
+	if snapIndex > 0 {
+		var err error
+		if src, err = m.log.SnapshotData(); err != nil {
+			return err
+		}
+	}
+	for _, p := range []string{path, path + "-wal", path + "-shm", path + "-journal"} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if err := syncDir(m.dir); err != nil {
+		return err
+	}
+	if src == "" {
+		return nil
+	}
+	tmp := path + ".tmp"
+	if err := copyFileSynced(src, tmp); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	m.rebuiltFrom = snapIndex
+	return syncDir(m.dir)
+}
+
+// createStoreTables creates the store's own two tables. Every other table
+// is created by entries, through the applier.
+func createStoreTables(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS store_meta (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			format INTEGER NOT NULL,
+			applied_index INTEGER NOT NULL,
+			applied_term INTEGER NOT NULL,
+			conf_state BLOB)`,
+		`CREATE TABLE IF NOT EXISTS store_failed_entries (idx INTEGER PRIMARY KEY, reason TEXT NOT NULL)`,
+		`INSERT OR IGNORE INTO store_meta VALUES (1, 1, 0, 0, NULL)`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// readApplied reads the applied index and its term; a database without
+// store_meta has applied nothing.
+func readApplied(db *sql.DB) (index, term uint64, err error) {
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_meta'`).Scan(&n); err != nil || n == 0 {
+		return 0, 0, err
+	}
+	var format int
+	err = db.QueryRow(`SELECT format, applied_index, applied_term FROM store_meta WHERE id = 1`).Scan(&format, &index, &term)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
+	}
+	if err == nil && format > 1 {
+		err = fmt.Errorf("member: store_meta format %d is newer than this release's 1", format)
+	}
+	return index, term, err
+}
+
+// readPragmas reads the settings back from both connections.
+func readPragmas(db, bg *sql.DB) (string, error) {
+	names := []string{"journal_mode", "synchronous", "wal_autocheckpoint", "journal_size_limit", "busy_timeout", "cache_size"}
+	if runtime.GOOS == "darwin" {
+		names = append(names, "fullfsync", "checkpoint_fullfsync")
+	}
+	var out []string
+	for _, n := range names {
+		var a, b string
+		if err := db.QueryRow("PRAGMA " + n).Scan(&a); err != nil {
+			return "", err
+		}
+		if err := bg.QueryRow("PRAGMA " + n).Scan(&b); err != nil {
+			return "", err
+		}
+		if a == b {
+			out = append(out, n+"="+a)
+		} else {
+			out = append(out, n+"="+a+"/"+b)
+		}
+	}
+	return strings.Join(out, " "), nil
+}
+
+// Propose proposes payload and returns once its entry is applied or has
+// failed. An error leaves it unknown whether the entry will apply, except
+// ErrDropped and ErrClosed before the proposal was made.
+func (m *Member) Propose(ctx context.Context, payload []byte) (Reply, error) {
+	var id [16]byte
+	copy(id[:8], m.idPrefix[:])
+	binary.LittleEndian.PutUint64(id[8:], m.idNext.Add(1))
+	ch := make(chan answer, 1)
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return Reply{}, ErrClosed
+	}
+	m.waiters[id] = ch
+	m.mu.Unlock()
+
+	data := make([]byte, 0, envelopeSize+len(payload))
+	data = append(data, envelopeVersion)
+	data = append(data, id[:]...)
+	data = append(data, payload...)
+	if err := m.node.Propose(ctx, data); err != nil {
+		m.forget(id)
+		if errors.Is(err, raft.ErrProposalDropped) {
+			return Reply{}, ErrDropped
+		}
+		return Reply{}, err
+	}
+	select {
+	case a := <-ch:
+		return a.reply, a.err
+	case <-ctx.Done():
+		m.forget(id)
+		return Reply{}, ctx.Err()
+	}
+}
+
+func (m *Member) forget(id [16]byte) {
+	m.mu.Lock()
+	delete(m.waiters, id)
+	m.mu.Unlock()
+}
+
+// releaseWaiters answers every waiting proposer with err.
+func (m *Member) releaseWaiters(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, ch := range m.waiters {
+		ch <- answer{err: err}
+		delete(m.waiters, id)
+	}
+}
+
+// Applied returns the last index the apply loop committed.
+func (m *Member) Applied() uint64 { return m.applied.Load() }
+
+// Status returns the member's state for display.
+func (m *Member) Status() Status {
+	rs := m.node.Status()
+	st := m.log.Storage()
+	first, _ := st.FirstIndex()
+	last, _ := st.LastIndex()
+	voters := rs.Config.Voters[0].Slice()
+	slices.Sort(voters)
+	logSync := "fsync"
+	if runtime.GOOS == "darwin" {
+		logSync = "F_FULLFSYNC" // Go's File.Sync on macOS
+	}
+	return Status{
+		ID: memberID, Leader: rs.Lead, Term: rs.HardState.GetTerm(), Voters: voters,
+		Applied: m.applied.Load(), Commit: rs.HardState.GetCommit(), FirstIndex: first, LastIndex: last,
+		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom,
+		WALFrames: m.walFrames.Load(), WALPeak: m.walPeak.Load(),
+		CheckpointsBackground: m.ckptBg.Load(), CheckpointsApplyLoop: m.ckptApply.Load(),
+		Pragmas: m.pragmas, LogSync: logSync,
+	}
+}
+
+func (m *Member) isLeader() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.leader
+}
+
+// Close stops proposals, lets the apply loop finish what it was handed,
+// and releases waiting proposers with ErrClosed.
+func (m *Member) Close() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.closed = true
+	m.mu.Unlock()
+	close(m.stop)
+	<-m.raftDone // closes the apply queue
+	<-m.applyDone
+	close(m.bgStop)
+	m.bgDone.Wait()
+	m.node.Stop()
+	m.releaseWaiters(ErrClosed)
+	m.mu.Lock()
+	for _, s := range m.subs {
+		close(s.ch)
+	}
+	m.subs = nil
+	m.mu.Unlock()
+	return m.closeFiles()
+}
+
+func (m *Member) closeFiles() error {
+	var errs []error
+	for _, db := range []*sql.DB{m.db, m.bg} {
+		if db != nil {
+			errs = append(errs, db.Close())
+		}
+	}
+	if m.log != nil {
+		errs = append(errs, m.log.Close())
+	}
+	if m.lock != nil {
+		errs = append(errs, m.lock.Close())
+	}
+	return errors.Join(errs...)
+}
+
+// lockDir keeps a second process out of the member's directory.
+func (m *Member) lockDir() error {
+	f, err := os.OpenFile(filepath.Join(m.dir, "LOCK"), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return fmt.Errorf("member: %s is in use by another process: %w", m.dir, err)
+	}
+	m.lock = f
+	return nil
+}
+
+// fatal ends the process. The member stops here only for its own faults
+// (the disk, the file, an entry it cannot read), never for an entry's
+// data; the restart replays from the log.
+func fatal(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "member: "+format+"\n", args...)
+	os.Exit(1)
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+func copyFileSynced(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, in); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}

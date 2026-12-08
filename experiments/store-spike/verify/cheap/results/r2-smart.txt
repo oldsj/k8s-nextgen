@@ -1,0 +1,55 @@
+run=r2-smart size=homelab LOC=disk RAFT_SYNC=full SQLITE_FULLFSYNC=1 args=--sendfirst --applyfirst --deadline 5m --steps 2000:180 --ckpt smart
+start 2026-12-08 08:29:19 load averages: 4.00 3.33 3.01
+end   2026-12-08 08:32:30 load averages: 2.69 3.06 2.96
+max WAL sampled: 27 MB; files at end: 380M
+2026/12/08 08:29:19.610955 storespike member id=1 GOMAXPROCS=4 driver=modernc.org/sqlite sync=NORMAL scenario=steps
+2026/12/08 08:29:19.612593 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 08:29:19.631306 warmed cache in 18.540791ms
+08:29:19 files_kb=17848 wal=0 4.00 3.33 3.01
+08:29:39 files_kb=104976 wal=23236856 3.71 3.30 3.00
+08:30:09 files_kb=247516 wal=28745272 3.40 3.25 2.99
+08:30:39 files_kb=364460 wal=28745272 3.60 3.30 3.02
+08:31:10 files_kb=350112 wal=28745272 3.03 3.19 2.99
+08:31:40 files_kb=483444 wal=28745272 3.13 3.20 3.00
+08:32:10 files_kb=469920 wal=28745272 2.70 3.09 2.96
+phase r2000  offered 359999 applied 359999 (2000.1/s over 180 s) p50 10.4 p99 91.7 p99.9 169.4 max 219.4 ms
+raft log sync per Ready: {'max_ms': 52.962, 'n': 38026, 'p50_ms': 4.013025951482295, 'p90_ms': 7.713964508778113, 'p999_ms': 26.332269157826914, 'p99_ms': 9.978835635640635}
+bg checkpoints full/partial 0 3716 max ms 74
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-cheap/w/res/r2-smart-trace.csv: 349999 decisions after skipping 5s
+applied latency  p50    10.2  p99    58.5  p99.9   151.3  max   219.4 ms
+raft-commit lat. p50     7.7  p99    30.2  p99.9    50.2  max    76.7 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 59 ms)  share
+gen         0.83     2.1    33.5   0.88 |      1.4 ms    1.5%
+enc         0.01     0.0     8.6   0.01 |      0.0 ms    0.0%
+toraft      2.15    11.0    52.4   2.73 |      8.6 ms    9.1%
+fsync       4.05    14.4    53.1   4.92 |     11.3 ms   12.0%
+repl        0.03     0.1    13.2   0.03 |      0.2 ms    0.2%
+topush      0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+applyq      0.02    29.1   120.1   1.96 |     33.7 ms   35.7%
+exec        0.84     6.7    23.7   1.31 |      8.8 ms    9.3%
+commit      1.06    14.4   100.4   2.42 |     26.6 ms   28.2%
+ckpt        0.00    26.1   128.4   0.43 |      3.8 ms    4.0%
+post        0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=36948 p50 8 p90 16 p99 22 max 106
+entries per SQLite apply tx      : n=34230 p50 8 p90 16 p99 56 max 256
+per apply tx: exec p50 0.7 p99 4.1 max 23.7; COMMIT p50 0.91 p99 9.4 max 100.4; JSON decode p99 1.35 max 13.08 ms
+explicit checkpoints: 479 (1.4% of tx), p50 28.0 p99 40.7 max 128.4 ms
+raft fsync per Ready: p50 4.05 p99 10.1 max 53.1 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 349 episodes, 8422 slow decisions (2.41%) over 175 s
+  episode length ms: p50 58  p90 70  max 538;  decisions per episode p50 15 max 976
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+        538    976     219   applyq=115  (fsync 5, repl 0, applyq 115, exec 22, commit 74, ckpt 0)  at 15.4
+        410    183      76   toraft=28  (fsync 12, repl 13, applyq 0, exec 2, commit 14, ckpt 0)  at 163.2
+        371    302      98   fsync=52  (fsync 52, repl 0, applyq 0, exec 4, commit 18, ckpt 0)  at 162.3
+        231    350     201   applyq=120  (fsync 12, repl 0, applyq 120, exec 16, commit 27, ckpt 0)  at 162.0
+        219    239     136   applyq=69  (fsync 12, repl 0, applyq 69, exec 10, commit 20, ckpt 0)  at 164.3
+        206     38      61   toraft=29  (fsync 12, repl 0, applyq 0, exec 6, commit 13, ckpt 0)  at 164.0
+        183    267     157   applyq=89  (fsync 10, repl 0, applyq 89, exec 10, commit 20, ckpt 0)  at 162.8
+        175    250     150   applyq=74  (fsync 12, repl 0, applyq 74, exec 10, commit 25, ckpt 0)  at 163.7
+        152    205     125   applyq=86  (fsync 4, repl 0, applyq 86, exec 19, commit 11, ckpt 0)  at 7.4
+        138    148      80   toraft=43  (fsync 19, repl 0, applyq 0, exec 8, commit 8, ckpt 0)  at 161.4
+  share of slow decisions in the largest 1/5/20 episodes: 12% / 25% / 42%

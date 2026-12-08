@@ -1,0 +1,1 @@
+dir=/Volumes/cheapram mode=fullfsync n=10000 rate=39024/s p50=0.022ms p90=0.032ms p99=0.063ms p99.9=0.098ms max=0.282ms

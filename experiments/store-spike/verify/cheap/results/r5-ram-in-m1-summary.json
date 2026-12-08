@@ -1,0 +1,67 @@
+{
+ "applied_index": 360002,
+ "big_msgs": 0,
+ "ckpt_full": 167,
+ "ckpt_max_gap_ms": 2000,
+ "ckpt_max_ms": 10,
+ "ckpt_mode": "bg",
+ "ckpt_partial": 19,
+ "ckpt_restarts": 0,
+ "digests": [
+  "k_instance_r1:3000:478d8d39bbb6104d",
+  "k_instance_r2:0:e3b0c44298fc1c14",
+  "k_scale_r1:300:a80b36b326918cff"
+ ],
+ "driver": "modernc.org/sqlite",
+ "dropped_msgs": 0,
+ "entry_bytes": {
+  "decide": {
+   "bytes": 407656657,
+   "bytes_per_entry": 1132,
+   "bytes_per_row": 1132,
+   "entries": 359999
+  },
+  "end": {
+   "bytes": 57,
+   "bytes_per_entry": 57,
+   "entries": 1
+  }
+ },
+ "gc_cycles": 58,
+ "gc_pause_max_s_upper": 0.00524288,
+ "gc_pauses": 116,
+ "gc_pauses_over_10ms": 0,
+ "gc_pauses_over_1ms": 1,
+ "leader_changes": 0,
+ "member": 1,
+ "migrations": null,
+ "phases": [
+  {
+   "applied": 359999,
+   "apply_span_s": 179.994483083,
+   "dup": 0,
+   "max_ms": 44.589,
+   "offered": 359999,
+   "p50_ms": 1.3504002862412516,
+   "p999_ms": 22.474338177791612,
+   "p99_ms": 12.655576414189563,
+   "phase": "r2000",
+   "t0_span_s": 179.9975
+  }
+ ],
+ "propose_errors": 0,
+ "raftlog_fsync": {
+  "max_ms": 20.557,
+  "n": 354157,
+  "p50_ms": 0.06525837297941639,
+  "p90_ms": 0.08958576156361428,
+  "p999_ms": 1.1077985789689333,
+  "p99_ms": 0.4635037436164635
+ },
+ "rchar_bytes": 0,
+ "run": "r5-ram-in",
+ "sync": "NORMAL",
+ "term": 2,
+ "was_leader": true,
+ "why": "end"
+}

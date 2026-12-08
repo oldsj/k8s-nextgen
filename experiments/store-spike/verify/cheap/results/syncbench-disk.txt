@@ -1,0 +1,4 @@
+# syncbench: 10,000 appends of 4 KB, each followed by the named sync call, on the laptop's internal NVMe (APFS), 2026-12-08 07:52, load average 1.9 to 2.1
+mode=fsync     n=10000 rate=9550/s p50=0.039ms p90=0.056ms p99=1.693ms p99.9=3.870ms max=6.868ms
+mode=barrier   n=10000 rate=3713/s p50=0.198ms p90=0.496ms p99=1.410ms p99.9=3.885ms max=11.691ms
+mode=fullfsync n=10000 rate=242/s  p50=4.065ms p90=4.553ms p99=5.328ms p99.9=10.938ms max=33.867ms

@@ -1,0 +1,2 @@
+run=r4-1m-in size=5k LOC=disk RAFT_SYNC=full SQLITE_FULLFSYNC=1 args=--sendfirst --applyfirst --deadline 5m --steps 300:180 --ckpt bg
+start 2026-12-08 08:59:13 load averages: 3.69 3.42 3.14

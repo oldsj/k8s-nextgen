@@ -1,0 +1,54 @@
+run=r2-in-plainfsync size=homelab LOC=disk RAFT_SYNC=full SQLITE_FULLFSYNC=0 args=--sendfirst --applyfirst --deadline 5m --steps 2000:180 --ckpt bg
+start 2026-12-08 08:32:35 load averages: 2.64 3.04 2.95
+end   2026-12-08 08:35:46 load averages: 3.51 3.14 2.99
+max WAL sampled: 18 MB; files at end: 371M
+2026/12/08 08:32:35.765981 storespike member id=1 GOMAXPROCS=4 driver=modernc.org/sqlite sync=NORMAL scenario=steps
+2026/12/08 08:32:35.769386 writer pragmas: synchronous=1 fullfsync=0 checkpoint_fullfsync=0
+2026/12/08 08:32:35.789373 warmed cache in 19.660791ms
+08:32:35 files_kb=17848 wal=0 2.64 3.04 2.95
+08:32:55 files_kb=100864 wal=18445272 2.62 3.01 2.94
+08:33:26 files_kb=237260 wal=18783112 2.42 2.93 2.91
+08:33:56 files_kb=355232 wal=18943792 2.44 2.88 2.90
+08:34:26 files_kb=340896 wal=18943792 2.74 2.92 2.91
+08:34:56 files_kb=474220 wal=18943792 3.47 3.07 2.96
+08:35:26 files_kb=460692 wal=18943792 3.34 3.08 2.97
+phase r2000  offered 359999 applied 359999 (2000.0/s over 180 s) p50 9.8 p99 72.3 p99.9 128.4 max 194.6 ms
+raft log sync per Ready: {'max_ms': 34.567, 'n': 42045, 'p50_ms': 4.013025951482295, 'p90_ms': 4.8918562421510705, 'p999_ms': 15.124585324229749, 'p99_ms': 8.02560867493275}
+bg checkpoints full/partial 161 25 max ms 98
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-cheap/w/res/r2-in-plainfsync-trace.csv: 349999 decisions after skipping 5s
+applied latency  p50     9.8  p99    67.6  p99.9    98.4  max   147.4 ms
+raft-commit lat. p50     7.5  p99    20.5  p99.9    33.6  max    50.4 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 68 ms)  share
+gen         0.94     2.2    39.8   0.98 |      0.9 ms    1.2%
+enc         0.01     0.0    14.3   0.01 |      0.0 ms    0.0%
+toraft      2.54     7.7    34.3   2.41 |      4.3 ms    5.4%
+fsync       4.04    12.5    34.6   4.37 |      7.2 ms    9.0%
+repl        0.03     0.1    14.1   0.03 |      0.0 ms    0.1%
+topush      0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+applyq      0.02    41.3    90.5   2.63 |     42.7 ms   53.6%
+exec        0.79    10.2    36.6   1.49 |      9.4 ms   11.8%
+commit      0.96    28.2    97.1   2.34 |     15.1 ms   18.9%
+ckpt        0.00     0.0     0.8   0.01 |      0.0 ms    0.0%
+post        0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=40846 p50 8 p90 10 p99 17 max 79
+entries per SQLite apply tx      : n=36260 p50 8 p90 10 p99 64 max 208
+per apply tx: exec p50 0.7 p99 4.4 max 36.6; COMMIT p50 0.88 p99 32.3 max 97.1; JSON decode p99 1.49 max 10.25 ms
+raft fsync per Ready: p50 4.04 p99 8.2 max 34.6 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 341 episodes, 13956 slow decisions (3.99%) over 175 s
+  episode length ms: p50 69  p90 86  max 166;  decisions per episode p50 39 max 233
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+        166    233     147   commit=97  (fsync 17, repl 0, applyq 0, exec 6, commit 97, ckpt 0)  at 152.2
+        151    203     140   applyq=71  (fsync 15, repl 0, applyq 71, exec 16, commit 8, ckpt 0)  at 153.4
+        147    195     126   applyq=59  (fsync 13, repl 0, applyq 59, exec 17, commit 20, ckpt 0)  at 151.6
+        121    142     102   commit=55  (fsync 20, repl 0, applyq 0, exec 5, commit 55, ckpt 0)  at 152.8
+        119    139     114   applyq=77  (fsync 6, repl 0, applyq 77, exec 14, commit 11, ckpt 0)  at 19.1
+        104    108     100   applyq=60  (fsync 10, repl 0, applyq 60, exec 13, commit 12, ckpt 0)  at 21.9
+         98     96      94   applyq=59  (fsync 10, repl 0, applyq 59, exec 12, commit 9, ckpt 0)  at 25.4
+         96     93      92   applyq=62  (fsync 8, repl 0, applyq 62, exec 12, commit 5, ckpt 0)  at 38.5
+         95     91      91   applyq=58  (fsync 10, repl 0, applyq 58, exec 9, commit 10, ckpt 0)  at 42.0
+         94     89      90   applyq=53  (fsync 10, repl 0, applyq 53, exec 13, commit 10, ckpt 0)  at 26.5
+  share of slow decisions in the largest 1/5/20 episodes: 2% / 7% / 16%

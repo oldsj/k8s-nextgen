@@ -1,0 +1,54 @@
+run=r3-barrier size=homelab LOC=disk RAFT_SYNC=barrier SQLITE_FULLFSYNC=1 args=--sendfirst --applyfirst --deadline 5m --scenario b2 --dur 180s
+start 2026-12-08 08:21:32 load averages: 2.31 2.71 2.84
+end   2026-12-08 08:24:42 load averages: 2.07 2.53 2.74
+max WAL sampled: 16 MB; files at end: 433M
+2026/12/08 08:21:32.477830 storespike member id=1 GOMAXPROCS=4 driver=modernc.org/sqlite sync=NORMAL scenario=b2
+2026/12/08 08:21:32.479459 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 08:21:32.496282 warmed cache in 16.579583ms
+08:21:32 files_kb=17848 wal=0 2.31 2.71 2.84
+08:21:52 files_kb=123392 wal=16945592 2.13 2.65 2.81
+08:22:22 files_kb=288792 wal=17242232 2.76 2.73 2.84
+08:22:52 files_kb=436960 wal=17242232 2.82 2.74 2.84
+08:23:22 files_kb=475700 wal=17242232 2.48 2.67 2.81
+08:23:52 files_kb=490056 wal=17242232 2.58 2.67 2.80
+08:24:22 files_kb=505628 wal=17320512 2.41 2.62 2.78
+phase b2     offered 444867 applied 444867 (2471.6/s over 180 s) p50 0.3 p99 1.6 p99.9 21.2 max 77.7 ms
+raft log sync per Ready: {'max_ms': 25.228, 'n': 444871, 'p50_ms': 0.1384977661683229, 'p90_ms': 0.1791616286183821, 'p999_ms': 1.6790530219611564, 'p99_ms': 0.7604270202340137}
+bg checkpoints full/partial 162 24 max ms 40
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-cheap/w/res/r3-barrier-trace.csv: 431511 decisions after skipping 5s
+applied latency  p50     0.3  p99     1.6  p99.9    21.1  max    77.7 ms
+raft-commit lat. p50     0.2  p99     0.9  p99.9     2.5  max    32.4 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 2 ms)  share
+gen         0.01     0.0     2.3   0.01 |      0.0 ms    0.2%
+enc         0.00     0.0     9.2   0.00 |      0.0 ms    0.1%
+toraft      0.00     0.0     3.8   0.00 |      0.0 ms    0.1%
+fsync       0.14     0.8    32.3   0.18 |      1.1 ms   11.6%
+repl        0.00     0.0     4.4   0.00 |      0.0 ms    0.1%
+topush      0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+applyq      0.01     0.0    12.0   0.01 |      0.0 ms    0.2%
+exec        0.03     0.1    10.5   0.03 |      0.1 ms    0.6%
+commit      0.07     0.9    75.8   0.17 |      7.8 ms   87.0%
+ckpt        0.00     0.0     1.7   0.00 |      0.0 ms    0.0%
+post        0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=431511 p50 1 p90 1 p99 1 max 1
+entries per SQLite apply tx      : n=431511 p50 1 p90 1 p99 1 max 1
+per apply tx: exec p50 0.0 p99 0.1 max 10.5; COMMIT p50 0.07 p99 0.9 max 75.8; JSON decode p99 0.02 max 10.27 ms
+raft fsync per Ready: p50 0.14 p99 0.8 max 32.3 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 16 episodes, 16 slow decisions (0.00%) over 176 s
+  episode length ms: p50 54  p90 64  max 78;  decisions per episode p50 1 max 1
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+         78      1      78   commit=76  (fsync 2, repl 0, applyq 0, exec 0, commit 76, ckpt 0)  at 53.6
+         66      1      66   commit=66  (fsync 1, repl 0, applyq 0, exec 0, commit 66, ckpt 0)  at 166.1
+         64      1      64   commit=63  (fsync 1, repl 0, applyq 0, exec 0, commit 63, ckpt 0)  at 108.8
+         60      1      60   commit=59  (fsync 1, repl 0, applyq 0, exec 0, commit 59, ckpt 0)  at 167.0
+         57      1      57   commit=55  (fsync 2, repl 0, applyq 0, exec 0, commit 55, ckpt 0)  at 52.8
+         55      1      55   commit=54  (fsync 2, repl 0, applyq 0, exec 0, commit 54, ckpt 0)  at 108.4
+         55      1      55   commit=54  (fsync 1, repl 0, applyq 0, exec 0, commit 54, ckpt 0)  at 51.1
+         55      1      55   commit=55  (fsync 0, repl 0, applyq 0, exec 0, commit 55, ckpt 0)  at 52.5
+         54      1      54   commit=52  (fsync 1, repl 0, applyq 0, exec 0, commit 52, ckpt 0)  at 165.6
+         54      1      54   commit=53  (fsync 0, repl 0, applyq 0, exec 0, commit 53, ckpt 0)  at 166.5
+  share of slow decisions in the largest 1/5/20 episodes: 6% / 31% / 100%

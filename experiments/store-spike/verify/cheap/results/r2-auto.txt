@@ -1,0 +1,54 @@
+run=r2-auto size=homelab LOC=disk RAFT_SYNC=full SQLITE_FULLFSYNC=1 args=--sendfirst --applyfirst --deadline 5m --steps 2000:180 --ckpt auto
+start 2026-12-08 08:26:03 load averages: 2.11 2.43 2.68
+end   2026-12-08 08:29:14 load averages: 4.00 3.31 3.00
+max WAL sampled: 4 MB; files at end: 357M
+2026/12/08 08:26:03.581145 storespike member id=1 GOMAXPROCS=4 driver=modernc.org/sqlite sync=NORMAL scenario=steps
+2026/12/08 08:26:03.582817 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 08:26:03.601248 warmed cache in 18.277375ms
+08:26:03 files_kb=17848 wal=0 2.11 2.43 2.68
+08:26:23 files_kb=87520 wal=4470232 2.33 2.45 2.68
+08:26:53 files_kb=239272 wal=4470232 3.10 2.63 2.74
+08:27:23 files_kb=357248 wal=4470232 3.16 2.68 2.75
+08:27:53 files_kb=326540 wal=4470232 4.51 3.06 2.89
+08:28:24 files_kb=459860 wal=4470232 5.68 3.44 3.03
+08:28:54 files_kb=445356 wal=4614432 4.38 3.34 3.00
+phase r2000  offered 359999 applied 359999 (1999.8/s over 180 s) p50 12.9 p99 64.2 p99.9 153.4 max 200.4 ms
+raft log sync per Ready: {'max_ms': 85.047, 'n': 36990, 'p50_ms': 4.0932864705119405, 'p90_ms': 7.868243798953675, 'p999_ms': 25.309755053659085, 'p99_ms': 9.978835635640635}
+bg checkpoints full/partial 0 0 max ms 0
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-cheap/w/res/r2-auto-trace.csv: 349999 decisions after skipping 5s
+applied latency  p50    12.6  p99    63.4  p99.9   153.5  max   200.4 ms
+raft-commit lat. p50     7.4  p99    25.5  p99.9    49.7  max    96.9 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 63 ms)  share
+gen         0.81     1.7    32.2   0.33 |     -0.3 ms   -0.3%
+enc         0.01     0.0    12.4   0.01 |      0.0 ms    0.0%
+toraft      2.33     9.6    85.2   2.69 |     11.4 ms   10.6%
+fsync       4.08    14.2    85.3   5.11 |     17.3 ms   16.1%
+repl        0.02     0.1     4.2   0.02 |      0.0 ms    0.0%
+topush      0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+applyq      0.02    33.0   126.7   5.20 |     39.2 ms   36.4%
+exec        0.81     6.9    23.1   1.64 |      7.8 ms    7.2%
+commit      1.31    34.4   137.7   4.91 |     32.3 ms   30.0%
+ckpt        0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+post        0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=35931 p50 8 p90 16 p99 20 max 172
+entries per SQLite apply tx      : n=27213 p50 8 p90 18 p99 66 max 246
+per apply tx: exec p50 0.5 p99 4.5 max 23.1; COMMIT p50 0.80 p99 36.0 max 137.7; JSON decode p99 1.57 max 7.07 ms
+raft fsync per Ready: p50 4.07 p99 10.1 max 85.3 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 603 episodes, 11865 slow decisions (3.39%) over 175 s
+  episode length ms: p50 56  p90 65  max 642;  decisions per episode p50 12 max 916
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+        642    916     170   applyq=108  (fsync 19, repl 0, applyq 108, exec 6, commit 24, ckpt 0)  at 146.6
+        580    811     171   applyq=100  (fsync 14, repl 0, applyq 100, exec 12, commit 32, ckpt 0)  at 144.5
+        542    836     200   applyq=117  (fsync 18, repl 0, applyq 117, exec 17, commit 29, ckpt 0)  at 145.1
+        382    562     188   applyq=127  (fsync 13, repl 0, applyq 127, exec 13, commit 25, ckpt 0)  at 145.7
+        175    248     151   applyq=96  (fsync 13, repl 0, applyq 96, exec 7, commit 22, ckpt 0)  at 146.3
+        172    237     138   applyq=87  (fsync 9, repl 0, applyq 87, exec 4, commit 26, ckpt 0)  at 146.1
+        170    232     145   applyq=72  (fsync 32, repl 0, applyq 72, exec 7, commit 23, ckpt 0)  at 146.5
+         80     60      65   commit=42  (fsync 4, repl 0, applyq 0, exec 4, commit 42, ckpt 0)  at 9.5
+         76     52      72   applyq=21  (fsync 6, repl 0, applyq 21, exec 5, commit 12, ckpt 0)  at 52.1
+         75     51      71   applyq=42  (fsync 4, repl 0, applyq 42, exec 7, commit 14, ckpt 0)  at 65.5
+  share of slow decisions in the largest 1/5/20 episodes: 8% / 28% / 38%

@@ -1716,7 +1716,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 
 ## docs.dolthub.com
 
-- [Querying history](https://docs.dolthub.com/sql-reference/version-control/querying-history). Cited in [state-model-prior-art.md](state-model-prior-art.md), [store-options.md](store-options.md), [design.md](../design.md).
+- [querying history](https://docs.dolthub.com/sql-reference/version-control/querying-history). Cited in [state-model-prior-art.md](state-model-prior-art.md), [store-options.md](store-options.md), [design.md](../design.md).
 - [system tables](https://docs.dolthub.com/sql-reference/version-control/dolt-system-tables). Cited in [state-model-prior-art.md](state-model-prior-art.md).
 
 ## docs.gitlab.com

@@ -1,0 +1,49 @@
+run=p1-inc1024k-syncfull-300 size=5k rate=300 secs=120 RAFT_SYNC=full SQLITE_FULLFSYNC=1 pagesize=4096 IDFMT=seq DMIX=update IDX=three HIST=idrev SPLIT=0 MAXBATCH=2000 LINGER_US=0 CK_STEP=1048576 CK_RESTART= CK_CAP= args=--ckpt inc
+start 2026-12-08 10:39:22 load averages: 2.73 2.68 2.88
+end   2026-12-08 10:41:43 load averages: 3.16 2.82 2.90
+max WAL sampled: 16 MB; max RSS sampled: 581 MB; files at end: 897M
+2026/12/08 10:39:22.892566 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 10:39:22.892581 sizing: page_size=4096 idfmt=seq dmix=update idx=three hist=idrev split=false ckpt=inc step=1048576 restart=16777216 cap=67108864 maxbatch=2000 linger=0s
+2026/12/08 10:39:23.650212 warmed cache in 757.332708ms
+10:39:22 files_kb=886164 wal=0 rss_kb=15840 cpu=  0.9 2.73 2.68 2.88
+10:39:43 files_kb=925148 wal=17452352 rss_kb=447376 cpu= 45.6 2.45 2.62 2.86
+10:40:13 files_kb=935388 wal=17452352 rss_kb=488208 cpu= 34.6 2.67 2.65 2.85
+10:40:43 files_kb=962012 wal=17452352 rss_kb=524608 cpu= 11.9 2.90 2.70 2.86
+10:41:13 files_kb=972252 wal=17452352 rss_kb=561232 cpu= 46.9 3.41 2.82 2.90
+phase r300   offered 36000 applied 36000 (300.1/s over 120 s) p50 8.7 p99 37.6 p99.9 61.7 max 78.0 ms
+raft log sync per Ready: {'max_ms': 45.559, 'n': 25556, 'p50_ms': 4.013025951482295, 'p90_ms': 7.868243798953675, 'p999_ms': 12.908687942473357, 'p99_ms': 9.591345286082886}
+why=end decisions=36000 cores=0.35 peak_resident=588 MB footprint=560 MB
+bytes/decision: disk 177538  WAL 47842  raft 1159  bg-ckpt pages 29243  stored 926
+db start 865 MB end 897 MB final ckpt 12.862 ms
+[main] WAL peak 16.6 MB (file 16.6 MB) restarts 101 | bg ckpt n 1527 p50 25.3 p99 43.2 max 77.4 ms, frames 401742 distinct 257018 (p50 172/ckpt) | restart ckpt n 101 p50 23.4 max 31.8 | backstop ckpt n 0 p50 0.0 p99 0.0 max 0.0 ms
+   pages by b-tree: k_instance_r1_node 27%, k_instance_r1 13%, k_instance_r1_workload 13%, k_instance_r1_tenant 13%, sqlite_autoindex_h_instance_r1_p0001_1 13%, h_instance_r1_p0001_tenant_rev 12%, h_instance_r1_p0001 4%, requests_rev 2%
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-sizing/w/res/p1-inc1024k-syncfull-300-trace.csv: 34500 decisions after skipping 5s
+applied latency  p50     8.5  p99    30.6  p99.9    41.5  max    56.4 ms
+raft-commit lat. p50     7.8  p99    15.5  p99.9    20.2  max    49.3 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 31 ms)  share
+gen         0.73     2.0    15.6   0.77 |      0.8 ms    2.2%
+enc         0.02     0.1     1.6   0.02 |      0.0 ms    0.1%
+toraft      2.74     8.1    44.8   2.77 |      4.0 ms   11.2%
+fsync       4.06     9.8    45.7   4.64 |      5.3 ms   14.9%
+repl        0.02     0.1     3.0   0.02 |      0.0 ms    0.1%
+topush      0.00     0.0     0.5   0.00 |      0.0 ms    0.0%
+applyq      0.01     8.0    28.9   0.23 |     10.9 ms   30.5%
+exec        0.26     1.2    14.2   0.32 |      0.9 ms    2.6%
+commit      0.35     9.9    14.6   0.62 |      7.6 ms   21.2%
+ckpt        0.01     0.0    31.8   0.11 |      6.2 ms   17.4%
+post        0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=24492 p50 1 p90 2 p99 3 max 14
+entries per SQLite apply tx      : n=24226 p50 1 p90 2 p99 3 max 14
+per apply tx: exec p50 0.2 p99 1.0 max 14.2; COMMIT p50 0.31 p99 2.8 max 14.6; JSON decode p99 0.29 max 4.36 ms
+explicit checkpoints: 98 (0.4% of tx), p50 23.0 p99 30.8 max 31.8 ms
+raft fsync per Ready: p50 4.06 p99 9.9 max 45.7 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 2 episodes, 3 slow decisions (0.01%) over 115 s
+  episode length ms: p50 51  p90 51  max 56;  decisions per episode p50 1 max 2
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+         56      2      56   toraft=45  (fsync 4, repl 0, applyq 0, exec 3, commit 4, ckpt 0)  at 7.4
+         51      1      51   ckpt=25  (fsync 10, repl 0, applyq 0, exec 1, commit 3, ckpt 25)  at 112.1
+  share of slow decisions in the largest 1/5/20 episodes: 67% / 100% / 100%

@@ -2,8 +2,8 @@
 """One markdown row per run: tab.py RUN [RUN...] (names of results/RUN-m1-summary.json)."""
 import json, os, re, sys
 H = os.path.dirname(os.path.abspath(__file__))
-print('| Run | Applied/s | p50 ms | p99 ms | max ms | Checkpoints: n, p50 / p99 / max ms | Log peak MB | Disk bytes per decision | Load start / end |')
-print('|---|---|---|---|---|---|---|---|---|')
+print('| Run | Applied/s | p50 ms | p99 ms, whole run | p99 ms after 5 s | max ms | Checkpoints: n, p50 / p99 / max ms | Log peak MB | Disk bytes per decision | Load start / end |')
+print('|---|---|---|---|---|---|---|---|---|---|')
 for run in sys.argv[1:]:
     p = os.path.join(H, 'results', run + '-m1-summary.json')
     if not os.path.exists(p):
@@ -25,5 +25,6 @@ for run in sys.argv[1:]:
     la = re.findall(r'load averages?: ([\d.]+)', txt)
     if peak == 0:
         m = re.search(r'max WAL sampled: (\d+) MB', txt); peak = int(m.group(1)) * 2**20 if m else 0
-    print('| `%s` | %.0f | %.1f | **%.1f** | %.0f | %s | %.0f | %.0f | %s |' % (run, rate, ph['p50_ms'], ph['p99_ms'], ph['max_ms'], ' / '.join(ck) if ck else '',
+    m5 = re.search(r'applied latency\s+p50\s+[\d.]+\s+p99\s+([\d.]+)', txt)
+    print('| `%s` | %.0f | %.1f | %.1f | **%s** | %.0f | %s | %.0f | %.0f | %s |' % (run, rate, ph['p50_ms'], ph['p99_ms'], m5.group(1) if m5 else '?', ph['max_ms'], ' / '.join(ck) if ck else '',
           peak / 2**20, z.get('disk_bytes_per_decision', 0), ' / '.join(la[:2])))

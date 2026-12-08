@@ -1,9 +1,9 @@
 # Stage 1a: the log and the apply loop
 
-> **Where the code is.** Stage 1a's code lives under `experiments/stage1a/` on this branch, because the repository keeps all code under `experiments/` until the owner accepts the first build. Paths in this plan (`cmd/`, `internal/`, `go.mod`, `scripts/stage1a.sh`) are relative to that folder. Moving it to the repository root is `git mv experiments/stage1a/* .` plus the `.gitignore` lines.
+> **Where the code is.** Stage 1a's code lives under `experiments/first-build/`, because the repository keeps all code under `experiments/` until the owner accepts the first build. Paths in this plan (`cmd/`, `internal/`, `go.mod`, `scripts/stage1a.sh`) are relative to that folder. Moving it to the repository root is `git mv experiments/first-build/* .` plus the `.gitignore` lines.
 
 - **Status:** Plan for an implementer. The owner confirms the list at the end, where each decision is the smallest reversible thing.
-- **Scope:** The part of [build-plan.md](build-plan.md) stage 1 that none of the owner's open choices touches: a one-member `etcd-io/raft` log on disk, and an apply loop that is the only writer to SQLite.
+- **Scope:** The part of [build-plan.md](../../../docs/build-plan.md) stage 1 that none of the owner's open choices touches: a one-member `etcd-io/raft` log on disk, and an apply loop that is the only writer to SQLite.
 - **Verified against:** `go.etcd.io/raft/v3` v3.7.0 and `modernc.org/sqlite` v1.64.0 (SQLite 3.54.1), the latest releases, read from source and probed on macOS. Go 1.26.
 
 ## What it is and is not

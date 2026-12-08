@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The stage 1a demonstration, and the stage's only test: the log and the
-# apply loop (docs/stage1a-plan.md). It needs bash 3.2 and Go, works in a
+# apply loop (plans/stage1a.md). It needs bash 3.2 and Go, works in a
 # fresh temporary directory, prints each step's result, and on any failure
 # prints the step and exits 1.
 #

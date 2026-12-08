@@ -1,0 +1,57 @@
+run=p2-pages16m-homelab size=homelab rate=300 secs=120 RAFT_SYNC=full SQLITE_FULLFSYNC=1 pagesize=4096 IDFMT=seq DMIX=update IDX=three HIST=idrev SPLIT=0 MAXBATCH=2000 LINGER_US=0 CK_STEP=16777216 CK_RESTART=67108864 CK_CAP=134217728 args=--ckpt inc
+start 2026-12-08 10:56:07 load averages: 2.84 3.66 3.54
+end   2026-12-08 10:58:18 load averages: 3.30 3.62 3.55
+max WAL sampled: 64 MB; max RSS sampled: 265 MB; files at end:  50M
+2026/12/08 10:56:07.701017 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 10:56:07.701037 sizing: page_size=4096 idfmt=seq dmix=update idx=three hist=idrev split=false ckpt=inc step=16777216 restart=67108864 cap=134217728 maxbatch=2000 linger=0s
+2026/12/08 10:56:07.721447 warmed cache in 20.080625ms
+10:56:07 files_kb=17848 wal=0 rss_kb=15808 cpu=  2.8 2.84 3.66 3.54
+10:56:27 files_kb=94844 wal=67108864 rss_kb=137472 cpu= 23.6 4.45 3.95 3.64
+10:56:57 files_kb=112252 wal=67108864 rss_kb=176752 cpu= 33.7 3.47 3.77 3.59
+10:57:28 files_kb=130684 wal=67108864 rss_kb=218944 cpu= 35.8 3.58 3.75 3.59
+10:57:58 files_kb=149116 wal=67108864 rss_kb=255568 cpu= 35.4 2.96 3.58 3.53
+phase r300   offered 36000 applied 36000 (300.1/s over 120 s) p50 8.2 p99 53.7 p99.9 97.3 max 123.7 ms
+raft log sync per Ready: {'max_ms': 95.11, 'n': 27056, 'p50_ms': 4.013025951482295, 'p90_ms': 4.989693366994092, 'p999_ms': 12.164144957890777, 'p99_ms': 8.186120848431404}
+why=end decisions=36000 cores=0.36 peak_resident=269 MB footprint=257 MB
+bytes/decision: disk 76106  WAL 47083  raft 1159  bg-ckpt pages 4319  stored 925
+db start 17 MB end 49 MB final ckpt 23.851 ms
+[main] WAL peak 64.5 MB (file 64.5 MB) restarts 25 | bg ckpt n 75 p50 42.4 p99 137.8 max 137.8 ms, frames 310063 distinct 37957 (p50 522/ckpt) | restart ckpt n 25 p50 59.3 max 77.2 | backstop ckpt n 0 p50 0.0 p99 0.0 max 0.0 ms
+   pages by b-tree: k_instance_r1 54%, sqlite_autoindex_h_instance_r1_p0001_1 18%, h_instance_r1_p0001 15%, h_instance_r1_p0001_tenant_rev 3%, k_instance_r1_node 3%, k_instance_r1_workload 3%, k_instance_r1_tenant 2%, requests_rev 1%
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-sizing/w/res/p2-pages16m-homelab-trace.csv: 34500 decisions after skipping 5s
+applied latency  p50     8.1  p99    54.3  p99.9    96.5  max   123.7 ms
+raft-commit lat. p50     7.2  p99    14.8  p99.9    35.8  max    99.5 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 54 ms)  share
+gen         0.76     2.0    92.3   0.84 |      4.0 ms    5.2%
+enc         0.03     0.1    38.7   0.03 |      0.1 ms    0.2%
+toraft      2.20     6.6    92.5   2.16 |      3.3 ms    4.2%
+fsync       4.11     8.6    95.2   4.44 |      5.9 ms    7.5%
+repl        0.03     0.1    10.1   0.03 |      0.1 ms    0.1%
+topush      0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+applyq      0.02    21.0    93.1   0.57 |     38.7 ms   49.7%
+exec        0.34     2.2    13.4   0.41 |      2.1 ms    2.7%
+commit      0.51    11.3    21.3   0.76 |     11.3 ms   14.5%
+ckpt        0.01     0.0    77.3   0.14 |     12.3 ms   15.8%
+post        0.00     0.0     0.0   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=25940 p50 1 p90 2 p99 3 max 29
+entries per SQLite apply tx      : n=25543 p50 1 p90 2 p99 3 max 29
+per apply tx: exec p50 0.3 p99 1.0 max 13.4; COMMIT p50 0.48 p99 1.6 max 21.3; JSON decode p99 0.34 max 9.41 ms
+explicit checkpoints: 25 (0.1% of tx), p50 58.5 p99 75.1 max 77.3 ms
+raft fsync per Ready: p50 4.10 p99 8.4 max 95.2 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 27 episodes, 379 slow decisions (1.10%) over 115 s
+  episode length ms: p50 98  p90 113  max 140;  decisions per episode p50 15 max 27
+  ten longest: length ms, decisions, worst decision ms, dominant segment of its worst decision (ms), at s
+        140     27     124   ckpt=77  (fsync 4, repl 0, applyq 18, exec 1, commit 19, ckpt 77)  at 77.3
+        118     21     106   ckpt=71  (fsync 5, repl 0, applyq 10, exec 1, commit 15, ckpt 71)  at 82.0
+        115     20     102   applyq=75  (fsync 5, repl 0, applyq 75, exec 2, commit 16, ckpt 0)  at 53.5
+        113     19     103   applyq=84  (fsync 4, repl 0, applyq 84, exec 4, commit 9, ckpt 0)  at 63.0
+        112     19      99   applyq=77  (fsync 4, repl 0, applyq 77, exec 1, commit 13, ckpt 0)  at 96.2
+        111     19     102   fsync=95  (fsync 95, repl 0, applyq 2, exec 0, commit 0, ckpt 0)  at 22.4
+        110     18      95   ckpt=55  (fsync 4, repl 0, applyq 14, exec 1, commit 18, ckpt 55)  at 24.9
+        108     18      98   applyq=72  (fsync 4, repl 0, applyq 72, exec 2, commit 16, ckpt 0)  at 105.5
+        107     17      97   applyq=74  (fsync 4, repl 0, applyq 74, exec 2, commit 11, ckpt 0)  at 110.2
+        106     17      94   ckpt=62  (fsync 4, repl 0, applyq 8, exec 1, commit 15, ckpt 62)  at 119.5
+  share of slow decisions in the largest 1/5/20 episodes: 7% / 28% / 90%

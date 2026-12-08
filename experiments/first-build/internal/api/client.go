@@ -211,3 +211,14 @@ func (c *Client) Approve(ctx context.Context, r admission.ApproveRequest) (admis
 	err := c.post(ctx, "/v1/approve", r, &res)
 	return res, err
 }
+
+func (c *Client) CheckOutcomes(ctx context.Context) (CheckReply, error) {
+	var r CheckReply
+	err := c.get(ctx, "/v1/check/outcomes", nil, &r)
+	return r, err
+}
+
+func (c *Client) TestCrash(ctx context.Context, point string, n int) error {
+	var r CrashRequest
+	return c.post(ctx, "/v1/test/crash", CrashRequest{point, n}, &r)
+}

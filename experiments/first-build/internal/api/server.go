@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -19,13 +22,19 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
 
+// CrashPoints are the crash points this package declares.
+var CrashPoints = []string{"reply-before"}
+
 // Server serves the API over one store.
 type Server struct {
-	Store  store.Store
-	Admit  *admission.Admitter
-	Tokens *authz.Tokens
-	Authz  authz.Authorizer
-	Budget store.Budget
+	// TestHooks serves POST /v1/test/crash (NEXTGEN_TEST_HOOKS=1), arming one of Known.
+	TestHooks bool
+	Known     []string
+	Store     store.Store
+	Admit     *admission.Admitter
+	Tokens    *authz.Tokens
+	Authz     authz.Authorizer
+	Budget    store.Budget
 }
 
 func (s *Server) Handler() http.Handler {
@@ -40,6 +49,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/plan", s.auth(authz.Plan, s.plan))
 	mux.HandleFunc("POST /v1/apply", s.auth(authz.Apply, s.apply))
 	mux.HandleFunc("POST /v1/approve", s.auth(authz.Approve, s.approve))
+	mux.HandleFunc("GET /v1/check/outcomes", s.auth(authz.Read, s.checkOutcomes))
+	if s.TestHooks {
+		mux.HandleFunc("POST /v1/test/crash", s.auth(authz.Admin, s.testCrash))
+	}
 	return mux
 }
 
@@ -411,6 +424,7 @@ func (s *Server) apply(w http.ResponseWriter, r *http.Request, p authz.Principal
 	if err != nil {
 		return err
 	}
+	crashpoint.Hit("reply-before")
 	return writeJSON(w, res)
 }
 
@@ -424,4 +438,41 @@ func (s *Server) approve(w http.ResponseWriter, r *http.Request, p authz.Princip
 		return err
 	}
 	return writeJSON(w, res)
+}
+
+// CheckReply is GET /v1/check/outcomes.
+type CheckReply struct {
+	Changesets      int `json:"changesets"`
+	WithoutOutcomes int `json:"without_outcomes"`
+}
+
+func (s *Server) checkOutcomes(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	v, err := s.Store.Read(r.Context(), store.Budget{Rows: 1_000_000, Time: 10 * time.Second})
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	n, without, err := v.WithoutOutcomes()
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, CheckReply{n, without})
+}
+
+// CrashRequest is POST /v1/test/crash.
+type CrashRequest struct {
+	Point string `json:"point"`
+	N     int    `json:"n"`
+}
+
+func (s *Server) testCrash(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	var req CrashRequest
+	if err := body(w, r, &req); err != nil {
+		return err
+	}
+	if !slices.Contains(s.Known, req.Point) {
+		return bad("no crash point %q; known: %s", req.Point, strings.Join(s.Known, ", "))
+	}
+	crashpoint.Arm(req.Point, req.N)
+	return writeJSON(w, req)
 }

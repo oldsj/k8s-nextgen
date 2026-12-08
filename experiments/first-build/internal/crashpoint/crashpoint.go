@@ -1,7 +1,7 @@
 // Package crashpoint kills the process at named points, so a test can show
 // what a restart recovers. A point is armed by the environment variable
-// NEXTGEN_CRASH=<name>[@n], read once at start; it fires on the nth hit
-// (default 1). The points are always built in.
+// NEXTGEN_CRASH=<name>[@n], read once at start, or by Arm at run time; it
+// fires on the nth hit (default 1). The points are always built in.
 package crashpoint
 
 import (
@@ -16,11 +16,21 @@ import (
 )
 
 var (
+	mu           sync.Mutex
 	armed, atHit = parse(os.Getenv("NEXTGEN_CRASH"))
-
-	mu   sync.Mutex
-	hits int
+	hits         int
 )
+
+// Arm arms name to fire on its nth hit from now (n < 1 means 1), replacing any
+// armed point. Hits before the call do not count.
+func Arm(name string, n int) {
+	if n < 1 {
+		n = 1
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	armed, atHit, hits = name, n, 0
+}
 
 func parse(v string) (string, int) {
 	name, n, found := strings.Cut(v, "@")
@@ -36,7 +46,7 @@ func parse(v string) (string, int) {
 
 // Hit kills the process if name is armed and this is its nth hit.
 func Hit(name string) {
-	if name != armed || !count() {
+	if !count(name) {
 		return
 	}
 	kill(name)
@@ -47,7 +57,7 @@ func Hit(name string) {
 // call is still running then; a call that ends sooner leaves the point
 // armed for the next call. The caller runs end when the call returns.
 func During(name string) (end func()) {
-	if name != armed || !count() {
+	if !count(name) {
 		return func() {}
 	}
 	t := time.AfterFunc(200*time.Microsecond, func() { kill(name) })
@@ -58,16 +68,22 @@ func During(name string) (end func()) {
 	}
 }
 
-// count records a hit and reports whether the point should fire.
-func count() bool {
+// count records a hit of name, if it is armed, and reports whether it should fire.
+func count(name string) bool {
 	mu.Lock()
 	defer mu.Unlock()
+	if name != armed {
+		return false
+	}
 	hits++
 	return hits >= atHit
 }
 
 // Check refuses an armed name that is not among the known ones.
 func Check(known []string) error {
+	mu.Lock()
+	armed := armed
+	mu.Unlock()
 	if armed == "" || slices.Contains(known, armed) {
 		return nil
 	}

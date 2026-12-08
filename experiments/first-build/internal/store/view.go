@@ -32,6 +32,9 @@ type View interface {
 	Outcomes(changeset ident.ID) ([]Object, error)
 	Approval(id ident.ID) (ApprovalRecord, error)
 	SchemaObjects() (int, error)
+	// WithoutOutcomes counts changesets, and those with no outcome row: always 0 while every
+	// changeset's entry writes its outcomes.
+	WithoutOutcomes() (changesets, without int, err error)
 	Close() error
 }
 
@@ -562,4 +565,41 @@ func (s *store) AsOf(ctx context.Context, at rev.Index, id ident.ID, bud Budget)
 		return Object{}, fmt.Errorf("object %s as of %s: %w", id, at, err)
 	}
 	return o, nil
+}
+
+func (v *view) WithoutOutcomes() (int, int, error) {
+	if err := v.bootstrapped(); err != nil {
+		return 0, 0, err
+	}
+	kr, err := v.KindRev(v.seed.outcomeKR)
+	if err != nil {
+		return 0, 0, err
+	}
+	f, ok := kr.FieldByName("changeset")
+	if !ok {
+		return 0, 0, errors.New("the outcome kind has no changeset field")
+	}
+	have := map[string]bool{}
+	err = v.each(func(scan func(...any) error) error {
+		var cs string
+		err := scan(&cs)
+		have[cs] = true
+		return err
+	}, fmt.Sprintf(`SELECT DISTINCT %s FROM %s`, col(f.ID), table(kr.ID)))
+	if err != nil {
+		return 0, 0, err
+	}
+	total, without := 0, 0
+	err = v.each(func(scan func(...any) error) error {
+		var id []byte
+		if err := scan(&id); err != nil {
+			return err
+		}
+		total++
+		if !have[ident.ID(id).String()] {
+			without++
+		}
+		return nil
+	}, `SELECT id FROM store_changesets`)
+	return total, without, err
 }

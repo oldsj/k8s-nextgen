@@ -56,7 +56,7 @@ func server(args []string) error {
 	if *tokens == "" {
 		*tokens = filepath.Join(*dir, "tokens")
 	}
-	known := append(append([]string{}, store.CrashPoints...), admission.CrashPoints...)
+	known := append(append(append([]string{}, store.CrashPoints...), admission.CrashPoints...), api.CrashPoints...)
 	if err := crashpoint.Check(known); err != nil {
 		return err
 	}
@@ -108,7 +108,7 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: (&api.Server{Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget}).Handler()}
+	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"

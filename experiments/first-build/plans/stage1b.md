@@ -1243,3 +1243,121 @@ The `[...]` stand for the full canonical diffs, which the script prints whole. C
 - Their commands are still to build: `test crash` with `crashpoint.Arm`, the `reply-before` point in `api`, `--abandon-after`, `load` and `check outcomes`.
 - `admit-propose` is declared and hit. `NEXTGEN_CRASH=admit-propose` arms it at start.
 - The queue is already the fair queue.
+
+### Slice 6: what was built
+
+**What exists.**
+- `internal/crashpoint`: `Arm(name, n)` arms a point at run time and resets its hit count, so "the nth hit" counts from the call. The armed point is now read under the lock, because `Arm` can change it while the store runs.
+- `internal/api`:
+  - `CrashPoints` is `reply-before`. It is hit after `Admit.Apply` returns and before the reply is written.
+  - `POST /v1/test/crash {point, n}` arms one of the server's known points. It is registered only when `NEXTGEN_TEST_HOOKS=1`; otherwise the route does not exist and the server answers 404. It needs the `admin` role, like every other route.
+  - `GET /v1/check/outcomes` counts changesets, and changesets with no outcome row.
+- `internal/store`: `View.WithoutOutcomes()`, which the route above uses.
+- `internal/cli`, in the new file `test.go`:
+  - `test crash POINT[@N]` prints "armed POINT at its hit N from now".
+  - `check outcomes` prints "changesets: N" and "changesets without outcomes: N", and exits 1 if the second is above 0.
+  - `load --tenant T --concurrency N --duration D --prefix P` runs N writers. Each applies a new workload `P-<writer>-<i>` at a time until D has passed. It prints the writers, "committed N", "over-share refusals N", "other errors N", and the first refusal's and the first other error's text.
+- `apply`, `delete` and `approve` take `--abandon-after D`. The client gives up after D, which is exit 4 when no reply came, and the server goes on with the turn.
+- `cmd/nextgen`: the modes `load`, `test` and `check`. `server` passes the union of the store's, admission's and the API's crash points to `crashpoint.Check` and to the test hook.
+- `scripts/stage1.sh`: the header lists `check outcomes`, `test crash` and `--abandon-after`. No step changed.
+
+**Departures, and why.**
+1. **`check outcomes` is a GET route, not a status figure.** It reads every changeset and every outcome row in one read, with a budget of 1,000,000 rows and 10 s. A figure in `status` would do that work on every `status`. In stage 1 the count is always 0, since one entry writes a changeset and its outcomes together.
+2. **`load` retries a refused write after the time its refusal names,** read from the `Q0101` text ("retry after N ms"), with the same name. A refusal is a 429, which the client treats as over its share, not as an error. Any other failure counts as an "other error" and the writer moves to a new name.
+3. **`load` sets its HTTP client to keep twice the writers' number of idle connections.** With Go's default of 2 per host, 32 writers opened and closed a connection for most requests. That measured the kernel, not the queue.
+4. **`reply-before` is hit for `apply` only.** `approve` commits through the same turn, but the plan names `Apply`, and step 3 tests `apply`.
+
+**Output.** Built and vetted on the laptop, where the import rule is clean. The sizing study was still running there (`p2-5k-300`), so every run below was in the dev pod, from a cross-compiled binary.
+
+Steps 3, 4 and 10 alone, then the whole script three times in a row. Every run printed `PASS`, and no step failed in any run. A whole run took 18 s.
+
+```
+$ for i in 1 2 3; do NEXTGEN=$PWD/bin/nextgen TMPDIR=/work/stage1-slice6/tmp bash scripts/stage1.sh; done
+running on Linux x86_64
+(steps 1, 2 and 5 to 9 as in slice 4)
+== 3. Crash points
+crash admit-propose: first retry committed, second replayed; api and web once each; one changeset with 2 of 2 outcomes
+crash log-synced: first retry replayed, second replayed; api and web once each; one changeset with 2 of 2 outcomes
+crash apply-rows: first retry replayed, second replayed; api and web once each; one changeset with 2 of 2 outcomes
+crash reply-before: first retry replayed, second replayed; api and web once each; one changeset with 2 of 2 outcomes
+
+== 4. Disconnects
+12 of 12 applied while their client was gone (0 applied only on the retry); twelve objects, once each
+
+== 10. A runaway writer
+load in root/loop: 32 writers for 6s
+committed 1480
+over-share refusals 9556
+other errors 0
+first refusal: error[Q0101] actor loop in tenant root/loop has 4 writes waiting, its share; retry after 15 ms
+(a) load in loop: the second's apply took 6.9 ms; bound 2 x 16.138 + 50 = 82 ms (500 at most); first-in, first-out estimate 32 x 3.786 ms
+(and (b) in root/demo)
+
+PASS
+```
+
+Step 10, four times (the run of steps 3, 4 and 10, then the three whole runs). "Bound" is 2 × `admit_recent_max_ms` + 50 ms. "First-in, first-out" is 32 × `admit_recent_p50_ms`: what the second would wait behind 32 writers in one line.
+
+| Run | Case | The second's apply | Bound | Over-share refusals | Runaway committed | First-in, first-out estimate |
+|---|---|---|---|---|---|---|
+| steps 3, 4, 10 | (a) other tenant | 8.6 ms | 2 × 12.582 + 50 = 74 ms | 9,635 | 1,424 | 32 × 3.926 = 126 ms |
+| steps 3, 4, 10 | (b) same tenant | 10.3 ms | 2 × 20.225 + 50 = 90 ms | 9,053 | 1,401 | 32 × 3.976 = 127 ms |
+| whole, 1 | (a) | 6.9 ms | 2 × 16.138 + 50 = 82 ms | 9,556 | 1,480 | 32 × 3.786 = 121 ms |
+| whole, 1 | (b) | 8.1 ms | 2 × 10.418 + 50 = 70 ms | 9,530 | 1,483 | 32 × 3.808 = 122 ms |
+| whole, 2 | (a) | 9.0 ms | 2 × 10.967 + 50 = 70 ms | 9,495 | 1,481 | 32 × 3.843 = 123 ms |
+| whole, 2 | (b) | 7.3 ms | 2 × 35.056 + 50 = 120 ms | 9,599 | 1,492 | 32 × 3.789 = 121 ms |
+| whole, 3 | (a) | 5.7 ms | 2 × 10.565 + 50 = 70 ms | 9,368 | 1,453 | 32 × 3.752 = 120 ms |
+| whole, 3 | (b) | 6.4 ms | 2 × 73.329 + 50 = 196 ms | 9,368 | 1,442 | 32 × 3.862 = 124 ms |
+
+Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about two turns, against 120 to 127 ms for a single first-in, first-out line. The runaway committed about 240 changesets a second throughout, one turn at a time. The longest recent turn varies from 10 to 73 ms between runs, so the bound is loose. The apply times themselves were never above 2.7 median turns.
+
+**What the runs show, and what they do not.**
+- **Step 4 never tested a client that leaves while waiting.** All twelve applies committed while their client was gone, and none was left to the retry. With an empty queue a turn starts at once, so even a 1 ms client is already in its turn when it leaves. The path where a waiting client leaves the queue and nothing is proposed is in `fairq` and slice 5's simulation, not in the script.
+- **`admit-propose` is the only point after which the retry commits.** At the other three the entry was in the log, so the restart applied it and the retry replayed the stored reply. That is the crash points table, row by row.
+- **The bound in step 10 rests on the queue's own recent maximum.** A slow turn raises the bound with it. The first-in, first-out estimate is the comparison that shows the queue does something.
+
+**On macOS: owed.** The sizing study was still running on the laptop (`p2-5k-300`) when this slice was done. The plan's "Done when" asks for macOS too. Run it with `scripts/stage1.sh` and no `NEXTGEN` once `pgrep -f 'verify/sizing|storespike'` is empty.
+
+## Stage 1: state at the end
+
+**What the script proves,** on Linux, in the dev pod, three runs in three:
+- The seed is written once through the apply path, survives a crash in its own apply, and is rebuilt from a log snapshot (step 1).
+- A changeset of two objects with a reference commits as one entry, with a plan that names every field after defaults and every reference. A delete that would leave a reference dangling is refused, and an unresolved reference resolves in the entry that creates its target (step 2).
+- At four crash points, from before the proposal to after the commit and before the reply, a retry with the same request ID applies the changeset exactly once and then replays it (step 3).
+- A client that goes away mid-request leaves no changeset without outcomes, and its retry replays (step 4).
+- Admission refuses, with its code and without touching `last`: one object named twice, a request ID reused for other content, a write to another person's object, a stale approval, a change to a kind the release reads, and a kind over the schema budget (steps 5 to 9).
+- One writer with 32 connections does not delay another actor, in another tenant or its own, by more than about two turns, and is told it is over its share instead of queueing without end (step 10).
+- `failed_entries` is 0 after every step.
+
+**What it does not prove.**
+- **Anything with more than one member:** leader changes, followers, the in-flight check, pipelining.
+- **macOS:** owed for this slice, for slice 1's `stage1a.sh`, and for the whole script.
+- **A client that leaves while waiting for its turn** (above).
+- **Long runs and load.** The heaviest test is step 10's 6 s. Nothing measures throughput, growth, or checkpoint behaviour under admission's real entries; the sizing study did that for the store alone.
+- **Storage faults,** which are the store-faults track's.
+- **Anything stage 2 adds:** decisions, controllers, convergence, retirement completing.
+
+**Decided along the way, for the owner to confirm.** The plan's 22 decisions above stand. These are the departures and choices made while building, from every slice:
+1. **Checkpoints (slice 1):** the page size reaches `Checkpoints` through an unexported method; a size or duration of 0 turns its trigger off; the database sync runs outside `ckMu`; on darwin it is `F_FULLFSYNC`.
+2. **Kinds (slice 2):** decision kinds list the facts they copy (`KindRev.Copies`); system-column names are reserved for tenant kinds only, so release kinds may name a field `changeset` or `state`; `converges: controller` is refused for tenant kinds.
+3. **The entry (slice 2):** hashes encode as `sha256:<hex>`; the canonical diff leaves out decision-kind rows; JSON keeps `encoding/json`'s HTML escaping in stored bytes.
+4. **The seed's own values (slice 2):** the workload's optional fields, defaults and ranges, the decision kinds' fields and their one index each.
+5. **Tables (slice 3):** `store_info` beside the member's `store_meta`; `store_kind_revs` with tenant and name; `store_objects` from identity to kind revision. Seven system tables, not five.
+6. **The bootstrap's changeset** is the zero identity, which the API leaves out.
+7. **`Admitter.Run` returns once the seed is there,** and `Run`'s shape stays.
+8. **Codes the plan did not name:** `P0204`, `P0205`, `P0602`, `P0603`, `P0703`, and the read side's `A0100`.
+9. **Admission's order:** the change limit is checked in the turn; the queue wait is inside the admitter, because the key needs the tenant's identity.
+10. **A retirement clears the retiring object's references.**
+11. **An outcome row is named after its target.**
+12. **A request's content hash** is over the changeset as decoded and re-encoded, so formatting does not change it.
+13. **One commit deadline** (`--commit-deadline`, 30 s) for the seed and every turn. Past it the server exits (decision 20), so a disk stall longer than it is an outage.
+14. **The fair queue (slice 5):** newcomers do not queue among themselves; the queue names tenants by identity, and the API formats `Q0101` with the path.
+15. **The test surface (slice 6):** `check outcomes` is a route, not a figure; `reply-before` is for `apply` only; `load` retries a refusal after the time it names.
+
+**What stage 2 can rely on.**
+- **The store's interface:** `Commit` with a stored reply, `Read` with a budget, `Subscribe` from a two-part cursor, `History`, `AsOf`, `Snapshot` and `Status`, over one apply loop that is the only writer.
+- **The entry format** (`v: 1`), the seed's decision kinds with their fields and indexes, and `store_refs` with room for obligation 2.
+- **Admission's turn:** a key of tenant and actor in the fair queue, the writer rule, the request ID and its stored reply, the commit deadline. `Decide` can be a second entry point to the same turn.
+- **Exactly once across a crash** at the four points the script tests, and the rule that a proposal whose fate is unknown stops the process.
+- **The runaway bound** of about two turns for a newcomer, measured with real turns of about 4 ms.
+- **The script** as the one test, with `STEPS` to run a subset and the crash and disconnect hooks behind `NEXTGEN_TEST_HOOKS=1`.

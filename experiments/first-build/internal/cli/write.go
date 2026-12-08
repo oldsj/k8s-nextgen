@@ -19,6 +19,7 @@ import (
 type writeFlags struct {
 	file, tenant, requestID, approval *string
 	timing                            *bool
+	abandon                           *time.Duration
 	conn                              conn
 }
 
@@ -29,6 +30,7 @@ func newWriteFlags(fs *flag.FlagSet) writeFlags {
 		requestID: fs.String("request-id", "", "the request's identity, from nextgen id; a retry with it replays"),
 		approval:  fs.String("approval", "", "apply the changeset this approval holds"),
 		timing:    fs.Bool("timing", false, "print the request's time"),
+		abandon:   fs.Duration("abandon-after", 0, "drop the connection after this long, as a client that goes away (a test of disconnects)"),
 		conn:      connFlags(fs),
 	}
 }
@@ -143,7 +145,7 @@ func Apply(args []string) int {
 		}
 		req.Changeset = &cs
 	}
-	return send(wf, func(c clientAPI) (admission.Result, error) { return c.Apply(context.Background(), req) })
+	return send(wf, func(ctx context.Context, c clientAPI) (admission.Result, error) { return c.Apply(ctx, req) })
 }
 
 // Delete retires one object: a changeset with one delete.
@@ -159,7 +161,7 @@ func Delete(args []string) int {
 	if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
 		return usageErr("delete", err.Error())
 	}
-	return send(wf, func(c clientAPI) (admission.Result, error) { return c.Apply(context.Background(), req) })
+	return send(wf, func(ctx context.Context, c clientAPI) (admission.Result, error) { return c.Apply(ctx, req) })
 }
 
 // Approve records an approval of a changeset's diff, to apply later with --approval.
@@ -177,7 +179,7 @@ func Approve(args []string) int {
 	if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
 		return usageErr("approve", err.Error())
 	}
-	return send(wf, func(c clientAPI) (admission.Result, error) { return c.Approve(context.Background(), req) })
+	return send(wf, func(ctx context.Context, c clientAPI) (admission.Result, error) { return c.Approve(ctx, req) })
 }
 
 type clientAPI interface {
@@ -186,13 +188,19 @@ type clientAPI interface {
 }
 
 // send runs one write and prints its result.
-func send(wf writeFlags, call func(clientAPI) (admission.Result, error)) int {
+func send(wf writeFlags, call func(context.Context, clientAPI) (admission.Result, error)) int {
 	c, err := wf.conn.client()
 	if err != nil {
 		return fail(err)
 	}
+	ctx := context.Background()
+	if *wf.abandon > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, *wf.abandon)
+		defer cancel()
+	}
 	start := time.Now()
-	res, err := call(c)
+	res, err := call(ctx, c)
 	if err != nil {
 		code := fail(err)
 		timing(*wf.timing, start)

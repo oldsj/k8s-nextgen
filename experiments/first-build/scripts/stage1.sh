@@ -42,6 +42,10 @@
 #   - `list KIND --tenant T` prints one line per object, starting with its name.
 #   - `load` prints "over-share refusals N", "other errors N" and, when N > 0,
 #     the first refusal's text.
+#   - `check outcomes` prints "changesets without outcomes: N" and exits 1 when
+#     N > 0. `test crash POINT[@N]` arms a crash point in a server started with
+#     NEXTGEN_TEST_HOOKS=1; without it the route is a 404. `apply
+#     --abandon-after D` drops the connection after D and exits 4 if no reply came.
 #   - `apply` prints one line per object written, with its name and identity.
 #   - Every client command takes its flags after its positional arguments too
 #     (`get workload web --tenant demo --field id --dir D`), as the plan writes them.

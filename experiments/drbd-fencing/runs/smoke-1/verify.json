@@ -1,0 +1,24 @@
+{
+ "run": "smoke-1-000503",
+ "acks": {
+  "1@0": 356
+ },
+ "lost_acked_per_copy": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "sha256_data_area": {
+  "1": "11f310d9ce2d4859",
+  "2": "11f310d9ce2d4859"
+ },
+ "copies_identical": true,
+ "out_of_sync_kib_after_verify": [
+  0,
+  0
+ ],
+ "split_brain_lines_total_since_boot": [
+  0,
+  0
+ ]
+}

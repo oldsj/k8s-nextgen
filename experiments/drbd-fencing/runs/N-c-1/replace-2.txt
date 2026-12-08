@@ -1,0 +1,2 @@
+REFUSED: node 2 is not a current copy
+rc=3

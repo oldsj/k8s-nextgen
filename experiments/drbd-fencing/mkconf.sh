@@ -29,6 +29,7 @@ resource rn {
 }
 R
 for n in 1 2 3; do
+  vm $n "sed -i 's/usage-count yes/usage-count no/' /etc/drbd.d/global_common.conf"
   limactl shell nextgen-drbd-$n sudo tee /etc/drbd.d/rw.res < "$STATE/rw.res" >/dev/null
   [ $n != 3 ] && limactl shell nextgen-drbd-$n sudo tee /etc/drbd.d/rn.res < "$STATE/rn.res" >/dev/null
   for f in writer.sh ask-controller readblocks.py; do

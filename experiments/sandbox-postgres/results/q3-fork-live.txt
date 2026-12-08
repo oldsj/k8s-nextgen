@@ -1,0 +1,11 @@
+pause_ms=3 snap_ms=38 checkpoint_leave_running_rc=0 checkpoint_ms=94 resume_ms=3 A_stopped_ms=138
+ID          PID         STATUS      BUNDLE      CREATED                              OWNER
+A           8436        running     /work/b/A   2026-12-08T00:10:32.89739409-05:00   root
+max_gap_between_A_commits_ms=156
+restore_B_rc=0
+[10.77.1.2] invariant=t write=live-10.77.1.2
+INSERT 0 1 seen=live-10.77.1.2
+[10.77.1.2] amcheck_rc=0
+[10.77.2.2] invariant=t write=live-10.77.2.2
+INSERT 0 1 seen=live-10.77.2.2
+[10.77.2.2] amcheck_rc=0

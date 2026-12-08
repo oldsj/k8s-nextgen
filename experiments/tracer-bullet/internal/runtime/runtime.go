@@ -30,9 +30,18 @@ var Root = "/var/lib/tb"
 // RunscFlags are global flags given to every runsc call that creates a sandbox.
 var RunscFlags = []string{"--network=none"}
 
+// RunscRoot is runsc's state directory, fixed so that an agent started from a
+// different environment (runsc's default follows XDG_RUNTIME_DIR, which is
+// /run/user/0 in an `orb -u root` shell) still finds the containers.
+var RunscRoot = "/run/tb-runsc"
+
+func runsc(args ...string) *exec.Cmd {
+	return exec.Command("runsc", append([]string{"--root", RunscRoot}, args...)...)
+}
+
 var pullMu sync.Mutex
 
-func ociDir() string            { return filepath.Join(Root, "oci") }
+func ociDir() string             { return filepath.Join(Root, "oci") }
 func bundleDir(id string) string { return filepath.Join(Root, "bundles", id) }
 func logPath(id string) string   { return filepath.Join(Root, "logs", id+".log") }
 func exitPath(id string) string  { return filepath.Join(Root, "state", id+".exit") }
@@ -150,7 +159,7 @@ func shq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'
 // overwrite each other), the exit status to the exit file.
 func Launch(id string) error {
 	os.Remove(exitPath(id))
-	args := append([]string{"runsc"}, RunscFlags...)
+	args := append([]string{"runsc", "--root", RunscRoot}, RunscFlags...)
 	args = append(args, "run", "--bundle", bundleDir(id), id)
 	var q []string
 	for _, a := range args {
@@ -180,9 +189,20 @@ func ExitCode(id string) (int, bool) {
 	return n, true
 }
 
+// ExitTime is when the exit file was written (the container's end, to within
+// the shell's latency), so an agent that adopts an ended container after a
+// restart reports the real finish time.
+func ExitTime(id string) time.Time {
+	st, err := os.Stat(exitPath(id))
+	if err != nil {
+		return time.Now()
+	}
+	return st.ModTime()
+}
+
 // Status is runsc's view of a container: "running", "stopped", "created" or "" if unknown.
 func Status(id string) string {
-	out, err := exec.Command("runsc", "state", id).Output()
+	out, err := runsc("state", id).Output()
 	if err != nil {
 		return ""
 	}
@@ -195,7 +215,7 @@ func Status(id string) string {
 
 // List returns the IDs of runsc containers whose ID starts with prefix.
 func List(prefix string) []string {
-	out, err := exec.Command("runsc", "list", "-quiet").Output()
+	out, err := runsc("list", "-quiet").Output()
 	if err != nil {
 		return nil
 	}
@@ -213,11 +233,11 @@ func Stop(id string, grace time.Duration) {
 	if _, done := ExitCode(id); done {
 		return
 	}
-	exec.Command("runsc", "kill", id, "SIGTERM").Run()
+	runsc("kill", id, "SIGTERM").Run()
 	if waitExit(id, grace) {
 		return
 	}
-	exec.Command("runsc", "kill", id, "SIGKILL").Run()
+	runsc("kill", id, "SIGKILL").Run()
 	waitExit(id, 3*time.Second)
 }
 
@@ -234,7 +254,7 @@ func waitExit(id string, d time.Duration) bool {
 
 // Remove force-deletes the container and its bundle, exit and meta files. Logs stay.
 func Remove(id string) {
-	exec.Command("runsc", "delete", "--force", id).Run()
+	runsc("delete", "--force", id).Run()
 	os.RemoveAll(bundleDir(id))
 	os.Remove(exitPath(id))
 	os.Remove(metaPath(id))

@@ -1,0 +1,1 @@
+{"run": "smoke-cut-1-000600", "acks": {"1@0": 230}, "lost_acked_per_copy": {"1": 0, "2": 0}, "lost_examples": {}, "sha256_data_area": {"1": "33e7977692f33ba8", "2": "33e7977692f33ba8"}, "copies_identical": true, "out_of_sync_kib_after_verify": [0, 0], "split_brain_lines_total_since_boot": [0, 0]}

@@ -6,3 +6,6 @@ experiments/*/states/
 experiments/**/*.db
 experiments/**/*.db-wal
 experiments/**/*.db-shm
+*.local
+experiments/**/bin/
+experiments/query-security/qs

@@ -1,0 +1,44 @@
+TLC2 Version 2026.12.06.053005 (rev: ee917f6)
+Running breadth-first search Model-Checking with fp 62 and seed -8646544368075930173 with 4 workers on 8 cores with 5461MB heap and 64MB offheap memory [pid: 38667] (Mac OS X 27.2.1 aarch64, Eclipse Adoptium 25.0.4.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /Users/Shared/k8s-nextgen/experiments/fencing-model/Fencing.tla
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/Integers.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Integers.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/Sequences.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/FiniteSets.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/TLC.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/_JsonTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/_TLCTrace.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/_TLCTrace.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/Naturals.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/TLCExt.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /private/var/folders/40/3h6skjg156b95nhqxl_64k480000gn/T/tlc-5717346522465124776/Json.tla (jar:file:/Users/Shared/k8s-nextgen/experiments/fencing-model/tools/tla2tools.jar!/tla2sany/StandardModules/Json.tla)
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Linting of module TLCExt
+Linting of module Json
+Linting of module _JsonTrace
+Linting of module _TLCTrace
+Linting of module Fencing
+Starting... (2026-12-08 00:05:41)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-08 00:05:41.
+Progress(13) at 2026-12-08 00:05:44: 1,191,324 states generated (1,191,324 s/min), 255,260 distinct states found (255,260 ds/min), 139,414 states left on queue.
+Progress(17) at 2026-12-08 00:06:44: 19,811,558 states generated (18,620,234 s/min), 3,427,063 distinct states found (3,171,803 ds/min), 1,135,414 states left on queue.
+Progress(19) at 2026-12-08 00:07:44: 37,005,040 states generated (17,193,482 s/min), 6,040,068 distinct states found (2,613,005 ds/min), 1,467,634 states left on queue.
+Progress(21) at 2026-12-08 00:08:44: 53,166,166 states generated (16,161,126 s/min), 8,278,838 distinct states found (2,238,770 ds/min), 1,254,957 states left on queue.
+Progress(23) at 2026-12-08 00:09:44: 66,773,379 states generated (13,607,213 s/min), 10,003,828 distinct states found (1,724,990 ds/min), 621,948 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.5E-5
+  based on the actual fingerprints:  val = 2.5E-5
+71847729 states generated, 10576632 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 27.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 16 and the 95th percentile is 7).
+Finished in 04min 31s at (2026-12-08 00:10:12)

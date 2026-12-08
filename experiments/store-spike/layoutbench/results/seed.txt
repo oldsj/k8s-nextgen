@@ -1,0 +1,24 @@
+# layoutbench seed layout=A size=homelab gomaxprocs=3 at 2026-12-08T05:14:11Z
+sqlite 3.54.1
+seed layout=A objects=20000 rev=20000 load=503ms index=123ms
+size db=16.0 MiB
+# layoutbench seed layout=B size=homelab gomaxprocs=3 at 2026-12-08T05:14:11Z
+sqlite 3.54.1
+seed layout=B objects=20000 rev=20000 load=534ms index=80ms
+size db=18.2 MiB
+# layoutbench seed layout=BJ size=homelab gomaxprocs=3 at 2026-12-08T05:14:12Z
+sqlite 3.54.1
+seed layout=BJ objects=20000 rev=20000 load=545ms index=81ms
+size db=17.1 MiB
+# layoutbench seed layout=A size=5k gomaxprocs=3 at 2026-12-08T05:14:12Z
+sqlite 3.54.1
+seed layout=A objects=1000000 rev=1000000 load=16.873s index=3.081s
+size db=804.8 MiB
+# layoutbench seed layout=B size=5k gomaxprocs=3 at 2026-12-08T05:14:29Z
+sqlite 3.54.1
+seed layout=B objects=1000000 rev=1000000 load=22.615s index=2.123s
+size db=925.0 MiB
+# layoutbench seed layout=BJ size=5k gomaxprocs=3 at 2026-12-08T05:14:52Z
+sqlite 3.54.1
+seed layout=BJ objects=1000000 rev=1000000 load=22.755s index=1.753s
+size db=865.5 MiB

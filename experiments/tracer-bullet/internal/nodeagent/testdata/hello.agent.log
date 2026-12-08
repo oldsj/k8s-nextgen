@@ -1,14 +1,14 @@
---- start 2026-12-08T05:01:12.476396273Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
-2026/12/08 05:01:12.487205 agent start node=nextgen-node session=691cdf48-9d7a-4654-bba1-5b22db88994e server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
-2026/12/08 05:01:12.496117 registered node_id=node_nextgen-node session=691cdf48-9d7a-4654-bba1-5b22db88994e after 13ms
-2026/12/08 05:01:12.496922 assignments version=1 instances=1
-2026/12/08 05:01:12.497083 assign tb-obj_hello0000000001-g1 image=docker.io/library/busybox:1.37
-2026/12/08 05:01:12.497700 timing first_report_with_instance seq=2 since_agent_start_ms=14
-2026/12/08 05:01:12.808659 timing tb-obj_hello0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=310
-2026/12/08 05:01:12.870724 timing tb-obj_hello0000000001-g1 launch_to_first_output_ms=62
-2026/12/08 05:01:22.497728 assignments version=2 instances=0
-2026/12/08 05:01:22.497968 unassigned tb-obj_hello0000000001-g1 (state running): stopping
-2026/12/08 05:01:22.498124 report seq=6: stale obj_hello0000000001 g1 (unknown_instance)
-2026/12/08 05:01:22.614341 stopped and removed tb-obj_hello0000000001-g1
-2026/12/08 05:01:22.615253 report seq=7: stale obj_hello0000000001 g1 (unknown_instance)
-2026/12/08 05:01:32.667937 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=691cdf48-9d7a-4654-bba1-5b22db88994e&since=2&wait_ms=20000": dial tcp 0.250.250.254:7481: connect: connection refused
+--- start 2026-12-08T05:06:23.785900736Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 05:06:23.797504 agent start node=nextgen-node session=a644bd1b-301d-4395-bb3c-19f464df0ec2 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
+2026/12/08 05:06:23.808262 registered node_id=node_nextgen-node session=a644bd1b-301d-4395-bb3c-19f464df0ec2 after 15ms
+2026/12/08 05:06:23.809484 assignments version=1 instances=1
+2026/12/08 05:06:23.809650 assign tb-obj_hello0000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 05:06:23.811925 timing first_report_with_instance seq=2 since_agent_start_ms=18
+2026/12/08 05:06:24.136148 timing tb-obj_hello0000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=325
+2026/12/08 05:06:24.200756 timing tb-obj_hello0000000001-g1 launch_to_first_output_ms=65
+2026/12/08 05:06:33.809911 assignments version=2 instances=0
+2026/12/08 05:06:33.810440 unassigned tb-obj_hello0000000001-g1 (state running): stopping
+2026/12/08 05:06:33.810552 report seq=6: stale obj_hello0000000001 g1 (unknown_instance)
+2026/12/08 05:06:33.928528 stopped and removed tb-obj_hello0000000001-g1
+2026/12/08 05:06:33.929570 report seq=7: stale obj_hello0000000001 g1 (unknown_instance)
+2026/12/08 05:06:44.000365 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=a644bd1b-301d-4395-bb3c-19f464df0ec2&since=2&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

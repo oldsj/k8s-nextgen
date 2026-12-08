@@ -1,0 +1,22 @@
+--- start 2026-12-08T05:12:58.844883370Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 05:12:58.854242 agent start node=nextgen-node session=19627b22-5acb-4a5b-adf2-e7ee97647b15 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
+2026/12/08 05:12:58.862632 registered node_id=node_nextgen-node session=19627b22-5acb-4a5b-adf2-e7ee97647b15 after 11ms
+2026/12/08 05:12:58.863172 assignments version=1 instances=1
+2026/12/08 05:12:58.863315 assign tb-obj_steady000000001-g1 image=docker.io/library/busybox:1.37
+2026/12/08 05:12:58.865138 timing first_report_with_instance seq=2 since_agent_start_ms=13
+2026/12/08 05:12:59.164634 timing tb-obj_steady000000001-g1 image=docker.io/library/busybox:1.37 pull_ms=0 cached=true unpack_ms=300
+2026/12/08 05:12:59.209043 timing tb-obj_steady000000001-g1 launch_to_first_output_ms=44
+2026/12/08 05:13:07.162447 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=19627b22-5acb-4a5b-adf2-e7ee97647b15&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+2026/12/08 05:13:07.672774 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=19627b22-5acb-4a5b-adf2-e7ee97647b15&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+2026/12/08 05:13:08.675603 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=19627b22-5acb-4a5b-adf2-e7ee97647b15&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+2026/12/08 05:13:08.869938 report seq=6: Post "http://host.orb.internal:7481/v1/node/reports": dial tcp <host-ip>:7481: connect: connection refused (retry in 500ms)
+2026/12/08 05:13:09.374238 report seq=6: Post "http://host.orb.internal:7481/v1/node/reports": dial tcp <host-ip>:7481: connect: connection refused (retry in 1s)
+2026/12/08 05:13:10.379146 report seq=6: Post "http://host.orb.internal:7481/v1/node/reports": dial tcp <host-ip>:7481: connect: connection refused (retry in 2s)
+2026/12/08 05:13:10.682068 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=19627b22-5acb-4a5b-adf2-e7ee97647b15&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused
+2026/12/08 05:13:12.384028 report seq=6: Post "http://host.orb.internal:7481/v1/node/reports": dial tcp <host-ip>:7481: connect: connection refused (retry in 4s)
+2026/12/08 05:13:14.690554 control plane does not know node nextgen-node session 19627b22-5acb-4a5b-adf2-e7ee97647b15: registering again
+2026/12/08 05:13:14.694329 registered node_id=node_nextgen-node session=19627b22-5acb-4a5b-adf2-e7ee97647b15 after 15.843s
+2026/12/08 05:13:23.868832 report seq=9: stale obj_steady000000001 g1 (old_session)
+2026/12/08 05:13:28.868596 report seq=10: stale obj_steady000000001 g1 (old_session)
+2026/12/08 05:13:33.866713 report seq=11: stale obj_steady000000001 g1 (old_session)
+2026/12/08 05:13:34.695228 stale_session: a newer session registered for nextgen-node; exiting with code 3

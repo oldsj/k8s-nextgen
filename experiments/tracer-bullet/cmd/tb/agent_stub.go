@@ -1,6 +1,5 @@
 package main
 
-import "fmt"
+import "tracerbullet/internal/nodeagent"
 
-// Replaced by nodeagent.Main at integration.
-func runAgent(args []string) error { return fmt.Errorf("agent mode not integrated yet") }
+func runAgent(args []string) error { return nodeagent.Main(args) }

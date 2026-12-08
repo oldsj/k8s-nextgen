@@ -130,6 +130,24 @@ func (st *State) schedule() error {
 			json.Unmarshal(in.Fields, &inf)
 		}
 		if w.Retired {
+			if in != nil && inf.Desired == "stopped" {
+				// Teardown done when the node reports a terminal state for the current generation.
+				ob := st.Obs(in.ID, inf.PlacementGeneration)
+				if ob != nil && (ob.State == "stopped" || ob.State == "exited" || ob.State == "failed") {
+					rows := []store.Row{{Op: "retire", ID: in.ID, Tenant: w.Tenant, Kind: "instance", Class: "decision", Name: in.Name,
+						Revision: in.Revision + 1, BelongsTo: sp(w.ID), Fields: mustJSON(inf), Writer: "scheduler"}}
+					if pl != nil {
+						rows = append(rows, store.Row{Op: "retire", ID: pl.ID, Tenant: w.Tenant, Kind: "placement", Class: "decision", Name: pl.Name,
+							Revision: pl.Revision + 1, BelongsTo: sp(w.ID), Fields: pl.Fields, Writer: "scheduler"})
+					}
+					e := store.Entry{Type: "decision", Tenant: w.Tenant, Actor: "scheduler",
+						Cause: fmt.Sprintf("instance of retired %s observed %s at generation %d", w.Name, ob.State, inf.PlacementGeneration), Rows: rows}
+					if _, err := st.S.Propose(context.Background(), e); err != nil {
+						return err
+					}
+					log.Printf("scheduler: %s torn down, instance %s retired", w.Name, in.ID)
+				}
+			}
 			if in != nil && inf.Desired == "running" {
 				inf.Desired = "stopped"
 				e := store.Entry{Type: "decision", Tenant: w.Tenant, Actor: "scheduler", Cause: fmt.Sprintf("workload %s retired in %s", w.Name, w.Changeset),
@@ -241,16 +259,18 @@ func (st *State) decideOutcomes() error {
 		} else if of.Op == "retire" {
 			in, _ := st.S.One(`kind='instance' AND belongs_to=?`, w.ID)
 			if in == nil {
-				of.State, of.Detail = "converged", "nothing was running"
-			} else {
+				of.State, of.Detail = "converged", "nothing was placed"
+			} else if in.Retired {
 				var inf InstanceFields
 				json.Unmarshal(in.Fields, &inf)
 				ob := st.Obs(in.ID, inf.PlacementGeneration)
-				if inf.Desired == "stopped" && ob != nil && (ob.State == "stopped" || ob.State == "exited" || ob.State == "failed") {
-					of.State, of.Evidence, of.Detail = "converged", ob, "instance "+ob.State
-				} else {
-					continue
+				of.State, of.Evidence = "converged", ob
+				of.Detail = "instance torn down"
+				if ob != nil {
+					of.Detail = fmt.Sprintf("instance %s on %s at generation %d, instance retired", ob.State, ob.NodeName, inf.PlacementGeneration)
 				}
+			} else {
+				continue
 			}
 		} else {
 			pl, _ := st.S.One(`kind='placement' AND belongs_to=?`, w.ID)

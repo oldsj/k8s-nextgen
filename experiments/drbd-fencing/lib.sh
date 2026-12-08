@@ -17,7 +17,7 @@ run_begin() {
   DEV=/dev/drbd0; [ "$RES" = rn ] && DEV=/dev/drbd1
   NODES="1 2 3"; [ "$RES" = rn ] && NODES="1 2"
   echo "RUN=$RUN RES=$RES" > "$RUN_DIR/run.env"
-  for n in 1 2 3; do vm $n "pkill -f 'drbdsetup events2' ; : > /var/tmp/net.log; : > /var/tmp/handler.log; rm -f /var/tmp/stop-*; nohup setsid drbdsetup events2 --timestamps --statistics all > /var/tmp/events.log 2>&1 < /dev/null & true" & done; wait
+  for n in 1 2 3; do vm $n "pkill -f '^drbdsetup events2' ; : > /var/tmp/net.log; : > /var/tmp/handler.log; rm -f /var/tmp/stop-*; nohup setsid drbdsetup events2 --timestamps --statistics all > /var/tmp/events.log 2>&1 < /dev/null & true" & done; wait
   log "BEGIN $RUN"
 }
 snap() {  # snap LABEL: drbdadm status on every node
@@ -28,7 +28,7 @@ writer_start() {  # writer_start NODE START
   limactl shell --workdir / nextgen-drbd-$1 sudo /usr/local/sbin/writer.sh $DEV $RUN $1 $2 > "$RUN_DIR/ack-$1-$2.log" 2>&1 &
   log "WRITER node $1 start $2"
 }
-writers_stop() { for n in $NODES; do vm $n "touch /var/tmp/stop-$RUN" & done; wait; log "WRITERS STOP"; }
+writers_stop() { ( for n in $NODES; do vm $n "touch /var/tmp/stop-$RUN" & done; wait ); log "WRITERS STOP"; }
 wait_synced() {  # wait until every node reports UpToDate/Diskless, Connected, no sync
   local i=0
   while [ $i -lt ${1:-90} ]; do

@@ -19,6 +19,7 @@ CONSTANTS a, b, W, CP,
           VOTECHECK,  \* a voter refuses a holder outside its own conf's copies
           STAY,       \* no replacement while CP cannot reach the holder
           BUG,        \* planted bug: a copy accepts writes from a lower epoch
+          NETPAT,     \* restrict the network to the named partition patterns
           MaxEpoch, MaxWrites, MaxNetChanges, MaxCrashes,
           LIVECASE    \* 0: safety run. 1..12: the partition cases of the liveness table
 
@@ -42,16 +43,19 @@ Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 C1 == [h |-> a, cs |-> Copies]
 
 \* Liveness cases. P = a (holder), R = b (replica).
-CutLinks == CASE LIVECASE = 2  -> {p \in Pairs : a \notin p}
-              [] LIVECASE = 3  -> {p \in Pairs : b \notin p}
-              [] LIVECASE = 4  -> {p \in Pairs : CP \notin p}
-              [] LIVECASE = 5  -> {p \in Pairs : W \notin p}
-              [] LIVECASE = 6  -> {{a, W}, {b, CP}} \cap Pairs
-              [] LIVECASE = 7  -> {{a, CP}, {b, W}} \cap Pairs
-              [] LIVECASE = 8  -> {{a, b}, {CP, W}} \cap Pairs
-              [] LIVECASE = 9  -> Pairs \ {{a, b}}
-              [] LIVECASE = 10 -> {}
-              [] OTHER         -> Pairs
+CutFor(k) == CASE k = 2  -> {p \in Pairs : a \notin p}
+               [] k = 3  -> {p \in Pairs : b \notin p}
+               [] k = 4  -> {p \in Pairs : CP \notin p}
+               [] k = 5  -> {p \in Pairs : W \notin p}
+               [] k = 6  -> {{a, W}, {b, CP}} \cap Pairs
+               [] k = 7  -> {{a, CP}, {b, W}} \cap Pairs
+               [] k = 8  -> {{a, b}, {CP, W}} \cap Pairs
+               [] k = 9  -> Pairs \ {{a, b}}
+               [] k = 10 -> {}
+               [] OTHER  -> Pairs
+CutLinks == CutFor(LIVECASE)
+\* NETPAT: the network only takes the named partition patterns (a reduction).
+LinkChoices == IF NETPAT THEN {CutFor(k) : k \in 1..10} ELSE SUBSET Pairs
 Dead == CASE LIVECASE = 11 -> {CP, b}
           [] LIVECASE = 12 -> {a}
           [] OTHER         -> {}
@@ -87,7 +91,7 @@ Init ==
 (* The data path: protocol C, the replica mirrors the holder's log.       *)
 
 ReplMsgs(c, l) ==
-  {[t |-> "repl", from |-> c, to |-> r, e |-> epoch[c], conf |-> conf[c], log |-> l]
+  {[t |-> "repl", from |-> c, to |-> r, e |-> epoch[c], log |-> l]
      : r \in conf[c].cs \ {c}}
 
 Write(c) ==
@@ -101,6 +105,7 @@ Write(c) ==
 
 \* Resend the whole log (resync after a rejoin or a reconnect).
 Sync(c) ==
+  /\ REJOIN # "off"
   /\ c \in up /\ active[c]
   /\ ~(ReplMsgs(c, log[c]) \subseteq msgs)
   /\ msgs' = msgs \cup ReplMsgs(c, log[c])
@@ -120,7 +125,7 @@ RecvRepl(r) ==
     /\ IF m.e > epoch[r]
          THEN /\ active' = [active EXCEPT ![r] = FALSE]
               /\ IF ADOPT THEN /\ epoch' = [epoch EXCEPT ![r] = m.e]
-                               /\ conf' = [conf EXCEPT ![r] = m.conf]
+                               /\ conf' = [conf EXCEPT ![r] = [h |-> m.from, cs |-> Copies]]
                           ELSE UNCHANGED <<epoch, conf>>
          ELSE UNCHANGED <<active, epoch, conf>>
     /\ UNCHANGED <<store, backup, restored, up, links, nW, nNet, nCrash, nRestore,
@@ -344,4 +349,6 @@ AckedSurvives == \A w \in Acked : \E c \in Copies : w \in Range(log[c])
 NoAckAfterCut == cutW < 0 \/ \A r \in acks : r.w <= cutW
 
 EpochConstraint == \A n \in Nodes : epoch[n] <= MaxEpoch
+\* Optional: no epoch advance before the cut (to show a partition's own trace).
+CutFirst == cutW >= 0 \/ \A n \in Nodes : epoch[n] = 1
 =============================================================================

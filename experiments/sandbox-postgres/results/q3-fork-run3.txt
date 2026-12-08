@@ -1,0 +1,36 @@
+== full fork
+checkpoint_ms=117 suspend_ms=22 create_snap_ms=3 resume_ms=13 v0_frozen_ms=37 activate_mount_v1_ms=28 restore_both_ms=79 total_fork_ms=371 image_mb=159
+acked_before_fork=1000607
+NOTICE:  relation "br" already exists, skipping
+NOTICE:  relation "br" already exists, skipping
+A wrote A-1796706632
+INSERT 0 1
+B wrote B-1796706632
+INSERT 0 1
+A sees: A-1796706632  B sees: B-1796706632
+  [10.77.1.2] number of failed transactions: 0 (0.000%)
+  [10.77.1.2] tps = 1136.033931 (without initial connection time)
+  [10.77.2.2] number of failed transactions: 0 (0.000%)
+  [10.77.2.2] tps = 1111.554303 (without initial connection time)
+  [10.77.1.2] maxid=1000607 rows_w=686
+  [10.77.1.2] invariant=t
+  [10.77.1.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.1.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/14BE3800
+  [10.77.2.2] maxid=1000607 rows_w=686
+  [10.77.2.2] invariant=t
+  [10.77.2.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.2.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/14B12860
+  [A] acked_ok=yes  [B] acked_ok=yes
+== disk-only branch
+suspend_call_ms=23 v0_frozen_ms=34 activate_mount_ms=20 cold_start_to_answer_ms=3562 snapshot_to_first_answer_ms=3617
+acked_at_snapshot=1000806 C_maxid=1000806
+2026-12-08 00:11:02.046 EST [4] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-12-08 00:11:02.072 EST [4] LOG:  redo starts at 0/14BE3718
+2026-12-08 00:11:02.980 EST [4] LOG:  redo done at 0/16577688 system usage: CPU: user: 0.65 s, system: 0.00 s, elapsed: 0.90 s
+2026-12-08 00:11:04.206 EST [1] LOG:  database system is ready to accept connections
+  [10.77.3.2] maxid=1000806 rows_w=885
+  [10.77.3.2] invariant=t
+  [10.77.3.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.3.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/176CCD90
+C wrote 1000807
+INSERT 0 1

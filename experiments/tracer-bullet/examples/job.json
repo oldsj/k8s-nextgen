@@ -1,0 +1,2 @@
+{"changes": [{"op": "put", "kind": "workload", "name": "hello-job", "fields": {
+  "image": "docker.io/library/hello-world:latest", "lifecycle": "job"}}]}

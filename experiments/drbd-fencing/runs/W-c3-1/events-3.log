@@ -1,0 +1,83 @@
+2026-12-08T00:15:04.331468-05:00 exists resource name:rw role:Secondary suspended:no force-io-failures:no write-ordering:none may_promote:no promotion_score:2
+2026-12-08T00:15:04.331468-05:00 exists connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Connected role:Secondary congested:no ap-in-flight:0 rs-in-flight:0
+2026-12-08T00:15:04.331468-05:00 exists connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connected role:Primary congested:no ap-in-flight:0 rs-in-flight:0
+2026-12-08T00:15:04.331468-05:00 exists device name:rw volume:0 minor:0 backing_dev:none disk:Diskless client:yes open:no quorum:yes size:262100 read:0 written:0 al-writes:0 bm-writes:0 upper-pending:0 lower-pending:0 al-suspended:no blocked:no
+2026-12-08T00:15:04.331468-05:00 exists peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 replication:Established peer-disk:UpToDate peer-client:no resync-suspended:no received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:15:04.331468-05:00 exists path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:yes
+2026-12-08T00:15:04.331468-05:00 exists peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Established peer-disk:UpToDate peer-client:no resync-suspended:no received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:15:04.331468-05:00 exists path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP3:7789 peer:ipv4:IP1:7789 established:yes
+2026-12-08T00:15:04.331526-05:00 exists -
+2026-12-08T00:15:12.519975-05:00 change resource name:rw may_promote:no promotion_score:1
+2026-12-08T00:15:12.519975-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:NetworkFailure role:Unknown
+2026-12-08T00:15:12.519975-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 replication:Off peer-disk:DUnknown peer-client:no
+2026-12-08T00:15:12.525630-05:00 change path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:no
+2026-12-08T00:15:12.525682-05:00 call helper name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 helper:disconnected
+2026-12-08T00:15:12.526796-05:00 response helper name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 helper:disconnected status:0
+2026-12-08T00:15:12.526830-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Unconnected
+2026-12-08T00:15:12.526845-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Connecting
+2026-12-08T00:15:13.545824-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:15:31.527188-05:00 change path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:yes
+2026-12-08T00:15:31.536641-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:15:32.547920-05:00 change resource name:rw suspended:quorum may_promote:no promotion_score:0
+2026-12-08T00:15:32.547920-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:NetworkFailure role:Unknown
+2026-12-08T00:15:32.547920-05:00 change device name:rw volume:0 minor:0 backing_dev:none disk:Diskless client:yes open:no quorum:no size:262100 read:0 written:0 al-writes:0 bm-writes:0 upper-pending:0 lower-pending:0 blocked:upper
+2026-12-08T00:15:32.547920-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Off peer-disk:DUnknown peer-client:no
+2026-12-08T00:15:32.551464-05:00 change path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP3:7789 peer:ipv4:IP1:7789 established:no
+2026-12-08T00:15:32.551497-05:00 call helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected
+2026-12-08T00:15:32.552592-05:00 response helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected status:0
+2026-12-08T00:15:32.552610-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Unconnected
+2026-12-08T00:15:32.552620-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connecting
+2026-12-08T00:15:33.614274-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Connected role:Secondary
+2026-12-08T00:15:33.614274-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 replication:Established peer-disk:Outdated peer-client:no
+2026-12-08T00:15:33.614661-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 peer-disk:Consistent peer-client:no
+2026-12-08T00:15:35.025083-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:TearDown role:Unknown
+2026-12-08T00:15:35.025083-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 replication:Off peer-disk:DUnknown peer-client:no
+2026-12-08T00:15:35.030639-05:00 change path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:no
+2026-12-08T00:15:35.030758-05:00 call helper name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 helper:disconnected
+2026-12-08T00:15:35.031946-05:00 response helper name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 helper:disconnected status:0
+2026-12-08T00:15:35.031967-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Unconnected
+2026-12-08T00:15:35.031978-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Connecting
+2026-12-08T00:15:35.261628-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Disconnecting
+2026-12-08T00:15:35.267702-05:00 call helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected
+2026-12-08T00:15:35.268786-05:00 response helper name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 helper:disconnected status:0
+2026-12-08T00:15:35.268842-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:StandAlone
+2026-12-08T00:15:35.275603-05:00 destroy path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP3:7789 peer:ipv4:IP1:7789
+2026-12-08T00:15:35.285705-05:00 destroy connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1
+2026-12-08T00:15:35.285753-05:00 change path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:yes
+2026-12-08T00:15:35.285774-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Disconnecting
+2026-12-08T00:15:35.292687-05:00 change path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:no
+2026-12-08T00:15:35.292774-05:00 call helper name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 helper:disconnected
+2026-12-08T00:15:35.293908-05:00 response helper name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 helper:disconnected status:0
+2026-12-08T00:15:35.293924-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:StandAlone
+2026-12-08T00:15:36.330671-05:00 destroy path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789
+2026-12-08T00:15:36.333689-05:00 destroy connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2
+2026-12-08T00:15:36.340828-05:00 destroy device name:rw volume:0
+2026-12-08T00:15:36.341668-05:00 destroy resource name:rw
+2026-12-08T00:15:36.348098-05:00 create resource name:rw role:Secondary suspended:no force-io-failures:no write-ordering:none may_promote:no promotion_score:0
+2026-12-08T00:15:36.353054-05:00 create device name:rw volume:0 minor:0 backing_dev:none disk:Diskless client:yes open:no quorum:no size:0 read:0 written:0 al-writes:0 bm-writes:0 upper-pending:0 lower-pending:0 al-suspended:no blocked:no
+2026-12-08T00:15:36.355682-05:00 create connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:StandAlone role:Unknown congested:no ap-in-flight:0 rs-in-flight:0
+2026-12-08T00:15:36.355682-05:00 create peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Off peer-disk:DUnknown peer-client:no resync-suspended:no received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:15:36.357766-05:00 create connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:StandAlone role:Unknown congested:no ap-in-flight:0 rs-in-flight:0
+2026-12-08T00:15:36.357766-05:00 create peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 replication:Off peer-disk:DUnknown peer-client:no resync-suspended:no received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:15:36.359183-05:00 create path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP3:7789 peer:ipv4:IP1:7789 established:no
+2026-12-08T00:15:36.360117-05:00 create path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:no
+2026-12-08T00:15:36.361336-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Unconnected
+2026-12-08T00:15:36.361346-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connecting
+2026-12-08T00:15:36.362472-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Unconnected
+2026-12-08T00:15:36.362483-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Connecting
+2026-12-08T00:15:37.413067-05:00 change path name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 local:ipv4:IP3:7789 peer:ipv4:IP2:7789 established:yes
+2026-12-08T00:15:37.420737-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:15:37.421248-05:00 change connection name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 connection:Connected role:Secondary
+2026-12-08T00:15:37.421248-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 replication:Established peer-disk:UpToDate peer-client:no
+2026-12-08T00:16:01.603696-05:00 change path name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 local:ipv4:IP3:7789 peer:ipv4:IP1:7789 established:yes
+2026-12-08T00:16:01.613606-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:16:01.614129-05:00 change resource name:rw may_promote:no promotion_score:2
+2026-12-08T00:16:01.614129-05:00 change connection name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 connection:Connected role:Primary
+2026-12-08T00:16:01.614129-05:00 change device name:rw volume:0 minor:0 backing_dev:none disk:Diskless client:yes open:no quorum:yes size:262100 read:0 written:0 al-writes:0 bm-writes:0 upper-pending:0 lower-pending:0
+2026-12-08T00:16:01.614129-05:00 change peer-device name:rw peer-node-id:0 conn-name:lima-nextgen-drbd-1 volume:0 replication:Established peer-disk:UpToDate peer-client:no
+2026-12-08T00:16:01.614748-05:00 change resource name:rw may_promote:no promotion_score:1
+2026-12-08T00:16:01.614748-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 peer-disk:Outdated peer-client:no
+2026-12-08T00:16:02.446525-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 received:0 sent:0 out-of-sync:0 pending:0 unacked:0
+2026-12-08T00:16:02.450176-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 peer-disk:Inconsistent peer-client:no resync-suspended:peer
+2026-12-08T00:16:02.997625-05:00 change resource name:rw may_promote:no promotion_score:2
+2026-12-08T00:16:02.997625-05:00 change peer-device name:rw peer-node-id:1 conn-name:lima-nextgen-drbd-2 volume:0 peer-disk:UpToDate peer-client:no resync-suspended:no

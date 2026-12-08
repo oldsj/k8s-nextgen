@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -161,7 +162,8 @@ func Open(dir string, seed func() Entry) (*Store, error) {
 		log.Printf("store: restart with %d log entries, commit %d, applied %d", len(ents), hs.GetCommit(), applied)
 	}
 	cfg := &raft.Config{ID: 1, ElectionTick: 10, HeartbeatTick: 1, Storage: s.mem,
-		MaxSizePerMsg: 1 << 20, MaxInflightMsgs: 256}
+		MaxSizePerMsg: 1 << 20, MaxInflightMsgs: 256,
+		Logger: &raft.DefaultLogger{Logger: log.New(io.Discard, "", 0)}}
 	if fresh {
 		s.node = raft.StartNode(cfg, []raft.Peer{{ID: 1}})
 	} else {

@@ -1,0 +1,15 @@
+1796707202.521 BEGIN N-c-1-002002
+1796707202.689 SNAP before
+1796707202.737 WRITER node 1 start 0
+1796707207.828 CUT 1-2
+1796707207.948 CUT applied
+1796707218.059 SNAP degraded
+1796707227.955 CUTC 1 (P lost to C)
+1796707233.082 SNAP p-lost
+1796707233.146 REPLACE rn 2 begin
+1796707233.279 REPLACE end: REFUSED: node 2 is not a current copy rc=3 
+1796707233.313 PRIMARY 2 rn begin
+1796707233.494 PRIMARY end: T0 1796707233.414833240 rn: State change failed: (-7) Refusing to be Primary while peer is not outdated Command 'drbdsetup primary rn' terminated with exit code 11 rc=11 1796707233.439435025 
+1796707233.537 WRITER node 2 start 30000
+1796707253.093 SNAP before-heal
+1796707253.294 HEAL

@@ -1,0 +1,40 @@
+== full fork
+checkpoint_ms=127 suspend_ms=30 create_snap_ms=4 resume_ms=14 v0_frozen_ms=47 activate_mount_v1_ms=26 restore_both_ms=91 total_fork_ms=447 image_mb=71
+acked_before_fork=79
+A wrote 1000001
+INSERT 0 1
+B wrote 2000002
+INSERT 0 1
+ERROR:  syntax error at or near "\"
+LINE 1: select string_agg(id::text,\",\") from w where id>1000000
+                                   ^
+A sees:   B sees: 
+ERROR:  syntax error at or near "\"
+LINE 1: select string_agg(id::text,\",\") from w where id>1000000
+                                   ^
+  [10.77.1.2] number of failed transactions: 0 (0.000%)
+  [10.77.1.2] tps = 408.825662 (without initial connection time)
+  [10.77.2.2] number of failed transactions: 0 (0.000%)
+  [10.77.2.2] tps = 345.826339 (without initial connection time)
+  [10.77.1.2] maxid=1000001 rows_w=80
+  [10.77.1.2] invariant=t
+  [10.77.1.2] amcheck_rc=127 /work/sp/fork.sh: line 12: pg_amcheck: command not found
+  [10.77.1.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/9334E80
+  [10.77.2.2] maxid=2000002 rows_w=80
+  [10.77.2.2] invariant=t
+  [10.77.2.2] amcheck_rc=127 /work/sp/fork.sh: line 12: pg_amcheck: command not found
+  [10.77.2.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/92DD830
+  [A] acked_ok=yes  [B] acked_ok=yes
+== disk-only branch
+suspend_call_ms=54 v0_frozen_ms=76 activate_mount_ms=58 cold_start_to_answer_ms=3289 snapshot_to_first_answer_ms=3423
+acked_at_snapshot=1000062 C_maxid=1000062
+2026-12-08 00:06:40.430 EST [4] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-12-08 00:06:40.446 EST [4] LOG:  redo starts at 0/9334D98
+2026-12-08 00:06:40.863 EST [4] LOG:  redo done at 0/ABFC8D0 system usage: CPU: user: 0.32 s, system: 0.00 s, elapsed: 0.41 s
+2026-12-08 00:06:41.798 EST [1] LOG:  database system is ready to accept connections
+  [10.77.3.2] maxid=1000062 rows_w=141
+  [10.77.3.2] invariant=t
+  [10.77.3.2] amcheck_rc=127 /work/sp/fork.sh: line 12: pg_amcheck: command not found
+  [10.77.3.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/B322AC8
+C wrote 3000003
+INSERT 0 1

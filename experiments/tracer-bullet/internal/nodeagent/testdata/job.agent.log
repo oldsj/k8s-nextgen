@@ -1,0 +1,11 @@
+--- start 2026-12-08T05:07:46.046553956Z /Users/Shared/k8s-nextgen/experiments/tracer-bullet/bin/tb-agent-linux-arm64
+2026/12/08 05:07:46.057563 agent start node=nextgen-node session=1c1ff08f-21fe-4ae4-9801-d29b62816826 server=http://host.orb.internal:7481 runsc=release-20261130.0 network=none
+2026/12/08 05:07:46.066491 registered node_id=node_nextgen-node session=1c1ff08f-21fe-4ae4-9801-d29b62816826 after 13ms
+2026/12/08 05:07:46.067115 assignments version=1 instances=1
+2026/12/08 05:07:46.067279 assign tb-obj_job000000000001-g1 image=docker.io/library/hello-world:latest
+2026/12/08 05:07:46.069021 timing first_report_with_instance seq=2 since_agent_start_ms=15
+2026/12/08 05:07:46.075845 timing tb-obj_job000000000001-g1 image=docker.io/library/hello-world:latest pull_ms=0 cached=true unpack_ms=7
+2026/12/08 05:07:46.118245 timing tb-obj_job000000000001-g1 launch_to_first_output_ms=42
+2026/12/08 05:07:46.266857 exited tb-obj_job000000000001-g1 code=0 after 191ms
+2026/12/08 05:08:16.071040 report seq=10: Post "http://host.orb.internal:7481/v1/node/reports": dial tcp <host-ip>:7481: connect: connection refused (retry in 500ms)
+2026/12/08 05:08:16.071031 assignments: Get "http://host.orb.internal:7481/v1/node/assignments?node_id=node_nextgen-node&session_id=1c1ff08f-21fe-4ae4-9801-d29b62816826&since=1&wait_ms=20000": dial tcp <host-ip>:7481: connect: connection refused

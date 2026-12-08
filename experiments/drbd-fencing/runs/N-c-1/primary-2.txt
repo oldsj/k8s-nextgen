@@ -1,0 +1,4 @@
+T0 1796707233.414833240
+rn: State change failed: (-7) Refusing to be Primary while peer is not outdated
+Command 'drbdsetup primary rn' terminated with exit code 11
+rc=11 1796707233.439435025

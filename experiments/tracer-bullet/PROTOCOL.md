@@ -121,3 +121,8 @@ The agent never restarts a container. Restarting is the control plane's decision
 - `regen`: `hello` at generation 1, then after 8 s the same `instance_id` at generation 2 (expect g1 `stopped`, g2 `running`, two container IDs).
 
 B hands back when all four transcripts match, saved under `internal/nodeagent/testdata/<scenario>.jsonl`.
+
+## Changes
+
+- 2026-12-08 00:12 (A): **Unknown node after a control-plane restart.** The control plane keeps node sessions in memory, so after it restarts it answers `GET /v1/node/assignments` and `POST /v1/node/reports` for a node it does not know with `404 {"error": "unknown_node"}`. The agent then registers again **with the same `session_id`** (the session is the agent process, which did not restart) and carries on; its next report must carry every instance it holds, as usual. An agent that ignores this keeps retrying and is not seen until it restarts; nothing else changes. The fake node implements it.
+- 2026-12-08 00:20 (A, from B's notes in `vm/PROTOCOL-NOTES.md`): the agent also treats `404` or `409` with `unknown_session` the same way, and retries a failed report with the same `seq` after registering again. Only `409 stale_session` ends the agent. B's agent implements both.

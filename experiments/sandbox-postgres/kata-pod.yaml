@@ -1,0 +1,18 @@
+apiVersion: v1
+kind: Pod
+metadata: {name: sbpg-kata, labels: {track: sandbox-postgres}}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "${SPIKE_NODE}"}
+  runtimeClassName: kata
+  restartPolicy: Never
+  containers:
+  - name: main
+    image: postgres:17-bookworm
+    env: [{name: POSTGRES_HOST_AUTH_METHOD, value: trust}]
+    args: [postgres, -c, shared_buffers=512MB, -c, max_connections=50]
+    securityContext: {privileged: true}
+    resources: {requests: {cpu: "2", memory: 4Gi}, limits: {cpu: "2", memory: 4Gi}}
+    volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}, {name: scratch, mountPath: /scratch}]
+  volumes:
+  - {name: data, emptyDir: {sizeLimit: 3Gi}}
+  - {name: scratch, emptyDir: {sizeLimit: 3Gi}}

@@ -1,0 +1,13 @@
+ 1. Init: epoch={"a":1,"b":1,"CP":1} holder=a
+ 2. Propose(p=CP): epoch[CP]=2; conf[CP]={"h":"b","cs":["a","b"]}; send {"t":"acc","e":2,"from":"CP","to":"CP"}; send {"t":"prop","conf":{"h":"b","cs":["a","b"]},"e":2,"cur":["a","b"],"from":"CP"}
+ 3. Write(c=a): log[a]=[1]; send {"t":"repl","log":[1],"e":1,"from":"a","to":"b"}
+ 4. Vote(v=a): epoch[a]=2; active[a]=false; conf[a]={"h":"b","cs":["a","b"]}; send {"t":"acc","e":2,"from":"a","to":"CP"}
+ 5. Commit(p=CP): store={"conf":{"h":"b","cs":["a","b"]},"e":2,"cur":["a","b"]}; send {"t":"grant","conf":{"h":"b","cs":["a","b"]},"e":2,"from":"CP"}
+ 6. RecvGrant(c=b): epoch[b]=2; active[b]=true; conf[b]={"h":"b","cs":["a","b"]}
+ 7. Write(c=b): log[b]=[2]; send {"t":"repl","log":[2],"e":2,"from":"b","to":"a"}
+ 8. RecvRepl(r=a): log[a]=[2]; rep[a]=2; send {"t":"rack","log":[2],"e":2,"from":"a","to":"b"}
+ 9. Ack(c=b): acks=[{"w":2,"e":2,"by":"b","hist":[2]}]
+10. RecvRepl(r=b): log[b]=[1]; send {"t":"rack","log":[1],"e":1,"from":"b","to":"a"}
+11. Crash(n=b): active[b]=false; up=["a","CP"]
+12. Restart(n=b): up=["a","b","CP"]
+13. RecvGrant(c=b): active[b]=true; badPromo=true

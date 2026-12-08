@@ -1,0 +1,2 @@
+{"changes": [{"op": "put", "kind": "workload", "name": "badimage", "fields": {
+  "image": "docker.io/library/does-not-exist-tb:0"}}]}

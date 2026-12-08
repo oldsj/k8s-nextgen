@@ -121,6 +121,7 @@ type Agent struct {
 	server, node string
 	session      string
 	nodeID       string
+	regMu        sync.Mutex
 	pollWait     time.Duration
 	heartbeat    time.Duration
 	client       *http.Client
@@ -208,7 +209,7 @@ func (a *Agent) adopt() {
 				} else {
 					in.State = "exited"
 				}
-				in.Finished = time.Now()
+				in.Finished = rt.ExitTime(id)
 			}
 		} else if running[id] {
 			in.State = "running"
@@ -244,6 +245,9 @@ func (a *Agent) post(path string, body, out any) (int, error) {
 	if resp.StatusCode == 409 && strings.Contains(string(rb), "stale_session") {
 		a.staleExit()
 	}
+	if path != "/v1/node/register" && unknownNode(resp.StatusCode, rb) {
+		a.reregister()
+	}
 	if resp.StatusCode != 200 {
 		return resp.StatusCode, fmt.Errorf("%s: %d %s", path, resp.StatusCode, strings.TrimSpace(string(rb)))
 	}
@@ -254,6 +258,23 @@ func (a *Agent) post(path string, body, out any) (int, error) {
 	}
 	return 200, nil
 }
+
+// unknownNode is the control plane saying it does not know this node or
+// session, as after its own restart (it keeps nodes in memory). The agent
+// registers again with the same session ID; this is not a new session.
+func unknownNode(status int, body []byte) bool {
+	return (status == 404 || status == 409) &&
+		(strings.Contains(string(body), "unknown_node") || strings.Contains(string(body), "unknown_session"))
+}
+
+func (a *Agent) reregister() {
+	a.regMu.Lock()
+	defer a.regMu.Unlock()
+	log.Printf("control plane does not know node %s session %s: registering again", a.node, a.session)
+	a.register()
+}
+
+func (a *Agent) getNodeID() string { a.regMu.Lock(); defer a.regMu.Unlock(); return a.nodeID }
 
 func (a *Agent) staleExit() {
 	log.Printf("stale_session: a newer session registered for %s; exiting with code 3", a.node)
@@ -289,7 +310,7 @@ func (a *Agent) pollLoop() error {
 	backoff := 500 * time.Millisecond
 	for {
 		q := url.Values{}
-		q.Set("node_id", a.nodeID)
+		q.Set("node_id", a.getNodeID())
 		q.Set("session_id", a.session)
 		q.Set("since", fmt.Sprint(since))
 		q.Set("wait_ms", fmt.Sprint(a.pollWait.Milliseconds()))
@@ -304,6 +325,10 @@ func (a *Agent) pollLoop() error {
 		resp.Body.Close()
 		if resp.StatusCode == 409 && strings.Contains(string(rb), "stale_session") {
 			a.staleExit()
+		}
+		if unknownNode(resp.StatusCode, rb) {
+			a.reregister()
+			continue
 		}
 		if resp.StatusCode != 200 {
 			log.Printf("assignments: %d %s", resp.StatusCode, strings.TrimSpace(string(rb)))
@@ -516,10 +541,11 @@ func (a *Agent) reporter() {
 		}
 		obs, included := a.snapshot()
 		a.seq++
-		req := reportReq{NodeID: a.nodeID, SessionID: a.session, Seq: a.seq, SentAt: ts(time.Now()), Observations: obs}
+		req := reportReq{NodeID: a.getNodeID(), SessionID: a.session, Seq: a.seq, SentAt: ts(time.Now()), Observations: obs}
 		backoff := 500 * time.Millisecond
 		for {
 			var resp reportResp
+			req.NodeID = a.getNodeID() // same seq and body; node ID only changes if a re-register changed it
 			_, err := a.post("/v1/node/reports", req, &resp)
 			if err == nil {
 				for _, s := range resp.Stale {
@@ -547,4 +573,3 @@ func (a *Agent) reporter() {
 		a.mu.Unlock()
 	}
 }
-

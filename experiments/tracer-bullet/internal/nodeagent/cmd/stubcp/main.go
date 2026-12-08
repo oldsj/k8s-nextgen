@@ -175,6 +175,13 @@ func main() {
 		deadline := time.After(time.Duration(wait) * time.Millisecond)
 		for {
 			s.mu.Lock()
+			if !s.known(q.Get("session_id")) {
+				s.mu.Unlock()
+				resp := map[string]any{"error": "unknown_node"}
+				s.log(r, nil, 404, resp)
+				reply(w, 404, resp)
+				return
+			}
 			if q.Get("session_id") != s.session {
 				s.mu.Unlock()
 				resp := map[string]any{"error": "stale_session"}
@@ -206,6 +213,13 @@ func main() {
 		var rep report
 		json.Unmarshal(body, &rep)
 		s.mu.Lock()
+		if !s.known(rep.SessionID) {
+			s.mu.Unlock()
+			resp := map[string]any{"error": "unknown_node"}
+			s.log(r, body, 404, resp)
+			reply(w, 404, resp)
+			return
+		}
 		key := fmt.Sprintf("%s/%d", rep.SessionID, rep.Seq)
 		dup := s.seen[key]
 		s.seen[key] = true
@@ -268,6 +282,17 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "FAIL %s: %s\n", *name, strings.Join(problems, "; "))
 	os.Exit(1)
+}
+
+// known: the stub has seen this session register (a restarted stub knows none,
+// like a control plane that keeps nodes in memory).
+func (s *server) known(session string) bool {
+	for _, x := range s.sessions {
+		if x == session {
+			return true
+		}
+	}
+	return false
 }
 
 // ticker wakes long polls when the scheduled list changes.

@@ -179,6 +179,7 @@ type applyResult struct {
 	Replayed    bool   `json:"replayed"`
 	Actor       string `json:"actor"`
 	Tenant      string `json:"tenant"`
+	Revisions   []any  `json:"revisions"`
 	Rejections  []rejection
 	Error       string `json:"error"`
 }
@@ -230,6 +231,10 @@ func (c *client) apply(cs map[string]any, rid string, noWait bool) error {
 	}
 	fmt.Printf("committed changeset %s at log index %d, actor %s, tenant %s\n", res.ChangesetID, res.LogIndex, res.Actor, res.Tenant)
 	if noWait {
+		return nil
+	}
+	if len(res.Revisions) == 0 {
+		fmt.Println("  nothing changed, so there is no outcome to wait for")
 		return nil
 	}
 	return c.waitOutcome(res.ChangesetID, 90*time.Second)
@@ -425,8 +430,9 @@ func View(args []string) error {
 			Generation int `json:"generation"`
 			Revision   int `json:"revision"`
 			Facts      struct {
-				NodeName, Reason string
-				SessionID        string `json:"session_id"`
+				NodeName  string `json:"node_name"`
+				Reason    string `json:"reason"`
+				SessionID string `json:"session_id"`
 			} `json:"facts"`
 		}
 		json.Unmarshal(p.Fields, &pf)
@@ -449,7 +455,12 @@ func View(args []string) error {
 		}
 		fmt.Printf("  observed   %s, %.0f s old, %s, session %.8s seq %d, %s\n", o.State, o.AgeS, o.ContainerID, o.SessionID, o.Seq, counts)
 	}
-	for _, l := range v.Output {
+	out := v.Output
+	if len(out) > 6 {
+		fmt.Printf("  output     (%d earlier lines not shown)\n", len(out)-6)
+		out = out[len(out)-6:]
+	}
+	for _, l := range out {
 		fmt.Printf("  output     %s\n", l)
 	}
 	for _, o := range v.Decisions.Outcomes {

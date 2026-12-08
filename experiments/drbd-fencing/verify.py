@@ -35,7 +35,7 @@ if cut:
     ns = list(spans)
     out["two_writers"] = any(spans[a][0] <= spans[b][1] and spans[b][0] <= spans[a][1]
                              for i, a in enumerate(ns) for b in ns[i + 1:])
-size = int(vm(1, f"blockdev --getsize64 /dev/drbd{0 if res == 'rw' else 1} 2>/dev/null || true").strip() or 0)
+size = int(vm(1, f"echo $(( $(cat /sys/block/drbd{0 if res == 'rw' else 1}/size) * 512 ))").strip() or 0)
 lost = {}
 sums = {}
 for n in (1, 2):
@@ -54,7 +54,7 @@ for n in (1, 2):
                 miss.append(f"{node}@{start}+{seq}")
     lost[n] = miss
     if size:
-        sums[n] = vm(n, f"head -c {size} {lv} | sha256sum").split()[0][:16]
+        sums[n] = vm(n, f"dd if={lv} bs=4096 count={size // 4096} iflag=direct status=none | sha256sum").split()[0][:16]
 out["lost_acked_per_copy"] = {n: len(m) for n, m in lost.items()}
 out["lost_examples"] = {n: m[:10] for n, m in lost.items() if m}
 out["sha256_data_area"] = sums

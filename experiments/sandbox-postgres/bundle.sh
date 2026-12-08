@@ -22,6 +22,7 @@ jq --arg pgd "$PGD" --argjson ns "$NSJ" '
   .root={path:"rootfs",readonly:true} |
   .mounts += [{destination:"/var/lib/postgresql/data",type:"bind",source:$pgd,options:["rbind","rw"]},
               {destination:"/var/run/postgresql",type:"tmpfs",source:"tmpfs",options:["mode=1777"]},
-              {destination:"/tmp",type:"tmpfs",source:"tmpfs",options:["mode=1777"]}] |
+              {destination:"/tmp",type:"tmpfs",source:"tmpfs",options:["mode=1777"]},
+              {destination:"/dev/shm",type:"tmpfs",source:"shm",options:["mode=1777","size=1g"]}] |
   .linux.namespaces=$ns
 ' config.json > c && mv c config.json

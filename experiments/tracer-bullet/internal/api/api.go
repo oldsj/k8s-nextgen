@@ -108,7 +108,8 @@ func (a *Server) apply(w http.ResponseWriter, r *http.Request) {
 	defer controllers.Admission.Unlock()
 	// Replay: request IDs are scoped to the actor.
 	var prevHash, prevResult string
-	err := a.S.DB.QueryRow(`SELECT content_hash, result FROM changesets WHERE actor=? AND request_id=?`, actor, req.RequestID).Scan(&prevHash, &prevResult)
+	var prevIdx uint64
+	err := a.S.DB.QueryRow(`SELECT content_hash, result, log_index FROM changesets WHERE actor=? AND request_id=?`, actor, req.RequestID).Scan(&prevHash, &prevResult, &prevIdx)
 	if err == nil {
 		if prevHash != hash {
 			writeJSON(w, 409, map[string]string{"error": "request ID " + req.RequestID + " was used for a different changeset"})
@@ -117,6 +118,7 @@ func (a *Server) apply(w http.ResponseWriter, r *http.Request) {
 		var res ApplyResult
 		json.Unmarshal([]byte(prevResult), &res)
 		res.Replayed = true
+		res.LogIndex = prevIdx // the result is written before the log assigns an index
 		writeJSON(w, 200, res)
 		return
 	} else if err != sql.ErrNoRows {
@@ -150,9 +152,6 @@ func (a *Server) apply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res.LogIndex = idx
-	resJSON, _ = json.Marshal(res)
-	// Not in the log: the stored result gains the log index the log itself assigned.
-	a.S.DB.Exec(`UPDATE changesets SET result=? WHERE id=?`, string(resJSON), csID)
 	if err := a.St.OpenOutcomes(tenant, csID, p.Rows); err != nil {
 		log.Printf("apply: open outcomes: %v", err)
 	}
@@ -477,6 +476,10 @@ func (a *Server) reports(w http.ResponseWriter, r *http.Request) {
 	var req reportReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		errJSON(w, 400, err)
+		return
+	}
+	if a.St.NodeByID(req.NodeID) == nil {
+		writeJSON(w, 404, map[string]string{"error": "unknown_node"})
 		return
 	}
 	stale, oldSession := a.St.Report(req.NodeID, req.SessionID, req.Seq, req.Observations)

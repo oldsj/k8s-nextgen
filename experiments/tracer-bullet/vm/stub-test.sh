@@ -14,6 +14,6 @@ stub=$!
 sleep 0.3
 vm/run-agent.sh start bin/tb-agent-linux-arm64 http://host.orb.internal:7481 >/dev/null
 wait $stub; rc=$?
-vm/run-agent.sh log > "internal/nodeagent/testdata/$sc.agent.log"
+vm/run-agent.sh log | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<host-ip>/g' > "internal/nodeagent/testdata/$sc.agent.log"
 vm/run-agent.sh stop >/dev/null
 exit $rc

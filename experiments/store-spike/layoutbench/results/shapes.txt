@@ -1,0 +1,109 @@
+
+## shapes layout A
+physical rows written: initial 4 services = 28; svc-a label change + port removal (rev 5) = 12
+### union: every service with its endpoint
+  SQL: SELECT name, endpoint_case, endpoint_http_port, endpoint_http_path, endpoint_tcp_port, endpoint_unix_socket FROM service ORDER BY name
+  columns: name, endpoint_case, endpoint_http_port, endpoint_http_path, endpoint_tcp_port, endpoint_unix_socket
+  | agent | unix | NULL | NULL | NULL | /run/agent.sock
+  | api | http | 8080 | /v1 | NULL | NULL
+  | db | tcp | NULL | NULL | 5432 | NULL
+  | web | http | 80 | / | NULL | NULL
+
+### union: services serving HTTP on 8080
+  SQL: SELECT name FROM service WHERE endpoint_case = 'http' AND endpoint_http_port = 8080
+  columns: name
+  | api
+
+### list: ports in declared order
+  SQL: SELECT s.name, p.ord, p.name AS port_name, p.port FROM service s JOIN service_ports p ON p.service_id = s.id ORDER BY s.name, p.ord
+  columns: name, ord, port_name, port
+  | api | 0 | http | 8080
+  | db | 0 | pg | 5432
+  | web | 0 | http | 80
+  | web | 1 | metrics | 9090
+  | web | 2 | admin | 8081
+
+### list: services exposing a port named metrics
+  SQL: SELECT s.name FROM service s WHERE EXISTS (SELECT 1 FROM service_ports p WHERE p.service_id = s.id AND p.name = 'metrics') ORDER BY 1
+  columns: name
+  | web
+
+### map: services labelled team=core (a label selector)
+  SQL: SELECT s.name FROM service s JOIN service_labels l ON l.service_id = s.id WHERE l.key = 'team' AND l.value = 'core' ORDER BY 1
+  columns: name
+  | agent
+
+### map: services without a team label
+  SQL: SELECT name FROM service s WHERE NOT EXISTS (SELECT 1 FROM service_labels l WHERE l.service_id = s.id AND l.key = 'team') ORDER BY 1
+  columns: name
+  | web
+
+### as-of: svc-a's labels and ports at rev 4 (before its change at rev 5)
+  SQL: SELECT 'label' AS what, key AS k, value AS v FROM hv_service_labels WHERE service_id = 'svc-a' AND rev = (SELECT max(rev) FROM hv_service WHERE id = 'svc-a' AND rev <= 4)
+       UNION ALL
+       SELECT 'port', ord, name || ':' || port FROM hv_service_ports WHERE service_id = 'svc-a' AND rev = (SELECT max(rev) FROM hv_service WHERE id = 'svc-a' AND rev <= 4)
+  columns: what, k, v
+  | label | team | core
+  | label | tier | web
+  | port | 0 | http:8080
+  | port | 1 | metrics:9090
+
+EQP SELECT s.name FROM service s JOIN servic: SEARCH k_service_r1_labels USING INDEX k_service_r1_labels_kv (key=? AND value=?) / SEARCH k_service_r1 USING INDEX sqlite_autoindex_k_service_r1_1 (id=?) / USE TEMP B-TREE FOR ORDER BY
+EQP SELECT s.name, p.ord, p.name AS port_nam: SCAN k_service_r1_ports USING INDEX sqlite_autoindex_k_service_r1_ports_1 / SEARCH k_service_r1 USING INDEX sqlite_autoindex_k_service_r1_1 (id=?) / USE TEMP B-TREE FOR ORDER BY
+typeof(endpoint_http_port) for svc-a: columns: typeof(endpoint_http_port), typeof(endpoint_tcp_port)
+  | integer | null
+
+## shapes layout B
+physical rows written: initial 4 services = 8; svc-a label change + port removal (rev 5) = 2
+stored document for svc-a rev 5: {"name":"api","endpoint":{"http":{"port":8080,"path":"/v1"}},"ports":[{"name":"http","port":8080}],"labels":{"team":"platform","tier":"web"}}
+### union: every service with its endpoint
+  SQL: SELECT name, endpoint_case, endpoint_http_port, endpoint_http_path, endpoint_tcp_port, endpoint_unix_socket FROM service ORDER BY name
+  columns: name, endpoint_case, endpoint_http_port, endpoint_http_path, endpoint_tcp_port, endpoint_unix_socket
+  | agent | unix | NULL | NULL | NULL | /run/agent.sock
+  | api | http | 8080 | /v1 | NULL | NULL
+  | db | tcp | NULL | NULL | 5432 | NULL
+  | web | http | 80 | / | NULL | NULL
+
+### union: services serving HTTP on 8080
+  SQL: SELECT name FROM service WHERE endpoint_case = 'http' AND endpoint_http_port = 8080
+  columns: name
+  | api
+
+### list: ports in declared order
+  SQL: SELECT s.name, p.ord, p.name AS port_name, p.port FROM service s JOIN service_ports p ON p.service_id = s.id ORDER BY s.name, p.ord
+  columns: name, ord, port_name, port
+  | api | 0 | http | 8080
+  | db | 0 | pg | 5432
+  | web | 0 | http | 80
+  | web | 1 | metrics | 9090
+  | web | 2 | admin | 8081
+
+### list: services exposing a port named metrics
+  SQL: SELECT s.name FROM service s WHERE EXISTS (SELECT 1 FROM service_ports p WHERE p.service_id = s.id AND p.name = 'metrics') ORDER BY 1
+  columns: name
+  | web
+
+### map: services labelled team=core (a label selector)
+  SQL: SELECT s.name FROM service s JOIN service_labels l ON l.service_id = s.id WHERE l.key = 'team' AND l.value = 'core' ORDER BY 1
+  columns: name
+  | agent
+
+### map: services without a team label
+  SQL: SELECT name FROM service s WHERE NOT EXISTS (SELECT 1 FROM service_labels l WHERE l.service_id = s.id AND l.key = 'team') ORDER BY 1
+  columns: name
+  | web
+
+### as-of: svc-a's labels and ports at rev 4 (before its change at rev 5)
+  SQL: SELECT 'label' AS what, key AS k, value AS v FROM hv_service_labels WHERE service_id = 'svc-a' AND rev = (SELECT max(rev) FROM hv_service WHERE id = 'svc-a' AND rev <= 4)
+       UNION ALL
+       SELECT 'port', ord, name || ':' || port FROM hv_service_ports WHERE service_id = 'svc-a' AND rev = (SELECT max(rev) FROM hv_service WHERE id = 'svc-a' AND rev <= 4)
+  columns: what, k, v
+  | label | team | core
+  | label | tier | web
+  | port | 0 | http:8080
+  | port | 1 | metrics:9090
+
+EQP SELECT s.name FROM service s JOIN servic: SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?) / SEARCH o USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=? AND id=?) / SCAN l VIRTUAL TABLE INDEX 3: / USE TEMP B-TREE FOR ORDER BY
+EQP SELECT s.name, p.ord, p.name AS port_nam: SEARCH obj USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=?) / SEARCH o USING INDEX sqlite_autoindex_obj_1 (kind=? AND kind_rev=? AND id=?) / SCAN p VIRTUAL TABLE INDEX 3: / USE TEMP B-TREE FOR ORDER BY
+typeof(endpoint_http_port) for svc-a: columns: typeof(endpoint_http_port), typeof(endpoint_tcp_port)
+  | integer | null

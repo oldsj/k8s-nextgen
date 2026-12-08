@@ -1,0 +1,34 @@
+== full fork
+checkpoint_ms=210 suspend_ms=26 create_snap_ms=3 resume_ms=20 v0_frozen_ms=50 activate_mount_v1_ms=41 restore_both_ms=114 total_fork_ms=565 image_mb=120
+acked_before_fork=1000158
+A wrote A-1796706587
+INSERT 0 1
+B wrote B-1796706587
+INSERT 0 1
+A sees: A-1796706587  B sees: B-1796706587
+  [10.77.1.2] number of failed transactions: 0 (0.000%)
+  [10.77.1.2] tps = 397.226705 (without initial connection time)
+  [10.77.2.2] number of failed transactions: 0 (0.000%)
+  [10.77.2.2] tps = 384.004671 (without initial connection time)
+  [10.77.1.2] maxid=1000158 rows_w=237
+  [10.77.1.2] invariant=t
+  [10.77.1.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.1.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/DA76308
+  [10.77.2.2] maxid=1000158 rows_w=237
+  [10.77.2.2] invariant=t
+  [10.77.2.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.2.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/D908D30
+  [A] acked_ok=yes  [B] acked_ok=yes
+== disk-only branch
+suspend_call_ms=29 v0_frozen_ms=41 activate_mount_ms=31 cold_start_to_answer_ms=3756 snapshot_to_first_answer_ms=3828
+acked_at_snapshot=1000332 C_maxid=1000332
+2026-12-08 00:10:18.699 EST [4] LOG:  database system was not properly shut down; automatic recovery in progress
+2026-12-08 00:10:18.717 EST [4] LOG:  redo starts at 0/DA76220
+2026-12-08 00:10:19.736 EST [4] LOG:  redo done at 0/FD86368 system usage: CPU: user: 0.87 s, system: 0.01 s, elapsed: 1.01 s
+2026-12-08 00:10:20.959 EST [1] LOG:  database system is ready to accept connections
+  [10.77.3.2] maxid=1000332 rows_w=411
+  [10.77.3.2] invariant=t
+  [10.77.3.2] amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+  [10.77.3.2] sysid=7716795043928570083 checkpoint=CHECKPOINT walswitch=0/1119E858
+C wrote 1000333
+INSERT 0 1

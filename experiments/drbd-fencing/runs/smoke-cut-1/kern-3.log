@@ -1,0 +1,16 @@
+1796706370.369374 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1993771919: 0->all empty
+1796706370.374452 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Delaying update of exposed data uuid
+1796706370.399598 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( UpToDate -> Consistent ) [peer-state]
+1796706370.399781 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: Setting exposed data uuid: 67BBEA36E3203218
+1796706370.400389 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 1993771919 (primary_nodes=1)
+1796706370.400453 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: Canceling delayed exposed data uuid update
+1796706370.401407 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1524623556: 1->all empty
+1796706370.401457 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 1524623556 (primary_nodes=1)
+1796706370.401491 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 4156013213: 1->all empty
+1796706370.402381 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 4156013213 (primary_nodes=1)
+1796706370.403499 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Consistent -> Outdated ) [peer-state]
+1796706377.951879 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 257085013: 0->1 role( Primary ) conn( Connected )
+1796706377.962633 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 257085013 (primary_nodes=1)
+1796706377.970697 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Outdated -> Inconsistent ) resync-susp( no -> peer ) replication( yes -> no ) [peer-state]
+1796706378.196425 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: replication( no -> yes ) [enable-replication]
+1796706378.403448 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Inconsistent -> UpToDate ) resync-susp( peer -> no ) [peer-state]

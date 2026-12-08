@@ -1,0 +1,12 @@
+a-runc ro run1 tps=22099.662177 lat_ms=0.181
+a-runc ro run2 tps=22298.222930 lat_ms=0.179
+a-runc ro run3 tps=22100.480209 lat_ms=0.181
+a-runc rw run1 tps=1580.708911 lat_ms=2.531
+a-runc rw run2 tps=754.584707 lat_ms=5.301
+a-runc rw run3 tps=556.971492 lat_ms=7.182
+c-runsc-systrap-host ro run1 tps=12336.403325 lat_ms=0.324
+c-runsc-systrap-host ro run2 tps=12386.029579 lat_ms=0.323
+c-runsc-systrap-host ro run3 tps=12871.525084 lat_ms=0.311
+c-runsc-systrap-host rw run1 tps=420.274490 lat_ms=9.518
+c-runsc-systrap-host rw run2 tps=491.700081 lat_ms=8.135
+c-runsc-systrap-host rw run3 tps=377.306026 lat_ms=10.601

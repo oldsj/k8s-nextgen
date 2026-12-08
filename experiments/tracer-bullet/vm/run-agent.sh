@@ -9,7 +9,7 @@ set -euo pipefail
 M=${TB_MACHINE:-nextgen-node}
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cmd=${1:-}
-in_vm() { orb -m "$M" -u root bash -c "$1"; }
+in_vm() { orb -m "$M" -u root bash -c "R='runsc --root /run/tb-runsc'; $1"; }   # same runsc root as the agent
 
 kill_agent='if [ -f /var/lib/tb/agent.pid ]; then p=$(cat /var/lib/tb/agent.pid); kill $p 2>/dev/null || true; for i in $(seq 20); do kill -0 $p 2>/dev/null || break; sleep 0.1; done; kill -9 $p 2>/dev/null || true; rm -f /var/lib/tb/agent.pid; fi'
 
@@ -24,16 +24,16 @@ start)
     echo \$! > /var/lib/tb/agent.pid; sleep 0.3; kill -0 \$(cat /var/lib/tb/agent.pid) && echo \"agent pid \$(cat /var/lib/tb/agent.pid), log /var/lib/tb/agent.log in $M\""
   ;;
 kill)
-  in_vm "$kill_agent; echo agent killed; runsc list -quiet | grep '^tb-' || true"
+  in_vm "$kill_agent; echo agent killed; \$R list -quiet | grep '^tb-' || true"
   ;;
 stop)
   in_vm "$kill_agent
-    for id in \$(runsc list -quiet | grep '^tb-'); do runsc kill \$id SIGKILL 2>/dev/null; runsc delete --force \$id; echo deleted \$id; done
+    for id in \$(\$R list -quiet | grep '^tb-'); do \$R kill \$id SIGKILL 2>/dev/null; \$R delete --force \$id; echo deleted \$id; done
     pkill -f '^runsc.* run --bundle /var/lib/tb/bundles/tb-' 2>/dev/null || true
     rm -rf /var/lib/tb/bundles/tb-* /var/lib/tb/state/tb-*; echo agent stopped, tb containers removed"
   ;;
 status)
-  in_vm "cat /var/lib/tb/agent.pid 2>/dev/null && ps -o pid,etime,cmd -p \$(cat /var/lib/tb/agent.pid) || echo no agent; runsc list"
+  in_vm "cat /var/lib/tb/agent.pid 2>/dev/null && ps -o pid,etime,cmd -p \$(cat /var/lib/tb/agent.pid) || echo no agent; \$R list"
   ;;
 log)
   # everything since the last start, or the last N lines with a number

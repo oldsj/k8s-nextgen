@@ -8,6 +8,7 @@
 #   NEXTGEN=/path/to/nextgen scripts/stage1.sh            # a prebuilt binary; no Go needed
 #   NEXTGEN=... TMPDIR=/var/tmp scripts/stage1.sh         # on Linux
 #   STEPS="2 5 6" scripts/stage1.sh                       # only these steps (setup always runs)
+#   NO_ADMISSION=1 STEPS=1 scripts/stage1.sh               # slice 3 alone: step 1 without the applies
 #
 # Before running it on the laptop while the sizing study may be running, check
 # `pgrep -f 'verify/sizing|storespike'`.
@@ -18,8 +19,15 @@
 #     "rebuilt from snapshot S" when it rebuilds the database.
 #   - `token add` prints the new token, alone, as its last line of stdout.
 #   - `id` prints one identity.
-#   - `status --field F` prints the value alone. Fields used: last, applied,
-#     failed_entries, schema_objects, admit_recent_max_ms, admit_recent_p50_ms.
+#   - `server` prints "member 1 leads at term T; voters [1]; ..." as its first
+#     line, and "seed found at index 1.3 ..." when the seed was there already.
+#   - `snapshot` prints the snapshot's log index as its last word.
+#   - `status --field F` prints the value alone. Fields used: last, first,
+#     applied, generation, bootstrap_index, failed_entries, schema_objects,
+#     admit_recent_max_ms, admit_recent_p50_ms.
+#   - `list kind --tenant root` ends each line with "kind revision N", and
+#     `get kind K` prints "describes  kind revision N" and one line per field,
+#     "ID NAME ..." with the identity right-aligned in two columns.
 #   - `get ... --field F` prints the value alone. `--field id` is the identity,
 #     `--field writer` the writer, `--field calls.resolved` the resolved
 #     identities of `calls` (or "unresolved").
@@ -162,12 +170,103 @@ TOKEN_loop=$("$BIN" token add --file "$TOK" --person loop --role admin | tail -1
 [ -n "$TOKEN_owner" ] && [ -n "$TOKEN_second" ] && [ -n "$TOKEN_agent" ] && [ -n "$TOKEN_loop" ] || fail "token add printed no token"
 start "$D"
 
+# seed_there: the seven kinds of the seed, each once at kind revision 1, and
+# failed_entries 0, in the server at $D.
+seed_there() {
+	local k
+	nx 0 owner list kind --tenant root
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 7 ] || fail "${1:-}: list kind shows: $OUT"
+	for k in kind tenant workload placement instance outcome diagnosis; do
+		[ "$(count "$k")" = 1 ] || fail "${1:-}: kind $k is not there once: $OUT"
+	done
+	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 7 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
+	[ "$(field generation)" = 1 ] || fail "${1:-}: generation is not 1"
+	[ "$(field bootstrap_index)" = 3 ] || fail "${1:-}: bootstrap_index is not 3"
+	no_failed
+}
+# Without admission (slice 3 alone) nothing can be applied: NO_ADMISSION=1
+# skips the lines that apply, and the steps after 1 cannot run.
+admission() {
+	[ -z "${NO_ADMISSION:-}" ] && return 0
+	say "SKIPPED without admission: $*"
+	return 1
+}
+
 if wants 1; then
 	step "1. Seed, crash in the seed, log snapshot"
-	# Written by slice 3's implementer. Until then it only creates tenant demo.
-	say "UNWRITTEN: step 1's checks come with slice 3"
+	seed_there "the first start"
+	nx 0 owner list kind --tenant root
+	say "$OUT"
+	nx 0 owner get kind workload --tenant root
+	say "$OUT"
+	need "describes  kind revision 1" "get kind workload"
+	for f in " 1 image " " 2 command " " 3 port " " 4 calls " " 7 memory " "10 stop_grace "; do
+		need "$f" "get kind workload's field identities"
+	done
+	say "seed: 7 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
+
+	# The bootstrap's apply dies; the restart applies the saved entry, once.
+	MAIN_PID=$PID
+	C=$WORK/crashed
+	mkdir -p "$C"
+	NEXTGEN_CRASH=apply-rows@1 NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$C" --tokens "$TOK" >"$C.out" 2>>"$C.err" &
+	PID=$!
+	dead
+	tail -1 "$C.err" | grep -q "^crash point apply-rows\$" || fail "stderr does not name apply-rows: $(tail -2 "$C.err")"
+	[ ! -f "$C/nextgen.addr" ] || fail "the crashed server wrote its address"
+	start "$C"
+	MAIN_D=$D
+	D=$C
+	seed_there "the directory crashed in the seed"
+	grep -q "^seed found at index 1.3" "$C.out" || fail "the restart did not find the saved seed: $(cat "$C.out")"
+	say "crashed in the seed's apply, restarted: the seed is there once, at index 3, and failed_entries is 0"
+	stop
+	D=$MAIN_D
+	PID=$MAIN_PID
+
+	if admission "create tenant demo"; then
+		tenant demo
+	fi
+	nx 0 owner snapshot
+	say "$OUT"
+	S=$(say "$OUT" | awk '{print $NF}')
+	[ "$(field first)" = $((S + 1)) ] || fail "after the snapshot at $S the log starts at $(field first)"
+	say "after the snapshot at $S the log starts at $(field first)"
+	if admission "20 more puts"; then
+		n=1
+		while [ $n -le 20 ]; do
+			nx 0 owner apply -f "$(ex "p$n" tenant.json)" --tenant demo
+			n=$((n + 1))
+		done
+	fi
+	last=$(field last)
+	kill9
+	start "$D" $SERVER_FLAGS
+	grep -q "^member 1 leads at term [0-9]*; voters \[1\];" "$D.out" || fail "after kill -9: $(head -1 "$D.out")"
+	say "$(head -1 "$D.out")"
+	[ "$(field last)" -ge "$last" ] || fail "last went from $last to $(field last) across kill -9"
+	seed_there "after kill -9"
+	if admission "tenant demo is there"; then
+		nx 0 owner get tenant demo --tenant root --field id
+	fi
+	stop
+	rm -f "$D"/state.db*
+	start "$D" $SERVER_FLAGS
+	grep -q "^rebuilt from snapshot $S," "$D.out" || fail "without state.db the server did not rebuild from snapshot $S: $(cat "$D.out")"
+	say "$(grep '^rebuilt from snapshot' "$D.out")"
+	seed_there "after the rebuild"
+	if admission "tenant demo is there after the rebuild"; then
+		nx 0 owner get tenant demo --tenant root --field id
+	fi
+	say "after the rebuild the seed is there"
 fi
-tenant demo
+wants 1 || tenant demo
+if [ -n "${NO_ADMISSION:-}" ]; then
+	say ""
+	say "NO_ADMISSION: stopping after step 1"
+	stop
+	exit 0
+fi
 
 if wants 2; then
 	step "2. Demonstration steps 1 to 3, and deletion"

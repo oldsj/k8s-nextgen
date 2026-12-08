@@ -1,0 +1,174 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Client calls the API with one bearer token.
+type Client struct {
+	Base  string // "http://127.0.0.1:PORT"
+	Token string
+	HTTP  *http.Client
+}
+
+// ErrConnection means the server could not be reached, or the connection was lost before a reply.
+var ErrConnection = errors.New("connection lost")
+
+// StatusError is a refusal from the server.
+type StatusError struct {
+	Code int
+	Msg  string
+}
+
+func (e *StatusError) Error() string { return e.Msg }
+
+// Dial returns a client for the server whose address is in dir/nextgen.addr, or at server.
+func Dial(dir, server, token string) (*Client, error) {
+	if server == "" {
+		if dir == "" {
+			return nil, errors.New("--dir or --server is required")
+		}
+		b, err := os.ReadFile(filepath.Join(dir, "nextgen.addr"))
+		if err != nil {
+			return nil, fmt.Errorf("%w: no server address: %v", ErrConnection, err)
+		}
+		server = "http://" + strings.TrimSpace(string(b))
+	}
+	return &Client{Base: strings.TrimRight(server, "/"), Token: token, HTTP: &http.Client{}}, nil
+}
+
+func (c *Client) do(ctx context.Context, method, path string, q url.Values, body io.Reader) (*http.Response, error) {
+	u := c.Base + path
+	if len(q) > 0 {
+		u += "?" + q.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	if resp.StatusCode/100 != 2 {
+		defer resp.Body.Close()
+		var e Error
+		b, _ := io.ReadAll(resp.Body)
+		if json.Unmarshal(b, &e) != nil || e.Error == "" {
+			e.Error = strings.TrimSpace(string(b))
+		}
+		return nil, &StatusError{Code: resp.StatusCode, Msg: e.Error}
+	}
+	return resp, nil
+}
+
+func (c *Client) get(ctx context.Context, path string, q url.Values, out any) error {
+	resp, err := c.do(ctx, http.MethodGet, path, q, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	dec := json.NewDecoder(resp.Body)
+	dec.UseNumber()
+	if err := dec.Decode(out); err != nil {
+		return fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return nil
+}
+
+func (c *Client) Object(ctx context.Context, tenant, kind, name string) (Object, error) {
+	var o Object
+	err := c.get(ctx, "/v1/object", url.Values{"tenant": {tenant}, "kind": {kind}, "name": {name}}, &o)
+	return o, err
+}
+
+func (c *Client) ObjectByID(ctx context.Context, id, at string) (Object, error) {
+	q := url.Values{"id": {id}}
+	if at != "" {
+		q.Set("at", at)
+	}
+	var o Object
+	err := c.get(ctx, "/v1/object", q, &o)
+	return o, err
+}
+
+func (c *Client) Objects(ctx context.Context, tenant, kind string) ([]Object, error) {
+	var o []Object
+	err := c.get(ctx, "/v1/objects", url.Values{"tenant": {tenant}, "kind": {kind}}, &o)
+	return o, err
+}
+
+func (c *Client) History(ctx context.Context, id string) ([]Object, error) {
+	var o []Object
+	err := c.get(ctx, "/v1/history", url.Values{"id": {id}}, &o)
+	return o, err
+}
+
+func (c *Client) Changesets(ctx context.Context, tenant string) ([]Changeset, error) {
+	var o []Changeset
+	err := c.get(ctx, "/v1/changesets", url.Values{"tenant": {tenant}}, &o)
+	return o, err
+}
+
+func (c *Client) Status(ctx context.Context) ([]Figure, error) {
+	var o []Figure
+	err := c.get(ctx, "/v1/status", nil, &o)
+	return o, err
+}
+
+func (c *Client) Snapshot(ctx context.Context) (SnapshotReply, error) {
+	resp, err := c.do(ctx, http.MethodPost, "/v1/snapshot", nil, strings.NewReader("{}"))
+	if err != nil {
+		return SnapshotReply{}, err
+	}
+	defer resp.Body.Close()
+	var r SnapshotReply
+	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
+		return r, fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return r, nil
+}
+
+// Subscribe calls f for each change until f returns false, ctx ends or the stream closes.
+func (c *Client) Subscribe(ctx context.Context, from, kind, tenant string, f func(Change) bool) error {
+	q := url.Values{}
+	for k, v := range map[string]string{"from": from, "kind": kind, "tenant": tenant} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	resp, err := c.do(ctx, http.MethodGet, "/v1/subscribe", q, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	for sc.Scan() {
+		var ch Change
+		if err := json.Unmarshal(sc.Bytes(), &ch); err != nil {
+			return err
+		}
+		if !f(ch) {
+			return nil
+		}
+	}
+	if err := sc.Err(); err != nil && ctx.Err() == nil {
+		return fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return nil
+}

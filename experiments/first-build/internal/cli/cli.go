@@ -1,0 +1,442 @@
+// Package cli holds the command-line tool's client commands. Each returns the process's exit
+// code: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+)
+
+const (
+	ExitOK         = 0
+	ExitError      = 1
+	ExitRejected   = 2
+	ExitOverShare  = 3
+	ExitConnection = 4
+)
+
+// Out and Err are where commands print.
+var (
+	Out io.Writer = os.Stdout
+	Err io.Writer = os.Stderr
+)
+
+// Parse parses flags and positional arguments in any order, as the plan writes commands
+// ("get workload web --tenant demo --field id").
+func Parse(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, err
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		if args[0] == "--" {
+			return append(pos, args[1:]...), nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+// conn holds the flags every client command takes.
+type conn struct{ dir, server, token *string }
+
+func connFlags(fs *flag.FlagSet) conn {
+	return conn{
+		dir:    fs.String("dir", "", "the server's directory; its nextgen.addr names the server"),
+		server: fs.String("server", "", "the server's URL"),
+		token:  fs.String("token", "", "the bearer token (default $NEXTGEN_TOKEN)"),
+	}
+}
+
+func (c conn) client() (*api.Client, error) {
+	tok := *c.token
+	if tok == "" {
+		tok = os.Getenv("NEXTGEN_TOKEN")
+	}
+	if tok == "" {
+		return nil, errors.New("no token: give --token or set NEXTGEN_TOKEN")
+	}
+	return api.Dial(*c.dir, *c.server, tok)
+}
+
+// fail prints err and returns its exit code.
+func fail(err error) int {
+	fmt.Fprintln(Err, err)
+	var se *api.StatusError
+	switch {
+	case errors.Is(err, api.ErrConnection):
+		return ExitConnection
+	case errors.As(err, &se) && se.Code == 429:
+		return ExitOverShare
+	case errors.As(err, &se) && (se.Code == 409 || se.Code == 403 || se.Code == 401):
+		return ExitRejected
+	}
+	return ExitError
+}
+
+func usageErr(name, msg string) int {
+	fmt.Fprintf(Err, "nextgen %s: %s\n", name, msg)
+	return ExitError
+}
+
+func ctx() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+}
+
+// Get prints one object, or one of its values with --field.
+func Get(args []string) int {
+	fs := flag.NewFlagSet("get", flag.ContinueOnError)
+	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
+	field := fs.String("field", "", "print this value alone: a field's name, or id, writer, rev, index, kind_rev, changeset, state")
+	id := fs.String("id", "", "the object's identity")
+	at := fs.String("at", "", "with --id: the object as of this log index (1.42)")
+	cf := connFlags(fs)
+	pos, err := Parse(fs, args)
+	if err != nil {
+		return usageErr("get", err.Error())
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	var o api.Object
+	switch {
+	case *id != "" && len(pos) == 0:
+		o, err = c.ObjectByID(cx, *id, *at)
+	case *id == "" && len(pos) == 2:
+		o, err = c.Object(cx, TenantPath(*tenant), pos[0], pos[1])
+	default:
+		return usageErr("get", "usage: get KIND NAME --tenant T [--field F] | get --id ID [--at 1.42]")
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if *field != "" {
+		v, ok := Value(o, *field)
+		if !ok {
+			return usageErr("get", fmt.Sprintf("%s %s has no field %q", o.Kind, o.Name, *field))
+		}
+		fmt.Fprintln(Out, v)
+		return ExitOK
+	}
+	PrintObject(Out, o)
+	return ExitOK
+}
+
+// TenantPath turns "demo" into "root/demo". A path that starts at root is kept.
+func TenantPath(t string) string {
+	if t == "" || t == "root" || strings.HasPrefix(t, "root/") {
+		return t
+	}
+	return "root/" + t
+}
+
+// Value is one value of an object, as text.
+func Value(o api.Object, name string) (string, bool) {
+	switch name {
+	case "id":
+		return o.ID.String(), true
+	case "writer":
+		return o.Writer, true
+	case "rev":
+		return o.Rev.String(), true
+	case "index":
+		return o.Index.String(), true
+	case "kind_rev":
+		return o.KindRev.String(), true
+	case "changeset":
+		if o.Changeset.IsZero() {
+			return "none", true
+		}
+		return o.Changeset.String(), true
+	case "state":
+		return o.State, true
+	case "tenant":
+		return o.Tenant, true
+	case "name":
+		return o.Name, true
+	}
+	for _, f := range o.Fields {
+		if f.Name == name {
+			return strings.Trim(string(f.Value), `"`), true
+		}
+	}
+	return "", false
+}
+
+func PrintObject(w io.Writer, o api.Object) {
+	fmt.Fprintf(w, "%s %s in %s\n", o.Kind, o.Name, o.Tenant)
+	fmt.Fprintf(w, "  id         %s\n", o.ID)
+	fmt.Fprintf(w, "  kind       %s (kind revision %s)\n", o.KindID, o.KindRev)
+	fmt.Fprintf(w, "  rev        %s at index %s\n", o.Rev, o.Index)
+	cs := "none"
+	if !o.Changeset.IsZero() {
+		cs = o.Changeset.String()
+	}
+	fmt.Fprintf(w, "  writer     %s, changeset %s\n", o.Writer, cs)
+	fmt.Fprintf(w, "  state      %s\n", o.State)
+	if o.Describes != nil {
+		fmt.Fprintf(w, "  describes  kind revision %d (%s)\n", o.Describes.N, o.Describes.ID)
+	}
+	fmt.Fprintln(w, "  fields")
+	for _, f := range o.Fields {
+		if o.Kind == "kind" && f.Name == "fields" {
+			printKindFields(w, f.Value)
+			continue
+		}
+		fmt.Fprintf(w, "    %2d %-12s %s\n", f.ID, f.Name, f.Value)
+	}
+}
+
+// printKindFields prints a kind's own fields, one per line, by identity.
+func printKindFields(w io.Writer, raw json.RawMessage) {
+	var fs []kinds.Field
+	if err := json.Unmarshal(raw, &fs); err != nil {
+		fmt.Fprintf(w, "    fields       %s\n", raw)
+		return
+	}
+	fmt.Fprintf(w, "     3 fields       %d, by identity:\n", len(fs))
+	for _, f := range fs {
+		t := f.Type.Base
+		if f.Type.Unit != "" {
+			t += " (" + f.Type.Unit + ")"
+		}
+		if f.Type.Elem != nil {
+			t += " of " + f.Type.Elem.Base
+			if f.Type.Elem.Ref != "" {
+				t += " " + f.Type.Elem.Ref
+			}
+		}
+		if f.Type.Ref != "" {
+			t += " " + f.Type.Ref
+		}
+		var extra []string
+		if f.Required {
+			extra = append(extra, "required")
+		}
+		if f.Default != nil {
+			d, _ := json.Marshal(f.Default)
+			extra = append(extra, "default "+string(d))
+		}
+		if f.Indexed {
+			extra = append(extra, "indexed")
+		}
+		extra = append(extra, "effect "+string(f.Effect))
+		fmt.Fprintf(w, "       %2d %-14s %s; %s\n", f.ID, f.Name, t, strings.Join(extra, ", "))
+	}
+}
+
+// List prints one line per object, starting with its name.
+func List(args []string) int {
+	fs := flag.NewFlagSet("list", flag.ContinueOnError)
+	tenant := fs.String("tenant", "", "the tenant's path")
+	cf := connFlags(fs)
+	pos, err := Parse(fs, args)
+	if err != nil || len(pos) != 1 || *tenant == "" {
+		return usageErr("list", "usage: list KIND --tenant T")
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	objs, err := c.Objects(cx, TenantPath(*tenant), pos[0])
+	if err != nil {
+		return fail(err)
+	}
+	for _, o := range objs {
+		extra := ""
+		if o.Describes != nil {
+			extra = fmt.Sprintf("  kind revision %d", o.Describes.N)
+		}
+		fmt.Fprintf(Out, "%s  %s  rev %s  %s  %s%s\n", o.Name, o.ID, o.Rev, o.Writer, o.State, extra)
+	}
+	return ExitOK
+}
+
+// History prints every revision of one object, oldest first.
+func History(args []string) int {
+	fs := flag.NewFlagSet("history", flag.ContinueOnError)
+	id := fs.String("id", "", "the object's identity")
+	cf := connFlags(fs)
+	if _, err := Parse(fs, args); err != nil || *id == "" {
+		return usageErr("history", "usage: history --id ID")
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	objs, err := c.History(cx, *id)
+	if err != nil {
+		return fail(err)
+	}
+	for _, o := range objs {
+		fmt.Fprintf(Out, "rev %s at index %s by %s, %s\n", o.Rev, o.Index, o.Writer, o.State)
+		for _, f := range o.Fields {
+			fmt.Fprintf(Out, "  %s = %s\n", f.Name, f.Value)
+		}
+	}
+	return ExitOK
+}
+
+// Changesets prints one line per changeset, with its outcome count and actor.
+func Changesets(args []string) int {
+	fs := flag.NewFlagSet("changesets", flag.ContinueOnError)
+	tenant := fs.String("tenant", "", "the tenant's path")
+	cf := connFlags(fs)
+	if _, err := Parse(fs, args); err != nil || *tenant == "" {
+		return usageErr("changesets", "usage: changesets --tenant T")
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	cs, err := c.Changesets(cx, TenantPath(*tenant))
+	if err != nil {
+		return fail(err)
+	}
+	for _, x := range cs {
+		fmt.Fprintf(Out, "%s  index %s  %d changes  %d of %d outcomes  by %s\n", x.ID, x.Index, x.Changes, x.Outcomes, x.Changes, x.Actor)
+	}
+	return ExitOK
+}
+
+// Subscribe prints each change as it is applied, until interrupted.
+func Subscribe(args []string) int {
+	fs := flag.NewFlagSet("subscribe", flag.ContinueOnError)
+	from := fs.String("from", "1.0", "print changes after this log index")
+	kind := fs.String("kind", "", "only this kind")
+	tenant := fs.String("tenant", "", "only this tenant")
+	cf := connFlags(fs)
+	if _, err := Parse(fs, args); err != nil {
+		return usageErr("subscribe", err.Error())
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	t := ""
+	if *tenant != "" {
+		t = TenantPath(*tenant)
+	}
+	err = c.Subscribe(cx, *from, *kind, t, func(ch api.Change) bool {
+		fmt.Fprintf(Out, "%s %s %s %s in %s rev %s\n", ch.Index, ch.Op, ch.Object.Kind, ch.Object.Name, ch.Object.Tenant, ch.Object.Rev)
+		return true
+	})
+	if err != nil && cx.Err() == nil {
+		return fail(err)
+	}
+	return ExitOK
+}
+
+// Status prints the server's figures, or one alone with --field.
+func Status(args []string) int {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	field := fs.String("field", "", "print this figure's value alone")
+	cf := connFlags(fs)
+	if _, err := Parse(fs, args); err != nil {
+		return usageErr("status", err.Error())
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	figs, err := c.Status(cx)
+	if err != nil {
+		return fail(err)
+	}
+	for _, f := range figs {
+		if *field == "" {
+			fmt.Fprintf(Out, "%-24s %v\n", f.Name, f.Value)
+		} else if f.Name == *field {
+			fmt.Fprintln(Out, f.Value)
+			return ExitOK
+		}
+	}
+	if *field != "" {
+		return usageErr("status", fmt.Sprintf("no figure %q", *field))
+	}
+	return ExitOK
+}
+
+// Snapshot asks the server for a log snapshot and prints its index.
+func Snapshot(args []string) int {
+	fs := flag.NewFlagSet("snapshot", flag.ContinueOnError)
+	cf := connFlags(fs)
+	if _, err := Parse(fs, args); err != nil {
+		return usageErr("snapshot", err.Error())
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	r, err := c.Snapshot(cx)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(Out, "snapshot at index %d\n", r.Index.I)
+	return ExitOK
+}
+
+// ID prints one new identity, for a request ID.
+func ID(args []string) int {
+	fmt.Fprintln(Out, ident.New())
+	return ExitOK
+}
+
+// Token adds a token to a token file and prints it, alone, as its last line.
+func Token(args []string) int {
+	if len(args) == 0 || args[0] != "add" {
+		return usageErr("token", "usage: token add --file F --person P [--agent A] --role admin")
+	}
+	fs := flag.NewFlagSet("token add", flag.ContinueOnError)
+	file := fs.String("file", "", "the token file (0600)")
+	person := fs.String("person", "", "the person the token stands for")
+	agent := fs.String("agent", "", "an agent acting for the person")
+	var roles []string
+	fs.Func("role", "a role; admin is the only one built (repeatable)", func(s string) error {
+		roles = append(roles, s)
+		return nil
+	})
+	if _, err := Parse(fs, args[1:]); err != nil || *file == "" || *person == "" {
+		return usageErr("token", "usage: token add --file F --person P [--agent A] --role admin")
+	}
+	p := authz.Principal{Person: *person, Agent: *agent, Roles: roles}
+	tok, err := authz.AddToken(*file, p)
+	if err != nil {
+		return fail(err)
+	}
+	fmt.Fprintf(Out, "token for %s, roles %v (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), roles, tok)
+	return ExitOK
+}

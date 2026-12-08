@@ -1016,3 +1016,105 @@ Slices 3, 4 and 6 should print these, or change the list and the script together
 Every workload example validates with `nextgen debug validate`. Slice 2's five examples are unchanged.
 
 **`stage1a.sh` on macOS: still not run.** The sizing study was still running on the laptop (`p2-1k-100`) when this was written.
+
+### Slice 3: what was built
+
+**What exists.**
+- `internal/store/internal/sqlite`: `OpenReader(path, n)`. It opens `n` read-only connections with `query_only=1`, `busy_timeout=5000` and an 8 MiB cache, set through the DSN's `_pragma` so each new connection gets them, and reads them back.
+- `internal/store/member`:
+  - `Options.Readers` (default 4) and the reader pool, opened after the database and closed first.
+  - `Read(ctx)` returns a `ReadTx`. Its first statement reads `applied_index`, so `Applied()` is the snapshot's index.
+  - `ErrHalt`: an applier error that wraps it stops the member with `fatal`, as an undecodable envelope does, and is not recorded as failed.
+  - `checkpointError` and `IsFault` are untouched.
+- `internal/store`:
+  - `store.go`: `Store`, `Open`, `Commit`, `Snapshot`, `Status`, and the kind revision cache. `CrashPoints` is `apply-rows` plus the member's points.
+  - `apply.go`: the applier. It decodes the entry; an unknown `v` halts through `ErrHalt`. The bootstrap creates the system tables and `store_info`. Then it writes kind revisions and their tables, rows (insert, update and retire, with the tripwire on update and retire), `apply-rows`, references, resolves, and the changeset, approval and request records. The stored reply is the entry's result.
+  - `schema.go`: the system tables, and the five schema objects per kind revision.
+  - `view.go`: every `View` method in the plan, plus `TenantByID`, and `History` and `AsOf`.
+  - `subscribe.go`: `Subscribe`, one `Change` per row.
+- `internal/admission`: `New(s, q, o)` and `Run`, which waits until the member has applied its whole log and writes the seed if there is none. Its proposal has a deadline, `Options.Deadline` (30 s); past it the seed's fate is unknown and the server exits.
+- `internal/authz`: `Principal` (`Writer`, `Actor`), `AdminOnly` (`A0101`), `Tokens`, `LoadTokens` (refuses a file readable by group or others), `AddToken`, `Meter` (interface only).
+- `internal/api`: the read endpoints and `POST /v1/snapshot`, with a bearer token on each (401 without one, then the hook). There is a client for each. The wire `Object` names its tenant by path and each field by identity and name, in the authored form.
+- `internal/cli`: `get`, `list`, `history`, `changesets`, `subscribe`, `status`, `snapshot`, `id` and `token add`. Flags may follow positional arguments. A bare tenant name means `root/<name>`.
+- `cmd/nextgen`: the `server` mode and the commands above. `debugUsage` names `fairq`.
+- `scripts/stage1.sh` step 1, and `NO_ADMISSION=1`.
+
+**Departures, and why.**
+1. **`store_info`, not new columns on `store_meta`.** The member creates `store_meta` with a fixed `INSERT OR IGNORE ... VALUES (1,1,0,0,NULL)` at every open. New columns would break that insert, and the member should not know the store's columns. `store_info` (generation, bootstrap_index, payload_format, root) is created by the bootstrap. With `store_objects` (departure 3), the applier creates seven system tables, not five.
+2. **`store_kind_revs` gains `tenant` and `name`, indexed.** `View.Kind(tenant, name)` walks up the tenant tree. Without the columns it would decode every kind revision's `def`.
+3. **A `store_objects` table (id → kind revision), `WITHOUT ROWID`.** `ObjectByID`, `History` and `AsOf` take only an identity, and objects live in a table per kind revision.
+4. **`View.TenantByID` and `store.Names(View)`.** The API shows tenants by path, and `entry.Canonical` needs `entry.Names`.
+5. **`Status` is typed figures plus an ordered list.** `Generation`, `BootstrapIndex`, `Applied`, `Last`, `SchemaObjects` and `FailedEntries`, then `Figures` for display. `status` prints log positions as plain integers, so the script compares them with `-ge`.
+6. **`Committed` gains `Result`,** the request's stored reply, which slice 4's replay needs.
+7. **`Admitter.Run(ctx) (Seeded, error)` returns once the seed is there.** The plan's `Run(ctx, ready)` keeps running. Slice 3 has nothing else for it to do. Slice 4 can wrap it.
+8. **A row's `changeset` column is the zero identity for the bootstrap** (and the API omits it). The column is `NOT NULL`.
+9. **`AsOf` takes the newest revision with `log_index` at or before the index,** comparing the generation first. With one generation this is `log_index <= I`.
+10. **`store.Checkpoints` and `store.DefaultCheckpoints` re-export the member's,** so `cmd/nextgen` does not import `member` and passes the import rule.
+11. **`server` prints** "member 1 leads at term T; voters [1]; log F..L; applied A", the pragmas, "rebuilt from snapshot S, and entries ..." when it rebuilt, "seed written at index 1.3 ..." or "seed found at index 1.3 ...", and "listening on ...". It writes `nextgen.addr` atomically once it listens. On SIGTERM it stops and exits 0.
+12. **`snapshot` prints "snapshot at index S".** The script reads the last word. The header lists the new figures (`first`, `generation`, `bootstrap_index`) and these lines.
+13. **Step 1 runs the crashed directory with its own server process.** The main server keeps running meanwhile, on another directory.
+14. **`NO_ADMISSION=1` is temporary.** Step 1 and the setup need `apply` (tenant `demo`, the 20 puts), which is slice 4. With the knob the script prints "SKIPPED without admission: ..." for those lines and stops after step 1. Slice 4 should delete the knob and the `admission` helper.
+
+**Not built in slice 3.** `ErrHalted` is declared and not yet returned. The `Meter` hook has no implementation. `Read`'s budget counts rows and time; the time is the reader's age cap.
+
+**Output.** Built on the laptop (`go vet ./...` and the import rule are clean). The sizing study was running there (`p2-1k-1000`), so the script ran in the dev pod, from a cross-compiled binary:
+
+```
+$ NEXTGEN=$PWD/bin/nextgen TMPDIR=/work/stage1-slice3/tmp NO_ADMISSION=1 STEPS=1 bash scripts/stage1.sh
+running on Linux x86_64
+
+== 1. Seed, crash in the seed, log snapshot
+diagnosis  01a2570a-9e09-7bef-898f-41f72a1787f4  rev 1.1  release  live  kind revision 1
+instance  01a2570a-9e09-7fa8-afd9-2f9283f165a4  rev 1.1  release  live  kind revision 1
+kind  01a2570a-9e09-7316-af4c-2197304e726f  rev 1.1  release  live  kind revision 1
+outcome  01a2570a-9e09-70b7-b19a-a7abd47bb744  rev 1.1  release  live  kind revision 1
+placement  01a2570a-9e09-7e58-a15b-d60eecdf2955  rev 1.1  release  live  kind revision 1
+tenant  01a2570a-9e09-75ca-abca-8d9e57f39b0a  rev 1.1  release  live  kind revision 1
+workload  01a2570a-9e09-7974-a827-2daf208669f6  rev 1.1  release  live  kind revision 1
+kind workload in root
+  id         01a2570a-9e09-7974-a827-2daf208669f6
+  kind       01a2570a-9e09-7316-af4c-2197304e726f (kind revision 01a2570a-9e09-7de5-8514-9ec9e71bb017)
+  rev        1.1 at index 1.3
+  writer     release, changeset none
+  state      live
+  describes  kind revision 1 (01a2570a-9e09-71f2-835e-49151dc06fae)
+  fields
+     1 class        "declared"
+     2 converges    "controller"
+     3 fields       10, by identity:
+        1 image          string; required, effect replace
+        2 command        list of string; effect replace
+        3 port           int; effect replace
+        4 calls          list of ref workload; default {"j":[]}, effect live
+        5 isolation      enum; default {"s":"sandbox"}, effect replace
+        6 lifecycle      enum; default {"s":"service"}, effect replace
+        7 memory         quantity (bytes); default {"i":268435456}, effect restart
+        8 ready_within   quantity (duration); default {"i":10000}, effect live
+        9 env            map of string; default {"j":{}}, effect restart
+       10 stop_grace     quantity (duration); default {"i":10000}, effect live
+     4 copies       []
+     5 next_field   11
+seed: 7 kinds at kind revision 1, generation 1, bootstrap_index 3, schema objects 52
+scripts/stage1.sh: line 108:  1926 Killed                  NEXTGEN_CRASH=apply-rows@1 ...
+crashed in the seed's apply, restarted: the seed is there once, at index 3, and failed_entries is 0
+SKIPPED without admission: create tenant demo
+snapshot at index 3
+after the snapshot at 3 the log starts at 4
+SKIPPED without admission: 20 more puts
+member 1 leads at term 3; voters [1]; log 4..4; applied 4
+SKIPPED without admission: tenant demo is there
+rebuilt from snapshot 3, and entries 4..5
+SKIPPED without admission: tenant demo is there after the rebuild
+after the rebuild the seed is there
+
+NO_ADMISSION: stopping after step 1
+exit 0
+```
+
+The 52 schema objects include the 35 of the seven kinds (5 each). The rest are the member's tables and the applier's system tables, their indexes, and SQLite's automatic primary-key indexes; that split was not counted. The read commands, also run in the pod: `history --id` shows the workload kind at 1.1, written at index 1.3. `get --id W --at 1.2` is not found, exit 1. `subscribe --from 1.0 --kind kind` prints the seven inserts at 1.3. A bad token gives `error[A0100]`, exit 2. A token without `admin` gives `error[A0101]`, exit 2. A missing object exits 1. No server exits 4. The server exits 0 on SIGTERM.
+
+**For slice 4 to decide.**
+- **Remove `NO_ADMISSION`** once `apply` exists. Then run step 1 as written: tenant `demo`, the 20 puts, and `get tenant demo` after the restart and the rebuild.
+- **Q0101's text.** `fairq.OverShare.Error()` names the tenant by identity. The API should format the refusal itself with `View.TenantByID(...).Path`.
+- **Where a "fate unknown" commit leaves the server.** `Run` returns an error and the server exits. For `apply`, the plan's reply is "fate unknown". Whether the admitter then stops admitting until the entry's fate is known is slice 4's to settle.
+- **`Run`'s shape** (departure 7).

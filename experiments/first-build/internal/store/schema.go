@@ -1,0 +1,153 @@
+package store
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+)
+
+// systemTables are created by the bootstrap entry, through the applier. The member creates
+// store_meta and store_failed_entries itself. store_info holds what the plan put in store_meta:
+// the member's own INSERT into store_meta names its columns by position, so the store keeps its
+// facts in a table of its own.
+var systemTables = []string{
+	`CREATE TABLE store_info (id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL,
+		bootstrap_index INTEGER NOT NULL, payload_format INTEGER NOT NULL, root BLOB NOT NULL) STRICT`,
+	`CREATE TABLE store_kind_revs (id BLOB PRIMARY KEY, kind BLOB NOT NULL, tenant BLOB NOT NULL,
+		name TEXT NOT NULL, n INTEGER NOT NULL, def TEXT NOT NULL, log_index INTEGER NOT NULL) STRICT`,
+	`CREATE INDEX store_kind_revs_name ON store_kind_revs(tenant, name)`,
+	`CREATE INDEX store_kind_revs_kind ON store_kind_revs(kind)`,
+	`CREATE TABLE store_objects (id BLOB PRIMARY KEY, kind_rev BLOB NOT NULL) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE store_changesets (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer TEXT NOT NULL,
+		agent TEXT NOT NULL, request_id BLOB, approval BLOB, diff_hash BLOB NOT NULL, changes INTEGER NOT NULL,
+		gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT`,
+	`CREATE INDEX store_changesets_tenant ON store_changesets(tenant)`,
+	`CREATE TABLE store_requests (actor TEXT NOT NULL, id BLOB NOT NULL, content BLOB NOT NULL,
+		changeset BLOB, approval BLOB, reply TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL,
+		PRIMARY KEY (actor, id)) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE store_approvals (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer TEXT NOT NULL,
+		agent TEXT NOT NULL, input TEXT NOT NULL, diff TEXT NOT NULL, diff_hash BLOB NOT NULL,
+		policies TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT`,
+	`CREATE TABLE store_refs (src BLOB NOT NULL, field INTEGER NOT NULL, pos INTEGER NOT NULL,
+		kind BLOB NOT NULL, tenant BLOB NOT NULL, name TEXT NOT NULL, target BLOB, obligation INTEGER NOT NULL,
+		PRIMARY KEY (src, field, pos)) STRICT, WITHOUT ROWID`,
+	`CREATE INDEX store_refs_target ON store_refs(target) WHERE target IS NOT NULL`,
+	`CREATE INDEX store_refs_waiting ON store_refs(tenant, kind, name) WHERE target IS NULL`,
+}
+
+// SchemaObjectsFor is what one new kind revision adds to the database file: the table and its
+// key index, the name index (or a decision kind's one index), and the history table and its
+// key index.
+func SchemaObjectsFor(kr kinds.KindRev) int { return 5 }
+
+func table(kr ident.ID) string    { return "k_" + hex.EncodeToString(kr[:]) }
+func history(kr ident.ID) string  { return "h_" + hex.EncodeToString(kr[:]) }
+func col(id kinds.FieldID) string { return fmt.Sprintf("f%d", id) }
+
+// systemColumns are the columns of every kind revision's table, in order.
+const systemColumns = "id, tenant, name, gen, rev, writer, changeset, log_index, state"
+
+// columns lists the system columns, then one column per field identity.
+func columns(kr kinds.KindRev) string {
+	var b strings.Builder
+	b.WriteString(systemColumns)
+	for _, f := range kr.Fields {
+		b.WriteString(", " + col(f.ID))
+	}
+	return b.String()
+}
+
+func colType(t kinds.Type) string {
+	switch t.Base {
+	case "int", "bool", "quantity":
+		return "INTEGER"
+	}
+	return "TEXT" // string, enum, ref; list and map as canonical JSON (assumed choice 4)
+}
+
+// createTable gives the statements that make one kind revision's tables: five schema objects.
+//
+// Assumed choice 6 lives here, in one place: keys lead with the identity, never the tenant.
+// New time-ordered identities append at the right edge of the key and history indexes. The
+// name index leads with the tenant because it serves lookups by name. The timing channel
+// between tenants stays open: a tenant's query time depends on how other tenants' rows
+// interleave with its own. To overturn it, lead both keys with the tenant here.
+func createTable(kr kinds.KindRev) []string {
+	var fields strings.Builder
+	for _, f := range kr.Fields {
+		fmt.Fprintf(&fields, ", %s %s", col(f.ID), colType(f.Type))
+	}
+	sys := `tenant BLOB NOT NULL, name TEXT NOT NULL, gen INTEGER NOT NULL, rev INTEGER NOT NULL,
+		writer TEXT NOT NULL, changeset BLOB NOT NULL, log_index INTEGER NOT NULL, state INTEGER NOT NULL`
+	t, h := table(kr.ID), history(kr.ID)
+	out := []string{
+		fmt.Sprintf(`CREATE TABLE %s (id BLOB PRIMARY KEY, %s%s) STRICT`, t, sys, fields.String()),
+		fmt.Sprintf(`CREATE TABLE %s (id BLOB NOT NULL, %s%s, PRIMARY KEY (id, gen, rev)) STRICT`, h, sys, fields.String()),
+	}
+	indexed := kinds.FieldID(0)
+	for _, f := range kr.Fields {
+		if f.Indexed {
+			indexed = f.ID
+		}
+	}
+	switch {
+	case kr.Class == kinds.Decision && indexed != 0:
+		out = append(out, fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s)`, t, col(indexed), t, col(indexed)))
+	case kr.Class == kinds.Decision:
+		out = append(out, fmt.Sprintf(`CREATE INDEX %s_name ON %s(tenant, name)`, t, t))
+	default:
+		// Names are unique among live objects (stage 2's assumed choice 10, applied now).
+		out = append(out, fmt.Sprintf(`CREATE UNIQUE INDEX %s_name ON %s(tenant, name) WHERE state = 0`, t, t))
+	}
+	return out
+}
+
+// toSQL gives a value's column value: NULL for absent.
+func toSQL(v kinds.Value) any {
+	switch {
+	case v.Int != nil:
+		return *v.Int
+	case v.Str != nil:
+		return *v.Str
+	case v.JSON != nil:
+		return string(v.JSON)
+	}
+	return nil
+}
+
+// fromSQL reads a column value back as the field's value.
+func fromSQL(f kinds.Field, x any) (kinds.Value, error) {
+	if x == nil {
+		return kinds.AbsentValue(), nil
+	}
+	switch f.Type.Base {
+	case "int", "bool", "quantity":
+		n, ok := x.(int64)
+		if !ok {
+			return kinds.Value{}, fmt.Errorf("field %d: %T in an INTEGER column", f.ID, x)
+		}
+		return kinds.IntValue(n), nil
+	}
+	var s string
+	switch y := x.(type) {
+	case string:
+		s = y
+	case []byte:
+		s = string(y)
+	default:
+		return kinds.Value{}, fmt.Errorf("field %d: %T in a TEXT column", f.ID, x)
+	}
+	if f.Type.Base == "list" || f.Type.Base == "map" {
+		return kinds.JSONValue([]byte(s)), nil
+	}
+	return kinds.StrValue(s), nil
+}
+
+func jsonText(v any) (string, error) {
+	j, err := json.Marshal(v)
+	return string(j), err
+}

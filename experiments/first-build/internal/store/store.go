@@ -1,0 +1,289 @@
+// Package store is the narrow store interface over one member: commit, snapshot reads with a
+// budget, subscriptions, history and as-of reads. It holds the applier, the generated SQL and
+// the bootstrap's tables. No SQLite type, SQL string or member type crosses its interface, and
+// it is the only importer of member and of the SQLite package (except cmd/kvmember).
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store/member"
+)
+
+type Store interface {
+	// Commit proposes one entry and returns once it applied, with its log index. Failed is set
+	// if the apply loop rolled it back, which admission makes unreachable. ctx bounds the wait:
+	// an error other than a failed entry leaves the entry's fate unknown.
+	Commit(ctx context.Context, e *entry.Entry) (Committed, error)
+	// Read opens a snapshot at the latest applied index. Every call on the View counts against b.
+	Read(ctx context.Context, b Budget) (View, error)
+	// Subscribe streams changes after from, in log order. ErrCompacted if from is before the
+	// log's first entry.
+	Subscribe(ctx context.Context, from rev.Index, f Filter) (<-chan Change, error)
+	History(ctx context.Context, id ident.ID, b Budget) ([]Object, error) // every revision, oldest first
+	AsOf(ctx context.Context, at rev.Index, id ident.ID, b Budget) (Object, error)
+	Snapshot(ctx context.Context) (rev.Index, error) // a log snapshot, as stage 1a's
+	Status() Status
+	Close() error
+}
+
+type Options struct {
+	Member  member.Options
+	Readers int // default 4
+}
+
+type Committed struct {
+	Index  rev.Index
+	Result json.RawMessage // the request's stored reply, if the entry carried one
+	Failed string
+}
+
+// Budget bounds one read: rows returned and time. The time is also the reader's age cap.
+type Budget struct {
+	Rows int
+	Time time.Duration
+}
+
+var DefaultBudget = Budget{Rows: 10000, Time: 2 * time.Second}
+
+var (
+	ErrBudget    = errors.New("store: the read passed its budget")
+	ErrCompacted = errors.New("store: the index is before the log's first entry")
+	ErrNotFound  = errors.New("store: not found")
+	ErrHalted    = errors.New("store: the member halted")
+)
+
+type State int
+
+const (
+	Live     State = 0
+	Retiring State = 1 // stage 2 adds Retired, the tombstone
+)
+
+func (s State) String() string {
+	if s == Retiring {
+		return "retiring"
+	}
+	return "live"
+}
+
+type Object struct {
+	ID, Tenant, Kind, KindRev ident.ID
+	Name                      string
+	Rev                       rev.Revision
+	Index                     rev.Index // log index that wrote this revision
+	Writer                    string
+	Changeset                 ident.ID // zero for the bootstrap
+	State                     State
+	Fields                    map[kinds.FieldID]kinds.Value
+}
+
+// Change is one row an applied entry wrote. For an update, Fields holds the changed fields only.
+type Change struct {
+	Index  rev.Index
+	Op     entry.Op
+	Object Object
+}
+
+type Filter struct{ Kind, Tenant ident.ID } // zero matches all
+
+// Status is the store's figures. Figures holds every figure for display, in order.
+type Status struct {
+	Generation     rev.Gen // 0 before the bootstrap
+	BootstrapIndex uint64
+	Applied        rev.Index
+	Last           uint64
+	SchemaObjects  int
+	FailedEntries  int
+	Figures        []Figure
+}
+
+type Figure struct {
+	Name  string
+	Value any
+}
+
+// CrashPoints are the crash points this package and its member declare.
+var CrashPoints = append([]string{"apply-rows"}, member.CrashPoints...)
+
+type store struct {
+	m *member.Member
+
+	mu   sync.Mutex
+	krs  map[ident.ID]kinds.KindRev // kind revisions are immutable: cached once read
+	seed *seedInfo
+	gen  rev.Gen
+}
+
+// seedInfo is what every read needs from the seed: the root tenant and three kind revisions.
+type seedInfo struct {
+	root                        ident.ID
+	kindKR, tenantKR, outcomeKR ident.ID
+	gen                         rev.Gen
+}
+
+// Open opens the member in dir with the store's applier. It returns once the member leads; the
+// caller (admission) waits for the log to be applied and writes the seed.
+func Open(dir string, o Options) (Store, error) {
+	s := &store{krs: map[ident.ID]kinds.KindRev{}}
+	mo := o.Member
+	if o.Readers > 0 {
+		mo.Readers = o.Readers
+	}
+	m, err := member.Open(dir, &applier{s: s}, mo)
+	if err != nil {
+		return nil, err
+	}
+	s.m = m
+	return s, nil
+}
+
+func (s *store) Close() error { return s.m.Close() }
+
+func (s *store) Commit(ctx context.Context, e *entry.Entry) (Committed, error) {
+	b, err := entry.Encode(e)
+	if err != nil {
+		return Committed{}, err
+	}
+	r, err := s.m.Propose(ctx, b)
+	if err != nil {
+		return Committed{}, err
+	}
+	return Committed{Index: rev.Index{Gen: e.Gen, I: r.Index}, Result: r.Result, Failed: r.Failed}, nil
+}
+
+func (s *store) Snapshot(ctx context.Context) (rev.Index, error) {
+	i, err := s.m.Snapshot()
+	return rev.Index{Gen: s.generation(), I: i}, err
+}
+
+func (s *store) generation() rev.Gen {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen == 0 {
+		return rev.First
+	}
+	return s.gen
+}
+
+// kindRev returns a kind revision from the cache, or reads it with q.
+func (s *store) kindRev(q querier, id ident.ID) (kinds.KindRev, error) {
+	s.mu.Lock()
+	kr, ok := s.krs[id]
+	s.mu.Unlock()
+	if ok {
+		return kr, nil
+	}
+	var def string
+	if err := q.QueryRow(`SELECT def FROM store_kind_revs WHERE id = ?`, id[:]).Scan(&def); err != nil {
+		if errors.Is(err, member.ErrNoRows) {
+			return kinds.KindRev{}, fmt.Errorf("kind revision %s: %w", id, ErrNotFound)
+		}
+		return kinds.KindRev{}, err
+	}
+	if err := json.Unmarshal([]byte(def), &kr); err != nil {
+		return kinds.KindRev{}, fmt.Errorf("kind revision %s: %w", id, err)
+	}
+	s.mu.Lock()
+	s.krs[id] = kr
+	s.mu.Unlock()
+	return kr, nil
+}
+
+// querier is what the applier's transaction and a read transaction share.
+type querier interface {
+	QueryRow(q string, args ...any) member.Row
+}
+
+// seedInfo reads, once, what the seed fixed. It is nil before the bootstrap.
+func (s *store) seedInfo(q querier) (*seedInfo, error) {
+	s.mu.Lock()
+	si := s.seed
+	s.mu.Unlock()
+	if si != nil {
+		return si, nil
+	}
+	var n int
+	if err := q.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_info'`).Scan(&n); err != nil || n == 0 {
+		return nil, err
+	}
+	si = &seedInfo{}
+	var root []byte
+	var gen int64
+	if err := q.QueryRow(`SELECT generation, root FROM store_info WHERE id = 1`).Scan(&gen, &root); err != nil {
+		return nil, err
+	}
+	si.gen = rev.Gen(gen)
+	copy(si.root[:], root)
+	for name, dst := range map[string]*ident.ID{"kind": &si.kindKR, "tenant": &si.tenantKR, "outcome": &si.outcomeKR} {
+		var id []byte
+		if err := q.QueryRow(`SELECT id FROM store_kind_revs WHERE tenant = ? AND name = ? ORDER BY n DESC LIMIT 1`, root, name).Scan(&id); err != nil {
+			return nil, fmt.Errorf("the seed's kind %s: %w", name, err)
+		}
+		copy(dst[:], id)
+	}
+	s.mu.Lock()
+	s.seed, s.gen = si, si.gen
+	s.mu.Unlock()
+	return si, nil
+}
+
+func (s *store) Status() Status {
+	ms := s.m.Status()
+	st := Status{Last: ms.LastIndex}
+	st.Applied = rev.Index{Gen: s.generation(), I: ms.Applied}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if r, err := s.m.Read(ctx); err == nil {
+		if si, err := s.seedInfo(r); err == nil && si != nil {
+			st.Generation = si.gen
+			r.QueryRow(`SELECT bootstrap_index FROM store_info WHERE id = 1`).Scan(&st.BootstrapIndex)
+		}
+		r.QueryRow(`SELECT count(*) FROM sqlite_schema`).Scan(&st.SchemaObjects)
+		r.QueryRow(`SELECT count(*) FROM store_failed_entries`).Scan(&st.FailedEntries)
+		r.Close()
+	}
+	add := func(n string, v any) { st.Figures = append(st.Figures, Figure{n, v}) }
+	add("member", ms.ID)
+	add("leader", ms.Leader)
+	add("term", ms.Term)
+	add("voters", fmt.Sprint(ms.Voters))
+	add("generation", st.Generation)
+	add("applied", ms.Applied)
+	add("commit", ms.Commit)
+	add("first", ms.FirstIndex)
+	add("last", ms.LastIndex)
+	add("snapshot", ms.Snapshot)
+	add("rebuilt_from", ms.RebuiltFrom)
+	add("bootstrap_index", st.BootstrapIndex)
+	add("payload_format", entry.Format)
+	add("schema_objects", st.SchemaObjects)
+	add("failed_entries", st.FailedEntries)
+	add("wal_frames", ms.WALFrames)
+	add("wal_peak", ms.WALPeak)
+	add("wal_restarts", ms.WALRestarts)
+	add("checkpoints_background", ms.CheckpointsBackground)
+	add("checkpoints_apply_loop", ms.CheckpointsApplyLoop)
+	add("checkpoints_restart", ms.CheckpointsRestart)
+	add("checkpoints_backstop", ms.CheckpointsBackstop)
+	add("db_syncs", ms.DBSyncs)
+	add("log_sync", ms.LogSync)
+	add("pragmas", ms.Pragmas)
+	return st
+}
+
+// Checkpoints is the member's checkpoint policy, so callers set it without importing member.
+type Checkpoints = member.Checkpoints
+
+// DefaultCheckpoints is the member's default policy: 1 ms polls, a step per 1 MiB or second,
+// the database synced after each, a restart past 16 MiB and the backstop past 64 MiB.
+func DefaultCheckpoints() Checkpoints { return member.DefaultCheckpoints() }

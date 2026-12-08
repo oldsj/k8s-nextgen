@@ -69,6 +69,43 @@ func Open(path string, background bool) (*sql.DB, error) {
 	return db, nil
 }
 
+// OpenReader opens a pool of n read-only connections on the database at
+// path, for snapshot reads beside the apply loop: query_only, an 8 MiB page
+// cache each, and transactions that begin DEFERRED, so a read-only
+// transaction's snapshot starts at its first read. Each connection gets the
+// pragmas as it opens, and the first is read back and checked.
+func OpenReader(path string, n int) (*sql.DB, error) {
+	ps := []pragma{
+		{"query_only", "1", "1"},
+		{"busy_timeout", "5000", "5000"},
+		{"cache_size", "-8192", "-8192"},
+	}
+	q := url.Values{}
+	for _, p := range ps {
+		q.Add("_pragma", p.name+"="+p.set)
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(n)
+	db.SetMaxIdleConns(n)
+	db.SetConnMaxLifetime(0)
+	db.SetConnMaxIdleTime(0)
+	for _, p := range ps {
+		var got string
+		if err := db.QueryRow("PRAGMA " + p.name).Scan(&got); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("%s: read back pragma %s: %w", path, p.name, err)
+		}
+		if !strings.EqualFold(got, p.want) {
+			db.Close()
+			return nil, fmt.Errorf("%s: pragma %s is %s, want %s", path, p.name, got, p.want)
+		}
+	}
+	return db, nil
+}
+
 // OpenCopy opens a database copy read-only, without locks, a write-ahead
 // log or any change to the file, to check it before it is published.
 func OpenCopy(path string) (*sql.DB, error) {

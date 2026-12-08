@@ -1,0 +1,339 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+)
+
+// Server serves the API over one store.
+type Server struct {
+	Store  store.Store
+	Tokens *authz.Tokens
+	Authz  authz.Authorizer
+	Budget store.Budget
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/object", s.auth(authz.Read, s.object))
+	mux.HandleFunc("GET /v1/objects", s.auth(authz.Read, s.objects))
+	mux.HandleFunc("GET /v1/history", s.auth(authz.Read, s.history))
+	mux.HandleFunc("GET /v1/changesets", s.auth(authz.Read, s.changesets))
+	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
+	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
+	mux.HandleFunc("POST /v1/snapshot", s.auth(authz.Admin, s.snapshot))
+	return mux
+}
+
+type handler func(w http.ResponseWriter, r *http.Request, p authz.Principal) error
+
+// auth turns the bearer token into a principal (401 without one) and runs the hook (403).
+func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		p, known := s.Tokens.Principal(tok)
+		if !ok || !known {
+			writeErr(w, http.StatusUnauthorized, "error[A0100] a missing or unknown bearer token")
+			return
+		}
+		if err := s.Authz.Authorize(r.Context(), authz.Request{Principal: p, Tenant: r.URL.Query().Get("tenant"), Op: op}); err != nil {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if err := h(w, r, p); err != nil {
+			code := http.StatusInternalServerError
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				code = http.StatusNotFound
+			case errors.Is(err, store.ErrBudget):
+				code = http.StatusTooManyRequests
+			case errors.Is(err, store.ErrCompacted):
+				code = http.StatusGone
+			case errors.Is(err, errBadRequest):
+				code = http.StatusBadRequest
+			}
+			writeErr(w, code, err.Error())
+		}
+	}
+}
+
+var errBadRequest = errors.New("bad request")
+
+func bad(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", errBadRequest, fmt.Sprintf(format, a...))
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(Error{Error: msg})
+}
+
+func writeJSON(w http.ResponseWriter, v any) error {
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) read(r *http.Request) (store.View, error) {
+	return s.Store.Read(r.Context(), s.Budget)
+}
+
+// kindIn resolves a tenant path and a kind name in it.
+func kindIn(v store.View, tenant, kind string) (store.Tenant, kinds.KindRev, error) {
+	if tenant == "" || kind == "" {
+		return store.Tenant{}, kinds.KindRev{}, bad("tenant and kind are required")
+	}
+	t, err := v.Tenant(tenant)
+	if err != nil {
+		return store.Tenant{}, kinds.KindRev{}, err
+	}
+	kr, err := v.Kind(t.ID, kind)
+	return t, kr, err
+}
+
+// Show turns a stored object into the API's form.
+func Show(v store.View, o store.Object) (Object, error) {
+	kr, err := v.KindRev(o.KindRev)
+	if err != nil {
+		return Object{}, err
+	}
+	t, err := v.TenantByID(o.Tenant)
+	if err != nil {
+		return Object{}, err
+	}
+	out := Object{ID: o.ID, Tenant: t.Path, TenantID: o.Tenant, Kind: kr.Name, KindID: kr.Kind, KindRev: kr.ID,
+		Name: o.Name, Rev: o.Rev, Index: o.Index, Writer: o.Writer, Changeset: o.Changeset, State: o.State.String(),
+		Fields: []Field{}}
+	for _, f := range kr.Fields {
+		val, ok := o.Fields[f.ID]
+		if !ok {
+			continue
+		}
+		out.Fields = append(out.Fields, Field{ID: f.ID, Name: f.Name, Value: Display(f, val)})
+	}
+	if kr.Name == "kind" {
+		if d, err := v.Kind(o.Tenant, o.Name); err == nil {
+			out.Describes = &KindRevRef{ID: d.ID, N: d.N}
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	q := r.URL.Query()
+	if id := q.Get("id"); id != "" {
+		oid, err := ident.Parse(id)
+		if err != nil {
+			return bad("%v", err)
+		}
+		var o store.Object
+		if at := q.Get("at"); at != "" {
+			x, err := rev.ParseIndex(at)
+			if err != nil {
+				return bad("%v", err)
+			}
+			if o, err = s.Store.AsOf(r.Context(), x, oid, s.Budget); err != nil {
+				return err
+			}
+		}
+		v, err := s.read(r)
+		if err != nil {
+			return err
+		}
+		defer v.Close()
+		if o.ID.IsZero() {
+			if o, err = v.ObjectByID(oid); err != nil {
+				return err
+			}
+		}
+		out, err := Show(v, o)
+		if err != nil {
+			return err
+		}
+		return writeJSON(w, out)
+	}
+	v, err := s.read(r)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	t, kr, err := kindIn(v, q.Get("tenant"), q.Get("kind"))
+	if err != nil {
+		return err
+	}
+	o, err := v.Object(t.ID, kr.Kind, q.Get("name"))
+	if err != nil {
+		return fmt.Errorf("%s %s in %s: %w", kr.Name, q.Get("name"), t.Path, err)
+	}
+	out, err := Show(v, o)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) objects(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	v, err := s.read(r)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	t, kr, err := kindIn(v, r.URL.Query().Get("tenant"), r.URL.Query().Get("kind"))
+	if err != nil {
+		return err
+	}
+	objs, err := v.List(t.ID, kr.Kind, "", 0)
+	if err != nil {
+		return err
+	}
+	out := []Object{}
+	for _, o := range objs {
+		x, err := Show(v, o)
+		if err != nil {
+			return err
+		}
+		out = append(out, x)
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	id, err := ident.Parse(r.URL.Query().Get("id"))
+	if err != nil {
+		return bad("%v", err)
+	}
+	objs, err := s.Store.History(r.Context(), id, s.Budget)
+	if err != nil {
+		return err
+	}
+	v, err := s.read(r)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	out := []Object{}
+	for _, o := range objs {
+		x, err := Show(v, o)
+		if err != nil {
+			return err
+		}
+		out = append(out, x)
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) changesets(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	v, err := s.read(r)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	t, err := v.Tenant(r.URL.Query().Get("tenant"))
+	if err != nil {
+		return err
+	}
+	recs, err := v.Changesets(t.ID, ident.ID{}, 0)
+	if err != nil {
+		return err
+	}
+	out := []Changeset{}
+	for _, c := range recs {
+		outs, err := v.Outcomes(c.ID)
+		if err != nil {
+			return err
+		}
+		p := authz.Principal{Person: c.Writer, Agent: c.Agent}
+		out = append(out, Changeset{ID: c.ID, Writer: c.Writer, Agent: c.Agent, Actor: p.Actor(), RequestID: c.RequestID,
+			Approval: c.Approval, DiffHash: c.DiffHash.String(), Changes: c.Changes, Outcomes: len(outs), Index: c.Index})
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	q := r.URL.Query()
+	from := rev.Index{Gen: rev.First}
+	if f := q.Get("from"); f != "" {
+		x, err := rev.ParseIndex(f)
+		if err != nil {
+			return bad("%v", err)
+		}
+		from = x
+	}
+	var filter store.Filter
+	if q.Get("tenant") != "" || q.Get("kind") != "" {
+		v, err := s.read(r)
+		if err != nil {
+			return err
+		}
+		tenant := q.Get("tenant")
+		if tenant == "" {
+			tenant = kinds.RootTenant
+		}
+		t, err := v.Tenant(tenant)
+		if err == nil && q.Get("tenant") != "" {
+			filter.Tenant = t.ID
+		}
+		if err == nil && q.Get("kind") != "" {
+			var kr kinds.KindRev
+			if kr, err = v.Kind(t.ID, q.Get("kind")); err == nil {
+				filter.Kind = kr.Kind
+			}
+		}
+		v.Close()
+		if err != nil {
+			return err
+		}
+	}
+	ch, err := s.Store.Subscribe(r.Context(), from, filter)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	enc := json.NewEncoder(w)
+	fl, _ := w.(http.Flusher)
+	for c := range ch {
+		out := Change{Index: c.Index, Op: string(c.Op), Object: Object{ID: c.Object.ID, TenantID: c.Object.Tenant,
+			KindID: c.Object.Kind, KindRev: c.Object.KindRev, Name: c.Object.Name, Rev: c.Object.Rev, Index: c.Object.Index,
+			Writer: c.Object.Writer, Changeset: c.Object.Changeset, State: c.Object.State.String(), Fields: []Field{}}}
+		if v, err := s.read(r); err == nil {
+			if full, err := Show(v, c.Object); err == nil {
+				out.Object = full
+			}
+			v.Close()
+		}
+		if err := enc.Encode(out); err != nil {
+			return nil
+		}
+		if fl != nil {
+			fl.Flush()
+		}
+	}
+	return nil
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	st := s.Store.Status()
+	out := make([]Figure, 0, len(st.Figures))
+	for _, f := range st.Figures {
+		out = append(out, Figure{f.Name, f.Value})
+	}
+	return writeJSON(w, out)
+}
+
+func (s *Server) snapshot(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	x, err := s.Store.Snapshot(context.WithoutCancel(r.Context()))
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, SnapshotReply{Index: x})
+}

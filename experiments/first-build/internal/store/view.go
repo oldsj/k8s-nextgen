@@ -1,0 +1,548 @@
+package store
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store/member"
+)
+
+// View is a snapshot read at one applied index.
+type View interface {
+	Index() rev.Index
+	Tenant(path string) (Tenant, error)                       // "root/demo"
+	TenantByID(id ident.ID) (Tenant, error)                   // its path, for display
+	Kind(tenant ident.ID, name string) (kinds.KindRev, error) // up the tenant tree
+	KindRev(id ident.ID) (kinds.KindRev, error)
+	Object(tenant, kind ident.ID, name string) (Object, error) // the live object; skips retiring ones
+	ObjectByID(id ident.ID) (Object, error)
+	List(tenant, kind ident.ID, after string, limit int) ([]Object, error)
+	Referrers(target ident.ID) ([]Referrer, error)                  // dependency refs that resolve to target
+	Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) // unresolved refs to that name
+	Request(actor string, id ident.ID) (StoredRequest, bool, error)
+	Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error)
+	Outcomes(changeset ident.ID) ([]Object, error)
+	Approval(id ident.ID) (ApprovalRecord, error)
+	SchemaObjects() (int, error)
+	Close() error
+}
+
+type Tenant struct {
+	ID, Parent ident.ID // the root's parent is itself
+	Path       string
+}
+
+// Referrer is one reference from an object's field to a target.
+type Referrer struct {
+	From       Object
+	Field      kinds.FieldID
+	Pos        int
+	Target     ident.ID // zero while unresolved
+	Obligation entry.Obligation
+}
+
+type StoredRequest struct {
+	Actor               string
+	ID                  ident.ID
+	Content             entry.Hash
+	Changeset, Approval ident.ID
+	Reply               json.RawMessage
+	Index               rev.Index
+}
+
+type ChangesetRecord struct {
+	ID, Tenant          ident.ID
+	Writer, Agent       string
+	RequestID, Approval ident.ID
+	DiffHash            entry.Hash
+	Changes             int
+	Index               rev.Index
+}
+
+type ApprovalRecord struct {
+	ID, Tenant    ident.ID
+	Writer, Agent string
+	Input, Diff   json.RawMessage
+	DiffHash      entry.Hash
+	Policies      []string
+	Index         rev.Index
+}
+
+// Names adapts a view to what entry.Canonical needs.
+func Names(v View) entry.Names { return names{v} }
+
+type names struct{ v View }
+
+func (n names) KindRev(id ident.ID) (kinds.KindRev, bool) {
+	kr, err := n.v.KindRev(id)
+	return kr, err == nil
+}
+
+func (n names) KindName(kind ident.ID) (string, bool) {
+	o, err := n.v.ObjectByID(kind)
+	return o.Name, err == nil
+}
+
+func (n names) TenantPath(id ident.ID) (string, bool) {
+	t, err := n.v.TenantByID(id)
+	return t.Path, err == nil
+}
+
+type view struct {
+	s      *store
+	r      *member.ReadTx
+	cancel context.CancelFunc
+	budget Budget
+	rows   int
+	seed   *seedInfo
+	index  rev.Index
+}
+
+func (s *store) Read(ctx context.Context, b Budget) (View, error) {
+	if b.Rows == 0 && b.Time == 0 {
+		b = DefaultBudget
+	}
+	ctx, cancel := context.WithTimeout(ctx, b.Time)
+	r, err := s.m.Read(ctx)
+	if err != nil {
+		cancel()
+		return nil, budgetErr(err)
+	}
+	si, err := s.seedInfo(r)
+	if err != nil {
+		r.Close()
+		cancel()
+		return nil, budgetErr(err)
+	}
+	v := &view{s: s, r: r, cancel: cancel, budget: b, seed: si}
+	v.index = rev.Index{Gen: s.generation(), I: r.Applied()}
+	return v, nil
+}
+
+func budgetErr(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %v", ErrBudget, err)
+	}
+	return err
+}
+
+func (v *view) Index() rev.Index { return v.index }
+
+func (v *view) Close() error {
+	err := v.r.Close()
+	v.cancel()
+	return err
+}
+
+func (v *view) bootstrapped() error {
+	if v.seed == nil {
+		return fmt.Errorf("the store has no seed yet: %w", ErrNotFound)
+	}
+	return nil
+}
+
+// count charges n rows to the budget.
+func (v *view) count(n int) error {
+	v.rows += n
+	if v.budget.Rows > 0 && v.rows > v.budget.Rows {
+		return fmt.Errorf("%w: more than %d rows", ErrBudget, v.budget.Rows)
+	}
+	return nil
+}
+
+func (v *view) row(q string, args ...any) member.Row {
+	return budgetRow{v.r.QueryRow(q, args...), v}
+}
+
+type budgetRow struct {
+	r member.Row
+	v *view
+}
+
+func (b budgetRow) Scan(dest ...any) error {
+	err := b.r.Scan(dest...)
+	if err == nil {
+		err = b.v.count(1)
+	}
+	if errors.Is(err, member.ErrNoRows) {
+		return ErrNotFound
+	}
+	return budgetErr(err)
+}
+
+// each runs q and calls f for every row, charging each to the budget.
+func (v *view) each(f func(scan func(...any) error) error, q string, args ...any) error {
+	rows, err := v.r.Query(q, args...)
+	if err != nil {
+		return budgetErr(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := v.count(1); err != nil {
+			return err
+		}
+		if err := f(rows.Scan); err != nil {
+			return err
+		}
+	}
+	return budgetErr(rows.Err())
+}
+
+func (v *view) KindRev(id ident.ID) (kinds.KindRev, error) { return v.s.kindRev(v.r, id) }
+
+func (v *view) Tenant(path string) (Tenant, error) {
+	if err := v.bootstrapped(); err != nil {
+		return Tenant{}, err
+	}
+	parts := strings.Split(path, "/")
+	if parts[0] != kinds.RootTenant {
+		return Tenant{}, fmt.Errorf("tenant %q: a path starts at %s: %w", path, kinds.RootTenant, ErrNotFound)
+	}
+	t := Tenant{ID: v.seed.root, Parent: v.seed.root, Path: kinds.RootTenant}
+	for _, name := range parts[1:] {
+		var id []byte
+		err := v.row(fmt.Sprintf(`SELECT id FROM %s WHERE tenant = ? AND name = ? AND state = 0`, table(v.seed.tenantKR)), b(t.ID), name).Scan(&id)
+		if err != nil {
+			return Tenant{}, fmt.Errorf("tenant %q: %w", path, err)
+		}
+		t = Tenant{ID: ident.ID(id), Parent: t.ID, Path: t.Path + "/" + name}
+	}
+	return t, nil
+}
+
+func (v *view) TenantByID(id ident.ID) (Tenant, error) {
+	if err := v.bootstrapped(); err != nil {
+		return Tenant{}, err
+	}
+	t := Tenant{ID: id}
+	var path []string
+	for depth := 0; ; depth++ {
+		if id == v.seed.root {
+			path = append(path, kinds.RootTenant)
+			if t.Parent.IsZero() {
+				t.Parent = id
+			}
+			break
+		}
+		if depth > 64 {
+			return Tenant{}, fmt.Errorf("tenant %s: deeper than 64", t.ID)
+		}
+		var parent []byte
+		var name string
+		if err := v.row(fmt.Sprintf(`SELECT tenant, name FROM %s WHERE id = ?`, table(v.seed.tenantKR)), b(id)).Scan(&parent, &name); err != nil {
+			return Tenant{}, fmt.Errorf("tenant %s: %w", t.ID, err)
+		}
+		if t.Parent.IsZero() {
+			t.Parent = ident.ID(parent)
+		}
+		path = append(path, name)
+		id = ident.ID(parent)
+	}
+	for i, j := 0, len(path)-1; i < j; i, j = i+1, j-1 {
+		path[i], path[j] = path[j], path[i]
+	}
+	t.Path = strings.Join(path, "/")
+	return t, nil
+}
+
+func (v *view) Kind(tenant ident.ID, name string) (kinds.KindRev, error) {
+	if err := v.bootstrapped(); err != nil {
+		return kinds.KindRev{}, err
+	}
+	for depth := 0; depth <= 64; depth++ {
+		var id []byte
+		err := v.row(`SELECT id FROM store_kind_revs WHERE tenant = ? AND name = ? ORDER BY n DESC LIMIT 1`, b(tenant), name).Scan(&id)
+		if err == nil {
+			return v.KindRev(ident.ID(id))
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return kinds.KindRev{}, err
+		}
+		if tenant == v.seed.root {
+			break
+		}
+		t, err := v.TenantByID(tenant)
+		if err != nil {
+			return kinds.KindRev{}, err
+		}
+		tenant = t.Parent
+	}
+	return kinds.KindRev{}, fmt.Errorf("kind %q: %w", name, ErrNotFound)
+}
+
+// currentRev is the newest kind revision of the kind object kind.
+func (v *view) currentRev(kind ident.ID) (kinds.KindRev, error) {
+	var id []byte
+	if err := v.row(`SELECT id FROM store_kind_revs WHERE kind = ? ORDER BY n DESC LIMIT 1`, b(kind)).Scan(&id); err != nil {
+		return kinds.KindRev{}, fmt.Errorf("kind %s: %w", kind, err)
+	}
+	return v.KindRev(ident.ID(id))
+}
+
+// scanObject reads one row of a kind revision's table, in columns(kr) order.
+func scanObject(kr kinds.KindRev, scan func(...any) error) (Object, error) {
+	var id, tenant, cs []byte
+	var gen, rv, idx int64
+	var state int
+	o := Object{Kind: kr.Kind, KindRev: kr.ID, Fields: map[kinds.FieldID]kinds.Value{}}
+	vals := make([]any, len(kr.Fields))
+	dest := []any{&id, &tenant, &o.Name, &gen, &rv, &o.Writer, &cs, &idx, &state}
+	for i := range vals {
+		dest = append(dest, &vals[i])
+	}
+	if err := scan(dest...); err != nil {
+		return Object{}, err
+	}
+	o.ID, o.Tenant, o.Changeset = ident.ID(id), ident.ID(tenant), ident.ID(cs)
+	o.Rev = rev.Revision{Gen: rev.Gen(gen), N: uint64(rv)}
+	o.Index = rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}
+	o.State = State(state)
+	for i, f := range kr.Fields {
+		val, err := fromSQL(f, vals[i])
+		if err != nil {
+			return Object{}, err
+		}
+		o.Fields[f.ID] = val
+	}
+	return o, nil
+}
+
+func (v *view) Object(tenant, kind ident.ID, name string) (Object, error) {
+	kr, err := v.currentRev(kind)
+	if err != nil {
+		return Object{}, err
+	}
+	return v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND name = ? AND state = 0`, columns(kr), table(kr.ID)), b(tenant), name)
+}
+
+// first returns the first row of q, or ErrNotFound.
+func (v *view) first(kr kinds.KindRev, q string, args ...any) (Object, error) {
+	var out []Object
+	err := v.each(func(scan func(...any) error) error {
+		o, err := scanObject(kr, scan)
+		out = append(out, o)
+		return err
+	}, q+" LIMIT 1", args...)
+	if err != nil {
+		return Object{}, err
+	}
+	if len(out) == 0 {
+		return Object{}, ErrNotFound
+	}
+	return out[0], nil
+}
+
+func (v *view) all(kr kinds.KindRev, q string, args ...any) ([]Object, error) {
+	var out []Object
+	err := v.each(func(scan func(...any) error) error {
+		o, err := scanObject(kr, scan)
+		out = append(out, o)
+		return err
+	}, q, args...)
+	return out, err
+}
+
+func (v *view) krOf(id ident.ID) (kinds.KindRev, error) {
+	var krID []byte
+	if err := v.row(`SELECT kind_rev FROM store_objects WHERE id = ?`, b(id)).Scan(&krID); err != nil {
+		return kinds.KindRev{}, fmt.Errorf("object %s: %w", id, err)
+	}
+	return v.KindRev(ident.ID(krID))
+}
+
+func (v *view) ObjectByID(id ident.ID) (Object, error) {
+	if err := v.bootstrapped(); err != nil {
+		return Object{}, err
+	}
+	kr, err := v.krOf(id)
+	if err != nil {
+		return Object{}, err
+	}
+	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ?`, columns(kr), table(kr.ID)), b(id))
+	if err != nil {
+		return Object{}, fmt.Errorf("object %s: %w", id, err)
+	}
+	return o, nil
+}
+
+func (v *view) List(tenant, kind ident.ID, after string, limit int) ([]Object, error) {
+	kr, err := v.currentRev(kind)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND name > ? ORDER BY name, id LIMIT ?`, columns(kr), table(kr.ID)),
+		b(tenant), after, limit)
+}
+
+func (v *view) refs(q string, args ...any) ([]Referrer, error) {
+	type raw struct {
+		src, target []byte
+		field, pos  int64
+		obl         int
+	}
+	var rs []raw
+	err := v.each(func(scan func(...any) error) error {
+		var r raw
+		err := scan(&r.src, &r.field, &r.pos, &r.target, &r.obl)
+		rs = append(rs, r)
+		return err
+	}, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []Referrer
+	for _, r := range rs {
+		from, err := v.ObjectByID(ident.ID(r.src))
+		if err != nil {
+			return nil, err
+		}
+		ref := Referrer{From: from, Field: kinds.FieldID(r.field), Pos: int(r.pos), Obligation: entry.Obligation(r.obl)}
+		if r.target != nil {
+			ref.Target = ident.ID(r.target)
+		}
+		out = append(out, ref)
+	}
+	return out, nil
+}
+
+func (v *view) Referrers(target ident.ID) ([]Referrer, error) {
+	return v.refs(`SELECT src, field, pos, target, obligation FROM store_refs WHERE target = ? AND obligation = ? ORDER BY src, field, pos`,
+		b(target), int(entry.Dependency))
+}
+
+func (v *view) Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) {
+	return v.refs(`SELECT src, field, pos, target, obligation FROM store_refs WHERE tenant = ? AND kind = ? AND name = ? AND target IS NULL ORDER BY src, field, pos`,
+		b(tenant), b(kind), name)
+}
+
+func (v *view) Request(actor string, id ident.ID) (StoredRequest, bool, error) {
+	var content, cs, ap []byte
+	var reply string
+	var gen, idx int64
+	err := v.row(`SELECT content, changeset, approval, reply, gen, log_index FROM store_requests WHERE actor = ? AND id = ?`, actor, b(id)).
+		Scan(&content, &cs, &ap, &reply, &gen, &idx)
+	if errors.Is(err, ErrNotFound) {
+		return StoredRequest{}, false, nil
+	}
+	if err != nil {
+		return StoredRequest{}, false, err
+	}
+	r := StoredRequest{Actor: actor, ID: id, Reply: json.RawMessage(reply), Index: rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}}
+	copy(r.Content[:], content)
+	copy(r.Changeset[:], cs)
+	copy(r.Approval[:], ap)
+	return r, true, nil
+}
+
+func (v *view) Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	var out []ChangesetRecord
+	err := v.each(func(scan func(...any) error) error {
+		var id, t, req, ap, hash []byte
+		var c ChangesetRecord
+		var gen, idx int64
+		if err := scan(&id, &t, &c.Writer, &c.Agent, &req, &ap, &hash, &c.Changes, &gen, &idx); err != nil {
+			return err
+		}
+		c.ID, c.Tenant = ident.ID(id), ident.ID(t)
+		copy(c.RequestID[:], req)
+		copy(c.Approval[:], ap)
+		copy(c.DiffHash[:], hash)
+		c.Index = rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}
+		out = append(out, c)
+		return nil
+	}, `SELECT id, tenant, writer, agent, request_id, approval, diff_hash, changes, gen, log_index FROM store_changesets
+		WHERE tenant = ? AND id > ? ORDER BY id LIMIT ?`, b(tenant), b(after), limit)
+	return out, err
+}
+
+func (v *view) Outcomes(changeset ident.ID) ([]Object, error) {
+	if err := v.bootstrapped(); err != nil {
+		return nil, err
+	}
+	kr, err := v.KindRev(v.seed.outcomeKR)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := kr.FieldByName("changeset")
+	if !ok {
+		return nil, errors.New("the outcome kind has no changeset field")
+	}
+	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), table(kr.ID), col(f.ID)), changeset.String())
+}
+
+func (v *view) Approval(id ident.ID) (ApprovalRecord, error) {
+	var t, hash []byte
+	var input, diff, pol string
+	var gen, idx int64
+	a := ApprovalRecord{ID: id}
+	err := v.row(`SELECT tenant, writer, agent, input, diff, diff_hash, policies, gen, log_index FROM store_approvals WHERE id = ?`, b(id)).
+		Scan(&t, &a.Writer, &a.Agent, &input, &diff, &hash, &pol, &gen, &idx)
+	if err != nil {
+		return ApprovalRecord{}, fmt.Errorf("approval %s: %w", id, err)
+	}
+	a.Tenant = ident.ID(t)
+	a.Input, a.Diff = json.RawMessage(input), json.RawMessage(diff)
+	copy(a.DiffHash[:], hash)
+	a.Index = rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}
+	return a, json.Unmarshal([]byte(pol), &a.Policies)
+}
+
+func (v *view) SchemaObjects() (int, error) {
+	var n int
+	err := v.row(`SELECT count(*) FROM sqlite_schema`).Scan(&n)
+	return n, err
+}
+
+// History returns every revision of the object, oldest first.
+func (s *store) History(ctx context.Context, id ident.ID, bud Budget) ([]Object, error) {
+	vi, err := s.Read(ctx, bud)
+	if err != nil {
+		return nil, err
+	}
+	v := vi.(*view)
+	defer v.Close()
+	if err := v.bootstrapped(); err != nil {
+		return nil, err
+	}
+	kr, err := v.krOf(id)
+	if err != nil {
+		return nil, err
+	}
+	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? ORDER BY gen, rev`, columns(kr), history(kr.ID)), b(id))
+}
+
+// AsOf returns the revision of the object that was current at log index at.
+func (s *store) AsOf(ctx context.Context, at rev.Index, id ident.ID, bud Budget) (Object, error) {
+	vi, err := s.Read(ctx, bud)
+	if err != nil {
+		return Object{}, err
+	}
+	v := vi.(*view)
+	defer v.Close()
+	if err := v.bootstrapped(); err != nil {
+		return Object{}, err
+	}
+	kr, err := v.krOf(id)
+	if err != nil {
+		return Object{}, err
+	}
+	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? AND (gen < ? OR (gen = ? AND log_index <= ?)) ORDER BY gen DESC, rev DESC`,
+		columns(kr), history(kr.ID)), b(id), int64(at.Gen), int64(at.Gen), int64(at.I))
+	if err != nil {
+		return Object{}, fmt.Errorf("object %s as of %s: %w", id, at, err)
+	}
+	return o, nil
+}

@@ -14,7 +14,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
-const debugUsage = "debug seed | debug validate -f FILE"
+const debugUsage = "debug seed | debug validate -f FILE | debug fairq"
 
 func runDebug(args []string) int {
 	if len(args) == 0 {

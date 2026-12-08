@@ -57,6 +57,7 @@ type Applier interface {
 type Options struct {
 	Checkpoints   CheckpointPolicy // DefaultCheckpoints()
 	SnapshotEvery uint64           // 10,000 entries
+	Readers       int              // read-only connections for Read; 4
 }
 
 // Status is a member's state for display.
@@ -82,6 +83,11 @@ var (
 	ErrClosed        = errors.New("member: closed")
 	ErrDropped       = errors.New("member: proposal dropped; it will not apply")
 	ErrLeaderChanged = errors.New("member: leadership changed; the entry may or may not apply")
+
+	// ErrHalt, wrapped in an applier's error, stops the member as an
+	// undecodable envelope does, instead of recording a failed entry
+	// (ADR 0020: a member halts at any log entry it cannot decode).
+	ErrHalt = errors.New("halt")
 )
 
 // CrashPoints are the crash points this package declares.
@@ -103,6 +109,7 @@ type Member struct {
 	log     *raftlog.Log
 	node    raft.Node
 	db, bg  *sql.DB // the apply loop's connection, and the background one
+	readers *sql.DB // the reader pool, for Read
 	applier Applier
 	opts    Options
 
@@ -160,6 +167,9 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	}
 	if o.SnapshotEvery == 0 {
 		o.SnapshotEvery = 10_000
+	}
+	if o.Readers == 0 {
+		o.Readers = 4
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -302,6 +312,9 @@ func (m *Member) openDatabase() error {
 		return err
 	}
 	if m.pragmas, err = readPragmas(m.db, m.bg); err != nil {
+		return err
+	}
+	if m.readers, err = sqlite.OpenReader(path, m.opts.Readers); err != nil {
 		return err
 	}
 	return m.openCheckpointFiles(path)
@@ -525,7 +538,7 @@ func (m *Member) Close() error {
 
 func (m *Member) closeFiles() error {
 	var errs []error
-	for _, db := range []*sql.DB{m.db, m.bg} {
+	for _, db := range []*sql.DB{m.readers, m.db, m.bg} {
 		if db != nil {
 			errs = append(errs, db.Close())
 		}

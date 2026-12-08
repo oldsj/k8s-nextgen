@@ -1,0 +1,141 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/cli"
+	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
+	"github.com/oldsj/k8s-nextgen/internal/fairq"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+)
+
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--snapshot-every N] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true]"
+
+func runServer(args []string) int {
+	if err := server(args); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen server:", err)
+		return exitError
+	}
+	return exitOK
+}
+
+func server(args []string) error {
+	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+	dir := fs.String("dir", "", "the member's directory")
+	listen := fs.String("listen", "127.0.0.1:0", "the API's address")
+	tokens := fs.String("tokens", "", "the token file (default DIR/tokens)")
+	schemaBudget := fs.Int("schema-budget", 10_000, "schema objects the store may hold")
+	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
+	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
+	def := store.DefaultCheckpoints()
+	ckEvery := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
+	ckStep := fs.Int64("checkpoint-step", def.StepBytes, "uncopied log bytes that start a background step; 0 leaves only --checkpoint-every")
+	ckRestart := fs.Int64("checkpoint-restart", def.RestartBytes, "log bytes past which the apply loop copies the rest, so the log restarts; 0 turns it off")
+	ckCap := fs.Int64("checkpoint-cap", def.CapBytes, "log or uncopied bytes past which the apply loop waits and copies; 0 turns it off")
+	ckSync := fs.Bool("checkpoint-sync", def.SyncDB, "sync the database file after each background step")
+	if _, err := cli.Parse(fs, args); err != nil {
+		return err
+	}
+	if *dir == "" {
+		return errors.New("--dir is required")
+	}
+	if *tokens == "" {
+		*tokens = filepath.Join(*dir, "tokens")
+	}
+	known := append(append([]string{}, store.CrashPoints...), admission.CrashPoints...)
+	if err := crashpoint.Check(known); err != nil {
+		return err
+	}
+	toks, err := authz.LoadTokens(*tokens)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*dir, 0o700); err != nil {
+		return err
+	}
+	addrFile := filepath.Join(*dir, "nextgen.addr")
+	os.Remove(addrFile)
+
+	cp := def
+	cp.Every, cp.StepBytes, cp.RestartBytes, cp.CapBytes, cp.SyncDB = *ckEvery, *ckStep, *ckRestart, *ckCap, *ckSync
+	o := store.Options{}
+	o.Member.Checkpoints = cp
+	o.Member.SnapshotEvery = *every
+	s, err := store.Open(*dir, o)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	st := s.Status()
+	fig := figures(st)
+	fmt.Printf("member %v leads at term %v; voters %v; log %v..%v; applied %v\n",
+		fig["member"], fig["term"], fig["voters"], fig["first"], fig["last"], fig["applied"])
+	fmt.Printf("pragmas: %v\n", fig["pragmas"])
+	if r := fig["rebuilt_from"]; r != uint64(0) {
+		fmt.Printf("rebuilt from snapshot %v, and entries %v..%v\n", r, r.(uint64)+1, fig["last"])
+	}
+
+	q := fairq.New(fairq.Options{MaxWaiting: *fairWaiting})
+	adm := admission.New(s, q, admission.Options{SchemaBudget: *schemaBudget})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	seeded, err := adm.Run(ctx)
+	if err != nil {
+		return err
+	}
+	st = s.Status()
+	if seeded.Written {
+		fmt.Printf("seed written at index %s: generation %d, %d schema objects\n", seeded.Index, st.Generation, st.SchemaObjects)
+	} else {
+		fmt.Printf("seed found at index %s: generation %d, %d schema objects\n", seeded.Index, st.Generation, st.SchemaObjects)
+	}
+
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: (&api.Server{Store: s, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget}).Handler()}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	tmp := addrFile + ".tmp"
+	if err := os.WriteFile(tmp, []byte(ln.Addr().String()+"\n"), 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, addrFile); err != nil {
+		return err
+	}
+	fmt.Printf("listening on %s\n", ln.Addr())
+
+	select {
+	case <-ctx.Done():
+	case err := <-errc:
+		return err
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	srv.Shutdown(sctx)
+	os.Remove(addrFile)
+	fmt.Println("stopped")
+	return nil
+}
+
+func figures(st store.Status) map[string]any {
+	m := map[string]any{}
+	for _, f := range st.Figures {
+		m[f.Name] = f.Value
+	}
+	return m
+}

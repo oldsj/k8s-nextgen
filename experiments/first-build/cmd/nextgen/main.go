@@ -1,9 +1,11 @@
 // Command nextgen is the one binary: the server, the client commands, token, test and debug.
-// Stage 1b slice 2 builds the debug mode only.
+// Slice 3 builds the server, the read commands, snapshot, id, token and debug.
 package main
 
 import (
 	"fmt"
+
+	"github.com/oldsj/k8s-nextgen/internal/cli"
 	"os"
 	"sort"
 )
@@ -13,10 +15,20 @@ type mode struct {
 	run   func(args []string) int
 }
 
-// modes is the binary's mode table. Later slices add server, the client commands, token and
-// test here.
+// modes is the binary's mode table. Slice 4 adds plan, apply, approve, delete, check and
+// test; slice 6 adds load.
 var modes = map[string]mode{
-	"debug": {debugUsage, runDebug},
+	"server":     {serverUsage, runServer},
+	"get":        {"get KIND NAME --tenant T [--field F] | get --id ID [--at 1.42]", cli.Get},
+	"list":       {"list KIND --tenant T", cli.List},
+	"history":    {"history --id ID", cli.History},
+	"changesets": {"changesets --tenant T", cli.Changesets},
+	"subscribe":  {"subscribe --from 1.0 [--kind K] [--tenant T]", cli.Subscribe},
+	"status":     {"status [--field F]", cli.Status},
+	"snapshot":   {"snapshot", cli.Snapshot},
+	"id":         {"id", cli.ID},
+	"token":      {"token add --file F --person P [--agent A] --role admin", cli.Token},
+	"debug":      {debugUsage, runDebug},
 }
 
 // Exit codes: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost.

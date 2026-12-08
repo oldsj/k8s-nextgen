@@ -2,6 +2,7 @@ package member
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -246,8 +247,12 @@ func (m *Member) applyOne(tx *sql.Tx, idx uint64, payload []byte) (result []byte
 		fatal("entry %d: savepoint: %v", idx, err)
 	}
 	t := &txn{tx: tx, live: true}
-	result, failed = call(m.applier, t, idx, payload)
+	result, failed, halt := call(m.applier, t, idx, payload)
 	t.end()
+	if halt != nil {
+		tx.Rollback()
+		fatal("halt: entry %d: %v", idx, halt)
+	}
 	if t.fault != nil {
 		tx.Rollback()
 		fatal("entry %d: storage fault: %v", idx, t.fault)
@@ -271,17 +276,20 @@ func (m *Member) applyOne(tx *sql.Tx, idx uint64, payload []byte) (result []byte
 	return nil, failed
 }
 
-func call(a Applier, t *txn, idx uint64, payload []byte) (result []byte, failed string) {
+func call(a Applier, t *txn, idx uint64, payload []byte) (result []byte, failed string, halt error) {
 	defer func() {
 		if r := recover(); r != nil {
 			result, failed = nil, fmt.Sprintf("panic: %v", r)
 		}
 	}()
 	result, err := a.Apply(t, idx, payload)
-	if err != nil {
-		return nil, err.Error()
+	if errors.Is(err, ErrHalt) {
+		return nil, "", err
 	}
-	return result, ""
+	if err != nil {
+		return nil, err.Error(), nil
+	}
+	return result, "", nil
 }
 
 func (m *Member) recordFailed(tx *sql.Tx, idx uint64, reason string) {

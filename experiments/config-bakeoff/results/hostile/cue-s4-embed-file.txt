@@ -1,0 +1,2 @@
+cannot embed files when not in a module
+[exit 1; wall 0.01s; peak memory 16 MiB]

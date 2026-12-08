@@ -1,0 +1,7 @@
+$ bakeoff eval starlark mistakes/starlark/1-misspelled-field.star
+Traceback (most recent call last):
+  mistakes/starlark/1-misspelled-field.star:16:18: in <toplevel>
+  mistakes/starlark/1-misspelled-field.star:7:20: in web_service
+Error in workload: Workload "api": field "imge": a Workload has no field "imge" [rule: unknown-field]
+  fix: did you mean "image"?
+[exit 1]

@@ -1,0 +1,3 @@
+$ tsconf eval hostile/t3c-one-big-call.ts
+budget: memory grew by 2048 MiB, more than four times the limit of 256 MiB, before the engine could be interrupted; ending the process
+[exit 3]

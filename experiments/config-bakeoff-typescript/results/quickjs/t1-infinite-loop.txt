@@ -1,0 +1,4 @@
+$ spike-quickjs-wasm prelude.js t1-infinite-loop.bundle.js -quiet
+[spike] stopped after 2.18s: panic: failed to call JS_FreeValue: module closed with context deadline exceeded
+        2.50 real         2.50 user         0.01 sys
+            76595200  maximum resident set size

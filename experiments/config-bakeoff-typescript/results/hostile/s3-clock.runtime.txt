@@ -1,0 +1,7 @@
+$ tsconf eval hostile/s3-clock.ts
+the configuration threw an error:
+Error: Date.now() is not available: a configuration must evaluate to the same result every time, so it has no clock
+	at <seal>:4:32(7)
+	at s3-clock.ts:2:28(3)
+	at config.js:4:3(2)
+[exit 1]

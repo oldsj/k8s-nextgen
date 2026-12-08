@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts t2-recursion.ts
+[exit 0]

@@ -1,0 +1,2 @@
+hostile/starlark/s2b-import.star:1:1: got import, want primary expression
+[exit 1; wall 0.00s; peak memory 16 MiB]

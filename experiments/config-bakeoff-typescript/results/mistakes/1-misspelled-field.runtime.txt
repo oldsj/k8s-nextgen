@@ -1,0 +1,4 @@
+$ tsconf eval mistakes/1-misspelled-field.ts
+1-misspelled-field.ts:19:28: Workload "api": field "imge": a Workload has no field "imge" [rule: unknown-field]
+  fix: did you mean "image"?
+[exit 1]

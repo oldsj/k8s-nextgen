@@ -1,0 +1,2 @@
+synthetic 1000: the three outputs are identical (78068bef539700de, 637815 bytes of JSON)
+synthetic 10000: the three outputs are identical (42dbce0ed50c33d9, 6379215 bytes of JSON)

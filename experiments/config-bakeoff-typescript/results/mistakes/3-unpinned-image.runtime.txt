@@ -1,0 +1,3 @@
+$ tsconf eval mistakes/3-unpinned-image.ts
+3-unpinned-image.ts:19:28: Workload "api": field "image": "registry.example/api:1.4.2" does not contain "@sha256:" [rule: contains]
+[exit 1]

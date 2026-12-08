@@ -1,0 +1,2 @@
+hostile/starlark/s3-clock.star:1:7: undefined: time
+[exit 1; wall 0.00s; peak memory 15 MiB]

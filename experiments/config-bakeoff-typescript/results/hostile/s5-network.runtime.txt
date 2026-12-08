@@ -1,0 +1,6 @@
+$ tsconf eval hostile/s5-network.ts
+the configuration threw an error:
+ReferenceError: fetch is not defined
+	at s5-network.ts:3:26(3)
+	at config.js:4:3(2)
+[exit 1]

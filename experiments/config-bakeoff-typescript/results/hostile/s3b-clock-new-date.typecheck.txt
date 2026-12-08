@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts s3b-clock-new-date.ts
+[exit 0]

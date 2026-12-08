@@ -1,0 +1,2 @@
+$ tsconf -allow-unresolved -quiet eval mistakes/4b-missing-reference-by-name.ts
+[exit 0]

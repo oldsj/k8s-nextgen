@@ -1,0 +1,5 @@
+package "example.com/somebody/defs" imported but not defined in :
+    hostile/cue/s5-import-module.cue:1:8
+x: import "example.com/somebody/defs" not found:
+    hostile/cue/s5-import-module.cue:3:4
+[exit 1; wall 0.00s; peak memory 16 MiB]

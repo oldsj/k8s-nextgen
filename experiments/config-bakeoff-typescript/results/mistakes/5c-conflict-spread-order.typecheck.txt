@@ -1,0 +1,3 @@
+$ tsc $TSFLAGS kinds.d.ts 5c-conflict-spread-order.ts
+5c-conflict-spread-order.ts(27,3): error TS2783: 'replicas' is specified more than once, so this usage will be overwritten.
+[exit 1]

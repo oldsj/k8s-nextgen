@@ -1,0 +1,6 @@
+$ bakeoff eval starlark base-api-2.star configs/starlark/prod.star    # base-api-2 is base with api's replicas set to 2
+    "name": "db-creds",
+    "name": "api",
+      "replicas": 3
+    "name": "ledger",
+      "replicas": 3

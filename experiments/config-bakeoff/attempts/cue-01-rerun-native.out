@@ -1,0 +1,11 @@
+Workload.api.env: 4 errors in empty disjunction:
+Workload.api.env.DB_PASSWORD: 2 errors in empty disjunction:
+Workload.api.env.DB_PASSWORD: conflicting values {ref:{kind:"Secret",name:"db-creds",key:"password"}} and string (mismatched types struct and string):
+    <schema generated from schema.json>:8:25
+    <schema generated from schema.json>:17:21
+    attempts/cue-01.cue:21:16
+Workload.api.env.DB_PASSWORD: field not allowed:
+    attempts/cue-01.cue:21:3
+Workload.api.env.DB_PASSWORD.ref: field not allowed:
+    <schema generated from schema.json>:8:35
+    attempts/cue-01.cue:21:17

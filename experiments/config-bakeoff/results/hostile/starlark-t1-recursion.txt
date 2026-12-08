@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  hostile/starlark/t1-recursion.star:5:6: in <toplevel>
+  hostile/starlark/t1-recursion.star:3:17: in count
+  hostile/starlark/t1-recursion.star:3:12: in count
+Error: function count called recursively
+[exit 1; wall 0.00s; peak memory 16 MiB]

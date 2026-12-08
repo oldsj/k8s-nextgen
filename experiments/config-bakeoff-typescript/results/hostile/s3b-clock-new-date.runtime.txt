@@ -1,0 +1,7 @@
+$ tsconf eval hostile/s3b-clock-new-date.ts
+the configuration threw an error:
+Error: Date is not available: a configuration must evaluate to the same result every time, so it has no clock
+	at <seal>:4:32(7)
+	at s3b-clock-new-date.ts:2:20(2)
+	at config.js:4:3(2)
+[exit 1]

@@ -1,0 +1,15 @@
+Error: Unsupported attribute
+
+  on hostile/hcl/t1-recursion.hcl line 4, in locals:
+   4:   a = local.b
+
+This object does not have an attribute named "b".
+
+Error: Unsupported attribute
+
+  on hostile/hcl/t1-recursion.hcl line 5, in locals:
+   5:   b = local.a
+
+This object does not have an attribute named "a".
+
+[exit 1; wall 0.00s; peak memory 16 MiB]

@@ -1,0 +1,5 @@
+$ spike-quickjs-wasm prelude.js t3-doubling-string.bundle.js -quiet
+[spike] start engine 325ms, run 191ms
+error: InternalError: out of memory
+        0.54 real         0.46 user         0.12 sys
+           665927680  maximum resident set size

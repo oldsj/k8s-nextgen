@@ -1,0 +1,6 @@
+$ tsconf eval hostile/s1b-read-file-require.ts
+the configuration threw an error:
+TypeError: Value is not an object: undefined
+	at s1b-read-file-require.ts:3:27(7)
+	at config.js:5:3(2)
+[exit 1]

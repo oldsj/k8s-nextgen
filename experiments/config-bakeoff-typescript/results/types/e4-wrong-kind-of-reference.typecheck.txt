@@ -1,0 +1,16 @@
+$ tsc $TSFLAGS kinds.d.ts e4-wrong-kind-of-reference.ts
+e4-wrong-kind-of-reference.ts(5,49): error TS2322: Type 'Secret' is not assignable to type 'Ref<"Workload">'.
+  The types of 'ref.kind' are incompatible between these types.
+    Type '"Secret"' is not assignable to type '"Workload"'.
+e4-wrong-kind-of-reference.ts(6,48): error TS2322: Type 'Secret' is not assignable to type 'string | KeyRef<"Secret">'.
+  Type 'Secret' is not assignable to type 'KeyRef<"Secret">'.
+    The types of 'ref.key' are incompatible between these types.
+      Type 'undefined' is not assignable to type 'string'.
+e4-wrong-kind-of-reference.ts(7,48): error TS2322: Type 'Workload' is not assignable to type 'string | KeyRef<"Secret">'.
+  Type 'Workload' is not assignable to type 'KeyRef<"Secret">'.
+    The types of 'ref.kind' are incompatible between these types.
+      Type '"Workload"' is not assignable to type '"Secret"'.
+e4-wrong-kind-of-reference.ts(8,49): error TS2322: Type 'KeyRef<"Secret">' is not assignable to type 'Ref<"Workload">'.
+  The types of 'ref.kind' are incompatible between these types.
+    Type '"Secret"' is not assignable to type '"Workload"'.
+[exit 1]

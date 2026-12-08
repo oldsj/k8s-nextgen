@@ -1,0 +1,15 @@
+$ tsconf eval types-exploration/e8-handle-used-before-declaration.ts
+the configuration threw an error:
+TypeError: Workload "a".calls[0]: a undefined cannot be a field value
+	at plain (<prelude>:40:31(51))
+	at <prelude>:41:64(11)
+	at map (native)
+	at plain (<prelude>:41:33(61))
+	at <prelude>:49:45(19)
+	at forEach (native)
+	at plain (<prelude>:48:20(107))
+	at declare (<prelude>:72:18(42))
+	at <prelude>:83:74(6)
+	at e8-handle-used-before-declaration.ts:3:26(12)
+	at config.js:6:3(2)
+[exit 1]

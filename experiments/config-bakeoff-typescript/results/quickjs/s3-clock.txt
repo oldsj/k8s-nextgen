@@ -1,0 +1,5 @@
+$ spike-quickjs-wasm prelude.js s3-clock.bundle.js -quiet
+[spike] start engine 345ms, run 2ms
+[spike] log is 2 bytes
+        0.35 real         0.35 user         0.01 sys
+            76480512  maximum resident set size

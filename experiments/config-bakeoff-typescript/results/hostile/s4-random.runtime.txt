@@ -1,0 +1,7 @@
+$ tsconf eval hostile/s4-random.ts
+the configuration threw an error:
+Error: Math.random() is not available: a configuration must evaluate to the same result every time, so it has no randomness
+	at <seal>:4:32(7)
+	at s4-random.ts:2:51(6)
+	at config.js:4:3(2)
+[exit 1]

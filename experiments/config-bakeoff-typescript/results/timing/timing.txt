@@ -1,0 +1,22 @@
+base (plain, 2 workloads) | run 1 | strip types and bundle (esbuild) 1.368ms, run (goja) 603µs, validate (Go) 43µs, total 2.015ms | process wall 0.00s | peak RSS 20 MiB
+base (plain, 2 workloads) | run 2 | strip types and bundle (esbuild) 1.227ms, run (goja) 602µs, validate (Go) 39µs, total 1.869ms | process wall 0.00s | peak RSS 20 MiB
+base (plain, 2 workloads) | run 3 | strip types and bundle (esbuild) 1.232ms, run (goja) 724µs, validate (Go) 44µs, total 2ms | process wall 0.00s | peak RSS 20 MiB
+prod layer (plain) | run 1 | strip types and bundle (esbuild) 1.363ms, run (goja) 654µs, validate (Go) 45µs, total 2.062ms | process wall 0.00s | peak RSS 20 MiB
+prod layer (plain) | run 2 | strip types and bundle (esbuild) 1.22ms, run (goja) 1.075ms, validate (Go) 44µs, total 2.338ms | process wall 0.01s | peak RSS 22 MiB
+prod layer (plain) | run 3 | strip types and bundle (esbuild) 1.267ms, run (goja) 635µs, validate (Go) 45µs, total 1.947ms | process wall 0.00s | peak RSS 20 MiB
+1,000 workloads, written out | run 1 | strip types and bundle (esbuild) 11.931ms, run (goja) 39.694ms, validate (Go) 8.05ms, total 59.675ms | process wall 0.06s | peak RSS 46 MiB
+1,000 workloads, written out | run 2 | strip types and bundle (esbuild) 12.073ms, run (goja) 40.907ms, validate (Go) 8.434ms, total 61.414ms | process wall 0.07s | peak RSS 44 MiB
+1,000 workloads, written out | run 3 | strip types and bundle (esbuild) 11.553ms, run (goja) 40.128ms, validate (Go) 7.711ms, total 59.392ms | process wall 0.06s | peak RSS 46 MiB
+1,000 workloads, a loop | run 1 | strip types and bundle (esbuild) 1.493ms, run (goja) 32.648ms, validate (Go) 7.759ms, total 41.9ms | process wall 0.05s | peak RSS 34 MiB
+1,000 workloads, a loop | run 2 | strip types and bundle (esbuild) 1.672ms, run (goja) 34.363ms, validate (Go) 7.996ms, total 44.031ms | process wall 0.05s | peak RSS 35 MiB
+1,000 workloads, a loop | run 3 | strip types and bundle (esbuild) 1.555ms, run (goja) 33.756ms, validate (Go) 7.99ms, total 43.302ms | process wall 0.05s | peak RSS 35 MiB
+10,000 workloads, written out | run 1 | strip types and bundle (esbuild) 97.003ms, run (goja) 405.738ms, validate (Go) 82.227ms, total 584.969ms | process wall 0.59s | peak RSS 213 MiB
+10,000 workloads, written out | run 2 | strip types and bundle (esbuild) 98.013ms, run (goja) 409.238ms, validate (Go) 82.685ms, total 589.937ms | process wall 0.60s | peak RSS 251 MiB
+10,000 workloads, written out | run 3 | strip types and bundle (esbuild) 102.037ms, run (goja) 405.334ms, validate (Go) 77.615ms, total 584.986ms | process wall 0.60s | peak RSS 227 MiB
+10,000 workloads, a loop | run 1 | strip types and bundle (esbuild) 1.915ms, run (goja) 347.558ms, validate (Go) 75.791ms, total 425.265ms | process wall 0.43s | peak RSS 138 MiB
+10,000 workloads, a loop | run 2 | strip types and bundle (esbuild) 1.789ms, run (goja) 349.508ms, validate (Go) 83.568ms, total 434.865ms | process wall 0.44s | peak RSS 148 MiB
+10,000 workloads, a loop | run 3 | strip types and bundle (esbuild) 1.546ms, run (goja) 337.791ms, validate (Go) 78.583ms, total 417.92ms | process wall 0.42s | peak RSS 138 MiB
+
+source size:   305254 bytes (1,000 written out),  3051754 bytes (10,000 written out)
+type check of 1000 workloads written out (native tsc): .134s, exit 0
+type check of 10000 workloads written out (native tsc): 3.594s, exit 0

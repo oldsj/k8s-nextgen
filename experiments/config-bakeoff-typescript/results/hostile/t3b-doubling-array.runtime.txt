@@ -1,0 +1,5 @@
+$ tsconf eval hostile/t3b-doubling-array.ts
+evaluation stopped: it used more than the limit of 256 MiB of memory
+	at t3b-doubling-array.ts:3:22(9)
+	at config.js:5:3(2)
+[exit 1]

@@ -1,0 +1,2 @@
+$ tsconf lint hostile/l1-lint-blind-spots.ts
+[exit 0]

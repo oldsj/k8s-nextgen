@@ -1,0 +1,3 @@
+$ tsc $TSFLAGS kinds.d.ts 3-unpinned-image.ts
+3-unpinned-image.ts(21,3): error TS2322: Type '"registry.example/api:1.4.2"' is not assignable to type '`${string}@sha256:${string}`'.
+[exit 1]

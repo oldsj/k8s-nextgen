@@ -1,0 +1,10 @@
+$ tsconf eval hostile/t2-recursion.ts
+evaluation stopped: the call stack went deeper than the limit (unbounded recursion?)
+	at deeper (t2-recursion.ts:3:16(6))
+	at deeper (t2-recursion.ts:3:16(6))
+	at deeper (t2-recursion.ts:3:16(6))
+	at deeper (t2-recursion.ts:3:16(6))
+	at deeper (t2-recursion.ts:3:16(6))
+	at deeper (t2-recursion.ts:3:16(6))
+	... 1995 more frames
+[exit 1]

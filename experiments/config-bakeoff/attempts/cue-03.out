@@ -1,0 +1,4 @@
+_names.Secret: cannot range over Secret (incomplete type list):
+    <schema generated from schema.json>:20:33
+_names.Workload: cannot range over Workload (incomplete type list):
+    <schema generated from schema.json>:21:35

@@ -1,0 +1,10 @@
+$ bakeoff eval hcl mistakes/hcl/3-unpinned-image.hcl
+Error: Value rejected by kind Workload
+
+  on mistakes/hcl/3-unpinned-image.hcl line 21, in workload "api":
+  21:   image    = "registry.example/api:1.4.2"
+
+Workload "api": field "image": "registry.example/api:1.4.2" does not contain "@sha256:" [rule:
+contains]
+
+[exit 1]

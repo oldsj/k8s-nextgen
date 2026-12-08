@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts s4-random.ts
+[exit 0]

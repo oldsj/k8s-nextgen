@@ -1,0 +1,13 @@
+$ bakeoff -cue-refs=or eval cue mistakes/cue/4-missing-reference.cue
+Workload.api.calls.0.ref.name: 2 errors in empty disjunction:
+Workload.api.calls.0.ref.name: conflicting values "api" and "paymnts":
+    <schema generated from schema.json>:17:21
+    <schema generated from schema.json>:21:18
+    <schema generated from schema.json>:21:43
+    mistakes/cue/4-missing-reference.cue:25:41
+Workload.api.calls.0.ref.name: conflicting values "ledger" and "paymnts":
+    <schema generated from schema.json>:17:21
+    <schema generated from schema.json>:21:18
+    <schema generated from schema.json>:21:43
+    mistakes/cue/4-missing-reference.cue:25:41
+[exit 1]

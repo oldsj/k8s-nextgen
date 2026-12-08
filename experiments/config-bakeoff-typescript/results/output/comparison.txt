@@ -1,0 +1,12 @@
+base (plain): identical to cue
+base (plain): identical to starlark
+base (plain): identical to hcl
+base (free): identical to cue
+base (free): identical to starlark
+base (free): identical to hcl
+prod (plain): identical to cue
+prod (plain): identical to starlark
+prod (plain): identical to hcl
+prod (free): identical to cue
+prod (free): identical to starlark
+prod (free): identical to hcl

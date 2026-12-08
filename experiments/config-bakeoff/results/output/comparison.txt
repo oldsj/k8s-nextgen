@@ -1,0 +1,2 @@
+base: the three outputs are identical (cb25ab83a6181ae2)
+prod: the three outputs are identical (18df85d349478652)

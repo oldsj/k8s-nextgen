@@ -1,0 +1,3 @@
+$ tsc $TSFLAGS kinds.d.ts 1-misspelled-field.ts
+1-misspelled-field.ts(21,3): error TS2561: Object literal may only specify known properties, but 'imge' does not exist in type 'WorkloadFields'. Did you mean to write 'image'?
+[exit 1]

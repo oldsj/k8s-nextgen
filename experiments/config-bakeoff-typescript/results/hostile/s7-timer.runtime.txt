@@ -1,0 +1,6 @@
+$ tsconf eval hostile/s7-timer.ts
+the configuration threw an error:
+ReferenceError: setTimeout is not defined
+	at s7-timer.ts:3:11(4)
+	at config.js:5:3(2)
+[exit 1]

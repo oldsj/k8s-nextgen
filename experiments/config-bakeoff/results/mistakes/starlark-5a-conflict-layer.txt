@@ -1,0 +1,6 @@
+$ bakeoff eval starlark configs/starlark/base.star mistakes/starlark/5a-conflict-layer.star
+Traceback (most recent call last):
+  mistakes/starlark/5a-conflict-layer.star:2:9: in <toplevel>
+Error in workload: Workload "api": already defined at configs/starlark/base.star:16:18 [rule: duplicate]
+  fix: keep one definition, or use override() in a later layer
+[exit 1]

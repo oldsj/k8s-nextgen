@@ -1,0 +1,2 @@
+bakeoff: still evaluating after 20s; the host is exiting the process
+[exit 3; wall 20.01s; peak memory 16 MiB]

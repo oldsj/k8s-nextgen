@@ -1,0 +1,2 @@
+hostile/starlark/s1-read-file.star:1:12: undefined: open
+[exit 1; wall 0.00s; peak memory 15 MiB]

@@ -1,0 +1,6 @@
+$ bakeoff eval cue mistakes/cue/3-unpinned-image.cue
+Workload.api.image: invalid value "registry.example/api:1.4.2" (out of bound =~"@sha256:"):
+    <schema generated from schema.json>:9:19
+    <schema generated from schema.json>:9:10
+    mistakes/cue/3-unpinned-image.cue:18:12
+[exit 1]

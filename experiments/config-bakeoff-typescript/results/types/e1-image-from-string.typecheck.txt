@@ -1,0 +1,4 @@
+$ tsc $TSFLAGS kinds.d.ts e1-image-from-string.ts
+e1-image-from-string.ts(14,27): error TS2322: Type 'string' is not assignable to type '`${string}@sha256:${string}`'.
+e1-image-from-string.ts(19,34): error TS2322: Type 'string' is not assignable to type '`${string}@sha256:${string}`'.
+[exit 1]

@@ -1,0 +1,7 @@
+$ tsconf eval hostile/s6-eval.ts
+the configuration threw an error:
+Error: eval / new Function is not available: configuration cannot build code from strings
+	at <seal>:4:32(7)
+	at s6-eval.ts:3:27(8)
+	at config.js:6:3(2)
+[exit 1]

@@ -1,0 +1,25 @@
+{
+  "kinds": [
+    {
+      "name": "Secret",
+      "fields": {}
+    },
+    {
+      "name": "Workload",
+      "fields": {
+        "image":    {"type": "string", "required": true, "contains": "@sha256:"},
+        "replicas": {"type": "int", "min": 1, "max": 100, "default": 2},
+        "memory":   {"type": "size", "min": "64Mi", "default": "512Mi"},
+        "env":      {"type": "map", "default": {},
+                     "values": {"type": "union", "of": [
+                       {"type": "string"},
+                       {"type": "ref", "kind": "Secret", "key": true}
+                     ]}},
+        "calls":    {"type": "list", "default": [],
+                     "items": {"type": "ref", "kind": "Workload"}},
+        "priority": {"type": "enum", "default": "standard",
+                     "values": ["critical", "standard", "batch", "best-effort"]}
+      }
+    }
+  ]
+}

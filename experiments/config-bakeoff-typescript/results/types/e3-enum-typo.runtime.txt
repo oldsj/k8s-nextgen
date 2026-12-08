@@ -1,0 +1,4 @@
+$ tsconf eval types-exploration/e3-enum-typo.ts
+e3-enum-typo.ts:3:26: Workload "a": field "priority": "critcal" is not one of critical, standard, batch, best-effort [rule: enum]
+  fix: did you mean "critical"?
+[exit 1]

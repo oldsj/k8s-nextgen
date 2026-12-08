@@ -1,0 +1,22 @@
+Error: Call to unknown function
+
+  on hostile/hcl/s-sealing.hcl line 3, in locals:
+   3:   contents = file("/etc/hosts")
+
+There is no function named "file".
+
+Error: Unknown variable
+
+  on hostile/hcl/s-sealing.hcl line 4, in locals:
+   4:   home     = env.HOME
+
+There is no variable named "env".
+
+Error: Call to unknown function
+
+  on hostile/hcl/s-sealing.hcl line 5, in locals:
+   5:   now      = timestamp()
+
+There is no function named "timestamp".
+
+[exit 1; wall 0.00s; peak memory 16 MiB]

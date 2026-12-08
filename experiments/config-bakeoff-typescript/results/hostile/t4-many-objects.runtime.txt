@@ -1,0 +1,8 @@
+$ tsconf eval hostile/t4-many-objects.ts
+evaluation stopped: it used more than the limit of 256 MiB of memory
+	at handle (<prelude>:57:40(28))
+	at declare (<prelude>:78:18(81))
+	at <prelude>:83:74(6)
+	at t4-many-objects.ts:3:11(20)
+	at config.js:6:3(2)
+[exit 1]

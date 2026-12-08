@@ -1,0 +1,2 @@
+evaluated in 24.620427s
+[exit 0; wall 24.66s; peak memory 2320 MiB]

@@ -1,0 +1,5 @@
+$ spike-quickjs-wasm prelude.js t3c-one-big-call.bundle.js -quiet
+[spike] start engine 324ms, run 2ms
+error: RangeError: invalid string length
+        0.33 real         0.33 user         0.01 sys
+            77758464  maximum resident set size

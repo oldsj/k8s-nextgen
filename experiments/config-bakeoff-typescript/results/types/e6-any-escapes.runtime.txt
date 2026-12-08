@@ -1,0 +1,5 @@
+$ tsconf eval types-exploration/e6-any-escapes.ts
+e6-any-escapes.ts:2:26: Workload "a": field "imge": a Workload has no field "imge" [rule: unknown-field]
+  fix: did you mean "image"?
+e6-any-escapes.ts:2:26: Workload "a": field "replicas": expected an integer, got the string "many" [rule: type]
+[exit 1]

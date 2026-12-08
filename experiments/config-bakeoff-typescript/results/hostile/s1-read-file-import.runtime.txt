@@ -1,0 +1,9 @@
+$ tsconf eval hostile/s1-read-file-import.ts
+✘ [ERROR] "node:fs" cannot be imported: a configuration may only import its own files, by relative path. There are no packages and no host modules. [plugin sealed-imports]
+
+    s1-read-file-import.ts:2:29:
+      2 │ import { readFileSync } from "node:fs";
+        ╵                              ~~~~~~~~~
+
+
+[exit 1]

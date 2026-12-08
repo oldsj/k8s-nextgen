@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts s1b-read-file-require.ts
+[exit 0]

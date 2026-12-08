@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts s1c-read-file-dynamic-import.ts
+[exit 0]

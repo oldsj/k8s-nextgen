@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts s3-clock.ts
+[exit 0]

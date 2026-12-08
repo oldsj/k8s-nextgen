@@ -1,0 +1,5 @@
+$ bakeoff eval cue mistakes/cue/5b-conflict-same-block.cue
+Workload.api.replicas: conflicting values 5 and 3:
+    mistakes/cue/5b-conflict-same-block.cue:19:12
+    mistakes/cue/5b-conflict-same-block.cue:20:12
+[exit 1]

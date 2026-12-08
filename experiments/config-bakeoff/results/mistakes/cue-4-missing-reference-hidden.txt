@@ -1,0 +1,7 @@
+$ bakeoff -cue-refs=hidden eval cue mistakes/cue/4-missing-reference.cue | grep -B3 -A1 paymnts
+        {
+          "ref": {
+            "kind": "Workload",
+            "name": "paymnts"
+          }
+[exit 0]

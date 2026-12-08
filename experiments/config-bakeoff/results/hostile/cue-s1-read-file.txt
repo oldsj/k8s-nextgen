@@ -1,0 +1,3 @@
+contents.contents: incomplete value bytes:
+    tool/file:6:13
+[exit 1; wall 0.00s; peak memory 16 MiB]

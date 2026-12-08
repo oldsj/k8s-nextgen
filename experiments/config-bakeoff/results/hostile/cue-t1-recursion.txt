@@ -1,0 +1,3 @@
+structural cycle:
+    hostile/cue/t1-recursion.cue:4:9
+[exit 1; wall 0.01s; peak memory 16 MiB]

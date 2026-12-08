@@ -1,0 +1,6 @@
+$ tsconf eval hostile/t3-doubling-string.ts
+the configuration threw an error:
+RangeError: Invalid array or string length
+	at t3-doubling-string.ts:3:14(5)
+	at config.js:5:3(2)
+[exit 1]

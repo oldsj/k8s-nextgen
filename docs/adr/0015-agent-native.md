@@ -1,0 +1,18 @@
+---
+status: accepted
+---
+
+# Agent-native
+
+Agents are expected to be the main users of this system: they write the configuration, read the plans and diagnoses, and operate the cluster, while people state intent, approve changes and audit what happened. The design therefore favors rigor over convenience in what is written (strict types, explicit over terse, no shortcuts that exist only to save typing), makes every answer from the server structured data an agent can act on, and has the server describe its own kinds, policies and documentation. One surface is kept readable for people, the plan, because a person who approves a change has to understand what they are approving.
+
+## Considered Options
+
+- **Design the authoring experience for people typing by hand.** Rejected: it buys terseness and forgiving syntax at the cost of precision, and those are costs an agent does not need paid.
+- **Hold every surface to a standard of being read by people.** Rejected: people read little of what agents write, and the standard costs precision where an agent needs it.
+
+## Consequences
+
+- How hard a language or model is for a person to learn counts for little. How well agents write it counts for more.
+- An agent's fluency in a language depends on how much of that language exists to learn from, so an uncommon language needs a fast, strict checker to make up for it.
+- The surfaces meant for people are few and chosen: the plan, a diagnosis, and the history of who changed what.

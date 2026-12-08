@@ -1,0 +1,2 @@
+$ tsconf lint configs/plain/prod.ts
+[exit 0]

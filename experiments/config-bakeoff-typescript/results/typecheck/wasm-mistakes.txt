@@ -1,0 +1,9 @@
+$ spike-tsc-wasm tsc.wasm mistakes --pretty false
+1-misspelled-field.ts(21,3): error TS2561: Object literal may only specify known properties, but 'imge' does not exist in type 'WorkloadFields'. Did you mean to write 'image'?
+3-unpinned-image.ts(21,3): error TS2322: Type '"registry.example/api:1.4.2"' is not assignable to type '`${string}@sha256:${string}`'.
+4a-missing-reference-handle.ts(28,19): error TS2304: Cannot find name 'paymnts'.
+5a-conflict-layer.ts(3,24): error TS2307: Cannot find module '../configs/plain/base' or its corresponding type declarations.
+5b-conflict-same-object.ts(29,3): error TS1117: An object literal cannot have multiple properties with the same name.
+5c-conflict-spread-order.ts(27,3): error TS2783: 'replicas' is specified more than once, so this usage will be overwritten.
+[spike] load module 320ms, type check 268ms, tsc exit code 2
+[exit 2]

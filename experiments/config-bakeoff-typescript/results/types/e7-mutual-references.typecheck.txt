@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts e7-mutual-references.ts
+[exit 0]

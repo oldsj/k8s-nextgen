@@ -1,0 +1,5 @@
+$ spike-quickjs-wasm prelude.js s4-random.bundle.js -quiet
+[spike] start engine 331ms, run 2ms
+[spike] log is 2 bytes
+        0.33 real         0.35 user         0.01 sys
+            73940992  maximum resident set size

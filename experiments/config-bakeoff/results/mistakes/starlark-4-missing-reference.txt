@@ -1,0 +1,3 @@
+$ bakeoff eval starlark mistakes/starlark/4-missing-reference.star
+mistakes/starlark/4-missing-reference.star:25:14: undefined: paymnts
+[exit 1]

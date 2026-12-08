@@ -1,0 +1,4 @@
+now: undefined field: Now:
+    hostile/cue/s3-clock.cue:3:11
+    time:2:1
+[exit 1; wall 0.00s; peak memory 17 MiB]

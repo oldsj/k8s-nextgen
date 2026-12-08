@@ -1,0 +1,5 @@
+structural cycle:
+    hostile/cue/t1b-recursion-with-base-case.cue:5:19
+structural cycle:
+    hostile/cue/t1b-recursion-with-base-case.cue:5:47
+[exit 1; wall 0.00s; peak memory 16 MiB]

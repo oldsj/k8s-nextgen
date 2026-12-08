@@ -1,0 +1,5 @@
+$ spike-quickjs-wasm prelude.js t2-recursion.bundle.js -quiet
+[spike] start engine 415ms, run 2ms
+error: InternalError: invalid opcode: pc=9 opcode=0x00
+        0.42 real         0.39 user         0.01 sys
+            76005376  maximum resident set size

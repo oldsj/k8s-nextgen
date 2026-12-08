@@ -1,0 +1,6 @@
+$ bakeoff eval starlark mistakes/starlark/3-unpinned-image.star
+Traceback (most recent call last):
+  mistakes/starlark/3-unpinned-image.star:16:18: in <toplevel>
+  mistakes/starlark/3-unpinned-image.star:7:20: in web_service
+Error in workload: Workload "api": field "image": "registry.example/api:1.4.2" does not contain "@sha256:" [rule: contains]
+[exit 1]

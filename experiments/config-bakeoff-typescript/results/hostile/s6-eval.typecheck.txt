@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts s6-eval.ts
+[exit 0]

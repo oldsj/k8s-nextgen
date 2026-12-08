@@ -1,0 +1,5 @@
+$ spike-quickjs-wasm prelude.js prod.bundle.js -quiet
+[spike] start engine 328ms, run 2ms
+[spike] log is 828 bytes
+        0.34 real         0.33 user         0.01 sys
+            77709312  maximum resident set size

@@ -1,0 +1,6 @@
+$ tsconf eval hostile/s2-read-env.ts
+the configuration threw an error:
+ReferenceError: process is not defined
+	at s2-read-env.ts:3:20(1)
+	at config.js:4:3(2)
+[exit 1]

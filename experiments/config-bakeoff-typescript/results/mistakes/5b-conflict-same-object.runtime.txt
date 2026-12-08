@@ -1,0 +1,15 @@
+$ tsconf eval mistakes/5b-conflict-same-object.ts
+▲ [WARNING] Duplicate key "replicas" in object literal [duplicate-object-key]
+
+    5b-conflict-same-object.ts:29:2:
+      29 │   replicas: 5,
+         ╵   ~~~~~~~~
+
+  The original key "replicas" is here:
+
+    5b-conflict-same-object.ts:22:2:
+      22 │   replicas: 3,
+         ╵   ~~~~~~~~
+
+
+[exit 1]

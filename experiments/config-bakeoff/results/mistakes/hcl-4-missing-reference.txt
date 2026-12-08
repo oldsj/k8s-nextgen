@@ -1,0 +1,9 @@
+$ bakeoff eval hcl mistakes/hcl/4-missing-reference.hcl
+Error: Unsupported attribute
+
+  on mistakes/hcl/4-missing-reference.hcl line 28, in workload "api":
+  28:   calls = [workload.paymnts]
+
+This object does not have an attribute named "paymnts".
+
+[exit 1]

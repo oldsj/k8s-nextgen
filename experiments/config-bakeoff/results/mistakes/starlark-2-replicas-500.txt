@@ -1,0 +1,6 @@
+$ bakeoff eval starlark mistakes/starlark/2-replicas-500.star
+Traceback (most recent call last):
+  mistakes/starlark/2-replicas-500.star:16:18: in <toplevel>
+  mistakes/starlark/2-replicas-500.star:7:20: in web_service
+Error in workload: Workload "api": field "replicas": 500 is more than the maximum 100 [rule: max]
+[exit 1]

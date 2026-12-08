@@ -1,0 +1,5 @@
+$ bakeoff eval cue configs/cue/base.cue mistakes/cue/5a-conflict-layer.cue
+Workload.api.replicas: conflicting values 5 and 3:
+    configs/cue/base.cue:19:12
+    mistakes/cue/5a-conflict-layer.cue:2:26
+[exit 1]

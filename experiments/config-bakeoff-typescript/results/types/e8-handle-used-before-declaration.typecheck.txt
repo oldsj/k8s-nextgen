@@ -1,0 +1,4 @@
+$ tsc $TSFLAGS kinds.d.ts e8-handle-used-before-declaration.ts
+e8-handle-used-before-declaration.ts(3,49): error TS2448: Block-scoped variable 'b' used before its declaration.
+e8-handle-used-before-declaration.ts(3,49): error TS2454: Variable 'b' is used before being assigned.
+[exit 1]

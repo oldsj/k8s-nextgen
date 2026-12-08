@@ -1,0 +1,4 @@
+$ spike-quickjs-wasm prelude.js plain-10000.bundle.js -quiet
+[spike] stopped after 781ms: panic: failed to call QJS_Eval: wasm error: out of bounds memory access
+        1.11 real         1.11 user         0.02 sys
+           176472064  maximum resident set size

@@ -1,0 +1,5 @@
+Traceback (most recent call last):
+  hostile/starlark/t2b-long-for.star:8:5: in <toplevel>
+  hostile/starlark/t2b-long-for.star:5:11: in spin
+Error: Starlark computation cancelled: too many steps
+[exit 1; wall 0.04s; peak memory 15 MiB]

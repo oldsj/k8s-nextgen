@@ -1,0 +1,5 @@
+$ bakeoff eval cue mistakes/cue/2-replicas-500.cue
+Workload.api.replicas: invalid value 500 (out of bound <=100):
+    <schema generated from schema.json>:12:25
+    mistakes/cue/2-replicas-500.cue:19:12
+[exit 1]

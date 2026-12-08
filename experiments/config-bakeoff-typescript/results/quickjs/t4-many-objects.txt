@@ -1,0 +1,4 @@
+$ spike-quickjs-wasm prelude.js t4-many-objects.bundle.js -quiet
+[spike] stopped after 2.175s: panic: failed to call JS_FreeValue: module closed with context deadline exceeded
+        2.50 real         2.50 user         0.03 sys
+           224116736  maximum resident set size

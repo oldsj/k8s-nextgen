@@ -1,0 +1,8 @@
+$ bakeoff eval cue base-api-2.cue configs/cue/prod.cue    # base-api-2 is base with api's replicas set to 2
+Workload.api.replicas: 2 errors in empty disjunction:
+Workload.api.replicas: conflicting values 3 and 2:
+    configs/cue/prod.cue:3:32
+    results/layering/base-api-2.cue:19:12
+Workload.api.replicas: invalid value 2 (out of bound >=3):
+    configs/cue/prod.cue:3:36
+    results/layering/base-api-2.cue:19:12

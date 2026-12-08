@@ -1,0 +1,4 @@
+home.HOME: incomplete value string:
+    hostile/cue/s2-read-env.cue:3:26
+    tool/os:12:11
+[exit 1; wall 0.00s; peak memory 16 MiB]

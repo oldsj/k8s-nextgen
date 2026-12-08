@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  hostile/starlark/s2-read-env.star:1:1: in <toplevel>
+Error: load not implemented by this application
+[exit 1; wall 0.00s; peak memory 16 MiB]

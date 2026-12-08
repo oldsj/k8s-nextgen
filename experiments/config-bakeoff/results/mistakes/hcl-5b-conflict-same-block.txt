@@ -1,0 +1,10 @@
+$ bakeoff eval hcl mistakes/hcl/5b-conflict-same-block.hcl
+Error: Attribute redefined
+
+  on mistakes/hcl/5b-conflict-same-block.hcl line 23, in workload "api":
+  23:   replicas = 5
+
+The argument "replicas" was already set at mistakes/hcl/5b-conflict-same-block.hcl:22,3-11. Each
+argument may be set only once.
+
+[exit 1]

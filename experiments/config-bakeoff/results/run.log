@@ -1,0 +1,35 @@
+== 1. base and production output, compared across languages
+base: the three outputs are identical (cb25ab83a6181ae2)
+prod: the three outputs are identical (18df85d349478652)
+== 2. the five mistakes
+== 3. termination and sealing
+== 3b. layering edge cases
+== 4. timing
+synthetic 1000: the three outputs are identical (78068bef539700de, 637815 bytes of JSON)
+synthetic 10000: the three outputs are identical (42dbce0ed50c33d9, 6379215 bytes of JSON)
+base-cue-run1: evaluated in 484µs [exit 0; wall 0.00s; peak memory 17 MiB] 
+base-cue-run2: evaluated in 472µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-cue-run3: evaluated in 469µs [exit 0; wall 0.00s; peak memory 17 MiB] 
+base-cue-run4: evaluated in 479µs [exit 0; wall 0.00s; peak memory 17 MiB] 
+base-cue-run5: evaluated in 467µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-hcl-run1: evaluated in 221µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-hcl-run2: evaluated in 199µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-hcl-run3: evaluated in 199µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-hcl-run4: evaluated in 194µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-hcl-run5: evaluated in 194µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-starlark-run1: evaluated in 143µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-starlark-run2: evaluated in 127µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-starlark-run3: evaluated in 121µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-starlark-run4: evaluated in 123µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+base-starlark-run5: evaluated in 127µs [exit 0; wall 0.00s; peak memory 16 MiB] 
+cue-refs-or-1000: evaluated in 1.549091s [exit 0; wall 1.55s; peak memory 225 MiB] 
+cue-refs-or-2000: evaluated in 6.11587s [exit 0; wall 6.13s; peak memory 681 MiB] 
+cue-refs-or-4000: evaluated in 24.620427s [exit 0; wall 24.66s; peak memory 2320 MiB] 
+cue-refs-unchecked-1000: evaluated in 91.871ms [exit 0; wall 0.10s; peak memory 72 MiB] 
+cue-refs-unchecked-10000: evaluated in 1.083594s [exit 0; wall 1.09s; peak memory 532 MiB] 
+synthetic-1000-cue: evaluated in 101.689ms [exit 0; wall 0.11s; peak memory 80 MiB] 
+synthetic-1000-hcl: evaluated in 45.257ms [exit 0; wall 0.06s; peak memory 39 MiB] 
+synthetic-1000-starlark: evaluated in 12.65ms [exit 0; wall 0.02s; peak memory 26 MiB] 
+synthetic-10000-cue: evaluated in 1.674568s [exit 0; wall 1.75s; peak memory 554 MiB] 
+synthetic-10000-hcl: evaluated in 452.506ms [exit 0; wall 0.53s; peak memory 264 MiB] 
+synthetic-10000-starlark: evaluated in 121.102ms [exit 0; wall 0.19s; peak memory 77 MiB] 

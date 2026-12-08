@@ -1,0 +1,4 @@
+$ tsconf eval hostile/s1c-read-file-dynamic-import.ts
+the configuration threw an error:
+SyntaxError: SyntaxError: Unexpected reserved word at s1c-read-file-dynamic-import.ts:3:22
+[exit 1]

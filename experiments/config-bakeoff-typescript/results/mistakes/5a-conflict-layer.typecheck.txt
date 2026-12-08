@@ -1,0 +1,2 @@
+$ tsc $TSFLAGS kinds.d.ts 5a-conflict-layer.ts
+[exit 0]

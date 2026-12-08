@@ -1,0 +1,6 @@
+$ tsconf eval types-exploration/e4-wrong-kind-of-reference.ts
+e4-wrong-kind-of-reference.ts:5:26: Workload "a": field "calls": item 0: expected a reference to a Workload, got a reference to Secret "db-creds" [rule: ref-kind]
+e4-wrong-kind-of-reference.ts:6:26: Workload "b": field "env": entry "PASSWORD": the reference to Secret "db-creds" must name a key [rule: ref-key]
+e4-wrong-kind-of-reference.ts:7:26: Workload "c": field "env": entry "PEER": expected a reference to a Secret, got a reference to Workload "ledger" [rule: ref-kind]
+e4-wrong-kind-of-reference.ts:8:26: Workload "d": field "calls": item 0: expected a reference to a Workload, got a reference to key "password" of Secret "db-creds" [rule: ref-kind]
+[exit 1]

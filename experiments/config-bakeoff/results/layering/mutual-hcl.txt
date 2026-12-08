@@ -1,0 +1,4 @@
+$ bakeoff eval hcl extras/mutual.hcl
+    "name": "a",
+    "name": "b",
+[exit 0]

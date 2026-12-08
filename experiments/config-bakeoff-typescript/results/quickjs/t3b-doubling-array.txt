@@ -1,0 +1,4 @@
+$ spike-quickjs-wasm prelude.js t3b-doubling-array.bundle.js -quiet
+[spike] stopped after 2.18s: panic: failed to call JS_FreeValue: module closed with context deadline exceeded
+        2.52 real         2.45 user         0.11 sys
+           589086720  maximum resident set size

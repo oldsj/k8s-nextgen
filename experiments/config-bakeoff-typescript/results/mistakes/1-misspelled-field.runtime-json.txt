@@ -1,0 +1,13 @@
+$ tsconf -json-errors eval mistakes/1-misspelled-field.ts
+[
+  {
+    "at": "1-misspelled-field.ts:19:28",
+    "kind": "Workload",
+    "name": "api",
+    "field": "imge",
+    "rule": "unknown-field",
+    "message": "a Workload has no field \"imge\"",
+    "fix": "did you mean \"image\"?"
+  }
+]
+[exit 1]

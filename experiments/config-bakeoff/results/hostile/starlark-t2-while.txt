@@ -1,0 +1,2 @@
+hostile/starlark/t2-while.star:3:5: this Starlark dialect does not support while loops
+[exit 1; wall 0.00s; peak memory 16 MiB]

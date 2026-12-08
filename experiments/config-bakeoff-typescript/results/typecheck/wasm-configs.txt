@@ -1,0 +1,3 @@
+$ spike-tsc-wasm tsc.wasm configs --pretty false
+[spike] load module 384ms, type check 275ms, tsc exit code 0
+[exit 0]

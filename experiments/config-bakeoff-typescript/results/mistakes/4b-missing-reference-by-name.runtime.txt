@@ -1,0 +1,3 @@
+$ tsconf eval mistakes/4b-missing-reference-by-name.ts
+4b-missing-reference-by-name.ts:19:28: Workload "api": field "calls[1]": there is no Workload "paymnts" in this configuration [rule: unresolved-ref]
+[exit 1]

@@ -1,0 +1,5 @@
+$ tsconf eval hostile/t1-infinite-loop.ts
+evaluation stopped: it ran for longer than the limit of 2s
+	at t1-infinite-loop.ts:2:13(5)
+	at config.js:6:3(2)
+[exit 1]

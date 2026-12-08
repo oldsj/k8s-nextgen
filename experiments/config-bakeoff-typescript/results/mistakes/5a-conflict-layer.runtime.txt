@@ -1,0 +1,4 @@
+$ tsconf -root . eval mistakes/5a-conflict-layer.ts
+mistakes/5a-conflict-layer.ts:5:9: Workload "api": declared twice: at configs/plain/base.ts:18:28 and at mistakes/5a-conflict-layer.ts:5:9; the two disagree on "replicas" (3 and 5) [rule: duplicate]
+  fix: keep one declaration, or change the first one from a layer with override()
+[exit 1]

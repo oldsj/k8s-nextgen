@@ -1,0 +1,4 @@
+$ bakeoff eval cue mistakes/cue/1-misspelled-field.cue
+Workload.api.imge: field not allowed:
+    mistakes/cue/1-misspelled-field.cue:18:2
+[exit 1]

@@ -1,0 +1,4 @@
+$ bakeoff eval starlark extras/mutual.star
+  extras/mutual.star:2:130: in <toplevel>
+Error: global variable b referenced before assignment
+[exit 1]

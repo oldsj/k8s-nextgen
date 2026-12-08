@@ -1,0 +1,3 @@
+Workload.ledger.replicas: incomplete value >=3 & <=100 & int:
+    <schema generated from schema.json>:12:13
+    attempts/cue-prod-01.cue:2:31

@@ -1,0 +1,10 @@
+$ bakeoff eval hcl configs/hcl/base.hcl mistakes/hcl/5a-conflict-layer.hcl
+Error: Value rejected by kind Workload
+
+  on mistakes/hcl/5a-conflict-layer.hcl line 2, in workload "api":
+   2: workload "api" {
+
+Workload "api": already defined at configs/hcl/base.hcl:19,1-15 [rule: duplicate]
+  fix: keep one block, or use a patch block in a later layer
+
+[exit 1]

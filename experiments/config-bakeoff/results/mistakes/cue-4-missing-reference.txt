@@ -1,0 +1,5 @@
+$ bakeoff eval cue mistakes/cue/4-missing-reference.cue
+Workload.api.calls.0.ref.name: undefined field: paymnts:
+    <schema generated from schema.json>:7:73
+    <schema generated from schema.json>:21:1
+[exit 1]

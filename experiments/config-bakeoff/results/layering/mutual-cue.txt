@@ -1,0 +1,4 @@
+$ bakeoff eval cue extras/mutual.cue
+    "name": "a",
+    "name": "b",
+[exit 0]

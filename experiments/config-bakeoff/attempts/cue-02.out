@@ -1,0 +1,7 @@
+Workload.ledger.memory: incomplete value 805306368 | 536870912 | >=67108864 & int:
+    <schema generated from schema.json>:10:10
+    attempts/cue-02.cue:8:12
+_names.Secret: cannot range over Secret (incomplete type list):
+    <schema generated from schema.json>:20:33
+_names.Workload: cannot range over Workload (incomplete type list):
+    <schema generated from schema.json>:21:35

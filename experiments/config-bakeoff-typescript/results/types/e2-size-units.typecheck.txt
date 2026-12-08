@@ -1,0 +1,4 @@
+$ tsc $TSFLAGS kinds.d.ts e2-size-units.ts
+e2-size-units.ts(3,41): error TS2322: Type '"1GB"' is not assignable to type '`${number}G` | `${number}Gi` | `${number}K` | `${number}Ki` | `${number}M` | `${number}Mi` | `${number}T` | `${number}Ti` | undefined'.
+e2-size-units.ts(4,41): error TS2322: Type '"1024"' is not assignable to type '`${number}G` | `${number}Gi` | `${number}K` | `${number}Ki` | `${number}M` | `${number}Mi` | `${number}T` | `${number}Ti` | undefined'.
+[exit 1]

@@ -1,0 +1,6 @@
+$ tsconf eval types-exploration/e2-size-units.ts
+e2-size-units.ts:3:26: Workload "a": field "memory": "1GB" is not a size; write a whole number and a unit, such as 512Mi or 1Gi [rule: type]
+e2-size-units.ts:4:26: Workload "b": field "memory": "1024" is not a size; write a whole number and a unit, such as 512Mi or 1Gi [rule: type]
+e2-size-units.ts:5:26: Workload "c": field "memory": "1.5Gi" is not a size; write a whole number and a unit, such as 512Mi or 1Gi [rule: type]
+e2-size-units.ts:6:26: Workload "d": field "memory": 32Mi is less than the minimum 64Mi [rule: min]
+[exit 1]

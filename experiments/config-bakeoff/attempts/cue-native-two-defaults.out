@@ -1,0 +1,3 @@
+Workload.ledger.memory: incomplete value 805306368 | 536870912 | >=67108864 & int:
+    <schema generated from schema.json>:10:10
+    attempts/cue-native-two-defaults.cue:4:27

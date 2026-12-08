@@ -1,0 +1,6 @@
+$ tsconf eval mistakes/4a-missing-reference-handle.ts
+the configuration threw an error:
+ReferenceError: paymnts is not defined
+	at 4a-missing-reference-handle.ts:28:18(43)
+	at config.js:23:3(2)
+[exit 1]

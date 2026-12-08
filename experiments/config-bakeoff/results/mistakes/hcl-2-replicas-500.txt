@@ -1,0 +1,9 @@
+$ bakeoff eval hcl mistakes/hcl/2-replicas-500.hcl
+Error: Value rejected by kind Workload
+
+  on mistakes/hcl/2-replicas-500.hcl line 22, in workload "api":
+  22:   replicas = 500
+
+Workload "api": field "replicas": 500 is more than the maximum 100 [rule: max]
+
+[exit 1]

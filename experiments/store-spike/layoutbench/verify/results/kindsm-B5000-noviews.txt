@@ -1,0 +1,3 @@
+# vb kindsm -noviews -nowrites -layout B -db /data/v/kinds/nvB-5000.db -out /data/v/res/kindsm-B5000-noviews.txt at 2026-12-08T11:30:27Z
+kindsm layout=B kinds=5000 schema_objects=10013 schema_sql_bytes=810895 file=40.7 MiB
+kindsm layout=B kinds=5000 open+first_query n=8 p50=412.239ms p99=432.294ms max=432.294ms schema_mem_per_conn=9.4 MiB rss_per_conn=17.6 MiB

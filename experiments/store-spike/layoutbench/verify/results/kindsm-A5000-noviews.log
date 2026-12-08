@@ -1,0 +1,6 @@
+# vb kindsm -noviews -layout A -db /data/v/kinds/nvA-5000.db -out /data/v/res/kindsm-A5000-noviews.txt at 2026-12-08T11:30:01Z
+kindsm layout=A kinds=5000 schema_objects=55004 schema_sql_bytes=4190173 file=222.9 MiB
+kindsm layout=A kinds=5000 open+first_query n=8 p50=454.998ms p99=474.269ms max=474.269ms schema_mem_per_conn=15.4 MiB rss_per_conn=24.7 MiB
+kindsm layout=A kinds=5000 writer 2000-row tx: plain n=5 p50=17.360ms p99=18.670ms max=18.670ms | with a new kind created in the same tx n=5 p50=62.441ms p99=65.904ms max=65.904ms | next plain tx n=5 p50=18.333ms p99=42.820ms max=42.820ms | with ALTER TABLE ADD COLUMN n=5 p50=485.080ms p99=488.553ms max=488.553ms | next plain tx n=5 p50=18.411ms p99=18.492ms max=18.492ms
+kindsm layout=A kinds=5000 reader point query: steady n=25 p50=0.028ms p99=489.367ms max=489.367ms | first after a kind was created n=5 p50=470.036ms p99=473.094ms max=473.094ms
+kindsm layout=A kinds=5000 8 readers' first query after one DDL, concurrently: n=8 p50=2842.496ms p99=2919.395ms max=2919.395ms, all done in 2919.589

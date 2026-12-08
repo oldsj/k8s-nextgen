@@ -10,16 +10,18 @@ The platform must make this impossible, not merely unlikely: **every memory snap
 
 ## Answers
 
-Status at hand-back (about 06:35 UTC): Q1 and Q4 measured, the Q2 disk-handover question settled by observation, and one untimed migration smoke run. Timed Q2 runs, Q3 and Q5 are scripted (`q2mig.sh`, `q3.sh`, `q5wake.sh`) but not yet run under the lock. Nothing below is computed; everything is measured on the cluster node under nested virtualization.
+Measured on the cluster node under nested virtualization unless a line says "computed". Medians with ranges; run counts in the result sections.
 
-- **Q1, boot:** VMM start to Postgres accepting connections, median of 5: CH 1.69 s (0.85 to 1.71, bimodal from the client's path; the guest reached init at 0.37 s), FC 1.34 s (1.31 to 1.35; init at 0.78 s).
-- **Q1, snapshot and restore** (1 GiB idle, 5 runs, under the lock): restore to first answer FC `File` 0.106 s (0.097 to 0.133), CH `copy` 0.350 s (0.349 to 0.355), CH `ondemand` 0.200 s (0.195 to 0.221). Pause plus snapshot: CH 0.12 s, FC 0.64 s. Images equal guest RAM. 2 GiB and warm guests are in the Q1(b) table.
-- **Q1, consistency:** a snapshot under write load restores with every acknowledged commit, the pgbench invariant and a clean `pg_amcheck`, on both. Restoring an old snapshot over a disk that moved on silently lost 100 acknowledged rows with no error anywhere.
-- **Q1, FC with a host block device as the drive** (one loop device, detached and removed): snapshot and restore work, checks clean.
-- **FC cache mode:** with the default `Unsafe`, 200 commits caused 0 host `fsync` calls; with `Writeback`, 204. Volumes on FC must use `Writeback`.
-- **Q2, disk handover in a CH live migration:** the destination opens the disk only after the source has paused, stopped I/O and released its lock; no write comes from both sides; but both processes hold the file open for about 93 ms, because the source closes its fds only after `migration-finished`.
-- **Q2, smoke run** (untimed, 1 GiB, light pgbench): client-seen gap 19 ms, CH-reported downtime 19 ms, no errors.
-- **Q4, resize:** CH adds vCPUs (online by hand inside the guest) and memory (virtio-mem, 0.08 s to visible); FC adds memory only (0.47 s), and cannot change vCPUs after boot; memory removal is slow or partial in both.
+- **Q1, boot:** VMM start to Postgres accepting connections: CH 1.69 s (0.85 to 1.71, bimodal from the client's path; the guest reached init at 0.37 s), FC 1.34 s (1.31 to 1.35; init at 0.78 s).
+- **Q1, snapshot and restore** (1 GiB idle, 5 runs): restore to first answer FC `File` 0.106 s (0.097 to 0.133), CH `copy` 0.350 s (0.349 to 0.355), CH `ondemand` 0.200 s (0.195 to 0.221). The planner's single probes (0.16, 1.08, 0.25 s) were slower. Pause plus snapshot: CH 0.12 s, FC 0.64 s. Images are the size of guest RAM. Lazy restores pay later: 2,000 read-only transactions took 0.7 to 1.2 s after them against 0.26 s after CH `copy`.
+- **Q1, consistency:** a snapshot under write load restores with every acknowledged commit, on both. **Restoring an old snapshot over a disk that moved on silently lost 100 acknowledged rows** (top of this note).
+- **Q1, FC with a host block device as the drive:** works (one loop device, detached and removed).
+- **FC cache mode:** the default `Unsafe` turned 200 commits into 0 host `fsync` calls; `Writeback` into 204. Every Postgres run here used `Writeback`.
+- **Q2, live migration (CH only; FC has none):** 2 GiB guest with Postgres under pgbench read-write, virtual link: total 0.77 s, client-seen gap 21 ms (19 to 28), CH downtime 17 ms, 5 runs; 1.4 GiB filled 0.98 s and 21 ms; 3 GiB filled 1.31 s and 22 ms. Zero client errors and clean checks in every run. Dirty-rate and slow-link rows, CH's optimistic downtime estimate and the computed large-guest table are in the Q2 sections.
+- **Q2, disk handover:** the destination opens the disk only after the source has paused and released its lock; no write comes from both sides; both hold it open for about 93 ms.
+- **Q3, cost of nested virtualization:** read-only pgbench in the guest 123% (CH) and 115% (FC) of runc; read-write 63% of runc (rough: runc itself drifted 652 to 1,548); random memory reads 86% (CH) and 80% (FC) of the pod (untimed).
+- **Q4, resize:** CH hot-adds vCPUs (online by hand in the guest) and memory (virtio-mem, 0.08 s); FC adds memory only (0.47 s) and cannot change vCPUs after boot; removing memory is slow or partial in both.
+- **Q5, scale to zero:** see the Q5 section.
 
 ## Setup
 
@@ -247,6 +249,8 @@ Beside the sandbox-postgres track's rows (same Postgres settings, same node, sam
 | CH guest, virtio-blk | 35,838 | 527 | this note |
 | FC guest, virtio-blk `Writeback` | 33,457 | 526 | this note |
 
+**Memory-access cost, untimed (06:00 US Eastern, no lock).** `memload -mode=touch`: random 8-byte reads over 1 GiB for 10 s, one thread, 3 runs each, in the pod pinned to one CPU and in a 2 vCPU / 2 GiB guest. Medians: pod 27.7 M reads/s (25.7 to 27.9), CH guest 23.9 M (23.7 to 24.2, **86%**), FC guest 22.3 M (21.8 to 23.6, **80%**). Random access over a large range misses the TLB, and under nested paging each miss walks two sets of page tables. This is the "memory-heavy workloads" cost the design's open question names: about 15 to 20% on a pure random-access microbenchmark, invisible in pgbench at scale 30 because its working set is small.
+
 So a microVM under nested virtualization keeps Postgres's read-only speed (kata's microVM did the same) and pays on commits, while gVisor loses about half of read-only and keeps commits. Read-write on this shared disk is too noisy to rank anything finer than that.
 
 ### Q2, repeated with real fill and dirtying (timed, under the lock)
@@ -257,10 +261,36 @@ Same script and settings, now with `memload` running in the guest (checked by th
 |---|---|---|---|---|---|---|---|---|---|---|
 | f2g-1 (H1) | 2 GiB / 1.4 | 0 | unshaped | 0.98 | 21 | 19 | 21 MiB | 8 | 2,923 | clean |
 | f3g (H1) | 3 GiB / 2.1 | 0 | unshaped | 1.31 | 22 | 20 | 24 MiB | 9 | 2,733 | clean |
+| d64 (H2) | 2 GiB / 0 | 64 | unshaped | 0.82 | 47 | 30 | 60 MiB | 20 | 3,035 | clean |
+| d256 (H2) | 2 GiB / 0 | 256 | unshaped | 0.86 | 65 | 61 | 189 MiB | 64 | 3,759 | clean |
+| d1024 (H2) | 2 GiB / 0 | 1,024 | unshaped | 0.88 | 86 | 84 | 322 MiB | 111 | 4,348 | clean |
+| fsh (H2) | 2 GiB / 1.4 | 0 | 1 Gbit/s | 21.03 (4 passes) | 164 | 164 | 18 MiB | 153 | 115 | clean |
+| d1024s (H2) | 2 GiB / 0 | 1,024 | 1 Gbit/s | 67.1 (11 passes, never converged; forced at the 60 s timeout) | not seen (the probe had stopped) | **4,517** | 515 MiB | 4,508 | 114 | clean |
 
-"Checks" = no pgbench errors, invariant holds, `pg_amcheck` clean. A filled 3 GiB guest migrates in 1.3 s inside the 7 GiB pod.
+Hold H2 ran 05:47 to 05:53 US Eastern; the filled 1 GiB repeat was skipped for time (the near-idle 1 GiB run above stands). "Checks" = no pgbench errors, invariant holds, `pg_amcheck` clean. A filled 3 GiB guest migrates in 1.3 s inside the 7 GiB pod. In d1024s the client probe (60 s of pgbench started 20 s before the migration) had ended before the forced cutover, so only CH's figure exists for that pause.
+
+What the dirty-rate rows show: **the pause is the data dirtied during the last pass, sent at link speed, plus about 10 ms** (CH downtime minus `curr`/bw: 10, 11 and 10 ms in d64, d256 and d1024). On the fast link one pass of a 2 GiB guest takes 0.7 s, so even 1 GiB/s of dirtying leaves at most a few hundred MiB and under 100 ms. On the 1 Gbit/s link a write rate above the link rate never converges: CH kept copying for 60 s, then (with `timeout_strategy=ignore`) paused the guest with 515 MiB left, a 4.5 s outage. With the default strategy it would have cancelled instead. CH's own estimate was within 30 ms of the measured downtime in every timed run; in one untimed run (next paragraph) it was a third of it.
 
 An untimed check (05:00 US Eastern, no lock) before these holds, 2 GiB dirtying 1,024 MiB/s over 512 MiB: 1.68 s total, **413 MiB left at cutover, CH estimated 201 ms of downtime and reported 601 ms**, and the client saw a 604 ms gap. CH stops pre-copy when its estimate is under `downtime_ms` (300 here), and its estimate was a third of the real pause.
+
+### Q2, computed: cutover for larger guests (COMPUTED, not measured)
+
+A model of CH's pre-copy, fitted to the runs above: pass 1 sends all guest RAM `M` at link rate `B`; each later pass sends what was dirtied during the previous one, `min(D x t_prev, W)`; CH stops when the next pass would take under `downtime_ms` (300 ms here) or, with `timeout_strategy=ignore`, after 60 s; the pause is the last pass plus 10 ms. Check against measurement (2 GiB, W = 512 MiB): d256 computed 0.78 s / 72 ms against measured 0.86 s / 61 ms; d64 0.73 s / 26 ms against 0.82 s / 30 ms; d1024 on 1 Gbit/s 66.2 s / 4.4 s against 67.1 s / 4.5 s. The model assumes the dirtied set `W` is a quarter of guest RAM (a Postgres whose hot set is about `shared_buffers`), 10 GbE delivers 1,150 MiB/s and 25 GbE 2,900 MiB/s (the virtual link here gave 2,300 to 4,300), and nothing else shares the link. `D` = 25 MiB/s is what pgbench read-write at about 500 TPS dirtied here (about 20 MiB per 0.8 s pass); 256 and 1,024 MiB/s are heavy writers.
+
+| Guest | Dirty MiB/s | 10 GbE: total / pause / left at cutover | 25 GbE: total / pause / left at cutover |
+|---|---|---|---|
+| 8 GiB | 25 | 7.3 s / 165 ms / 178 MiB | 2.9 s / 34 ms / 71 MiB |
+| 8 GiB | 256 | 9.2 s / 89 ms / 90 MiB | 3.1 s / 259 ms / 723 MiB |
+| 8 GiB | 1,024 | 21.1 s / 288 ms / 320 MiB | 3.8 s / 259 ms / 723 MiB |
+| 32 GiB | 25 | 29.1 s / 23 ms / 15 MiB | 11.4 s / 107 ms / 282 MiB |
+| 32 GiB | 256 | 36.6 s / 80 ms / 80 MiB | 12.4 s / 98 ms / 255 MiB |
+| 32 GiB | 1,024 | 64.7 s / **3.6 s** / 4.0 GiB (forced) | 15.6 s / 134 ms / 361 MiB |
+| 64 GiB | 25 | 58.3 s / 37 ms / 31 MiB | 22.8 s / 205 ms / 565 MiB |
+| 64 GiB | 256 | 72.5 s / **2.8 s** / 3.2 GiB (forced) | 24.8 s / 186 ms / 511 MiB |
+| 64 GiB | 1,024 | 83.9 s / **12.7 s** / 14.2 GiB (forced) | 31.2 s / 259 ms / 721 MiB |
+
+Read it as: **the pause stays under `downtime_ms` as long as one pass of the guest's RAM finishes before the 60 s timeout and the write rate is below the link rate.** Total time is set by RAM size over link speed (about 7 s per 8 GiB on 10 GbE). A pause up to `downtime_ms` is the normal result, not a worst case: CH stops pre-copy as soon as the remainder fits the target, so a lower `downtime_ms` buys a shorter pause with more passes (some 25 GbE rows pause longer than 10 GbE ones for this reason). The failures are large guests with heavy writers on 10 GbE, where the timeout forces a pause of seconds; the platform should cancel such a move rather than force it, or throttle the guest's vCPUs (auto-converge, which CH v55 does not document) or switch to post-copy (not in CH).
+
 
 ### A 3 GiB migration fits in the pod (untimed)
 
@@ -286,13 +316,18 @@ The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB 
 - **Removing memory reliably**: FC never finished an unplug; CH's left 56 MiB.
 - **Guest kernel variants**: one FC CI kernel for both hypervisors; CH's own recommended kernel config was not tried.
 
-## What this means for the ADRs (from the results so far)
+## What this means for the ADRs and open questions
+
+Sentences to change (this note does not edit the ADRs):
 
 - **ADR 0019**, after "A MicroVM instance gets it as virtio-blk, with ext4 or XFS inside the guest.": add "Under Firecracker the drive uses `cache_type: Writeback`; the default ignores guest flushes (observed: 0 host `fsync` calls for 200 commits)."
-- **ADR 0019**, live moves: add "Cloud Hypervisor's destination opens the disk after the source has paused and released its lock, so no write comes from both sides, but the source keeps the device open until the move completes (about 0.1 s observed). A single-primary DRBD volume therefore needs either a short dual-primary window in which no writes occur, or a Cloud Hypervisor change that closes the source's disks at the point where it already releases their locks. The epoch advances between the source's pause and the destination's open."
-- **ADR 0013**, Consequences: "with resume in seconds" can read "with resume in about 0.1 to 0.35 s from a local snapshot for a MicroVM instance (measured under nested virtualization)", and add "Firecracker cannot change vCPUs after boot; Cloud Hypervisor can hot-add vCPUs and memory."
-- **design.md, Vertical resize:** memory grows live in both hypervisors and vCPUs only in Cloud Hypervisor; `shared_buffers` still needs a restart.
-- **design.md, Hypervisor and Live move cutover:** wait for the timed Q2 and Q3 runs.
+- **ADR 0019**, live moves: add "Cloud Hypervisor's destination opens the disk after the source has paused and released its lock, so no write comes from both sides, but the source keeps the device open until the move completes (about 0.1 s observed). A single-primary DRBD volume therefore needs either a short dual-primary window in which no writes occur, or a Cloud Hypervisor change that closes the source's disks where it already releases their locks. The epoch advances between the source's pause and the destination's open."
+- **ADR 0019** (or ADR 0013), snapshots: add "A memory snapshot records the volume and epoch it was taken with, and a restore onto any other volume state is refused; restoring over a changed disk silently loses acknowledged commits (observed)."
+- **ADR 0013**, Consequences: "with resume in seconds" becomes "with resume in about 0.1 to 0.35 s from a local snapshot for a MicroVM instance (measured under nested virtualization)"; add "Firecracker cannot change vCPUs after boot or migrate; Cloud Hypervisor can hot-add vCPUs and memory and migrates live."
+- **design.md, Hypervisor:** answer: "Cloud Hypervisor. It migrates live (about 20 ms pause for a 1 to 3 GiB Postgres guest under write load, measured), hot-adds vCPUs and memory, and writes snapshots 5x faster than Firecracker; Firecracker restores faster (0.1 s against 0.2 to 0.35 s) but has no live migration."
+- **design.md, MicroVM default on cloud VMs:** answer: "Yes. Under nested virtualization (AMD, Hyper-V) Postgres kept its read-only throughput (115 to 123% of runc), lost about a third of commit-bound throughput on a shared virtual disk (rough), and random memory access ran at 80 to 86%; gVisor lost about half of read-only throughput on the same node."
+- **design.md, Live move cutover:** answer: "Pre-copy is enough: the pause is the memory dirtied during the last pass at link speed plus about 10 ms (measured 17 to 84 ms for 1 to 3 GiB at up to 1 GiB/s of dirtying). Total time is guest RAM over link speed. A writer faster than the link never converges; the move must then be cancelled, not forced (a forced cutover paused for 4.5 s). Set `downtime_ms` to the pause budget; computed figures for 8 to 64 GiB are in the spike note."
+- **design.md, Vertical resize:** answer: "Memory grows live in both hypervisors (under 0.5 s), vCPUs only in Cloud Hypervisor (onlined by the guest agent); removing memory is slow or partial; `shared_buffers` needs a restart, so a move or restart is the only way to shrink."
 
 ## Objects left in place
 
@@ -301,3 +336,28 @@ In namespace `nextgen-spike`, labelled `track=microvm`: pod `mvm-node` (privileg
 ## How to rerun
 
 `experiments/microvm-spike/rerun.sh` (creates the pod if missing, runs `setup.sh`, then one boot, one snapshot/restore per hypervisor and one migration under the benchmark lock).
+
+Scripts used for the timed runs: `q1boot.sh`, `q1snap.sh`, `q1cons.sh`, `q2mig.sh`, `q2disk.sh`, `q3.sh`, `q4hotplug.sh`, `q5wake.sh`, `fcnet.sh`, with `batch.sh` running each hold's steps. The guest agent's shell has a short `PATH`: call guest binaries by full path (the `memload` correction).
+
+## Recommendation
+
+**Use Cloud Hypervisor for MicroVM instances, and keep MicroVM the default on cloud VMs.**
+
+- Cloud Hypervisor is the only one of the two that does what ADR 0013 builds on. It migrates live: about 20 ms client-seen pause for 1 to 3 GiB Postgres guests under write load, with zero client errors and clean checks in every run. It hot-adds vCPUs and memory. It snapshots in 0.12 s against Firecracker's 0.6 to 1.0 s. Its restores (0.2 s `ondemand`, 0.35 s `copy`) are slower than Firecracker's 0.1 s but well inside "resume in seconds". The two are within 7% of each other for Postgres.
+- Firecracker's default drive cache mode drops guest flushes. Firecracker cannot change vCPUs after boot, and it has no migration. Its advantages here were a faster restore and a slightly faster boot to init.
+- Nested virtualization costs commit-bound and memory-random work, not in-memory reads. The cost is small enough for MicroVM to stay the default on cloud VMs: about a third of read-write TPS (rough) and 15 to 20% on random memory access. gVisor, the alternative isolation, gave up half of read-only throughput on the same node.
+
+Whatever the hypervisor, the platform must:
+
+- tie every memory snapshot to its volume epoch and refuse anything else (top of this note);
+- cancel, not force, a migration that does not converge;
+- set `downtime_ms` to the pause budget;
+- online hot-added vCPUs from the guest agent;
+- for DRBD, either allow a brief dual-primary window or change CH to close the source's disk fds when it releases their locks.
+
+**What would change this recommendation:**
+
+- **Dropping live moves.** Firecracker's smaller restore time and simpler device model would then weigh more; the choice would come down to Q5 wake times and operational maturity.
+- **Real hosts.** If CH migration on real hosts with a replicated volume adds more than the budget to the pause: the volume handover was observed, not measured with DRBD.
+- **Bare metal, or another outer hypervisor.** A measured nested-virtualization cost much larger than here, especially on commits, would argue for MicroVM only on bare metal and the Sandbox class on cloud VMs.
+- **Large guests with heavy writers.** If production databases are large writers on 10 GbE, the computed table says pre-copy alone fails. That would need throttling or post-copy, which CH does not offer, or a restart-based move.

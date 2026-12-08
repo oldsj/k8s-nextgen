@@ -1,0 +1,99 @@
+cool-down: waiting 58s after the last release
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock taken 06:30:39
+06:30:39
+NOTICE:  relation "w" already exists, skipping
+== ckpt cycle 1
+checkpoint_rc=0 checkpoint_ms=252 acked=218 image_mb=492 restore_rc=0 create_restore_ms=60 first_answer_ms=135 full_restore_ms=144 maxid=218 invariant=true NOTICE:  extension "amcheck" already exists, skipping amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed newwrite=219 checkpoint_ok after clean restart: maxid=219 invariant=true NOTICE:  extension "amcheck" already exists, skipping amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed newwrite=220 checkpoint_ok 
+== ckpt cycle 2
+checkpoint_rc=0 checkpoint_ms=226 acked=327 image_mb=491 restore_rc=0 create_restore_ms=66 first_answer_ms=142 full_restore_ms=148 maxid=327 invariant=true NOTICE:  extension "amcheck" already exists, skipping amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed newwrite=328 checkpoint_ok after clean restart: maxid=328 invariant=true NOTICE:  extension "amcheck" already exists, skipping amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed newwrite=329 checkpoint_ok 
+== ckpt cycle 3
+checkpoint_rc=0 checkpoint_ms=225 acked=439 image_mb=493 restore_rc=0 create_restore_ms=63 first_answer_ms=147 full_restore_ms=154 maxid=439 invariant=true NOTICE:  extension "amcheck" already exists, skipping amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed newwrite=440 checkpoint_ok after clean restart: maxid=440 invariant=true NOTICE:  extension "amcheck" already exists, skipping amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed newwrite=441 checkpoint_ok 
+running cycle=1 ms=15.7 connect_ms=14.8 checkpoint_ms= image_mb= syn_retrans=0
+running cycle=2 ms=13.9 connect_ms=13.2 checkpoint_ms= image_mb= syn_retrans=0
+running cycle=3 ms=14.1 connect_ms=13.3 checkpoint_ms= image_mb= syn_retrans=0
+pcap: to port 5432:, 3 connection(s) with 1 SYN(s) each
+proxy cycle=1 ms=127.9 connect_ms=126.8 checkpoint_ms=203 image_mb=478 syn_retrans=0
+proxy cycle=2 ms=127.7 connect_ms=126.3 checkpoint_ms=189 image_mb=478 syn_retrans=0
+proxy cycle=3 ms=125.2 connect_ms=124.1 checkpoint_ms=192 image_mb=478 syn_retrans=0
+proxy cycle=4 ms=125.5 connect_ms=124.3 checkpoint_ms=194 image_mb=478 syn_retrans=0
+proxy cycle=5 ms=133.4 connect_ms=132.2 checkpoint_ms=189 image_mb=478 syn_retrans=0
+2026/12/08 11:31:23 restore took 64.356621ms err=<nil> 
+2026/12/08 11:31:24 restore took 62.356833ms err=<nil> 
+2026/12/08 11:31:25 restore took 67.630415ms err=<nil> 
+pcap: to port 6432:, 4 connection(s) with 1 SYN(s) each
+pcap: to port 5432:, 32 connection(s) with 1 SYN(s) each
+proxy cycle=1 ms=80.1 connect_ms=79.0 checkpoint_ms=42 image_mb=45 syn_retrans=0
+proxy cycle=2 ms=84.6 connect_ms=83.5 checkpoint_ms=40 image_mb=45 syn_retrans=0
+proxy cycle=3 ms=81.9 connect_ms=80.8 checkpoint_ms=40 image_mb=45 syn_retrans=0
+proxy cycle=4 ms=83.6 connect_ms=82.5 checkpoint_ms=41 image_mb=45 syn_retrans=0
+proxy cycle=5 ms=82.9 connect_ms=81.7 checkpoint_ms=36 image_mb=45 syn_retrans=0
+2026/12/08 11:31:31 restore took 60.608136ms err=<nil> 
+2026/12/08 11:31:32 restore took 62.344512ms err=<nil> 
+2026/12/08 11:31:33 restore took 62.828303ms err=<nil> 
+pcap: to port 6432:, 4 connection(s) with 1 SYN(s) each
+pcap: to port 5432:, 32 connection(s) with 1 SYN(s) each
+nfq cycle=1 ms=128.9 connect_ms=128.1 checkpoint_ms=216 image_mb=486 syn_retrans=0
+nfq cycle=2 ms=125.9 connect_ms=125.2 checkpoint_ms=200 image_mb=486 syn_retrans=0
+nfq cycle=3 ms=124.6 connect_ms=123.9 checkpoint_ms=195 image_mb=486 syn_retrans=0
+nfq cycle=4 ms=123.1 connect_ms=122.3 checkpoint_ms=198 image_mb=486 syn_retrans=0
+nfq cycle=5 ms=142.6 connect_ms=141.8 checkpoint_ms=198 image_mb=486 syn_retrans=0
+2026/12/08 11:31:40 restore+listen took 73.647437ms err=<nil> held=1 
+2026/12/08 11:31:41 restore+listen took 78.494349ms err=<nil> held=1 
+2026/12/08 11:31:42 restore+listen took 99.537751ms err=<nil> held=1 
+pcap: to port 5432:, 4 connection(s) with 1 SYN(s) each
+nfq cycle=1 ms=93.3 connect_ms=92.5 checkpoint_ms=40 image_mb=45 syn_retrans=0
+nfq cycle=2 ms=90.3 connect_ms=89.5 checkpoint_ms=43 image_mb=45 syn_retrans=0
+nfq cycle=3 ms=90.2 connect_ms=89.4 checkpoint_ms=40 image_mb=45 syn_retrans=0
+nfq cycle=4 ms=89.4 connect_ms=88.6 checkpoint_ms=42 image_mb=45 syn_retrans=0
+nfq cycle=5 ms=91.0 connect_ms=90.2 checkpoint_ms=45 image_mb=45 syn_retrans=0
+2026/12/08 11:31:48 restore+listen took 71.651191ms err=<nil> held=1 
+2026/12/08 11:31:49 restore+listen took 70.921532ms err=<nil> held=1 
+2026/12/08 11:31:50 restore+listen took 72.663888ms err=<nil> held=1 
+pcap: to port 5432:, 4 connection(s) with 1 SYN(s) each
+proxy cycle=1 ms=379.4 connect_ms=378.3 checkpoint_ms=197 image_mb=486 syn_retrans=0
+proxy cycle=2 ms=384.6 connect_ms=383.6 checkpoint_ms=208 image_mb=486 syn_retrans=0
+proxy cycle=3 ms=428.7 connect_ms=427.3 checkpoint_ms=203 image_mb=486 syn_retrans=0
+2026/12/08 11:31:54 restore took 65.662938ms err=<nil> 
+2026/12/08 11:31:55 restore took 67.690796ms err=<nil> 
+2026/12/08 11:31:57 restore took 67.295315ms err=<nil> 
+pcap: to port 6432:, 3 connection(s) with 1 SYN(s) each
+pcap: to port 5432:, 24 connection(s) with 1 SYN(s) each
+nfq cycle=1 ms=374.0 connect_ms=373.1 checkpoint_ms=214 image_mb=486 syn_retrans=0
+nfq cycle=2 ms=469.4 connect_ms=468.1 checkpoint_ms=203 image_mb=486 syn_retrans=0
+nfq cycle=3 ms=380.0 connect_ms=379.2 checkpoint_ms=198 image_mb=486 syn_retrans=0
+2026/12/08 11:32:01 restore+listen took 76.654373ms err=<nil> held=1 
+2026/12/08 11:32:03 restore+listen took 73.683075ms err=<nil> held=1 
+2026/12/08 11:32:04 restore+listen took 72.771538ms err=<nil> held=1 
+pcap: to port 5432:, 3 connection(s) with 1 SYN(s) each
+drop cycle=1 ms=1037.7 connect_ms=1036.9 checkpoint_ms=46 image_mb=45 syn_retrans=1
+drop cycle=2 ms=1040.4 connect_ms=1039.5 checkpoint_ms=40 image_mb=45 syn_retrans=1
+drop cycle=3 ms=1031.9 connect_ms=1031.1 checkpoint_ms=41 image_mb=45 syn_retrans=1
+pcap: to port 5432:, 3 connection(s) with 1 SYN(s) each
+== 11:32:14 gVisor rows
+cgroups: runc pg /kubepods/pod58e73a7a-736c-4dd6-8f68-2c7e87d9bb55/b9fb6b3588 | sandboxes:       1 /b       1 /c 
+a-runc ro run1 tps=21998.224029 lat_ms=0.182
+a-runc ro run2 tps=22026.185852 lat_ms=0.182
+a-runc ro run3 tps=21690.581204 lat_ms=0.184
+b-runsc-systrap-netstack ro run1 tps=10103.155431 lat_ms=0.396
+b-runsc-systrap-netstack ro run2 tps=10163.075916 lat_ms=0.394
+b-runsc-systrap-netstack ro run3 tps=10192.525890 lat_ms=0.392
+c-runsc-systrap-host ro run1 tps=13345.525133 lat_ms=0.300
+c-runsc-systrap-host ro run2 tps=13341.245251 lat_ms=0.300
+c-runsc-systrap-host ro run3 tps=13302.934761 lat_ms=0.301
+a-runc rw round1 tps=1553.748883 lat_ms=2.574
+b-runsc-systrap-netstack rw round1 tps=899.967023 lat_ms=4.445
+c-runsc-systrap-host rw round1 tps=1057.599743 lat_ms=3.782
+a-runc rw round2 tps=1526.932885 lat_ms=2.620
+b-runsc-systrap-netstack rw round2 tps=906.422547 lat_ms=4.413
+c-runsc-systrap-host rw round2 tps=822.621635 lat_ms=4.863
+06:37:43
+lock dropped 06:37:43

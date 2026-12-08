@@ -657,3 +657,157 @@ The comparison does not cover what grows with tenants: the number of kinds. With
 ### Not finished in this verification
 
 Queued under the lock when this section was written (04:41), results to appear in `verify/results/` if the holds ran: `fair.txt` (non-indexed decomposition on the cluster node), `ddltx.txt` (DDL in a 2,000-row transaction at 1M objects, readers during it), `revsm.txt` (open time and cross-revision as-of on the 20-revision files), `kindsm-{A,B}5000-noviews.txt` (5,000 kinds without views on the cluster node). The no-views and revision numbers above are laptop numbers. The 8-reader reparse serialization was measured only in this driver on the cluster node and in C on the laptop.
+
+## Independent investigation of the B1 latency
+
+The question: is B1's "no-go" a verdict on SQLite under Raft, or on the disk? B1 failed on latency: with three members at 2,000 decisions a second, p99 was 273 to 474 ms, against a 50 ms go line and a 200 ms no-go line. This section is by an investigator who did not write the harness, and the author's sections above are unchanged. The work used a copy of the committed harness with timing added for each entry. A trace records about a dozen timestamps for each leader decision, from its intended send time to after its SQLite commit. Same envelope as the author's runs (5k, `synchronous=NORMAL`, modernc), 2,000 decisions a second for 120 s, the first 5 s dropped. One difference: the investigation's seed is the 5k seed without its two filler tables (279 MB rather than 907 MB), so that a member's database fits in a pod's 1 GiB memory-backed directory. The code and scripts are in `experiments/store-spike/verify/`.
+
+### Test beds and their sync latency
+
+Each figure is from 10,000 writes of 4 KB, each followed by the sync call named (`verify/syncbench`).
+
+| Bed | Sync call | p50 | p99 | max |
+|---|---|---|---|---|
+| The cluster node: a Hyper-V VM, one virtual disk shared by the three pods | `fdatasync` | about 2.3 ms (the author's figure); 4.2 ms p50 and 13 ms p99 per raft `Ready` with three members fsyncing | | |
+| An OrbStack VM on the laptop, virtio disk | `fdatasync` | 1.76 ms | 8.2 ms | 45 ms |
+| The same VM, `/dev/shm` | `fdatasync` | 0.001 ms | 0.006 ms | 0.28 ms |
+| The laptop's NVMe, native | `fsync` (reaches the drive's cache only) | 0.05 ms | 1.7 ms | |
+| The laptop's NVMe, native | `F_BARRIERFSYNC` | 0.33 ms | 2.6 ms | |
+| The laptop's NVMe, native | `F_FULLFSYNC` (what Go's `File.Sync` uses) | 5.0 ms | 9.3 ms | |
+
+The OrbStack VM's sync is real: it costs about as much as the cluster's. Neither VM resembles the specified hardware: three machines, each syncing in 0.1 to 0.3 ms. Three members in the one OrbStack VM were CPU-bound, with p99 79 to 171 ms even with every file in memory. The native laptop runs were spoiled by other work (load average 18 to 22). Neither is used below for three-member figures. The OrbStack VM is used for single-member runs, where it was clean, and the cluster for all three-member results.
+
+### Where the time goes
+
+Each decision's time from its intended send to its leader-side apply is split into the parts below. The figures are the p99 of each part, in ms, on the leader. Applied p99 is the B1 latency. Raft-commit p99 stops when the entry is committed in raft, before apply.
+
+| Part (trace segment) | Cluster, 3 members, as committed (`c3-disk`) | Cluster, SQLite in memory, raft log on disk (`c3-shm`) | The same, with etcd's ordering (`c3-shm-sa`) | OrbStack, 1 member, on disk (`s1-disk`) | OrbStack, 1 member, all in memory (`s1-shm`) |
+|---|---|---|---|---|---|
+| Generator lag (`gen`; harness only) | 2.4 | 2.3 | 2.3 | 6.9 | 7.2 |
+| Waiting to be proposed, until the raft `Ready` (`toraft`) | 38.5 | 12.2 | 11.9 | 106.5 | 0.3 |
+| Raft append and fsync (`fsync`) | 43.5 | 16.8 | 15.0 | 92.5 | 0.1 |
+| Replication round trip, until committed (`repl`) | 70.3 | 29.1 | 14.4 | 0.6 | 0.2 |
+| Commit until handed to apply (`topush`) | 41.8 | 15.2 | 0.0 | 63.0 | 0.0 |
+| Waiting in the apply queue (`applyq`) | 78.0 | 4.3 | 4.5 | 157.5 | 4.4 |
+| SQLite apply: execute (`exec`) | 8.4 | 2.2 | 2.1 | 25.8 | 2.9 |
+| SQLite apply: `COMMIT`, which includes the autocheckpoint (`commit`) | 100.6 | 9.8 | 9.8 | 185.2 | 3.0 |
+| Checkpoint on the apply path (explicit checkpoint mode only) | n/a | n/a | n/a | n/a | n/a |
+| **Applied p50 / p99** | **84 / 201** | **24 / 68** | **15 / 42** | **35 / 420** | **3.4 / 13.5** |
+| Raft-commit p99 | 114.5 | 51.8 | 36.7 | 187.9 | 7.4 |
+| Entries per raft fsync, p50 / p99 | 22 / 84 | 8 / 28 | 8 / 26 | 6 / 86 | 1 / 5 |
+
+The parts' p99s do not add up to the total's p99. The trace and the `decompose.py` output for each run also give each part's share of the slowest 1%.
+
+- In `c3-disk`, the raft side (`toraft`, `fsync`, `repl` and `topush`) is 60% of the slowest 1%, and the apply side (queue plus `COMMIT`) is 35%.
+- In `c3-shm`, the raft side is 92%.
+- In `s1-disk`, `COMMIT` is 37%, the apply queue 21%, and waiting for raft 20%.
+
+The baseline (`c3-disk`, p99 201 ms) is lower than the author's 273 to 474 ms. The likely reason is the smaller seed: the run had the same code, rate, members and disk.
+
+**The checkpoint, measured separately.** The committed harness sets `wal_autocheckpoint=4096`. SQLite therefore runs the checkpoint inside the `COMMIT` that crosses 16 MiB of WAL, so its cost appears in `commit`. To time it on its own, one single-member OrbStack run turned autocheckpoint off and ran a PASSIVE checkpoint on the apply goroutine after the `COMMIT`. In that run the raft log was in memory and SQLite was on the disk (`s1-rshm-app`).
+
+- The run had 464 checkpoints, 0.8% of transactions. Their times were p50 83 ms, p99 132 ms, max 163 ms.
+- 99% of the 467 stall episodes (decisions over 50 ms, overlapping episodes merged) contained a checkpoint, and every checkpoint fell inside a stall.
+- `COMMIT` outside checkpoints had p99 2.3 ms.
+- Applied p99 was 126 ms. Raft-commit p99 was 7.2 ms.
+
+### Stall analysis and the five checks
+
+1. **Checkpoint stalls.** This is the stall mechanism. The stalls were counted by the generator, which is open loop: each decision has an intended send time on a 1 ms ticker, and latency counts from that time.
+   - In `s1-disk` there were 400 stall episodes in 115 s. Their median length was 143 ms; the largest lasted 2.7 s, and the largest 20 held 26% of slow decisions. The stalls are many, regular and similar, one per checkpoint, not a few rare events.
+   - The variants (OrbStack, one member, raft log in memory, p99 in ms):
+
+     | Variant | p99 |
+     |---|---|
+     | committed mode: autocheckpoint plus a background pass every second | 147 |
+     | checkpoint on the apply goroutine (`app`) | 126 |
+     | "smart" (a background pass every 50 ms; the apply goroutine checkpoints only when little is left to copy) | 330, worse: the background pass competes for the same disk |
+     | `synchronous=FULL` | 193 |
+     | `synchronous=OFF` | 21 |
+     | every file in memory | 13.5 |
+
+   - Splitting the files with a bind mount: with the WAL in memory and the database on disk, p99 was 149 ms. With the database in memory and the WAL on disk, it was 212 ms. Either half on the slow disk is enough, because a checkpoint fsyncs both.
+2. **Reader effect.** None in B1. Besides the writer, the only connection is the checkpointer, and B1 has no readers. The all-in-memory run, at 13.5 ms, shows no stall from emptied caches.
+3. **Batching.** The apply loop already batches what has queued.
+   - On the cluster disk the batches were 24 entries per transaction at the median and 130 at p99.
+   - With everything fast they were 1 to 2.
+   - Larger batches do not shorten a checkpoint. They only spread it over more decisions.
+4. **GC and JSON.**
+   - About 42 GC cycles in 120 s. Pauses peaked at 4 ms (once 10 ms).
+   - Decoding a batch's JSON costs p99 0.3 to 2.5 ms. Encoding costs 0.01 ms.
+   - Neither matters.
+5. **Generator.**
+   - The open-loop generator lags its intended send times by p99 2.3 ms on the cluster and 7 ms on the laptop VM. That is small, and it counts against the store.
+   - The harness's raft loop is not etcd's:
+     - It fsyncs, then sends, then hands committed entries to apply, all in series.
+     - So a follower's append waits for the leader's fsync.
+     - A committed entry waits for the next fsync before it is applied (`topush`).
+   - etcd sends before its own fsync and applies before saving. `-sendfirst -applyfirst` does the same. It took the cluster run with SQLite in memory from 68 to 42 ms.
+
+**The supervisor's three items.**
+
+- *Why does a 1 KB decision cost 40 to 50 KB of writes?* `verify/scripts/walamp.py` counted WAL pages per decision on the 5k seed, in a copy using Python's sqlite3. Each decision with the committed schema touches these 4 KB pages: the kind table's leaf, three secondary-index leaves, the history row and its index, the `requests` row and its index, and the metadata. It also touches interior pages.
+
+  | Variant | Batch 1 | Batch 5 | Batch 50 | Batch 500 |
+  |---|---|---|---|---|
+  | Committed schema, 4 KB pages | 13.3 pages = 53 KB | 8.5 pages = 34 KB | 5.8 pages = 23 KB | 3.7 pages = 15 KB |
+  | No secondary indexes on the decision table | | 3.7 pages = 15 KB | | 1.25 pages = 5 KB |
+  | History append-only, without its index | | 6.9 pages = 28 KB | | 3.7 pages = 15 KB |
+  | 1 KB pages | | 11.4 pages = 12 KB | | |
+
+  So the author's 40 to 50 KB is the unbatched figure. Its two causes are page size and secondary indexes. The page-cache spill threshold does not apply: the writer's cache is 1 GiB and no transaction spills. These counts are of WAL frames. A checkpoint copies each distinct page once, so it writes less, but those writes are random.
+- *What is slow in `COMMIT` with `synchronous=NORMAL`?* The checkpoint that the autocheckpoint runs inside it, not the WAL write.
+  - With the checkpoint taken out of `COMMIT`, `COMMIT` had p99 2.3 ms with the WAL on the disk.
+  - Every apply-path checkpoint coincided with a stall.
+  - The memory-and-disk splits are under check 1 above.
+  - One more effect appears only on the cluster: SQLite's writeback competes with the raft log's fsync on the one virtual disk.
+    - With SQLite on the disk, the raft fsync per `Ready` was p50 10.8 ms and p99 42 ms.
+    - With SQLite in memory it was 4.2 ms and 13.6 ms.
+    - Even with `synchronous=OFF` it was 5.8 ms and 26 ms.
+- *The decisive run.* SQLite's files were in memory and the raft log was on the real disk with real fsync, with three members on the cluster. p99 was 68 ms as committed and 42 ms with etcd's ordering, against 201 ms with SQLite on the disk. The cause is SQLite's file writes to this virtual disk. Its checkpoints stall the apply loop, and its writeback slows the raft log's fsync. Raft on the same disk is not the cause. Once the ordering is fixed, the raft path alone gives p99 under 50 ms even at 4 ms per fsync. So the design question is not whether SQLite under Raft can work. It is how the apply loop bounds its commit latency when the database's storage is slow. Two other things move SQLite off the critical path but cost durability: `synchronous=OFF` on the cluster disk gave p99 171 ms, and `synchronous=OFF` with sendfirst and applyfirst on disk gave 155 ms.
+
+### Answers
+
+1. **Is the cause sync latency, the design, or the harness?** Mostly sync latency, through SQLite's checkpoints and writeback on the shared virtual disk.
+   - Moving SQLite's files to memory took the cluster's p99 from 201 to 68 ms.
+   - Part of the cause is the harness: its raft loop is ordered fsync, then send, then apply. Changing that took 68 ms to 42 ms.
+   - The design contributes write amplification of 34 to 53 KB per decision at the batch sizes seen. This makes each checkpoint larger.
+   - The design is also where the checkpoint runs: inside the apply loop's `COMMIT`. The tail comes from that placement, not from SQLite's per-decision work. `exec` plus `COMMIT` outside checkpoints is a few ms.
+2. **What p99 does the evidence support on three machines with 0.1 to 0.3 ms syncs?** Not measured. The estimate is 20 to 50 ms, and it is bounded on both sides.
+   - Raft-commit p99 was 7.4 ms with a memory-speed raft log (one member, OrbStack). It was 37 ms with three members fsyncing at about 4 ms on one shared disk.
+   - With SQLite in memory, the apply side adds p99 about 10 ms (`COMMIT` 9.8 ms).
+   - The unknown is the checkpoint on NVMe. A 16 MiB WAL is copied as a few thousand random 4 KB writes and then fsynced; on NVMe that plausibly takes 5 to 30 ms. Checkpoints come every few dozen transactions on the cluster, so their length is the p99.
+   - With the committed configuration, p99 under 50 ms is plausible on that hardware but not demonstrated.
+3. **What is the cheapest change that brings p99 under 50 ms, and what does it cost in durability?**
+   - First, etcd's ordering in the raft loop. The leader sends before its own fsync, and committed entries go to apply before the next save. This costs no durability: raft's rules allow it, and etcd does it.
+   - Second, keep checkpoints out of the apply loop's `COMMIT`. Set `wal_autocheckpoint=0`, and run checkpoints in a separate goroutine at a rate that keeps the WAL bounded. This also costs no durability, because the raft log is the durable record.
+   - This bed only proved the combination with SQLite's files in memory (42 ms). In production, the equivalent is SQLite on storage that is fast or separate from the raft log's disk.
+   - The background checkpointer alone was not demonstrated. On the laptop VM, where one disk serves both, it competed with the apply loop and made p99 worse.
+   - `synchronous=OFF` is cheaper to write. On the laptop VM it reached 21 ms with one member, but on the cluster it gave 171 ms. Its cost: a power loss during a checkpoint can corrupt the database file, after which the member must be rebuilt from a snapshot or from a peer. ADR 0009 does not allow it.
+4. **ADR 0009 probation.** Proposed sentence: "B1's latency is not yet decidable: on the shared virtual disk the p99 at 2,000 decisions a second (201 to 474 ms) came from SQLite checkpoints and writeback contending with the raft log on one disk, and fell to 42 ms with SQLite's files off that disk and etcd's send-before-fsync ordering; the deciding measurement is B1 on three machines with their own NVMe drives, 30 minutes at 2,000 decisions a second, with checkpoints kept out of the apply loop, reporting per-part p99 with the `verify` trace." The ADR's current probation paragraph already says "not yet decidable" and names the same deciding run. This adds the cause and the two required harness changes.
+
+### How to rerun
+
+The files are in `experiments/store-spike/verify/`. To build the instrumented member, run `cd storespike && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build`. The flags this copy adds to the committed member are listed below.
+
+| Flag or env var | Effect |
+|---|---|
+| `--trace FILE` | Writes the leader's per-entry CSV. |
+| `--fsyncsim D` | The raft log sleeps for D instead of fsyncing. |
+| `--sendfirst`, `--applyfirst` | Use etcd's ordering. |
+| `--ckpt app\|bgonly\|smart` | Selects a checkpoint mode. |
+| `STORE_RESULTS` | Sets the results directory. |
+
+- On the cluster:
+  - Copy the binary to `/data/v/bin/storespike` in each pod.
+  - Make the seed without filler tables in each pod, at `/data/v/seed/5knf.db`. Start from `VACUUM INTO` of the 5k seed, then `DROP TABLE k_filler_r1, h_filler_r1_p0000` and `VACUUM`.
+  - `scripts/hold.sh "c3-shm 3 shm" "c3-disk 3 disk" "c3-shm-sa 3 shm --sendfirst --applyfirst"` takes the lock, which it only does in minutes 00 to 24. It runs each case through `scripts/runc.sh` (`DBLOC=shm` puts SQLite in the pod's `/shm`; the raft log always stays on `/data`), then releases the lock.
+  - Analyse a run with `python3 scripts/decompose.py results/c-c3-shm-m<leader>-trace.csv`, where the leader's file is the non-empty one.
+- On a Linux VM: `ORB_VM=<machine> scripts/batch.sh NAME 1 "s1-disk disk" "s1-shm shm" "s1-rshm-app rshm --ckpt app"`. This calls `runv.sh` inside the VM; `rshm` means the raft log is in memory.
+- For checkpoint attribution, run `scripts/stallckpt.py`.
+- For write amplification, run `python3 scripts/walamp.py SEED.db WORKDIR`.
+- For sync latency, run `syncbench`.
+
+### Reruns of B3 and B8
+
+Scheduled for the 07:00 store slice with the committed (uninstrumented) binary; results to follow here.

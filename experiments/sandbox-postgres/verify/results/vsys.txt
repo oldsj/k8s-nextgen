@@ -3,3 +3,6 @@ sbpg-kata 20k fork+exec of /bin/true ms=105104
 sbpg-node dd_ms=3488 3476 3498
 sbpg-node 20k fork+exec ms=15124
 (untimed, no lock, 05:12)
+runsc c: 400k syscalls ms=1304 (includes exec start)
+runsc b: 400k syscalls ms=1298 (includes exec start)
+exec start alone ms=13

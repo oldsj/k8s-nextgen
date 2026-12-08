@@ -304,3 +304,33 @@ Every check passed on A, B and the branch in every run. The shape holds (a fork 
 | 64 KiB, the author's buffered loop | 16 | 4.6% | back by 4 s |
 
 The cost is per first write to each chunk (about 0.2 to 1.5 ms extra at 64 KiB, 3.9 ms at 512 KiB), so it lasts as long as it takes to touch the hot chunks, not a fixed time. The published "about 8% of thick" is plausible for the first second of small writes. Still indicative: the laptop's own cache sits under the VM, and the baseline drifted 2.5-fold between runs.
+
+### The kata number (Q1 row e): real, but not about virtualization
+
+Compared line by line (`verify/probe.sh`, `verify/kq1.sh`, output `verify/results/window1.txt`, under the lock 05:39 to 05:47):
+
+| | runc pod (`sbpg-node`) | kata pod (`sbpg-kata`) | Same? |
+|---|---|---|---|
+| CPU limit | cgroup `cpu.max 200000 100000` (2 CPUs) over 24 vCPUs; throttled during runs | cgroup `cpu.max 200000 100000` (2 CPUs) inside a 3-vCPU guest; throttled during runs | yes |
+| pgbench placement | same cgroup as Postgres | same cgroup as Postgres (`kubectl exec` lands in the container's cgroup in the guest) | yes |
+| Postgres settings | `shared_buffers=512MB`, fsync on, synchronous_commit on, fdatasync, huge_pages try (none configured), jit on | identical | yes |
+| Data | scale 30, 477 MB | scale 30, 467 MB | yes |
+| Network path (author's runs) | client in the pod netns, over a veth | guest loopback | no; fixed below by using loopback in both |
+| Warm or cold | buffers not prewarmed by the author | not prewarmed | fixed below: `pg_prewarm` plus a 20 s warm-up in both |
+| Storage | XFS emptyDir on the node's virtual disk | virtiofs emptyDir on the same disk; `pg_test_fsync` fdatasync 730/s against runc's 909/s, so fsync does reach the disk | close |
+| **Kernel** | node kernel 6.18.58 with full mitigations: retpolines, IBPB, STIBP always-on, SSBD, TSA "clear CPU buffers", SRSO "Safe RET" | guest kernel 6.18.35 with **none**: `spectre_v2: Vulnerable; IBPB: disabled; STIBP: disabled`, `spec_rstack_overflow: Vulnerable`, `spec_store_bypass: Vulnerable` | **no** |
+| Cost of a system call (4 M one-byte `read`+`write` by `dd`) | 3,449 ms (about 0.86 µs each) | 265 ms (about 0.07 µs each) | **13 times dearer on the node** |
+| Cost of fork+exec (20,000 × `/bin/true`, no lock) | 15.1 s | 105.1 s | **7 times dearer in the nested VM** |
+
+Like-for-like rerun (both on loopback, prewarmed, 20 s warm-up, 3 × 35 s read-only, then 3 × 15 s read-write):
+
+| | runc | kata | kata / runc | author |
+|---|---|---|---|---|
+| read-only TPS, `-c 4` (median of 3) | 21,714 (21,569 to 21,751) | 31,584 (31,496 to 32,023) | **145%** | 142% |
+| read-only latency, one client | 0.138 ms | 0.064 ms | 216% (TPS) | |
+| read-only with a new connection per transaction (`-C`, 15 s) | 412 TPS | 365 TPS | **89%** | |
+| read-write TPS, `-c 4` (median of 3) | 1,520 | 1,180 | **78%** | 132% |
+
+**Cause.** Nothing in the setup was unequal except the kernel. `pgbench -S` is almost all system calls (send, receive, poll) with the data in memory; a system call never leaves an L2 guest, so it costs what the guest kernel makes it cost, and the kata guest kernel skips the speculative-execution mitigations that make each system call on the node kernel about 13 times dearer. Where nesting does cost (page-table work: fork, exec, first touch of memory; and I/O exits) the kata guest is slower: a new Postgres backend per connection runs at 89% of runc, fork+exec at one seventh, and read-write at 78%. The author's read-write 132% was disk drift between rounds; with the same minutes for both it is 78%.
+
+**Corrected statement:** read-only 145% of runc is reproducible, and it measures a guest kernel without mitigations against a node kernel with them, not the speed of nested virtualization. The like-for-like numbers that bear on nesting are read-write at 78% and connection setup at 89%. The mitigation gap also inflates the gVisor ratios' sensitivity: systrap turns each guest system call into several host ones, each at the node's 0.86 µs.

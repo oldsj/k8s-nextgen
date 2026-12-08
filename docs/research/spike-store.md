@@ -843,3 +843,164 @@ All the author's B3 and B8 conclusions held.
 One difference is worth noting. In the 30 s after the chunked migration, the leader's p99 was 748 ms, against 142 ms for the author. That window includes the resubscribe storm and the checkpoints of the 143 MB just written. It is the same checkpoint effect as in B1.
 
 The first two B8 attempts did not kill the leader because of bugs in the rerun script, now fixed in `runb.sh`. The first could not reach the status endpoint. The second killed the leader only after the run had ended. Both are kept, as complete runs without a kill, under `experiments/.verify/store/results/b8-first` and `b8-second`, which is not in the repository. Their outputs were not used in the table.
+
+## The cheap case: one member on one consumer NVMe drive
+
+The question: the first build runs one store member on one machine with a consumer NVMe drive, and admits one proposal at a time. With SQLite's files on the disk and every sync durable, what are the commit latency and the sustainable rate, and is that enough for a homelab? No earlier run answers it. The 42 ms above had SQLite's files in memory, and every run with SQLite on a disk used a shared virtual disk. This section is by a third investigator. The sections above are unchanged.
+
+### The machine and the harness
+
+- **The machine is a laptop, not a Linux server.** Apple M2 (8 cores), 24 GB, the internal NVMe drive, APFS, macOS. All runs were native darwin/arm64 builds. It was the only consumer NVMe machine available. Linux's `fdatasync` and macOS's sync calls differ (below), and other consumer drives flush their caches faster or slower than this one.
+- **Load.** The laptop ran other light work throughout. The load average was 2.1 to 4.9 at the start and end of each run (logged in each `results/*.txt`), on 8 cores. The runs held 0.5 to 1 core.
+- **The harness** is the investigator's instrumented copy (`verify/storespike`), from `git archive HEAD`. It builds on macOS unchanged and was used with its trace and `decompose.py`. Three changes, in `verify/cheap/harness.patch`:
+  1. `SQLITE_FULLFSYNC=1` opens every connection with `PRAGMA fullfsync` and `checkpoint_fullfsync` on, and the writer logs the pragmas it got.
+  2. **A generator bug, fixed.** The committed open-loop generator released entry k at (k+1)/rate but stamped its intended send time k/rate. So it charged every decision one interval that was not the store's. That is 0.5 ms at 2,000 a second and negligible above. At 10 a second it is 100 ms: the first 10-a-second run had p50 101 ms, of which 93 ms was the generator. Those first runs are kept as `results/*-oldgen*` and not used.
+  3. None in the store's logic. All runs used etcd's ordering (`--sendfirst --applyfirst`), the cheapest fix the investigation found. With one member only `applyfirst` matters. It hands entries committed by the previous `Ready` to apply before this `Ready`'s sync. That costs no durability.
+- **Setup of every run.** One member. The Raft log and SQLite's files were both on the laptop's disk, with a fresh copy of the seed for each run (a real copy, not an APFS clone). `synchronous=NORMAL`, modernc (SQLite 3.54.1), `GOMAXPROCS=4`. The rest is as in "The setup" above: 1 GiB page cache, upsert, one history row and one `requests` row per decision, batched apply. The homelab seed has 20,000 objects (18 MB) and the large seed 1,000,000 objects (907 MB). Each run lasted 3 minutes unless stated. Every run's data was deleted after it ended, and no run used more than 4 GB. A watchdog stopped a run if its files passed 4 GB, which happened once. Latency runs from intended send to applied on the member. "Applied" counts the whole run. The per-part figures come from the trace, which drops the first 5 s.
+
+### Sync calls on this drive
+
+Each sync call ran after 10,000 appends of 4 KB (`syncbench`, `results/syncbench-disk.txt`). The figures repeat the investigation's.
+
+| Sync call | What it guarantees | p50 | p99 | max | Rate, one at a time |
+|---|---|---|---|---|---|
+| `fsync` | Data handed to the drive. It may sit in the drive's volatile cache, in any order. | 0.04 ms | 1.7 ms | 6.9 ms | 9,550/s |
+| `F_BARRIERFSYNC` | `fsync`, plus a barrier: writes before it reach the media before writes after it. No cache flush. | 0.20 ms | 1.4 ms | 11.7 ms | 3,713/s |
+| `F_FULLFSYNC` | The drive flushes its cache to the media. It survives power loss. | 4.07 ms | 5.3 ms | 33.9 ms | 242/s |
+| `F_FULLFSYNC` on a RAM disk (run 5) | | 0.02 ms | 0.06 ms | 0.28 ms | 39,024/s |
+
+Which call each layer uses:
+
+- **The Raft log** (`File.Sync` in the harness) uses `F_FULLFSYNC`, which is what Go's `os.File.Sync` does on macOS. `RAFT_SYNC=barrier` or `fsync` switches it for run 3.
+- **SQLite (modernc v1.64.0, darwin).** SQLite's unix layer calls `F_FULLFSYNC` only when the sync is flagged "full". That flag comes from `PRAGMA fullfsync` for commits and from `PRAGMA checkpoint_fullfsync` for checkpoints. Both are off by default, so by default every SQLite sync on macOS is a plain `fsync`.
+  - With `synchronous=NORMAL` in WAL mode, a commit does not sync. Only a checkpoint syncs: the WAL, then the database file.
+  - With `FULL`, every commit also syncs the WAL.
+  - A plain `fsync` checkpoint on macOS is not durable. After a power loss the WAL can already have been reset while the copied pages are still lost in the drive's cache, and that corrupts the database file, not just its tail.
+  - So every run below turned both pragmas on (the writer logged `fullfsync=1 checkpoint_fullfsync=1`), which makes SQLite's checkpoint as durable as Linux's `fsync`. One run with the macOS default is shown for comparison.
+  - On Linux, `fsync` and `fdatasync` flush the drive's cache, so they correspond to `F_FULLFSYNC`.
+- **This drive's full flush is slow.** At 4 ms it is above the 0.4 to 3 ms that ADR 0009 gives for consumer NVMe. A Linux machine with another consumer drive may do better.
+
+### Results
+
+All runs used the Raft log on `F_FULLFSYNC` and SQLite on the disk with full-flush checkpoints unless the row says otherwise. Every decision offered was applied in every completed run. "In COMMIT" is the committed checkpoint mode: an autocheckpoint at 4,096 pages (16 MiB) runs inside the apply loop's `COMMIT`, with a background `PASSIVE` pass every second.
+
+| Run | Seed | Checkpoint | Offered/s | Applied/s | p50 ms | p99 ms | max ms | Raft-commit p99 ms | Load avg, start / end |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 `r1-10` | 20k | in COMMIT | 10 | 10.0 | 7.6 | **12.4** | 46.4 | 8.1 | 2.2 / 2.3 |
+| 1 `r1-300` | 20k | in COMMIT | 300 | 300.0 | 8.3 | **44.9** | 77.0 | 15.0 | 2.3 / 3.2 |
+| 1 `r1-300-auto` | 20k | SQLite default: 1,000 pages (4 MiB) in COMMIT, no background pass | 300 | 300.0 | 9.2 | 64.2 | 176.7 | 21.8 | 3.7 / 2.6 |
+| 2 `r2-in` | 20k | in COMMIT (as the spike ran) | 2,000 | 2,000 | 10.2 | **91.7** | 210.1 | 21.9 | 3.2 / 3.1 |
+| 2 `r2-app` | 20k | outside COMMIT, on the apply goroutine after it (`app`) | 2,000 | 2,000 | 9.8 | 89.9 | 211.9 | 22.2 | 3.0 / 3.7 |
+| 2 `r2-out` | 20k | outside the apply loop: background `PASSIVE` only (`bgonly`) | 2,000 | about 2,000 until stopped | 70.0 | **215.9** | 292.0 | 15.7 | 3.5 / 2.7 |
+| 2 `r2-auto` | 20k | SQLite default, 4 MiB in COMMIT | 2,000 | 2,000 | 12.9 | 64.2 | 200.4 | 25.5 | 2.1 / 4.0 |
+| 2 `r2-smart` | 20k | the investigation's `smart` | 2,000 | 2,000 | 10.4 | 91.7 (58.5 after the first 5 s) | 219.4 | 30.2 | 4.0 / 2.7 |
+| 2 `r2-in-plainfsync` | 20k | in COMMIT, SQLite on its macOS default plain `fsync` (not durable) | 2,000 | 2,000 | 9.8 | 72.3 | 194.6 | 20.5 | 2.6 / 3.5 |
+| 3 `r3-full` | 20k | in COMMIT; one in flight, Raft log on `F_FULLFSYNC` | closed loop | **193** | 5.1 | 9.2 | 40.7 | 7.6 | 2.8 / 2.3 |
+| 3 `r3-barrier` | 20k | the same, Raft log on `F_BARRIERFSYNC` | closed loop | **2,472** | 0.3 | 1.6 | 77.7 | 0.9 | 2.3 / 2.1 |
+| 3 `r3-fsync` (60 s) | 20k | the same, Raft log on plain `fsync` (not durable) | closed loop | 3,895 | 0.2 | 1.4 | 38.4 | | 2.2 / 2.1 |
+| 4 `r4-homelab-app` | 20k | `app` | 300 | 300.0 | 8.2 | 59.3 | 89.9 | 14.5 | 3.6 / 2.2 |
+| 4 `r4-1m-app` (10 min) | 1M | `app` | 300 | 300.0 | 9.8 | **116.3** | 261.1 | 20.1 | 2.2 / 3.1 |
+| 4 `r4-1m-in` | 1M | in COMMIT | 300 | 300.1 | 8.7 | 109.6 | 208.5 | 19.9 | 3.7 / 4.9 |
+| 4 `r4-1m-auto` | 1M | SQLite default, 4 MiB in COMMIT | 300 | 300.0 | 10.4 | 105.3 | 161.3 | 24.3 | 2.6 / 3.5 |
+| 5 `r5-ram-in` | 20k | in COMMIT; Raft log and SQLite on a 3 GB RAM disk | 2,000 | 2,000 | 1.4 | **12.7** | 44.6 | 2.4 | 3.1 / 3.7 |
+
+Notes on the runs:
+
+- **`r2-out` did not bound the WAL.** With autocheckpoint off and only a background `PASSIVE` pass every second, the WAL grew about 21 MB/s, to 3.6 GB in 170 s. The watchdog then stopped the run. Its figures come from the trace of the 322,262 decisions before that. This is the spike's original finding again: a background pass never sees the writer idle, so the WAL never restarts. Checkpoints outside the apply loop need a way to restart the WAL, and that way has not been built.
+- **`r2-smart`.** Its whole-run p99 includes a stall in the first seconds. After the first 5 s it was 58.5 ms.
+- **Repeat runs.** Each configuration ran once. The 300-a-second homelab run in COMMIT ran twice: 44.9 ms here, and 50.6 ms in the run with the generator bug, about 47 ms with the generator's 3.3 ms taken off. At 2,000 a second, `r2-in` and `r2-app` came within 2 ms of each other. Differences of 10 ms between single runs should not be read as real.
+
+### Where the time went
+
+Below is the p99 of each part, in ms, from the trace. The parts are those of the investigation's table above. `topush` was 0 in every run because of etcd's ordering, and `repl` was 0.1 ms or less.
+
+| Part | `r1-10` | `r1-300` | `r2-in` | `r2-auto` | `r2-app` | `r4-1m-in` | `r4-1m-app` | `r3-full` | `r5-ram-in` |
+|---|---|---|---|---|---|---|---|---|---|
+| Generator lag (`gen`) | 1.5 | 2.4 | 2.5 | 1.7 | 2.4 | 2.1 | 4.1 | 0.1 | 1.7 |
+| Waiting for the raft `Ready` (`toraft`) | 0.1 | 7.1 | 8.9 | 9.6 | 9.0 | 9.2 | 7.9 | 0.1 | 0.5 |
+| Raft log append and `F_FULLFSYNC` (`fsync`) | 6.9 | 8.6 | 12.4 | 14.2 | 12.5 | 12.0 | 11.2 | 7.4 | 0.7 |
+| Waiting in the apply queue (`applyq`) | 0.3 | 21.2 | 52.1 | 33.0 | 54.2 | 77.6 | 88.9 | 0.2 | 7.5 |
+| SQLite execute (`exec`) | 1.0 | 1.9 | 13.1 | 6.9 | 12.7 | 1.8 | 1.8 | 0.7 | 1.4 |
+| SQLite `COMMIT`, with any autocheckpoint (`commit`) | 5.0 | 10.5 | 41.2 | 34.4 | 14.9 | 13.3 | 10.9 | 1.5 | 1.9 |
+| Checkpoint after `COMMIT` (`ckpt`, `app` mode only) | | | | | 45.3 | | 0.0 (p99; it runs in 0.4% of transactions) | | |
+| **Applied p99** | **12.2** | **44.8** | **87.6** | **63.4** | **89.0** | **103.9** | **115.8** | **9.1** | **12.5** |
+| Raft-commit p99 | 8.1 | 15.0 | 21.9 | 25.5 | 22.2 | 19.9 | 20.1 | 7.6 | 2.4 |
+
+What the parts show:
+
+- **The Raft path meets the line everywhere.** Raft-commit p99 was 8 to 30 ms in every run on the disk, at every rate, on both seeds. A single member with `F_FULLFSYNC` at 4 ms is not the problem.
+- **The tail is SQLite's checkpoint and the queue behind it.**
+  - In the slowest 1% of decisions, the apply queue plus `COMMIT` (or the explicit checkpoint) was 77% of the time in `r1-300`, 73% in `r2-in`, 80% in `r4-1m-app` and 89% in `r4-1m-in`.
+  - A `COMMIT` without a checkpoint had p99 1.5 to 2.3 ms at 300 a second, and 10 ms at 2,000.
+  - Timed on their own (`app` mode), 16 MiB checkpoints with full flushes took:
+
+    | Seed and rate | Checkpoints | p50 | p99 | max |
+    |---|---|---|---|---|
+    | 20k, 300/s | 149 in 180 s | 49 ms | 63 ms | 67 ms |
+    | 20k, 2,000/s | 487 | 54 ms | 84 ms | 141 ms |
+    | 1M, 300/s, 10 minutes | 509 | 103 ms | 125 ms | 217 ms |
+
+- **Checkpoint length grows with database size, not with time.**
+  - On the 1,000,000-object seed each checkpoint took about twice as long as on the 20,000-object seed, at the same rate and the same 16 MiB of WAL. The likely reason: the same number of decisions dirties more distinct pages spread across a larger file, and the checkpoint writes each distinct page once, at random.
+  - Over the 10-minute run it did not grow. The median of each second's p99 was 112 to 119 ms in every minute, while the file grew from 924 to 1,075 MB.
+  - Smaller checkpoints did not rescue the large seed: 4 MiB autocheckpoints gave 105 ms.
+- **What the durable flush costs in the checkpoint.** The same 2,000-a-second run with SQLite's macOS default plain `fsync` had p99 72 ms, against 92 ms with full flushes. The flushes are about a fifth of the tail. Most of it is the checkpoint's own random writes and the decisions queued behind them.
+- **The RAM disk floor.** With every file on a RAM disk at 2,000 a second, p99 was 12.7 ms. That is this machine's no-disk floor, against 13.5 ms in the investigation's OrbStack VM. The harness and SQLite's apply cost about the same on both.
+
+### Answers
+
+1. **Homelab rates, SQLite on the disk, one consumer NVMe machine: yes on a homelab-sized database, no on a large one.**
+   - On the 20,000-object database, p99 was 12 ms at 10 decisions a second and 45 ms at 300 a second, with every sync a full flush. The second figure has little margin: about 47 ms in the repeat, and 59 to 64 ms with the other two checkpoint settings.
+   - On the 1,000,000-object database, 300 a second gave p99 104 to 116 ms in all three checkpoint settings. That misses 50 ms but stays under the 200 ms no-go line.
+   - A homelab's database is nearer the small seed. These are the first runs with SQLite on a real disk to meet 50 ms.
+2. **At 2,000 a second: no.** p99 was 64 ms with SQLite's default 4 MiB checkpoints inside `COMMIT`, 88 to 92 ms with the spike's 16 MiB checkpoints, and worse when checkpoints were moved out of the apply loop:
+   - `bgonly`: 216 ms, and its WAL grew without bound.
+   - `smart`: 58 to 92 ms.
+   - The Raft path's own p99 was 16 to 30 ms. On this drive the deciding variable is the cost of the checkpoint, not Raft and not where the checkpoint runs.
+3. **One proposal at a time: 193 commits a second with the Raft log on `F_FULLFSYNC`, and 2,472 a second with `F_BARRIERFSYNC`.**
+   - With `F_FULLFSYNC`, p99 was 9 ms. Each commit pays one full flush of about 4 ms plus about 1 ms of apply.
+   - With `F_BARRIERFSYNC`, p99 was 1.6 ms.
+   - 10 a second sustained uses 5% of the durable ceiling, so it is enough with a wide margin.
+   - Bursts of 300 a second are over it. A one-second burst of 300 changesets and decisions takes about 1.6 s to admit when each must apply before the next is proposed. The backlog grows by about 107 a second for as long as the burst lasts.
+   - For a homelab, an occasional 1.6 s burst is tolerable. It does not meet a 50 ms p99 during the burst. Batching meets that: at 300 a second batched, p99 was 45 ms. So would `F_BARRIERFSYNC`, at a cost in durability.
+4. **The durability trade between the sync calls.**
+   - **`F_FULLFSYNC`** is the only call here that survives a power cut. A decision that was acknowledged stays.
+   - **`F_BARRIERFSYNC`** survives a process crash and a kernel panic, because the data has reached the drive. It orders writes but does not flush the cache, so a power cut can drop the last few milliseconds of acknowledged entries. Because of the barrier, the log comes back as a consistent prefix and is not torn.
+     - With one member there is no other copy. Those decisions are gone, although their callers were told they had committed. ADR 0027's idempotent requests let a caller retry, but anything already acted on (a placement started, an observation recorded) disagrees with the store.
+     - With three members on separate machines, a lost tail on one member is recovered from the others. Losing it everywhere needs a simultaneous power cut.
+   - **Plain `fsync`** on macOS gives no order. A power cut can leave a torn log, and SQLite checkpoints synced this way can corrupt the database file.
+   - On Linux, `fdatasync` is the flush. Linux has no standard call like the barrier.
+   - A laptop's battery makes a power cut rare. A homelab mini PC without a UPS does not.
+5. **What this changes in ADR 0009's probation paragraph.** Add after "No run with SQLite's files on a disk has met 50 ms." (and change that sentence to "No run with SQLite's files on a shared virtual disk has met 50 ms."):
+
+   > "One member on one laptop with a consumer NVMe drive (Apple M2 under macOS, not a Linux server), with SQLite's files on the disk and every sync a full cache flush of about 4 ms, met 50 ms at homelab rates on a 20,000-object database (p99 12 ms at 10 decisions a second and 45 ms at 300) but not on the 1,000,000-object database (104 to 116 ms at 300 a second) or at 2,000 a second (64 to 92 ms), because SQLite's checkpoints stall the apply loop, and they took twice as long on the larger database, while the Raft path's p99 stayed at 8 to 30 ms; admitting one proposal at a time, it reached 193 durable commits a second, so 10 a second sustained fits with a wide margin and a burst of 300 takes about 1.6 s to admit."
+
+   The B2 figures in the same paragraph ("101 to 168 unbatched durable commits a second ... that rate is its ceiling") stand for the shared virtual disk. On this drive the ceiling is 193, set by its 4 ms flush.
+
+### What could not be verified
+
+- **Linux on consumer NVMe.** No Linux machine with a consumer NVMe drive was available. A Linux `fdatasync` on another consumer drive may flush faster than this drive's 4 ms, which would raise the one-at-a-time ceiling and shorten checkpoints.
+- **Durability under a power cut.** No power cut was tested. The durability statements for each sync call come from their documented semantics.
+- **Length and repeats.** No run was longer than 10 minutes, so the 30-minute benchmark was not run. Each configuration ran once, apart from the 300-a-second homelab point.
+- **Other ways to shorten checkpoints.** Fewer secondary indexes on the decision table, 1 KB pages, a WAL that restarts outside the apply loop, and checkpoints smaller than 4 MiB were not tried. The write-amplification counts above suggest the first two would cut a checkpoint's size by half or more.
+- **Three members** were not run on this machine.
+
+### How to rerun
+
+From the repository root:
+
+```
+mkdir -p experiments/.verify/store-cheap && git archive HEAD experiments/store-spike | tar -x -C experiments/.verify/store-cheap --strip-components=2
+cd experiments/.verify/store-cheap/verify && patch -p0 < ../../../store-spike/verify/cheap/harness.patch
+(cd storespike && go build -o ../bin/storespike-darwin .) && (cd syncbench && go build -o ../bin/syncbench .)
+export W=$PWD/../w BIN=$PWD/bin/storespike-darwin
+cd ../../../store-spike/verify/cheap
+./chain1.sh   # run 1 (10/s, 300/s) and run 2 (2,000/s: in COMMIT, app, bgonly)
+./chain2.sh   # run 3 (one in flight: F_FULLFSYNC, F_BARRIERFSYNC, fsync) and the extra run-2 variants
+./chain3.sh   # run 4 (300/s, homelab and 10 minutes on the 1M seed) and run 5 (RAM disk)
+./chain4.sh   # 300/s with 4 MiB checkpoints, and the 1M seed in COMMIT
+```
+
+- `run.sh NAME SIZE ARGS...` runs one member and samples the load average and WAL size every 10 s. It stops the run at 4 GB. It writes `results/NAME.txt` (summary and `decompose.py` output), `NAME-m1-summary.json` and the per-second CSV, then deletes the run's data and trace.
+- `RAFT_SYNC` chooses the Raft log's sync call, `SQLITE_FULLFSYNC=1` turns on SQLite's full flushes, and `LOC=ram RAMDISK=...` puts both on a RAM disk.
+- The sync figures come from `bin/syncbench DIR 10000 fsync|barrier|fullfsync`.

@@ -22,3 +22,6 @@ experiments/.verify/
 /experiments/drbd-fencing/verify/runs/*/w*.log
 /experiments/fencing-model/out/live-*.log
 /experiments/drbd-fencing/verify/runs/Wc-2/kern-1.log
+# stage 1a: built binaries and member directories
+/experiments/stage1a/kvmember
+/experiments/stage1a/data/

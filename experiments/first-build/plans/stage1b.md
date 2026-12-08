@@ -976,3 +976,43 @@ error[P0503] kind: the kind that describes kinds changes only with a release
 | The cluster node, dev pod | (b) | 4.3 ms | 9.8 ms (1.37) | 15.3 ms | 2,816 | 168.2 ms |
 
 Both cases pass on both machines, and every refusal prints as `error[Q0101] actor loop in tenant root/loop has 4 writes waiting, its share; retry after 40 ms`. Turns ran 5.2 to 5.7 ms at the median: the 5 ms sleep plus wake-up. This is a simulation with no store and no disk, so it shows the queue's ordering, not admission's real turn time.
+
+### `scripts/stage1.sh` steps 2 to 10 and the examples: what was written
+
+**Unrun.** Every step needs `nextgen server`, `token`, `id` and the client commands from slices 3, 4 and 6, and none exists yet. The script was checked with `bash -n` and `shellcheck`, which raised nothing but three variables read through `eval`. Run against today's binary, it stops at setup with `FAIL ... token add printed no token`. A failure inside `$(...)` stops the whole script under bash 3.2, which was checked on the laptop.
+
+**What it does.**
+- It follows `stage1a.sh`: it runs on macOS and Linux, needs bash 3.2 and no `jq` or `curl`, and takes `NEXTGEN=<binary>` or builds with `nice -n 19 go build -p 2` and runs the import check. It works in `mktemp -d "${TMPDIR:-/tmp}/stage1.XXXXXX"`.
+- `STEPS="2 5"` runs only those steps after setup. Step 6 creates `web` itself when step 2 has not run.
+- Setup creates the four tokens (`owner`, `second`, `owner via agent-a`, `loop`), starts the server with `NEXTGEN_TEST_HOOKS=1`, and creates tenant `demo`.
+- **Step 1 is a placeholder.** It prints `UNWRITTEN` and is left to slice 3's implementer, who owns the seed and the server's start.
+- Steps 2 to 10 are the plan's table, step by step, and each ends with `failed_entries` 0.
+- Step 10 runs `load` in the background, applies with `--timing` 1 s later, and reads `admit_recent_max_ms` and `admit_recent_p50_ms` right after. It checks:
+  - the apply time is within 2 × max + 50 ms and below 500 ms;
+  - `load` reported at least one `Q0101` refusal and zero other errors;
+  - `applied` kept rising after the apply.
+
+**The contract it assumes.** The plan fixes the command lines but not all the output. The script's header lists what it relies on:
+- `nextgen.addr` once the server is ready, and `token add` printing the token as its last line.
+- `status --field` and `get --field` printing the value alone, with `get` fields `id`, `writer` and `calls.resolved`.
+- `apply` printing `committed` or `replayed`, a `changeset <id>` line, and a line per object with its identity.
+- `approve` printing `approval <id>`, and `--timing` printing `timing: N ms`.
+- `changesets` printing "N of M outcomes" and the actor, and `list` printing one line per object starting with its name.
+- `load` printing `over-share refusals N` and `other errors N`.
+- Client flags accepted after the positional arguments, as the plan writes them.
+
+Slices 3, 4 and 6 should print these, or change the list and the script together.
+
+**Departures.**
+- **Step 4 makes `d1.json` to `d12.json` from one template.** They are written into the work directory from `examples/stage1/d.json`. The same goes for tenants (`tenant.json`) and step 9's `thing<n>` kinds (`thing.json`), with `NAME` replaced.
+- **Step 10(b) applies `second-b.json`, not `second.json` again.** A second put of the same object would be `unchanged` and propose nothing.
+- **Step 3 creates each `c-<point>` tenant before arming the point.** Otherwise the tenant's own entry would trip `apply-rows`.
+
+**New examples** in `examples/stage1/`:
+- `worker`, `queue`, `twice`, `after-twice`, `v1`, `v2`, `web-second`, `web-agent`;
+- `back`, `solo`, `other`, `front`, `front3`, `missing`;
+- `second`, `second-b`, and the templates `d`, `tenant` and `thing`.
+
+Every workload example validates with `nextgen debug validate`. Slice 2's five examples are unchanged.
+
+**`stage1a.sh` on macOS: still not run.** The sizing study was still running on the laptop (`p2-1k-100`) when this was written.

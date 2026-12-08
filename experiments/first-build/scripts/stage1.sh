@@ -1,0 +1,432 @@
+#!/usr/bin/env bash
+# The stage 1 demonstration, and the stage's only test (plans/stage1b.md,
+# "The demonstration"). It needs bash 3.2 and no jq or curl, works in a fresh
+# temporary directory, prints each step's result, and on any failure prints
+# the step and exits 1.
+#
+#   scripts/stage1.sh
+#   NEXTGEN=/path/to/nextgen scripts/stage1.sh            # a prebuilt binary; no Go needed
+#   NEXTGEN=... TMPDIR=/var/tmp scripts/stage1.sh         # on Linux
+#   STEPS="2 5 6" scripts/stage1.sh                       # only these steps (setup always runs)
+#
+# Before running it on the laptop while the sizing study may be running, check
+# `pgrep -f 'verify/sizing|storespike'`.
+#
+# What the script relies on from nextgen, beyond the plan's command lines.
+# Slices 3, 4 and 6 must print these, or this list and the script change together:
+#   - `server` writes <dir>/nextgen.addr once it is ready, and prints
+#     "rebuilt from snapshot S" when it rebuilds the database.
+#   - `token add` prints the new token, alone, as its last line of stdout.
+#   - `id` prints one identity.
+#   - `status --field F` prints the value alone. Fields used: last, applied,
+#     failed_entries, schema_objects, admit_recent_max_ms, admit_recent_p50_ms.
+#   - `get ... --field F` prints the value alone. `--field id` is the identity,
+#     `--field writer` the writer, `--field calls.resolved` the resolved
+#     identities of `calls` (or "unresolved").
+#   - `apply` prints "committed" or "replayed" and the changeset's identity on
+#     a line starting "changeset ". `approve` prints the approval's identity on
+#     a line starting "approval ". `--timing` adds a line "timing: N ms" (N may
+#     have a decimal point).
+#   - `changesets --tenant T` prints one line per changeset, with "N of M
+#     outcomes" and the actor.
+#   - `list KIND --tenant T` prints one line per object, starting with its name.
+#   - `load` prints "over-share refusals N", "other errors N" and, when N > 0,
+#     the first refusal's text.
+#   - `apply` prints one line per object written, with its name and identity.
+#   - Every client command takes its flags after its positional arguments too
+#     (`get workload web --tenant demo --field id --dir D`), as the plan writes them.
+#   - Rejections print as `error[CODE] ...`. Exit codes: 0 ok, 1 error,
+#     2 rejected, 3 over its share, 4 connection lost.
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+EX=$ROOT/examples/stage1
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage1.XXXXXX")
+BIN=${NEXTGEN:-$WORK/nextgen}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10"}
+STEP=""
+PID=""
+D=$WORK/main
+TOK=$WORK/tokens
+SERVER_FLAGS=""
+
+say() { printf '%s\n' "$*"; }
+step() { STEP=$1; say ""; say "== $1"; }
+# fail works inside $(...) too: it stops the whole script, not only the subshell.
+fail() {
+	say "FAIL in step \"$STEP\": $*" >&2
+	say "work directory kept: $WORK" >&2
+	kill -TERM $$ 2>/dev/null
+	exit 1
+}
+trap 'exit 1' TERM
+wants() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
+cleanup() {
+	if [ -n "$PID" ]; then
+		kill -9 "$PID" 2>/dev/null
+		wait "$PID" 2>/dev/null
+	fi
+}
+trap cleanup EXIT
+
+# start DIR [FLAGS...]: start a server with the test hook on, and wait until it
+# is ready. Its stdout goes to DIR.out, its stderr to DIR.err.
+start() {
+	local dir=$1 i=0
+	shift
+	mkdir -p "$dir"
+	rm -f "$dir/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$dir" --tokens "$TOK" "$@" >"$dir.out" 2>>"$dir.err" &
+	PID=$!
+	while [ ! -f "$dir/nextgen.addr" ]; do
+		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "server not ready within 30 s"
+		sleep 0.1
+	done
+}
+alive() { kill -0 "$PID" 2>/dev/null; }
+kill9() {
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	PID=""
+}
+stop() {
+	kill -TERM "$PID"
+	wait "$PID" || fail "server did not stop cleanly"
+	PID=""
+}
+# dead: the server killed itself at a crash point; collect it.
+dead() {
+	local i=0
+	while alive; do
+		i=$((i + 1))
+		[ $i -gt 100 ] && fail "server still running after its crash point"
+		sleep 0.1
+	done
+	wait "$PID" 2>/dev/null
+	PID=""
+}
+
+# nx WANT WHO ARGS...: run a client command against $D as token WHO (owner,
+# second, agent, loop). Its output is in $OUT. Fails unless it exits WANT
+# ("any" takes every exit code; the code is in $CODE).
+OUT=""
+CODE=0
+nx() {
+	local want=$1 who=$2 tok
+	shift 2
+	tok=$(eval "printf '%s' \"\$TOKEN_$who\"")
+	OUT=$(NEXTGEN_TOKEN=$tok "$BIN" "$@" --dir "$D" 2>&1)
+	CODE=$?
+	if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
+		fail "nextgen $* as $who exited $CODE, want $want: $OUT"
+	fi
+}
+# field NAME: one value from the server's status.
+field() { nx 0 owner status --field "$1"; say "$OUT"; }
+# get TENANT KIND NAME FIELD
+getf() { nx 0 owner get "$2" "$3" --tenant "$1" --field "$4"; say "$OUT"; }
+has() { case $OUT in *"$1"*) return 0 ;; esac; return 1; }
+need() { has "$1" || fail "${2:-output} lacks \"$1\": $OUT"; }
+no_failed() { [ "$(field failed_entries)" = 0 ] || fail "failed_entries is $(field failed_entries)"; }
+# ex NAME FILE: a copy of an example with NAME in place of the placeholder.
+ex() { sed "s/NAME/$1/" "$EX/$2" >"$WORK/$1.json"; say "$WORK/$1.json"; }
+tenant() { nx 0 owner apply -f "$(ex "$1" tenant.json)" --tenant root; }
+uuid() { say "$1" | grep -o '[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}' | head -1; }
+line() { say "$OUT" | grep "^$1" | head -1; }
+# count NAME: lines of $OUT whose first word is NAME.
+count() { say "$OUT" | awk -v n="$1" '$1 == n' | wc -l | tr -d ' '; }
+# Whole milliseconds from "N" or "N.M".
+int_ms() { say "$1" | sed 's/\..*//'; }
+
+if [ -z "${NEXTGEN:-}" ]; then
+	(cd "$ROOT" && nice -n 19 go vet ./... && nice -n 19 go build -p 2 -o "$BIN" ./cmd/nextgen) || fail "go vet or go build"
+	# The import rule (plans/stage1b.md, "Package layout"): only internal/store
+	# and cmd/kvmember import member; only the sqlite package imports the driver.
+	bad=$(cd "$ROOT" && go list -f '{{.ImportPath}} {{join .Imports " "}}' ./... |
+		awk '{p=$1; for (i = 2; i <= NF; i++) {
+			if ($i ~ /internal\/store\/member$/ && p !~ /internal\/store$/ && p !~ /internal\/store\/member$/ && p !~ /cmd\/kvmember$/) print p " imports " $i;
+			if ($i == "modernc.org/sqlite" && p !~ /internal\/store\/internal\/sqlite$/) print p " imports " $i }}')
+	[ -z "$bad" ] || fail "import rule: $bad"
+	go version
+fi
+say "running on $(uname -s) $(uname -m)"
+
+# Setup: tokens and a server. Step 1's checks belong to slice 3; this is only
+# what the later steps need.
+TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1) || fail "token add owner"
+TOKEN_second=$("$BIN" token add --file "$TOK" --person second --role admin | tail -1) || fail "token add second"
+TOKEN_agent=$("$BIN" token add --file "$TOK" --person owner --agent agent-a --role admin | tail -1) || fail "token add agent"
+TOKEN_loop=$("$BIN" token add --file "$TOK" --person loop --role admin | tail -1) || fail "token add loop"
+[ -n "$TOKEN_owner" ] && [ -n "$TOKEN_second" ] && [ -n "$TOKEN_agent" ] && [ -n "$TOKEN_loop" ] || fail "token add printed no token"
+start "$D"
+
+if wants 1; then
+	step "1. Seed, crash in the seed, log snapshot"
+	# Written by slice 3's implementer. Until then it only creates tenant demo.
+	say "UNWRITTEN: step 1's checks come with slice 3"
+fi
+tenant demo
+
+if wants 2; then
+	step "2. Demonstration steps 1 to 3, and deletion"
+	nx 0 owner plan -f "$EX/two-workloads.json" --tenant demo
+	say "$OUT"
+	need "+ workload api (new)" "plan"
+	need "+ workload web (new)" "plan"
+	need "web.calls[0] -> api (new in this changeset)" "plan"
+	has "error[" && fail "the plan has rejections: $OUT"
+	nx 0 owner apply -f "$EX/two-workloads.json" --tenant demo --request-id "$("$BIN" id)"
+	say "$OUT"
+	need committed "apply"
+	nx 0 owner changesets --tenant demo
+	need "2 of 2 outcomes" "changesets"
+	api=$(getf demo workload api id)
+	web=$(getf demo workload web id)
+	[ "$(getf demo workload web calls.resolved)" = "$api" ] || fail "web.calls does not resolve to api's identity $api"
+	last=$(field last)
+	nx 2 owner delete workload api --tenant demo
+	say "$OUT"
+	need "error[P0301]" "delete"
+	need web "delete"
+	need "$web" "delete"
+	[ "$(field last)" = "$last" ] || fail "the refused delete moved last from $last"
+	nx 0 owner apply -f "$EX/worker.json" --tenant demo
+	r=$(getf demo workload worker calls.resolved)
+	case $r in *unresolved*) ;; *) fail "worker.calls is $r before queue exists, want unresolved" ;; esac
+	nx 0 owner apply -f "$EX/queue.json" --tenant demo
+	queue=$(getf demo workload queue id)
+	[ "$(getf demo workload worker calls.resolved)" = "$queue" ] || fail "worker.calls does not resolve to queue's identity $queue"
+	say "worker's reference was unresolved, then resolved to queue $queue"
+	no_failed
+fi
+
+if wants 3; then
+	step "3. Crash points"
+	for point in admit-propose log-synced apply-rows reply-before; do
+		T=c-$point
+		tenant "$T"
+		nx 0 owner test crash "$point"
+		R=$("$BIN" id)
+		nx 4 owner apply -f "$EX/two-workloads.json" --tenant "$T" --request-id "$R"
+		dead
+		tail -1 "$D.err" | grep -q "^crash point $point\$" || fail "stderr does not name $point: $(tail -2 "$D.err")"
+		start "$D" $SERVER_FLAGS
+		nx 0 owner apply -f "$EX/two-workloads.json" --tenant "$T" --request-id "$R"
+		first=$OUT
+		want=replayed
+		[ "$point" = admit-propose ] && want=committed
+		need "$want" "the first retry after $point"
+		nx 0 owner apply -f "$EX/two-workloads.json" --tenant "$T" --request-id "$R"
+		need replayed "the second retry after $point"
+		[ "$(say "$first" | grep '^changeset ' | head -1)" = "$(line 'changeset ')" ] || fail "the two retries name different changesets"
+		[ "$(uuid "$(say "$first" | grep api)")" = "$(uuid "$(say "$OUT" | grep api)")" ] || fail "the two retries give api different identities"
+		nx 0 owner list workload --tenant "$T"
+		[ "$(count api)" = 1 ] && [ "$(count web)" = 1 ] || fail "after $point, workloads are: $OUT"
+		nx 0 owner changesets --tenant "$T"
+		[ "$(say "$OUT" | grep -c 'outcomes')" = 1 ] || fail "after $point, changesets are: $OUT"
+		need "2 of 2 outcomes" "changesets after $point"
+		say "crash $point: first retry $want, second replayed; api and web once each; one changeset with 2 of 2 outcomes"
+	done
+	no_failed
+fi
+
+if wants 4; then
+	step "4. Disconnects"
+	tenant drop
+	n=1
+	while [ $n -le 12 ]; do
+		eval "R$n=$("$BIN" id)"
+		nx any owner apply -f "$(ex "d$n" d.json)" --tenant drop --request-id "$(eval "printf '%s' \"\$R$n\"")" --abandon-after "${n}ms"
+		n=$((n + 1))
+	done
+	nx 0 owner check outcomes
+	need "changesets without outcomes: 0" "check outcomes after the abandoned applies"
+	replayed=0
+	committed=0
+	n=1
+	while [ $n -le 12 ]; do
+		nx 0 owner apply -f "$WORK/d$n.json" --tenant drop --request-id "$(eval "printf '%s' \"\$R$n\"")"
+		if has replayed; then replayed=$((replayed + 1)); elif has committed; then committed=$((committed + 1)); else fail "retry of d$n: $OUT"; fi
+		n=$((n + 1))
+	done
+	nx 0 owner check outcomes
+	need "changesets without outcomes: 0" "check outcomes after the retries"
+	nx 0 owner list workload --tenant drop
+	n=1
+	while [ $n -le 12 ]; do
+		[ "$(count "d$n")" = 1 ] || fail "d$n is not there once: $OUT"
+		n=$((n + 1))
+	done
+	say "$replayed of 12 applied while their client was gone ($committed applied only on the retry); twelve objects, once each"
+	no_failed
+fi
+
+if wants 5; then
+	step "5. One object named twice"
+	last=$(field last)
+	nx 2 owner apply -f "$EX/twice.json" --tenant demo
+	say "$OUT"
+	need "error[P0201]" "twice"
+	[ "$(field last)" = "$last" ] || fail "the refusal moved last from $last"
+	nx 0 owner apply -f "$EX/after-twice.json" --tenant demo
+	need committed "after-twice"
+	no_failed
+fi
+
+if wants 6; then
+	step "6. Request IDs and writers"
+	R=$("$BIN" id)
+	nx 0 owner apply -f "$EX/v1.json" --tenant demo --request-id "$R"
+	last=$(field last)
+	nx 2 owner apply -f "$EX/v2.json" --tenant demo --request-id "$R"
+	say "$OUT"
+	need "error[P0701]" "v2 with v1's request ID"
+	[ "$(field last)" = "$last" ] || fail "the refusal moved last from $last"
+	# web exists from step 2; run alone, this step makes it.
+	nx any owner get workload web --tenant demo --field id
+	[ "$CODE" = 0 ] || nx 0 owner apply -f "$EX/two-workloads.json" --tenant demo
+	nx 2 second apply -f "$EX/web-second.json" --tenant demo
+	say "$OUT"
+	need "error[P0401]" "second's put"
+	need "web: its writer is owner" "second's put"
+	nx 0 agent apply -f "$EX/web-agent.json" --tenant demo
+	need committed "the agent's put"
+	[ "$(getf demo workload web writer)" = owner ] || fail "web's writer is $(getf demo workload web writer)"
+	nx 0 owner changesets --tenant demo
+	need "owner via agent-a" "changesets"
+	say "the agent's put committed with writer owner and actor owner via agent-a"
+	no_failed
+fi
+
+if wants 7; then
+	step "7. Approvals"
+	tenant appr
+	nx 0 owner apply -f "$EX/back.json" --tenant appr
+	nx 0 owner approve -f "$EX/solo.json" --tenant appr
+	A1=$(uuid "$(line 'approval ')")
+	[ -n "$A1" ] || fail "approve printed no approval: $OUT"
+	nx 0 owner apply -f "$EX/other.json" --tenant appr
+	nx 0 owner apply --approval "$A1" --tenant appr
+	need committed "A1"
+	say "A1 committed after an unrelated write"
+
+	nx 0 owner approve -f "$EX/front.json" --tenant appr
+	A2=$(uuid "$(line 'approval ')")
+	[ -n "$A2" ] || fail "approve printed no approval: $OUT"
+	old=$(getf appr workload back id)
+	nx 0 owner delete workload back --tenant appr
+	nx 0 owner apply -f "$EX/back.json" --tenant appr
+	new=$(getf appr workload back id)
+	[ "$old" != "$new" ] || fail "back kept its identity $old"
+	last=$(field last)
+	nx 2 owner apply --approval "$A2" --tenant appr
+	say "$OUT"
+	need "error[P0702]" "A2"
+	need "calls[0]" "A2"
+	need "$old" "A2"
+	need "$new" "A2"
+	[ "$(field last)" = "$last" ] || fail "the refusal moved last from $last"
+
+	nx 0 owner approve -f "$EX/front3.json" --tenant appr
+	A3=$(uuid "$(line 'approval ')")
+	[ -n "$A3" ] || fail "approve printed no approval: $OUT"
+	nx 0 owner apply -f "$EX/missing.json" --tenant appr
+	last=$(field last)
+	nx 2 owner apply --approval "$A3" --tenant appr
+	say "$OUT"
+	need "error[P0702]" "A3"
+	[ "$(field last)" = "$last" ] || fail "the refusal moved last from $last"
+	say "A2 and A3 refused: their diffs changed"
+	no_failed
+fi
+
+if wants 8; then
+	step "8. Kinds the release reads"
+	for c in "kind-workload-image.json|P0501|workload.image (field 1): read by this release (runtime spec compare)" \
+		"kind-outcome.json|P0502|outcome: a decision kind changes only with a release" \
+		"kind-kind.json|P0503|kind: the kind that describes kinds changes only with a release"; do
+		f=${c%%|*}
+		rest=${c#*|}
+		code=${rest%%|*}
+		text=${rest#*|}
+		last=$(field last)
+		nx 2 owner apply -f "$EX/$f" --tenant root
+		say "$OUT"
+		need "error[$code] $text" "$f"
+		[ "$(field last)" = "$last" ] || fail "the refusal of $f moved last from $last"
+	done
+	no_failed
+fi
+
+if wants 9; then
+	step "9. Schema budget"
+	base=$(field schema_objects)
+	budget=$((base + 17))
+	stop
+	SERVER_FLAGS="--schema-budget $budget"
+	start "$D" $SERVER_FLAGS
+	n=1
+	refused=""
+	while [ $n -le 20 ]; do
+		before=$(field schema_objects)
+		last=$(field last)
+		nx any owner apply -f "$(ex "thing$n" thing.json)" --tenant demo
+		if [ "$CODE" = 2 ]; then
+			refused=$n
+			break
+		fi
+		[ "$CODE" = 0 ] || fail "thing$n exited $CODE: $OUT"
+		[ "$(field schema_objects)" = $((before + 5)) ] || fail "thing$n added $(($(field schema_objects) - before)) schema objects, want 5"
+		n=$((n + 1))
+	done
+	[ "$refused" = 4 ] || fail "refused at thing${refused:-none}, want thing4"
+	say "$OUT"
+	have=$((base + 15))
+	need "error[P0601]" "thing4"
+	need "needs 5 schema objects; the file has $have of a budget of $budget" "thing4"
+	[ "$(field schema_objects)" = "$have" ] && [ "$(field last)" = "$last" ] || fail "the refusal changed schema_objects or last"
+	say "thing1 to thing3 committed, 5 schema objects each; thing4 refused at $have of $budget"
+	no_failed
+fi
+
+if wants 10; then
+	step "10. A runaway writer"
+	tenant loop
+	for c in "a|loop|second.json" "b|demo|second-b.json"; do
+		k=${c%%|*}
+		rest=${c#*|}
+		lt=${rest%%|*}
+		f=${rest#*|}
+		NEXTGEN_TOKEN=$TOKEN_loop "$BIN" load --tenant "$lt" --concurrency 32 --duration 6s --prefix "run$k" --dir "$D" >"$WORK/load-$k.out" 2>&1 &
+		LP=$!
+		sleep 1
+		nx 0 owner apply -f "$EX/$f" --tenant demo --timing
+		took=$(say "$OUT" | sed -n 's/^timing: \([0-9.]*\) ms.*/\1/p' | head -1)
+		[ -n "$took" ] || fail "no timing line: $OUT"
+		applied_then=$(field applied)
+		maxms=$(field admit_recent_max_ms)
+		p50ms=$(field admit_recent_p50_ms)
+		wait $LP || fail "load exited non-zero: $(cat "$WORK/load-$k.out")"
+		OUT=$(cat "$WORK/load-$k.out")
+		say "$OUT"
+		refusals=$(say "$OUT" | sed -n 's/.*over-share refusals \([0-9]*\).*/\1/p' | head -1)
+		others=$(say "$OUT" | sed -n 's/.*other errors \([0-9]*\).*/\1/p' | head -1)
+		[ "${refusals:-0}" -ge 1 ] || fail "($k) no over-share refusals"
+		need "error[Q0101]" "load ($k)"
+		[ "${others:-x}" = 0 ] || fail "($k) load had other errors: ${others:-none reported}"
+		bound=$(($(int_ms "$maxms") * 2 + 50))
+		[ $bound -gt 500 ] && bound=500
+		t=$(int_ms "$took")
+		[ "$t" -le "$bound" ] && [ "$t" -lt 500 ] || fail "($k) the second's apply took $took ms, over the bound $bound ms"
+		[ "$(field applied)" -gt "$applied_then" ] || fail "($k) the runaway stopped committing"
+		say "($k) load in $lt: the second's apply took $took ms; bound 2 x $maxms + 50 = $bound ms (500 at most); first-in, first-out estimate 32 x $p50ms ms"
+	done
+	no_failed
+fi
+
+stop
+say ""
+say "PASS"
+rm -rf "$WORK"

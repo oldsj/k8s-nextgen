@@ -1,0 +1,3 @@
+{"changes": [
+  {"op": "put", "kind": "workload", "name": "other", "fields": {
+    "image": "docker.io/library/busybox:1.37", "command": ["sleep", "3600"]}}]}

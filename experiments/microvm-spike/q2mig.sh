@@ -11,8 +11,8 @@ cp --reflink=always $I/A-root.gold $I/A-root.ext4; cp --reflink=always $I/A-data
 ip netns exec hB tc qdisc del dev inhB root 2>/dev/null; tc qdisc del dev vhB root 2>/dev/null
 t0=$(now); ch_start hA A ${mem}M 2 -v; wait_pg $t0 >/dev/null || { echo "RESULT,$tag,boot-failed"; exit 1; }
 psql -h 10.78.0.2 -U postgres -Atc "select count(*) from pgbench_branches" >/dev/null 2>&1 || pgbench -i -q -s 30 -h 10.78.0.2 -U postgres >/dev/null 2>&1
-[ $fill -gt 0 ] && { agent "nohup memload -mode=fill -mib=$fill >/dev/null 2>&1 &"; sleep 4; }
-[ $dirty -gt 0 ] && { agent "nohup memload -mode=dirty -mib=512 -rate=$dirty >/dev/null 2>&1 &"; sleep 2; }
+[ $fill -gt 0 ] && { agent "nohup /usr/local/bin/memload -mode=fill -mib=$fill >/dev/null 2>&1 &"; sleep 4; }
+[ $dirty -gt 0 ] && { agent "nohup /usr/local/bin/memload -mode=dirty -mib=512 -rate=$dirty >/dev/null 2>&1 &"; sleep 2; }
 agent 'free -m' > $O/free.txt
 echo "memcur_before $(memcur)" > $O/mem.txt
 # shaping: egress of the outer veth toward hB, i.e. the path the migration stream takes into the destination

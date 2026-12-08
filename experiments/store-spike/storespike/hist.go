@@ -66,7 +66,7 @@ type LockedHist struct {
 	h  *Hist
 }
 
-func NewLockedHist() *LockedHist { return &LockedHist{h: &Hist{}} }
+func NewLockedHist() *LockedHist     { return &LockedHist{h: &Hist{}} }
 func (l *LockedHist) Add(us float64) { l.mu.Lock(); l.h.Add(us); l.mu.Unlock() }
 func (l *LockedHist) Swap() *Hist {
 	l.mu.Lock()

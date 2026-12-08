@@ -1,0 +1,19 @@
+{
+ "epoch": 3,
+ "holder": 1,
+ "current": [
+  1,
+  2
+ ],
+ "pending": null,
+ "allow_degraded": false,
+ "mode": "yesall",
+ "delay": 0,
+ "log": [
+  "1796719410.832 set mode=yesall",
+  "1796719416.867 request from lima-nextgen-drbd-1 at 1796719416.866 answered after 0.0s",
+  "1796719416.867 fence from 1: yesall -> 7 (epoch 2)",
+  "1796719420.797 request from lima-nextgen-drbd-2 at 1796719420.796 answered after 0.0s",
+  "1796719420.797 fence from 2: yesall -> 7 (epoch 3)"
+ ]
+}

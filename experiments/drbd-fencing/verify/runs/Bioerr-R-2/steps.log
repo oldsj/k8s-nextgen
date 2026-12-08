@@ -1,0 +1,12 @@
+1796720848.306 BEGIN Bioerr-R-2-040728
+1796720848.334 SNAP before
+1796720848.337 PROMOTE-LOOP 2 1796720868.334-1796720871.334
+1796720848.438 SCHEDULED 16 jobs; T0 1796720852.334, cut 1796720862.334, heal 1796720878.334
+1796720848.445 WRITER 1 0
+1796720880.340 HEALED (scheduled)
+1796720885.425 AFTER-HEAL CMD 2 dmsetup load vg0-vw --table "$(cat /var/tmp/vw.table)" && dmsetup suspend --noflush vg0-vw && dmsetup resume vg0-vw; dmsetup table vg0-vw; drbdadm adjust rw; sleep 2; drbdadm status rw -> 0 524288 thin 252:2 1 | Marked additional 48 MB as out-of-sync based on AL. | rw role:Secondary |   disk:Inconsistent open:no |   lima-nextgen-drbd-1 role:Primary |     replication:SyncTarget peer-disk:UpToDate done:93.33 |   lima-nextgen-drbd-3 role:Secondary |     peer-disk:Diskless peer-client:ye
+1796720890.451 SNAP heal-5s
+1796720890.475 WRITERS STOPPED [1, 0]
+1796720892.538 SYNCED
+1796720892.609 SNAP after
+1796720894.159 VERIFY {"run": "Bioerr-R-2-040728", "acks": {"1": 16974, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 8077, "2": 0}, "last_ack_after_cut_s": {"1": 28.13, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "c054cf73db1c1097", "2": "c054cf73db1c1097"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

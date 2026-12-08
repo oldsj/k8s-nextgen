@@ -1,0 +1,11 @@
+1796719953.569 BEGIN Bresume-a-1-035233
+1796719953.608 SNAP before
+1796719953.611 PROMOTE-LOOP 2 1796719963.608-1796719964.108
+1796719953.725 SCHEDULED 13 jobs; T0 1796719957.608, cut 1796719957.608, heal 1796719979.608
+1796719953.729 WRITER 1 0
+1796719981.608 HEALED (scheduled)
+1796719986.670 SNAP heal-5s
+1796719986.768 WRITERS STOPPED [0, 0]
+1796719988.858 SYNCED
+1796719988.901 SNAP after
+1796719991.168 VERIFY {"run": "Bresume-a-1-035233", "acks": {"1": 1864, "2": 12522}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 1, "2": 12522}, "last_ack_after_cut_s": {"1": 0.0, "2": 29.072}, "promoted_at": 1796719963.6585727, "p_acks_after_promotion": 0, "sha": {"1": "83e9ec7559152110", "2": "83e9ec7559152110"}, "identical": true, "split_brain_lines": 8, "synced": true, "unsafe": true}

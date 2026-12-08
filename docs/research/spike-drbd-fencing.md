@@ -246,3 +246,101 @@ On a Mac with Lima 2.x: `experiments/drbd-fencing/rerun.sh`. It creates or check
 ## 7. Left behind
 
 Lima VMs `nextgen-drbd-1`, `nextgen-drbd-2` and `nextgen-drbd-3` on the laptop. Delete them with `limactl delete -f nextgen-drbd-1 nextgen-drbd-2 nextgen-drbd-3`. Machine-specific state (VM addresses, controller state) is in `~/.cache/nextgen-drbd-spike/` on the laptop, outside the repository.
+
+## Independent verification
+
+An independent rerun on the same three VMs (DRBD 9.3.4, drbd-utils 9.36.1), with a new harness in `experiments/drbd-fencing/verify/` (`cases.py`, `breaks.py`, `race.py`, `dual.py`, `vlib.py`, `vctl.py`; run folders and `verify.json` per run in `verify/runs/`). The author's scripts, controller and run folders were not used or changed. Differences from the original harness, chosen to make races likelier: a writer of four threads issuing 4 KiB `O_DIRECT|O_DSYNC` writes (about 870 acknowledged writes per second, against about 15 per second for the original `dd` loop); every cut, heal, snapshot and command scheduled inside the VMs at an absolute time before the run starts, rather than sent from the laptop during it; promotion attempted every 50 ms in a loop rather than once; and a separate controller (`vctl.py`, same grant rule as `ctl.py`) with fault modes (delay, "yes to everyone"). "Lost" means an acknowledged block missing or wrong on a copy after heal and resync; "identical" compares SHA-256 of both backing volumes. The W config is unchanged; `rn` uses the same `fencing resource-and-stonith` with the new handler.
+
+### V.1 Rerun of the key cases
+
+| Case | Note's result | Rerun | P acks after cut | R acks | Lost | Copies identical | Matches? |
+|---|---|---|---|---|---|---|---|
+| (a) W: P cut from R, W and C; R promoted | safe, 6 runs | Wa ×6 | 0–2, all present on R | 11,251–29,000 | 0 | 6/6 | **yes**. P `suspended:quorum`, then `force secondary`, EIO on its frozen write, resync from R |
+| (a) N: P cut from R and C; C grants R | safe with C's demote, 5 runs | Na ×5 | 0–1 | 17,670–18,750 | 0 acknowledged | 2/2 after demote | **yes, with a caveat**. In Na-1..3 the after-heal `drbdadm secondary` on P failed with `(-12) Device is held open by someone`: the writer's frozen I/O had failed with EIO but the process still held the device. P stayed `Primary`, `Outdated` and DRBD refused to resync it (`I shall become SyncTarget, but I am primary!`) until the workload was stopped. Na-4, Na-5 stopped the writer first, then demoted: clean resync |
+| (b) P+W against R+C | R refused, 3 runs | Wb ×3 | 15,060–15,818 (P with W) | 0, 122–125 attempts refused with `(-25) No quorum` | 0 | 3/3 | **yes** |
+| (c) W: stale R, then R+W vs P alone | R refused, incl. restarts of R, of R and W | Wc, Wc-rR, Wc-rW, Wc-rP, Wc-rAll | 5,545–23,183 | 0; 75–77 attempts each refused (`No quorum` or `Need access to UpToDate data`) | 0 | 5/5 | **yes**, and also with P's and all three nodes' resources restarted |
+| (c) N: stale R, C refuses | refused, 1 run | Nc, Nc-rR, Nc-rP | 5,044–20,376 | 0 | 0 | 3/3 | **yes** |
+| (d) N: no witness, C unreachable, R lost | P frozen until C or R returns | Nd ×2 | 0 for 31–32 s (`fence-peer helper broken, returned 1`), resumed on heal | n/a | 0 | 2/2 | **yes** |
+| `quorum-minimum-redundancy 2` (note's W-q) | "did not freeze P, exactly as without the option" | Wc-2 with `--qmr 2` | 10,072 | 0 | 0 | yes | **partly**. While P and W were together P kept writing (`need 2 for quorum-minimum-redundancy`, `State change failed: No quorum`, as in the note). But when P then lost W too, P **froze** (`susp-io( no -> quorum )`, 0 acks for the last 14 s), whereas without the option (Wc-1) it went on writing alone. The note did not test this second step |
+
+One small difference: the note says that in W-c "R's own disk still read `UpToDate` throughout". In Wc-1, once R and W were back together, R's status read `disk:Outdated quorum:no`. R reads `UpToDate` only while it is alone.
+
+### V.2 Race loops
+
+Two windows judged most dangerous, 50 iterations each, each followed by the acknowledged-write check, sync wait and checksums (`race.py`, `runs/race-A.txt`, `runs/race-B.txt`).
+
+| Loop | What is randomised | n | R promoted | P acks after R's promotion | Split brain | Lost | Unsafe |
+|---|---|---|---|---|---|---|---|
+| A: P's last ack against R's promotion | Cut P–R at a random instant; cut P–W with a stagger of −1.8 to +5.0 s; R tries `primary` every 50 ms from a random point 0–6 s after the cut | 50 | 42 (2.6–8.0 s after the cut; never sooner than 1.5 s after P's last acknowledged write) | 0 | 0 | 0 | **0** |
+| B: both sides still see the witness | Cut only P–R; in 32 runs P's writer pauses around the cut; R tries `primary` every 50 ms | 50 | 0 (every attempt `(-2) Need access to UpToDate data`) | n/a | 0 | 0 | **0** |
+
+In A, P acknowledged writes after the cut in 43 runs (up to 23,869) only while it still had W, i.e. while it legitimately ran degraded; R was then refused in the 8 runs where W stayed with P long enough. The note's §3.7 (20 runs) holds. 100 runs are still well short of a proof.
+
+### V.3 Break cases
+
+| Case | Result | What an operator sees |
+|---|---|---|
+| W restarts with no memory while partitioned from P, then P+W reunite (Bw-flip) | **safe** | P stays `Primary suspended:quorum quorum:no` with W connected; `resume-io` returns 0 and changes nothing. On heal: `Split-Brain detected, 2 primaries, automatically solved. Sync from peer node`, P resynced from R, 0 lost |
+| …and P's resource restarted while frozen (Bw-flip-rP) | **not reached** | P could not be taken down: `(-12) Device is held open by someone` (writers in uninterruptible frozen I/O). A frozen primary cannot be restarted without a reboot |
+| All three resources down at once with R stale, back in each of the 6 orders (Brestart-*) | **safe** ×6 | R refused (`No quorum` or `Need access to UpToDate data`) in every order until P was up and connected; R then became primary as `SyncTarget` within 0.1 s of the handshake with P and resynced from P. 0 lost |
+| Clock steps: P +1 h, R −1 h, W +30 min, NTP off (Bclock) | **safe** | No effect on DRBD (P froze about 4 s after the cut as usual). Only cross-node log timestamps become meaningless |
+| Fence handler slow, answer "yes" after the heal (Bslow-yes) | **safe** | R's grant arrived after P had reconnected; DRBD rechecked and refused (`Multiple primaries not allowed by config`). C's log records a grant to R that never took effect: C must read DRBD's state, not trust its own grant |
+| Handler times out (Btimeout) | **stuck, safe** | Both sides `fence-peer helper broken, returned 1`; P frozen, R refused `(-7)` until the heal |
+| Handler hangs (Bhang) | **stuck, safe** | P `suspended:fencing` until R returned; then resumed although the handler was still hanging |
+| Controller says "yes" to both (Byes-twice) | **unsafe** | Two writers (P 16,110 and R 13,663 acks after the cut); split brain, both `StandAlone`; one side's acknowledged writes lost on recovery. Confirms that N's safety is exactly C's at-most-one grant |
+| Heal that breaks again during resync, then the half-synced copy asked to promote (Bflap-mid) | **safe** | R re-cut itself from P and W at 4.6 % of its resync (`disk:Inconsistent`, `replication:SyncTarget done:4.61`); with R+W against P, R's promotion was refused 49 times with `(-2) Need access to UpToDate data`; P kept the volume; 0 lost. A literal one-second heal (Bflap-c-2, Bflap-a-2) never reconnected at all (`connect-int 3`), so it is invisible to DRBD; both safe |
+| R's backing device returns errors (Bioerr-R-2, device-mapper `error` target) | **safe** | R detached its disk (`Diskless`); P went on with W; R's promotion after P was lost refused `(-2)`. (Bioerr-R-1 is void: the error table did not load) |
+| `primary --force` on R in the P+W / R+C split (Bforce-b) | **unsafe** | As the note's W-b2: two writers, split brain |
+| `resume-io` on a frozen P, W config (Bresume-a) | **safe** | No effect on a quorum freeze; heal logged `split-brain-auto-recover` and resynced P from R, 0 acknowledged writes lost |
+| `resume-io` on a frozen P, N config (Bresume-n) | **unsafe** | P resumed at once and wrote 11,288 acknowledged blocks while R (granted by C) wrote 12,846; split brain. The man page offers `resume-io` as the manual way out of a failed fence handler |
+| `connect --discard-my-data` on the current P (Bdiscard-P) | **safe** (refused) | `(123) --discard-my-data not allowed when primary` |
+| `new-current-uuid`, then `new-current-uuid --clear-bitmap`, on a stale R (Bncu-R) | **stuck** | Both accepted (rc 0) on pre-existing data. On heal `split-brain-disconnect`, both `StandAlone`; no data lost only if the operator then discards R |
+| `invalidate` on P (Binval-P) | **safe** | P remained `SyncSource`; nothing lost |
+
+Not run: a hard crash of all three VMs at once. During harness debugging VM 1 was hard-stopped twice while P was frozen; it came back with `Marked additional … as out-of-sync based on AL` and resynced from R without loss. That is anecdotal: one run's data was overwritten, so it is not counted.
+
+### V.4 Dual-primary window
+
+`dual.py`: P writing, `allow-two-primaries` switched on, R promoted and writing, window 2–6 s, P–R cut at a random point from 0.5 s before R's promotion to 1 s after the window's end, heal 15 s later.
+
+| Config | Runs | Cut while both primary | Two writers after cut | Split brain | Lost | Unsafe |
+|---|---|---|---|---|---|---|
+| Quorum plus `fencing resource-and-stonith` asking C (destination R) | 20 | 16 (4 cuts landed before R's promotion) | 0 | 0 | 0 | **0** |
+| Quorum only | 5 | 5 | not measured (window too short) | 3 (`Split-Brain detected but unresolved`), both `StandAlone`; the other 2 stuck with `I shall become SyncTarget, but I am primary!` | n/a | **5** |
+
+Harness defect, which matters for reading these: the end-of-window step (`pkill -f v-writer.py; …; drbdadm secondary`) killed its own scheduler, so P stopped writing but **was never demoted**. Every run therefore had both nodes primary at the cut, which is the harder case. The path "window ends cleanly, then a cut" was not exercised. The fenced result supports the note's D-c with 20 runs instead of 1; the quorum-only result agrees with D-a.
+
+### V.5 What DRBD enforces
+
+- **There is no per-write epoch.** A DRBD write carries nothing a peer compares. Generation UUIDs are compared only at connection handshake (`uuid_compare()` in every log here) to choose the sync direction or declare split brain. What stops a replaced primary is that under protocol C it cannot complete a write without its peer, and a primary that loses its peers freezes (`suspended:quorum` in W, `suspended:fencing` in N) before it may continue without them. That is the "implicit epoch": generation UUIDs plus quorum or the `fence-peer` answer. Confirmed in every case-(a) run and both race loops.
+- **With a witness, P continues alone without C.** Confirmed: in Wc, Wc-rR, Wc-rW, Wc-rP and Wc-rAll P logged `Would lose quorum, but using tiebreaker logic to keep`, outdated R, and then acknowledged writes with no peer at all after W was cut too. This is the man page's rule: "If all missing nodes are marked as outdated, a partition always has quorum, no matter how small it is".
+- **`quorum-minimum-redundancy` does not stop the degraded advance, but it does stop the lone continuation.** It "gates gaining quorum": P+W kept writing with one up-to-date copy, but P alone froze once W also went (Wc-2). So it is a partial lever, not none.
+- **A stale R is refused** in W by quorum (guide §5.23.6: "A node that has lost quorum cannot regain quorum by connecting to a diskless node"), across every restart order tried, and in N only by C's answer. R's own disk state is not a safe "current" flag.
+- **Everything else is control logic or operator discipline.** `primary --force`, `resume-io` without a witness, `new-current-uuid` on a stale copy, and a controller that grants twice all produce two writers or a split brain, and DRBD accepts each of them.
+
+### V.6 Overstated or wrong claims in the note
+
+1. **§3.3 and §3.5 on `quorum-minimum-redundancy 2` ("does not fix it", "exactly as without the option").** True for P+W after R drops; wrong for P alone after W also drops, which froze with the option and wrote without it (Wc-2 against Wc-1). Row 11 of the model table ("P keeps writing with W") is unchanged; the "P alone, no peer" continuation can be closed with the option.
+2. **§5, "After a replacement without a witness, the control plane demotes the old copy when it reappears; DRBD then resyncs it."** Incomplete: the demote fails while anything holds the device open (Na-1..3), and a frozen primary cannot be taken down either (Bw-flip-rP). The control plane must first stop the workload (or the node must be fenced or rebooted).
+3. **§3.2 / §5, the no-witness freeze "stops writing until the control plane returns".** True only if nobody runs `resume-io`, which the DRBD man page itself offers as the recovery for a failed handler; doing so produced two writers (Bresume-n). It belongs with `--force` as a data-loss decision.
+4. **§3.2, W-c, "R's own disk still read `UpToDate` throughout".** R read `Outdated` once reunited with W (Wc-1).
+5. **§3.0, "A copy rejects writes at an older epoch: Confirmed, in a different shape".** Overstated: nothing is rejected per write; the property is "cannot complete" and holds only while no override is used and C grants at most once (Byes-twice, Bforce-b, Bresume-n).
+6. **§3.6, D-c "safe in one run".** Now 20 runs, 0 unsafe, but with the source never demoted (above).
+
+Everything else in §3.1–3.7 matched what I measured.
+
+### V.7 The ADR 0019 epoch sentence
+
+"A copy rejects any write carrying an older epoch" cannot be true with DRBD: no write carries an epoch, and no copy checks one. The note's proposed rewording is close, but it should name the conditions under which the block holds. Suggested:
+
+- "A copy that has lost its voters' backing cannot complete a write: under synchronous replication it blocks while cut off (DRBD quorum with a witness, the control plane's `fence-peer` answer without one), and fails its blocked writes once it meets a newer generation. No write carries an epoch, so this holds only while the control plane grants at most one holder per epoch and nobody overrides the block; `primary --force`, `resume-io` and `new-current-uuid` are data-loss decisions, recorded with their actor."
+- No-witness consequence: "…stops writing until the control plane or the replica returns. After a replacement, the control plane stops the old copy's workload before demoting it; DRBD then resyncs it."
+- If the ADR needs "a copy never continues with no peer at all", it must require `quorum-minimum-redundancy 2` with the witness; the degraded advance by P and the witness still happens without the control plane.
+
+### V.8 Limits of this verification
+
+- **Test environment.** Lima's port forwarder repeatedly stopped forwarding SSH to VM 1 shortly after a cut, although the VM itself was healthy. That is why all steps run inside the VMs from schedules made before the cut. VM 1 was force-restarted twice while this was debugged; run Wa-1 is void for that reason.
+- **Harness defects.** The dual-primary loop never demoted P (V.4). Bioerr-R-1, Bclock-1, Bflap-c-1 and Bflap-a-1 are void (shell quoting, a wrong `drbdadm` option); Bioerr-R and Bclock were rerun as -2 and the mid-resync case as Bflap-mid.
+- **Sample size.** 100 race iterations and 20 dual-primary runs on one laptop, with tightened timeouts, arm64 only.
+- **Run data.** The per-write logs are gzipped and the in-VM duplicate logs deleted, to keep `verify/runs/` at about 65 MB.
+- **VMs left running.** The three VMs are left running with `rw` restored to the W config (no fencing, `allow-two-primaries` off) and `rn` using `/usr/local/sbin/v-ask`. The verifier's controller runs on port 8766; its state is in `~/.cache/nextgen-drbd-verify/` on the laptop, outside the repository.

@@ -1,0 +1,31 @@
+== node 1
+-- /var/tmp/vcmd-4.txt
+rw: State change failed: (-12) Device is held open by someone
+additional info from kernel:
+/dev/drbd0 open_cnt:4, writable:1; list of openers follows
+drbd0 opened by python3 (pid 45509) at 2026-12-08 08:59:08.580
+drbd0 opened by python3 (pid 45508) at 2026-12-08 08:59:08.580
+drbd0 opened by python3 (pid 45507) at 2026-12-08 08:59:08.580
+drbd0 opened by python3 (pid 45506) at 2026-12-08 08:59:08.580
+Command 'drbdsetup secondary rw' terminated with exit code 11
+rw: State change failed: (-12) Device is held open by someone
+additional info from kernel:
+failed to demote
+/dev/drbd0 open_cnt:4, writable:1; list of openers follows
+drbd0 opened by python3 (pid 45509) at 2026-12-08 08:59:08.580
+drbd0 opened by python3 (pid 45508) at 2026-12-08 08:59:08.580
+drbd0 opened by python3 (pid 45507) at 2026-12-08 08:59:08.580
+drbd0 opened by python3 (pid 45506) at 2026-12-08 08:59:08.580
+Command 'drbdsetup down rw' terminated with exit code 11
+new-minor rw 0 0: sysfs node '/sys/devices/virtual/block/drbd0' (already? still?) exists
+rw: Failure: (161) Minor or volume exists already (delete it first)
+Command 'drbdsetup new-minor rw 0 0' terminated with exit code 10
+rc=1
+-- /var/tmp/vcmd-8.txt
+primary rc=0
+
+== node 2
+
+== node 3
+-- /var/tmp/vcmd-2.txt
+rc=0

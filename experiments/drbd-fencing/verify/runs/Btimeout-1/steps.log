@@ -1,0 +1,13 @@
+1796719737.403 BEGIN Btimeout-1-034857
+1796719737.446 SNAP before
+1796719737.451 PROMOTE-LOOP 2 1796719749.447-1796719755.447
+1796719737.507 SCHEDULED 11 jobs; T0 1796719741.447, cut 1796719741.447, heal 1796719767.447
+1796719737.510 WRITER 1 0
+1796719739.510 CTL ('delay', 10)
+1796719746.519 CTL ('pending', 2)
+1796719769.452 HEALED (scheduled)
+1796719774.484 SNAP heal-5s
+1796719774.619 WRITERS STOPPED [1, 0]
+1796719774.647 SYNCED
+1796719774.679 SNAP after
+1796719776.440 VERIFY {"run": "Btimeout-1-034857", "acks": {"1": 4043, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2380, "2": 0}, "last_ack_after_cut_s": {"1": 33.047, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "14a28153a323fac9", "2": "14a28153a323fac9"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

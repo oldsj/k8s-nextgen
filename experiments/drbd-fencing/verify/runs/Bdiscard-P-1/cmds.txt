@@ -1,0 +1,10 @@
+== node 1
+-- /var/tmp/vcmd-2.txt
+-- /var/tmp/vcmd-5.txt
+rw: Failure: (123) --discard-my-data not allowed when primary.
+Command 'drbdsetup connect rw 1 --discard-my-data' terminated with exit code 10
+rc=10
+
+== node 2
+
+== node 3

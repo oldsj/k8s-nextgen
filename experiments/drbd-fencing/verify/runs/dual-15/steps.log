@@ -1,0 +1,6 @@
+1796721499.563 BEGIN dual-15-041819
+1796721499.613 PROMOTE-LOOP 2 1796721505.563-1796721506.563
+1796721499.619 WRITER 1 0
+1796721530.582 WRITERS STOPPED [1, 255]
+1796721530.624 SYNCED
+1796721532.723 VERIFY {"run": "dual-15-041819", "acks": {"1": 6932, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2378, "2": 0}, "last_ack_after_cut_s": {"1": 5.094, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "88300a05ad8d5d72", "2": "88300a05ad8d5d72"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

@@ -1,0 +1,13 @@
+== node 1
+-- /var/tmp/vcmd-0.txt
+drbdadm: unrecognized option '--c-plan-ahead'
+try 'drbdadm help disk-options'
+slow rc=1
+
+== node 2
+-- /var/tmp/vcmd-1.txt
+drbdadm: unrecognized option '--c-plan-ahead'
+try 'drbdadm help disk-options'
+slow rc=1
+
+== node 3

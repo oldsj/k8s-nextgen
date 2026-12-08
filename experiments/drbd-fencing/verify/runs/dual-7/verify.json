@@ -1,0 +1,34 @@
+{
+ "run": "dual-7-041309",
+ "acks": {
+  "1": 6855,
+  "2": 22853
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 2,
+  "2": 21229
+ },
+ "last_ack_after_cut_s": {
+  "1": 0.009,
+  "2": 25.062
+ },
+ "promoted_at": 1796721195.1478088,
+ "p_acks_after_promotion": 1658,
+ "sha": {
+  "1": "eae564005c84aa83",
+  "2": "eae564005c84aa83"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": true
+}

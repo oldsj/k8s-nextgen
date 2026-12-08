@@ -35,6 +35,8 @@ bx bench-a "grep -c ^cpu /proc/stat" | sed 's/^/cpus visible in \/proc\/stat: /'
 cpu() { bx $1 "cat /sys/fs/cgroup/cpu.stat | awk '/usage_usec|throttled_usec/{printf \"%s \", \$2}'"; }
 host() { bx bench-a "head -1 /proc/stat | awk '{print \$2+\$3+\$4+\$7+\$8, \$5+\$6}'"; } # busy, idle (jiffies)
 lock_take
+h0=($(host)); sleep $SECS; h1=($(host))
+echo "host busy CPU s over $SECS s with no test running (other tracks' load): $(echo "(${h1[0]}-${h0[0]})/100" | bc -l | cut -c1-5)"
 echo "| Tunnel | Streams | Run | Gbit/s (receiver) | Retransmits | Sender pod CPU s | Sender throttled s | Receiver pod CPU s | Host busy CPU s (all 24 vCPU) |"
 echo "|---|---|---|---|---|---|---|---|---|"
 for mode in plain wg esp; do
@@ -50,4 +52,5 @@ for mode in plain wg esp; do
       $(echo "(${b1[0]}-${b0[0]})/1000000" | bc -l) $(echo "(${h1[0]}-${h0[0]})/100" | bc -l)
   done; done
 done
+echo "plain UDP, 1300-byte datagrams, unlimited rate, $SECS s: $(bx bench-a "iperf3 -c $IB -u -b 0 -l 1300 -t $SECS" | grep receiver)"
 lock_drop

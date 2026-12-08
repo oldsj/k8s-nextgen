@@ -1,0 +1,11 @@
+1796720792.336 BEGIN Brestart-WRP-1-040632
+1796720792.366 SNAP before
+1796720792.370 PROMOTE-LOOP 2 1796720807.566-1796720818.566
+1796720792.597 SCHEDULED 27 jobs; T0 1796720796.366, cut 1796720796.366, heal 1796720825.366
+1796720792.601 WRITER 1 0
+1796720827.368 HEALED (scheduled)
+1796720832.391 SNAP heal-5s
+1796720832.526 WRITERS STOPPED [0, 255]
+1796720832.550 SYNCED
+1796720832.577 SNAP after
+1796720833.670 VERIFY {"run": "Brestart-WRP-1-040632", "acks": {"1": 4689, "2": 10960}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2435, "2": 10960}, "last_ack_after_cut_s": {"1": 8.003, "2": 36.03}, "promoted_at": 1796720814.4949605, "p_acks_after_promotion": 0, "sha": {"1": "201395b6817a0b58", "2": "201395b6817a0b58"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

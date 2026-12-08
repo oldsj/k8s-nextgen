@@ -1,0 +1,18 @@
+1796721829.142720 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1822449171: 0->all role( Primary )
+1796721829.153665 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 1822449171 (primary_nodes=1)
+1796721829.153804 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: peer( Secondary -> Primary ) [remote]
+1796721835.321584 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1789968427: 1->all role( Primary )
+1796721835.322611 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 1789968427 (primary_nodes=3)
+1796721835.322760 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: peer( Secondary -> Primary ) [remote]
+1796721841.933599 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2081785993: 0->all empty
+1796721841.942079 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 2081785993
+1796721841.942229 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1228398940: 1->all empty
+1796721841.943470 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 1228398940 (primary_nodes=3)
+1796721841.943510 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: receiver updated UUIDs to exposed data uuid: DE1D880009B956E4
+1796721841.952653 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: receiver updated UUIDs to exposed data uuid: 7DE8661E6D963836
+1796721854.293517 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 189317658: 0->1 role( Primary ) conn( Connected )
+1796721854.304491 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 189317658
+---net
+1796721834.305563 1796721834.314307 drbdadm net-options --allow-two-primaries=yes rw
+1796721852.891292 1796721852.899299 iptables -F SPIKE
+---handler

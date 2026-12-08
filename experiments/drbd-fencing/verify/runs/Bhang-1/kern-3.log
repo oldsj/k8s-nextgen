@@ -1,0 +1,6 @@
+---net
+1796719789.047065 1796719789.055845 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-hung.txt 2>&1
+1796719801.042517 1796719801.052383 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-healed-handler-hung.txt 2>&1
+1796719806.544998 1796719806.552524 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-before-heal.txt 2>&1
+1796719807.048855 1796719807.058479 iptables -F SPIKE
+---handler

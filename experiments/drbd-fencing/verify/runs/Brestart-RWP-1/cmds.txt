@@ -1,0 +1,19 @@
+== node 1
+-- /var/tmp/vcmd-12.txt
+rw: State change failed: (-1) Multiple primaries not allowed by config
+Command 'drbdsetup primary rw' terminated with exit code 11
+C-promotes-P rc=11
+-- /var/tmp/vcmd-2.txt
+down rc=0
+-- /var/tmp/vcmd-9.txt
+up rc=0
+
+== node 2
+-- /var/tmp/vcmd-3.txt
+-- /var/tmp/vcmd-7.txt
+up rc=0
+
+== node 3
+-- /var/tmp/vcmd-4.txt
+-- /var/tmp/vcmd-8.txt
+up rc=0

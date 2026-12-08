@@ -1,0 +1,45 @@
+{
+ "run": "dualQ-5-042743",
+ "acks": {
+  "1": 6489,
+  "2": 22156
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 20613,
+  "2": 0
+ },
+ "lost_examples": {
+  "1": [
+   31525,
+   31526,
+   31529,
+   31530,
+   31533,
+   31534,
+   31537,
+   31538
+  ]
+ },
+ "acks_after_cut": {
+  "1": 4,
+  "2": 20617
+ },
+ "last_ack_after_cut_s": {
+  "1": 0.002,
+  "2": 25.078
+ },
+ "promoted_at": 1796722069.5328693,
+ "p_acks_after_promotion": 1567,
+ "sha": {
+  "1": "acc7367b0bf1e1bd",
+  "2": "63e34aa6c05ecc78"
+ },
+ "identical": false,
+ "split_brain_lines": 12,
+ "synced": true,
+ "unsafe": true
+}

@@ -1,0 +1,6 @@
+1796721606.600 BEGIN dual-18-042006
+1796721606.753 PROMOTE-LOOP 2 1796721612.600-1796721613.600
+1796721606.756 WRITER 1 0
+1796721638.592 WRITERS STOPPED [0, 255]
+1796721640.689 SYNCED
+1796721643.807 VERIFY {"run": "dual-18-042006", "acks": {"1": 5520, "2": 16321}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 3, "2": 15552}, "last_ack_after_cut_s": {"1": 0.007, "2": 25.078}, "promoted_at": 1796721612.638084, "p_acks_after_promotion": 816, "sha": {"1": "4d7ddfeccb682236", "2": "4d7ddfeccb682236"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

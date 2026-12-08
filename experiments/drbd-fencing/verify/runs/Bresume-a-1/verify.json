@@ -1,0 +1,34 @@
+{
+ "run": "Bresume-a-1-035233",
+ "acks": {
+  "1": 1864,
+  "2": 12522
+ },
+ "errs": {
+  "1": 4,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 1,
+  "2": 12522
+ },
+ "last_ack_after_cut_s": {
+  "1": 0.0,
+  "2": 29.072
+ },
+ "promoted_at": 1796719963.6585727,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "83e9ec7559152110",
+  "2": "83e9ec7559152110"
+ },
+ "identical": true,
+ "split_brain_lines": 8,
+ "synced": true,
+ "unsafe": true
+}

@@ -27,5 +27,8 @@ func cmdESPUDP(args []string) {
 	})
 	must(serr)
 	log.Printf("ESP-in-UDP socket on :%d", *port)
-	select {}
+	buf := make([]byte, 2048)
+	for { // ESP is taken by the kernel; anything else (keepalives) lands here
+		c.ReadFrom(buf)
+	}
 }

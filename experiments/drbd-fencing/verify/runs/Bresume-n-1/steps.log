@@ -1,0 +1,12 @@
+1796719550.916 BEGIN Bresume-n-1-034550
+1796719550.949 SNAP before
+1796719550.952 PROMOTE-LOOP 2 1796719560.949-1796719561.449
+1796719551.021 SCHEDULED 12 jobs; T0 1796719554.949, cut 1796719554.949, heal 1796719576.949
+1796719551.028 WRITER 1 0
+1796719560.014 CTL ('pending', 2)
+1796719578.950 HEALED (scheduled)
+1796719583.976 SNAP heal-5s
+1796719584.053 WRITERS STOPPED [0, 0]
+1796719675.930 NOT SYNCED
+1796719675.988 SNAP after
+1796719678.386 VERIFY {"run": "Bresume-n-1-034550", "acks": {"1": 13224, "2": 12846}, "errs": {"1": 0, "2": 0}, "lost": {"1": 12846, "2": 11288}, "acks_after_cut": {"1": 11288, "2": 12846}, "last_ack_after_cut_s": {"1": 29.028, "2": 29.038}, "promoted_at": 1796719561.0263178, "p_acks_after_promotion": 11288, "sha": {"1": "c9f1a7eb7dee6148", "2": "ca64cb3b0fbb6b07"}, "identical": false, "split_brain_lines": 12, "synced": false, "unsafe": true}

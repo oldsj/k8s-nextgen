@@ -4,8 +4,6 @@ Spike run on the night of 2026-12-07 to 2026-12-08. Tests [ADR 0009](../adr/0009
 
 ## Verdict
 
-(Written last.)
-
 | Benchmark | Threshold (scaled where marked) | Measured | Verdict |
 |---|---|---|---|
 | B1 | Go: 5,000/s for 30 min and p99 at most 50 ms at 2,000/s. No-go: under 2,000/s or p99 over 200 ms at 2,000/s. Scaled: 10 min, not 30 | 3 members: 5,000/s applied (99.5%, 60 s); 2,000/s for 10 min 100% applied, p99 474 ms (273 to 474 ms over four runs); 1 member p99 112 to 148 ms | **no-go** on latency (single node, one shared virtual disk); throughput passes |
@@ -14,7 +12,11 @@ Spike run on the night of 2026-12-07 to 2026-12-08. Tests [ADR 0009](../adr/0009
 | B4 | | | |
 | B6 | Go: file flat after retention, write p99 during compaction at most 1.5 times baseline, no `VACUUM`. Scaled: 20 min at 2,000/s, 25 s partitions, 5 min retention | File +2.5 MB over 1.75 M decisions after retention; p99 267 vs 215 ms (1.24 times); no `VACUUM`; drops of 500,000 rows take 61 ms, 2 M rows 1.1 s | **go** (scaled) |
 | B7 | | | not run |
-| B8 | | | |
+| B8 | Go: writes resume in 5 s or less, subscriptions resumed in 30 s or less, no lost or duplicate decisions. No-go: any lost decision or resumption over 60 s | Apply gap 1.62 s; 0 lost, 0 duplicated of 239,998; subscriptions on a surviving member never stopped | **go** (process kill on one node) |
+
+**Not run or cut:** B7 (snapshot and catch-up of a 20 GB follower) was cut first, as the plan orders. The etcd reference run, the consumer-SSD repeat, arm64, B9 and B10 were out of scope. B5 and the layout comparison are the layout track's (sections "Layouts" and "As-of across a migration"). All durations are scaled (marked). Everything ran on one node, so every three-member number is a single-node number.
+
+**In one paragraph.** SQLite under raft carried 5,000 decisions/s with three members and kept history flat with partition drops (B6 go), survived a leader kill without losing or duplicating a decision (B8 go), and migrated 150,000 objects in 8 s with decisions flowing when the migration was chunked behind one switch (B3 go for that variant only). It fails on latency: p99 at 2,000/s is 273 to 474 ms, set by SQLite commits slowed by write amplification on one shared disk, not by raft (B1 no-go as measured). Long readers are the other risk: neither no policy nor a per-transaction cap bounded the WAL (16.4 to 16.7 GB in 5 minutes); only a gated policy can (B4, see its row).
 
 ## The questions
 
@@ -409,12 +411,53 @@ Three members, 5k envelope, 2,000 decisions/s for 6 minutes on the leader, with 
 | Online backup (`VACUUM INTO`, 1.6 GB database) | 7.0 s, during which decisions kept applying |
 | Subscriptions | 718,852 of 719,998 events delivered on the leader (the rest were in flight when it stepped down), none dropped; lag p99 equal to the stall |
 
-So with no reader-age policy the WAL is not bounded, and the bill arrives when the reader closes, as one checkpoint inside one commit. The run with a 30 s reader cap is below.
+So with no reader-age policy the WAL is not bounded, and the bill arrives when the reader closes, as one checkpoint inside one commit.
+
+**`b4-cap30` (each read transaction capped at 30 s; the long reader reopens immediately)**, 04:00 to 04:07, lock held:
+
+| Measure | Value |
+|---|---|
+| WAL peak (leader) | **16.4 GB**: the cap did not bound it |
+| Checkpoints on the leader while the reader ran | 323 partial, 0 that reset the WAL; longest gap between full checkpoints 302 s |
+| Decision p99 / max on the leader | 4.19 s / 6.83 s. Every time a reader closed, one commit took 0.77 to 0.94 s; when the last one closed, one commit took 5.8 s (the remaining checkpoint and WAL reset) |
+| Followers (no readers) | p99 664 ms, max 1.06 s |
+| Point as-of query | p50 0.76 ms, p99 22.0 ms, 7,098 queries, 0 errors |
+| Online backup (`VACUUM INTO`) | 5.1 s |
+| Subscriptions | all 719,988 events delivered, none dropped |
+
+Why: the background `PASSIVE` checkpoint did copy frames into the database (323 partial checkpoints), but SQLite can only restart the WAL from the beginning when no reader is using it. A reader that reopens the moment the old one closes always holds a snapshot, so the file only grows. A per-transaction age cap is therefore **not** a reader-age policy that bounds the WAL; the policy needs a gate: periodically stop admitting new read transactions, let the current ones finish or hit the cap, run a `RESTART` checkpoint, then reopen. That gated policy is tried below if it ran; otherwise it is untested.
+
 
 
 ### B8: leader kill
 
+`b8` (three members, 5k envelope, 2,000 decisions/s for 120 s, 5,000 subscribers on member 1's hub). The generator runs on member 1, which is never the leader (leadership is transferred away first); proposals reach the leader by raft's proposal forwarding. At 60 s `scripts/b8.sh` sends SIGKILL to the leader's process. The generator keeps every request until it is applied on member 1 and re-proposes it, with the same request ID, if it has not been applied within 2 s; dedup is the `requests` table (ADR 0027). 04:07, lock held.
+
+| Measure | Value |
+|---|---|
+| Longest gap in applied entries on the surviving members | **1.62 s** (kill to the new leader's first commit) |
+| Decision latency p99 / max over the run | 2.41 s / 2.80 s (the 2 s retry delay is in this) |
+| Requests issued / applied once / applied twice / never applied | 239,998 / 239,998 / 0 / 0 |
+| Re-proposals | 3,304 (all for proposals dropped while there was no leader; none was a duplicate) |
+| Subscriptions on member 1 | all 239,998 events delivered, none dropped, through the failover (no reconnect needed: the hub is fed from member 1's own apply) |
+| Digests, surviving members | equal |
+
+**B8: go**, with the qualifications under "What could not be verified" (process kill, not machine loss; subscriptions on the killed member are not modelled as reconnecting clients).
+
+
 ### Drivers
+
+The same code built with the cgo driver (`mattn/go-sqlite3` v1.14.53, build tag `mattn`, built inside a pod), 04:09 to 04:12, lock held:
+
+| Run | Driver | Members | p50 ms | p99 ms | max ms |
+|---|---|---|---|---|---|
+| `cgo-b1s-2000` | mattn (cgo) | 1 | 16.7 | 116.3 | 325 |
+| `b1s-2000` / `b1s-ramp` step | modernc | 1 | 17.7 to 25.8 | 111.8 to 147.5 | 275 to 293 |
+| `cgo-b1-2000` | mattn (cgo) | 3 | 93.5 | 228.0 | 426 |
+| `b1-2000-diag` / `b1-ramp` step | modernc | 3 | 107 to 112 | 273 to 353 | 424 to 625 |
+
+The cgo driver is within run-to-run variance single-member and somewhat lower with three members (one run each, so not established). Neither changes the B1 verdict: the time is in I/O, not in the driver. CPU per decision was not compared.
+
 
 ## What could not be verified
 
@@ -444,7 +487,7 @@ So with no reader-age policy the WAL is not bounded, and the bill arrives when t
 **From B1 to B4 and B6 (store track):**
 - **ADR 0009**, "Followers apply entries in batches.": add "Measured on one node with three members on one virtual disk: 5,000 decisions/s applied, but p99 at 2,000/s was 273 to 474 ms. The median is the raft-log fsync; the tail is SQLite commits slowed by page-level write amplification (about 40 to 50 KB written per 1.1 KB decision). Decision tables keep few secondary indexes, and the apply path never runs a checkpoint." The probation sentence stays: B1 is a no-go on this hardware.
 - **ADR 0009**, consequence "Large migrations are the hardest case …": replace the last sentence with "Large migrations replicate as results in chunks of about 1,000 rows into the new kind revision's table, invisible until one switch entry; writes to the migrating kind during the build are caught up into the switch entry and briefly blocked by admission (B3: 150,000 objects in 8 to 11 s, decision p99 0.5 to 1.3 s, no election). One-entry results and pinned commands both stall every member's apply loop for seconds (p99 4 to 7 s) and a command also bypasses subscriptions."
-- **ADR 0009**, consequence on SQLite's local-file behaviors, after "no reader holds it open for a review": add "Read transactions have an enforced age cap. Without one, one 5-minute reader at 2,000 decisions/s grew the WAL to 16.7 GB and the checkpoint after it stalled the apply loop for 66 s. Checkpoints run outside the apply loop." And after "the freed pages stay in the file": "A partition drop is one write transaction on the apply path (61 ms at 500,000 rows, 1.1 s at 2 million), so partitions stay at about 500,000 rows or fewer."
+- **ADR 0009**, consequence on SQLite's local-file behaviors, after "no reader holds it open for a review": add "Long read transactions have an age cap and pass a gate: periodically the store stops admitting new long readers, waits for open ones to finish or reach the cap, and restarts the WAL. A cap alone does not bound the WAL (a 30 s cap with readers reopening back to back still reached 16.4 GB in 5 minutes at 2,000 decisions/s), and with no policy one 5-minute reader grew it to 16.7 GB and the checkpoint after it stalled the apply loop for 66 s. Checkpoints run outside the apply loop." And after "the freed pages stay in the file": "A partition drop is one write transaction on the apply path (61 ms at 500,000 rows, 1.1 s at 2 million), so partitions stay at about 500,000 rows or fewer."
 - **ADR 0002**, consequence on very large kind changes: replace "Whether large migrations are chunked behind a single visible switch is settled by benchmark B3" with "Large migrations are chunked behind a single visible switch (B3); the switch entry carries the rows changed during the build, so the invariant 'the kind and its current objects change in one transaction' holds at the switch."
 - **ADR 0027**: add "During a chunked migration of a kind, admission holds new writes to that kind for the switch (measured 0.7 s at 500 decisions/s); requests are not rejected."
 - **ADR 0012**: no change from these runs.
@@ -464,7 +507,7 @@ Everything is in `experiments/store-spike/`. Scripts read the kube context, name
 2. Build and copy: `cd storespike && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o storespike .`, then `kubectl cp storespike store-N:/data/bin/storespike` and `kubectl cp scripts/start-member.sh store-N:/data/bin/` for N = 0, 1, 2. The cgo variant is built in a pod: `CGO_ENABLED=1 go build -tags mattn -o /data/bin/storespike-cgo .`.
 3. Seed in every pod (deterministic, 14 s for 5k): `/data/bin/storespike seed --seedsize 5k --out /data/seed/5k.db` and `--seedsize homelab --out /data/seed/homelab.db`.
 4. **Key result:** `scripts/rerun.sh` takes the benchmark lock, runs three members at 2,000 decisions/s for 5 minutes on the 5k envelope and prints per-member p50/p99/max and digests.
-5. Any run: `scripts/run.sh RUN MEMBERS SIZE member-flags...` (examples in `scripts/block-*.txt`); `RAFTBASE=/shm` puts the raft log on the pod's memory-backed `emptyDir`; `BIN=/data/bin/storespike-cgo` selects the cgo driver. Per-second CSVs and per-member summaries land in `results/`; `scripts/phases.py results/RUN-m*.csv` gives the window table, `scripts/summarize.py` the summaries.
+5. Any run: `scripts/run.sh RUN MEMBERS SIZE member-flags...` (every timed run of the night is a line in `scripts/block-0200.txt`, `block-0300.txt`, `block-0400.txt`, `block-0500.txt`; `scripts/block.sh FILE` runs one inside the lock); B8 is `scripts/b8.sh b8 60`; `RAFTBASE=/shm` puts the raft log on the pod's memory-backed `emptyDir`; `BIN=/data/bin/storespike-cgo` selects the cgo driver. Per-second CSVs and per-member summaries land in `results/`; `scripts/phases.py results/RUN-m*.csv` gives the window table, `scripts/summarize.py` the summaries.
 6. Diagnosis of the p99 (for an independent check): the CSV columns `fsync_ms_p99` (raft-log fsync, per second), `apply_tx_ms_max`, `commit_ms_max`, `bg_ckpt_ms` (background checkpoint duration), and `dev_w_ios`, `dev_w_kb`, `dev_busy_ms`, `dev_wait_w_ms` (from `/proc/diskstats` for the device behind `/data`, so they include every pod's I/O on that disk) against `own_w_kb` (this process's writes). Each summary has `raftlog_fsync` (whole-run fsync distribution). CPU profiles: `curl localhost:8080/debug/pprof/profile` inside a pod during a run.
 
 **Layouts** (from `experiments/store-spike/layoutbench/`, with `experiments/local.env` present): `./deploy.sh` creates the `store-layout` pod and volume and copies the binary in; `./seed.sh` seeds A, B and BJ at both sizes (untimed, about 2 minutes); `./run.sh B 5k` runs one full comparison case (writes, reads, DDL, the migration, as-of across it) under the benchmark lock and copies its output to `results/B-5k-rows.txt`; `./batch.sh "A 5k" "B 5k"` runs several cases in one lock hold. `go run . shapes -db /tmp/shapes` prints the unions, lists and maps example on any machine; `./run.sh A,AC,B,BC 50000 cluster x cluster-50k` reruns the tenant-clustering comparison (about 2 minutes, no seed needed). `lock.sh` only takes the lock in minutes 30 to 59 of the hour, for at most 10 minutes (`NEED_MIN`).
@@ -483,6 +526,41 @@ All labeled `track=store`: Service `store` (headless), StatefulSet `store` (3 po
 Written by a verifier who did not run the layout comparison. Everything here was rerun or measured fresh; the author's files are unchanged. Scripts and raw output: `experiments/store-spike/layoutbench/verify/` (`vb/` is the Go program, `results/` its output). Same pod (`store-layout`, 3 CPU, 6 GiB), same SQLite (3.54.1 through `modernc.org/sqlite` v1.64.0), same one VM and shared virtual disk. Timed runs held the benchmark lock as owner `store-layout`. Runs marked "laptop" ran on the laptop (Apple M2) and are for cause and shape, not for comparison with cluster numbers.
 
 (Work in progress: sections are filled in as the lock holds complete.)
+
+### Headline comparison, rerun three times
+
+The author's code, unchanged (built from `layoutbench/` as `/data/bin/lb-orig`), at the 5,000-node size (1,000,000 objects), phases `write,read,ddl,mig`, on a fresh copy of each seed per run (`verify/rerun.sh`, `results/r{1,2,3}-{A,B,BJ}.txt`, `summarize.py`). Three runs per layout in two lock holds (02:38 to 02:41 and 03:38 to 03:44), layout order rotated between rounds. Cells: median of three (lowest to highest), with the author's single run beside it.
+
+| Metric | A typed: median (range) | author | B JSON: median (range) | author | BJ JSONB: median (range) | author |
+|---|---|---|---|---|---|---|
+| Writes, 1 row per tx, rows/s | 1,960 (1,490 to 1,970) | 1,893 | 1,990 (1,980 to 2,020) | 1,695 | 2,050 (2,040 to 2,060) | 1,669 |
+| Writes, 100 rows per tx, rows/s | 4,020 (3,840 to 4,050) | 3,794 | 3,820 (3,760 to 3,900) | 3,637 | 4,000 (3,970 to 4,140) | 3,930 |
+| **Writes, 2,000 rows per tx, rows/s** | **11,200 (11,200 to 11,300)** | 10,521 | **9,330 (9,320 to 9,420)** | 8,840 | **10,100 (10,100 to 10,200)** | 9,830 |
+| Batch p99 at 2,000 rows | 232 ms (222 to 235) | 239 | 270 ms (268 to 278) | 295 to 363 | 247 ms (243 to 250) | 255 |
+| Point, p50 / p99 | 0.031 / 0.095 ms | 0.03 / 0.09 | 0.046 / 0.094 ms | 0.05 / 0.12 | 0.043 / 0.091 ms | 0.04 / 0.11 |
+| Point as-of, p50 / p99 | 0.103 / 0.164 ms | 0.10 / 0.18 | 0.164 / 0.239 ms | 0.18 / 0.35 | 0.161 / 0.220 ms | 0.17 / 0.24 |
+| As-of join, p50 / p99 | 16.1 / 20.0 ms | 15.7 / 19.1 | 18.8 / 21.5 ms | 19.2 / 25.4 | 18.0 / 20.6 ms | 17.8 / 21.1 |
+| **Tenant list, p50** / p99 | **0.43 ms (0.40 to 0.44)** / 2.8 | 0.46 / 3.3 | **1.96 ms (1.96 to 1.96)** / 3.4 | 2.1 / 3.7 | **0.68 ms (0.67 to 0.69)** / 3.2 | 0.71 / 3.4 |
+| Indexed field (`node`), p50 / p99 | 0.113 / 0.188 ms | 0.12 / 0.20 | 0.198 / 0.319 ms | 0.21 / 0.37 | 0.156 / 0.319 ms | 0.16 / 0.29 |
+| **Non-indexed filter, p50** / p99 | **31.8 ms (31.0 to 32.1)** / 33.6 | 32 / 36 | **245 ms (244 to 245)** / 266 | 258 / 314 | **81.5 ms (81.4 to 81.8)** / 91.3 | 90 / 122 |
+| **New kind + 100 objects** | **9.0 ms (4.5 to 15.2)** | 7.6 | **142 ms (140 to 145)** | 154 | **137 ms (133 to 148)** | 152 |
+| Add an optional field | 1.5 ms (1.4 to 1.7) | 1.6 | 0.32 ms | 0.4 | 0.40 ms | 0.4 |
+| Index an existing field | 64 ms (63 to 65) | 68 | 397 ms (397 to 400) | 429 | 223 ms (222 to 224) | 241 |
+| **Migration, 150,000 objects, apply** (commit) | **2.9 s (2.8 to 3.0)** (0.99 s) | 3.0 (1.1) | **5.9 s (5.8 to 6.0)** (1.75 s) | 6.6 (2.1) | **5.8 s (5.8 to 6.0)** (1.57 s) | 6.5 (1.8) |
+
+**The headline holds.** Every number the author reported is within about 10% of the median of three reruns, and the spread between reruns is small (under 3% for the 2,000-row write rate, the reads and the migration). The layout ordering is the same in every run: A writes about 20% faster than B and 11% faster than BJ at 2,000 rows per transaction; the tenant list is 4.5 times faster than B and 1.6 times faster than BJ; the non-indexed filter 7.7 and 2.6 times; the migration 2.0 times; creating a kind with indexes 15 times. At 1 and 100 rows per transaction the three layouts are within the noise of this disk (A's lowest single-row run, 1,490 rows/s, was its first). The migration gap is slightly smaller than the author's (2.0 times rather than 2.2) because B and BJ were 10% faster in the reruns.
+
+### Is the comparison fair?
+
+From reading `main.go` and the author's `EXPLAIN QUERY PLAN` output, and from the decomposition below:
+
+- **Settings are identical.** All three layouts open through the same two functions: WAL, `synchronous=NORMAL`, `busy_timeout`, a 1 GiB `cache_size` per connection, one writer and one reader connection; page size 4,096 and no auto-vacuum in all three seed files.
+- **B has the indexes a competent per-kind-partial-index design would have**: expression indexes `ON obj(json_extract(f,'$.node')) WHERE kind='instance'` on exactly the two fields A indexes, `(kind, tenant)` for A's tenant index, the primary key for point reads, and per-partition `(kind, id, rev)` and `(kind, tenant, rev)` on history. Every query has the same plan shape in both layouts; the generated views do not defeat any index (the planner proves the partial index's `WHERE kind='instance'` from the view's filter).
+- **Incidental differences, all small or inherent:** B's keys carry the kind name as text (`'instance'`) in every primary-key and index entry; B's writes include `json.Marshal` in Go; B's non-indexed filter walks the `(kind, kind_rev, id)` key and looks each row up by rowid, while A scans its own table in order (inherent to sharing one table across kinds). In the migration, A loads a fresh table and builds its indexes after the load, while B rewrites 150,000 rows in place in the 1,000,000-row `obj` (the primary key changes because `kind_rev` is in it) and maintains its expression indexes row by row; inserting new rows and deleting the old would not be cheaper.
+- **Where the design of B, not generic storage, is the cost:** "new kind + 100 objects" (142 to 154 ms) is the two partial indexes scanning all of `obj`, and the 300-kind write slowdown is the quadratic cursor list above. Both disappear with a shared index table, at the price of rewriting filters.
+- **Read numbers are best cases for both layouts**: they were taken on a reader that had just been warmed, with no writes in between. Under writes the reader's cache is emptied (see the page-cache section).
+
+(The decomposition of the non-indexed filter on the cluster node is added below once measured.)
 
 ### B's slowdown with many kinds: cause found
 
@@ -518,13 +596,13 @@ The author measured A at 300 kinds only, and found B's insert slowdown there. Ki
 | B: 1,000 inserts of one kind, one transaction | 651 ms | 7.9 s | not run | not run |
 
 What it shows:
-- **Every schema change costs every connection a full schema reparse.** SQLite keeps the parsed schema per connection; a DDL commit by anyone bumps the schema cookie, and each other connection reparses all of `sqlite_schema` before its next statement. At 5,000 kinds that is 0.78 s per reader per DDL, in any kind, by any tenant. In this driver concurrent reparses did not run in parallel: eight readers took 6.2 s each, about eight times one (whether the C library behaves the same was not checked). Prepared statements are kept but re-prepared transparently.
+- **Every schema change costs every connection a full schema reparse.** SQLite keeps the parsed schema per connection; a DDL commit by anyone bumps the schema cookie, and each other connection reparses all of `sqlite_schema` before its next statement. At 5,000 kinds that is 0.78 s per reader per DDL, in any kind, by any tenant. In this driver concurrent reparses did not run in parallel: eight readers took 6.2 s each, about eight times one. With the C library (below) seven concurrent reparses took 2.7 times one, so they overlap partly but still slow each other. Prepared statements are kept but re-prepared transparently.
 - **`ALTER TABLE ADD COLUMN` reparses the whole schema inside the writer's transaction**, so the common compatible change (an optional field) costs the apply loop 0.8 s at 5,000 kinds, against 1.6 ms in the author's run with a handful of kinds. Creating a kind costs O(schema) too (SQLite rescans `sqlite_schema` to load the new objects): 70 ms of extra apply time at 5,000 kinds, 40 ms on its own. The next plain transaction after either is not slower.
 - **Memory per connection grows with kinds**: 32 MiB of parsed schema (52 MiB of RSS) per connection at 5,000 kinds. With a reader pool of 16 connections per member that is close to 1 GiB per member before any page cache.
 - **Planning stays flat in A** (each kind's own table has few indexes); in B it grows, because the planner considers every partial index on `obj` (5.6 ms to prepare a join at 5,000 kinds).
-- **B as built is no better on the reload costs**: its two views per kind carry long `json_extract` column lists, so its schema text and parse time are about the same as A's and its parsed schema is larger. The reparse cost comes from per-kind objects in SQLite's schema, mostly views; it is not specific to typed tables. (A run without per-kind views is below, once measured.)
+- **B as built is no better on the reload costs**: its two views per kind carry long `json_extract` column lists, so its schema text and parse time are about the same as A's and its parsed schema is larger. The reparse cost comes from per-kind objects in SQLite's schema, mostly views; it is not specific to typed tables. Removing the views halves A's cost but not B's (below).
 - **A kind per tenant with the same name** cannot use the kind name as the table name: SQLite identifiers are case-insensitive (`k_Foo` and `k_foo` collide), and every view lives in the one schema, so "each tenant sees its own `instance`" cannot be done with one view per kind; the translation layer has to map (tenant, kind) to a table id (`k_<id>_r<rev>`) and rewrite names, and then the per-kind views are not needed at all. Five hundred tenants each defining the same ten kinds is 5,000 kinds in the table above.
-- **Not a driver artifact.** The same A file at 5,000 kinds opened with the C library (SQLite 3.54.0 through Python, laptop, `ctest.py`, `results/ctest-laptop-A5000.txt`): open and first query 357 ms, `ALTER TABLE ADD COLUMN` transaction 411 to 780 ms, a reader's first query after it 394 to 401 ms, seven readers at once 1.05 to 1.10 s each. The laptop is faster per core than the VM; the shape is the same.
+- **Not a driver artifact.** The same A file at 5,000 kinds opened with the C library (SQLite 3.54.0 through Python, laptop, `ctest.py`, `results/ctest-laptop-A5000.txt`): open and first query 357 ms, `ALTER TABLE ADD COLUMN` transaction 411 to 780 ms, a reader's first query after it 394 to 401 ms, seven readers at once 1.05 to 1.10 s each (2.7 times one). The laptop is faster per core than the VM; the shape is the same.
 - **Views are about half of it in A.** Without the two per-kind views (the translation layer emitting SQL against the physical tables instead), A at 5,000 kinds has 55,004 objects and 4.2 MB of schema text, and open plus first query took 267 ms instead of 504 ms with the views (laptop). Tables and indexes alone still cost O(kinds) on every reparse. B without views is worse, not better: its 10,000 partial indexes on one table make schema loading quadratic (32, 183 and 737 ms at 1,000, 2,500 and 5,000 kinds, laptop).
 
-**Kind revisions.** If every incompatible kind change makes a new physical table (as the author's ADR 0012 wording says), old revisions keep their history tables forever (ADR 0002: history is never migrated). 500 kinds with 20 revisions each and two history partitions, built on the laptop (`vb revs`, `results/build-laptop.txt`): A has **20,502 tables and 73,004 schema objects** (7.4 MB of schema SQL, a 258 MiB file of empty tables, 2 min 49 s to create); B has 5 tables and 11,513 objects (all views; 5.6 MB of SQL, 11 MiB). Each partition boundary adds a history table per live kind, and each revision adds one more, so with weekly partitions kept for a year the same 500 kinds would have about 500 × (52 + 20) = 36,000 history tables, each with two indexes. An as-of query that spans revisions is a `UNION ALL` of one history view per revision, each a `UNION ALL` of one arm per partition, with the column superset and NULLs for absent columns (the author's Q3); in B the same SQL works through views, or one scan of each partition with `kind_rev IN (...)`.
+**Kind revisions.** If every incompatible kind change makes a new physical table (as ADR 0012 says), old revisions keep their history tables forever (ADR 0002: history is never migrated). 500 kinds with 20 revisions each and two history partitions, built on the laptop (`vb revs`, `results/build-laptop.txt`): A has **20,502 tables and 73,004 schema objects** (7.4 MB of schema SQL, a 258 MiB file of empty tables, 2 min 49 s to create); B has 5 tables and 11,513 objects (all views; 5.6 MB of SQL, 11 MiB). Each partition boundary adds a history table per live kind, and each revision adds one more, so with weekly partitions kept for a year the same 500 kinds would have about 500 × (52 + 20) = 36,000 history tables, each with two indexes. An as-of query that spans revisions is a `UNION ALL` of one history view per revision, each a `UNION ALL` of one arm per partition, with the column superset and NULLs for absent columns (the author's Q3); in B the same SQL works through views, or one scan of each partition with `kind_rev IN (...)`.

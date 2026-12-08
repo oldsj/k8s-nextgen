@@ -1,0 +1,27 @@
+== node 1
+rw role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-2 connection:StandAlone
+  lima-nextgen-drbd-3 role:Secondary
+    peer-disk:Diskless peer-client:yes
+
+gi: DE1D880009B956E5:A289D000F7031516:29834CA80429EF8E:81986EC5D948B076:1:1:1:1:0:0:0:0:0:0:0:1:1:1 DE1D880009B956E5:D858F362C79B534A:29834CA80429EF8E:81986EC5D948B076:1:1:1:1:0:0:0:0:0:0:0:0:1:0
+
+== node 2
+rw role:Primary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:StandAlone
+  lima-nextgen-drbd-3 role:Secondary
+    peer-disk:Diskless peer-client:yes
+
+gi: 7DE8661E6D963837:A289D000F7031516:29834CA80429EF8E:822E5C1E2DB5B75C:1:1:1:1:0:0:0:0:0:0:0:1:1:1 7DE8661E6D963837:ECC895ECBFE793C0:29834CA80429EF8E:822E5C1E2DB5B75C:1:1:1:1:0:0:0:0:0:0:0:0:1:0
+
+== node 3
+rw role:Secondary
+  disk:Diskless client:yes open:no
+  lima-nextgen-drbd-1 role:Primary
+    peer-disk:UpToDate
+  lima-nextgen-drbd-2 role:Primary
+    peer-disk:UpToDate
+
+gi: The get-gi command requires a local disk, but the configuration gives none.

@@ -1,2 +1,1 @@
-BIN=/data/bin/storespike-cgo ./scripts/run.sh cgo-b1s-2000 1 5k --steps 2000:60 --deadline 4m
-BIN=/data/bin/storespike-cgo ./scripts/run.sh cgo-b1-2000 3 5k --steps 2000:120 --deadline 5m
+./scripts/run.sh b4-gate 3 5k --scenario b4 --rate 2000 --dur 6m --subs 5000 --asof 20 --longread 5m --readercap 30s --readergate 60s --backup --deadline 10m

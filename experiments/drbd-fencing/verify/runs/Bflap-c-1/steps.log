@@ -1,0 +1,11 @@
+1796720398.150 BEGIN Bflap-c-1-035958
+1796720398.175 SNAP before
+1796720398.179 PROMOTE-LOOP 2 1796720423.176-1796720427.176
+1796720398.348 SCHEDULED 28 jobs; T0 1796720402.176, cut 1796720402.176, heal 1796720433.176
+1796720398.351 WRITER 1 0
+1796720435.178 HEALED (scheduled)
+1796720440.202 SNAP heal-5s
+1796720440.288 WRITERS STOPPED [1, 0]
+1796720442.333 SYNCED
+1796720442.354 SNAP after
+1796720443.529 VERIFY {"run": "Bflap-c-1-035958", "acks": {"1": 24223, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 21880, "2": 0}, "last_ack_after_cut_s": {"1": 38.036, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "d00b65214617141e", "2": "d00b65214617141e"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

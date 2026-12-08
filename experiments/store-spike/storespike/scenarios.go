@@ -322,8 +322,10 @@ func (m *Member) runB4(g *gen) {
 				if m.o.ReaderCap > 0 && m.o.ReaderCap < hold {
 					hold = m.o.ReaderCap
 				}
+				readGate.RLock()
 				c, err := m.rdb.Conn(ctx)
 				if err != nil {
+					readGate.RUnlock()
 					return
 				}
 				rctx, rcancel := context.WithTimeout(ctx, hold)
@@ -337,6 +339,7 @@ func (m *Member) runB4(g *gen) {
 				}
 				rcancel()
 				c.Close()
+				readGate.RUnlock()
 			}
 		}()
 	}
@@ -373,8 +376,11 @@ func (m *Member) runB4(g *gen) {
 			go func() {
 				p := "/data/run/backup.db"
 				os.Remove(p)
+				readGate.RLock()
 				t := time.Now()
-				if _, err := m.rdb.Exec(`VACUUM INTO '` + p + `'`); err != nil {
+				_, err := m.rdb.Exec(`VACUUM INTO '` + p + `'`)
+				readGate.RUnlock()
+				if err != nil {
 					log.Printf("backup: %v", err)
 				}
 				amu.Lock()

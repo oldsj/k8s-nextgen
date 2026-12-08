@@ -1,0 +1,13 @@
+1796719691.290 BEGIN Bslow-yes-1-034811
+1796719691.329 SNAP before
+1796719691.332 PROMOTE-LOOP 2 1796719703.329-1796719723.329
+1796719691.465 SCHEDULED 16 jobs; T0 1796719695.329, cut 1796719695.329, heal 1796719727.329
+1796719691.473 WRITER 1 0
+1796719693.412 CTL ('delay', 12)
+1796719700.392 CTL ('pending', 2)
+1796719729.329 HEALED (scheduled)
+1796719734.369 SNAP heal-5s
+1796719734.512 WRITERS STOPPED [1, 0]
+1796719734.561 SYNCED
+1796719734.592 SNAP after
+1796719736.796 VERIFY {"run": "Bslow-yes-1-034811", "acks": {"1": 11548, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 9877, "2": 0}, "last_ack_after_cut_s": {"1": 39.046, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "c818173aae96c7a4", "2": "c818173aae96c7a4"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

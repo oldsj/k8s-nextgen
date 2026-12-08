@@ -1,0 +1,141 @@
+1796722407.515749 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 119752644: 0->all role( Secondary )
+1796722407.516389 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 119752644 (primary_nodes=0)
+1796722407.516427 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: peer( Primary -> Secondary ) [remote]
+1796722407.516472 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Enabling local AL-updates
+1796722407.615517 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 1620313226: 0->all role( Primary )
+1796722407.618385 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 1620313226 (primary_nodes=1)
+1796722407.618511 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: peer( Secondary -> Primary ) [remote]
+1796722407.618564 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Disabling local AL-updates (optimization)
+1796722414.718488 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 562688175: 2->all empty
+1796722415.766084 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: PingAck did not arrive in time.
+1796722415.766998 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Would lose quorum, but using tiebreaker logic to keep
+1796722415.767067 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connected -> NetworkFailure ) peer( Primary -> Unknown )
+1796722415.767096 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( UpToDate -> Consistent )
+1796722415.767134 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796722415.767162 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Enabling local AL-updates
+1796722415.771667 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Terminating sender thread
+1796722415.772052 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796722415.784936 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Aborting remote state change 562688175
+1796722415.785036 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3302882690: 1->all empty
+1796722415.790318 lima-nextgen-drbd-2 kernel: drbd rw: State change 3302882690: primary_nodes=0, weak_nodes=0
+1796722415.790500 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 3302882690 (5ms)
+1796722415.793894 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2376813680: 1->all empty
+1796722415.795578 lima-nextgen-drbd-2 kernel: drbd rw: State change 2376813680: primary_nodes=0, weak_nodes=0
+1796722415.795643 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 2376813680 (3ms)
+1796722415.798348 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Connection closed
+1796722415.798457 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796722415.800367 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796722415.800407 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796722415.800439 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Restarting receiver thread
+1796722415.800525 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 107599930: 1->all empty
+1796722415.800575 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796722415.801387 lima-nextgen-drbd-2 kernel: drbd rw: State change 107599930: primary_nodes=0, weak_nodes=0
+1796722415.801437 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 107599930 (1ms)
+1796722415.801465 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( Consistent -> UpToDate ) [lost-peer]
+1796722416.038555 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 2380284121: 2->all empty
+1796722416.041517 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Committing remote state change 2380284121 (primary_nodes=0)
+1796722417.756796 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3785590949: 1->all role( Primary )
+1796722417.757255 lima-nextgen-drbd-2 kernel: drbd rw: State change 3785590949: primary_nodes=2, weak_nodes=FFFFFFFFFFFFFFF9
+1796722417.757295 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 3785590949 (0ms)
+1796722417.757421 lima-nextgen-drbd-2 kernel: drbd rw: role( Secondary -> Primary ) [primary]
+1796722417.757561 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: gen-obligation: DISCHARGED(peer-data-lost) -> ARMED(promoted)
+1796722417.784004 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: gen-obligation: ARMED(promoted) -> MINTING(promoted)
+1796722417.785394 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: new current UUID: B4D01D719ECD2DAF weak: FFFFFFFFFFFFFFFD
+1796722417.785435 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: gen-obligation: MINTING(promoted) -> DISCHARGED(promoted)
+1796722422.866515 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: md_sync_timer expired! Worker calls drbd_md_sync().
+1796722431.959165 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connecting -> NetworkFailure )
+1796722431.963924 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: sock_recvmsg returned -4
+1796722431.964041 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Terminating sender thread
+1796722431.964125 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796722431.988439 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Connection closed
+1796722431.988651 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796722431.989401 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796722431.989438 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796722433.043502 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796722436.883431 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: PingAck did not arrive in time.
+1796722436.883601 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796722436.883637 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( Diskless -> DUnknown ) repl( Established -> Off )
+1796722436.883666 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796722436.883711 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796722436.883736 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 276172885: 1->all empty
+1796722436.883779 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 276172885 (0ms)
+1796722436.888719 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796722436.888790 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796722436.889350 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796722436.889704 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796722436.889784 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796722436.889824 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796722450.067507 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796722450.068252 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796722450.069371 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3403446405: 1->2 role( Primary ) conn( Connected )
+1796722450.074508 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self B4D01D719ECD2DAF:ECC895ECBFE793C0:7EC8145509DD225A:606689716373F9B0 bits:0 flags:0
+1796722450.074587 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: B4D01D719ECD2DAE
+1796722450.076360 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796722450.076476 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3403446405 (7ms) rv = -10
+1796722451.092132 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4150986464: 1->2 role( Primary ) conn( Connected )
+1796722451.099538 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self B4D01D719ECD2DAF:ECC895ECBFE793C0:7EC8145509DD225A:606689716373F9B0 bits:0 flags:0
+1796722451.099692 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: B4D01D719ECD2DAE
+1796722451.099747 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796722451.099829 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4150986464 (9ms) rv = -10
+1796722451.795913 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Handshake to peer 0 successful: Agreed network protocol version 125
+1796722451.796154 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796722451.796241 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connecting -> NetworkFailure ) [disconnected]
+1796722451.796385 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Terminating sender thread
+1796722451.796483 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796722451.802356 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Connection closed
+1796722451.802407 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796722451.803503 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796722451.803526 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796722451.803555 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Restarting receiver thread
+1796722451.803575 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796722452.114517 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2388629192: 1->2 role( Primary ) conn( Connected )
+1796722452.118383 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self B4D01D719ECD2DAF:ECC895ECBFE793C0:7EC8145509DD225A:606689716373F9B0 bits:0 flags:0
+1796722452.118609 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: B4D01D719ECD2DAE
+1796722452.122747 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796722452.122824 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2388629192 (7ms) rv = -10
+1796722452.870472 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Handshake to peer 0 successful: Agreed network protocol version 125
+1796722452.870651 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796722452.874474 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 2830624223: 0->1 role( Primary ) conn( Connected )
+1796722452.874579 lima-nextgen-drbd-2 kernel: drbd rw: State change failed: Multiple primaries not allowed by config (-1)
+1796722452.879464 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796722452.879608 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: self B4D01D719ECD2DAF:087B7220BC0A83E0:7EC8145509DD225A:606689716373F9B0 bits:16670 flags:2120
+1796722452.879643 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: peer 087B7220BC0A83E0:0000000000000000:F6AADFEC1E0235C0:9F3F030E0ADF9C56 bits:0 flags:520
+1796722452.879677 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796722452.881803 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 2830624223
+1796722453.138498 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 30852792: 1->2 role( Primary ) conn( Connected )
+1796722453.144378 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self B4D01D719ECD2DAF:ECC895ECBFE793C0:7EC8145509DD225A:606689716373F9B0 bits:0 flags:0
+1796722453.144437 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: B4D01D719ECD2DAE
+1796722453.144465 lima-nextgen-drbd-2 kernel: drbd rw: State change 30852792: primary_nodes=2, weak_nodes=FFFFFFFFFFFFFFF9
+1796722453.144497 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 30852792 (7ms)
+1796722453.144506 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [connected]
+1796722453.144568 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( DUnknown -> Diskless ) repl( Off -> Established ) [connected]
+1796722453.894443 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 2674011947: 0->1 role( Secondary ) conn( Connected )
+1796722453.894592 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Would lose quorum, but using tiebreaker logic to keep
+1796722453.901049 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796722453.901139 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: self B4D01D719ECD2DAF:087B7220BC0A83E0:7EC8145509DD225A:606689716373F9B0 bits:17165 flags:2120
+1796722453.901170 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: peer 087B7220BC0A83E0:0000000000000000:F6AADFEC1E0235C0:9F3F030E0ADF9C56 bits:4 flags:2520
+1796722453.901215 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: uuid_compare()=source-use-bitmap by rule=bitmap-self
+1796722453.901235 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2674011947 (primary_nodes=2)
+1796722453.901271 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [remote]
+1796722453.901315 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( DUnknown -> Outdated ) repl( Off -> WFBitMapS ) [remote]
+1796722453.908432 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: send bitmap stats [Bytes(packets)]: plain 0(0), RLE 52(1), total 52; compression: 99.4%
+1796722453.912262 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: receive bitmap stats [Bytes(packets)]: plain 0(0), RLE 59(1), total 59; compression: 99.3%
+1796722453.912312 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-source
+1796722453.913383 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm before-resync-source exit code 0
+1796722453.913504 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( Outdated -> Inconsistent ) repl( WFBitMapS -> SyncSource ) replication( yes -> no ) [receive-bitmap]
+1796722453.913587 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Began resync as SyncSource (will sync 68716 KB [17179 bits set]).
+1796722456.662922 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: replication( no -> yes ) [enable-replication]
+1796722456.770543 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: updated UUIDs B4D01D719ECD2DAF:0000000000000000:087B7220BC0A83E0:7EC8145509DD225A
+1796722456.773401 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Resync done (total 2 sec; paused 0 sec; 36244 K/sec)
+1796722456.773574 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( Inconsistent -> UpToDate ) repl( SyncSource -> Established ) [resync-finished]
+---net
+1796722410.707790 1796722410.736513 (drbdadm peer-device-options --c-plan-ahead=0 --resync-rate=1M rw; echo slow rc=$?) > /var/tmp/vcmd-1.txt 2>&1
+1796722411.706204 1796722411.712221 iptables -A SPIKE -s IP1 -j DROP; iptables -A SPIKE -d IP1 -j DROP
+1796722427.713168 1796722427.741793 iptables -D SPIKE -s IP1 -j DROP 2>/dev/null; iptables -D SPIKE -d IP1 -j DROP 2>/dev/null
+1796722428.706574 1796722428.716089 iptables -A SPIKE -s IP1 -j DROP; iptables -A SPIKE -d IP1 -j DROP
+1796722431.707707 1796722431.752838 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rw 2>&1; echo gi: $(timeout 5 drbdadm get-gi rw 2>&1)) > /var/tmp/vsnap-re-cut.txt 2>&1
+1796722433.706545 1796722433.714945 iptables -A SPIKE -s IP3 -j DROP; iptables -A SPIKE -d IP3 -j DROP
+1796722437.707315 1796722437.752096 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rw 2>&1; echo gi: $(timeout 5 drbdadm get-gi rw 2>&1)) > /var/tmp/vsnap-flipped.txt 2>&1
+1796722448.206445 1796722448.246858 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rw 2>&1; echo gi: $(timeout 5 drbdadm get-gi rw 2>&1)) > /var/tmp/vsnap-before-heal.txt 2>&1
+1796722448.706435 1796722448.715390 iptables -F SPIKE
+---handler

@@ -82,7 +82,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [kagent-dev/kagent: architecture](https://github.com/kagent-dev/kagent/blob/v1.0.1/docs/architecture/README.md). Cited in [access-and-delegation.md](access-and-delegation.md), [agent-platforms.md](agent-platforms.md).
 - [agent-substrate/substrate: architecture](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/concepts/architecture.md). Cited in [agent-platforms.md](agent-platforms.md), [runtime-open-questions.md](runtime-open-questions.md).
 - [neondatabase/autoscaling: ARCHITECTURE.md](https://github.com/neondatabase/autoscaling/blob/main/ARCHITECTURE.md). Cited in [neon.md](neon.md).
-- [aurae-runtime/aurae: aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
+- [aurae-runtime/aurae: Aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
 - [awslabs/aws-sigv4-proxy: aws-sigv4-proxy](https://github.com/awslabs/aws-sigv4-proxy). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [hashicorp/nomad-autoscaler: aws.go](https://github.com/hashicorp/nomad-autoscaler/blob/c14358cb3c4e8c3821654c396b906669e3738ddc/plugins/builtin/target/aws-asg/plugin/aws.go#L115-L295). Cited in [node-edge-open-questions.md](node-edge-open-questions.md).
 - [kubernetes-sigs/cluster-api-provider-aws: awsmachine_controller.go](https://github.com/kubernetes-sigs/cluster-api-provider-aws/blob/ebac8ceba4bc71a45b747bbe1d676e67beb9d2d6/controllers/awsmachine_controller.go#L500-L530). Cited in [node-edge-open-questions.md](node-edge-open-questions.md).
@@ -1224,9 +1224,9 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [GC guide](https://go.dev/doc/gc-guide#Memory_limit). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [Go 1.20 notes](https://go.dev/doc/go1.20). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [Go 1.24 notes](https://go.dev/doc/go1.24). Cited in [evidence-audit.md](evidence-audit.md).
-- [Go 1.26 notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 - [Go 1.27 notes](https://go.dev/doc/go1.27). Cited in [evidence-audit.md](evidence-audit.md).
 - [release history](https://go.dev/doc/devel/release). Cited in [evidence-audit.md](evidence-audit.md).
+- [release notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 
 ## goteleport.com
 
@@ -1489,7 +1489,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 
 - [Breaking the Bulkhead: Cross-Namespace Reference Vulnerabilities in Kubernetes Operators](https://arxiv.org/abs/2507.03387). Cited in [k8s-lessons.md](k8s-lessons.md).
 - [Cutler et al., 2024](https://arxiv.org/abs/2403.04651). Cited in [access-and-delegation.md](access-and-delegation.md).
-- [FoundationDB Record Layer](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
+- [Record Layer, SIGMOD 2019](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
 
 ## bytecodealliance.org
 

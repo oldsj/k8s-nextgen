@@ -1,3 +1,6 @@
 1796719031.546 BEGIN raceB-47-033711
 1796719031.559 PROMOTE-LOOP 2 1796719041.630-1796719049.990
 1796719031.564 WRITER 1 0
+1796719057.017 WRITERS STOPPED [1, 0]
+1796719057.043 SYNCED
+1796719057.940 VERIFY {"run": "raceB-47-033711", "acks": {"1": 29000, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 22662, "2": 0}, "last_ack_after_cut_s": {"1": 18.76, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "8dbe925f8a5cdce9", "2": "8dbe925f8a5cdce9"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

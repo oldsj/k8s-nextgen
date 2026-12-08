@@ -1,0 +1,6 @@
+1796721226.244 BEGIN dual-8-041346
+1796721226.354 PROMOTE-LOOP 2 1796721232.245-1796721233.245
+1796721226.357 WRITER 1 0
+1796721262.154 WRITERS STOPPED [0, 255]
+1796721264.252 SYNCED
+1796721266.889 VERIFY {"run": "dual-8-041346", "acks": {"1": 9596, "2": 23781}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 4, "2": 19244}, "last_ack_after_cut_s": {"1": 0.009, "2": 25.047}, "promoted_at": 1796721232.2799244, "p_acks_after_promotion": 4551, "sha": {"1": "08a1615d238aec30", "2": "08a1615d238aec30"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

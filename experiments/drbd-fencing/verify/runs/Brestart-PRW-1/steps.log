@@ -1,0 +1,11 @@
+1796720579.803 BEGIN Brestart-PRW-1-040259
+1796720579.830 SNAP before
+1796720579.832 PROMOTE-LOOP 2 1796720595.030-1796720606.030
+1796720579.967 SCHEDULED 27 jobs; T0 1796720583.830, cut 1796720583.830, heal 1796720612.830
+1796720579.975 WRITER 1 0
+1796720614.830 HEALED (scheduled)
+1796720619.858 SNAP heal-5s
+1796720619.939 WRITERS STOPPED [0, 255]
+1796720619.960 SYNCED
+1796720619.985 SNAP after
+1796720621.081 VERIFY {"run": "Brestart-PRW-1-040259", "acks": {"1": 4713, "2": 12852}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2345, "2": 12852}, "last_ack_after_cut_s": {"1": 7.999, "2": 36.04}, "promoted_at": 1796720598.9490309, "p_acks_after_promotion": 0, "sha": {"1": "cc8cff449f7797b3", "2": "cc8cff449f7797b3"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

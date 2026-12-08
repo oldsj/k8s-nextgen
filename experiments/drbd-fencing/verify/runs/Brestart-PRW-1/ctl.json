@@ -1,0 +1,13 @@
+{
+ "epoch": 1,
+ "holder": 1,
+ "current": [
+  1,
+  2
+ ],
+ "pending": null,
+ "allow_degraded": false,
+ "mode": "normal",
+ "delay": 0,
+ "log": []
+}

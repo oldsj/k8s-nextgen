@@ -1,0 +1,12 @@
+1796719408.743 BEGIN Byes-twice-1-034328
+1796719408.771 SNAP before
+1796719408.775 PROMOTE-LOOP 2 1796719420.771-1796719423.771
+1796719408.860 SCHEDULED 11 jobs; T0 1796719412.771, cut 1796719412.771, heal 1796719436.771
+1796719408.864 WRITER 1 0
+1796719410.837 CTL ('mode', 'yesall')
+1796719438.773 HEALED (scheduled)
+1796719443.798 SNAP heal-5s
+1796719443.932 WRITERS STOPPED [0, 0]
+1796719535.524 NOT SYNCED
+1796719535.547 SNAP after
+1796719538.070 VERIFY {"run": "Byes-twice-1-034328", "acks": {"1": 18200, "2": 13711}, "errs": {"1": 0, "2": 0}, "lost": {"1": 13711, "2": 16110}, "acks_after_cut": {"1": 16110, "2": 13711}, "last_ack_after_cut_s": {"1": 31.035, "2": 31.039}, "promoted_at": 1796719420.8119109, "p_acks_after_promotion": 13663, "sha": {"1": "c09edf9b88676939", "2": "370fe08d82570e27"}, "identical": false, "split_brain_lines": 12, "synced": false, "unsafe": true}

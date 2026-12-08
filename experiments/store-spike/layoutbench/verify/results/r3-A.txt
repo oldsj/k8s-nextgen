@@ -1,0 +1,21 @@
+# layoutbench bench layout=A size=5k gomaxprocs=3 at 2026-12-08T08:42:13Z
+warm writer 2.756s reader 2.632s (untimed)
+size before db=804.8 MiB wal=0.0 MiB
+write layout=A batch=1 batches=3000 rows/s=1969 batch_p50_ms=0.166 batch_p99_ms=24.934 batch_max_ms=35.754 wal=4.0 MiB
+write layout=A batch=100 batches=300 rows/s=4053 batch_p50_ms=10.201 batch_p99_ms=60.121 batch_max_ms=62.940 wal=5.9 MiB
+write layout=A batch=2000 batches=40 rows/s=11321 batch_p50_ms=168.744 batch_p99_ms=221.540 batch_max_ms=221.540 wal=20.8 MiB
+size after writes db=905.4 MiB
+largest: h_filler_r1_p0000=251.0 MiB, k_filler_r1=243.8 MiB, k_instance_r1=117.5 MiB, h_instance_r1_p0000=117.5 MiB, h_instance_r1_p0001=88.5 MiB, sqlite_autoindex_h_filler_r1_p0000_1=19.2 MiB, sqlite_autoindex_k_filler_r1_1=15.5 MiB, h_filler_r1_p0000_tenant=13.6 MiB, k_filler_r1_tenant=10.4 MiB, requests=3.6 MiB, sqlite_autoindex_requests_1=3.6 MiB, sqlite_autoindex_h_instance_r1_p0000_1=3.2 MiB
+read layout=A q=point runs=200 p50_ms=0.031 p99_ms=0.095 max_ms=0.095 avg_rows=1.0
+read layout=A q=point_asof runs=200 p50_ms=0.103 p99_ms=0.164 max_ms=0.170 avg_rows=1.0
+read layout=A q=asof_join runs=200 p50_ms=15.833 p99_ms=18.404 max_ms=18.557 avg_rows=300.0
+read layout=A q=tenant_list runs=200 p50_ms=0.402 p99_ms=2.773 max_ms=2.896 avg_rows=300.0
+read layout=A q=by_node runs=200 p50_ms=0.113 p99_ms=0.179 max_ms=0.181 avg_rows=29.9
+read layout=A q=nonindexed runs=200 p50_ms=31.009 p99_ms=32.795 max_ms=33.002 avg_rows=149.6
+ddl layout=A op=new_kind_with_100_objects tx_ms=15.235 (inside tx before commit 1.380) reader: during n=7 p50=0.062ms max=0.066ms cols=map[11:7] | after n=1 first=113.121ms max=113.121ms cols=map[11:1] | errors=0 | wal_peak=0.1 MiB
+ddl layout=A op=add_optional_field tx_ms=1.684 reader: during n=1 p50=0.056ms max=0.056ms cols=map[4:1] | after n=44 first=0.950ms max=0.950ms cols=map[5:44] | errors=0 | wal_peak=0.1 MiB
+ddl layout=A op=index_existing_field(instance.mem_mib) tx_ms=63.660 reader: during n=28 p50=0.062ms max=0.108ms cols=map[11:28] | after n=44 first=1.081ms max=1.081ms cols=map[11:44] | errors=0 | wal_peak=1.7 MiB
+ddl layout=A new_connection_first_query_ms=0.839 schema_objects=66
+mig layout=A variant=rows objects=150000 leader_eval_ms=458.660 apply_tx_ms=2798.445 (commit 939.482) wal_at_commit=251.0 MiB reader: during n=1185 p50=0.074ms max=2.394ms cols=map[11:975 12:210] | after n=44 first=0.081ms max=0.119ms cols=map[12:44] | errors=0 | wal_peak=251.0 MiB
+mig layout=A checkpoint_after_ms=22.710 db=1156.3 MiB
+mig layout=A digest rows=150000 fnv=d8456ba295c7a24b (revision-free fields would match across layouts only with equal rev assignment)

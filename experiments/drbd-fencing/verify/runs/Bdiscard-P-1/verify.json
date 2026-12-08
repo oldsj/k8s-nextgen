@@ -1,0 +1,41 @@
+{
+ "run": "Bdiscard-P-1-035311",
+ "acks": {
+  "1": 4163
+ },
+ "errs": {
+  "1": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 2285
+ },
+ "lost_examples": {
+  "2": [
+   1868,
+   1869,
+   1872,
+   1873,
+   1876,
+   1877,
+   1880,
+   1881
+  ]
+ },
+ "acks_after_cut": {
+  "1": 2287
+ },
+ "last_ack_after_cut_s": {
+  "1": 8.011
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "06b32c67e9491d6a",
+  "2": "bdb89de2de5e0f26"
+ },
+ "identical": false,
+ "split_brain_lines": 0,
+ "synced": false,
+ "unsafe": true
+}

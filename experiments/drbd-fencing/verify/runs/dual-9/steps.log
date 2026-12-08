@@ -1,0 +1,6 @@
+1796721267.423 BEGIN dual-9-041427
+1796721267.527 PROMOTE-LOOP 2 1796721273.423-1796721274.423
+1796721267.532 WRITER 1 0
+1796721299.941 WRITERS STOPPED [0, 255]
+1796721302.040 SYNCED
+1796721304.467 VERIFY {"run": "dual-9-041427", "acks": {"1": 6171, "2": 21522}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 20391}, "last_ack_after_cut_s": {"1": 0.0, "2": 25.057}, "promoted_at": 1796721273.480235, "p_acks_after_promotion": 1166, "sha": {"1": "e34e1a5390775b2e", "2": "e34e1a5390775b2e"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

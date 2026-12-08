@@ -1,0 +1,51 @@
+1796719776.912784 lima-nextgen-drbd-1 kernel: drbd rn: Preparing cluster-wide state change 87768543: 0->all role( Secondary )
+1796719776.912962 lima-nextgen-drbd-1 kernel: drbd rn: State change 87768543: primary_nodes=0, weak_nodes=0
+1796719776.913016 lima-nextgen-drbd-1 kernel: drbd rn: Committing cluster-wide state change 87768543 (2ms)
+1796719776.913089 lima-nextgen-drbd-1 kernel: drbd rn: role( Primary -> Secondary ) [secondary]
+1796719776.962436 lima-nextgen-drbd-1 kernel: drbd rn: Preparing cluster-wide state change 866583155: 0->all role( Primary )
+1796719776.962554 lima-nextgen-drbd-1 kernel: drbd rn: State change 866583155: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFFC
+1796719776.962599 lima-nextgen-drbd-1 kernel: drbd rn: Committing cluster-wide state change 866583155 (0ms)
+1796719776.962633 lima-nextgen-drbd-1 kernel: drbd rn: role( Secondary -> Primary ) [primary]
+1796719776.962729 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: NONE -> ARMED(promoted)
+1796719776.975800 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: ARMED(promoted) -> MINTING(promoted)
+1796719776.976383 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: MINTING(promoted) -> DISCHARGED(promoted)
+1796719785.104216 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: PingAck did not arrive in time.
+1796719785.104411 lima-nextgen-drbd-1 kernel: drbd rn: susp-io( no -> fencing )
+1796719785.104497 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796719785.104527 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796719785.104592 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: DISCHARGED(promoted) -> ARMED(peer-data-lost)
+1796719785.104626 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Terminating sender thread
+1796719785.104657 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Starting sender thread (peer-node-id 1)
+1796719785.114950 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Connection closed
+1796719785.115039 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected
+1796719785.115060 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm fence-peer
+1796719785.115088 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm disconnected exit code 0
+1796719785.115130 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719785.115138 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Restarting receiver thread
+1796719785.115150 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( Unconnected -> Connecting ) [connecting]
+1796719797.720605 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Handshake to peer 1 successful: Agreed network protocol version 125
+1796719797.720756 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719797.720861 lima-nextgen-drbd-1 kernel: drbd rn: Preparing cluster-wide state change 4118388255: 0->1 role( Primary ) conn( Connected )
+1796719797.727602 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: drbd_sync_handshake:
+1796719797.727703 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: self FFD6290E7C2AEEA2:0000000000000000:B0DD44861A57498C:2C77F31EFD450D0A bits:0 flags:120
+1796719797.727745 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: peer FFD6290E7C2AEEA2:0000000000000000:B0DD44861A57498C:2C77F31EFD450D0A bits:0 flags:120
+1796719797.727786 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: uuid_compare()=no-sync by rule=reconnected
+1796719797.727811 lima-nextgen-drbd-1 kernel: drbd rn: State change 4118388255: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFFC
+1796719797.727854 lima-nextgen-drbd-1 kernel: drbd rn: Committing cluster-wide state change 4118388255 (7ms)
+1796719797.727887 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: conn( Connecting -> Connected ) peer( Unknown -> Secondary ) [connected]
+1796719797.727901 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: pdsk( DUnknown -> UpToDate ) repl( Off -> Established ) [connected]
+1796719797.727915 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1 lima-nextgen-drbd-2: cleared bm UUID and bitmap FFD6290E7C2AEEA2:0000000000000000:B0DD44861A57498C:2C77F31EFD450D0A
+1796719797.730428 lima-nextgen-drbd-1 kernel: drbd rn/0 drbd1: gen-obligation: ARMED(peer-data-lost) -> NONE
+1796719797.730493 lima-nextgen-drbd-1 kernel: drbd rn: susp-io( fencing -> no ) [after-fencing]
+1796719797.730507 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm unfence-peer
+1796719797.733399 lima-nextgen-drbd-1 kernel: drbd rn lima-nextgen-drbd-2: helper command: /sbin/drbdadm unfence-peer exit code 0
+---net
+1796719779.042137 1796719779.043608 (echo 900 > /etc/v-ask-timeout) > /var/tmp/vcmd-1.txt 2>&1
+1796719781.042171 1796719781.050772 iptables -A SPIKE -s IP2 -j DROP; iptables -A SPIKE -d IP2 -j DROP
+1796719789.046102 1796719789.065632 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-hung.txt 2>&1
+1796719795.049335 1796719795.066905 iptables -D SPIKE -s IP2 -j DROP 2>/dev/null; iptables -D SPIKE -d IP2 -j DROP 2>/dev/null
+1796719801.042260 1796719801.062802 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-healed-handler-hung.txt 2>&1
+1796719806.542255 1796719806.563815 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rn 2>&1; echo gi: $(timeout 5 drbdadm get-gi rn 2>&1)) > /var/tmp/vsnap-before-heal.txt 2>&1
+1796719807.042212 1796719807.047462 iptables -F SPIKE
+---handler
+1796719785.117501409 called res=rn peer=1 cstate=NetworkFailure

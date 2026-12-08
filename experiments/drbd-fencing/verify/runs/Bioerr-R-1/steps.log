@@ -1,0 +1,12 @@
+1796720495.842 BEGIN Bioerr-R-1-040135
+1796720495.868 SNAP before
+1796720495.870 PROMOTE-LOOP 2 1796720515.868-1796720518.868
+1796720495.957 SCHEDULED 16 jobs; T0 1796720499.868, cut 1796720509.868, heal 1796720525.868
+1796720495.961 WRITER 1 0
+1796720527.872 HEALED (scheduled)
+1796720532.902 AFTER-HEAL CMD 2 dmsetup load vg0-vw --table "$(cat /var/tmp/vw.table)" && dmsetup suspend --noflush vg0-vw && dmsetup resume vg0-vw; drbdadm adjust rw; sleep 2; drbdadm status rw -> rw role:Primary |   disk:UpToDate open:yes |   lima-nextgen-drbd-1 role:Secondary |     replication:SyncSource peer-disk:Inconsistent done:71.24 |   lima-nextgen-drbd-3 role:Secondary |     peer-disk:Diskless peer-client:yes
+1796720537.927 SNAP heal-5s
+1796720538.003 WRITERS STOPPED [0, 0]
+1796720540.052 SYNCED
+1796720540.086 SNAP after
+1796720541.225 VERIFY {"run": "Bioerr-R-1-040135", "acks": {"1": 8093, "2": 14228}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 14228}, "last_ack_after_cut_s": {"1": 0.0, "2": 28.068}, "promoted_at": 1796720515.893375, "p_acks_after_promotion": 0, "sha": {"1": "d2dd4f5a1a39a0e2", "2": "d2dd4f5a1a39a0e2"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

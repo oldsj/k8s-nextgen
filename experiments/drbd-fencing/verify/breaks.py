@@ -1,11 +1,11 @@
 """Break cases (task 3), merged into cases.CASES. Same step language as cases.py."""
 P, R, W = 1, 2, 3
 DOWN_UP = "drbdadm down rw; drbdadm up rw; echo rc=$?"
-SLOW = "drbdadm disk-options --c-plan-ahead=0 --resync-rate=1M rw; echo slow rc=$?"
-DMERR = ("T=$(dmsetup table vg0-vw); echo \"$T\" > /var/tmp/vw.table; S=$(echo $T | cut -d' ' -f2); "
-         "dmsetup load vg0-vw --table \"0 $S error\" && dmsetup suspend --noflush vg0-vw && dmsetup resume vg0-vw; echo dm-error rc=$?")
+SLOW = "drbdadm peer-device-options --c-plan-ahead=0 --resync-rate=1M rw; echo slow rc=$?"
+DMERR = ("dmsetup table vg0-vw > /var/tmp/vw.table; S=$(blockdev --getsz /dev/mapper/vg0-vw); "
+         "dmsetup load vg0-vw --table \"0 $S error\" && dmsetup suspend --noflush vg0-vw && dmsetup resume vg0-vw; echo dm-error rc=$?; dmsetup table vg0-vw")
 DMFIX = ("dmsetup load vg0-vw --table \"$(cat /var/tmp/vw.table)\" && dmsetup suspend --noflush vg0-vw && dmsetup resume vg0-vw; "
-         "drbdadm adjust rw; sleep 2; drbdadm status rw")
+         "dmsetup table vg0-vw; drbdadm adjust rw; sleep 2; drbdadm status rw")
 BREAKS = {
  # witness restarts with no memory while partitioned from the primary: after a replacement (R primary, P outdated),
  # W restarts, then the partition flips to P+W | R. P must stay frozen (it lost quorum; W is diskless).
@@ -64,3 +64,10 @@ for order in ("PRW", "PWR", "RPW", "RWP", "WPR", "WRP"):
         st.append((11 + 3 * i, ("cmd", n[c], "drbdadm up rw; echo up rc=$?")))
     st += [(11.2, ("promote", R, 11)), (23, ("snap", "all-up")), (24, ("cmd", P, "drbdadm primary rw; echo C-promotes-P rc=$?")), (27, ("snap", "p-promoted"))]
     BREAKS["Brestart-" + order] = ("rw", st, {"heal_at": 29})
+# heal long enough to reconnect; R re-cuts itself from P and W the moment it is SyncTarget (mid-resync); then R+W vs P, R asked to promote
+from vlib import drop_rules
+_RECUT = ("for i in $(seq 1 400); do drbdsetup status rw --verbose | grep -q 'replication:SyncTarget' && break; sleep 0.025; done; sleep 0.3; "
+          + drop_rules(2, 1) + "; " + drop_rules(2, 3) + "; drbdadm status rw")
+BREAKS["Bflap-mid"] = ("rw", [(-1, ("cmd", P, SLOW)), (-1, ("cmd", R, SLOW)), (0, ("cut", [(R, P), (R, W)])), (12, ("cmd", R, _RECUT)),
+                              (12, ("heal2", R, P)), (12, ("heal2", R, W)), (24, ("snap", "re-cut")), (26, ("cut", [(P, W)])), (26.5, ("heal2", R, W)),
+                              (30, ("snap", "flipped")), (31, ("promote", R, 4))], {"heal_at": 38})

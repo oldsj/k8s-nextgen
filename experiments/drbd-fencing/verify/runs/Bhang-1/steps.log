@@ -1,0 +1,11 @@
+1796719777.005 BEGIN Bhang-1-034936
+1796719777.042 SNAP before
+1796719777.163 SCHEDULED 17 jobs; T0 1796719781.042, cut 1796719781.042, heal 1796719807.042
+1796719777.170 WRITER 1 0
+1796719779.105 CTL ('delay', 600)
+1796719809.044 HEALED (scheduled)
+1796719814.083 SNAP heal-5s
+1796719814.131 WRITERS STOPPED [0]
+1796719814.156 SYNCED
+1796719814.187 SNAP after
+1796719816.098 VERIFY {"run": "Bhang-1-034936", "acks": {"1": 10130}, "errs": {"1": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 8283}, "last_ack_after_cut_s": {"1": 33.055}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "27010d04c02e6919", "2": "27010d04c02e6919"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

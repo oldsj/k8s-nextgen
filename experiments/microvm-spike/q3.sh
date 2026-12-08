@@ -11,11 +11,15 @@ summ() { awk '/^tps/{t=$3} /latency average/{l=$4} END{printf "tps=%.0f lat_ms=%
 agentlong() { echo "$1" | socat -t 200 -T 200 - TCP:10.78.0.2:7000; }
 case $1 in
 runc)
-  P=/work/pg/runc; rm -rf $P; mkdir -p $P; chown postgres $P
+  P=/work/pg/runc; rm -rf $P; mkdir -p $P; chown postgres /work/pg $P
   su postgres -c "/usr/lib/postgresql/17/bin/initdb -D $P --auth=trust >/dev/null"
-  su postgres -c "taskset -c 2,3 /usr/lib/postgresql/17/bin/postgres -D $P -c listen_addresses=127.0.0.1 -p 5433 -c shared_buffers=512MB -c max_connections=50 -k /tmp > /work/out/runc-pg.log 2>&1 &"
-  sleep 3; export PGPORT=5433 PGHOST=127.0.0.1
+  # the server log goes to a file postgres can write (/work/out is root's; that made the first attempt fail silently)
+  su postgres -c "taskset -c 2,3 /usr/lib/postgresql/17/bin/postgres -D $P -c listen_addresses=127.0.0.1 -p 5433 -c shared_buffers=512MB -c max_connections=50 -k /tmp > $P/../runc-pg.log 2>&1 &"
+  export PGPORT=5433 PGHOST=127.0.0.1
+  for i in $(seq 100); do pg_isready -q -h 127.0.0.1 -p 5433 && break; sleep 0.1; done
+  pg_isready -h 127.0.0.1 -p 5433 || { echo "runc postgres did not start"; cat $P/../runc-pg.log; exit 1; }
   taskset -c 2,3 pgbench -i -q -s 30 2>&1 | tail -1
+  echo "runc warmup(discarded) $(taskset -c 2,3 pgbench -n -S -c 4 -j 2 -T 20 2>&1 | summ)"
   for r in $(seq $R); do echo "runc rw $r $(taskset -c 2,3 pgbench -n -c 4 -j 2 -T $T 2>&1 | summ)"; done
   for r in $(seq $R); do echo "runc ro $r $(taskset -c 2,3 pgbench -n -S -c 4 -j 2 -T $T 2>&1 | summ)"; done
   su postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D $P stop -m fast" >/dev/null; rm -rf $P ;;
@@ -37,7 +41,7 @@ touch)
   for hv in ch fc; do n=$([ $hv = ch ] && echo A || echo F)
     cp --reflink=always $I/$n-root.gold $I/$n-root.ext4; cp --reflink=always $I/$n-data.gold $I/$n-data.ext4
     t0=$(now); if [ $hv = ch ]; then ch_start hA A 2048M 2; else fc_start hA F 2048 2; fi; wait_pg $t0 >/dev/null
-    for r in 1 2 3; do agent "nohup memload -mode=touch -mib=1024 -s=10 > /tmp/touch.out 2>&1 &" >/dev/null; sleep 11
+    for r in 1 2 3; do agent "nohup /usr/local/bin/memload -mode=touch -mib=1024 -s=10 > /tmp/touch.out 2>&1 &" >/dev/null; sleep 11
       for i in $(seq 60); do agent "cat /tmp/touch.out" > /tmp/touch.host 2>/dev/null; grep -q reads /tmp/touch.host && break; sleep 1; done; echo "$hv touch $r $(cat /tmp/touch.host)"; done
     pgstop; if [ $hv = ch ]; then ch_stop A; else fc_stop F; fi; done ;;
 esac

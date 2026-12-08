@@ -43,3 +43,88 @@ lock held by microvm, waiting
 lock held by microvm, waiting
 lock held by microvm, waiting
 lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by microvm, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by store-layout, waiting
+lock held by microvm, waiting
+lock taken 03:44:37
+== netstack: addresses on esb2 in netns sb2 (runsc --network=sandbox takes them at create)
+now: esb2@if10        UP             
+before run: esb2@if10        UP             10.77.2.2/24 
+after run: esb2@if10        UP              answer=1
+== warm netstack, address re-added before each create
+NOTICE:  relation "w" already exists, skipping
+NOTICE:  extension "pg_prewarm" already exists, skipping
+checkpoint_rc=0 checkpoint_ms=229
+acked=218 image_mb=489
+  file 67 .
+  file 4096 ..
+  file 280404 checkpoint.img
+  file 511688704 pages.img
+  file 84831 pages_meta.img
+b           -1          stopped     /work/b/b   2026-12-08T08:44:39.343380775Z   
+restore_rc=0 create_restore_ms=66 first_answer_ms=145 full_restore_ms=152
+maxid=218
+invariant=true
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=219
+walswitch=0/6E9EEDF0
+checkpoint_ok
+clock_skew_s=0.037
+after clean restart:
+maxid=219
+invariant=true
+NOTICE:  extension "amcheck" already exists, skipping
+amcheck_rc=0 pg_amcheck: warning: skipping database "template1": amcheck is not installed
+newwrite=220
+walswitch=0/6F001A68
+checkpoint_ok
+2026-12-08 08:44:53.579 UTC [4] LOG:  database system was shut down at 2026-12-08 08:44:53 UTC
+2026-12-08 08:44:53.597 UTC [5] FATAL:  the database system is starting up
+2026-12-08 08:44:56.121 UTC [2] LOG:  checkpoint complete: wrote 5 buffers (0.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.004 s, sync=0.006 s, total=0.022 s; sync files=4, longest=0.003 s, average=0.002 s; distance=6 kB, estimate=6 kB; lsn=0/6F0019D8, redo lsn=0/6F001980
+2026-12-08 08:44:56.243 UTC [2] LOG:  checkpoint complete: wrote 0 buffers (0.0%); 0 WAL file(s) added, 1 removed, 0 recycled; write=0.001 s, sync=0.001 s, total=0.013 s; sync files=0, longest=0.000 s, average=0.000 s; distance=16377 kB, estimate=16377 kB; lsn=0/70000080, redo lsn=0/70000028
+== warm checkpoint --leave-running: pause seen by a client committing in a loop
+NOTICE:  relation "beat" already exists, skipping
+checkpoint failed: creating checkpoint state file "/work/img/q2-lr/checkpoint.img": open /work/img/q2-lr/checkpoint.img: file exists
+rc=128 checkpoint_leave_running_ms=6 image_mb=92
+number of failed transactions: 0 (0.000%)
+tps = 679.140127 (without initial connection time)
+max_gap_ms=54 median_gap_ms=44.4
+lock dropped 03:45:26

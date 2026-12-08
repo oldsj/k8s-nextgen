@@ -1,0 +1,9 @@
+== node 1
+-- /var/tmp/vcmd-0.txt
+slow rc=0
+
+== node 2
+-- /var/tmp/vcmd-1.txt
+slow rc=0
+
+== node 3

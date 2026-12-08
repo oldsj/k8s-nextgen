@@ -1,0 +1,11 @@
+1796719818.838 BEGIN Bforce-b-1-035018
+1796719818.878 SNAP before
+1796719818.883 PROMOTE-LOOP 2 1796719830.878-1796719831.878
+1796719818.942 SCHEDULED 9 jobs; T0 1796719822.878, cut 1796719822.878, heal 1796719840.878
+1796719818.948 WRITER 1 0
+1796719842.881 HEALED (scheduled)
+1796719847.937 SNAP heal-5s
+1796719848.014 WRITERS STOPPED [0, 0]
+1796719938.122 NOT SYNCED
+1796719938.183 SNAP after
+1796719940.517 VERIFY {"run": "Bforce-b-1-035018", "acks": {"1": 14207, "2": 9248}, "errs": {"1": 0, "2": 0}, "lost": {"1": 9248, "2": 12300}, "acks_after_cut": {"1": 12302, "2": 9248}, "last_ack_after_cut_s": {"1": 25.067, "2": 25.067}, "promoted_at": 1796719830.9191062, "p_acks_after_promotion": 9332, "sha": {"1": "2154b6b430fc880f", "2": "00ec9676715aa7fc"}, "identical": false, "split_brain_lines": 12, "synced": false, "unsafe": true}

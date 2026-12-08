@@ -1,0 +1,30 @@
+{
+ "run": "Bhang-1-034936",
+ "acks": {
+  "1": 10130
+ },
+ "errs": {
+  "1": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 8283
+ },
+ "last_ack_after_cut_s": {
+  "1": 33.055
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "27010d04c02e6919",
+  "2": "27010d04c02e6919"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": false
+}

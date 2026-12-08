@@ -1,6 +1,6 @@
 """Laptop-side helpers for the verifier's scenarios. Machine-specific state (VM addresses) is read from the
 spike's state folder outside the repository; nothing here names hosts or addresses."""
-import json, os, random, re, subprocess, threading, time
+import shlex, json, os, random, re, subprocess, threading, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 AST = os.environ.get("SPIKE_STATE", os.path.expanduser("~/.cache/nextgen-drbd-spike"))
 IP = {int(k[2:]): v for k, v in (l.strip().split("=") for l in open(os.path.join(AST, "ips.env")) if l.strip())}
@@ -77,7 +77,7 @@ def heal2(a, b): par([lambda: vm(a, undrop_rules(a, b)), lambda: vm(b, undrop_ru
 def heal_all(): vm_all([1, 2, 3], "iptables -F SPIKE")
 
 def sched(n, t, cmd):  # run cmd on node n at epoch t (in-VM clock, NTP-synced)
-    vm(n, f"nohup setsid /usr/local/sbin/v-at.py {t:.3f} '{cmd}' >/dev/null 2>&1 < /dev/null &")
+    vm(n, f"nohup setsid /usr/local/sbin/v-at.py {t:.3f} {shlex.quote(cmd)} >/dev/null 2>&1 < /dev/null &")
 
 def sched_cut(t, a, b): par([lambda: sched(a, t, drop_rules(a, b)), lambda: sched(b, t, drop_rules(b, a))])
 
@@ -191,7 +191,7 @@ def reset(res, primary=1, ctl_current="1,2"):
     """Heal, stop writers, make every node secondary, adjust, resolve any split brain by discarding node 2, then
     make `primary` the only primary and wait for UpToDate everywhere."""
     nodes = [1, 2, 3] if res == "rw" else [1, 2]
-    heal_all(); vm_all([1, 2, 3], "touch /var/tmp/vstop-all; pkill -f v-writer.py; pkill -f v-promote.sh; pkill -f v-at.py; rm -f /etc/v-ask-timeout; timedatectl set-ntp true; true")
+    heal_all(); vm_all([1, 2, 3], "touch /var/tmp/vstop-all; pkill -f v-writer.py; pkill -f v-promote.sh; pkill -f v-at.py; rm -f /etc/v-ask-timeout; pkill -f v-ask; pkill -f curl; timedatectl set-ntp true; true")
     subprocess.run(["python3", os.path.join(HERE, "vctl.py"), "reset", str(primary), ctl_current])
     vm_all(nodes, f"drbdadm resume-io {res} 2>/dev/null; drbdadm secondary {res} 2>/dev/null; drbdadm adjust {res} 2>/dev/null; true")
     for i in range(40):

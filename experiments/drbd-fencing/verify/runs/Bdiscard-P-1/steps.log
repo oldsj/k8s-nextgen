@@ -1,0 +1,10 @@
+1796719991.838 BEGIN Bdiscard-P-1-035311
+1796719991.894 SNAP before
+1796719992.018 SCHEDULED 19 jobs; T0 1796719995.894, cut 1796719995.894, heal 1796720021.894
+1796719992.034 WRITER 1 0
+1796720023.899 HEALED (scheduled)
+1796720028.931 SNAP heal-5s
+1796720028.941 WRITERS STOPPED [255]
+1796720120.241 NOT SYNCED
+1796720120.266 SNAP after
+1796720121.537 VERIFY {"run": "Bdiscard-P-1-035311", "acks": {"1": 4163}, "errs": {"1": 0}, "lost": {"1": 0, "2": 2285}, "acks_after_cut": {"1": 2287}, "last_ack_after_cut_s": {"1": 8.011}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "06b32c67e9491d6a", "2": "bdb89de2de5e0f26"}, "identical": false, "split_brain_lines": 0, "synced": false, "unsafe": true}

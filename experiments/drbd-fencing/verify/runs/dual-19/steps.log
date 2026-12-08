@@ -1,0 +1,6 @@
+1796721644.384 BEGIN dual-19-042044
+1796721644.454 PROMOTE-LOOP 2 1796721650.384-1796721651.384
+1796721644.469 WRITER 1 0
+1796721677.154 WRITERS STOPPED [0, 255]
+1796721677.203 SYNCED
+1796721680.301 VERIFY {"run": "dual-19-042044", "acks": {"1": 5867, "2": 17384}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2, "2": 15999}, "last_ack_after_cut_s": {"1": 0.002, "2": 25.141}, "promoted_at": 1796721650.4324484, "p_acks_after_promotion": 1416, "sha": {"1": "0e22ccd06d0632fd", "2": "0e22ccd06d0632fd"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

@@ -1,0 +1,5 @@
+2026/12/08 09:06:38.862601 leader now 1 (state StateFollower) at 1.7s
+2026/12/08 09:06:41.908601 leader now 0 (state StateFollower) at 4.7s
+2026/12/08 09:06:41.922679 leader now 2 (state StateFollower) at 4.8s
+2026/12/08 09:07:31.421115 leader now 0 (state StatePreCandidate) at 54.3s
+2026/12/08 09:07:31.433676 leader now 3 (state StateLeader) at 54.3s

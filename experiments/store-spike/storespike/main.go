@@ -48,6 +48,7 @@ func main() {
 	fs.DurationVar(&o.LongRead, "longread", 0, "long reader length (b4)")
 	fs.DurationVar(&o.ReaderCap, "readercap", 0, "reader age cap (b4); 0 = none")
 	fs.BoolVar(&o.Backup, "backup", false, "VACUUM INTO backup during b4")
+	fs.DurationVar(&o.ReaderGate, "readergate", 0, "b4: every D, gate new long readers and run a RESTART checkpoint; 0 = off")
 	fs.StringVar(&o.Ckpt, "ckpt", "bg", "bg (background PASSIVE checkpoints every 1 s) | auto (SQLite default autocheckpoint in the writer)")
 	size := fs.String("seedsize", "5k", "seed size")
 	out := fs.String("out", "/data/seed/5k.db", "seed output")

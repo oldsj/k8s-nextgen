@@ -1,0 +1,61 @@
+{
+ "applied_index": 240003,
+ "big_msgs": 0,
+ "ckpt_full": 92,
+ "ckpt_max_gap_ms": 3975,
+ "ckpt_max_ms": 88,
+ "ckpt_mode": "bg",
+ "ckpt_partial": 33,
+ "ckpt_restarts": 0,
+ "digests": [
+  "k_instance_r1:150000:6bbe65a6d3b41b84",
+  "k_instance_r2:0:e3b0c44298fc1c14",
+  "k_scale_r1:10000:bbb380d82b9abfc0"
+ ],
+ "driver": "github.com/mattn/go-sqlite3 (cgo)",
+ "dropped_msgs": 0,
+ "entry_bytes": {
+  "decide": {
+   "bytes": 271695524,
+   "bytes_per_entry": 1132,
+   "bytes_per_row": 1132,
+   "entries": 239998
+  },
+  "end": {
+   "bytes": 57,
+   "bytes_per_entry": 57,
+   "entries": 1
+  }
+ },
+ "leader_changes": 0,
+ "member": 3,
+ "migrations": null,
+ "phases": [
+  {
+   "applied": 239998,
+   "apply_span_s": 120.057120704,
+   "dup": 0,
+   "max_ms": 544.521989,
+   "offered": 0,
+   "p50_ms": 116.27896776109682,
+   "p999_ms": 447.0054802510801,
+   "p99_ms": 256.748572860695,
+   "phase": "r2000",
+   "t0_span_s": 119.9975
+  }
+ ],
+ "propose_errors": 0,
+ "raftlog_fsync": {
+  "max_ms": 66.36,
+  "n": 8163,
+  "p50_ms": 11.237789680870877,
+  "p90_ms": 28.502894982207977,
+  "p999_ms": 53.714862586366515,
+  "p99_ms": 43.20087862818954
+ },
+ "run": "cgo-b1-2000",
+ "sync": "NORMAL",
+ "term": 2,
+ "was_leader": false,
+ "why": "end"
+}

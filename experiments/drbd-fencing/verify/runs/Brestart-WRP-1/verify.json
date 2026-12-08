@@ -1,0 +1,34 @@
+{
+ "run": "Brestart-WRP-1-040632",
+ "acks": {
+  "1": 4689,
+  "2": 10960
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 2435,
+  "2": 10960
+ },
+ "last_ack_after_cut_s": {
+  "1": 8.003,
+  "2": 36.03
+ },
+ "promoted_at": 1796720814.4949605,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "201395b6817a0b58",
+  "2": "201395b6817a0b58"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": false
+}

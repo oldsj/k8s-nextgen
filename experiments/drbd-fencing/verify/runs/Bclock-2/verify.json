@@ -1,0 +1,34 @@
+{
+ "run": "Bclock-2-040814",
+ "acks": {
+  "1": 2368,
+  "2": 13156
+ },
+ "errs": {
+  "1": 4,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 515,
+  "2": 13156
+ },
+ "last_ack_after_cut_s": {
+  "1": 3600.003,
+  "2": 30.76
+ },
+ "promoted_at": 1796720906.6542933,
+ "p_acks_after_promotion": 515,
+ "sha": {
+  "1": "213df68d08638e2b",
+  "2": "213df68d08638e2b"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": true
+}

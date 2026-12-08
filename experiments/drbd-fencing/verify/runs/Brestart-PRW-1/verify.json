@@ -1,0 +1,34 @@
+{
+ "run": "Brestart-PRW-1-040259",
+ "acks": {
+  "1": 4713,
+  "2": 12852
+ },
+ "errs": {
+  "1": 0,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 2345,
+  "2": 12852
+ },
+ "last_ack_after_cut_s": {
+  "1": 7.999,
+  "2": 36.04
+ },
+ "promoted_at": 1796720598.9490309,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "cc8cff449f7797b3",
+  "2": "cc8cff449f7797b3"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": false
+}

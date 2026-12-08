@@ -1,0 +1,14 @@
+1796720541.623 BEGIN Bclock-1-040221
+1796720541.650 SNAP before
+1796720541.653 PROMOTE-LOOP 2 1796720553.650-1796720554.150
+1796720541.732 SCHEDULED 12 jobs; T0 1796720545.650, cut 1796720545.650, heal 1796720567.650
+1796720541.739 WRITER 1 0
+1796720569.656 HEALED (scheduled)
+1796720570.825 AFTER-HEAL CMD 1 timedatectl set-ntp true -> 
+1796720571.007 AFTER-HEAL CMD 2 timedatectl set-ntp true -> 
+1796720571.170 AFTER-HEAL CMD 3 timedatectl set-ntp true -> 
+1796720576.196 SNAP heal-5s
+1796720576.276 WRITERS STOPPED [0, 0]
+1796720578.325 SYNCED
+1796720578.349 SNAP after
+1796720579.416 VERIFY {"run": "Bclock-1-040221", "acks": {"1": 2045, "2": 14357}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2, "2": 14357}, "last_ack_after_cut_s": {"1": 0.044, "2": 30.554}, "promoted_at": 1796720553.679291, "p_acks_after_promotion": 0, "sha": {"1": "e522b0f59757800e", "2": "e522b0f59757800e"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

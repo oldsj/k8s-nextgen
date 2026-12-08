@@ -1,0 +1,6 @@
+1796721681.164 BEGIN dual-20-042121
+1796721681.233 PROMOTE-LOOP 2 1796721687.164-1796721688.164
+1796721681.248 WRITER 1 0
+1796721713.261 WRITERS STOPPED [0, 255]
+1796721715.355 SYNCED
+1796721717.841 VERIFY {"run": "dual-20-042121", "acks": {"1": 5364, "2": 18544}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 5, "2": 17757}, "last_ack_after_cut_s": {"1": 0.003, "2": 25.073}, "promoted_at": 1796721687.2183454, "p_acks_after_promotion": 816, "sha": {"1": "c4660aef64c1a4f9", "2": "c4660aef64c1a4f9"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

@@ -27,29 +27,30 @@ import (
 var contextBG = context.Background()
 
 type Opts struct {
-	ID       uint64
-	Peers    []string
-	DB       string
-	RaftDir  string
-	Sync     string
-	Scenario string
-	Steps    string
-	Rate     float64
-	Dur      time.Duration
-	Run      string
-	Size     string
-	PartSize uint64
-	Keep     int
-	Mig      string
-	DKind    string
-	Deadline time.Duration
-	Subs     int
-	Gen      uint64
-	AsOfRate float64
-	LongRead time.Duration
-	ReaderCap time.Duration
-	Backup   bool
-	Ckpt     string
+	ID         uint64
+	Peers      []string
+	DB         string
+	RaftDir    string
+	Sync       string
+	Scenario   string
+	Steps      string
+	Rate       float64
+	Dur        time.Duration
+	Run        string
+	Size       string
+	PartSize   uint64
+	Keep       int
+	Mig        string
+	DKind      string
+	Deadline   time.Duration
+	Subs       int
+	Gen        uint64
+	AsOfRate   float64
+	LongRead   time.Duration
+	ReaderCap  time.Duration
+	Backup     bool
+	Ckpt       string
+	ReaderGate time.Duration
 }
 
 type PhaseStat struct {
@@ -88,34 +89,34 @@ type Member struct {
 	leadChg  atomic.Int64
 	applied  atomic.Uint64
 
-	offered  atomic.Int64
-	appliedN atomic.Int64
-	lat      *LockedHist
-	fsyncH   *LockedHist
-	fsyncAll *LockedHist
-	ckMsSec  atomic.Int64
+	offered                  atomic.Int64
+	appliedN                 atomic.Int64
+	lat                      *LockedHist
+	fsyncH                   *LockedHist
+	fsyncAll                 *LockedHist
+	ckMsSec                  atomic.Int64
 	commitMaxUs, commitSumUs atomic.Int64
-	batchSum atomic.Int64
-	batchCnt atomic.Int64
-	txMaxUs  atomic.Int64
-	phase    atomic.Value
-	propErr  atomic.Int64
+	batchSum                 atomic.Int64
+	batchCnt                 atomic.Int64
+	txMaxUs                  atomic.Int64
+	phase                    atomic.Value
+	propErr                  atomic.Int64
 
-	mu       sync.Mutex
-	phases   map[string]*PhaseStat
-	phaseOrd []string
-	migs     []migEvent
-	waiters  map[string]chan struct{}
-	pending  *sync.Map // b8: reqID -> *pendingEntry, deleted when applied here
-	extra    map[string]any
+	mu                       sync.Mutex
+	phases                   map[string]*PhaseStat
+	phaseOrd                 []string
+	migs                     []migEvent
+	waiters                  map[string]chan struct{}
+	pending                  *sync.Map // b8: reqID -> *pendingEntry, deleted when applied here
+	extra                    map[string]any
 	opBytes, opCount, opRows map[string]int64
 
 	ckFull, ckPartial atomic.Int64
 	ckMaxGapMs        atomic.Int64
 	ckMaxMs           atomic.Int64
 	ckRestart         atomic.Int64
-	hub  *Hub
-	done chan struct{}
+	hub               *Hub
+	done              chan struct{}
 }
 
 func (m *Member) ph(name string) *PhaseStat {
@@ -530,11 +531,11 @@ func (m *Member) openLoop(rate float64, dur time.Duration, phase func() string, 
 }
 
 type gen struct {
-	env   envelope
-	pool  []string
-	id    uint64
-	kind  string
-	kr    func() int
+	env  envelope
+	pool []string
+	id   uint64
+	kind string
+	kr   func() int
 }
 
 func newGen(env envelope, id uint64, kind string) *gen {
@@ -692,6 +693,7 @@ func (m *Member) checkpointer() {
 		log.Fatal(err)
 	}
 	lastFull := time.Now()
+	lastGate := time.Now()
 	for range time.Tick(time.Second) {
 		var busy, lg, ck int
 		t := time.Now()
@@ -699,6 +701,22 @@ func (m *Member) checkpointer() {
 		if err := c.QueryRowContext(contextBG, "PRAGMA wal_checkpoint("+mode+")").Scan(&busy, &lg, &ck); err != nil {
 			log.Printf("checkpoint: %v", err)
 			continue
+		}
+		// reader gate (--readergate D): every D, stop admitting new long read transactions, wait for the
+		// open ones (each capped by --readercap), and run a RESTART checkpoint so the WAL starts over
+		if m.o.ReaderGate > 0 && time.Since(lastGate) >= m.o.ReaderGate {
+			lastGate = time.Now()
+			tg := time.Now()
+			readGate.Lock()
+			waited := time.Since(tg)
+			var b2, l2, c2 int
+			c.QueryRowContext(contextBG, "PRAGMA wal_checkpoint(RESTART)").Scan(&b2, &l2, &c2)
+			readGate.Unlock()
+			m.ckRestart.Add(1)
+			log.Printf("reader gate: waited %v for readers, RESTART busy=%d log=%d ckpt=%d took %v", waited, b2, l2, c2, time.Since(tg)-waited)
+			if b2 == 0 {
+				lastFull = time.Now()
+			}
 		}
 		m.ckMsSec.Store(time.Since(t).Milliseconds())
 		if d := time.Since(t).Milliseconds(); d > m.ckMaxMs.Load() {
@@ -717,6 +735,9 @@ func (m *Member) checkpointer() {
 }
 
 var curGenKR atomic.Int64
+
+// readGate is held shared by long read transactions and backups, exclusively by the reader-gate checkpoint.
+var readGate sync.RWMutex
 
 func convertR1(r Row) Row {
 	f := map[string]any{}

@@ -46,16 +46,16 @@ type applied struct {
 }
 
 type Applier struct {
-	ctx      context.Context
-	conn     *sql.Conn
-	partSize uint64
-	stmts    map[string]*sql.Stmt
-	hist     map[string]bool
-	curRev   map[string]int
-	appliedQ *sql.Stmt
-	reqQ     *sql.Stmt
+	ctx        context.Context
+	conn       *sql.Conn
+	partSize   uint64
+	stmts      map[string]*sql.Stmt
+	hist       map[string]bool
+	curRev     map[string]int
+	appliedQ   *sql.Stmt
+	reqQ       *sql.Stmt
 	LastCommit time.Duration
-	onMig    func(op string, idx uint64, t0 int64, dur time.Duration, bytes int)
+	onMig      func(op string, idx uint64, t0 int64, dur time.Duration, bytes int)
 }
 
 func NewApplier(db *sql.DB, partSize uint64) *Applier {

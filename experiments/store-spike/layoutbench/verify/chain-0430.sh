@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# 04:30 window: schema costs without per-kind views, and one rerun of the author's tenant-clustering comparison.
+# Remaining cluster measurements, split into holds of at most about 9 minutes each.
+# Each hold waits for a free lock in minutes 30-59 with enough time left (NEED_MIN), as lock.sh enforces.
 cd "$(dirname "$0")"
 V=/data/v
-NEED_MIN=8 MAXS=400 ./hold.sh \
-  "kindsm-A5000-noviews|kindsm -noviews -layout A -db $V/kinds/nvA-5000.db" \
-  "kindsm-B5000-noviews|kindsm -noviews -nowrites -layout B -db $V/kinds/nvB-5000.db"
-source ../../../local.env
-K="kubectl --context $SPIKE_KCTX -n $SPIKE_NS"
-source ../lock.sh; NEED_MIN=6 take_lock; trap release_lock EXIT
-echo "lock taken $(date +%H:%M:%S)"
-$K exec store-layout -- bash -c "rm -rf $V/cl; timeout 360 /data/bin/lb-orig cluster -layout A,AC,B,BC -kinds 50000 -db $V/cl -out $V/res/cluster-v1 > /dev/null 2>&1; rm -rf $V/cl"
-$K cp store-layout:$V/res/cluster-v1.txt results/cluster-v1.txt >/dev/null
-release_lock; trap - EXIT
-echo "cluster done, lock released $(date +%H:%M:%S)"
+NEED_MIN=9 ./hold.sh \
+  "cache-5k@300|cache -db $V/cacheA.db -caches 2000,65536,262144,1048576 -mmaps 0,2147483648 -iters 4 -inst 150000 -tenants 500 -prof $V/res/cache-reset.prof" \
+  "cache-homelab@150|cache -db $V/cacheH.db -caches 2000,65536,1048576 -mmaps 0,2147483648 -iters 4 -inst 3000 -tenants 20"
+NEED_MIN=9 ./hold.sh \
+  "fair@200|fair -a /data/seed/A-5k.db -b $V/Bf.db -bj $V/BJf.db -runs 30" \
+  "ddltx@200|ddltx -db $V/ddlA.db -iters 5 -inst 150000" \
+  "revsm@100|revsm -db $V/kinds/revs"
+NEED_MIN=7 ./hold.sh \
+  "kindsm-A5000-noviews@180|kindsm -noviews -layout A -db $V/kinds/nvA-5000.db" \
+  "kindsm-B5000-noviews@180|kindsm -noviews -nowrites -layout B -db $V/kinds/nvB-5000.db"
+echo CHAIN-END

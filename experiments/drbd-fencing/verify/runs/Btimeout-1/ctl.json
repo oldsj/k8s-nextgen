@@ -1,0 +1,21 @@
+{
+ "epoch": 2,
+ "holder": 2,
+ "current": [
+  2
+ ],
+ "pending": null,
+ "allow_degraded": false,
+ "mode": "normal",
+ "delay": 10.0,
+ "log": [
+  "1796719739.504 set delay=10.0",
+  "1796719746.511 set pending=2",
+  "1796719755.526 request from lima-nextgen-drbd-1 at 1796719745.519 answered after 10.0s",
+  "1796719755.526 fence from 1 refused (holder 1 pending 2 current [1, 2]) -> 1",
+  "1796719759.514 request from lima-nextgen-drbd-2 at 1796719749.508 answered after 10.0s",
+  "1796719759.514 fence from 2: pending granted, epoch 2 -> 7",
+  "1796719762.623 request from lima-nextgen-drbd-2 at 1796719752.614 answered after 10.0s",
+  "1796719762.623 fence from 2 refused (holder 2 pending None current [2]) -> 1"
+ ]
+}

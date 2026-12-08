@@ -1,0 +1,11 @@
+== node 1
+
+== node 2
+-- /var/tmp/vcmd-0.txt
+cut: the delimiter must be a single character
+Try 'cut --help' for more information.
+Invalid format on line 1 of table .
+Command failed.
+dm-error rc=1
+
+== node 3

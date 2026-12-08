@@ -1,0 +1,636 @@
+1796719818.778188 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 2754812563: 0->all role( Primary )
+1796719818.784106 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2754812563 (primary_nodes=1)
+1796719818.784192 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: peer( Secondary -> Primary ) [remote]
+1796719818.784258 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Disabling local AL-updates (optimization)
+1796719824.602301 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: PingAck did not arrive in time.
+1796719824.602419 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connected -> NetworkFailure ) peer( Secondary -> Unknown )
+1796719824.602447 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( Diskless -> DUnknown ) repl( Established -> Off )
+1796719824.602461 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719824.602477 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719824.603302 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3240024422: 1->all empty
+1796719824.611234 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719824.611314 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719824.612245 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719824.612270 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719824.612288 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719824.612310 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719825.624128 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: PingAck did not arrive in time.
+1796719825.624257 lima-nextgen-drbd-2 kernel: drbd rw: susp-io( no -> quorum )
+1796719825.624275 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connected -> NetworkFailure ) peer( Primary -> Unknown )
+1796719825.624286 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( UpToDate -> Consistent ) quorum( yes -> no )
+1796719825.624319 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( UpToDate -> DUnknown ) repl( Established -> Off )
+1796719825.624334 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Enabling local AL-updates
+1796719825.624375 lima-nextgen-drbd-2 kernel: drbd rw: Retrying cluster-wide state change after 98ms
+1796719825.633488 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Terminating sender thread
+1796719825.633599 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796719825.640173 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Connection closed
+1796719825.640308 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796719825.642239 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796719825.642290 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719825.642299 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Restarting receiver thread
+1796719825.642318 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Unconnected -> Connecting ) [connecting]
+1796719825.728370 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3506000752: 1->all empty
+1796719825.728474 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 3506000752 (0ms)
+1796719825.728494 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: disk( Consistent -> UpToDate ) [lost-peer]
+1796719830.905196 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 282852686: 1->all role( Primary )
+1796719830.905343 lima-nextgen-drbd-2 kernel: drbd rw: Committing cluster-wide state change 282852686 (0ms)
+1796719830.905386 lima-nextgen-drbd-2 kernel: drbd rw: role( Secondary -> Primary ) susp-io( quorum -> no ) [primary]
+1796719830.905395 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: quorum( no -> yes ) [primary]
+1796719830.905401 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: pdsk( DUnknown -> Outdated ) [primary]
+1796719830.905427 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: pdsk( DUnknown -> Outdated ) [primary]
+1796719830.905446 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: gen-obligation: NONE -> ARMED(peer-returned-diskless,promoted)
+1796719830.908291 lima-nextgen-drbd-2 kernel: drbd rw: Forced to consider peers as Outdated!
+1796719830.923215 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: gen-obligation: ARMED(peer-returned-diskless,promoted) -> MINTING(peer-returned-diskless,promoted)
+1796719830.924149 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: new current UUID: 758C4E120559B065 weak: FFFFFFFFFFFFFFFD
+1796719830.924228 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: gen-obligation: MINTING(peer-returned-diskless,promoted) -> DISCHARGED(peer-returned-diskless,promoted)
+1796719836.248229 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: md_sync_timer expired! Worker calls drbd_md_sync().
+1796719842.585232 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719842.585442 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719842.587314 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2551499781: 1->2 role( Primary ) conn( Connected )
+1796719842.598206 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719842.598330 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719842.598381 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719842.598423 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2551499781 (12ms) rv = -10
+1796719843.609256 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1394110097: 1->2 role( Primary ) conn( Connected )
+1796719843.613327 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719843.613384 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719843.617485 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719843.617666 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1394110097 (8ms) rv = -10
+1796719844.494227 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Handshake to peer 0 successful: Agreed network protocol version 125
+1796719844.494380 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719844.496215 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 342972055: 0->1 role( Primary ) conn( Connected )
+1796719844.496311 lima-nextgen-drbd-2 kernel: drbd rw: State change failed: Multiple primaries not allowed by config (-1)
+1796719844.501107 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: drbd_sync_handshake:
+1796719844.501176 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: self 758C4E120559B065:56E5E1BF405BCF02:52E505D4051440EC:608CBAD54B2CD35E bits:7456 flags:2120
+1796719844.501217 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: peer 60EE76635C4CC6F3:56E5E1BF405BCF02:3042F3FED08ED2C0:48CCD602E76FAEE6 bits:10515 flags:2120
+1796719844.501229 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: uuid_compare()=split-brain-auto-recover by rule=bitmap-both
+1796719844.501243 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm initial-split-brain
+1796719844.502825 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm initial-split-brain exit code 0
+1796719844.502889 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Split-Brain detected but unresolved, dropping connection!
+1796719844.503061 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm split-brain
+1796719844.503203 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: helper command: /sbin/drbdadm split-brain exit code 0
+1796719844.504367 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Aborting remote state change 342972055
+1796719844.505220 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Connecting -> Disconnecting ) [receive-disconnect]
+1796719844.505392 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Terminating sender thread
+1796719844.505411 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Starting sender thread (peer-node-id 0)
+1796719844.510187 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Connection closed
+1796719844.510268 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected
+1796719844.511244 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: helper command: /sbin/drbdadm disconnected exit code 0
+1796719844.511303 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: conn( Disconnecting -> StandAlone ) [disconnected]
+1796719844.511394 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Terminating receiver thread
+1796719844.633347 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3822516150: 1->2 role( Primary ) conn( Connected )
+1796719844.642155 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719844.642225 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719844.642236 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719844.642245 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3822516150 (10ms) rv = -10
+1796719845.656237 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3230588908: 1->2 role( Primary ) conn( Connected )
+1796719845.661381 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719845.661433 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719845.667875 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719845.667911 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3230588908 (7ms) rv = -10
+1796719846.680294 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2757601388: 1->2 role( Primary ) conn( Connected )
+1796719846.686268 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719846.686383 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719846.686403 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719846.686414 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2757601388 (7ms) rv = -10
+1796719847.722703 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 136761705: 1->2 role( Primary ) conn( Connected )
+1796719847.733277 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719847.733387 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719847.733416 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719847.733439 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 136761705 (28ms) rv = -10
+1796719848.797239 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 303874929: 1->2 role( Primary ) conn( Connected )
+1796719848.803290 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719848.803401 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719848.803423 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719848.803456 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 303874929 (7ms) rv = -10
+1796719849.818212 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3034824083: 1->2 role( Primary ) conn( Connected )
+1796719849.825189 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719849.825265 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719849.825301 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719849.825333 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3034824083 (7ms) rv = -10
+1796719850.841197 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3160892989: 1->2 role( Primary ) conn( Connected )
+1796719850.850707 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719850.850869 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719850.857003 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719850.857105 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3160892989 (15ms) rv = -10
+1796719851.869270 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 222339655: 1->2 role( Primary ) conn( Connected )
+1796719851.875198 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719851.875290 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719851.875382 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719851.875415 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 222339655 (6ms) rv = -10
+1796719852.889465 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2027382303: 1->2 role( Primary ) conn( Connected )
+1796719852.895174 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719852.895245 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719852.895266 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719852.895300 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2027382303 (6ms) rv = -10
+1796719852.895329 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719852.895353 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719852.895382 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719852.895401 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719852.903380 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719852.903731 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719852.903755 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719852.903767 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719852.903807 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719852.903824 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719853.980207 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719853.980460 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719853.980543 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2629851834: 1->2 role( Primary ) conn( Connected )
+1796719853.990235 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719853.990327 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719853.990397 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719853.990433 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2629851834 (9ms) rv = -10
+1796719855.007431 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1750878627: 1->2 role( Primary ) conn( Connected )
+1796719855.014472 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719855.014596 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719855.014616 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719855.014637 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1750878627 (7ms) rv = -10
+1796719856.025208 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 129882826: 1->2 role( Primary ) conn( Connected )
+1796719856.032349 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719856.032447 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719856.032472 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719856.032514 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 129882826 (7ms) rv = -10
+1796719857.051298 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3309065454: 1->2 role( Primary ) conn( Connected )
+1796719857.058352 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719857.058416 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719857.058430 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719857.058441 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3309065454 (7ms) rv = -10
+1796719858.073234 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2538627477: 1->2 role( Primary ) conn( Connected )
+1796719858.080356 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719858.080474 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719858.080531 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719858.080547 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2538627477 (7ms) rv = -10
+1796719859.098304 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2046964981: 1->2 role( Primary ) conn( Connected )
+1796719859.105360 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719859.105440 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719859.105480 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719859.105499 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2046964981 (7ms) rv = -10
+1796719860.124336 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2673432605: 1->2 role( Primary ) conn( Connected )
+1796719860.131353 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719860.131462 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719860.131495 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719860.131543 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2673432605 (7ms) rv = -10
+1796719861.145661 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3491216392: 1->2 role( Primary ) conn( Connected )
+1796719861.155499 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719861.155810 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719861.155843 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719861.155856 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3491216392 (10ms) rv = -10
+1796719862.169273 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3916019719: 1->2 role( Primary ) conn( Connected )
+1796719862.180228 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719862.180324 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719862.180387 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719862.180404 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3916019719 (11ms) rv = -10
+1796719863.196502 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1521936117: 1->2 role( Primary ) conn( Connected )
+1796719863.206678 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719863.206800 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719863.206822 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719863.206834 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1521936117 (10ms) rv = -10
+1796719864.217200 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 375284774: 1->2 role( Primary ) conn( Connected )
+1796719864.224187 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719864.224289 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719864.224317 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719864.224332 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 375284774 (7ms) rv = -10
+1796719864.224342 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719864.224390 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719864.224413 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719864.224438 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719864.233861 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719864.233911 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719864.234337 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719864.234415 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719864.234436 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719864.234517 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719865.304258 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719865.304375 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719865.307335 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2276332542: 1->2 role( Primary ) conn( Connected )
+1796719865.315245 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719865.315327 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719865.315406 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719865.315426 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2276332542 (8ms) rv = -10
+1796719866.328221 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4035002991: 1->2 role( Primary ) conn( Connected )
+1796719866.334213 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719866.334291 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719866.334341 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719866.334370 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4035002991 (6ms) rv = -10
+1796719867.356232 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 541465322: 1->2 role( Primary ) conn( Connected )
+1796719867.364351 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719867.364440 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719867.364454 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719867.364497 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 541465322 (8ms) rv = -10
+1796719868.381283 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2664842309: 1->2 role( Primary ) conn( Connected )
+1796719868.387204 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719868.387321 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719868.387340 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719868.387370 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2664842309 (6ms) rv = -10
+1796719869.400202 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4110215521: 1->2 role( Primary ) conn( Connected )
+1796719869.406288 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719869.406360 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719869.406375 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719869.406386 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4110215521 (6ms) rv = -10
+1796719870.424280 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 923967622: 1->2 role( Primary ) conn( Connected )
+1796719870.432297 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719870.432426 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719870.432458 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719870.432502 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 923967622 (8ms) rv = -10
+1796719871.452326 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3546483563: 1->2 role( Primary ) conn( Connected )
+1796719871.459244 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719871.459339 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719871.459357 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719871.459368 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3546483563 (7ms) rv = -10
+1796719872.476385 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1837770274: 1->2 role( Primary ) conn( Connected )
+1796719872.483460 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719872.483518 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719872.483526 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719872.483565 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1837770274 (7ms) rv = -10
+1796719873.501379 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1739270487: 1->2 role( Primary ) conn( Connected )
+1796719873.509331 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719873.509456 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719873.509505 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719873.509520 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1739270487 (8ms) rv = -10
+1796719874.523238 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 854992806: 1->2 role( Primary ) conn( Connected )
+1796719874.531353 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719874.531465 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719874.531490 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719874.531516 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 854992806 (8ms) rv = -10
+1796719875.546223 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3267825895: 1->2 role( Primary ) conn( Connected )
+1796719875.553319 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719875.553426 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719875.553447 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719875.553461 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3267825895 (7ms) rv = -10
+1796719875.553475 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719875.553503 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719875.553526 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719875.553545 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719875.562367 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719875.562694 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719875.562716 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719875.562730 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719875.562746 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719875.562760 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719876.633396 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719876.633517 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719876.633541 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 860739049: 1->2 role( Primary ) conn( Connected )
+1796719876.643309 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719876.643419 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719876.643439 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719876.643453 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 860739049 (9ms) rv = -10
+1796719877.661230 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1844781715: 1->2 role( Primary ) conn( Connected )
+1796719877.667246 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719877.667383 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719877.667444 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719877.667481 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1844781715 (6ms) rv = -10
+1796719878.680322 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4038460341: 1->2 role( Primary ) conn( Connected )
+1796719878.684191 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719878.687290 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719878.687328 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719878.687352 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4038460341 (6ms) rv = -10
+1796719879.704369 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3015604137: 1->2 role( Primary ) conn( Connected )
+1796719879.711375 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719879.711458 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719879.711476 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719879.711490 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3015604137 (7ms) rv = -10
+1796719880.728267 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1797835180: 1->2 role( Primary ) conn( Connected )
+1796719880.739743 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719880.739797 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719880.744480 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719880.744513 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1797835180 (13ms) rv = -10
+1796719881.757240 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2493660070: 1->2 role( Primary ) conn( Connected )
+1796719881.764373 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719881.764508 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719881.764524 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719881.764586 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2493660070 (7ms) rv = -10
+1796719882.776518 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3949643632: 1->2 role( Primary ) conn( Connected )
+1796719882.786040 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719882.786165 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719882.788155 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719882.788215 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3949643632 (11ms) rv = -10
+1796719883.801220 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 497511890: 1->2 role( Primary ) conn( Connected )
+1796719883.808210 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719883.808307 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719883.808330 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719883.808352 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 497511890 (7ms) rv = -10
+1796719884.824164 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4137925669: 1->2 role( Primary ) conn( Connected )
+1796719884.837154 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719884.837238 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719884.837253 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719884.837267 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4137925669 (11ms) rv = -10
+1796719885.850455 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 677224292: 1->2 role( Primary ) conn( Connected )
+1796719885.859251 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719885.859323 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719885.859357 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719885.859372 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 677224292 (9ms) rv = -10
+1796719886.874416 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3414543917: 1->2 role( Primary ) conn( Connected )
+1796719886.885217 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719886.885265 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719886.887281 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719886.887342 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3414543917 (13ms) rv = -10
+1796719886.887378 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719886.887393 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719886.887403 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719886.887444 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719886.896188 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719886.896281 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719886.896311 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719886.896329 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719886.896367 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719886.896393 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719887.961248 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719887.961341 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719887.961416 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2059259870: 1->2 role( Primary ) conn( Connected )
+1796719887.971305 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719887.971429 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719887.971460 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719887.971478 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2059259870 (9ms) rv = -10
+1796719888.984363 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2711514328: 1->2 role( Primary ) conn( Connected )
+1796719888.991292 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719888.991390 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719888.991406 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719888.991432 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2711514328 (7ms) rv = -10
+1796719890.013401 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4147178242: 1->2 role( Primary ) conn( Connected )
+1796719890.025306 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719890.025423 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719890.025445 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719890.025503 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4147178242 (12ms) rv = -10
+1796719891.032256 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3399852841: 1->2 role( Primary ) conn( Connected )
+1796719891.038185 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719891.038306 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719891.038355 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719891.038372 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3399852841 (6ms) rv = -10
+1796719892.056237 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 442826733: 1->2 role( Primary ) conn( Connected )
+1796719892.063211 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719892.063352 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719892.063378 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719892.063404 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 442826733 (7ms) rv = -10
+1796719893.081976 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2950989552: 1->2 role( Primary ) conn( Connected )
+1796719893.103269 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719893.103377 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719893.103397 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719893.103408 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2950989552 (22ms) rv = -10
+1796719894.107227 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1317486645: 1->2 role( Primary ) conn( Connected )
+1796719894.114348 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719894.114426 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719894.114445 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719894.114488 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1317486645 (7ms) rv = -10
+1796719895.135669 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1586509947: 1->2 role( Primary ) conn( Connected )
+1796719895.145330 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719895.145423 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719895.145441 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719895.145455 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1586509947 (11ms) rv = -10
+1796719896.156929 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2957830265: 1->2 role( Primary ) conn( Connected )
+1796719896.164300 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719896.164403 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719896.164424 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719896.164475 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2957830265 (8ms) rv = -10
+1796719897.176828 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1752862083: 1->2 role( Primary ) conn( Connected )
+1796719897.189324 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719897.189375 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719897.189386 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719897.189392 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1752862083 (13ms) rv = -10
+1796719898.201203 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1861249091: 1->2 role( Primary ) conn( Connected )
+1796719898.208235 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719898.208342 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719898.208387 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719898.208405 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1861249091 (7ms) rv = -10
+1796719898.208418 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719898.208432 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719898.209292 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719898.209335 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719898.219155 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719898.219209 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719898.220336 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719898.220532 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719898.220561 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719898.220575 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719899.291305 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719899.291423 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719899.291447 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2909763843: 1->2 role( Primary ) conn( Connected )
+1796719899.300231 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719899.300371 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719899.300398 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719899.300415 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2909763843 (8ms) rv = -10
+1796719900.315214 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 945950525: 1->2 role( Primary ) conn( Connected )
+1796719900.322241 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719900.322325 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719900.322364 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719900.322418 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 945950525 (7ms) rv = -10
+1796719901.340482 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1956586425: 1->2 role( Primary ) conn( Connected )
+1796719901.347238 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719901.347450 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719901.347574 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719901.347592 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1956586425 (7ms) rv = -10
+1796719902.365248 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3359379100: 1->2 role( Primary ) conn( Connected )
+1796719902.378198 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719902.378296 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719902.378309 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719902.378316 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3359379100 (13ms) rv = -10
+1796719903.386232 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 590309461: 1->2 role( Primary ) conn( Connected )
+1796719903.392214 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719903.392340 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719903.392386 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719903.392426 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 590309461 (6ms) rv = -10
+1796719904.410312 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 497855140: 1->2 role( Primary ) conn( Connected )
+1796719904.418929 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719904.419060 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719904.419164 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719904.419196 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 497855140 (9ms) rv = -10
+1796719905.435205 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3245668955: 1->2 role( Primary ) conn( Connected )
+1796719905.442352 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719905.442435 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719905.442451 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719905.442483 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3245668955 (7ms) rv = -10
+1796719906.458384 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1063272283: 1->2 role( Primary ) conn( Connected )
+1796719906.465309 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719906.465435 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719906.465453 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719906.465465 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1063272283 (7ms) rv = -10
+1796719907.480264 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3035094487: 1->2 role( Primary ) conn( Connected )
+1796719907.487369 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719907.487484 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719907.487503 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719907.487554 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3035094487 (7ms) rv = -10
+1796719908.508241 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3269970755: 1->2 role( Primary ) conn( Connected )
+1796719908.515290 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719908.515363 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719908.515421 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719908.515439 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3269970755 (7ms) rv = -10
+1796719909.533304 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3914286668: 1->2 role( Primary ) conn( Connected )
+1796719909.539239 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719909.539373 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719909.539392 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719909.539443 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3914286668 (6ms) rv = -10
+1796719909.539596 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719909.539653 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719909.540184 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719909.540221 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719909.548697 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719909.548764 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719909.549321 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719909.549394 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719909.549409 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719909.549424 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719910.620185 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719910.620293 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719910.622291 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 293703613: 1->2 role( Primary ) conn( Connected )
+1796719910.630303 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719910.630433 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719910.630454 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719910.630490 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 293703613 (8ms) rv = -10
+1796719911.641272 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4065079821: 1->2 role( Primary ) conn( Connected )
+1796719911.648360 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719911.648474 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719911.648493 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719911.648505 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4065079821 (7ms) rv = -10
+1796719912.665261 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4043784051: 1->2 role( Primary ) conn( Connected )
+1796719912.671204 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719912.671295 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719912.671304 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719912.671313 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4043784051 (6ms) rv = -10
+1796719913.693280 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3899415953: 1->2 role( Primary ) conn( Connected )
+1796719913.699210 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719913.699275 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719913.699291 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719913.699371 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3899415953 (6ms) rv = -10
+1796719914.715216 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1648957644: 1->2 role( Primary ) conn( Connected )
+1796719914.722358 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719914.722438 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719914.722473 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719914.722487 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1648957644 (7ms) rv = -10
+1796719915.741200 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1436313167: 1->2 role( Primary ) conn( Connected )
+1796719915.747233 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719915.747307 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719915.747365 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719915.747381 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1436313167 (6ms) rv = -10
+1796719916.761197 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2642800445: 1->2 role( Primary ) conn( Connected )
+1796719916.769185 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719916.769245 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719916.769253 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719916.769283 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2642800445 (8ms) rv = -10
+1796719917.787289 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1503664859: 1->2 role( Primary ) conn( Connected )
+1796719917.794357 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719917.794416 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719917.794446 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719917.794475 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1503664859 (7ms) rv = -10
+1796719918.808375 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 59576776: 1->2 role( Primary ) conn( Connected )
+1796719918.815225 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719918.815339 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719918.815358 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719918.815369 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 59576776 (7ms) rv = -10
+1796719919.837265 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3529619335: 1->2 role( Primary ) conn( Connected )
+1796719919.843225 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719919.843282 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719919.843296 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719919.843309 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3529619335 (6ms) rv = -10
+1796719920.857234 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1768905406: 1->2 role( Primary ) conn( Connected )
+1796719920.868161 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719920.868363 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719920.868376 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719920.868387 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1768905406 (11ms) rv = -10
+1796719920.868395 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719920.868405 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719920.868412 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719920.868420 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719920.877244 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719920.877310 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719920.879272 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719920.879324 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719920.879342 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719920.879385 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719921.947242 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719921.947356 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719921.948272 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 398567861: 1->2 role( Primary ) conn( Connected )
+1796719921.957308 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719921.957417 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719921.957437 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719921.957453 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 398567861 (9ms) rv = -10
+1796719922.973290 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 4062181329: 1->2 role( Primary ) conn( Connected )
+1796719922.980349 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719922.980445 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719922.980466 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719922.980480 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 4062181329 (7ms) rv = -10
+1796719923.994251 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1755545981: 1->2 role( Primary ) conn( Connected )
+1796719924.000218 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719924.000314 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719924.000336 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719924.000351 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1755545981 (6ms) rv = -10
+1796719925.016181 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1503313864: 1->2 role( Primary ) conn( Connected )
+1796719925.023307 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719925.023417 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719925.023463 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719925.023510 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1503313864 (7ms) rv = -10
+1796719926.042223 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 468156352: 1->2 role( Primary ) conn( Connected )
+1796719926.048225 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719926.048308 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719926.048327 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719926.048342 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 468156352 (6ms) rv = -10
+1796719927.067204 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1121510716: 1->2 role( Primary ) conn( Connected )
+1796719927.074197 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719927.074315 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719927.074373 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719927.074391 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1121510716 (7ms) rv = -10
+1796719928.089306 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2783304562: 1->2 role( Primary ) conn( Connected )
+1796719928.095207 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719928.095272 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719928.095286 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719928.095319 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2783304562 (6ms) rv = -10
+1796719929.120881 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 209315735: 1->2 role( Primary ) conn( Connected )
+1796719929.131349 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719929.131467 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719929.131492 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719929.131506 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 209315735 (11ms) rv = -10
+1796719930.138207 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 1298886293: 1->2 role( Primary ) conn( Connected )
+1796719930.144197 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719930.144281 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719930.144321 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719930.144337 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 1298886293 (6ms) rv = -10
+1796719931.164297 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3559949024: 1->2 role( Primary ) conn( Connected )
+1796719931.171363 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719931.171480 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719931.171503 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719931.171517 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3559949024 (7ms) rv = -10
+1796719932.189221 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3221065717: 1->2 role( Primary ) conn( Connected )
+1796719932.195196 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719932.195281 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719932.195303 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719932.195370 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3221065717 (6ms) rv = -10
+1796719932.195390 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connect keeps failing (State change was refused by peer node); retrying after connect-int
+1796719932.195401 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Connecting -> NetworkFailure )
+1796719932.195414 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Terminating sender thread
+1796719932.195427 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Starting sender thread (peer-node-id 2)
+1796719932.203840 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Connection closed
+1796719932.203916 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected
+1796719932.204178 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: helper command: /sbin/drbdadm disconnected exit code 0
+1796719932.204246 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( NetworkFailure -> Unconnected ) [disconnected]
+1796719932.204267 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Restarting receiver thread
+1796719932.204283 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: conn( Unconnected -> Connecting ) [connecting]
+1796719933.273787 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Handshake to peer 2 successful: Agreed network protocol version 125
+1796719933.273916 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-3: Feature flags enabled on protocol level: 0x7ff TRIM THIN_RESYNC WRITE_SAME WRITE_ZEROES RESYNC_DAGTAG WRITE_POSTPONE
+1796719933.274356 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 2466659909: 1->2 role( Primary ) conn( Connected )
+1796719933.283269 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719933.283352 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719933.283368 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719933.283380 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 2466659909 (9ms) rv = -10
+1796719934.297221 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 397080076: 1->2 role( Primary ) conn( Connected )
+1796719934.304339 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719934.304457 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719934.304481 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719934.304493 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 397080076 (7ms) rv = -10
+1796719935.325213 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 804006387: 1->2 role( Primary ) conn( Connected )
+1796719935.331231 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719935.331297 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719935.331313 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719935.331325 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 804006387 (6ms) rv = -10
+1796719936.346380 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 147869896: 1->2 role( Primary ) conn( Connected )
+1796719936.353360 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719936.353451 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719936.353469 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719936.353525 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 147869896 (7ms) rv = -10
+1796719937.373293 lima-nextgen-drbd-2 kernel: drbd rw: Preparing cluster-wide state change 3748630843: 1->2 role( Primary ) conn( Connected )
+1796719937.380213 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: self 758C4E120559B065:D858F362C79B534A:52E505D4051440EC:608CBAD54B2CD35E bits:0 flags:0
+1796719937.380301 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-3: peer's exposed UUID: 60EE76635C4CC6F2
+1796719937.380322 lima-nextgen-drbd-2 kernel: drbd rw: Declined by peer lima-nextgen-drbd-3 (id: 2), see the kernel log there
+1796719937.380354 lima-nextgen-drbd-2 kernel: drbd rw: Aborting cluster-wide state change 3748630843 (7ms) rv = -10
+---net
+1796719822.878177 1796719822.888308 iptables -A SPIKE -s IP1 -j DROP; iptables -A SPIKE -d IP1 -j DROP; iptables -A SPIKE -s IP3 -j DROP; iptables -A SPIKE -d IP3 -j DROP
+1796719840.378123 1796719840.409105 (echo == $(hostname) $(date +%s.%N); timeout 5 drbdadm status rw 2>&1; echo gi: $(timeout 5 drbdadm get-gi rw 2>&1)) > /var/tmp/vsnap-before-heal.txt 2>&1
+1796719840.878174 1796719840.885960 iptables -F SPIKE
+---handler

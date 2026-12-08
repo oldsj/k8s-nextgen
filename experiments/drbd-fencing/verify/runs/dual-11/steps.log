@@ -1,0 +1,6 @@
+1796721343.334 BEGIN dual-11-041543
+1796721343.438 PROMOTE-LOOP 2 1796721349.335-1796721350.335
+1796721343.445 WRITER 1 0
+1796721378.921 WRITERS STOPPED [0, 255]
+1796721380.978 SYNCED
+1796721382.720 VERIFY {"run": "dual-11-041543", "acks": {"1": 7453, "2": 23730}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 20429}, "last_ack_after_cut_s": {"1": 0.0, "2": 25.11}, "promoted_at": 1796721349.4611938, "p_acks_after_promotion": 2435, "sha": {"1": "9a8996cabbc60241", "2": "9a8996cabbc60241"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

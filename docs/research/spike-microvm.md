@@ -54,7 +54,7 @@ CH launched with `--cpus boot=2,max=4 --memory size=1G,hotplug_method=virtio-mem
 
 | Hypervisor | CPU add (2 to 4) | CPU remove (4 to 2) | Memory add (+2 GiB) | Memory remove (-2 GiB) | Postgres and the client |
 |---|---|---|---|---|---|
-| CH v55 | `ch-remote resize --cpus 4`: CPUs 2 and 3 present in the guest within 0.09 s but **stay offline**; online by hand (`echo 1 > .../cpuN/online`) took 0.08 s. Then `nproc` = 4 | `resize --cpus 2`: guest offlines them by itself, 0.08 s | `resize --memory 3G` (virtio-mem): MemTotal 984 to 3,032 MiB in 0.08 s, usable at once (a 2.2 GiB `memload` fill fit) | `resize --memory 1G`: MemTotal back to 1,040 MiB in 1.15 s (56 MiB above the boot size) | No client errors. `shared_buffers` stays 512 MB (needs a restart); the page cache and new backends use the added memory |
+| CH v55 | `ch-remote resize --cpus 4`: CPUs 2 and 3 present in the guest within 0.09 s but **stay offline**; online by hand (`echo 1 > .../cpuN/online`) took 0.08 s. Then `nproc` = 4 | `resize --cpus 2`: guest offlines them by itself, 0.08 s | `resize --memory 3G` (virtio-mem): MemTotal 984 to 3,032 MiB in 0.08 s, usable at once | `resize --memory 1G`: MemTotal back to 1,040 MiB in 1.15 s (56 MiB above the boot size) | No client errors. `shared_buffers` stays 512 MB (needs a restart); the page cache and new backends use the added memory |
 | FC v1.18 | Not possible: `PUT` and `PATCH /machine-config` after boot return "The requested operation is not supported after starting the microVM." | Not possible | `PATCH /hotplug/memory {"requested_size_mib":2048}`: plugged 2,048 MiB in 0.47 s; MemTotal 3,032 MiB | `requested_size_mib: 0`: after 51 s still 8 MiB plugged (MemTotal 992 MiB); unplug is cooperative and the guest could not free the last blocks | No client errors |
 
 So both can add memory to a running Postgres in well under a second; only CH can change vCPUs, and its added vCPUs need onlining inside the guest (a udev rule or the guest agent would do it). Removing memory is best-effort in both and slow in FC. None of this grows `shared_buffers`, which only a restart changes: a vertical resize of a database is "more page cache and more CPUs now, bigger `shared_buffers` at the next restart".
@@ -63,7 +63,7 @@ An incidental observation, not a measurement (no lock): during the add step the 
 
 ### Q2 lead: when the migration destination opens the disk (observed, one run)
 
-The evidence audit said the destination opens the disk while the source still holds it, so a replicated volume would need both sides writable for a moment. Script `q2disk.sh` settles it by observation: one CH migration of a 2 GiB guest (1.4 GiB filled) with pgbench read-write running, both VMMs under `strace -f -tt` (`open` was not in the traced set, so opens come from a 5 ms poll of `/proc/<pid>/fd`; locks, closes, event-monitor writes and `io_uring_enter` were traced). CH v55 has no switch to turn io_uring off, so disk I/O shows as `io_uring_enter` on each disk's ring. strace slowed both VMMs (the migration took 0.9 s with 244 ms downtime here, more than without strace). All times are one wall clock, one host.
+The evidence audit said the destination opens the disk while the source still holds it, so a replicated volume would need both sides writable for a moment. Script `q2disk.sh` settles it by observation: one CH migration of a 2 GiB guest with pgbench read-write running, both VMMs under `strace -f -tt` (`open` was not in the traced set, so opens come from a 5 ms poll of `/proc/<pid>/fd`; locks, closes, event-monitor writes and `io_uring_enter` were traced). CH v55 has no switch to turn io_uring off, so disk I/O shows as `io_uring_enter` on each disk's ring. strace slowed both VMMs (the migration took 0.9 s with 244 ms downtime here, more than without strace). All times are one wall clock, one host.
 
 | Time (s) | Side | What happened |
 |---|---|---|
@@ -163,6 +163,8 @@ The pod was evicted twice. The first time, at about 05:44 UTC (00:41 US Eastern)
 
 The second eviction, at about 06:11 UTC (01:08 US Eastern), was the same cause in a different place: `q1snap.sh` deleted CH snapshots after use but kept FC's, and three 2 GiB FC snapshots with their disk copies passed the limit. It killed the timed batch during "FC 2 GiB warm", whose runs 2 and 3 were lost (run 1 had already been read out); all other Q1(a) and Q1(b) rows had been read out before. The benchmark lock, held by this track since 06:00:57 UTC, was released at 06:12:27 UTC once the eviction was noticed. The scripts now delete every snapshot as soon as its numbers are recorded, and `batch.sh` and `q1snap.sh` check `du` of `/work` before each step and stop at 6 GiB. After the second rebuild, `losetup -a` in the new pod listed only the node's own `loop0` to `loop7` (Talos squashfs images): nothing from this track's block-device test is attached.
 
+Two later holds were wasted by script bugs, both fixed and the runs requeued. Hold q3a (03:44 US Eastern, 10 s): the runc Postgres for the Q3 baseline never started, because its log was redirected, as the `postgres` user, into a root-owned directory; every pgbench run then reported 0 TPS. No baseline came from it. And the `memload` fill and dirty load never ran in the guest (see the Q2 correction).
+
 ### FC drive cache mode: the default ignores guest flushes (observed)
 
 The evidence audit read in FC's docs that the default `cache_type: Unsafe` "does not advertise `VIRTIO_BLK_F_FLUSH`. Guest flushes are ignored", while `Writeback` turns each guest flush into an `fsync` on the backing file. Observed with FC v1.18 and a Postgres guest: 200 single-row commits (`psql -c insert`, each its own transaction with `fsync=on`), with `strace -c -e fsync,fdatasync` on the FC process.
@@ -189,20 +191,29 @@ The first runs after a boot are slow in three of four configurations, **CH with 
 
 ### Q2. CH live migration, timed (under the lock, hold h1b, 02:33 to 02:38 US Eastern)
 
-Script `q2mig.sh`: CH guest in `hA`, filled with `memload` (or dirtying at a set rate), pgbench read-write `-c 4 -j 2` from the pod plus a 10 ms `select 1` probe, `send-migration` to a CH in `hB` with `downtime_ms=300`, unshaped virtual link. Client gap = longest gap between answered probes. Checks after: no pgbench errors, invariant holds, `pg_amcheck` clean, in every run.
+**Correction, found at 04:00 US Eastern: in the runs below, `memload` never started in the guest.** The guest agent's shell has no `/usr/local/bin` in its `PATH`, so `nohup memload ...` failed and nothing was filled or dirtied (the guest's `free -m` after the 2 GiB runs showed about 180 MiB used). The same applies to the Q2 disk-handover run, the 3 GiB fit test and the Q4 fill check, whose fill claims have been removed. The runs are kept as what they are: **near-idle guests with Postgres and pgbench read-write running**. CH sends every guest page in the first pass whether touched or not (total = guest RAM in every run), so total time and bytes do not depend on the fill, but the dirty-rate rows did not dirty anything. The scripts now call `/usr/local/bin/memload` (checked: a 1.4 GiB fill shows 1,657 MiB used; a 1,024 MiB/s dirty runs at 12% CPU), and the fill and dirty runs are being repeated under the lock; see "Q2, repeated with real fill and dirtying" below.
 
-| Run | Guest / filled | Dirty MiB/s | Total, s | Client gap, ms | CH downtime, ms | Left at cutover (curr) | Link bw, MiB/s | pgbench TPS (lowest 1 s) |
+Script `q2mig.sh`: CH guest in `hA`, meant to be filled with `memload` (or dirtying at a set rate; see the correction), pgbench read-write `-c 4 -j 2` from the pod plus a 10 ms `select 1` probe, `send-migration` to a CH in `hB` with `downtime_ms=300`, unshaped virtual link. Client gap = longest gap between answered probes. Checks after: no pgbench errors, invariant holds, `pg_amcheck` clean, in every run.
+
+| Run | Guest / fill asked (not applied) | Dirty MiB/s asked (not applied) | Total, s | Client gap, ms | CH downtime, ms | Left at cutover (curr) | Link bw, MiB/s | pgbench TPS (lowest 1 s) |
 |---|---|---|---|---|---|---|---|---|
 | i1g | 1 GiB / 0.7 | 0 | 0.42 | 20 | 16 | 12 MiB | 2,395 | 512 (305) |
 | i2g-1 | 2 GiB / 1.4 | 0 | 0.72 | 21 | 17 | 14 MiB | 2,533 | 249 (205) |
 | i3g | 3 GiB / 2.1 | 0 | 1.06 | 24 | 21 | 16 MiB | 2,610 | 249 (164) |
 | ii64 | 2 GiB / 0 | 64 | 0.73 | 17 | 17 | 18 MiB | 2,633 | 251 (207) |
 
-Every run converged after one full pass plus one small pass (CH's log: `iter=2`). Total time grows with guest size at about 2.5 to 2.6 GiB/s on this link; the downtime stays at 16 to 21 ms whatever the size. The further runs (dirty 256 and 1,024 MiB/s, a 1 Gbit/s-shaped link, 2 GiB repeats 2 to 5) were queued for later lock windows when this report was written; see the hand-back.
+| ii256 | 2 GiB / 0 | 256 | 0.83 | 21 | 17 | 18 MiB | 2,561 | 494 (219) |
+| ii1024 | 2 GiB / 0 | 1,024 | 0.78 | 34 | 33 | 18 MiB | 2,267 | 517 (366) |
+| iii0 (link shaped to 1 Gbit/s) | 2 GiB / 1.4 | 0 | 20.99 | 154 | 153 | 17 MiB | 116 | 508 (436) |
+| i2g-2 to i2g-5 | 2 GiB / 1.4 | 0 | 0.85, 0.79, 0.77, 0.75 | 28, 19, 22, 19 | 26, 17, 21, 16 | 16 to 18 MiB | 2,030 to 2,809 | 515 to 519 |
+
+Runs ii256 to i2g-5 were hold h2, 03:30 to 03:38 US Eastern. **2 GiB near-idle guest, 5 runs: total 0.77 s median (0.72 to 0.85), client-seen gap 21 ms (19 to 28), CH-reported downtime 17 ms (16 to 26).**
+
+Every unshaped run converged after one full pass plus one small pass (CH's log: `iter=2`). Total time grows with guest size at about 2.5 GiB/s on this link; the downtime stays at 16 to 34 ms whatever the size. About 18 MiB was dirtied by Postgres and the kernel during the first pass and went in the final pass. On the 1 Gbit/s-shaped link (116 MiB/s achieved) the same 2 GiB guest took 21 s and four passes, and the downtime rose to 153 ms. All 11 runs: zero pgbench errors, invariant holds, `pg_amcheck` clean.
 
 ### A 3 GiB migration fits in the pod (untimed)
 
-The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB CH guest with 2.1 GiB filled, pgbench read-write running, migrated from `hA` to `hB` (`q2mig.sh fit3g`). It completed in 2.5 s with 24 ms CH-reported downtime and a 27 ms client-seen gap; no errors, invariant holds, `pg_amcheck` clean. The pod's memory peaked at 4.2 GiB (the destination's pages are populated only as they arrive) with no OOM event. So 3 GiB is in range for the timed matrix; a 5 GiB guest would need the pod's limit raised.
+The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB CH guest (the fill did not apply; see the Q2 correction), pgbench read-write running, migrated from `hA` to `hB` (`q2mig.sh fit3g`). It completed in 2.5 s with 24 ms CH-reported downtime and a 27 ms client-seen gap; no errors, invariant holds, `pg_amcheck` clean. The pod's memory peaked at 4.2 GiB with no OOM event; with a real 2.1 GiB fill the source holds about 2 GiB more of touched memory, which the filled 3 GiB run in hold q2a tests; a 5 GiB guest would need the pod's limit raised.
 
 ## Stand-ins, and which way each one bends the numbers
 
@@ -211,6 +222,18 @@ The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB 
 - **Nested virtualization on AMD** (KVM inside a Hyper-V guest). Pessimistic for everything that exits to the hypervisor (virtio-blk and virtio-net I/O, timers, interrupts, page faults on lazy restore), which is exactly what a cloud VM node gives, so it is representative of "MicroVM on cloud VMs" and pessimistic for bare metal. Intel nested virtualization or another outer hypervisor may differ.
 - **Snapshot images and disks were in the host's page cache** (just written, on local NVMe). Optimistic for restore: a restore from cold storage or across the network reads the full RAM-sized image first (FC `File` and CH `ondemand` fault it in as touched, so their first answer stays fast but the warm-up after is slower).
 - **Small guests** (1 to 3 GiB) because of the pod's 7 GiB. Larger guests appear only in the computed table, labelled as computed.
+
+## What could not be verified
+
+- **Bare metal, Intel, or another outer hypervisor.** Every number is KVM nested inside Hyper-V on one AMD host.
+- **A real network between two hosts**, and so a real migration bandwidth: the link was a bridge inside one pod; larger guests and real links appear only in the computed table.
+- **A replicated volume under a live move**: no DRBD, dm-thin or epoch step was in the path. The disk-handover timeline shows where the step fits, not what it costs or whether DRBD's auto-promote accepts the 93 ms overlap.
+- **Guests larger than 3 GiB**: the pod's memory limit holds two copies of the guest during a migration.
+- **FC live migration**: Firecracker has none, so Q2 is CH only.
+- **Durability against a host crash with FC's default cache mode**: shown by syscall count (0 `fsync`), not by losing power.
+- **Restores from a cold image** (from disk not in page cache, or from another node): every restore read a just-written image.
+- **Removing memory reliably**: FC never finished an unplug; CH's left 56 MiB.
+- **Guest kernel variants**: one FC CI kernel for both hypervisors; CH's own recommended kernel config was not tried.
 
 ## What this means for the ADRs (from the results so far)
 

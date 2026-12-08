@@ -1,0 +1,11 @@
+1796720348.314 BEGIN Bw-flip-rP-1-035908
+1796720348.341 SNAP before
+1796720348.343 PROMOTE-LOOP 2 1796720358.341-1796720358.841
+1796720348.460 SCHEDULED 23 jobs; T0 1796720352.341, cut 1796720352.341, heal 1796720387.341
+1796720348.465 WRITER 1 0
+1796720389.342 HEALED (scheduled)
+1796720394.370 SNAP heal-5s
+1796720394.505 WRITERS STOPPED [0, 255]
+1796720396.556 SYNCED
+1796720396.579 SNAP after
+1796720397.742 VERIFY {"run": "Bw-flip-rP-1-035908", "acks": {"1": 2300, "2": 23434}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 23434}, "last_ack_after_cut_s": {"1": 0.0, "2": 42.036}, "promoted_at": 1796720358.3678823, "p_acks_after_promotion": 0, "sha": {"1": "bad951531326b885", "2": "bad951531326b885"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

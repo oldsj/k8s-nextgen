@@ -1,0 +1,6 @@
+1796721041.444 BEGIN dual-3-041041
+1796721041.520 PROMOTE-LOOP 2 1796721047.444-1796721048.444
+1796721041.522 WRITER 1 0
+1796721074.949 WRITERS STOPPED [0, 255]
+1796721077.013 SYNCED
+1796721079.078 VERIFY {"run": "dual-3-041041", "acks": {"1": 7718, "2": 23889}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 21727}, "last_ack_after_cut_s": {"1": 0.0, "2": 25.044}, "promoted_at": 1796721047.4788675, "p_acks_after_promotion": 2055, "sha": {"1": "1bd726f1b390d1bb", "2": "1bd726f1b390d1bb"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

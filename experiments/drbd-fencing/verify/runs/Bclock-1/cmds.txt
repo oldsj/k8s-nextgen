@@ -1,0 +1,20 @@
+== node 1
+-- /var/tmp/vcmd-0.txt
+date: the argument ‘hour’ lacks a leading '+';
+when using an option to specify date(s), any non-option
+argument must be a format string beginning with '+'
+Try 'date --help' for more information.
+
+== node 2
+-- /var/tmp/vcmd-2.txt
+date: the argument ‘hour’ lacks a leading '+';
+when using an option to specify date(s), any non-option
+argument must be a format string beginning with '+'
+Try 'date --help' for more information.
+
+== node 3
+-- /var/tmp/vcmd-4.txt
+date: the argument ‘min’ lacks a leading '+';
+when using an option to specify date(s), any non-option
+argument must be a format string beginning with '+'
+Try 'date --help' for more information.

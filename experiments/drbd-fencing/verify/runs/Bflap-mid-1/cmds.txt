@@ -1,0 +1,16 @@
+== node 1
+-- /var/tmp/vcmd-0.txt
+slow rc=0
+
+== node 2
+-- /var/tmp/vcmd-1.txt
+slow rc=0
+-- /var/tmp/vcmd-3.txt
+rw role:Secondary
+  disk:Inconsistent open:no
+  lima-nextgen-drbd-1 role:Primary
+    replication:SyncTarget peer-disk:UpToDate done:4.61
+  lima-nextgen-drbd-3 connection:Connecting
+
+
+== node 3

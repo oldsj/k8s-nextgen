@@ -1,0 +1,6 @@
+1796721118.391 BEGIN dual-5-041158
+1796721118.458 PROMOTE-LOOP 2 1796721124.391-1796721125.391
+1796721118.469 WRITER 1 0
+1796721152.768 WRITERS STOPPED [0, 255]
+1796721154.840 SYNCED
+1796721156.190 VERIFY {"run": "dual-5-041158", "acks": {"1": 8450, "2": 25696}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 0, "2": 22455}, "last_ack_after_cut_s": {"1": 0.0, "2": 25.06}, "promoted_at": 1796721124.4248872, "p_acks_after_promotion": 3314, "sha": {"1": "1f84eb2e89c40e58", "2": "1f84eb2e89c40e58"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": true}

@@ -1,0 +1,34 @@
+{
+ "run": "Bw-flip-1-035818",
+ "acks": {
+  "1": 2393,
+  "2": 23222
+ },
+ "errs": {
+  "1": 4,
+  "2": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 0,
+  "2": 23222
+ },
+ "last_ack_after_cut_s": {
+  "1": 0.0,
+  "2": 41.04
+ },
+ "promoted_at": 1796720308.919952,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "bd8279577ae54507",
+  "2": "bd8279577ae54507"
+ },
+ "identical": true,
+ "split_brain_lines": 16,
+ "synced": true,
+ "unsafe": true
+}

@@ -1,0 +1,17 @@
+== lima-nextgen-drbd-1 1796719766.961666641
+rn role:Primary suspended:fencing
+  disk:UpToDate open:yes blocked:upper
+  lima-nextgen-drbd-2 connection:Connecting
+
+gi: FFD6290E7C2AEEA2:0000000000000000:B0DD44861A57498C:2C77F31EFD450D0A:1:1:1:1:0:0:0:0:0:1:0:1:0:0
+
+== lima-nextgen-drbd-2 1796719766.974027376
+rn role:Secondary
+  disk:UpToDate open:no
+  lima-nextgen-drbd-1 connection:Connecting
+
+gi: FFD6290E7C2AEEA2:0000000000000000:B0DD44861A57498C:2C77F31EFD450D0A:1:1:0:0:0:0:0:0:0:1:0:1:0:0
+
+== lima-nextgen-drbd-3 1796719766.958990198
+'rn' not defined in your config (for this host).
+gi: 'rn' not defined in your config (for this host).

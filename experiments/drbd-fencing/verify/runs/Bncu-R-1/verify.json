@@ -1,0 +1,41 @@
+{
+ "run": "Bncu-R-1-035524",
+ "acks": {
+  "1": 19246
+ },
+ "errs": {
+  "1": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 17071
+ },
+ "lost_examples": {
+  "2": [
+   2128,
+   2132,
+   2136,
+   2140,
+   2141,
+   2144,
+   2145,
+   2148
+  ]
+ },
+ "acks_after_cut": {
+  "1": 17074
+ },
+ "last_ack_after_cut_s": {
+  "1": 29.036
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "b1cb7a3df39ba7ea",
+  "2": "4c399c26c82792c9"
+ },
+ "identical": false,
+ "split_brain_lines": 12,
+ "synced": false,
+ "unsafe": true
+}

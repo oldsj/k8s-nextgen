@@ -1,0 +1,11 @@
+1796720663.155 BEGIN Brestart-RPW-1-040423
+1796720663.183 SNAP before
+1796720663.185 PROMOTE-LOOP 2 1796720678.383-1796720689.383
+1796720663.339 SCHEDULED 27 jobs; T0 1796720667.183, cut 1796720667.183, heal 1796720696.183
+1796720663.343 WRITER 1 0
+1796720698.187 HEALED (scheduled)
+1796720703.207 SNAP heal-5s
+1796720703.342 WRITERS STOPPED [0, 255]
+1796720705.394 SYNCED
+1796720705.422 SNAP after
+1796720706.541 VERIFY {"run": "Brestart-RPW-1-040423", "acks": {"1": 4805, "2": 12910}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 2567, "2": 12910}, "last_ack_after_cut_s": {"1": 8.005, "2": 36.037}, "promoted_at": 1796720682.3215573, "p_acks_after_promotion": 0, "sha": {"1": "1efbac63bff05a79", "2": "1efbac63bff05a79"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

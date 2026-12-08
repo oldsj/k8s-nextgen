@@ -1,6 +1,7 @@
 #!/bin/bash
 # q4.sh : wake on first connection, all cells (node pod, under the bench lock)
 cd /work
+bash /work/_q2d.sh 2>&1 | sed "s/^/q2d: /"
 psql -h 10.77.1.2 -U postgres -qAtc "select pg_prewarm('pgbench_accounts'), pg_prewarm('pgbench_accounts_pkey')" >/dev/null
 ./wake.sh running a sb1 10.77.1.2 5
 ./wake.sh none i sb5 10.77.5.2 2

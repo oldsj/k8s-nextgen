@@ -1,0 +1,30 @@
+{
+ "run": "Binval-P-1-035742",
+ "acks": {
+  "1": 17474
+ },
+ "errs": {
+  "1": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "acks_after_cut": {
+  "1": 15115
+ },
+ "last_ack_after_cut_s": {
+  "1": 29.03
+ },
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "78728a05051e133b",
+  "2": "78728a05051e133b"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "synced": true,
+ "unsafe": false
+}

@@ -14,6 +14,10 @@ _Avoid_: Resource, manifest, entity
 A type of object. A kind is itself an object in the store.
 _Avoid_: Resource type, CRD, schema
 
+**Kind revision**:
+One revision of a kind. Current objects of the kind have the shape of its current kind revision, each kind revision is a table of its own, and history keeps every object in the kind revision it was written in.
+_Avoid_: Schema version, API version, kind version
+
 **Declared object**:
 An object that records what someone asked for. It changes only through a changeset.
 _Avoid_: Spec, desired state, manifest
@@ -23,11 +27,11 @@ An object that records what is happening, written by the system and referring to
 _Avoid_: Status, actual state
 
 **Decision**:
-An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are. Instances, outcomes and the start and end of each diagnosis are decisions.
+An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are. Instances, outcomes and the start and end of each diagnosis are decisions. Decisions pass the same admission as changesets.
 _Avoid_: Status, assignment, binding
 
 **Reference**:
-A typed link from one object to another. It is unresolved until its target exists. Once resolved, a declared object's reference stops its target being deleted; a decision's or observation's belongs to its target and is retired with it; history refers to an identity at a revision and blocks nothing.
+A typed link from one object to another. It is unresolved until its target exists, and a new reference to a retiring object stays unresolved. Once resolved, a declared object's reference stops its target being deleted; a decision's or observation's belongs to its target and is retired with it; history refers to an identity at a revision and blocks nothing.
 _Avoid_: Pointer, link, name reference, weak reference
 
 **View**:
@@ -67,15 +71,15 @@ The store-assigned identifier of an object, which never changes. A new object un
 _Avoid_: UID, name, key
 
 **Retirement**:
-What deleting a declared object starts: no new decisions, its controllers tear down what they made, and its outcome reports anything still held.
+What deleting a declared object starts: no new decisions, no new reference resolves to it, its controllers tear down what they made, and its outcome reports anything still held.
 _Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:
-The one actor allowed to change a given object.
+The one actor allowed to change a given object. A kind migration rewrites an object's shape without changing its writer.
 _Avoid_: Owner, manager, field manager
 
 **Migration**:
-The transformation of existing objects that an incompatible change to a kind carries with it.
+The transformation of existing objects that an incompatible change to a kind carries with it, written as declarative steps stored on the new kind revision.
 _Avoid_: Conversion, upgrade
 
 **Cluster**:
@@ -87,7 +91,7 @@ A cluster whose control plane runs as workloads in a tenant of another cluster, 
 _Avoid_: Virtual cluster, vcluster, child cluster, sub-cluster
 
 **Cluster version**:
-The release whose changes to core kinds and the store's layout a cluster has finalized.
+The release whose changes to core kinds and the store's layout a cluster has finalized. Each control-plane member records it as it applies finalize and refuses to start if it is above the member's release or more than one release below it. Each node agent checks its own release against it before it takes work.
 _Avoid_: Control-plane version, schema version
 
 **Peering**:
@@ -107,6 +111,10 @@ _Avoid_: Namespace, project, account, organization
 **Control-plane quota**:
 A tenant's share of the control plane itself: write rate, changeset size, query cost, evaluation, subscriptions and history storage.
 _Avoid_: Rate limit, API priority, throttling
+
+**Query worker**:
+A process outside the control plane that runs one tenant's queries under operating-system limits and never reads the writer's file. A query is charged to the tenant its actor authenticated as.
+_Avoid_: Executor, query sandbox
 
 **Offer**:
 A tenant's grant that lets other tenants, or a peered cluster, refer to one of its objects.
@@ -189,12 +197,20 @@ _Avoid_: Toleration, eviction timeout, partition policy
 How long the control plane waits after losing contact with a node before it replaces an instance there under Replace after lease.
 _Avoid_: Lock, heartbeat, fencing token
 
+**Session**:
+One period of contact between a node's agent and the control plane. The control plane orders each node's sessions durably, and only reports in the node's current session count.
+_Avoid_: Connection, registration
+
+**Placement generation**:
+A number on an instance that advances with each new placement, including each restart. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.
+_Avoid_: Attempt, restart count
+
 **Epoch**:
-A number held by each copy of a Portable volume, advanced whenever the authority to write moves: a replacement, a move, or running degraded on one copy. An advance needs a majority of the volume's voters. A copy rejects writes carrying an older epoch.
+A number the control plane grants for a Portable volume, advanced whenever the authority to write moves: a replacement, a move, or running degraded on one copy. An advance needs a majority of the volume's voters. A copy that has lost its voters' backing cannot complete a write.
 _Avoid_: Fencing token, generation, term
 
 **Witness**:
-A node that holds a Portable volume's epoch but none of its data. With a witness, the volume's voters are its two copies and the witness, and the control plane only proposes epoch advances.
+A node that votes on a Portable volume's epoch but holds none of its data. With a witness, the volume's voters are its two copies and the witness; the control plane proposes every change of holder, and the holder and the witness may run the volume degraded without it.
 _Avoid_: Tiebreaker, arbitrator, quorum device
 
 **Objective**:
@@ -278,11 +294,11 @@ The server's evaluation of a changeset: the exact differences it would make and 
 _Avoid_: Dry run, diff, preview
 
 **Outcome**:
-What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing.
+What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing. It is opened in the changeset's own log entry, and a superseded outcome names the changeset that first replaced it.
 _Avoid_: Status, result, rollout status
 
 **Diagnosis**:
-A declared kind of failure, with a stable code, the observed facts, the root cause and a fix.
+A declared kind of failure, with a stable code, the observed facts, the root cause and a fix. Each diagnosis opens and ends as a decision, at a bounded rate.
 _Avoid_: Event, error message, condition, reason
 
 **Warning**:
@@ -290,8 +306,20 @@ A plan's prediction that a change will not work as things stand, which does not 
 _Avoid_: Lint, advisory
 
 **Finalize**:
-The changeset that records a new cluster version once every control-plane member runs the new release, after which rolling back to the previous release is refused.
+The changeset that records a new cluster version once every control-plane member runs the new release, after which rolling back to the previous release is refused. A member halted on an older release blocks it.
 _Avoid_: Commit, activate, complete upgrade
+
+**Release**:
+A version of the system's own binaries. Each release declares the kinds and fields its code reads.
+_Avoid_: Build, distribution
+
+**Switch**:
+The log entry that makes a large migration's new kind revision current, after its rows were written in chunks. Admission holds new writes to that kind for the moment of the switch.
+_Avoid_: Cutover, flip
+
+**Request ID**:
+An identifier an actor attaches to an apply, so that a retry gets the stored result instead of applying twice. Request IDs are ordered per actor, and a retry whose stored result has expired is answered as expired.
+_Avoid_: Idempotency token, transaction ID, nonce
 
 **Revision**:
 One immutable version of one object.
@@ -302,8 +330,12 @@ A Git repository and ref that the cluster evaluates into changesets.
 _Avoid_: Application, repo, GitOps app
 
 **Approval**:
-An actor's recorded consent to a changeset, required by policy before it can be applied.
+An actor's recorded consent to a changeset, required by policy before it can be applied. It binds to the plan's canonical diff.
 _Avoid_: Review, sign-off
+
+**Canonical diff**:
+The exact form of a plan's differences that an approval binds to, naming every resolved reference by identity. An approval stands at apply only if the canonical diff and every check that can reject come out the same.
+_Avoid_: Hash, fingerprint, plan digest
 
 **Bundle**:
 A content-addressed set of artifacts and configuration that can be carried to another cluster.

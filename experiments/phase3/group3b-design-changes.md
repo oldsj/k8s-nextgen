@@ -33,7 +33,7 @@ ADR 0013 now links `spike-sandbox-postgres.md`, `spike-microvm.md`, `spike-trace
    Why: ADR 0019, decision "A live move hands the volume over inside the pause". How a single-primary DRBD volume accepts the destination's open is open (item 24).
 
 6. Existing: "Copy-on-write is at the block layer, never ZFS or btrfs, which cost databases much of their throughput."
-   Replacement: "Copy-on-write is at the block layer, never ZFS or btrfs, which cost Postgres much of its throughput in the one published comparison. dm-thin has its own cost: after a snapshot, the first write to each chunk copies it, which slowed 4 KiB writes to between a tenth and two fifths of their earlier rate in the first second, depending on chunk size (in a VM, indicative)."
+   Replacement: "Copy-on-write is at the block layer, never ZFS or btrfs, which cost Postgres much of its throughput in published comparisons. dm-thin has its own cost: after a snapshot, the first write to each chunk copies it, which slowed 4 KiB writes to between a tenth and two fifths of their earlier rate in the first second, depending on chunk size (in a VM, indicative)."
    Why: ADR 0019 decisions; evidence-audit item 4 and the sandbox spike's verification.
 
 7. Existing: "Each copy holds an epoch, which advances whenever the authority to write moves (a replacement, a move, or running degraded on one copy), and a copy rejects writes that carry an older epoch."
@@ -45,14 +45,17 @@ ADR 0013 now links `spike-sandbox-postgres.md`, `spike-microvm.md`, `spike-trace
    Why: ADR 0019 Consequences and the corrected cost of synchronous replication.
 
 9. Existing: "An epoch advance needs a majority of the volume's voters, and the control plane only proposes it. Without a witness the voters are the two copies and the control plane. With an optional diskless witness, which holds the epoch and no data, they are the two copies and the witness."
-   Replacement: "An epoch advance needs a majority of the volume's voters. Without a witness the voters are the two copies and the control plane, and no advance happens without the control plane's answer. With an optional diskless witness, which holds no data, they are the two copies and the witness: the control plane proposes every change of holder, but the holder and the witness may run the volume degraded without it, and the control plane learns of that from DRBD's events."
+   Replacement: "An epoch advance needs a majority of the volume's voters. Without a witness the voters are the two copies and the control plane, and no advance happens without the control plane's answer. With an optional diskless witness, which holds no data, they are the two copies and the witness: the control plane proposes every change of holder, but DRBD lets the holder and the witness run the volume degraded without it, and the control plane learns of that from DRBD's events. Whether to keep that rule is open ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md))."
    Why: ADR 0019, One authority per volume. On DRBD with a witness, the holder and the witness outdated the replica and went on without the control plane in every run.
 
 10. Existing: "Without a witness, a volume that loses its replica while the control plane is unreachable stops writing until the control plane returns, and the plan says so."
     Replacement: "Without a witness, a volume that loses its replica while the control plane is unreachable stops writing until the control plane or the replica returns, and the plan says so."
     Why: ADR 0019 Consequences (verified on DRBD).
 
-11. New paragraph, after the paragraph that begins "An epoch advance needs a majority of the volume's voters": "A memory snapshot is valid only with the volume state it was taken with. Neither hypervisor nor gVisor records or checks that state, and restoring over a changed disk answered queries, passed integrity checks and lost acknowledged commits with no error, so the platform stores the volume's epoch or snapshot with every memory snapshot and refuses any other state, older or newer. A fork copies the identity a database keeps in its data, so a forked Postgres gets a new timeline or identity, with the origin's replication slots dropped, before it archives WAL or replicates ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md))."
+11. New sentences, at the end of the paragraph that begins "An epoch advance needs a majority of the volume's voters": "The control plane has one advance pending per volume at a time, reads both copies after a store restore before it proposes or votes, and counts a returning copy current only once its resync has completed at the current epoch. A decision to accept data loss takes effect only once the degraded holder has accepted the new epoch, or its node is known to be powered off and its copy will be discarded when it returns. A TLA+ model check of these rules, rerun independently, held within small bounds ([research/spike-fencing-model.md](research/spike-fencing-model.md))."
+    Why: ADR 0019, rules from the model check that its independent verification confirmed (G6, G5, G1/G8, G3).
+
+11a. New paragraph, after that one: "A memory snapshot is valid only with the volume state it was taken with. Neither hypervisor nor gVisor records or checks that state, and restoring over a changed disk answered queries, passed integrity checks and lost acknowledged commits with no error, so the platform stores the volume's epoch or snapshot with every memory snapshot and refuses any other state, older or newer. A fork copies the identity a database keeps in its data, so a forked Postgres gets a new timeline or identity, with the origin's replication slots dropped, before it archives WAL or replicates ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md))."
     Why: ADR 0019 decisions; observed on Cloud Hypervisor, Firecracker and gVisor.
 
 ### Autoscaling (ADR 0013)
@@ -103,13 +106,13 @@ If the design-and-glossary agent has already regrouped this section, apply each 
     Replacement: "**MicroVM default on cloud VMs.** On one AMD host, nesting cost Postgres about a third of its commit-bound throughput (rough) and 15 to 20% of random memory access, and none of its in-memory read speed; gVisor on the same node lost 39 to 54% of read-only throughput. Whether MicroVM is the default on cloud VMs or only on bare metal ([ADR 0013](adr/0013-isolation-classes.md))."
 
 21. Existing: "**Live move cutover.** A sub-second cutover for a large guest needs pre-copy while it runs. What is measured: dirty-page rate, bytes left at cutover, and connections held by the node's proxy or NAT."
-    Replacement: "**Live move cutover.** With pre-copy, the pause is the memory dirtied during the last pass, sent at link speed, plus about 10 ms: 17 to 86 ms for 1 to 3 GiB guests writing up to 1 GiB/s over a fast virtual link. A writer faster than the link never converges, and forcing the cutover paused a guest for 4.5 s, so such a move is cancelled. What remains: real links between hosts, guests larger than 3 GiB, and the volume handover on DRBD ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md))."
+    Replacement: "**Live move cutover.** With pre-copy, in runs not rerun independently, the pause was the memory dirtied during the last pass, sent at link speed, plus about 10 ms: up to 86 ms for a 2 GiB guest dirtying 1 GiB/s over a fast virtual link inside one host. A writer faster than the link never converges, and forcing the cutover paused a guest for 4.5 s, so such a move is cancelled. In one untimed run Cloud Hypervisor's own estimate of the pause was a third of the real one. What remains: real links between hosts, guests larger than 3 GiB, and the volume handover on DRBD ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md))."
 
 22. New bullet, after "**Scale to zero and wake triggers.**": "**Scale to zero on the Sandbox class.** Whether it is on by default. A Sandbox wake took 83 to 128 ms from the page cache on one node, but a sleeping instance's open connections reset, and a gVisor upgrade turns its next wake into a cold start ([ADR 0013](adr/0013-isolation-classes.md))."
 
 23. New bullet, after "**Vertical resize.**": "**Sandbox memory overhead.** About 16 MiB of a Sandbox instance's memory goes to gVisor itself. Whether the declared number includes it or the node adds it on top ([ADR 0013](adr/0013-isolation-classes.md))."
 
-24. New bullet, after "**Live move cutover.**": "**Portable volume fencing.** How a live move hands a single-primary DRBD volume to Cloud Hypervisor's destination; whether, with a witness, the holder may run degraded without the control plane, and may keep writing with no peer at all; and which rules found by the model check of the fencing rules become decisions once it has been checked independently ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md))."
+24. New bullet, after "**Live move cutover.**": "**Portable volume fencing.** How a live move hands a single-primary DRBD volume to Cloud Hypervisor's destination, and whether, with a witness, the holder may run degraded without the control plane, and may keep writing with no peer at all ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md))."
 
 25. New bullet, after "**Self-managed agent upgrades.**": "**Sleeping instances across a gVisor upgrade.** Whether they cold-start, the node keeps the old gVisor build, or the node re-checkpoints them under the new one ([ADR 0013](adr/0013-isolation-classes.md))."
 
@@ -122,8 +125,8 @@ If the design-and-glossary agent has already regrouped this section, apply each 
     Why: ADR 0019, Fencing. No write carries an epoch, and on DRBD the copies hold generation identifiers, not the number.
 
 28. Existing: "A node that holds a Portable volume's epoch but none of its data. With a witness, the volume's voters are its two copies and the witness, and the control plane only proposes epoch advances."
-    Replacement: "A node that votes on a Portable volume's epoch but holds none of its data. With a witness, the volume's voters are its two copies and the witness; the control plane proposes every change of holder, and the holder and the witness may run the volume degraded without it."
-    Why: ADR 0019, One authority per volume. The fencing model proposes "holds the epoch and configuration" (its G9); that is pending its independent check and is not applied here.
+    Replacement: "A node that votes on a Portable volume's epoch but holds none of its data. With a witness, the volume's voters are its two copies and the witness; the control plane proposes every change of holder, and on DRBD the holder and the witness can run the volume degraded without it."
+    Why: ADR 0019, One authority per volume. The fencing model's G9 (the witness also stores the configuration it last accepted) is needed only with a voter check, which ADR 0019 does not adopt (DRBD's shape, in which only the holder goes degraded, needed none in the model), so it is not applied here.
 
 ## Left alone, for the supervisor to weigh
 

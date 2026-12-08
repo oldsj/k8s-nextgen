@@ -1,0 +1,9 @@
+1796712965.339243 lima-nextgen-drbd-1 kernel: drbd rw: Preparing cluster-wide state change 2556260227: 0->all role( Primary )
+1796712965.340263 lima-nextgen-drbd-1 kernel: drbd rw: State change 2556260227: primary_nodes=1, weak_nodes=FFFFFFFFFFFFFFF8
+1796712965.340372 lima-nextgen-drbd-1 kernel: drbd rw: Committing cluster-wide state change 2556260227 (1ms)
+1796712965.340409 lima-nextgen-drbd-1 kernel: drbd rw: role( Secondary -> Primary ) [primary]
+1796712965.340442 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: DISCHARGED(promoted) -> ARMED(promoted)
+1796712965.350228 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: ARMED(promoted) -> MINTING(promoted)
+1796712965.351225 lima-nextgen-drbd-1 kernel: drbd rw/0 drbd0: gen-obligation: MINTING(promoted) -> DISCHARGED(promoted)
+---net
+---handler

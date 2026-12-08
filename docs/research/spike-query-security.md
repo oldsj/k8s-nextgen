@@ -425,6 +425,46 @@ New findings:
 
 **Verdict.** Out-of-process workers make the per-query budget hold. Time, memory and other tenants' failures are now bounded on Linux. What still does not hold is the per-tenant budget: admission per tenant, a limit on how much snapshot time one tenant can hold, and CPU protection for the supervisor. On macOS only the kill applies.
 
+### Final retest
+
+This retest covers the second fix round, on the same Linux VM with the builder's code unchanged (`redteam-b/harness3/`). Full numbers are in `experiments/query-security/redteam-b/retest2.md`. Bob's ordinary query takes 4–10 ms on its own.
+
+Final state of the earlier findings:
+
+- **B5, bounded in pool mode.** The kill lands at most 31–49 ms past the deadline, with 8 tenants at their cap. In proc mode it is still up to 92 ms.
+- **B7, fixed at the fixture's size.** In WAL mode TRUNCATE succeeds 15 of 15 times, with 0 failed inserts and an insert p99 of 0.65 ms. This holds only while the store is small (B11).
+- **B8, fixed for actors and child tenants.** With 48 actors of one tenant, bob's p99 is 18 ms and he sees 0 failures. Splitting a tenant into child tenants gains nothing. A new way around it is B13.
+- **B9, fixed.** Alone, the 109 MB query ends in "bytes" every time. With 4 tenants, the kernel still kills 2 queries in 450 (B15).
+- **B10, memory fixed.** The supervisor stays at 46–60 MB, down from 203 MB. Decoding the rows still costs it about 2.2 CPUs, which no tenant is charged for.
+
+New findings:
+
+- **B11 (high): the read copy stops working at about 0.2–0.3 GB.** On disk, one `VACUUM INTO` takes:
+
+  | Store | Copy time |
+  |---|---|
+  | 17 MB | 81 ms |
+  | 187 MB | 0.67 s |
+  | 1.7 GB | 6.1–6.5 s |
+
+  During the 1.7 GB copy, TRUNCATE succeeds only 1 time in 40, because the copy is itself a reader. Once a copy takes longer than its period, copies run back to back and B7 returns: in a scaled test, TRUNCATE succeeded 1 time in 9 and the WAL grew 5.3 MB in 8 s. Data becomes about 13 s stale at 1.7 GB.
+- **B12 (high): idle pool workers pin deleted copies.** A pool worker keeps its last copy open. With 8 tenants, 7 deleted copies of a 40 MB store (282 MB) stay held. At 1.7 GB, that is gigabytes per idle tenant. On tmpfs it is RAM.
+- **B13 (high): the admission key follows the actor's shortest grant.** The supervisor charges a query to the actor's shortest grant, not to the actor's own tenant. Actor mal (tenant root/m) holds a read grant on root/b, so its queries are charged to bob's tenant. Running four of them cuts bob from 605 queries to 48, and his p99 rises from 20 to 220 ms. Actors without a valid grant each get their own budget: 64 of them produce 260 workers and push the supervisor to 299 MB.
+- **B14 (medium): fair, but short queries wait behind deadline-length ones.** With 8, 16 and 32 tenants at their cap, bob's p99 is 147, 199 and 492 ms. At about 150 tenants he would hit the 2 s queue limit.
+- **B15 (medium): answering before the worker is reaped has side effects.**
+  - A dying worker and its replacement briefly share the slot's 128 MB, which caused 2 kernel kills.
+  - Idle workers are never retired: 128 of them use 429 MB.
+  - A `SELECT 1` flood costs the supervisor about one CPU, charged to no tenant.
+  - Recycling at 16 MB is not a cheap way to burn CPU: about 6 ms of the tenant's own CPU per respawn.
+
+**Verdict.** Worker processes, the read copy and per-tenant admission make the per-query budget hold, and they protect other tenants at the fixture's size. The per-tenant budget does not hold yet. The real build must:
+
+- charge each query to the actor's own authenticated tenant;
+- keep readers off the writer's file with something that does not copy the whole store;
+- release or retire idle workers and the snapshots they hold;
+- charge the supervisor's per-query CPU to the tenant and rate-limit queries per tenant;
+- keep short queries from queueing behind deadline-length ones.
+
 ## Fix round
 
 After both red teams reported, the builder made one round of fixes. The new construction sits beside the old ones. `QS_LEGACY=1` restores the first construction's views, function list, `LENGTH` and error text. `--exec inproc` restores running queries inside the process. Modes v, g and gv all still run. Raw outputs are in `experiments/query-security/run/fix/`.

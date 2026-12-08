@@ -68,3 +68,8 @@ e-kata-virtiofs ro run1 tps=30523.992072 lat_ms=0.131
 e-kata-virtiofs ro run2 tps=32094.208821 lat_ms=0.125
 f-kata-loop-ext4 ro run1 tps=31464.303650 lat_ms=0.127
 f-kata-loop-ext4 ro run2 tps=31626.103484 lat_ms=0.126
+e-kata-virtiofs rw round1 tps=1166.128597 lat_ms=3.430
+f-kata-loop-ext4 rw round1 tps=467.014400 lat_ms=8.565
+e-kata-virtiofs rw round2 tps=512.971954 lat_ms=7.798
+f-kata-loop-ext4 rw round2 tps=298.337408 lat_ms=13.408
+lock dropped 01:54:32

@@ -1,0 +1,23 @@
+{
+ "run": "smoke-1-015605",
+ "acks": {
+  "1": 5243
+ },
+ "errs": {
+  "1": 0
+ },
+ "lost": {
+  "1": 0,
+  "2": 0
+ },
+ "lost_examples": {},
+ "promoted_at": null,
+ "p_acks_after_promotion": 0,
+ "sha": {
+  "1": "33f62027809f3d1e",
+  "2": "33f62027809f3d1e"
+ },
+ "identical": true,
+ "split_brain_lines": 0,
+ "unsafe": false
+}

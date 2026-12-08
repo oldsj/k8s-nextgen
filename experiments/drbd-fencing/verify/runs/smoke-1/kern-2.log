@@ -1,0 +1,6 @@
+1796712965.339200 lima-nextgen-drbd-2 kernel: drbd rw: Preparing remote state change 2556260227: 0->all role( Primary )
+1796712965.342171 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2556260227 (primary_nodes=1)
+1796712965.342294 lima-nextgen-drbd-2 kernel: drbd rw lima-nextgen-drbd-1: peer( Secondary -> Primary ) [remote]
+1796712965.342330 lima-nextgen-drbd-2 kernel: drbd rw/0 drbd0: Disabling local AL-updates (optimization)
+---net
+---handler

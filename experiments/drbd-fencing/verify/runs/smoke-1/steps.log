@@ -1,0 +1,6 @@
+1796712965.862 BEGIN smoke-1-015605
+1796712966.286 SNAP before
+1796712966.291 WRITER 1 0
+1796712972.445 WRITERS STOPPED [0]
+1796712972.830 SYNCED
+1796712975.002 VERIFY {"run": "smoke-1-015605", "acks": {"1": 5243}, "errs": {"1": 0}, "lost": {"1": 0, "2": 0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "33f62027809f3d1e", "2": "33f62027809f3d1e"}, "identical": true, "split_brain_lines": 0, "unsafe": false}

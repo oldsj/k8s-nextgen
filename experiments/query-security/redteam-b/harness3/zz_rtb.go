@@ -46,6 +46,20 @@ func init() {
 		os.Exit(rtbFair(os.Args[2:]))
 	case "pin":
 		os.Exit(rtbPin(os.Args[2:]))
+	case "exec":
+		db, err := sql.Open("sqlite", "file:"+dbPath)
+		if err == nil {
+			for _, q := range os.Args[2:] {
+				if _, err = db.Exec(q); err != nil {
+					break
+				}
+			}
+		}
+		if err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "copyonce":
 		os.Exit(rtbCopyOnce(os.Args[2:]))
 	}
@@ -524,7 +538,8 @@ func rtbPin(argv []string) int {
 		nproc += len(strings.Fields(string(b)))
 	}
 	fmt.Printf("copies on disk (listed)=%d; deleted copies still open=%d totalling %.1f MB, held by %d processes\n", len(live), len(held), float64(sum)/(1<<20), procs)
-	fmt.Printf("idle worker processes=%d in %d slot cgroups, memory.current sum=%.1f MB\n", nproc, len(slots), float64(cur)/(1<<20))
+	fmt.Printf("idle worker processes=%d in %d slot cgroups, memory.current sum=%.1f MB; supervisor peak RSS=%.0f MB\n", nproc, len(slots), float64(cur)/(1<<20), selfRSSMB())
+	fmt.Println(rcStats(sup))
 	return 0
 }
 

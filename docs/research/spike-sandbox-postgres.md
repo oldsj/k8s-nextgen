@@ -42,6 +42,10 @@ pgbench scale 30 (about 450 MB, fits in `shared_buffers=512MB`), `-c 4 -j 2`, 60
 | b | runsc | systrap | netstack (`--network=sandbox`) | XFS, bind mount | 9,811 | 599 | 44% | 94% | 0.41 | 6.68 |
 | c | runsc | systrap | host (`--network=host`) | XFS, bind mount | 12,386 | 590 | 56% | 93% | 0.32 | 6.78 |
 | d | runsc | KVM (nested) | netstack | XFS, bind mount | 12,910 | 623 | 58% | 98% | 0.31 | 6.42 |
+| e | kata (Cloud Hypervisor, nested) | – | guest loopback | virtiofs emptyDir | 31,309 (mean of 2) | 840 (1,166 and 513) | 142% | 132% | 0.13 | 5.6 |
+| f | kata (Cloud Hypervisor, nested) | – | guest loopback | ext4 on an in-guest loop device, file on virtiofs | 31,545 (mean of 2) | 383 (467 and 298) | 143% | 60% | 0.13 | 11.0 |
+
+**The kata rows are not like-for-like on the network.** In kata, pgbench and Postgres share the guest and talk over the guest's loopback; in rows a to d the client crosses a veth into another network namespace. The kata container is held to 2 CPUs by its cgroup inside a 3-vCPU guest, so CPU is comparable. A runc read-only run over loopback is in the next hold (below) to separate the two. Kata's runs took 2 instead of 3 repeats per mode to fit a 10-minute lock slot. Row e's read-write fell from 1,166 to 513 TPS between rounds; with virtiofs in between, whether every fsync reached the disk was not verified.
 
 Read-only runs were steady (each row's three runs within 8% of each other). Read-write is bound by fsync on the node's shared virtual disk: every row lands near 600 TPS at about 6.5 ms per transaction, so gVisor's CPU cost disappears behind commit latency. The read-write rounds above ran a, b, c, d back to back, twice, so drift hits every row alike. Earlier back-to-back read-write runs of a single row varied far more (runc: 1,581, 755 and 557 TPS; runsc host network: 420, 492 and 377 TPS) as other tracks' load on the same disk came and went, so read-write figures here are rough. A third interleaved round was cut when the benchmark lock was time-sliced.
 

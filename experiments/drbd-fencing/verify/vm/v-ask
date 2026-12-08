@@ -1,0 +1,8 @@
+#!/bin/bash
+# fence-peer handler for the verifier's controller (port 8766). Exit = the controller's answer, 1 if unreachable.
+L=/var/tmp/vhandler.log; TO=$(cat /etc/v-ask-timeout 2>/dev/null || echo 3)
+echo "$(date +%s.%N) called res=$DRBD_RESOURCE peer=$DRBD_PEER_NODE_ID cstate=$DRBD_CSTATE" >> $L
+A=$(curl -s -m $TO "http://host.lima.internal:8766/fence?res=$DRBD_RESOURCE&from=$(hostname)&peer=$DRBD_PEER_NODE_ID")
+rc=${A:-1}; case "$rc" in [0-9]|[0-9][0-9]) ;; *) rc=1;; esac
+echo "$(date +%s.%N) answer='$A' exit=$rc" >> $L
+exit $rc

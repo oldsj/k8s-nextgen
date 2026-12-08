@@ -1,0 +1,122 @@
+{
+ "applied_index": 36003,
+ "big_msgs": 0,
+ "ckpt_full": 113,
+ "ckpt_max_gap_ms": 1010,
+ "ckpt_max_ms": 202,
+ "ckpt_mode": "bg",
+ "ckpt_partial": 13,
+ "ckpt_restarts": 0,
+ "digests": [
+  "k_instance_r1:150000:5282fefcc8bb1577",
+  "k_instance_r2:0:e3b0c44298fc1c14",
+  "k_scale_r1:10000:bbb380d82b9abfc0"
+ ],
+ "driver": "modernc.org/sqlite",
+ "dropped_msgs": 0,
+ "entry_bytes": {
+  "decide": {
+   "bytes": 40657788,
+   "bytes_per_entry": 1129,
+   "bytes_per_row": 1129,
+   "entries": 36000
+  },
+  "end": {
+   "bytes": 57,
+   "bytes_per_entry": 57,
+   "entries": 1
+  }
+ },
+ "gc_cycles": 13,
+ "gc_pause_max_s_upper": 0.004194304,
+ "gc_pauses": 26,
+ "gc_pauses_over_10ms": 0,
+ "gc_pauses_over_1ms": 8,
+ "leader_changes": 0,
+ "member": 1,
+ "migrations": null,
+ "phases": [
+  {
+   "applied": 36000,
+   "apply_span_s": 119.973641625,
+   "dup": 0,
+   "max_ms": 162.767,
+   "offered": 36000,
+   "p50_ms": 8.186120848431404,
+   "p999_ms": 125.86409423621443,
+   "p99_ms": 89.88742406206312,
+   "phase": "r300",
+   "t0_span_s": 119.996666666
+  }
+ ],
+ "propose_errors": 0,
+ "raftlog_fsync": {
+  "max_ms": 49.295,
+  "n": 27572,
+  "p50_ms": 4.013025951482295,
+  "p90_ms": 4.989693366994092,
+  "p999_ms": 15.427077030714315,
+  "p99_ms": 9.783172191804544
+ },
+ "rchar_bytes": 0,
+ "run": "p1-base-in-300",
+ "sizing": {
+  "ck_cap": 67108864,
+  "ck_restart": 16777216,
+  "ck_step": 1048576,
+  "cores": 0.23172523911104642,
+  "cpu_s": 28.458165,
+  "db_end_bytes": 940752896,
+  "db_start_bytes": 907431936,
+  "decisions": 36000,
+  "disk_bytes_per_decision": 128069.74577777777,
+  "disk_bytes_written": 4610510848,
+  "dmix": "update",
+  "final_ckpt_ms": 0.452,
+  "hist": "idrev",
+  "idfmt": "seq",
+  "idx": "three",
+  "linger_us": 0,
+  "maxbatch": 2000,
+  "page_size": 4096,
+  "peak_footprint_bytes": 592790560,
+  "peak_resident_bytes": 617594880,
+  "raft_bytes_appended": 41745537,
+  "raft_bytes_per_decision": 1159.59825,
+  "split": false,
+  "stored_bytes_per_decision": 925.5822222222222,
+  "targets": {
+   "main": {
+    "app_frames": 0,
+    "app_max_ms": 0,
+    "app_n": 0,
+    "app_p50_ms": 0,
+    "app_p99_ms": 0,
+    "bg_distinct_max": 0,
+    "bg_distinct_p50": 0,
+    "bg_distinct_pages": 0,
+    "bg_frames": 0,
+    "bg_max_ms": 0,
+    "bg_n": 0,
+    "bg_p50_ms": 0,
+    "bg_p99_ms": 0,
+    "rst_max_ms": 0,
+    "rst_n": 0,
+    "rst_p50_ms": 0,
+    "rst_p99_ms": 0,
+    "wal_frames_appended": 420425,
+    "wal_peak_bytes": 17781920,
+    "wal_peak_file_bytes": 0,
+    "wal_peak_frames": 4316,
+    "wal_restarts": 103
+   }
+  },
+  "wal_bytes_per_decision": 48115.305555555555,
+  "wall_s": 122.809949875,
+  "why": "end"
+ },
+ "sync": "NORMAL",
+ "term": 2,
+ "was_leader": true,
+ "why": "end"
+}

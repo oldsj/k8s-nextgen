@@ -1,0 +1,678 @@
+diff --color -uN storespike/apply.go storespike/apply.go
+--- storespike/apply.go	2026-12-08 09:09:27
++++ storespike/apply.go	2026-12-08 09:32:23
+@@ -67,6 +67,13 @@
+ 		log.Fatal(err)
+ 	}
+ 	a := &Applier{ctx: ctx, conn: conn, partSize: partSize, stmts: map[string]*sql.Stmt{}, hist: map[string]bool{}, curRev: map[string]int{}}
++	if splitDB {
++		for _, q := range []string{"ATTACH '" + decPath + "' AS d", "PRAGMA d.journal_mode=WAL", "PRAGMA d.synchronous=NORMAL", "PRAGMA d.cache_size=-262144", "PRAGMA d.journal_size_limit=67108864"} {
++			if _, err := conn.ExecContext(ctx, q); err != nil {
++				log.Fatalf("%s: %v", q, err)
++			}
++		}
++	}
+ 	rows, err := conn.QueryContext(ctx, `SELECT kind, kind_rev FROM kind_revs WHERE to_rev IS NULL`)
+ 	if err != nil {
+ 		log.Fatal(err)
+@@ -227,6 +234,9 @@
+ 	}
+ 	if _, err := a.appliedQ.ExecContext(a.ctx, last); err != nil {
+ 		log.Fatal(err)
++	}
++	if splitDB { // each file records its own applied index; the Raft log replays a batch that reached only one of them
++		a.exec(`INSERT OR REPLACE INTO d.meta VALUES('applied_index', ?)`, last)
+ 	}
+ 	tc := time.Now()
+ 	a.tExecd = tc.UnixNano()
+diff --color -uN storespike/member.go storespike/member.go
+--- storespike/member.go	2026-12-08 09:36:27
++++ storespike/member.go	2026-12-08 09:36:07
+@@ -138,7 +138,19 @@
+ 	// The database was just copied from a checkpointed seed: stale WAL files from an earlier run must go.
+ 	os.Remove(o.DB + "-wal")
+ 	os.Remove(o.DB + "-shm")
++	decPath = o.DB + "-dec"
++	if idxSet != "three" || splitDB {
++		prepareDB(o.DB)
++	}
++	dbStartBytes = fileSize(o.DB) + fileSize(decPath)
++	go memSampler()
+ 	m.db = openWriter(o.DB, o.Sync)
++	m.db.QueryRow("PRAGMA page_size").Scan(&pageSize)
++	log.Printf("sizing: page_size=%d idfmt=%s dmix=%s idx=%s hist=%s split=%v ckpt=%s step=%d restart=%d cap=%d maxbatch=%d linger=%v",
++		pageSize, idFmt, dMix, idxSet, histKey, splitDB, o.Ckpt, ckStep, ckRestart, ckCap, maxBatch, linger)
++	if o.Ckpt == "inc" {
++		mustExec(m.db, "PRAGMA wal_autocheckpoint=0")
++	}
+ 	m.rdb = openReader(o.DB)
+ 	if o.Trace != "" {
+ 		openTracer(o.Trace)
+@@ -170,7 +182,27 @@
+ 		go m.checkpointer()
+ 	}
+ 	m.ap = NewApplier(m.db, o.PartSize)
++	{
++		bc, _ := m.rdb.Conn(contextBG)
++		t := newTarget("main", o.DB, bc, m.ap.conn, "main")
++		t.sdb = m.rdb
++		ckTargets = append(ckTargets, t)
++		if splitDB {
++			ddb := openReader(decPath)
++			dc, _ := ddb.Conn(contextBG)
++			t2 := newTarget("dec", decPath, dc, m.ap.conn, "d")
++			t2.sdb = ddb
++			ckTargets = append(ckTargets, t2)
++		}
++	}
+ 	m.warm()
++	for _, t := range ckTargets {
++		t.open()
++		t.lastMx, _ = walFrames(t.shm)
++		if o.Ckpt == "inc" {
++			go t.bgLoop()
++		}
++	}
+ 	m.ap.onMig = func(op string, idx uint64, t0 int64, dur time.Duration, bytes int) {
+ 		now := time.Now()
+ 		m.mu.Lock()
+@@ -316,21 +348,47 @@
+ func (m *Member) applyLoop() {
+ 	var lastSnap uint64
+ 	shm, _ := os.Open(m.o.DB + "-shm")
+-	for ents := range m.applyc {
++	var queue []*pb.Entry
++	for {
++		if len(queue) == 0 {
++			ents, ok := <-m.applyc
++			if !ok {
++				return
++			}
++			queue = ents
++		}
+ 		tDeq := nowNano()
+ 		if shm == nil {
+ 			shm, _ = os.Open(m.o.DB + "-shm")
+ 		}
+-		batch := ents
+ 	drain:
+-		for len(batch) < 2000 {
++		for len(queue) < maxBatch {
+ 			select {
+ 			case more := <-m.applyc:
+-				batch = append(batch, more...)
++				queue = append(queue, more...)
+ 			default:
+ 				break drain
+ 			}
+ 		}
++		if linger > 0 && len(queue) < maxBatch {
++			tm := time.NewTimer(linger)
++		lg:
++			for len(queue) < maxBatch {
++				select {
++				case more := <-m.applyc:
++					queue = append(queue, more...)
++				case <-tm.C:
++					break lg
++				}
++			}
++			tm.Stop()
++		}
++		n := len(queue)
++		if n > maxBatch {
++			n = maxBatch
++		}
++		batch := queue[:n:n]
++		queue = queue[n:]
+ 		res, dur := m.ap.Apply(batch)
+ 		tCommitted := nowNano()
+ 		ckRan := 0
+@@ -343,14 +401,27 @@
+ 			ckRan = 1
+ 		}
+ 		if m.o.Ckpt == "app" || m.o.Ckpt == "app+bg" {
+-			if mx-bf >= 4096 || mx < bf {
++			if mx-bf >= frames(appCkBytes) || mx < bf {
+ 				var busy, lg, ck int
+-				if err := m.ap.conn.QueryRowContext(contextBG, "PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &lg, &ck); err != nil {
++				t0 := time.Now()
++				if err := m.ap.conn.QueryRowContext(contextBG, "PRAGMA main.wal_checkpoint(PASSIVE)").Scan(&busy, &lg, &ck); err != nil {
+ 					log.Printf("app checkpoint: %v", err)
+ 				}
++				t := ckTargets[0]
++				t.appH.Add(float64(time.Since(t0).Microseconds()))
++				t.appN.Add(1)
++				if mx >= bf {
++					t.appFrames.Add(int64(mx - bf))
++				}
+ 				ckRan = 1
+ 			}
+ 		}
++		for _, t := range ckTargets {
++			tmx, tbf := t.observe()
++			if m.o.Ckpt == "inc" && t.afterCommit(tmx, tbf) {
++				ckRan = 1
++			}
++		}
+ 		tCk := nowNano()
+ 		if c := m.ap.LastCommit.Microseconds(); c > m.commitMaxUs.Load() {
+ 			m.commitMaxUs.Store(c)
+@@ -486,6 +557,7 @@
+ 			dg = append(dg, digest(m.rdb, t))
+ 		}
+ 		out["digests"] = dg
++		out["sizing"] = m.sizingSummary(why, phs)
+ 		b, _ := json.MarshalIndent(out, "", " ")
+ 		os.WriteFile(fmt.Sprintf(resultsDir()+"/%s-m%d-summary.json", m.o.Run, m.o.ID), b, 0o644)
+ 		m.slog.RemoveAll()
+@@ -672,6 +744,10 @@
+ 			"tenant": tenantID(g.env.wlTenant(w)), "count": r.Intn(20) + 1, "reason": "autoscale", "facts": g.pool[r.Intn(256)], "actor": "scaler", "req_id": req}}
+ 	} else {
+ 		i := r.Intn(g.env.instances)
++		id := instanceIDf(i, false)
++		if dMix == "create" { // a new object with a new identity
++			id = instanceIDf(g.env.instances+int(seq), true)
++		}
+ 		w := g.env.instWorkload(i)
+ 		kr := g.kr()
+ 		f := map[string]any{"tenant": tenantID(g.env.wlTenant(w)), "workload": workloadID(w), "node": nodeID(r.Intn(g.env.nodes)),
+@@ -686,7 +762,7 @@
+ 			f["cpu"] = "250m"
+ 			f["explanation"] = "placement"
+ 		}
+-		row = Row{Kind: "instance", KindRev: kr, ID: instanceID(i), Op: "put", Fields: f}
++		row = Row{Kind: "instance", KindRev: kr, ID: id, Op: "put", Fields: f}
+ 	}
+ 	return &Entry{V: 1, Op: "decide", ReqID: req, Tenant: row.Fields["tenant"].(string), Actor: "scheduler", Cause: "bench", SimTime: t0, T0: t0, Ph: ph, Rows: []Row{row}}
+ }
+@@ -728,6 +804,7 @@
+ }
+ 
+ func (m *Member) runScenario() {
++	markScenarioStart()
+ 	g := newGen(m.env, m.o.ID, m.o.DKind)
+ 	switch m.o.Scenario {
+ 	case "steps":
+diff --color -uN storespike/raftio.go storespike/raftio.go
+--- storespike/raftio.go	2026-12-08 09:09:27
++++ storespike/raftio.go	2026-12-08 09:32:23
+@@ -29,6 +29,7 @@
+ 	segs  []segInfo // closed segments
+ 	cur   segInfo
+ 	total atomic.Int64
++	appended atomic.Int64
+ 	buf   []byte
+ }
+ 
+@@ -94,6 +95,7 @@
+ 	l.size += int64(len(l.buf))
+ 	l.cur.size = l.size
+ 	l.total.Add(int64(len(l.buf)))
++	l.appended.Add(int64(len(l.buf)))
+ 	var d time.Duration
+ 	if sync {
+ 		t := time.Now()
+diff --color -uN storespike/schema.go storespike/schema.go
+--- storespike/schema.go	2026-12-08 09:09:27
++++ storespike/schema.go	2026-12-08 09:32:23
+@@ -56,7 +56,11 @@
+ 	}
+ 	var out []string
+ 	if hist {
+-		cols = append(cols, "PRIMARY KEY(id, rev)")
++		if histKey == "rev" {
++			cols = append(cols, "PRIMARY KEY(rev, id)")
++		} else {
++			cols = append(cols, "PRIMARY KEY(id, rev)")
++		}
+ 		out = append(out, fmt.Sprintf("CREATE TABLE IF NOT EXISTS %s(%s)", name, strings.Join(cols, ", ")))
+ 		if hasCol(kind, rev, "tenant") {
+ 			out = append(out, fmt.Sprintf("CREATE INDEX IF NOT EXISTS %s_tenant_rev ON %s(tenant, rev)", name, name))
+@@ -122,11 +126,13 @@
+ var envelopes = map[string]envelope{
+ 	"homelab": {100, 300, 3000, 20000, 5},
+ 	"5k":      {5000, 10000, 150000, 1000000, 50},
++	"1k":      {1000, 2000, 30000, 200000, 10},
++	"15k":     {15000, 30000, 450000, 3000000, 150},
+ }
+ 
+ func nodeID(i int) string     { return fmt.Sprintf("n-%05d", i) }
+ func workloadID(i int) string { return fmt.Sprintf("w-%05d", i) }
+-func instanceID(i int) string { return fmt.Sprintf("i-%06d", i) }
++func instanceID(i int) string { return instanceIDf(i, false) }
+ func scaleID(i int) string    { return fmt.Sprintf("s-%05d", i) }
+ func tenantID(i int) string   { return fmt.Sprintf("t-%03d", i) }
+ func zoneOf(node int) string  { return fmt.Sprintf("z%d", node%3) }
+diff --color -uN storespike/seed.go storespike/seed.go
+--- storespike/seed.go	2026-12-08 09:36:27
++++ storespike/seed.go	2026-12-08 09:32:23
+@@ -18,6 +18,9 @@
+ 	db.SetMaxOpenConns(1)
+ 	db.SetMaxIdleConns(1)
+ 	db.SetConnMaxLifetime(0)
++	if pageSz > 0 {
++		mustExec(db, fmt.Sprintf("PRAGMA page_size=%d", pageSz))
++	}
+ 	for _, p := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=" + sync, "PRAGMA journal_size_limit=67108864", "PRAGMA cache_size=-1048576", "PRAGMA busy_timeout=10000"} {
+ 		if _, err := db.Exec(p); err != nil {
+ 			log.Fatalf("%s: %v", p, err)
+diff --color -uN storespike/sizing.go storespike/sizing.go
+--- storespike/sizing.go	1969-12-31 19:00:00
++++ storespike/sizing.go	2026-12-08 09:36:07
+@@ -0,0 +1,415 @@
++package main
++
++// Sizing study additions (store-sizing.md): bounded incremental checkpoints, WAL accounting,
++// distinct pages per checkpoint, identity formats, index and history-key variants, a separate
++// decisions file, batch knobs, and per-process disk bytes and memory from proc_pid_rusage.
++
++import (
++	"database/sql"
++	"encoding/binary"
++	"fmt"
++	"log"
++	"os"
++	"strconv"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"time"
++	"unsafe"
++)
++
++func envInt(k string, d int) int {
++	if v, err := strconv.Atoi(os.Getenv(k)); err == nil {
++		return v
++	}
++	return d
++}
++
++func envStr(k, d string) string {
++	if v := os.Getenv(k); v != "" {
++		return v
++	}
++	return d
++}
++
++var (
++	idFmt   = envStr("IDFMT", "seq")      // seq ("i-%06d", the harness's own) | rand (UUIDv4-like) | v7 (time-ordered prefix)
++	dMix    = envStr("DMIX", "update")    // update: a decision updates a random existing instance; create: each decision is a new object
++	idxSet  = envStr("IDX", "three")      // three | one (node) | none: secondary indexes on the decision table
++	histKey = envStr("HIST", "idrev")     // idrev: history PRIMARY KEY(id, rev) | rev: PRIMARY KEY(rev, id), append-only
++	splitDB = os.Getenv("SPLIT") == "1"   // decisions (k_instance_r1) in their own file, store.db-dec
++	pageSz  = envInt("SQLITE_PAGESIZE", 0) // page size for a new seed
++)
++
++const v7Base = 1600000000000 // ms; seed objects were "created" one per ms from here
++
++func splitmix(x uint64) uint64 {
++	x += 0x9e3779b97f4a7c15
++	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9
++	x = (x ^ (x >> 27)) * 0x94d049bb133111eb
++	return x ^ (x >> 31)
++}
++
++// instanceIDf names instance i. For i beyond the seed (created during the run) v7 takes the wall clock.
++func instanceIDf(i int, created bool) string {
++	switch idFmt {
++	case "rand":
++		return fmt.Sprintf("%016x%016x", splitmix(uint64(i)), splitmix(uint64(i)^0xabcdef))
++	case "v7":
++		ms := uint64(v7Base + i)
++		if created {
++			ms = uint64(time.Now().UnixMilli())
++		}
++		return fmt.Sprintf("%012x%020x", ms, splitmix(uint64(i))>>16)
++	}
++	return fmt.Sprintf("i-%06d", i)
++}
++
++func instanceIndexes() []string {
++	switch idxSet {
++	case "one":
++		return []string{"node"}
++	case "none":
++		return nil
++	}
++	return []string{"tenant", "node", "workload"}
++}
++
++// ---- WAL and checkpoint accounting ----
++
++type ckTarget struct {
++	name    string
++	path    string
++	shm     *os.File
++	wal     *os.File
++	bg      *sql.Conn // background checkpointer connection
++	app     *sql.Conn // the apply loop's connection (backstop)
++	appSchema string  // schema name of this file on the apply connection (main, or d when split)
++	sdb     *sql.DB   // for dbstat
++	mu      sync.Mutex
++	lastMx  uint32
++	walFr   atomic.Int64 // frames appended in total
++	restart atomic.Int64
++	peakMx  atomic.Int64
++	peakFile atomic.Int64
++	bgH, appH, rstH *LockedHist
++	rstN atomic.Int64
++	bgN, appN, bgFrames, bgPages, appFrames atomic.Int64
++	pageHits map[uint32]int32 // distinct pages written per checkpoint, summed by page
++	phMu    sync.Mutex
++	distH   *LockedHist // distinct pages per bg checkpoint (stored as "us" = pages)
++}
++
++var ckTargets []*ckTarget
++var pageSize int64 = 4096
++
++var (
++	ckStep    = int64(envInt("CK_STEP", 1<<20))      // bytes of un-backfilled WAL that start a background checkpoint
++	ckRestart = int64(envInt("CK_RESTART", 16<<20))  // WAL size at which the background catches up fully, so the log can restart
++	ckCap     = int64(envInt("CK_CAP", 64<<20))      // backstop: the apply loop checkpoints itself when un-backfilled WAL or the WAL passes this
++	ckPoll    = time.Duration(envInt("CK_POLL_US", 1000)) * time.Microsecond
++	ckPages   = envStr("CK_PAGES", "1") == "1"
++)
++
++func frames(b int64) uint32 { return uint32((b + pageSize - 1) / pageSize) }
++
++func newTarget(name, path string, bg, app *sql.Conn, appSchema string) *ckTarget {
++	t := &ckTarget{name: name, path: path, bg: bg, app: app, appSchema: appSchema, bgH: NewLockedHist(), appH: NewLockedHist(), rstH: NewLockedHist(), distH: NewLockedHist(), pageHits: map[uint32]int32{}}
++	return t
++}
++
++func (t *ckTarget) open() {
++	if t.shm == nil {
++		t.shm, _ = os.Open(t.path + "-shm")
++	}
++	if t.wal == nil {
++		t.wal, _ = os.Open(t.path + "-wal")
++	}
++}
++
++// observe is called by the apply loop after each COMMIT: counts frames appended and restarts.
++func (t *ckTarget) observe() (mx, bf uint32) {
++	t.open()
++	mx, bf = walFrames(t.shm)
++	if mx >= t.lastMx {
++		t.walFr.Add(int64(mx - t.lastMx))
++	} else {
++		t.walFr.Add(int64(mx))
++		t.restart.Add(1)
++	}
++	t.lastMx = mx
++	if int64(mx) > t.peakMx.Load() {
++		t.peakMx.Store(int64(mx))
++	}
++	return
++}
++
++// distinct reads the page number of WAL frames lo+1..hi and records which pages a checkpoint will write.
++func (t *ckTarget) distinct(lo, hi uint32) int {
++	if t.wal == nil || hi <= lo || !ckPages {
++		return 0
++	}
++	seen := make(map[uint32]struct{}, hi-lo)
++	var b [4]byte
++	for k := lo + 1; k <= hi; k++ {
++		off := 32 + int64(k-1)*(pageSize+24)
++		if _, err := t.wal.ReadAt(b[:], off); err != nil {
++			break
++		}
++		seen[binary.BigEndian.Uint32(b[:])] = struct{}{}
++	}
++	t.phMu.Lock()
++	for p := range seen {
++		t.pageHits[p]++
++	}
++	t.phMu.Unlock()
++	return len(seen)
++}
++
++func ckpt(c *sql.Conn, schema string) (busy, lg, ck int, err error) {
++	err = c.QueryRowContext(contextBG, "PRAGMA "+schema+".wal_checkpoint(PASSIVE)").Scan(&busy, &lg, &ck)
++	return
++}
++
++// bgLoop: bounded PASSIVE checkpoints of about ckStep each, run beside the apply loop.
++// A background checkpoint can never restart the log by itself: it takes at least two cache flushes,
++// longer than the gap between commits, so the writer has always appended more by the time it ends.
++func (t *ckTarget) bgLoop() {
++	step := frames(ckStep)
++	var lastStat time.Time
++	for {
++		time.Sleep(ckPoll)
++		t.open()
++		if time.Since(lastStat) > 50*time.Millisecond {
++			if st, err := os.Stat(t.path + "-wal"); err == nil && st.Size() > t.peakFile.Load() {
++				t.peakFile.Store(st.Size())
++			}
++			lastStat = time.Now()
++		}
++		mx, bf := walFrames(t.shm)
++		if mx < bf || mx-bf < step {
++			continue
++		}
++		n := t.distinct(bf, mx)
++		t.mu.Lock()
++		t0 := time.Now()
++		_, _, ck, err := ckpt(t.bg, "main")
++		dur := time.Since(t0)
++		t.mu.Unlock()
++		if err != nil {
++			log.Printf("bg checkpoint %s: %v", t.name, err)
++			continue
++		}
++		t.bgH.Add(float64(dur.Microseconds()))
++		t.bgN.Add(1)
++		if uint32(ck) > bf {
++			t.bgFrames.Add(int64(uint32(ck) - bf))
++		}
++		t.bgPages.Add(int64(n))
++		t.distH.Add(float64(n))
++	}
++}
++
++// afterCommit runs on the apply loop. Two cases:
++//   restart: the WAL has passed ckRestart and the background has left at most ckStep to copy: the apply
++//            loop copies the rest itself, so the next write transaction restarts the log (skipped if a
++//            background checkpoint holds the lock; tried again after the next commit);
++//   backstop: un-backfilled WAL or the WAL itself has passed ckCap: the apply loop waits and checkpoints.
++func (t *ckTarget) afterCommit(mx, bf uint32) bool {
++	if mx < bf {
++		return false
++	}
++	c, rst, step := frames(ckCap), frames(ckRestart), frames(ckStep)
++	var h *LockedHist
++	var n *atomic.Int64
++	switch {
++	case mx-bf >= c || mx >= c:
++		t.mu.Lock()
++		h, n = t.appH, &t.appN
++	case mx >= rst && mx-bf <= step:
++		if !t.mu.TryLock() {
++			return false
++		}
++		h, n = t.rstH, &t.rstN
++	default:
++		return false
++	}
++	t0 := time.Now()
++	_, _, _, err := ckpt(t.app, t.appSchema)
++	dur := time.Since(t0)
++	t.mu.Unlock()
++	if err != nil {
++		log.Printf("apply-loop checkpoint %s: %v", t.name, err)
++	}
++	h.Add(float64(dur.Microseconds()))
++	n.Add(1)
++	t.appFrames.Add(int64(mx - bf))
++	return true
++}
++
++func (t *ckTarget) summary(db *sql.DB) map[string]any {
++	bh, ah, dh, rh := t.bgH.Swap(), t.appH.Swap(), t.distH.Swap(), t.rstH.Swap()
++	out := map[string]any{
++		"wal_frames_appended": t.walFr.Load(), "wal_restarts": t.restart.Load(),
++		"wal_peak_frames": t.peakMx.Load(), "wal_peak_bytes": t.peakMx.Load() * (pageSize + 24), "wal_peak_file_bytes": t.peakFile.Load(),
++		"bg_n": t.bgN.Load(), "bg_p50_ms": bh.Q(.5), "bg_p99_ms": bh.Q(.99), "bg_max_ms": bh.MaxMs(),
++		"bg_frames": t.bgFrames.Load(), "bg_distinct_pages": t.bgPages.Load(),
++		"bg_distinct_p50": dh.Q(.5) * 1000, "bg_distinct_max": dh.MaxMs() * 1000,
++		"rst_n": t.rstN.Load(), "rst_p50_ms": rh.Q(.5), "rst_p99_ms": rh.Q(.99), "rst_max_ms": rh.MaxMs(),
++		"app_n": t.appN.Load(), "app_p50_ms": ah.Q(.5), "app_p99_ms": ah.Q(.99), "app_max_ms": ah.MaxMs(), "app_frames": t.appFrames.Load(),
++	}
++	if ckPages && db != nil && len(t.pageHits) > 0 {
++		names := map[uint32]string{}
++		rows, err := db.Query(`SELECT name, pageno FROM dbstat`)
++		if err == nil {
++			for rows.Next() {
++				var n string
++				var p uint32
++				rows.Scan(&n, &p)
++				names[p] = n
++			}
++			rows.Close()
++		}
++		by := map[string]int64{}
++		t.phMu.Lock()
++		for p, c := range t.pageHits {
++			n := names[p]
++			if n == "" {
++				n = "(free or unknown)"
++			}
++			by[n] += int64(c)
++		}
++		t.phMu.Unlock()
++		out["pages_by_btree"] = by
++	}
++	return out
++}
++
++// ---- process figures from proc_pid_rusage (macOS) ----
++
++func procRusage() (resident, footprint, diskWritten uint64) {
++	var b [512]byte
++	_, _, e := syscall.Syscall6(336, 9, uintptr(os.Getpid()), 2, 0, uintptr(unsafe.Pointer(&b[0])), 0)
++	if e != 0 {
++		return
++	}
++	return binary.LittleEndian.Uint64(b[64:]), binary.LittleEndian.Uint64(b[72:]), binary.LittleEndian.Uint64(b[152:])
++}
++
++var peakResident, peakFootprint atomic.Int64
++
++func memSampler() {
++	for range time.Tick(500 * time.Millisecond) {
++		r, f, _ := procRusage()
++		if int64(r) > peakResident.Load() {
++			peakResident.Store(int64(r))
++		}
++		if int64(f) > peakFootprint.Load() {
++			peakFootprint.Store(int64(f))
++		}
++	}
++}
++
++// prepare applies the run's schema variants to the copied database before timing starts.
++func prepareDB(path string) {
++	db := openWriter(path, "NORMAL")
++	defer db.Close()
++	for _, ix := range []string{"tenant", "node", "workload"} {
++		keep := false
++		for _, k := range instanceIndexes() {
++			keep = keep || k == ix
++		}
++		if !keep {
++			mustExec(db, "DROP INDEX IF EXISTS k_instance_r1_"+ix)
++		}
++	}
++	if splitDB {
++		dec := path + "-dec"
++		os.Remove(dec)
++		mustExec(db, fmt.Sprintf("ATTACH '%s' AS d", dec))
++		mustExec(db, "PRAGMA d.journal_mode=WAL")
++		var ddl []string
++		for _, q := range tableDDL("d.k_instance_r1", "instance", 1, false) {
++			ddl = append(ddl, q)
++		}
++		mustExec(db, ddl[0])
++		mustExec(db, "INSERT INTO d.k_instance_r1 SELECT * FROM main.k_instance_r1")
++		for _, ix := range instanceIndexes() {
++			mustExec(db, fmt.Sprintf("CREATE INDEX d.k_instance_r1_%s ON k_instance_r1(%s)", ix, ix))
++		}
++		mustExec(db, "CREATE TABLE d.meta(k TEXT PRIMARY KEY, v)")
++		mustExec(db, "INSERT INTO d.meta VALUES('applied_index', 0)")
++		mustExec(db, "DROP TABLE main.k_instance_r1")
++		mustExec(db, "DETACH d")
++	}
++	mustExec(db, "PRAGMA wal_checkpoint(TRUNCATE)")
++	log.Printf("prepared %s: indexes=%v split=%v", path, instanceIndexes(), splitDB)
++}
++
++var (
++	decPath      string
++	dbStartBytes int64
++	maxBatch     = envInt("MAXBATCH", 2000)
++	linger       = time.Duration(envInt("LINGER_US", 0)) * time.Microsecond
++	baseDisk     uint64
++	baseCPU      float64
++	baseWall     time.Time
++)
++
++func markScenarioStart() {
++	_, _, baseDisk = procRusage()
++	baseCPU = cpuSec()
++	baseWall = time.Now()
++}
++
++func (m *Member) sizingSummary(why string, phs []map[string]any) map[string]any {
++	_, _, disk := procRusage()
++	wall := time.Since(baseWall).Seconds()
++	cpu := cpuSec() - baseCPU
++	var dec int64
++	for _, p := range phs {
++		dec += p["applied"].(int64)
++	}
++	out := map[string]any{"why": why, "decisions": dec, "wall_s": wall, "cpu_s": cpu, "cores": cpu / wall,
++		"disk_bytes_written": disk - baseDisk, "raft_bytes_appended": m.slog.appended.Load(),
++		"peak_resident_bytes": peakResident.Load(), "peak_footprint_bytes": peakFootprint.Load(),
++		"db_start_bytes": dbStartBytes, "page_size": pageSize,
++		"idfmt": idFmt, "dmix": dMix, "idx": idxSet, "hist": histKey, "split": splitDB, "maxbatch": maxBatch, "linger_us": linger.Microseconds(),
++		"ck_step": ckStep, "ck_restart": ckRestart, "ck_cap": ckCap}
++	var walFr, ckPages int64
++	tg := map[string]any{}
++	for _, t := range ckTargets {
++		s := t.summary(t.sdb)
++		tg[t.name] = s
++		walFr += t.walFr.Load()
++		ckPages += t.bgPages.Load()
++	}
++	out["targets"] = tg
++	if dec > 0 {
++		out["disk_bytes_per_decision"] = float64(disk-baseDisk) / float64(dec)
++		out["wal_bytes_per_decision"] = float64(walFr*(pageSize+24)) / float64(dec)
++		out["raft_bytes_per_decision"] = float64(m.slog.appended.Load()) / float64(dec)
++		if m.o.Ckpt == "inc" {
++			out["bg_ckpt_page_bytes_per_decision"] = float64(ckPages*pageSize) / float64(dec)
++		}
++	}
++	if why == "end" { // checkpoint everything so the file size is the stored size
++		t0 := time.Now()
++		for _, t := range ckTargets {
++			t.mu.Lock()
++			if _, err := m.ap.conn.ExecContext(contextBG, "PRAGMA "+t.appSchema+".wal_checkpoint(TRUNCATE)"); err != nil {
++				log.Printf("final checkpoint: %v", err)
++			}
++			t.mu.Unlock()
++		}
++		end := fileSize(m.o.DB) + fileSize(decPath)
++		out["db_end_bytes"] = end
++		out["final_ckpt_ms"] = ms(time.Since(t0))
++		if dec > 0 {
++			out["stored_bytes_per_decision"] = float64(end-dbStartBytes) / float64(dec)
++		}
++	}
++	return out
++}
++
++var appCkBytes = int64(envInt("APP_CK_BYTES", 16<<20)) // ckpt=app: checkpoint after COMMIT once this much WAL is not backfilled (the cheap case: 4,096 frames of 4 KiB)

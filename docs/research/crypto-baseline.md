@@ -39,7 +39,7 @@ Sourcing: a plain link was opened on that date and the claim was checked against
 ## WireGuard
 
 - **No upstream post-quantum key exchange.** NetBird's [article of 3 December 2026](https://netbird.io/knowledge-hub/post-quantum-key-exchange-ml-kem): "WireGuard by itself doesn't use post-quantum cryptography for key exchange."
-- **The preshared-key approach.** NetBird runs a hybrid X25519 and ML-KEM-1024 exchange per peer pair, passes both secrets through HKDF-SHA256 and puts the result in WireGuard's preshared-key slot, so the key holds while either half holds. It is an open pull request under external audit, to ship opt-in and experimental. This is the shape ADR 0018 takes for the mesh, with the exchange carried over the control plane's post-quantum TLS channel instead.
+- **The preshared-key approach.** NetBird runs a hybrid X25519 and ML-KEM-1024 exchange per peer pair, passes both secrets through HKDF-SHA256 and puts the result in WireGuard's preshared-key slot, so the key holds while either half holds. It is an open pull request under external audit, to ship opt-in and experimental. This is the shape ADR 0018 takes for the mesh, with P-384 in place of X25519 and the exchange run directly between each pair of nodes ([ADR 0024](../adr/0024-mesh-transport.md)).
 
 ## What this means for ADR 0018
 

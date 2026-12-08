@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Queries are read-only SQL over a logical schema

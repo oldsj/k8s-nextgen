@@ -1,0 +1,34 @@
+---
+status: proposed
+---
+
+# Objects have stable identities; references may start unresolved, are protected once resolved, and deletion is a retirement
+
+Kubernetes references are name strings with no integrity, which was deliberate: it lets independent people and tools create objects in any order. The cost is that nothing stops an object in use from being deleted, and its owner references and finalizers, added to manage deletion, are a common source of stuck objects ([research/k8s-lessons.md](../research/k8s-lessons.md)). Here:
+
+- **Every object has an identity separate from its name.** The store assigns it at creation and it never changes. A name is unique within a tenant at one time. Deleting an object and creating another with the same name gives the new one a new identity, so a late report about the old one cannot attach to the new one. Renaming keeps the identity and the history.
+- **Authors write one kind of reference, in one of two states.** It may be unresolved when created: the plan flags it, and dependents wait. Policy decides where unresolved references are forbidden.
+- **The server gives a resolved reference one of three obligations, by the class of the referring object:**
+  - **Dependency.** A declared object refers to another declared object. Its target cannot be deleted while the reference remains, unless the same changeset changes or removes every referrer.
+  - **Belongs to.** A decision or observation refers to the declared object it is about. It never blocks deletion, and it is retired with its target.
+  - **Evidence.** History, a decision's copied facts and a changeset's outcome refer to an identity at a revision. They never block anything, and they keep resolving after the target is gone.
+- **Deletion is a retirement with an outcome.** Deleting a declared object commits a retirement: no new decisions are made about it, its controllers tear down what they made (instances stop, addresses and credentials are released), and the outcome reports what is still held and by whom. Teardown follows the dependencies, dependents first. The retirement completes when nothing holds the object, or reports what is unreachable, such as an instance on a node that is away. Nothing waits on a hook an extension wrote.
+- **A tombstone outlives the object.** The identity stays recorded long enough to reject stale reports and late writes, at least as long as the longest lease and credential lifetime.
+- **A writer changes only by a recorded transfer.** Moving an object from one source to another is a changeset that names both writers.
+- **Withdrawing an offer is always possible.** A referrer in another tenant or a peered cluster does not block it. The referrer's view shows the dependency as denied or unavailable, and both tenants' plans show it.
+
+## Considered Options
+
+- **References must resolve at commit, with weak references marked by the kind's author.** Rejected: a changeset is refused whenever another team has not yet created its half, and whether a reference may wait depends on the situation, not on the kind.
+- **No integrity, as in Kubernetes.** Rejected: deleting something in use is the dangerous case and is cheap to prevent.
+- **One obligation for every reference.** Rejected: every placement and observation would block every delete.
+- **Owner references and finalizers, as in Kubernetes.** Rejected: deletion then waits on arbitrary code, and the dependency graph is written by convention.
+- **Names as identity.** Rejected: delete and recreate under one name would join the new object to the old one's history and late reports.
+
+## Consequences
+
+- A typo in a reference is not an error by default. It shows in the plan as unresolved, and a tenant that wants it to be an error says so in policy.
+- Every consumer of a reference has to handle the unresolved state.
+- Every log entry, row and reference carries the identity. Names are for people and for authoring, and the plan resolves them to identities.
+- A deletion's plan lists every dependent that blocks it and everything the retirement will tear down.
+- Scenarios it must survive: delete and recreate under one name with a late report from the old instance's node; delete a workload while its node is away; withdraw an offer while the consuming cluster is offline.

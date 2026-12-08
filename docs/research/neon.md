@@ -32,7 +32,7 @@ Neon runs on Kubernetes, but built a VM layer to get live resizing and moves ([n
 
 ## 4. What this means for the design
 
-**Inference.** Neon needed VMs, live migration, in-place resizing and addresses that survive moves, and had to add all four to Kubernetes as custom resources and controllers. Those are built-in primitives here: microVMs (ADR 0013, 0024), live moves with per-instance addresses that follow the instance (ADR 0025), scale to zero with a held first connection, and fork on Portable volumes (ADR 0006, 0029). On this platform, serverless Postgres is composed from core features rather than built as a separate platform.
+**Inference.** Neon needed VMs, live migration, in-place resizing and addresses that survive moves, and had to add all four to Kubernetes as custom resources and controllers. Those are built-in primitives here: microVMs (ADR 0013), live moves with per-instance addresses that follow the instance (ADR 0023), scale to zero with a held first connection, and fork on Portable volumes (ADR 0006, 0019). On this platform, serverless Postgres is composed from core features rather than built as a separate platform.
 
 | Neon feature | Neon's mechanism | This design |
 |---|---|---|

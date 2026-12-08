@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Every object has exactly one writer

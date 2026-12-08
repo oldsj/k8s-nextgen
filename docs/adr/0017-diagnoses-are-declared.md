@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Failures are declared diagnoses, not free text

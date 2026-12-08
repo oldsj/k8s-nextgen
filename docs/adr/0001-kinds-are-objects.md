@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Kinds are objects in the store, not types compiled into the binary

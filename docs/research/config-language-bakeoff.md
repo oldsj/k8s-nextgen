@@ -617,7 +617,7 @@ argument may be set only once.
 [exit 1]
 ```
 
-A note on mistake 4 and [ADR 0008](../adr/0008-references.md). In the design a reference may be unresolved, and a typo in one is not an error by default. All three configurations here treat it as an error. With the Starlark and HCL idiom an unresolved reference cannot even be written, because a reference is a name the language must resolve; a host that wants to allow one needs a second, spelled-out form such as `ref("Workload", "payments")`. In CUE the reference is already data, and allowing an unresolved one means leaving the check out (`-cue-refs=unchecked` does that).
+A note on mistake 4 and [ADR 0008](../adr/0008-identity-references-and-deletion.md). In the design a reference may be unresolved, and a typo in one is not an error by default. All three configurations here treat it as an error. With the Starlark and HCL idiom an unresolved reference cannot even be written, because a reference is a name the language must resolve; a host that wants to allow one needs a second, spelled-out form such as `ref("Workload", "payments")`. In CUE the reference is already data, and allowing an unresolved one means leaving the check out (`-cue-refs=unchecked` does that).
 
 ## Termination and sealing
 

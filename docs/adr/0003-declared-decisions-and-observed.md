@@ -1,0 +1,33 @@
+---
+status: proposed
+---
+
+# Declared objects, decisions and observed objects are separate, each with its own write path
+
+Kubernetes keeps what was asked for (spec) and what is happening (status) in one object, so every status update rewrites the thing a person declared, and people and controllers contend on the same object. Here objects fall into three classes, each with its own write path, durability and retention:
+
+- **Declared objects** record what someone asked for. They change only through a changeset, and their history is a record of people's and sources' choices.
+- **Decisions** record a choice a controller made about a declared object: a placement, an instance count, scaling to zero, a re-packing move, a rollout holding at a revision. A decision lost in a restart is a placement the system no longer knows it made, and explain walks the chain from observation to decision to action, so decisions are durable and replicated like declared state. They arrive at machine rate, so each object's current decision is kept in a current table, and older decisions move to time-partitioned history tables that are dropped whole under their own retention. A decision copies in the facts it relied on, so its reason survives after the observations it was made from expire, and controllers damp their decisions so they do not write on every fluctuation.
+- **Observed objects** record what is happening (an instance's health, a node's condition). They are written by the system, refer to the declared object they belong to, change constantly, and have the cheapest write path and the shortest retention.
+
+A summary such as "3 of 3 ready" is a query, not a stored field. The separation applies to writing and storage only: reading a declared object returns one view that combines the declaration, the decisions about it and the current observations, and that view is the default way to read. Where outcomes, diagnoses and instances live, and how observations are matched to executions, is [ADR 0028](0028-evidence-outcomes-and-watches.md).
+
+## Considered Options
+
+- **One object with a spec section and a status section, as in Kubernetes.** Rejected: the history of declared state fills with status churn, so it stops being a record of decisions, and the two halves need different write rates and retention that one object cannot give them.
+- **Decisions as declared objects.** Rejected: declared history would fill with machine churn.
+- **Decisions as observed objects.** Rejected: observed state may be lost on restart and expires, so a placement could vanish and explain would lose its middle link.
+- **Decisions referring to the observations they used, without copying them.** Rejected: observations expire, so "why" would stop being answerable after a short time.
+
+## Evidence against
+
+Omega kept desired and observed state in separate records, and its builders found that this "made it harder to assemble a picture of what was going on". Kubernetes merged the two into one object for that reason (Brian Grant, [The Technical History of Kubernetes](https://itnext.io/the-technical-history-of-kubernetes-2fe1988b522a)). This decision repeats Omega's choice for writing and takes Kubernetes' choice for reading. Omega's difficulty was on the read side, and Kubernetes' difficulty with whole-object rewrites for every heartbeat and status update was on the write side.
+
+## Consequences
+
+- Reading "the state of `api`" always joins several objects, so the query layer has to make that join cheap and natural.
+- The store has three write paths: declared (through changesets, long history), decisions (replicated, current kept, history partitioned) and observed (cheaper, short retention).
+- A decision is larger than a bare choice, because it carries its inputs. Its kind declares which facts it copies.
+- Controllers need hysteresis: a scaling decision changes only when the signal has moved past a threshold for long enough. How much each controller damps is part of its kind.
+- Decision write rates are part of the store's sizing ([research/control-plane-store-ha.md](../research/control-plane-store-ha.md)), and decisions pass through the same per-tenant fair queue and control-plane quota as changesets ([ADR 0022](0022-control-plane-quota-and-authorization.md)).
+- Explain can answer "why" for as long as decision history is kept, not as long as observations are.

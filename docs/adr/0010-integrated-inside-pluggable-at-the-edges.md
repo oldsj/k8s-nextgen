@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Integrated inside, pluggable at the edges

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Agent-native

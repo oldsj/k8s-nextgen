@@ -23,11 +23,11 @@ An object that records what is happening, written by the system and referring to
 _Avoid_: Status, actual state
 
 **Decision**:
-An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are.
+An object a controller writes to record a choice it made about a declared object, such as which node an instance runs on or how many instances there are. Instances, outcomes and the start and end of each diagnosis are decisions.
 _Avoid_: Status, assignment, binding
 
 **Reference**:
-A typed link from one object to another. It is unresolved until its target exists, and once resolved its target cannot be deleted while the reference remains.
+A typed link from one object to another. It is unresolved until its target exists. Once resolved, a declared object's reference stops its target being deleted; a decision's or observation's belongs to its target and is retired with it; history refers to an identity at a revision and blocks nothing.
 _Avoid_: Pointer, link, name reference, weak reference
 
 **View**:
@@ -61,6 +61,14 @@ _Avoid_: Tag, annotation, selector
 **Actor**:
 A person, a source or a controller that makes a change.
 _Avoid_: User, principal, subject, client
+
+**Identity**:
+The store-assigned identifier of an object, which never changes. A new object under an old name gets a new identity.
+_Avoid_: UID, name, key
+
+**Retirement**:
+What deleting a declared object starts: no new decisions, its controllers tear down what they made, and its outcome reports anything still held.
+_Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:
 The one actor allowed to change a given object.
@@ -182,11 +190,11 @@ How long the control plane waits after losing contact with a node before it repl
 _Avoid_: Lock, heartbeat, fencing token
 
 **Epoch**:
-A number held by a Portable volume's replica, advanced only by the control plane when it replaces the instance. The replica rejects writes carrying an older epoch.
+A number held by each copy of a Portable volume, advanced whenever the authority to write moves: a replacement, a move, or running degraded on one copy. An advance needs a majority of the volume's voters. A copy rejects writes carrying an older epoch.
 _Avoid_: Fencing token, generation, term
 
 **Witness**:
-A node that holds a Portable volume's epoch but none of its data, and gives the third vote when the volume's two copies cannot reach each other. It defers to the store.
+A node that holds a Portable volume's epoch but none of its data. With a witness, the volume's voters are its two copies and the witness, and the control plane only proposes epoch advances.
 _Avoid_: Tiebreaker, arbitrator, quorum device
 
 **Objective**:
@@ -270,7 +278,7 @@ The server's evaluation of a changeset: the exact differences it would make and 
 _Avoid_: Dry run, diff, preview
 
 **Outcome**:
-What became of a changeset after it was applied: converged, failed or still progressing.
+What became of a changeset after it was applied, for each object it changed: converged, failed, superseded by a later changeset, or still progressing.
 _Avoid_: Status, result, rollout status
 
 **Diagnosis**:

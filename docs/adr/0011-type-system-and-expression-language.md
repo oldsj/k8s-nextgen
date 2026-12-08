@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # A small purpose-built type system for kinds, with CEL for constraints and policy

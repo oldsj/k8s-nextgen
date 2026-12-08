@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Control-plane resources are quota, and every request is authorized against the tenant tree
@@ -15,6 +15,6 @@ Kubernetes added fairness to its API server late, after a few clients could crow
 
 - The first build carries the tenant on every request, an authorization hook (with a single admin role behind it), metering hooks on every resource listed above, and a simple fair write queue. Real budgets come later, set on the tenant tree.
 - Every query plan passes through the query layer's tenant filter, so the translation layer of ADR 0012 is also a security boundary and is tested as one.
-- A tenant whose load does not fit shared budgets can move to a nested control plane ([ADR 0022](0022-nested-control-planes.md)).
+- A tenant whose load does not fit shared budgets can move to a nested cluster ([ADR 0021](0021-nested-clusters.md)).
 - Open: what a role contains, whether a fixed set of roles or permissions per kind and operation, is not decided.
 - Open: an agent acting on someone's behalf ([ADR 0015](0015-agent-native.md)) needs delegation: a change has to show both the agent and the person it acts for. How delegation is granted and how it limits the agent are not decided.

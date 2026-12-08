@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # TypeScript is the one official authoring language

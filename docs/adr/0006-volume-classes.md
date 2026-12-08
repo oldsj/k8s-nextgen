@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Volumes come in three fixed classes, with no optional abilities

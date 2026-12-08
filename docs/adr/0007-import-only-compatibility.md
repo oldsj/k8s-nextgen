@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: proposed
 ---
 
 # Kubernetes configuration is imported; the Kubernetes API is never emulated

@@ -1,0 +1,13 @@
+exit=0 combined-wit-grant-w2n0
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(12) at 2026-12-08 03:33:18: 404,198 states generated (404,198 s/min), 134,431 distinct states found (134,431 ds/min), 60,526 states left on queue.
+Progress(18) at 2026-12-08 03:34:18: 7,288,795 states generated (6,884,597 s/min), 2,276,826 distinct states found (2,142,395 ds/min), 659,822 states left on queue.

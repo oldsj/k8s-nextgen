@@ -1,0 +1,6 @@
+1796718840.881 BEGIN raceB-40-033400
+1796718840.901 PROMOTE-LOOP 2 1796718848.839-1796718859.207
+1796718840.906 WRITER 1 0
+1796718866.218 WRITERS STOPPED [1, 0]
+1796718868.255 SYNCED
+1796718869.125 VERIFY {"run": "raceB-40-033400", "acks": {"1": 29000, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 24357, "2": 0}, "last_ack_after_cut_s": {"1": 20.208, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "e9b2764d511dc584", "2": "e9b2764d511dc584"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

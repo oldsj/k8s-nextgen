@@ -1,0 +1,19 @@
+1796718203.537393 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 390617490: 0->all empty
+1796718203.548543 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: Delaying update of exposed data uuid
+1796718203.672371 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( UpToDate -> Consistent ) [peer-state]
+1796718203.672480 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: Setting exposed data uuid: FF6993129FB05B38
+1796718203.672511 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 390617490 (primary_nodes=1)
+1796718203.672543 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0: Canceling delayed exposed data uuid update
+1796718203.672560 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3711233556: 1->all empty
+1796718203.673369 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 3711233556 (primary_nodes=1)
+1796718203.673413 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2364422748: 1->all empty
+1796718203.673441 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 2364422748 (primary_nodes=1)
+1796718203.674509 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Consistent -> Outdated ) [peer-state]
+1796718218.074408 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2050840801: 0->1 role( Primary ) conn( Connected )
+1796718218.082467 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2050840801 (primary_nodes=1)
+1796718218.086598 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Outdated -> Inconsistent ) resync-susp( no -> peer ) replication( yes -> no ) [peer-state]
+1796718220.695547 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: replication( no -> yes ) [enable-replication]
+1796718220.801582 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Inconsistent -> UpToDate ) resync-susp( peer -> no ) [peer-state]
+---net
+1796718216.412859 1796718216.414632 iptables -F SPIKE
+---handler

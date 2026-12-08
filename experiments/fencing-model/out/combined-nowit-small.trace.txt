@@ -1,0 +1,16 @@
+ 1. Init: epoch={"a":1,"b":1,"CP":1} holder=a
+ 2. Write(c=a): log[a]=[1]; send {"t":"repl","log":[1],"e":1,"from":"a","to":"b"}
+ 3. Propose(p=CP): epoch[CP]=2; conf[CP]={"h":"b","cs":["a","b"]}; send {"t":"acc","conf":{"h":"b","cs":["a","b"]},"e":2,"from":"CP","to":"CP"}; send {"t":"prop","conf":{"h":"b","cs":["a","b"]},"e":2,"cur":["a","b"],"from":"CP","oldh":"CP"}
+ 4. Vote(v=a): epoch[a]=2; active[a]=false; conf[a]={"h":"b","cs":["a","b"]}; send {"t":"acc","conf":{"h":"b","cs":["a","b"]},"e":2,"from":"a","to":"CP"}
+ 5. Commit(p=CP): store={"conf":{"h":"b","cs":["a","b"]},"e":2,"cur":["a","b"]}; send {"t":"grant","conf":{"h":"b","cs":["a","b"]},"e":2,"from":"CP"}
+ 6. Propose(p=CP): epoch[CP]=3; conf[CP]={"h":"a","cs":["a"]}; send {"t":"acc","conf":{"h":"a","cs":["a"]},"e":3,"from":"CP","to":"CP"}; send {"t":"prop","conf":{"h":"a","cs":["a"]},"e":3,"cur":["a"],"from":"CP","oldh":"CP"}
+ 7. RestoreCP(): epoch[CP]=1; nRestore=1; conf[CP]={"h":"a","cs":["a","b"]}; store={"conf":{"h":"a","cs":["a","b"]},"e":1,"cur":["a","b"]}; restored=true
+ 8. Reconcile(): epoch[CP]=2; conf[CP]={"h":"b","cs":["a","b"]}; store={"conf":{"h":"b","cs":["a","b"]},"e":2,"cur":["b"]}; restored=false
+ 9. Vote(v=a): epoch[a]=3; conf[a]={"h":"a","cs":["a"]}; send {"t":"acc","conf":{"h":"a","cs":["a"]},"e":3,"from":"a","to":"CP"}
+10. Crash(n=a): up=["b","CP"]
+11. Restart(n=a): active[a]=true; up=["a","b","CP"]
+12. Ack(c=a): acks=[{"w":1,"n":1,"e":3,"by":"a","hist":[1],"solo":true}]
+13. Propose(p=CP): epoch[CP]=3; conf[CP]={"h":"b","cs":["b"]}; send {"t":"acc","conf":{"h":"b","cs":["b"]},"e":3,"from":"CP","to":"CP"}; send {"t":"prop","conf":{"h":"b","cs":["b"]},"e":3,"cur":["b"],"from":"CP","oldh":"CP"}
+14. Vote(v=b): epoch[b]=3; conf[b]={"h":"b","cs":["b"]}; send {"t":"acc","conf":{"h":"b","cs":["b"]},"e":3,"from":"b","to":"CP"}
+15. Commit(p=CP): store={"conf":{"h":"b","cs":["b"]},"e":3,"cur":["b"]}; send {"t":"grant","conf":{"h":"b","cs":["b"]},"e":3,"from":"CP"}
+16. RecvGrant(c=b): active[b]=true; badPromo=true

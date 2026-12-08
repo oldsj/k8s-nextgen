@@ -11,3 +11,7 @@ kindsbuild layout=A kinds=5000 parts=2 schema_objects=65004 schema_sql_bytes=553
 # vb revs -db lap/revs -kinds 500 -iters 20 -parts 2 -out lap/revs-build.txt at 2026-12-08T07:45:12Z
 revsbuild layout=A kinds=500 revisions=20 parts=2 tables=20502 schema_objects=73004 schema_sql_bytes=7390173 file=257.9 MiB build=2m48.558s
 revsbuild layout=B kinds=500 revisions=20 parts=2 tables=5 schema_objects=11513 schema_sql_bytes=5610895 file=11.0 MiB build=6.705s
+# vb kinds -noviews -layout A -db lap/kAnv -kinds 5000 -parts 2 -out lap/kinds-build-nv.txt at 2026-12-08T07:54:29Z
+kindsbuild layout=A kinds=5000 parts=2 schema_objects=55004 schema_sql_bytes=4190173 file=222.9 MiB create_last_batch n=5000 p50=18.240ms p99=45.591ms max=95.415ms total=3m13.513s
+# vb kinds -noviews -layout B -db lap/kBnv -kinds 5000 -parts 2 -out lap/kinds-build-nv.txt at 2026-12-08T07:57:42Z
+kindsbuild layout=B kinds=5000 parts=2 schema_objects=10013 schema_sql_bytes=810895 file=40.7 MiB create_last_batch n=5000 p50=0.828ms p99=1.716ms max=27.525ms total=14.095s

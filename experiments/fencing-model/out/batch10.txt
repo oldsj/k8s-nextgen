@@ -1,0 +1,26 @@
+exit=0 combined-wit-grant-n0
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Progress(13) at 2026-12-08 03:30:42: 363,191 states generated (363,191 s/min), 115,503 distinct states found (115,503 ds/min), 43,284 states left on queue.
+Model checking completed. No error has been found.
+exit=12 combined-wit-n0
+Semantic processing of module Naturals
+Semantic processing of module Integers
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module _TLCTrace
+Semantic processing of module Fencing
+Error: Invariant NoBadPromotion is violated.
+Error: The behavior up to this point is:

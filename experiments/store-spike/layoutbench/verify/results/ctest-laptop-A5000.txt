@@ -1,0 +1,9 @@
+sqlite 3.54.0
+open+first query ms 357.2087910015398
+alter tx ms 780.4
+ one reader after DDL ms 393.6
+alter tx ms 456.3
+ one reader after DDL ms 395.5
+alter tx ms 411.2
+ one reader after DDL ms 400.5
+7 readers concurrently after DDL: each ms [1053, 1058, 1065, 1069, 1074, 1085, 1096] wall 1097

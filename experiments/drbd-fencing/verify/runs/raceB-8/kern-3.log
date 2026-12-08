@@ -1,0 +1,28 @@
+1796717975.735362 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3585686401: 0->all role( Secondary )
+1796717975.735445 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 3585686401 (primary_nodes=0)
+1796717975.735458 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: peer( Primary -> Secondary ) [remote]
+1796717975.761402 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2403995298: 0->all role( Primary )
+1796717975.762436 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2403995298 (primary_nodes=1)
+1796717975.762495 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: peer( Secondary -> Primary ) [remote]
+1796717981.850460 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1743790731: 1->all empty
+1796717981.850545 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( UpToDate -> Consistent ) [peer-state]
+1796717981.850559 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: Peer is on same UUID now
+1796717981.850569 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Consistent -> UpToDate ) [receive-uuids]
+1796717982.866397 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( UpToDate -> Outdated ) [peer-state]
+1796717982.866474 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 1743790731 (primary_nodes=1)
+1796717982.866485 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 3705744903: 1->all empty
+1796717982.866494 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Rejecting concurrent remote state change 1957869267 because of state change 3705744903
+1796717982.866502 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Aborting remote state change 3705744903
+1796717982.869587 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-1: receiver updated UUIDs to exposed data uuid: AE767C086493C34C
+1796717983.020471 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 2458547767: 0->all empty
+1796717983.020542 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 2458547767 (primary_nodes=1)
+1796717983.134376 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1397300863: 1->all empty
+1796717983.135495 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-2: Committing remote state change 1397300863 (primary_nodes=1)
+1796717997.913487 lima-nextgen-drbd-3 kernel: drbd rw: Preparing remote state change 1349847682: 0->1 role( Primary ) conn( Connected )
+1796717997.920408 lima-nextgen-drbd-3 kernel: drbd rw lima-nextgen-drbd-1: Committing remote state change 1349847682 (primary_nodes=1)
+1796717997.925440 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Outdated -> Inconsistent ) resync-susp( no -> peer ) replication( yes -> no ) [peer-state]
+1796717999.259482 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: replication( no -> yes ) [enable-replication]
+1796717999.367454 lima-nextgen-drbd-3 kernel: drbd rw/0 drbd0 lima-nextgen-drbd-2: pdsk( Inconsistent -> UpToDate ) resync-susp( peer -> no ) [peer-state]
+---net
+1796717996.698090 1796717996.700482 iptables -F SPIKE
+---handler

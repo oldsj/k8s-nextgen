@@ -1,0 +1,6 @@
+1796717108.188 BEGIN raceA-27-030508
+1796717108.215 PROMOTE-LOOP 2 1796717115.830-1796717126.383
+1796717108.219 WRITER 1 0
+1796717133.391 WRITERS STOPPED [1, 0]
+1796717133.406 SYNCED
+1796717134.261 VERIFY {"run": "raceA-27-030508", "acks": {"1": 29000, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 23674, "2": 0}, "last_ack_after_cut_s": {"1": 20.296, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "0b6416397e2b13df", "2": "0b6416397e2b13df"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

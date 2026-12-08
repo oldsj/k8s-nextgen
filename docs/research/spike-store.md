@@ -12,7 +12,7 @@ Spike run on the night of 2026-12-07 to 2026-12-08. Tests [ADR 0009](../adr/0009
 | B2 | Go: 300 unbatched durable commits/s and 5,000/s grouped. No-go: under 100 unbatched | `FULL`: 101/s three members, 168/s one member; grouped 5,000/s (B1) | **between** (unbatched under the go line, at the no-go line with three members) |
 | B3 | Go: applied everywhere in 10 s or less, no election, decision p99 during it at most 2 s. No-go: election or a stall over 10 s | chunks + switch: 8.1 s, no election, p99 534 ms. One entry: 7.6 s, p99 6.9 s. Command: 3.4 s, p99 4.1 s. Chunks with decisions on the same kind: 10.6 s, p99 1.3 s | **go** for chunks + switch; one entry and command miss the p99 line (not no-go: no election, stall under 10 s) |
 | B4 | | | |
-| B6 | | | |
+| B6 | Go: file flat after retention, write p99 during compaction at most 1.5 times baseline, no `VACUUM`. Scaled: 20 min at 2,000/s, 25 s partitions, 5 min retention | File +2.5 MB over 1.75 M decisions after retention; p99 267 vs 215 ms (1.24 times); no `VACUUM`; drops of 500,000 rows take 61 ms, 2 M rows 1.1 s | **go** (scaled) |
 | B7 | | | not run |
 | B8 | | | |
 
@@ -367,6 +367,20 @@ Whole-kind as-of queries read all history of the kind up to R (0.5 to 2 s at 150
 
 ### B6: partition drops
 
+**`b6`** (three members, 5k envelope, 2,000 decisions/s for 20 minutes, history partitions of 50,000 revisions, keep the newest 12, so each partition covers 25 s and the retention window is 5 minutes; scaled from seven days at 300/s: the same file-growth question in 2.4 million decisions and 36 drops). 03:00 to 03:20, lock held. A drop is a raft entry (`part_drop`, 61 bytes) that drops the partition's tables and the request-dedup rows below its boundary.
+
+| Measure | Value |
+|---|---|
+| Database file at the first drop (306 s) | 1,468.4 MB |
+| Database file at the last drop (1,181 s), after 1.75 million more decisions | 1,470.9 MB (+2.5 MB; without drops it would have grown about 1.6 GB) |
+| WAL | 37 MB throughout |
+| Decision p99 outside drops / within 3 s of a drop (leader) | 215 ms / 267 ms (**1.24 times**); followers 247 / 284 and 252 / 319 ms |
+| Decision max outside / within drops | 2.6 s (the first 12 s of the run, before any drop) / 552 ms |
+| `VACUUM` | never run |
+| Leader changes, dropped messages | 0, 0; digests equal on three members |
+
+**B6: go, scaled.** File growth is flat after the retention window, compaction keeps up, and decision p99 during drops is within 1.5 times the baseline, with no `VACUUM`. The baseline itself is the B1 latency problem (p99 about 215 ms at 2,000/s).
+
 **Drop time by partition size** (`droptime`, single member, no raft, no concurrent load, one partition table with a secondary index, `synchronous=NORMAL`), store-0's volume, 02:17, lock held:
 
 | Rows in the partition | Partition size | `DROP TABLE` | Checkpoint after | Freed pages (to the freelist, not the OS) |
@@ -510,3 +524,7 @@ What it shows:
 - **Planning stays flat in A** (each kind's own table has few indexes); in B it grows, because the planner considers every partial index on `obj` (5.6 ms to prepare a join at 5,000 kinds).
 - **B as built is no better on the reload costs**: its two views per kind carry long `json_extract` column lists, so its schema text and parse time are about the same as A's and its parsed schema is larger. The reparse cost comes from per-kind objects in SQLite's schema, mostly views; it is not specific to typed tables. (A run without per-kind views is below, once measured.)
 - **A kind per tenant with the same name** cannot use the kind name as the table name: SQLite identifiers are case-insensitive (`k_Foo` and `k_foo` collide), and every view lives in the one schema, so "each tenant sees its own `instance`" cannot be done with one view per kind; the translation layer has to map (tenant, kind) to a table id (`k_<id>_r<rev>`) and rewrite names, and then the per-kind views are not needed at all. Five hundred tenants each defining the same ten kinds is 5,000 kinds in the table above.
+- **Not a driver artifact.** The same A file at 5,000 kinds opened with the C library (SQLite 3.54.0 through Python, laptop, `ctest.py`, `results/ctest-laptop-A5000.txt`): open and first query 357 ms, `ALTER TABLE ADD COLUMN` transaction 411 to 780 ms, a reader's first query after it 394 to 401 ms, seven readers at once 1.05 to 1.10 s each. The laptop is faster per core than the VM; the shape is the same.
+- **Views are about half of it in A.** Without the two per-kind views (the translation layer emitting SQL against the physical tables instead), A at 5,000 kinds has 55,004 objects and 4.2 MB of schema text, and open plus first query took 267 ms instead of 504 ms with the views (laptop). Tables and indexes alone still cost O(kinds) on every reparse. B without views is worse, not better: its 10,000 partial indexes on one table make schema loading quadratic (32, 183 and 737 ms at 1,000, 2,500 and 5,000 kinds, laptop).
+
+**Kind revisions.** If every incompatible kind change makes a new physical table (as the author's ADR 0012 wording says), old revisions keep their history tables forever (ADR 0002: history is never migrated). 500 kinds with 20 revisions each and two history partitions, built on the laptop (`vb revs`, `results/build-laptop.txt`): A has **20,502 tables and 73,004 schema objects** (7.4 MB of schema SQL, a 258 MiB file of empty tables, 2 min 49 s to create); B has 5 tables and 11,513 objects (all views; 5.6 MB of SQL, 11 MiB). Each partition boundary adds a history table per live kind, and each revision adds one more, so with weekly partitions kept for a year the same 500 kinds would have about 500 × (52 + 20) = 36,000 history tables, each with two indexes. An as-of query that spans revisions is a `UNION ALL` of one history view per revision, each a `UNION ALL` of one arm per partition, with the column superset and NULLs for absent columns (the author's Q3); in B the same SQL works through views, or one scan of each partition with `kind_rev IN (...)`.

@@ -187,6 +187,19 @@ Script `fcnet.sh`, run without the lock (other tracks may have been running, so 
 
 The first runs after a boot are slow in three of four configurations, **CH with virtio-mem included**, and then all four converge: about 17,000 to 19,000 TPS from outside with `-c 8` and 28,000 to 31,000 inside. The scale-30 database is read from the virtual disk into a guest page cache that is empty after boot, and a read-only run over cold data is bound by virtio-blk reads under nested virtualization. One plain CH boot was fast from the start, so this is not fully explained, but it is not an FC-only effect, not the network path (the slow runs are slow inside the guest too), not the vCPU count (2 in all) and not the cache mode (`Writeback` changes writes, and these are reads). The Q4 aside compared a CH guest that had run for minutes with an FC guest seconds after boot and during a hot-plug. The Q3 guest runs therefore start with a 20 s read-only warm-up that is discarded.
 
+### Q2. CH live migration, timed (under the lock, hold h1b, 02:33 to 02:38 US Eastern)
+
+Script `q2mig.sh`: CH guest in `hA`, filled with `memload` (or dirtying at a set rate), pgbench read-write `-c 4 -j 2` from the pod plus a 10 ms `select 1` probe, `send-migration` to a CH in `hB` with `downtime_ms=300`, unshaped virtual link. Client gap = longest gap between answered probes. Checks after: no pgbench errors, invariant holds, `pg_amcheck` clean, in every run.
+
+| Run | Guest / filled | Dirty MiB/s | Total, s | Client gap, ms | CH downtime, ms | Left at cutover (curr) | Link bw, MiB/s | pgbench TPS (lowest 1 s) |
+|---|---|---|---|---|---|---|---|---|
+| i1g | 1 GiB / 0.7 | 0 | 0.42 | 20 | 16 | 12 MiB | 2,395 | 512 (305) |
+| i2g-1 | 2 GiB / 1.4 | 0 | 0.72 | 21 | 17 | 14 MiB | 2,533 | 249 (205) |
+| i3g | 3 GiB / 2.1 | 0 | 1.06 | 24 | 21 | 16 MiB | 2,610 | 249 (164) |
+| ii64 | 2 GiB / 0 | 64 | 0.73 | 17 | 17 | 18 MiB | 2,633 | 251 (207) |
+
+Every run converged after one full pass plus one small pass (CH's log: `iter=2`). Total time grows with guest size at about 2.5 to 2.6 GiB/s on this link; the downtime stays at 16 to 21 ms whatever the size. The further runs (dirty 256 and 1,024 MiB/s, a 1 Gbit/s-shaped link, 2 GiB repeats 2 to 5) were queued for later lock windows when this report was written; see the hand-back.
+
 ### A 3 GiB migration fits in the pod (untimed)
 
 The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB CH guest with 2.1 GiB filled, pgbench read-write running, migrated from `hA` to `hB` (`q2mig.sh fit3g`). It completed in 2.5 s with 24 ms CH-reported downtime and a 27 ms client-seen gap; no errors, invariant holds, `pg_amcheck` clean. The pod's memory peaked at 4.2 GiB (the destination's pages are populated only as they arrive) with no OOM event. So 3 GiB is in range for the timed matrix; a 5 GiB guest would need the pod's limit raised.

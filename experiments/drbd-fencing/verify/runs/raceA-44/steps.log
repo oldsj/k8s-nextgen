@@ -1,0 +1,6 @@
+1796717585.800 BEGIN raceA-44-031305
+1796717585.836 PROMOTE-LOOP 2 1796717589.755-1796717603.297
+1796717585.839 WRITER 1 0
+1796717610.411 WRITERS STOPPED [0, 0]
+1796717612.451 SYNCED
+1796717613.396 VERIFY {"run": "raceA-44-031305", "acks": {"1": 6347, "2": 25522}, "errs": {"1": 4, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 1945, "2": 25522}, "last_ack_after_cut_s": {"1": 1.467, "2": 21.011}, "promoted_at": 1796717593.1135178, "p_acks_after_promotion": 0, "sha": {"1": "a88cc3fd2d80792b", "2": "a88cc3fd2d80792b"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

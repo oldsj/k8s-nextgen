@@ -1,0 +1,6 @@
+1796718002.800 BEGIN raceB-9-032002
+1796718002.826 PROMOTE-LOOP 2 1796718010.543-1796718021.705
+1796718002.828 WRITER 1 0
+1796718028.726 WRITERS STOPPED [1, 0]
+1796718030.769 SYNCED
+1796718031.585 VERIFY {"run": "raceB-9-032002", "acks": {"1": 28975, "2": 0}, "errs": {"1": 0, "2": 0}, "lost": {"1": 0, "2": 0}, "acks_after_cut": {"1": 23123, "2": 0}, "last_ack_after_cut_s": {"1": 21.013, "2": 0.0}, "promoted_at": null, "p_acks_after_promotion": 0, "sha": {"1": "fd5e135d18348a33", "2": "fd5e135d18348a33"}, "identical": true, "split_brain_lines": 0, "synced": true, "unsafe": false}

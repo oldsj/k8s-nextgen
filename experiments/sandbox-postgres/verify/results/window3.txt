@@ -1,0 +1,3 @@
+lock taken 06:41:59
+06:41:59
+a-runc rw round1 tps=1474.407432 lat_ms=2.713

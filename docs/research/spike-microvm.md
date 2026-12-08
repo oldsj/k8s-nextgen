@@ -13,7 +13,7 @@ The platform must make this impossible, not merely unlikely: **every memory snap
 Measured on the cluster node under nested virtualization unless a line says "computed". Medians with ranges; run counts in the result sections.
 
 - **Q1, boot:** VMM start to Postgres accepting connections: CH 1.69 s (0.85 to 1.71, bimodal from the client's path; the guest reached init at 0.37 s), FC 1.34 s (1.31 to 1.35; init at 0.78 s).
-- **Q1, snapshot and restore** (1 GiB idle, 5 runs): restore to first answer FC `File` 0.106 s (0.097 to 0.133), CH `copy` 0.350 s (0.349 to 0.355), CH `ondemand` 0.200 s (0.195 to 0.221). The planner's single probes (0.16, 1.08, 0.25 s) were slower. Pause plus snapshot: CH 0.12 s, FC 0.64 s. Images are the size of guest RAM. Lazy restores pay later: 2,000 read-only transactions took 0.7 to 1.2 s after them against 0.26 s after CH `copy`.
+- **Q1, snapshot and restore** (1 GiB idle, 5 runs, all under the lock): restore to first answer FC `File` 0.106 s (0.097 to 0.133), CH `copy` 0.350 s (0.349 to 0.355), CH `ondemand` 0.200 s (0.195 to 0.221). The planner's single probes (0.16, 1.08, 0.25 s) were slower. Pause plus snapshot: CH 0.12 s, FC 0.64 s. Images are the size of guest RAM. Lazy restores pay later: 2,000 read-only transactions took 0.7 to 1.2 s after them against 0.26 s after CH `copy`.
 - **Q1, consistency:** a snapshot under write load restores with every acknowledged commit, on both. **Restoring an old snapshot over a disk that moved on silently lost 100 acknowledged rows** (top of this note).
 - **Q1, FC with a host block device as the drive:** works (one loop device, detached and removed).
 - **FC cache mode:** the default `Unsafe` turned 200 commits into 0 host `fsync` calls; `Writeback` into 204. Every Postgres run here used `Writeback`.
@@ -21,7 +21,8 @@ Measured on the cluster node under nested virtualization unless a line says "com
 - **Q2, disk handover:** the destination opens the disk only after the source has paused and released its lock; no write comes from both sides; both hold it open for about 93 ms.
 - **Q3, cost of nested virtualization:** read-only pgbench in the guest 123% (CH) and 115% (FC) of runc; read-write 63% of runc (rough: runc itself drifted 652 to 1,548); random memory reads 86% (CH) and 80% (FC) of the pod (untimed).
 - **Q4, resize:** CH hot-adds vCPUs (online by hand in the guest) and memory (virtio-mem, 0.08 s); FC adds memory only (0.47 s) and cannot change vCPUs after boot; removing memory is slow or partial in both.
-- **Q5, scale to zero:** see the Q5 section.
+- **Q5, scale to zero:** a sleeping 1 GiB Postgres answers its first connection through a holder in 0.23 s with FC (0.227 to 0.282) and 0.36 s with CH `ondemand` (0.344 to 1.129), 5 cycles each; awake, 0.05 s.
+- **FC `Unsafe` against `Writeback`:** read-write 3,816 against 526 TPS; the default is fast because commits never reach the disk.
 
 ## Setup
 
@@ -147,7 +148,7 @@ Script `q1snap.sh`. 2 vCPU. "Idle" is 5 s after boot. "Warm" is after 60 s of pg
 | CH | 2 GiB | idle | 0.231 (0.198 to 0.233) | 2,049 / 2,049 | `copy` | 0.350 (0.349 to 0.363) | - | 3 |
 | CH | 2 GiB | idle | | | `ondemand` | 0.196 (0.193 to 0.207) | - | 3 |
 | CH | 2 GiB | idle | | | `copyonwrite` | 0.128 (0.100 to 0.131) | - | 3 |
-| FC | 2 GiB | warm | 1.574 (one run; runs 2 and 3 lost with the second eviction) | 2,049 / 2,049 | `File` | 0.098 (one run) | 1.22 (one run) | 1 |
+| FC | 2 GiB | warm | 1.574 (1.069 to 1.962) | 2,049 / 2,049 | `File` | 0.106 (0.098 to 0.119) | 1.19 (1.16 to 1.22) | 3 (run 1 before the second eviction, runs 2 and 3 rerun in hold H3, 06:37 US Eastern) |
 | CH | 2 GiB | warm | 1.033 (0.224 to 1.227) | 2,049 / 2,049 | `copy` | 0.350 (0.349 to 0.354) | 0.26 (0.19 to 0.27) | 3 |
 | CH | 2 GiB | warm | | | `ondemand` | 0.238 (0.192 to 0.352) | 0.79 (0.72 to 0.87) | 3 |
 | CH | 2 GiB | warm | | | `copyonwrite` | 0.241 (0.111 to 0.290) | 1.15 (1.07 to 1.25) | 3 |
@@ -163,7 +164,7 @@ What this says:
 
 The pod was evicted twice. The first time, at about 05:44 UTC (00:41 US Eastern), the kubelet evicted `mvm-node`: "Usage of EmptyDir volume "work" exceeds the limit "9Gi"." The kubelet counts every reflinked copy at its full size, and gold copies, snapshot files and per-guest disk copies added up. Everything in `/work` was lost; the results above had already been copied into this note. The pod was recreated and rebuilt with `setup.sh`, which keeps one set of guest disks (CH and FC never run at once) and one gold data disk, about 2.9 GiB in all, and the snapshot script now deletes each snapshot after its restores.
 
-The second eviction, at about 06:11 UTC (01:08 US Eastern), was the same cause in a different place: `q1snap.sh` deleted CH snapshots after use but kept FC's, and three 2 GiB FC snapshots with their disk copies passed the limit. It killed the timed batch during "FC 2 GiB warm", whose runs 2 and 3 were lost (run 1 had already been read out); all other Q1(a) and Q1(b) rows had been read out before. The benchmark lock, held by this track since 06:00:57 UTC, was released at 06:12:27 UTC once the eviction was noticed. The scripts now delete every snapshot as soon as its numbers are recorded, and `batch.sh` and `q1snap.sh` check `du` of `/work` before each step and stop at 6 GiB. After the second rebuild, `losetup -a` in the new pod listed only the node's own `loop0` to `loop7` (Talos squashfs images): nothing from this track's block-device test is attached.
+The second eviction, at about 06:11 UTC (01:08 US Eastern), was the same cause in a different place: `q1snap.sh` deleted CH snapshots after use but kept FC's, and three 2 GiB FC snapshots with their disk copies passed the limit. It killed the timed batch during "FC 2 GiB warm", whose runs 2 and 3 were lost (run 1 had already been read out; runs 2 and 3 were rerun in hold H3 and are in the table); all other Q1(a) and Q1(b) rows had been read out before. The benchmark lock, held by this track since 06:00:57 UTC, was released at 06:12:27 UTC once the eviction was noticed. The scripts now delete every snapshot as soon as its numbers are recorded, and `batch.sh` and `q1snap.sh` check `du` of `/work` before each step and stop at 6 GiB. After the second rebuild, `losetup -a` in the new pod listed only the node's own `loop0` to `loop7` (Talos squashfs images): nothing from this track's block-device test is attached.
 
 Two later holds were wasted by script bugs, both fixed and the runs requeued. Hold q3a (03:44 US Eastern, 10 s): the runc Postgres for the Q3 baseline never started, because its log was redirected, as the `postgres` user, into a root-owned directory; every pgbench run then reported 0 TPS. No baseline came from it. And the `memload` fill and dirty load never ran in the guest (see the Q2 correction).
 
@@ -176,7 +177,7 @@ The evidence audit read in FC's docs that the default `cache_type: Unsafe` "does
 | `Unsafe` (default) | `write through` (so the guest sends no flushes) | **0** |
 | `Writeback` | `write back` | 204 |
 
-So under the default a committed transaction reaches only the host's page cache. Killing the FC process loses nothing (the page cache survives the process), which is why a VMM kill test cannot show the gap; a host crash or power loss would lose acknowledged commits, and that could not be tested here. **Every FC run in this note after the gate uses `Writeback` on both drives** (`lib.sh`), and every Portable or Pinned volume attached to FC must too. CH v55 advertises flush and logged "Changing cache mode to writeback" on every boot, so CH needs no setting. The throughput cost of `Writeback` is in Q3.
+So under the default a committed transaction reaches only the host's page cache. Killing the FC process loses nothing (the page cache survives the process), which is why a VMM kill test cannot show the gap; a host crash or power loss would lose acknowledged commits, and that could not be tested here. **Every FC run in this note after the gate uses `Writeback` on both drives** (`lib.sh`), and every Portable or Pinned volume attached to FC must too. CH v55 advertises flush and logged "Changing cache mode to writeback" on every boot, so CH needs no setting. The throughput cost, timed (hold H3, one 60 s read-write run, same 2 vCPU / 2 GiB guest and settings as Q3): **`Unsafe` 3,816 TPS (1.05 ms per transaction) against `Writeback` 526 TPS (6.3 to 9.7 ms)**. The default is 7 times faster because no commit reaches the disk; that is the speed of losing acknowledged commits on a host crash, not a tuning option.
 
 ### The Q4 aside (6,100 against 230 TPS) is a cold guest, not the hypervisor (untimed, indicative)
 
@@ -292,9 +293,26 @@ A model of CH's pre-copy, fitted to the runs above: pass 1 sends all guest RAM `
 Read it as: **the pause stays under `downtime_ms` as long as one pass of the guest's RAM finishes before the 60 s timeout and the write rate is below the link rate.** Total time is set by RAM size over link speed (about 7 s per 8 GiB on 10 GbE). A pause up to `downtime_ms` is the normal result, not a worst case: CH stops pre-copy as soon as the remainder fits the target, so a lower `downtime_ms` buys a shorter pause with more passes (some 25 GbE rows pause longer than 10 GbE ones for this reason). The failures are large guests with heavy writers on 10 GbE, where the timeout forces a pause of seconds; the platform should cancel such a move rather than force it, or throttle the guest's vCPUs (auto-converge, which CH v55 does not document) or switch to post-copy (not in CH).
 
 
+### Q5. Scale to zero and wake on first connection (timed, under the lock, hold H3)
+
+Script `q5wake.sh`. A warm 1 GiB guest (10 s of read-only pgbench) is paused, snapshotted (FC `File`, CH restored with `ondemand`) and stopped. A holder (`socat`) listens on the node-side address; on a connection it runs a wake script that, under a lock and only if no VMM is running, puts the snapshot's disks back (reflink copies taken at the snapshot) and restores, waits for the guest's port 5432, then splices the connection to the guest. The client times `psql -c 'select 1'` through the holder, from start to answer; then a second connection with the guest awake; then the guest is stopped and the cycle repeats from the same snapshot. 5 cycles per hypervisor.
+
+| Hypervisor | Wake: first connection to answer, median (range), s | Awake: connection to answer, median (range), s |
+|---|---|---|
+| FC v1.18 (`File`) | **0.232 (0.227 to 0.282)** | 0.047 (0.046 to 0.053) |
+| CH v55 (`ondemand`) | **0.362 (0.344 to 1.129)** | 0.047 (0.045 to 0.049) |
+
+A sleeping Postgres answers its first query in about a quarter to a third of a second, well under the 2 s the sandbox-postgres plan counts as "meets resume in seconds well". The wake is restore plus psql's connection setup and authentication through the holder (about 0.05 s, the "awake" column); CH's first cycle (1.13 s) is likely the image being read from disk into the page cache for the first time. The snapshot was in the host's page cache in the other cycles: a wake from cold storage would add the image read. Restores always matched their disks (each cycle restored the snapshot's own disk copies), as the platform rule at the top requires.
+
 ### A 3 GiB migration fits in the pod (untimed)
 
 The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB CH guest (the fill did not apply; see the Q2 correction), pgbench read-write running, migrated from `hA` to `hB` (`q2mig.sh fit3g`). It completed in 2.5 s with 24 ms CH-reported downtime and a 27 ms client-seen gap; no errors, invariant holds, `pg_amcheck` clean. The pod's memory peaked at 4.2 GiB with no OOM event; with a real 2.1 GiB fill the source holds about 2 GiB more of touched memory, which the filled 3 GiB run in hold q2a tests; a 5 GiB guest would need the pod's limit raised.
+
+## What was cut
+
+- The 5 GiB migration (no window left for a budget raise) and filled 2 GiB repeats 4 and 5 and the filled 1 GiB repeat (three filled 2 GiB runs plus five near-idle ones stand).
+- The memory-touch comparison ran untimed instead of under the lock.
+- FC `Unsafe` against `Writeback`: one read-write run, not three.
 
 ## Stand-ins, and which way each one bends the numbers
 

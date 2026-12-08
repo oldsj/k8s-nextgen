@@ -36,9 +36,10 @@ func main() {
 	attacks := map[string]func() bool{
 		"fail": attackFail, "kills": attackKills, "abandon": attackAbandon, "writers": attackWriters,
 		"fairsim": attackFairSim, "fair": attackFair, "kinds": attackKinds, "hooks": attackHooks, "budget": attackBudget,
+		"fixes": attackFixes, // added by the builder after verification
 	}
 	if flag.NArg() != 1 || attacks[flag.Arg(0)] == nil {
-		fmt.Fprintln(os.Stderr, "usage: attack -bin B -work W fail|kills|abandon|writers|fairsim|fair|kinds|hooks|budget")
+		fmt.Fprintln(os.Stderr, "usage: attack -bin B -work W fail|kills|abandon|writers|fairsim|fair|kinds|hooks|budget|fixes")
 		os.Exit(2)
 	}
 	os.MkdirAll(*work, 0o755)

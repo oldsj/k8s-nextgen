@@ -22,7 +22,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
 
-const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true]"
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--db-check full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true]"
 
 func runServer(args []string) int {
 	if err := server(args); err != nil {
@@ -41,6 +41,7 @@ func server(args []string) error {
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
 	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
 	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
+	dbCheck := fs.String("db-check", "full", "how the database's pages are checked at start: full (integrity_check), quick (quick_check) or off; damage rebuilds it from the log snapshot and the log")
 	def := store.DefaultCheckpoints()
 	ckEvery := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
 	ckStep := fs.Int64("checkpoint-step", def.StepBytes, "uncopied log bytes that start a background step; 0 leaves only --checkpoint-every")
@@ -75,6 +76,7 @@ func server(args []string) error {
 	o := store.Options{}
 	o.Member.Checkpoints = cp
 	o.Member.SnapshotEvery = *every
+	o.Member.DBCheck = *dbCheck
 	s, err := store.Open(*dir, o)
 	if err != nil {
 		return err
@@ -85,6 +87,11 @@ func server(args []string) error {
 	fmt.Printf("member %v leads at term %v; voters %v; log %v..%v; applied %v\n",
 		fig["member"], fig["term"], fig["voters"], fig["first"], fig["last"], fig["applied"])
 	fmt.Printf("pragmas: %v\n", fig["pragmas"])
+	if d, ok := fig["db_damage"]; ok {
+		fmt.Printf("database check (%v) found damage, so the database was rebuilt: %v\n", fig["db_check"], d)
+	} else {
+		fmt.Printf("database check (%v): ok in %v ms\n", fig["db_check"], fig["db_check_ms"])
+	}
 	if r := fig["rebuilt_from"]; r != uint64(0) {
 		fmt.Printf("rebuilt from snapshot %v, and entries %v..%v\n", r, r.(uint64)+1, fig["last"])
 	}

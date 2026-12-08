@@ -82,9 +82,10 @@ func Load(args []string) int {
 	conc := fs.Int("concurrency", 32, "concurrent writers")
 	dur := fs.Duration("duration", 6*time.Second, "how long to write")
 	prefix := fs.String("prefix", "load", "the workloads' name prefix")
+	pause := fs.Duration("pause", 0, "each writer waits this long after each reply, as a client's round trip")
 	cf := connFlags(fs)
 	if _, err := Parse(fs, args); err != nil || *tenant == "" {
-		return usageErr("load", "usage: load --tenant T --concurrency N --duration D --prefix P")
+		return usageErr("load", "usage: load --tenant T --concurrency N --duration D --prefix P [--pause D]")
 	}
 	c, err := cf.client()
 	if err != nil {
@@ -109,6 +110,7 @@ func Load(args []string) int {
 				switch {
 				case err == nil:
 					committed.Add(1)
+					time.Sleep(*pause)
 				case errors.As(err, &se) && se.Code == http.StatusTooManyRequests:
 					refused.Add(1)
 					mu.Lock()

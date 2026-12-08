@@ -58,6 +58,10 @@ type Options struct {
 	Checkpoints   CheckpointPolicy // DefaultCheckpoints()
 	SnapshotEvery uint64           // 10,000 entries
 	Readers       int              // read-only connections for Read; 4
+	// DBCheck is how the database's pages are checked at every start, before the member
+	// trusts them: "full" (PRAGMA integrity_check, the default), "quick" (quick_check) or
+	// "off". A check that fails rebuilds the database from the log snapshot and the log.
+	DBCheck string
 }
 
 // Status is a member's state for display.
@@ -65,10 +69,13 @@ type Status struct {
 	ID, Leader, Term                       uint64
 	Voters                                 []uint64
 	Applied, Commit, FirstIndex, LastIndex uint64
-	Snapshot                               uint64 // the newest log snapshot's index, 0 if none
-	RebuiltFrom                            uint64 // the snapshot the database was rebuilt from at open, 0 if none
-	WALFrames, WALPeak                     int64  // mxFrame now, and its highest since open
-	WALRestarts                            int64  // times mxFrame fell after a commit
+	Snapshot                               uint64        // the newest log snapshot's index, 0 if none
+	RebuiltFrom                            uint64        // the snapshot the database was rebuilt from at open, 0 if none
+	DBCheck                                string        // the start's check: "full", "quick" or "off"
+	DBCheckTime                            time.Duration // how long it took
+	DBDamage                               string        // what a failed check found, "" if none
+	WALFrames, WALPeak                     int64         // mxFrame now, and its highest since open
+	WALRestarts                            int64         // times mxFrame fell after a commit
 	CheckpointsBackground                  int64
 	CheckpointsApplyLoop                   int64 // restart plus backstop
 	CheckpointsRestart                     int64
@@ -139,6 +146,8 @@ type Member struct {
 	ckMu         sync.Mutex // one checkpoint at a time, background or apply loop
 	shm, dbFile  *os.File   // opened once; closed after the connections
 	rebuiltFrom  uint64
+	dbCheckTime  time.Duration
+	dbDamage     string
 	pragmas      string
 
 	mu      sync.Mutex
@@ -170,6 +179,13 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	}
 	if o.Readers == 0 {
 		o.Readers = 4
+	}
+	switch o.DBCheck {
+	case "":
+		o.DBCheck = "full"
+	case "full", "quick", "off":
+	default:
+		return nil, fmt.Errorf("member: the database check is full, quick or off, not %q", o.DBCheck)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
@@ -270,8 +286,19 @@ func (m *Member) openDatabase() error {
 		problem = "missing"
 	} else if db, err := sqlite.Open(path, false); err != nil {
 		problem = err.Error()
+		m.dbDamage = problem
 	} else {
 		applied, term, err = readApplied(db)
+		if err == nil {
+			// A database that opens and fits the log may still have lost pages: a disk that
+			// acknowledged a flush it did not do. Check the pages before trusting them.
+			start := time.Now()
+			err = checkPages(db, m.opts.DBCheck)
+			m.dbCheckTime = time.Since(start)
+		}
+		if err != nil {
+			m.dbDamage = err.Error()
+		}
 		db.Close()
 		if err != nil {
 			problem = err.Error()
@@ -286,6 +313,18 @@ func (m *Member) openDatabase() error {
 		}
 		if err := m.rebuild(path, snapIndex, problem); err != nil {
 			return err
+		}
+		if m.dbDamage != "" && snapIndex > 0 {
+			// The snapshot's copy must not be damaged too.
+			db, err := sqlite.Open(path, false)
+			if err != nil {
+				return err
+			}
+			err = checkPages(db, m.opts.DBCheck)
+			db.Close()
+			if err != nil {
+				return fmt.Errorf("member: refusing to start: the log snapshot's copy at %d is damaged too: %v", snapIndex, err)
+			}
 		}
 	}
 
@@ -384,6 +423,55 @@ func createStoreTables(db *sql.DB) error {
 
 // readApplied reads the applied index and its term; a database without
 // store_meta has applied nothing.
+// CheckFile runs the start's page check on the database file at path, and says how long it
+// took. It is for measuring the check; a member runs it itself at every start.
+func CheckFile(path, how string) (time.Duration, error) {
+	db, err := sqlite.Open(path, false)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	start := time.Now()
+	err = checkPages(db, how)
+	return time.Since(start), err
+}
+
+// checkPages runs SQLite's page check: integrity_check for "full" (or ""), quick_check for
+// "quick", nothing for "off". quick_check does not compare indexes with their tables, which is
+// the damage lost pages can leave. It returns the first lines the check reports.
+func checkPages(db *sql.DB, how string) error {
+	pragma := "integrity_check"
+	switch how {
+	case "", "full":
+	case "quick":
+		pragma = "quick_check"
+	case "off":
+		return nil
+	default:
+		return fmt.Errorf("member: unknown database check %q", how)
+	}
+	rows, err := db.Query(`PRAGMA ` + pragma + `(10)`)
+	if err != nil {
+		return fmt.Errorf("%s: %v", pragma, err)
+	}
+	defer rows.Close()
+	var lines []string
+	for rows.Next() {
+		var l string
+		if err := rows.Scan(&l); err != nil {
+			return fmt.Errorf("%s: %v", pragma, err)
+		}
+		lines = append(lines, l)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("%s: %v", pragma, err)
+	}
+	if len(lines) == 1 && lines[0] == "ok" {
+		return nil
+	}
+	return fmt.Errorf("%s found damage: %s", pragma, strings.Join(lines, "; "))
+}
+
 func readApplied(db *sql.DB) (index, term uint64, err error) {
 	var n int
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_meta'`).Scan(&n); err != nil || n == 0 {
@@ -495,6 +583,7 @@ func (m *Member) Status() Status {
 		ID: memberID, Leader: rs.Lead, Term: rs.HardState.GetTerm(), Voters: voters,
 		Applied: m.applied.Load(), Commit: rs.HardState.GetCommit(), FirstIndex: first, LastIndex: last,
 		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom,
+		DBCheck: m.opts.DBCheck, DBCheckTime: m.dbCheckTime, DBDamage: m.dbDamage,
 		WALFrames: m.walFrames.Load(), WALPeak: m.walPeak.Load(),
 		WALRestarts:           m.walRestarts.Load(),
 		CheckpointsBackground: m.ckptBg.Load(), CheckpointsApplyLoop: m.ckptApply.Load(),

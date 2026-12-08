@@ -69,6 +69,9 @@ const (
 	Retiring State = 1 // stage 2 adds Retired, the tombstone
 )
 
+// CheckFile is the member's start-up page check, for measuring it (nextgen debug dbcheck).
+var CheckFile = member.CheckFile
+
 func (s State) String() string {
 	if s == Retiring {
 		return "retiring"
@@ -264,6 +267,11 @@ func (s *store) Status() Status {
 	add("last", ms.LastIndex)
 	add("snapshot", ms.Snapshot)
 	add("rebuilt_from", ms.RebuiltFrom)
+	add("db_check", ms.DBCheck)
+	add("db_check_ms", float64(ms.DBCheckTime.Microseconds())/1000)
+	if ms.DBDamage != "" {
+		add("db_damage", ms.DBDamage)
+	}
 	add("bootstrap_index", st.BootstrapIndex)
 	add("payload_format", entry.Format)
 	add("schema_objects", st.SchemaObjects)

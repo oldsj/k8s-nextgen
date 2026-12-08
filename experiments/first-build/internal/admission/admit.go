@@ -45,7 +45,7 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 		return Result{}, &Rejected{[]kinds.Rejection{{Code: CodeOp, Message: "give a changeset or an approval, not both or neither"}}}
 	}
 	return a.turn(ctx, p, r.Tenant, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
-		content := contentHash(r.Tenant, r.Changeset, r.Approval)
+		content := contentHash("apply", r.Tenant, r.Changeset, r.Approval)
 		if res, done, err := a.replay(v, p, r.RequestID, content); done || err != nil {
 			return nil, res, err
 		}
@@ -101,7 +101,7 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 // canonical diff and the diff's hash.
 func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequest) (Result, error) {
 	return a.turn(ctx, p, r.Tenant, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
-		content := contentHash(r.Tenant, &r.Changeset, ident.ID{})
+		content := contentHash("approve", r.Tenant, &r.Changeset, ident.ID{})
 		if res, done, err := a.replay(v, p, r.RequestID, content); done || err != nil {
 			return nil, res, err
 		}
@@ -218,14 +218,16 @@ func (a *Admitter) request(e *entry.Entry, p authz.Principal, id ident.ID, conte
 	return nil
 }
 
-// contentHash is the SHA-256 of canonical JSON of the tenant, the changeset as received, and
+// contentHash is the SHA-256 of canonical JSON of the operation (apply or approve), so one
+// request ID cannot answer both, the tenant, the changeset as received, and
 // the approval it names (decision 3).
-func contentHash(tenant string, cs *Changeset, approval ident.ID) entry.Hash {
+func contentHash(op, tenant string, cs *Changeset, approval ident.ID) entry.Hash {
 	b, _ := json.Marshal(struct {
+		Op        string     `json:"op"`
 		Tenant    string     `json:"tenant"`
 		Changeset *Changeset `json:"changeset"`
 		Approval  ident.ID   `json:"approval,omitzero"`
-	}{tenant, cs, approval})
+	}{op, tenant, cs, approval})
 	if c, err := kinds.Canonical(b); err == nil {
 		b = c
 	}

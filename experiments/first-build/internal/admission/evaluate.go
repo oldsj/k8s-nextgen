@@ -21,7 +21,7 @@ const (
 	CodeNoTenant     = "P0204" // the tenant does not exist
 	CodeNoObject     = "P0205" // a delete of an object that is not there
 	CodeNotDeclared  = "P0206" // the kind's class is not declared
-	CodeShadow       = "P0207" // a tenant kind takes a name a kind above it uses
+	CodeShadow       = "P0207" // a tenant kind takes a name a kind above or below it uses
 	CodeDepended     = "P0301" // a delete while a dependency resolves to the object
 	CodeWriter       = "P0401" // the object's writer is someone else
 	CodeSchemaBudget = "P0601" // the schema budget
@@ -411,6 +411,17 @@ func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindR
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
+	if prev == nil {
+		// And below: no tenant under t may already use the name.
+		below, err := a.kindBelow(v, t, c.Name)
+		if err != nil {
+			return nil, err
+		}
+		if below != "" {
+			reject(CodeShadow, c.Name, "", "tenant %s below uses the kind name %s", below, c.Name)
+			return nil, nil
+		}
+	}
 	in, _ := json.Marshal(c.Fields)
 	got, rej := kinds.CheckKind(in, prev)
 	for _, r := range rej {
@@ -448,4 +459,36 @@ func (ev *evaluation) entryKindRev(pd *pending) {
 	if pd.newKR != nil {
 		ev.newKindRevs = append(ev.newKindRevs, *pd.newKR)
 	}
+}
+
+// kindBelow returns the path of a tenant under t that holds a kind named name, or "".
+func (a *Admitter) kindBelow(v store.View, t store.Tenant, name string) (string, error) {
+	ids, err := v.KindTenants(name)
+	if err != nil {
+		return "", err
+	}
+	for _, id := range ids {
+		if id == t.ID {
+			continue
+		}
+		cur := id
+		for depth := 0; depth <= 64; depth++ {
+			u, err := v.TenantByID(cur)
+			if err != nil {
+				return "", err
+			}
+			if u.ID == u.Parent { // the root
+				break
+			}
+			if u.Parent == t.ID {
+				below, err := v.TenantByID(id)
+				if err != nil {
+					return "", err
+				}
+				return below.Path, nil
+			}
+			cur = u.Parent
+		}
+	}
+	return "", nil
 }

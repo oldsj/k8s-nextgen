@@ -86,7 +86,7 @@ func fail(err error) int {
 		return ExitConnection
 	case errors.As(err, &se) && se.Code == 429:
 		return ExitOverShare
-	case errors.As(err, &se) && (se.Code == 409 || se.Code == 403 || se.Code == 401):
+	case errors.As(err, &se) && (se.Code == 409 || se.Code == 403 || se.Code == 401 || se.Code == 422):
 		return ExitRejected
 	}
 	return ExitError

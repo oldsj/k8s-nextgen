@@ -32,6 +32,10 @@ type View interface {
 	Outcomes(changeset ident.ID) ([]Object, error)
 	Approval(id ident.ID) (ApprovalRecord, error)
 	SchemaObjects() (int, error)
+	// KindTenants lists the tenants that hold a kind of this name.
+	KindTenants(name string) ([]ident.ID, error)
+	// OutcomeCount counts a changeset's outcome rows in one row of the read's budget.
+	OutcomeCount(changeset ident.ID) (int, error)
 	// WithoutOutcomes counts changesets, and those with no outcome row: always 0 while every
 	// changeset's entry writes its outcomes.
 	WithoutOutcomes() (changesets, without int, err error)
@@ -602,4 +606,33 @@ func (v *view) WithoutOutcomes() (int, int, error) {
 		return nil
 	}, `SELECT id FROM store_changesets`)
 	return total, without, err
+}
+
+func (v *view) OutcomeCount(changeset ident.ID) (int, error) {
+	if err := v.bootstrapped(); err != nil {
+		return 0, err
+	}
+	kr, err := v.KindRev(v.seed.outcomeKR)
+	if err != nil {
+		return 0, err
+	}
+	f, ok := kr.FieldByName("changeset")
+	if !ok {
+		return 0, errors.New("the outcome kind has no changeset field")
+	}
+	n := 0
+	err = v.each(func(scan func(...any) error) error { return scan(&n) },
+		fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s = ?`, table(kr.ID), col(f.ID)), changeset.String())
+	return n, err
+}
+
+func (v *view) KindTenants(name string) ([]ident.ID, error) {
+	var out []ident.ID
+	err := v.each(func(scan func(...any) error) error {
+		var t []byte
+		err := scan(&t)
+		out = append(out, ident.ID(t))
+		return err
+	}, `SELECT DISTINCT tenant FROM store_kind_revs WHERE name = ?`, name)
+	return out, err
 }

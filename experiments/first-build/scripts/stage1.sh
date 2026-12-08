@@ -251,6 +251,19 @@ if wants 1; then
 	seed_there "after the rebuild"
 	[ "$(getf root tenant demo id)" = "$demo" ] || fail "tenant demo is not there after the rebuild"
 	say "after the rebuild the seed and tenant demo $demo are there"
+	# A page lost while the member was down: the database still opens and its applied index
+	# still fits the log, but a page in the middle is zeros. The start's check must find it and
+	# rebuild, not serve from it.
+	stop
+	pages=$(($(wc -c <"$D/state.db") / 4096))
+	dd if=/dev/zero of="$D/state.db" bs=4096 seek=$((pages / 2)) count=1 conv=notrunc 2>/dev/null || fail "dd"
+	start "$D" $SERVER_FLAGS
+	grep -q "^database check (full) found damage" "$D.out" || fail "a zeroed page $((pages / 2)) of $pages was not found: $(cat "$D.out")"
+	say "$(grep '^database check' "$D.out" | cut -c1-160)"
+	grep -q "^rebuilt from snapshot $S," "$D.out" || fail "the damaged database was not rebuilt from snapshot $S: $(cat "$D.out")"
+	seed_there "after the damaged page"
+	[ "$(getf root tenant demo id)" = "$demo" ] || fail "tenant demo is not there after the damaged page"
+	say "page $((pages / 2)) of $pages zeroed while down: found at start, rebuilt from snapshot $S, and the seed and demo are there"
 fi
 wants 1 || tenant demo
 
@@ -479,17 +492,35 @@ fi
 if wants 10; then
 	step "10. A runaway writer"
 	tenant loop
-	for c in "a|loop|second.json" "b|demo|second-b.json"; do
+	# (a) and (b): 32 writers that always keep turns waiting. (c) and (d): 2 writers in a closed
+	# loop, each pausing 2 ms after its reply, so its next write arrives during the other's turn
+	# and the runaway never has a turn waiting when its own ends. The old queue let such a
+	# writer rejoin ahead of a newcomer each time; (c) and (d) make 5 applies to catch it.
+	for c in "a|loop|32|0s" "b|demo|32|0s" "c|loop|2|2ms" "d|demo|2|2ms"; do
 		k=${c%%|*}
 		rest=${c#*|}
 		lt=${rest%%|*}
-		f=${rest#*|}
-		NEXTGEN_TOKEN=$TOKEN_loop "$BIN" load --tenant "$lt" --concurrency 32 --duration 6s --prefix "run$k" --dir "$D" >"$WORK/load-$k.out" 2>&1 &
+		rest=${rest#*|}
+		conc=${rest%%|*}
+		pause=${rest#*|}
+		NEXTGEN_TOKEN=$TOKEN_loop "$BIN" load --tenant "$lt" --concurrency "$conc" --pause "$pause" --duration 6s --prefix "run$k" --dir "$D" >"$WORK/load-$k.out" 2>&1 &
 		LP=$!
 		sleep 1
-		nx 0 owner apply -f "$EX/$f" --tenant demo --timing
-		took=$(say "$OUT" | sed -n 's/^timing: \([0-9.]*\) ms.*/\1/p' | head -1)
-		[ -n "$took" ] || fail "no timing line: $OUT"
+		worst=0
+		worst_ms=
+		tries=1
+		[ "$conc" -le 4 ] && tries=5
+		i=1
+		while [ $i -le $tries ]; do
+			if [ "$k" = a ] || [ "$k" = b ]; then f="$EX/second.json"; [ "$k" = b ] && f="$EX/second-b.json"
+			else f=$(ex "second-$k$i" d.json); fi
+			nx 0 owner apply -f "$f" --tenant demo --timing
+			took=$(say "$OUT" | sed -n 's/^timing: \([0-9.]*\) ms.*/\1/p' | head -1)
+			[ -n "$took" ] || fail "no timing line: $OUT"
+			t=$(int_ms "$took")
+			[ "$t" -ge "$worst" ] && { worst=$t; worst_ms=$took; }
+			i=$((i + 1))
+		done
 		applied_then=$(field applied)
 		maxms=$(field admit_recent_max_ms)
 		p50ms=$(field admit_recent_p50_ms)
@@ -498,15 +529,16 @@ if wants 10; then
 		say "$OUT"
 		refusals=$(say "$OUT" | sed -n 's/.*over-share refusals \([0-9]*\).*/\1/p' | head -1)
 		others=$(say "$OUT" | sed -n 's/.*other errors \([0-9]*\).*/\1/p' | head -1)
-		[ "${refusals:-0}" -ge 1 ] || fail "($k) no over-share refusals"
-		need "error[Q0101]" "load ($k)"
+		if [ "$conc" -gt 4 ]; then
+			[ "${refusals:-0}" -ge 1 ] || fail "($k) no over-share refusals"
+			need "error[Q0101]" "load ($k)"
+		fi
 		[ "${others:-x}" = 0 ] || fail "($k) load had other errors: ${others:-none reported}"
 		bound=$(($(int_ms "$maxms") * 2 + 50))
 		[ $bound -gt 500 ] && bound=500
-		t=$(int_ms "$took")
-		[ "$t" -le "$bound" ] && [ "$t" -lt 500 ] || fail "($k) the second's apply took $took ms, over the bound $bound ms"
+		[ "$worst" -le "$bound" ] && [ "$worst" -lt 500 ] || fail "($k) the second's apply took $worst_ms ms, over the bound $bound ms"
 		[ "$(field applied)" -gt "$applied_then" ] || fail "($k) the runaway stopped committing"
-		say "($k) load in $lt: the second's apply took $took ms; bound 2 x $maxms + 50 = $bound ms (500 at most); first-in, first-out estimate 32 x $p50ms ms"
+		say "($k) load of $conc in $lt: the second's apply took $worst_ms ms (the longest of $tries); bound 2 x $maxms + 50 = $bound ms (500 at most); first-in, first-out estimate $conc x $p50ms ms"
 	done
 	no_failed
 fi

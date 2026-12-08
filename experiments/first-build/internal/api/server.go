@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,7 +92,9 @@ func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
 			case errors.Is(err, store.ErrNotFound):
 				code = http.StatusNotFound
 			case errors.Is(err, store.ErrBudget):
-				code = http.StatusTooManyRequests
+				// Not 429: retrying the same read or changeset meets the same budget.
+				writeErr(w, http.StatusUnprocessableEntity, "error[R0101] "+err.Error())
+				return
 			case errors.Is(err, store.ErrCompacted):
 				code = http.StatusGone
 			case errors.Is(err, errBadRequest):
@@ -274,29 +277,52 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Princip
 	return writeJSON(w, out)
 }
 
+// changesetPage is the most changesets one GET /v1/changesets returns. Each costs two rows of
+// the read's budget (its record and its outcome count), so a page stays well under 10,000.
+const changesetPage = 1000
+
+// changesets is GET /v1/changesets?tenant=T[&after=ID][&limit=N]: a tenant's changesets in
+// identity order, a page at a time. A page shorter than the limit is the last.
 func (s *Server) changesets(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	q := r.URL.Query()
+	var after ident.ID
+	if a := q.Get("after"); a != "" {
+		x, err := ident.Parse(a)
+		if err != nil {
+			return bad("after: %v", err)
+		}
+		after = x
+	}
+	limit := changesetPage
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 {
+			return bad("limit must be a positive integer")
+		}
+		limit = min(n, changesetPage)
+	}
 	v, err := s.read(r)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
-	t, err := v.Tenant(r.URL.Query().Get("tenant"))
+	t, err := v.Tenant(q.Get("tenant"))
 	if err != nil {
 		return err
 	}
-	recs, err := v.Changesets(t.ID, ident.ID{}, 0)
+	recs, err := v.Changesets(t.ID, after, limit)
 	if err != nil {
 		return err
 	}
 	out := []Changeset{}
 	for _, c := range recs {
-		outs, err := v.Outcomes(c.ID)
+		n, err := v.OutcomeCount(c.ID)
 		if err != nil {
 			return err
 		}
 		p := authz.Principal{Person: c.Writer, Agent: c.Agent}
 		out = append(out, Changeset{ID: c.ID, Writer: c.Writer, Agent: c.Agent, Actor: p.Actor(), RequestID: c.RequestID,
-			Approval: c.Approval, DiffHash: c.DiffHash.String(), Changes: c.Changes, Outcomes: len(outs), Index: c.Index})
+			Approval: c.Approval, DiffHash: c.DiffHash.String(), Changes: c.Changes, Outcomes: n, Index: c.Index})
 	}
 	return writeJSON(w, out)
 }

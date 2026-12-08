@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -37,6 +38,7 @@ func (p Principal) Writer() string {
 }
 
 // Actor names who sent the request: "owner" or "owner via agent-a". Request IDs are scoped to it.
+// The string is unambiguous because ValidName refuses spaces in every name it joins.
 func (p Principal) Actor() string {
 	switch {
 	case p.Controller != "":
@@ -45,6 +47,21 @@ func (p Principal) Actor() string {
 		return p.Person + " via " + p.Agent
 	}
 	return p.Person
+}
+
+// principalName is a person's, agent's or controller's name: lower-case letters, digits, '.', '_'
+// and '-', starting with a letter or digit, at most 63. No spaces, so "a via b" can only be an
+// agent b acting for a.
+var principalName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
+
+// ValidName checks the names a principal is made of.
+func (p Principal) ValidName() error {
+	for _, n := range []struct{ what, v string }{{"person", p.Person}, {"agent", p.Agent}, {"controller", p.Controller}} {
+		if n.v != "" && !principalName.MatchString(n.v) {
+			return fmt.Errorf("%s %q is not a name (lower-case letters, digits, '.', '_' and '-', at most 63)", n.what, n.v)
+		}
+	}
+	return nil
 }
 
 type Op string
@@ -133,6 +150,9 @@ func LoadTokens(path string) (*Tokens, error) {
 		if l.Person == "" {
 			return nil, fmt.Errorf("%s line %d: no person", path, n)
 		}
+		if err := (Principal{Person: l.Person, Agent: l.Agent}).ValidName(); err != nil {
+			return nil, fmt.Errorf("%s line %d: %v", path, n, err)
+		}
 		t.byHash[h] = Principal{Person: l.Person, Agent: l.Agent, Roles: l.Roles}
 	}
 	return t, sc.Err()
@@ -154,6 +174,9 @@ func (t *Tokens) Principal(bearer string) (Principal, bool) {
 func AddToken(path string, p Principal) (string, error) {
 	if p.Person == "" {
 		return "", errors.New("a token needs a person")
+	}
+	if err := p.ValidName(); err != nil {
+		return "", err
 	}
 	var raw [32]byte
 	rand.Read(raw[:])

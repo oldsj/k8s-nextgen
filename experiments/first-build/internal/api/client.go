@@ -123,10 +123,26 @@ func (c *Client) History(ctx context.Context, id string) ([]Object, error) {
 	return o, err
 }
 
+// Changesets returns all of a tenant's changesets, a page per request. The pages are separate
+// reads, so a changeset committed meanwhile may or may not appear.
 func (c *Client) Changesets(ctx context.Context, tenant string) ([]Changeset, error) {
-	var o []Changeset
-	err := c.get(ctx, "/v1/changesets", url.Values{"tenant": {tenant}}, &o)
-	return o, err
+	var all []Changeset
+	after := ""
+	for {
+		var o []Changeset
+		q := url.Values{"tenant": {tenant}}
+		if after != "" {
+			q.Set("after", after)
+		}
+		if err := c.get(ctx, "/v1/changesets", q, &o); err != nil {
+			return all, err
+		}
+		all = append(all, o...)
+		if len(o) == 0 || len(o) < changesetPage {
+			return all, nil
+		}
+		after = o[len(o)-1].ID.String()
+	}
 }
 
 func (c *Client) Status(ctx context.Context) ([]Figure, error) {

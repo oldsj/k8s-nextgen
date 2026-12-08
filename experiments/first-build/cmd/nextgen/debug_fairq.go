@@ -18,8 +18,11 @@ import (
 // debugFairq simulates the fair queue with an admitter whose every turn
 // takes --turn, a runaway actor with --writers concurrent writers, and a
 // newcomer that applies one changeset at a time after --runaway-for. It runs
-// two cases: (a) the newcomer in another tenant, (b) the newcomer as another
-// actor in the runaway's tenant. It needs no store and no disk.
+// four cases: (a) the newcomer in another tenant, (b) the newcomer as another
+// actor in the runaway's tenant, and (c) and (d) the same against a runaway of
+// only 2 writers in a closed loop. Each of those waits half a turn after its
+// reply, as a client's round trip, so its next write arrives during the other
+// writer's turn: the runaway never has a turn waiting when its own ends. It needs no store and no disk.
 func debugFairq(args []string) int {
 	fs := flag.NewFlagSet("debug fairq", flag.ContinueOnError)
 	writers := fs.Int("writers", 32, "the runaway's concurrent writers")
@@ -33,24 +36,30 @@ func debugFairq(args []string) int {
 	ok := true
 	for _, c := range []struct {
 		name, newcomerTenant string
+		writers              int
 	}{
-		{"(a) newcomer owner in tenant root/demo", "root/demo"},
-		{"(b) newcomer owner in the runaway's tenant root/loop", "root/loop"},
+		{"(a) newcomer owner in tenant root/demo", "root/demo", *writers},
+		{"(b) newcomer owner in the runaway's tenant root/loop", "root/loop", *writers},
+		{"(c) a closed-loop runaway of 2 writers; newcomer owner in tenant root/demo", "root/demo", 2},
+		{"(d) a closed-loop runaway of 2 writers; newcomer owner in root/loop", "root/loop", 2},
 	} {
 		fmt.Printf("\n%s\n", c.name)
-		if !simulateFairq(c.newcomerTenant, *writers, *turn, *warm, *samples) {
+		if !simulateFairq(c.newcomerTenant, c.writers, *turn, *warm, *samples, c.writers > 4, c.writers <= 4) {
 			ok = false
 		}
 	}
 	if !ok {
-		fmt.Println("\nFAIL: a newcomer waited longer than two turns, or nothing was refused")
+		fmt.Println("\nFAIL: a newcomer waited longer than two turns, or 2 s, or nothing was refused")
 		return exitError
 	}
-	fmt.Println("\nok: each newcomer's request took at most two turns; the runaway was refused over its share")
+	fmt.Println("\nok: each newcomer's request took at most two turns; the 32-writer runaway was refused over its share")
 	return exitOK
 }
 
-func simulateFairq(newcomerTenant string, writers int, turn, warm time.Duration, samples int) bool {
+// simulateFairq runs one case. A runaway of 4 writers or fewer cannot be over its share, so
+// refusals are required only when wantRefusals.
+// With roundTrip, each runaway writer waits half a turn after each reply.
+func simulateFairq(newcomerTenant string, writers int, turn, warm time.Duration, samples int, wantRefusals, roundTrip bool) bool {
 	q := fairq.New(fairq.Options{})
 	paths := map[ident.ID]string{}
 	loopT := ident.New()
@@ -85,6 +94,9 @@ func simulateFairq(newcomerTenant string, writers int, turn, warm time.Duration,
 					time.Sleep(turn)
 					t.End()
 					runawayTurns.Add(1)
+					if roundTrip {
+						time.Sleep(turn / 2)
+					}
 				}
 			}
 		}()
@@ -94,7 +106,9 @@ func simulateFairq(newcomerTenant string, writers int, turn, warm time.Duration,
 	var waits, totals []time.Duration
 	for range samples {
 		t0 := time.Now()
-		t, err := q.Wait(context.Background(), fairq.Key{Tenant: demoT, Actor: "owner"})
+		wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		t, err := q.Wait(wctx, fairq.Key{Tenant: demoT, Actor: "owner"})
+		cancel()
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "newcomer: %v\n", err)
 			stop()
@@ -130,5 +144,5 @@ func simulateFairq(newcomerTenant string, writers int, turn, warm time.Duration,
 	fmt.Printf("  bound: 2 x the longest turn + 1 ms = %s; first-in, first-out estimate: %d x p50 = %s\n",
 		ms(bound), writers, ms(time.Duration(writers)*s.RecentP50))
 	fmt.Printf("  the runaway kept committing after the newcomer: %v\n", stillGoing)
-	return maxTotal <= bound && refusals.Load() > 0 && stillGoing
+	return maxTotal <= bound && (refusals.Load() > 0 || !wantRefusals) && stillGoing
 }

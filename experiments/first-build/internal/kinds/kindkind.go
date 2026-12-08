@@ -39,6 +39,16 @@ var notBuilt = map[string]string{
 
 // kindKind describes the kind objects themselves. It is never checked by CheckKind: it is the
 // code that does the checking, and it changes only with a release (ADR 0001).
+// The engine's limits on a kind, checked here so that a kind admission accepts always gets
+// its tables (ADR 0009: a committed entry always applies).
+const (
+	// MaxFields keeps a kind's table (9 system columns and one per field) and its statements
+	// well under SQLite's 2,000 columns (SQLITE_MAX_COLUMN), with room for system columns later.
+	MaxFields = 1000
+	// MaxFieldID keeps the next identity from wrapping, and column names (f<id>) short.
+	MaxFieldID FieldID = 1_000_000
+)
+
 func kindKind() KindRev {
 	return KindRev{
 		Name: "kind", N: 1, Class: Declared, Converges: "commit",
@@ -205,7 +215,15 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 		next = prev.NextField
 	}
 	used := map[FieldID]bool{}
-	for _, fi := range fis {
+	if len(fis) > MaxFields {
+		add(CodeRange, "fields", "a kind has at most %d fields, got %d", MaxFields, len(fis))
+		fis = nil
+	}
+	for i, fi := range fis {
+		if fi.ID != nil && *fi.ID > MaxFieldID {
+			add(CodeRange, fmt.Sprintf("fields[%d].id", i), "a field identity is at most %d", MaxFieldID)
+			continue
+		}
 		if fi.ID != nil && *fi.ID >= next {
 			next = *fi.ID + 1
 		}
@@ -226,6 +244,10 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 			}
 		}
 		if f.ID == 0 {
+			if next > MaxFieldID {
+				add(CodeRange, path+".id", "the kind has used every field identity up to %d", MaxFieldID)
+				continue
+			}
 			f.ID = next
 			next++
 		}

@@ -167,6 +167,51 @@ func attackFairSim() bool {
 		}
 	}
 
+	// S2b (added by the builder after verification): as S2, but each trial's newcomer is a new
+	// actor, never served. S2 reuses actor n, which after its first trial has been served more
+	// recently than L's eight runaway actors and so waits for a round of them. Under the
+	// least-recently-served queue a never-served actor goes at its tenant's next turn, once
+	// every earlier arrival has had one (hence 40 turns of warm-up, not 20): the
+	// turn in service, at most one turn of each other active tenant, then its own (4 here).
+	{
+		s := newSim()
+		L, A, B := T(), T(), T()
+		refill := func(k fairq.Key) {
+			for s.enqueue(k, k.Actor) {
+			}
+		}
+		for a := 0; a < 8; a++ {
+			refill(fairq.Key{Tenant: L, Actor: fmt.Sprintf("l%d", a)})
+		}
+		refill(fairq.Key{Tenant: A, Actor: "a"})
+		refill(fairq.Key{Tenant: B, Actor: "b"})
+		for i := 0; i < 40; i++ { // long enough that every runaway actor has had a turn
+			refill(s.next().key)
+		}
+		worst := 0
+		for trial := 0; trial < 6; trial++ {
+			name := fmt.Sprintf("n%d", trial)
+			s.enqueue(fairq.Key{Tenant: L, Actor: name}, name)
+			turns := 1
+			for {
+				g := s.next()
+				turns++
+				if g.label == name {
+					break
+				}
+				refill(g.key)
+			}
+			worst = max(worst, turns)
+			for i := 0; i < 1+trial; i++ {
+				refill(s.next().key)
+			}
+		}
+		say("S2b a new actor in L each trial, with A and B also writing: served by turn %d at worst over 6 trials (bound: 1 + 2 other tenants + its own = 4)", worst)
+		if worst > 4 {
+			broke(&ok, "S2b: a never-served actor in an active tenant waited %d turns with 3 tenants active (bound 4)", worst)
+		}
+	}
+
 	// S3: a runaway with only two writers in a closed loop: each sends its next write as soon
 	// as its last one ends, so one arrives during each of the runaway's own turns, when the
 	// runaway has nothing waiting. A newcomer in another tenant arrives once.

@@ -614,15 +614,19 @@ func DefaultCheckpoints() Checkpoints // Poll 1 ms, Every 1 s, SyncDB true, 1 Mi
 
 ## The fair write queue, and its bound
 
-The queue is a ring of tenants that have turns waiting. Inside each tenant is a ring of actors. One turn is out at a time:
-- When a turn ends, the next tenant in the ring gives one turn, from its next actor in that tenant's ring.
-- **A tenant that becomes active joins the ring right after the tenant in service.** The same holds for an actor inside its tenant.
+One turn is out at a time. The queue keeps, for each tenant and for each actor in it, the turn at which it was last served:
+- **When a turn ends, the next goes to the tenant with turns waiting that was served least recently**, and inside it to the actor with turns waiting that was served least recently. One never served counts as served longest ago. Ties go by arrival. Each actor's own turns are first in, first out.
+- **A tenant or actor keeps its last-served turn while it has nothing waiting,** for 65,536 turns. So a writer that leaves the queue between writes and rejoins gains nothing: it comes back as the one served most recently. (An earlier rule, "a tenant that becomes active joins right after the tenant in service", let a closed-loop writer that never kept a turn waiting rejoin ahead of a newcomer at every turn, and starve it. The independent verification found it; see "Fixes after verification".)
 - **An actor may have at most `MaxWaiting` (4) turns waiting.** A fifth gets `OverShare` at once: HTTP 429 with `error[Q0101] actor loop in tenant root/loop has 4 writes waiting, its share; retry after 40 ms`. The retry time is the waiting turns times the recent mean turn.
 - No tenant has a reserved share. A tenant alone gets every turn, and active tenants get equal rates. This is "orders writes by rate and reserves no quota" in its simplest form. Weights from the tenant tree come with real budgets.
 
-**The bound.** A request from a tenant or actor that had nothing waiting waits for at most the turn in service, then runs its own. That is two turns, however many writes the runaway has sent, because the runaway can hold at most one turn and four waiting, and the newcomer goes ahead of the waiting four.
-- A turn is the admission of one changeset: the checks, the Raft log's sync, and the apply loop's commit. Stage 1a measured 101 to 193 such commits a second, so a turn is about 5 to 10 ms on the laptop's drive. A restart copy on the apply loop (median 21 to 23 ms in the sizing study) can lengthen one.
-- The script therefore states the bound as two of the longest turns the server measured in the window (`admit_recent_max_ms`, over the last 1,000 turns), plus 50 ms for HTTP, decoding and scheduling, and never more than 500 ms.
+**The bound, in turns.** Count the turn in service and the request's own. Say n tenants have turns waiting, and the request's tenant has m actors waiting, its own included.
+- **A tenant** is served after at most one turn of each other waiting tenant served less recently than it: within 1 + (n − 1) + 1 turns.
+- **A newcomer tenant** (never served, or not for 65,536 turns) is served less recently than any other, so it waits only behind earlier newcomers. Alone, it waits for the turn in service and then runs: 2 turns, however many writes the runaway has sent or how it sends them.
+- **An actor** is served after at most one turn of each other actor of its tenant served less recently than it, and each of its tenant's turns waits for the other tenants: within 1 + (n − 1) + (m − 1) × n + 1 turns.
+- **A newcomer actor in an active tenant** goes at its tenant's next turn, behind only earlier newcomers: within 1 + (n − 1) + 1 turns. That is 2 turns when its tenant is the only one active, and 4 with two other tenants active, the verifier's finding 8.
+- **The bound counts turns, not time.** A turn is the admission of one changeset: the checks, the Raft log's sync, and the apply loop's commit, about 4 ms in the dev pod for a small changeset. A changeset of 1,000 objects is one turn of about 0.65 s. Whether a turn should be counted or timed is the owner's choice (the verifier's finding 4).
+- The script states the bound as two of the longest turns the server measured in the window (`admit_recent_max_ms`, over the last 1,000 turns), plus 50 ms for HTTP, decoding and scheduling, and never more than 500 ms. Its newcomer is always in a tenant or actor of its own, with only the runaway's tenant active.
 - A first-in, first-out queue would put the same request behind every write the runaway has in flight. With 32 concurrent writers, that is about 32 turns. The script prints that figure beside the measured one.
 
 ## Crash points
@@ -652,7 +656,7 @@ Stage 1a's points (`apply-before`, `apply-mid`, `apply-after`, `checkpoint-mid`,
 
 | Step | Runs | Checks |
 |---|---|---|
-| 1. Seed, crash in the seed, log snapshot | Start on an empty directory. Separately, start a second empty directory with `NEXTGEN_CRASH=apply-rows@1`, so the bootstrap's apply dies, then restart it. On the first: create tenant `demo`, `nextgen snapshot`, 20 more puts, `kill -9`, restart, then remove `state.db*` and restart. | `list kind --tenant root` shows the seven kinds with kind revision 1, and `get kind workload` shows field identities. `bootstrap_index` is 3 and `generation` is 1. In the crashed directory the seed exists once and `failed_entries` is 0. After the snapshot the log starts after it. After the restart, voters `[1]`, member 1 leads, and the seed and `demo` are there. After removing the database it prints "rebuilt from snapshot S" and the seed is there. |
+| 1. Seed, crash in the seed, log snapshot | Start on an empty directory. Separately, start a second empty directory with `NEXTGEN_CRASH=apply-rows@1`, so the bootstrap's apply dies, then restart it. On the first: create tenant `demo`, `nextgen snapshot`, 20 more puts, `kill -9`, restart, then remove `state.db*` and restart. Then stop, zero the middle page of `state.db`, and start again. | `list kind --tenant root` shows the seven kinds with kind revision 1, and `get kind workload` shows field identities. `bootstrap_index` is 3 and `generation` is 1. In the crashed directory the seed exists once and `failed_entries` is 0. After the snapshot the log starts after it. After the restart, voters `[1]`, member 1 leads, and the seed and `demo` are there. After removing the database it prints "rebuilt from snapshot S" and the seed is there. After the zeroed page it prints "database check (full) found damage", rebuilds from snapshot S, and the seed and `demo` are there. |
 | 2. Demonstration steps 1 to 3, and deletion | `plan -f two-workloads.json` (`web` calls `api`), `apply` with a request ID, `delete workload api`. Then `apply worker.json` (`worker` calls `queue`, which does not exist), then `apply queue.json`. | The plan lists `+ workload api (new)` and `+ workload web (new)` with typed fields after defaults. `web.calls[0] -> api (new in this changeset)`. No rejections. The apply commits one changeset with both objects and two outcomes, and `get workload web --field calls.resolved` is api's identity. The delete is `P0301` naming `web` and its identity, with `last` unchanged. `worker`'s reference is unresolved until `queue` applies, then resolves to queue's identity. |
 | 3. Crash points | For each of `admit-propose`, `log-synced`, `apply-rows` and `reply-before`: create tenant `c-<point>`, `nextgen test crash <point>`, apply `two-workloads.json` with a saved request ID (exit 4), restart, apply the same ID twice. | stderr's last line is `crash point <point>`. The first retry says `committed` for `admit-propose` and `replayed` for the others. The second says `replayed` with the same changeset and identities. `list workload` shows `api` and `web` once each. `changesets` shows one changeset with 2 of 2 outcomes. |
 | 4. Disconnects | For n in 1 to 12: `apply -f d<n>.json --abandon-after <n>ms` with its own request ID, one after another, in tenant `drop`. Then retry all twelve normally. | `nextgen check outcomes` prints `changesets without outcomes: 0` after the abandoned applies and again after the retries. The retries print `replayed` for those that had applied and `committed` for the rest. Twelve objects exist, once each. It prints how many applied while their client was gone. |
@@ -661,7 +665,7 @@ Stage 1a's points (`apply-before`, `apply-mid`, `apply-after`, `checkpoint-mid`,
 | 7. Approvals | In tenant `appr`: apply `back.json`. Approve `solo.json` (A1), change unrelated `other`, apply `--approval A1`. Approve `front.json` (`front` calls `back`) (A2), delete `back`, apply `back.json` again (new identity), apply `--approval A2`. Approve `front3.json` (calls `missing`) (A3), apply `missing.json`, apply `--approval A3`. | A1 commits: an unrelated write does not expire it. A2 is `P0702` and prints both diffs, `calls[0]` naming back's old and new identities. A3 is `P0702`: unresolved became resolved. `last` is unchanged by both refusals. |
 | 8. Kinds the release reads | Put `kind-workload-image.json` (renames `image`), `kind-outcome.json` (adds a field to `outcome`) and `kind-kind.json` (changes `kind`). | `P0501 workload.image (field 1): read by this release (runtime spec compare)`, `P0502 outcome: a decision kind changes only with a release`, and `P0503 kind: the kind that describes kinds changes only with a release`. `last` is unchanged by each. |
 | 9. Schema budget | Restart with `--schema-budget` set to `schema_objects + 17`. Put tenant kinds `thing1`, `thing2` and so on in `demo` until refused, at most 20. | `thing1` to `thing3` commit, each adding 5 objects. `thing4` is `P0601 needs 5 schema objects; the file has N of a budget of N+2`. `schema_objects` and `last` are unchanged by the refusal. |
-| 10. A runaway writer | (a) `nextgen load --tenant loop --concurrency 32 --duration 6s` as `loop` in the background. After 1 s, apply `second.json` as `owner` in `demo` with `--timing`. (b) The same with `load` in `demo`, as `loop`. | In both, `load` reports over-share refusals of at least 1 with `Q0101` text, and no other errors. The second's apply time is at most 2 × `admit_recent_max_ms` + 50 and below 500 ms. It prints the time, the bound and the first-in, first-out estimate (32 × `admit_recent_p50_ms`). The runaway kept committing throughout (`applied` > 0 after the second's apply). |
+| 10. A runaway writer | (a) `nextgen load --tenant loop --concurrency 32 --duration 6s` as `loop` in the background. After 1 s, apply `second.json` as `owner` in `demo` with `--timing`. (b) The same with `load` in `demo`, as `loop`. (c) and (d): as (a) and (b), with a runaway of 2 writers in a closed loop (`--concurrency 2 --pause 2ms`), so its next write arrives during its other write's turn and it never has a turn waiting when its own ends; the second applies 5 times. | In (a) and (b), `load` reports over-share refusals of at least 1 with `Q0101` text, and no other errors. The second's apply time is at most 2 × `admit_recent_max_ms` + 50 and below 500 ms. It prints the time, the bound and the first-in, first-out estimate (32 × `admit_recent_p50_ms`). The runaway kept committing throughout (`applied` > 0 after the second's apply). In (c) and (d) there are no refusals to require, and the longest of the 5 applies meets the same bound. |
 
 The script ends with `PASS`. It runs nothing timed beyond step 10's single apply, and nothing as heavy as a benchmark. Before running it while the sizing study may be running, check `pgrep -f 'verify/sizing|storespike'`.
 
@@ -727,7 +731,7 @@ Each is the smallest thing that works.
 13. **Outcomes** open `progressing`, or `converged` for kinds that converge at commit. Nothing moves them in stage 1.
 14. **Delete** commits a retirement that stays `retiring`. Names are unique among live objects. This applies stage 2's assumed choice 10 now, because the name index is created now.
 15. **Authentication** is bearer tokens from a 0600 file of SHA-256 hashes, with one role, `admin`.
-16. **The fair queue:** rings by tenant then actor, four waiting per actor, newcomers next, and 429 over the share.
+16. **The fair queue:** the least recently served tenant with turns waiting, then its least recently served actor; four waiting per actor; 429 over the share.
 17. **A read's budget** is rows and time (10,000 and 2 s by default), and its time is the reader's age cap. A reader interrupted by its budget is discarded, and its replacement parses the schema again.
 18. **The tripwire:** updates match the previous revision, and a mismatch fails the entry.
 19. **The schema budget** defaults to 10,000 objects (about 2,000 kind revisions at 5 each) as a server flag, checked only at admission.
@@ -761,7 +765,10 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **ADR 0012:** "Every logical table has a fixed set of system columns (identity, tenant, name, revision, writer, changeset, log index, kind revision)" becomes "(identity, tenant, name, recovery generation, revision, writer, changeset, log index, kind revision, state)".
 - **ADR 0008:** after "The store assigns it at creation and it never changes.", add "It is 128 bits, a 48-bit millisecond time and random bits as in UUIDv7, so it reveals when its object was created and nothing else." After "It may be unresolved when created", add "; it is stored with its target's tenant, kind and name, and the leader resolves it in the entry that creates the target".
 - **ADR 0027:** "So "what was approved is what is applied" is unchecked until the diff is derived from the committed rows" becomes "The first build derives the canonical diff from the rows the entry carries, so what was approved is what the leader proposes. Followers do not check it."
-- **ADR 0022:** "a simple fair write queue" becomes "a simple fair write queue: turns go round tenants and then actors, a newly active tenant goes next, and an actor with four writes waiting is told it is over its share".
+- **ADR 0022:** "a simple fair write queue" becomes "a simple fair write queue: the next turn goes to the tenant served least recently, and inside it to the actor served least recently, so leaving and rejoining the queue gains nothing; an actor with four writes waiting is told it is over its share".
+- **ADR 0027:** after "rejects the same ID with different content", add "; the operation (apply or approve) is part of the content, so one ID cannot answer both".
+- **ADR 0009 and ADR 0027:** after "The leader checks every constraint the apply loop enforces", add "including the store engine's own limits: a kind has at most 1,000 fields and field identities up to 1,000,000, so its table stays under SQLite's 2,000 columns".
+- **ADR 0009:** add "At every start the member checks the database's pages (`PRAGMA integrity_check`) before trusting them; damage rebuilds the database from the newest log snapshot and the log."
 - **CONTEXT.md, Recovery generation:** "Whether revisions carry one is not yet decided." becomes "Revisions carry one from the first entry."
 
 ## Not handled
@@ -786,6 +793,7 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **Big-endian hosts** are refused.
 - **The test hook** ships in the binary, behind an environment variable.
 - **A seed change** needs a fresh store until v0.1.0.
+- **The database check costs every start** a full `integrity_check` (timed in "Fixes after verification"). `--db-check quick` or `off` trades that for weaker detection. A page that is wrong but well formed passes any check.
 - **A disk stall longer than the commit deadline ends the server.** Admission waits `--commit-deadline` (30 s, shown in `status` as `admit_commit_deadline_ms`) for each proposal to apply. Past it the entry's fate is unknown, so the process exits (decision 20), and the restart and the request ID settle it. A slow disk is therefore an outage, not a slow write.
 
 ## Build log
@@ -1321,20 +1329,21 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 ## Stage 1: state at the end
 
 **What the script proves,** on Linux, in the dev pod, three runs in three:
-- The seed is written once through the apply path, survives a crash in its own apply, and is rebuilt from a log snapshot (step 1).
+- The seed is written once through the apply path, survives a crash in its own apply, and is rebuilt from a log snapshot (step 1). A database with a page lost while the member was down is found at start and rebuilt, not served (step 1, since "Fixes after verification").
 - A changeset of two objects with a reference commits as one entry, with a plan that names every field after defaults and every reference. A delete that would leave a reference dangling is refused, and an unresolved reference resolves in the entry that creates its target (step 2).
 - At four crash points, from before the proposal to after the commit and before the reply, a retry with the same request ID applies the changeset exactly once and then replays it (step 3).
 - A client that goes away mid-request leaves no changeset without outcomes, and its retry replays (step 4).
 - Admission refuses, with its code and without touching `last`: one object named twice, a request ID reused for other content, a write to another person's object, a stale approval, a change to a kind the release reads, and a kind over the schema budget (steps 5 to 9).
-- One writer with 32 connections does not delay another actor, in another tenant or its own, by more than about two turns, and is told it is over its share instead of queueing without end (step 10).
+- A runaway does not delay a newcomer by more than about two turns, whether it writes with 32 connections and is told it is over its share, or with 2 in a closed loop that never keeps a turn waiting. This holds for a newcomer in another tenant, or as another actor in the runaway's tenant, when the runaway's tenant is the only other one active (step 10). With more tenants active, the bound is the one in "The fair write queue, and its bound": per tenant 1 + (n − 1) + 1 turns, per actor 1 + (n − 1) + (m − 1) × n + 1.
 - `failed_entries` is 0 after every step.
 
 **What it does not prove.**
 - **Anything with more than one member:** leader changes, followers, the in-flight check, pipelining.
-- **macOS:** owed for this slice, for slice 1's `stage1a.sh`, and for the whole script.
+- **macOS:** both stage 1 scripts passed on the laptop after slice 6 (recorded with commit 150c3b6). After the fixes below, one laptop run of `stage1.sh` is owed again.
 - **A client that leaves while waiting for its turn** (above).
 - **Long runs and load.** The heaviest test is step 10's 6 s. Nothing measures throughput, growth, or checkpoint behaviour under admission's real entries; the sizing study did that for the store alone.
-- **Storage faults,** which are the store-faults track's.
+- **Storage faults,** which are the store-faults track's, beyond the one page the script zeroes.
+- **Fairness in time.** The bound counts turns; a 1,000-object changeset is one turn of about 0.65 s.
 - **Anything stage 2 adds:** decisions, controllers, convergence, retirement completing.
 
 **Decided along the way, for the owner to confirm.** The plan's 22 decisions above stand. These are the departures and choices made while building, from every slice:
@@ -1351,13 +1360,205 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 11. **An outcome row is named after its target.**
 12. **A request's content hash** is over the changeset as decoded and re-encoded, so formatting does not change it.
 13. **One commit deadline** (`--commit-deadline`, 30 s) for the seed and every turn. Past it the server exits (decision 20), so a disk stall longer than it is an outage.
-14. **The fair queue (slice 5):** newcomers do not queue among themselves; the queue names tenants by identity, and the API formats `Q0101` with the path.
-15. **The test surface (slice 6):** `check outcomes` is a route, not a figure; `reply-before` is for `apply` only; `load` retries a refusal after the time it names.
+14. **The fair queue (slice 5, replaced after verification):** least recently served first, among tenants and then among a tenant's actors, remembered for 65,536 turns after a tenant or actor has nothing waiting; newcomers queue among themselves by arrival; the queue names tenants by identity, and the API formats `Q0101` with the path.
+15. **The test surface (slice 6):** `check outcomes` is a route, not a figure; `reply-before` is for `apply` only; `load` retries a refusal after the time it names, and `--pause` makes a closed-loop client.
+16. **Request content includes the operation** (apply or approve), so one request ID cannot answer both (after verification).
+17. **The engine's limits, checked at admission** (after verification): at most 1,000 fields a kind and field identities up to 1,000,000, both `P0104`.
+18. **A read over its budget is `R0101`, HTTP 422 and exit 2,** not 429 and "over its share" (after verification).
+19. **`changesets` pages by 1,000** and counts outcomes with one row each (after verification).
+20. **Principal names** are lower-case letters, digits, `.`, `_` and `-`, so "person via agent" cannot be a person's name (after verification).
+21. **`P0207` looks below as well as above** (after verification).
+22. **The member checks its database's pages at every start** with `integrity_check`, and rebuilds from the log snapshot and the log on damage (after verification; `--db-check quick|off` exists for measurement).
 
 **What stage 2 can rely on.**
 - **The store's interface:** `Commit` with a stored reply, `Read` with a budget, `Subscribe` from a two-part cursor, `History`, `AsOf`, `Snapshot` and `Status`, over one apply loop that is the only writer.
 - **The entry format** (`v: 1`), the seed's decision kinds with their fields and indexes, and `store_refs` with room for obligation 2.
 - **Admission's turn:** a key of tenant and actor in the fair queue, the writer rule, the request ID and its stored reply, the commit deadline. `Decide` can be a second entry point to the same turn.
 - **Exactly once across a crash** at the four points the script tests, and the rule that a proposal whose fate is unknown stops the process.
-- **The runaway bound** of about two turns for a newcomer, measured with real turns of about 4 ms.
+- **The runaway bound** of two turns for a newcomer tenant, or a newcomer actor when its tenant is the only other one active, against a runaway that writes either way, measured with real turns of about 4 ms. With n tenants active, a newcomer actor's bound is n + 1 turns.
+- **A damaged database is not served:** the start's check rebuilds it from the log snapshot and the log.
 - **The script** as the one test, with `STEPS` to run a subset and the crash and disconnect hooks behind `NEXTGEN_TEST_HOOKS=1`.
+
+## Fixes after verification
+
+An independent verifier attacked stage 1 at `a93f0b6` (`verify/REPORT.md`), and the store fault tests found one more defect. This section takes each finding, says what changed and gives the evidence. The finding numbers are the report's. Every run below was in the dev pod on the cluster node, in a working copy of this tree, unless it names the laptop.
+
+### Finding 1 (high): two closed-loop writers starved every newcomer
+
+**What was wrong.** A newcomer joined right after the one in service. A runaway with two writers that leave and rejoin re-entered ahead of the newcomer every time.
+
+**What changed.**
+- **The rule.** `internal/fairq` now serves the least recently served first. Each tenant and each actor keeps the turn it was last served and the time it arrived. Dispatch takes the waiting tenant with the smallest pair (last served, arrived). Within it, dispatch takes the actor the same way. One never served counts as served before everyone else. Ties go by arrival. Leaving and rejoining does not reset the turn last served, because a tenant or actor is remembered for 65,536 turns after it has nothing waiting. The queue sweeps old entries every 4,096 grants. The API is unchanged.
+- **The bound** is stated per tenant and per actor in "The fair write queue, and its bound" and in "Stage 1: state at the end". The bound counts the turn in service and the request's own turn. With n tenants active:
+  - a request waits at most n + 1 turns for its tenant to come up;
+  - an actor among m in its tenant waits at most 1 + (n − 1) + (m − 1)·n + 1;
+  - a newcomer tenant alone beside a runaway waits 2;
+  - a newcomer actor waits 1 + (n − 1) + 1, behind any newcomers that arrived before it.
+- **The script.** `scripts/stage1.sh` step 10 gains cases (c) and (d). In each, a runaway of 2 closed-loop writers runs (`load --pause`, half a turn's round trip). A newcomer then applies 5 times, in another tenant (c) and in the runaway's own tenant (d). The script takes the worst of the 5 times. Refusals are required only above 4 writers.
+- **`debug fairq`** runs the same two cases without a disk.
+- **The driver.** `verify/attack/fairsim.go` gains case S2b, a fresh actor for each trial after a 40-turn warm-up.
+
+**Evidence.**
+- **The new queue, `stage1.sh` step 10, six whole runs.** Every run passed. Run 6 gave (a) 4.8, (b) 6.6, (c) 9.6 and (d) 8.1 ms, against bounds of 72 to 80 ms. The bound is 2 measured turns plus 50 ms.
+- **The old queue,** built from this tree with HEAD's `fairq.go`, failed step 10 three times out of three at (c), with 496.8, 1,956.1 and 5,001.4 ms. Case (d) does not run after (c) fails.
+- **`debug fairq` on the laptop.** With the old queue, (c) and (d) end with "newcomer: context deadline exceeded". With the new queue, all four cases pass, and (c) and (d) are at most 8.9 and 9.6 ms.
+- **`fairsim` on the new queue.**
+  - S1 gives 2 turns, and 2 or 3.
+  - S3 gives 2 in both cases.
+  - S4's shares are 50, 33, 20 and 11 %.
+  - S2b gives 4 turns, which is its bound.
+  - S2 gives 27 turns and still prints "broke", because S2 holds the newcomer to 2 turns. It reuses one actor name across trials, so after its first trial that actor is no longer new. It then waits a round of its tenant's actors, which is within the per-actor bound of 28 turns. That is finding 8's point, and the bound is now stated that way.
+- **The `fair` attack** on a real server: the newcomer's worst was 11.1 and 10.6 ms beside 2 closed-loop writers. Before the fix, 2 of 10 attempts timed out.
+
+### Finding 2 (medium): an apply with an approve's request ID got the approve's reply
+
+**What changed.** The content hash in `internal/admission/admit.go` is now over `{op, tenant, changeset, approval}`, where `op` is `apply` or `approve`. A reuse across operations differs in content and is refused with `P0701`.
+
+**Evidence.** The `fixes` attack approves, then applies with the same request ID, and gets `P0701`.
+
+### Finding 3 (medium): a kind wider than SQLite's column limit committed and then failed to apply
+
+**What changed.** `internal/kinds/kindkind.go` sets `MaxFields = 1000` and `MaxFieldID = 1_000_000`. Compile refuses either with `P0104`, before anything commits.
+
+**The audit of the generated SQL against SQLite's limits.** It covers modernc's SQLite at its compiled defaults:
+
+| Limit | SQLite's value | Most the generated SQL uses | Held by |
+|---|---|---|---|
+| Columns in a table (`SQLITE_MAX_COLUMN`) | 2,000 | 9 system columns plus 1,000 fields | `MaxFields`, `P0104` |
+| Terms in `UPDATE ... SET`, `RETURNING` and a `SELECT` list | 2,000 | about 1,009 | `MaxFields` |
+| Host parameters (`SQLITE_MAX_VARIABLE_NUMBER`) | 32,766 | about 1,012 | `MaxFields` |
+| Identifier length | none in SQLite | table names are a fixed-length hex identity, columns `f<id>` of at most 8 characters | `MaxFieldID` |
+| Statement length (`SQLITE_MAX_SQL_LENGTH`) | 1,000,000,000 bytes | about 30 KB | `MaxFields` |
+| A value's size (`SQLITE_MAX_LENGTH`) | 1,000,000,000 bytes | 8 MiB, the entry cap | `P0603` |
+| Integers | 64-bit signed | parsed as int64, and quantity arithmetic checks overflow | validation |
+| `STRICT` column types | the type must match | a value is checked against the field's type before it is written, and a bool is stored as an integer | `P0102` |
+| Live name uniqueness | the unique index | admission checks names first | admission |
+| History primary key | unique | the apply loop's tripwire | the tripwire |
+
+Before the fix, 1,991 fields worked and 1,992 failed in `CREATE TABLE` after commit.
+
+**Evidence.** The `fixes` attack shows each of these:
+- a kind of 1,000 fields commits, and an object of it commits;
+- 1,001, 1,992 and 2,100 fields get `P0104`;
+- a field identity of 4294967295 gets `P0104`;
+- `failed_entries` stays 0 and the invariants hold.
+
+### Finding 4 (medium, design gap): turns are counted, not timed
+
+There is no change in behaviour. The bound is in turns, and step 10 converts it with measured turn times.
+
+### Finding 5 (medium, design gap): an approval does not bind who applies it
+
+There is no change in behaviour. Today, an approval records its approver, and `apply --approval` re-plans the approved input as the principal who applies it. So any admin can apply another's approval and becomes the writer of the new objects, while the writer rule still refuses changes to objects another writer owns.
+
+### Finding 6 (low): budget refusals looked like "over its share", and `changesets` failed in a busy tenant
+
+**What changed.**
+- `store.ErrBudget` is now `R0101`, HTTP 422. The command-line tool maps 422 to exit 2, rejected. Before, it was 429 with the fair queue's wording.
+- `GET /v1/changesets` pages with `after` and `limit`, 1,000 to a page. It counts each changeset's outcomes with one `count(*)` row instead of reading them. The client follows the pages.
+
+**Evidence.**
+- The `budget` attack holds, and its refusals are 422 `R0101`.
+- In the `fixes` attack, 10,001 references get 422 `R0101`.
+- Also in `fixes`, a tenant with 11 changesets of 1,000 objects lists all 11, with 11,000 outcomes.
+
+### Finding 7 (low, design gap): another writer's references can pin or resolve your object
+
+There is no change in behaviour.
+
+### Finding 8 (low): the "two turns" bound is per tenant, not per actor
+
+The bound is restated per tenant and per actor. See finding 1.
+
+### Finding 9 (low): request-ID scopes were formatted strings
+
+**What changed.** `internal/authz` accepts principal names matching `^[a-z0-9][a-z0-9._-]{0,62}$`, in `token add` and when it loads the token file. A name like "owner via agent-a" cannot be made, so a person's scope cannot collide with an agent's.
+
+**Evidence.**
+- The `fixes` attack: the name is refused.
+- The `writers` attack now stops at setup, because it makes exactly that token. Its other checks are not rerun.
+
+### Finding 10 (low): `P0207` held in one direction only
+
+**What changed.** A new kind in a tenant is refused when a child tenant already has a kind of that name. The refusal is `P0207`, "above or below". The new View method `KindTenants` lists the tenants with a kind of that name, and admission walks each one's parents.
+
+**Evidence.**
+- The `fixes` attack: defining a kind in the parent after the child has it gets `P0207`.
+- The `kinds` attack now stops at `kinds.go:59`. That step makes "kind shadow in k" after the child has it and requires it to commit, and it is now refused. The `kinds` checks before that step held. Its budget checks after it were not rerun.
+
+### Finding 11 (low): field identities wrapped
+
+**What changed.** An identity above `MaxFieldID` is refused. So is a kind that has used every identity up to it. Both are `P0104`, so the next identity cannot wrap to 0.
+
+**Evidence.** The `fixes` attack: identity 4294967295 is refused, and identity 1,000,000 followed by a field without one is refused.
+
+### Finding 12 (high, from the store fault tests): the member trusted a damaged database
+
+**What was wrong.** A member opened an existing `state.db` and served it if `readApplied` worked. A page lost or zeroed while the member was down went unseen.
+
+**What changed.**
+- **The check at start.** `internal/store/member` runs `PRAGMA integrity_check(10)` at every start, after `readApplied`, and times it.
+- **On damage.** Damage, an error opening the file, or an error in `readApplied` each count as damage. The member then takes the existing rebuild path, the log snapshot plus the log suffix, and the log line names the damage.
+- **After a rebuild from a snapshot,** the member checks the snapshot's copy too. If that copy is damaged, the member refuses to start rather than serve it.
+- **What the server prints.**
+  - On damage: `database check (full) found damage, so the database was rebuilt: <the check's lines>`.
+  - Otherwise: `database check (full): ok in N ms`.
+- **Status** reports `db_check`, `db_check_ms` and `db_damage`.
+- **Flags and tools.**
+  - `--db-check full|quick|off` exists for measurement. Full is the default.
+  - `nextgen debug dbcheck --db FILE --check full|quick` times a check on a copy.
+
+**Full or quick.** Full checks the B-trees and also that every index matches its table. Pages lost under a lying disk leave exactly that mismatch. `quick_check` skips it. The table gives timings in the pod, with a warm page cache. The pod cannot drop caches, because `/proc/sys/vm/drop_caches` is read-only there. The databases are the sizing study's seeds.
+
+| Database | Full | Quick |
+|---|---|---|
+| homelab, 18 MB, 20,000 objects | 0.72, 0.73 s | 0.04, 0.05 s |
+| 1k, 181 MB, 200,000 objects | 9.6, 9.7 s | 0.55, 0.57 s |
+| 5k, 907 MB, 1,000,000 objects | 51.0 to 52.6 s, six runs | 1.70, 1.74 s |
+
+The full check runs at about 17 MB a second. It is bound by the CPU in the pure-Go driver. A larger page cache did not help: 52.4, 51.7, 52.2 and 52.6 s with the connection's own cache and with 64, 256 and 1,024 MiB. So the cache setting was taken out again.
+
+**The decision.** The default is the full check. At the homelab size it adds under a second to a start. At 181 MB it adds about 10 s, and at 900 MB about 52 s. That is a real cost to every restart of a large store, and it is the price of not serving a damaged index. It is listed under "Not handled", and quick, about 30 times faster, is one flag away.
+
+**No skip after a clean shutdown.** The member never skips the check. A clean shutdown proves only that the member wrote everything it meant to write. A disk that lies loses pages after the member is gone, or returns stale ones. A marker of a clean shutdown sits on the same disk, so it can survive while the pages it vouches for do not.
+
+**The script.** At the end of step 1, `scripts/stage1.sh` stops the server and zeroes the middle page of `state.db` with `dd`. It then starts the server again. It requires the "found damage" line, the rebuild from the snapshot, and the seed and demo still there.
+
+**Evidence.**
+- Run 6 printed:
+  - `database check (full) found damage, so the database was rebuilt: integrity_check: database disk image is malformed (11)`
+  - `page 31 of 62 zeroed while down: found at start, rebuilt from snapshot 4, and the seed and demo are there`
+- `scripts/stage1a.sh` passes with the member's check in place.
+
+### The runs
+
+- **`scripts/stage1.sh` whole in the pod:** six passes.
+  - Runs 1 to 3 used the build before the cache setting was taken out.
+  - Runs 4 to 6 used the final build. Each took about 30 s.
+- **`scripts/stage1a.sh` in the pod:** passed with the final build.
+- **`scripts/stage1.sh` on the laptop:** not run yet. The laptop's benchmark was still running, and this run waits for the owner's go-ahead.
+- **The attacks in `verify/attack`,** built against this tree in the pod, before the cache setting was taken out. That change only touches the check's connection.
+
+| Attack | Now |
+|---|---|
+| `fixes` (new) | holds |
+| `fail` | holds: 40 s of random faults, `failed_entries` 0 |
+| `kills` | holds |
+| `abandon` | holds |
+| `hooks` | holds |
+| `budget` | holds, with 422 `R0101` |
+| `fair` | holds: newcomer at most 11.1 ms |
+| `fairsim` | holds on S1, S2b, S3 and S4; S2 prints "broke" by design (see finding 1) |
+| `writers` | stops at setup: its token name is now refused (finding 9) |
+| `kinds` | stops at its downward shadow, now refused (finding 10); its checks before that held |
+
+**Files added:**
+- `verify/attack/fixes.go`, the `fixes` attack;
+- the S2b case in `verify/attack/fairsim.go`;
+- `cmd/nextgen/debug_dbcheck.go`.
+
+`verify/REPORT.md` is unchanged. No dependency was added.
+
+**Builds outside the repository.** Two builds were made in the session's scratch space and are not part of the tree:
+- the old-queue binary used for the comparison;
+- a Linux build of the sizing study's seeder with a stub for its macOS-only sync, used to make the 18 MB and 181 MB seeds.

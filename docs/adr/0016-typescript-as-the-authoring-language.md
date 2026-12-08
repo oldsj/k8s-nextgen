@@ -10,8 +10,8 @@ Configuration reaches the server as JSON, and one language is supported for writ
 
 Compared hands-on in [config-language-bakeoff.md](../research/config-language-bakeoff.md) and [config-language-bakeoff-typescript.md](../research/config-language-bakeoff-typescript.md).
 
-- **Starlark.** The runner-up: sealed by design, the fastest, and the only candidate with an exact step limit. Rejected because it has no static types, so every mistake is found by running and editors cannot check anything.
-- **HCL.** Rejected: the best error display, but the most host code, and reuse and layering would be a dialect this project invents.
+- **Starlark.** Ranked second of three, behind HCL, in the comparison of CUE, Starlark and HCL, which did not include TypeScript: sealed by design, the fastest, and the only candidate with an exact step limit. Rejected because it has no static types, so every mistake is found by running and editors cannot check anything.
+- **HCL.** Ranked first in that comparison. Rejected: the best error display, but the most host code, and reuse and layering would be a dialect this project invents.
 - **CUE.** Rejected: no 1.0 and no termination guarantee ([cue.md](../research/cue.md)), and in the comparison one way of checking references silently accepted a broken one and another was quadratic.
 
 ## Consequences

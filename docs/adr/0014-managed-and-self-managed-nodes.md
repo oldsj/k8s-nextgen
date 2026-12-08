@@ -17,3 +17,7 @@ The design wants a tightly integrated node operating system, but writing one fro
 - Kernel builds, firmware and hardware handling for every platform on the supported list are this project's work for as long as the platform stays on it.
 - Guarantees that depend on the image (immutability, atomic upgrade, verified boot) hold only on managed nodes, so policy has to be able to require them.
 - Two modes exist to test, though both run the same agent.
+
+## Note
+
+A node's mode is one input to its trust tier (Attested, Managed, Self-managed or Personal device), which tenant placement policy uses. See [ADR 0026](0026-threat-model-and-node-trust-tiers.md).

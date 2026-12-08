@@ -17,3 +17,7 @@ The center of the design needs multi-object transactions, references checked at 
 - The replication layer, when built, is this project's own code, and its correctness is the hardest part of the store.
 - SQLite's local-file behaviors become operational concerns: write-ahead log growth under long-lived readers, file size that only shrinks with a blocking vacuum, and backups that must use the backup interface.
 - Because the store sits behind an interface, replacing the engine after the first build is possible. Replacing the relational model is not.
+
+## Note
+
+How the store is replicated is now decided: SQLite under `etcd-io/raft`, as a single-member cluster from the first build, replicating row-level results. See [ADR 0028](0028-sqlite-with-raft-from-the-first-build.md).

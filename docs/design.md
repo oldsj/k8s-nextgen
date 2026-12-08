@@ -27,7 +27,7 @@ Five ideas recur through the design and settle most arguments within it.
    - Every answer from the server is structured data first, with a readable sentence on top. A rejection names the object, the field, the rule and a suggested fix.
    - The server describes itself: kinds, policies and documentation are served by the API, so an agent needs nothing but the cluster.
    - A person who approves a change reads the plan, not the source, so the plan stays readable by a person.
-4. **Choices state their limits.** Where options differ in what they can do, there is a small fixed set of named choices, and the plan states each choice's limits when it is made, never when something fails. Choosing a Pinned volume says at once that the workload cannot be moved live. Volume classes, isolation classes, device classes, node modes, spot nodes, hardware-keyed nodes, tenant separation levels, priority classes, route audiences and cut-off behaviors all follow this.
+4. **Choices state their limits.** Where options differ in what they can do, there is a small fixed set of named choices, and the plan states each choice's limits when it is made, never when something fails. Choosing a Pinned volume says at once that the workload cannot be moved live. Volume classes, isolation classes, device classes, node modes, node trust tiers and lifecycles, tenant separation levels, priority classes, route audiences and cut-off behaviors all follow this.
 5. **Failures explain themselves.** Every failure has a stable code, the facts, the root cause and a fix, and its message is tested like any other feature. Nobody should need to learn where the system keeps its clues. See [ADR 0017](adr/0017-diagnoses-are-declared.md).
 
 ## Problem
@@ -50,15 +50,16 @@ Five ideas recur through the design and settle most arguments within it.
 - Typed references between objects, enforced by the server.
 - A queryable history of state and of the cause of each change.
 - A clear answer to "did my change work, and if not, what is wrong and how do I fix it", without knowing where to look.
-- Hard isolation by default, and workloads that can be snapshotted, moved and forked.
+- Hard isolation for every instance, with no unsandboxed option, and workloads that can be snapshotted, moved and forked.
 - Identity-based networking with no separate mesh.
 - One scheduler for services, batch and accelerators.
 - Containers, virtual machines and WASM modules as equal primitives.
-- An IPv6-only, encrypted cluster network with no overlay, no CNI plugin and no proxy layer.
+- An IPv6-only cluster network with one encrypted encapsulation between nodes, no CNI plugin and no virtual-IP proxy. HTTP and gRPC get L7 by default, and other traffic is L4 in eBPF.
 - Node operating system, configuration and upgrades managed through the same API as workloads.
 - All autoscaling built in and decided in one place: replicas, workload size, node count and scale to zero.
 - A gateway and delivery from Git in the core, with a stated rule for what is built in and what is not.
 - A way to import existing Kubernetes configuration.
+- Postgres runs well: clusters in the style of CloudNativePG on Pinned volumes, and serverless Postgres in the style of Neon, whose compute scales to zero and wakes on a connection and which gives each pull request a copy-on-write branch.
 
 ## Non-goals
 
@@ -72,16 +73,16 @@ Five ideas recur through the design and settle most arguments within it.
 
 A transactional, queryable, versioned store replaces etcd. The semantics are closer to FoundationDB or Postgres than to a flat key-value store with watches.
 
-The store is relational and runs inside the control-plane process, behind an interface the rest of the control plane talks to. The first build uses SQLite on one machine. How the store is replicated across control-plane replicas is not decided, and is settled by prototype experiments, not on paper. See [ADR 0009](adr/0009-relational-in-process-store.md).
+The store is relational and runs inside the control-plane process, behind a narrow interface the rest of the control plane talks to. It is SQLite under a Raft log (`etcd-io/raft`), run as a single-member cluster from the first build, so every write already goes through the log and high availability means adding members, not a redesign. The leader evaluates each changeset or decision once and replicates its row-level results, never SQL statements or pages, and followers apply them in batches. SQLite is on probation against go/no-go benchmarks, and the named fallback is in-memory replicated state fed by the same log, with SQLite kept for history and queries. See [ADR 0009](adr/0009-relational-in-process-store.md) and [ADR 0028](adr/0028-sqlite-with-raft-from-the-first-build.md).
 
 - **Multi-object transactions.** A changeset commits fully or not at all.
 - **Typed references.** A reference is a foreign key. Deleting a referenced object is rejected or appears in the plan.
-- **Full history.** Every version of every object is kept, with the changeset and actor that produced it.
+- **Full history.** Every revision of every declared object is recorded with the changeset and actor that produced it, and kept as the rules below allow. Decisions and observations have shorter retention.
 - **Queries.** Clients query across objects and subscribe to a query, not only to a resource type.
 
 History is kept in three ways:
 
-- **Recent history stays in the store**, for a period set by policy per tenant, with a floor the cluster enforces.
+- **Recent history stays in the store**, for a period set by policy per tenant, with a floor the cluster enforces. Decision history is kept in time-partitioned tables, which are dropped whole when they expire.
 - **Older history moves to a built-in bucket**, where it can still be queried, more slowly.
 - **Redaction is an operation.** It removes a value from history and leaves a record of who removed it, when and why.
 
@@ -101,7 +102,7 @@ A kind belongs to a tenant and is visible in that tenant's subtree. Core kinds b
 
 Clients built against the old shape are protected by expanding first and contracting later. A rename is two changesets: the first adds the new field and keeps the old one working, and the second removes the old one. The server records which kind revision each writer uses, so the plan for the second changeset lists every source and client still on the old shape, and policy can refuse it while that list is not empty.
 
-**Declared and observed state.** Objects fall into two classes. A declared object records what someone asked for and changes only through a changeset. An observed object records what is happening (an instance, a node's condition), is written by the system, and refers to the declared object it belongs to. A summary such as "3 of 3 ready" is a query, not a stored field. The history of declared state stays small, and every entry in it is a decision. Observed state changes constantly and has a cheaper write path and shorter retention. See [ADR 0003](adr/0003-declared-and-observed-objects.md).
+**Declared state, decisions and observed state.** Objects fall into three classes, each with its own write path. A declared object records what someone asked for and changes only through a changeset. Its history stays small, and every entry in it is a person's or a source's choice. A decision records a choice a controller made about a declared object (a placement, an instance count, scaling to zero). It is durable and replicated like declared state, because explain needs it, but it arrives at machine rate, so the latest decision per object is kept and older ones are compacted. A decision copies in the facts it relied on, so its reason outlives the observations, and controllers damp their decisions so they do not write on every fluctuation. An observed object records what is happening (an instance, a node's condition), is written by the system, and refers to the declared object it belongs to. It changes constantly and has the cheapest write path and the shortest retention. A summary such as "3 of 3 ready" is a query, not a stored field. See [ADR 0003](adr/0003-declared-and-observed-objects.md) and [ADR 0020](adr/0020-decisions-are-a-third-write-path.md).
 
 The separation is for writing and storage. For reading, the two are unified: asking for `api` returns one view, made of the declaration, the controllers' decisions about it and the current observations. The view is the default way to read an object. Omega kept the two apart for reading as well, and its builders found the whole picture hard to assemble.
 
@@ -195,7 +196,7 @@ There is one official authoring language: TypeScript. See [ADR 0016](adr/0016-ty
 - **The changeset is JSON and the language is a front end.** The server validates everything against the kinds, whatever produced the changeset. Other languages still work, because the API is data, but they are not supported.
 - **Types are generated from the kinds.** The tool reads the kinds from the server and writes the type declarations, never a person. An agent or an editor then sees most mistakes before anything is submitted. The type checker is an editing aid and the server is the authority.
 - **Evaluation needs no Node.** The tool strips the types and runs the result in an engine embedded in the Go binary.
-- **The engine is sealed.** It has no network, no files, no clock and no randomness, so a source evaluates the same way every time.
+- **The engine is sealed.** It has no network, no clock and no randomness, and it cannot read files: the tool resolves a source's imports, including configuration files beside it, and bundles them before evaluation. A source therefore evaluates the same way every time.
 - **Evaluation runs under a budget of time and memory.** When the control plane evaluates a source, it does so in a separate process with that budget, never inside itself, because the engine has no hard memory limit of its own.
 - **Reuse is ordinary code**: constants, spreads and functions, with no templating of text.
 - **Plain style is the convention.** Configuration is written as constants, objects and calls. TypeScript also permits writing it as a program, and nothing enforces the plain style. A reviewer, agent or person, reads the plan, which shows the result whatever the source looked like.
@@ -208,18 +209,18 @@ Three kinds of workload share one API, one scheduler and one network:
 
 | Kind | What it is | Use |
 |---|---|---|
-| Container in a microVM | An OCI image run inside a snapshot-able microVM. The default. | Services, jobs, anything that ships as an image |
+| Container | An OCI image run in a sandbox or a snapshot-able microVM. The default. | Services, jobs, anything that ships as an image |
 | Virtual machine | A long-lived VM with its own disks and operating system, in the Proxmox or ESXi sense | Appliances, legacy systems, anything that needs its own kernel |
 | WASM module | A WebAssembly module with millisecond start, isolated from its node | Small functions, controller modules |
 
 A workload can be checkpointed, restored, moved and forked, within what the classes of its volumes allow. Virtual machines are a core primitive, as Anderson's essay proposes, not a wrapper around a pod.
 
-An instance has an isolation class, from a closed set, handled like volume classes. See [ADR 0013](adr/0013-isolation-classes.md).
+An instance has an isolation class, from a closed set, handled like volume classes. No instance runs without one: there is no plain-container class. See [ADR 0013](adr/0013-isolation-classes.md) and [ADR 0024](adr/0024-no-unsandboxed-workloads.md).
 
-- **MicroVM** is the default. It needs hardware virtualization on the node, which bare-metal machines (including ARM boards) and most Intel cloud VMs provide.
-- **Sandbox** is a hardened container for nodes that cannot run microVMs, such as ARM VMs on public clouds. It has weaker isolation and cannot be snapshotted, forked or moved live, and the plan says so.
+- **MicroVM** is the default where the node provides it. It needs hardware virtualization on the node, which bare-metal machines (including ARM boards) and most Intel cloud VMs provide.
+- **Sandbox** is a user-space kernel in front of the node's kernel, in the style of gVisor, for nodes that cannot run microVMs, such as ARM VMs on public clouds. It has weaker isolation and cannot be snapshotted, forked or moved live, and the plan says so.
 
-A tenant's policy can require the microVM class, and the scheduler then places its workloads only on nodes that provide it. Only the microVM class is built first.
+A tenant's policy can require the microVM class, and the scheduler then places its workloads only on nodes that provide it. The first build runs instances in the Sandbox class, because it needs no KVM and runs anywhere, including a Linux VM on a Mac. The MicroVM class follows soon after.
 
 A virtual machine is always exactly one instance, known by name. Many identical copies from one image is what a container workload already is, so the VM kind is for the machine that matters individually.
 
@@ -233,7 +234,7 @@ A workload also has one of two lifecycles: it runs until stopped, or it is a job
 
 **Configuration files are part of the workload.** A workload declares its files, with content written inline or imported from a file beside the source. They belong to the workload's revision, so a change to a file is a planned rollout and a rollback restores the old content. Configuration shared between workloads is a constant in the source. Large or binary data is an artifact.
 
-An instance normally runs one image, its main. It may also run helpers that share its network identity and volumes, for something that must share a disk or localhost with the main process. Each part has a declared role, main or helper, and a start and stop order. The platform already does the two most common helper jobs, log shipping and the network proxy, so helpers are the exception.
+An instance normally runs one image, its main. It may also run helpers that share its network identity and volumes, for something that must share a disk or localhost with the main process. Each part has a declared role, main or helper, and a start and stop order. The platform already does the two most common helper jobs, log shipping and, for HTTP and gRPC ports, the L7 proxy, so helpers are the exception.
 
 ### Volumes
 
@@ -247,33 +248,45 @@ A volume belongs to one of three classes. Each class has fixed abilities, and a 
 
 What a workload can do follows from the classes of its volumes, and the plan says so at declaration: "this workload cannot be moved live because `data` is pinned". Each class also states whether its move is live or stop-and-copy, so the scheduler knows what a move costs. See [ADR 0006](adr/0006-volume-classes.md).
 
-The default portable provider is copy-on-write storage local to a node, replicated to a second node. Cloud block storage and network block storage are alternative providers.
+The default Portable provider on bare metal is copy-on-write storage local to a node, replicated synchronously to one replica in the same site: NVMe, an LVM thin pool (dm-thin), DRBD 9 with protocol C, and virtio-blk to the VMM, with ext4 or XFS in the guest. The project writes the control logic (provisioning, configuring DRBD, epochs, moves, snapshots) and adopts the data path. A volume has two copies by default and may have three. A live move goes to the replica's node by preference, where the disk is already present; a move anywhere else adds a third replica, waits for it to catch up, then switches. Copy-on-write is at the block layer, never ZFS or btrfs, which cost databases much of their throughput. DRBD 9 is a kernel module outside mainline Linux, so managed images ship it, and a self-managed node installs it or offers only Pinned volumes and cloud block storage. On clouds, cloud block storage can be the Portable provider, with stop-and-copy moves, and network block storage is another alternative. The first build has local volumes only, and replication comes after it. See [ADR 0029](adr/0029-volume-replication-on-drbd.md).
 
-Forking a member of a replicated database creates a second instance with the same identity. That hazard is the application's, not the volume's, and the fork operation has to state it.
+A Portable volume is fenced. Its replica holds an epoch, which only the control plane advances, when it replaces the instance, and the replica rejects writes that carry an older epoch. A copy of the instance left running on a cut-off node therefore cannot change the volume once its replacement has started. Every Portable provider implements this or it does not implement the class; for cloud block storage it is a forced detach through the cloud's API. Because replication is synchronous, a write is committed only when the replica has checked the epoch, and a copy that cannot reach its replica blocks instead of diverging. What synchronous replication costs is checked in [research/volume-storage.md](research/volume-storage.md). See [ADR 0019](adr/0019-leases-are-enforced-by-fencing.md).
+
+Two copies need a third vote: the control plane, plus an optional diskless witness that holds the epoch and no data. Without a witness, a volume that loses its replica while the control plane is unreachable stops writing until the control plane returns, and the plan says so.
+
+There is no built-in Shared provider at first. Shared volumes come from external providers such as NFS, EFS or CephFS.
+
+A workload that replicates its own data, such as Postgres with Patroni or CockroachDB, declares so, and the plan steers it toward Pinned volumes and states that it then cannot be forked or moved live. A named option, Portable with one copy, keeps fork and scale to zero without replicating twice; serverless Postgres uses it. Its own protocol decides which member may write. Forking a member of a replicated database creates a second instance with the same identity. That hazard is the application's, not the volume's, and the fork operation has to state it.
 
 ### Buckets
 
 A bucket is not a volume. It holds files, and is reached over the network with credentials, not mounted.
 
 - **A bucket is a kind with a provider interface.** A workload declares that it uses a bucket the same way it declares that it calls another workload, and access comes from the workload's identity, with no static keys.
-- **One default provider ships in the core:** bucket storage on the nodes' own disks. The core uses it for its own large data: artifacts, instance and volume snapshots, bundles and store backups. An external S3-compatible service is an alternative provider.
+- **One default provider ships in the core:** bucket storage on the nodes' own disks. The core uses it for its own large data: artifacts, instance and volume snapshots and bundles. An external S3-compatible service is an alternative provider.
+- **Store backups need a target outside the cluster.** The built-in bucket shares the cluster's failure domain, so it can hold only an extra copy, and the plan warns when no external target is set.
 - **Immutable data is mounted as an artifact.** Model weights, datasets and static assets are content-addressed, so they are mounted read-only into any instance and cached on nodes, with no bucket involved.
 
 ### Networking and identity
 
-The cluster network has three layers, all built in.
+The cluster network has one encrypted encapsulation between nodes, no CNI plugin and no virtual-IP proxy, all built in. See [ADR 0025](adr/0025-networking.md) and [research/networking.md](research/networking.md).
 
-- **Addressing: IPv6 only.** Every workload gets a routable IPv6 address. There is no overlay, no CNI plugin, no NAT inside the cluster and no proxy layer for virtual service addresses. Address space never runs out, there is no pod CIDR planning, and two clusters never have overlapping ranges, so joining clusters or sites is a routing change.
-- **Transport: a WireGuard mesh between nodes.** Nodes discover each other, exchange keys and form a full mesh automatically, as Talos KubeSpan does. All node-to-node traffic is encrypted, including workload traffic, which KubeSpan leaves to the CNI by default. The mesh runs over whatever the underlay offers, including IPv4-only networks and NAT, so IPv6-only inside does not require IPv6 outside.
-- **Policy: identity and declared dependencies.** Every workload has a cryptographic identity. "A calls B" is one object that drives service discovery, authorization and the dependency graph. There is no separate mesh.
+- **Addressing: IPv6 inside.** Each cluster picks a random unique local /48 when it is created, or uses a delegated global prefix. Each instance has its own address, which follows it through live moves and is pushed as a route to the nodes that need it. There is no pod CIDR planning, and addresses carry no tenant bits.
+- **Transport: an encrypted mesh between nodes.** A node opens tunnels on demand to the peers its placements need, and learns no others. It caches their endpoints and keys, so a cut-off node can still reach peers it knows. Blind relays are used only where NAT requires them. All node-to-node traffic is encrypted, including workload traffic. The tunnels run over whatever the underlay offers, including IPv4-only networks and NAT, so IPv6-only inside does not require IPv6 outside. The mesh starts on WireGuard with a post-quantum preshared key, and the target is kernel IPsec keyed by the node agent ([ADR 0027](adr/0027-mesh-transport.md)).
+- **Identity: node keys and placements.** Inside the cluster, the receiving node checks each packet's source address against the instances placed on the sending node. Short-lived per-workload credentials cover L7, buckets, the gateway and peering. A node can obtain addresses and credentials only for instances placed on it.
+- **Policy: declared dependencies.** "A calls B" is one object that drives service discovery, authorization and the dependency graph. There is no separate mesh.
 
 A workload reaches only what it declares. Declaring "calls `ledger`" gives its instances a local name, `ledger`, that resolves on the node to healthy instances of the target. A target that is not declared does not resolve at all. Discovery, authorization and the dependency graph are the same fact, so they cannot disagree, and default deny needs no extra policy. Resolution and load balancing happen on the node, which keeps the control plane out of the request path.
+
+**Ports are typed by protocol.** `http` and `grpc` ports get L7 by default: request metrics, traces, request-rate autoscaling, retries, timeouts and per-route rules, which a workload can turn off per port. L7 runs in a small proxy per tenant per node, started only when that tenant has HTTP or gRPC instances there. It is the node agent's own binary in a proxy mode, run inside a sandbox belonging to the tenant, so the plaintext of two tenants never shares a process. `tcp` and database ports get L4 in eBPF on the node: allow lists from declared dependencies, load balancing, connection metrics, concurrency signals, and holding the first connection to wake a scaled-to-zero workload.
+
+**Outbound is declared too.** A workload declares each external destination it calls, such as `calls https://api.github.com` or `calls 192.168.1.10:5432`, and anything undeclared is blocked. The plan lists every external destination a workload can reach. Opening all outbound is one line, per workload (`calls internet`) or per tenant (`outbound: open`), and enforcement itself is a tenant setting, on by default.
 
 IPv4 exists only at the edges:
 
 - **Inbound.** Gateways accept IPv4 and IPv6 and forward over IPv6.
-- **Outbound.** Traffic to IPv4-only destinations goes through NAT64 with DNS64.
-- **IPv4-only applications.** A workload can opt in to a local translation shim (464XLAT) that gives it an IPv4 stack inside its own network namespace.
+- **Outbound.** Each instance also gets a node-local IPv4 address, which its node SNATs for traffic to the internet and to private IPv4 networks. NAT64 is used only on nodes with no IPv4 at all.
+- **IPv4-only applications.** Software that can speak only IPv4 to another workload gets a node-local IPv4 alias for that declared dependency, translated by the node.
 
 ### Nodes
 
@@ -288,16 +301,24 @@ A machine joins under one rule: a node's private key is generated on the node an
 - **Machines added by hand are adopted.** The machine shows a short code, and someone with the right role approves it. The approval is a changeset, so the history shows who admitted which machine.
 - **Where a security chip exists**, the machine also proves what software it booted before it is admitted, and policy can require that.
 
-A node with a security chip that can hold keys the disk cannot leak is a hardware-keyed node.
+Each node has a trust tier, which says whose workloads it may run. Attested is proven when the machine is admitted; the other tiers are declared then, and a node cannot raise its own tier. See [ADR 0026](adr/0026-threat-model-and-node-trust-tiers.md).
 
-- **A hardware-keyed node** can hold the offline secret cache.
-- **Any other node** never holds it. After a cold boot while cut off, its workloads that need secrets wait for the control plane. Policy can require hardware-keyed nodes for a tenant's workloads.
+| Tier | What it is |
+|---|---|
+| Attested | The managed image, with a TPM-backed identity and proof of what it booted |
+| Managed | The managed image, with no TPM |
+| Self-managed | A stock Linux whose operator has root |
+| Personal device | A laptop or desktop |
 
-Separately from its mode, a node declares whether it is expected to stay. A spot node is one that may leave at any time: a developer laptop, or a spot machine in a cloud.
+- **A tenant's placement policy states a minimum tier.** By default workloads land on Managed or better. Personal devices run only tenants that explicitly allow them, typically a development tenant.
+- **Placement is the control.** No transport or credential limits a node with root to less than the instances placed on it. A node learns only the peers its placements need, and can obtain addresses and credentials only for instances placed on it.
+- **Only an Attested node holds the offline secret cache.** On any other node, after a cold boot while cut off, workloads that need secrets wait for the control plane.
 
-- **It receives only work that opts in**: jobs, and workloads marked as tolerating it.
+Separately from its tier, a node has a lifecycle: Stable, Spot or Intermittent. A spot machine in a cloud may be reclaimed at any time, and a laptop that sleeps comes and goes. Spot is not a trust level: a spot machine is Managed or Attested with a Spot lifecycle, and a laptop is a Personal device with an Intermittent lifecycle.
+
+- **A Spot or Intermittent node receives only work that opts in**: jobs, and workloads marked as tolerating it.
 - **When it disappears it is away, not failed.** Nothing alerts and nothing is urgently rescheduled. A job it was running is retried elsewhere or waits, as the job declares.
-- **It keeps its cache**, and rejoins and carries on when it returns. Artifacts are content-addressed and cached on nodes, so a laptop that joins as a spot node shares its build cache with the cluster.
+- **It keeps its cache**, and rejoins and carries on when it returns. Artifacts are content-addressed and cached on nodes, so a laptop that joins as a personal device shares its build cache with the cluster.
 
 Hardware outside the supported list, such as a Raspberry Pi, starts as a self-managed node and becomes managed when its platform joins the list. The rest of this section describes the managed mode, which follows the Talos model.
 
@@ -335,7 +356,7 @@ A workload states one number per resource: what it needs. There is no separate r
 - **Memory is never oversubscribed** for the critical and standard classes, so those instances are not killed for memory they declared. Batch and best-effort work is packed tighter and is the first to go.
 - **The autoscaler adjusts the number** over time from what it observes.
 
-Importance is stated as a priority class, one of a small fixed set of names such as critical, standard, batch and best-effort. There are no priority numbers. Each tenant has quota per class, so marking everything critical runs out of critical quota. The class states intent, and the scheduler decides what it means for preemption and for which resources may be oversubscribed.
+Importance is stated as a priority class, one of a small fixed set of names such as critical, standard, batch and best-effort. There are no priority numbers. Each tenant has quota per class, so marking everything critical runs out of critical quota. The class states intent, and the scheduler decides what it means for preemption and for which resources may be oversubscribed. Preempted work is checkpointed if its isolation class and volume classes allow it, and otherwise requeued and retried. GPU workloads generally cannot be checkpointed by the platform and should checkpoint themselves.
 
 A workload can constrain where it runs by what a node is. A node reports typed facts about itself, such as its site, zone and CPU architecture, and an operator can add labels whose keys are declared. A workload states a constraint, such as `site = "home"`, and the plan warns when no node matches. This is selection only, and never how two objects find each other.
 
@@ -368,7 +389,7 @@ All autoscaling is built in and decided by the scheduler in one loop, so the dim
 - **Scale to zero is the default where it is invisible.** It is on for every Container workload on the MicroVM class, whatever its priority class. It is off by default on the Sandbox class, where waking is a cold start, and for VMs, which should not suspend by surprise. Any workload can set it either way. A priority class says who gets resources first, so a critical workload may sleep, and it gets capacity first when it wakes.
 - **Idle has one definition.** For the whole idle timeout a workload has no inbound connections, nothing waiting in a declared message queue, and no meaningful CPU use. A worker doing background work is never idle.
 - **Policy on the workload.** A workload declares minimum, maximum, target and idle timeout. A tenant declares a cost ceiling.
-- **Signals built in.** CPU, memory, request rate, concurrency and message-queue depth come from the platform itself, with no metrics adapter. The depth of a message queue is known because the queue is a declared dependency.
+- **Signals built in.** CPU, memory, request rate, concurrency and message-queue depth come from the platform itself, with no metrics adapter. Request rate comes from the L7 proxy on HTTP and gRPC ports, and concurrency from connections on every port. The depth of a message queue is known because the queue is a declared dependency.
 - **Machines as objects.** A machine provider (a cloud API, bare metal through PXE and a BMC, or Wake-on-LAN for machines at home) is a controller module. Node count can reach zero workers. A machine that is powered off stays an object, so the autoscaler can turn idle hardware off to save power and wake it when demand returns.
 - **Limits live on the machine provider.** It declares the machine types and zones it may use, whether spot machines are allowed, and a maximum count and spend. Workloads never name a pool of nodes. They state what they need and the scheduler chooses. The plan warns when no machine the provider allows can meet a need.
 - **Consolidation.** The scheduler continuously packs workloads onto fewer nodes by moving them live, and releases the empty ones.
@@ -387,11 +408,11 @@ A layer 4 and layer 7 gateway is part of the network layer. Other core features 
 - **Routes are objects.** A workload is private unless a route points to it. A route names a hostname or a port, the workload it reaches, and an audience, and goes through the same plan and apply as anything else.
 - **One object for HTTP and raw ports.** A route carries HTTP, or raw TCP or UDP, with the same audiences. There is no second mechanism for databases, SSH or game servers.
 - **The audience is one of three.** A tenant's policy can forbid any of them.
-  - **Members** is the default: people and machines on the cluster's mesh with the right role. Nothing is exposed to the internet.
+  - **Members** is the default: people with the right role, who sign in through the gateway. The route is not published to the internet. Being a node on the mesh grants nothing here: joining the mesh as a node and reaching a private route are separate grants.
   - **Authenticated** is reachable from the internet, and the gateway requires a login first.
   - **Public** is open to the internet.
 - **The public address comes from a provider.** A cloud load balancer, an announced address, or an outbound tunnel for a cluster behind NAT.
-- **Certificates are handled.** Public certificates come from a certificate provider (ACME by default). Internal certificates come from the cluster's own authority.
+- **Certificates are handled.** Public certificates come from a certificate provider (ACME by default). Internal certificates come from the cluster's own authority, and they and every encrypted channel in the system use one algorithm baseline, P-384 with ML-KEM-1024 ([ADR 0018](adr/0018-p384-and-ml-kem-1024-crypto-baseline.md)).
 - **The proxy is an implementation detail.** The API is routes and declared dependencies. The data plane behind it (Envoy or another proxy) can change without the API changing.
 
 ### Delivery from Git
@@ -410,7 +431,7 @@ What remains is one object, a **source**: a repository and ref, the entry point 
 
 ### Clusters
 
-A cluster is one control plane with one store, and every node joined to it. The store's replicas sit in one site, so commits are fast and the store stays simple. Nodes can be anywhere: remote nodes join over the WireGuard mesh, and node autonomy keeps their instances running when the link to the control plane drops.
+A cluster is one control plane with one store, and every node joined to it. The store's replicas sit in one site, so commits are fast and the store stays simple. Nodes can be anywhere: remote nodes join over the mesh, and node autonomy keeps their instances running when the link to the control plane drops.
 
 The store is not stretched across regions. A stretched store makes every commit wait on a cross-region round trip, and a link failure leaves one side unable to accept changes.
 
@@ -426,7 +447,7 @@ Multi-cluster support is therefore about clusters that are deliberately independ
 - **A cluster vouches with an endorsement.** A cluster that has run a bundle healthily signs a statement saying so. Promotion is a policy on the receiving cluster: "apply only bundles that `prod-a` has endorsed for 24 hours".
 - **Disconnected clusters use the same mechanism.** The bundle and its endorsements are carried on the same media.
 - **Connected clusters can peer.** Peered clusters trust each other's identities, so a workload in one can call a workload in the other.
-- **Reaching across a peering reuses offers.** A tenant offers an object to a named peer, and a workload in the other cluster declares a dependency on it by peer, tenant and name. Traffic goes over WireGuard between the two clusters. Nothing is reachable unless both sides declared it, and each side's plan shows what crosses the boundary. There is no namespace shared between clusters.
+- **Reaching across a peering reuses offers.** A tenant offers an object to a named peer, and a workload in the other cluster declares a dependency on it by peer, tenant and name. Traffic goes from one cluster's gateway to the other's, with per-workload credentials signed by the origin cluster's authority. The two clusters' meshes are never joined, and a collision between their address prefixes is refused when they peer. Nothing is reachable unless both sides declared it, and each side's plan shows what crosses the boundary. There is no namespace shared between clusters.
 
 ### The control plane itself
 
@@ -434,30 +455,31 @@ The control plane is never a workload on itself.
 
 - **One binary, two roles.** A machine runs it as a control-plane member, as a node, or both, chosen by its machine configuration.
 - **It upgrades like the operating system.** A control-plane upgrade is an image upgrade of those machines, one at a time, with the same automatic rollback.
-- **Versions overlap by one.** A control plane supports nodes one version behind, and changes to the store's own layout follow the expand-then-contract rule used for kinds.
+- **Expand, finalize, contract.** A release makes only expanding changes to the core kinds and the store's own layout. Once every member runs it, an explicit finalize records the new cluster version at one point in the log, and rollback to the previous release is refused from then on. Contracting changes wait for the next release. Replicas replicate the revisions a changeset produced, never the changeset to be run again, so members on different versions cannot diverge. An upgrade can be rehearsed first in a nested cluster forked from real state. See [ADR 0021](adr/0021-upgrades-expand-finalize-contract.md).
+- **Versions overlap by one.** A control plane supports nodes one version behind, so finalizing a release is refused while any node's agent is two versions behind it. Managed nodes get a new agent with their image. Self-managed nodes need an upgrade path for the agent binary, which is not yet designed.
 - **There is a way in when the API is down.** The state can be read from the store's file on a control-plane machine, and a rollback can be started locally.
 
 ### When the control plane is unreachable
 
 The control plane is never in the path of a running request. Every core feature states which side of this line it is on.
 
-- **Keeps working.** Nodes hold discovery data, routes, policy and certificates locally, so running instances keep serving, resolving names and authenticating each other. Certificates live long enough to cover an outage. A node can wake a scaled-to-zero workload whose snapshot it holds.
-- **Stops.** Anything that needs a decision: new placements, scaling beyond what one node can do alone, and changesets.
+- **Keeps working.** Nodes hold discovery data, routes, policy and certificates locally, so running instances keep serving, resolving names and authenticating each other. Certificates live long enough to cover an outage. A node can wake a scaled-to-zero workload whose snapshot it holds, and, for a Portable volume, whose current epoch it holds. Tunnels open to peers the node already knows.
+- **Stops.** Anything that needs a decision: new placements, scaling beyond what one node can do alone, and changesets. Writes to a Portable volume that has lost its replica also stop, unless a witness gives the third vote.
 
-A cut-off node cannot tell whether it is isolated or the control plane is down, and the control plane cannot tell whether the node is dead or unreachable. Each workload therefore has a cut-off behavior, from a closed set:
+A cut-off node cannot tell whether it is isolated or the control plane is down, and the control plane cannot tell whether the node is dead or unreachable. A cut-off instance therefore never stops itself on a timer: only the control plane can start a replacement, so while it is down no second copy can appear. Each workload has a cut-off behavior, from a closed set, which says when the control plane starts a replacement for an instance on a node it cannot reach:
 
 | Behavior | What happens | Default for |
 |---|---|---|
-| Stay | The instance keeps running where it is. No replacement is started. | VMs, and anything with a Pinned volume |
-| Replace after lease | The instance holds a lease, a time-limited permission to run. The cut-off copy stops itself when the lease expires, and only then does a replacement start. There are never two copies. | Anything with a Portable volume |
-| Replace now | A replacement starts at once. A brief overlap is allowed. | Stateless workloads |
+| Stay | No replacement is started while the node is unreachable. | VMs, and anything with a Pinned volume |
+| Replace after lease | The control plane waits out the lease, advances the epoch of the instance's Portable volumes, and starts a replacement. The cut-off copy may still be running, but its writes to the volume are rejected. | Anything with a Portable volume |
+| Replace now | A replacement starts at once, after the epoch of any Portable volume is advanced. A brief overlap is allowed, and for a Portable volume it is limited to stale reads. | Stateless workloads |
 
-The default follows from the workload's volumes, so most workloads never set it. The plan shows which behavior applies and how long the lease is.
+The default follows from the workload's volumes, so most workloads never set it. The plan shows which behavior applies and how long the lease is. For Replace after lease it also says that fencing covers the volume only: a late copy can still serve stale reads, and what it does outside its volume is not fenced. Safety does not depend on node clocks. The lease wait assumes only that the control plane's own clock runs at close to the right rate, and it exists to avoid replacing on a brief loss of contact. See [ADR 0019](adr/0019-leases-are-enforced-by-fencing.md).
 
 - **A cut-off node may** restart its own crashed instances and keep serving the names and secrets it was already given.
 - **A cut-off node may not** place, scale or start anything new.
 - **On rejoin the control plane's record wins.** The node stops any instance that was replaced while it was away.
-- **A spot node being away is expected.** Batch work on it is requeued at once, with no waiting period.
+- **A Spot or Intermittent node being away is expected.** Batch work on it is requeued at once, with no waiting period.
 
 ### Tenancy
 
@@ -467,16 +489,20 @@ A tenant is a point in a tree of tenants. It owns objects, quota and policy, and
 - **Children inherit** policy and quota limits from their parent and are isolated from their siblings. A team's environments are child tenants: `payments/prod` and `payments/staging`.
 - **References across tenants** work only when the owning tenant offers the object. A platform team shares one gateway by offering it.
 - **Kinds belong to tenants** too, so the reach of a schema change is bounded by the tree.
+- **Control-plane resources are quota**, inherited like compute: write rate and changeset size, with a fair queue per tenant in front of the store's single writer; query cost, with an estimate, row and time limits and a budget; evaluation of controllers and derivations, by CEL cost estimates and WASM fuel; subscription counts; and history and observation storage and write rate. Kubernetes added fairness to its API server late ([research/k8s-lessons.md](research/k8s-lessons.md), lesson 3.2); here it is in the model from the start. See [ADR 0023](adr/0023-control-plane-quota-and-authorization.md).
 
-How far a tenant is separated from others is a closed set of three levels, each stronger than the last:
+How far a tenant is separated from others is a closed set of four levels:
 
 | Level | What is shared | Use |
 |---|---|---|
-| Shared machines | Nodes. Every instance is still in its own microVM. The default. | Teams that trust the platform |
+| Shared machines | Nodes. Every instance is still in its own sandbox or microVM. The default. | Teams that trust the platform |
 | Dedicated machines | The control plane only. The tenant's subtree runs on machines that hold nothing else. | Protection against hardware side channels and noisy neighbors, compliance, separate billing |
+| Nested cluster | The parent's nodes, which supply its capacity. The tenant runs the same binary as workloads, with its own store, version and controllers, joined to the parent by peering. It can be combined with dedicated machines. | Developing and upgrading the platform against real state, throwaway end-to-end environments, platform previews per pull request, tenants too heavy for shared control-plane budgets |
 | A separate cluster | Nothing | An air gap or a separate accreditation |
 
-Dedicated machines are a setting on the tenant, and the scheduler and the machine provider arrange it. A cloud virtual machine dedicated to one tenant still shares its physical host with the cloud's other customers. A node therefore reports whether it is bare metal or a virtual machine, and a tenant's policy can require bare metal.
+Shared machines, dedicated machines and a separate cluster are each stronger than the last. A nested cluster separates the control plane and not the machines. References between a nested cluster and its parent behave like references across a peering, with no shared transaction, and explain does not cross from one to the other. Tenant-scoped kinds stay the default, because they remove the main reason Kubernetes needs a virtual control plane per tenant. A tenant's history can be forked at a revision into a nested cluster running a new build, to compare the plans and decisions of a new build against the current one. See [ADR 0022](adr/0022-nested-control-planes.md).
+
+Dedicated machines are a setting on the tenant, and the scheduler and the machine provider arrange it. A cloud virtual machine dedicated to one tenant still shares its physical host with the cloud's other customers. A node therefore reports whether it is bare metal or a virtual machine, and a tenant's policy can require bare metal. This is separate from the node's trust tier.
 
 ### Labels
 
@@ -491,6 +517,7 @@ Labels exist for grouping, not for wiring. Wiring is done by references.
 Every change has an actor: a person, a source or a controller.
 
 - **Roles are granted on tenants** and inherited down the tree. A grant on `payments` covers `payments/prod`.
+- **Every request is authorized against the tree.** Because queries are SQL, every query is filtered to the tenants the actor may read. SQLite has no row-level security, so the server's query layer does the filtering. See [ADR 0023](adr/0023-control-plane-quota-and-authorization.md).
 - **Access is checked at plan time.** The plan states what the actor may not change, and what needs approval and from whom, before anything is applied.
 - **Approval is a property of the changeset.** Two-person review needs no outside tool.
 - **People come from an external identity provider.** Sources and controllers have identities issued by the cluster.
@@ -505,7 +532,7 @@ Three things are kept apart: a secret (a static value someone supplies), a workl
 - **One default provider ships in the core**, encrypted at rest. External secret managers are alternative providers.
 - **Delivery uses the workload's identity**, as memory-backed files and a local socket. Environment variables are an opt-in that the plan flags, because they leak into logs and crash reports.
 - **A plan shows "changed", never the value.**
-- **A node keeps a sealed copy only when asked.** A secret declared available offline is cached on a hardware-keyed node, sealed to the node's hardware, so that a node cut off from the control plane can start its instances again after losing power. Every other secret is in memory only.
+- **A node keeps a sealed copy only when asked.** A secret declared available offline is cached on an Attested node, sealed to the node's hardware, so that a node cut off from the control plane can start its instances again after losing power. Every other secret is in memory only.
 - **Bundles carry references, never values.** A site that must carry values gets a separate bundle sealed to the receiving cluster's key.
 - **The root key is sealed per control-plane machine** for unattended restart, with recovery shares for new hardware.
 - **Backup is one operation with three outputs:** the store, the provider's data, and the root key kept apart.
@@ -525,7 +552,7 @@ A policy is a core kind.
 
 Collection is part of the core, because the platform already owns the runtime, the network and the gateway.
 
-- **Collection with no agents or sidecars.** Logs, resource metrics, request metrics and traces are produced for every instance, each labeled with the object and revision it came from.
+- **Collection with no agents or sidecars.** Logs, resource metrics and connection metrics are produced for every instance, and request metrics and traces for every HTTP or gRPC port that keeps L7 on, each labeled with the object and revision it came from.
 - **A recent window, queryable with object history.** The cluster keeps recent telemetry and answers questions that join it to the store: "the logs of the instances that were running revision 7 at 03:00" is one query. Autoscaling, health-gated rollouts and explain all read from it.
 - **Objectives as objects.** A service-level objective is declared on a workload and drives rollouts and scaling.
 - **Long-term storage is a provider.** Telemetry is exported in OpenTelemetry format to a backend of the operator's choice.
@@ -570,18 +597,22 @@ Kubernetes' own history is the caution. Cloud providers and volume plugins start
 | Containers and long-lived VMs on the same nodes, network and policy | VM primitive |
 | Knowing at declaration what a stateful workload can and cannot do | Volume classes |
 | Seeing which existing objects a new policy would reject before it takes effect | Policy as a kind, plan |
-| Clusters and sites joined by routing, with no address conflicts | IPv6-only addressing, WireGuard mesh |
-| Encryption in transit with no mesh or sidecars | WireGuard mesh |
+| Clusters joined by peering through their gateways, with no shared address plan | Per-cluster random IPv6 prefixes, gateway |
+| Encryption in transit with no service mesh or sidecars | Encrypted node mesh |
 | Delivery from Git with the plan shown on the pull request, and no drift | Source object, plan, one writer per object |
 | Ingress, certificates and traffic shifting with nothing to install | Gateway |
-| Logs, metrics and traces for every instance with nothing to install, queryable together with object history | Built-in collection, store history |
+| Logs and metrics for every instance, and traces for HTTP and gRPC, with nothing to install, queryable together with object history | Built-in collection, store history |
 | A kind change that shows every affected object before it runs, and rolls back in one step | Kinds as objects, migrations in the changeset |
 | Fork production into a debug sandbox; branch an environment per PR | MicroVM and volume snapshots |
-| One cluster spanning sites and clouds, with placement as a constraint | Nodes anywhere, WireGuard mesh, scheduler |
-| Preemption without lost work | MicroVM checkpoints, scheduler |
+| Serverless Postgres: compute that sleeps and wakes on a connection, and a copy-on-write branch per pull request | Portable volumes with one copy, scale to zero, fork |
+| A list of every external destination a workload can reach, before it runs | Declared outbound |
+| One cluster spanning sites and clouds, with placement as a constraint | Nodes anywhere, encrypted mesh, scheduler |
+| Preemption without lost work, where isolation and volume classes allow a checkpoint, and a requeue otherwise | MicroVM checkpoints, scheduler |
 | Single-hash bundles; simple air-gapped transfer and endorsement | Content-addressed artifacts |
 | Built-in progressive delivery with SLO-gated rollback | Immutable revisions in the store |
 | An API safe for agents to operate | Plan, typed diffs, scoped identity |
+
+Rolling a tenant back means a changeset generated from the tenant's declared state at a past revision, shown as a plan like any other. It restores declared objects. It does not restore volume data, secret values that have since been rotated, or what a lossy kind migration discarded, and the plan says which of these apply.
 
 ## Kubernetes compatibility
 
@@ -602,7 +633,7 @@ The examples are from general knowledge of those tools and are unverified.
 
 ## Prior art and landscape
 
-Kubernetes' own documented lessons, 56 of them with primary sources, are collected in [research/k8s-lessons.md](research/k8s-lessons.md). Each design decision is checked against that file. Storage-engine options for the state store are assessed in [research/store-options.md](research/store-options.md). How other systems read separately stored state as one picture is covered in [research/combined-view.md](research/combined-view.md).
+Kubernetes' own documented lessons, 56 of them with primary sources, are collected in [research/k8s-lessons.md](research/k8s-lessons.md). Each design decision is checked against that file. Storage-engine options for the state store are assessed in [research/store-options.md](research/store-options.md). How other systems read separately stored state as one picture is covered in [research/combined-view.md](research/combined-view.md). The store under high availability is re-examined in [research/control-plane-store-ha.md](research/control-plane-store-ha.md), the network in [research/networking.md](research/networking.md), and the default Portable provider in [research/volume-storage.md](research/volume-storage.md).
 
 Survey date 2026-12-07. Sources are Hacker News, GitHub and blogs; Reddit was not searchable. Star counts and activity are from the GitHub API on that date. The survey was about a dozen searches, so it does not rule out stealth or internal projects.
 
@@ -643,7 +674,7 @@ Most of these aim for "simpler than Kubernetes", not "a better model than Kubern
 
 ## Build path
 
-The core comes first: the store, the typed model, plan and apply, history and explain, driving a minimal runtime that runs real containers on one machine. The first demonstration is small and proves the center:
+The core comes first: the store, the typed model, plan and apply, history and explain, driving a minimal runtime that runs real OCI images in the Sandbox class on one machine. The first demonstration is small and proves the center:
 
 1. Declare two workloads with a typed reference between them.
 2. See the plan.
@@ -654,18 +685,22 @@ The core comes first: the store, the typed model, plan and apply, history and ex
 
 The first build includes whatever would reshape the store if it were added later, and leaves out whatever can be layered on.
 
-- **In:** the type system with kinds as objects, changesets with plan and apply, references, declared and observed objects with the view, one writer per object, history, explain, changeset outcomes and diagnoses, and the tenant tree. Every object's name lives in a tenant, so tenants cannot be added afterward without changing every key. The actor is recorded on every changeset.
-- **Out:** replication, the mesh, the gateway, autoscaling, secrets, policy, roles, delivery from Git, the managed image and microVMs. Instances run as plain containers on a self-managed node. The isolation class field exists with one working value.
+- **In:** the type system with kinds as objects, changesets with plan and apply, references, declared objects, decisions and observed objects with the view, one writer per object, history, explain, changeset outcomes and diagnoses, subscriptions and change capture, derivations, the SQL query layer, and the tenant tree. Every object's name lives in a tenant, so tenants cannot be added afterward without changing every key. The actor and the tenant are recorded on every request. An approved plan is bound to the store revision it was computed against: what was approved is exactly what is applied, or apply fails. The authorization hook is in, with a single admin role behind it, and so are metering hooks for tenants and a simple fair write queue. Every write goes through a single-member Raft log that replicates row-level results, so that adding control-plane members later changes nothing above the log. Instances run in the Sandbox class (gVisor) on a self-managed node, because there is no unsandboxed class and the Sandbox class needs no KVM, so it runs anywhere, including a Linux VM on a Mac. The isolation class field exists with one working value, Sandbox.
+- **Out:** multiple control-plane members, the mesh, the gateway, replication of volumes (volumes are local only), autoscaling, secrets, policy, the full model of roles, real control-plane budgets, delivery from Git, the managed image and microVMs. The MicroVM class comes next.
 
-Everything else in this document is layered on afterward. The design of the whole system is settled on paper before the first build starts, so that the core is not shaped by its first demonstration alone. The microVM layer is adopted from existing projects, not built.
+Everything else in this document is layered on afterward. The decisions that would reshape the store if they changed later, those recorded in the ADRs, are settled on paper before the first build starts, so that the core is not shaped by its first demonstration alone. The questions listed under open questions, including whether SQLite passes its probation, are settled by prototype and measurement. The sandbox and microVM layers are adopted from existing projects, not built.
+
+The end-to-end demonstration after the first build is serverless Postgres with branches: a Postgres whose compute scales to zero and wakes on a connection, on a Portable volume with one copy, with a copy-on-write branch for each pull request. It exercises scale to zero, fork, Portable volumes and the L4 wake path together. Neon, which does this as a service, is the reference ([research/neon.md](research/neon.md)).
 
 Starting as a read-only tool beside existing Kubernetes clusters is rejected. It tests demand, which this project does not depend on, and it forces Kubernetes' object model into the store, which is the thing being rethought.
 
 ## Implementation
 
 - **Language.** The control plane is written in Go. The container, node and network ecosystem it reuses is Go, the control plane is I/O-bound, and build and iteration times are short.
-- **MicroVMs.** The hypervisor is a separate adopted binary, whatever language it is written in.
-- **Store.** SQLite on one machine for the first build, behind a store interface.
+- **Isolation.** The sandbox (gVisor's `runsc`) and the hypervisor are separate adopted binaries, whatever language they are written in.
+- **Store.** SQLite with `etcd-io/raft`, a single-member cluster in the first build, behind a narrow store interface.
+- **Network.** WireGuard in the kernel and eBPF on the node. The L7 proxy is the node agent's own binary.
+- **Volumes.** dm-thin and DRBD 9, adopted. The control logic is this project's.
 - **Authoring.** TypeScript, with the types stripped by esbuild and the result run by goja, both Go libraries.
 
 ## Risks
@@ -674,19 +709,22 @@ Starting as a read-only tool beside existing Kubernetes clusters is rejected. It
 - **No buyer.** No budget line exists for the problem the state model solves. The project does not depend on one. A product would.
 - **Scope.** Changing every foundation at once is a decade of work. The build path exists to avoid attempting that.
 - **Distribution drift.** Node management, the WireGuard mesh, IPv6, autoscaling, the gateway and delivery from Git can all be assembled today from Talos, Cilium, Karpenter, KEDA, Envoy and Argo CD on Kubernetes. Those features alone do not justify a new system. The parts no distribution can deliver are the state model, plan and apply, causality, and migratable workloads, and the design has to stay centered on them.
-- **IPv6-only compatibility.** Software that binds only to IPv4, hardcodes IPv4 literals or speaks to IPv4-only peers needs the translation shim, and some will still break.
+- **IPv6-only compatibility.** Per-instance IPv4 egress and per-dependency IPv4 aliases cover most IPv4-only software. Software that must accept IPv4 connections from other workloads, or that carries addresses inside its own protocol, may still break.
+- **Parts outside mainline or with one upstream.** DRBD 9 is a kernel module outside mainline Linux, and the Sandbox class depends on gVisor alone. Both have to be tracked against every kernel and release the project ships.
 
 ## Open questions
 
 None of these needs an answer before the first build. Each is settled by prototyping or measuring, except names, which are settled before publication.
 
-- **Replication of the store.** The leading option is a Raft library replicating changesets into SQLite on each replica, with an in-memory store for observed objects ([research/store-options.md](research/store-options.md)). It has no direct precedent in this shape. The open parts are whether replicas re-run a changeset or apply its resulting revisions, and how large changesets and snapshots behave. [research/sqlite-control-plane.md](research/sqlite-control-plane.md) lists eleven prototype experiments that settle it.
+- **Store probation.** Whether SQLite passes benchmarks B1, B3, B4 and B6 in [research/control-plane-store-ha.md](research/control-plane-store-ha.md), and whether a large migration replicates as results in chunks or as a pinned deterministic command. If SQLite fails, the fallback is in-memory replicated state fed by the same log ([ADR 0028](adr/0028-sqlite-with-raft-from-the-first-build.md)).
 - **Internal protocol.** The public API is HTTP with JSON. The protocol between the control plane and its own node agents has both ends under this project's control, and could be a binary streaming protocol.
-- **Sandbox class.** What technology provides the sandbox isolation class, and when is it built?
 - **Managed image hardware.** Which platforms join the supported list after virtual machines, and in what order? The image is a kernel plus the node agent as its only userland, so each platform's boot process, firmware and device handling is this project's work ([research/node-os.md](research/node-os.md)).
 - **Hypervisor.** Which hypervisor runs the microVMs? Firecracker documents snapshots but no live migration, and requires identical hardware and software on restore. Cloud Hypervisor documents live migration. The move feature depends on this choice.
-- **IPv6-only.** Is the translation shim enough for real-world software, or is dual-stack inside the cluster needed as an escape hatch? Where do workload prefixes come from: unique local addresses, or a delegated global prefix?
+- **IPv6-only.** Are per-instance IPv4 egress and per-dependency IPv4 aliases enough for real-world software, or does some software need IPv4 between workloads?
+- **Credential lifetimes.** How long per-workload credentials live, between fast revocation and riding out a control-plane outage ([ADR 0025](adr/0025-networking.md)).
 - **Machine providers.** What is the interface a machine provider implements?
+- **Roles and delegation.** What a role contains, a fixed set of roles or permissions per kind and operation, is not decided. Nor is how an agent acting on someone's behalf is delegated rights ([ADR 0023](adr/0023-control-plane-quota-and-authorization.md)).
+- **Self-managed agent upgrades.** How the node agent binary on a self-managed node is upgraded and rolled back ([ADR 0021](adr/0021-upgrades-expand-finalize-contract.md)).
 - **Vertical resize.** Which workloads tolerate CPU and memory hot-plug, and when is a move the only option?
-- **Mesh scale.** A full WireGuard mesh grows with the square of the node count. At what size does it need a hierarchy or on-demand tunnels?
-- **Names.** Every term in [CONTEXT.md](../CONTEXT.md) is provisional until publication. A cold-read review ([research/naming-review.md](research/naming-review.md)) tested each name on a reader who had not seen its definition, and the glossary carries its renames. Two names remain open. The Sandbox isolation class reads as the stronger class and is the weaker one, and its name waits on the choice of technology. The project's own name is chosen at publication.
+- **Mesh transport.** When kernel IPsec keyed by the node agent replaces WireGuard, decided by a throughput and NAT-traversal spike ([ADR 0027](adr/0027-mesh-transport.md)). Mesh scale is answered by need-to-know peers and on-demand tunnels ([ADR 0025](adr/0025-networking.md)).
+- **Names.** Every term in [CONTEXT.md](../CONTEXT.md) is provisional until publication. A cold-read review ([research/naming-review.md](research/naming-review.md)) tested each name on a reader who had not seen its definition, and the glossary carries its renames. Two names remain open. The Sandbox isolation class reads as the stronger class and is the weaker one; its technology is now chosen (gVisor), and its name is still open. The project's own name is chosen at publication.

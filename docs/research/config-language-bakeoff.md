@@ -4,7 +4,7 @@ Compiled on 2026-12-07. This file reports a small hands-on experiment for the op
 
 Sourcing: every output in a code block was produced by the code in that folder on the date above and is pasted unchanged from a file under `results/` or `attempts/`. The run script cuts output lines at 300 characters in the termination tests and filters four outputs in "Reuse and layering", which are marked there. The sections "Reuse and layering" and "What this experiment shows and does not show" mix those results with judgment and say which is which. The experiment was written and run by an AI agent (Claude), which matters for the section "The agent's log".
 
-The requirements being tested come from the design: the language must always terminate, be deterministic and sealed off (no network, files or clock), run inside a Go binary, check a configuration against kinds supplied at run time with no code generation step, and allow reuse without templating text. The governing principle is "written by agents, read by people" ([ADR 0015](../adr/0015-written-by-agents-read-by-people.md)).
+The requirements being tested come from the design: the language must always terminate, be deterministic and sealed off (no network, files or clock), run inside a Go binary, check a configuration against kinds supplied at run time with no code generation step, and allow reuse without templating text. The governing principle is "written by agents, read by people" ([ADR 0015](../adr/0015-agent-native.md)).
 
 ## Summary
 

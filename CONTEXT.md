@@ -74,6 +74,14 @@ _Avoid_: Conversion, upgrade
 One control plane with one store, together with every node joined to it, wherever those nodes are.
 _Avoid_: Environment, region, site
 
+**Nested cluster**:
+A cluster whose control plane runs as workloads in a tenant of another cluster, which supplies its capacity, joined to it by peering.
+_Avoid_: Virtual cluster, vcluster, child cluster, sub-cluster
+
+**Cluster version**:
+The release whose changes to core kinds and the store's layout a cluster has finalized.
+_Avoid_: Control-plane version, schema version
+
 **Peering**:
 A relationship between two clusters in which each trusts the identities the other issues.
 _Avoid_: Federation, mesh, fleet
@@ -87,6 +95,10 @@ _Avoid_: Attestation, approval, sign-off, health report
 **Tenant**:
 A point in a tree of tenants that owns objects, quota and policy. Names are unique within a tenant.
 _Avoid_: Namespace, project, account, organization
+
+**Control-plane quota**:
+A tenant's share of the control plane itself: write rate, changeset size, query cost, evaluation, subscriptions and history storage.
+_Avoid_: Rate limit, API priority, throttling
 
 **Offer**:
 A tenant's grant that lets other tenants, or a peered cluster, refer to one of its objects.
@@ -107,7 +119,7 @@ One of a small fixed set of named levels of importance for a workload.
 _Avoid_: Priority, priority number, QoS class
 
 **Isolation class**:
-How strongly an instance is separated from its node and its neighbors: MicroVM or Sandbox.
+How strongly an instance is separated from its node and its neighbors: MicroVM or Sandbox. No instance runs without one.
 _Avoid_: Runtime class, sandbox type
 
 **Change effect**:
@@ -153,13 +165,25 @@ _Avoid_: Component, function
 A declared way to reach a workload from outside the cluster, for one audience: Members, Authenticated or Public.
 _Avoid_: Ingress, service, load balancer, endpoint
 
+**External destination**:
+A host, address or network outside the cluster that a workload declares it calls. Undeclared destinations are blocked unless the tenant's outbound is open.
+_Avoid_: Egress rule, external service, endpoint, allow list
+
 **Cut-off behavior**:
-What happens to an instance when its node cannot reach the control plane: Stay, Replace after lease or Replace now.
+When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now. The cut-off instance itself keeps running in every case.
 _Avoid_: Toleration, eviction timeout, partition policy
 
 **Lease**:
-A time-limited permission for an instance to run, which lets a cut-off copy stop itself before a replacement starts.
+How long the control plane waits after losing contact with a node before it replaces an instance there under Replace after lease.
 _Avoid_: Lock, heartbeat, fencing token
+
+**Epoch**:
+A number held by a Portable volume's replica, advanced only by the control plane when it replaces the instance. The replica rejects writes carrying an older epoch.
+_Avoid_: Fencing token, generation, term
+
+**Witness**:
+A node that holds a Portable volume's epoch but none of its data, and gives the third vote when the volume's two copies cannot reach each other. It defers to the store.
+_Avoid_: Tiebreaker, arbitrator, quorum device
 
 **Objective**:
 A declared target for how a workload must behave, such as an error rate or a response time.
@@ -215,13 +239,13 @@ _Avoid_: Pairing, enrollment, registration, join token
 A piece of hardware on a node that a workload can ask for by its attributes, such as a GPU. It is offered as Dedicated or Shared.
 _Avoid_: Resource, accelerator, extended resource
 
-**Hardware-keyed node**:
-A node with a security chip that can protect keys, and so may hold secrets for use while cut off.
-_Avoid_: Sealed node, trusted node, TPM node, secure node
+**Trust tier**:
+How far a node is trusted with other people's workloads: Attested (the managed image with a TPM-backed identity), Managed, Self-managed or Personal device. A tenant's placement policy states the minimum tier it accepts.
+_Avoid_: Hardware-keyed node, trust level, node class, security level
 
-**Spot node**:
-A node that may leave at any time and is away, not failed, when it does: a developer laptop, a spot machine in a cloud.
-_Avoid_: Ephemeral node, preemptible node, intermittent node
+**Lifecycle**:
+Whether a node is expected to stay: Stable, Spot (may be reclaimed at any time, like a cloud spot machine) or Intermittent (comes and goes, like a laptop that sleeps). A node that leaves under Spot or Intermittent is away, not failed.
+_Avoid_: Spot node, ephemeral node, preemptible node
 
 **Provider**:
 An implementation of an interface at the edge of the system, where it meets something it cannot choose for the user.
@@ -252,6 +276,10 @@ _Avoid_: Event, error message, condition, reason
 **Warning**:
 A plan's prediction that a change will not work as things stand, which does not block it. A rejection is certain and does block.
 _Avoid_: Lint, advisory
+
+**Finalize**:
+The changeset that records a new cluster version once every control-plane member runs the new release, after which rolling back to the previous release is refused.
+_Avoid_: Commit, activate, complete upgrade
 
 **Revision**:
 One immutable version of one object.

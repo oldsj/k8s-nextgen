@@ -4,7 +4,7 @@ Compiled on 2026-12-07. This file reports a small hands-on experiment for the op
 
 Sourcing: every output in a code block was produced by the code in that folder on the date above. Blocks that begin with a `tsc`, `tsconf` or `spike-` command are pasted unchanged from a file under `results/`, except where a block is marked as an excerpt. The blocks in "Type checking without Node" that show `go install`, `go list` and `env -i`, and the first error in "The agent's log", are from commands run by hand during the session and are not under `results/`. Figures quoted for CUE, Starlark and HCL are read from the other write-up and its `results/` folder, not measured here. The experiment was written and run by an AI agent (Claude), which matters for the section "The agent's log".
 
-TypeScript was rejected earlier for two reasons: it needs Node or another JavaScript runtime, and it is a Turing-complete language. The design now assumes configuration is "written by agents, read by people" ([ADR 0015](../adr/0015-written-by-agents-read-by-people.md)), and agents write TypeScript well, so this experiment asks whether the two objections can be engineered away and what TypeScript's errors look like next to the other three.
+TypeScript was rejected earlier for two reasons: it needs Node or another JavaScript runtime, and it is a Turing-complete language. The design now assumes configuration is "written by agents, read by people" ([ADR 0015](../adr/0015-agent-native.md)), and agents write TypeScript well, so this experiment asks whether the two objections can be engineered away and what TypeScript's errors look like next to the other three.
 
 ## Summary
 

@@ -18,3 +18,7 @@ Omega kept desired and observed state in separate records, and its builders foun
 
 - Reading "the state of `api`" always joins at least two objects, so the query layer has to make that join cheap and natural.
 - The store has two write paths with different durability, history and retention.
+
+## Note
+
+Decisions, which this ADR does not separate from observed state, are a third class with their own write path and retention. See [ADR 0020](0020-decisions-are-a-third-write-path.md).

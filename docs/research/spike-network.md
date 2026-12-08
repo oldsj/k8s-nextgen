@@ -4,7 +4,19 @@ Spike run on the night of 2026-12-07 to 2026-12-08. Tests [ADR 0023](../adr/0023
 
 ## Verdict
 
-(Written last.)
+Run 00:09 to 04:52 US Eastern on 2026-12-08, in pods on one cluster node with only `NET_ADMIN`. Every number is same-host.
+
+| Question | Result | Verdict |
+|---|---|---|
+| 1. Source check from AllowedIPs | 100 spoofed pings, 0 replies, receiver's frame errors +100, none reach the stack; sending to an unrouted address fails at the sender | **Holds**, for free |
+| 2. Hybrid PSK | ADR 0024's version built: static ML-KEM-1024 + P-384 keys published per node, exchange over the underlay, 3.5 kB per exchange, 3.2 ms p50; PSK proven in use; rotation lossless only with an extra "installed" message and a forced handshake by the initiator | **Works**, with a procedure the ADR must state |
+| 3. Address that moves | routes land in 1 to 2 ms per peer; probe gap 6 to 17 ms; a lagging peer black-holes silently and still accepts the old node's claim; open TCP is reset | **Works** for new connections; open connections need state to move |
+| 4. Declared dependencies | allow list enforced at both ends, ingress alone still blocks; resolver answers only declaring instances; changes apply on the next packet | **Works** (by address; identity by interface untested) |
+| 5. IPv4 at the edges | SNAT + declared IPv4 outbound: two rules; NAT46 impossible in nftables; userspace relay works and keeps the caller's IPv6 address | **SNAT works; alias needs a relay** (or eBPF) |
+| 6. Throughput | WireGuard stuck at 0.49 Gbit/s with 3.5 uncharged cores; ESP-in-UDP 1.1 / 4.5 Gbit/s (1 / 4 streams) | **Not fair in pods; indicative only**; needs VMs |
+| 7. Load balancing | 50/50 over 100 connections; caller's address kept; removing a target moves only new connections | **Works** |
+
+Also: the pod network's MTU leaves `wg0` at 1,260 bytes on the default route, below IPv6's 1,280, where Linux refuses IPv6 outright; a mesh over a small-MTU underlay needs at least 1,340 bytes of IPv4 path.
 
 ## The questions
 
@@ -84,7 +96,9 @@ The initiator checks `tagR`, installs the PSK, then sends `tagI`; the responder 
 | P-384 and Curve25519 (a quantum computer that leaves ML-KEM standing) | ECDH values known | secret while ML-KEM holds | confidential; this is the case the design exists for |
 | ML-KEM and P-384 | everything | known | protected only by Curve25519 |
 
-**Forward secrecy.** With static ML-KEM keys only, an attacker who records traffic, later steals both nodes' static keys, and can break P-384 (a quantum computer) recovers every past PSK: `ssR` and `ssI` come from the stolen keys, and the ephemeral ECDH falls to the quantum computer. Rosenpass avoids this with an ephemeral KEM key per exchange. The `-pfs` variant does the same with an ephemeral ML-KEM-1024 key; its cost is measured below (about 0.2 ms more and 3.1 kB more per exchange).
+The planner's simpler variant (the exchange inside an already-up tunnel, authenticated only by WireGuard's classical handshake) was not built: its cost is the same exchange over a different socket, and it lacks the property the supervisor asked for. The cost of the static keys over ephemeral-only is one ML-KEM encapsulation and decapsulation more per side and two extra P-384 ECDHs (the static-ephemeral pairs), which from the primitive costs below is about 0.86 ms per side on the laptop (an estimate from the benchmarks, not a separate run).
+
+**Forward secrecy.** With static ML-KEM keys only, an attacker who records traffic, later steals both nodes' static keys, and can break P-384 (a quantum computer) recovers every past PSK: `ssR` and `ssI` come from the stolen keys, and the ephemeral ECDH falls to the quantum computer. Rosenpass avoids this with an ephemeral KEM key per exchange. The `-pfs` variant does the same with an ephemeral ML-KEM-1024 key; its cost is measured below (0.18 ms more on the laptop, 0.45 ms in a throttled pod, and 3,136 bytes more per exchange).
 
 **Sizes and time.** `agent keyx run -peer n2 -n 100 -q` from n1, the responder installing on each exchange. Time is from TCP connect to the confirmation sent, and includes installing the PSK on the initiator. Bytes are application bytes including 4-byte length framing, excluding TCP/IP headers.
 
@@ -256,6 +270,7 @@ The kernel's NAT keeps the address family. Jool needs a kernel module, and TAYGA
 | IPv4-only client: `echo hello \| socat - TCP4:100.64.255.1:5432,bind=100.64.1.11` | `hello ledger` |
 | The caller as seen by L (`ss` on n2) | `[P:1::11]`: A's own IPv6 address, so L's allow list and the mesh's source check see A |
 | Round trips in 5 s, one connection, no pause (pods limited to 500m CPU) | direct IPv6 10,626 (0.47 ms each); through the alias 7,935 (0.63 ms each): about 0.16 ms added per round trip |
+| Single stream, 10 s, under the bench lock | direct IPv6 504 Mbit/s; IPv4 through the relay 503 Mbit/s. Both are at WireGuard's ceiling in this environment (Q6), so this shows only that the relay is not the bottleneck below 0.5 Gbit/s |
 
 ### Q7: load balancing by translating a dependency address
 
@@ -275,7 +290,37 @@ L1 is `P:1::21` on n2 and L2 is `P:1::31` on n3.
 
 This is per-node L4 balancing without a virtual-IP proxy. It depends on conntrack; the eBPF version would keep its own flow map. A note on the setup: the first attempt found n1 could not reach n3 at all, because the Q2 "never installs" run had left the n1-n3 pair with different PSKs. One new exchange fixed it, which is the same failure as that run, met again by accident.
 
-<!-- Q6 -->
+### Q6: throughput, WireGuard against kernel ESP-in-UDP
+
+`scripts/q6-bench.sh`, run under the bench lock (04:46 to 04:52). The four node pods were deleted first; two pods `net-bench-a`/`-b` (1 CPU / 1 GiB limits each, the track's whole CPU budget) on the same host. Inner MTU 1300 for both tunnels. WireGuard: `wg0` with IPv6 inside. ESP: tunnel mode, ESP-in-UDP on port 4500 (`encap espinudp 4500 4500`), `aead 'rfc4106(gcm(aes))'` with a 288-bit key (AES-256 + salt), 128-bit ICV, `flag af-unspec` for IPv6 inside IPv4, and `agent espudp` holding the `UDP_ENCAP_ESPINUDP` socket on both sides. `iperf3 -t 20`, one and four streams, two runs each. "Plain" is pod to pod over IPv4 with no tunnel, as a ceiling. CPU: each pod's `cpu.stat` `usage_usec` delta, and the busy time of the whole node from `/proc/stat` (which the pods see unfiltered). The node is shared: with no test running it showed **25.4 CPU-seconds busy per 20 s** (other tracks), which is the baseline to subtract, and it moves.
+
+| Tunnel | Streams | Run | Gbit/s | Retransmits | Sender pod CPU s | Sender throttled s | Receiver pod CPU s | Node busy CPU s |
+|---|---|---|---|---|---|---|---|---|
+| plain | 1 | 1 | 23.3 | 375 | 10.0 | 0.0 | 7.9 | 62.0 |
+| plain | 1 | 2 | 23.9 | 353 | 10.1 | 0.0 | 7.9 | 61.7 |
+| plain | 4 | 1 | 39.1 | 1137 | 20.1 | 16.1 | 15.7 | 98.7 |
+| plain | 4 | 2 | 37.9 | 1021 | 20.1 | 21.3 | 15.9 | 99.6 |
+| WireGuard | 1 | 1 | 0.49 | 0 | 0.3 | 0.0 | 7.0 | 99.2 |
+| WireGuard | 1 | 2 | 0.48 | 0 | 0.3 | 0.0 | 7.1 | 97.0 |
+| WireGuard | 4 | 1 | 0.49 | 0 | 0.4 | 0.0 | 7.1 | 96.2 |
+| WireGuard | 4 | 2 | 0.49 | 0 | 0.4 | 0.0 | 7.1 | 101.9 |
+| ESP | 1 | 1 | 0.69 | 105 | 2.9 | 0.0 | 4.8 | 58.5 |
+| ESP | 1 | 2 | 1.11 | 39 | 2.1 | 0.0 | 3.7 | 50.2 |
+| ESP | 4 | 1 | 3.89 | 887 | 8.5 | 0.0 | 16.5 | 131.3 |
+| ESP | 4 | 2 | 4.51 | 202 | 7.4 | 0.0 | 14.9 | 124.4 |
+
+Plain UDP between the pods (`iperf3 -u -b 0 -l 1300`, 20 s): 632 Mbit/s, 0.22% lost, limited by the single iperf3 sender.
+
+Node CPU per gigabyte moved, subtracting the idle baseline: plain one stream about 0.6 CPU-s/GB; ESP about 13 (one stream) and 10 (four streams); **WireGuard about 60**, at a fixed 0.48 to 0.49 Gbit/s whatever the number of streams, with 3.5 to 3.8 cores of the node busy that no pod is charged for (the sender pod used 0.3 s of its 20 s).
+
+**This comparison is not fair and cannot be made fair in pods**, so the numbers are indicative only:
+
+- The supervisor's suggestion, both tunnels without CPU limits, was not possible: the namespace's quota was at 21.25 of 22 CPUs, and the LimitRange gives every container a limit. Both pods ran at 1 CPU.
+- The two tunnels charge CPU to different places. WireGuard encrypts and decrypts in kernel workers that belong to no pod (sender pod 0.3 CPU-s per run); ESP encrypts in the sending task's context and decrypts in softirq, much of which lands on the pods (sender 2 to 8.5 CPU-s). The node-wide view is the only common measure, and it carries other tracks' load.
+- WireGuard's fixed ceiling of 0.49 Gbit/s with 3.5+ cores busy is far below the published 10+ Gbit/s per tunnel and below ESP here, and it did not move with the stream count, the pod CPU limit (the 500m node pods gave the same 505 Mbit/s in Q5) or throttling (none). Something in this environment (a Hyper-V guest running Cilium, WireGuard's UDP leaving a pod veth) serialises it; it was not found tonight. ADR 0024's ordering (WireGuard faster than IPsec without offload) is therefore neither confirmed nor refuted here.
+
+What the run does show: ESP-in-UDP with AES-256-GCM works between pods with only `NET_ADMIN` and a socket option, scales with streams (0.9 to 4.2 Gbit/s), and costs the pods it runs in; a scheduler must count it. Where WireGuard's cost lands (outside every cgroup) is the stronger finding for ADR 0024's consequence that "the scheduler has to count it": with WireGuard it cannot count it from cgroups at all.
+
 
 ## What the pod environment could not show
 
@@ -296,7 +341,7 @@ Each item is a point this spike could not test, stated so it can be scheduled on
 4. **eBPF data path cost and behaviour.** Allow lists, load balancing (Q7) and the IPv4 alias in eBPF (tc or sockops), compared with nftables: rule-update latency, per-packet cost, and behaviour without conntrack.
 5. **NAT46 in the kernel.** Neither nftables nor anything in a pod translates IPv4 to IPv6 (Q5). Jool (module) or an eBPF NAT46 program needs a VM; the relay in Q5 is the userspace fallback.
 6. **IPsec with xfrm interfaces and raw ESP.** Q6 used ESP-in-UDP with policy-based xfrm. Route-based IPsec (xfrm interfaces), raw ESP on a plain underlay, and NIC crypto offload need a VM or bare metal; offload needs real hardware.
-7. **Throughput with CPU accounted to the right place.** WireGuard's encryption runs in kernel workers that no pod pays for; a VM per node (or a bare-metal node with the agent in a cgroup) can charge it properly. See Q6.
+7. **Throughput, done properly.** Two VMs (or bare-metal nodes) each running only the mesh, no CPU limits, nothing else on the host: WireGuard against ESP-in-UDP with AES-256-GCM, one and four streams, with each machine's total CPU. In pods, WireGuard was stuck at 0.49 Gbit/s using 3.5+ uncharged cores for a reason not found, and the host was shared (Q6).
 8. **NAT traversal through real NATs.** Every underlay here was one flat pod network on one host; home and cloud NATs (ADR 0024's gate) were not tested.
 9. **Underlay MTU discovery.** That the agent finds a 1340-byte path or refuses the peer, on a real small-MTU path (PPPoE, a VPN), rather than the pod network's fixed numbers.
 
@@ -309,6 +354,9 @@ Each item is a point this spike could not test, stated so it can be scheduled on
 - Consequences, "Pairs keep rotating their keys while cut off from the control plane": add "A pair whose two sides hold different keys loses all traffic 180 seconds after its last good handshake and stays cut off until they match again (measured), so the agent never rotates without the peer's acknowledgement, and alerts on a pair whose exchange fails."
 - Consequences, "The IPsec target needs ... ESP-in-UDP that works through the same NATs WireGuard does": add "ESP-in-UDP needs the node agent to hold a UDP socket with `UDP_ENCAP_ESPINUDP` set on each side, or the receiver drops the packets; raw ESP did not cross the Kubernetes pod network here at all (planner's probe)." Q6's numbers go beside the sentence about published measurements, marked as from one host in pods.
 
+- Consequences, "Until the IPsec target ships, encryption of bulk traffic between nodes costs CPU in the resource the scheduler is packing, and the scheduler has to count it": add "WireGuard's encryption runs in kernel workers outside every cgroup (measured: 0.3 CPU-s charged to the sending pod against 3.5 cores busy on the node), so the agent must measure it from the node's own counters; ESP's cost lands mostly on the sending and receiving workloads."
+- The paragraph's "without offload, published measurements put WireGuard at about twice IPsec AES-GCM's throughput per tunnel": add "A same-host test in pods could not confirm this: WireGuard was held at 0.49 Gbit/s by something in that environment while ESP-in-UDP reached 1.1 Gbit/s on one stream and 4.5 on four; the gate needs VMs or bare metal."
+
 **ADR 0018 (crypto baseline).** Consequences, "Each node publishes an ML-KEM-1024 key beside its WireGuard key, and each pair of nodes runs a hybrid P-384 + ML-KEM-1024 exchange between themselves": change to "Each node publishes a static ML-KEM-1024 key and a static P-384 key beside its WireGuard key, and each pair of nodes runs a hybrid P-384 + ML-KEM-1024 exchange between themselves, authenticated by those keys".
 
 **ADR 0023 (networking).**
@@ -318,6 +366,10 @@ Each item is a point this spike could not test, stated so it can be scheduled on
 - Consequences, "Until the change lands, the old node can still claim the address": add "Measured on one host, a route push lands on each peer in 1 to 2 ms. A peer that has not applied it sends traffic for the moved address to the old node, which drops it without an error, and still accepts packets from the old node with that address as source. An open TCP connection is reset by the new node unless its state moves with the instance."
 
 **The design's open questions** (`docs/design.md`, networking): whether per-node ML-KEM keys are needed is answered yes, with a P-384 key beside them, if the exchange is to be authenticated independently of Curve25519; and how long a new PSK takes to apply is answered: up to 120 s, or one handshake if the agent forces it as above.
+
+## Objects left in the namespace
+
+All labelled `track=network`: pods `net-bench-a` and `net-bench-b` (Q6, 1 CPU / 1 GiB each), and ConfigMap `net-pubkeys` (the published keys of the last key generation). The node pods `net-n1`..`net-n4` were deleted before Q6 to stay within the track's 2-CPU budget; `scripts/rerun.sh` recreates them.
 
 ## How to rerun
 

@@ -1,0 +1,10 @@
+bash: line 2: kill: (64871) - No such process
+27001 packets transmitted, 26987 received, 0.0518499% packet loss, time 359993ms
+ping: replies=26987 missing_inside_run=13 loss_events=8 longest_missing_run=4 pings (x10 ms)
+reply gaps over 100 ms (gap s, at s after start): [(0.1, 30.7), (0.12, 35.7), (0.13, 40.0), (0.18, 44.8), (0.14, 45.1), (0.13, 45.5), (0.14, 85.4), (0.18, 108.2), (0.28, 108.4), (0.14, 108.7), (0.13, 109.0), (0.1, 109.3), (0.12, 109.6), (0.11, 109.7), (0.11, 109.9), (0.16, 110.8), (0.19, 111.0), (0.14, 111.7), (0.11, 112.2), (0.12, 112.5)]
+[  5]   0.00-360.03 sec  2.10 GBytes  50.0 Mbits/sec  1793             sender
+[  5]   0.00-360.04 sec  2.10 GBytes  50.0 Mbits/sec                  receiver
+distinct successful handshakes seen: 7
+handshake initiations sent: 6
+handshake times (s after ping start): -1 1 61 121 181 241 301 
+initiation times (s after ping start): 1 61 121 181 241 301 

@@ -221,6 +221,9 @@ Settings from `experiments/sandbox-postgres/PLAN.md`: `shared_buffers=512MB`, `m
 | Row | RO TPS, median (range) | RW TPS, median (range) | RO latency ms | RW latency ms | RO % of runc | RW % of runc | Runs |
 |---|---|---|---|---|---|---|---|
 | runc, this pod | 29,196 (29,065 to 29,270) | 836 (652 to 1,548) | 0.137 | 4.79 | 100% | 100% | 3 + 3 |
+| CH v55 guest (hold q3g, 04:40 to 04:45) | 35,838 (35,814 to 35,862) | 527 (410 to 643) | 0.112 | 6.2 to 9.7 | 123% | 63% | 2 + 2 |
+
+The FC guest run was skipped in hold q3g when the CH guest used the hold's time; it is queued for the 05:30 window. The guests got 2 runs per mode, as the sandbox-postgres track's kata rows did, to fit a 10-minute hold.
 
 Read-write is bound by `fsync` on the node's shared virtual disk and drifted from 1,548 to 652 over three runs, as the sandbox-postgres track also saw; treat read-write ratios as rough.
 

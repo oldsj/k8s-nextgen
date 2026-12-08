@@ -1,0 +1,11 @@
+scenario never: initiator n2, responder n3 (responder: '-noinstall'; initiator: ''), 300 s, rotation every 60 s
+start handshake 1796723069
+exchanges=5 pfs=false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+total  p50=12.998ms p99=73.405ms max=73.405ms
+initiator compute p50=4.304ms p99=10.935ms
+[1796723249.846390] 64 bytes from P:1::31: icmp_seq=14162 ttl=62 time=1.71 ms
+ping: replies=14155 missing_inside_run=8 loss_events=7 longest_missing_run=2 pings (x10 ms)
+distinct successful handshakes seen: 1
+handshake initiations sent: 16
+handshake times (s after ping start): -2 
+initiation times (s after ping start): 118 123 128 133 138 143 148 153 158 163 169 174 179 184 189 194 

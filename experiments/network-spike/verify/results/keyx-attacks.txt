@@ -1,0 +1,30 @@
+start: psk n1->n2 QHo14WI9, n2->n1 QHo14WI9; ping i11->i21 10 received
+== 1. replay
+exchanges=1 pfs=false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+recorded msg1 1707 B, msg2 1713 B, msg3 48 B
+recorded exchange installed: psk n1->n2 BauaXo/f, n2->n1 BauaXo/f
+replayed msg1: responder answered with msg2 of 1713 B after 79.7 ms (it did the decapsulation and three ECDHs)
+after replayed msg3: responder sent nothing and closed
+exchange from 127.0.0.1:44734 failed: initiator confirmation failed
+after replay: n2->n1 psk BauaXo/f (was BauaXo/f); ping 10 received
+== 2. msg3 swallowed (initiator uses the clean procedure: -kick ackreadd)
+no installed message: EOF
+false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+forwarded msg1 1707 B and msg2 1713 B; swallowed msg3 48 B
+exchange from 127.0.0.1:45158 failed: EOF
+after: psk n1->n2 b8TiRLG8, n2->n1 BauaXo/f; ping now (old session) 10 received
+after the next handshake (forced here; WireGuard's own comes within 120 s): ping 0 received
+a fresh exchange repairs it: ping 10 received
+== 3a. n2's and n3's ML-KEM and P-384 keys swapped in n1's copy of the published file
+exchange failed: responder confirmation failed
+false bytes_sent=0 bytes_received=0 (framing incl., TCP/IP headers excl.)
+exchange from U1:53974 failed: EOF
+psk n1->n2 vRjotVJT, n2->n1 vRjotVJT; ping 10 received
+== 3b. n2's and n3's WireGuard keys swapped in the published file (on n1 and n2)
+false bytes_sent=1763 bytes_received=1717 (framing incl., TCP/IP headers excl.)
+responded to n1 counter=1796723585610023276 compute=2.574179ms psk=c90e15ab..
+installed counter=1796723585610023276 psk=c90e15ab.. at=04:53:05.624 took=71.374µs kick="" lastHandshake=7.017s ago
+psk n1->n2 vRjotVJT -> vRjotVJT; n1->n3 GqHYr8ml -> yQ4Vq+r+; n2->n1 vRjotVJT -> yQ4Vq+r+
+ping i11->i21 (n2) 10 received; i11->i31 (n3) 0 received
+repair:
+ping i11->i21 10 received; i11->i31 10 received

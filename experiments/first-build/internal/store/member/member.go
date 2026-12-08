@@ -218,7 +218,9 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 		return nil, err
 	}
 	var err error
-	if m.log, err = raftlog.Open(dir); err != nil {
+	// A clean stop's marker proves the log held every entry up to the index it
+	// records, so the log may not be cut below it.
+	if m.log, err = raftlog.OpenSynced(dir, peekCleanIndex(dir)); err != nil {
 		return nil, err
 	}
 	if err := m.openDatabase(); err != nil {

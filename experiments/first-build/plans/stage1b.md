@@ -781,6 +781,7 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **ADR 0022:** "a simple fair write queue" becomes "a simple fair write queue: the next turn goes to the tenant served least recently, and inside it to the actor served least recently, so leaving and rejoining the queue gains nothing; an actor with four writes waiting is told it is over its share".
 - **ADR 0027:** after "rejects the same ID with different content", add "; the operation (apply or approve) is part of the content, so one ID cannot answer both".
 - **ADR 0009 and ADR 0027:** after "The leader checks every constraint the apply loop enforces", add "including the store engine's own limits: a kind has at most 1,000 fields and field identities up to 1,000,000, so its table stays under SQLite's 2,000 columns".
+- **ADR 0009, on the log:** add "At start the member cuts only a torn tail, the last incomplete record of the last segment. It refuses to start, naming the segment and offset, when a complete record with a valid checksum follows the first bad record, or when the cut would end the log below the index a clean-stop marker records. Damage that removes every record after some point looks exactly like a torn tail and cannot be told apart on one member; with three members, the entries it removed are still on a majority, which a member that lost them rejoins and catches up from."
 - **ADR 0009:** add "At a clean stop the member syncs its database and records the database's size, its SHA-256 and its applied index in a marker file, synced. At start it removes the marker, synced, before opening the database for writing. It trusts the database only if the marker was there and the file still has that size, SHA-256 and applied index; after any other stop it rebuilds the database from the newest log snapshot whose SHA-256 checks, plus the log, without reading the old pages. A disk that loses acknowledged flushes can still lose the marker, which costs a needless rebuild, or lose the marker's removal together with every later write to the database, which leaves exactly the database the marker describes; it can also lose or revert log entries and snapshots, which this does not detect."
 - **CONTEXT.md, Recovery generation:** "Whether revisions carry one is not yet decided." becomes "Revisions carry one from the first entry."
 
@@ -1780,3 +1781,28 @@ No dependency was added.
   - **Step 10:** (a) 7.4, (b) 7.9, (c) 8.0 and (d) 8.2 ms against bounds of 66 to 78 ms.
 - **The verifier's `fair2`,** against the tree as it stands: G2 with 0, 100 and 1,000 fresh tenants under the attacker's own tenant held the victim to 4.8, 11.8 and 30.4 ms, at 1, 2 and 4 entries ahead. G1 holds for writers of 1 to 8.
 - **The verifier's `dbdamage`,** with the default: "the claim held". Every stale page was rebuilt with correct state, and none was served wrong.
+
+### The log's torn tail (the verifier's stage 2 finding 2)
+
+**The finding.** After a kill, a last log segment damaged in the middle was taken for a torn tail. The member cut it there, rebuilt, and served state that had lost committed entries.
+
+**The rule now, in `internal/store/raftlog`.** A torn tail is only the last, incomplete record of the last segment. `OpenSynced` refuses to start, naming the segment and offset, in two cases:
+- **Complete records follow the bad one.** A complete record with a valid checksum follows the first bad record, at any offset after it. The search is bounded at 256 MiB of checksum work; past that bound the log is refused.
+- **The cut would lose synced entries.** The log would end below an index the member has other proof was synced. The member passes the applied index of a clean-stop marker, if one is there.
+
+The log's snapshot proves nothing about entries after it, so it is not that proof. A cut is now made only after both checks pass.
+
+**What remains undetectable.** Damage that removes every record after some point looks exactly like a torn tail on one member: `dbdamage2` L2 after a kill, where the segment is cut to 60 %, still rebuilds and serves the shorter log. With three members, the entries are still on a majority. Raft does not let a member that lost them win an election without them, and the leader sends them back. If the damage also removed the member's last vote record, it could vote twice in one term; Raft's own safety assumes that record is durable. (This is inference about the clustered case; only one member was run.)
+
+**`dbdamage2` in the pod,** the verifier's driver built from `verify/attack` against the working tree:
+
+| Case | After a clean stop | After a kill |
+|---|---|---|
+| L1, one byte flipped at 60 % | refused | refused (was: served wrong state) |
+| L2, cut to 60 % | refused: "the log ends at index 75 ... but index 120 is known to have been synced" | serves wrong state, 100 of 251 lines: the stated limit |
+
+- **Why the driver was run directly.** `run.sh` exports a commit with `git archive`, and this fix is not committed.
+- **Two other cases still break.** M6 and M7 serve wrong state: there, `CLEAN` itself was rewritten to match a damaged or forked `state.db`. That is a forged marker, which the marker cannot detect. It is outside this fix.
+
+**Reruns.** `stage1a.sh` and `stage1.sh` passed in the pod, once each.
+

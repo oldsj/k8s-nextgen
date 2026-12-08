@@ -79,7 +79,17 @@ type descriptor struct {
 // Open loads the newest log snapshot and every segment under dir. It cuts
 // a torn record off the end of the last segment and refuses any other
 // damage.
-func Open(dir string) (*Log, error) {
+func Open(dir string) (*Log, error) { return OpenSynced(dir, 0) }
+
+// OpenSynced is Open for a caller with its own proof that the log held every
+// entry up to synced, such as a clean-stop marker. A torn tail is only the
+// last, incomplete record of the last segment, so the log is refused, not cut,
+// if a complete record with a valid checksum follows the first bad one, or if
+// the log would end below synced. (Entries up to the newest snapshot are in
+// the snapshot, so it proves nothing about the entries after it.) Damage that
+// removes every later record still looks exactly like a torn tail; on one
+// member nothing tells them apart.
+func OpenSynced(dir string, synced uint64) (*Log, error) {
 	l := &Log{raftDir: filepath.Join(dir, "raft"), snapDir: filepath.Join(dir, "snap"), storage: raft.NewMemoryStorage()}
 	for _, d := range []string{l.raftDir, l.snapDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -100,7 +110,7 @@ func Open(dir string) (*Log, error) {
 			return nil, err
 		}
 	}
-	ents, err := l.loadSegments()
+	ents, torn, err := l.loadSegments()
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +128,19 @@ func Open(dir string) (*Log, error) {
 	l.last = snapIndex
 	if len(ents) > 0 {
 		l.last = ents[len(ents)-1].GetIndex()
+	}
+	if l.last < synced {
+		at := ""
+		if torn != nil {
+			at = fmt.Sprintf(" after a damaged record in %s at offset %d", torn.path, torn.off)
+		}
+		return nil, fmt.Errorf("raft log: the log ends at index %d%s, but index %d is known to have been synced: refusing to cut it", l.last, at, synced)
+	}
+	if torn != nil {
+		fmt.Fprintf(os.Stderr, "raft log: %s: cutting a torn record at offset %d (%d bytes)\n", torn.path, torn.off, torn.size-torn.off)
+		if err := truncateSynced(torn.path, torn.off); err != nil {
+			return nil, err
+		}
 	}
 	if err := l.storage.Append(ents); err != nil {
 		return nil, err
@@ -416,25 +439,33 @@ func (l *Log) segPath(seq uint64) string {
 
 // loadSegments reads every segment in order and returns the entries, a
 // later record at an index replacing every earlier one at or above it.
-func (l *Log) loadSegments() ([]*raftpb.Entry, error) {
+// tornTail is where the last segment's torn record starts; Open cuts it there
+// once it has checked what the cut would lose.
+type tornTail struct {
+	path      string
+	off, size int64
+}
+
+func (l *Log) loadSegments() ([]*raftpb.Entry, *tornTail, error) {
+	var torn *tornTail
 	names, err := filepath.Glob(filepath.Join(l.raftDir, "*.seg"))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	slices.Sort(names) // fixed-width hex, so this is sequence order
 	var ents []*raftpb.Entry
 	for k, path := range names {
 		seq, err := strconv.ParseUint(strings.TrimSuffix(filepath.Base(path), ".seg"), 16, 64)
 		if err != nil {
-			return nil, fmt.Errorf("%s: not a segment name", path)
+			return nil, nil, fmt.Errorf("%s: not a segment name", path)
 		}
 		b, err := os.ReadFile(path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		first, err := readSegHeader(path, b)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		l.segs = append(l.segs, segment{seq: seq, first: first})
 		off := segHeaderSize
@@ -442,36 +473,36 @@ func (l *Log) loadSegments() ([]*raftpb.Entry, error) {
 			typ, body, n, ok := readRecord(b[off:])
 			if !ok {
 				if k != len(names)-1 {
-					return nil, fmt.Errorf("%s: damaged record at offset %d, and it is not the last segment", path, off)
+					return nil, nil, fmt.Errorf("%s: damaged record at offset %d, and it is not the last segment", path, off)
 				}
-				fmt.Fprintf(os.Stderr, "raft log: %s: cutting a torn record at offset %d (%d bytes)\n", path, off, len(b)-off)
-				if err := truncateSynced(path, int64(off)); err != nil {
-					return nil, err
+				if at, found := recordAfter(b, off+1); found {
+					return nil, nil, fmt.Errorf("%s: damaged record at offset %d, and a complete record follows at offset %d: not a torn tail", path, off, at)
 				}
+				torn = &tornTail{path: path, off: int64(off), size: int64(len(b))}
 				break
 			}
 			switch typ {
 			case recEntry:
 				e := &raftpb.Entry{}
 				if err := proto.Unmarshal(body, e); err != nil {
-					return nil, fmt.Errorf("%s: offset %d: %w", path, off, err)
+					return nil, nil, fmt.Errorf("%s: offset %d: %w", path, off, err)
 				}
 				if ents, err = place(ents, e); err != nil {
-					return nil, fmt.Errorf("%s: %w", path, err)
+					return nil, nil, fmt.Errorf("%s: %w", path, err)
 				}
 			case recHardState:
 				hs := &raftpb.HardState{}
 				if err := proto.Unmarshal(body, hs); err != nil {
-					return nil, fmt.Errorf("%s: offset %d: %w", path, off, err)
+					return nil, nil, fmt.Errorf("%s: offset %d: %w", path, off, err)
 				}
 				l.hs = hs
 			default:
-				return nil, fmt.Errorf("%s: offset %d: unknown record type %d", path, off, typ)
+				return nil, nil, fmt.Errorf("%s: offset %d: unknown record type %d", path, off, typ)
 			}
 			off += n
 		}
 	}
-	return ents, nil
+	return ents, torn, nil
 }
 
 // place adds e to ents, replacing every entry at or above its index.
@@ -508,6 +539,31 @@ func appendRecord(buf []byte, typ byte, body []byte) []byte {
 	buf = binary.LittleEndian.AppendUint32(buf, c)
 	buf = append(buf, typ)
 	return append(buf, body...)
+}
+
+// recordAfter looks for a complete record with a valid checksum at any offset
+// from start on. A torn tail has none after it. The search is bounded so that
+// a long run of damage cannot make a start take very long: past 256 MiB of
+// checksum work it reports the first candidate offset it could not rule out,
+// which refuses the log.
+func recordAfter(b []byte, start int) (int, bool) {
+	work := 0
+	for at := start; at+recHeaderSize < len(b); at++ {
+		length := int(binary.LittleEndian.Uint32(b[at : at+4]))
+		if length < 2 || at+recHeaderSize+length > len(b) {
+			continue
+		}
+		if t := b[at+recHeaderSize]; t != recEntry && t != recHardState {
+			continue
+		}
+		if work += length; work > 256<<20 {
+			return at, true
+		}
+		if _, _, _, ok := readRecord(b[at:]); ok {
+			return at, true
+		}
+	}
+	return 0, false
 }
 
 // readRecord reads one record from the start of b. ok is false for a torn

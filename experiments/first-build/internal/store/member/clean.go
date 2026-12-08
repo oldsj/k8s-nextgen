@@ -48,6 +48,17 @@ type cleanMarker struct {
 	DBSHA256     string `json:"db_sha256"`
 }
 
+// peekCleanIndex is the applied index a clean-stop marker in dir records, or 0.
+// It reads the marker without taking it, for opening the log.
+func peekCleanIndex(dir string) uint64 {
+	b, err := os.ReadFile(filepath.Join(dir, cleanName))
+	var c cleanMarker
+	if err != nil || json.Unmarshal(b, &c) != nil || c.V != 1 {
+		return 0
+	}
+	return c.AppliedIndex
+}
+
 // takeCleanMarker reads the marker and removes it, syncing the directory. It
 // returns nil if there was none, or if it cannot be parsed.
 func (m *Member) takeCleanMarker() (*cleanMarker, error) {

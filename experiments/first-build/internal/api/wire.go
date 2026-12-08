@@ -3,7 +3,6 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -28,6 +27,16 @@ type Object struct {
 	Fields    []Field      `json:"fields"`
 	// Describes is set for a kind object: the kind revision its kind is at.
 	Describes *KindRevRef `json:"describes,omitempty"`
+	// Refs are the references the object holds, by field and position.
+	Refs []Ref `json:"refs,omitempty"`
+}
+
+// Ref is one reference: the target's name, and its identity once resolved.
+type Ref struct {
+	Field  string   `json:"field"`
+	Pos    int      `json:"pos"`
+	Name   string   `json:"name"`
+	Target ident.ID `json:"target,omitzero"` // zero while unresolved
 }
 
 type Field struct {
@@ -69,28 +78,11 @@ type SnapshotReply struct {
 	Index rev.Index `json:"index"`
 }
 
-// Error is every refusal's body.
+// Error is every refusal's body. A rejected changeset (409) also lists its rejections.
 type Error struct {
-	Error string `json:"error"`
+	Error      string            `json:"error"`
+	Rejections []kinds.Rejection `json:"rejections,omitempty"`
 }
 
 // Display renders a stored value in its authored form.
-func Display(f kinds.Field, v kinds.Value) json.RawMessage {
-	switch {
-	case v.Absent:
-		return json.RawMessage("null")
-	case v.Int != nil && f.Type.Base == "bool":
-		if *v.Int != 0 {
-			return json.RawMessage("true")
-		}
-		return json.RawMessage("false")
-	case v.Int != nil:
-		return json.RawMessage(fmt.Sprint(*v.Int))
-	case v.Str != nil:
-		b, _ := json.Marshal(*v.Str)
-		return b
-	case v.JSON != nil:
-		return v.JSON
-	}
-	return json.RawMessage("null")
-}
+func Display(f kinds.Field, v kinds.Value) json.RawMessage { return kinds.Display(f, v) }

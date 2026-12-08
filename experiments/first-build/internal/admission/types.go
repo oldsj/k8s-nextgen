@@ -1,0 +1,127 @@
+package admission
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+)
+
+// Changeset is what a person or agent sends: puts and deletes of named objects.
+type Changeset struct {
+	Changes []Change `json:"changes"`
+}
+
+type Change struct {
+	Op     string                     `json:"op"` // "put" | "delete"
+	Kind   string                     `json:"kind"`
+	Name   string                     `json:"name"`
+	Fields map[string]json.RawMessage `json:"fields,omitempty"`
+}
+
+type PlanRequest struct {
+	Tenant    string    `json:"tenant"`
+	Changeset Changeset `json:"changeset"`
+}
+
+type ApplyRequest struct {
+	Tenant    string     `json:"tenant"`
+	RequestID ident.ID   `json:"request_id,omitzero"`
+	Changeset *Changeset `json:"changeset,omitempty"`
+	Approval  ident.ID   `json:"approval,omitzero"`
+}
+
+type ApproveRequest struct {
+	Tenant    string    `json:"tenant"`
+	RequestID ident.ID  `json:"request_id,omitzero"`
+	Changeset Changeset `json:"changeset"`
+}
+
+// Plan is what a changeset would do. Rejections are data: a plan with any is not applied.
+type Plan struct {
+	ReadAt     rev.Index         `json:"read_at"`
+	Objects    []ObjectDiff      `json:"objects"`
+	References []RefPlan         `json:"references"`
+	Rejections []kinds.Rejection `json:"rejections"`
+	Canonical  json.RawMessage   `json:"canonical"`
+	DiffHash   string            `json:"diff_hash"`
+}
+
+// ObjectDiff is one object's change: op "insert", "update", "retire" or "unchanged".
+type ObjectDiff struct {
+	Op     string      `json:"op"`
+	Kind   string      `json:"kind"`
+	Name   string      `json:"name"`
+	ID     ident.ID    `json:"id,omitzero"` // zero for a new object
+	Fields []FieldDiff `json:"fields"`
+}
+
+type FieldDiff struct {
+	ID   kinds.FieldID   `json:"id"`
+	Name string          `json:"name"`
+	Old  json.RawMessage `json:"old,omitempty"` // absent for a new object
+	New  json.RawMessage `json:"new"`
+}
+
+// RefPlan is one reference after the changeset: state "resolved", "unresolved" or "new" (an
+// object this changeset creates).
+type RefPlan struct {
+	Object string   `json:"object"`
+	Field  string   `json:"field"`
+	Pos    int      `json:"pos"`
+	Key    string   `json:"key,omitempty"`
+	Target string   `json:"target"`
+	ID     ident.ID `json:"id,omitzero"`
+	State  string   `json:"state"`
+}
+
+func (r RefPlan) String() string {
+	at := fmt.Sprintf("%s.%s[%d]", r.Object, r.Field, r.Pos)
+	if r.Key != "" {
+		at = fmt.Sprintf("%s.%s[%q]", r.Object, r.Field, r.Key)
+	}
+	switch r.State {
+	case "new":
+		return fmt.Sprintf("%s -> %s (new in this changeset)", at, r.Target)
+	case "resolved":
+		return fmt.Sprintf("%s -> %s %s", at, r.Target, r.ID)
+	}
+	return fmt.Sprintf("%s -> %s (unresolved)", at, r.Target)
+}
+
+type Result struct {
+	Changeset ident.ID       `json:"changeset,omitzero"`
+	Approval  ident.ID       `json:"approval,omitzero"`
+	Index     rev.Index      `json:"index"`
+	Objects   []ObjectResult `json:"objects"`
+	Outcomes  int            `json:"outcomes"`
+	Replayed  bool           `json:"replayed,omitempty"`
+	Unchanged bool           `json:"unchanged,omitempty"` // nothing to propose; nothing stored
+}
+
+type ObjectResult struct {
+	Op   string       `json:"op"`
+	Kind string       `json:"kind"`
+	Name string       `json:"name"`
+	ID   ident.ID     `json:"id"`
+	Rev  rev.Revision `json:"rev"`
+}
+
+// Rejected is the error of a refused changeset: nothing was proposed or stored.
+type Rejected struct {
+	Rejections []kinds.Rejection `json:"rejections"`
+}
+
+func (r *Rejected) Error() string {
+	var b strings.Builder
+	for i, x := range r.Rejections {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(x.String())
+	}
+	return b.String()
+}

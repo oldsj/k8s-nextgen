@@ -176,9 +176,26 @@ func Value(o api.Object, name string) (string, bool) {
 	case "name":
 		return o.Name, true
 	}
+	if field, ok := strings.CutSuffix(name, ".resolved"); ok {
+		var out []string
+		for _, r := range o.Refs {
+			if r.Field != field {
+				continue
+			}
+			if r.Target.IsZero() {
+				out = append(out, "unresolved")
+			} else {
+				out = append(out, r.Target.String())
+			}
+		}
+		if len(out) == 0 {
+			return "none", true
+		}
+		return strings.Join(out, " "), true
+	}
 	for _, f := range o.Fields {
 		if f.Name == name {
-			return strings.Trim(string(f.Value), `"`), true
+			return strings.Trim(Plain(f.Value), `"`), true
 		}
 	}
 	return "", false
@@ -198,13 +215,23 @@ func PrintObject(w io.Writer, o api.Object) {
 	if o.Describes != nil {
 		fmt.Fprintf(w, "  describes  kind revision %d (%s)\n", o.Describes.N, o.Describes.ID)
 	}
+	if len(o.Refs) > 0 {
+		fmt.Fprintln(w, "  references")
+		for _, r := range o.Refs {
+			to := "unresolved"
+			if !r.Target.IsZero() {
+				to = r.Target.String()
+			}
+			fmt.Fprintf(w, "    %s[%d] -> %s %s\n", r.Field, r.Pos, r.Name, to)
+		}
+	}
 	fmt.Fprintln(w, "  fields")
 	for _, f := range o.Fields {
 		if o.Kind == "kind" && f.Name == "fields" {
 			printKindFields(w, f.Value)
 			continue
 		}
-		fmt.Fprintf(w, "    %2d %-12s %s\n", f.ID, f.Name, f.Value)
+		fmt.Fprintf(w, "    %2d %-12s %s\n", f.ID, f.Name, Plain(f.Value))
 	}
 }
 
@@ -296,7 +323,7 @@ func History(args []string) int {
 	for _, o := range objs {
 		fmt.Fprintf(Out, "rev %s at index %s by %s, %s\n", o.Rev, o.Index, o.Writer, o.State)
 		for _, f := range o.Fields {
-			fmt.Fprintf(Out, "  %s = %s\n", f.Name, f.Value)
+			fmt.Fprintf(Out, "  %s = %s\n", f.Name, Plain(f.Value))
 		}
 	}
 	return ExitOK

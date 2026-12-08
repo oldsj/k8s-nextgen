@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
@@ -170,6 +171,9 @@ func (r Rejection) String() string {
 		}
 		at += r.Field
 	}
+	if at == "" {
+		return fmt.Sprintf("error[%s] %s", r.Code, r.Message)
+	}
 	return fmt.Sprintf("error[%s] %s: %s", r.Code, at, r.Message)
 }
 
@@ -182,4 +186,26 @@ func Canonical(raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	return json.Marshal(x)
+}
+
+// Display renders a stored value in its authored form: null when absent, true or false for a
+// bool, the number, the string, or the JSON.
+func Display(f Field, v Value) json.RawMessage {
+	switch {
+	case v.Absent:
+		return json.RawMessage("null")
+	case v.Int != nil && f.Type.Base == "bool":
+		if *v.Int != 0 {
+			return json.RawMessage("true")
+		}
+		return json.RawMessage("false")
+	case v.Int != nil:
+		return json.RawMessage(strconv.FormatInt(*v.Int, 10))
+	case v.Str != nil:
+		b, _ := json.Marshal(*v.Str)
+		return b
+	case v.JSON != nil:
+		return v.JSON
+	}
+	return json.RawMessage("null")
 }

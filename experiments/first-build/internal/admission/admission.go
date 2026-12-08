@@ -1,11 +1,12 @@
-// Package admission plans, approves and applies changesets, one turn at a time. Slice 3 builds
-// only Run, which writes the seed.
+// Package admission plans, approves and applies changesets, one turn at a time, and writes the
+// seed.
 package admission
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/entry"
@@ -19,9 +20,12 @@ type Options struct {
 	SchemaBudget int          // 10,000
 	MaxChanges   int          // 1,000
 	Budget       store.Budget // store.DefaultBudget
-	// Deadline bounds one proposal's wait for its apply. Past it the entry's fate is unknown,
-	// and admission stops the process. 30 s.
-	Deadline time.Duration
+	// CommitDeadline bounds one proposal's wait for its apply. Past it the entry's fate is
+	// unknown, and admission stops the process (decision 20); the restart and the request ID
+	// settle it. 30 s. A disk stall longer than this ends the server.
+	CommitDeadline time.Duration
+	// Fatal stops the process. The default prints the error and exits 1.
+	Fatal func(error)
 }
 
 type Admitter struct {
@@ -40,8 +44,14 @@ func New(s store.Store, q *fairq.Queue, o Options) *Admitter {
 	if o.Budget == (store.Budget{}) {
 		o.Budget = store.DefaultBudget
 	}
-	if o.Deadline == 0 {
-		o.Deadline = 30 * time.Second
+	if o.CommitDeadline == 0 {
+		o.CommitDeadline = 30 * time.Second
+	}
+	if o.Fatal == nil {
+		o.Fatal = func(err error) {
+			fmt.Fprintln(os.Stderr, "nextgen server: admission stopped:", err)
+			os.Exit(1)
+		}
 	}
 	return &Admitter{s: s, q: q, o: o}
 }
@@ -57,13 +67,13 @@ type Seeded struct {
 // bootstrap: the restart applies the saved one before Run looks. Nothing is admitted before Run
 // returns.
 func (a *Admitter) Run(ctx context.Context) (Seeded, error) {
-	for deadline := time.Now().Add(a.o.Deadline); ; {
+	for deadline := time.Now().Add(a.o.CommitDeadline); ; {
 		st := a.s.Status()
 		if st.Applied.I >= st.Last {
 			break
 		}
 		if time.Now().After(deadline) {
-			return Seeded{}, fmt.Errorf("admission: the member applied %d of %d entries within %v", st.Applied.I, st.Last, a.o.Deadline)
+			return Seeded{}, fmt.Errorf("admission: the member applied %d of %d entries within %v", st.Applied.I, st.Last, a.o.CommitDeadline)
 		}
 		select {
 		case <-ctx.Done():
@@ -75,7 +85,7 @@ func (a *Admitter) Run(ctx context.Context) (Seeded, error) {
 		return Seeded{Index: rev.Index{Gen: st.Generation, I: st.BootstrapIndex}}, nil
 	}
 	e := entry.FromSeed(kinds.Seed(rev.First))
-	cctx, cancel := context.WithTimeout(ctx, a.o.Deadline)
+	cctx, cancel := context.WithTimeout(ctx, a.o.CommitDeadline)
 	defer cancel()
 	c, err := a.s.Commit(cctx, e)
 	if err != nil {
@@ -87,5 +97,5 @@ func (a *Admitter) Run(ctx context.Context) (Seeded, error) {
 	return Seeded{Index: c.Index, Written: true}, nil
 }
 
-// CrashPoints are the crash points this package declares (slice 6 adds admit-propose).
-var CrashPoints = []string{}
+// CrashPoints are the crash points this package declares.
+var CrashPoints = []string{"admit-propose"}

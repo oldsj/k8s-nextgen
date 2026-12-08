@@ -22,7 +22,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
 
-const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--snapshot-every N] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true]"
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true]"
 
 func runServer(args []string) int {
 	if err := server(args); err != nil {
@@ -39,6 +39,7 @@ func server(args []string) error {
 	tokens := fs.String("tokens", "", "the token file (default DIR/tokens)")
 	schemaBudget := fs.Int("schema-budget", 10_000, "schema objects the store may hold")
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
+	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
 	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
 	def := store.DefaultCheckpoints()
 	ckEvery := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
@@ -89,7 +90,7 @@ func server(args []string) error {
 	}
 
 	q := fairq.New(fairq.Options{MaxWaiting: *fairWaiting})
-	adm := admission.New(s, q, admission.Options{SchemaBudget: *schemaBudget})
+	adm := admission.New(s, q, admission.Options{SchemaBudget: *schemaBudget, CommitDeadline: *commitDeadline})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	seeded, err := adm.Run(ctx)
@@ -107,7 +108,7 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: (&api.Server{Store: s, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget}).Handler()}
+	srv := &http.Server{Handler: (&api.Server{Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"

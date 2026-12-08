@@ -786,6 +786,7 @@ Not edited here. When the code passes, change these sentences in the same commit
 - **Big-endian hosts** are refused.
 - **The test hook** ships in the binary, behind an environment variable.
 - **A seed change** needs a fresh store until v0.1.0.
+- **A disk stall longer than the commit deadline ends the server.** Admission waits `--commit-deadline` (30 s, shown in `status` as `admit_commit_deadline_ms`) for each proposal to apply. Past it the entry's fate is unknown, so the process exits (decision 20), and the restart and the request ID settle it. A slow disk is therefore an outage, not a slow write.
 
 ## Build log
 
@@ -1118,3 +1119,127 @@ The 52 schema objects include the 35 of the seven kinds (5 each). The rest are t
 - **Q0101's text.** `fairq.OverShare.Error()` names the tenant by identity. The API should format the refusal itself with `View.TenantByID(...).Path`.
 - **Where a "fate unknown" commit leaves the server.** `Run` returns an error and the server exits. For `apply`, the plan's reply is "fate unknown". Whether the admitter then stops admitting until the entry's fate is known is slice 4's to settle.
 - **`Run`'s shape** (departure 7).
+
+### Slice 4: what was built
+
+**What exists.**
+- `internal/kinds`:
+  - `Refs(kr, vals)` gives the references a value holds: field, position (map keys in sorted order), target kind and name.
+  - `HoldsRefs(f)`.
+  - `Display`, moved here from `api` so admission can show values.
+  - `Rejection.String()` leaves out the empty "`: `" when a rejection names no object.
+- `internal/store`: `View.RefsFrom(id)`. `Referrer` now carries the target's tenant, kind and name.
+- `internal/admission`:
+  - `Plan`, `Apply` (a changeset, or `--approval`), `Approve`, `Figures` and `TenantPath`.
+  - The plan's types, and `Rejected`.
+  - Every check in "Admission, in order", the entry with its outcome rows, the changeset record and the stored request.
+  - `admit-propose` before `Commit`.
+- `internal/api`:
+  - `POST /v1/plan`, `/v1/apply` and `/v1/approve`, each body capped at 8 MiB.
+  - 409 with the rejections, and 429 with `Q0101` naming the tenant by path.
+  - Objects now list their references, so `get ... --field calls.resolved` works.
+  - `status` adds admission's and the queue's figures.
+- `internal/cli` and `cmd/nextgen`: `plan`, `apply`, `approve` and `delete`, with `--timing`, and the server flag `--commit-deadline`.
+- `scripts/stage1.sh`: `NO_ADMISSION` and its helper are gone. Step 1 runs whole: tenant `demo`, the 20 puts, and `demo` checked by identity after `kill -9` and after the rebuild.
+
+**The queue: the real one, not a mutex.** `internal/fairq` already existed, and wiring it took no more than a mutex would have. `Admitter` takes a turn with `fairq.Key{tenant identity, actor}`, waiting on the request's context, so a client that leaves while waiting is never proposed. From the turn on, the work runs with `context.WithoutCancel`. Slice 6 still owns the disconnect test (step 4) and the runaway (step 10).
+
+**Departures, and why.**
+1. **Codes the plan did not name.** `P0204` no such tenant, `P0205` a delete of an object that is not there, `P0602` more than 1,000 changes, `P0603` an entry over 8 MiB, and `P0703` no such approval or one for another tenant. They are constants in `admission/evaluate.go`.
+2. **The change limit is checked in the turn, not before the queue.** The body limit (8 MiB) is checked before the queue, in `api`. Counting changes needs the decoded changeset, which the turn has anyway. A request with too many changes therefore costs one turn.
+3. **The queue wait is inside `Admitter`, not `api`.** The plan put it before the turn, in `api`. The key needs the tenant's identity, which needs a read, and the admitter has the store. Nothing else changes: the wait still uses the client's context.
+4. **A retirement clears the retiring object's references.** The entry holds an empty `RefSet` for each reference field, so a retiring object stops blocking deletes and is not resolved later.
+5. **An outcome row's name is its target's name.** Decision kinds have no name index, so names need not be unique. The row's `changeset` and `target` fields carry the identities.
+6. **A kind object put that is identical to the kind is `unchanged`** (`CheckKind` returns `prev`). A put of a new kind checks that every `ref` target kind resolves from the tenant (`P0202`). That is ADR 0001's "reference targets that exist".
+7. **A request's content hash is computed from the decoded changeset, re-encoded canonically,** not from the raw bytes. Key order and spacing in the file do not change it.
+8. **`P0702` prints a line per differing field or reference** (`front.calls[0] -> back: approved {"id":...}, now {"id":...}`), then both canonical diffs.
+9. **`Options.Deadline` is now `Options.CommitDeadline`.** It is set by `--commit-deadline` and shown as `admit_commit_deadline_ms`. It bounds both the seed's commit and every turn's. Past it, `Options.Fatal` prints why and exits 1 (decision 20). "Not handled" says what a disk stall then costs.
+10. **The plan's display** escapes nothing. `encoding/json` stores `&` as `&`; the command-line tool prints values without the escapes (`cli.Plain`). The stored bytes and the canonical diff keep them.
+
+**Output.** Built and vetted on the laptop. The sizing study was still running there, so the script ran in the dev pod, from a cross-compiled binary:
+
+```
+$ NEXTGEN=$PWD/bin/nextgen TMPDIR=/work/stage1-slice4/tmp STEPS="1 2 5 6 7 8 9" bash scripts/stage1.sh
+running on Linux x86_64
+
+== 1. Seed, crash in the seed, log snapshot
+(the seven kinds and get kind workload, as in slice 3)
+seed: 7 kinds at kind revision 1, generation 1, bootstrap_index 3, schema objects 52
+scripts/stage1.sh: line 107:  4163 Killed                  NEXTGEN_CRASH=apply-rows@1 ...
+crashed in the seed's apply, restarted: the seed is there once, at index 3, and failed_entries is 0
+snapshot at index 4
+after the snapshot at 4 the log starts at 5
+member 1 leads at term 3; voters [1]; log 5..25; applied 25
+rebuilt from snapshot 4, and entries 5..26
+after the rebuild the seed and tenant demo 01a25713-16c8-7b4f-8b61-0ac77c5e69b5 are there
+
+== 2. Demonstration steps 1 to 3, and deletion
+plan for root/demo, read at index 1.26
++ workload api (new)
+    image (field 1) = "docker.io/library/busybox:1.37"
+    command (field 2) = ["sh","-c","mkdir -p /www && echo api > /www/index.html && exec httpd -f -p 8080 -h /www"]
+    port (field 3) = 8080
+    calls (field 4) = []
+    isolation (field 5) = "sandbox"
+    lifecycle (field 6) = "service"
+    memory (field 7) = 268435456
+    ready_within (field 8) = 10000
+    env (field 9) = {}
+    stop_grace (field 10) = 10000
++ workload web (new)
+    (web's fields: port 8081, calls ["api"], memory 134217728, env {"LOG_LEVEL":"info"}, the rest as api's)
+references
+  web.calls[0] -> api (new in this changeset)
+diff sha256:16b77ba013485cbe258bb2a336fe19bebb7c0ad6704c85bc5ad7dc6d02336652
+committed at index 1.27
+changeset 01a25713-1b9b-77df-b3c0-9eeaec362066, 2 outcomes
+  insert workload api 01a25713-1b9b-7270-9624-de5a65c7711c rev 1.1
+  insert workload web 01a25713-1b9b-7f2b-87cb-17d6a9c33c79 rev 1.1
+error[P0301] api: workload web 01a25713-1b9b-7f2b-87cb-17d6a9c33c79 depends on it through calls[0]; change or delete web in the same changeset
+worker's reference was unresolved, then resolved to queue 01a25713-1c0c-75aa-8417-c740c0a5a4c8
+
+== 5. One object named twice
+error[P0201] twin: named twice in one changeset (changes 1 and 2)
+
+== 6. Request IDs and writers
+error[P0701] request ID 01a25713-1c6a-71ad-82b7-f11fd9a70edc was used by owner for other content, at index 1.31
+error[P0401] web: its writer is owner
+the agent's put committed with writer owner and actor owner via agent-a
+
+== 7. Approvals
+A1 committed after an unrelated write
+error[P0702] the diff is not the one approved in 01a25713-1d24-7f2d-8b82-1655b661c75c
+front.calls[0] -> back: approved {"id":"01a25713-1cea-7b8b-8673-9532eecc9328"}, now {"id":"01a25713-1d4f-71ba-8951-72a21a8ec0c7"}
+approved diff: {"checks":"passed","objects":[...]}
+current diff:  {"checks":"passed","objects":[...]}
+error[P0702] the diff is not the one approved in 01a25713-1d88-7da8-a431-90ade336e20f
+front3.calls[0] -> missing: approved "unresolved", now {"id":"01a25713-1d9b-7c34-990c-b9370968f726"}
+approved diff: {"checks":"passed","objects":[...]}
+current diff:  {"checks":"passed","objects":[...]}
+A2 and A3 refused: their diffs changed
+
+== 8. Kinds the release reads
+error[P0501] workload.image (field 1): read by this release (runtime spec compare)
+error[P0502] outcome: a decision kind changes only with a release
+error[P0503] kind: the kind that describes kinds changes only with a release
+
+== 9. Schema budget
+error[P0601] thing4: needs 5 schema objects; the file has 67 of a budget of 69
+thing1 to thing3 committed, 5 schema objects each; thing4 refused at 67 of 69
+
+PASS
+```
+
+The `[...]` stand for the full canonical diffs, which the script prints whole. Checked by hand in the pod, outside the script:
+- A retry with the same request ID printed `replayed: the stored reply of index 1.5`, with the same changeset and identities.
+- The same file again without an ID printed `unchanged: nothing to propose`.
+- `plan` of an update prints each changed field as `old -> new`.
+- `delete web` then `delete api` both committed.
+- A missing tenant is `P0204`, and a put of an `outcome` is `P0206`, both exit 2.
+- `status` ends with `admit_commit_deadline_ms 30000` and the queue's figures. One turn took 3.8 ms at the median and 5.2 ms at most, over 8 turns.
+
+**For slice 6.**
+- Steps 3, 4 and 10 are unrun.
+- Their commands are still to build: `test crash` with `crashpoint.Arm`, the `reply-before` point in `api`, `--abandon-after`, `load` and `check outcomes`.
+- `admit-propose` is declared and hit. `NEXTGEN_CRASH=admit-propose` arms it at start.
+- The queue is already the fair queue.

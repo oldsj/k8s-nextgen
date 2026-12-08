@@ -1,5 +1,5 @@
 // Command nextgen is the one binary: the server, the client commands, token, test and debug.
-// Slice 3 builds the server, the read commands, snapshot, id, token and debug.
+// Slice 4 adds plan, apply, approve and delete.
 package main
 
 import (
@@ -15,9 +15,12 @@ type mode struct {
 	run   func(args []string) int
 }
 
-// modes is the binary's mode table. Slice 4 adds plan, apply, approve, delete, check and
-// test; slice 6 adds load.
+// modes is the binary's mode table. Slice 6 adds load, check and test.
 var modes = map[string]mode{
+	"plan":       {"plan -f FILE --tenant T [--timing]", cli.Plan},
+	"apply":      {"apply -f FILE --tenant T [--request-id ID] [--timing] | apply --approval A --tenant T", cli.Apply},
+	"approve":    {"approve -f FILE --tenant T [--request-id ID]", cli.Approve},
+	"delete":     {"delete KIND NAME --tenant T [--request-id ID]", cli.Delete},
 	"server":     {serverUsage, runServer},
 	"get":        {"get KIND NAME --tenant T [--field F] | get --id ID [--at 1.42]", cli.Get},
 	"list":       {"list KIND --tenant T", cli.List},

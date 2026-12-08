@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/fairq"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
@@ -18,6 +22,7 @@ import (
 // Server serves the API over one store.
 type Server struct {
 	Store  store.Store
+	Admit  *admission.Admitter
 	Tokens *authz.Tokens
 	Authz  authz.Authorizer
 	Budget store.Budget
@@ -32,6 +37,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
 	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
 	mux.HandleFunc("POST /v1/snapshot", s.auth(authz.Admin, s.snapshot))
+	mux.HandleFunc("POST /v1/plan", s.auth(authz.Plan, s.plan))
+	mux.HandleFunc("POST /v1/apply", s.auth(authz.Apply, s.apply))
+	mux.HandleFunc("POST /v1/approve", s.auth(authz.Approve, s.approve))
 	return mux
 }
 
@@ -52,7 +60,21 @@ func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
 		}
 		if err := h(w, r, p); err != nil {
 			code := http.StatusInternalServerError
+			var rej *admission.Rejected
+			var over *fairq.OverShare
 			switch {
+			case errors.As(err, &rej):
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				json.NewEncoder(w).Encode(Error{Error: rej.Error(), Rejections: rej.Rejections})
+				return
+			case errors.As(err, &over):
+				w.Header().Set("Retry-After", fmt.Sprint(int(over.RetryAfter.Seconds()+0.999)))
+				writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("error[Q0101] actor %s in tenant %s has %d writes waiting, its share; retry after %d ms",
+					over.Key.Actor, s.Admit.TenantPath(r.Context(), over.Key.Tenant), over.Waiting, over.RetryAfter.Milliseconds()))
+				return
+			case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
+				return // the client left while waiting; nothing was proposed
 			case errors.Is(err, store.ErrNotFound):
 				code = http.StatusNotFound
 			case errors.Is(err, store.ErrBudget):
@@ -125,6 +147,13 @@ func Show(v store.View, o store.Object) (Object, error) {
 		if d, err := v.Kind(o.Tenant, o.Name); err == nil {
 			out.Describes = &KindRevRef{ID: d.ID, N: d.N}
 		}
+	}
+	refs, err := v.RefsFrom(o.ID)
+	if err != nil {
+		return Object{}, err
+	}
+	for _, r := range refs {
+		out.Refs = append(out.Refs, Ref{Field: fieldName(kr, r.Field), Pos: r.Pos, Name: r.TargetName, Target: r.Target})
 	}
 	return out, nil
 }
@@ -323,8 +352,12 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, _ authz.Princ
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
 	st := s.Store.Status()
-	out := make([]Figure, 0, len(st.Figures))
-	for _, f := range st.Figures {
+	figs := st.Figures
+	if s.Admit != nil {
+		figs = append(figs, s.Admit.Figures()...)
+	}
+	out := make([]Figure, 0, len(figs))
+	for _, f := range figs {
 		out = append(out, Figure{f.Name, f.Value})
 	}
 	return writeJSON(w, out)
@@ -336,4 +369,59 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request, _ authz.Princi
 		return err
 	}
 	return writeJSON(w, SnapshotReply{Index: x})
+}
+
+func fieldName(kr kinds.KindRev, id kinds.FieldID) string {
+	if f, ok := kr.Field(id); ok {
+		return f.Name
+	}
+	return fmt.Sprintf("field %d", id)
+}
+
+// body decodes a request body of at most entry.MaxBytes.
+func body(w http.ResponseWriter, r *http.Request, v any) error {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, entry.MaxBytes))
+	if err != nil {
+		return bad("the body: %v", err)
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return bad("the body is not JSON of the right shape: %v", err)
+	}
+	return nil
+}
+
+func (s *Server) plan(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
+	var req admission.PlanRequest
+	if err := body(w, r, &req); err != nil {
+		return err
+	}
+	pl, err := s.Admit.Plan(r.Context(), p, req)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, pl)
+}
+
+func (s *Server) apply(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
+	var req admission.ApplyRequest
+	if err := body(w, r, &req); err != nil {
+		return err
+	}
+	res, err := s.Admit.Apply(r.Context(), p, req)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, res)
+}
+
+func (s *Server) approve(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
+	var req admission.ApproveRequest
+	if err := body(w, r, &req); err != nil {
+		return err
+	}
+	res, err := s.Admit.Approve(r.Context(), p, req)
+	if err != nil {
+		return err
+	}
+	return writeJSON(w, res)
 }

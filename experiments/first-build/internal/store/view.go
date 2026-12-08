@@ -26,6 +26,7 @@ type View interface {
 	List(tenant, kind ident.ID, after string, limit int) ([]Object, error)
 	Referrers(target ident.ID) ([]Referrer, error)                  // dependency refs that resolve to target
 	Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) // unresolved refs to that name
+	RefsFrom(id ident.ID) ([]Referrer, error)                       // the refs an object holds
 	Request(actor string, id ident.ID) (StoredRequest, bool, error)
 	Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error)
 	Outcomes(changeset ident.ID) ([]Object, error)
@@ -46,6 +47,9 @@ type Referrer struct {
 	Pos        int
 	Target     ident.ID // zero while unresolved
 	Obligation entry.Obligation
+	// The target as named: its tenant, kind (the kind object) and name.
+	TargetTenant, TargetKind ident.ID
+	TargetName               string
 }
 
 type StoredRequest struct {
@@ -384,16 +388,17 @@ func (v *view) List(tenant, kind ident.ID, after string, limit int) ([]Object, e
 		b(tenant), after, limit)
 }
 
-func (v *view) refs(q string, args ...any) ([]Referrer, error) {
+func (v *view) refs(withFrom bool, q string, args ...any) ([]Referrer, error) {
 	type raw struct {
-		src, target []byte
-		field, pos  int64
-		obl         int
+		src, target, tenant, kind []byte
+		field, pos                int64
+		obl                       int
+		name                      string
 	}
 	var rs []raw
 	err := v.each(func(scan func(...any) error) error {
 		var r raw
-		err := scan(&r.src, &r.field, &r.pos, &r.target, &r.obl)
+		err := scan(&r.src, &r.field, &r.pos, &r.target, &r.obl, &r.tenant, &r.kind, &r.name)
 		rs = append(rs, r)
 		return err
 	}, q, args...)
@@ -402,11 +407,17 @@ func (v *view) refs(q string, args ...any) ([]Referrer, error) {
 	}
 	var out []Referrer
 	for _, r := range rs {
-		from, err := v.ObjectByID(ident.ID(r.src))
-		if err != nil {
-			return nil, err
+		ref := Referrer{Field: kinds.FieldID(r.field), Pos: int(r.pos), Obligation: entry.Obligation(r.obl),
+			TargetTenant: ident.ID(r.tenant), TargetKind: ident.ID(r.kind), TargetName: r.name}
+		if withFrom {
+			from, err := v.ObjectByID(ident.ID(r.src))
+			if err != nil {
+				return nil, err
+			}
+			ref.From = from
+		} else {
+			ref.From.ID = ident.ID(r.src)
 		}
-		ref := Referrer{From: from, Field: kinds.FieldID(r.field), Pos: int(r.pos), Obligation: entry.Obligation(r.obl)}
 		if r.target != nil {
 			ref.Target = ident.ID(r.target)
 		}
@@ -415,14 +426,20 @@ func (v *view) refs(q string, args ...any) ([]Referrer, error) {
 	return out, nil
 }
 
+const refCols = `src, field, pos, target, obligation, tenant, kind, name`
+
 func (v *view) Referrers(target ident.ID) ([]Referrer, error) {
-	return v.refs(`SELECT src, field, pos, target, obligation FROM store_refs WHERE target = ? AND obligation = ? ORDER BY src, field, pos`,
+	return v.refs(true, `SELECT `+refCols+` FROM store_refs WHERE target = ? AND obligation = ? ORDER BY src, field, pos`,
 		b(target), int(entry.Dependency))
 }
 
 func (v *view) Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) {
-	return v.refs(`SELECT src, field, pos, target, obligation FROM store_refs WHERE tenant = ? AND kind = ? AND name = ? AND target IS NULL ORDER BY src, field, pos`,
+	return v.refs(true, `SELECT `+refCols+` FROM store_refs WHERE tenant = ? AND kind = ? AND name = ? AND target IS NULL ORDER BY src, field, pos`,
 		b(tenant), b(kind), name)
+}
+
+func (v *view) RefsFrom(id ident.ID) ([]Referrer, error) {
+	return v.refs(false, `SELECT `+refCols+` FROM store_refs WHERE src = ? ORDER BY field, pos`, b(id))
 }
 
 func (v *view) Request(actor string, id ident.ID) (StoredRequest, bool, error) {

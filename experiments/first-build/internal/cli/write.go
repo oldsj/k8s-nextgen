@@ -1,0 +1,250 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+)
+
+// writeFlags are the flags plan, apply, approve and delete share.
+type writeFlags struct {
+	file, tenant, requestID, approval *string
+	timing                            *bool
+	conn                              conn
+}
+
+func newWriteFlags(fs *flag.FlagSet) writeFlags {
+	return writeFlags{
+		file:      fs.String("f", "", "the changeset, as JSON"),
+		tenant:    fs.String("tenant", "", "the tenant's path"),
+		requestID: fs.String("request-id", "", "the request's identity, from nextgen id; a retry with it replays"),
+		approval:  fs.String("approval", "", "apply the changeset this approval holds"),
+		timing:    fs.Bool("timing", false, "print the request's time"),
+		conn:      connFlags(fs),
+	}
+}
+
+func readChangeset(path string) (admission.Changeset, error) {
+	var cs admission.Changeset
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return cs, err
+	}
+	if err := json.Unmarshal(b, &cs); err != nil {
+		return cs, fmt.Errorf("%s is not a changeset: %v", path, err)
+	}
+	return cs, nil
+}
+
+func parseID(s, what string) (ident.ID, error) {
+	if s == "" {
+		return ident.ID{}, nil
+	}
+	id, err := ident.Parse(s)
+	if err != nil {
+		return id, fmt.Errorf("--%s: %v", what, err)
+	}
+	return id, nil
+}
+
+// Plan prints what a changeset would do, and its rejections. It exits 2 if there are any.
+func Plan(args []string) int {
+	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
+	wf := newWriteFlags(fs)
+	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
+		return usageErr("plan", "usage: plan -f FILE --tenant T")
+	}
+	cs, err := readChangeset(*wf.file)
+	if err != nil {
+		return fail(err)
+	}
+	c, err := wf.conn.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	start := time.Now()
+	pl, err := c.Plan(cx, admission.PlanRequest{Tenant: TenantPath(*wf.tenant), Changeset: cs})
+	if err != nil {
+		return fail(err)
+	}
+	PrintPlan(Out, TenantPath(*wf.tenant), pl)
+	timing(*wf.timing, start)
+	if len(pl.Rejections) > 0 {
+		return ExitRejected
+	}
+	return ExitOK
+}
+
+func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
+	fmt.Fprintf(w, "plan for %s, read at index %s\n", tenant, pl.ReadAt)
+	for _, o := range pl.Objects {
+		switch o.Op {
+		case "insert":
+			fmt.Fprintf(w, "+ %s %s (new)\n", o.Kind, o.Name)
+		case "update":
+			fmt.Fprintf(w, "~ %s %s %s\n", o.Kind, o.Name, o.ID)
+		case "retire":
+			fmt.Fprintf(w, "- %s %s %s\n", o.Kind, o.Name, o.ID)
+		default:
+			fmt.Fprintf(w, "= %s %s %s (unchanged)\n", o.Kind, o.Name, o.ID)
+		}
+		for _, f := range o.Fields {
+			if f.Old != nil {
+				fmt.Fprintf(w, "    %s (field %d): %s -> %s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New))
+			} else {
+				fmt.Fprintf(w, "    %s (field %d) = %s\n", f.Name, f.ID, Plain(f.New))
+			}
+		}
+	}
+	if len(pl.References) > 0 {
+		fmt.Fprintln(w, "references")
+		for _, r := range pl.References {
+			fmt.Fprintf(w, "  %s\n", r)
+		}
+	}
+	if pl.DiffHash != "" {
+		fmt.Fprintf(w, "diff %s\n", pl.DiffHash)
+	}
+	for _, r := range pl.Rejections {
+		fmt.Fprintln(w, r)
+	}
+}
+
+// Apply admits a changeset, or an approved one with --approval.
+func Apply(args []string) int {
+	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
+	wf := newWriteFlags(fs)
+	if _, err := Parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") {
+		return usageErr("apply", "usage: apply -f FILE --tenant T [--request-id ID] | apply --approval A --tenant T [--request-id ID]")
+	}
+	req := admission.ApplyRequest{Tenant: TenantPath(*wf.tenant)}
+	var err error
+	if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
+		return usageErr("apply", err.Error())
+	}
+	if req.Approval, err = parseID(*wf.approval, "approval"); err != nil {
+		return usageErr("apply", err.Error())
+	}
+	if *wf.file != "" {
+		cs, err := readChangeset(*wf.file)
+		if err != nil {
+			return fail(err)
+		}
+		req.Changeset = &cs
+	}
+	return send(wf, func(c clientAPI) (admission.Result, error) { return c.Apply(context.Background(), req) })
+}
+
+// Delete retires one object: a changeset with one delete.
+func Delete(args []string) int {
+	fs := flag.NewFlagSet("delete", flag.ContinueOnError)
+	wf := newWriteFlags(fs)
+	pos, err := Parse(fs, args)
+	if err != nil || len(pos) != 2 || *wf.tenant == "" {
+		return usageErr("delete", "usage: delete KIND NAME --tenant T [--request-id ID]")
+	}
+	req := admission.ApplyRequest{Tenant: TenantPath(*wf.tenant),
+		Changeset: &admission.Changeset{Changes: []admission.Change{{Op: "delete", Kind: pos[0], Name: pos[1]}}}}
+	if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
+		return usageErr("delete", err.Error())
+	}
+	return send(wf, func(c clientAPI) (admission.Result, error) { return c.Apply(context.Background(), req) })
+}
+
+// Approve records an approval of a changeset's diff, to apply later with --approval.
+func Approve(args []string) int {
+	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
+	wf := newWriteFlags(fs)
+	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
+		return usageErr("approve", "usage: approve -f FILE --tenant T [--request-id ID]")
+	}
+	cs, err := readChangeset(*wf.file)
+	if err != nil {
+		return fail(err)
+	}
+	req := admission.ApproveRequest{Tenant: TenantPath(*wf.tenant), Changeset: cs}
+	if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
+		return usageErr("approve", err.Error())
+	}
+	return send(wf, func(c clientAPI) (admission.Result, error) { return c.Approve(context.Background(), req) })
+}
+
+type clientAPI interface {
+	Apply(ctx context.Context, r admission.ApplyRequest) (admission.Result, error)
+	Approve(ctx context.Context, r admission.ApproveRequest) (admission.Result, error)
+}
+
+// send runs one write and prints its result.
+func send(wf writeFlags, call func(clientAPI) (admission.Result, error)) int {
+	c, err := wf.conn.client()
+	if err != nil {
+		return fail(err)
+	}
+	start := time.Now()
+	res, err := call(c)
+	if err != nil {
+		code := fail(err)
+		timing(*wf.timing, start)
+		return code
+	}
+	PrintResult(Out, res)
+	timing(*wf.timing, start)
+	return ExitOK
+}
+
+func PrintResult(w io.Writer, r admission.Result) {
+	switch {
+	case r.Unchanged:
+		fmt.Fprintln(w, "unchanged: nothing to propose")
+	case r.Replayed:
+		fmt.Fprintf(w, "replayed: the stored reply of index %s\n", r.Index)
+	default:
+		fmt.Fprintf(w, "committed at index %s\n", r.Index)
+	}
+	if !r.Approval.IsZero() {
+		fmt.Fprintf(w, "approval %s\n", r.Approval)
+	}
+	if !r.Changeset.IsZero() {
+		fmt.Fprintf(w, "changeset %s, %d outcomes\n", r.Changeset, r.Outcomes)
+	}
+	for _, o := range r.Objects {
+		fmt.Fprintf(w, "  %s %s %s %s rev %s\n", o.Op, o.Kind, o.Name, o.ID, o.Rev)
+	}
+}
+
+func timing(on bool, start time.Time) {
+	if on {
+		fmt.Fprintf(Out, "timing: %.1f ms\n", float64(time.Since(start).Microseconds())/1000)
+	}
+}
+
+// Plain prints JSON without the HTML escapes encoding/json adds (\u0026 for &, and so on).
+func Plain(raw json.RawMessage) string {
+	if !bytes.Contains(raw, []byte(`\u00`)) {
+		return string(raw)
+	}
+	var v any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if d.Decode(&v) != nil {
+		return string(raw)
+	}
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if e.Encode(v) != nil {
+		return string(raw)
+	}
+	return strings.TrimSpace(b.String())
+}

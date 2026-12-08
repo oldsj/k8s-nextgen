@@ -8,7 +8,6 @@
 #   NEXTGEN=/path/to/nextgen scripts/stage1.sh            # a prebuilt binary; no Go needed
 #   NEXTGEN=... TMPDIR=/var/tmp scripts/stage1.sh         # on Linux
 #   STEPS="2 5 6" scripts/stage1.sh                       # only these steps (setup always runs)
-#   NO_ADMISSION=1 STEPS=1 scripts/stage1.sh               # slice 3 alone: step 1 without the applies
 #
 # Before running it on the laptop while the sizing study may be running, check
 # `pgrep -f 'verify/sizing|storespike'`.
@@ -31,8 +30,11 @@
 #   - `get ... --field F` prints the value alone. `--field id` is the identity,
 #     `--field writer` the writer, `--field calls.resolved` the resolved
 #     identities of `calls` (or "unresolved").
-#   - `apply` prints "committed" or "replayed" and the changeset's identity on
-#     a line starting "changeset ". `approve` prints the approval's identity on
+#   - `plan` prints "+ KIND NAME (new)" per new object, its fields after
+#     defaults, then each reference as "OBJ.FIELD[POS] -> NAME (new in this
+#     changeset)", "(unresolved)" or "-> NAME ID".
+#   - `apply` prints "committed", "replayed" or "unchanged" and the changeset's
+#     identity on a line starting "changeset ". `approve` prints the approval's identity on
 #     a line starting "approval ". `--timing` adds a line "timing: N ms" (N may
 #     have a decimal point).
 #   - `changesets --tenant T` prints one line per changeset, with "N of M
@@ -184,13 +186,6 @@ seed_there() {
 	[ "$(field bootstrap_index)" = 3 ] || fail "${1:-}: bootstrap_index is not 3"
 	no_failed
 }
-# Without admission (slice 3 alone) nothing can be applied: NO_ADMISSION=1
-# skips the lines that apply, and the steps after 1 cannot run.
-admission() {
-	[ -z "${NO_ADMISSION:-}" ] && return 0
-	say "SKIPPED without admission: $*"
-	return 1
-}
 
 if wants 1; then
 	step "1. Seed, crash in the seed, log snapshot"
@@ -224,21 +219,18 @@ if wants 1; then
 	D=$MAIN_D
 	PID=$MAIN_PID
 
-	if admission "create tenant demo"; then
-		tenant demo
-	fi
+	tenant demo
+	demo=$(getf root tenant demo id)
 	nx 0 owner snapshot
 	say "$OUT"
 	S=$(say "$OUT" | awk '{print $NF}')
 	[ "$(field first)" = $((S + 1)) ] || fail "after the snapshot at $S the log starts at $(field first)"
 	say "after the snapshot at $S the log starts at $(field first)"
-	if admission "20 more puts"; then
-		n=1
-		while [ $n -le 20 ]; do
-			nx 0 owner apply -f "$(ex "p$n" tenant.json)" --tenant demo
-			n=$((n + 1))
-		done
-	fi
+	n=1
+	while [ $n -le 20 ]; do
+		nx 0 owner apply -f "$(ex "p$n" tenant.json)" --tenant demo
+		n=$((n + 1))
+	done
 	last=$(field last)
 	kill9
 	start "$D" $SERVER_FLAGS
@@ -246,27 +238,17 @@ if wants 1; then
 	say "$(head -1 "$D.out")"
 	[ "$(field last)" -ge "$last" ] || fail "last went from $last to $(field last) across kill -9"
 	seed_there "after kill -9"
-	if admission "tenant demo is there"; then
-		nx 0 owner get tenant demo --tenant root --field id
-	fi
+	[ "$(getf root tenant demo id)" = "$demo" ] || fail "tenant demo is not there after kill -9"
 	stop
 	rm -f "$D"/state.db*
 	start "$D" $SERVER_FLAGS
 	grep -q "^rebuilt from snapshot $S," "$D.out" || fail "without state.db the server did not rebuild from snapshot $S: $(cat "$D.out")"
 	say "$(grep '^rebuilt from snapshot' "$D.out")"
 	seed_there "after the rebuild"
-	if admission "tenant demo is there after the rebuild"; then
-		nx 0 owner get tenant demo --tenant root --field id
-	fi
-	say "after the rebuild the seed is there"
+	[ "$(getf root tenant demo id)" = "$demo" ] || fail "tenant demo is not there after the rebuild"
+	say "after the rebuild the seed and tenant demo $demo are there"
 fi
 wants 1 || tenant demo
-if [ -n "${NO_ADMISSION:-}" ]; then
-	say ""
-	say "NO_ADMISSION: stopping after step 1"
-	stop
-	exit 0
-fi
 
 if wants 2; then
 	step "2. Demonstration steps 1 to 3, and deletion"

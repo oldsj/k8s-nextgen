@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
 )
 
 // Client calls the API with one bearer token.
@@ -26,8 +30,9 @@ var ErrConnection = errors.New("connection lost")
 
 // StatusError is a refusal from the server.
 type StatusError struct {
-	Code int
-	Msg  string
+	Code       int
+	Msg        string
+	Rejections []kinds.Rejection
 }
 
 func (e *StatusError) Error() string { return e.Msg }
@@ -71,7 +76,7 @@ func (c *Client) do(ctx context.Context, method, path string, q url.Values, body
 		if json.Unmarshal(b, &e) != nil || e.Error == "" {
 			e.Error = strings.TrimSpace(string(b))
 		}
-		return nil, &StatusError{Code: resp.StatusCode, Msg: e.Error}
+		return nil, &StatusError{Code: resp.StatusCode, Msg: e.Error, Rejections: e.Rejections}
 	}
 	return resp, nil
 }
@@ -171,4 +176,38 @@ func (c *Client) Subscribe(ctx context.Context, from, kind, tenant string, f fun
 		return fmt.Errorf("%w: %v", ErrConnection, err)
 	}
 	return nil
+}
+
+func (c *Client) post(ctx context.Context, path string, in, out any) error {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	resp, err := c.do(ctx, http.MethodPost, path, nil, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+		return fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return nil
+}
+
+func (c *Client) Plan(ctx context.Context, r admission.PlanRequest) (admission.Plan, error) {
+	var p admission.Plan
+	err := c.post(ctx, "/v1/plan", r, &p)
+	return p, err
+}
+
+func (c *Client) Apply(ctx context.Context, r admission.ApplyRequest) (admission.Result, error) {
+	var res admission.Result
+	err := c.post(ctx, "/v1/apply", r, &res)
+	return res, err
+}
+
+func (c *Client) Approve(ctx context.Context, r admission.ApproveRequest) (admission.Result, error) {
+	var res admission.Result
+	err := c.post(ctx, "/v1/approve", r, &res)
+	return res, err
 }

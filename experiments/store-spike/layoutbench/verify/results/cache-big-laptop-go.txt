@@ -1,0 +1,9 @@
+# vb cache -db lap/big.db -caches 262144,1048576 -mmaps 0 -iters 4 -inst 300000 -tenants 500 -out /Users/Shared/k8s-nextgen/experiments/store-spike/layoutbench/verify/results/cache-big-laptop-go.txt at 2026-12-08T09:40:32Z
+db=lap/big.db size=303 MiB
+cache reader_cache_kib=262144 mmap=0 warm=674ms cache_used_after_warm=263 MiB | steady point n=300 p50=0.015ms p99=0.162ms max=1.107ms | steady tenant_list n=100 p50=1.199ms p99=9.457ms max=9.457ms
+  after one commit: cache_used_before=[263 263 263 263] MiB first point n=4 p50=29.000ms p99=58.965ms max=58.965ms | second point n=4 p50=0.072ms p99=0.125ms max=0.125ms | cache_used_after=0 MiB
+  writer at 100 commits/s (496 commits): point n=1009 p50=0.263ms p99=4.392ms max=18.666ms | tenant_list n=1009 p50=2.909ms p99=8.437ms max=29.636ms | reader cache hits=494783 misses=893651
+cache reader_cache_kib=1048576 mmap=0 warm=857ms cache_used_after_warm=316 MiB | steady point n=300 p50=0.014ms p99=0.039ms max=0.043ms | steady tenant_list n=100 p50=0.863ms p99=5.753ms max=5.753ms
+  after one commit: cache_used_before=[317 316 316 316] MiB first point n=4 p50=31.412ms p99=34.307ms max=34.307ms | second point n=4 p50=0.067ms p99=0.081ms max=0.081ms | cache_used_after=0 MiB
+  writer at 100 commits/s (500 commits): point n=962 p50=0.357ms p99=3.816ms max=13.938ms | tenant_list n=962 p50=3.066ms p99=10.279ms max=22.890ms | reader cache hits=482219 misses=860036
+cache shared-cache (one process, writer and reader share the cache): first point after commit n=20 p50=0.038ms p99=0.765ms max=0.765ms errors=0 first_err=<nil> | reader on the written table during an open write tx: err=blocked for 3 s | other table: err=<nil>

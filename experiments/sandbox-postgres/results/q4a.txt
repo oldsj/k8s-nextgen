@@ -52,3 +52,65 @@ lock held by microvm, waiting
 lock held by microvm, waiting
 lock held by microvm, waiting
 lock taken 04:36:35
+q2d: == warm checkpoint --leave-running: pause seen by a client committing in a loop
+q2d: NOTICE:  relation "beat" already exists, skipping
+q2d: rc=0 checkpoint_leave_running_ms=108 image_mb=345
+q2d: number of failed transactions: 0 (0.000%)
+q2d: tps = 687.154394 (without initial connection time)
+q2d: max_gap_ms=147 median_gap_ms=44.5
+running cycle=1 ms=16.0 connect_ms=15.1 checkpoint_ms= image_mb= syn_retrans=0
+running cycle=2 ms=15.3 connect_ms=14.6 checkpoint_ms= image_mb= syn_retrans=0
+running cycle=3 ms=13.3 connect_ms=12.6 checkpoint_ms= image_mb= syn_retrans=0
+running cycle=4 ms=14.9 connect_ms=14.2 checkpoint_ms= image_mb= syn_retrans=0
+running cycle=5 ms=14.9 connect_ms=14.1 checkpoint_ms= image_mb= syn_retrans=0
+none cycle=1 ms=0.6 error="failed to connect to `user=postgres database=postgres`: 10.77.5.2:5432 (10.77.5.2): dial error: dial tcp 10.77.5.2:5432: connect: connection refused" checkpoint_ms=54 image_mb=48 syn_retrans=0
+none cycle=2 ms=0.7 error="failed to connect to `user=postgres database=postgres`: 10.77.5.2:5432 (10.77.5.2): dial error: dial tcp 10.77.5.2:5432: connect: connection refused" checkpoint_ms=44 image_mb=48 syn_retrans=0
+warm cache proxy cycle=1 ms=129.0 connect_ms=128.0 checkpoint_ms=222 image_mb=502 syn_retrans=0
+warm cache proxy cycle=2 ms=121.2 connect_ms=119.8 checkpoint_ms=208 image_mb=502 syn_retrans=0
+warm cache proxy cycle=3 ms=128.7 connect_ms=127.6 checkpoint_ms=202 image_mb=502 syn_retrans=0
+warm cache proxy cycle=4 ms=128.3 connect_ms=127.2 checkpoint_ms=202 image_mb=502 syn_retrans=0
+warm cache proxy cycle=5 ms=126.2 connect_ms=125.2 checkpoint_ms=199 image_mb=502 syn_retrans=0
+warm cache 2026/12/08 09:37:15 restore took 66.400296ms err=<nil> 
+warm cache 2026/12/08 09:37:16 restore took 63.651648ms err=<nil> 
+warm cache 2026/12/08 09:37:17 restore took 65.257111ms err=<nil> 
+warm direct-io proxy cycle=1 ms=394.5 connect_ms=393.3 checkpoint_ms=194 image_mb=502 syn_retrans=0
+warm direct-io proxy cycle=2 ms=452.1 connect_ms=451.2 checkpoint_ms=200 image_mb=502 syn_retrans=0
+warm direct-io proxy cycle=3 ms=470.5 connect_ms=469.5 checkpoint_ms=194 image_mb=502 syn_retrans=0
+warm direct-io proxy cycle=4 ms=401.0 connect_ms=399.9 checkpoint_ms=196 image_mb=502 syn_retrans=0
+warm direct-io proxy cycle=5 ms=400.5 connect_ms=399.5 checkpoint_ms=206 image_mb=502 syn_retrans=0
+warm direct-io 2026/12/08 09:37:23 restore took 64.078461ms err=<nil> 
+warm direct-io 2026/12/08 09:37:24 restore took 64.624799ms err=<nil> 
+warm direct-io 2026/12/08 09:37:26 restore took 63.484606ms err=<nil> 
+idle cache proxy cycle=1 ms=84.1 connect_ms=83.1 checkpoint_ms=50 image_mb=48 syn_retrans=0
+idle cache proxy cycle=2 ms=79.3 connect_ms=78.1 checkpoint_ms=41 image_mb=48 syn_retrans=0
+idle cache proxy cycle=3 ms=83.8 connect_ms=82.8 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle cache proxy cycle=4 ms=82.1 connect_ms=81.0 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle cache proxy cycle=5 ms=84.6 connect_ms=83.6 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle cache 2026/12/08 09:37:30 restore took 64.74884ms err=<nil> 
+idle cache 2026/12/08 09:37:31 restore took 61.571397ms err=<nil> 
+idle cache 2026/12/08 09:37:33 restore took 63.970155ms err=<nil> 
+idle direct-io proxy cycle=1 ms=109.7 connect_ms=108.7 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle direct-io proxy cycle=2 ms=111.6 connect_ms=110.4 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle direct-io proxy cycle=3 ms=107.9 connect_ms=106.9 checkpoint_ms=45 image_mb=48 syn_retrans=0
+idle direct-io proxy cycle=4 ms=110.5 connect_ms=109.4 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle direct-io proxy cycle=5 ms=116.7 connect_ms=115.6 checkpoint_ms=43 image_mb=48 syn_retrans=0
+idle direct-io 2026/12/08 09:37:37 restore took 67.565303ms err=<nil> 
+idle direct-io 2026/12/08 09:37:38 restore took 63.54142ms err=<nil> 
+idle direct-io 2026/12/08 09:37:39 restore took 63.982489ms err=<nil> 
+warm precreated proxy cycle=1 ms=107.2 connect_ms=106.1 checkpoint_ms=223 image_mb=502 syn_retrans=0
+warm precreated proxy cycle=2 ms=102.6 connect_ms=101.5 checkpoint_ms=210 image_mb=502 syn_retrans=0
+warm precreated proxy cycle=3 ms=105.7 connect_ms=104.5 checkpoint_ms=209 image_mb=502 syn_retrans=0
+warm precreated proxy cycle=4 ms=112.0 connect_ms=111.0 checkpoint_ms=207 image_mb=502 syn_retrans=0
+warm precreated proxy cycle=5 ms=99.0 connect_ms=96.2 checkpoint_ms=205 image_mb=502 syn_retrans=0
+warm precreated 2026/12/08 09:37:44 restore took 41.236618ms err=<nil> 
+warm precreated 2026/12/08 09:37:45 restore took 42.312493ms err=<nil> 
+warm precreated 2026/12/08 09:37:47 restore took 42.719011ms err=<nil> 
+idle precreated proxy cycle=1 ms=60.9 connect_ms=59.8 checkpoint_ms=50 image_mb=48 syn_retrans=0
+idle precreated proxy cycle=2 ms=62.6 connect_ms=61.6 checkpoint_ms=40 image_mb=48 syn_retrans=0
+idle precreated proxy cycle=3 ms=61.8 connect_ms=60.7 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle precreated proxy cycle=4 ms=61.2 connect_ms=60.1 checkpoint_ms=42 image_mb=48 syn_retrans=0
+idle precreated proxy cycle=5 ms=61.7 connect_ms=60.6 checkpoint_ms=44 image_mb=48 syn_retrans=0
+idle precreated 2026/12/08 09:37:51 restore took 41.600458ms err=<nil> 
+idle precreated 2026/12/08 09:37:52 restore took 39.788345ms err=<nil> 
+idle precreated 2026/12/08 09:37:53 restore took 41.539325ms err=<nil> 
+lock dropped 04:37:54

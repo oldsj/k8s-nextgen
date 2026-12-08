@@ -1,0 +1,7 @@
+sqlite 3.54.0
+scan cold-ish 552.55 warm 120.12 warm 70.31
+  after commit: tiny query 3.0 then scan 163.04
+scan cold-ish 90.81 warm 76.75 warm 90.9
+  after commit: tiny query 2.99 then scan 154.15
+scan cold-ish 66.77 warm 81.11 warm 67.39
+  after commit: tiny query 4.94 then scan 144.1

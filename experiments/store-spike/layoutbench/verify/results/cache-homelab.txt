@@ -1,0 +1,21 @@
+# vb cache -db /data/v/cacheH.db -caches 2000,65536,1048576 -mmaps 0,2147483648 -iters 4 -inst 3000 -tenants 20 -out /data/v/res/cache-homelab.txt at 2026-12-08T09:39:40Z
+db=/data/v/cacheH.db size=16 MiB
+cache reader_cache_kib=2000 mmap=0 warm=46ms cache_used_after_warm=2 MiB | steady point n=300 p50=0.026ms p99=0.097ms max=0.194ms | steady tenant_list n=100 p50=0.142ms p99=0.559ms max=0.559ms
+  after one commit: cache_used_before=[2 2 2 2] MiB first point n=4 p50=0.124ms p99=0.280ms max=0.280ms | second point n=4 p50=0.048ms p99=0.053ms max=0.053ms | cache_used_after=0 MiB
+  writer at 100 commits/s (500 commits): point n=2932 p50=0.057ms p99=0.170ms max=0.297ms | tenant_list n=2932 p50=0.510ms p99=0.779ms max=1.176ms | reader cache hits=677278 misses=281430
+cache reader_cache_kib=65536 mmap=0 warm=52ms cache_used_after_warm=16 MiB | steady point n=300 p50=0.021ms p99=0.064ms max=0.076ms | steady tenant_list n=100 p50=0.125ms p99=0.180ms max=0.180ms
+  after one commit: cache_used_before=[16 16 16 16] MiB first point n=4 p50=5.384ms p99=5.476ms max=5.476ms | second point n=4 p50=0.055ms p99=0.057ms max=0.057ms | cache_used_after=0 MiB
+  writer at 100 commits/s (500 commits): point n=2805 p50=0.059ms p99=0.435ms max=0.651ms | tenant_list n=2805 p50=0.525ms p99=1.374ms max=1.738ms | reader cache hits=649481 misses=269827
+cache reader_cache_kib=1048576 mmap=0 warm=51ms cache_used_after_warm=16 MiB | steady point n=300 p50=0.022ms p99=0.069ms max=0.092ms | steady tenant_list n=100 p50=0.133ms p99=0.221ms max=0.221ms
+  after one commit: cache_used_before=[16 16 16 16] MiB first point n=4 p50=5.775ms p99=5.969ms max=5.969ms | second point n=4 p50=0.053ms p99=0.058ms max=0.058ms | cache_used_after=0 MiB
+  writer at 100 commits/s (500 commits): point n=2826 p50=0.059ms p99=0.419ms max=0.894ms | tenant_list n=2826 p50=0.517ms p99=1.392ms max=1.845ms | reader cache hits=659519 misses=266246
+cache reader_cache_kib=2000 mmap=2147483648 warm=29ms cache_used_after_warm=0 MiB | steady point n=300 p50=0.022ms p99=0.055ms max=0.071ms | steady tenant_list n=100 p50=0.143ms p99=0.255ms max=0.255ms
+  after one commit: cache_used_before=[0 0 0 0] MiB first point n=4 p50=0.288ms p99=0.292ms max=0.292ms | second point n=4 p50=0.044ms p99=0.044ms max=0.044ms | cache_used_after=0 MiB
+  writer at 100 commits/s (500 commits): point n=3284 p50=0.050ms p99=0.236ms max=0.491ms | tenant_list n=3284 p50=0.174ms p99=0.416ms max=0.751ms | reader cache hits=6674 misses=522
+cache reader_cache_kib=65536 mmap=2147483648 warm=28ms cache_used_after_warm=0 MiB | steady point n=300 p50=0.022ms p99=0.145ms max=0.209ms | steady tenant_list n=100 p50=0.135ms p99=0.220ms max=0.220ms
+  after one commit: cache_used_before=[0 0 0 0] MiB first point n=4 p50=0.283ms p99=0.316ms max=0.316ms | second point n=4 p50=0.042ms p99=0.046ms max=0.046ms | cache_used_after=0 MiB
+  writer at 100 commits/s (499 commits): point n=3276 p50=0.055ms p99=0.250ms max=0.342ms | tenant_list n=3276 p50=0.178ms p99=0.456ms max=1.795ms | reader cache hits=6659 misses=521
+cache reader_cache_kib=1048576 mmap=2147483648 warm=28ms cache_used_after_warm=0 MiB | steady point n=300 p50=0.022ms p99=0.055ms max=0.114ms | steady tenant_list n=100 p50=0.142ms p99=0.329ms max=0.329ms
+  after one commit: cache_used_before=[0 0 0 0] MiB first point n=4 p50=0.283ms p99=0.287ms max=0.287ms | second point n=4 p50=0.047ms p99=0.055ms max=0.055ms | cache_used_after=0 MiB
+  writer at 100 commits/s (500 commits): point n=3270 p50=0.053ms p99=0.231ms max=0.401ms | tenant_list n=3270 p50=0.180ms p99=0.453ms max=1.354ms | reader cache hits=6646 misses=522
+cache shared-cache (one process, writer and reader share the cache): first point after commit n=20 p50=0.041ms p99=0.081ms max=0.081ms errors=0 first_err=<nil> | reader on the written table during an open write tx: err=blocked for 3 s | other table: err=<nil>

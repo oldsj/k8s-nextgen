@@ -1489,7 +1489,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 
 - [Breaking the Bulkhead: Cross-Namespace Reference Vulnerabilities in Kubernetes Operators](https://arxiv.org/abs/2507.03387). Cited in [k8s-lessons.md](k8s-lessons.md).
 - [Cutler et al., 2024](https://arxiv.org/abs/2403.04651). Cited in [access-and-delegation.md](access-and-delegation.md).
-- [Record Layer, SIGMOD 2019](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
+- [FoundationDB Record Layer](https://arxiv.org/abs/1901.04452). Cited in [state-model-prior-art.md](state-model-prior-art.md).
 
 ## bytecodealliance.org
 

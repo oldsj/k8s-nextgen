@@ -211,6 +211,19 @@ Runs ii256 to i2g-5 were hold h2, 03:30 to 03:38 US Eastern. **2 GiB near-idle g
 
 Every unshaped run converged after one full pass plus one small pass (CH's log: `iter=2`). Total time grows with guest size at about 2.5 GiB/s on this link; the downtime stays at 16 to 34 ms whatever the size. About 18 MiB was dirtied by Postgres and the kernel during the first pass and went in the final pass. On the 1 Gbit/s-shaped link (116 MiB/s achieved) the same 2 GiB guest took 21 s and four passes, and the downtime rose to 153 ms. All 11 runs: zero pgbench errors, invariant holds, `pg_amcheck` clean.
 
+### Q3. The cost of nested virtualization for Postgres (timed, under the lock)
+
+Settings from `experiments/sandbox-postgres/PLAN.md`: `shared_buffers=512MB`, `max_connections=50`, scale 30, pgbench `-c 4 -j 2 -T 60`, read-write then read-only (`-S`), over TCP with the client in the same box. Each row starts with a 20 s read-only warm-up that is discarded (see "The Q4 aside"). Script `q3.sh`.
+
+- **runc** (hold q3r, 04:30 to 04:36 US Eastern): Postgres and pgbench in the spike pod, both pinned to the same 2 host CPUs (`taskset -c 2,3`), PGDATA on the XFS emptyDir, client over loopback (127.0.0.1).
+- **CH and FC guests**: 2 vCPU, 2 GiB, PGDATA on ext4 on virtio-blk (a raw file on the same emptyDir; FC with `cache_type: Writeback`), pgbench inside the guest over its loopback, so client and server share the guest's 2 vCPUs as in the runc row.
+
+| Row | RO TPS, median (range) | RW TPS, median (range) | RO latency ms | RW latency ms | RO % of runc | RW % of runc | Runs |
+|---|---|---|---|---|---|---|---|
+| runc, this pod | 29,196 (29,065 to 29,270) | 836 (652 to 1,548) | 0.137 | 4.79 | 100% | 100% | 3 + 3 |
+
+Read-write is bound by `fsync` on the node's shared virtual disk and drifted from 1,548 to 652 over three runs, as the sandbox-postgres track also saw; treat read-write ratios as rough.
+
 ### A 3 GiB migration fits in the pod (untimed)
 
 The largest guest that a migration inside one 7 GiB pod can hold twice: a 3 GiB CH guest (the fill did not apply; see the Q2 correction), pgbench read-write running, migrated from `hA` to `hB` (`q2mig.sh fit3g`). It completed in 2.5 s with 24 ms CH-reported downtime and a 27 ms client-seen gap; no errors, invariant holds, `pg_amcheck` clean. The pod's memory peaked at 4.2 GiB with no OOM event; with a real 2.1 GiB fill the source holds about 2 GiB more of touched memory, which the filled 3 GiB run in hold q2a tests; a 5 GiB guest would need the pod's limit raised.

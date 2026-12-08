@@ -525,8 +525,6 @@ All labeled `track=store`: Service `store` (headless), StatefulSet `store` (3 po
 
 Written by a verifier who did not run the layout comparison. Everything here was rerun or measured fresh; the author's files are unchanged. Scripts and raw output: `experiments/store-spike/layoutbench/verify/` (`vb/` is the Go program, `results/` its output). Same pod (`store-layout`, 3 CPU, 6 GiB), same SQLite (3.54.1 through `modernc.org/sqlite` v1.64.0), same one VM and shared virtual disk. Timed runs held the benchmark lock as owner `store-layout`. Runs marked "laptop" ran on the laptop (Apple M2) and are for cause and shape, not for comparison with cluster numbers.
 
-(Work in progress: sections are filled in as the lock holds complete.)
-
 ### Headline comparison, rerun three times
 
 The author's code, unchanged (built from `layoutbench/` as `/data/bin/lb-orig`), at the 5,000-node size (1,000,000 objects), phases `write,read,ddl,mig`, on a fresh copy of each seed per run (`verify/rerun.sh`, `results/r{1,2,3}-{A,B,BJ}.txt`, `summarize.py`). Three runs per layout in two lock holds (02:38 to 02:41 and 03:38 to 03:44), layout order rotated between rounds. Cells: median of three (lowest to highest), with the author's single run beside it.
@@ -560,7 +558,28 @@ From reading `main.go` and the author's `EXPLAIN QUERY PLAN` output, and from th
 - **Where the design of B, not generic storage, is the cost:** "new kind + 100 objects" (142 to 154 ms) is the two partial indexes scanning all of `obj`, and the 300-kind write slowdown is the quadratic cursor list above. Both disappear with a shared index table, at the price of rewriting filters.
 - **Read numbers are best cases for both layouts**: they were taken on a reader that had just been warmed, with no writes in between. Under writes the reader's cache is emptied (see the page-cache section).
 
-(The decomposition of the non-indexed filter on the cluster node is added below once measured.)
+- **Where B's non-indexed time goes** (`vb fair`, laptop, homelab size; `results/` will hold the cluster run `fair.txt` if its lock hold completed): A 0.25 ms; B 4.9 ms; B with a `VIRTUAL` generated column for the field 4.87 ms (no help, it is still `json_extract` per row); B with a `STORED` generated column 0.53 ms; BJ 1.15 ms. So the gap is JSON extraction per row, as the author says, and a stored column closes most of it at a write cost.
+- **DDL with data in one transaction** (`vb ddltx`, laptop): prepared statements survive an `ALTER TABLE ADD COLUMN` (re-prepared transparently), but `SELECT *` on the physical table silently changes its column count (14 to 15) while the same statement through the view stays at 11. Generated SQL should name columns.
+
+### Side finding: a commit empties every reader's page cache
+
+Reproduced and sized (`vb cache`, cluster node, lock hold 04:37 to 04:40; `results/cache-5k.txt`, `results/cache-homelab.txt`). A reader connection is warmed, another connection commits a one-row update, and the reader's next point read is timed; four times per setting, refilling the cache each time. Layout A, 5k size (805 MiB file).
+
+| Reader `cache_size` | Cache filled to | First point read after a commit, p50 | Next read | Under a writer at 100 commits/s: point p50 / p99, tenant list p50 |
+|---|---|---|---|---|
+| 2,000 KiB | 2 MiB | 0.14 ms | 0.04 ms | 0.07 / 0.25 ms, 1.19 ms |
+| 64 MiB | 65 MiB | 26 ms | 0.08 ms | 0.08 / 1.24 ms, 2.10 ms |
+| 256 MiB | 263 MiB | 104 ms | 0.09 ms | 0.08 / 1.23 ms, 2.10 ms |
+| 1 GiB (the author's setting) | 807 MiB | **300 ms** | 0.11 ms | 0.08 / 1.43 ms, **2.11 ms** |
+| any of the above, with `mmap_size` 2 GiB | 0 MiB (pages are mapped) | **1.3 ms** | 0.05 ms | 0.06 / 0.55 ms, **0.44 ms** |
+| (steady state, no writes, 1 GiB cache) | | 0.033 ms | | tenant list 0.42 ms |
+
+At homelab size (39 MiB file, 16 MiB cached) the first read is 5.4 to 5.8 ms, 0.28 ms with mmap.
+
+- **Confirmed: any commit by another connection empties the whole cache, and the first read pays to free it, about 0.37 ms per MiB cached on the cluster node.** `cache_used` drops to zero after one commit in every setting. Under a steady writer the reader's cache never refills, so a big reader cache buys nothing: the tenant list ran at 2.1 ms under 100 commits/s with 64 MiB to 1 GiB caches, five times its 0.42 ms steady time and slower than with a 2 MB cache.
+- **Most of the free time is this driver.** A CPU profile of the 300 ms first read (`cache-reset.prof`) is 80% `madvise` system calls from `modernc.org/memory`'s allocator returning freed page buffers to the kernel and 10% `sqlite3MemSize`. The C library resets too (a scan after a commit is 2 to 3 times slower than warm), but freeing a 300 MiB cache took 3 to 10 ms in C against 29 to 31 ms in this driver, both on the laptop on the same file (`ctest_cache2.py`, `results/ctest-cache-laptop.txt`, `results/cache-big-laptop-go.txt`).
+- **Shared cache is not a cure.** With `cache=shared` the reader's first read after a commit is 0.04 ms, but a reader of a table with an open write transaction blocks (3 s timeout reached) on SQLite's table locks, which stalls readers behind every apply batch.
+- **What removes it: memory-mapped I/O with a small reader cache.** With `mmap_size` above the file size the reader's pages come from the kernel's mapping, the reset costs 1.3 ms at 805 MiB, and reads under a steady writer run at their no-write speed (tenant list 0.44 ms). The writer keeps its large cache (it is not reset by its own commits). The catch is the author's B1 finding: mmap pages are the OS page cache, which this shared node evicted; on a node with memory for the database file it is the right setting, and the store's memory budget should count the file, not a per-connection cache. A C driver would cut the free cost about tenfold but not the refill.
 
 ### B's slowdown with many kinds: cause found
 
@@ -606,3 +625,19 @@ What it shows:
 - **Views are about half of it in A.** Without the two per-kind views (the translation layer emitting SQL against the physical tables instead), A at 5,000 kinds has 55,004 objects and 4.2 MB of schema text, and open plus first query took 267 ms instead of 504 ms with the views (laptop). Tables and indexes alone still cost O(kinds) on every reparse. B without views is worse, not better: its 10,000 partial indexes on one table make schema loading quadratic (32, 183 and 737 ms at 1,000, 2,500 and 5,000 kinds, laptop).
 
 **Kind revisions.** If every incompatible kind change makes a new physical table (as ADR 0012 says), old revisions keep their history tables forever (ADR 0002: history is never migrated). 500 kinds with 20 revisions each and two history partitions, built on the laptop (`vb revs`, `results/build-laptop.txt`): A has **20,502 tables and 73,004 schema objects** (7.4 MB of schema SQL, a 258 MiB file of empty tables, 2 min 49 s to create); B has 5 tables and 11,513 objects (all views; 5.6 MB of SQL, 11 MiB). Each partition boundary adds a history table per live kind, and each revision adds one more, so with weekly partitions kept for a year the same 500 kinds would have about 500 × (52 + 20) = 36,000 history tables, each with two indexes. An as-of query that spans revisions is a `UNION ALL` of one history view per revision, each a `UNION ALL` of one arm per partition, with the column superset and NULLs for absent columns (the author's Q3); in B the same SQL works through views, or one scan of each partition with `kind_rev IN (...)`.
+
+### Recommendation
+
+The author recommends layout A, typed tables per kind revision, behind generated views. The measured advantages are real and reproduced: on the hot paths (decision writes in large batches, the tenant list, scans, the migration that stalls the apply loop) A is 1.2 to 7.7 times faster, and nothing in the fairness review takes that away. For the kinds the system itself defines, and for any kind read as hot as `instance`, I agree with A.
+
+The comparison does not cover what grows with tenants: the number of kinds. With kinds as tenant data, the dominant cost is not the row layout but the number of objects in SQLite's schema. At 5,000 kinds every DDL by anyone costs every other connection a 0.8 s reparse, an `ALTER TABLE ADD COLUMN` costs the apply loop 0.8 s, and each connection holds 32 MiB of parsed schema. A pays it per table; B as built pays it too (views, and partial indexes that also make its inserts quadratic). So my recommendation is A, with three changes:
+
+1. **No per-kind SQLite views.** The translation layer (ADR 0012 already rewrites tenant SQL) should emit SQL against physical tables named by a kind id, not by the kind's name. That halves A's schema, removes the case-insensitive name collision, and lets two tenants each have an `instance`.
+2. **A budget on schema objects per database file**, enforced at admission: kinds × (current table + indexes) + kinds × revisions × partitions × history tables. Below about 1,000 kinds (reparse 72 ms, 6 MiB per connection) A as is works. Above it, tenant-defined kinds need either more database files (one per tenant group, each with its own schema) or a generic table for them.
+3. **If a generic table is used for tenant kinds, use JSONB with one shared index table `idx(kind, field, v, id)`, not per-kind partial indexes.** Its schema is constant, inserts stay at 7 to 16 ms per 1,000 at 5,000 kinds, and the cost is the 2.6 times slower scans measured here.
+
+**What would change my mind.** The number of kinds per store and the rate of kind changes. If kinds per store stay in the hundreds and kind DDL is a few per hour, plain A, views included, is the right answer and point 2 is moot. If tenants define thousands of kinds and query them as heavily as system kinds, the measurement that decides is a reader pool of the production size under the expected DDL rate (reparse latency and memory per member), against the same queries on JSONB with a shared index table.
+
+### Not finished in this verification
+
+Queued under the lock when this section was written (04:41), results to appear in `verify/results/` if the holds ran: `fair.txt` (non-indexed decomposition on the cluster node), `ddltx.txt` (DDL in a 2,000-row transaction at 1M objects, readers during it), `revsm.txt` (open time and cross-revision as-of on the 20-revision files), `kindsm-{A,B}5000-noviews.txt` (5,000 kinds without views on the cluster node). The no-views and revision numbers above are laptop numbers. The 8-reader reparse serialization was measured only in this driver on the cluster node and in C on the laptop.

@@ -199,7 +199,7 @@ _Avoid_: Lock, heartbeat, fencing token
 
 **Session**:
 One period of contact between a node's agent and the control plane. The control plane orders each node's sessions durably, and only reports in the node's current session count.
-_Avoid_: Connection, registration
+_Avoid_: Registration, agent connection
 
 **Placement generation**:
 A number on an instance that advances with each new placement, including each restart. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.
@@ -210,7 +210,7 @@ A number the control plane grants for a Portable volume, advanced whenever the a
 _Avoid_: Fencing token, generation, term
 
 **Witness**:
-A node that votes on a Portable volume's epoch but holds none of its data. With a witness, the volume's voters are its two copies and the witness; the control plane proposes every change of holder, and the holder and the witness may run the volume degraded without it.
+A node that votes on a Portable volume's epoch but holds none of its data. With a witness, the volume's voters are its two copies and the witness; the control plane proposes every change of holder, and on DRBD the holder and the witness can run the volume degraded without it.
 _Avoid_: Tiebreaker, arbitrator, quorum device
 
 **Objective**:
@@ -311,14 +311,14 @@ _Avoid_: Commit, activate, complete upgrade
 
 **Release**:
 A version of the system's own binaries. Each release declares the kinds and fields its code reads.
-_Avoid_: Build, distribution
+_Avoid_: Distribution, binary version
 
 **Switch**:
 The log entry that makes a large migration's new kind revision current, after its rows were written in chunks. Admission holds new writes to that kind for the moment of the switch.
 _Avoid_: Cutover, flip
 
 **Request ID**:
-An identifier an actor attaches to an apply, so that a retry gets the stored result instead of applying twice. Request IDs are ordered per actor, and a retry whose stored result has expired is answered as expired.
+An identifier an actor attaches to an apply, so that a retry gets the stored reply instead of applying twice. Request IDs are ordered per actor, and a retry whose stored reply has expired is answered as expired.
 _Avoid_: Idempotency token, transaction ID, nonce
 
 **Revision**:

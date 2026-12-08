@@ -38,7 +38,7 @@ func Rollback(s *store.Store, tenant, actor string, to uint64) (*RollbackPlan, e
 		kindNow := k.Revision
 		type past struct {
 			id, name, fields string
-			kindRev           int
+			kindRev          int
 		}
 		var pasts []past
 		rows, err := s.DB.Query(`SELECT h.id, h.name, h.fields, h.kind_rev, h.op FROM history h

@@ -279,7 +279,12 @@ func ensurePeer(k *keys, p Pub, extra []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("added peer in %s, exchange+install in %s", tPeer.Round(time.Microsecond), time.Since(t1).Round(time.Microsecond)), nil
+	// Wait for the responder's "installed" (keyx serve -ack) so the first handshake cannot race it.
+	conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := readMsg(conn); err != nil {
+		return "", fmt.Errorf("no installed message: %v", err)
+	}
+	return fmt.Sprintf("added peer in %s, exchange+install+ack in %s", tPeer.Round(time.Microsecond), time.Since(t1).Round(time.Microsecond)), nil
 }
 
 func routeTo(k *keys, p Pub, x, prefix string) (string, error) {

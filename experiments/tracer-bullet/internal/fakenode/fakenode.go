@@ -31,19 +31,19 @@ type inst struct {
 	Output   []string
 	Removed  bool
 	// Round 3.
-	Ports     []int
-	MemBytes  int64
-	Env       map[string]string
-	Address   string
-	Peers     []fpeer
-	Ready     bool
-	ReadyAt   time.Time
-	Probes    int
-	Listening []int
-	Reason    string
-	PortRes   []map[string]any
-	Peak      int64
-	OOM       map[string]any
+	Ports      []int
+	MemBytes   int64
+	Env        map[string]string
+	Address    string
+	Peers      []fpeer
+	Ready      bool
+	ReadyAt    time.Time
+	Probes     int
+	Listening  []int
+	Reason     string
+	PortRes    []map[string]any
+	Peak       int64
+	OOM        map[string]any
 	UpReported bool
 }
 

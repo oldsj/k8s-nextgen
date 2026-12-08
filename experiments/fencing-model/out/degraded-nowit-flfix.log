@@ -28,3 +28,14 @@ Linting of module Fencing
 Starting... (2026-12-08 01:07:35)
 Computing initial states...
 Finished computing initial states: 1 distinct state generated at 2026-12-08 01:07:35.
+Progress(11) at 2026-12-08 01:07:38: 405,109 states generated (405,109 s/min), 78,855 distinct states found (78,855 ds/min), 38,673 states left on queue.
+Progress(20) at 2026-12-08 01:08:38: 9,718,336 states generated (9,313,227 s/min), 1,449,264 distinct states found (1,370,409 ds/min), 66,764 states left on queue.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 6.9E-7
+  based on the actual fingerprints:  val = 1.7E-7
+10042173 states generated, 1484256 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 23.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 15 and the 95th percentile is 7).
+Finished in 01min 06s at (2026-12-08 01:08:41)

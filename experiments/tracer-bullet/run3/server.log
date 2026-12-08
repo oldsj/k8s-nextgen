@@ -1,26 +1,125 @@
-01:04:40.958296 store: seed changeset applied
-01:04:40.958487 server: listening on 127.0.0.1:7482, state in run3
-01:04:41.105018 node: nextgen-node registered, session 5932f129-a669-4f2d-b3d7-1e85c2f59f1e
-01:04:41.106469 node: report seq 1 session 5932f129: 
-01:04:41.406022 scheduler: placed badimage rev 1 instance obj_c859e32480dc3cd8 gen 1 on nextgen-node addr 10.88.0.2 (log 5) 
-01:04:41.407393 node: report seq 2 session 5932f129: obj_c859e324/g1=pulling
-01:04:41.949411 node: report seq 3 session 5932f129: obj_c859e324/g1=failed
-01:04:41.960473 health: badimage: R0101 opens at generation 1
-01:04:41.961439 outcome: cs_2 badimage failed R0101: the image cannot be pulled
-01:04:42.178008 scheduler: placed crash rev 1 instance obj_3dc54ceee745e9a3 gen 1 on nextgen-node addr 10.88.0.3 (log 9) 
-01:04:42.179382 node: report seq 4 session 5932f129: obj_3dc54cee/g1=pulling obj_c859e324/g1=failed
-01:04:42.180033 node: report seq 5 session 5932f129: obj_3dc54cee/g1=pulling obj_c859e324/g1=failed
-01:04:42.561801 node: report seq 6 session 5932f129: obj_3dc54cee/g1=starting obj_c859e324/g1=failed
-01:04:42.563199 node: report seq 7 session 5932f129: obj_3dc54cee/g1=starting obj_c859e324/g1=failed
-01:04:42.709324 node: report seq 8 session 5932f129: obj_3dc54cee/g1=exited obj_c859e324/g1=failed
-01:04:42.960454 health: crash: R0102 opens at generation 1
-01:04:42.961202 outcome: cs_3 crash failed R0102: the main process exits on start
-01:04:43.199334 scheduler: placed listener rev 1 instance obj_5689e95c4c0196cf gen 1 on nextgen-node addr 10.88.0.4 (log 13) 
-01:04:43.201076 node: report seq 9 session 5932f129: obj_3dc54cee/g1=exited obj_5689e95c/g1=pulling obj_c859e324/g1=failed
-01:04:43.202052 node: report seq 10 session 5932f129: obj_3dc54cee/g1=exited obj_5689e95c/g1=pulling obj_c859e324/g1=failed
-01:04:43.578021 node: report seq 11 session 5932f129: obj_3dc54cee/g1=exited obj_5689e95c/g1=starting obj_c859e324/g1=failed
-01:04:43.578768 node: report seq 12 session 5932f129: obj_3dc54cee/g1=exited obj_5689e95c/g1=starting obj_c859e324/g1=failed
-01:04:44.707697 node: report seq 13 session 5932f129: obj_3dc54cee/g1=exited obj_5689e95c/g1=running obj_c859e324/g1=failed
-01:04:46.961470 scheduler: placed badimage rev 1 instance obj_c859e32480dc3cd8 gen 2 on nextgen-node addr 10.88.0.2 (log 14) generation 1 ended (image pull failed), 1 in a row; waited 5s
-01:04:47.960158 scheduler: placed crash rev 1 instance obj_3dc54ceee745e9a3 gen 2 on nextgen-node addr 10.88.0.3 (log 15) generation 1 ended (exit code 1), 1 in a row; waited 5s
-01:06:13.278786 scheduler: placed hog rev 1 instance obj_866873a0cf8741f4 gen 1 on nextgen-node addr 10.88.0.5 (log 17) 
+01:14:37.314109 store: seed changeset applied
+01:14:37.314245 server: listening on 127.0.0.1:7482, state in run3
+01:14:37.682002 node: nextgen-node registered, session 5e444905-4491-49dd-ae28-bedb93b840a2
+01:14:37.684749 node: report seq 1 session 5e444905: 
+01:14:37.984750 scheduler: placed badimage rev 1 instance obj_b0be0ab2d6b74206 gen 1 on nextgen-node addr 10.88.0.2 (log 5) 
+01:14:37.986932 node: report seq 2 session 5e444905: obj_b0be0ab2/g1=pulling
+01:14:38.532506 node: report seq 3 session 5e444905: obj_b0be0ab2/g1=failed
+01:14:38.816639 health: badimage: R0101 opens at generation 1
+01:14:38.818295 outcome: cs_2 badimage failed R0101: the image cannot be pulled
+01:14:39.003584 scheduler: placed crash rev 1 instance obj_8ee793ec5d1d7da0 gen 1 on nextgen-node addr 10.88.0.3 (log 9) 
+01:14:39.004227 node: report seq 4 session 5e444905: obj_8ee793ec/g1=pulling obj_b0be0ab2/g1=failed
+01:14:39.004626 node: report seq 5 session 5e444905: obj_8ee793ec/g1=pulling obj_b0be0ab2/g1=failed
+01:14:39.348403 node: report seq 6 session 5e444905: obj_8ee793ec/g1=starting obj_b0be0ab2/g1=failed
+01:14:39.351737 node: report seq 7 session 5e444905: obj_8ee793ec/g1=starting obj_b0be0ab2/g1=failed
+01:14:39.486521 node: report seq 8 session 5e444905: obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed
+01:14:39.817833 health: crash: R0102 opens at generation 1
+01:14:39.819014 outcome: cs_3 crash failed R0102: the main process exits on start
+01:14:40.038399 scheduler: placed listener rev 1 instance obj_1b2986e11ff35e73 gen 1 on nextgen-node addr 10.88.0.4 (log 13) 
+01:14:40.039919 node: report seq 9 session 5e444905: obj_1b2986e1/g1=pulling obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed
+01:14:40.040725 node: report seq 10 session 5e444905: obj_1b2986e1/g1=pulling obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed
+01:14:40.382502 node: report seq 11 session 5e444905: obj_1b2986e1/g1=starting obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed
+01:14:40.383712 node: report seq 12 session 5e444905: obj_1b2986e1/g1=starting obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed
+01:14:41.485231 node: report seq 13 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed
+01:14:42.686159 node: report seq 14 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed
+01:14:43.818540 scheduler: placed badimage rev 1 instance obj_b0be0ab2d6b74206 gen 2 on nextgen-node addr 10.88.0.2 (log 14) generation 1 ended (image pull failed), 1 in a row; waited 5s
+01:14:43.820939 node: report seq 15 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=pulling
+01:14:44.351515 node: report seq 16 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g1=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:44.818194 scheduler: placed crash rev 1 instance obj_8ee793ec5d1d7da0 gen 2 on nextgen-node addr 10.88.0.3 (log 15) generation 1 ended (exit code 1), 1 in a row; waited 5s
+01:14:44.820121 node: report seq 17 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g1=exited obj_8ee793ec/g2=pulling obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:44.882221 node: report seq 18 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g1=exited obj_8ee793ec/g2=pulling obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:44.922976 node: report seq 19 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=pulling obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:45.287908 node: report seq 20 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=starting obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:45.289341 node: report seq 21 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=starting obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:45.484666 node: report seq 22 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:47.687265 node: report seq 23 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed
+01:14:49.816317 health: listener: R0105 opens at generation 1
+01:14:49.818277 outcome: cs_4 listener failed R0105: a declared port does not accept connections
+01:14:49.934141 scheduler: placed hog rev 1 instance obj_e8ea14e275195602 gen 1 on nextgen-node addr 10.88.0.5 (log 19) 
+01:14:49.935874 node: report seq 24 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_e8ea14e2/g1=pulling
+01:14:49.936835 node: report seq 25 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_e8ea14e2/g1=pulling
+01:14:50.274322 node: report seq 26 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_e8ea14e2/g1=starting
+01:14:50.275425 node: report seq 27 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_e8ea14e2/g1=starting
+01:14:50.484416 node: report seq 28 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_e8ea14e2/g1=exited
+01:14:50.485390 node: report seq 29 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_e8ea14e2/g1=exited
+01:14:50.818191 health: hog: R0106 opens at generation 1
+01:14:50.818809 outcome: cs_5 hog failed R0106: the instance ran out of memory
+01:14:50.975712 scheduler: placed api rev 1 instance obj_cd4f970a3b4f9c47 gen 1 on nextgen-node addr 10.88.0.6 (log 23) 
+01:14:50.976392 scheduler: placed web rev 1 instance obj_c4651769804f8e51 gen 1 on nextgen-node addr 10.88.0.7 (log 24) 
+01:14:50.977966 node: report seq 30 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_cd4f970a/g1=pulling obj_e8ea14e2/g1=exited
+01:14:50.979817 node: report seq 31 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_cd4f970a/g1=pulling obj_e8ea14e2/g1=exited
+01:14:50.981114 node: report seq 32 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_c4651769/g1=pulling obj_cd4f970a/g1=pulling obj_e8ea14e2/g1=exited
+01:14:51.342296 node: report seq 33 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_c4651769/g1=starting obj_cd4f970a/g1=pulling obj_e8ea14e2/g1=exited
+01:14:51.354344 node: report seq 34 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_c4651769/g1=starting obj_cd4f970a/g1=pulling obj_e8ea14e2/g1=exited
+01:14:51.626382 node: report seq 35 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_c4651769/g1=starting obj_cd4f970a/g1=starting obj_e8ea14e2/g1=exited
+01:14:51.630013 node: report seq 36 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_c4651769/g1=starting obj_cd4f970a/g1=starting obj_e8ea14e2/g1=exited
+01:14:51.697593 node: report seq 37 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_c4651769/g1=starting obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited
+01:14:51.818116 health: api: R0102 opens at generation 1
+01:14:51.819281 outcome: cs_6 api failed R0102: the main process exits on start
+01:14:51.914469 node: report seq 38 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g1=failed obj_b0be0ab2/g2=failed obj_c4651769/g1=starting obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited
+01:14:52.484906 node: report seq 39 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g2=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited
+01:14:52.688868 node: report seq 40 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g2=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited
+01:14:54.818932 scheduler: placed badimage rev 1 instance obj_b0be0ab2d6b74206 gen 3 on nextgen-node addr 10.88.0.2 (log 27) generation 2 ended (image pull failed), 2 in a row; waited 10s
+01:14:54.821231 node: report seq 41 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=pulling obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited
+01:14:55.355935 node: report seq 42 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited
+01:14:55.817896 scheduler: placed crash rev 1 instance obj_8ee793ec5d1d7da0 gen 3 on nextgen-node addr 10.88.0.3 (log 28) generation 2 ended (exit code 1), 2 in a row; waited 10s
+01:14:55.819474 scheduler: placed hog rev 1 instance obj_e8ea14e275195602 gen 2 on nextgen-node addr 10.88.0.5 (log 29) generation 1 ended (exit code 137 (out of memory)), 1 in a row; waited 5s
+01:14:55.822156 node: report seq 43 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited
+01:14:55.824193 node: report seq 44 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited obj_e8ea14e2/g2=pulling
+01:14:55.887501 node: report seq 45 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g2=exited obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g1=exited obj_e8ea14e2/g2=pulling
+01:14:55.889328 node: report seq 46 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=pulling
+01:14:55.923511 node: report seq 47 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=pulling
+01:14:55.925032 node: report seq 48 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=pulling
+01:14:56.284997 node: report seq 49 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=starting
+01:14:56.286517 node: report seq 50 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=starting
+01:14:56.487489 node: report seq 51 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=exited
+01:14:56.488511 node: report seq 52 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=pulling obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=exited
+01:14:56.586760 node: report seq 53 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=starting obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=exited
+01:14:56.587880 node: report seq 54 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=starting obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=exited
+01:14:56.699250 node: report seq 55 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_e8ea14e2/g2=exited
+01:14:56.819251 scheduler: placed api rev 1 instance obj_cd4f970a3b4f9c47 gen 2 on nextgen-node addr 10.88.0.6 (log 30) generation 1 ended (exit code 1), 1 in a row; waited 5s
+01:14:56.821586 node: report seq 56 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_cd4f970a/g2=pulling obj_e8ea14e2/g2=exited
+01:14:56.881662 node: report seq 57 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g1=exited obj_cd4f970a/g2=pulling obj_e8ea14e2/g2=exited
+01:14:56.923337 node: report seq 58 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g2=pulling obj_e8ea14e2/g2=exited
+01:14:57.254459 node: report seq 59 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g2=starting obj_e8ea14e2/g2=exited
+01:14:57.256003 node: report seq 60 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g2=starting obj_e8ea14e2/g2=exited
+01:14:57.484719 node: report seq 61 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g2=exited obj_e8ea14e2/g2=exited
+01:14:57.685537 node: report seq 62 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g2=exited obj_e8ea14e2/g2=exited
+01:15:00.818364 health: web: R0107 opens at generation 1
+01:15:00.819908 outcome: cs_6 web failed R0107: a workload it calls is not ready
+01:15:01.190659 scheduler: placed api rev 2 instance obj_cd4f970a3b4f9c47 gen 3 on nextgen-node addr 10.88.0.6 (log 34) 
+01:15:01.192516 node: report seq 63 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g2=exited obj_cd4f970a/g3=pulling obj_e8ea14e2/g2=exited
+01:15:01.271589 node: report seq 64 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g2=exited obj_cd4f970a/g3=pulling obj_e8ea14e2/g2=exited
+01:15:01.293755 node: report seq 65 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=pulling obj_e8ea14e2/g2=exited
+01:15:01.629907 node: report seq 66 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=starting obj_e8ea14e2/g2=exited
+01:15:01.631148 node: report seq 67 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=starting obj_e8ea14e2/g2=exited
+01:15:02.686247 node: report seq 68 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=starting obj_e8ea14e2/g2=exited
+01:15:02.703009 node: report seq 69 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:02.704028 node: report seq 70 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:02.818974 health: api ready: R0102 ends
+01:15:02.819859 outcome: cs_7 api converged ready at generation 3: the main process runs and port 8080 accepts connections
+01:15:03.001098 node: report seq 71 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g2=failed obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:03.412231 node: report seq 72 session 5e444905: obj_1b2986e1/g1=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:03.817344 health: web ready: R0107 ends
+01:15:04.064200 scheduler: placed listener rev 2 instance obj_1b2986e11ff35e73 gen 2 on nextgen-node addr 10.88.0.4 (log 39) 
+01:15:04.066723 node: report seq 73 session 5e444905: obj_1b2986e1/g1=running obj_1b2986e1/g2=pulling obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:04.234234 node: report seq 74 session 5e444905: obj_1b2986e1/g1=stopped obj_1b2986e1/g2=pulling obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:04.272553 node: report seq 75 session 5e444905: obj_1b2986e1/g2=pulling obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:04.608940 node: report seq 76 session 5e444905: obj_1b2986e1/g2=starting obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:04.612738 node: report seq 77 session 5e444905: obj_1b2986e1/g2=starting obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:05.702317 node: report seq 78 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:05.703403 node: report seq 79 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited
+01:15:05.819206 health: listener ready: R0105 ends
+01:15:05.819889 outcome: cs_8 listener converged ready at generation 2: the main process runs and port 9090 accepts connections
+01:15:05.854192 scheduler: placed hog rev 2 instance obj_e8ea14e275195602 gen 3 on nextgen-node addr 10.88.0.5 (log 43) 
+01:15:05.856478 node: report seq 80 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited obj_e8ea14e2/g3=pulling
+01:15:05.928535 node: report seq 81 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g2=exited obj_e8ea14e2/g3=pulling
+01:15:05.957909 node: report seq 82 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g3=pulling
+01:15:06.299655 node: report seq 83 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g3=starting
+01:15:06.301066 node: report seq 84 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g3=starting
+01:15:07.485737 node: report seq 85 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g3=running
+01:15:07.486900 node: report seq 86 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g3=running
+01:15:07.685323 node: report seq 87 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g3=running
+01:15:12.686979 node: report seq 88 session 5e444905: obj_1b2986e1/g2=running obj_8ee793ec/g3=exited obj_b0be0ab2/g3=failed obj_c4651769/g1=running obj_cd4f970a/g3=running obj_e8ea14e2/g3=running
+01:15:12.820777 health: hog ready: R0106 ends
+01:15:12.821463 outcome: cs_9 hog converged ready at generation 3: the main process runs (no declared ports)

@@ -163,16 +163,16 @@ func (a *Server) apply(w http.ResponseWriter, r *http.Request) {
 }
 
 type TargetOutcome struct {
-	TargetID  string                       `json:"target_id"`
-	Name      string                       `json:"name"`
-	Revision  int                          `json:"revision"`
-	Op        string                       `json:"op"`
-	State     string                       `json:"state"`
-	Detail    string                       `json:"detail,omitempty"`
-	Superseded string                      `json:"superseded_by,omitempty"`
-	Evidence  *controllers.Observation     `json:"evidence,omitempty"`
-	Diagnosis *controllers.DiagView        `json:"diagnosis,omitempty"`
-	Progress  string                       `json:"progress"`
+	TargetID   string                   `json:"target_id"`
+	Name       string                   `json:"name"`
+	Revision   int                      `json:"revision"`
+	Op         string                   `json:"op"`
+	State      string                   `json:"state"`
+	Detail     string                   `json:"detail,omitempty"`
+	Superseded string                   `json:"superseded_by,omitempty"`
+	Evidence   *controllers.Observation `json:"evidence,omitempty"`
+	Diagnosis  *controllers.DiagView    `json:"diagnosis,omitempty"`
+	Progress   string                   `json:"progress"`
 }
 
 func (a *Server) outcomeOnce(csID string) ([]TargetOutcome, bool, error) {

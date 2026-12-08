@@ -221,6 +221,7 @@ func rtbWal(argv []string) int {
 	k := fs.Int("k", 4, "attacker loops")
 	attack := fs.String("attack", "SELECT count(*) FROM instance a, instance b", "")
 	dur := fs.Duration("for", 10*time.Second, "")
+	jmode := fs.String("journal", "wal", "wal or delete")
 	fs.Parse(argv)
 	w, err := sql.Open("sqlite", "file:"+dbPath)
 	if err != nil {
@@ -229,9 +230,10 @@ func rtbWal(argv []string) int {
 	}
 	w.SetMaxOpenConns(1)
 	var jm string
-	w.QueryRow("PRAGMA journal_mode=wal").Scan(&jm)
+	w.QueryRow("PRAGMA journal_mode=" + *jmode).Scan(&jm)
 	w.Exec("PRAGMA wal_autocheckpoint=0")
-	w.Exec("PRAGMA busy_timeout=0")
+	w.Exec("PRAGMA busy_timeout=" + envOr("RTB_BUSY_MS", "0"))
+	var insLat []time.Duration
 	w.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 	fmt.Println("journal_mode:", jm)
 	sup := newSupervisor(*execM, supervisorConfigFromEnv())
@@ -251,9 +253,18 @@ func rtbWal(argv []string) int {
 	}
 	t0 := time.Now()
 	resets, tries := 0, 0
+	insErr := map[string]int{}
+	insOK := 0
 	payload := strings.Repeat("x", 4000)
 	for i := 0; time.Now().Before(stop); i++ {
-		w.Exec(`INSERT INTO tenants VALUES(?, 'root')`, fmt.Sprintf("w%d-%s", i, payload))
+		ti := time.Now()
+		_, err := w.Exec(`INSERT INTO tenants VALUES(?, 'root')`, fmt.Sprintf("w%d-%s", i, payload))
+		insLat = append(insLat, time.Since(ti))
+		if err != nil {
+			insErr[firstWords(err.Error())]++
+		} else {
+			insOK++
+		}
 		var busy, log, done int
 		w.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &log, &done)
 		if i%25 == 0 {
@@ -274,7 +285,8 @@ func rtbWal(argv []string) int {
 	}
 	wg.Wait()
 	fmt.Printf("attacker: %s\n", at.String())
-	fmt.Printf("TRUNCATE succeeded %d of %d tries\n", resets, tries)
+	fmt.Printf("TRUNCATE succeeded %d of %d tries; inserts ok %d, failed %v\n", resets, tries, insOK, insErr)
+	fmt.Printf("insert latency p50=%s p99=%s max=%s\n", ms(rpct(insLat, .5)), ms(rpct(insLat, .99)), ms(rpct(insLat, 1)))
 	return 0
 }
 

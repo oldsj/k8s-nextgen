@@ -1,6 +1,6 @@
-00:46:40.428480 fakenode: registered fake-node as node_9f3b111f4bb2 session 111dc95abdaf9cca
-00:46:40.433528 fakenode: assigned tb-obj_15be79b28e37ae83-g1 (web rev 1, docker.io/library/busybox:1.37) behavior ok
-00:46:40.434151 fakenode: assigned tb-obj_029853401939672b-g1 (api rev 1, docker.io/library/busybox:1.37) behavior ok
-00:46:43.982116 fakenode: assigned tb-obj_bef49987dc51ef1e-g1 (batch rev 1, docker.io/library/busybox:1.37) behavior ok
-00:46:43.983104 fakenode: assigned tb-obj_c7b3af0125996c36-g1 (worker rev 1, docker.io/library/busybox:1.37) behavior ok
-00:46:47.533249 fakenode: assigned tb-obj_b2a487ad0465f35a-g1 (crash rev 1, docker.io/library/busybox:1.37) behavior exit:1
+01:11:37.273960 fakenode: registered fake-node as node_9f3b111f4bb2 session 03bab02a03c4547b
+01:11:37.275012 fakenode: assigned tb-obj_756828655cfa7d3c-g1 (api rev 1, docker.io/library/busybox:1.37) behavior ok
+01:11:37.275518 fakenode: assigned tb-obj_ed4963857aed630d-g1 (web rev 1, docker.io/library/busybox:1.37) behavior ok
+01:11:38.801141 fakenode: assigned tb-obj_92fc7388ff043435-g1 (worker rev 1, docker.io/library/busybox:1.37) behavior ok
+01:11:38.801733 fakenode: assigned tb-obj_a3bd9c3996e135c9-g1 (batch rev 1, docker.io/library/busybox:1.37) behavior ok
+01:11:40.831815 fakenode: assigned tb-obj_77f19b5ea57e2f4b-g1 (crash rev 1, docker.io/library/busybox:1.37) behavior exit:1

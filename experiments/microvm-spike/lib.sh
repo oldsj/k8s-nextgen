@@ -44,3 +44,5 @@ prep() { local hv=$1 n=$2; mkdisks $n; local t0=$(now)
   if [ $hv = ch ]; then ch_start hA $n 1G 2; else fc_start hA $n 1024 2; fi; wait_pg $t0 >/dev/null
   agent 'sync'; pgbench -i -q -s 30 -h 10.78.0.2 -U postgres 2>&1 | tail -1; psql -h 10.78.0.2 -U postgres -c checkpoint >/dev/null
   pgstop; if [ $hv = ch ]; then ch_stop $n; else fc_stop $n; fi; }
+# stop before the emptyDir (limit 9 GiB, reflinks counted in full) gets near the limit
+duguard() { local g=$(du -sm /work | cut -f1); [ $g -lt 6144 ] && return 0; echo "DUGUARD: /work is ${g} MiB, stopping"; return 1; }

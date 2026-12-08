@@ -99,7 +99,7 @@ var fns = map[string]fn{
 		},
 	},
 	"int_to_string": {
-		out: func(t string) (string, bool) { return "string", t == "int" },
+		out:   func(t string) (string, bool) { return "string", t == "int" },
 		total: true,
 		apply: func(v any) (any, bool, string) {
 			f, _ := v.(float64)
@@ -108,7 +108,7 @@ var fns = map[string]fn{
 	},
 	"string_to_int": {
 		out: func(t string) (string, bool) { return "int", t == "string" },
-		why:   "a string that is not a number has no integer",
+		why: "a string that is not a number has no integer",
 		apply: func(v any) (any, bool, string) {
 			s, _ := v.(string)
 			n, err := strconv.Atoi(strings.TrimSpace(s))
@@ -119,7 +119,7 @@ var fns = map[string]fn{
 		},
 	},
 	"join_words": {
-		out: func(t string) (string, bool) { return "string", t == "list<string>" },
+		out:   func(t string) (string, bool) { return "string", t == "list<string>" },
 		total: true,
 		lossy: "the boundaries between elements that contain spaces",
 		apply: func(v any) (any, bool, string) {
@@ -327,12 +327,12 @@ func ConvertForward(s *store.Store, kind string, fields map[string]json.RawMessa
 }
 
 type Conversion struct {
-	Name         string          `json:"name"`
-	FromKindRev  int             `json:"from_kind_revision"`
-	ToKindRev    int             `json:"to_kind_revision"`
-	Input        json.RawMessage `json:"input"`
-	Converted    json.RawMessage `json:"converted"`
-	Message      string          `json:"message"`
+	Name        string          `json:"name"`
+	FromKindRev int             `json:"from_kind_revision"`
+	ToKindRev   int             `json:"to_kind_revision"`
+	Input       json.RawMessage `json:"input"`
+	Converted   json.RawMessage `json:"converted"`
+	Message     string          `json:"message"`
 }
 
 // acceptOldShape tries the input against older kind revisions the kind still
@@ -395,11 +395,11 @@ type Rewrite struct {
 }
 
 type OldShapeWriter struct {
-	Actor      string   `json:"actor"`
-	KindRev    int      `json:"kind_revision"`
-	LastIndex  int64    `json:"last_log_index"`
-	Tenants    []string `json:"tenants"`
-	Objects    []string `json:"objects"`
+	Actor     string   `json:"actor"`
+	KindRev   int      `json:"kind_revision"`
+	LastIndex int64    `json:"last_log_index"`
+	Tenants   []string `json:"tenants"`
+	Objects   []string `json:"objects"`
 }
 
 type KindChangePlan struct {

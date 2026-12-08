@@ -26,6 +26,7 @@ CONSTANTS a, b, W, CP,
           LIVECASE    \* 0: safety run. 1..12: the partition cases of the liveness table
 
 Copies == {a, b}
+Other(c) == IF c = a THEN b ELSE a
 Nodes  == IF WITMODE THEN {a, b, W, CP} ELSE {a, b, CP}
 Pairs  == {{x, y} : x \in Nodes, y \in Nodes} \ {{x} : x \in Nodes}
 Voters == IF WITMODE THEN {a, b, W} ELSE {a, b, CP}
@@ -230,7 +231,9 @@ RecvGrant(c) ==
     /\ epoch' = [epoch EXCEPT ![c] = m.e]
     /\ conf' = [conf EXCEPT ![c] = m.conf]
     /\ active' = [active EXCEPT ![c] = TRUE]
-    /\ badPromo' = (badPromo \/ ~(Acked \subseteq Range(log[c])))
+    \* A promotion is bad if the copy misses an acked write and no copy holds a
+    \* newer epoch (a stale holder that is already fenced is not a promotion).
+    /\ badPromo' = (badPromo \/ (~(Acked \subseteq Range(log[c])) /\ m.e >= epoch[Other(c)]))
     /\ UNCHANGED <<log, rep, store, backup, restored, up, links, msgs, nW, nNet,
                    nCrash, nRestore, acks, cutW, cutK>>
 
@@ -273,7 +276,7 @@ Restart(n) ==
                  THEN [active EXCEPT ![n] = (conf[n].h = n)]
                  ELSE active
   /\ badPromo' = IF n \in Copies /\ RESTART = "resume" /\ conf[n].h = n
-                   THEN badPromo \/ ~(Acked \subseteq Range(log[n]))
+                   THEN badPromo \/ (~(Acked \subseteq Range(log[n])) /\ epoch[n] >= epoch[Other(n)])
                    ELSE badPromo
   /\ UNCHANGED <<epoch, conf, log, rep, store, backup, restored, links, msgs, nW,
                  nNet, nCrash, nRestore, acks, cutW, cutK>>

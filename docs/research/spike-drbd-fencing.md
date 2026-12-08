@@ -177,6 +177,22 @@ The fencing-model track's table (`spike-fencing-model.md` §7) assumes the contr
 
 Rows 6 and 11 are where DRBD differs from the model as ADR 0019 is written: with a witness, DRBD lets the primary and the witness advance to "degraded on P" without the control plane. The model's note says that is the `witany` variant (a voter other than the control plane may propose running degraded). If the model finds `witany` safe, DRBD's behavior is the safe variant; if not, ADR 0019 needs `quorum-minimum-redundancy 2` (or similar) in W, so that losing R freezes P until C acts, and that was not run here.
 
+### 3.6 A dual-primary window for live moves (supervisor's follow-up)
+
+The question: a live move of a microVM may need the source and destination both primary for a moment (DRBD's `allow-two-primaries`). Can that window coexist with the W config, and does the epoch rule still give one writer if a partition hits during it? Each run: P writing; `drbdadm net-options --allow-two-primaries=yes rw` on all three nodes at run time; `drbdadm primary rw` on R; both write (separate block ranges); then a cut 4 s later; heal after 28 s.
+
+- **Switching at run time works.** `net-options --allow-two-primaries=yes` returned 0 on every node with the resource up and P primary, and R's promotion then succeeded in 9 ms with quorum on. `drbdadm adjust` returned it to `no` afterwards (`drbdsetup show --show-defaults`). The man page's warning stands: "a mechanism outside of DRBD then must make sure that writes … happen in a coordinated way" (`drbd.conf-9.0(5)`, `allow-two-primaries`).
+
+| Run | Cut during the window | P ACKs after the cut (excluding the first 0.3 s) | R ACKs after the cut | Outcome | Safe |
+|---|---|---|---|---|---|
+| D-a-1 | P↔R only (both still reach W) | **394** | **401** | **Both kept quorum and both kept writing.** Each kernel logged `Would lose quorum, but using tiebreaker logic to keep`; each tried to mark the other outdated and failed (`Failed: pdsk( DUnknown -> Outdated ) [far-away]`) but carried on. On heal: `Split-Brain detected but unresolved, dropping connection!`, both `StandAlone`. Recovery by discarding R lost 689 of R's acknowledged writes | **no** |
+| D-b-1 | P cut from R and W | 0 | 405 | P lost quorum and froze; R+W kept quorum. On heal P: `Remote node has more recent data; force secondary!`, its frozen write failed with EIO, clean resync. 0 lost | yes |
+| D-c-1 | P↔R only, with C's `fence-peer` vote added to `rw` (`fencing resource-and-stonith`) and C told R is the move's destination | 0 | 380 | Both froze on the cut and both handlers asked C; C granted R (answer 7, epoch 2) and refused P (answer 1). P stayed `suspended:fencing`; on heal it was forced secondary, its frozen write failed with EIO, clean resync. 0 lost | yes |
+
+**This is the one unsafe behavior DRBD allowed in the spike, and it is precise:** with `allow-two-primaries` on, `quorum majority` and a diskless tiebreaker, a cut between the two primaries that leaves both connected to the witness lets *both* keep quorum through the tiebreaker, so both keep acknowledging writes. The tiebreaker is designed to pick one side of a split; here both sides are "the side with the witness". One run, so this is the mechanism, not a rate; it is deterministic in the sense that nothing in the logs suggests a race was needed.
+
+What makes the window safe here is the control logic, not quorum: adding `fencing resource-and-stonith` with C as the handler (D-c) froze both primaries on the cut and C let exactly one continue. DRBD's guide advises quorum *or* fencing, not both; D-c used both on one resource and behaved correctly in one run, which is not enough to rely on. Unverified: whether a move can avoid the window (destination opens read-only until the source is demoted), which Cloud Hypervisor's migration protocol would decide; and what happens when the partition also cuts C from the destination (then both stay frozen, which is safe but stops the VM).
+
 ## 4. What could not be verified
 
 (pending)

@@ -13,6 +13,7 @@ load() { if [ $st = warm ]; then pgbench -n -h 10.78.0.2 -c 4 -j 2 -T $1 >/dev/n
 t0=$(now); if [ $hv = ch ]; then ch_start hA A ${mem}M 2; else fc_start hA F $mem 2; fi; wait_pg $t0 >/dev/null
 if [ $st = warm ]; then load 60; else sleep 5; fi
 for s in $(seq $NS); do
+  duguard || break
   d=$D/$s; mkdir -p $d; t0=$(now)
   if [ $hv = ch ]; then $B/ch-remote --api-socket /tmp/A.sock pause && $B/ch-remote --api-socket /tmp/A.sock snapshot file://$d
   else fcapi F PATCH /vm '{"state":"Paused"}'; fcapi F PUT /snapshot/create "{\"snapshot_type\":\"Full\",\"snapshot_path\":\"$d/state\",\"mem_file_path\":\"$d/mem\"}"; fi
@@ -32,8 +33,7 @@ for s in $(seq $NS); do
     [ $m = $(echo $MODES | awk '{print $NF}') ] && break
     if [ $hv = ch ]; then ch_stop A; else fc_stop F; fi
   done
-  [ $hv = fc ] && { sleep 0.3; }   # FC File backend maps the mem file privately; keep it until the next restore replaces the guest
-  [ $hv = ch ] && rm -rf $d $D/root.$s $D/data.$s
+  rm -rf $d $D/root.$s $D/data.$s   # delete as soon as recorded (a mapped file's space is freed when the guest goes)
   [ $s -lt $NS ] && load 10
 done
 if [ $hv = ch ]; then pgstop; ch_stop A; else pgstop; fc_stop F; fi

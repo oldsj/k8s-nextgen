@@ -6,12 +6,14 @@
 X=$P:1::22
 PHASE=${1:-moves}
 setup() { # ctl delay for n3
-  for n in n1 n2 n3 n4; do bgrun $n keyx agent keyx serve -q; done
+  for n in n1 n2 n3 n4; do bgrun $n keyx agent keyx serve -q -ack; done
   for n in n1 n2 n4; do bgrun $n ctl agent ctl serve -name $n; done
   bgrun n3 ctl agent ctl serve -name n3 -delay ${1:-0s}
   sleep 1
 }
 reset_x() { # put X back on n2, routes on n1 n3 n4 to n2
+  # The holder of X must know its callers: n2 is not a peer of n3 in the starting topology.
+  ex n2 "agent ctl call -from n2 -to n3 -prefix $P peer $P::3/128 $P:1::31/128" >/dev/null
   ex n4 "agent ctl call -from n4 -x $X release" >/dev/null; ex n2 "agent ctl call -from n2 -x $X release" >/dev/null
   ex n2 "agent ctl call -from n2 -x $X claim"
   for n in n1 n3 n4; do ex n4 "agent ctl call -from $n -x $X -to n2 -prefix $P route" >/dev/null; done

@@ -125,7 +125,7 @@ func Plan(args []string) error {
 			FromRevision       int `json:"from_revision"`
 			Fields             map[string]struct{ Old, New json.RawMessage }
 		}
-		Refs []struct{ From, Path, To, State string }
+		Refs       []struct{ From, Path, To, State string }
 		Rejections []rejection
 		Warnings   []string
 	}
@@ -483,8 +483,8 @@ func View(args []string) error {
 		var of struct{ ChangesetID, State, Detail string }
 		json.Unmarshal(o.Fields, &of)
 		var off struct {
-			ChangesetID string `json:"changeset_id"`
-			State       string `json:"state"`
+			ChangesetID  string `json:"changeset_id"`
+			State        string `json:"state"`
 			SupersededBy string `json:"superseded_by"`
 		}
 		json.Unmarshal(o.Fields, &off)

@@ -421,3 +421,156 @@ From the independent verification above:
 - **ADR 0002, Consequences, rollback:** add "Rolling back an incompatible kind change is a new kind change with its own migration, which may be lossy." Design.md's "Rolling back is one step" (Changing a kind) should say this.
 - **ADR 0012, Consequences:** add "Every logical table has a fixed set of system columns (identity, tenant, name, revision, writer, changeset, log index, kind revision), and kind fields may not use those names." And: "A query's read point is a log index; a time is resolved to the last entry at or before it by the time recorded in the entry."
 - **Design.md, the first demonstration's example query** ("the instances that were running a given revision"): the past holds decisions, not observations, so it answers "desired running"; say so, or have outcomes keep what ran.
+
+## Round 3: readiness, memory and dependencies
+
+Implementer A (control plane) built this round with B (node). `demo3.sh` on the real node, gVisor with one network namespace per instance, shows the five diagnoses the design lists in its own message format. Then it fixes three of them, and each diagnosis ends. Run: `./demo3.sh` (real, 35 s) or `./demo3.sh --fake` (26 s). `demo.sh` (real and `--fake`), `demo2.sh` and `stretch.sh` still pass after this round.
+
+### What was built
+
+- **Readiness in the model.** The node probes every declared port (TCP, 1 s period) at the instance's address and reports `ready` with per-port results. The control plane decides from that report. An instance is ready when its main process runs, every declared port accepts, and the probe that said so ran at least 1 s after start and arrived in a report less than 6 s old. Round 1's "running for 3 s" rule is gone. That rule is what let break 9 converge on a stale report.
+- **Workload fields** `memory_mib` (default 256), `ready_within_s` (default 10) and `env`. They go to the node as `memory_bytes`, `readiness` and `env`.
+- **Addresses.** The control plane assigns each instance an IPv4 address from the subnet the node registers, and keeps it across generations on that node. The node derives the IPv6 address from the instance ID. Peers (the workloads it `calls`) go to the node with both addresses and are written into `/etc/hosts`.
+- **Restarts as decisions.** An exit or a failed pull is followed, after a backoff, by a new placement generation: 5 s, doubling, capped at 5 min, so the fourth failure waits 40 s. The failures in a row are kept on the instance decision.
+- **Diagnoses that open and end** (`internal/controllers/health.go`). Each is a decision written by the actor `health`, with `opened_at`, `ended_at` and `end_reason`.
+- **The cause followed along references.** R0107 names the callee's open diagnosis, recursively, and `explain` prints the deepest known cause. The plan warns when a workload calls something new (W0201) or not ready (W0202).
+- **Protocol:** `PROTOCOL.md` section 4, which includes the answers to B.
+
+### Real output (`demo3.sh`, real node, cut for length)
+
+R0101 and R0102 print as in round 1, now with "next retry in N s".
+
+```
+error[R0105]: a declared port does not accept connections
+  --> examples/round3/listener.json:1   {"changes": [{"op": "put", "kind": "workload", "name": "list ...
+  instance obj_5466ee5c generation 1 on node nextgen-node (fd54:9f6f:1b55:1:c295:d0b:d7d9:b336, 10.88.0.4) has run 8 s (ready_within_s is 8); port 8080 does not accept connections: port 8080: connection refused at fd54:9f6f:1b55:1:c295:d0b:d7d9:b336
+  the instance listens on 9090
+  process: PID 1, CPU time 10ms: httpd
+  last output:
+      serving on 9090
+  help: the process listens on 9090, not 8080: declare port 9090, or make it listen on 8080
+  more: tb explain workload listener
+
+error[R0106]: the instance ran out of memory
+  --> examples/round3/hog.json:2   {"op": "put", "kind": "workload", "name": "hog", "fields": { ...
+  instance obj_865cc192 generation 1 on node nextgen-node (fd54:9f6f:1b55:1:47a1:f7bc:bf5d:77d4, 10.88.0.5): its main process was killed for memory, exit code 137 after 0.1 s
+  kills for memory in this generation: 2
+  memory limit 64.0 MiB (memory_mib 64), peak use 64.0 MiB
+  last output:
+      allocating 200 MiB
+      50 MiB
+  help: raise memory_mib above 64, or make the process use less; memory_mib is both what is reserved and the limit
+  next retry in 4 s
+  more: tb explain workload hog
+
+error[R0107]: a workload it calls is not ready
+  --> examples/round3/deps.json:3   {"op": "put", "kind": "workload", "name": "web", "fields": { ...
+  instance obj_348c2fe3 generation 1 on node nextgen-node (fd54:9f6f:1b55:1:6feb:1117:9c6e:ab6f, 10.88.0.7) has run 8 s and is not ready: port 80: connection refused at fd54:9f6f:1b55:1:6feb:1117:9c6e:ab6f
+  it calls api, which is not ready:
+  caused by error[R0102]: the main process exits on start  (api)
+      instance obj_80330174 generation 1 (now 2) on node nextgen-node (fd54:9f6f:1b55:1:689e:1604:3eb7:888, 10.88.0.6) exited with code 1 after 0.2 s, 2 times in a row
+      last output:
+          api starting
+          FATAL: environment variable DB_HOST is not set
+      next retry in 6 s
+  last output:
+      waiting for api
+      wget: download timed out
+      waiting for api
+      wget: download timed out
+      waiting for api
+  help: fix api first; web is not restarted for this, so if it keeps retrying api it becomes ready with no change to web
+  more: tb explain workload web
+
+== explain web
+  log 24  placement insert   obj_d57ddcd617584fb3 rev 1 by scheduler: gen 1 rev 1 on nextgen-node (only registered node, session 7983dccf)   [cause: place web rev 1 (cs_6)]
+  log 31  diagnosis insert   obj_231d3d106870c8f9 rev 1 by health: R0107 opens: a workload it calls is not ready (generation 1, revision 1); calls api, which is not ready (R0102)   [cause: web: R0107 opens at generation 1]
+  log 32  outcome update     obj_2db8ac5af203f27f rev 2 by outcome: cs_6 failed (evidence: running gen 1 session 7983dccf seq 61)   [cause: cs_6 web: failed]
+  open diagnosis, followed along references:
+    web error[R0107]: a workload it calls is not ready (generation 1, since 01:10:16)
+    api error[R0102]: the main process exits on start (generation 1, since 01:10:07)
+  deepest known cause: api error[R0102]: the main process exits on start
+    instance obj_80330174 generation 1 (now 2) on node nextgen-node (fd54:9f6f:1b55:1:689e:1604:3eb7:888, 10.88.0.6) exited with code 1 after 0.2 s, 2 times in a row
+    last output:
+        api starting
+        FATAL: environment variable DB_HOST is not set
+    next retry in 6 s
+
+== the plan for a new change to web now warns that api is not ready
+  ~ workload web (update, from rev 1)
+  warning: W0202 web calls api, which is not ready now: error[R0102] the main process exits on start since 01:10:07, 2 times in a row. web will start and wait; until api is ready, web's diagnosis will name api's.
+
+
+== restarts: crash has been restarted with backoff since step 2
+  decision   instance obj_d8864a46e70d1df4 desired running, address 10.88.0.3, 2 failures in a row before this generation (generation 2 ended (exit code 1), 2 in a row; waited 10s)
+  now        failed: the main process exits on start
+      instance obj_d8864a46 generation 1 (now 3) on node nextgen-node (fd54:9f6f:1b55:1:7e69:c1a1:b967:5749, 10.88.0.3) exited with code 1 after 0.2 s, 3 times in a row
+      next retry in 16 s
+
+== FIX api: give it DB_HOST. api converges; web becomes ready by itself, with no change to web
+committed changeset cs_7 at log index 33, actor owner, tenant root/demo
+  api rev 2  progressing  placed on nextgen-node, generation 3   [+0.0s]
+  api rev 2  progressing  node reports pulling   [+0.3s]
+  api rev 2  progressing  node reports starting   [+0.5s]
+  api rev 2  converged    ready at generation 3: the main process runs and port 8080 accepts connections (session 7983dccf, seq 69)   [+1.8s]
+   (exit 0: 0 converged, 3 failed)
+   web is ready
+  decision   placement gen 1 (rev 1) on nextgen-node by scheduler (facts: only registered node, session 7983dccf)
+  decision   instance obj_348c2fe38a7c9418 desired running, address 10.88.0.7
+  now        ready: ready at generation 1: the main process runs and port 80 accepts connections
+  diagnosis  error[R0107] a workload it calls is not ready, generation 1 (rev 1), opened 01:10:16, ended 01:10:19: cleared: ready at generation 1 (revision 1)
+  now        ready: ready at generation 3: the main process runs and port 8080 accepts connections
+  diagnosis  error[R0102] the main process exits on start, generation 1 (rev 1), opened 01:10:07, ended 01:10:18: cleared: ready at generation 3 (revision 2)
+
+== every diagnosis, when it opened and when it ended (a query over the diagnosis decisions)
+query for root/demo at log index 45 (2026-12-08T06:10:28.667212Z, now); the store is at 45
+  schema   diagnosis         kind diagnosis revision 1 (since log 3)
+  schema   workload          kind workload revision 1 (since log 3)
+  | name     | code  | generation | workload_revision | opened   | ended    | end_reason                                  |
+  |----------|-------|------------|-------------------|----------|----------|---------------------------------------------|
+  | badimage | R0101 | 1          | 1                 | 06:09:54 | null     | null                                        |
+  | crash    | R0102 | 1          | 1                 | 06:09:55 | null     | null                                        |
+  | api      | R0102 | 1          | 1                 | 06:10:07 | 06:10:18 | cleared: ready at generation 3 (revision 2) |
+  | web      | R0107 | 1          | 1                 | 06:10:16 | 06:10:19 | cleared: ready at generation 1 (revision 1) |
+  | listener | R0105 | 1          | 1                 | 06:10:05 | 06:10:21 | cleared: ready at generation 2 (revision 2) |
+  | hog      | R0106 | 1          | 1                 | 06:10:06 | 06:10:28 | cleared: ready at generation 3 (revision 2) |
+  (6 rows)
+```
+
+On the real node `web` first went from R0107 to R0105 in the second after `api` became ready, because `web` retries `api` only every 2 s. The fix: an R0107 is not replaced by R0105 while the callee's diagnosis is still open or ended less than `ready_within_s` ago. The run above is after that fix.
+
+### Decisions the ADRs leave open (round 3), with the answer built
+
+1. **What "ready" means.** The main process runs and every declared port accepts a TCP connection. The verdict comes from a probe at least 1 s after start (`MinUp`) in a report less than 6 s old (`FreshFor`). A workload with no ports is ready after 1 s running. *Recommend* as built; the design's readiness section should state the freshness and minimum-up rule.
+2. **How long "not ready" is allowed** before a diagnosis: the workload field `ready_within_s`, default 10 s. *Recommend* a field, not a global.
+3. **Not ready does not restart.** There is no liveness rule; only an exit or a failed pull restarts. *Recommend* this until the design adds liveness on purpose.
+4. **A restart is a new placement generation**, with failures in a row on the instance decision rather than on the diagnosis, so a crash loop does not rewrite the diagnosis on every failure. Backoff 5 s doubling, cap 5 min. *Recommend* as built.
+5. **One open diagnosis per workload**, keyed by code and workload revision. It ends when the instance is ready ("cleared"), when another code replaces it, or when the workload retires. *Recommend* as built.
+6. **Outcome versus diagnosis.** An outcome fails when a diagnosis opens for its revision and is terminal for it. A later recovery ends the diagnosis but does not rewrite the outcome. In the run, `web`'s changeset stays failed while `web` is ready. *Recommend* this, and say in ADR 0028 that an outcome is a verdict at a time and the diagnosis is the current state.
+7. **Dependencies do not order start.** `web` starts with `api` and waits. The plan warns (W0201 for a callee in the same changeset, W0202 for one not ready now). `web` gets R0107 only when `web` itself is not ready by its deadline while a callee is not ready; a ready `web` gets nothing. It clears by itself, with no new decision about `web`, when `web` becomes ready. *Recommend* as built: start ordering would hide the problem rather than name it.
+8. **Unresolved references block placement** (ADR 0008: dependents wait). Round 2's break 14 placed them; now they wait. *Recommend* as built.
+9. **Who picks the address.** The control plane picks IPv4 from the node's announced subnet, and the node derives IPv6 from the instance ID. *Recommend* that the control plane picks every address once there is more than one node.
+10. **IPv4-only listeners (B's question).** The node probes the IPv6 address and also reports the IPv4 result per port. By the design's rule (the declared port accepts at the instance's address, and the cluster is IPv6-first), a process that listens on IPv4 only is not ready. The diagnosis is R0105, with "accepts on IPv4 only" and the help "make the process listen on [::]:PORT (all addresses), not 0.0.0.0". *Recommend* keeping the rule and the specific message. Many images bind 0.0.0.0, so this will be the most common R0105.
+11. **An out-of-memory kill inside a running sandbox** (B: a child can be killed while the main process lives) opens R0106 and keeps the instance not ready for 30 s after the kill. *Recommend* as built.
+12. **`memory_mib` is both the reservation and the limit**, default 256 MiB. *Recommend* this for now: one number, as the design says, and the scheduler's sum stays honest.
+13. **Sessions are ordered per node**, and evidence must come from the placed node: verifier breaks 11 and 12 are fixed (`409 stale_session`, `wrong_node`). Break 13 (two agents with one node name) is still open.
+14. `demo2.sh` runs with `--no-restart` so round 2's same-generation statements stay true.
+15. **Source lines** (`--> file:line`) come from the CLI's own file at apply time. The server does not store them.
+16. **`ended_at` on a diagnosis** now means it cleared. In round 1 it meant the run ended. The run time is in the facts.
+
+### What could not be verified (round 3)
+
+- **IPv4-only on the real node.** The control plane's rule and message are built, and B's agent reports per-port IPv4 results. `demo3.sh` does not run an IPv4-only listener (busybox `httpd` binds both).
+- **A child killed for memory while the sandbox runs**, on the real node. B's `oomhelper` stub scenario covers the node side. On the control plane it was run on the fake node only.
+- **More than one node**, so placement around memory and address allocation across nodes.
+- **Dependency cycles.** `calleesFirst` breaks them by name order. R0107 following a cycle stops at the first repeat, which was not exercised.
+- **Restart cap at 5 min:** computed, not waited for.
+
+### What this means for the ADRs (round 3)
+
+- **ADR 0028:** add "A diagnosis opens and ends as decisions. It ends when the instance it names is ready, when another diagnosis replaces it, or when the workload is retired, and the end records which. An outcome that failed stays failed; the diagnosis is the current state." And: "Failures in a row are counted on the instance, not the diagnosis; a restart is a new placement generation after a backoff that is itself recorded."
+- **ADR 0008:** keep "dependents of an unresolved reference wait", and add "A resolved callee that is not ready does not delay its callers' start. The plan warns, and the caller's diagnosis names the callee's."
+- **ADR 0017:** add "A diagnosis caused by a reference is followed along the reference when it is read, not copied when it is written, so it shows the callee's current diagnosis and ends without a new decision about the caller."
+- **Design.md, readiness:** state the rule as "the main process runs and every declared port accepts at the instance's address, from a probe at least 1 s after start in a report fresh within a few seconds". Add `ready_within_s` as the deadline, and "a process that listens on IPv4 only is not ready".
+- **Design.md, scheduling:** "`memory_mib` is both what is reserved and the limit; default 256 MiB."
+- **Design.md or ADR on nodes:** "Node sessions are ordered; a replaced session is refused, and evidence counts only from the node the instance is placed on."

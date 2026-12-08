@@ -1,5 +1,5 @@
-query for root/demo at log index 18 (2026-12-08T05:46:49.068143Z, as of the past); the store is at 25
-  schema   workload          kind workload revision 2 (since log 17)
+query for root/demo at log index 19 (2026-12-08T06:11:41.862239Z, as of the past); the store is at 26
+  schema   workload          kind workload revision 2 (since log 18)
   | tenant    | name  | rev | kind_rev | port | stop_grace_s |
   |-----------|-------|-----|----------|------|--------------|
   | root/demo | api   | 1   | 1        | 8080 | 10           |

@@ -217,14 +217,14 @@ func Rollback(args []string) error {
 }
 
 type kindChangePlan struct {
-	Kind           string         `json:"kind"`
-	FromRevision   int            `json:"from_revision"`
-	ToRevision     int            `json:"to_revision"`
-	Compatibility  string         `json:"compatibility"`
-	FieldChanges   []string       `json:"field_changes"`
-	Migration      []string       `json:"migration"`
-	MigrationActor string         `json:"migration_actor"`
-	Checks         []string       `json:"checks"`
+	Kind           string   `json:"kind"`
+	FromRevision   int      `json:"from_revision"`
+	ToRevision     int      `json:"to_revision"`
+	Compatibility  string   `json:"compatibility"`
+	FieldChanges   []string `json:"field_changes"`
+	Migration      []string `json:"migration"`
+	MigrationActor string   `json:"migration_actor"`
+	Checks         []string `json:"checks"`
 	Rewrites       []struct {
 		Tenant, Name, ID, Writer string
 		FromRev                  int `json:"from_revision"`

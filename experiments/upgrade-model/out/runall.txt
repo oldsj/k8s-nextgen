@@ -30,3 +30,11 @@ agent-ahead      expect=U5 violated                  exit=12  Invariant AgentWin
 two-binary       expect=SupportedAssignable violated exit=12  Invariant SupportedAssignable is violated states=13009     depth=12  1s
 two-cluster      expect=holds                        exit=0   No error has been found                  states=1712805   depth=44  83s
 away-asis        expect=U5 violated                  exit=12  Invariant AgentWindow is violated        states=5564155   depth=31  219s
+away-recheck     expect=holds                        exit=0   No error has been found                  states=7466779   depth=47  267s
+restore-member-nocatch expect=U3/U4 violated               exit=12  Invariant NoOldWrite is violated         states=63910     depth=10  2s
+restore-member   expect=holds                        exit=0   No error has been found                  states=726279    depth=27  18s
+restore-store    expect=U3/U4 violated               exit=12  Invariant NoFlipBack is violated         states=18999     depth=17  1s
+restore-store-fix expect=holds                        exit=0   No error has been found                  states=27027     depth=25  1s
+live-probe       expect=NoFinalizeWithAway violated  exit=12  Invariant NoFinalizeWithAway is violated states=83798     depth=22  4s
+live-noreinstall expect=temporal violated            exit=13  Temporal property EventuallyFinal was violated states=122541    depth=36  23s
+live-reinstall   expect=holds                        exit=0   No error has been found                  states=277890    depth=37  58s

@@ -1,3 +1,0 @@
-live-probe       expect=NoFinalizeWithAway violated  exit=12  Invariant NoFinalizeWithAway is violated states=83316     depth=22  3s
-live-noreinstall expect=temporal violated            exit=13                                           states=122541    depth=36  23s
-live-reinstall   expect=holds                        exit=0   No error has been found                  states=277890    depth=37  93s

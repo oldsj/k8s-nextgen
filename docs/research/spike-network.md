@@ -139,3 +139,27 @@ Step 2 matches the kernel: `set_peer` in `drivers/net/wireguard/netlink.c` only 
 
 Where ADR 0024 differs: it is the only one of the three whose exchange is hybrid in itself and authenticated by keys other than Curve25519, so it still authenticates the pair if Curve25519 falls; NetBird's current design does not (its ML-KEM exchange is authenticated through the WireGuard keys). Rosenpass gets the same independence from WireGuard but only through McEliece, with half-megabyte public keys that the control plane would have to publish per node. Rosenpass also has things this spike lacks and the real agent needs: an ephemeral KEM for forward secrecy, a stateless responder against floods, retransmission, and a symbolic proof (ProVerif). NetBird's "strict" mode (no traffic until the key is in place) is what ADR 0024 requires on Managed and Attested nodes.
 
+**Rotation under load** (`scripts/q2-rotate.sh`). One pair per run; the initiator runs an exchange every 60 s while `ping -i 0.01` (about 65 pings/s in practice: the pods are CPU-limited) and `iperf3 -b 50M` cross the tunnel. Every run starts from matching keys in use. "Handshakes" are WireGuard handshakes seen by the initiator (`wg show latest-handshakes`, sampled each second); "initiations" are 148-byte handshake initiations captured on the initiator's underlay.
+
+| Scenario | Length, rotations | Pings lost | iperf3 retransmits | Handshakes / initiations | What happened |
+|---|---|---|---|---|---|
+| Both install at once, nothing forced | 20 min, 20 | 0 / 78,000 | 18 | 11 / 11, every 120 s | A new key is used at WireGuard's next rekey, 0 to 120 s after both sides install. Half the keys installed were never used: they were replaced before a rekey came. |
+| Responder installs 5 s late | 20 min, 20 | 0 during rotations (469 at start-up, see below) | not captured | 10 / 12 | The rekeys (every 120 s) never fell inside the 5 s windows (60 s marks + 5 s), so nothing was exposed; the timed test below forces the overlap. |
+| Responder never installs | 10 min, 10 | 24,542 / 36,053 (68%) | iperf3 failed | 0 new / 98 | First rekey at +120 s fails; WireGuard retries every 5 s and never completes; the old session carries traffic until +180 s (REJECT_AFTER_TIME), then **all traffic stops** and stays stopped. |
+| Responder re-adds the peer after installing | 10 min, 10 | 8,925 / 37,373 (24%) | 26,647 | 10 / 10 | **A 15.3 to 15.5 s outage at every rotation.** The responder dropped its sessions; the initiator kept sending under its old session, which the responder can no longer decrypt; the responder sends only in reply, so nobody starts a handshake until the initiator's no-reply timer fires (KEEPALIVE_TIMEOUT 10 s + REKEY_TIMEOUT 5 s). |
+| **Responder installs and acknowledges; the initiator then re-adds the peer** | 10 min, 10 | **0 / 37,391** | 7 | 10 / 10, one per rotation | The new key is in use within about a millisecond of both sides holding it. |
+| Responder re-adds, acknowledges; initiator then re-adds too | 10 min, 10 | 2 / 37,163 | 349 | 10 / 10 | Works, but the responder's re-add drops a few packets in flight. |
+
+The start-up of the "5 s late" run is itself a result: the script's first exchange forced a handshake on the initiator while the responder was still 5 s from installing. Two handshakes failed (initiations at +0 s and +5 s), the third succeeded at +10 s, and 469 pings were lost with others delayed up to 2.1 s. **Forcing a handshake on the side that installs first loses traffic until the other side installs.**
+
+So there is a clean procedure, and it needs one more message than the exchange itself: (1) the initiator installs and confirms (msg3); (2) the responder installs and answers "installed" (msg4, one byte here); (3) the initiator removes and re-adds the peer with the same endpoint, AllowedIPs and the new PSK, which drops its own sessions only; its next packet is queued while a handshake runs under the new key. The responder must not re-add on its own. Without step 3 the key is still used, but only at the next natural rekey, up to 120 s later (and an idle pair may wait longer). The re-add costs one handshake per rotation per pair.
+
+**A late side, timed against the rekey** (`scripts/q2-window.sh`). The exchange runs about 1 s before WireGuard's own rekey (120 s after the last handshake); the initiator installs at once, the responder D seconds later; no forced handshake. Pings every 10 ms throughout.
+
+| Responder late by | Handshake attempts (seconds after the last good handshake) | Pings lost | Interruption |
+|---|---|---|---|
+| 5 s | +120 fails, +125 succeeds | 0 / 8,994 | none: the old session keeps carrying traffic |
+| 70 s | +120, +125 ... +185 fail (14 attempts), +190 succeeds | 454 / 12,898 | 10.1 s, from +180 (old session expires) to +190.8 |
+
+So without a forced handshake, a late side costs nothing as long as it installs within about 60 s of the rekey (before the old session's 180 s limit); after that the pair is cut off until the next 5-second retry after the late side installs. A side that never installs cuts the pair off for good, which is the behaviour ADR 0024 wants on Managed and Attested nodes ("no traffic flows until the key is in place"), and a hazard everywhere else unless the agent falls back.
+

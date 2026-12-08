@@ -1,9 +1,6 @@
-#!/bin/sh
-# B3: the 64 MB heap limit is per process. 32 of alice's ordinary, in-budget
-# scans at once (each ~45 ms alone; each connection keeps a 2 MB page cache)
-# fill it, and bob's ordinary query fails with "out of memory" most of the
-# time. The harness runs the builder's code in one process, as a control
-# plane would: one connection per query, all tenants together.
-. "$(dirname "$0")/lib.sh"
-V="SELECT name, node FROM instance ORDER BY node, name LIMIT 20"
-for n in 8 32; do echo "alice x$n:"; "$W/harness" pair -repeat 4s -n $n -vsql "$V" -attack "SELECT count(*) FROM instance"; done
+#!/bin/bash
+# B3 retest: alice x32 ordinary scans against bob, through the fix round's
+# supervisor (proc and pool). Before the fix (one process, shared heap) bob
+# failed "out of memory" 50-77% of the time.
+. "$(dirname "$0")/lib2.sh"
+for e in proc pool; do echo "== $e"; m -exec $e -k 32 -for 4s -attack "SELECT count(*) FROM instance" -vsql "$VS"; done

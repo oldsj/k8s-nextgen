@@ -348,6 +348,29 @@ What held: every interruptible query run alone stopped within 10 ms of the deadl
 - **ADR 0012**: add "Functions offered in tenant SQL are limited to those whose cost is linear in their input, with string sizes capped well below SQLite's default."
 - **design.md, "Tenant code in the control plane"**: tenant SQL needs the same isolation as tenant WASM: its own process, memory and CPU limits, and a kill.
 
+### Retest after the fix round
+
+I retested on a Linux arm64 VM with 7 CPUs. I used the builder's code, unchanged, driven by a harness copy (`experiments/query-security/redteam-b/harness2/`), and ran it in my own cgroup tree. The full numbers are in `experiments/query-security/redteam-b/retest.md`. Bob's ordinary query takes 5–8 ms on its own.
+
+- **B1, bounded.** Every uninterruptible function is gone, and the queries are rejected in 7–17 ms. With `QS_LEGACY=1`, the worker is killed 32–35 ms past the deadline, whether it holds 3 MB or 100 MB.
+- **B2, bounded per query.** A killed worker always releases its lock and snapshot: the writer gets through 306–309 ms after the query starts.
+- **B3, bounded.** With alice running 32 concurrent scans, alice queues and bob gets 0 failures (p50 8–9 ms, p99 24–27 ms). The worker peaks at 15 MB or less.
+- **B4, bounded for bob.** printf is gone. The same 46 MB hold, built with group_concat, ends in "bytes" or a kernel kill, and bob still gets 0 failures.
+- **B5, bounded with a soft edge.** The kill lands 31–35 ms past the deadline when the machine is idle. Under load the p99 is 52–59 ms, and with 8 actors at their cap it reaches up to 94 ms, because the supervisor itself has no CPU protection.
+- **B6, fixed.** Across 3,440 runs racing a 10 ms deadline, nothing reported a spurious "interrupted".
+
+New findings:
+
+- **B7 (high for the store): a held slot stalls writers.** One slot looped through deadline-length queries holds the store hostage.
+  - Rollback journal: 271 of 276 writes fail with busy_timeout 0. With busy_timeout 1 s, each write waits about 196 ms.
+  - WAL: TRUNCATE succeeds 1 time in 19, and the WAL grows 12.7 MB in 10 s.
+  - Each query is bounded, but the tenant's share of the snapshot time is not.
+- **B8 (high): one tenant can take every global slot.** Admission is per actor, not per tenant. With 8 actors at their cap, a ninth tenant's 5 ms query takes 250 ms (p99 308 ms). With 48 actors it hits the 2 s queue limit and fails with "over budget: queue". The queue is FIFO per request, not fair per tenant.
+- **B9 (medium): pool workers die every second run.** In pool mode, the kernel kills about every second run of a 109 MB query (memory.peak 128 MB). The previous run's memory is still charged, so SQLite's 48 MB heap limit does not keep the worker inside memory.max.
+- **B10 (medium): output escaping inflates the supervisor.** JSON escapes `<` six-fold after the byte cap has been checked. With 16 such queries, the supervisor, which sits outside every cgroup, reaches 203 MB, and bob's p99 rises to 115 ms.
+
+**Verdict.** Out-of-process workers make the per-query budget hold. Time, memory and other tenants' failures are now bounded on Linux. What still does not hold is the per-tenant budget: admission per tenant, a limit on how much snapshot time one tenant can hold, and CPU protection for the supervisor. On macOS only the kill applies.
+
 ## Fix round
 
 After both red teams reported, the builder made one round of fixes. The new construction sits beside the old ones. `QS_LEGACY=1` restores the first construction's views, function list, `LENGTH` and error text. `--exec inproc` restores running queries inside the process. Modes v, g and gv all still run. Raw outputs are in `experiments/query-security/run/fix/`.

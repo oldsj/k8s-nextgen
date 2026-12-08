@@ -10,49 +10,49 @@ import (
 )
 
 type diagFacts struct {
-	ExitCode         *int     `json:"exit_code"`
-	RunSeconds       float64  `json:"run_seconds"`
-	LastOutput       []string `json:"last_output"`
-	NodeName         string   `json:"node_name"`
-	Error            string   `json:"error"`
-	Image            string   `json:"image"`
-	Attempt          int      `json:"attempt"`
-	Ports            []int    `json:"ports"`
-	WaitedS          float64  `json:"waited_s"`
-	ReadyWithin      int      `json:"ready_within_s"`
-	Reason           string   `json:"reason"`
-	Listening        []int    `json:"listening"`
-	Processes        []string `json:"processes"`
-	Address          string   `json:"address"`
-	Address6         string   `json:"address6"`
-	IPv4Only         []int    `json:"ipv4_only"`
-	LimitBytes       int64    `json:"limit_bytes"`
-	PeakBytes        int64    `json:"peak_bytes"`
-	Killed           string   `json:"killed"`
-	OOMKills         int      `json:"oom_kills"`
-	CauseWorkload    string   `json:"cause_workload"`
-	CauseCode        string   `json:"cause_code"`
-	CauseState       string   `json:"cause_state"`
+	ExitCode      *int     `json:"exit_code"`
+	RunSeconds    float64  `json:"run_seconds"`
+	LastOutput    []string `json:"last_output"`
+	NodeName      string   `json:"node_name"`
+	Error         string   `json:"error"`
+	Image         string   `json:"image"`
+	Attempt       int      `json:"attempt"`
+	Ports         []int    `json:"ports"`
+	WaitedS       float64  `json:"waited_s"`
+	ReadyWithin   int      `json:"ready_within_s"`
+	Reason        string   `json:"reason"`
+	Listening     []int    `json:"listening"`
+	Processes     []string `json:"processes"`
+	Address       string   `json:"address"`
+	Address6      string   `json:"address6"`
+	IPv4Only      []int    `json:"ipv4_only"`
+	LimitBytes    int64    `json:"limit_bytes"`
+	PeakBytes     int64    `json:"peak_bytes"`
+	Killed        string   `json:"killed"`
+	OOMKills      int      `json:"oom_kills"`
+	CauseWorkload string   `json:"cause_workload"`
+	CauseCode     string   `json:"cause_code"`
+	CauseState    string   `json:"cause_state"`
 }
 
 type diagnosis struct {
-	ID               string    `json:"id"`
-	Code             string    `json:"code"`
-	Title            string    `json:"title"`
-	InstanceID       string    `json:"instance_id"`
-	Generation       int       `json:"generation"`
-	WorkloadRevision int       `json:"workload_revision"`
-	StartedAt        string    `json:"started_at"`
-	EndedAt          string    `json:"ended_at"`
-	EndReason        string    `json:"end_reason"`
-	Facts            diagFacts `json:"facts"`
-	Workload         string    `json:"workload"`
-	Open             bool      `json:"open"`
-	TimesInARow      int       `json:"times_in_a_row"`
-	NextRetryS       *float64  `json:"next_retry_s"`
-	CurrentGen       int       `json:"current_generation"`
+	ID               string     `json:"id"`
+	Code             string     `json:"code"`
+	Title            string     `json:"title"`
+	InstanceID       string     `json:"instance_id"`
+	Generation       int        `json:"generation"`
+	WorkloadRevision int        `json:"workload_revision"`
+	StartedAt        string     `json:"started_at"`
+	EndedAt          string     `json:"ended_at"`
+	EndReason        string     `json:"end_reason"`
+	Facts            diagFacts  `json:"facts"`
+	Workload         string     `json:"workload"`
+	Open             bool       `json:"open"`
+	TimesInARow      int        `json:"times_in_a_row"`
+	NextRetryS       *float64   `json:"next_retry_s"`
+	CurrentGen       int        `json:"current_generation"`
 	Cause            *diagnosis `json:"cause"`
-	CauseNote        string    `json:"cause_note"`
+	CauseNote        string     `json:"cause_note"`
 }
 
 func mib(b int64) string { return fmt.Sprintf("%.1f MiB", float64(b)/(1<<20)) }

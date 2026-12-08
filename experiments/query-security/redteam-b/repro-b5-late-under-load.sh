@@ -1,8 +1,7 @@
-#!/bin/sh
-# B5: interruptible queries, but many at once from one actor. With 16 to 32
-# concurrent cross joins the watchdog's abort comes more than 50 ms after the
-# deadline (laptop also loaded by other work; numbers vary run to run), and
-# bob's 5 ms query sometimes runs past its own 200 ms deadline.
-. "$(dirname "$0")/lib.sh"
-"$W/harness" pair -repeat 4s -n 16 -vsql "SELECT name, node FROM instance ORDER BY node, name LIMIT 20" -attack "SELECT count(*) FROM instance a, instance b"
-"$W/harness" pair -repeat 4s -n 32 -amode gv -vsql "SELECT name, node FROM instance ORDER BY node, name LIMIT 20" -attack "SELECT count(*) FROM instance a JOIN instance b ON a.tenant = b.tenant"
+#!/bin/bash
+# B5 retest: the kill's lateness under load. alice alone (x16, x32 gv), then
+# 8 actors at their cap of 4 each (the CPU-fairness test: bob is the ninth).
+. "$(dirname "$0")/lib2.sh"
+m -exec pool -k 16 -for 4s -vsql "$VS"
+m -exec pool -k 32 -amode gv -for 4s -vsql "$VS" -attack "SELECT count(*) FROM instance a JOIN instance b ON a.tenant = b.tenant"
+m -exec pool -attackers alice,a2,a3,a4,a5,a6,a7,a8 -k 4 -for 6s -vsql "$VS"

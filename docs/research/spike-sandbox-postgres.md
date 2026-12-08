@@ -113,6 +113,18 @@ Against the plan's thresholds: the dm-thin snapshot step (suspend, message, resu
 
 ### Q4. Wake on first connection
 
+Programs in `wake/` (Go, built for linux/amd64), driver `wake.sh`, all cells `q4.sh`. Each cycle: `runsc checkpoint` the instance (it stops), mark it asleep, wait 1 s, then a client running as uid 999 opens a new pgx connection and runs `select 1`; it prints milliseconds from dial to answer. The time therefore includes the whole restore. Between cycles the instance is checkpointed again into a fresh image, so every restore matches its disk.
+
+- **proxy** (`wake-proxy`): the client connects to a userspace proxy at `127.0.0.1:6432`. On the first connection while asleep, the proxy runs the restore, dials the backend every 10 ms until it connects, then splices. The client's TCP handshake completes at once with the proxy; only its first read waits.
+- **nfq** (`wake-nfq`): an nftables rule in table `sbpg` (output hook, `ip daddr <instance> tcp dport 5432 tcp flags syn meta skuid 999 queue num 0`) sends the client's SYN to NFQUEUE. While asleep, the program holds the SYN, runs the restore, waits until `ss` shows the listener, then accepts the held packets. The SYN itself is held, not dropped.
+- **drop**: the same rule with `drop` in place of `queue`, and the restore started at the moment the client starts. This is what a hook that can only drop a packet and signal a waker (as an eBPF program at the socket or TC layer can) would give.
+- **none**: no hold at all; the client hits a closed port.
+- **running**: the instance is awake; the baseline cost of a connection and a query.
+- **precreated**: as proxy, but the sandbox was created (`runsc create`) while asleep, so waking runs only `runsc restore`: the warm-pool idea from Agent Substrate.
+- **DELAY**: a `sleep` added before the restore, to see what a client sees when a restore takes longer than the 1 s Linux initial SYN retransmission timeout.
+
+Every cell also records the client netns's `TcpExtTCPSynRetrans` counter delta, so a SYN retransmit shows up.
+
 ## What could not be verified
 
 - **dm-thin under gVisor on amd64.** The cluster node has no `thin-pool` target and loading the module would change the node, so the fork ran only in an arm64 VM on a laptop. The fork's logic (checkpoint, block snapshot, restore onto a clone) does not depend on the architecture, but its timings are indicative only.

@@ -1,32 +1,37 @@
-00:46:40.400451 store: seed changeset applied
-00:46:40.400550 server: listening on 127.0.0.1:7481, state in run2
-00:46:40.428210 node: fake-node registered, session 111dc95abdaf9cca
-00:46:40.433251 scheduler: placed web rev 1 instance obj_15be79b28e37ae83 gen 1 on fake-node (log 5)
-00:46:40.433792 node: report seq 1 session 111dc95a: obj_15be79b2/g1=pulling
-00:46:40.433927 scheduler: placed api rev 1 instance obj_029853401939672b gen 1 on fake-node (log 6)
-00:46:40.434318 node: report seq 2 session 111dc95a: obj_15be79b2/g1=pulling obj_02985340/g1=pulling
-00:46:40.831094 node: report seq 3 session 111dc95a: obj_02985340/g1=running obj_15be79b2/g1=running
-00:46:43.902215 outcome: cs_2 web converged running 3.1 s at generation 1
-00:46:43.902986 outcome: cs_2 api converged running 3.1 s at generation 1
-00:46:43.981608 scheduler: placed batch rev 1 instance obj_bef49987dc51ef1e gen 1 on fake-node (log 10)
-00:46:43.982058 scheduler: placed worker rev 1 instance obj_c7b3af0125996c36 gen 1 on fake-node (log 11)
-00:46:43.982506 node: report seq 4 session 111dc95a: obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=pulling
-00:46:43.983491 node: report seq 5 session 111dc95a: obj_c7b3af01/g1=pulling obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=pulling
-00:46:44.329737 node: report seq 6 session 111dc95a: obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=running obj_c7b3af01/g1=running
-00:46:47.402184 outcome: cs_3 batch converged running 3.1 s at generation 1
-00:46:47.402894 outcome: cs_3 worker converged running 3.1 s at generation 1
-00:46:47.532391 scheduler: placed crash rev 1 instance obj_b2a487ad0465f35a gen 1 on fake-node (log 15)
-00:46:47.533771 node: report seq 7 session 111dc95a: obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=running obj_c7b3af01/g1=running obj_b2a487ad/g1=pulling
-00:46:47.930397 node: report seq 8 session 111dc95a: obj_bef49987/g1=running obj_c7b3af01/g1=running obj_b2a487ad/g1=running obj_15be79b2/g1=running obj_02985340/g1=running
-00:46:48.429780 node: report seq 9 session 111dc95a: obj_c7b3af01/g1=running obj_b2a487ad/g1=exited obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=running
-00:46:48.901873 outcome: cs_4 crash failed 
-00:46:49.069866 scheduler: web rev 2 same spec, kept generation 1
-00:46:49.070295 node: report seq 10 session 111dc95a: obj_c7b3af01/g1=running obj_b2a487ad/g1=exited obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=running
-00:46:49.402153 outcome: cs_6 web converged running 8.6 s at generation 1
-00:46:49.630952 scheduler: web rev 3 same spec, kept generation 1
-00:46:49.631452 node: report seq 11 session 111dc95a: obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=running obj_c7b3af01/g1=running obj_b2a487ad/g1=exited
-00:46:49.631525 scheduler: api rev 2 same spec, kept generation 1
-00:46:49.632011 scheduler: crash rev 2 same spec, kept generation 1
-00:46:49.632494 scheduler: worker rev 2 same spec, kept generation 1
-00:46:49.633015 node: report seq 12 session 111dc95a: obj_02985340/g1=running obj_bef49987/g1=running obj_c7b3af01/g1=running obj_b2a487ad/g1=exited obj_15be79b2/g1=running
-00:46:49.634204 node: report seq 13 session 111dc95a: obj_15be79b2/g1=running obj_02985340/g1=running obj_bef49987/g1=running obj_c7b3af01/g1=running obj_b2a487ad/g1=exited
+01:11:37.241124 store: seed changeset applied
+01:11:37.241232 server: listening on 127.0.0.1:7481, state in run2
+01:11:37.273725 node: fake-node registered, session 03bab02a03c4547b
+01:11:37.274767 scheduler: placed api rev 1 instance obj_756828655cfa7d3c gen 1 on fake-node addr 10.88.0.2 (log 5) 
+01:11:37.275157 node: report seq 1 session 03bab02a: obj_75682865/g1=pulling
+01:11:37.275254 scheduler: placed web rev 1 instance obj_ed4963857aed630d gen 1 on fake-node addr 10.88.0.3 (log 6) 
+01:11:37.275680 node: report seq 2 session 03bab02a: obj_75682865/g1=pulling obj_ed496385/g1=pulling
+01:11:37.575888 node: report seq 3 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=pulling
+01:11:37.675678 node: report seq 4 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running
+01:11:38.675671 node: report seq 5 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running
+01:11:38.742778 outcome: cs_2 api converged ready at generation 1: the main process runs and port 8080 accepts connections
+01:11:38.743294 outcome: cs_2 web converged ready at generation 1: the main process runs and port 80 accepts connections
+01:11:38.800850 scheduler: placed worker rev 1 instance obj_92fc7388ff043435 gen 1 on fake-node addr 10.88.0.4 (log 10) 
+01:11:38.801341 scheduler: placed batch rev 1 instance obj_a3bd9c3996e135c9 gen 1 on fake-node addr 10.88.0.5 (log 11) 
+01:11:38.801369 node: report seq 6 session 03bab02a: obj_92fc7388/g1=pulling obj_75682865/g1=running obj_ed496385/g1=running
+01:11:38.801918 node: report seq 7 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=pulling obj_a3bd9c39/g1=pulling
+01:11:38.875723 node: report seq 8 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=pulling obj_a3bd9c39/g1=pulling
+01:11:39.175707 node: report seq 9 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running obj_a3bd9c39/g1=running
+01:11:40.275720 node: report seq 10 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running obj_a3bd9c39/g1=running
+01:11:40.742666 outcome: cs_3 worker converged ready at generation 1: the main process runs and port 9000 accepts connections
+01:11:40.743129 outcome: cs_3 batch converged ready at generation 1: the main process runs (no declared ports)
+01:11:40.831521 scheduler: placed crash rev 1 instance obj_77f19b5ea57e2f4b gen 1 on fake-node addr 10.88.0.6 (log 15) 
+01:11:40.832077 node: report seq 11 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running obj_a3bd9c39/g1=running obj_77f19b5e/g1=pulling
+01:11:41.175776 node: report seq 12 session 03bab02a: obj_a3bd9c39/g1=running obj_77f19b5e/g1=running obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running
+01:11:41.675816 node: report seq 13 session 03bab02a: obj_ed496385/g1=running obj_92fc7388/g1=running obj_a3bd9c39/g1=running obj_77f19b5e/g1=exited obj_75682865/g1=running
+01:11:41.743042 health: crash: R0102 opens at generation 1
+01:11:41.743548 outcome: cs_4 crash failed R0102: the main process exits on start
+01:11:41.863471 scheduler: web rev 2 same spec, kept generation 1
+01:11:41.864012 node: report seq 14 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running obj_a3bd9c39/g1=running obj_77f19b5e/g1=exited
+01:11:42.243011 outcome: cs_6 web converged ready at generation 1: the main process runs and port 80 accepts connections
+01:11:42.399670 scheduler: crash rev 2 same spec, kept generation 1
+01:11:42.400167 scheduler: worker rev 2 same spec, kept generation 1
+01:11:42.400480 node: report seq 15 session 03bab02a: obj_77f19b5e/g1=exited obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running obj_a3bd9c39/g1=running
+01:11:42.400665 scheduler: api rev 2 same spec, kept generation 1
+01:11:42.401268 scheduler: web rev 3 same spec, kept generation 1
+01:11:42.401407 node: report seq 16 session 03bab02a: obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running obj_a3bd9c39/g1=running obj_77f19b5e/g1=exited
+01:11:42.402049 node: report seq 17 session 03bab02a: obj_a3bd9c39/g1=running obj_77f19b5e/g1=exited obj_75682865/g1=running obj_ed496385/g1=running obj_92fc7388/g1=running

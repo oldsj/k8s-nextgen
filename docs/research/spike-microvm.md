@@ -101,9 +101,52 @@ The FC drive pointed at `/dev/loop8` (`cache_type: Writeback`). The guest saw it
 
 Cleanup, recorded: `losetup -d /dev/loop8` at 05:43 UTC (`losetup -l` then showed no binding to the file); the kernel's empty `loop8` index, which `--find` had created, was then removed with `LOOP_CTL_REMOVE` on `/dev/loop-control`, and `/sys/block` again lists only `loop0` to `loop7`. The pod's `/dev/loop8` node and the backing file were deleted. Nothing else was created on the node.
 
+### Q1(a). Boot to Postgres accepting connections (timed, under the lock)
+
+Script `q1boot.sh`: 5 boots per hypervisor, 2 vCPU, 1 GiB, existing PGDATA (clean shutdown before each), from the VMM process start to the first successful `pg_isready` from the pod (each probe capped at 0.2 s, 10 ms between probes). The guest's own uptimes come from its serial log.
+
+| Hypervisor | Boot to ready, median (range), s | Guest uptime at `mvm-init` start, s | Guest uptime when Postgres was launched, s |
+|---|---|---|---|
+| CH v55 | 1.690 (0.854 to 1.713) | 0.36 to 0.40 | 0.40 to 0.49 |
+| FC v1.18 | 1.335 (1.310 to 1.351) | 0.77 to 0.80 | 0.82 to 0.84 |
+
+CH's kernel reaches init in half FC's time (0.37 s against 0.78 s), but its boot-to-ready is bimodal: two runs about 0.9 s, three about 1.7 s. The guest side is the same in all five, so the extra 0.8 s is on the client's path to the guest (most likely the first probes reaching the guest before its interface is up, then neighbour or SYN retry), not in the VM. Read CH's true boot-to-ready as about 0.9 s, and FC's as about 1.3 s. Both are well under the 2 s an instance start would need.
+
+### Q1(b). Snapshot and restore (timed, under the lock)
+
+Script `q1snap.sh`. 2 vCPU. "Idle" is 5 s after boot. "Warm" is after 60 s of pgbench read-write (`-c 4 -j 2`, scale 30; between snapshots 10 s more). Snapshot = pause plus snapshot API call. Restore = new VMM process start to the first answered `select 1` from the pod. "2,000 RO after" is the time for 2,000 read-only pgbench transactions (`-S -c 4 -j 2 -t 500`) right after the restore, which shows the cost of faulting memory in later. Each restore ran on a reflink copy of the disks taken while the VM was paused. Medians, with ranges; runs per row in the last column. The snapshot files were just written, so the restores read them from the host's page cache: a cold restore from disk or over the network would be slower.
+
+| Hypervisor | Guest RAM | State | Pause + snapshot, s | Image MiB (apparent / allocated) | Restore mode | Restore to first answer, s | 2,000 RO after, s | Runs |
+|---|---|---|---|---|---|---|---|---|
+| FC | 1 GiB | idle | 0.640 (0.478 to 0.746) | 1,025 / 1,025 | `File` | **0.106 (0.097 to 0.133)** | - | 5 |
+| CH | 1 GiB | idle | 0.116 (0.104 to 0.120) | 1,025 / 1,025 | `copy` | **0.350 (0.349 to 0.355)** | - | 5 |
+| CH | 1 GiB | idle | | | `ondemand` | **0.200 (0.195 to 0.221)** | - | 5 |
+| CH | 1 GiB | idle | | | `copyonwrite` | 0.110 (0.102 to 0.131) | - | 5 |
+| FC | 1 GiB | warm | 0.998 (0.950 to 1.022) | 1,025 / 1,025 | `File` | 0.106 (0.102 to 0.109) | 1.24 (1.16 to 1.29) | 3 |
+| CH | 1 GiB | warm | 0.118 (0.117 to 0.129) | 1,025 / 1,025 | `copy` | 0.352 (0.350 to 0.353) | 0.26 (0.26 to 0.29) | 3 |
+| CH | 1 GiB | warm | | | `ondemand` | 0.301 (0.212 to 0.358) | 0.73 (0.66 to 0.75) | 3 |
+| CH | 1 GiB | warm | | | `copyonwrite` | 0.298 (0.165 to 0.378) | 1.17 (1.06 to 1.24) | 3 |
+| FC | 2 GiB | idle | 1.157 (1.041 to 2.245) | 2,049 / 2,049 | `File` | 0.106 (0.093 to 0.135) | - | 3 |
+| CH | 2 GiB | idle | 0.231 (0.198 to 0.233) | 2,049 / 2,049 | `copy` | 0.350 (0.349 to 0.363) | - | 3 |
+| CH | 2 GiB | idle | | | `ondemand` | 0.196 (0.193 to 0.207) | - | 3 |
+| CH | 2 GiB | idle | | | `copyonwrite` | 0.128 (0.100 to 0.131) | - | 3 |
+| FC | 2 GiB | warm | 1.574 (one run; runs 2 and 3 lost with the second eviction) | 2,049 / 2,049 | `File` | 0.098 (one run) | 1.22 (one run) | 1 |
+| CH | 2 GiB | warm | 1.033 (0.224 to 1.227) | 2,049 / 2,049 | `copy` | 0.350 (0.349 to 0.354) | 0.26 (0.19 to 0.27) | 3 |
+| CH | 2 GiB | warm | | | `ondemand` | 0.238 (0.192 to 0.352) | 0.79 (0.72 to 0.87) | 3 |
+| CH | 2 GiB | warm | | | `copyonwrite` | 0.241 (0.111 to 0.290) | 1.15 (1.07 to 1.25) | 3 |
+
+What this says:
+
+- **Restore to first answer is well under the 1 s threshold everywhere**: FC about 0.1 s whatever the size; CH 0.1 to 0.35 s depending on the mode. The planner's single unlocked probes (FC 0.16 s, CH `copy` 1.08 s, `ondemand` 0.25 s) were slower; the repeated runs under the lock give FC 0.106 s, CH `copy` 0.350 s and `ondemand` 0.200 s for a 1 GiB idle guest.
+- **The lazy modes move the cost to later.** FC's `File` backend and CH's `ondemand` and `copyonwrite` answer the first query sooner but then fault pages in: 2,000 read-only transactions took 0.7 to 1.2 s after a lazy restore against 0.26 s after CH's eager `copy`. For a database the first query is not the whole story; total time to a warm working set is similar.
+- **CH's snapshot is faster to write** (0.12 s for 1 GiB against FC's 0.6 to 1.0 s here). Both images are the size of guest RAM; neither skipped untouched pages in this setup (apparent equals allocated).
+- The images are the full RAM size, so a scaled-to-zero instance costs its RAM in disk.
+
 ### An incident: the pod was evicted for disk use
 
-At about 05:44 UTC the kubelet evicted `mvm-node`: "Usage of EmptyDir volume "work" exceeds the limit "9Gi"." The kubelet counts every reflinked copy at its full size, and gold copies, snapshot files and per-guest disk copies added up. Everything in `/work` was lost; the results above had already been copied into this note. The pod was recreated and rebuilt with `setup.sh`, which keeps one set of guest disks (CH and FC never run at once) and one gold data disk, about 2.9 GiB in all, and the snapshot script now deletes each snapshot after its restores.
+The pod was evicted twice. The first time, at about 05:44 UTC (00:41 US Eastern), the kubelet evicted `mvm-node`: "Usage of EmptyDir volume "work" exceeds the limit "9Gi"." The kubelet counts every reflinked copy at its full size, and gold copies, snapshot files and per-guest disk copies added up. Everything in `/work` was lost; the results above had already been copied into this note. The pod was recreated and rebuilt with `setup.sh`, which keeps one set of guest disks (CH and FC never run at once) and one gold data disk, about 2.9 GiB in all, and the snapshot script now deletes each snapshot after its restores.
+
+The second eviction, at about 06:11 UTC (01:08 US Eastern), was the same cause in a different place: `q1snap.sh` deleted CH snapshots after use but kept FC's, and three 2 GiB FC snapshots with their disk copies passed the limit. It killed the timed batch during "FC 2 GiB warm", whose runs 2 and 3 were lost (run 1 had already been read out); all other Q1(a) and Q1(b) rows had been read out before. The benchmark lock, held by this track since 06:00:57 UTC, was released at 06:12:27 UTC once the eviction was noticed. The scripts now delete every snapshot as soon as its numbers are recorded, and `batch.sh` and `q1snap.sh` check `du` of `/work` before each step and stop at 6 GiB. After the second rebuild, `losetup -a` in the new pod listed only the node's own `loop0` to `loop7` (Talos squashfs images): nothing from this track's block-device test is attached.
 
 ### FC drive cache mode: the default ignores guest flushes (observed)
 

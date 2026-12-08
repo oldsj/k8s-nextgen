@@ -136,11 +136,11 @@ type RefView struct {
 }
 
 type Plan struct {
-	ReadIndex  uint64      `json:"read_index"`
-	Diff       []DiffItem  `json:"diff"`
-	Refs       []RefView   `json:"refs"`
-	Rejections []Rejection `json:"rejections"`
-	Warnings   []string    `json:"warnings"`
+	ReadIndex  uint64          `json:"read_index"`
+	Diff       []DiffItem      `json:"diff"`
+	Refs       []RefView       `json:"refs"`
+	Rejections []Rejection     `json:"rejections"`
+	Warnings   []string        `json:"warnings"`
 	KindChange *KindChangePlan `json:"kind_change,omitempty"`
 	Converted  []Conversion    `json:"converted,omitempty"`
 	// For apply only.

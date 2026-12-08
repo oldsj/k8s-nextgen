@@ -47,7 +47,7 @@ aborted=$(grep -Ei 'abort|error|fatal|terminat' $O/load.out $O/load.err $O/probe
 inv=$(psql -h 10.78.0.2 -U postgres -Atc "select (select sum(abalance) from pgbench_accounts)=(select sum(bbalance) from pgbench_branches) and (select sum(bbalance) from pgbench_branches)=(select sum(tbalance) from pgbench_tellers) and (select sum(tbalance) from pgbench_tellers)=(select coalesce(sum(delta),0) from pgbench_history)")
 amc=$(pg_amcheck -a --install-missing -h 10.78.0.2 -U postgres >$O/amcheck.out 2>&1 && echo clean || echo "FAIL")
 echo "RESULT,$tag,mem=$mem,fill=$fill,dirty=$dirty,shape=$shape,dt=$dt,total_s=$fin,iters=$iters,probe_gap_ms=$gap,load_tps=$tps,min_1s_tps=$dip,errlines=$aborted,invariants=$inv,amcheck=$amc,ch=$chdt,$pc"
-tc qdisc del dev vhB root 2>/dev/null
+tc qdisc del dev vhB root 2>/dev/null; rm -f $O/plog.*
 # clean shutdown on the destination
 agent 'pkill memload; su postgres -c "/usr/lib/postgresql/17/bin/pg_ctl -D /pg/data stop -m fast" >/dev/null; sync; umount /pg' >/dev/null 2>&1
 $B/ch-remote --api-socket /tmp/B.sock shutdown-vmm >/dev/null 2>&1; pkill -f "^/work/bin/cloud-hypervisor"; sleep 0.5

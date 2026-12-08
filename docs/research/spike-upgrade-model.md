@@ -205,4 +205,4 @@ cd experiments/upgrade-model
 python3 trace.py out/asis1.trace.json   # a counterexample as numbered steps
 ```
 
-`run.sh` holds every variant's settings; `mkcfg.sh` writes the `MC_*.cfg` files from them; `tlc.sh` runs one, waiting while two TLC runs are already going on the laptop.
+The last full rerun (40 variants, about 13 minutes) is in `out/runall.txt`; every variant gave its expected result. `run.sh` holds every variant's settings; `mkcfg.sh` writes the `MC_*.cfg` files from them; `tlc.sh` runs one, waiting while two TLC runs are already going on the laptop.

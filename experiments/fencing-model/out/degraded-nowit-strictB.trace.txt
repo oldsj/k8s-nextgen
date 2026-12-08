@@ -1,0 +1,10 @@
+ 1. Init: epoch={"a":1,"b":1,"CP":1} holder=a
+ 2. Crash(n=a): active[a]=false; up=["b","CP"]
+ 3. Restart(n=a): up=["a","b","CP"]
+ 4. Propose(p=CP): epoch[CP]=2; conf[CP]={"h":"b","cs":["b"]}; send {"t":"acc","e":2,"from":"CP","to":"CP"}; send {"t":"prop","conf":{"h":"b","cs":["b"]},"e":2,"cur":["b"],"from":"CP","oldh":"CP"}
+ 5. Vote(v=b): epoch[b]=2; conf[b]={"h":"b","cs":["b"]}; send {"t":"acc","e":2,"from":"b","to":"CP"}
+ 6. Commit(p=CP): store={"conf":{"h":"b","cs":["b"]},"e":2,"cur":["b"]}; send {"t":"grant","conf":{"h":"b","cs":["b"]},"e":2,"from":"CP"}
+ 7. RecvGrant(c=b): active[b]=true
+ 8. Write(c=b): log[b]=[1]
+ 9. Ack(c=b): acks=[{"w":1,"n":1,"e":2,"by":"b","hist":[1],"solo":true}]
+10. RecvGrant(c=a): active[a]=true; badPromo=true

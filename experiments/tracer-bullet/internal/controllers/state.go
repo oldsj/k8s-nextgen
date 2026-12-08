@@ -3,10 +3,10 @@
 package controllers
 
 import (
-	"fmt"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 
@@ -28,24 +28,24 @@ type Node struct {
 
 // Observation as sent by a node, plus the stamps the server adds.
 type Observation struct {
-	InstanceID   string   `json:"instance_id"`
-	Generation   int      `json:"placement_generation"`
-	Revision     int      `json:"revision"`
-	ContainerID  string   `json:"container_id"`
-	State        string   `json:"state"`
-	StartedAt    string   `json:"started_at,omitempty"`
-	FinishedAt   string   `json:"finished_at,omitempty"`
-	ExitCode     *int     `json:"exit_code,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	LastOutput   []string `json:"last_output,omitempty"`
-	NodeID       string   `json:"node_id"`
-	NodeName     string   `json:"node_name"`
-	SessionID    string   `json:"session_id"`
-	Seq          int64    `json:"seq"`
+	InstanceID   string    `json:"instance_id"`
+	Generation   int       `json:"placement_generation"`
+	Revision     int       `json:"revision"`
+	ContainerID  string    `json:"container_id"`
+	State        string    `json:"state"`
+	StartedAt    string    `json:"started_at,omitempty"`
+	FinishedAt   string    `json:"finished_at,omitempty"`
+	ExitCode     *int      `json:"exit_code,omitempty"`
+	Error        string    `json:"error,omitempty"`
+	LastOutput   []string  `json:"last_output,omitempty"`
+	NodeID       string    `json:"node_id"`
+	NodeName     string    `json:"node_name"`
+	SessionID    string    `json:"session_id"`
+	Seq          int64     `json:"seq"`
 	ReceivedAt   time.Time `json:"received_at"`
 	FirstRunning time.Time `json:"first_running_at,omitempty"` // server clock
-	PrevState    string   `json:"prev_state,omitempty"`
-	Stale        string   `json:"stale,omitempty"` // reason when it does not count
+	PrevState    string    `json:"prev_state,omitempty"`
+	Stale        string    `json:"stale,omitempty"` // reason when it does not count
 	// Round 3 (PROTOCOL.md section 4.3).
 	Address   string     `json:"address,omitempty"`
 	Address6  string     `json:"address6,omitempty"`
@@ -93,24 +93,24 @@ type OOMObs struct {
 func terminal(state string) bool { return state == "exited" || state == "failed" || state == "stopped" }
 
 type State struct {
-	S       *store.Store
-	mu      sync.Mutex
-	nodes   map[string]*Node // by name
+	S     *store.Store
+	mu    sync.Mutex
+	nodes map[string]*Node // by name
 	// Round 3 (verifier break 11): sessions that were replaced, per node name. An
 	// old session may not make itself current again. In memory only, like sessions.
 	replaced map[string]map[string]bool
 	// Restart policy (round 3).
 	BackoffBase time.Duration
 	NoRestart   bool
-	obs     map[string]*Observation
-	Kick    chan struct{}
-	changed chan struct{} // closed on observation change
+	obs         map[string]*Observation
+	Kick        chan struct{}
+	changed     chan struct{} // closed on observation change
 }
 
 func NewState(s *store.Store) *State {
 	return &State{S: s, nodes: map[string]*Node{}, obs: map[string]*Observation{}, replaced: map[string]map[string]bool{},
 		BackoffBase: 5 * time.Second,
-		Kick: make(chan struct{}, 1), changed: make(chan struct{})}
+		Kick:        make(chan struct{}, 1), changed: make(chan struct{})}
 }
 
 func (st *State) kick() {

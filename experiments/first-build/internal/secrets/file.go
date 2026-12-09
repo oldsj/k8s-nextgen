@@ -15,6 +15,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -68,6 +69,9 @@ type File struct {
 	// ownKey is the key DNS ownership tokens are keyed under, derived from the root key with
 	// its own label (OwnershipMAC). The root key itself is not kept.
 	ownKey []byte
+	// authSeed is the seed of the cluster's authority's key, derived from the root key with
+	// its own label (AuthoritySeed). It is held in memory and never written.
+	authSeed []byte
 }
 
 type fileData struct {
@@ -102,7 +106,7 @@ func Open(dir, keyPath string) (*File, error) {
 	case os.IsNotExist(ferr):
 		return nil, fmt.Errorf("secrets: %s is missing, but the root key %s exists: restore the sealed file from the same backup as the store; if the key belongs to another store, give this one its own key with --secret-key (nothing was changed)", path, keyPath)
 	}
-	aead, id, own, err := loadKey(keyPath)
+	aead, id, dk, err := loadKey(keyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -110,7 +114,7 @@ func Open(dir, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("secrets: %v", err)
 	}
-	f := &File{path: path, aead: aead, keyID: id, ownKey: own}
+	f := &File{path: path, aead: aead, keyID: id, ownKey: dk.own, authSeed: dk.auth}
 	if err := json.Unmarshal(b, &f.data); err == nil && f.data.Format == 1 {
 		return nil, fmt.Errorf("secrets: %s is a format 1 provider file, one unnamed value per version; this release reads format %d, a version's named fields sealed together, and converts nothing: start a fresh store directory and set the secrets again (nothing was changed)", path, format)
 	}
@@ -144,11 +148,11 @@ func create(path, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	own, err := ownershipKey(k)
+	dk, err := deriveKeys(k)
 	if err != nil {
 		return nil, err
 	}
-	f := &File{path: path, aead: aead, keyID: keyID(k), ownKey: own, data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
+	f := &File{path: path, aead: aead, keyID: keyID(k), ownKey: dk.own, authSeed: dk.auth, data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
 	if f.data.Check, err = f.seal([]byte(checkPT), checkAAD); err != nil {
 		return nil, err
 	}
@@ -158,38 +162,61 @@ func create(path, keyPath string) (*File, error) {
 	return f, nil
 }
 
-func loadKey(keyPath string) (cipher.AEAD, string, []byte, error) {
+func loadKey(keyPath string) (cipher.AEAD, string, derived, error) {
 	fi, err := os.Lstat(keyPath)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("secrets: %v", err)
+		return nil, "", derived{}, fmt.Errorf("secrets: %v", err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, "", nil, fmt.Errorf("secrets: the root key %s is a symbolic link; give --secret-key the file itself (nothing was changed)", keyPath)
+		return nil, "", derived{}, fmt.Errorf("secrets: the root key %s is a symbolic link; give --secret-key the file itself (nothing was changed)", keyPath)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, "", nil, fmt.Errorf("secrets: the root key %s is not a regular file (nothing was changed)", keyPath)
+		return nil, "", derived{}, fmt.Errorf("secrets: the root key %s is not a regular file (nothing was changed)", keyPath)
 	}
 	if uid, ok := fileOwner(fi); ok && uid != os.Geteuid() {
-		return nil, "", nil, fmt.Errorf("secrets: the root key %s is owned by user %d, not by the server's user %d (chown it) (nothing was changed)", keyPath, uid, os.Geteuid())
+		return nil, "", derived{}, fmt.Errorf("secrets: the root key %s is owned by user %d, not by the server's user %d (chown it) (nothing was changed)", keyPath, uid, os.Geteuid())
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, "", nil, fmt.Errorf("secrets: the root key %s has mode %04o; it must be readable by its owner only (chmod 600) (nothing was changed)", keyPath, fi.Mode().Perm())
+		return nil, "", derived{}, fmt.Errorf("secrets: the root key %s has mode %04o; it must be readable by its owner only (chmod 600) (nothing was changed)", keyPath, fi.Mode().Perm())
 	}
 	b, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, "", nil, fmt.Errorf("secrets: %v", err)
+		return nil, "", derived{}, fmt.Errorf("secrets: %v", err)
 	}
 	k, err := hex.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil || len(k) != keyBytes {
-		return nil, "", nil, fmt.Errorf("secrets: the root key %s is not %d hex digits (nothing was changed)", keyPath, 2*keyBytes)
+		return nil, "", derived{}, fmt.Errorf("secrets: the root key %s is not %d hex digits (nothing was changed)", keyPath, 2*keyBytes)
 	}
 	a, err := newAEAD(k)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", derived{}, err
 	}
-	own, err := ownershipKey(k)
-	return a, keyID(k), own, err
+	dk, err := deriveKeys(k)
+	return a, keyID(k), dk, err
 }
+
+// derived holds the keys derived from the root key at load; the root key itself is not kept.
+type derived struct{ own, auth []byte }
+
+func deriveKeys(root []byte) (derived, error) {
+	own, err := ownershipKey(root)
+	if err != nil {
+		return derived{}, err
+	}
+	auth, err := hkdf.Key(sha512.New384, root, nil, authorityInfo, 48)
+	return derived{own: own, auth: auth}, err
+}
+
+// authorityInfo is the HKDF label of the cluster's authority's seed (plans/node-link.md,
+// decision 1 A). It names the algorithm, so a later ML-DSA authority is a new label and a new
+// pin.
+const authorityInfo = "nextgen cluster authority, ECDSA P-384, 1"
+
+// AuthoritySeed is 48 bytes derived from the root key by HKDF-SHA-384 under the label
+// "nextgen cluster authority, ECDSA P-384, 1": the seed of the cluster's authority's key
+// (internal/authority). A restore keeps the root key, so a restored control plane has the same
+// authority; a store whose root key is lost has another. It returns a copy; nothing writes it.
+func (f *File) AuthoritySeed() []byte { return append([]byte(nil), f.authSeed...) }
 
 // ownershipInfo is the HKDF label of the key DNS ownership tokens are keyed under: this use's
 // alone, so the key seals no secret and authenticates nothing else.

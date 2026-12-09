@@ -41,6 +41,10 @@ func runDebug(args []string) int {
 		return debugConformance(args[1:])
 	case "dns-txt":
 		return debugDNSTXT(args[1:])
+	case "tap": // hidden: a test hook (debug_tap.go)
+		return debugTap(args[1:])
+	case "tls": // hidden: a test hook (debug_tls.go)
+		return debugTLS(args[1:])
 	}
 	fmt.Fprintf(os.Stderr, "nextgen debug: no command %q\n", args[0])
 	return exitError

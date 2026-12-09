@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -137,16 +138,42 @@ func (m Msg) Kind() string {
 	return ""
 }
 
+// LoopbackIP says whether host is a literal loopback IP: 127.0.0.0/8 or ::1, an IPv4-mapped
+// form included. A name, localhost included, is not: what a name resolves to can change.
+func LoopbackIP(host string) bool {
+	a, err := netip.ParseAddr(host)
+	return err == nil && a.Unmap().IsLoopback()
+}
+
+// CheckServer refuses a control plane URL this build will not dial: plain http:// to anything
+// but a literal loopback IP, since what crosses a plain link (the node's token, secret values,
+// certificate keys) would cross a network in the clear; and any other scheme, since TLS for a
+// node's session is not built yet (plans/node-link.md, N0).
+func CheckServer(server string) error {
+	u, err := url.Parse(server)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" {
+		return fmt.Errorf("%s: only http:// to a loopback IP is built for a node's session (TLS for it is not built yet)", server)
+	}
+	if !LoopbackIP(u.Hostname()) {
+		return fmt.Errorf("%s: plain http:// is dialled only to a loopback IP (127.0.0.1 or [::1], written as an IP): beyond this machine the node's token and secret values would cross in the clear", server)
+	}
+	return nil
+}
+
 // Dial is the agent's side. It dials TCP itself and writes the upgrade request by hand, so the
 // returned Conn keeps read deadlines on its own net.Conn. server is the control plane's base
-// URL, "http://127.0.0.1:7070". ctx bounds the dial and the upgrade only.
+// URL, "http://127.0.0.1:7070", refused by CheckServer before any connection. ctx bounds the
+// dial and the upgrade only.
 func Dial(ctx context.Context, server, token string) (*Conn, error) {
+	if err := CheckServer(server); err != nil {
+		return nil, err
+	}
 	u, err := url.Parse(server)
 	if err != nil {
 		return nil, err
-	}
-	if u.Scheme != "http" {
-		return nil, fmt.Errorf("%s: only http:// is built (no TLS in stage 2)", server)
 	}
 	host := u.Host
 	if u.Port() == "" {

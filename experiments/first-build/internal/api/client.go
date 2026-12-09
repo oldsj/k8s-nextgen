@@ -16,6 +16,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/secrets"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/view"
@@ -41,6 +42,10 @@ type StatusError struct {
 func (e *StatusError) Error() string { return e.Msg }
 
 // Dial returns a client for the server whose address is in dir/nextgen.addr, or at server.
+// Only plain http:// to a literal loopback IP is built: anything else is refused before any
+// connection, because a person's token would cross a network in the clear, and https:// with
+// a pinned authority is not built for the API yet (plans/node-link.md, N0 and N4). A
+// redirect is held to the same rule.
 func Dial(dir, server, token string) (*Client, error) {
 	if server == "" {
 		if dir == "" {
@@ -52,7 +57,34 @@ func Dial(dir, server, token string) (*Client, error) {
 		}
 		server = "http://" + strings.TrimSpace(string(b))
 	}
-	return &Client{Base: strings.TrimRight(server, "/"), Token: token, HTTP: &http.Client{}}, nil
+	if err := plainLoopback(server); err != nil {
+		return nil, err
+	}
+	hc := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if err := plainLoopback(req.URL.String()); err != nil {
+			return err
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}}
+	return &Client{Base: strings.TrimRight(server, "/"), Token: token, HTTP: hc}, nil
+}
+
+// plainLoopback refuses a URL that is not plain http:// to a literal loopback IP.
+func plainLoopback(server string) error {
+	u, err := url.Parse(server)
+	if err != nil {
+		return err
+	}
+	if u.Scheme != "http" {
+		return fmt.Errorf("%s: only http:// to a loopback IP is built for the API (https:// with the cluster's authority is not built yet)", server)
+	}
+	if !nodeproto.LoopbackIP(u.Hostname()) {
+		return fmt.Errorf("%s: plain http:// is dialled only to a loopback IP (127.0.0.1 or [::1], written as an IP): beyond this machine the token would cross in the clear", server)
+	}
+	return nil
 }
 
 func (c *Client) do(ctx context.Context, method, path string, q url.Values, body io.Reader) (*http.Response, error) {

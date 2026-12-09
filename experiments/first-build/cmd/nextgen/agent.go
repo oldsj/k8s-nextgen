@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	nodeagent "github.com/oldsj/k8s-nextgen/internal/agent/agent"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/release"
 )
 
@@ -55,6 +56,10 @@ func runAgent(args []string) int {
 	}
 	if *server == "" || *node == "" || *token == "" {
 		fmt.Fprintln(os.Stderr, "nextgen agent: --server, --node and --token are required")
+		return exitError
+	}
+	if err := nodeproto.CheckServer(strings.TrimSuffix(*server, "/")); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err) // refuses to start (plans/node-link.md, N0)
 		return exitError
 	}
 	if os.Geteuid() != 0 {

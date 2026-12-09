@@ -3,19 +3,34 @@ package api
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
+
+// loopbackPeer says whether a request's peer address is a loopback IP.
+func loopbackPeer(remote string) bool {
+	host, _, err := net.SplitHostPort(remote)
+	return err == nil && nodeproto.LoopbackIP(host)
+}
 
 // connect is the node protocol's upgrade route. It checks the token itself, since its errors
 // are plain HTTP answers before the upgrade, then hands the connection to the registry. It is
 // not wrapped in a body limit or a timeout: the connection lives as long as the session.
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
+	// A node's session over plain HTTP is served only to a peer on this machine: what it
+	// carries (secret values, certificate keys, the token) must not cross a network in the
+	// clear. Checked first, before the token is looked at (plans/node-link.md, N0).
+	if r.TLS == nil && !loopbackPeer(r.RemoteAddr) {
+		writeErr(w, http.StatusForbidden, "error[A0104] a node's session over plain HTTP is served only to a peer on this machine (a loopback address); this one is at "+r.RemoteAddr+". Beyond this machine a node's session needs TLS")
+		return
+	}
 	s.tokensNow(r.Context())
 	if s.tokenRefusal(w) {
 		return

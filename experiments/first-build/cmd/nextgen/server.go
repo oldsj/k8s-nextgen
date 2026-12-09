@@ -59,7 +59,8 @@ func runServer(args []string) int {
 func server(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	dir := fs.String("dir", "", "the member's directory")
-	listen := fs.String("listen", "127.0.0.1:0", "the API's address")
+	listen := fs.String("listen", "127.0.0.1:0", "the API's address, plain HTTP: a loopback IP and port only")
+	tlsOpt := tlsFlags(fs) // --listen-tls (server_tls.go)
 	tokens := fs.String("tokens", "", "the token file (default DIR/tokens)")
 	secretKey := fs.String("secret-key", "", "the secret provider's root key, a file readable by its owner only (default "+secrets.RootKeyDir+"/secrets-HASH.key as root, else ~/.config/nextgen/secrets-HASH.key, HASH named for DIR; never in DIR, never in a backup of DIR); made on the first start")
 	dnsAuthority := fs.String("dns-authority", "", "test hook: ask only this host:port as every domain's authoritative DNS server")
@@ -87,6 +88,12 @@ func server(args []string) error {
 	}
 	if *dir == "" {
 		return errors.New("--dir is required")
+	}
+	if err := plainListen(*listen); err != nil { // before anything is opened (listen.go)
+		return err
+	}
+	if err := tlsOpt.check(); err != nil {
+		return err
 	}
 	if *tokens == "" {
 		*tokens = filepath.Join(*dir, "tokens")
@@ -363,6 +370,11 @@ func server(args []string) error {
 		}}).Handler())}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
+	stopTLS, err := tlsOpt.start(ctx, *dir, sp, s, srv.Handler) // the authority, and --listen-tls (server_tls.go)
+	if err != nil {
+		return err
+	}
+	defer stopTLS()
 	tmp := addrFile + ".tmp"
 	if err := os.WriteFile(tmp, []byte(ln.Addr().String()+"\n"), 0o600); err != nil {
 		return err
@@ -379,6 +391,7 @@ func server(args []string) error {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	stopTLS()
 	srv.Shutdown(sctx)
 	os.Remove(addrFile)
 	fmt.Println("stopped")

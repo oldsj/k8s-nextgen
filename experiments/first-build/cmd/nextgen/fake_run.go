@@ -58,6 +58,10 @@ func fakeRun(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen fake run: --protocol is MIN-MAX, such as 1-1")
 		return exitError
 	}
+	if err := nodeproto.CheckServer(*server); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake run:", err) // refuses to start (plans/node-link.md, N0)
+		return exitError
+	}
 	sc, err := fakenode.ParseScript(*script)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen fake run:", err)

@@ -1,6 +1,6 @@
 package main
 
-// Second pass, at bf71134: the fair queue on a real server.
+// Second pass, at f285bcb: the fair queue on a real server.
 
 import (
 	"fmt"

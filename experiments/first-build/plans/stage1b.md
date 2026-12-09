@@ -1353,7 +1353,7 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 
 **What it does not prove.**
 - **Anything with more than one member:** leader changes, followers, the in-flight check, pipelining.
-- **macOS:** both stage 1 scripts passed on the laptop after slice 6 (recorded with commit 150c3b6). After the fixes below, one laptop run of `stage1.sh` is owed again.
+- **macOS:** both stage 1 scripts passed on the laptop after slice 6 (recorded with commit 26bf412). After the fixes below, one laptop run of `stage1.sh` is owed again.
 - **A client that leaves while waiting for its turn** (above).
 - **Long runs and load.** The heaviest test is step 10's 6 s. Nothing measures throughput, growth, or checkpoint behaviour under admission's real entries; the sizing study did that for the store alone.
 - **Storage faults,** which are the store-faults track's, beyond the one page the script zeroes.
@@ -1395,7 +1395,7 @@ Other errors were 0 in every run. The second's apply took 5.7 to 10.3 ms, about 
 
 ## Fixes after verification
 
-An independent verifier attacked stage 1 at `a93f0b6` (`verify/REPORT.md`), and the store fault tests found one more defect. This section takes each finding, says what changed and gives the evidence. The finding numbers are the report's. Every run below was in the dev pod on the cluster node, in a working copy of this tree, unless it names the laptop.
+An independent verifier attacked stage 1 at `f718474` (`verify/REPORT.md`), and the store fault tests found one more defect. This section takes each finding, says what changed and gives the evidence. The finding numbers are the report's. Every run below was in the dev pod on the cluster node, in a working copy of this tree, unless it names the laptop.
 
 ### Finding 1 (high): two closed-loop writers starved every newcomer
 
@@ -1579,7 +1579,7 @@ The full check runs at about 17 MB a second. It is bound by the CPU in the pure-
 
 ## Second fixes after verification
 
-The verifier's second pass, at bf71134, found N1, N2, N3, N6 and N7 in `verify/REPORT.md`. This section fixes the fair queue (N2, N3, N6, N7) and adds a third database check for N1, `rebuild`, which became the default afterwards (see "The default, and the reruns" at the end of this section).
+The verifier's second pass, at f285bcb, found N1, N2, N3, N6 and N7 in `verify/REPORT.md`. This section fixes the fair queue (N2, N3, N6, N7) and adds a third database check for N1, `rebuild`, which became the default afterwards (see "The default, and the reruns" at the end of this section).
 
 ### A. The fair queue follows the tenant tree
 

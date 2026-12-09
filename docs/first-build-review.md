@@ -1,6 +1,6 @@
 # Review of the first build as a foundation
 
-An independent review of the design and of stages 1 and 2 of the [build plan](build-plan.md), made on 8 December 2026 at commit `de5208c` by a reviewer who had not seen the work. The question was whether this is a good foundation to keep building on, and whether the remaining steps are the right ones. The findings are the reviewer's; nothing here is decided. Paths are relative to `experiments/first-build/` unless they start with `docs/`.
+An independent review of the design and of stages 1 and 2 of the [build plan](build-plan.md), made on 8 December 2026 at commit `002ef4e` by a reviewer who had not seen the work. The question was whether this is a good foundation to keep building on, and whether the remaining steps are the right ones. The findings are the reviewer's; nothing here is decided. Paths are relative to `experiments/first-build/` unless they start with `docs/`.
 
 ## Verdict
 

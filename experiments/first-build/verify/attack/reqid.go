@@ -1,6 +1,6 @@
 package main
 
-// Second pass, at bf71134: one request ID reused across apply, approve, apply of an approval and
+// Second pass, at f285bcb: one request ID reused across apply, approve, apply of an approval and
 // delete. A reuse for other content must be refused with P0701 and must change nothing; the same
 // request again must replay the first reply.
 

@@ -1,6 +1,6 @@
 # Stage 1: independent verification
 
-- **Code verified:** commit `a93f0b6`, exported with `git archive` outside the repository. The working tree was not used.
+- **Code verified:** commit `f718474`, exported with `git archive` outside the repository. The working tree was not used.
 - **Where it ran:** the dev pod on the cluster node (a 24-vCPU amd64 VM with NVMe, Linux). Binaries were cross-compiled on the laptop.
 - **Who:** an agent that did not build stage 1. Nothing was fixed during verification. The fixes that followed are listed at the end.
 
@@ -29,7 +29,7 @@ Rerun: `STAGE1=3 experiments/first-build/verify/run.sh`
 
 ## Part B: the attacks
 
-`run.sh` exports a commit (`COMMIT`, default `a93f0b6`), builds the server and the attack driver for linux/amd64, copies them into the pod and runs them there. Rerun each attack with `experiments/first-build/verify/run.sh <name>`, or `all`. Each prints `RESULT: the claim held` or `RESULT: the claim broke` with `BROKE:` lines.
+`run.sh` exports a commit (`COMMIT`, default `f718474`), builds the server and the attack driver for linux/amd64, copies them into the pod and runs them there. Rerun each attack with `experiments/first-build/verify/run.sh <name>`, or `all`. Each prints `RESULT: the claim held` or `RESULT: the claim broke` with `BROKE:` lines.
 
 ### 1. A committed entry always applies: broke (`fail`)
 
@@ -133,7 +133,7 @@ Chosen because lists of references are unbounded while admission reads through a
 
 ## Findings, by severity
 
-File and line numbers are in commit `a93f0b6`.
+File and line numbers are in commit `f718474`.
 
 ### 1. High: two closed-loop writers starve every newcomer (code defect; the plan's bound)
 
@@ -212,12 +212,12 @@ File and line numbers are in commit `a93f0b6`.
 - **ADR 0004:** say whether another writer's references may pin an object or resolve an object's reference (finding 7).
 - **`plans/stage1b.md`:** the bound sentence and the "Stage 1: state at the end" runaway claim need correcting (findings 1 and 8).
 
-## Second pass, at bf71134
+## Second pass, at f285bcb
 
-- **Code verified:** commit `bf71134`, exported with `git archive` outside the repository, with this folder (`verify/`) from the working tree added. The working tree's product code was not used.
+- **Code verified:** commit `f285bcb`, exported with `git archive` outside the repository, with this folder (`verify/`) from the working tree added. The working tree's product code was not used.
 - **Where it ran:** the same dev pod. Nothing was fixed in the product code.
 - **What it checks:** the fixes in `plans/stage1b.md`, "Fixes after verification": findings 1, 2, 3, 6, 9, 10 and 11, and the builder's finding 12, the database check at start. Findings 4, 5 and 7 were left open on purpose and were only rerun.
-- **Rerun:** `COMMIT=bf71134 STAGE1=3 experiments/first-build/verify/run.sh all`. The new attacks are `fairsim2`, `fair2`, `limits`, `dbdamage` and `reqid`.
+- **Rerun:** `COMMIT=f285bcb STAGE1=3 experiments/first-build/verify/run.sh all`. The new attacks are `fairsim2`, `fair2`, `limits`, `dbdamage` and `reqid`.
 
 ### The demonstration, rerun
 
@@ -348,7 +348,7 @@ The "restore nobody announced" case: an older copy is harmless while the log sti
 
 ### New findings, by severity
 
-File and line numbers are in commit `bf71134`.
+File and line numbers are in commit `f285bcb`.
 
 #### N1. High: the start's check passes a stale table page, and the member serves wrong state
 

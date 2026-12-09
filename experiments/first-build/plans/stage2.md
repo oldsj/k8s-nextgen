@@ -1523,7 +1523,7 @@ The laptop run of `stage1.sh` stays owed.
 - **Step 9L is not in the default run.** It takes about 55 minutes.
 - **`P0107` and `P0208`** are codes the plan did not name.
 
-**The other implementer's change** (commit 1145634 and the "rebuild" default after it) landed during this slice. Since then the member rebuilds its database from the log snapshot and the log after every unclean stop. Steps 5, 7 and 9(b) kill the server and restart it. All three passed with no change to the script, and no output line it checks moved.
+**The other implementer's change** (commit 4e7f572 and the "rebuild" default after it) landed during this slice. Since then the member rebuilds its database from the log snapshot and the log after every unclean stop. Steps 5, 7 and 9(b) kill the server and restart it. All three passed with no change to the script, and no output line it checks moved.
 
 **What this means for the ADRs.** Nothing beyond the list above. The long-pause rule is already there: ADR 0028's "No deadline passes until the nodes have had a grace period to report after the control plane starts or resumes" is what is now built.
 
@@ -1574,7 +1574,7 @@ The laptop run of `stage1.sh` stays owed.
 - **More than one instance per workload, moves, or a real scheduler.** Placement is the smallest placeable name. Step 9L places its 20 instances by starting nodes in reverse order.
 - **A real node.** The fake node's behaviours come from a script, and its readiness is a schedule. Readiness probes, adopting real processes, and memory kills of a child are stage 4's.
 - **Evidence across a control-plane restart.** It is in memory by design. Explain says so.
-- **macOS.** `scripts/stage1.sh` and `scripts/stage2.sh` each passed once on an Apple laptop at `c4c0ea8`, from a clean export of the commit, at the script's default scale. The unscaled steps (2 and 3 for twenty minutes, and 9L) ran on Linux only.
+- **macOS.** `scripts/stage1.sh` and `scripts/stage2.sh` each passed once on an Apple laptop at `89f23c6`, from a clean export of the commit, at the script's default scale. The unscaled steps (2 and 3 for twenty minutes, and 9L) ran on Linux only.
 - **Long runs and load.** The longest run is 9L's 55 minutes with 20 instances. Nothing measures many nodes, many workloads, or the fair queue under controllers' load beyond a handful of workloads.
 - **Loss and reordering on the wire.** Connections are loopback. A half-open connection that is neither closed nor silent is not tested.
 - **A false pause under load** (a tick over 1 s late) is not provoked. By design it only delays judgments.
@@ -1617,7 +1617,7 @@ The laptop run of `stage1.sh` stays owed.
 
 ## Fixes after verification
 
-An independent verifier attacked stage 2 at `e2db63d` (`verify/REPORT-stage2.md`). This section takes findings 1, 3 and 5. Finding 2 (the log's torn tail) is the other implementer's. Findings 4, 6, 7 and 8 stay open. Each fix was checked with the verifier's own reproducing case, built from this tree and run in the dev pod under `/work/stage2-s8/v`. The verifier's `run.sh` archives a commit, so a scratch copy of its steps was used.
+An independent verifier attacked stage 2 at `b74e4da` (`verify/REPORT-stage2.md`). This section takes findings 1, 3 and 5. Finding 2 (the log's torn tail) is the other implementer's. Findings 4, 6, 7 and 8 stay open. Each fix was checked with the verifier's own reproducing case, built from this tree and run in the dev pod under `/work/stage2-s8/v`. The verifier's `run.sh` archives a commit, so a scratch copy of its steps was used.
 
 ### Finding 1 (high): the damping bound was false when the code alternates
 

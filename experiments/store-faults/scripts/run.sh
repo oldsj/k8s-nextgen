@@ -2,7 +2,7 @@
 # scripts/run.sh s1 [1a..1f] | s2 [2a..2c] | s3 [3a..3f] | s4 [4a|4b] | s5 [5a|5b] | s6 [6a..6e] | all
 # Runs a scenario's runs in the pods, one detached in-pod batch per group,
 # polling every 30 s, then copies the results into results/<scenario>/<run>/.
-# FIRSTBUILD_REV picks the first-build commit (6e always uses 8465cd4).
+# FIRSTBUILD_REV picks the first-build commit (6e always uses d03e141).
 # Runs that need the benchmark lock take it per run (each run is under 25 minutes).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -10,7 +10,7 @@ ROOT=$(cd "$HERE/.." && pwd)
 source "$HERE/../../local.env"
 kc() { kubectl --context "$SPIKE_KCTX" -n "$SPIKE_NS" "$@"; }
 REPO=$(cd "$ROOT/../.." && pwd)
-REV=$(git -C "$REPO" rev-parse --short "${FIRSTBUILD_REV:-750cd6d}")
+REV=$(git -C "$REPO" rev-parse --short "${FIRSTBUILD_REV:-9aa4194}")
 FLOOR=${FLOOR:-$(cat "$ROOT/results/calibration/floor_ms" 2>/dev/null || echo 0.25)}
 BYTEFLOOR=${BYTEFLOOR:-$(cat "$ROOT/results/calibration/bytefloor_ms" 2>/dev/null || echo 0)}
 
@@ -38,7 +38,7 @@ batch() {
 
 suffix() { # REV: the result directory's suffix, as sfrun.sh makes it
 	local sfx=""
-	case $1 in 750cd6d|8465cd4) ;; *) sfx="@$1" ;; esac
+	case $1 in 9aa4194|d03e141) ;; *) sfx="@$1" ;; esac
 	[ -n "${DBCHECK:-}" ] && sfx="${sfx:-@$1}-$DBCHECK"
 	echo "$sfx"
 }
@@ -98,7 +98,7 @@ run_sub() { # SUB
 	3d) batch sf-1 "$sub-$REV" 1 0 "$REV" $list ;;
 	3e) # the outage needs no lock; the restart window does, so the lock is held for the whole run only if LOCK3E=1
 		batch sf-0 "$sub-$REV" 1 1 "$REV" $list ;;
-	6e) locked sf-0 "$sub" 8465cd4 $list ;;
+	6e) locked sf-0 "$sub" d03e141 $list ;;
 	6b) for id in $list; do BWID=$(echo "$id" | cut -d- -f2); "$HERE/lock.sh" acquire; batch_bw "$id" "$BWID"; "$HERE/lock.sh" release; done ;;
 	*) locked sf-0 "$sub" "$REV" $list ;;
 	esac

@@ -4,295 +4,295 @@ Steady-state p99 (6a median): {"homelab": 34.211000000010245, "1k": 37.111000000
 
 | Rule | Scored | Pass | Detail |
 |---|---|---|---|
-| 1.1 1a-1k@bf71134 | yes | pass | unexpected exits 0; ['t=600.0 code=0 signal=signal -1: 21:38:05.415 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 21:48:05.496 member: stopping / 21:48:05.525 member: closed: <nil>'] |
-| 1.2 1a-1k@bf71134 | yes | pass | failed 0, unknown 0 |
-| 1.3 1a-1k@bf71134 | yes | pass | max 20268.0 ms |
-| 1.4 1a-1k@bf71134 | yes | pass | stall ends at 140.0 s; recovery 1 s (threshold 74.2 ms); blackout 20032.8 ms |
-| 1.4' 1a-1k@bf71134 (replacement) | no | pass | recovery 1 s |
-| 1.1 1a-homelab@bf71134 | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 21:25:38.444 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 21:35:38.441 member: stopping / 21:35:38.465 member: closed: <nil>'] |
-| 1.2 1a-homelab@bf71134 | yes | pass | failed 0, unknown 0 |
-| 1.3 1a-homelab@bf71134 | yes | pass | max 20204.3 ms |
-| 1.4 1a-homelab@bf71134 | yes | FAIL | stall ends at 140.0 s; recovery 23 s (threshold 68.4 ms); blackout 20019.9 ms |
-| 1.4' 1a-homelab@bf71134 (replacement) | no | pass | recovery 1 s |
-| 1.1 1b-1k@bf71134 | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 22:03:07.664 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:13:07.706 member: stopping / 22:13:07.740 member: closed: <nil>'] |
-| 1.2 1b-1k@bf71134 | yes | pass | failed 0, unknown 0 |
-| 1.3 1b-1k@bf71134 | yes | pass | max 20227.3 ms |
-| 1.4 1b-1k@bf71134 | yes | pass | stall ends at 141.0 s; recovery 1 s (threshold 74.2 ms); blackout 20058.6 ms |
-| 1.4' 1b-1k@bf71134 (replacement) | no | pass | recovery 1 s |
-| 1.1 1b-homelab@bf71134 | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 21:50:42.128 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:00:42.104 member: stopping / 22:00:42.132 member: closed: <nil>'] |
-| 1.2 1b-homelab@bf71134 | yes | pass | failed 0, unknown 0 |
-| 1.3 1b-homelab@bf71134 | yes | pass | max 19886.4 ms |
-| 1.4 1b-homelab@bf71134 | yes | FAIL | stall ends at 140.7 s; recovery 16 s (threshold 68.4 ms); blackout 20542.1 ms |
-| 1.4' 1b-homelab@bf71134 (replacement) | no | pass | recovery 0 s |
-| 1.1 1c-1k@bf71134 | yes | pass | unexpected exits 0; ['t=600.0 code=0 signal=signal -1: 22:15:54.220 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:25:54.364 member: stopping / 22:25:54.386 member: closed: <nil>'] |
-| 1.2 1c-1k@bf71134 | yes | pass | failed 0, unknown 0 |
-| 1.3 1c-1k@bf71134 | yes | pass | max 20474.1 ms |
-| 1.4 1c-1k@bf71134 | yes | FAIL | stall ends at 151.5 s; recovery 23 s (threshold 74.2 ms); blackout 20043.1 ms |
-| 1.4' 1c-1k@bf71134 (replacement) | no | pass | recovery 2 s |
-| 1.1 1d-homelab@bf71134 | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 22:28:03.149 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:38:03.158 member: stopping / 22:38:03.181 member: closed: <nil>'] |
-| 1.2 1d-homelab@bf71134 | yes | pass | failed 0, unknown 0 |
-| 1.3 1d-homelab@bf71134 | yes | pass | max 20185.8 ms |
-| 1.4 1d-homelab@bf71134 | yes | pass | stall ends at 140.0 s; recovery 1 s (threshold 68.4 ms); blackout 20015.1 ms |
-| 1.4' 1d-homelab@bf71134 (replacement) | no | pass | recovery 1 s |
-| 1.5 1e-homelab@bf71134 | yes | pass | stall ends 141.0 s; serving -19.8 s after it; supervisor restarts 0; lost 0; exits ['t=120.0 code=-1 signal=killed: 22:40:09.382 member: leads at term 3 after 0.903 s; log 44..44; applied 44; rebuilt from 0 / 22:40:09.383 member: start check full took 0.760 s; damage "" / 22:40:09.383 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000', 't=600.0 code=0 signal=signal -1: 22:42:10.539 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:50:09.458 member: stopping / 22:50:09.479 member: closed: <nil>'] |
-| 1.6a 1f-homelab@bf71134 | yes | pass | 500 ms at 100 s: max 506 ms, recovery 0 s; 500 ms at 200 s: max 504 ms, recovery 0 s; 1000 ms at 250 s: max 843 ms, recovery 1 s; 500 ms at 300 s: max 506 ms, recovery 55 s; 500 ms at 400 s: max 456 ms, recovery 0 s; 1000 ms at 500 s: max 941 ms, recovery 57 s |
-| 1.6b 1f-homelab@bf71134 | yes | FAIL | 500 ms at 100 s: max 506 ms, recovery 0 s; 500 ms at 200 s: max 504 ms, recovery 0 s; 1000 ms at 250 s: max 843 ms, recovery 1 s; 500 ms at 300 s: max 506 ms, recovery 55 s; 500 ms at 400 s: max 456 ms, recovery 0 s; 1000 ms at 500 s: max 941 ms, recovery 57 s |
-| 1.6b' 1f-homelab@bf71134 (replacement) | no | pass |  |
-| 1.6c 1f-homelab@bf71134 | yes | pass | p99 excl 38.9 ms |
+| 1.1 1a-1k@f285bcb | yes | pass | unexpected exits 0; ['t=600.0 code=0 signal=signal -1: 21:38:05.415 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 21:48:05.496 member: stopping / 21:48:05.525 member: closed: <nil>'] |
+| 1.2 1a-1k@f285bcb | yes | pass | failed 0, unknown 0 |
+| 1.3 1a-1k@f285bcb | yes | pass | max 20268.0 ms |
+| 1.4 1a-1k@f285bcb | yes | pass | stall ends at 140.0 s; recovery 1 s (threshold 74.2 ms); blackout 20032.8 ms |
+| 1.4' 1a-1k@f285bcb (replacement) | no | pass | recovery 1 s |
+| 1.1 1a-homelab@f285bcb | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 21:25:38.444 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 21:35:38.441 member: stopping / 21:35:38.465 member: closed: <nil>'] |
+| 1.2 1a-homelab@f285bcb | yes | pass | failed 0, unknown 0 |
+| 1.3 1a-homelab@f285bcb | yes | pass | max 20204.3 ms |
+| 1.4 1a-homelab@f285bcb | yes | FAIL | stall ends at 140.0 s; recovery 23 s (threshold 68.4 ms); blackout 20019.9 ms |
+| 1.4' 1a-homelab@f285bcb (replacement) | no | pass | recovery 1 s |
+| 1.1 1b-1k@f285bcb | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 22:03:07.664 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:13:07.706 member: stopping / 22:13:07.740 member: closed: <nil>'] |
+| 1.2 1b-1k@f285bcb | yes | pass | failed 0, unknown 0 |
+| 1.3 1b-1k@f285bcb | yes | pass | max 20227.3 ms |
+| 1.4 1b-1k@f285bcb | yes | pass | stall ends at 141.0 s; recovery 1 s (threshold 74.2 ms); blackout 20058.6 ms |
+| 1.4' 1b-1k@f285bcb (replacement) | no | pass | recovery 1 s |
+| 1.1 1b-homelab@f285bcb | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 21:50:42.128 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:00:42.104 member: stopping / 22:00:42.132 member: closed: <nil>'] |
+| 1.2 1b-homelab@f285bcb | yes | pass | failed 0, unknown 0 |
+| 1.3 1b-homelab@f285bcb | yes | pass | max 19886.4 ms |
+| 1.4 1b-homelab@f285bcb | yes | FAIL | stall ends at 140.7 s; recovery 16 s (threshold 68.4 ms); blackout 20542.1 ms |
+| 1.4' 1b-homelab@f285bcb (replacement) | no | pass | recovery 0 s |
+| 1.1 1c-1k@f285bcb | yes | pass | unexpected exits 0; ['t=600.0 code=0 signal=signal -1: 22:15:54.220 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:25:54.364 member: stopping / 22:25:54.386 member: closed: <nil>'] |
+| 1.2 1c-1k@f285bcb | yes | pass | failed 0, unknown 0 |
+| 1.3 1c-1k@f285bcb | yes | pass | max 20474.1 ms |
+| 1.4 1c-1k@f285bcb | yes | FAIL | stall ends at 151.5 s; recovery 23 s (threshold 74.2 ms); blackout 20043.1 ms |
+| 1.4' 1c-1k@f285bcb (replacement) | no | pass | recovery 2 s |
+| 1.1 1d-homelab@f285bcb | yes | pass | unexpected exits 0; ['t=599.9 code=0 signal=signal -1: 22:28:03.149 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:38:03.158 member: stopping / 22:38:03.181 member: closed: <nil>'] |
+| 1.2 1d-homelab@f285bcb | yes | pass | failed 0, unknown 0 |
+| 1.3 1d-homelab@f285bcb | yes | pass | max 20185.8 ms |
+| 1.4 1d-homelab@f285bcb | yes | pass | stall ends at 140.0 s; recovery 1 s (threshold 68.4 ms); blackout 20015.1 ms |
+| 1.4' 1d-homelab@f285bcb (replacement) | no | pass | recovery 1 s |
+| 1.5 1e-homelab@f285bcb | yes | pass | stall ends 141.0 s; serving -19.8 s after it; supervisor restarts 0; lost 0; exits ['t=120.0 code=-1 signal=killed: 22:40:09.382 member: leads at term 3 after 0.903 s; log 44..44; applied 44; rebuilt from 0 / 22:40:09.383 member: start check full took 0.760 s; damage "" / 22:40:09.383 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000', 't=600.0 code=0 signal=signal -1: 22:42:10.539 member: pragmas journal_mode=wal synchronous=1 wal_autocheckpoint=0 journal_size_limit=67108864 busy_timeout=5000 cache_size=-65536/-2000 / 22:50:09.458 member: stopping / 22:50:09.479 member: closed: <nil>'] |
+| 1.6a 1f-homelab@f285bcb | yes | pass | 500 ms at 100 s: max 506 ms, recovery 0 s; 500 ms at 200 s: max 504 ms, recovery 0 s; 1000 ms at 250 s: max 843 ms, recovery 1 s; 500 ms at 300 s: max 506 ms, recovery 55 s; 500 ms at 400 s: max 456 ms, recovery 0 s; 1000 ms at 500 s: max 941 ms, recovery 57 s |
+| 1.6b 1f-homelab@f285bcb | yes | FAIL | 500 ms at 100 s: max 506 ms, recovery 0 s; 500 ms at 200 s: max 504 ms, recovery 0 s; 1000 ms at 250 s: max 843 ms, recovery 1 s; 500 ms at 300 s: max 506 ms, recovery 55 s; 500 ms at 400 s: max 456 ms, recovery 0 s; 1000 ms at 500 s: max 941 ms, recovery 57 s |
+| 1.6b' 1f-homelab@f285bcb (replacement) | no | pass |  |
+| 1.6c 1f-homelab@f285bcb | yes | pass | p99 excl 38.9 ms |
 | 3.1 3a-apply-after-eager | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-apply-after-eager | yes | pass | ok; unknown at end 0; acked 3271 |
 | 3.3' 3a-apply-after-eager (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-apply-after-eager | yes | FAIL | recovery 38 s; open to leading 0.13, 0.23 s; start checks none s |
-| 3.1 3a-apply-after-eager@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-apply-after-eager@bf71134 | yes | pass | ok; unknown at end 0; acked 3271 |
-| 3.3' 3a-apply-after-eager@bf71134 (replacement) | no | pass | recovery 6 s |
-| 3.3 3a-apply-after-eager@bf71134 | yes | FAIL | recovery 39 s; open to leading 1.08, 1.28 s; start checks full 0.94, full 1.12 s |
+| 3.1 3a-apply-after-eager@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-apply-after-eager@f285bcb | yes | pass | ok; unknown at end 0; acked 3271 |
+| 3.3' 3a-apply-after-eager@f285bcb (replacement) | no | pass | recovery 6 s |
+| 3.3 3a-apply-after-eager@f285bcb | yes | FAIL | recovery 39 s; open to leading 1.08, 1.28 s; start checks full 0.94, full 1.12 s |
 | 3.1 3a-apply-after-strict | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-apply-after-strict | yes | pass | ok; unknown at end 0; acked 3264 |
 | 3.3' 3a-apply-after-strict (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-apply-after-strict | yes | pass | recovery 5 s; open to leading 0.13, 0.13 s; start checks none s |
-| 3.1 3a-apply-after-strict@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-apply-after-strict@bf71134 | yes | pass | ok; unknown at end 0; acked 3264 |
-| 3.3' 3a-apply-after-strict@bf71134 (replacement) | no | pass | recovery 5 s |
-| 3.3 3a-apply-after-strict@bf71134 | yes | pass | recovery 5 s; open to leading 1.10, 1.12 s; start checks full 0.95, full 0.98 s |
+| 3.1 3a-apply-after-strict@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-apply-after-strict@f285bcb | yes | pass | ok; unknown at end 0; acked 3264 |
+| 3.3' 3a-apply-after-strict@f285bcb (replacement) | no | pass | recovery 5 s |
+| 3.3 3a-apply-after-strict@f285bcb | yes | pass | recovery 5 s; open to leading 1.10, 1.12 s; start checks full 0.95, full 0.98 s |
 | 3.1 3a-apply-before-eager | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-apply-before-eager | yes | pass | ok; unknown at end 0; acked 3178 |
 | 3.3' 3a-apply-before-eager (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-apply-before-eager | yes | pass | recovery 4 s; open to leading 0.13, 0.14 s; start checks none s |
-| 3.1 3a-apply-before-eager@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-apply-before-eager@bf71134 | yes | pass | ok; unknown at end 0; acked 3178 |
-| 3.3' 3a-apply-before-eager@bf71134 (replacement) | no | pass | recovery 6 s |
-| 3.3 3a-apply-before-eager@bf71134 | yes | pass | recovery 6 s; open to leading 1.10, 1.07 s; start checks full 0.96, full 0.92 s |
+| 3.1 3a-apply-before-eager@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-apply-before-eager@f285bcb | yes | pass | ok; unknown at end 0; acked 3178 |
+| 3.3' 3a-apply-before-eager@f285bcb (replacement) | no | pass | recovery 6 s |
+| 3.3 3a-apply-before-eager@f285bcb | yes | pass | recovery 6 s; open to leading 1.10, 1.07 s; start checks full 0.96, full 0.92 s |
 | 3.1 3a-apply-before-strict | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-apply-before-strict | yes | pass | ok; unknown at end 0; acked 3230 |
 | 3.3' 3a-apply-before-strict (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-apply-before-strict | yes | pass | recovery 4 s; open to leading 0.13, 0.13 s; start checks none s |
-| 3.1 3a-apply-before-strict@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-apply-before-strict@bf71134 | yes | pass | ok; unknown at end 0; acked 3230 |
-| 3.3' 3a-apply-before-strict@bf71134 (replacement) | no | pass | recovery 5 s |
-| 3.3 3a-apply-before-strict@bf71134 | yes | pass | recovery 5 s; open to leading 1.11, 1.09 s; start checks full 0.97, full 0.94 s |
+| 3.1 3a-apply-before-strict@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-apply-before-strict@f285bcb | yes | pass | ok; unknown at end 0; acked 3230 |
+| 3.3' 3a-apply-before-strict@f285bcb (replacement) | no | pass | recovery 5 s |
+| 3.3 3a-apply-before-strict@f285bcb | yes | pass | recovery 5 s; open to leading 1.11, 1.09 s; start checks full 0.97, full 0.94 s |
 | 3.1 3a-apply-mid-eager | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-apply-mid-eager | yes | pass | ok; unknown at end 0; acked 3202 |
 | 3.3' 3a-apply-mid-eager (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-apply-mid-eager | yes | FAIL | recovery 23 s; open to leading 0.13, 0.13 s; start checks none s |
-| 3.1 3a-apply-mid-eager@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-apply-mid-eager@bf71134 | yes | pass | ok; unknown at end 0; acked 3202 |
-| 3.3' 3a-apply-mid-eager@bf71134 (replacement) | no | pass | recovery 5 s |
-| 3.3 3a-apply-mid-eager@bf71134 | yes | FAIL | recovery 26 s; open to leading 1.05, 1.11 s; start checks full 0.91, full 0.96 s |
+| 3.1 3a-apply-mid-eager@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-apply-mid-eager@f285bcb | yes | pass | ok; unknown at end 0; acked 3202 |
+| 3.3' 3a-apply-mid-eager@f285bcb (replacement) | no | pass | recovery 5 s |
+| 3.3 3a-apply-mid-eager@f285bcb | yes | FAIL | recovery 26 s; open to leading 1.05, 1.11 s; start checks full 0.91, full 0.96 s |
 | 3.1 3a-apply-mid-strict | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-apply-mid-strict | yes | pass | ok; unknown at end 0; acked 3277 |
 | 3.3' 3a-apply-mid-strict (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-apply-mid-strict | yes | pass | recovery 4 s; open to leading 0.13, 0.13 s; start checks none s |
-| 3.1 3a-apply-mid-strict@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-apply-mid-strict@bf71134 | yes | pass | ok; unknown at end 0; acked 3277 |
-| 3.3' 3a-apply-mid-strict@bf71134 (replacement) | no | pass | recovery 5 s |
-| 3.3 3a-apply-mid-strict@bf71134 | yes | pass | recovery 5 s; open to leading 1.05, 1.17 s; start checks full 0.91, full 1.02 s |
+| 3.1 3a-apply-mid-strict@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-apply-mid-strict@f285bcb | yes | pass | ok; unknown at end 0; acked 3277 |
+| 3.3' 3a-apply-mid-strict@f285bcb (replacement) | no | pass | recovery 5 s |
+| 3.3 3a-apply-mid-strict@f285bcb | yes | pass | recovery 5 s; open to leading 1.05, 1.17 s; start checks full 0.91, full 1.02 s |
 | 3.1 3a-checkpoint-mid-eager | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-checkpoint-mid-eager | yes | pass | ok; unknown at end 0; acked 3340 |
 | 3.3' 3a-checkpoint-mid-eager (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-checkpoint-mid-eager | yes | FAIL | recovery 82 s; open to leading 0.13, 0.15 s; start checks none s |
-| 3.1 3a-checkpoint-mid-eager@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-checkpoint-mid-eager@bf71134 | yes | pass | ok; unknown at end 0; acked 3340 |
-| 3.3' 3a-checkpoint-mid-eager@bf71134 (replacement) | no | pass | recovery 4 s |
-| 3.3 3a-checkpoint-mid-eager@bf71134 | yes | FAIL | recovery 30 s; open to leading 1.20, 1.02 s; start checks full 1.05, full 0.85 s |
+| 3.1 3a-checkpoint-mid-eager@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-checkpoint-mid-eager@f285bcb | yes | pass | ok; unknown at end 0; acked 3340 |
+| 3.3' 3a-checkpoint-mid-eager@f285bcb (replacement) | no | pass | recovery 4 s |
+| 3.3 3a-checkpoint-mid-eager@f285bcb | yes | FAIL | recovery 30 s; open to leading 1.20, 1.02 s; start checks full 1.05, full 0.85 s |
 | 3.1 3a-checkpoint-mid-strict | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-checkpoint-mid-strict | yes | pass | ok; unknown at end 0; acked 3162 |
 | 3.3' 3a-checkpoint-mid-strict (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-checkpoint-mid-strict | yes | pass | recovery 4 s; open to leading 0.14, 0.13 s; start checks none s |
-| 3.1 3a-checkpoint-mid-strict@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-checkpoint-mid-strict@bf71134 | yes | pass | ok; unknown at end 0; acked 3162 |
-| 3.3' 3a-checkpoint-mid-strict@bf71134 (replacement) | no | pass | recovery 4 s |
-| 3.3 3a-checkpoint-mid-strict@bf71134 | yes | pass | recovery 4 s; open to leading 1.17, 1.04 s; start checks full 1.02, full 0.90 s |
+| 3.1 3a-checkpoint-mid-strict@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-checkpoint-mid-strict@f285bcb | yes | pass | ok; unknown at end 0; acked 3162 |
+| 3.3' 3a-checkpoint-mid-strict@f285bcb (replacement) | no | pass | recovery 4 s |
+| 3.3 3a-checkpoint-mid-strict@f285bcb | yes | pass | recovery 4 s; open to leading 1.17, 1.04 s; start checks full 1.02, full 0.90 s |
 | 3.1 3a-log-synced-eager | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-log-synced-eager | yes | pass | ok; unknown at end 0; acked 3195 |
 | 3.3' 3a-log-synced-eager (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-log-synced-eager | yes | pass | recovery 4 s; open to leading 0.14, 0.13 s; start checks none s |
-| 3.1 3a-log-synced-eager@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-log-synced-eager@bf71134 | yes | pass | ok; unknown at end 0; acked 3195 |
-| 3.3' 3a-log-synced-eager@bf71134 (replacement) | no | pass | recovery 5 s |
-| 3.3 3a-log-synced-eager@bf71134 | yes | FAIL | recovery 50 s; open to leading 1.07, 1.06 s; start checks full 0.93, full 0.91 s |
+| 3.1 3a-log-synced-eager@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-log-synced-eager@f285bcb | yes | pass | ok; unknown at end 0; acked 3195 |
+| 3.3' 3a-log-synced-eager@f285bcb (replacement) | no | pass | recovery 5 s |
+| 3.3 3a-log-synced-eager@f285bcb | yes | FAIL | recovery 50 s; open to leading 1.07, 1.06 s; start checks full 0.93, full 0.91 s |
 | 3.1 3a-log-synced-strict | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-log-synced-strict | yes | pass | ok; unknown at end 0; acked 3345 |
 | 3.3' 3a-log-synced-strict (replacement) | no | pass | recovery 3 s |
 | 3.3 3a-log-synced-strict | yes | pass | recovery 3 s; open to leading 0.13, 0.14 s; start checks none s |
-| 3.1 3a-log-synced-strict@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-log-synced-strict@bf71134 | yes | pass | ok; unknown at end 0; acked 3345 |
-| 3.3' 3a-log-synced-strict@bf71134 (replacement) | no | pass | recovery 5 s |
-| 3.3 3a-log-synced-strict@bf71134 | yes | FAIL | recovery 42 s; open to leading 1.06, 1.11 s; start checks full 0.92, full 0.97 s |
+| 3.1 3a-log-synced-strict@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-log-synced-strict@f285bcb | yes | pass | ok; unknown at end 0; acked 3345 |
+| 3.3' 3a-log-synced-strict@f285bcb (replacement) | no | pass | recovery 5 s |
+| 3.3 3a-log-synced-strict@f285bcb | yes | FAIL | recovery 42 s; open to leading 1.06, 1.11 s; start checks full 0.92, full 0.97 s |
 | 3.1 3a-snapshot-copied-eager | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-snapshot-copied-eager | yes | pass | ok; unknown at end 0; acked 3268 |
 | 3.3' 3a-snapshot-copied-eager (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-snapshot-copied-eager | yes | pass | recovery 4 s; open to leading 0.13, 0.85 s; start checks none s |
-| 3.1 3a-snapshot-copied-eager@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-snapshot-copied-eager@bf71134 | yes | pass | ok; unknown at end 0; acked 3268 |
-| 3.3' 3a-snapshot-copied-eager@bf71134 (replacement) | no | pass | recovery 4 s |
-| 3.3 3a-snapshot-copied-eager@bf71134 | yes | pass | recovery 4 s; open to leading 0.96, 1.01 s; start checks full 0.82, full 0.86 s |
+| 3.1 3a-snapshot-copied-eager@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-snapshot-copied-eager@f285bcb | yes | pass | ok; unknown at end 0; acked 3268 |
+| 3.3' 3a-snapshot-copied-eager@f285bcb (replacement) | no | pass | recovery 4 s |
+| 3.3 3a-snapshot-copied-eager@f285bcb | yes | pass | recovery 4 s; open to leading 0.96, 1.01 s; start checks full 0.82, full 0.86 s |
 | 3.1 3a-snapshot-copied-strict | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-snapshot-copied-strict | yes | pass | ok; unknown at end 0; acked 3319 |
 | 3.3' 3a-snapshot-copied-strict (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-snapshot-copied-strict | yes | pass | recovery 4 s; open to leading 0.13, 0.14 s; start checks none s |
-| 3.1 3a-snapshot-copied-strict@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-snapshot-copied-strict@bf71134 | yes | pass | ok; unknown at end 0; acked 3319 |
-| 3.3' 3a-snapshot-copied-strict@bf71134 (replacement) | no | pass | recovery 4 s |
-| 3.3 3a-snapshot-copied-strict@bf71134 | yes | pass | recovery 4 s; open to leading 0.96, 1.01 s; start checks full 0.82, full 0.86 s |
+| 3.1 3a-snapshot-copied-strict@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-snapshot-copied-strict@f285bcb | yes | pass | ok; unknown at end 0; acked 3319 |
+| 3.3' 3a-snapshot-copied-strict@f285bcb (replacement) | no | pass | recovery 4 s |
+| 3.3 3a-snapshot-copied-strict@f285bcb | yes | pass | recovery 4 s; open to leading 0.96, 1.01 s; start checks full 0.82, full 0.86 s |
 | 3.1 3a-snapshot-published-eager | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-snapshot-published-eager | yes | pass | ok; unknown at end 0; acked 3328 |
 | 3.3' 3a-snapshot-published-eager (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-snapshot-published-eager | yes | FAIL | recovery 56 s; open to leading 0.13, 0.83 s; start checks none s |
-| 3.1 3a-snapshot-published-eager@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-snapshot-published-eager@bf71134 | yes | pass | ok; unknown at end 0; acked 3328 |
-| 3.3' 3a-snapshot-published-eager@bf71134 (replacement) | no | pass | recovery 4 s |
-| 3.3 3a-snapshot-published-eager@bf71134 | yes | pass | recovery 4 s; open to leading 0.88, 1.01 s; start checks full 0.74, full 0.86 s |
+| 3.1 3a-snapshot-published-eager@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-snapshot-published-eager@f285bcb | yes | pass | ok; unknown at end 0; acked 3328 |
+| 3.3' 3a-snapshot-published-eager@f285bcb (replacement) | no | pass | recovery 4 s |
+| 3.3 3a-snapshot-published-eager@f285bcb | yes | pass | recovery 4 s; open to leading 0.88, 1.01 s; start checks full 0.74, full 0.86 s |
 | 3.1 3a-snapshot-published-strict | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
 | 3.2 3a-snapshot-published-strict | yes | pass | ok; unknown at end 0; acked 3476 |
 | 3.3' 3a-snapshot-published-strict (replacement) | no | pass | recovery 4 s |
 | 3.3 3a-snapshot-published-strict | yes | pass | recovery 4 s; open to leading 0.13, 0.14 s; start checks none s |
-| 3.1 3a-snapshot-published-strict@bf71134 | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
-| 3.2 3a-snapshot-published-strict@bf71134 | yes | pass | ok; unknown at end 0; acked 3476 |
-| 3.3' 3a-snapshot-published-strict@bf71134 (replacement) | no | pass | recovery 5 s |
-| 3.3 3a-snapshot-published-strict@bf71134 | yes | pass | recovery 5 s; open to leading 0.89, 1.02 s; start checks full 0.75, full 0.88 s |
-| 3.1 3b-01@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-01@bf71134 | yes | pass | ok; unknown at end 0; acked 8993 |
-| 3.3' 3b-01@bf71134 (replacement) | no | pass | recovery 5, 5, 5 s |
-| 3.3 3b-01@bf71134 | yes | pass | recovery 5, 5, 5 s; open to leading 0.91, 1.15, 2.10, 2.33 s; start checks full 0.77, full 0.81, full 1.08, full 1.19 s |
-| 3.1 3b-02@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-02@bf71134 | yes | pass | ok; unknown at end 0; acked 8846 |
-| 3.3' 3b-02@bf71134 (replacement) | no | pass | recovery 4, 5, 6 s |
-| 3.3 3b-02@bf71134 | yes | pass | recovery 4, 5, 6 s; open to leading 0.90, 1.27, 1.74, 2.46 s; start checks full 0.77, full 0.83, full 1.22, full 1.26 s |
-| 3.1 3b-03@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-03@bf71134 | yes | pass | ok; unknown at end 0; acked 8828 |
-| 3.3' 3b-03@bf71134 (replacement) | no | pass | recovery 4, 4, 5 s |
-| 3.3 3b-03@bf71134 | yes | pass | recovery 4, 4, 5 s; open to leading 1.08, 1.05, 1.40, 1.50 s; start checks full 0.93, full 0.90, full 0.99, full 1.05 s |
-| 3.1 3b-04@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-04@bf71134 | yes | pass | ok; unknown at end 0; acked 8885 |
-| 3.3' 3b-04@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-04@bf71134 | yes | FAIL | recovery 37, 4, 38 s; open to leading 1.08, 1.55, 1.44, 1.56 s; start checks full 0.93, full 0.81, full 0.99, full 1.09 s |
-| 3.1 3b-05@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-05@bf71134 | yes | pass | ok; unknown at end 0; acked 8916 |
-| 3.3' 3b-05@bf71134 (replacement) | no | pass | recovery 4, 6, 5 s |
-| 3.3 3b-05@bf71134 | yes | pass | recovery 4, 6, 5 s; open to leading 0.95, 1.35, 1.45, 1.56 s; start checks full 0.81, full 0.78, full 0.94, full 1.03 s |
-| 3.1 3b-06@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-06@bf71134 | yes | pass | ok; unknown at end 0; acked 8981 |
-| 3.3' 3b-06@bf71134 (replacement) | no | pass | recovery 4, 4, 6 s |
-| 3.3 3b-06@bf71134 | yes | FAIL | recovery 4, 4, 36 s; open to leading 0.92, 1.19, 1.43, 1.78 s; start checks full 0.78, full 0.80, full 0.92, full 1.19 s |
-| 3.1 3b-07@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-07@bf71134 | yes | pass | ok; unknown at end 0; acked 8817 |
-| 3.3' 3b-07@bf71134 (replacement) | no | pass | recovery 5, 5, 4 s |
-| 3.3 3b-07@bf71134 | yes | pass | recovery 5, 5, 4 s; open to leading 0.94, 1.35, 1.72, 1.29 s; start checks full 0.81, full 1.07, full 0.86, full 1.04 s |
-| 3.1 3b-08@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-08@bf71134 | yes | pass | ok; unknown at end 0; acked 8892 |
-| 3.3' 3b-08@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-08@bf71134 | yes | FAIL | recovery 4, 4, 36 s; open to leading 1.01, 1.20, 1.33, 1.46 s; start checks full 0.87, full 0.90, full 1.01, full 1.08 s |
-| 3.1 3b-09@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-09@bf71134 | yes | pass | ok; unknown at end 0; acked 9001 |
-| 3.3' 3b-09@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-09@bf71134 | yes | pass | recovery 4, 4, 4 s; open to leading 0.96, 1.31, 1.38, 1.57 s; start checks full 0.82, full 0.80, full 0.98, full 1.10 s |
-| 3.1 3b-10@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-10@bf71134 | yes | pass | ok; unknown at end 0; acked 8725 |
-| 3.3' 3b-10@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-10@bf71134 | yes | pass | recovery 4, 4, 6 s; open to leading 0.94, 1.22, 1.32, 1.48 s; start checks full 0.81, full 0.89, full 0.93, full 1.04 s |
-| 3.1 3b-11@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-11@bf71134 | yes | pass | ok; unknown at end 0; acked 9003 |
-| 3.3' 3b-11@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-11@bf71134 | yes | pass | recovery 4, 4, 4 s; open to leading 0.90, 1.31, 1.19, 1.60 s; start checks full 0.77, full 0.82, full 0.93, full 1.01 s |
-| 3.1 3b-12@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-12@bf71134 | yes | pass | ok; unknown at end 0; acked 8705 |
-| 3.3' 3b-12@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-12@bf71134 | yes | pass | recovery 4, 4, 4 s; open to leading 0.91, 1.24, 1.35, 1.50 s; start checks full 0.77, full 0.83, full 0.90, full 0.98 s |
-| 3.1 3b-13@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-13@bf71134 | yes | pass | ok; unknown at end 0; acked 8644 |
-| 3.3' 3b-13@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-13@bf71134 | yes | pass | recovery 4, 4, 4 s; open to leading 0.90, 1.19, 1.49, 1.42 s; start checks full 0.77, full 0.79, full 0.92, full 1.05 s |
-| 3.1 3b-14@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-14@bf71134 | yes | pass | ok; unknown at end 0; acked 8925 |
-| 3.3' 3b-14@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-14@bf71134 | yes | FAIL | recovery 38, 4, 40 s; open to leading 0.90, 1.16, 1.53, 1.38 s; start checks full 0.76, full 0.80, full 0.88, full 1.06 s |
-| 3.1 3b-15@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-15@bf71134 | yes | pass | ok; unknown at end 0; acked 9022 |
-| 3.3' 3b-15@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-15@bf71134 | yes | pass | recovery 4, 4, 4 s; open to leading 0.92, 1.17, 1.34, 1.55 s; start checks full 0.78, full 0.78, full 0.90, full 0.99 s |
-| 3.1 3b-16@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-16@bf71134 | yes | pass | ok; unknown at end 0; acked 9109 |
-| 3.3' 3b-16@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3b-16@bf71134 | yes | FAIL | recovery 4, 4, 26 s; open to leading 0.90, 1.23, 1.42, 1.52 s; start checks full 0.76, full 0.81, full 0.93, full 1.01 s |
-| 3.1 3b-17@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3b-17@bf71134 | yes | pass | ok; unknown at end 0; acked 8834 |
-| 3.3' 3b-17@bf71134 (replacement) | no | pass | recovery 5, 4, 5 s |
-| 3.3 3b-17@bf71134 | yes | pass | recovery 5, 4, 8 s; open to leading 0.91, 1.20, 1.28, 1.53 s; start checks full 0.77, full 0.78, full 0.89, full 0.99 s |
-| 3.1 3c-1@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3c-1@bf71134 | yes | pass | ok; unknown at end 0; acked 8898 |
-| 3.3' 3c-1@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3c-1@bf71134 | yes | pass | recovery 4, 4, 4 s; open to leading 0.92, 1.15, 1.25, 1.45 s; start checks full 0.78, full 0.82, full 1.00, full 1.05 s |
-| 3.1 3c-2@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3c-2@bf71134 | yes | pass | ok; unknown at end 0; acked 8860 |
-| 3.3' 3c-2@bf71134 (replacement) | no | pass | recovery 4, 4, 5 s |
-| 3.3 3c-2@bf71134 | yes | pass | recovery 4, 4, 5 s; open to leading 0.92, 1.21, 1.35, 1.54 s; start checks full 0.78, full 0.81, full 0.90, full 1.03 s |
-| 3.1 3c-3@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3c-3@bf71134 | yes | pass | ok; unknown at end 0; acked 8803 |
-| 3.3' 3c-3@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3c-3@bf71134 | yes | pass | recovery 4, 4, 4 s; open to leading 0.92, 1.21, 1.48, 1.53 s; start checks full 0.78, full 0.80, full 0.92, full 1.04 s |
-| 3.1 3c-4@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3c-4@bf71134 | yes | pass | ok; unknown at end 0; acked 8839 |
-| 3.3' 3c-4@bf71134 (replacement) | no | pass | recovery 4, 4, 4 s |
-| 3.3 3c-4@bf71134 | yes | FAIL | recovery 11, 4, 10 s; open to leading 0.90, 1.22, 1.34, 1.54 s; start checks full 0.77, full 0.79, full 0.92, full 1.04 s |
-| 3.1 3c-5@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3c-5@bf71134 | yes | pass | ok; unknown at end 0; acked 8980 |
-| 3.3' 3c-5@bf71134 (replacement) | no | pass | recovery 4, 5, 4 s |
-| 3.3 3c-5@bf71134 | yes | pass | recovery 4, 5, 4 s; open to leading 0.94, 1.31, 1.39, 1.50 s; start checks full 0.80, full 0.82, full 0.98, full 1.04 s |
-| 3.1 3c-6@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3c-6@bf71134 | yes | pass | ok; unknown at end 0; acked 8973 |
-| 3.3' 3c-6@bf71134 (replacement) | no | pass | recovery 4, 5, 4 s |
-| 3.3 3c-6@bf71134 | yes | FAIL | recovery 4, 5, 21 s; open to leading 0.92, 1.24, 1.28, 1.61 s; start checks full 0.78, full 0.83, full 0.96, full 1.12 s |
-| 3.1 3c-7@bf71134 | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
-| 3.2 3c-7@bf71134 | yes | pass | ok; unknown at end 0; acked 9220 |
-| 3.3' 3c-7@bf71134 (replacement) | no | pass | recovery 4, 5, 4 s |
-| 3.3 3c-7@bf71134 | yes | pass | recovery 4, 5, 4 s; open to leading 0.90, 1.19, 1.59, 1.63 s; start checks full 0.76, full 0.79, full 1.02, full 1.12 s |
-| 3.1 3d-1k-1@bf71134 | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
-| 3.2 3d-1k-1@bf71134 | yes | pass | ok; unknown at end 0; acked 6246 |
-| 3.3' 3d-1k-1@bf71134 (replacement) | no | pass | recovery 15, 15 s |
-| 3.3 3d-1k-1@bf71134 | yes | pass | recovery 15, 15 s; open to leading 10.73, 11.62, 11.52 s; start checks full 10.56, full 10.83, full 10.59 s |
-| 3.1 3d-1k-2@bf71134 | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
-| 3.2 3d-1k-2@bf71134 | yes | pass | ok; unknown at end 0; acked 6201 |
-| 3.3' 3d-1k-2@bf71134 (replacement) | no | pass | recovery 15, 14 s |
-| 3.3 3d-1k-2@bf71134 | yes | pass | recovery 15, 14 s; open to leading 10.13, 11.44, 11.15 s; start checks full 9.96, full 10.95, full 10.61 s |
-| 3.1 3d-1k-3@bf71134 | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
-| 3.2 3d-1k-3@bf71134 | yes | pass | ok; unknown at end 0; acked 6411 |
-| 3.3' 3d-1k-3@bf71134 (replacement) | no | pass | recovery 14, 15 s |
-| 3.3 3d-1k-3@bf71134 | yes | pass | recovery 14, 15 s; open to leading 10.32, 10.66, 11.34 s; start checks full 10.13, full 10.14, full 10.31 s |
-| 3.1 3d-1k-4@bf71134 | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
-| 3.2 3d-1k-4@bf71134 | yes | pass | ok; unknown at end 0; acked 6450 |
-| 3.3' 3d-1k-4@bf71134 (replacement) | no | pass | recovery 14, 14 s |
-| 3.3 3d-1k-4@bf71134 | yes | pass | recovery 14, 14 s; open to leading 10.81, 10.43, 10.80 s; start checks full 10.63, full 9.89, full 10.30 s |
-| 3.1 3d-1k-5@bf71134 | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
-| 3.2 3d-1k-5@bf71134 | yes | pass | ok; unknown at end 0; acked 6147 |
-| 3.3' 3d-1k-5@bf71134 (replacement) | no | pass | recovery 14, 14 s |
-| 3.3 3d-1k-5@bf71134 | yes | pass | recovery 14, 14 s; open to leading 10.05, 10.87, 10.91 s; start checks full 9.87, full 10.37, full 10.36 s |
+| 3.1 3a-snapshot-published-strict@f285bcb | yes | pass | cuts 1, restarts 1, failed starts 0, other exits 0;  |
+| 3.2 3a-snapshot-published-strict@f285bcb | yes | pass | ok; unknown at end 0; acked 3476 |
+| 3.3' 3a-snapshot-published-strict@f285bcb (replacement) | no | pass | recovery 5 s |
+| 3.3 3a-snapshot-published-strict@f285bcb | yes | pass | recovery 5 s; open to leading 0.89, 1.02 s; start checks full 0.75, full 0.88 s |
+| 3.1 3b-01@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-01@f285bcb | yes | pass | ok; unknown at end 0; acked 8993 |
+| 3.3' 3b-01@f285bcb (replacement) | no | pass | recovery 5, 5, 5 s |
+| 3.3 3b-01@f285bcb | yes | pass | recovery 5, 5, 5 s; open to leading 0.91, 1.15, 2.10, 2.33 s; start checks full 0.77, full 0.81, full 1.08, full 1.19 s |
+| 3.1 3b-02@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-02@f285bcb | yes | pass | ok; unknown at end 0; acked 8846 |
+| 3.3' 3b-02@f285bcb (replacement) | no | pass | recovery 4, 5, 6 s |
+| 3.3 3b-02@f285bcb | yes | pass | recovery 4, 5, 6 s; open to leading 0.90, 1.27, 1.74, 2.46 s; start checks full 0.77, full 0.83, full 1.22, full 1.26 s |
+| 3.1 3b-03@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-03@f285bcb | yes | pass | ok; unknown at end 0; acked 8828 |
+| 3.3' 3b-03@f285bcb (replacement) | no | pass | recovery 4, 4, 5 s |
+| 3.3 3b-03@f285bcb | yes | pass | recovery 4, 4, 5 s; open to leading 1.08, 1.05, 1.40, 1.50 s; start checks full 0.93, full 0.90, full 0.99, full 1.05 s |
+| 3.1 3b-04@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-04@f285bcb | yes | pass | ok; unknown at end 0; acked 8885 |
+| 3.3' 3b-04@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-04@f285bcb | yes | FAIL | recovery 37, 4, 38 s; open to leading 1.08, 1.55, 1.44, 1.56 s; start checks full 0.93, full 0.81, full 0.99, full 1.09 s |
+| 3.1 3b-05@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-05@f285bcb | yes | pass | ok; unknown at end 0; acked 8916 |
+| 3.3' 3b-05@f285bcb (replacement) | no | pass | recovery 4, 6, 5 s |
+| 3.3 3b-05@f285bcb | yes | pass | recovery 4, 6, 5 s; open to leading 0.95, 1.35, 1.45, 1.56 s; start checks full 0.81, full 0.78, full 0.94, full 1.03 s |
+| 3.1 3b-06@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-06@f285bcb | yes | pass | ok; unknown at end 0; acked 8981 |
+| 3.3' 3b-06@f285bcb (replacement) | no | pass | recovery 4, 4, 6 s |
+| 3.3 3b-06@f285bcb | yes | FAIL | recovery 4, 4, 36 s; open to leading 0.92, 1.19, 1.43, 1.78 s; start checks full 0.78, full 0.80, full 0.92, full 1.19 s |
+| 3.1 3b-07@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-07@f285bcb | yes | pass | ok; unknown at end 0; acked 8817 |
+| 3.3' 3b-07@f285bcb (replacement) | no | pass | recovery 5, 5, 4 s |
+| 3.3 3b-07@f285bcb | yes | pass | recovery 5, 5, 4 s; open to leading 0.94, 1.35, 1.72, 1.29 s; start checks full 0.81, full 1.07, full 0.86, full 1.04 s |
+| 3.1 3b-08@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-08@f285bcb | yes | pass | ok; unknown at end 0; acked 8892 |
+| 3.3' 3b-08@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-08@f285bcb | yes | FAIL | recovery 4, 4, 36 s; open to leading 1.01, 1.20, 1.33, 1.46 s; start checks full 0.87, full 0.90, full 1.01, full 1.08 s |
+| 3.1 3b-09@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-09@f285bcb | yes | pass | ok; unknown at end 0; acked 9001 |
+| 3.3' 3b-09@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-09@f285bcb | yes | pass | recovery 4, 4, 4 s; open to leading 0.96, 1.31, 1.38, 1.57 s; start checks full 0.82, full 0.80, full 0.98, full 1.10 s |
+| 3.1 3b-10@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-10@f285bcb | yes | pass | ok; unknown at end 0; acked 8725 |
+| 3.3' 3b-10@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-10@f285bcb | yes | pass | recovery 4, 4, 6 s; open to leading 0.94, 1.22, 1.32, 1.48 s; start checks full 0.81, full 0.89, full 0.93, full 1.04 s |
+| 3.1 3b-11@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-11@f285bcb | yes | pass | ok; unknown at end 0; acked 9003 |
+| 3.3' 3b-11@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-11@f285bcb | yes | pass | recovery 4, 4, 4 s; open to leading 0.90, 1.31, 1.19, 1.60 s; start checks full 0.77, full 0.82, full 0.93, full 1.01 s |
+| 3.1 3b-12@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-12@f285bcb | yes | pass | ok; unknown at end 0; acked 8705 |
+| 3.3' 3b-12@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-12@f285bcb | yes | pass | recovery 4, 4, 4 s; open to leading 0.91, 1.24, 1.35, 1.50 s; start checks full 0.77, full 0.83, full 0.90, full 0.98 s |
+| 3.1 3b-13@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-13@f285bcb | yes | pass | ok; unknown at end 0; acked 8644 |
+| 3.3' 3b-13@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-13@f285bcb | yes | pass | recovery 4, 4, 4 s; open to leading 0.90, 1.19, 1.49, 1.42 s; start checks full 0.77, full 0.79, full 0.92, full 1.05 s |
+| 3.1 3b-14@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-14@f285bcb | yes | pass | ok; unknown at end 0; acked 8925 |
+| 3.3' 3b-14@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-14@f285bcb | yes | FAIL | recovery 38, 4, 40 s; open to leading 0.90, 1.16, 1.53, 1.38 s; start checks full 0.76, full 0.80, full 0.88, full 1.06 s |
+| 3.1 3b-15@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-15@f285bcb | yes | pass | ok; unknown at end 0; acked 9022 |
+| 3.3' 3b-15@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-15@f285bcb | yes | pass | recovery 4, 4, 4 s; open to leading 0.92, 1.17, 1.34, 1.55 s; start checks full 0.78, full 0.78, full 0.90, full 0.99 s |
+| 3.1 3b-16@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-16@f285bcb | yes | pass | ok; unknown at end 0; acked 9109 |
+| 3.3' 3b-16@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3b-16@f285bcb | yes | FAIL | recovery 4, 4, 26 s; open to leading 0.90, 1.23, 1.42, 1.52 s; start checks full 0.76, full 0.81, full 0.93, full 1.01 s |
+| 3.1 3b-17@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3b-17@f285bcb | yes | pass | ok; unknown at end 0; acked 8834 |
+| 3.3' 3b-17@f285bcb (replacement) | no | pass | recovery 5, 4, 5 s |
+| 3.3 3b-17@f285bcb | yes | pass | recovery 5, 4, 8 s; open to leading 0.91, 1.20, 1.28, 1.53 s; start checks full 0.77, full 0.78, full 0.89, full 0.99 s |
+| 3.1 3c-1@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3c-1@f285bcb | yes | pass | ok; unknown at end 0; acked 8898 |
+| 3.3' 3c-1@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3c-1@f285bcb | yes | pass | recovery 4, 4, 4 s; open to leading 0.92, 1.15, 1.25, 1.45 s; start checks full 0.78, full 0.82, full 1.00, full 1.05 s |
+| 3.1 3c-2@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3c-2@f285bcb | yes | pass | ok; unknown at end 0; acked 8860 |
+| 3.3' 3c-2@f285bcb (replacement) | no | pass | recovery 4, 4, 5 s |
+| 3.3 3c-2@f285bcb | yes | pass | recovery 4, 4, 5 s; open to leading 0.92, 1.21, 1.35, 1.54 s; start checks full 0.78, full 0.81, full 0.90, full 1.03 s |
+| 3.1 3c-3@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3c-3@f285bcb | yes | pass | ok; unknown at end 0; acked 8803 |
+| 3.3' 3c-3@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3c-3@f285bcb | yes | pass | recovery 4, 4, 4 s; open to leading 0.92, 1.21, 1.48, 1.53 s; start checks full 0.78, full 0.80, full 0.92, full 1.04 s |
+| 3.1 3c-4@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3c-4@f285bcb | yes | pass | ok; unknown at end 0; acked 8839 |
+| 3.3' 3c-4@f285bcb (replacement) | no | pass | recovery 4, 4, 4 s |
+| 3.3 3c-4@f285bcb | yes | FAIL | recovery 11, 4, 10 s; open to leading 0.90, 1.22, 1.34, 1.54 s; start checks full 0.77, full 0.79, full 0.92, full 1.04 s |
+| 3.1 3c-5@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3c-5@f285bcb | yes | pass | ok; unknown at end 0; acked 8980 |
+| 3.3' 3c-5@f285bcb (replacement) | no | pass | recovery 4, 5, 4 s |
+| 3.3 3c-5@f285bcb | yes | pass | recovery 4, 5, 4 s; open to leading 0.94, 1.31, 1.39, 1.50 s; start checks full 0.80, full 0.82, full 0.98, full 1.04 s |
+| 3.1 3c-6@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3c-6@f285bcb | yes | pass | ok; unknown at end 0; acked 8973 |
+| 3.3' 3c-6@f285bcb (replacement) | no | pass | recovery 4, 5, 4 s |
+| 3.3 3c-6@f285bcb | yes | FAIL | recovery 4, 5, 21 s; open to leading 0.92, 1.24, 1.28, 1.61 s; start checks full 0.78, full 0.83, full 0.96, full 1.12 s |
+| 3.1 3c-7@f285bcb | yes | pass | cuts 3, restarts 3, failed starts 0, other exits 0;  |
+| 3.2 3c-7@f285bcb | yes | pass | ok; unknown at end 0; acked 9220 |
+| 3.3' 3c-7@f285bcb (replacement) | no | pass | recovery 4, 5, 4 s |
+| 3.3 3c-7@f285bcb | yes | pass | recovery 4, 5, 4 s; open to leading 0.90, 1.19, 1.59, 1.63 s; start checks full 0.76, full 0.79, full 1.02, full 1.12 s |
+| 3.1 3d-1k-1@f285bcb | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
+| 3.2 3d-1k-1@f285bcb | yes | pass | ok; unknown at end 0; acked 6246 |
+| 3.3' 3d-1k-1@f285bcb (replacement) | no | pass | recovery 15, 15 s |
+| 3.3 3d-1k-1@f285bcb | yes | pass | recovery 15, 15 s; open to leading 10.73, 11.62, 11.52 s; start checks full 10.56, full 10.83, full 10.59 s |
+| 3.1 3d-1k-2@f285bcb | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
+| 3.2 3d-1k-2@f285bcb | yes | pass | ok; unknown at end 0; acked 6201 |
+| 3.3' 3d-1k-2@f285bcb (replacement) | no | pass | recovery 15, 14 s |
+| 3.3 3d-1k-2@f285bcb | yes | pass | recovery 15, 14 s; open to leading 10.13, 11.44, 11.15 s; start checks full 9.96, full 10.95, full 10.61 s |
+| 3.1 3d-1k-3@f285bcb | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
+| 3.2 3d-1k-3@f285bcb | yes | pass | ok; unknown at end 0; acked 6411 |
+| 3.3' 3d-1k-3@f285bcb (replacement) | no | pass | recovery 14, 15 s |
+| 3.3 3d-1k-3@f285bcb | yes | pass | recovery 14, 15 s; open to leading 10.32, 10.66, 11.34 s; start checks full 10.13, full 10.14, full 10.31 s |
+| 3.1 3d-1k-4@f285bcb | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
+| 3.2 3d-1k-4@f285bcb | yes | pass | ok; unknown at end 0; acked 6450 |
+| 3.3' 3d-1k-4@f285bcb (replacement) | no | pass | recovery 14, 14 s |
+| 3.3 3d-1k-4@f285bcb | yes | pass | recovery 14, 14 s; open to leading 10.81, 10.43, 10.80 s; start checks full 10.63, full 9.89, full 10.30 s |
+| 3.1 3d-1k-5@f285bcb | yes | pass | cuts 2, restarts 2, failed starts 0, other exits 0;  |
+| 3.2 3d-1k-5@f285bcb | yes | pass | ok; unknown at end 0; acked 6147 |
+| 3.3' 3d-1k-5@f285bcb (replacement) | no | pass | recovery 14, 14 s |
+| 3.3 3d-1k-5@f285bcb | yes | pass | recovery 14, 14 s; open to leading 10.05, 10.87, 10.91 s; start checks full 9.87, full 10.37, full 10.36 s |
 | 5.1 5a-1-1 | yes | pass | started True; ok; acked lost 11, indexes reused 7, terms reused 0 |
-| 5.1 5a-1-1@bf71134 | yes | pass | started True; ok; acked lost 11, indexes reused 7, terms reused 0 |
+| 5.1 5a-1-1@f285bcb | yes | pass | started True; ok; acked lost 11, indexes reused 7, terms reused 0 |
 | 5.1 5a-1-2 | yes | pass | started True; ok; acked lost 13, indexes reused 10, terms reused 0 |
-| 5.1 5a-1-2@bf71134 | yes | pass | started True; ok; acked lost 13, indexes reused 10, terms reused 0 |
+| 5.1 5a-1-2@f285bcb | yes | pass | started True; ok; acked lost 13, indexes reused 10, terms reused 0 |
 | 5.1 5a-1-3 | yes | pass | started True; ok; acked lost 10, indexes reused 9, terms reused 0 |
-| 5.1 5a-1-3@bf71134 | yes | pass | started True; ok; acked lost 10, indexes reused 9, terms reused 0 |
+| 5.1 5a-1-3@f285bcb | yes | pass | started True; ok; acked lost 10, indexes reused 9, terms reused 0 |
 | 5.1 5a-35-1 | yes | pass | started True; ok; acked lost 423, indexes reused 419, terms reused 0 |
-| 5.1 5a-35-1@bf71134 | yes | pass | started True; ok; acked lost 423, indexes reused 418, terms reused 0 |
+| 5.1 5a-35-1@f285bcb | yes | pass | started True; ok; acked lost 423, indexes reused 418, terms reused 0 |
 | 5.1 5a-35-2 | yes | pass | started True; ok; acked lost 448, indexes reused 445, terms reused 0 |
-| 5.1 5a-35-2@bf71134 | yes | pass | started True; ok; acked lost 448, indexes reused 447, terms reused 0 |
+| 5.1 5a-35-2@f285bcb | yes | pass | started True; ok; acked lost 448, indexes reused 447, terms reused 0 |
 | 5.1 5a-35-3 | yes | pass | started True; ok; acked lost 423, indexes reused 421, terms reused 0 |
-| 5.1 5a-35-3@bf71134 | yes | pass | started True; ok; acked lost 423, indexes reused 422, terms reused 0 |
+| 5.1 5a-35-3@f285bcb | yes | pass | started True; ok; acked lost 423, indexes reused 422, terms reused 0 |
 | 5.1 5a-5-1 | yes | pass | started True; ok; acked lost 62, indexes reused 58, terms reused 0 |
-| 5.1 5a-5-1@1145634-rebuild | yes | pass | started True; ok; acked lost 62, indexes reused 58, terms reused 0 |
-| 5.1 5a-5-1@bf71134 | yes | pass | started True; ok; acked lost 62, indexes reused 59, terms reused 0 |
+| 5.1 5a-5-1@4e7f572-rebuild | yes | pass | started True; ok; acked lost 62, indexes reused 58, terms reused 0 |
+| 5.1 5a-5-1@f285bcb | yes | pass | started True; ok; acked lost 62, indexes reused 59, terms reused 0 |
 | 5.1 5a-5-2 | yes | pass | started True; ok; acked lost 59, indexes reused 55, terms reused 0 |
-| 5.1 5a-5-2@bf71134 | yes | pass | started True; ok; acked lost 59, indexes reused 55, terms reused 0 |
+| 5.1 5a-5-2@f285bcb | yes | pass | started True; ok; acked lost 59, indexes reused 55, terms reused 0 |
 | 5.1 5a-5-3 | yes | pass | started True; ok; acked lost 56, indexes reused 55, terms reused 0 |
-| 5.1 5a-5-3@bf71134 | yes | pass | started True; ok; acked lost 56, indexes reused 55, terms reused 0 |
+| 5.1 5a-5-3@f285bcb | yes | pass | started True; ok; acked lost 56, indexes reused 55, terms reused 0 |
 | 5.2 5b-1-01 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 382 is past the last log entry 377 / sf member: member: refusing to start: the database's applied index 382 is past the last log entry 377; integrity_check: *** in database main ***
 Tree 10 page 4197: btreeInitPage() returns error code 11; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-01@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 13, indexes reused 12, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-01@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 13, indexes reused 12, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-02 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 13, indexes reused 11, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-02@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4148 cell 3: invalid page number 4203\\nTree 9 page 4144 cell 2: invalid page number 4204\\nTree 9 page 4137 cell 3: 2nd reference to page 4140\\nTree 9 page 4137 cell 4: 2nd reference to page 4136\\nTree 9 page 4137 cell 2: 2nd reference to page 4127\\nTree 9 page 4137 cell 1: 2nd reference to page 4152\\nTree 9 page 4156 cell 3: invalid page number 4206\\nTree 9 page 4156 cell 3: Child page depth differs\\nTree 9 page 4156 cell 2: Child page depth differs\\nTree 9 page 4123 cell 3: invalid page number 4205']; started True; refused False: ; ok; acked lost 13, indexes reused 12, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-02@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4148 cell 3: invalid page number 4203\\nTree 9 page 4144 cell 2: invalid page number 4204\\nTree 9 page 4137 cell 3: 2nd reference to page 4140\\nTree 9 page 4137 cell 4: 2nd reference to page 4136\\nTree 9 page 4137 cell 2: 2nd reference to page 4127\\nTree 9 page 4137 cell 1: 2nd reference to page 4152\\nTree 9 page 4156 cell 3: invalid page number 4206\\nTree 9 page 4156 cell 3: Child page depth differs\\nTree 9 page 4156 cell 2: Child page depth differs\\nTree 9 page 4123 cell 3: invalid page number 4205']; started True; refused False: ; ok; acked lost 13, indexes reused 12, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-03 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 12, indexes reused 5, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-03@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4122 cell 0: 2nd reference to page 4195\\nPage 4127: never used\\nPage 4136: never used\\nPage 4190: never used; wrong # of entries in index instances_node; row not in PRIMARY KEY order for requests; row not in PRIMARY KEY order for requests; row not in PRIMARY KEY order for history; row not in PRIMARY KEY order for history; row not in PRIMARY KEY order for history']; started True; refused False: ; ok; acked lost 6, indexes reused 4, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-03@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4122 cell 0: 2nd reference to page 4195\\nPage 4127: never used\\nPage 4136: never used\\nPage 4190: never used; wrong # of entries in index instances_node; row not in PRIMARY KEY order for requests; row not in PRIMARY KEY order for requests; row not in PRIMARY KEY order for history; row not in PRIMARY KEY order for history; row not in PRIMARY KEY order for history']; started True; refused False: ; ok; acked lost 6, indexes reused 4, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-04 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 444 is past the last log entry 439 / sf member: member: refusing to start: the database's applied index 444 is past the last log entry 439; integrity_check: *** in database main ***
 Tree 9 page 4207 cell 3: 2nd reference to page 4190
 Tree 9 page 4207 cell 3: 2nd reference to page 4162
@@ -306,23 +306,23 @@ Page 4177: never used
 Page 4200: never used
 Page 4213: never used
 Page 4214: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-04@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4148 cell 0: 2nd reference to page 4154\\nTree 9 page 4207 cell 3: 2nd reference to page 4120\\nTree 9 page 4207 cell 1: 2nd reference to page 4177\\nTree 9 page 4207 cell 0: 2nd reference to page 4200\\nTree 9 page 4158 cell 3: invalid page number 4210\\nTree 9 page 4158 cell 3: Child page depth differs\\nTree 9 page 4158 cell 2: Child page depth differs\\nPage 4124: never used\\nPage 4138: never used\\nPage 4187: never used']; started True; refused False: ; ok; acked lost 12, indexes reused 9, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-04@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4148 cell 0: 2nd reference to page 4154\\nTree 9 page 4207 cell 3: 2nd reference to page 4120\\nTree 9 page 4207 cell 1: 2nd reference to page 4177\\nTree 9 page 4207 cell 0: 2nd reference to page 4200\\nTree 9 page 4158 cell 3: invalid page number 4210\\nTree 9 page 4158 cell 3: Child page depth differs\\nTree 9 page 4158 cell 2: Child page depth differs\\nPage 4124: never used\\nPage 4138: never used\\nPage 4187: never used']; started True; refused False: ; ok; acked lost 12, indexes reused 9, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-05 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 12, indexes reused 10, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-05@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-05@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-06 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 417 is past the last log entry 412 / sf member: member: refusing to start: the database's applied index 417 is past the last log entry 412; integrity_check: *** in database main ***
 Tree 9 page 4209: btreeInitPage() returns error code 11
 Page 4206: never used
 Page 4207: never used
 Page 4208: never used; opening the member directory: member: refusing to start: the database's applied index 417 is past the last log entry 412; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-06@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 13, indexes reused 10, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-06@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 13, indexes reused 10, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-07 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: der at term 4 / raft2026/12/08 20:04:36 INFO: raft.node: 1 elected leader 1 at term 4 / member: entry 418: storage fault: database disk image is malformed (779); integrity_check: *** in database main ***
 Tree 9 page 4155 cell 3: invalid page number 4209; opening the member directory: exit status 1: member: entry 418: storage fault: database disk image is malformed (779); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-07@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4141 cell 4: invalid page number 4208\\nTree 9 page 4137 cell 1: 2nd reference to page 4177\\nTree 9 page 4137 cell 4: 2nd reference to page 4176\\nTree 9 page 4137 cell 3: 2nd reference to page 4165\\nTree 9 page 4137 cell 2: 2nd reference to page 4190\\nTree 9 page 4137 cell 1: 2nd reference to page 4180\\nPage 4120: never used\\nPage 4121: never used\\nPage 4142: never used\\nPage 4161: never used']; started True; refused False: ; ok; acked lost 16, indexes reused 11, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-07@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4141 cell 4: invalid page number 4208\\nTree 9 page 4137 cell 1: 2nd reference to page 4177\\nTree 9 page 4137 cell 4: 2nd reference to page 4176\\nTree 9 page 4137 cell 3: 2nd reference to page 4165\\nTree 9 page 4137 cell 2: 2nd reference to page 4190\\nTree 9 page 4137 cell 1: 2nd reference to page 4180\\nPage 4120: never used\\nPage 4121: never used\\nPage 4142: never used\\nPage 4161: never used']; started True; refused False: ; ok; acked lost 16, indexes reused 11, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-08 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 15, indexes reused 14, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-08@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4155 cell 0: invalid page number 4197\\nTree 9 page 4155 cell 2: Child page depth differs\\nTree 9 page 4141 cell 1: invalid page number 4196\\nTree 9 page 4137 cell 3: invalid page number 4200\\nTree 9 page 4191 cell 3: invalid page number 4201\\nPage 4126: never used\\nPage 4131: never used\\nPage 4132: never used\\nPage 4133: never used\\nPage 4135: never used']; started True; refused False: ; ok; acked lost 15, indexes reused 14, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-08@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4155 cell 0: invalid page number 4197\\nTree 9 page 4155 cell 2: Child page depth differs\\nTree 9 page 4141 cell 1: invalid page number 4196\\nTree 9 page 4137 cell 3: invalid page number 4200\\nTree 9 page 4191 cell 3: invalid page number 4201\\nPage 4126: never used\\nPage 4131: never used\\nPage 4132: never used\\nPage 4133: never used\\nPage 4135: never used']; started True; refused False: ; ok; acked lost 15, indexes reused 14, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-09 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 429 is past the last log entry 424 / sf member: member: refusing to start: the database's applied index 429 is past the last log entry 424; integrity_check: *** in database main ***
 Tree 9 page 4177 cell 0: invalid page number 4207; opening the member directory: member: refusing to start: the database's applied index 429 is past the last log entry 424; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-09@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4172 cell 1: 2nd reference to page 4184\\nTree 9 page 4172 cell 4: 2nd reference to page 4152\\nTree 9 page 4172 cell 3: 2nd reference to page 4193\\nTree 9 page 4172 cell 2: 2nd reference to page 4134\\nTree 9 page 4172 cell 1: 2nd reference to page 4131\\nTree 9 page 4172 cell 0: 2nd reference to page 4133\\nPage 4121: never used\\nPage 4139: never used\\nPage 4159: never used\\nPage 4166: never used']; started True; refused False: ; ok; acked lost 9, indexes reused 7, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-09@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4172 cell 1: 2nd reference to page 4184\\nTree 9 page 4172 cell 4: 2nd reference to page 4152\\nTree 9 page 4172 cell 3: 2nd reference to page 4193\\nTree 9 page 4172 cell 2: 2nd reference to page 4134\\nTree 9 page 4172 cell 1: 2nd reference to page 4131\\nTree 9 page 4172 cell 0: 2nd reference to page 4133\\nPage 4121: never used\\nPage 4139: never used\\nPage 4159: never used\\nPage 4166: never used']; started True; refused False: ; ok; acked lost 9, indexes reused 7, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-1-10 | yes | FAIL | served damaged pages (integrity check fails); start check damage []; started True; refused False: ; integrity_check: *** in database main ***
 Tree 9 page 4137 cell 0: 2nd reference to page 4143
 Tree 9 page 4137 cell 4: 2nd reference to page 4128
@@ -337,8 +337,8 @@ Page 4176: never used
 Page 4187: never used
 Page 4203: never used
 Page 4204: never used; opening the member directory: exit status 1: member: entry 452: storage fault: database disk image is malformed (779); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-10@1145634-rebuild | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-1-10@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4165 cell 0: 2nd reference to page 4143\\nTree 9 page 4165 cell 3: 2nd reference to page 4128\\nTree 9 page 4165 cell 2: 2nd reference to page 4125\\nTree 9 page 4165 cell 1: 2nd reference to page 4160\\nTree 9 page 4165 cell 0: 2nd reference to page 4181\\nPage 4127: never used\\nPage 4145: never used\\nPage 4163: never used\\nPage 4170: never used\\nPage 4176: never used']; started True; refused False: ; ok; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-10@4e7f572-rebuild | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-1-10@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4165 cell 0: 2nd reference to page 4143\\nTree 9 page 4165 cell 3: 2nd reference to page 4128\\nTree 9 page 4165 cell 2: 2nd reference to page 4125\\nTree 9 page 4165 cell 1: 2nd reference to page 4160\\nTree 9 page 4165 cell 0: 2nd reference to page 4181\\nPage 4127: never used\\nPage 4145: never used\\nPage 4163: never used\\nPage 4170: never used\\nPage 4176: never used']; started True; refused False: ; ok; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-01 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: es and 0 vote rejections / raft2026/12/08 19:46:25 INFO: 1 became candidate at term 4 / member: entry 384: storage fault: database disk image is malformed (779); integrity_check: *** in database main ***
 Tree 9 page 4158 cell 0: invalid page number 4238
 Tree 9 page 4158 cell 3: invalid page number 4279
@@ -411,7 +411,7 @@ Page 4193: never used
 Page 4194: never used
 Page 4195: never used
 Page 4196: never used; opening the member directory: exit status 1: member: entry 384: storage fault: database disk image is malformed (779); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-01@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s0/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 406, indexes reused 403, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-01@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s0/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 406, indexes reused 403, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-02 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 817 is past the last log entry 422 / sf member: member: refusing to start: the database's applied index 817 is past the last log entry 422; integrity_check: *** in database main ***
 Tree 9 page 9 cell 0: invalid page number 4279
 Tree 9 page 9 cell 4: invalid page number 4233
@@ -479,7 +479,7 @@ Page 4196: never used
 Page 4202: never used
 Page 4205: never used
 Page 4206: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-02@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s1/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 395, indexes reused 394, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-02@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s1/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 395, indexes reused 394, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-03 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 822 is past the last log entry 427 / sf member: member: refusing to start: the database's applied index 822 is past the last log entry 427; integrity_check: *** in database main ***
 Tree 10 page 4294: btreeInitPage() returns error code 11
 Tree 10 page 4242: btreeInitPage() returns error code 11
@@ -581,7 +581,7 @@ Page 4280: never used
 Page 4281: never used
 Page 4282: never used
 Page 4283: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-03@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4235: btreeInitPage() returns error code 11\\nTree 9 page 4229: btreeInitPage() returns error code 11\\nTree 9 page 4301: btreeInitPage() returns error code 11\\nTree 9 page 4259 cell 3: Child page depth differs\\nTree 9 page 4225: btreeInitPage() returns error code 11\\nTree 9 page 4239: btreeInitPage() returns error code 11\\nTree 9 page 4259 cell 1: Child page depth differs\\nTree 9 page 9 cell 4: Child page depth differs\\nTree 9 page 4293: btreeInitPage() returns error code 11\\nTree 9 page 9 cell 3: Child page depth differs']; started True; refused False: ; ok; acked lost 405, indexes reused 402, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-03@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4235: btreeInitPage() returns error code 11\\nTree 9 page 4229: btreeInitPage() returns error code 11\\nTree 9 page 4301: btreeInitPage() returns error code 11\\nTree 9 page 4259 cell 3: Child page depth differs\\nTree 9 page 4225: btreeInitPage() returns error code 11\\nTree 9 page 4239: btreeInitPage() returns error code 11\\nTree 9 page 4259 cell 1: Child page depth differs\\nTree 9 page 9 cell 4: Child page depth differs\\nTree 9 page 4293: btreeInitPage() returns error code 11\\nTree 9 page 9 cell 3: Child page depth differs']; started True; refused False: ; ok; acked lost 405, indexes reused 402, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-04 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 810 is past the last log entry 390 / sf member: member: refusing to start: the database's applied index 810 is past the last log entry 390; integrity_check: *** in database main ***
 Tree 9 page 4195 cell 0: invalid page number 4248
 Tree 9 page 4195 cell 2: invalid page number 4262
@@ -642,7 +642,7 @@ Page 4193: never used
 Page 4196: never used
 Page 4199: never used
 Page 4201: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-04@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4289: btreeInitPage() returns error code 11\\nTree 9 page 4301: btreeInitPage() returns error code 11\\nTree 9 page 4238 cell 4: Child page depth differs\\nTree 9 page 4205: btreeInitPage() returns error code 11\\nTree 9 page 4206: btreeInitPage() returns error code 11\\nTree 9 page 4238 cell 2: Child page depth differs\\nTree 9 page 4229: btreeInitPage() returns error code 11\\nTree 9 page 4273: btreeInitPage() returns error code 11\\nTree 9 page 4238 cell 1: Child page depth differs\\nTree 9 page 4176 cell 0: 2nd reference to page 4175']; started True; refused False: ; ok; acked lost 431, indexes reused 427, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-04@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4289: btreeInitPage() returns error code 11\\nTree 9 page 4301: btreeInitPage() returns error code 11\\nTree 9 page 4238 cell 4: Child page depth differs\\nTree 9 page 4205: btreeInitPage() returns error code 11\\nTree 9 page 4206: btreeInitPage() returns error code 11\\nTree 9 page 4238 cell 2: Child page depth differs\\nTree 9 page 4229: btreeInitPage() returns error code 11\\nTree 9 page 4273: btreeInitPage() returns error code 11\\nTree 9 page 4238 cell 1: Child page depth differs\\nTree 9 page 4176 cell 0: 2nd reference to page 4175']; started True; refused False: ; ok; acked lost 431, indexes reused 427, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-05 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 821 is past the last log entry 404 / sf member: member: refusing to start: the database's applied index 821 is past the last log entry 404; integrity_check: *** in database main ***
 Tree 9 page 4187 cell 1: invalid page number 4300
 Tree 9 page 4158 cell 1: invalid page number 4289
@@ -711,7 +711,7 @@ Page 4195: never used
 Page 4198: never used
 Page 4199: never used
 Page 4202: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-05@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 10 page 4285: btreeInitPage() returns error code 11\\nTree 10 page 4264: btreeInitPage() returns error code 11\\nTree 10 page 4247: btreeInitPage() returns error code 11\\nTree 9 page 4287: btreeInitPage() returns error code 11\\nTree 9 page 4254: btreeInitPage() returns error code 11\\nTree 9 page 4217: btreeInitPage() returns error code 11\\nTree 9 page 4279 cell 0: Child page depth differs\\nTree 9 page 4282: btreeInitPage() returns error code 11\\nTree 9 page 4283 cell 0: 2nd reference to page 4189\\nTree 9 page 4205: btreeInitPage() returns error code 11']; started True; refused False: ; ok; acked lost 425, indexes reused 422, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-05@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 10 page 4285: btreeInitPage() returns error code 11\\nTree 10 page 4264: btreeInitPage() returns error code 11\\nTree 10 page 4247: btreeInitPage() returns error code 11\\nTree 9 page 4287: btreeInitPage() returns error code 11\\nTree 9 page 4254: btreeInitPage() returns error code 11\\nTree 9 page 4217: btreeInitPage() returns error code 11\\nTree 9 page 4279 cell 0: Child page depth differs\\nTree 9 page 4282: btreeInitPage() returns error code 11\\nTree 9 page 4283 cell 0: 2nd reference to page 4189\\nTree 9 page 4205: btreeInitPage() returns error code 11']; started True; refused False: ; ok; acked lost 425, indexes reused 422, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-06 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: der at term 4 / raft2026/12/08 19:52:07 INFO: raft.node: 1 elected leader 1 at term 4 / member: entry 401: storage fault: database disk image is malformed (779); integrity_check: *** in database main ***
 Tree 9 page 4280: btreeInitPage() returns error code 11
 Tree 9 page 4239: btreeInitPage() returns error code 11
@@ -813,7 +813,7 @@ Page 4211: never used
 Page 4212: never used
 Page 4213: never used
 Page 4214: never used; opening the member directory: exit status 1: member: entry 401: storage fault: database disk image is malformed (779); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-06@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4173 cell 3: invalid page number 4253\\nTree 9 page 4173 cell 2: invalid page number 4300\\nTree 9 page 4173 cell 1: invalid page number 4244\\nTree 9 page 4158 cell 1: invalid page number 4304\\nTree 9 page 4156 cell 3: invalid page number 4262\\nTree 9 page 4156 cell 3: invalid page number 4316\\nTree 9 page 4158 cell 3: Child page depth differs\\nTree 9 page 4141 cell 3: invalid page number 4303\\nTree 9 page 4141 cell 2: invalid page number 4276\\nTree 9 page 4137 cell 1: invalid page number 4288']; started True; refused False: ; ok; acked lost 438, indexes reused 437, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-06@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4173 cell 3: invalid page number 4253\\nTree 9 page 4173 cell 2: invalid page number 4300\\nTree 9 page 4173 cell 1: invalid page number 4244\\nTree 9 page 4158 cell 1: invalid page number 4304\\nTree 9 page 4156 cell 3: invalid page number 4262\\nTree 9 page 4156 cell 3: invalid page number 4316\\nTree 9 page 4158 cell 3: Child page depth differs\\nTree 9 page 4141 cell 3: invalid page number 4303\\nTree 9 page 4141 cell 2: invalid page number 4276\\nTree 9 page 4137 cell 1: invalid page number 4288']; started True; refused False: ; ok; acked lost 438, indexes reused 437, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-07 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 767 is past the last log entry 372 / sf member: member: refusing to start: the database's applied index 767 is past the last log entry 372; integrity_check: *** in database main ***
 Tree 10 page 10 cell 0: invalid page number 4285
 Tree 10 page 10 cell 6: invalid page number 4266
@@ -888,7 +888,7 @@ Page 4190: never used
 Page 4191: never used
 Page 4192: never used
 Page 4193: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-07@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s0/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 404, indexes reused 401, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-07@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s0/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 404, indexes reused 401, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-08 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 798 is past the last log entry 408 / sf member: member: refusing to start: the database's applied index 798 is past the last log entry 408; integrity_check: *** in database main ***
 Tree 10 page 10 cell 0: invalid page number 4284
 Tree 10 page 10 cell 6: invalid page number 4264
@@ -957,9 +957,9 @@ Page 4186: never used
 Page 4188: never used
 Page 4192: never used
 Page 4200: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-08@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s1/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 400, indexes reused 396, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-08@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s1/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 400, indexes reused 396, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-09 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 394, indexes reused 393, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-09@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 10 page 10 cell 0: invalid page number 4287\\nTree 10 page 10 cell 6: invalid page number 4268\\nTree 10 page 10 cell 5: invalid page number 4242\\nTree 10 page 10 cell 4: invalid page number 4217\\nTree 10 page 10 cell 3: invalid page number 4193\\nTree 9 page 9 cell 0: invalid page number 4241\\nTree 9 page 9 cell 3: invalid page number 4263\\nTree 9 page 9 cell 2: invalid page number 4196\\nTree 9 page 4160 cell 1: invalid page number 4262\\nTree 9 page 4160 cell 3: invalid page number 4195']; started True; refused False: ; ok; acked lost 394, indexes reused 393, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-09@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 10 page 10 cell 0: invalid page number 4287\\nTree 10 page 10 cell 6: invalid page number 4268\\nTree 10 page 10 cell 5: invalid page number 4242\\nTree 10 page 10 cell 4: invalid page number 4217\\nTree 10 page 10 cell 3: invalid page number 4193\\nTree 9 page 9 cell 0: invalid page number 4241\\nTree 9 page 9 cell 3: invalid page number 4263\\nTree 9 page 9 cell 2: invalid page number 4196\\nTree 9 page 4160 cell 1: invalid page number 4262\\nTree 9 page 4160 cell 3: invalid page number 4195']; started True; refused False: ; ok; acked lost 394, indexes reused 393, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-35-10 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: es and 0 vote rejections / raft2026/12/08 19:59:19 INFO: 1 became candidate at term 4 / member: entry 388: storage fault: database disk image is malformed (779); integrity_check: *** in database main ***
 Tree 9 page 4148 cell 2: invalid page number 4273
 Tree 9 page 4197 cell 1: invalid page number 4292
@@ -1016,7 +1016,7 @@ Page 4194: never used
 Page 4195: never used
 Page 4196: never used
 Page 4199: never used; opening the member directory: exit status 1: member: entry 388: storage fault: database disk image is malformed (779); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-35-10@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 9 cell 0: invalid page number 4240\\nTree 9 page 9 cell 4: invalid page number 4265\\nTree 9 page 9 cell 3: invalid page number 4293\\nTree 9 page 4154 cell 3: invalid page number 4289\\nTree 9 page 4154 cell 2: invalid page number 4216\\nTree 9 page 4154 cell 1: 2nd reference to page 4149\\nTree 9 page 4154 cell 0: 2nd reference to page 4142\\nTree 9 page 4148 cell 2: invalid page number 4273\\nTree 9 page 4197 cell 1: invalid page number 4292\\nTree 9 page 4197 cell 1: Child page depth differs']; started True; refused False: ; ok; acked lost 404, indexes reused 403, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-35-10@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 9 cell 0: invalid page number 4240\\nTree 9 page 9 cell 4: invalid page number 4265\\nTree 9 page 9 cell 3: invalid page number 4293\\nTree 9 page 4154 cell 3: invalid page number 4289\\nTree 9 page 4154 cell 2: invalid page number 4216\\nTree 9 page 4154 cell 1: 2nd reference to page 4149\\nTree 9 page 4154 cell 0: 2nd reference to page 4142\\nTree 9 page 4148 cell 2: invalid page number 4273\\nTree 9 page 4197 cell 1: invalid page number 4292\\nTree 9 page 4197 cell 1: Child page depth differs']; started True; refused False: ; ok; acked lost 404, indexes reused 403, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-01 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 449 is past the last log entry 399 / sf member: member: refusing to start: the database's applied index 449 is past the last log entry 399; integrity_check: *** in database main ***
 Tree 9 page 4143 cell 3: 2nd reference to page 4133
 Tree 9 page 4143 cell 4: 2nd reference to page 4145
@@ -1049,9 +1049,9 @@ Page 4210: never used
 Page 4212: never used
 Page 4214: never used
 Page 4215: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-01@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4208: btreeInitPage() returns error code 11\\nTree 9 page 4213: btreeInitPage() returns error code 11\\nTree 9 page 4211: btreeInitPage() returns error code 11\\nTree 9 page 4160 cell 0: 2nd reference to page 4179\\nTree 9 page 4160 cell 4: 2nd reference to page 4183\\nTree 9 page 4160 cell 3: 2nd reference to page 4200\\nTree 9 page 4160 cell 2: 2nd reference to page 4157\\nTree 9 page 4209: btreeInitPage() returns error code 11\\nTree 9 page 4123 cell 1: 2nd reference to page 4196\\nTree 9 page 4123 cell 4: 2nd reference to page 4132']; started True; refused False: ; ok; acked lost 56, indexes reused 51, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-01@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4208: btreeInitPage() returns error code 11\\nTree 9 page 4213: btreeInitPage() returns error code 11\\nTree 9 page 4211: btreeInitPage() returns error code 11\\nTree 9 page 4160 cell 0: 2nd reference to page 4179\\nTree 9 page 4160 cell 4: 2nd reference to page 4183\\nTree 9 page 4160 cell 3: 2nd reference to page 4200\\nTree 9 page 4160 cell 2: 2nd reference to page 4157\\nTree 9 page 4209: btreeInitPage() returns error code 11\\nTree 9 page 4123 cell 1: 2nd reference to page 4196\\nTree 9 page 4123 cell 4: 2nd reference to page 4132']; started True; refused False: ; ok; acked lost 56, indexes reused 51, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-02 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 63, indexes reused 58, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-02@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4177 cell 1: invalid page number 4215\\nTree 9 page 4148 cell 1: invalid page number 4212\\nTree 9 page 4158 cell 3: invalid page number 4209\\nTree 9 page 4158 cell 3: Child page depth differs\\nTree 9 page 4158 cell 2: Child page depth differs\\nTree 9 page 4143 cell 1: invalid page number 4207\\nTree 9 page 4137 cell 3: 2nd reference to page 4183\\nTree 9 page 4157 cell 3: invalid page number 4214\\nTree 9 page 4157 cell 3: Child page depth differs\\nTree 9 page 4130 cell 2: 2nd reference to page 4172']; started True; refused False: ; ok; acked lost 63, indexes reused 60, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-02@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4177 cell 1: invalid page number 4215\\nTree 9 page 4148 cell 1: invalid page number 4212\\nTree 9 page 4158 cell 3: invalid page number 4209\\nTree 9 page 4158 cell 3: Child page depth differs\\nTree 9 page 4158 cell 2: Child page depth differs\\nTree 9 page 4143 cell 1: invalid page number 4207\\nTree 9 page 4137 cell 3: 2nd reference to page 4183\\nTree 9 page 4157 cell 3: invalid page number 4214\\nTree 9 page 4157 cell 3: Child page depth differs\\nTree 9 page 4130 cell 2: 2nd reference to page 4172']; started True; refused False: ; ok; acked lost 63, indexes reused 60, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-03 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: der at term 4 / raft2026/12/08 19:33:33 INFO: raft.node: 1 elected leader 1 at term 4 / member: entry 411: storage fault: database disk image is malformed (779); integrity_check: *** in database main ***
 Tree 9 page 4186 cell 3: 2nd reference to page 4184
 Tree 9 page 4186 cell 2: 2nd reference to page 4161
@@ -1090,7 +1090,7 @@ Page 4215: never used
 Page 4216: never used
 Page 4219: never used
 Page 4220: never used; opening the member directory: exit status 1: member: entry 411: storage fault: database disk image is malformed (779); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-03@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4186 cell 1: invalid page number 4219\\nTree 9 page 4186 cell 3: 2nd reference to page 4164\\nTree 9 page 4186 cell 2: 2nd reference to page 4158\\nTree 9 page 4186 cell 1: 2nd reference to page 4145\\nTree 9 page 4156 cell 3: invalid page number 4217\\nTree 9 page 4156 cell 3: Child page depth differs\\nTree 9 page 4156 cell 2: Child page depth differs\\nTree 9 page 4141 cell 3: invalid page number 4216\\nTree 9 page 4137 cell 0: 2nd reference to page 4173\\nTree 9 page 4137 cell 4: 2nd reference to page 4191']; started True; refused False: ; ok; acked lost 49, indexes reused 46, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-03@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4186 cell 1: invalid page number 4219\\nTree 9 page 4186 cell 3: 2nd reference to page 4164\\nTree 9 page 4186 cell 2: 2nd reference to page 4158\\nTree 9 page 4186 cell 1: 2nd reference to page 4145\\nTree 9 page 4156 cell 3: invalid page number 4217\\nTree 9 page 4156 cell 3: Child page depth differs\\nTree 9 page 4156 cell 2: Child page depth differs\\nTree 9 page 4141 cell 3: invalid page number 4216\\nTree 9 page 4137 cell 0: 2nd reference to page 4173\\nTree 9 page 4137 cell 4: 2nd reference to page 4191']; started True; refused False: ; ok; acked lost 49, indexes reused 46, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-04 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 449 is past the last log entry 390 / sf member: member: refusing to start: the database's applied index 449 is past the last log entry 390; integrity_check: *** in database main ***
 Tree 9 page 4192 cell 0: invalid page number 4211
 Tree 9 page 4174 cell 4: 2nd reference to page 4134
@@ -1127,7 +1127,7 @@ Page 4168: never used
 Page 4169: never used
 Page 4188: never used
 Page 4191: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-04@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s1/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 67, indexes reused 65, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-04@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s1/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 67, indexes reused 65, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-05 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: der at term 4 / raft2026/12/08 19:36:38 INFO: raft.node: 1 elected leader 1 at term 4 / member: entry 387: storage fault: database disk image is malformed (779); integrity_check: *** in database main ***
 Tree 9 page 4209: btreeInitPage() returns error code 11
 Tree 9 page 4205: btreeInitPage() returns error code 11
@@ -1139,7 +1139,7 @@ Page 4204: never used
 Page 4206: never used
 Page 4207: never used
 Page 4210: never used; opening the member directory: exit status 1: member: entry 387: storage fault: database disk image is malformed (779); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-05@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4153 cell 0: invalid page number 4208\\nTree 9 page 4153 cell 3: invalid page number 4209\\nTree 9 page 4145 cell 2: invalid page number 4201\\nTree 9 page 4145 cell 0: 2nd reference to page 4192\\nTree 9 page 4137 cell 0: 2nd reference to page 4167\\nTree 9 page 4137 cell 4: 2nd reference to page 4191\\nTree 9 page 4137 cell 3: 2nd reference to page 4162\\nTree 9 page 4137 cell 2: 2nd reference to page 4154\\nTree 9 page 4200 cell 4: invalid page number 4206\\nTree 9 page 4156 cell 3: invalid page number 4211']; started True; refused False: ; ok; acked lost 44, indexes reused 43, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-05@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4153 cell 0: invalid page number 4208\\nTree 9 page 4153 cell 3: invalid page number 4209\\nTree 9 page 4145 cell 2: invalid page number 4201\\nTree 9 page 4145 cell 0: 2nd reference to page 4192\\nTree 9 page 4137 cell 0: 2nd reference to page 4167\\nTree 9 page 4137 cell 4: 2nd reference to page 4191\\nTree 9 page 4137 cell 3: 2nd reference to page 4162\\nTree 9 page 4137 cell 2: 2nd reference to page 4154\\nTree 9 page 4200 cell 4: invalid page number 4206\\nTree 9 page 4156 cell 3: invalid page number 4211']; started True; refused False: ; ok; acked lost 44, indexes reused 43, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-06 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 484 is past the last log entry 425 / sf member: member: refusing to start: the database's applied index 484 is past the last log entry 425; integrity_check: *** in database main ***
 Tree 10 page 10 cell 0: invalid page number 4220
 Tree 9 page 4171 cell 3: invalid page number 4221
@@ -1166,7 +1166,7 @@ Page 4184: never used
 Page 4193: never used
 Page 4198: never used
 Page 4209: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-06@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4188 cell 0: invalid page number 4224\\nTree 9 page 4181 cell 3: 2nd reference to page 4200\\nTree 9 page 4166 cell 4: invalid page number 4213\\nTree 9 page 4210 cell 3: invalid page number 4216\\nTree 9 page 4171 cell 3: invalid page number 4221\\nTree 9 page 4160 cell 1: invalid page number 4223\\nTree 9 page 4160 cell 3: Child page depth differs\\nTree 9 page 4152 cell 2: 2nd reference to page 4187\\nTree 9 page 4152 cell 4: 2nd reference to page 4206\\nTree 9 page 4152 cell 3: 2nd reference to page 4154']; started True; refused False: ; ok; acked lost 67, indexes reused 60, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-06@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4188 cell 0: invalid page number 4224\\nTree 9 page 4181 cell 3: 2nd reference to page 4200\\nTree 9 page 4166 cell 4: invalid page number 4213\\nTree 9 page 4210 cell 3: invalid page number 4216\\nTree 9 page 4171 cell 3: invalid page number 4221\\nTree 9 page 4160 cell 1: invalid page number 4223\\nTree 9 page 4160 cell 3: Child page depth differs\\nTree 9 page 4152 cell 2: 2nd reference to page 4187\\nTree 9 page 4152 cell 4: 2nd reference to page 4206\\nTree 9 page 4152 cell 3: 2nd reference to page 4154']; started True; refused False: ; ok; acked lost 67, indexes reused 60, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-07 | yes | FAIL | served damaged pages (integrity check fails); start check damage []; started True; refused False: ; integrity_check: *** in database main ***
 Tree 9 page 4155 cell 2: 2nd reference to page 4143
 Tree 9 page 4155 cell 1: 2nd reference to page 4138
@@ -1195,9 +1195,9 @@ Page 4218: never used
 Page 4219: never used
 Page 4220: never used
 Page 4222: never used; opening the member directory: exit status 1: member: entry 426: storage fault: database disk image is malformed (11); acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-07@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4184 cell 0: invalid page number 4211\\nTree 9 page 4184 cell 1: invalid page number 4216\\nTree 9 page 4155 cell 2: 2nd reference to page 4143\\nTree 9 page 4155 cell 1: 2nd reference to page 4138\\nTree 9 page 4191 cell 0: 2nd reference to page 4144\\nTree 9 page 4191 cell 1: 2nd reference to page 4173\\nTree 9 page 4202 cell 1: 2nd reference to page 4189\\nTree 9 page 4202 cell 2: invalid page number 4209\\nTree 9 page 4202 cell 1: 2nd reference to page 4159\\nTree 9 page 4202 cell 0: 2nd reference to page 4152']; started True; refused False: ; ok; acked lost 63, indexes reused 58, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-07@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4184 cell 0: invalid page number 4211\\nTree 9 page 4184 cell 1: invalid page number 4216\\nTree 9 page 4155 cell 2: 2nd reference to page 4143\\nTree 9 page 4155 cell 1: 2nd reference to page 4138\\nTree 9 page 4191 cell 0: 2nd reference to page 4144\\nTree 9 page 4191 cell 1: 2nd reference to page 4173\\nTree 9 page 4202 cell 1: 2nd reference to page 4189\\nTree 9 page 4202 cell 2: invalid page number 4209\\nTree 9 page 4202 cell 1: 2nd reference to page 4159\\nTree 9 page 4202 cell 0: 2nd reference to page 4152']; started True; refused False: ; ok; acked lost 63, indexes reused 58, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-08 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 58, indexes reused 56, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-08@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 10 page 10 cell 0: invalid page number 4220\\nTree 9 page 4175 cell 3: invalid page number 4212\\nTree 9 page 4149 cell 0: invalid page number 4219\\nTree 9 page 4157 cell 1: 2nd reference to page 4149\\nTree 9 page 4157 cell 3: Child page depth differs\\nTree 9 page 4165 cell 1: invalid page number 4214\\nTree 9 page 4137 cell 3: invalid page number 4222\\nTree 9 page 4156 cell 3: invalid page number 4224\\nTree 9 page 4156 cell 3: Child page depth differs\\nTree 9 page 4156 cell 2: Child page depth differs']; started True; refused False: ; ok; acked lost 34, indexes reused 32, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-08@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 10 page 10 cell 0: invalid page number 4220\\nTree 9 page 4175 cell 3: invalid page number 4212\\nTree 9 page 4149 cell 0: invalid page number 4219\\nTree 9 page 4157 cell 1: 2nd reference to page 4149\\nTree 9 page 4157 cell 3: Child page depth differs\\nTree 9 page 4165 cell 1: invalid page number 4214\\nTree 9 page 4137 cell 3: invalid page number 4222\\nTree 9 page 4156 cell 3: invalid page number 4224\\nTree 9 page 4156 cell 3: Child page depth differs\\nTree 9 page 4156 cell 2: Child page depth differs']; started True; refused False: ; ok; acked lost 34, indexes reused 32, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-09 | yes | pass | refused, naming the damage; start check damage []; started False; refused True: abase's applied index 413 is past the last log entry 359 / sf member: member: refusing to start: the database's applied index 413 is past the last log entry 359; integrity_check: *** in database main ***
 Tree 10 page 4199: btreeInitPage() returns error code 11
 Tree 9 page 4202: btreeInitPage() returns error code 11
@@ -1211,13 +1211,13 @@ Page 4195: never used
 Page 4197: never used
 Page 4200: never used
 Page 4204: never used; opening the member directory: exit status 1: ; acked lost 0, indexes reused 0, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-09@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s0/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 59, indexes reused 57, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-09@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['/mem/s0/mnt/state.db: read back pragma journal_mode: database disk image is malformed (11)']; started True; refused False: ; ok; acked lost 59, indexes reused 57, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 5.2 5b-5-10 | yes | pass | rebuilt at start (database behind the snapshot, or the last stop not clean); start check damage []; started True; refused False: ; ok; acked lost 70, indexes reused 69, terms reused 0; db-not-in-log 0, history-without-instance 0 |
-| 5.2 5b-5-10@bf71134 | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4159 cell 1: invalid page number 4206\\nTree 9 page 4174 cell 2: invalid page number 4208\\nTree 9 page 4159 cell 4: Child page depth differs\\nTree 9 page 4165 cell 1: invalid page number 4211\\nTree 9 page 4143 cell 4: 2nd reference to page 4161\\nTree 9 page 4143 cell 3: 2nd reference to page 4175\\nTree 9 page 4137 cell 3: invalid page number 4205\\nTree 9 page 4184 cell 0: invalid page number 4207\\nTree 9 page 4194 cell 0: invalid page number 4209\\nTree 9 page 4158 cell 3: invalid page number 4214']; started True; refused False: ; ok; acked lost 55, indexes reused 54, terms reused 0; db-not-in-log 0, history-without-instance 0 |
+| 5.2 5b-5-10@f285bcb | yes | pass | rebuilt after the start check found damage; start check damage ['integrity_check found damage: *** in database main ***\\nTree 9 page 4159 cell 1: invalid page number 4206\\nTree 9 page 4174 cell 2: invalid page number 4208\\nTree 9 page 4159 cell 4: Child page depth differs\\nTree 9 page 4165 cell 1: invalid page number 4211\\nTree 9 page 4143 cell 4: 2nd reference to page 4161\\nTree 9 page 4143 cell 3: 2nd reference to page 4175\\nTree 9 page 4137 cell 3: invalid page number 4205\\nTree 9 page 4184 cell 0: invalid page number 4207\\nTree 9 page 4194 cell 0: invalid page number 4209\\nTree 9 page 4158 cell 3: invalid page number 4214']; started True; refused False: ; ok; acked lost 55, indexes reused 54, terms reused 0; db-not-in-log 0, history-without-instance 0 |
 | 6.1 6a-homelab | yes | pass | median 34.2 ms; runs 34.2, 30.9, 34.5 ms;  |
 | 6.1 6a-1k | yes | pass | median 37.1 ms; runs 32.1, 44.0, 37.1 ms;  |
-| 6.1 6e-1k (recorded) | no | pass | p99 excl 33.9 ms, p99.9 688.3, max 1048.1, rev 8465cd4 |
-| 6.1 6e-homelab (recorded) | no | pass | p99 excl 36.3 ms, p99.9 491.1, max 1006.6, rev 8465cd4 |
+| 6.1 6e-1k (recorded) | no | pass | p99 excl 33.9 ms, p99.9 688.3, max 1048.1, rev d03e141 |
+| 6.1 6e-homelab (recorded) | no | pass | p99 excl 36.3 ms, p99.9 491.1, max 1006.6, rev d03e141 |
 
 ## Scenario 3: what the start check costs
 
@@ -1225,244 +1225,244 @@ Group: sub-scenario, size, commit and check. Times in seconds.
 
 | Group | Runs | 3.3 pass | Recovery median | Recovery max | Open to leading median | max | Check median | Check max |
 |---|---|---|---|---|---|---|---|---|
-| 3a homelab 750cd6d | 14 | 10 | 4 | 82 | 0.13 | 0.85 | - | - |
-| 3a homelab bf71134 | 14 | 9 | 5 | 50 | 1.07 | 1.28 | 0.92 | 1.12 |
-| 3b homelab bf71134 | 17 | 12 | 4 | 40 | 1.32 | 2.46 | 0.90 | 1.26 |
-| 3c homelab bf71134 | 7 | 5 | 4 | 21 | 1.26 | 1.63 | 0.87 | 1.12 |
-| 3d-1k 1k bf71134 | 5 | 5 | 14 | 15 | 10.81 | 11.62 | 10.36 | 10.95 |
+| 3a homelab 9aa4194 | 14 | 10 | 4 | 82 | 0.13 | 0.85 | - | - |
+| 3a homelab f285bcb | 14 | 9 | 5 | 50 | 1.07 | 1.28 | 0.92 | 1.12 |
+| 3b homelab f285bcb | 17 | 12 | 4 | 40 | 1.32 | 2.46 | 0.90 | 1.26 |
+| 3c homelab f285bcb | 7 | 5 | 4 | 21 | 1.26 | 1.63 | 0.87 | 1.12 |
+| 3d-1k 1k f285bcb | 5 | 5 | 14 | 15 | 10.81 | 11.62 | 10.36 | 10.95 |
 
 ## Scenario 5b: outcomes by commit and window
 
 | Commit, window | Outcome | Runs |
 |---|---|---|
-| 1145634-rebuild W=1 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 1: 5b-1-10 |
-| 750cd6d W=1 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 4: 5b-1-02 5b-1-03 5b-1-05 5b-1-08 |
-| 750cd6d W=1 | refused, naming the damage | 5: 5b-1-01 5b-1-04 5b-1-06 5b-1-07 5b-1-09 |
-| 750cd6d W=1 | served damaged pages (integrity check fails) | 1: 5b-1-10 |
-| 750cd6d W=35 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 1: 5b-35-09 |
-| 750cd6d W=35 | refused, naming the damage | 9: 5b-35-01 5b-35-02 5b-35-03 5b-35-04 5b-35-05 5b-35-06 5b-35-07 5b-35-08 5b-35-10 |
-| 750cd6d W=5 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 3: 5b-5-02 5b-5-08 5b-5-10 |
-| 750cd6d W=5 | refused, naming the damage | 6: 5b-5-01 5b-5-03 5b-5-04 5b-5-05 5b-5-06 5b-5-09 |
-| 750cd6d W=5 | served damaged pages (integrity check fails) | 1: 5b-5-07 |
-| bf71134 W=1 | rebuilt after the start check found damage | 10: 5b-1-01 5b-1-02 5b-1-03 5b-1-04 5b-1-05 5b-1-06 5b-1-07 5b-1-08 5b-1-09 5b-1-10 |
-| bf71134 W=35 | rebuilt after the start check found damage | 10: 5b-35-01 5b-35-02 5b-35-03 5b-35-04 5b-35-05 5b-35-06 5b-35-07 5b-35-08 5b-35-09 5b-35-10 |
-| bf71134 W=5 | rebuilt after the start check found damage | 10: 5b-5-01 5b-5-02 5b-5-03 5b-5-04 5b-5-05 5b-5-06 5b-5-07 5b-5-08 5b-5-09 5b-5-10 |
+| 4e7f572-rebuild W=1 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 1: 5b-1-10 |
+| 9aa4194 W=1 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 4: 5b-1-02 5b-1-03 5b-1-05 5b-1-08 |
+| 9aa4194 W=1 | refused, naming the damage | 5: 5b-1-01 5b-1-04 5b-1-06 5b-1-07 5b-1-09 |
+| 9aa4194 W=1 | served damaged pages (integrity check fails) | 1: 5b-1-10 |
+| 9aa4194 W=35 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 1: 5b-35-09 |
+| 9aa4194 W=35 | refused, naming the damage | 9: 5b-35-01 5b-35-02 5b-35-03 5b-35-04 5b-35-05 5b-35-06 5b-35-07 5b-35-08 5b-35-10 |
+| 9aa4194 W=5 | rebuilt at start (database behind the snapshot, or the last stop not clean) | 3: 5b-5-02 5b-5-08 5b-5-10 |
+| 9aa4194 W=5 | refused, naming the damage | 6: 5b-5-01 5b-5-03 5b-5-04 5b-5-05 5b-5-06 5b-5-09 |
+| 9aa4194 W=5 | served damaged pages (integrity check fails) | 1: 5b-5-07 |
+| f285bcb W=1 | rebuilt after the start check found damage | 10: 5b-1-01 5b-1-02 5b-1-03 5b-1-04 5b-1-05 5b-1-06 5b-1-07 5b-1-08 5b-1-09 5b-1-10 |
+| f285bcb W=35 | rebuilt after the start check found damage | 10: 5b-35-01 5b-35-02 5b-35-03 5b-35-04 5b-35-05 5b-35-06 5b-35-07 5b-35-08 5b-35-09 5b-35-10 |
+| f285bcb W=5 | rebuilt after the start check found damage | 10: 5b-5-01 5b-5-02 5b-5-03 5b-5-04 5b-5-05 5b-5-06 5b-5-07 5b-5-08 5b-5-09 5b-5-10 |
 
 ## C rules per run
 
 | Run | Rev | C | Acked | Lost | Unknown | p50 | p99 | p99 excl | Max | Blackout ms | Problems |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| s1/1a-1k@bf71134 | bf71134 | pass | 7195 | 0 | 0 | 7.6 | 14238.8 | 14238.8 | 20268.0 | 20033 | ok |
-| s1/1a-homelab@bf71134 | bf71134 | pass | 7076 | 0 | 0 | 7.6 | 15538.7 | 15538.7 | 20204.3 | 20020 | ok |
-| s1/1b-1k@bf71134 | bf71134 | pass | 7068 | 0 | 0 | 7.3 | 13959.5 | 13959.5 | 20227.3 | 20059 | ok |
-| s1/1b-homelab@bf71134 | bf71134 | pass | 7148 | 0 | 0 | 7.2 | 13741.4 | 13741.4 | 19886.4 | 20542 | ok |
-| s1/1c-1k@bf71134 | bf71134 | pass | 7102 | 0 | 0 | 7.7 | 15419.4 | 15419.4 | 20474.1 | 20043 | ok |
-| s1/1d-homelab@bf71134 | bf71134 | pass | 7190 | 0 | 0 | 7.5 | 15236.5 | 15236.5 | 20185.8 | 20015 | ok |
-| s1/1e-homelab@bf71134 | bf71134 | pass | 7182 | 0 | 0 | 7.4 | 15925.3 | 15925.3 | 21355.7 | 21024 | ok |
-| s1/1f-homelab@bf71134 | bf71134 | pass | 7058 | 0 | 0 | 7.2 | 60.6 | 38.9 | 941.3 | 1088 | ok |
-| s3/3a-apply-after-eager | 750cd6d | pass | 3271 | 0 | 0 | 52654.2 | 61274.2 | 61274.2 | 63354.0 | 60471 | ok |
-| s3/3a-apply-after-eager@bf71134 | bf71134 | pass | 3271 | 0 | 0 | 53085.3 | 63079.7 | 63079.7 | 63197.6 | 61543 | ok |
-| s3/3a-apply-after-strict | 750cd6d | pass | 3264 | 0 | 0 | 50881.2 | 60785.8 | 60785.8 | 62975.8 | 60362 | ok |
-| s3/3a-apply-after-strict@bf71134 | bf71134 | pass | 3264 | 0 | 0 | 51223.8 | 61020.4 | 61020.4 | 63379.7 | 61380 | ok |
-| s3/3a-apply-before-eager | 750cd6d | pass | 3178 | 0 | 0 | 50307.9 | 61371.7 | 61371.7 | 63338.8 | 60349 | ok |
-| s3/3a-apply-before-eager@bf71134 | bf71134 | pass | 3178 | 0 | 0 | 51045.9 | 61422.5 | 61422.5 | 63444.2 | 61342 | ok |
-| s3/3a-apply-before-strict | 750cd6d | pass | 3230 | 0 | 0 | 52962.1 | 61384.1 | 61384.1 | 63391.6 | 60396 | ok |
-| s3/3a-apply-before-strict@bf71134 | bf71134 | pass | 3230 | 0 | 0 | 54278.5 | 61328.9 | 61328.9 | 63308.1 | 61334 | ok |
-| s3/3a-apply-mid-eager | 750cd6d | pass | 3202 | 0 | 0 | 48975.0 | 58753.8 | 58753.8 | 63193.8 | 60347 | ok |
-| s3/3a-apply-mid-eager@bf71134 | bf71134 | pass | 3202 | 0 | 0 | 50086.8 | 59266.3 | 59266.3 | 63314.3 | 61382 | ok |
-| s3/3a-apply-mid-strict | 750cd6d | pass | 3277 | 0 | 0 | 50060.1 | 59131.7 | 59131.7 | 63262.0 | 60567 | ok |
-| s3/3a-apply-mid-strict@bf71134 | bf71134 | pass | 3277 | 0 | 0 | 50231.8 | 60473.4 | 60473.4 | 63217.5 | 61593 | ok |
-| s3/3a-checkpoint-mid-eager | 750cd6d | pass | 3340 | 0 | 0 | 42374.9 | 58920.3 | 58920.3 | 63195.7 | 60405 | ok |
-| s3/3a-checkpoint-mid-eager@bf71134 | bf71134 | pass | 3340 | 0 | 0 | 42382.1 | 60443.6 | 60443.6 | 63270.3 | 61221 | ok |
-| s3/3a-checkpoint-mid-strict | 750cd6d | pass | 3162 | 0 | 0 | 42331.4 | 59340.6 | 59340.6 | 63424.9 | 60380 | ok |
-| s3/3a-checkpoint-mid-strict@bf71134 | bf71134 | pass | 3162 | 0 | 0 | 42411.4 | 60579.6 | 60579.6 | 63214.3 | 61248 | ok |
-| s3/3a-log-synced-eager | 750cd6d | pass | 3195 | 0 | 0 | 46266.5 | 60294.9 | 60294.9 | 63446.0 | 60380 | ok |
-| s3/3a-log-synced-eager@bf71134 | bf71134 | pass | 3195 | 0 | 0 | 46987.8 | 60785.8 | 60785.8 | 63264.2 | 61323 | ok |
-| s3/3a-log-synced-strict | 750cd6d | pass | 3345 | 0 | 0 | 52730.2 | 59702.8 | 59702.8 | 63338.0 | 60399 | ok |
-| s3/3a-log-synced-strict@bf71134 | bf71134 | pass | 3345 | 0 | 0 | 53109.2 | 61441.0 | 61441.0 | 63288.9 | 61317 | ok |
-| s3/3a-snapshot-copied-eager | 750cd6d | pass | 3268 | 0 | 0 | 97.1 | 60168.5 | 60168.5 | 62800.0 | 61227 | ok |
-| s3/3a-snapshot-copied-eager@bf71134 | bf71134 | pass | 3268 | 0 | 0 | 53.1 | 60211.1 | 60211.1 | 62914.4 | 61281 | ok |
-| s3/3a-snapshot-copied-strict | 750cd6d | pass | 3319 | 0 | 0 | 95.8 | 60178.9 | 60178.9 | 62719.5 | 60392 | ok |
-| s3/3a-snapshot-copied-strict@bf71134 | bf71134 | pass | 3319 | 0 | 0 | 56.2 | 60376.8 | 60376.8 | 62877.1 | 61219 | ok |
-| s3/3a-snapshot-published-eager | 750cd6d | pass | 3328 | 0 | 0 | 88.2 | 58696.7 | 58696.7 | 62782.0 | 61160 | ok |
-| s3/3a-snapshot-published-eager@bf71134 | bf71134 | pass | 3328 | 0 | 0 | 52.4 | 58451.0 | 58451.0 | 62672.1 | 61354 | ok |
-| s3/3a-snapshot-published-strict | 750cd6d | pass | 3476 | 0 | 0 | 81.7 | 60146.5 | 60146.5 | 62894.8 | 60368 | ok |
-| s3/3a-snapshot-published-strict@bf71134 | bf71134 | pass | 3476 | 0 | 0 | 52.3 | 60416.3 | 60416.3 | 62875.2 | 61240 | ok |
-| s3/3b-01@bf71134 | bf71134 | pass | 8993 | 0 | 0 | 66.6 | 62186.4 | 62186.4 | 64614.3 | 62532 | ok |
-| s3/3b-02@bf71134 | bf71134 | pass | 8846 | 0 | 0 | 54.7 | 62447.0 | 62447.0 | 64927.1 | 63050 | ok |
-| s3/3b-03@bf71134 | bf71134 | pass | 8828 | 0 | 0 | 50.2 | 62156.4 | 62156.4 | 62301.3 | 61748 | ok |
-| s3/3b-04@bf71134 | bf71134 | pass | 8885 | 0 | 0 | 56.9 | 62194.5 | 62194.5 | 62358.5 | 61867 | ok |
-| s3/3b-05@bf71134 | bf71134 | pass | 8916 | 0 | 0 | 43.1 | 62155.3 | 62155.3 | 62314.0 | 61752 | ok |
-| s3/3b-06@bf71134 | bf71134 | pass | 8981 | 0 | 0 | 32.4 | 62071.7 | 62071.7 | 62374.5 | 61995 | ok |
-| s3/3b-07@bf71134 | bf71134 | pass | 8817 | 0 | 0 | 60.2 | 62173.3 | 62173.3 | 62804.3 | 61927 | ok |
-| s3/3b-08@bf71134 | bf71134 | pass | 8892 | 0 | 0 | 56.5 | 62120.0 | 62120.0 | 62328.0 | 61669 | ok |
-| s3/3b-09@bf71134 | bf71134 | pass | 9001 | 0 | 0 | 37.3 | 62138.0 | 62138.0 | 62371.4 | 61808 | ok |
-| s3/3b-10@bf71134 | bf71134 | pass | 8725 | 0 | 0 | 44.0 | 60211.9 | 60211.9 | 62311.4 | 61656 | ok |
-| s3/3b-11@bf71134 | bf71134 | pass | 9003 | 0 | 0 | 32.4 | 62102.0 | 62102.0 | 62231.6 | 61799 | ok |
-| s3/3b-12@bf71134 | bf71134 | pass | 8705 | 0 | 0 | 33.4 | 60194.1 | 60194.1 | 62231.1 | 61709 | ok |
-| s3/3b-13@bf71134 | bf71134 | pass | 8644 | 0 | 0 | 39.6 | 60224.1 | 60224.1 | 62318.0 | 61666 | ok |
-| s3/3b-14@bf71134 | bf71134 | pass | 8925 | 0 | 0 | 40.1 | 60168.5 | 60168.5 | 62293.0 | 61724 | ok |
-| s3/3b-15@bf71134 | bf71134 | pass | 9022 | 0 | 0 | 37.6 | 60177.2 | 60177.2 | 62209.7 | 61724 | ok |
-| s3/3b-16@bf71134 | bf71134 | pass | 9109 | 0 | 0 | 34.6 | 60136.9 | 60136.9 | 62269.3 | 61693 | ok |
-| s3/3b-17@bf71134 | bf71134 | pass | 8834 | 0 | 0 | 34.5 | 62075.3 | 62075.3 | 62268.0 | 61734 | ok |
-| s3/3c-1@bf71134 | bf71134 | pass | 8898 | 0 | 0 | 41.0 | 60221.4 | 60221.4 | 62306.4 | 61670 | ok |
-| s3/3c-2@bf71134 | bf71134 | pass | 8860 | 0 | 0 | 36.5 | 62099.1 | 62099.1 | 62260.8 | 61747 | ok |
-| s3/3c-3@bf71134 | bf71134 | pass | 8803 | 0 | 0 | 34.0 | 60165.8 | 60165.8 | 62259.4 | 61756 | ok |
-| s3/3c-4@bf71134 | bf71134 | pass | 8839 | 0 | 0 | 33.9 | 60186.6 | 60186.6 | 62240.7 | 61748 | ok |
-| s3/3c-5@bf71134 | bf71134 | pass | 8980 | 0 | 0 | 34.0 | 62156.7 | 62156.7 | 62287.2 | 61703 | ok |
-| s3/3c-6@bf71134 | bf71134 | pass | 8973 | 0 | 0 | 40.3 | 60310.2 | 60310.2 | 62462.1 | 61855 | ok |
-| s3/3c-7@bf71134 | bf71134 | pass | 9220 | 0 | 0 | 37.3 | 60305.0 | 60305.0 | 62342.9 | 61904 | ok |
-| s3/3d-1k-1@bf71134 | bf71134 | pass | 6246 | 0 | 0 | 136.1 | 72641.9 | 72641.9 | 72819.3 | 72419 | ok |
-| s3/3d-1k-2@bf71134 | bf71134 | pass | 6201 | 0 | 0 | 63.2 | 70664.6 | 70664.6 | 72728.6 | 71700 | ok |
-| s3/3d-1k-3@bf71134 | bf71134 | pass | 6411 | 0 | 0 | 119.0 | 72444.9 | 72444.9 | 72728.1 | 71856 | ok |
-| s3/3d-1k-4@bf71134 | bf71134 | pass | 6450 | 0 | 0 | 60.6 | 70607.1 | 70607.1 | 72659.3 | 71047 | ok |
-| s3/3d-1k-5@bf71134 | bf71134 | pass | 6147 | 0 | 0 | 77.9 | 72398.2 | 72398.2 | 72654.1 | 71313 | ok |
-| s5/5a-1-1 | 750cd6d | pass | 1040 | 11 | 0 | 8.8 | 10022.4 | 10022.4 | 12053.1 | 10400 | ok |
-| s5/5a-1-1@bf71134 | bf71134 | pass | 1040 | 11 | 0 | 8.4 | 12015.5 | 12015.5 | 12041.0 | 11415 | ok |
-| s5/5a-1-2 | 750cd6d | pass | 1068 | 13 | 0 | 8.8 | 10016.1 | 10016.1 | 12017.2 | 10358 | ok |
-| s5/5a-1-2@bf71134 | bf71134 | pass | 1068 | 13 | 0 | 8.4 | 12013.5 | 12013.5 | 12087.9 | 11362 | ok |
-| s5/5a-1-3 | 750cd6d | pass | 1149 | 10 | 0 | 9.3 | 10059.2 | 10059.2 | 12015.8 | 10589 | ok |
-| s5/5a-1-3@bf71134 | bf71134 | pass | 1149 | 10 | 0 | 8.7 | 12014.4 | 12014.4 | 12364.0 | 11472 | ok |
-| s5/5a-35-1 | 750cd6d | pass | 1525 | 423 | 0 | 9.0 | 10014.4 | 10014.4 | 12024.9 | 10358 | ok |
-| s5/5a-35-1@bf71134 | bf71134 | pass | 1525 | 423 | 0 | 8.5 | 10022.8 | 10022.8 | 12045.7 | 11326 | ok |
-| s5/5a-35-2 | 750cd6d | pass | 1508 | 448 | 0 | 8.9 | 10016.1 | 10016.1 | 12026.4 | 10441 | ok |
-| s5/5a-35-2@bf71134 | bf71134 | pass | 1508 | 448 | 0 | 8.6 | 12009.4 | 12009.4 | 12030.0 | 11399 | ok |
-| s5/5a-35-3 | 750cd6d | pass | 1451 | 423 | 0 | 8.7 | 10011.3 | 10011.3 | 12014.0 | 10461 | ok |
-| s5/5a-35-3@bf71134 | bf71134 | pass | 1451 | 423 | 0 | 8.2 | 10021.0 | 10021.0 | 12037.7 | 11439 | ok |
-| s5/5a-5-1 | 750cd6d | pass | 1113 | 62 | 0 | 9.1 | 10016.9 | 10016.9 | 12015.2 | 10370 | ok |
-| s5/5a-5-1@1145634-rebuild | 1145634 | pass | 1113 | 62 | 0 | 7.3 | 10027.9 | 10027.9 | 12015.7 | 10585 | ok |
-| s5/5a-5-1@bf71134 | bf71134 | pass | 1113 | 62 | 0 | 8.9 | 12016.1 | 12016.1 | 12024.2 | 11379 | ok |
-| s5/5a-5-2 | 750cd6d | pass | 1163 | 59 | 0 | 8.8 | 10019.6 | 10019.6 | 12018.0 | 10379 | ok |
-| s5/5a-5-2@bf71134 | bf71134 | pass | 1163 | 59 | 0 | 8.6 | 12012.4 | 12012.4 | 12042.0 | 11300 | ok |
-| s5/5a-5-3 | 750cd6d | pass | 1097 | 56 | 0 | 9.0 | 10017.0 | 10017.0 | 12143.5 | 10653 | ok |
-| s5/5a-5-3@bf71134 | bf71134 | pass | 1097 | 56 | 0 | 8.7 | 12011.6 | 12011.6 | 12144.4 | 11607 | ok |
-| s5/5b-1-01 | 750cd6d | FAIL | 346 | 0 | 736 | 8.1 | 24.6 | 24.6 | 74.5 | 518 | integrity_check: *** in database main ***
+| s1/1a-1k@f285bcb | f285bcb | pass | 7195 | 0 | 0 | 7.6 | 14238.8 | 14238.8 | 20268.0 | 20033 | ok |
+| s1/1a-homelab@f285bcb | f285bcb | pass | 7076 | 0 | 0 | 7.6 | 15538.7 | 15538.7 | 20204.3 | 20020 | ok |
+| s1/1b-1k@f285bcb | f285bcb | pass | 7068 | 0 | 0 | 7.3 | 13959.5 | 13959.5 | 20227.3 | 20059 | ok |
+| s1/1b-homelab@f285bcb | f285bcb | pass | 7148 | 0 | 0 | 7.2 | 13741.4 | 13741.4 | 19886.4 | 20542 | ok |
+| s1/1c-1k@f285bcb | f285bcb | pass | 7102 | 0 | 0 | 7.7 | 15419.4 | 15419.4 | 20474.1 | 20043 | ok |
+| s1/1d-homelab@f285bcb | f285bcb | pass | 7190 | 0 | 0 | 7.5 | 15236.5 | 15236.5 | 20185.8 | 20015 | ok |
+| s1/1e-homelab@f285bcb | f285bcb | pass | 7182 | 0 | 0 | 7.4 | 15925.3 | 15925.3 | 21355.7 | 21024 | ok |
+| s1/1f-homelab@f285bcb | f285bcb | pass | 7058 | 0 | 0 | 7.2 | 60.6 | 38.9 | 941.3 | 1088 | ok |
+| s3/3a-apply-after-eager | 9aa4194 | pass | 3271 | 0 | 0 | 52654.2 | 61274.2 | 61274.2 | 63354.0 | 60471 | ok |
+| s3/3a-apply-after-eager@f285bcb | f285bcb | pass | 3271 | 0 | 0 | 53085.3 | 63079.7 | 63079.7 | 63197.6 | 61543 | ok |
+| s3/3a-apply-after-strict | 9aa4194 | pass | 3264 | 0 | 0 | 50881.2 | 60785.8 | 60785.8 | 62975.8 | 60362 | ok |
+| s3/3a-apply-after-strict@f285bcb | f285bcb | pass | 3264 | 0 | 0 | 51223.8 | 61020.4 | 61020.4 | 63379.7 | 61380 | ok |
+| s3/3a-apply-before-eager | 9aa4194 | pass | 3178 | 0 | 0 | 50307.9 | 61371.7 | 61371.7 | 63338.8 | 60349 | ok |
+| s3/3a-apply-before-eager@f285bcb | f285bcb | pass | 3178 | 0 | 0 | 51045.9 | 61422.5 | 61422.5 | 63444.2 | 61342 | ok |
+| s3/3a-apply-before-strict | 9aa4194 | pass | 3230 | 0 | 0 | 52962.1 | 61384.1 | 61384.1 | 63391.6 | 60396 | ok |
+| s3/3a-apply-before-strict@f285bcb | f285bcb | pass | 3230 | 0 | 0 | 54278.5 | 61328.9 | 61328.9 | 63308.1 | 61334 | ok |
+| s3/3a-apply-mid-eager | 9aa4194 | pass | 3202 | 0 | 0 | 48975.0 | 58753.8 | 58753.8 | 63193.8 | 60347 | ok |
+| s3/3a-apply-mid-eager@f285bcb | f285bcb | pass | 3202 | 0 | 0 | 50086.8 | 59266.3 | 59266.3 | 63314.3 | 61382 | ok |
+| s3/3a-apply-mid-strict | 9aa4194 | pass | 3277 | 0 | 0 | 50060.1 | 59131.7 | 59131.7 | 63262.0 | 60567 | ok |
+| s3/3a-apply-mid-strict@f285bcb | f285bcb | pass | 3277 | 0 | 0 | 50231.8 | 60473.4 | 60473.4 | 63217.5 | 61593 | ok |
+| s3/3a-checkpoint-mid-eager | 9aa4194 | pass | 3340 | 0 | 0 | 42374.9 | 58920.3 | 58920.3 | 63195.7 | 60405 | ok |
+| s3/3a-checkpoint-mid-eager@f285bcb | f285bcb | pass | 3340 | 0 | 0 | 42382.1 | 60443.6 | 60443.6 | 63270.3 | 61221 | ok |
+| s3/3a-checkpoint-mid-strict | 9aa4194 | pass | 3162 | 0 | 0 | 42331.4 | 59340.6 | 59340.6 | 63424.9 | 60380 | ok |
+| s3/3a-checkpoint-mid-strict@f285bcb | f285bcb | pass | 3162 | 0 | 0 | 42411.4 | 60579.6 | 60579.6 | 63214.3 | 61248 | ok |
+| s3/3a-log-synced-eager | 9aa4194 | pass | 3195 | 0 | 0 | 46266.5 | 60294.9 | 60294.9 | 63446.0 | 60380 | ok |
+| s3/3a-log-synced-eager@f285bcb | f285bcb | pass | 3195 | 0 | 0 | 46987.8 | 60785.8 | 60785.8 | 63264.2 | 61323 | ok |
+| s3/3a-log-synced-strict | 9aa4194 | pass | 3345 | 0 | 0 | 52730.2 | 59702.8 | 59702.8 | 63338.0 | 60399 | ok |
+| s3/3a-log-synced-strict@f285bcb | f285bcb | pass | 3345 | 0 | 0 | 53109.2 | 61441.0 | 61441.0 | 63288.9 | 61317 | ok |
+| s3/3a-snapshot-copied-eager | 9aa4194 | pass | 3268 | 0 | 0 | 97.1 | 60168.5 | 60168.5 | 62800.0 | 61227 | ok |
+| s3/3a-snapshot-copied-eager@f285bcb | f285bcb | pass | 3268 | 0 | 0 | 53.1 | 60211.1 | 60211.1 | 62914.4 | 61281 | ok |
+| s3/3a-snapshot-copied-strict | 9aa4194 | pass | 3319 | 0 | 0 | 95.8 | 60178.9 | 60178.9 | 62719.5 | 60392 | ok |
+| s3/3a-snapshot-copied-strict@f285bcb | f285bcb | pass | 3319 | 0 | 0 | 56.2 | 60376.8 | 60376.8 | 62877.1 | 61219 | ok |
+| s3/3a-snapshot-published-eager | 9aa4194 | pass | 3328 | 0 | 0 | 88.2 | 58696.7 | 58696.7 | 62782.0 | 61160 | ok |
+| s3/3a-snapshot-published-eager@f285bcb | f285bcb | pass | 3328 | 0 | 0 | 52.4 | 58451.0 | 58451.0 | 62672.1 | 61354 | ok |
+| s3/3a-snapshot-published-strict | 9aa4194 | pass | 3476 | 0 | 0 | 81.7 | 60146.5 | 60146.5 | 62894.8 | 60368 | ok |
+| s3/3a-snapshot-published-strict@f285bcb | f285bcb | pass | 3476 | 0 | 0 | 52.3 | 60416.3 | 60416.3 | 62875.2 | 61240 | ok |
+| s3/3b-01@f285bcb | f285bcb | pass | 8993 | 0 | 0 | 66.6 | 62186.4 | 62186.4 | 64614.3 | 62532 | ok |
+| s3/3b-02@f285bcb | f285bcb | pass | 8846 | 0 | 0 | 54.7 | 62447.0 | 62447.0 | 64927.1 | 63050 | ok |
+| s3/3b-03@f285bcb | f285bcb | pass | 8828 | 0 | 0 | 50.2 | 62156.4 | 62156.4 | 62301.3 | 61748 | ok |
+| s3/3b-04@f285bcb | f285bcb | pass | 8885 | 0 | 0 | 56.9 | 62194.5 | 62194.5 | 62358.5 | 61867 | ok |
+| s3/3b-05@f285bcb | f285bcb | pass | 8916 | 0 | 0 | 43.1 | 62155.3 | 62155.3 | 62314.0 | 61752 | ok |
+| s3/3b-06@f285bcb | f285bcb | pass | 8981 | 0 | 0 | 32.4 | 62071.7 | 62071.7 | 62374.5 | 61995 | ok |
+| s3/3b-07@f285bcb | f285bcb | pass | 8817 | 0 | 0 | 60.2 | 62173.3 | 62173.3 | 62804.3 | 61927 | ok |
+| s3/3b-08@f285bcb | f285bcb | pass | 8892 | 0 | 0 | 56.5 | 62120.0 | 62120.0 | 62328.0 | 61669 | ok |
+| s3/3b-09@f285bcb | f285bcb | pass | 9001 | 0 | 0 | 37.3 | 62138.0 | 62138.0 | 62371.4 | 61808 | ok |
+| s3/3b-10@f285bcb | f285bcb | pass | 8725 | 0 | 0 | 44.0 | 60211.9 | 60211.9 | 62311.4 | 61656 | ok |
+| s3/3b-11@f285bcb | f285bcb | pass | 9003 | 0 | 0 | 32.4 | 62102.0 | 62102.0 | 62231.6 | 61799 | ok |
+| s3/3b-12@f285bcb | f285bcb | pass | 8705 | 0 | 0 | 33.4 | 60194.1 | 60194.1 | 62231.1 | 61709 | ok |
+| s3/3b-13@f285bcb | f285bcb | pass | 8644 | 0 | 0 | 39.6 | 60224.1 | 60224.1 | 62318.0 | 61666 | ok |
+| s3/3b-14@f285bcb | f285bcb | pass | 8925 | 0 | 0 | 40.1 | 60168.5 | 60168.5 | 62293.0 | 61724 | ok |
+| s3/3b-15@f285bcb | f285bcb | pass | 9022 | 0 | 0 | 37.6 | 60177.2 | 60177.2 | 62209.7 | 61724 | ok |
+| s3/3b-16@f285bcb | f285bcb | pass | 9109 | 0 | 0 | 34.6 | 60136.9 | 60136.9 | 62269.3 | 61693 | ok |
+| s3/3b-17@f285bcb | f285bcb | pass | 8834 | 0 | 0 | 34.5 | 62075.3 | 62075.3 | 62268.0 | 61734 | ok |
+| s3/3c-1@f285bcb | f285bcb | pass | 8898 | 0 | 0 | 41.0 | 60221.4 | 60221.4 | 62306.4 | 61670 | ok |
+| s3/3c-2@f285bcb | f285bcb | pass | 8860 | 0 | 0 | 36.5 | 62099.1 | 62099.1 | 62260.8 | 61747 | ok |
+| s3/3c-3@f285bcb | f285bcb | pass | 8803 | 0 | 0 | 34.0 | 60165.8 | 60165.8 | 62259.4 | 61756 | ok |
+| s3/3c-4@f285bcb | f285bcb | pass | 8839 | 0 | 0 | 33.9 | 60186.6 | 60186.6 | 62240.7 | 61748 | ok |
+| s3/3c-5@f285bcb | f285bcb | pass | 8980 | 0 | 0 | 34.0 | 62156.7 | 62156.7 | 62287.2 | 61703 | ok |
+| s3/3c-6@f285bcb | f285bcb | pass | 8973 | 0 | 0 | 40.3 | 60310.2 | 60310.2 | 62462.1 | 61855 | ok |
+| s3/3c-7@f285bcb | f285bcb | pass | 9220 | 0 | 0 | 37.3 | 60305.0 | 60305.0 | 62342.9 | 61904 | ok |
+| s3/3d-1k-1@f285bcb | f285bcb | pass | 6246 | 0 | 0 | 136.1 | 72641.9 | 72641.9 | 72819.3 | 72419 | ok |
+| s3/3d-1k-2@f285bcb | f285bcb | pass | 6201 | 0 | 0 | 63.2 | 70664.6 | 70664.6 | 72728.6 | 71700 | ok |
+| s3/3d-1k-3@f285bcb | f285bcb | pass | 6411 | 0 | 0 | 119.0 | 72444.9 | 72444.9 | 72728.1 | 71856 | ok |
+| s3/3d-1k-4@f285bcb | f285bcb | pass | 6450 | 0 | 0 | 60.6 | 70607.1 | 70607.1 | 72659.3 | 71047 | ok |
+| s3/3d-1k-5@f285bcb | f285bcb | pass | 6147 | 0 | 0 | 77.9 | 72398.2 | 72398.2 | 72654.1 | 71313 | ok |
+| s5/5a-1-1 | 9aa4194 | pass | 1040 | 11 | 0 | 8.8 | 10022.4 | 10022.4 | 12053.1 | 10400 | ok |
+| s5/5a-1-1@f285bcb | f285bcb | pass | 1040 | 11 | 0 | 8.4 | 12015.5 | 12015.5 | 12041.0 | 11415 | ok |
+| s5/5a-1-2 | 9aa4194 | pass | 1068 | 13 | 0 | 8.8 | 10016.1 | 10016.1 | 12017.2 | 10358 | ok |
+| s5/5a-1-2@f285bcb | f285bcb | pass | 1068 | 13 | 0 | 8.4 | 12013.5 | 12013.5 | 12087.9 | 11362 | ok |
+| s5/5a-1-3 | 9aa4194 | pass | 1149 | 10 | 0 | 9.3 | 10059.2 | 10059.2 | 12015.8 | 10589 | ok |
+| s5/5a-1-3@f285bcb | f285bcb | pass | 1149 | 10 | 0 | 8.7 | 12014.4 | 12014.4 | 12364.0 | 11472 | ok |
+| s5/5a-35-1 | 9aa4194 | pass | 1525 | 423 | 0 | 9.0 | 10014.4 | 10014.4 | 12024.9 | 10358 | ok |
+| s5/5a-35-1@f285bcb | f285bcb | pass | 1525 | 423 | 0 | 8.5 | 10022.8 | 10022.8 | 12045.7 | 11326 | ok |
+| s5/5a-35-2 | 9aa4194 | pass | 1508 | 448 | 0 | 8.9 | 10016.1 | 10016.1 | 12026.4 | 10441 | ok |
+| s5/5a-35-2@f285bcb | f285bcb | pass | 1508 | 448 | 0 | 8.6 | 12009.4 | 12009.4 | 12030.0 | 11399 | ok |
+| s5/5a-35-3 | 9aa4194 | pass | 1451 | 423 | 0 | 8.7 | 10011.3 | 10011.3 | 12014.0 | 10461 | ok |
+| s5/5a-35-3@f285bcb | f285bcb | pass | 1451 | 423 | 0 | 8.2 | 10021.0 | 10021.0 | 12037.7 | 11439 | ok |
+| s5/5a-5-1 | 9aa4194 | pass | 1113 | 62 | 0 | 9.1 | 10016.9 | 10016.9 | 12015.2 | 10370 | ok |
+| s5/5a-5-1@4e7f572-rebuild | 4e7f572 | pass | 1113 | 62 | 0 | 7.3 | 10027.9 | 10027.9 | 12015.7 | 10585 | ok |
+| s5/5a-5-1@f285bcb | f285bcb | pass | 1113 | 62 | 0 | 8.9 | 12016.1 | 12016.1 | 12024.2 | 11379 | ok |
+| s5/5a-5-2 | 9aa4194 | pass | 1163 | 59 | 0 | 8.8 | 10019.6 | 10019.6 | 12018.0 | 10379 | ok |
+| s5/5a-5-2@f285bcb | f285bcb | pass | 1163 | 59 | 0 | 8.6 | 12012.4 | 12012.4 | 12042.0 | 11300 | ok |
+| s5/5a-5-3 | 9aa4194 | pass | 1097 | 56 | 0 | 9.0 | 10017.0 | 10017.0 | 12143.5 | 10653 | ok |
+| s5/5a-5-3@f285bcb | f285bcb | pass | 1097 | 56 | 0 | 8.7 | 12011.6 | 12011.6 | 12144.4 | 11607 | ok |
+| s5/5b-1-01 | 9aa4194 | FAIL | 346 | 0 | 736 | 8.1 | 24.6 | 24.6 | 74.5 | 518 | integrity_check: *** in database main ***
 Tree 10 page 4197: btreeInitPage() returns error code 11; opening the member directory: exit status 1:  |
-| s5/5b-1-01@bf71134 | bf71134 | pass | 1082 | 13 | 0 | 8.8 | 12033.5 | 12033.5 | 14106.7 | 12802 | ok |
-| s5/5b-1-02 | 750cd6d | pass | 1101 | 13 | 0 | 8.6 | 10015.8 | 10015.8 | 12027.4 | 10788 | ok |
-| s5/5b-1-02@bf71134 | bf71134 | pass | 1101 | 13 | 0 | 8.8 | 12017.0 | 12017.0 | 14018.4 | 12657 | ok |
-| s5/5b-1-03 | 750cd6d | pass | 1114 | 12 | 0 | 8.7 | 10018.1 | 10018.1 | 12023.4 | 10708 | ok |
-| s5/5b-1-03@bf71134 | bf71134 | pass | 1114 | 6 | 0 | 8.6 | 12026.7 | 12026.7 | 14021.2 | 12669 | ok |
-| s5/5b-1-04 | 750cd6d | FAIL | 410 | 0 | 734 | 8.0 | 25.6 | 25.6 | 50.8 | 491 | integrity_check: *** in database main ***
+| s5/5b-1-01@f285bcb | f285bcb | pass | 1082 | 13 | 0 | 8.8 | 12033.5 | 12033.5 | 14106.7 | 12802 | ok |
+| s5/5b-1-02 | 9aa4194 | pass | 1101 | 13 | 0 | 8.6 | 10015.8 | 10015.8 | 12027.4 | 10788 | ok |
+| s5/5b-1-02@f285bcb | f285bcb | pass | 1101 | 13 | 0 | 8.8 | 12017.0 | 12017.0 | 14018.4 | 12657 | ok |
+| s5/5b-1-03 | 9aa4194 | pass | 1114 | 12 | 0 | 8.7 | 10018.1 | 10018.1 | 12023.4 | 10708 | ok |
+| s5/5b-1-03@f285bcb | f285bcb | pass | 1114 | 6 | 0 | 8.6 | 12026.7 | 12026.7 | 14021.2 | 12669 | ok |
+| s5/5b-1-04 | 9aa4194 | FAIL | 410 | 0 | 734 | 8.0 | 25.6 | 25.6 | 50.8 | 491 | integrity_check: *** in database main ***
 Tree 9 page 4207 cell 3: 2nd reference to page 4190
 Tree 9 page 4207 cell 3: 2nd reference to page 4162
 Tree 9 page 42 |
-| s5/5b-1-04@bf71134 | bf71134 | pass | 1144 | 12 | 0 | 8.7 | 12031.0 | 12031.0 | 14021.3 | 12713 | ok |
-| s5/5b-1-05 | 750cd6d | pass | 981 | 12 | 0 | 9.2 | 10025.1 | 10025.1 | 12030.8 | 10768 | ok |
-| s5/5b-1-05@bf71134 | bf71134 | pass | 981 | 0 | 0 | 9.3 | 12027.7 | 12027.7 | 14021.5 | 12879 | ok |
-| s5/5b-1-06 | 750cd6d | FAIL | 0 | 0 | 0 | 8.7 | 28.2 | 28.2 | 71.1 | 645 | integrity_check: *** in database main ***
+| s5/5b-1-04@f285bcb | f285bcb | pass | 1144 | 12 | 0 | 8.7 | 12031.0 | 12031.0 | 14021.3 | 12713 | ok |
+| s5/5b-1-05 | 9aa4194 | pass | 981 | 12 | 0 | 9.2 | 10025.1 | 10025.1 | 12030.8 | 10768 | ok |
+| s5/5b-1-05@f285bcb | f285bcb | pass | 981 | 0 | 0 | 9.3 | 12027.7 | 12027.7 | 14021.5 | 12879 | ok |
+| s5/5b-1-06 | 9aa4194 | FAIL | 0 | 0 | 0 | 8.7 | 28.2 | 28.2 | 71.1 | 645 | integrity_check: *** in database main ***
 Tree 9 page 4209: btreeInitPage() returns error code 11
 Page 4206: never used
 Page 4207: never used
 Page 4208: never u |
-| s5/5b-1-06@bf71134 | bf71134 | pass | 1065 | 13 | 0 | 8.7 | 12028.9 | 12028.9 | 14030.7 | 12829 | ok |
-| s5/5b-1-07 | 750cd6d | FAIL | 395 | 0 | 728 | 8.4 | 48.5 | 48.5 | 113.9 | 443 | integrity_check: *** in database main ***
+| s5/5b-1-06@f285bcb | f285bcb | pass | 1065 | 13 | 0 | 8.7 | 12028.9 | 12028.9 | 14030.7 | 12829 | ok |
+| s5/5b-1-07 | 9aa4194 | FAIL | 395 | 0 | 728 | 8.4 | 48.5 | 48.5 | 113.9 | 443 | integrity_check: *** in database main ***
 Tree 9 page 4155 cell 3: invalid page number 4209; opening the member directory: exit status 1: member: entry 418: sto |
-| s5/5b-1-07@bf71134 | bf71134 | pass | 1123 | 16 | 0 | 8.2 | 12017.2 | 12017.2 | 14021.2 | 12571 | ok |
-| s5/5b-1-08 | 750cd6d | pass | 1085 | 15 | 0 | 8.4 | 10014.7 | 10014.7 | 12018.7 | 10901 | ok |
-| s5/5b-1-08@bf71134 | bf71134 | pass | 1085 | 15 | 0 | 8.3 | 12022.4 | 12022.4 | 14031.4 | 12753 | ok |
-| s5/5b-1-09 | 750cd6d | FAIL | 0 | 0 | 0 | 8.4 | 28.8 | 28.8 | 56.0 | 406 | integrity_check: *** in database main ***
+| s5/5b-1-07@f285bcb | f285bcb | pass | 1123 | 16 | 0 | 8.2 | 12017.2 | 12017.2 | 14021.2 | 12571 | ok |
+| s5/5b-1-08 | 9aa4194 | pass | 1085 | 15 | 0 | 8.4 | 10014.7 | 10014.7 | 12018.7 | 10901 | ok |
+| s5/5b-1-08@f285bcb | f285bcb | pass | 1085 | 15 | 0 | 8.3 | 12022.4 | 12022.4 | 14031.4 | 12753 | ok |
+| s5/5b-1-09 | 9aa4194 | FAIL | 0 | 0 | 0 | 8.4 | 28.8 | 28.8 | 56.0 | 406 | integrity_check: *** in database main ***
 Tree 9 page 4177 cell 0: invalid page number 4207; opening the member directory: member: refusing to start: the databa |
-| s5/5b-1-09@bf71134 | bf71134 | pass | 1062 | 9 | 0 | 8.6 | 12030.0 | 12030.0 | 14026.9 | 12751 | ok |
-| s5/5b-1-10 | 750cd6d | FAIL | 0 | 0 | 0 | 8.6 | 10013.1 | 10013.1 | 10016.9 | 10399 | integrity_check: *** in database main ***
+| s5/5b-1-09@f285bcb | f285bcb | pass | 1062 | 9 | 0 | 8.6 | 12030.0 | 12030.0 | 14026.9 | 12751 | ok |
+| s5/5b-1-10 | 9aa4194 | FAIL | 0 | 0 | 0 | 8.6 | 10013.1 | 10013.1 | 10016.9 | 10399 | integrity_check: *** in database main ***
 Tree 9 page 4137 cell 0: 2nd reference to page 4143
 Tree 9 page 4137 cell 4: 2nd reference to page 4128
 Tree 9 page 41 |
-| s5/5b-1-10@1145634-rebuild | 1145634 | pass | 1078 | 0 | 0 | 7.7 | 10018.0 | 10018.0 | 12027.1 | 10632 | ok |
-| s5/5b-1-10@bf71134 | bf71134 | pass | 1078 | 0 | 0 | 8.4 | 12023.6 | 12023.6 | 14030.8 | 12651 | ok |
-| s5/5b-35-01 | 750cd6d | FAIL | 749 | 0 | 700 | 7.6 | 42.4 | 42.4 | 101.2 | 728 | integrity_check: *** in database main ***
+| s5/5b-1-10@4e7f572-rebuild | 4e7f572 | pass | 1078 | 0 | 0 | 7.7 | 10018.0 | 10018.0 | 12027.1 | 10632 | ok |
+| s5/5b-1-10@f285bcb | f285bcb | pass | 1078 | 0 | 0 | 8.4 | 12023.6 | 12023.6 | 14030.8 | 12651 | ok |
+| s5/5b-35-01 | 9aa4194 | FAIL | 749 | 0 | 700 | 7.6 | 42.4 | 42.4 | 101.2 | 728 | integrity_check: *** in database main ***
 Tree 9 page 4158 cell 0: invalid page number 4238
 Tree 9 page 4158 cell 3: invalid page number 4279
 Tree 9 page 4158 c |
-| s5/5b-35-01@bf71134 | bf71134 | pass | 1449 | 406 | 0 | 8.4 | 12016.2 | 12016.2 | 12049.8 | 11679 | ok |
-| s5/5b-35-02 | 750cd6d | FAIL | 779 | 0 | 683 | 7.6 | 25.0 | 25.0 | 63.7 | 593 | integrity_check: *** in database main ***
+| s5/5b-35-01@f285bcb | f285bcb | pass | 1449 | 406 | 0 | 8.4 | 12016.2 | 12016.2 | 12049.8 | 11679 | ok |
+| s5/5b-35-02 | 9aa4194 | FAIL | 779 | 0 | 683 | 7.6 | 25.0 | 25.0 | 63.7 | 593 | integrity_check: *** in database main ***
 Tree 9 page 9 cell 0: invalid page number 4279
 Tree 9 page 9 cell 4: invalid page number 4233
 Tree 9 page 9 cell 3: in |
-| s5/5b-35-02@bf71134 | bf71134 | pass | 1462 | 395 | 0 | 8.5 | 12012.5 | 12012.5 | 12067.0 | 11898 | ok |
-| s5/5b-35-03 | 750cd6d | FAIL | 786 | 0 | 725 | 7.8 | 36.7 | 36.7 | 66.2 | 599 | integrity_check: *** in database main ***
+| s5/5b-35-02@f285bcb | f285bcb | pass | 1462 | 395 | 0 | 8.5 | 12012.5 | 12012.5 | 12067.0 | 11898 | ok |
+| s5/5b-35-03 | 9aa4194 | FAIL | 786 | 0 | 725 | 7.8 | 36.7 | 36.7 | 66.2 | 599 | integrity_check: *** in database main ***
 Tree 10 page 4294: btreeInitPage() returns error code 11
 Tree 10 page 4242: btreeInitPage() returns error code 11
 Tree |
-| s5/5b-35-03@bf71134 | bf71134 | pass | 1511 | 405 | 0 | 8.3 | 12015.4 | 12015.4 | 14019.1 | 12445 | ok |
-| s5/5b-35-04 | 750cd6d | FAIL | 777 | 0 | 719 | 7.9 | 22.9 | 22.9 | 75.4 | 584 | integrity_check: *** in database main ***
+| s5/5b-35-03@f285bcb | f285bcb | pass | 1511 | 405 | 0 | 8.3 | 12015.4 | 12015.4 | 14019.1 | 12445 | ok |
+| s5/5b-35-04 | 9aa4194 | FAIL | 777 | 0 | 719 | 7.9 | 22.9 | 22.9 | 75.4 | 584 | integrity_check: *** in database main ***
 Tree 9 page 4195 cell 0: invalid page number 4248
 Tree 9 page 4195 cell 2: invalid page number 4262
 Tree 9 page 4195 c |
-| s5/5b-35-04@bf71134 | bf71134 | pass | 1496 | 431 | 0 | 8.2 | 12017.3 | 12017.3 | 14022.2 | 12417 | ok |
-| s5/5b-35-05 | 750cd6d | FAIL | 785 | 0 | 727 | 8.1 | 36.8 | 36.8 | 140.0 | 502 | integrity_check: *** in database main ***
+| s5/5b-35-04@f285bcb | f285bcb | pass | 1496 | 431 | 0 | 8.2 | 12017.3 | 12017.3 | 14022.2 | 12417 | ok |
+| s5/5b-35-05 | 9aa4194 | FAIL | 785 | 0 | 727 | 8.1 | 36.8 | 36.8 | 140.0 | 502 | integrity_check: *** in database main ***
 Tree 9 page 4187 cell 1: invalid page number 4300
 Tree 9 page 4158 cell 1: invalid page number 4289
 Tree 9 page 4158 c |
-| s5/5b-35-05@bf71134 | bf71134 | pass | 1512 | 425 | 0 | 8.6 | 12016.6 | 12016.6 | 14118.0 | 12477 | ok |
-| s5/5b-35-06 | 750cd6d | FAIL | 799 | 0 | 704 | 8.1 | 41.8 | 41.8 | 85.8 | 604 | integrity_check: *** in database main ***
+| s5/5b-35-05@f285bcb | f285bcb | pass | 1512 | 425 | 0 | 8.6 | 12016.6 | 12016.6 | 14118.0 | 12477 | ok |
+| s5/5b-35-06 | 9aa4194 | FAIL | 799 | 0 | 704 | 8.1 | 41.8 | 41.8 | 85.8 | 604 | integrity_check: *** in database main ***
 Tree 9 page 4280: btreeInitPage() returns error code 11
 Tree 9 page 4239: btreeInitPage() returns error code 11
 Tree 9 |
-| s5/5b-35-06@bf71134 | bf71134 | pass | 1503 | 438 | 0 | 8.4 | 12014.7 | 12014.7 | 14031.9 | 12655 | ok |
-| s5/5b-35-07 | 750cd6d | FAIL | 732 | 0 | 718 | 7.9 | 32.3 | 32.3 | 69.9 | 797 | integrity_check: *** in database main ***
+| s5/5b-35-06@f285bcb | f285bcb | pass | 1503 | 438 | 0 | 8.4 | 12014.7 | 12014.7 | 14031.9 | 12655 | ok |
+| s5/5b-35-07 | 9aa4194 | FAIL | 732 | 0 | 718 | 7.9 | 32.3 | 32.3 | 69.9 | 797 | integrity_check: *** in database main ***
 Tree 10 page 10 cell 0: invalid page number 4285
 Tree 10 page 10 cell 6: invalid page number 4266
 Tree 10 page 10 cell |
-| s5/5b-35-07@bf71134 | bf71134 | pass | 1450 | 404 | 0 | 8.2 | 12015.2 | 12015.2 | 12041.1 | 11612 | ok |
-| s5/5b-35-08 | 750cd6d | FAIL | 764 | 0 | 701 | 8.1 | 28.1 | 28.1 | 78.8 | 556 | integrity_check: *** in database main ***
+| s5/5b-35-07@f285bcb | f285bcb | pass | 1450 | 404 | 0 | 8.2 | 12015.2 | 12015.2 | 12041.1 | 11612 | ok |
+| s5/5b-35-08 | 9aa4194 | FAIL | 764 | 0 | 701 | 8.1 | 28.1 | 28.1 | 78.8 | 556 | integrity_check: *** in database main ***
 Tree 10 page 10 cell 0: invalid page number 4284
 Tree 10 page 10 cell 6: invalid page number 4264
 Tree 10 page 10 cell |
-| s5/5b-35-08@bf71134 | bf71134 | pass | 1465 | 400 | 0 | 8.2 | 12011.8 | 12011.8 | 12029.2 | 11658 | ok |
-| s5/5b-35-09 | 750cd6d | pass | 1435 | 394 | 0 | 8.4 | 10017.3 | 10017.3 | 12028.6 | 10842 | ok |
-| s5/5b-35-09@bf71134 | bf71134 | pass | 1435 | 394 | 0 | 8.5 | 12018.4 | 12018.4 | 14018.3 | 12471 | ok |
-| s5/5b-35-10 | 750cd6d | FAIL | 755 | 0 | 737 | 8.0 | 46.8 | 46.8 | 63.2 | 556 | integrity_check: *** in database main ***
+| s5/5b-35-08@f285bcb | f285bcb | pass | 1465 | 400 | 0 | 8.2 | 12011.8 | 12011.8 | 12029.2 | 11658 | ok |
+| s5/5b-35-09 | 9aa4194 | pass | 1435 | 394 | 0 | 8.4 | 10017.3 | 10017.3 | 12028.6 | 10842 | ok |
+| s5/5b-35-09@f285bcb | f285bcb | pass | 1435 | 394 | 0 | 8.5 | 12018.4 | 12018.4 | 14018.3 | 12471 | ok |
+| s5/5b-35-10 | 9aa4194 | FAIL | 755 | 0 | 737 | 8.0 | 46.8 | 46.8 | 63.2 | 556 | integrity_check: *** in database main ***
 Tree 9 page 4148 cell 2: invalid page number 4273
 Tree 9 page 4197 cell 1: invalid page number 4292
 Tree 9 page 4197 c |
-| s5/5b-35-10@bf71134 | bf71134 | pass | 1492 | 404 | 0 | 8.4 | 12015.3 | 12015.3 | 14011.6 | 12537 | ok |
-| s5/5b-5-01 | 750cd6d | FAIL | 0 | 0 | 0 | 8.1 | 25.1 | 25.1 | 33.3 | 472 | integrity_check: *** in database main ***
+| s5/5b-35-10@f285bcb | f285bcb | pass | 1492 | 404 | 0 | 8.4 | 12015.3 | 12015.3 | 14011.6 | 12537 | ok |
+| s5/5b-5-01 | 9aa4194 | FAIL | 0 | 0 | 0 | 8.1 | 25.1 | 25.1 | 33.3 | 472 | integrity_check: *** in database main ***
 Tree 9 page 4143 cell 3: 2nd reference to page 4133
 Tree 9 page 4143 cell 4: 2nd reference to page 4145
 Tree 9 page 41 |
-| s5/5b-5-01@bf71134 | bf71134 | pass | 1100 | 56 | 0 | 8.7 | 12024.0 | 12024.0 | 14020.8 | 12516 | ok |
-| s5/5b-5-02 | 750cd6d | pass | 1113 | 63 | 0 | 9.4 | 10082.2 | 10082.2 | 12035.5 | 10807 | ok |
-| s5/5b-5-02@bf71134 | bf71134 | pass | 1113 | 63 | 0 | 8.8 | 12022.1 | 12022.1 | 14031.9 | 12492 | ok |
-| s5/5b-5-03 | 750cd6d | FAIL | 0 | 0 | 0 | 8.6 | 41.6 | 41.6 | 58.3 | 508 | integrity_check: *** in database main ***
+| s5/5b-5-01@f285bcb | f285bcb | pass | 1100 | 56 | 0 | 8.7 | 12024.0 | 12024.0 | 14020.8 | 12516 | ok |
+| s5/5b-5-02 | 9aa4194 | pass | 1113 | 63 | 0 | 9.4 | 10082.2 | 10082.2 | 12035.5 | 10807 | ok |
+| s5/5b-5-02@f285bcb | f285bcb | pass | 1113 | 63 | 0 | 8.8 | 12022.1 | 12022.1 | 14031.9 | 12492 | ok |
+| s5/5b-5-03 | 9aa4194 | FAIL | 0 | 0 | 0 | 8.6 | 41.6 | 41.6 | 58.3 | 508 | integrity_check: *** in database main ***
 Tree 9 page 4186 cell 3: 2nd reference to page 4184
 Tree 9 page 4186 cell 2: 2nd reference to page 4161
 Tree 9 page 41 |
-| s5/5b-5-03@bf71134 | bf71134 | pass | 1114 | 49 | 0 | 8.6 | 12025.2 | 12025.2 | 14020.0 | 12575 | ok |
-| s5/5b-5-04 | 750cd6d | FAIL | 0 | 0 | 0 | 8.5 | 47.7 | 47.7 | 69.2 | 677 | integrity_check: *** in database main ***
+| s5/5b-5-03@f285bcb | f285bcb | pass | 1114 | 49 | 0 | 8.6 | 12025.2 | 12025.2 | 14020.0 | 12575 | ok |
+| s5/5b-5-04 | 9aa4194 | FAIL | 0 | 0 | 0 | 8.5 | 47.7 | 47.7 | 69.2 | 677 | integrity_check: *** in database main ***
 Tree 9 page 4192 cell 0: invalid page number 4211
 Tree 9 page 4174 cell 4: 2nd reference to page 4134
 Tree 9 page 4174 |
-| s5/5b-5-04@bf71134 | bf71134 | pass | 1072 | 67 | 0 | 8.6 | 12017.4 | 12017.4 | 12065.7 | 11697 | ok |
-| s5/5b-5-05 | 750cd6d | FAIL | 0 | 0 | 0 | 8.6 | 43.2 | 43.2 | 143.5 | 467 | integrity_check: *** in database main ***
+| s5/5b-5-04@f285bcb | f285bcb | pass | 1072 | 67 | 0 | 8.6 | 12017.4 | 12017.4 | 12065.7 | 11697 | ok |
+| s5/5b-5-05 | 9aa4194 | FAIL | 0 | 0 | 0 | 8.6 | 43.2 | 43.2 | 143.5 | 467 | integrity_check: *** in database main ***
 Tree 9 page 4209: btreeInitPage() returns error code 11
 Tree 9 page 4205: btreeInitPage() returns error code 11
 Tree 9 |
-| s5/5b-5-05@bf71134 | bf71134 | pass | 1071 | 44 | 0 | 9.4 | 12152.4 | 12152.4 | 14024.4 | 12898 | ok |
-| s5/5b-5-06 | 750cd6d | FAIL | 448 | 0 | 728 | 8.2 | 36.9 | 36.9 | 67.9 | 572 | integrity_check: *** in database main ***
+| s5/5b-5-05@f285bcb | f285bcb | pass | 1071 | 44 | 0 | 9.4 | 12152.4 | 12152.4 | 14024.4 | 12898 | ok |
+| s5/5b-5-06 | 9aa4194 | FAIL | 448 | 0 | 728 | 8.2 | 36.9 | 36.9 | 67.9 | 572 | integrity_check: *** in database main ***
 Tree 10 page 10 cell 0: invalid page number 4220
 Tree 9 page 4171 cell 3: invalid page number 4221
 Tree 9 page 4152 ce |
-| s5/5b-5-06@bf71134 | bf71134 | pass | 1176 | 67 | 0 | 9.1 | 12023.1 | 12023.1 | 14049.8 | 12685 | ok |
-| s5/5b-5-07 | 750cd6d | FAIL | 440 | 0 | 758 | 8.2 | 2036.7 | 2036.7 | 10033.0 | 10351 | integrity_check: *** in database main ***
+| s5/5b-5-06@f285bcb | f285bcb | pass | 1176 | 67 | 0 | 9.1 | 12023.1 | 12023.1 | 14049.8 | 12685 | ok |
+| s5/5b-5-07 | 9aa4194 | FAIL | 440 | 0 | 758 | 8.2 | 2036.7 | 2036.7 | 10033.0 | 10351 | integrity_check: *** in database main ***
 Tree 9 page 4155 cell 2: 2nd reference to page 4143
 Tree 9 page 4155 cell 1: 2nd reference to page 4138
 Tree 9 page 42 |
-| s5/5b-5-07@bf71134 | bf71134 | pass | 1198 | 63 | 0 | 9.0 | 14012.1 | 14012.1 | 14051.3 | 12582 | ok |
-| s5/5b-5-08 | 750cd6d | pass | 1226 | 58 | 0 | 8.7 | 10039.7 | 10039.7 | 12073.5 | 10877 | ok |
-| s5/5b-5-08@bf71134 | bf71134 | pass | 1226 | 34 | 0 | 8.9 | 12052.6 | 12052.6 | 14060.2 | 12779 | ok |
-| s5/5b-5-09 | 750cd6d | FAIL | 374 | 0 | 714 | 8.6 | 80.7 | 80.7 | 180.6 | 582 | integrity_check: *** in database main ***
+| s5/5b-5-07@f285bcb | f285bcb | pass | 1198 | 63 | 0 | 9.0 | 14012.1 | 14012.1 | 14051.3 | 12582 | ok |
+| s5/5b-5-08 | 9aa4194 | pass | 1226 | 58 | 0 | 8.7 | 10039.7 | 10039.7 | 12073.5 | 10877 | ok |
+| s5/5b-5-08@f285bcb | f285bcb | pass | 1226 | 34 | 0 | 8.9 | 12052.6 | 12052.6 | 14060.2 | 12779 | ok |
+| s5/5b-5-09 | 9aa4194 | FAIL | 374 | 0 | 714 | 8.6 | 80.7 | 80.7 | 180.6 | 582 | integrity_check: *** in database main ***
 Tree 10 page 4199: btreeInitPage() returns error code 11
 Tree 9 page 4202: btreeInitPage() returns error code 11
 Tree  |
-| s5/5b-5-09@bf71134 | bf71134 | pass | 1088 | 59 | 0 | 9.1 | 12012.9 | 12012.9 | 12049.6 | 11819 | ok |
-| s5/5b-5-10 | 750cd6d | pass | 1112 | 70 | 0 | 8.8 | 10028.2 | 10028.2 | 12030.6 | 10907 | ok |
-| s5/5b-5-10@bf71134 | bf71134 | pass | 1112 | 55 | 0 | 9.0 | 12022.4 | 12022.4 | 14029.4 | 12857 | ok |
-| s6/6a-1k-1@bf71134 | bf71134 | pass | 7238 | 0 | 0 | 8.4 | 38.4 | 32.1 | 1039.0 | 1121 | ok |
-| s6/6a-1k-2@bf71134 | bf71134 | pass | 7501 | 0 | 0 | 8.2 | 52.7 | 44.0 | 1031.1 | 1075 | ok |
-| s6/6a-1k-3@bf71134 | bf71134 | pass | 7253 | 0 | 0 | 7.9 | 43.8 | 37.1 | 1018.6 | 1151 | ok |
-| s6/6a-homelab-1@bf71134 | bf71134 | pass | 7172 | 0 | 0 | 8.3 | 37.3 | 34.2 | 1009.5 | 1134 | ok |
-| s6/6a-homelab-2@bf71134 | bf71134 | pass | 7027 | 0 | 0 | 8.4 | 39.3 | 30.9 | 1044.0 | 1300 | ok |
-| s6/6a-homelab-3@bf71134 | bf71134 | pass | 7201 | 0 | 0 | 8.0 | 40.7 | 34.5 | 1009.8 | 1036 | ok |
-| s6/6e-1k | 8465cd4 | pass | 7249 | 0 | 0 | 8.4 | 45.9 | 33.9 | 1048.1 | 1091 | ok |
-| s6/6e-homelab | 8465cd4 | pass | 7177 | 0 | 0 | 8.1 | 40.2 | 36.3 | 1006.6 | 1150 | ok |
+| s5/5b-5-09@f285bcb | f285bcb | pass | 1088 | 59 | 0 | 9.1 | 12012.9 | 12012.9 | 12049.6 | 11819 | ok |
+| s5/5b-5-10 | 9aa4194 | pass | 1112 | 70 | 0 | 8.8 | 10028.2 | 10028.2 | 12030.6 | 10907 | ok |
+| s5/5b-5-10@f285bcb | f285bcb | pass | 1112 | 55 | 0 | 9.0 | 12022.4 | 12022.4 | 14029.4 | 12857 | ok |
+| s6/6a-1k-1@f285bcb | f285bcb | pass | 7238 | 0 | 0 | 8.4 | 38.4 | 32.1 | 1039.0 | 1121 | ok |
+| s6/6a-1k-2@f285bcb | f285bcb | pass | 7501 | 0 | 0 | 8.2 | 52.7 | 44.0 | 1031.1 | 1075 | ok |
+| s6/6a-1k-3@f285bcb | f285bcb | pass | 7253 | 0 | 0 | 7.9 | 43.8 | 37.1 | 1018.6 | 1151 | ok |
+| s6/6a-homelab-1@f285bcb | f285bcb | pass | 7172 | 0 | 0 | 8.3 | 37.3 | 34.2 | 1009.5 | 1134 | ok |
+| s6/6a-homelab-2@f285bcb | f285bcb | pass | 7027 | 0 | 0 | 8.4 | 39.3 | 30.9 | 1044.0 | 1300 | ok |
+| s6/6a-homelab-3@f285bcb | f285bcb | pass | 7201 | 0 | 0 | 8.0 | 40.7 | 34.5 | 1009.8 | 1036 | ok |
+| s6/6e-1k | d03e141 | pass | 7249 | 0 | 0 | 8.4 | 45.9 | 33.9 | 1048.1 | 1091 | ok |
+| s6/6e-homelab | d03e141 | pass | 7177 | 0 | 0 | 8.1 | 40.2 | 36.3 | 1006.6 | 1150 | ok |

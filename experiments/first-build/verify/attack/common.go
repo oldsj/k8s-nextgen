@@ -38,7 +38,7 @@ func main() {
 		"fail": attackFail, "kills": attackKills, "abandon": attackAbandon, "writers": attackWriters,
 		"fairsim": attackFairSim, "fair": attackFair, "kinds": attackKinds, "hooks": attackHooks, "budget": attackBudget,
 		"fixes": attackFixes, // added by the builder after verification
-		// The second pass, at bf71134.
+		// The second pass, at f285bcb.
 		"fairsim2": attackFairSim2, "fair2": attackFair2, "limits": attackLimits, "dbdamage": attackDBDamage, "reqid": attackReqID,
 	}
 	// The stage 2 pass (REPORT-stage2.md): each file registers its attacks in stage2Attacks.

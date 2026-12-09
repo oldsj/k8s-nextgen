@@ -60,7 +60,7 @@ class Run:
                     self.events.append(json.loads(line))
                 except ValueError:
                     pass
-        # The member's own start lines: the database check (bf71134 on) and the time to lead.
+        # The member's own start lines: the database check (f285bcb on) and the time to lead.
         self.checks, self.leads, self.rebuilt = [], [], []
         mo = os.path.join(d, "member.out")
         if os.path.exists(mo):

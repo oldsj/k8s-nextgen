@@ -14,7 +14,7 @@ In `experiments/first-build`, with Go installed:
 | `scripts/stage2.sh` | Sessions, evidence, outcomes, five diagnoses with damping, the view, explain, retirement, and a control plane that stops and returns, on a fake node at ten times real speed | about 3 min |
 | `STAGE2_SCALE=1 STEPS=9L scripts/stage2.sh` | A 40-minute stop of the control plane over 5 nodes and 20 instances, unscaled | about 55 min |
 
-Both scripts passed on Linux and on macOS at commit `c4c0ea8`, each run from a clean export of that commit.
+Both scripts passed on Linux and on macOS at commit `89f23c6`, each run from a clean export of that commit.
 
 ## The store: go
 

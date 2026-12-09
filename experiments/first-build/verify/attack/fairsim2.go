@@ -1,6 +1,6 @@
 package main
 
-// Second pass, at bf71134: the least-recently-served queue, driven turn by turn in the sim.
+// Second pass, at f285bcb: the least-recently-served queue, driven turn by turn in the sim.
 
 import (
 	"fmt"

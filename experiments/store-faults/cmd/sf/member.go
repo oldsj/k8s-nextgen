@@ -369,7 +369,7 @@ func observe(m *member.Member, path string, term uint64) {
 	}
 }
 
-// setDBCheck sets Options.DBCheck on commits that have it (bf71134 on),
+// setDBCheck sets Options.DBCheck on commits that have it (f285bcb on),
 // by reflection, so one source builds against every pinned commit.
 func setDBCheck(o *member.Options, v string) error {
 	if v == "" {

@@ -1,8 +1,8 @@
-# Stage 2 verification, at e2db63d
+# Stage 2 verification, at b74e4da
 
 An independent pass over stage 2 of the first build, and over the two stage 1 fixes made after [REPORT.md](REPORT.md)'s second pass (the fair queue that follows the tenant tree, and rebuilding the database after an unclean stop). The verifier did not build the code. The pass was limited to 45 minutes, so the list of what was not tested is long.
 
-Everything ran in the dev pod at time scale 10 with an 8 s progress deadline. Rerun any attack with `COMMIT=e2db63d DEST=/work/verify2 experiments/first-build/verify/run.sh <attack>`; for a shell attack, put `STAGE2_CASES="..."` before it.
+Everything ran in the dev pod at time scale 10 with an 8 s progress deadline. Rerun any attack with `COMMIT=b74e4da DEST=/work/verify2 experiments/first-build/verify/run.sh <attack>`; for a shell attack, put `STAGE2_CASES="..."` before it.
 
 **Two High findings.** The damping bound is false: a caller swinging between R0105 and R0107 wrote 106 decisions where the limit is 14. A rebuild after a kill can serve state that has lost committed entries.
 

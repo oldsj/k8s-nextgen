@@ -5,7 +5,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 source "$HERE/../../local.env"
 kc() { kubectl --context "$SPIKE_KCTX" -n "$SPIKE_NS" "$@"; }
-REV=$(git -C "$ROOT/../.." rev-parse --short "${FIRSTBUILD_REV:-750cd6d}")
+REV=$(git -C "$ROOT/../.." rev-parse --short "${FIRSTBUILD_REV:-9aa4194}")
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT/scripts/in-pod" -czf - . | kc exec -i sf-0 -- tar -xzf - -C /work/scripts
 "$HERE/lock.sh" acquire
 trap '"$HERE/lock.sh" release' EXIT

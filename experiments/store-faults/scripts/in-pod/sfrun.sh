@@ -15,9 +15,9 @@ BW=${BW:-100}
 SF=/work/bin/$REV/sf
 D=/work/dist
 SCEN=${ID%%-*}; SCEN=s${SCEN:0:1}
-# Results from commits after 750cd6d sit beside the older ones: ID@REV[-DBCHECK].
+# Results from commits after 9aa4194 sit beside the older ones: ID@REV[-DBCHECK].
 SUFFIX=""
-case $REV in 750cd6d|8465cd4) ;; *) SUFFIX="@$REV" ;; esac
+case $REV in 9aa4194|d03e141) ;; *) SUFFIX="@$REV" ;; esac
 [ -n "${DBCHECK:-}" ] && SUFFIX="${SUFFIX:-@$REV}-$DBCHECK"
 OUT=/work/results/$SCEN/$ID$SUFFIX
 rm -rf "$OUT"; mkdir -p "$OUT"

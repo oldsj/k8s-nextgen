@@ -2,7 +2,7 @@
 
 Compiled on 2026-12-08. A desk study: reading and reasoning, no benchmark run and nothing built. It asks what should hold the cluster's state if any engine, any combination, or a store written for the job were allowed, and treats the log, its replication protocol, snapshots, history and the queryable views as one system. It starts from the measurements already taken ([spike-store.md](spike-store.md), [store-sizing.md](store-sizing.md), [store-incident-replay.md](store-incident-replay.md)) and from the earlier survey ([store-options.md](store-options.md), [state-model-prior-art.md](state-model-prior-art.md)), and does not repeat them. Terms follow [CONTEXT.md](../../CONTEXT.md).
 
-Sourcing: quotations in section 4.5, and those from FoundationDB's paper and documentation, etcd's documentation, the Raft and Viewstamped Replication papers and the Jepsen reports, were read from the downloaded text of the page or paper. Every other quotation from the web came through a fetch tool that summarizes pages and returns short fragments; fragments of one page are joined with " / ", and none was compared with the raw page, so check the wording before reusing it. "Inference" marks reasoning that no source or measurement states. Everything this study could not check is under "Not verified" at the end. Statements about the first build were read from its code at commit `de5208c`.
+Sourcing: quotations in section 4.5, and those from FoundationDB's paper and documentation, etcd's documentation, the Raft and Viewstamped Replication papers and the Jepsen reports, were read from the downloaded text of the page or paper. Every other quotation from the web came through a fetch tool that summarizes pages and returns short fragments; fragments of one page are joined with " / ", and none was compared with the raw page, so check the wording before reusing it. "Inference" marks reasoning that no source or measurement states. Everything this study could not check is under "Not verified" at the end. Statements about the first build were read from its code at commit `002ef4e`.
 
 ## The answer in short
 
@@ -408,7 +408,7 @@ Sentences for the maintainers to place. This study edited no ADR.
 - **Go 1.26's `testing/synctest`,** and whether map iteration and `select` stay random inside a bubble. gosim describes itself as "an experimental project".
 - **etcd's backend.** Only its two batch constants were read from source. That etcd's durability rests on its own log between those batches is from general knowledge of etcd.
 - **The home cluster's rate** of about 12 decisions a second and its sync distribution are taken from [store-incident-replay.md](store-incident-replay.md) and the brief for this study.
-- **The line counts** of the first build were taken with `wc -l` at commit `de5208c`, comments included and `verify/` left out. The share of `store.go`, `member.go` and `member/apply.go` that is SQLite-specific is an estimate of half.
+- **The line counts** of the first build were taken with `wc -l` at commit `002ef4e`, comments included and `verify/` left out. The share of `store.go`, `member.go` and `member/apply.go` that is SQLite-specific is an estimate of half.
 - **The widely repeated claim** that a storage engine takes five to ten years to mature has no primary source that this study found.
 
 ## Sources

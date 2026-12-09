@@ -1,7 +1,7 @@
 # Design review after the spikes
 
 - **Date:** 2026-12-08. The reviewer wrote none of the design, the spikes or the ADRs.
-- **Read:** `AGENTS.md`, `CONTEXT.md`, `design.md` and all 28 ADRs in full; the revised build plan, as committed in `4e7a9dc`; the verdict and verification sections of the ten spike notes. Six sub-reviewers each read one group of spike and research notes in full against the ADRs that cite them, and I checked the quotations I rely on. Nothing was rerun.
+- **Read:** `AGENTS.md`, `CONTEXT.md`, `design.md` and all 28 ADRs in full; the revised build plan, as committed in `c074ea6`; the verdict and verification sections of the ten spike notes. Six sub-reviewers each read one group of spike and research notes in full against the ADRs that cite them, and I checked the quotations I rely on. Nothing was rerun.
 - **References:** `0009:21` is line 21 of ADR 0009. `D` is `docs/design.md`, `G` is `CONTEXT.md`, `BP` is `docs/build-plan.md`. `store`, `tracer`, `admission`, `query`, `upgrade`, `fmodel`, `drbd`, `microvm`, `sandbox` and `network` are the `docs/research/spike-*.md` notes, and `audit` is `evidence-audit.md`.
 
 ## Summary

@@ -4,12 +4,12 @@
 #
 #   experiments/first-build/verify/run.sh fairsim fail writers     # some attacks
 #   experiments/first-build/verify/run.sh all                      # every attack
-#   COMMIT=a93f0b6 experiments/first-build/verify/run.sh all       # the code at a commit (default a93f0b6)
+#   COMMIT=f718474 experiments/first-build/verify/run.sh all       # the code at a commit (default f718474)
 #   STAGE1=3 experiments/first-build/verify/run.sh                 # scripts/stage1.sh three times
 #
-# Stage 2 (REPORT-stage2.md) was verified at e2db63d:
+# Stage 2 (REPORT-stage2.md) was verified at b74e4da:
 #
-#   COMMIT=e2db63d DEST=/work/verify2 STAGE2=3 experiments/first-build/verify/run.sh stage2
+#   COMMIT=b74e4da DEST=/work/verify2 STAGE2=3 experiments/first-build/verify/run.sh stage2
 #
 # STAGE2=n runs scripts/stage2.sh n times, with the source tree beside it so step 8 builds.
 # "stage2" names every stage 2 attack. Names that match a file verify/stage2/NAME.sh (rate,
@@ -24,7 +24,7 @@
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../../.." && pwd)
-COMMIT=${COMMIT:-a93f0b6}
+COMMIT=${COMMIT:-f718474}
 POD=${POD:-first-build-dev}
 DEST=${DEST:-/work/stage1-verify}
 STAGE1=${STAGE1:-0}

@@ -1,6 +1,6 @@
 package main
 
-// Second pass, at bf71134: the database check at start. state.db is damaged while the server is
+// Second pass, at f285bcb: the database check at start. state.db is damaged while the server is
 // down, and each case says whether the member rebuilt, refused to start, or served state that
 // differs from what was committed.
 

@@ -1,6 +1,6 @@
 package main
 
-// Second pass, at bf71134: inputs admission accepts, looking for one the applier cannot apply.
+// Second pass, at f285bcb: inputs admission accepts, looking for one the applier cannot apply.
 // Every committed entry must apply: failed_entries stays 0, the server stays up, and what was
 // written reads back.
 

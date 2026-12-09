@@ -1,0 +1,3 @@
+{"changes": [
+  {"op": "put", "kind": "workload", "name": "probe", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", "mkdir -p /www && echo ok > /www/index.html && exec httpd -f -p 8080 -h /www"], "ready_within": "4s", "ports": [{"port": 8080}]}},
+  {"op": "put", "kind": "workload", "name": "w3a", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", "mkdir -p /www && echo ok > /www/index.html && exec httpd -f -p 8080 -h /www"], "ready_within": "4s", "ports": [{"port": 8080}]}}]}

@@ -1,0 +1,2 @@
+{"changes": [
+  {"op": "put", "kind": "tenant", "name": "NAME", "fields": {"description": "made by scripts/stage4.sh"}}]}

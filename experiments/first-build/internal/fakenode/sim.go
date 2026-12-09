@@ -1,6 +1,8 @@
 package fakenode
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path"
 	"slices"
@@ -66,6 +68,7 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 	ex := nodeproto.Execution{
 		Instance: a.Instance, Generation: a.Generation, MemoryLimit: a.Memory,
 		PortsAccepting: []nodeproto.PortResult{}, Listening: []int{}, Output: []string{},
+		Address: a.Address, IPv4: fakeIPv4(a),
 	}
 	d := now.Sub(r.Start)
 	if d < pull {
@@ -79,14 +82,15 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 		ex.Output = []string{"pulling " + a.Image, "pull failed: " + ex.PullError}
 		return ex
 	}
+	ex.ImageDigest = fakeDigest(a.Image)
 	procStart := r.Start.Add(pull)
 	up := d - pull
 
 	// The natural exit, then the first control-log exit at or after the process started.
 	exitAt, code, oom := time.Duration(-1), 0, false
-	declared := 0
-	if a.Port != nil {
-		declared = *a.Port
+	var declared []int
+	for _, pt := range a.Ports {
+		declared = append(declared, pt.Port)
 	}
 	peak := min(int64(8*mib), a.Memory)
 	if a.Memory <= 0 {
@@ -127,14 +131,18 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 	ex.UpMs = ms(u)
 	ex.MemoryPeak = peak
 
-	// Which ports the process listens on, and whether the declared one accepts at u.
+	// Which ports the process listens on, and whether the declared ones accept at u.
 	listen := declared
-	if b.Kind == "listen" {
-		listen = b.Port
+	if b.Kind == "listen" || b.Kind == "listen4" {
+		listen = []int{b.Port}
 	}
-	if listen != 0 {
-		ex.Listening = []int{listen}
-		out = append(out, fmt.Sprintf("listening on :%d", listen))
+	for _, p := range listen {
+		ex.Listening = append(ex.Listening, p)
+		if b.Kind == "listen4" {
+			out = append(out, fmt.Sprintf("listening on 0.0.0.0:%d", p))
+		} else {
+			out = append(out, fmt.Sprintf("listening on :%d", p))
+		}
 	}
 
 	// Readiness: up at least MinUp and every declared port accepting.
@@ -144,7 +152,9 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 	never := false
 	switch b.Kind {
 	case "listen":
-		never = declared != 0 && b.Port != declared
+		never = len(declared) > 0 && !slices.Equal(declared, []int{b.Port})
+	case "listen4":
+		never = len(declared) > 0 // the probe at the IPv6 address never completes
 	case "late":
 		from = max(minUp, b.D)
 	case "flap":
@@ -183,10 +193,13 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 	if exited {
 		ready, readyFor = false, 0
 	}
-	if declared != 0 {
+	for _, port := range declared {
 		var acc bool
 		switch {
-		case exited, never:
+		case exited:
+		case b.Kind == "listen":
+			acc = port == b.Port
+		case never:
 		case b.Kind == "flap":
 			acc = u < minUp || ready
 		case b.Kind == "waitfor":
@@ -196,11 +209,19 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 		default:
 			acc = true
 		}
-		pr := nodeproto.PortResult{Port: declared, Accepting: acc}
+		pr := nodeproto.PortResult{Port: port, Accepting: acc}
 		if !pr.Accepting {
-			pr.Error = fmt.Sprintf("dial tcp 127.0.0.1:%d: connect: connection refused", declared)
+			pr.Error = fmt.Sprintf("dial tcp [%s]:%d: connect: connection refused", a.Address, port)
+			pr.IPv4Accepting = b.Kind == "listen4" && port == b.Port && !exited
 		}
-		ex.PortsAccepting = []nodeproto.PortResult{pr}
+		ex.PortsAccepting = append(ex.PortsAccepting, pr)
+	}
+	// childoom:M: while ready, a child is killed for memory every M; the main process runs on.
+	if b.Kind == "childoom" && ready && b.D > 0 {
+		if n := int64((u - from) / b.D); n > 0 {
+			ex.OOMKills, ex.SinceOOMMs = n, ms(u-from-time.Duration(n)*b.D)
+			out = append(out, fmt.Sprintf("a child process was killed for memory (%d so far)", n))
+		}
 	}
 	ex.Ready, ex.ReadyForMs, ex.EverReady, ex.MaxReadyForMs = ready, ms(readyFor), ever, ms(maxFor)
 	if ever && !exited {
@@ -209,6 +230,9 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 	if exited {
 		ex.State = "exited"
 		ex.Exit = &nodeproto.Exit{Code: code, OOMKilled: oom, Process: process(a), RanMs: ms(exitAt)}
+		if code == 137 {
+			ex.Exit.Signal = 9
+		}
 		if oom {
 			out = append(out, fmt.Sprintf("killed: out of memory at its limit of %d MiB", a.Memory/mib))
 		} else {
@@ -219,6 +243,19 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 	}
 	ex.Output = tail(out)
 	return ex
+}
+
+// fakeDigest is the digest the fake node reports for an image: the SHA-256 of its name.
+func fakeDigest(image string) string {
+	s := sha256.Sum256([]byte(image))
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
+// fakeIPv4 is the instance's node-local IPv4 address, from the fake pool 10.88.0.0/16, chosen
+// from the instance's identity so that it is kept across generations and restarts.
+func fakeIPv4(a nodeproto.Assignment) string {
+	s := sha256.Sum256(a.Instance[:])
+	return fmt.Sprintf("10.88.%d.%d", s[0], max(s[1], 2))
 }
 
 func process(a nodeproto.Assignment) string {

@@ -642,3 +642,136 @@ Records and ports, built from decision 6 and "Slice 2 (B)".
 
 - Should a copied field share its source's sub-field identities, rather than being re-keyed by name? Sharing would make the placement's stored value byte-equal to the workload's. It would cost a rule that two kinds' identity spaces overlap.
 - `ports` has no default, so a workload without ports stores the field as absent, not `[]`.
+
+## Build log: slice 1
+
+All numbers come from one machine: the OrbStack VM named by `STAGE4_VM` (Ubuntu 24.04, arm64, OrbStack's kernel, 8 GB, 9 GB of swap), gVisor release-20261130.0 on systrap, skopeo 1.13.3, umoci 0.4.7, nftables 1.0.9, iproute2 6.1.0. The workload is busybox:1.37 `httpd -f -p 8080` unless named. The image was warm in the cache unless named.
+
+### What was built
+- `internal/agent/state`: the directory (format 1, `machine`, flock on `lock`, `ipv4.json`), records and `exit.json`, every write by rename with fsync of the file and its directory, and the boot clock. It builds on macOS.
+- `internal/agent/image`: skopeo into one shared OCI layout, under a cross-process lock, and umoci unpack. It reports the manifest digest. A short reference is qualified as `docker.io/library/...`.
+- `internal/agent/sandbox` (Linux only): the cgroup, the spec patch, runsc calls with `--root /run/nextgen/runsc`, and `supervise` and `supervise --wait`.
+- `internal/agent/netns` (Linux only): the namespace, veth, addresses and `nextgen0`. No rules.
+- `cmd/nextgen/agent_try.go`, `supervise.go`, `agent_other.go` (macOS stubs) and `agent_usage.go`, plus the two lines in `main.go`.
+- `scripts/stage4-vm.sh check|setup`.
+- The agent packages import nothing from `internal` outside `internal/agent` (`go list -deps`).
+
+### Done-when checks
+- `scripts/stage4-vm.sh check`: all met, exit 0, after `setup` filled busybox:1.36 into `/var/tmp/nextgen-images`.
+- `agent try --hold 10s` was killed with `kill -9` after ready. A second `orb` session then ran `agent try --adopt`, which printed `adopted 1 running, 0 exited, 0 dropped, 0 orphans removed`. The supervisor survived the first session's end.
+- Hog at 64 MiB (`awk` as PID 1, 1 MiB strings): `exited ...: code 137 signal 9 oom_kill 2 peak 64.0MiB oom_killed`, after printing 48 MiB. A plain `kill -9 $$` as PID 1 gave code 137 with `oom_kill 0`, and no `oom_killed`.
+
+### The memory floor
+Each run waited for ready, held 30 s, checked the port, and read `oom_kill` and `memory.peak`. The five runs at each size ran at the same time, each in its own directory.
+
+| Size | Ready for 30 s | `oom_kill` | Peak (MiB) |
+|---|---|---|---|
+| 32 MiB | 5 of 5 | 0 in all | 12.1, 12.5, 12.8, 15.4, 19.3 |
+| 48 MiB | 5 of 5 | 0 in all | 12.8, 13.0, 12.8, 12.1, 12.6 |
+| 64 MiB | 5 of 5 | 0 in all | 11.9, 12.7, 13.9, 14.5, 13.2 |
+| 96 MiB | 5 of 5 | 0 in all | 12.7, 11.8, 12.5, 12.2, 14.4 |
+
+Single extra runs, each held 10 s:
+- 24 MiB twice: ready, peaks 12.8 and 12.7.
+- 16 MiB twice: ready, peaks 16.0 (at the limit, with 4 MiB of file pages reclaimed) and 12.6.
+- 32 MiB right after `drop_caches`: ready, peak 32.0 (at the limit), no kill. The next run peaked at 24.8.
+
+**By the plan's rule the floor is 32 MiB, not the 64 MiB expected.** 32 is the smallest tested size that passed five of five. It is a power of two, and at least twice the overhead of about 12 to 13 MiB. An idle httpd even ran at 16 MiB. The floor holds only for an idle workload: any real use adds its own memory on top.
+
+### The sandbox's own memory
+- Idle `sleep`: 10.6 to 10.8 MiB in the cgroup, of which 9.2 MiB is anonymous memory.
+- Idle httpd after 30 s: 10.2 to 13.4 MiB, with anonymous memory at 9.4 to 10.1 MiB.
+- **The first sandbox after the page cache is dropped pays more.** The cgroup charges a page to the first process that reads it. That sandbox was charged about 37 MiB of runsc's own binary pages as file memory. Those pages stay charged to `/sys/fs/cgroup/nextgen` after its cgroup is removed. They can be reclaimed, so a 32 MiB instance hits its limit but is not killed.
+- For the plan line `memory 64Mi: about 16Mi of it is the sandbox's own`, the constant is about **12 MiB**. The prototype's 16 MiB was measured from what an allocator could reach before the kill, not from the cgroup at idle.
+
+### Time from launch to ready
+- Twenty runs (the floor's): ready after 1003 to 1107 ms. The 1 s minimum up time sets this.
+- The port first accepted at 34 to 152 ms. The values cluster at about 40 and about 140 ms, which is the step of `try`'s 100 ms probe and its 100 ms timeout.
+- Preparing a warm image (cgroup, namespace, unpack, spec) took 268 to 340 ms. The first run, with a 1.1 s cold pull, took 1359 ms.
+- `try` probes every 100 ms with a 100 ms timeout before ready. The agent's 1 s and 500 ms would hide the real time: a probe sent before the netstack is up waits out its whole timeout. The first version showed the port accepting at 1084 ms for that reason.
+
+### `runsc wait` after the first waiter died
+- **A waiter killed while waiting does not take the status.** In a manual test, `runsc wait` was killed with `kill -9`, then a second `runsc wait` was started. It returned `{"exitStatus":137}` when the container was killed.
+- **W1. The supervisor is killed; its `runsc run` lives on as an orphan.** `try --adopt` started `supervise --wait`. The container was then killed, and the exit was recorded as code 137, signal 9.
+- **W2. `runsc run` itself is killed.** The sandbox dies with it. runsc shows the container `stopped`, and `wait` says "sandbox no longer running and its exit status is unavailable". Adoption counts it as dropped and removes the container.
+- **W3. The supervisor is killed, and the container ends before anyone waits.** The orphaned `runsc run` collects the status, deletes the container, and exits to init. Nothing records the status. Adoption finds no container and no exit, and counts it as dropped. `oom_kill` is still readable, because the agent's cgroup stays.
+- So the supervisor must not set a parent-death signal on `runsc run`, and nothing may kill `runsc run`. `lost_status` with a code from `runsc wait` is reachable only in W1's window. Otherwise the end shows as dropped, as the plan's step 2 says.
+
+### Generations 1 and 10 side by side
+- `sb-0000000001` and `sb-0000000010` ran at once. `runsc state` of each full ID resolved to that container.
+- `runsc kill sb-0000000001 TERM` stopped only generation 1.
+- A prefix such as `sb-000000001` still resolves when only one ID matches it (here, generation 10). Padded full IDs are never prefixes of each other, so the agent is safe as long as it always passes full IDs.
+
+### The rootfs overlay
+- runsc's default is `--overlay2=root:self`. The upper layer is a host file, `bundle/rootfs/.gvisor.filestore.<ID>`, 1 GiB sparse.
+- A 64 MiB instance wrote 80 MiB into its rootfs, then slept:
+  - **default (`root:self`):** no kill. The cgroup was at its limit with 52 MiB of file memory, which can be reclaimed. The data is on the host disk, under the bundle.
+  - **`root:memory`:** killed for memory (`oom_killed`).
+  - **`none`:** the same as the default, with the writes in the host's rootfs directory.
+- So the default counts against `memory.current` as reclaimable page cache, but does not get the instance killed. Disk use under the bundle is not limited by anything the agent sets.
+
+### What the VM held before this slice
+These are the prototype's, and were left alone: the cgroup `/sys/fs/cgroup/tb`, the dummy `tb0`, the nft table `ip tb_nat` (masquerading 10.88.0.0/24), `/var/lib/tb`, an empty `/run/tb-runsc`, `/var/tmp/sv`, and `/run/user/0/runsc/null-netns`. No containers were running. The VM is the prototype's machine, and its disk had about 12 GB free.
+
+This slice leaves behind:
+- `/var/tmp/nextgen-images` (3.7 MiB);
+- the parent cgroup `/sys/fs/cgroup/nextgen`, with the reparented page cache;
+- `nextgen0`, holding `try`'s node address;
+- an empty `/run/nextgen/runsc`.
+
+The test directories were removed.
+
+### Decisions made in this slice
+- Records gain a third phase, `ended`, written once the exit is read and the machine is cleaned up. Adoption skips ended records.
+- The supervisor writes its own errors to `exec/ID/supervise.log`, which keeps them out of the instance's `log`.
+- The namespace and veth names hash the execution ID, not the instance.
+- `try` uses its own test prefix (`fd6e:6774:7279::/48`) and IPv4 pool (`10.89.0.0/24`), apart from the prototype's 10.88.0.0/24. Slice 1 does not turn on forwarding and makes no nft table.
+- The spec carries the memory limit as well as the cgroup, so `/proc/meminfo` inside shows the declared size.
+- `stage4-vm.sh` installs runsc from gVisor's per-binary files (`runsc` and `runsc.sha512`), not the prototype's tarball. The image cache is `/var/tmp/nextgen-images`.
+- `go.mod` still marks `golang.org/x/sys` as `// indirect`. `go build` accepts this, and `go mod tidy` would change it. `go.mod` is a shared file, so it was not edited.
+
+### Not measured
+- The floor with the runs one after another, or under traffic.
+- amd64.
+- The KILL after `stop_grace`: TERM always ended the process, with code 143.
+- runsc's exit code when a sandbox fails to start, which R0109 needs. runsc's own errors exit 128 in `wait`. Whether `run` does the same is not checked.
+- Limits on the overlay file's size on disk.
+- `runsc events` as a source of out-of-memory events.
+- The install branch of `stage4-vm.sh` and `STAGE4_CREATE=1`.
+
+## Build log: slice 5
+
+The demonstration script, `scripts/stage4.sh`, and its workloads in `examples/stage4/`. It is written against the plan's output contract. The agent, protocol 2, `node remove` and the new view fields were being built at the same time, so the script has not yet run in the machine.
+
+**What was built.**
+
+- The script follows `stage2.sh`: bash 3.2 and stage 2's helpers, with no jq or curl. Each step has its own tenant, checks `failed_entries` 0, and retires its workloads. `tiny` is the one exception, and stays from step 5 to the end. The steps are 0 to 6 and `end`, chosen with `STEPS`.
+- Where it runs:
+  - It runs in place on Linux as root when runsc is present.
+  - Otherwise it needs `orb` and `STAGE4_VM`. With either missing, or with the machine missing or stopped, it prints `SKIP stage 4: <reason>` and exits 0, or exits 1 with `STAGE4_REQUIRE=1`.
+  - Given a running machine, it builds `bin/nextgen-linux-<arch>` with `nice -n 19 go build -p 2` and runs `go vet`. It then runs stage 2's import checks plus the agent's: from `internal`, the agent may import only `nodeproto`, `timing`, `ident` and `rev`. Last, it re-runs itself through `orb -m "$STAGE4_VM" -u root` with `TMPDIR=/var/tmp`.
+  - It sources nothing. The owner exports `STAGE4_VM` from `local.env`. It prints no machine name other than that value.
+- The memory floor is not written into the script. The script reads it from plan's refusal of `memory` 1 MiB (`must be between MIN and MAX`), and fills `FLOOR` in `hog`, `childhog` and `tiny`.
+- The workloads are adapted from the prototype's `verify/round23/wl/`. They use `busybox:1.37` (1.36 for `web7b`), `ready_within` 4s and `ports` as records. The missing image is `nextgen.invalid/missing:1`.
+- Checked on the laptop:
+  - `bash -n` is clean under bash 3.2, and shellcheck passes;
+  - with `STAGE4_VM` unset, the script prints SKIP and exits 0, and exits 1 with `STAGE4_REQUIRE=1`;
+  - with a machine name that does not exist, it prints SKIP;
+  - with no `orb` on the PATH, it prints SKIP.
+
+**Choices the plan left open.** The script's header lists every assumed command, flag, field and log line. Each is marked `[plan]` or `[chosen]`. The chosen ones:
+
+- The image cache is `/var/tmp/nextgen-images`, the value of `scripts/stage4-vm.sh`'s `CACHE`.
+- An execution's runsc ID is `<instance.id>-<generation %010d>`, under `--root /run/nextgen/runsc`.
+- The agent's `DIR` is `$WORK/agent`, beside the server's directory and step 3d's clone rather than the work directory itself.
+- `runtime` contains the release word from `runsc --version`.
+- `address` and `ipv4` print bare addresses. `oom_kills` and `memory_peak` print plain integers, with the peak in bytes.
+- R0110's line is `v4only has run N s (ready_within 4 s); port 8080 accepts connections on IPv4 only`.
+- A SIGKILL end is shown as `exit 137 (killed)` in the decision's reason. A lost supervisor's end is shown with `lost_status`.
+- Plan prints `sandbox's share: N MiB`.
+- Exit 4 names the machine on stderr.
+
+**Departures.**
+
+- A `STAGE4_VM` that does not start with `nextgen-` is a failure, not a SKIP.
+- Step 6 uses no `late:` script. The agent's hello after `kill -CONT` is the late report, as the plan says. The explain checks are stage 2's, with this node's name.

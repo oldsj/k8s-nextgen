@@ -18,13 +18,13 @@ import (
 // Behaviour is what one workload's instances do, from the script.
 type Behaviour struct {
 	Text     string        // as written: "flap:400ms/400ms+die:200ms"
-	Kind     string        // ok | fail | exit | listen | oom | needenv | waitfor | late | flap | crashready
+	Kind     string        // ok | fail | exit | listen | listen4 | oom | childoom | needenv | waitfor | late | flap | crashready
 	Code     int           // exit:N
-	Port     int           // listen:P
+	Port     int           // listen:P, listen4:P
 	MiB      int64         // oom:M
 	Var      string        // needenv:V
 	Workload string        // waitfor:W
-	D        time.Duration // late:D, crashready:D
+	D        time.Duration // late:D, crashready:D, childoom:M (M in milliseconds)
 	A, B     time.Duration // flap:A/B
 	Die      time.Duration // +die:D
 	HasDie   bool
@@ -108,9 +108,17 @@ func ParseBehaviour(text string) (Behaviour, error) {
 		if err = need(); err == nil {
 			b.Code, err = strconv.Atoi(arg)
 		}
-	case "listen":
+	case "listen", "listen4":
 		if err = need(); err == nil {
 			b.Port, err = strconv.Atoi(arg)
+		}
+	case "childoom":
+		if err = need(); err == nil {
+			var n int
+			if n, err = strconv.Atoi(arg); err == nil && n <= 0 {
+				err = fmt.Errorf("childoom's period must be above zero milliseconds")
+			}
+			b.D = time.Duration(n) * time.Millisecond
 		}
 	case "oom":
 		if err = need(); err == nil {
@@ -140,7 +148,7 @@ func ParseBehaviour(text string) (Behaviour, error) {
 			}
 		}
 	default:
-		return b, fmt.Errorf("no behaviour %q (ok, fail, exit:N, listen:P, oom:M, needenv:V, waitfor:W, late:D, flap:A/B, crashready:D)", kind)
+		return b, fmt.Errorf("no behaviour %q (ok, fail, exit:N, listen:P, listen4:P, oom:M, childoom:M, needenv:V, waitfor:W, late:D, flap:A/B, crashready:D)", kind)
 	}
 	return b, err
 }

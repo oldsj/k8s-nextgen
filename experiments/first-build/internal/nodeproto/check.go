@@ -174,14 +174,28 @@ func isScalar(t reflect.Type) bool {
 // version's schema hash, and the newest version's pin must be SchemaHash, which
 // `debug protocol --check` enforces. A change to the schema is a new version: add it to
 // Pinned and raise ProtocolMax, keeping the older versions the release still serves.
+//
+// Version 2 is stage 4's: the node key and proof, run identities, classes, addresses and
+// ports as records. The binary speaks version 2 only; stores are disposable and every part
+// ships in one binary. Version 1 stays pinned so its hash is on record.
 const (
-	ProtocolMin = 1
-	ProtocolMax = 1
+	ProtocolMin = 2
+	ProtocolMax = 2
 )
 
 // Pinned maps each protocol version to its schema hash.
 var Pinned = map[int]string{
 	1: "sha256:f9cbf36a48486b989b909c0e69eeadb2e13f1b106aff174a93f9007381d57758",
+	2: "sha256:6bf1b012f2be776d5ca001313120197c5a02ce1be54961973b127f6434cb52d0",
+}
+
+// Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.
+func Newest() int {
+	n := 0
+	for v := range Pinned {
+		n = max(n, v)
+	}
+	return n
 }
 
 // CheckPin says whether the schema is the newest version's pin.

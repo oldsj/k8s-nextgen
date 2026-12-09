@@ -93,7 +93,7 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 	case "assign":
 		return nodeproto.Msg{Assign: &nodeproto.Assign{Session: sess, Version: 1, Instances: []nodeproto.Assignment{{
 			Instance: inst, Name: "listener/0", Workload: wl, WorkloadName: "listener", Generation: 1, Placement: pl,
-			Image: "registry/listener:1", Command: []string{"/listener"}, Port: &port, Memory: 64 << 20,
+			Image: "registry/listener:1", Command: []string{"/listener"}, Ports: []nodeproto.Port{{Port: port, Protocol: "tcp"}}, Memory: 64 << 20,
 			Env: map[string]string{}, Lifecycle: "service", ReadyWithinMs: 1000, StopGraceMs: 10000}}}}, true
 	case "report":
 		return nodeproto.Msg{Report: &nodeproto.Report{Session: sess, Seq: 18, Echo: 4, AssignVersion: 1,

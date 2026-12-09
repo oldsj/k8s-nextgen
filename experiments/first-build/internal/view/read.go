@@ -329,10 +329,9 @@ func assignment(k Kinds, w, in, p store.Object) nodeproto.Assignment {
 	}
 	JSON(k.Placement, p, "command", &a.Command)
 	JSON(k.Placement, p, "env", &a.Env)
-	// The node protocol's schema has one port until stage 4's slice 3 changes it: the first.
-	if ps := Ports(k.Placement, p, "ports"); len(ps) > 0 {
-		port := ps[0].Port
-		a.Port = &port
+	a.Ports = []nodeproto.Port{}
+	for _, pt := range Ports(k.Placement, p, "ports") {
+		a.Ports = append(a.Ports, nodeproto.Port{Port: pt.Port, Protocol: pt.Protocol})
 	}
 	return a
 }

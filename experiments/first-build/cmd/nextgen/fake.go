@@ -137,7 +137,7 @@ func simAssignment(workload string) nodeproto.Assignment {
 	return nodeproto.Assignment{
 		Instance: ident.New(), Name: workload + "/0", Workload: ident.New(), WorkloadName: workload,
 		Generation: 1, Placement: ident.New(), Image: "registry/" + workload + ":1",
-		Command: []string{"/" + workload}, Port: &port, Memory: 64 << 20, Env: map[string]string{},
+		Command: []string{"/" + workload}, Ports: []nodeproto.Port{{Port: port, Protocol: "tcp"}}, Memory: 64 << 20, Env: map[string]string{},
 		Lifecycle: "service", ReadyWithinMs: 1000, StopGraceMs: 10000,
 	}
 }

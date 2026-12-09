@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,10 +33,14 @@ const (
 // Conn is one node connection after the upgrade. It is the only path to the protocol's bytes.
 // Recv is for one reader; Send may be called from several goroutines.
 type Conn struct {
-	nc  net.Conn
-	br  *bufio.Reader
-	wmu sync.Mutex
+	nc    net.Conn
+	br    *bufio.Reader
+	wmu   sync.Mutex
+	nonce []byte
 }
+
+// Nonce is the connection's nonce from the upgrade, which the hello's proof signs.
+func (c *Conn) Nonce() []byte { return c.nonce }
 
 // Send writes one frame: the format byte, a 4-byte big-endian length, then the JSON payload.
 func (c *Conn) Send(m Msg) error {
@@ -178,12 +183,16 @@ func Dial(ctx context.Context, server, token string) (*Conn, error) {
 	if !strings.EqualFold(resp.Header.Get("Upgrade"), Upgrade) {
 		return fail(fmt.Errorf("the server switched to %q, want %q", resp.Header.Get("Upgrade"), Upgrade))
 	}
+	nonce, err := hex.DecodeString(resp.Header.Get(NonceHeader))
+	if err != nil || len(nonce) != NonceSize {
+		return fail(fmt.Errorf("the server's upgrade reply has no %d-byte %s header", NonceSize, NonceHeader))
+	}
 	if !stop() {
 		nc.Close()
 		return nil, ctx.Err()
 	}
 	nc.SetDeadline(time.Time{})
-	return &Conn{nc: nc, br: br}, nil
+	return &Conn{nc: nc, br: br, nonce: nonce}, nil
 }
 
 // UpgradeError is a refused upgrade: 401 for a bad token, for example.
@@ -216,13 +225,14 @@ func Accept(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 		return nil, err
 	}
 	nc.SetDeadline(time.Time{})
-	rw.Writer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + Upgrade + "\r\n\r\n")
+	nonce := newNonce()
+	rw.Writer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + Upgrade + "\r\n" + NonceHeader + ": " + hex.EncodeToString(nonce) + "\r\n\r\n")
 	nc.SetWriteDeadline(time.Now().Add(WriteTimeout))
 	if err := rw.Writer.Flush(); err != nil {
 		nc.Close()
 		return nil, err
 	}
-	return &Conn{nc: nc, br: rw.Reader}, nil
+	return &Conn{nc: nc, br: rw.Reader, nonce: nonce}, nil
 }
 
 func headerHas(h http.Header, key, token string) bool {

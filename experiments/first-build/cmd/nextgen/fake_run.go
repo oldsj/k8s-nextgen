@@ -18,7 +18,7 @@ import (
 // fakeAgent is the Hello's agent string.
 const fakeAgent = "fake/stage2"
 
-// exitReplaced is fake run's exit code after S0102.
+// exitReplaced is fake run's exit code after S0102 or S0110.
 const exitReplaced = 3
 
 // fakeRun is the fake node as an agent: it opens sessions with the control plane, runs what
@@ -105,7 +105,12 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 	now := time.Now()
 	hello := nodeproto.Hello{Node: a.name, Incarnation: a.n.Incarnation, Agent: fakeAgent, Capability: 1,
 		Schema: nodeproto.SchemaHash(), Inventory: a.n.Inventory(now),
-		ProtocolMin: a.pmin, ProtocolMax: a.pmax, Release: a.release}
+		ProtocolMin: a.pmin, ProtocolMax: a.pmax, Release: a.release,
+		Run: a.n.Run, Classes: []string{"sandbox"}, Runtime: "fake"}
+	if err := nodeproto.Prove(a.n.Key, c.Nonce(), &hello); err != nil {
+		a.logf("proof: %v", err)
+		return a.jitter(), 0, false
+	}
 	if err := c.Send(nodeproto.Msg{Hello: &hello}); err != nil {
 		return a.jitter(), 0, false
 	}
@@ -121,6 +126,14 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 			k, err := a.n.StopAll(time.Now())
 			if err != nil {
 				a.logf("stopping the instances failed: %v", err)
+			}
+			if r.Code == "S0110" {
+				// Removed: the key and the incarnation go, so the next start joins as a new node.
+				if err := a.n.Forget(); err != nil {
+					a.logf("forgetting the key failed: %v", err)
+				}
+				a.logf("removed; stopped %d instances", k)
+				return 0, exitReplaced, true
 			}
 			a.logf("replaced by another agent; stopped %d instances", k)
 			return 0, exitReplaced, true
@@ -249,7 +262,16 @@ func fakeReport(args []string) int {
 	defer c.Close()
 	hello := nodeproto.Hello{Node: *name, Incarnation: ident.New(), Agent: fakeAgent + " report", Capability: 1,
 		Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{},
-		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: release.Version}
+		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: release.Version,
+		Run: ident.New(), Classes: []string{"sandbox"}, Runtime: "fake"}
+	key, err := nodeproto.NewKey()
+	if err == nil {
+		err = nodeproto.Prove(key, c.Nonce(), &hello)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
+		return exitError
+	}
 	if err := c.Send(nodeproto.Msg{Hello: &hello}); err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
 		return exitError

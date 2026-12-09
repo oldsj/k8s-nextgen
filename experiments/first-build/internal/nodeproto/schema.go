@@ -42,9 +42,23 @@ type Hello struct {
 	Inventory   []Execution `json:"inventory"`
 	// The protocol versions the agent speaks, and its release. An agent from before
 	// version ranges sends none of the three; zeros read as version 1 of release 1 (Negotiate).
+	// They are read before the schema check, so they keep these names and types in every
+	// version.
 	ProtocolMin int `json:"protocol_min"`
 	ProtocolMax int `json:"protocol_max"`
 	Release     int `json:"release"`
+	// Run is new for each agent process. A second live process with the session's
+	// incarnation and another run is refused S0108; the same run reconnecting replaces the
+	// connection.
+	Run ident.ID `json:"run"`
+	// Key is the node's P-384 public key, made on the node (EncodeKey). Proof signs
+	// the upgrade's nonce with it, with the node, incarnation, run and key (ProofMessage).
+	Key   string `json:"key"`
+	Proof string `json:"proof"`
+	// Classes are the isolation classes the node runs ("sandbox"); Runtime is its runtime's
+	// version ("runsc release-20261130.0", or "fake").
+	Classes []string `json:"classes"`
+	Runtime string   `json:"runtime"`
 }
 
 // Welcome opens the session.
@@ -56,14 +70,16 @@ type Welcome struct {
 	ReconnectCapMs int64     `json:"reconnect_cap_ms"`
 	Protocol       int       `json:"protocol"`        // the version chosen for this session
 	ClusterVersion int       `json:"cluster_version"` // the agent takes no work if its release is above this plus one
+	Prefix         string    `json:"prefix"`          // the cluster's IPv6 /48, "fdxx:xxxx:xxxx::/48"
+	NodeAddress    string    `json:"node_address"`    // the node's own address, in the prefix's subnet 0
 }
 
 // Refused refuses a session; the control plane closes the connection after it.
 type Refused struct {
-	Code         string `json:"code"` // S0101 to S0107
+	Code         string `json:"code"` // S0101 to S0110
 	Message      string `json:"message"`
 	RetryAfterMs int64  `json:"retry_after_ms"`
-	StopAll      bool   `json:"stop_all"` // S0102: stop every instance, then exit
+	StopAll      bool   `json:"stop_all"` // S0102 and S0110: stop every instance, then exit
 }
 
 // Assign is every instance the node should run.
@@ -83,12 +99,30 @@ type Assignment struct {
 	Placement     ident.ID          `json:"placement"`
 	Image         string            `json:"image"`
 	Command       []string          `json:"command"`
-	Port          *int              `json:"port"`
+	Ports         []Port            `json:"ports"` // every declared port; each is probed
 	Memory        int64             `json:"memory"`
 	Env           map[string]string `json:"env"`
 	Lifecycle     string            `json:"lifecycle"`
 	ReadyWithinMs int64             `json:"ready_within_ms"` // live: read from the workload, not the placement
 	StopGraceMs   int64             `json:"stop_grace_ms"`
+	Address       string            `json:"address"`   // the instance's IPv6 address, kept across generations
+	Isolation     string            `json:"isolation"` // the isolation class: "sandbox"
+	Calls         []Call            `json:"calls"`     // live: the callees this instance may reach
+}
+
+// Port is one declared port: a number and a protocol ("tcp").
+type Port struct {
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+}
+
+// Call is one callee an instance may reach: its workload's name (the hosts entry), its
+// instance, address and declared ports.
+type Call struct {
+	Workload string   `json:"workload"`
+	Instance ident.ID `json:"instance"`
+	Address  string   `json:"address"`
+	Ports    []Port   `json:"ports"`
 }
 
 // Report is the agent's full inventory: one entry per execution it holds.
@@ -117,6 +151,12 @@ type Execution struct {
 	MemoryPeak     int64        `json:"memory_peak"`
 	PullError      string       `json:"pull_error"`
 	Output         []string     `json:"output"` // the last five lines
+	ImageDigest    string       `json:"image_digest"`
+	Address        string       `json:"address"`
+	IPv4           string       `json:"ipv4"`         // node-local, from the agent's pool
+	OOMKills       int64        `json:"oom_kills"`    // children killed for memory while the main process runs
+	SinceOOMMs     int64        `json:"since_oom_ms"` // since the last such kill; 0 with none
+	StartError     string       `json:"start_error"`  // the sandbox did not start (R0109)
 }
 
 // PortResult is one declared port's check.
@@ -124,14 +164,19 @@ type PortResult struct {
 	Port      int    `json:"port"`
 	Accepting bool   `json:"accepting"`
 	Error     string `json:"error"`
+	// IPv4Accepting: the port accepts at the instance's IPv4 address. With Accepting false,
+	// the listener is on IPv4 only (R0110).
+	IPv4Accepting bool `json:"ipv4_accepting"`
 }
 
 // Exit is how an execution's main process ended.
 type Exit struct {
-	Code      int    `json:"code"`
-	OOMKilled bool   `json:"oom_killed"`
-	Process   string `json:"process"`
-	RanMs     int64  `json:"ran_ms"`
+	Code       int    `json:"code"`
+	OOMKilled  bool   `json:"oom_killed"`
+	Process    string `json:"process"`
+	RanMs      int64  `json:"ran_ms"`
+	Signal     int    `json:"signal"`      // the signal that ended the main process; 0 for none
+	LostStatus bool   `json:"lost_status"` // the supervisor was lost; Code is unknown
 }
 
 // Ack acknowledges a report, with the executions it refused.

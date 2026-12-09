@@ -2,6 +2,7 @@ package fakenode
 
 import (
 	"bufio"
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 // The state directory's files.
 const (
 	fileIncarnation = "incarnation"
+	fileKey         = "key"
 	fileLock        = "lock"
 	fileInstances   = "instances.json"
 	fileControl     = "control.log"
@@ -36,6 +38,8 @@ type state struct {
 type Node struct {
 	Dir         string
 	Incarnation ident.ID
+	Key         *ecdsa.PrivateKey // made in the directory on first use; it never leaves it
+	Run         ident.ID          // new for each Open: this process's run identity
 	times       Times
 	script      Script
 	lock        *os.File
@@ -80,7 +84,11 @@ func Open(dir string, script Script, t Times) (*Node, error) {
 	}
 	lf.Truncate(0)
 	fmt.Fprintf(lf, "%d\n", os.Getpid())
-	n := &Node{Dir: dir, times: t, script: script, lock: lf, last: map[ident.ID]string{}}
+	n := &Node{Dir: dir, times: t, script: script, lock: lf, last: map[ident.ID]string{}, Run: ident.New()}
+	if err := n.key(); err != nil {
+		n.Close()
+		return nil, err
+	}
 	if err := n.incarnation(); err != nil {
 		n.Close()
 		return nil, err
@@ -121,6 +129,43 @@ func (n *Node) incarnation() error {
 	}
 	n.Incarnation = ident.New()
 	return writeFile(p, []byte(n.Incarnation.String()+"\n"))
+}
+
+// key loads the node's key, or makes it on first use, mode 0600.
+func (n *Node) key() error {
+	p := filepath.Join(n.Dir, fileKey)
+	b, err := os.ReadFile(p)
+	if err == nil {
+		n.Key, err = nodeproto.ParsePrivate(b)
+		if err != nil {
+			return fmt.Errorf("%s: %v", p, err)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if n.Key, err = nodeproto.NewKey(); err != nil {
+		return err
+	}
+	if b, err = nodeproto.MarshalPrivate(n.Key); err != nil {
+		return err
+	}
+	if err := os.WriteFile(p+".tmp", b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(p+".tmp", p)
+}
+
+// Forget deletes the key and the incarnation, as S0110 asks: the node was removed, and its
+// next start joins as a new node.
+func (n *Node) Forget() error {
+	for _, f := range []string{fileKey, fileIncarnation} {
+		if err := os.Remove(filepath.Join(n.Dir, f)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Close releases the directory's lock. Instances keep their state in the directory.

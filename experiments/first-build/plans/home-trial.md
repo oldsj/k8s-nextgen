@@ -2004,7 +2004,7 @@ A power cut with Postgres on the volume, a dump uploaded off the machine, and a 
 
 ### Results: PASS, two runs in a row from a fresh install
 
-Each run makes 23 checks on the machine plus 5 from the laptop. The two passing runs were built from the tree at 1bd16cb, with the changes listed under "Not shown" not yet in it.
+Each run makes 24 checks on the machine plus 5 from the laptop. Both passing runs were built from 95973ca (the node checks each secret delivery; paths resolved beneath the image's root), with the uncommitted sign-in changes then in the shared tree. Those changes refuse an issuer on loopback, so the script sets the server's test hooks `NEXTGEN_TEST_HOOKS=1` and `NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1` for the test provider.
 
 - **Sign-in.**
   - With no cookie, the page is not served: a plain request gets 401, and a page load gets 302 to the provider.
@@ -2025,31 +2025,31 @@ Each run makes 23 checks on the machine plus 5 from the laptop. The two passing 
 
   The image's entrypoint unsets `POSTGRES_*` before it starts Postgres.
 - **Restarts.** `nextgen-agent`, `nextgen-gateway` and `nextgen-server` were each restarted. Each time the person stayed signed in and the count went on by one.
-- **One hard power-off** (`Stop-VM -TurnOff -Force`, then `Start-VM`) while the laptop requested the page five times a second (first run):
-  - The page was served again over HTTPS 77 s after the power-off, with no hand: ssh was back with a new boot after 68 s.
+- **One hard power-off** (`Stop-VM -TurnOff -Force`, then `Start-VM`) while the laptop requested the page about 35 times a second:
+  - The page was served again over HTTPS 78 s and 80 s after the power-off, with no hand: ssh was back with a new boot after 72 s.
   - It came back with the same certificate.
   - The same cookie still signed the person in.
-  - The count was the last acknowledged one plus one: 186 acknowledged, then 187 first.
+  - The count was the last acknowledged one plus one in both runs: 183 then 184, and 188 then 189.
   - There was one certificate decision, so no new order.
   - Postgres recovered on its own ("not properly shut down", "redo done").
 - **Backup.** A dump was taken, and the restore test passed with the app's table in it: "restore test ok ...: visits 1".
-- **Memory at rest**, 30 s after the last restart (first run, MiB). The units' `memory.current` counts page cache: almost all of the agent's figure is the image layers it unpacked, and the processes' own memory is in the run's table (anon and file columns).
+- **Memory at rest**, 30 s after the last restart (second run, MiB). `current` is the cgroup's `memory.current`; anon is the processes' own memory, and file is page cache. The agent's file figure is the image layers it unpacked.
 
-  | unit or instance | memory.current | limit |
-  |---|---|---|
-  | nextgen-server | 13 | none |
-  | nextgen-agent | 1,112 (mostly page cache) | none |
-  | nextgen-gateway | 7 | none |
-  | instance pg | 98 | 512 |
-  | instance pg-backup | 12 | 512 |
-  | instance app | 15 | 64 |
-  | the machine, used | 647 | 4 GiB |
+  | unit or instance | current | anon | file | limit |
+  |---|---|---|---|---|
+  | nextgen-server | 13 | 12 | 0 | none |
+  | nextgen-agent | 1,124 | 30 | 1,042 | none |
+  | nextgen-gateway | 7 | 7 | 0 | none |
+  | instance pg | 98 | 21 | 67 | 512 |
+  | instance pg-backup | 12 | 10 | 0 | 512 |
+  | instance app | 15 | 12 | 0 | 64 |
+  | the machine, used | 586 (first run) | | | 4 GiB |
 
 ### Not shown, and findings
 
 - **A new name's DNS record does not come unasked.** The certificate does: the wildcard covers the name, and nothing was ordered. But the cluster writes no record for a route. The domain's `records: dns` is refused at plan time (R0403, not built), and the test bed's key may write TXT records only. Every request here names the gateway's address itself (`--resolve`, `--connect-to`), as `home1.sh` does. On the trial, the owner's one wildcard record in the LAN resolver stands in for it. The design's sixth principle holds for certificates only, today.
 - **The test provider does not come back after a power-off.** It is a plain process, and it makes a new root at each start. A person signed in before stays signed in, because the gateway's keys come from the control plane. A new sign-in after the power-off is not shown.
-- The four changes in progress elsewhere (controller-made secrets, `/run/secrets/` paths, WebSocket upgrades only, paths beneath an image's root) were not in the tree for these runs.
+- The node's checks on secret deliveries and paths beneath an image's root (95973ca) were in the tree, and the app passed them unchanged. The uncommitted sign-in changes broke the first attempt: the control plane now refuses an issuer that resolves to loopback (R0601), so the test provider needs the server's test hooks, as above.
 
 ### For the owner: moving a real household app
 

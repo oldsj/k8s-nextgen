@@ -2140,3 +2140,85 @@ On a stock amd64 machine with `runsc`, as root. Nothing was published; the two h
 - **A symlinked `data` on a volume** was shown refused by a throwaway test on a directory, not on a mounted volume.
 - **Not run after the change:** `scripts/stage4.sh` and `scripts/secrets-node.sh`. The attack script starts an ordinary image, a secret and a volume through the same code.
 - **An image whose `etc` links to a path that does not exist inside it no longer starts.** Before, the agent wrote through the link.
+
+## Build log: the restore drill
+
+The plan's gate before a household app moves: lose the whole machine and come back. `scripts/home-restore-drill.sh` runs it on a second build machine (amd64, 4 GiB, a volume group on its own disk), driven from the laptop over ssh. It reuses `scripts/home2-node.sh setup` (the test bed, `install.sh`, the domain and the page), `install.sh`, `backup.sh` through its unit, `restore-drill.sh` and `examples/postgres`. The step "sign a user in" was not part of this drill.
+
+### What runs
+
+1. **First life.** A fresh install; the test bed's DNS and ACME authority; a domain and a served page with a certificate; Postgres from `examples/postgres` with its generated password, its dump workload and the writer, which prints `ack N` after row N commits. The backup runs by its unit, `nextgen-backup.service`, to a target directory. One dump is taken on demand.
+2. **What the owner holds** is copied to a scratch directory on the laptop, and nothing else leaves the machine:
+
+   | Held | Size | What it is |
+   |---|---|---|
+   | `backup/nextgen-<time>/` | 960 to 1,016 KiB | The backup target's contents: one run of the control-plane backup (the store's snapshot and log segments, the sealed secrets, the token file's hashes, the node's key) |
+   | `app-<time>.dump` | 4 KiB (about 2.6 KB) | The newest Postgres dump, custom format |
+   | `secrets.key` | 65 bytes | The secrets root key: the hand copy |
+
+   The dump left the machine because the drill copied it. The dump's upload (`UPLOAD_URL` in `examples/postgres/backup.sh`) is not built into this drill.
+3. **The loss.** `install.sh remove --purge`; every logical volume removed, the volume group removed and made again; `/etc/nextgen`, `/var/lib/nextgen` and `/run/nextgen` gone. The drill checks that nothing of the first life is left: no files there, no binary, units, gateway user, logical volumes, mounts, sandboxes, `runsc` or `nextgen` processes, network namespaces, nft table, `nextgen0`, or IPv4 forwarding. The test bed stays: it plays the outside world (the DNS provider and the certificate authority). The systemd journal also stays; the drill reads volume ids from it and nothing else.
+4. **Second life,** from the three things held. The drill prints each command the owner runs as `owner$` and what they see after it.
+
+### Results: PASS, runs 4 and 5 (runs 1 to 3 found the defects below; run 5 after the agent fix)
+
+Numbers are run 5's unless marked.
+
+**The owner's commands, in order, and what each showed.**
+
+| # | Command | What the owner sees |
+|---|---|---|
+| 1 | `install.sh install --bin ... --volume-group nextgen --server-flags "--dns-authority ..."` | "made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token". The server flags are not in the backup: the owner has to know them (finding 4) |
+| 2 | `systemctl stop nextgen-agent nextgen-gateway nextgen-server` | Nothing. No diagnosis says to stop first (finding 1) |
+| 3 | `install -o root -g root -m 600 secrets.key /etc/nextgen/secrets.key` | Without the `chown`, run 1: "the root key ... is owned by user 501, not by the server's user 0 (chown it) (nothing was changed)". Clear |
+| 4 | `restore-drill.sh --from BACKUP --into SCRATCH --secret-key /etc/nextgen/secrets.key` | "8 files match the MANIFEST", "started; applied index 34, snapshot index 32", 16 objects, "RESTORED ... 4 not shown by rule; the root key opened the sealed file at start" |
+| 5 | `cp -a BACKUP/server /var/lib/nextgen/server; cp BACKUP/tokens /etc/nextgen/tokens` | Nothing. `restore-drill.sh` only says "a real restore is the same with --into /var/lib/nextgen/server" (finding 1) |
+| 6 | `systemctl start nextgen-server`, then any `nextgen` command | `error[A0100] a missing or unknown bearer token`: install's new owner token is not in the restored token file |
+| 7 | `systemctl start nextgen-agent` with install's node token | Before the fix, nothing in the agent's log at all. After it: "cannot reach the control plane at http://127.0.0.1:7600: upgrade refused: 401 Unauthorized: {"error":"error[A0100] a node session needs a node's bearer token"}; retrying" |
+| 8 | `nextgen token add --file /etc/nextgen/tokens --person owner --role admin`, and `--node node-1`, the latter put into `agent.env` | Nothing says to do this (finding 2) |
+| 9 | `systemctl restart nextgen-server` | Needed: the server reads its token file at start only. Run 3 added the tokens to a running server and got A0100 again (finding 2) |
+| 10 | `nextgen status`, `node node-1`, `view workload pg`, `list volume` | See "What the restored control plane believed" |
+| 11 | `systemctl start nextgen-agent nextgen-gateway` | In the agent's log: "refused S0101 node node-1 has a live session from before the control plane started from another agent (incarnation ...); a second agent waits until it expires, 64.6 s from now". The session opened 65 s later |
+| 12 | `nextgen node node-1` | A new incarnation and key, "replaced" the old incarnation, "gateway home served". The node object is the same object, by name: "enrol anew" is a new incarnation of node-1, not a new node |
+| 13 | `nextgen view workload pg` | `error[R0112] pg is not started: node node-1 reports its pinned volume pg-data missing`, and "the logical volume ... is not in the group, and this volume was made before; it is not made again empty: restore it, or acknowledge the loss with volume replace --empty". Clear, and it names the command |
+| 14 | `nextgen volume replace NAME --empty` for `counter`, `pg-data`, `pg-dumps` | One changeset each. The owner finds the list with `list volume`; no single view lists every missing volume (finding 5) |
+| 15 | `nextgen delete workload pg-writer` | Nothing says to stop the app's writers before the dump goes back (finding 3) |
+| 16 | Put the dump into the `pg-dumps` volume, then `pg_restore -h pg -U postgres -d app --clean --if-exists --no-owner` inside `pg-backup` | The owner needs the volume's directory on the node and `runsc exec`: there is no `nextgen` command for either (finding 3) |
+
+**The data.** The dump held 157 rows, 1 to 157, with no gap. The writer's last acknowledged row before the loss was 394. The loss was rows 158 to 394, 237 rows: exactly those acknowledged after the dump (run 4: 133 kept, 230 lost). The writer went on for the 10 s the drill waits and for the copy to the laptop, so the window is wider than a nightly schedule's would look.
+
+**The password.** The file delivered to the new `pg` had the same sha256 as in the first life. It came back with the sealed secrets; nobody typed it. `pg_restore` signed in with it over TCP.
+
+**The certificate.** The page answered 200 with a certificate that verifies against the test bed's issuing root, and its sha256 was the first life's. It was restored from the store (the control plane's own secret `tls-trial`, with its key), and it was still valid, so nothing was issued again.
+
+**Time.** From the start of the install to the page served and the database answering: 106 s (run 4: 101 s; run 2: 95 s). Of that, 65 s was the wait in step 11; the new agent's session opened at 79 s. The owner's own typing is not in it.
+
+### What the restored control plane believed that was false
+
+- **A live session for the old node** until it expired: `session none open; expires in 64.8 s unless heard`. It made the new agent wait 65 s (S0101), which says why and for how long. Right for a control plane that restarts under a running node, wrong here, where the old agent can never come back: its key is gone. Nothing lets the owner say so.
+- **The volumes on node-1:** "pinned 512 MiB, on node node-1, not reported". True only in name until the new agent reported them missing.
+- **pg's outcome** read "converged at 1.32 ... ready for 11040 ms" in run 2, before the node spoke (run 4 caught it still progressing). `ready unknown` beside it was the honest part.
+- **The last stop:** run 2's direct restore said "last_stop not clean: no clean-stop marker", true of the copy, which was taken from a running server.
+
+### Findings
+
+1. **Putting the store back is not a command.** Stop the units, copy `server/` and `tokens` into place, chown the key. `restore-drill.sh` checks a backup but restores only into a scratch directory, and its one line on a real restore leaves out the units and the key's owner. Every step was found by reading the scripts, not from a diagnosis.
+2. **The tokens.** The backup holds hashes only, so neither token comes back. Install made new ones, and the restored token file drops them. The owner must add both with `token add` (as root on the machine, which needs no other credential), put the node's into `agent.env`, and restart the server, which reads the token file at start only. The CLI's A0100 says the token is unknown; nothing says why or what to do. The agent said nothing at all: **fixed in the agent** (below).
+3. **The dump goes back by hand.** Stop the writers; copy the file into the dump volume's directory under `/var/lib/nextgen/agent/volumes/<id>/data`, owned by 70:70; run `pg_restore` in the `pg-backup` sandbox with `runsc exec`. The volume's id came from the agent's log.
+4. **Not in the backup:** both tokens, `server.env` (here `--dns-authority`; for a real domain, whatever the server was started with), `backup.env` (the target itself), the volumes' data (by design: the dump stands for it), and the journal. The node's key is in it but a new node does not use it.
+5. **Each missing volume is found one workload at a time,** through R0112 in `view workload`. `list volume` lists them all but does not say which are missing.
+6. **`restore-drill.sh` could no longer prove the secrets.** Since reveal became the writer's alone and the control plane's own secrets are shown to nobody, its token "drill" got P0401 and P0507 for all 4 versions and it printed `NOT RESTORED WHOLE`. **Fixed:** those two refusals are counted as "not shown by rule", R0501 is still checked, and the proof of the key is the server's own start, which refuses a key that does not open the sealed file. What is no longer shown: that each single value opens. Here the delivered password and the served certificate showed two of them.
+
+### Fixed in my files
+
+- **`internal/agent/agent/agent.go`:** the agent logged nothing when it could not connect, a refused token included. It now logs each distinct failure once, for example "cannot reach the control plane at http://127.0.0.1:7600: upgrade refused: 401 ...; retrying", and nothing more while it repeats.
+- **`scripts/home-trial/restore-drill.sh`:** finding 6.
+- **`scripts/home-trial/install.sh`:** `remove` stopped half way when the installed binary did not run (a build with a seed that panicked at start, mid-edit in the shared tree), and left `/usr/local/bin/nextgen` behind, so the next install refused. A failed `agent clean` is now reported and the removal goes on.
+
+### Not shown, and limits
+
+- **Signing a user in** (step 5 of the plan's drill) was not run.
+- **A truly fresh machine.** The same machine was purged and its volume group made again. Its installed packages, `runsc`, the image cache under `/var/tmp`, and the test bed survived. A new machine would also pull the Postgres image again.
+- **The old certificate's expiry.** It was still valid. A restore after its expiry would need a new issue; not tried.
+- **Restoring the node's key** from the backup, so the old incarnation is not replaced. Not tried.
+- **A restore with no test bed:** a real domain's DNS provider and certificate authority are outside the machine and were not touched by the loss here either.

@@ -95,6 +95,11 @@ type Agent struct {
 	rulesMu   sync.Mutex
 	rulesText string
 	rulesOff  bool // set when the agent stops everything: no rebuild after the table is removed
+
+	// dialErr is the last connection failure logged: each distinct one is logged once, so an
+	// unknown token (401) says so in the agent's log, and a server that is down does not
+	// fill it (the restore drill, plans/home-trial.md).
+	dialErr string
 }
 
 // Run is the agent's main: it returns the process's exit code.
@@ -216,8 +221,13 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 	c, err := nodeproto.Dial(ctx, ag.o.Server, ag.o.Token)
 	cancel()
 	if err != nil {
+		if m := err.Error(); m != ag.dialErr {
+			ag.dialErr = m
+			ag.logf("cannot reach the control plane at %s: %v; retrying", ag.o.Server, err)
+		}
 		return ag.jitter(), 0, false
 	}
+	ag.dialErr = ""
 	defer c.Close()
 	hello := nodeproto.Hello{Node: ag.o.Node, Incarnation: ag.inc, Agent: ag.o.Version, Capability: nodeproto.CapabilitySignIn,
 		Schema: nodeproto.SchemaHash(), Inventory: ag.inventory(),

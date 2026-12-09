@@ -105,7 +105,9 @@ remove)
 	rm -rf /usr/local/lib/nextgen
 	systemctl daemon-reload
 	systemctl reset-failed $UNITS $BACKUP_UNITS >/dev/null 2>&1 || true
-	if [ -x "$BIN" ]; then "$BIN" agent clean | tail -1; fi
+	# A binary that does not run (a broken build) must not stop the removal half way, with
+	# itself left behind for the next install to refuse (the restore drill, run 5).
+	if [ -x "$BIN" ]; then "$BIN" agent clean 2>&1 | tail -1 || say "agent clean failed (above); removing the rest"; fi
 	rm -f "$BIN" /run/nextgen/gateway.sock
 	# The node's address device, runsc's state directory, where runsc leaves a bind-mounted
 	# null-netns, and the secrets' ramfs. All come back at the agent's next start.

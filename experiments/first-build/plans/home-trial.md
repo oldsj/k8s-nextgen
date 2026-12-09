@@ -2626,7 +2626,7 @@ The check (`reports/level2-verification.md`, "Third check at 126c8e2", D1 to D5)
   - D3: a name repointed by hand was not written over after a restart; R0213 named both values. Once the owner deleted their record, the cluster's was written again and R0213 ended.
   - D5: an apex route was refused in t1 (R0214) and written for root.
   - D4: a store restored from before `late`'s record took it back ("the zone holds this cluster's ownership record for it, so it is the cluster's own and taken back"). The record then followed the gateway to a new address and went with the route, ownership record and all.
-- The full `scripts/cp-shown.sh`, `scripts/certs-testbed.sh`, and stages 1 and 2: see below.
+- The full `scripts/cp-shown.sh` (steps 1 to 7) and `scripts/certs-testbed.sh`, in the container: PASS. Stages 1 and 2 on the laptop: PASS.
 
 ### Cost and limits
 

@@ -637,6 +637,19 @@ func (s *Service) Write(ctx context.Context, p authz.Principal, tenant, name str
 	return r.Version, nil
 }
 
+// CanWrite says why Write would refuse the controller this secret, by a plan that writes
+// nothing; nil when it would not.
+func (s *Service) CanWrite(ctx context.Context, p authz.Principal, tenant, name string) error {
+	r, err := s.Set(ctx, p, SetRequest{Tenant: tenant, Name: name, Set: map[string][]byte{Value: []byte("-")}}, true)
+	if err != nil {
+		return err
+	}
+	if len(r.Plan.Rejections) > 0 {
+		return fmt.Errorf("secret %s refused: %s", name, r.Plan.Rejections[0].Code+" "+r.Plan.Rejections[0].Message)
+	}
+	return nil
+}
+
 // Missing is one version the store names that the provider does not hold.
 type Missing struct {
 	Tenant  string // the tenant's path

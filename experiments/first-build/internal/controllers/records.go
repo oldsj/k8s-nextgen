@@ -470,18 +470,30 @@ func (c *Controllers) removeRecord(ctx context.Context, dw *dnswrite.Writer, w r
 		Rows: []admission.DecisionRow{{Op: "update", Kind: "dns_record", ID: r.ID, Prev: r.Rev, Fields: map[string]json.RawMessage{"status": raw("removed")}}}})
 }
 
-// moveRecord changes a kept record's address: the old value is removed, the row names the new
-// one, and the new one is written.
+// moveRecord changes a kept record's address, make before break: the new value is written and
+// waited for, then the old one removed, then the row names the new one. The name answers at
+// every moment, for a few seconds with both values. A crash before the row is updated leaves
+// the row on the old value; the next pass finds it differs from what is wanted and repeats
+// the steps, each of which is then a no-op. rfc2136 could replace the value in one update
+// message; libdns's SetRecords replaces the whole set at the name, which would also remove a
+// value the owner added there, so it is not used.
 func (c *Controllers) moveRecord(ctx context.Context, dw *dnswrite.Writer, w recordsWork, r store.Object, old netip.Addr, want wantRecord) error {
+	if err := dw.AddAddress(ctx, want.host, want.ip); err != nil {
+		return err
+	}
+	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err := dw.WaitAddress(wctx, want.host, want.ip, true)
+	cancel()
+	if err != nil {
+		return err
+	}
 	if err := dw.RemoveAddress(ctx, want.host, old); err != nil {
 		return err
 	}
-	if err := c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
-		Reason: fmt.Sprintf("%s now points at %s, not %s (its gateway's address changed)", want.host, want.ip, old),
-		Rows:   []admission.DecisionRow{{Op: "update", Kind: "dns_record", ID: r.ID, Prev: r.Rev, Fields: c.recordFields(w, want, dw.Zone)}}}); err != nil {
-		return err
-	}
-	return dw.AddAddress(ctx, want.host, want.ip)
+	return c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
+		Reason: fmt.Sprintf("%s %s now points at %s, not %s (its gateway's address changed; the new value was written before the old was removed)",
+			dnswrite.AddrType(want.ip), want.host, want.ip, old),
+		Rows: []admission.DecisionRow{{Op: "update", Kind: "dns_record", ID: r.ID, Prev: r.Rev, Fields: c.recordFields(w, want, dw.Zone)}}})
 }
 
 // endForeign ends an open R0213 or R0703 whose route or gateway is deleted, or whose domain's

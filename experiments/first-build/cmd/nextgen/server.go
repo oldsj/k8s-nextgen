@@ -179,6 +179,13 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
+	// A store made by an earlier release may lack kinds or fields this release's seed has. This
+	// build does not upgrade a store, so it refuses one in a line that names what is missing.
+	if !seeded.Written {
+		if err := sameSeed(ctx, s); err != nil {
+			return err
+		}
+	}
 	// The cluster's running time continues from the last applied entry's.
 	if v0, err := s.Read(ctx, store.ScanBudget); err == nil {
 		if _, run, err := v0.Times(); err == nil {
@@ -352,4 +359,49 @@ func (g grantReader) RolesOf(ctx context.Context, actor ident.ID) (map[string][]
 		}
 	}
 	return out, root.ID, nil
+}
+
+// sameSeed refuses a store whose seed lacks a kind, or a kind's field, of this release's seed.
+func sameSeed(ctx context.Context, s store.Store) error {
+	v, err := s.Read(ctx, store.ScanBudget)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	root, err := v.Tenant(kinds.RootTenant)
+	if err != nil {
+		return err
+	}
+	var noKind, noField []string
+	for _, want := range kinds.Seed(1).KindRevs {
+		have, err := v.Kind(root.ID, want.Name)
+		if errors.Is(err, store.ErrNotFound) {
+			noKind = append(noKind, want.Name)
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		held := map[string]bool{}
+		for _, f := range have.Fields {
+			held[f.Name] = true
+		}
+		for _, f := range want.Fields {
+			if !held[f.Name] {
+				noField = append(noField, want.Name+"."+f.Name)
+			}
+		}
+	}
+	if len(noKind) == 0 && len(noField) == 0 {
+		return nil
+	}
+	var lacks []string
+	if len(noKind) > 0 {
+		lacks = append(lacks, "kinds "+strings.Join(noKind, ", "))
+	}
+	if len(noField) > 0 {
+		lacks = append(lacks, "fields "+strings.Join(noField, ", "))
+	}
+	return fmt.Errorf("this store was made by an earlier release and this release does not open it: it lacks %s; a release does not change a store's kinds in this build, so start the store with the release that made it, or start this one on a new directory",
+		strings.Join(lacks, " and "))
 }

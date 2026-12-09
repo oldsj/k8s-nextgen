@@ -1,0 +1,335 @@
+#!/usr/bin/env bash
+# cp-shown.sh: what the control plane had not shown after level 2 (plans/home-trial.md, "Build
+# log: shown after level 2 (control plane)"). One server, the test bed's DNS and authority, and
+# a fake node. Each step prints one line of result, or FAIL.
+#
+#   1  records: none on a live domain, and the records half removed: the plan lists what goes,
+#      the records go, a foreign record stays
+#   2  a gateway whose address changes: every record follows, and the name never answers nothing
+#   3  AAAA for a gateway with an IPv6 address
+#   4  the records self-check failing (a key that may write TXT but not A) and recovering
+#   5  the certificates controller meeting a tls-* secret it did not make, and R0606 ending
+#      once the sign-in key someone chose is destroyed
+#   6  an agent's commands on the control plane's own secrets (after step 5, in its store)
+#
+# It needs the test bed up (TESTBED_NO_VG=1 scripts/home-trial/testbed.sh up > tb.env, as root
+# on Linux; a container will do), its variables in the environment, and root, because step 4
+# changes the test bed's update policy for a minute and puts it back.
+#   set -a; . ./tb.env; set +a; NEXTGEN=bin/nextgen scripts/cp-shown.sh [STEP...]
+set -uo pipefail
+
+cd "$(dirname "$0")/.."
+BIN=${NEXTGEN:-bin/nextgen}
+for v in TESTBED_ZONE TESTBED_DNS TESTBED_DNS_PORT TESTBED_TSIG_NAME TESTBED_TSIG_FILE TESTBED_TSIG_SECRET_FILE TESTBED_ACME_DIRECTORY TESTBED_API_ROOT; do
+	[ -n "${!v:-}" ] || { echo "cp-shown: $v is not set; bring the test bed up and load its variables" >&2; exit 1; }
+done
+STEPS=${*:-1 2 3 4 5 6}
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/cp-shown.XXXXXX")
+TOK=$WORK/tokens
+AUTH="$TESTBED_DNS:$TESTBED_DNS_PORT"
+TB=${TESTBED_DIR:-/var/tmp/ng-testbed}
+Z=$TESTBED_ZONE
+PID="" FPID="" STEP="" SERVER_ENV=""
+
+say() { printf '%s\n' "$*"; }
+step() { STEP=$1; say ""; say "== $1"; }
+fail() {
+	say "FAIL in step \"$STEP\": $*" >&2
+	say "work directory kept: $WORK" >&2
+	kill -TERM $$ 2>/dev/null
+	exit 1
+}
+trap 'exit 1' TERM
+policy() { sed -i "s/grant $TESTBED_TSIG_NAME zonesub [A-Z ]*;/grant $TESTBED_TSIG_NAME zonesub $1;/" "$TB/dns/named.conf" && pkill -HUP -x named; }
+cleanup() {
+	for p in $FPID $PID ${PPID5:-}; do kill -9 "$p" 2>/dev/null; done
+	wait 2>/dev/null
+	grep -q "zonesub TXT;" "$TB/dns/named.conf" 2>/dev/null && policy "TXT A AAAA"
+}
+trap cleanup EXIT
+
+serve() {
+	local dir=$1 i=0
+	mkdir -p "$dir"
+	rm -f "$dir/nextgen.addr"
+	env $SERVER_ENV "$BIN" server --dir "$dir" --tokens "$TOK" --secret-key "$dir.secrets.key" --dns-authority "$AUTH" >>"$dir.out" 2>>"$dir.err" &
+	PID=$!
+	while [ ! -f "$dir/nextgen.addr" ]; do
+		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "server not ready within 30 s"
+		sleep 0.1
+	done
+	DIR=$dir
+	URL="http://$(cat "$dir/nextgen.addr")"
+}
+stop() { kill -TERM "$PID"; wait "$PID" || fail "server did not stop cleanly"; PID=""; }
+OUT="" CODE=0
+nx() {
+	local want=$1
+	shift
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" "$@" --dir "$DIR" 2>&1)
+	CODE=$?
+	[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* exited $CODE, want $want: $OUT"
+}
+need() { case $OUT in *"$1"*) ;; *) fail "${2:-output} lacks \"$1\": $OUT" ;; esac; }
+waitfor() {
+	local secs=$1 pat=$2 i=0
+	shift 2
+	while :; do
+		nx any "$@"
+		[ "$CODE" = 0 ] && say "$OUT" | grep -Eq "$pat" && return 0
+		i=$((i + 1))
+		[ $i -gt $((secs * 2)) ] && fail "after $secs s, nextgen $* shows no /$pat/: $OUT"
+		sleep 0.5
+	done
+}
+dq() { dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "$1" "${2:-A}" | sort | paste -sd, -; }
+# until SECS NAME TYPE VALUE: wait until the test bed answers NAME TYPE with VALUE ("" for none).
+until_dns() {
+	local i=0
+	until [ "$(dq "$2" "$3")" = "$4" ]; do
+		i=$((i + 1))
+		[ $i -gt $(($1 * 4)) ] && fail "after $1 s, $2 $3 is \"$(dq "$2" "$3")\", want \"$4\""
+		sleep 0.25
+	done
+}
+nsup() { printf 'server %s %s\nzone %s\n%s\nsend\n' "$TESTBED_DNS" "$TESTBED_DNS_PORT" "$Z" "$1" | nsupdate -k "$TESTBED_TSIG_FILE" || fail "nsupdate $1"; }
+# domain RECORDS: the bed's zone as domain tb, certificates from the test authority, with the
+# records half (RECORDS, or - for no records field).
+domain() {
+	python3 -I - "$1" "$Z" "$AUTH" "$TESTBED_TSIG_NAME" "$TESTBED_ACME_DIRECTORY" "$TESTBED_API_ROOT" <<'EOF' >"$WORK/tb.json"
+import json, sys
+records, zone, server, key, directory, root = sys.argv[1:]
+f = {"domain": zone, "dns": "rfc2136", "credential": "tsig", "dns_server": server, "dns_key_name": key,
+     "directory": directory, "directory_root": open(root).read()}
+if records != "-":
+    f["records"] = records
+print(json.dumps({"changes": [{"op": "put", "kind": "domain", "name": "tb", "fields": f}]}))
+EOF
+}
+gateway() { printf '{"changes":[{"op":"put","kind":"gateway","name":"edge","fields":{"node":"fake-t","address":"%s"}}]}' "$1" >"$WORK/gw.json"; nx 0 apply -f "$WORK/gw.json" --tenant root; }
+tenant() {
+	printf '{"changes":[{"op":"put","kind":"tenant","name":"t1","fields":{"description":"cp-shown","gateway":"edge"}}]}' >"$WORK/t1.json"
+	nx 0 apply -f "$WORK/t1.json" --tenant root
+	printf '{"changes":[{"op":"put","kind":"workload","name":"page","fields":{"image":"docker.io/library/busybox:1.37","ports":[{"port":8080}]}}]}' >"$WORK/page.json"
+	nx 0 apply -f "$WORK/page.json" --tenant t1
+}
+route() { printf '{"changes":[{"op":"put","kind":"route","name":"%s","fields":{"host":"%s.%s","to":"page","port":8080,"who":"public"}}]}' "$1" "$1" "$Z" >"$WORK/r-$1.json"; nx 0 apply -f "$WORK/r-$1.json" --tenant t1; }
+
+TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
+TOKEN_node=$("$BIN" token add --file "$TOK" --node fake-t | tail -1)
+[ -n "$TOKEN_owner" ] && [ -n "$TOKEN_node" ] || fail "token add printed no token"
+
+# The set-up all record steps share: domain tb with records dns, gateway edge, tenant t1 and
+# routes a and b, with their records answered; and a foreign record at other.ZONE.
+setup() {
+	serve "$WORK/main"
+	NEXTGEN_TOKEN=$TOKEN_owner "$BIN" secret set tsig --tenant root --dir "$DIR" <"$TESTBED_TSIG_SECRET_FILE" >/dev/null || fail "secret set tsig"
+	gateway 192.0.2.10
+	tenant
+	domain dns
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	route a
+	route b
+	nsup "update add other.$Z 300 A 198.51.100.7"
+	until_dns 30 "a.$Z" A 192.0.2.10
+	until_dns 30 "b.$Z" A 192.0.2.10
+}
+
+# fresh: each step starts with a new store, so the names an earlier step's store wrote would
+# be foreign to it; they are cleared first.
+fresh() { for n in a b c other; do nsup "update delete $n.$Z"; done; }
+
+for s in $STEPS; do fresh; case $s in
+1)
+	step "1. records: none on a live domain, and the records half removed"
+	setup
+	domain none
+	nx 0 plan -f "$WORK/tb.json" --tenant root
+	need "a.$Z" "the plan for records: none"
+	need "b.$Z" "the plan for records: none"
+	say "$OUT" | grep -E "a\.$Z|b\.$Z|records" | cut -c1-200 | sed 's/^/    plan: /'
+	t0=$(date +%s)
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	until_dns 30 "a.$Z" A ""
+	until_dns 30 "b.$Z" A ""
+	[ "$(dq "other.$Z")" = 198.51.100.7 ] || fail "the foreign record was touched: $(dq "other.$Z")"
+	nx 0 decisions --from 1.0 --kind dns_record
+	n=$(say "$OUT" | grep -c "records half is set to none")
+	[ "$n" = 2 ] || fail "$n removals give the reason, want 2: $OUT"
+	say "PASS records: none: both records gone in $(($(date +%s) - t0)) s, each removal a decision; the foreign record stays"
+	domain dns
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	until_dns 30 "a.$Z" A 192.0.2.10
+	domain -
+	nx 0 plan -f "$WORK/tb.json" --tenant root
+	need "a.$Z" "the plan for the half removed"
+	say "$OUT" | grep -E "a\.$Z|b\.$Z" | cut -c1-200 | sed 's/^/    plan: /'
+	t0=$(date +%s)
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	until_dns 30 "a.$Z" A ""
+	until_dns 30 "b.$Z" A ""
+	[ "$(dq "other.$Z")" = 198.51.100.7 ] || fail "the foreign record was touched"
+	say "PASS the half removed (records no longer in the object): both records gone in $(($(date +%s) - t0)) s, written again before; the foreign record stays"
+	stop
+	;;
+2)
+	step "2. A gateway whose address changes"
+	setup
+	# Watch both names four times a second through the move.
+	(while :; do printf '%s %s %s\n' "$(date +%s.%N)" "$(dq "a.$Z")" "$(dq "b.$Z")"; sleep 0.25; done) >"$WORK/watch" &
+	WPID=$!
+	t0=$(date +%s)
+	gateway 192.0.2.20
+	until_dns 30 "a.$Z" A 192.0.2.20
+	until_dns 30 "b.$Z" A 192.0.2.20
+	sleep 1
+	kill "$WPID"; wait "$WPID" 2>/dev/null
+	empty=$(awk 'NF < 3' "$WORK/watch" | wc -l | tr -d ' ')
+	both=$(grep -c '192.0.2.10,192.0.2.20' "$WORK/watch")
+	total=$(wc -l <"$WORK/watch" | tr -d ' ')
+	[ "$empty" = 0 ] || fail "a name answered nothing in $empty of $total samples: $(awk 'NF < 3' "$WORK/watch" | head -3)"
+	nx 0 decisions --from 1.0 --kind dns_record
+	need "now points at 192.0.2.20, not 192.0.2.10" "the move's decision"
+	say "PASS both records follow the gateway to 192.0.2.20 in $(($(date +%s) - t0)) s; of $total samples of the two names, none empty, $both with both values"
+	stop
+	;;
+3)
+	step "3. AAAA for a gateway with an IPv6 address"
+	setup
+	gateway 2001:db8::10
+	until_dns 30 "a.$Z" AAAA 2001:db8::10
+	until_dns 30 "a.$Z" A ""
+	until_dns 30 "b.$Z" AAAA 2001:db8::10
+	nx 0 decisions --from 1.0 --kind dns_record
+	need "AAAA a.$Z now points at 2001:db8::10, not 192.0.2.10" "the move to IPv6"
+	route c
+	until_dns 30 "c.$Z" AAAA 2001:db8::10
+	nx 0 decisions --from 1.0 --kind dns_record
+	need "AAAA c.$Z -> 2001:db8::10, TTL 300 s" "a new route's AAAA"
+	say "PASS an IPv6 gateway: the A records become AAAA 2001:db8::10 and a new route gets AAAA; no A is left"
+	stop
+	;;
+4)
+	step "4. The records self-check failing, with a key that may write TXT but not A, and recovering"
+	policy "TXT"
+	serve "$WORK/four"
+	NEXTGEN_TOKEN=$TOKEN_owner "$BIN" secret set tsig --tenant root --dir "$DIR" <"$TESTBED_TSIG_SECRET_FILE" >/dev/null || fail "secret set tsig"
+	gateway 192.0.2.10
+	tenant
+	domain dns
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	route a
+	id=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get domain tb --tenant root --field id --dir "$DIR")
+	t0=$(date +%s)
+	waitfor 30 'R0410' decisions --from 1.0 --target "$id" --kind diagnosis
+	say "$OUT" | grep R0410 | tail -1 | cut -c1-300 | sed 's/^/    /'
+	[ -z "$(dq "a.$Z")" ] || fail "a record was written while the self-check fails"
+	say "PASS R0410 opens $(($(date +%s) - t0)) s after the apply, and nothing is written"
+	policy "TXT A AAAA"
+	t0=$(date +%s)
+	until_dns 150 "a.$Z" A 192.0.2.10
+	waitfor 10 'R0410 ends' decisions --from 1.0 --target "$id" --kind diagnosis
+	say "PASS the key given A and AAAA: R0410 ends and a.$Z is written $(($(date +%s) - t0)) s later, at the next attempt after the backoff, with nothing changed in the store"
+	stop
+	;;
+5)
+	step "5. A tls-* secret the certificates controller did not make; R0606 ending"
+	# A store from before the reserved names may hold a person's tls-tb: the hook lets plan
+	# accept one, as scripts/sign-in-cp.sh does for sign-in-key, and the server then runs
+	# without it.
+	SERVER_ENV="NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_SKIP_OWN_SECRET_CHECK=1"
+	serve "$WORK/five"
+	head -c 32 /dev/urandom | base64 >"$WORK/chosen"
+	nx 0 secret set tls-tb --tenant root <"$WORK/chosen"
+	nx 0 secret set sign-in-key --tenant root <"$WORK/chosen"
+	stop
+	SERVER_ENV="NEXTGEN_TEST_HOOKS=1 NEXTGEN_SIGNIN_REFRESH=3s NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1"
+	serve "$WORK/five"
+	NEXTGEN_TOKEN=$TOKEN_owner "$BIN" secret set tsig --tenant root --dir "$DIR" <"$TESTBED_TSIG_SECRET_FILE" >/dev/null || fail "secret set tsig"
+	domain -
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	id=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get domain tb --tenant root --field id --dir "$DIR")
+	t0=$(date +%s)
+	waitfor 90 'R0402|R0401' decisions --from 1.0 --target "$id" --kind diagnosis
+	say "$OUT" | grep -E 'R040[12]' | tail -1 | sed 's/ \[.*//' | cut -c1-400 | sed 's/^/    /'
+	need "nothing is ordered, since the certificate's key could not be kept" "R0402 for a person's tls-tb"
+	nx 0 decisions --from 1.0 --kind certificate --count
+	[ "$OUT" = 0 ] || fail "a certificate was decided with a key under a name the owner made"
+	say "PASS a person's tls-tb is not used: R0402 opens $(($(date +%s) - t0)) s after the apply, before any order is placed, and gives the command that clears the name"
+	grep 'controller:certificates' "$DIR.out" | tail -3 | cut -c1-260 | sed 's/^/    log: /'
+	nx 0 secret show tls-tb --tenant root
+	say "$OUT" | head -3 | sed 's/^/    show: /'
+	nx 0 secret destroy tls-tb --version 1 --tenant root
+	t0=$(date +%s)
+	waitfor 200 'certificate \*\.' decisions --from 1.0 --kind certificate
+	say "PASS its version destroyed by the owner: the certificate is issued $(($(date +%s) - t0)) s later, its key kept by controller:certificates in the next version of tls-tb"
+	nx 0 get certificate tb --tenant root --field key_version
+	say "    key_version: $OUT"
+	# R0606: a person's sign-in-key, then destroyed.
+	P5=$((20000 + RANDOM % 20000))
+	ISS="https://127.0.0.1:$P5"
+	printf 'not-a-real-client-secret' >"$WORK/client-secret"
+	"$BIN" debug oidc-provider --listen "127.0.0.1:$P5" --issuer "$ISS" --client-id nextgen-test --client-secret-file "$WORK/client-secret" \
+		--redirect-uri "https://sign-in.$Z/.nextgen/sign-in/callback" --ca-out "$WORK/provider-root.pem" >"$WORK/provider.log" 2>&1 &
+	PPID5=$!
+	i=0
+	until [ -s "$WORK/provider-root.pem" ]; do i=$((i + 1)); [ $i -gt 100 ] && fail "the test provider did not start: $(cat "$WORK/provider.log")"; sleep 0.1; done
+	nx 0 secret set oidc --tenant root <"$WORK/client-secret"
+	python3 -I - "$ISS" "$WORK/provider-root.pem" <<'PY' >"$WORK/idp.json"
+import json, sys
+issuer, ca = sys.argv[1:]
+print(json.dumps({"changes": [{"op": "put", "kind": "identity_provider", "name": "home", "fields":
+    {"issuer": issuer, "client_id": "nextgen-test", "client_secret": "oidc", "key_rotations": 0, "ca": open(ca).read()}}]}))
+PY
+	nx 0 apply -f "$WORK/idp.json" --tenant root
+	pid=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get identity_provider home --tenant root --field id --dir "$DIR")
+	waitfor 30 'R0606 open' decisions --from 1.0 --target "$pid" --kind diagnosis
+	nx 0 secret destroy sign-in-key --version 1 --tenant root
+	t0=$(date +%s)
+	waitfor 60 'R0606 ends' decisions --from 1.0 --target "$pid" --kind diagnosis
+	say "$OUT" | grep 'R0606 ends' | tail -1 | sed 's/ \[.*//' | cut -c1-300 | sed 's/^/    /'
+	nx 0 secret show sign-in-key --tenant root
+	need "made by controller:sign-in" "the new sign-in key"
+	say "PASS R0606 opens on a person's sign-in-key and ends $(($(date +%s) - t0)) s after its version is destroyed (refresh 3 s in this run), the key then made by controller:sign-in"
+	kill "$PPID5"; PPID5=""
+	stop
+	SERVER_ENV=""
+	;;
+6)
+	step "6. An agent's commands on the control plane's own secrets"
+	[ -d "$WORK/five" ] || fail "step 6 runs after step 5, in its store"
+	TOKEN_agent=$("$BIN" token add --file "$TOK" --person owner --agent helper --role admin | tail -1)
+	serve "$WORK/five"
+	ax() { OUT=$(NEXTGEN_TOKEN=$TOKEN_agent "$BIN" "$@" --dir "$DIR" 2>&1 </dev/null); CODE=$?; }
+	printf 'x' >"$WORK/in"
+	n=0
+	for cmd in "secret reveal sign-in-key" "secret set sign-in-key" "secret set sign-in-key --stage" "secret roll sign-in-key" "secret destroy sign-in-key --version 2" \
+		"secret generate sign-in-key" "secret reveal tls-tb" "secret set tls-tb" "secret roll tls-tb" "secret destroy tls-tb --version 2" "secret set tls-not-made-yet" \
+		"secret reveal acme-account" "secret generate acme-account"; do
+		OUT=$(NEXTGEN_TOKEN=$TOKEN_agent "$BIN" $cmd --tenant root --dir "$DIR" 2>&1 <"$WORK/in"); CODE=$?
+		[ "$CODE" != 0 ] || fail "the agent's $cmd was not refused: $OUT"
+		case $cmd in
+		*reveal*) need "error[S0403] agents are not shown secret values" "the agent's $cmd" ;;
+		*) need "error[P0507]" "the agent's $cmd" ;;
+		esac
+		n=$((n + 1))
+	done
+	say "    $(say "$OUT" | grep P0507 | head -1 | cut -c1-200)"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"keythief","fields":{"image":"docker.io/library/busybox:1.37","secrets":[{"secret":"tls-tb","field":"value","path":"/run/secrets/k"}]}}]}' >"$WORK/thief.json"
+	ax apply -f "$WORK/thief.json" --tenant root
+	[ "$CODE" != 0 ] || fail "the agent's workload naming tls-tb was applied"
+	need "error[P0507] keythief.secrets: secret tls-tb is the control plane's own" "the agent's workload"
+	nx 0 secret show sign-in-key --tenant root
+	need "latest: v2" "the sign-in key after the agent's commands"
+	nx 0 secret show tls-tb --tenant root
+	need "latest: v2" "tls-tb after the agent's commands"
+	say "PASS an agent's $n commands (reveal, set, stage, roll, destroy, generate on sign-in-key, tls-tb, a tls- name not made yet and acme-account) and a workload naming tls-tb: each refused, reveal with S0403 (no agent is shown a value) and the rest with P0507, and nothing changed"
+	stop
+	;;
+*) fail "no step $s" ;;
+esac; done
+say ""
+say "PASS: steps $STEPS"
+rm -rf "$WORK"

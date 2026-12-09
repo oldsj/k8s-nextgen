@@ -69,6 +69,8 @@ type SecretStore interface {
 	Read(ctx context.Context, tenant, name string) ([]byte, int64, error)
 	ReadVersion(ctx context.Context, tenant, name string, n int64) ([]byte, error)
 	Write(ctx context.Context, p authz.Principal, tenant, name string, value []byte) (int64, error)
+	// CanWrite says why Write would refuse, writing nothing.
+	CanWrite(ctx context.Context, p authz.Principal, tenant, name string) error
 }
 
 type certState struct {
@@ -412,6 +414,13 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 	octx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
+	// The certificate's key is kept under a reserved name. If someone else's secret holds that
+	// name, the key could not be kept, so nothing is ordered: each order would issue a
+	// certificate that is thrown away and count against the authority's limits.
+	if err := o.Secrets.CanWrite(octx, certificatesP, "root", derive.CertificateKeySecret(w.dom.Name)); err != nil {
+		return nil, fmt.Errorf("nothing is ordered, since the certificate's key could not be kept: %w; destroy each version that has a value, nextgen secret destroy %s --version N --tenant root, and controller:certificates makes its own",
+			err, derive.CertificateKeySecret(w.dom.Name))
+	}
 	accountKey, err := c.key(octx, o, derive.AccountKeySecret, false)
 	if err != nil {
 		return nil, fmt.Errorf("the account key: %w", err)

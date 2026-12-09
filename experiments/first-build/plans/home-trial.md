@@ -2415,3 +2415,64 @@ Built for darwin, linux/arm64 and linux/amd64. The node protocol is unchanged.
 - Evidence does not outlive the control plane that counted it. Every view of a decision made on reports says so after a start.
 - A restore asks the owner whether each node is lost or kept. The session rule has one stated exception, the owner's word at a restore.
 - A token file change takes effect without a restart, for every kind of token, removal included.
+
+## Build log: shown after level 2 (control plane)
+
+Things the control plane had not shown, each shown by one short run. The runs are on the laptop, in an Ubuntu container that holds the test bed (BIND and Pebble, `TESTBED_NO_VG=1`), with a linux/arm64 build. The script is `scripts/cp-shown.sh [STEP...]`. Steps 1 to 6 are its steps. Step 7 was run by hand, as written below. Each step starts a new store, and step 6 runs in step 5's store.
+
+### Results
+
+1. **`records: none` on a live domain, and the records half removed: PASS.**
+   - With records written for routes `a` and `b`, the plan for `records: none` reads: `records removed at the DNS host, the ones controller:records wrote and no other: A a.<zone> -> 192.0.2.10, A b.<zone> -> 192.0.2.10`.
+   - Both records were gone 2 s after the apply. Each removal is a decision with the reason "the domain's records half is set to none". A record at `other.<zone>` that the cluster did not write was not touched.
+   - Turning the half back on wrote the records again. Removing the field from the object (a put without `records`) gives the same plan and the same removal.
+2. **A gateway whose address changes: PASS.**
+   - Both records followed the gateway to its new address in 3 s. The two names were sampled four times a second, and not one sample was empty.
+   - **Defect fixed** (`internal/controllers/records.go`, `moveRecord`). The move used to remove the old value before adding the new one, so for that moment the name answered nothing. Now it is make before break: write the new value, wait until the zone's servers answer it, remove the old one, then update the row. A crash at any point leaves the row on the old value, and the next pass repeats the steps, each a no-op by then.
+   - For a few seconds both values answer, and a client may get either. With or without the overlap, a resolver that cached the old value keeps sending clients there until the TTL ends (300 s).
+   - **The test bed's method.** RFC 2136 could replace the value in one update message, removing the one old record and adding the new one atomically. libdns's `SetRecords` deletes the whole set at the name first, which would also remove a value the owner added there, so it is not used.
+   - **A hosted provider's API** (Cloudflare) has no transaction across records. Make before break is the only order with no window, and it is what runs. Not run against Cloudflare.
+3. **AAAA: PASS.** The gateway's address was changed to `2001:db8::10`. The A records were removed and AAAA records written, by the same make-before-break move. A route added afterwards got AAAA. No A record was left.
+4. **The records self-check failing and recovering: PASS.**
+   - The test bed's key was limited to TXT records, as it was before the records half was built. The self-check then failed at once with R0410, saying `add A nextgen-self-check-<random>.<zone>: dns response error code "REFUSED"`. No record was written.
+   - With A and AAAA granted again and nothing changed in the store, R0410 ended and the route's record was written 61 s later, at the next attempt after the backoff (1 min, doubling to 1 h).
+   - Fixing the DNS host's policy does not wake the controller. Changing the domain's set-up does: it runs a new self-check at once.
+5. **A `tls-*` secret the certificates controller did not make: PASS after a fix.** R0606 ending: PASS.
+   - **Defect fixed** (`internal/controllers/certificates.go`, `order`; `internal/secrets/service.go`, `CanWrite`). With a person's `tls-tb` in the store, the controller placed the ACME order and the authority issued the certificate. Only then was keeping the key refused (`P0401 its writer is owner`), so the certificate was thrown away. Each retry would order again, and at Let's Encrypt every order counts against the account's limits.
+   - Now, before any order, it asks the secrets service whether the key could be kept: a plan that writes nothing. R0402 opens in 2 s with `nothing is ordered, since the certificate's key could not be kept: secret tls-tb refused: P0401 its writer is owner; destroy each version that has a value, nextgen secret destroy tls-tb --version N --tenant root, and controller:certificates makes its own`.
+   - Once the owner destroyed v1, the certificate was issued 66 s later, at the next attempt after the backoff, with its key in `tls-tb` v2, made by `controller:certificates`.
+   - **R0606.** A person's `sign-in-key` gets R0606 on the identity provider. Once its version was destroyed, R0606 ended 2 s later and the control plane made its own key. The provider was re-read every 3 s in this run (`NEXTGEN_SIGNIN_REFRESH=3s`); by default it can take up to 10 min.
+6. **An agent's commands on the control plane's own secrets: PASS.**
+   - Thirteen commands were run with an agent's token: reveal, set, `set --stage`, roll, destroy and generate on `sign-in-key`, `tls-tb` (made by the controller), a `tls-` name not made yet, and `acme-account`. Every one was refused and nothing changed.
+   - `reveal` gets S0403 ("agents are not shown secret values"): the rule for agents is checked first, whatever the secret. The others get P0507.
+   - A root workload that names `tls-tb`, applied by the agent, got P0507.
+7. **A store made before tonight's kinds: a defect, fixed** (`cmd/nextgen/server.go`, `sameSeed`).
+   - A store was written by a build of 1f62db4, before `identity_provider`. This build used to exit at start with `nextgen server: kind "dns_record": store: not found`: a refusal, but not one that says why.
+   - Now the server compares the store's kinds with this release's seed before it starts anything else, and refuses in one line:
+
+     ```text
+     nextgen server: this store was made by an earlier release and this release does not open it: it lacks kinds identity_provider, provider_metadata, dns_record and fields workload.user, gateway.sign_in_host, placement.user, volume_node.contents; a release does not change a store's kinds in this build, so start the store with the release that made it, or start this one on a new directory
+     ```
+
+   - The store is unchanged by the attempt: the old build opened it again and found its seed and a clean last stop.
+   - **For the check-in report:** a trial store does not survive a build that adds a kind or a field. The owner keeps the release that made the store, or starts again. Upgrading a store's kinds is not built.
+8. **Scale with everything on: not run; the time was gone.** Estimate: the 5,000-tenant step of stage 1 takes a few minutes. Adding one domain, 200 routes and their records on the fake node through the test bed is one more script step: about 30 minutes to write and one run of about 10 minutes.
+   - Expected cost, from the code: the records controller reads every route and every `dns_record` row in one view on each 2 s pass. The DNS work is one query per kept record every 2 minutes, so 200 records mean 200 queries every 2 minutes.
+   - The pass time and the memory are not measured.
+
+### Changed
+
+- `internal/controllers/records.go`: the move is make before break.
+- `internal/controllers/certificates.go` and `internal/secrets/service.go`: nothing is ordered when the certificate's key could not be kept.
+- `cmd/nextgen/server.go`: an older store is refused in one line.
+- `scripts/cp-shown.sh` is new.
+
+No protocol change, and no change to the node's files or `docs/`.
+
+### Not shown
+
+- Cloudflare for the records half.
+- The move through a crash between its steps.
+- A domain deleted while it holds records.
+- `nextgen restore` of a backup made by an earlier release. Restore starts the store on a copy, not through `nextgen server`, so whether it says the same is not known.
+- The scale step (8).

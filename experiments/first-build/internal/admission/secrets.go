@@ -424,6 +424,9 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 					l += ", in the environment"
 				} else {
 					owner := "the user the image's process runs as"
+					if u := view.FStr(pd.kr, pd.object(), kinds.WorkloadUser); u != "" {
+						owner = "the workload's user, " + u
+					}
 					if r.User != nil {
 						owner = fmt.Sprintf("user %d", *r.User)
 					}

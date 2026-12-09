@@ -212,6 +212,10 @@ func Clean(runsc string) int {
 		}
 	}
 	n := removeOrphans(rs, map[string]bool{}, map[string]bool{}, func(s string) { fmt.Println("removed", s) })
+	if unforward4() { // before the table goes: its guard is what keeps other IPv4 from passing
+		n++
+		fmt.Println("turned IPv4 forwarding off, as the agent had turned it on")
+	}
 	if netns.RemoveTable() {
 		n++
 		fmt.Println("removed nft table inet nextgen")
@@ -236,6 +240,56 @@ func hostSetup(node netip.Addr) error {
 		}
 	}
 	return os.WriteFile("/proc/sys/net/ipv6/conf/all/forwarding", []byte("1"), 0o644)
+}
+
+// forwardFile marks that the agent turned IPv4 forwarding on: the machine forwarded nothing
+// before, so the rules drop every forwarded IPv4 packet that is not an instance's. It is under
+// /run, so it lasts exactly as long as the setting: both go at a reboot.
+const forwardFile = "/run/nextgen/ipv4-forwarding"
+
+const ipForward = "/proc/sys/net/ipv4/ip_forward"
+
+func (ag *Agent) forwardOurs() bool {
+	_, err := os.Stat(forwardFile)
+	return err == nil
+}
+
+// forward4 turns IPv4 forwarding on for the instance pool, at a welcome. When it is off, the
+// agent marks that it turns it on, loads the rules with the guard, and only then turns it on,
+// so the machine never forwards other IPv4 for a moment. When it is already on, the machine
+// was forwarding before the agent: the agent leaves it, and adds no guard.
+func (ag *Agent) forward4() error {
+	b, err := os.ReadFile(ipForward)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(b)) == "1" && !ag.forwardOurs() {
+		return nil
+	}
+	if !ag.forwardOurs() {
+		if err := os.MkdirAll(filepath.Dir(forwardFile), 0o755); err != nil {
+			return err
+		}
+		if err := state.WriteFile(forwardFile, []byte("turned on by the agent\n"), 0o600); err != nil {
+			return err
+		}
+	}
+	if err := ag.rulesNow(); err != nil {
+		return err
+	}
+	return os.WriteFile(ipForward, []byte("1"), 0o644)
+}
+
+// unforward4 turns IPv4 forwarding off again if the agent turned it on: `agent clean`.
+func unforward4() bool {
+	if _, err := os.Stat(forwardFile); err != nil {
+		return false
+	}
+	if os.WriteFile(ipForward, []byte("0"), 0o644) != nil {
+		return false
+	}
+	os.Remove(forwardFile)
+	return true
 }
 
 // uplink is the interface of the IPv6 default route, or "".

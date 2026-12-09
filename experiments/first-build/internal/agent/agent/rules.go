@@ -87,5 +87,33 @@ func (ag *Agent) ruleset() string {
 			}
 		}
 	}
-	return netns.Ruleset(insts, flows, gw)
+	return netns.Ruleset(insts, flows, gw, ag.outbound(live))
+}
+
+// outbound is the IPv4 outbound block for the executions held now. The caller holds ag.mu.
+func (ag *Agent) outbound(live func(*exe) bool) *netns.Outbound {
+	pool := ag.o.IPv4Pool.Masked()
+	if !pool.IsValid() {
+		return nil
+	}
+	o := &netns.Outbound{Pool: pool, Resolver: pool.Addr().Next(), Own: netns.OwnIPv4(), Guard: ag.forwardOurs()}
+	allow, inet := ag.outsideAllowed(live)
+	for _, a := range allow {
+		o.Allow = append(o.Allow, netns.AllowOut{Veth: a.Veth, Prefix: a.Prefix, Port: a.Port})
+	}
+	for _, i := range inet {
+		o.Internet = append(o.Internet, netns.InternetOut{Veth: i.Veth, Port: i.Port})
+	}
+	for _, x := range ag.execs {
+		if !live(x) {
+			continue
+		}
+		for _, d := range x.a.Outside {
+			if d.Kind == "name" {
+				o.DNS = append(o.DNS, x.r.Veth)
+				break
+			}
+		}
+	}
+	return o
 }

@@ -162,6 +162,11 @@ type Volume struct {
 	// for a volume never reported, and again after `volume replace --empty` acknowledges
 	// the loss; the node then makes it empty.
 	Existing bool `json:"existing"`
+	// Owner (version 9) is the user of the workload that mounts the volume, as
+	// Assignment.User: "" for the image's own. When the node makes the volume, the directory
+	// it passes in as the volume's root is owned by this user. A volume made before keeps
+	// its owner: the node never changes it.
+	Owner string `json:"owner"`
 }
 
 // Attach is one volume an instance attaches, read-write, at a path inside it.
@@ -194,6 +199,11 @@ type Assignment struct {
 	// Secrets are the secrets the instance is given, values included (version 7). They are sent
 	// only to the node that runs the instance.
 	Secrets []SecretDelivery `json:"secrets"`
+	// User is the user the process runs as (version 9): "" for the image's own, "UID" or
+	// "UID:GID" as numbers. A name is not resolved. The process gets no capabilities beyond the
+	// bundle's default. A pinned volume the node makes for this instance has its root owned by
+	// this user; one made before keeps its owner.
+	User string `json:"user"`
 }
 
 // SecretDelivery is one secret reference of an instance and the values it resolves to

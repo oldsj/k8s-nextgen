@@ -55,6 +55,7 @@ var (
 	WorkloadMounts      = reads("workload", "mounts", "placement on a pinned volume's node; the node's assignment")
 	WorkloadSecrets     = reads("workload", "secrets", "plan's secret checks; the node's assignment")
 	WorkloadSecretVers  = reads("workload", "secret_versions", "plan's secret checks; the node's assignment")
+	WorkloadUser        = reads("workload", "user", "the process's uid and gid; plan's line on a pinned volume's owner")
 	VolumeClass         = reads("volume", "class", "plan's volume checks; the node's volumes")
 	VolumeSize          = reads("volume", "size", "plan's volume checks; the node's volumes")
 	VolumeReplacements  = reads("volume", "replacements", "volume replace; a fixed node that is stale")

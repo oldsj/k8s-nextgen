@@ -10,6 +10,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -125,6 +126,22 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 	lines := map[string][]string{}
 	for _, pd := range put {
 		name := pd.row.Name
+		// user: numbers only. A change of it, on a pinned volume made already, leaves the data
+		// with its old owner; plan says so, and nothing migrates it.
+		user := view.FStr(pd.kr, pd.object(), kinds.WorkloadUser)
+		if _, _, ok := nodeproto.ParseUser(user); user != "" && !ok {
+			add(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "user",
+				Message: fmt.Sprintf("%q is not a user: write UID or UID:GID, as numbers; a name from the image is not resolved", user)})
+		}
+		oldUser, userChanged := "", false
+		if pd.row.Op == entry.Update {
+			if old, err := v.ObjectByID(pd.row.ID); err == nil {
+				if okr, err := v.KindRev(old.KindRev); err == nil {
+					oldUser = view.FStr(okr, old, kinds.WorkloadUser)
+					userChanged = oldUser != user
+				}
+			}
+		}
 		seen := map[string]bool{}
 		first, firstNode := "", "" // the first pinned volume already fixed on a node
 		for i, m := range view.FMounts(pd.kr, pd.object()) {
@@ -168,6 +185,11 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 			if view.FStr(vkr, o, kinds.VolumeClass) == "pinned" {
 				lines[name] = append(lines[name], derive.PinnedLine(m.Volume, view.FInt(vkr, o, kinds.VolumeSize), node))
 			}
+			if view.FStr(vkr, o, kinds.VolumeClass) == "pinned" && node != "" && userChanged {
+				lines[name] = append(lines[name], fmt.Sprintf("user %s -> %s: the data already on pinned volume %s keeps its owner (%s); "+
+					"it is not changed for you. Change the owner of its files on node %s yourself, or the new user may not read them",
+					userText(oldUser), userText(user), m.Volume, userText(oldUser), node))
+			}
 		}
 	}
 
@@ -178,4 +200,12 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 		}
 	}
 	return lines, nil
+}
+
+// userText is a workload's user as plan prints it.
+func userText(u string) string {
+	if u == "" {
+		return "the image's own user"
+	}
+	return u
 }

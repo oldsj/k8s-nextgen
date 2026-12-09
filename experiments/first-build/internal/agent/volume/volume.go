@@ -218,6 +218,13 @@ func FSUUID(dev string) string {
 // be that one. A dev already mounted at dir is left as it is. It returns the path to pass
 // into the sandbox.
 func Mount(dev, dir string, format bool, uuid string) (string, error) {
+	return MountOwned(dev, dir, format, uuid, -1, -1)
+}
+
+// MountOwned is Mount, and when it formats dev, the new data subdirectory is owned by uid and
+// gid (a workload's user). -1 leaves it owned by root. A volume formatted before keeps its
+// owner: nothing is changed on an existing filesystem.
+func MountOwned(dev, dir string, format bool, uuid string, uid, gid int) (string, error) {
 	want, err := devNum(dev)
 	if err != nil {
 		return "", err
@@ -236,11 +243,13 @@ func Mount(dev, dir string, format bool, uuid string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	made := false
 	switch {
 	case sig == "" && !format:
 		return "", fmt.Errorf("%w: %s holds no filesystem, and this volume was made before; it is not formatted again: "+
 			"restore it, or acknowledge the loss with volume replace --empty", ErrGone, dev)
 	case sig == "":
+		made = true
 		if _, err := run("mkfs.ext4", "-q", "-m", "0", dev); err != nil {
 			return "", fmt.Errorf("formatting %s: %v", dev, err)
 		}
@@ -261,7 +270,15 @@ func Mount(dev, dir string, format bool, uuid string) (string, error) {
 	if _, err := run("mount", "-t", "ext4", "-o", MountOptions, dev, dir); err != nil {
 		return "", fmt.Errorf("mounting %s: %v", dev, err)
 	}
-	return data, os.MkdirAll(data, 0o755)
+	if err := os.MkdirAll(data, 0o755); err != nil {
+		return "", err
+	}
+	if made && uid >= 0 {
+		if err := os.Chown(data, uid, gid); err != nil {
+			return "", fmt.Errorf("giving %s to user %d:%d: %v", data, uid, gid, err)
+		}
+	}
+	return data, nil
 }
 
 // Aside unmounts the volume, if it is mounted at dir, and renames its logical volume for a

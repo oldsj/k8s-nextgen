@@ -84,10 +84,12 @@ type Agent struct {
 	vols     *vols     // the node's volumes
 	gw       *gwState  // the gateway's socket; nil with no gateway user
 	out      *outside  // the resolver and its answers (outside.go)
-	newBoot  bool      // the state was written in another boot: nothing is taken back
-	changed  chan struct{}
-	runtime  string
-	attempt  int
+	// gwReports is each gateway of the last Assign, served or refused (Report.gateways).
+	gwReports []nodeproto.GatewayReport
+	newBoot   bool // the state was written in another boot: nothing is taken back
+	changed   chan struct{}
+	runtime   string
+	attempt   int
 
 	rulesc    chan struct{}
 	rulesMu   sync.Mutex
@@ -196,6 +198,7 @@ func (ag *Agent) stopEverything(code string) int {
 	removeOrphans(ag.rs, map[string]bool{}, map[string]bool{}, nil)
 	ag.rulesMu.Lock()
 	ag.rulesOff = true
+	unforward4() // before the table goes: its guard is what keeps other IPv4 from passing
 	netns.RemoveTable()
 	ag.rulesMu.Unlock()
 	if code == "S0110" {
@@ -301,6 +304,9 @@ func (ag *Agent) welcome(w *nodeproto.Welcome) error {
 	node := ag.node
 	ag.mu.Unlock()
 	err := hostSetup(node)
+	if err == nil {
+		err = ag.forward4()
+	}
 	if first {
 		go ag.rulesLoop()
 		go ag.vols.loop()
@@ -349,17 +355,18 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 	}
 	var echo, version, seq uint64
 	last := map[ident.ID]string{}
-	lastVols := ""
+	lastVols, lastGws := "", ""
 	report := func() bool {
 		defer timed("report", time.Now())
 		inv := ag.inventory()
 		seq++
 		vr := ag.volReports()
-		r := nodeproto.Report{Session: sess, Seq: seq, Echo: echo, AssignVersion: version, Executions: inv, Volumes: vr}
+		gr := ag.gatewayReports()
+		r := nodeproto.Report{Session: sess, Seq: seq, Echo: echo, AssignVersion: version, Executions: inv, Volumes: vr, Gateways: gr}
 		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
 			return false
 		}
-		last, lastVols = signatures(inv), volSig(vr)
+		last, lastVols, lastGws = signatures(inv), volSig(vr), fmt.Sprint(gr)
 		ag.sent(inv)
 		return true
 	}
@@ -407,7 +414,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 		case <-ag.changed:
 		case <-tick.C:
 			// A change is a change of state, readiness, exit, ports or kills; times are not.
-			if (!sameSigs(last, signatures(ag.inventory())) || volSig(ag.volReports()) != lastVols) && !report() {
+			if (!sameSigs(last, signatures(ag.inventory())) || volSig(ag.volReports()) != lastVols || fmt.Sprint(ag.gatewayReports()) != lastGws) && !report() {
 				return 0, false
 			}
 		}

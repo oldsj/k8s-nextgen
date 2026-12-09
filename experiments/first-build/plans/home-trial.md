@@ -1939,3 +1939,88 @@ Shown on the trial VM. Two workloads declared the same four names on port 5432. 
 | 10.89.0.1, the pool's first address, on the node | empty: "the node's own address" | empty |
 | 10.89.0.77, in the pool | empty: "in the node's instance pool" | empty |
 | 127.0.0.2 | empty: "in 127.0.0.0/8, never reachable" | empty |
+
+## Build log: a workload's user
+
+C6 was blocked: the postgres image starts as root, chowns its data directory and drops to its own user, and a sandbox's root has three capabilities, so the chown fails. The decision: **a workload states the user it runs as, and gets no added capabilities.** The process is never root, so it needs none.
+
+- **The kind.** The workload kind has `user` (restart): `"70"` or `"70:70"`, a uid and a gid as numbers; a uid alone runs with the group of the same number. Left out, the process runs as the image's own configured user, as before. A name such as `"postgres"` is refused at plan time (P0104): names in the image's passwd file are not resolved, because the control plane does not read images. The placement copies `user`.
+- **Plan.** A change of `user` on a workload whose pinned volume is already fixed on a node adds a line under the workload: the data on the volume keeps its old owner, nothing changes it, and the owner must change the owner of its files on that node, or the new user may not read them. No migration is built.
+- **Protocol 9**, re-pinned (no released agent spoke it): `Assignment.user` is the workload's user, and `Volume.owner` is the user of the workload that mounts the volume. The owner goes with the volume, not the instance, because the agent makes volumes in its own loop, often before an instance on the node attaches one. A first version that took it from the node's instances lost that race on the build machine: the volume was made owned by root and initdb could not chmod it.
+- **The node.** The spec's `process.user` is the workload's uid and gid, with no additional groups. The capabilities stay as `umoci` writes them: `CAP_AUDIT_WRITE`, `CAP_KILL` and `CAP_NET_BIND_SERVICE`, bounding only, with `noNewPrivileges`. That is kept on purpose. None of the three can be used by a user other than root. A volume's root directory (the `data` directory passed in) is owned by the workload's user when the node formats the volume, and only then: a volume made before keeps its owner. A secret delivered as a file is owned by the workload's user, mode 0400, by default.
+- **Postgres** runs as `70:70`, the postgres user and group of `postgres:17.12-alpine3.25` (read from the image's `/etc/passwd` and `/etc/group` in the build machine's image cache). There is no root step. The image's entrypoint sees that it is not root and runs initdb and Postgres directly. The password is read from the file, through `POSTGRES_PASSWORD_FILE`. The restore test in `backup.sh` runs its scratch server as the same user, without gosu.
+
+### For the owner
+
+- **An image that insists on starting as root and dropping privileges itself does not run today.** Many home images do (those that chown at start, or use gosu, su-exec or s6 to drop privileges). Such an image runs only when it also works as a fixed non-root user: set `user` to the uid it drops to, and make sure its volume's files belong to that uid.
+- Granting capabilities is a separate, explicit choice for later: a closed list on the workload, shown in plan, and never a default.
+- `user` takes numbers only. Find the number in the image (`/etc/passwd`), not by assuming it.
+- When you change `user` on a workload with data, change the owner of the volume's files on its node yourself, as plan says.
+
+## Build log: C6, first run on a real node (blocked)
+
+The examples are in `examples/postgres` (`make.py` writes `postgres.json` and `writer.json`), and the drill is `scripts/home3-postgres.sh`. On the build machine (amd64, Ubuntu 24.04, 4 GiB, the volume group `nextgen` on its second disk; prerequisites from `stage4-vm.sh install`), Postgres does not start:
+
+- **The sandbox's root has three capabilities.** The bundle's `config.json`, as `umoci` writes it, runs the process as uid 0 with `CAP_AUDIT_WRITE`, `CAP_KILL` and `CAP_NET_BIND_SERVICE` only, and `noNewPrivileges`. The postgres image's entrypoint chowns its data directory and drops to the postgres user with gosu. Both fail: `chown: /var/lib/postgresql/data: Operation not permitted`. Postgres refuses to run as root. Any image that starts as root and drops to its own user fails the same way.
+- **What would fix it, in the agent (not B's area):** give the process the capabilities a container runtime gives by default (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETUID, SETGID, SETPCAP, KILL, NET_BIND_SERVICE, SYS_CHROOT, MKNOD, AUDIT_WRITE, SETFCAP), which gVisor confines to the sandbox's own kernel. Or give the workload kind a `user` field and make a pinned volume's data directory owned by it.
+- **Changed meanwhile:** the password file is delivered owned by root, mode 0400, not by uid 70. Without `CAP_DAC_OVERRIDE` the entrypoint, still root, could not read a file owned by postgres. The entrypoint hands the password on to Postgres in its environment.
+- **The writer** re-reads `max(n)` after a failed insert, so a commit whose acknowledgement was lost does not make it retry into a duplicate key.
+- `home3-postgres.sh` takes `BUILD_SSH` (from `experiments/local.env`) for a machine reached by ssh, and `HOME3_VG` for its volume group. Its step 5 now uses the missing-volume path: the volume is lost, the node must report it missing (R0112) and not make it, and then comes `volume replace --empty`.
+
+Not run on a real node: every step after step 0. The gate (kill -9 mid-write), the clean shutdown, the dump and restore test and the restore drill wait for the capabilities. In Docker on the laptop (earlier), the dump, pruning and restore test passed, and the clean shutdown printed "database system is shut down".
+
+## Build log: the gateway picks up a renewed certificate
+
+The gateway needed no change for this. It was shown on the trial VM. `scripts/home-trial/testbed.sh` takes `TESTBED_CERT_VALIDITY`, in seconds. With 150, Pebble issued 150 s certificates, and the controller renewed each one about a minute before it expired (renew_at from ARI).
+
+- **Run 1** (`verify/attack/level1-renewal.sh`): 576 requests from just after setup to 12 s past the first short certificate's expiry. 567 were answered 200 with a verified certificate, 44 of them after the old certificate expired. 9 failed to connect (curl 000), all before that expiry. The run kept no per-request times, so the 9 cannot be placed. The likely cause is that setup's first certificate came from an earlier Pebble root than the one the script verifies against, and was replaced within the first seconds of the run. That is inference, not shown.
+- **Run 2**: 740 requests over 200 s, 4 a second, each verified against Pebble's issuing root. All 740 were answered 200. In the window the controller issued a new pair at 05:49:49.718. The gateway logged "loaded: ... certificates: *.Z,Z (sha256 da7b10d99d83, until ...)" at 05:49:49.853, 135 ms later. The previous certificate expired at 05:49:52, while requests kept passing.
+
+## Build log: Report.gateways from the agent
+
+The agent reports each gateway of the last Assign as `served` or `refused` with the reason. Its reasons:
+- "address A is not held by this node; not served";
+- "this node runs no gateway: its agent was started with no gateway user".
+
+A change of the list sends a report at the next tick, as a change of volumes does. On the trial VM, `nextgen node node-1` showed `gateway home served` and `gateway spare refused: address 192.0.2.10 is not held by this node; not served` for a second gateway declared at a documentation address.
+
+## Build log: C5 (node), the rules and the gate
+
+Outbound has its own block in `internal/agent/netns/rules.go` (`Outbound`, `outbound()`). Sign-in's block is unchanged.
+
+- **Sets:**
+  - `out4` (veth . IPv4 prefix . port, interval): declared prefixes and the resolver's answers. A prefix that another prefix for the same veth and port contains is left out, because interval sets refuse overlaps.
+  - `inet4` (veth . port): the `internet` ports.
+  - `dns4` (veth): the instances that declare at least one name.
+  - `never4`: the pool, the node's own IPv4 addresses, 0/8, loopback, link-local, multicast and 240/4.
+  - `notpublic4`: `never4` plus every range in `netns.NotPublic`.
+- **The forward chain**, before the IPv6 rules:
+  - established and related IPv4 to or from an instance passes;
+  - a new TCP connection from an instance passes when its destination is in `out4` and not in `never4`, or when its port is in `inet4` and the destination is not in `notpublic4`;
+  - everything else from an instance is dropped, as before. UDP and ICMP never start a flow.
+- **The input chain:** an instance in `dns4` may reach the resolver on port 53, UDP and TCP. Others reach nothing on the node, the resolver included.
+- **The postrouting chain** (nat): the pool masquerades on every interface that is not an instance's.
+- **Forwarding.** At each welcome the agent turns IPv4 forwarding on.
+  - If it was off, the agent first writes `/run/nextgen/ipv4-forwarding` and loads the rules with a guard, `meta nfproto ipv4 iifname != "ngh*" oifname != "ngh*" drop`. Only then does it write `ip_forward`. The machine never forwards other IPv4, even for a moment.
+  - If forwarding was already on, the machine forwarded before the agent. The agent leaves it on, adds no guard, and does not turn it off.
+  - The marker is under /run, so it goes at a reboot, as the setting does.
+  - `agent clean` and a removal (S0110) turn forwarding off again, and do it before the table goes, when the agent had turned it on.
+- **Cost:** a removed destination stops new connections at once; open ones continue until they close. The same holds when a name's answer expires, so a long connection outlives its TTL. Cutting open connections would need conntrack deletes, which are not built.
+
+### The gate, on the trial VM
+Neither `experiments/local.env` nor any key file beside it holds fence targets. The targets were derived on the machine:
+- its IPv4 gateway and its DNS server (on this network, the same address);
+- its own address;
+- the Hyper-V host, resolved from the ssh alias.
+
+Each was probed on ports 22, 53, 80, 443, 3389 and 7600. Further targets: the pool's first address on 7600 and 22, 169.254.169.254:80, 10.0.0.1:80, 172.16.0.1:443, 100.64.0.1:443 and 127.0.0.1:7600.
+
+`scripts/home-fence.sh` ran unchanged inside each instance (image `bash:5.2`) through `runsc exec`. A `date` shim supplied `%N`, which busybox lacks; the fence uses it only to time fsync, so those numbers are not judged here.
+
+| Instance declares | Must answer | Result |
+|---|---|---|
+| `internet` on the six ports | 1.1.1.1:443, 8.8.8.8:53 | PASS: every home target REFUSED, both public targets OPEN. No resolver: it declares no name. |
+| nothing | (none) | Every target REFUSED: the home targets, 1.1.1.1:443, 8.8.8.8:53 and the resolver at the pool's first address on 53. The fence's one FAIL is the must-answer `example.com:443`, given only because the script needs a list. |
+| `example.com:443` | example.com:443, by name through the resolver | PASS: OPEN, and every home target and 1.1.1.1:443 REFUSED. |
+
+After `home2-node.sh clean`: `ip_forward` 0, no marker, no table.

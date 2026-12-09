@@ -46,8 +46,111 @@ type GatewayOut struct {
 	Provider []netip.AddrPort
 }
 
+// Outbound is what instances may reach outside the cluster over IPv4 (plans/home-trial.md,
+// C5). Nil: nothing, and no IPv4 is forwarded or translated.
+type Outbound struct {
+	Pool     netip.Prefix // the instances' IPv4 pool: masqueraded on the way out
+	Resolver netip.Addr   // the agent's resolver, on the pool's first address
+	Allow    []AllowOut   // a veth may open TCP to a prefix on a port
+	Internet []InternetOut
+	DNS      []string     // veths that may ask the resolver: those that declare a name
+	Own      []netip.Addr // the node's own IPv4 addresses, never reached
+	// Guard: the agent turned IPv4 forwarding on, so the machine forwarded nothing before.
+	// Every forwarded IPv4 packet that is not to or from an instance is then dropped.
+	Guard bool
+}
+
+// AllowOut is one veth's permission to open TCP to a prefix on a port.
+type AllowOut struct {
+	Veth   string
+	Prefix netip.Prefix
+	Port   int
+}
+
+// InternetOut is one veth's permission to open TCP to public IPv4 addresses on a port.
+type InternetOut struct {
+	Veth string
+	Port int
+}
+
+// never4 are the ranges no instance reaches over IPv4, whatever it declares.
+var never4 = []string{"0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4"}
+
+// outbound is the outbound block: its sets, and the lines for the forward, input and
+// postrouting chains.
+func outbound(o *Outbound, set func(name, typ string, els []string) string) (sets, fwd, in, nat string) {
+	if o == nil {
+		return "", "", "", ""
+	}
+	// An interval set refuses overlapping elements: drop a prefix that another one for the
+	// same veth and port contains.
+	var allow []string
+	for i, a := range o.Allow {
+		covered := false
+		for j, b := range o.Allow {
+			if i != j && a.Veth == b.Veth && a.Port == b.Port && b.Prefix.Bits() <= a.Prefix.Bits() && b.Prefix.Contains(a.Prefix.Addr()) &&
+				(b.Prefix.Bits() < a.Prefix.Bits() || j < i) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			allow = append(allow, fmt.Sprintf("%q . %s . %d", a.Veth, a.Prefix, a.Port))
+		}
+	}
+	var inet, dns []string
+	for _, i := range o.Internet {
+		inet = append(inet, fmt.Sprintf("%q . %d", i.Veth, i.Port))
+	}
+	for _, v := range o.DNS {
+		dns = append(dns, fmt.Sprintf("%q", v))
+	}
+	nev := append([]string{o.Pool.Masked().String()}, never4...)
+	notPublic := append([]string{}, nev...)
+	for _, p := range NotPublic {
+		notPublic = append(notPublic, p.String())
+	}
+	for _, a := range o.Own {
+		if a.Is4() {
+			nev = append(nev, a.String())
+			notPublic = append(notPublic, a.String())
+		}
+	}
+	interval := func(name, typ string, els []string) string {
+		sort.Strings(els)
+		els = dedup(els)
+		if len(els) == 0 {
+			return fmt.Sprintf("  set %s { type %s; flags interval; }\n", name, typ)
+		}
+		return fmt.Sprintf("  set %s { type %s; flags interval; elements = { %s } }\n", name, typ, strings.Join(els, ", "))
+	}
+	merged := func(name string, els []string) string {
+		sort.Strings(els)
+		return fmt.Sprintf("  set %s { type ipv4_addr; flags interval; auto-merge; elements = { %s } }\n", name, strings.Join(dedup(els), ", "))
+	}
+	sets = interval("out4", "ifname . ipv4_addr . inet_service", allow) +
+		set("inet4", "ifname . inet_service", inet) +
+		set("dns4", "ifname", dns) +
+		merged("never4", nev) +
+		merged("notpublic4", notPublic)
+	if o.Guard {
+		fwd = "    meta nfproto ipv4 iifname != \"ngh*\" oifname != \"ngh*\" drop\n"
+	}
+	fwd += `    meta nfproto ipv4 iifname "ngh*" ct state established,related accept
+    meta nfproto ipv4 oifname "ngh*" ct state established,related accept
+    meta nfproto ipv4 iifname "ngh*" oifname != "ngh*" ct state new ip daddr != @never4 iifname . ip daddr . tcp dport @out4 accept
+    meta nfproto ipv4 iifname "ngh*" oifname != "ngh*" ct state new ip daddr != @notpublic4 iifname . tcp dport @inet4 accept
+`
+	in = fmt.Sprintf("    iifname @dns4 ip daddr %s udp dport 53 accept\n    iifname @dns4 ip daddr %s tcp dport 53 accept\n", o.Resolver, o.Resolver)
+	nat = fmt.Sprintf(`  chain postrouting { type nat hook postrouting priority srcnat; policy accept;
+    ip saddr %s oifname != "ngh*" masquerade
+  }
+`, o.Pool.Masked())
+	return sets, fwd, in, nat
+}
+
 // Ruleset is the table's text for nft -f: it replaces the table in one transaction.
-func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut) string {
+func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound) string {
 	var src6, src4, calls, accepts []string
 	for _, i := range insts {
 		if i.Veth == "" {
@@ -80,6 +183,8 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut) string {
 	b.WriteString(set("src4", "ifname . ipv4_addr", src4))
 	b.WriteString(set("calls", "ifname . ipv6_addr . inet_service", calls))
 	b.WriteString(set("accepts", "ifname . ipv6_addr . inet_service", accepts))
+	outSets, outFwd, outIn, outNat := outbound(out, set)
+	b.WriteString(outSets)
 	if gw != nil {
 		var to []string
 		for _, ap := range gw.To {
@@ -117,7 +222,7 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut) string {
     iifname "ngh*" iifname . ip saddr != @src4 drop
   }
   chain forward { type filter hook forward priority filter; policy accept;
-    iifname != "ngh*" oifname != "ngh*" accept
+` + outFwd + `    iifname != "ngh*" oifname != "ngh*" accept
     ct state related meta l4proto icmpv6 accept
     ct direction original iifname . ip6 daddr . tcp dport @calls oifname . ip6 saddr . tcp dport @accepts accept
     ct direction reply oifname . ip6 saddr . tcp sport @calls iifname . ip6 daddr . tcp sport @accepts accept
@@ -127,9 +232,9 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut) string {
   chain input { type filter hook input priority filter; policy accept;
     iifname "ngh*" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
     iifname "ngh*" ct state established,related accept
-    iifname "ngh*" drop
+` + outIn + `    iifname "ngh*" drop
   }
-}
+` + outNat + `}
 `)
 	return b.String()
 }

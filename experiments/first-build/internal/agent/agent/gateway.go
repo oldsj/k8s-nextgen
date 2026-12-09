@@ -106,6 +106,14 @@ func (ag *Agent) gatewayStart() error {
 // of certificates is replaced on every assignment.
 func (ag *Agent) gatewaySet(m *nodeproto.Assign) {
 	if ag.gw == nil {
+		var rs []nodeproto.GatewayReport
+		for _, g := range m.Gateways {
+			rs = append(rs, nodeproto.GatewayReport{Name: g.Name, State: "refused",
+				Error: "this node runs no gateway: its agent was started with no gateway user"})
+		}
+		ag.mu.Lock()
+		ag.gwReports = rs
+		ag.mu.Unlock()
 		return
 	}
 	domains := map[string]bool{}
@@ -278,19 +286,24 @@ func (ag *Agent) gatewayServed() []nodeproto.Gateway {
 	}
 	var out []nodeproto.Gateway
 	var notes []string
+	var rs []nodeproto.GatewayReport
 	for _, g := range gws {
 		a, err := netip.ParseAddr(g.Address)
 		if err != nil || !held[a.Unmap()] {
 			notes = append(notes, fmt.Sprintf("gateway %s: address %s is not held by this node; not served", g.Name, g.Address))
+			rs = append(rs, nodeproto.GatewayReport{Name: g.Name, State: "refused", Error: fmt.Sprintf("address %s is not held by this node; not served", g.Address)})
 			continue
 		}
 		out = append(out, g)
+		rs = append(rs, nodeproto.GatewayReport{Name: g.Name, State: "served"})
 	}
+	sort.Slice(rs, func(i, j int) bool { return rs[i].Name < rs[j].Name })
 	sort.Strings(notes)
 	n := strings.Join(notes, "\n")
 	ag.mu.Lock()
 	changed := n != ag.gw.refused
 	ag.gw.refused = n
+	ag.gwReports = rs
 	ag.mu.Unlock()
 	if changed && n != "" {
 		for _, l := range notes {
@@ -380,4 +393,11 @@ func (ag *Agent) gatewayOut() *netns.GatewayOut {
 		}
 	}
 	return out
+}
+
+// gatewayReports is Report.gateways: each gateway of the last Assign, served or refused.
+func (ag *Agent) gatewayReports() []nodeproto.GatewayReport {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	return append([]nodeproto.GatewayReport(nil), ag.gwReports...)
 }

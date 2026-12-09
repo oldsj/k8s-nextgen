@@ -183,7 +183,8 @@ func isScalar(t reflect.Type) bool {
 // the secrets delivery's (Assignment.secrets). Version 8 is C5's: each instance's outside
 // destinations (Assignment.outside), and the gateways a node serves or refuses
 // (Report.gateways). Version 9 is C4's: how each gateway signs people in (Assign.sign_ins), and
-// each route's identity (Route.id); and whether a volume's data exists (Volume.existing). The binary speaks the newest version only; stores are disposable and
+// each route's identity (Route.id); whether a volume's data exists (Volume.existing); and the
+// user an instance's process runs as (Assignment.user, Volume.owner). The binary speaks the newest version only; stores are disposable and
 // every part ships in one binary. Earlier versions stay pinned so their hashes
 // are on record.
 const (
@@ -205,8 +206,10 @@ var Pinned = map[int]string{
 	8: "sha256:94bf0187189b4864a2711c510caddb1594780c12ab530cf3364b4f69899f1ad3",
 	// 9 is pinned over two blocks: C4's sign-in (Assign.sign_ins, Route.id), whose schema alone
 	// was sha256:2b262293dbc354d09cfa948ba4c6c83af8a4bfb8d0237933cb534fbe6a9ae891 and no
-	// release spoke, and the vanished-volume block (Volume.existing).
-	9: "sha256:946486011e53f4295788539ce6fab27a432a2f979c6ea419feabbe818d686832",
+	// release spoke; the vanished-volume block (Volume.existing), pinned with it as
+	// sha256:946486011e53f4295788539ce6fab27a432a2f979c6ea419feabbe818d686832; and the
+	// workload's user (Assignment.user, Volume.owner). No released agent spoke 9 before this pin.
+	9: "sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

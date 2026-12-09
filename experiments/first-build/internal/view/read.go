@@ -375,6 +375,7 @@ func assignment(v store.View, k Kinds, w, in, p store.Object) nodeproto.Assignme
 		Lifecycle: Str(k.Placement, p, "lifecycle"), Env: map[string]string{}, Command: []string{},
 		ReadyWithinMs: FInt(k.Workload, w, kinds.WorkloadReadyWithin), StopGraceMs: FInt(k.Workload, w, kinds.WorkloadStopGrace),
 	}
+	a.User = Str(k.Placement, p, "user")
 	JSON(k.Placement, p, "command", &a.Command)
 	JSON(k.Placement, p, "env", &a.Env)
 	a.Ports = nodePorts(Ports(k.Placement, p, "ports"))
@@ -627,9 +628,17 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 		if err != nil {
 			return nil, err
 		}
+		// A volume's owner is the user of the workload that mounts it (one only, R0302). It
+		// goes with the volume, since the node may make it before any instance is assigned.
+		var owners map[string]string
 		for _, r := range recs {
 			if r.State != store.Live || Str(k.VolumeNode, r, "node") != node {
 				continue
+			}
+			if owners == nil {
+				if owners, err = volumeOwners(v, k, t.ID); err != nil {
+					return nil, err
+				}
 			}
 			vol, err := v.ObjectByID(ID(k.VolumeNode, r, "volume"))
 			if err != nil {
@@ -648,10 +657,32 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 			existing := Str(k.VolumeNode, r, "contents") == "existing" &&
 				Int(k.VolumeNode, r, "replacement") >= FInt(vkr, vol, kinds.VolumeReplacements)
 			out = append(out, nodeproto.Volume{ID: vol.ID, Name: strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + vol.Name,
-				Class: FStr(vkr, vol, kinds.VolumeClass), SizeBytes: FInt(vkr, vol, kinds.VolumeSize), State: state, Existing: existing})
+				Class: FStr(vkr, vol, kinds.VolumeClass), SizeBytes: FInt(vkr, vol, kinds.VolumeSize), State: state, Existing: existing, Owner: owners[vol.Name]})
 		}
 	}
 	slices.SortFunc(out, func(a, b nodeproto.Volume) int { return strings.Compare(a.Name+a.ID.String(), b.Name+b.ID.String()) })
+	return out, nil
+}
+
+// volumeOwners maps each volume name a tenant's live workloads mount to the workload's user.
+func volumeOwners(v store.View, k Kinds, t ident.ID) (map[string]string, error) {
+	ws, err := v.List(t, k.Workload.Kind, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, w := range ws {
+		if w.State != store.Live {
+			continue
+		}
+		kr, err := v.KindRev(w.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range FMounts(kr, w) {
+			out[m.Volume] = FStr(kr, w, kinds.WorkloadUser)
+		}
+	}
 	return out, nil
 }
 

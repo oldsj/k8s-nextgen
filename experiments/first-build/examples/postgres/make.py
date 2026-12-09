@@ -4,9 +4,11 @@ import json, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE = "docker.io/library/postgres:17.12-alpine3.25"
-# Owned by root, mode 0400. A sandbox's root has no CAP_DAC_OVERRIDE, so a file owned by
-# postgres (70) cannot be read by the image's entrypoint, which reads it as root before it
-# drops to postgres. The entrypoint passes the password on to Postgres in its environment.
+# Every workload runs as the image's postgres user by number, 70:70 (its /etc/passwd), with no
+# root step: the entrypoint sees it is not root and runs Postgres as it is. The node makes each
+# pinned volume's root owned by it, and the password file is owned by it, mode 0400 (a secret's
+# user defaults to the process's).
+USER = "70:70"
 SECRET = [{"secret": "pg", "field": "password", "path": "/run/secrets/pg-password"}]
 
 
@@ -28,17 +30,17 @@ write("postgres.json", [
     put("volume", "pg-data", {"class": "pinned", "size": "512Mi"}),
     put("volume", "pg-dumps", {"class": "pinned", "size": "256Mi"}),
     put("workload", "pg", {
-        "image": IMAGE, "command": sh("pg.sh"), "ports": [{"port": 5432}],
+        "image": IMAGE, "user": USER, "command": sh("pg.sh"), "ports": [{"port": 5432}],
         "memory": "512Mi", "stop_grace": "30s", "ready_within": "60s",
         "env": {"POSTGRES_PASSWORD_FILE": "/run/secrets/pg-password", "POSTGRES_DB": "app"},
         "secrets": SECRET, "mounts": [{"volume": "pg-data", "path": "/var/lib/postgresql/data"}]}),
     put("workload", "pg-backup", {
-        "image": IMAGE, "command": sh("backup.sh"), "calls": ["pg"], "memory": "512Mi",
+        "image": IMAGE, "user": USER, "command": sh("backup.sh"), "calls": ["pg"], "memory": "512Mi",
         "env": {"DB": "app", "DUMP_EVERY": "86400", "TEST_EVERY": "604800", "KEEP": "7"},
         "secrets": SECRET, "mounts": [{"volume": "pg-dumps", "path": "/dumps"}]}),
 ])
 write("writer.json", [
     put("workload", "pg-writer", {
-        "image": IMAGE, "command": sh("writer.sh"), "calls": ["pg"], "memory": "64Mi",
+        "image": IMAGE, "user": USER, "command": sh("writer.sh"), "calls": ["pg"], "memory": "64Mi",
         "secrets": SECRET}),
 ])

@@ -103,7 +103,7 @@ rs() { runsc --root "$RSROOT" "$@"; }
 # ready NAME SECS [GEN]: until NAME is ready, at generation GEN or later when given.
 ready() {
 	local i=0
-	until [ "$(vf "$1" ready)" = true ] && [ "$(vf "$1" instance.generation)" -ge "${3:-0}" ]; do
+	until [ "$(vf "$1" ready)" = ready ] && [ "$(vf "$1" instance.generation)" -ge "${3:-0}" ]; do
 		i=$((i + 1))
 		[ $i -ge "$2" ] && fail "waited $2 s for $1 to be ready: $(nx any view workload "$1" --tenant $T; say "$OUT" | tail -8)"
 		sleep 1
@@ -111,8 +111,9 @@ ready() {
 }
 # sql SQL: run in pg's sandbox over its local socket (the image trusts local connections).
 sql() { rs exec "$(eid pg)" psql -U postgres -d app -Atc "$1" 2>&1; }
-acked() { log pg-writer | sed -n 's/^ack //p' | tail -1; }
-volid() { sed -n "s/.*volume $1 (\([^)]*\)): mounted.*/\1/p" "$A.out" | tail -1; }
+# acked: the writer's last acknowledged row. Once the writer is deleted, WID names its execution.
+acked() { if [ -n "${WID:-}" ]; then cat "$A/exec/$WID/log"; else log pg-writer; fi | sed -n 's/^ack //p' | tail -1; }
+volid() { sed -n "s/.*volume \([^ ]*\/\)\{0,1\}$1 (\([^)]*\)): mounted.*/\2/p" "$A.out" | tail -1; }
 
 say "running on $(uname -s) $(uname -m), $(runsc --version 2>&1 | head -1); memory: $(free -m | awk '/^Mem:/ { print $2 " MiB, " $7 " MiB available" }')"
 if ! vgs "$VG" >/dev/null 2>&1; then
@@ -160,6 +161,13 @@ log pg | grep -E 'initdb|PostgreSQL init process complete|ready to accept' | sed
 PGDATA_ID=$(volid pg-data)
 [ -n "$PGDATA_ID" ] || fail "the agent's log names no volume pg-data"
 say "pg-data is volume $PGDATA_ID; host view of its data directory: $(ls "$A/volumes/$PGDATA_ID/data" | head -5 | tr '\n' ' ')"
+# Postgres runs as the image's postgres user by number (the workload's user), never as root;
+# the volume's root was made owned by it.
+own=$(stat -c %u:%g "$A/volumes/$PGDATA_ID/data")
+[ "$own" = 70:70 ] || fail "pg-data's root is owned by $own, not the workload's user 70:70"
+pid=$(rs exec "$(eid pg)" sh -c 'head -1 "$PGDATA/postmaster.pid"' 2>/dev/null)
+say "pg-data's root owned by $own; postgres runs as uid $(rs exec "$(eid pg)" sh -c "awk '/^Uid/ {print \$2}' /proc/$pid/status")"
+
 [ -e "$A/volumes/$PGDATA_ID/data/PG_VERSION" ] || fail "no PG_VERSION at the top of pg-data: is PGDATA on the volume?"
 
 step "1. A client writes rows, each acknowledged after its commit"
@@ -186,6 +194,7 @@ until [ "$(acked)" -ge $((before + 100)) ] 2>/dev/null; do
 	[ $i -ge 60 ] && fail "the writer did not go on after the restart: $(log pg-writer | tail -3)"
 	sleep 1
 done
+WID=$(eid pg-writer)
 nx 0 delete workload pg-writer --tenant $T
 sleep 3
 M=$(acked)
@@ -193,7 +202,7 @@ got=$(sql "select count(*) from acks where n <= $M")
 extra=$(sql "select count(*) from acks where n > $M")
 say "last acknowledged: $M; rows 1 to $M present: $got; rows past it (committed, ack not printed): $extra"
 [ "$got" = "$M" ] || fail "acknowledged rows lost: $got of $M"
-log pg-writer | grep -c '^fail ' | sed 's/^/  inserts that failed while pg was down: /'
+cat "$A/exec/$WID/log" | grep -c '^fail ' | sed 's/^/  inserts that failed while pg was down: /'
 
 step "3. A stop by the agent gives Postgres a clean shutdown"
 g=$(vf pg instance.generation)
@@ -258,7 +267,7 @@ nx 0 volume replace pg-data --empty --tenant $T
 say "  $(say "$OUT" | tail -1)"
 ready pg 240 $((g + 1))
 log pg | grep -E 'initdb|init process complete' | head -2 | sed 's/^/  pg: /'
-say "after the replace: $(sql "select count(*) from acks" | tail -1)"
+say "after the replace, an empty database: $(sql "select count(*) from pg_tables where tablename = 'acks'") table acks"
 sql "select count(*) from acks" | grep -qx "$R" && fail "the table survived the lost volume: the drill lost nothing"
 
 step "6. The newest dump is restored"

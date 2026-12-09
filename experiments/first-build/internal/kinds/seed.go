@@ -112,7 +112,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"},
 		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"default":[],"effect":"replace"},
 		` + workloadSecretFields + `,
-		{"name":"outside","type":{"base":"list","elem":{"base":"record","fields":[{"name":"destination","type":{"base":"string","max_len":253},"required":true},{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"default":[],"effect":"live"}],
+		{"name":"outside","type":{"base":"list","elem":{"base":"record","fields":[{"name":"destination","type":{"base":"string","max_len":253},"required":true},{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"default":[],"effect":"live"},
+		{"name":"user","type":{"base":"string","max_len":21},"effect":"restart"}],
 		"diagnoses":` + workloadDiagnoses + `}`},
 	// A volume (plans/home-trial.md, C1). Pinned is the one class built: a thick LV on one node,
 	// which its volume_node decision fixes at the first placement of a workload that attaches it.
@@ -193,7 +194,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"},
 		{"name":"boot","type":{"base":"string","max_len":36},"default":"","effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
-		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts","workload.secrets","workload.secret_versions"],"fields":[
+		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts","workload.secrets","workload.secret_versions","workload.user"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -209,7 +210,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"effect":"live"},
-		` + placementSecretFields + `]}`},
+		` + placementSecretFields + `,
+		{"name":"user","type":{"base":"string","max_len":21},"effect":"live"}]}`},
 	// volume_node fixes a Pinned volume's node, once, at the first placement that needs it.
 	// replacement is the volume's replacements when it was fixed: `volume replace --empty`
 	// raises the volume's count, and the next placement fixes the volume again, empty.

@@ -254,7 +254,7 @@ func (x *exe) start() bool {
 		host := hostName(a)
 		o := sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host, Resolver: pool.Masked().Addr().Next().String(),
 			NetNS: netns.Path(ns), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts(addr, host, a.Calls),
-			HostsFile: filepath.Join(x.dir, "hosts"), Binds: binds}
+			HostsFile: filepath.Join(x.dir, "hosts"), Binds: binds, User: a.User}
 		// Secrets: files in the agent's ramfs, bound read-only; values for the environment
 		// go into a config.json in the ramfs. Nothing of them is written under x.dir.
 		if len(a.Secrets) > 0 {
@@ -262,7 +262,7 @@ func (x *exe) start() bool {
 			if err := sandbox.EnsureSecretsMount(); err != nil {
 				return err
 			}
-			uid, gid, err := sandbox.SpecUser(r.Bundle)
+			uid, gid, err := sandbox.SpecUserAs(r.Bundle, a.User)
 			if err != nil {
 				return err
 			}

@@ -5,9 +5,12 @@ package sandbox
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 )
 
 // SpecOptions are the changes made to umoci's config.json.
@@ -36,6 +39,10 @@ type SpecOptions struct {
 	// then given SpecDir as its bundle.
 	SecretEnv []string
 	SpecDir   string
+	// User is the workload's user, nodeproto.Assignment.User: "" keeps the image's own;
+	// "UID" or "UID:GID" sets the process's uid and gid, with no additional groups. The
+	// capabilities stay umoci's default (three), none of them usable by a user other than root.
+	User string
 }
 
 // Bind is one host directory at a path inside the sandbox.
@@ -60,6 +67,11 @@ func PatchSpec(bundle string, o SpecOptions) error {
 		return errors.New("config.json has no process")
 	}
 	proc["terminal"] = false // with a terminal runsc prints nothing to the log
+	if uid, gid, ok := nodeproto.ParseUser(o.User); ok {
+		proc["user"] = map[string]any{"uid": uid, "gid": gid}
+	} else if o.User != "" {
+		return fmt.Errorf("user %q is not UID or UID:GID", o.User)
+	}
 	if len(o.Args) > 0 {
 		proc["args"] = o.Args
 	}

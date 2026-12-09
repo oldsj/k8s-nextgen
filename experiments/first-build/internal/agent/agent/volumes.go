@@ -189,7 +189,11 @@ func (v *vols) ready(id ident.ID) (string, error) {
 	if err == nil {
 		var data string
 		was := volume.Mounted(v.dir(id))
-		if data, err = volume.Mount(dev, v.dir(id), create, uuid); err == nil {
+		uid, gid := -1, -1 // the root of a volume made now is owned by its workload's user
+		if u, g, ok := nodeproto.ParseUser(x.Owner); ok {
+			uid, gid = u, g
+		}
+		if data, err = volume.MountOwned(dev, v.dir(id), create, uuid, uid, gid); err == nil {
 			if !was {
 				v.ag.logf("volume %s (%s): mounted", x.Name, id) // after a boot, before its instance starts
 			}

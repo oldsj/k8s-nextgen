@@ -47,9 +47,9 @@ restore_test() {
 	newest=$(ls -1 "$D"/"$DB"-*.dump 2>/dev/null | sort | tail -1)
 	[ -n "$newest" ] || failed "restore test: no dump in $D"
 	S=/tmp/scratch
-	rm -rf "$S" && mkdir -p "$S" && chown postgres "$S"
-	gosu postgres initdb -D "$S/data" -U postgres -A trust >/dev/null || failed "restore test: initdb"
-	gosu postgres pg_ctl -D "$S/data" -l "$S/log" -w -o "-c listen_addresses='' -c unix_socket_directories=$S -c shared_buffers=16MB -c max_connections=5 -c fsync=off" start >/dev/null ||
+	rm -rf "$S" && mkdir -p "$S"
+	initdb -D "$S/data" -U postgres -A trust >/dev/null || failed "restore test: initdb"
+	pg_ctl -D "$S/data" -l "$S/log" -w -o "-c listen_addresses='' -c unix_socket_directories=$S -c shared_buffers=16MB -c max_connections=5 -c fsync=off" start >/dev/null ||
 		failed "restore test: the scratch server did not start: $(tail -2 "$S/log")"
 	ok=1
 	PGHOST=$S createdb -U postgres "$DB" || ok=0
@@ -58,7 +58,7 @@ restore_test() {
 	got=$(PGHOST=$S psql -U postgres -d "$DB" -Atc "select tablename from pg_tables where schemaname='public' order by 1")
 	rows=$(for t in $got; do printf '%s %s, ' "$t" "$(PGHOST=$S psql -U postgres -d "$DB" -Atc "select count(*) from \"$t\"")"; done)
 	err=$(tail -1 "$S/restore.err")
-	gosu postgres pg_ctl -D "$S/data" -m fast -w stop >/dev/null
+	pg_ctl -D "$S/data" -m fast -w stop >/dev/null
 	rm -rf "$S"
 	[ "$ok" = 1 ] || failed "restore test of $(basename "$newest"): $err"
 	[ "$want" = "$(echo "$got" | sort)" ] || failed "restore test of $(basename "$newest"): the dump has tables [$(echo $want)], the restore [$(echo $got)]"

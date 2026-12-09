@@ -1593,6 +1593,15 @@ if wants 19; then
 	F19=$FPID
 	waitfor 20 'on node fake-j, attached' view workload pg --tenant s19
 	waitfor 20 'its data now exists there' decisions --from 1.0 --kind volume_node --tenant s19
+	# The workload's user: numbers only, and a change of it leaves the volume's data with its
+	# old owner, which plan says.
+	sed 's/"mounts"/"user":"postgres","mounts"/' "$WORK/pg19.json" >"$WORK/pg19u.json"
+	nx 2 plan -f "$WORK/pg19u.json" --tenant s19
+	need "is not a user: write UID or UID:GID, as numbers" "a user by name"
+	sed 's/"mounts"/"user":"70:70","mounts"/' "$WORK/pg19.json" >"$WORK/pg19u.json"
+	nx 0 plan -f "$WORK/pg19u.json" --tenant s19
+	need "user the image's own user -> 70:70: the data already on pinned volume db keeps its owner" "plan of a user change"
+	say "a user by name refused; a user change's plan names the volume's owner"
 	vid=$(getf s19 volume db id)
 	[ -f "$WORK/f19/volumes/$vid" ] || fail "fake-j holds no file for volume db"
 	rm "$WORK/f19/volumes/$vid"

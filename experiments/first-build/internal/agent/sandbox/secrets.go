@@ -12,6 +12,8 @@ import (
 	"strings"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 )
 
 // Secrets on the node (plans/home-trial.md, "Build log: C3").
@@ -183,6 +185,15 @@ func WriteSecrets(id string, uid, gid int, files []SecretFile) ([]Bind, error) {
 
 // pathErr is an error's text. An os error names a path and an operation, never file content.
 func pathErr(err error) string { return err.Error() }
+
+// SpecUserAs is the user the process will run as: the workload's user when set
+// (nodeproto.Assignment.User), else the image's, from the bundle's config.json.
+func SpecUserAs(bundle, user string) (uid, gid int, err error) {
+	if u, g, ok := nodeproto.ParseUser(user); ok {
+		return u, g, nil
+	}
+	return SpecUser(bundle)
+}
 
 // SpecUser reads the user the bundle's process runs as, from its config.json.
 func SpecUser(bundle string) (uid, gid int, err error) {

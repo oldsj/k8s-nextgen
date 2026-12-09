@@ -30,7 +30,9 @@ func CheckEntry(e *entry.Entry, known []kinds.KindRev) error {
 		}
 		return kinds.KindRev{}, fmt.Errorf("kind revision %s is not known", id)
 	}
+	made := map[ident.ID]bool{}
 	for _, kr := range e.KindRevs {
+		made[kr.ID] = true
 		if !kr.Extends.IsZero() {
 			prev, err := get(kr.Extends)
 			if err == nil {
@@ -51,8 +53,20 @@ func CheckEntry(e *entry.Entry, known []kinds.KindRev) error {
 		if err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
-		if r.Op == entry.Insert {
+		if r.Op == entry.Insert || r.Op == entry.Move {
 			if err := insertComplete(kr, r); err != nil {
+				return fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
+			}
+		}
+		if r.Op == entry.Move {
+			// A move goes from a known revision of the kind into one this entry makes with
+			// tables of its own (moveRow).
+			from, err := get(r.From)
+			if err == nil && (from.Kind != kr.Kind || !kr.Extends.IsZero() || !made[kr.ID]) {
+				err = fmt.Errorf("a move from %s revision %d into %s revision %d, which is not a new revision of the kind with tables of its own",
+					from.Name, from.N, kr.Name, kr.N)
+			}
+			if err != nil {
 				return fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
 			}
 		}

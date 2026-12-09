@@ -64,6 +64,43 @@ type Plan struct {
 	// Secret is set for a secret command's changeset: the objects it moves to the version,
 	// and those that stay.
 	Secret *SecretPlan `json:"secret,omitempty"`
+	// Migrations are the changes to existing kinds (plans/stage3.md, slice 3).
+	Migrations []MigrationPlan `json:"migrations,omitempty"`
+	// Warnings are for the writer: a write to an object another tenant's migration rewrote
+	// (decision 17).
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+// MigrationPlan is one kind change: the kind's changes, then every object it rewrites,
+// grouped by tenant, the other tenants it tells, and the entry's size against the limit.
+type MigrationPlan struct {
+	Kind       string          `json:"kind"`
+	From       int             `json:"from"` // the kind's revision before and after
+	To         int             `json:"to"`
+	Extends    bool            `json:"extends"` // the new revision extends the kind's tables; nothing is rewritten
+	Lines      []string        `json:"lines"`
+	Checked    int             `json:"checked"` // live and retiring objects checked against the new revision
+	Tenants    []TenantRewrite `json:"tenants,omitempty"`
+	Rewritten  int             `json:"rewritten"`
+	Told       []string        `json:"told,omitempty"` // one warning per other tenant whose objects are rewritten
+	EntryBytes int             `json:"entry_bytes,omitempty"`
+	Limit      int             `json:"limit,omitempty"`
+}
+
+// TenantRewrite is one tenant's rewritten objects.
+type TenantRewrite struct {
+	Tenant  string            `json:"tenant"`
+	Objects []RewrittenObject `json:"objects"`
+}
+
+// RewrittenObject is one object a migration moves into the new revision, with each value
+// that changes as "field: old -> new".
+type RewrittenObject struct {
+	Name     string   `json:"name"`
+	ID       ident.ID `json:"id"`
+	Writer   string   `json:"writer"`
+	Retiring bool     `json:"retiring,omitempty"`
+	Changes  []string `json:"changes"`
 }
 
 // ObjectDiff is one object's change: op "insert", "update", "retire" or "unchanged".
@@ -130,6 +167,10 @@ type Result struct {
 	Outcomes  int            `json:"outcomes"`
 	Replayed  bool           `json:"replayed,omitempty"`
 	Unchanged bool           `json:"unchanged,omitempty"` // nothing to propose; nothing stored
+	// Rewritten counts the objects a kind change moved into its new revision; they get no
+	// outcome (decision 16). Warnings are the plan's, for the writer (decision 17).
+	Rewritten int      `json:"rewritten,omitempty"`
+	Warnings  []string `json:"warnings,omitempty"`
 }
 
 type ObjectResult struct {

@@ -173,7 +173,16 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 			if err != nil {
 				return nil, err
 			}
-			stored[o.Name] = kinds.StoredKind{Rev: kr, ByRelease: o.Writer == p.writer}
+			sk := kinds.StoredKind{Rev: kr, ByRelease: o.Writer == p.writer}
+			if !sk.ByRelease {
+				// A person may change a kind the release declared, in the fields the
+				// release's code does not read (slice 3). The kind is still the release's;
+				// the fields it never wrote are the person's, and are kept.
+				if sk.ByRelease, sk.ReleaseFields, err = releaseWrote(v, o.ID, p.writer); err != nil {
+					return nil, err
+				}
+			}
+			stored[o.Name] = sk
 			p.kindObjs[o.Name] = o
 		}
 		if len(objs) < 1000 {
@@ -237,6 +246,33 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 	}
 	p.final = e
 	return p, nil
+}
+
+// releaseWrote reads a kind object's history for the newest revision the release's actor
+// wrote: whether there is one, and the identities of the fields it held then.
+func releaseWrote(v store.View, id, writer ident.ID) (bool, []kinds.FieldID, error) {
+	hist, err := v.History(id)
+	if err != nil {
+		return false, nil, err
+	}
+	for i := len(hist) - 1; i >= 0; i-- {
+		h := hist[i]
+		if h.Writer != writer {
+			continue
+		}
+		var fs []kinds.Field
+		if j := h.Fields[kinds.KindFieldFields].JSON; j != nil {
+			if err := json.Unmarshal(j, &fs); err != nil {
+				return false, nil, fmt.Errorf("kind %s: its fields as the release wrote them: %w", h.Name, err)
+			}
+		}
+		ids := make([]kinds.FieldID, 0, len(fs))
+		for _, f := range fs {
+			ids = append(ids, f.ID)
+		}
+		return true, ids, nil
+	}
+	return false, nil, nil
 }
 
 func dedupe(xs []string) []string {

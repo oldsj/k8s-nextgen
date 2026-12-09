@@ -90,7 +90,7 @@ func (a *Admitter) Decide(ctx context.Context, p authz.Principal, d Decision) (R
 			v.Close()
 		}
 	}
-	return a.run(ctx, key, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+	return a.run(ctx, key, a.o.Budget, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
 		p, err := a.resolve(v, p)
 		if err != nil {
 			return nil, Result{}, err

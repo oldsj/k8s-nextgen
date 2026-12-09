@@ -183,6 +183,39 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 			}
 		}
 	}
+	for _, m := range pl.Migrations {
+		how := "tables of its own"
+		if m.Extends {
+			how = fmt.Sprintf("extends revision %d's tables", m.From)
+		}
+		fmt.Fprintf(w, "migration of kind %s: revision %d -> %d, %s\n", m.Kind, m.From, m.To, how)
+		for _, l := range m.Lines {
+			fmt.Fprintf(w, "    %s\n", l)
+		}
+		for _, tr := range m.Tenants {
+			fmt.Fprintf(w, "  tenant %s: %d objects rewritten\n", tr.Tenant, len(tr.Objects))
+			for _, o := range tr.Objects {
+				st := ""
+				if o.Retiring {
+					st = ", retiring"
+				}
+				fmt.Fprintf(w, "    %s %s %s (writer %s%s): %s\n", m.Kind, o.Name, o.ID, o.Writer, st, strings.Join(o.Changes, "; "))
+			}
+		}
+		for _, x := range m.Told {
+			fmt.Fprintf(w, "  %s\n", x)
+		}
+		if m.Checked > 0 {
+			fmt.Fprintf(w, "  %d objects checked against revision %d\n", m.Checked, m.To)
+		}
+		fmt.Fprintf(w, "  %d objects rewritten\n", m.Rewritten)
+		if m.Limit > 0 {
+			fmt.Fprintf(w, "  entry size %d bytes, of a migration limit of %d\n", m.EntryBytes, m.Limit)
+		}
+	}
+	for _, x := range pl.Warnings {
+		fmt.Fprintln(w, x)
+	}
 	if len(pl.References) > 0 {
 		fmt.Fprintln(w, "references")
 		for _, r := range pl.References {
@@ -303,6 +336,12 @@ func PrintResult(w io.Writer, r admission.Result) {
 	}
 	for _, o := range r.Objects {
 		fmt.Fprintf(w, "  %s %s %s %s rev %s\n", o.Op, o.Kind, o.Name, o.ID, o.Rev)
+	}
+	if r.Rewritten > 0 {
+		fmt.Fprintf(w, "%d objects rewritten into the kind's new revision, with no outcome each\n", r.Rewritten)
+	}
+	for _, x := range r.Warnings {
+		fmt.Fprintln(w, x)
 	}
 }
 

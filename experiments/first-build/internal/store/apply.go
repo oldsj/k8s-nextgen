@@ -136,6 +136,10 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 			if stmts, err = a.extension(tx, kr, kindRev); err != nil {
 				return nil, fmt.Errorf("kind revision %s (%s revision %d): %w", kr.ID, kr.Name, kr.N, err)
 			}
+		} else if kr.N > 1 {
+			if err := a.migration(tx, kr, kindRev); err != nil {
+				return nil, fmt.Errorf("kind revision %s (%s revision %d): %w", kr.ID, kr.Name, kr.N, err)
+			}
 		}
 		for _, q := range stmts {
 			if err := tx.Exec(q); err != nil {
@@ -167,6 +171,12 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 	default:
 		changeset = b(ident.ID{}) // the bootstrap, and approvals, belong to no changeset
 	}
+	moves, moved := 0, 0
+	for _, r := range e.Rows {
+		if r.Op == entry.Move {
+			moves++
+		}
+	}
 	for i, r := range e.Rows {
 		kr, err := kindRev(r.KindRev)
 		if err != nil {
@@ -176,8 +186,22 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", i, err)
 		}
-		if err := writeRow(tx, kr, root, r, gen, idx, changeset); err != nil {
-			return nil, fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
+		if r.Op == entry.Move {
+			if err := a.moveRow(tx, kr, root, r, gen, idx, changeset, kindRev, entryKRs); err != nil {
+				return nil, fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
+			}
+			if moved++; moved == (moves+1)/2 {
+				crashpoint.Hit("apply-move")
+			}
+		} else {
+			if r.Op == entry.Insert && kr.Class == kinds.Declared {
+				if err := a.current(tx, kr, root, kindRev); err != nil {
+					return nil, fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
+				}
+			}
+			if err := writeRow(tx, kr, root, r, gen, idx, changeset); err != nil {
+				return nil, fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
+			}
 		}
 		note := ""
 		if e.Decision != nil && i < len(e.Decision.Notes) {
@@ -186,6 +210,15 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		sums = append(sums, rowSum{r.Op, kr.Name, r.ID, r.Name, r.Rev, note})
 	}
 	crashpoint.Hit("apply-rows")
+	// A revision with tables of its own, of a kind that had objects, moves every one: the
+	// earlier tables keep no live or retiring object, so the kind is wholly new.
+	for _, kr := range e.KindRevs {
+		if kr.Extends.IsZero() && kr.N > 1 {
+			if err := a.movedAll(tx, kr, kindRev); err != nil {
+				return nil, fmt.Errorf("kind revision %s (%s revision %d): %w", kr.ID, kr.Name, kr.N, err)
+			}
+		}
+	}
 
 	for _, rs := range e.Refs {
 		if err := setRefs(tx, rs, gen, idx); err != nil {

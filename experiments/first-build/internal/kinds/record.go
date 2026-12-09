@@ -217,6 +217,16 @@ func checkRecord(raw json.RawMessage, path string, add func(code, field, format 
 		s.Type = t
 		if len(in.Default) > 0 && string(in.Default) != "null" {
 			e, code, msg := scalar(t, in.Default)
+			if code != "" {
+				// A kind read back holds a sub-field's default in the stored form ({"s": "tcp"}),
+				// so that form is taken too, as a field's default is (compile).
+				var tv Value
+				if json.Unmarshal(in.Default, &tv) == nil {
+					if e2, c2, _ := scalar(t, Display(Field{Type: t}, tv)); c2 == "" {
+						e, code = e2, ""
+					}
+				}
+			}
 			switch {
 			case in.Required:
 				add(CodeType, p+".default", "a required sub-field takes no default")

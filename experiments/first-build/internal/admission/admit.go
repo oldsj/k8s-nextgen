@@ -20,7 +20,7 @@ import (
 
 // Plan evaluates a changeset on its own view, outside the queue, and proposes nothing.
 func (a *Admitter) Plan(ctx context.Context, p authz.Principal, r PlanRequest) (Plan, error) {
-	v, err := a.s.Read(ctx, a.o.Budget)
+	v, err := a.s.Read(ctx, a.budget(&r.Changeset, false))
 	if err != nil {
 		return Plan{}, err
 	}
@@ -45,7 +45,7 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 	if (r.Changeset == nil) == r.Approval.IsZero() {
 		return Result{}, &Rejected{[]kinds.Rejection{{Code: CodeOp, Message: "give a changeset or an approval, not both or neither"}}}
 	}
-	return a.turn(ctx, p, r.Tenant, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+	return a.turn(ctx, p, r.Tenant, a.budget(r.Changeset, !r.Approval.IsZero()), func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
 		p, err := a.resolve(v, p)
 		if err != nil {
 			return nil, Result{}, err
@@ -91,7 +91,7 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 			return nil, Result{}, reject(CodeApprovalDiff, "", "the diff is not the one approved in %s\n%s", r.Approval,
 				describeDiff(v, approved.Diff, ev.diff))
 		}
-		res := Result{Objects: ev.objects, Outcomes: ev.outcomes}
+		res := Result{Objects: ev.objects, Outcomes: ev.outcomes, Rewritten: ev.rewritten, Warnings: ev.plan.Warnings}
 		if res.Objects == nil {
 			res.Objects = []ObjectResult{}
 		}
@@ -111,7 +111,7 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 // Approve evaluates a changeset in a turn and commits an approval entry holding its input, its
 // canonical diff and the diff's hash.
 func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequest) (Result, error) {
-	return a.turn(ctx, p, r.Tenant, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+	return a.turn(ctx, p, r.Tenant, a.budget(&r.Changeset, false), func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
 		p, err := a.resolve(v, p)
 		if err != nil {
 			return nil, Result{}, err
@@ -158,14 +158,31 @@ func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequ
 
 type turnFunc func(ctx context.Context, v store.View) (*entry.Entry, Result, error)
 
+// budget is the read budget of a changeset's turn. A change to a kind reads every object of
+// it in one read (slice 3), as the server's own walks do, under store.ScanBudget; so does an
+// approval's turn, whose changeset is read inside it.
+func (a *Admitter) budget(cs *Changeset, approval bool) store.Budget {
+	if approval {
+		return store.ScanBudget
+	}
+	if cs != nil {
+		for _, c := range cs.Changes {
+			if c.Kind == "kind" {
+				return store.ScanBudget
+			}
+		}
+	}
+	return a.o.Budget
+}
+
 // turn waits for the actor's turn in the tenant, runs f on a fresh view, and proposes what f
 // returns. Once the turn starts it runs to its reply whatever the client does.
-func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, f turnFunc) (Result, error) {
+func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, b store.Budget, f turnFunc) (Result, error) {
 	key, err := a.key(ctx, p, tenant)
 	if err != nil {
 		return Result{}, err
 	}
-	return a.run(ctx, key, f)
+	return a.run(ctx, key, b, f)
 }
 
 // ancestors are a tenant's ancestors from the root down, the root included and the tenant
@@ -196,7 +213,7 @@ func (a *Admitter) ancestors(ctx context.Context, tenant ident.ID) ([]ident.ID, 
 }
 
 // run waits for key's turn, runs f on a fresh view, and proposes what f returns.
-func (a *Admitter) run(ctx context.Context, key fairq.Key, f turnFunc) (Result, error) {
+func (a *Admitter) run(ctx context.Context, key fairq.Key, b store.Budget, f turnFunc) (Result, error) {
 	up, err := a.ancestors(ctx, key.Tenant)
 	if err != nil {
 		return Result{}, err
@@ -207,7 +224,7 @@ func (a *Admitter) run(ctx context.Context, key fairq.Key, f turnFunc) (Result, 
 	}
 	defer t.End()
 	ctx = context.WithoutCancel(ctx)
-	v, err := a.s.Read(ctx, a.o.Budget)
+	v, err := a.s.Read(ctx, b)
 	if err != nil {
 		return Result{}, err
 	}

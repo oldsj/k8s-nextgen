@@ -141,6 +141,10 @@ type KindRev struct {
 	// Diagnoses are the failures this kind's controllers can report about its objects (ADR
 	// 0017). Only the release's kinds declare any until tenant controllers exist.
 	Diagnoses []DiagnosisDecl `json:"diagnoses,omitempty"`
+	// Migration is the steps that made this revision from the one before it, as authored
+	// (plans/stage3.md, decisions 14 and 15): field 7 of the kind that describes kinds. A
+	// revision that no steps made has none.
+	Migration []MigrationStep `json:"migration,omitempty"`
 }
 
 // DiagnosisDecl declares one diagnosis: a stable code, typed facts, and the message and help

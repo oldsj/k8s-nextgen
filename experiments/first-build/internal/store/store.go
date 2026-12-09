@@ -177,7 +177,7 @@ type Figure struct {
 }
 
 // CrashPoints are the crash points this package and its member declare.
-var CrashPoints = append([]string{"apply-rows"}, member.CrashPoints...)
+var CrashPoints = append([]string{"apply-rows", "apply-move"}, member.CrashPoints...)
 
 type store struct {
 	m           *member.Member

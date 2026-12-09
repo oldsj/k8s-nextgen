@@ -62,6 +62,12 @@ const (
 	// Tombstone ends a retiring declared object's retirement: its state becomes retired and its
 	// writer stays. Only a decision by controller:retirement writes one.
 	Tombstone Op = "tombstone"
+	// Move rewrites one live or retiring object into its kind's new revision, which has tables
+	// of its own (plans/stage3.md, slice 3, decision 16): the row leaves From's table, and the
+	// new one, with every field in Set, goes in KindRev's. Its writer, state and source stay,
+	// and its revision goes up by one. Only a changeset that changes the object's kind, in
+	// the same entry, writes one. It is entry format 2 with optional fields (decision 8).
+	Move Op = "move"
 )
 
 type Entry struct {
@@ -95,8 +101,12 @@ type Row struct {
 	Prev    rev.Revision                  `json:"prev,omitzero"` // zero for insert; the apply loop's tripwire
 	Writer  ident.ID                      `json:"w"`             // the writer's actor identity
 	Source  *Source                       `json:"src,omitempty"`
-	Set     map[kinds.FieldID]kinds.Value `json:"set,omitempty"` // insert: every field; update: changed fields
+	Set     map[kinds.FieldID]kinds.Value `json:"set,omitempty"` // insert and move: every field; update: changed fields
 	Old     map[kinds.FieldID]kinds.Value `json:"old,omitempty"` // update: those fields' values before
+	// A move's source: the kind revision the object is read in before it, and whether it is
+	// retiring. Both are tripwires the applier checks against the row it moves.
+	From     ident.ID `json:"from,omitzero"`
+	Retiring bool     `json:"retiring,omitempty"`
 }
 
 // Obligation is what a resolved reference obliges: 1 dependency, 2 belongs to (stage 2).

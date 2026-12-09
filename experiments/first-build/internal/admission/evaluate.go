@@ -49,6 +49,8 @@ type evaluation struct {
 	hash     entry.Hash
 
 	newKindRevs []kinds.KindRev
+	migrations  []*migration // changes to existing kinds (migrate.go)
+	rewritten   int
 }
 
 // pending is one object the changeset writes.
@@ -108,7 +110,8 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	}
 
 	var objs []*pending
-	seen := map[string]int{} // kind/name -> change number
+	kindHist := map[ident.ID][]store.Object{} // kind objects histories, read for rewriteWarning
+	seen := map[string]int{}                  // kind/name -> change number
 	creates := map[nameKey]ident.ID{}
 	deletes := map[ident.ID]*pending{}
 	for i, c := range cs.Changes {
@@ -158,14 +161,19 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			}
 		}
 		if c.Kind == "kind" {
-			pd, err := a.kindChange(v, t, kindKind, c, n, gen, writer, reject)
+			pd, mig, err := a.kindChange(v, t, kindKind, c, n, gen, writer, reject)
 			if err != nil {
 				return nil, err
 			}
 			if pd != nil {
 				objs = append(objs, pd)
 				ev.entryKindRev(pd)
-				creates[nameKey{kindKind.Kind, c.Name}] = pd.row.ID
+				if mig == nil {
+					creates[nameKey{kindKind.Kind, c.Name}] = pd.row.ID
+				}
+			}
+			if mig != nil {
+				ev.migrations = append(ev.migrations, mig)
 			}
 			continue
 		}
@@ -182,6 +190,15 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			}
 			reject(CodeWriter, c.Name, "", "its writer is %s", v.ActorName(cur.Writer))
 			continue
+		}
+		if exists {
+			w, err := rewriteWarning(v, t, kr, cur, kindHist)
+			if err != nil {
+				return nil, err
+			}
+			if w != "" {
+				ev.plan.Warnings = append(ev.plan.Warnings, w)
+			}
 		}
 		if c.Op == "delete" {
 			// A kind a tenant below the root declared, whose objects nothing converges, has
@@ -237,6 +254,19 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 		objs = append(objs, &pending{change: n, kr: kr, vals: vals, row: entry.Row{Op: entry.Update, KindRev: cur.KindRev, ID: cur.ID,
 			Tenant: t.ID, Name: c.Name, Rev: cur.Rev.Next(gen), Prev: cur.Rev, Writer: writer, Source: c.Source, Set: set, Old: old}})
+	}
+
+	// Kind changes: every object of the kind is read in the kind's revision before the change,
+	// so a changeset that changes a kind writes no object of it besides.
+	for _, m := range ev.migrations {
+		for _, pd := range objs {
+			if pd.newKR == nil && pd.kr.Kind == m.ch.From.Kind {
+				reject(kinds.CodeStep, pd.row.Name, "", "this changeset changes kind %s; write its objects in another changeset", m.ch.From.Name)
+			}
+		}
+		if err := a.scan(v, t, m, gen, reject); err != nil {
+			return nil, err
+		}
 	}
 
 	// The edge: every route the changeset puts or leaves behind is checked against the store
@@ -365,7 +395,13 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	// The schema budget.
 	need := 0
 	for _, kr := range ev.newKindRevs {
-		need += store.SchemaObjectsFor(kr)
+		var prev *kinds.KindRev
+		for _, m := range ev.migrations {
+			if m.ch.To.ID == kr.ID && !kr.Extends.IsZero() {
+				prev = &m.ch.From
+			}
+		}
+		need += store.SchemaObjectsDelta(prev, kr)
 	}
 	if need > 0 {
 		have, err := v.SchemaObjects()
@@ -486,6 +522,18 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			Name: pd.row.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: outcomesP.ID, Set: vals})
 		ev.outcomes++
 	}
+	// A kind change's move rows, with no outcome each (decision 16), and the references of
+	// the fields it drops.
+	var known []kinds.KindRev
+	for _, m := range ev.migrations {
+		for _, r := range m.rows {
+			r.KindRev = m.ch.To.ID
+			e.Rows = append(e.Rows, r)
+		}
+		e.Refs = append(e.Refs, m.refs...)
+		known = append(known, m.ch.From)
+		ev.rewritten += len(m.rows)
+	}
 	e.KindRevs = ev.newKindRevs
 	diff, hash, err := entry.Canonical(e, store.Names(v))
 	if err != nil {
@@ -498,6 +546,38 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	}
 	e.Changeset = &entry.Changeset{ID: csID, Tenant: t.ID, Writer: writer, Agent: p.AgentID(), Approval: approval,
 		DiffHash: hash, Changes: len(objs)}
+	if len(ev.migrations) > 0 {
+		// The entry is checked as the applier will check it, and its size against the
+		// migration limit, before anything is proposed.
+		b, err := json.Marshal(e)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range ev.migrations {
+			if m.ch.Rewrite {
+				m.plan.EntryBytes, m.plan.Limit = len(b), MigrationMaxBytes
+			}
+		}
+		if ev.rewritten > 0 && len(b) > MigrationMaxBytes {
+			reject(CodeTooBig, ev.migrations[0].ch.From.Name, "", "the migration's entry is %d bytes, over the limit of %d bytes for a migration (half the entry cap of %d); a kind with this much data cannot change incompatibly in this build",
+				len(b), MigrationMaxBytes, entry.MaxBytes)
+		}
+		check := &entry.Entry{V: e.V, Gen: e.Gen, Type: e.Type, KindRevs: e.KindRevs}
+		for _, r := range e.Rows {
+			if r.Op == entry.Move {
+				check.Rows = append(check.Rows, r)
+			}
+		}
+		if err := store.CheckEntry(check, known); err != nil {
+			reject(kinds.CodeNotApplied, ev.migrations[0].ch.From.Name, "", "the entry would not apply: %v", err)
+		}
+		for _, m := range ev.migrations {
+			ev.plan.Migrations = append(ev.plan.Migrations, m.plan)
+		}
+		if len(ev.rej) > 0 {
+			return ev, nil
+		}
+	}
 	ev.entry = e
 	return ev, nil
 }
@@ -518,13 +598,14 @@ func fieldName(kr kinds.KindRev, id kinds.FieldID) string {
 	return fmt.Sprintf("field %d", id)
 }
 
-// kindChange checks a put of a kind object in tenant t. It returns the new kind's object, or
-// nil if the kind is unchanged or refused.
+// kindChange checks a put of a kind object in tenant t. It returns the kind object's insert,
+// or its update and the change to an existing kind (slice 3), or nil if the kind is unchanged
+// or refused.
 func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindRev, c Change, n int, gen rev.Gen,
-	writer ident.ID, reject func(code, object, field, format string, args ...any)) (*pending, error) {
+	writer ident.ID, reject func(code, object, field, format string, args ...any)) (*pending, *migration, error) {
 	if c.Op == "delete" {
-		reject(kinds.CodeKindChange, c.Name, "", "deleting a kind comes in stage 3")
-		return nil, nil
+		reject(kinds.CodeKindChange, c.Name, "", "deleting a kind is not built in this stage")
+		return nil, nil, nil
 	}
 	var prev *kinds.KindRev
 	cur, err := v.Kind(t.ID, c.Name)
@@ -534,34 +615,41 @@ func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindR
 	case err == nil:
 		above, terr := v.TenantByID(cur.Tenant)
 		if terr != nil {
-			return nil, terr
+			return nil, nil, terr
 		}
 		reject(CodeShadow, c.Name, "", "tenant %s above uses the kind name %s", above.Path, c.Name)
-		return nil, nil
+		return nil, nil, nil
 	case !errors.Is(err, store.ErrNotFound):
-		return nil, err
+		return nil, nil, err
 	}
 	if prev == nil {
 		// And below: no tenant under t may already use the name.
 		below, err := a.kindBelow(v, t, c.Name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if below != "" {
 			reject(CodeShadow, c.Name, "", "tenant %s below uses the kind name %s", below, c.Name)
-			return nil, nil
+			return nil, nil, nil
 		}
 	}
 	in, _ := json.Marshal(c.Fields)
-	got, rej := kinds.CheckKind(in, prev)
+	var got kinds.KindRev
+	var ch *kinds.Change
+	var rej []kinds.Rejection
+	if prev == nil {
+		got, rej = kinds.CheckKind(in, nil)
+	} else if ch, rej = kinds.CheckKindChange(in, *prev); ch != nil {
+		got = ch.To
+	}
 	for _, r := range rej {
 		if r.Object == "" {
 			r.Object = c.Name
 		}
 		reject(r.Code, r.Object, r.Field, "%s", r.Message)
 	}
-	if len(rej) > 0 || prev != nil {
-		return nil, nil // refused, or identical to the kind as it is
+	if len(rej) > 0 || (prev != nil && ch == nil) {
+		return nil, nil, nil // refused, or identical to the kind as it is
 	}
 	// Reference targets in the kind must exist (ADR 0001), or be the kind itself.
 	for _, f := range got.Fields {
@@ -575,14 +663,35 @@ func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindR
 		if _, err := v.Kind(t.ID, target); errors.Is(err, store.ErrNotFound) {
 			reject(CodeNoKind, c.Name, f.Name, "refers to the kind %q, which tenant %s cannot see", target, t.Path)
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	got.ID, got.Kind, got.Name, got.Tenant = ident.New(), ident.New(), c.Name, t.ID
+	if ch == nil {
+		got.ID, got.Kind, got.Name, got.Tenant = ident.New(), ident.New(), c.Name, t.ID
+		vals := got.ObjectValues(kindKind)
+		return &pending{change: n, kr: kindKind, vals: vals, row: entry.Row{Op: entry.Insert, KindRev: kindKind.ID,
+			ID: got.Kind, Tenant: t.ID, Name: c.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: writer, Set: vals},
+			newKR: &got}, nil, nil
+	}
+	// A change to the kind: its object's update, written by the person who changes it, and
+	// the new revision, with an identity of its own.
+	obj, err := v.Object(t.ID, kindKind.Kind, c.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	ch.To.ID = ident.New()
+	got = ch.To
 	vals := got.ObjectValues(kindKind)
-	return &pending{change: n, kr: kindKind, vals: vals, row: entry.Row{Op: entry.Insert, KindRev: kindKind.ID,
-		ID: got.Kind, Tenant: t.ID, Name: c.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: writer, Set: vals},
-		newKR: &got}, nil
+	set, old := map[kinds.FieldID]kinds.Value{}, map[kinds.FieldID]kinds.Value{}
+	for _, f := range kindKind.Fields {
+		if !kinds.Equal(obj.Fields[f.ID], vals[f.ID]) {
+			set[f.ID], old[f.ID] = vals[f.ID], obj.Fields[f.ID]
+		}
+	}
+	pd := &pending{change: n, kr: kindKind, vals: vals, row: entry.Row{Op: entry.Update, KindRev: obj.KindRev, ID: obj.ID,
+		Tenant: t.ID, Name: c.Name, Rev: obj.Rev.Next(gen), Prev: obj.Rev, Writer: writer, Source: c.Source, Set: set, Old: old},
+		newKR: &got}
+	return pd, &migration{ch: ch, pd: pd, obj: obj}, nil
 }
 
 // entryKindRev records a kind revision the changeset creates.

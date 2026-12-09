@@ -36,7 +36,7 @@ wants() { case " $CASES " in *" $1 "*) return 0 ;; esac; return 1; }
 # Overlays, as scripts/stage3.sh step 1 builds its binaries.
 OV=$W/ov
 mkdir -p "$OV" "$W/bin"
-sed 's/^const Version = 1$/const Version = 2/' "$REL" >"$OV/release2.go"
+sed 's/^const Version = 2$/const Version = 3/' "$REL" >"$OV/release3.go"
 cat >"$OV/helpers.go" <<'EOF'
 package kinds
 
@@ -138,12 +138,12 @@ func init() {
 }
 EOF
 printf 'package kinds\n\nfunc init() { vNewKind() }\n' >"$OV/seed_newkind.go"
-# The kind that describes kinds with a seventh field; KindRev.Values() left as it is.
-sed -e 's|^\t\tNextField: 7,$|\t\tNextField: 8,|' \
-	-e 's|^\t\t\t{ID: KindFieldDiagnoses, Name: "diagnoses".*$|&\n\t\t\t{ID: 7, Name: "added_notes", Type: Type{Base: "list", Elem: \&Type{Base: "string"}}, Default: ptr(JSONValue([]byte("[]"))), Effect: "live"},|' \
+# The kind that describes kinds with an eighth field; KindRev.Values() left as it is.
+sed -e 's|^\t\tNextField: 8,$|\t\tNextField: 9,|' \
+	-e 's|^\t\t\t{ID: KindFieldMigration, Name: "migration".*$|&\n\t\t\t{ID: 8, Name: "added_notes", Type: Type{Base: "list", Elem: \&Type{Base: "string"}}, Default: ptr(JSONValue([]byte("[]"))), Effect: "live"},|' \
 	"$KD/kindkind.go" >"$OV/kindkind_kk.go"
 grep -q added_notes "$OV/kindkind_kk.go" || fail "the kindkind.go overlay changed nothing"
-H="\"$KD/aaa_v_helpers.go\": \"$OV/helpers.go\", \"$REL\": \"$OV/release2.go\""
+H="\"$KD/aaa_v_helpers.go\": \"$OV/helpers.go\", \"$REL\": \"$OV/release3.go\""
 mk() { printf '{"Replace": {%s}}\n' "$2" >"$OV/$1.json"; }
 mk bx "$H, \"$KD/aab_v_bx.go\": \"$OV/seed_bx.go\""
 mk r "$H, \"$KD/aab_v_r.go\": \"$OV/seed_r.go\""
@@ -245,7 +245,7 @@ if wants 1; then
 	objs "$W/bin/bx" "$d" >"$W/base.objs"
 	stop
 	dump "$d" >"$W/base.dump"
-	grep -q 'cluster_version 2' "$W/base.dump" || fail "BX did not bring S forward"
+	grep -q 'cluster_version 3' "$W/base.dump" || fail "BX did not bring S forward"
 	bad=0
 	for cp in log-synced@1 log-synced@2 apply-before@1 apply-before@2 apply-mid@1 apply-mid@2 apply-rows@1 apply-after@1 apply-after@2 snapshot-copied@1 snapshot-copied@2 snapshot-published@1 snapshot-published@2; do
 		for how in off rebuild; do

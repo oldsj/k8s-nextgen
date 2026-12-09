@@ -59,6 +59,12 @@ func (s *store) Subscribe(ctx context.Context, from rev.Index, f Filter) (<-chan
 					o.State = Retiring
 				case entry.Tombstone:
 					o.State = Retired
+				case entry.Move:
+					// A migration's rewrite: every field, in the new revision; the object's
+					// state is the one it had (plans/stage3.md, slice 3).
+					if r.Retiring {
+						o.State = Retiring
+					}
 				}
 				select {
 				case out <- Change{Index: o.Index, Op: r.Op, Object: o}:

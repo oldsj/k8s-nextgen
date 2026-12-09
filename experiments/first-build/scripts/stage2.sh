@@ -783,43 +783,43 @@ if wants 8; then
 		case $l in *"the agent speaks $ABOVE-$ABOVE, the control plane "*"-$NEWEST"*) ;; *) fail "S0106 does not name both ranges: $l" ;; esac
 		say "a fake offering $ABOVE-$ABOVE: $l"
 		stopfake "$F8V"
-		# Releases: a control plane built as release 3 bootstraps a store at cluster version 3.
+		# Releases: a control plane built as release 4 bootstraps a store at cluster version 4.
 		REL=$ROOT/internal/release/release.go
-		sed 's/^const Version = 1$/const Version = 3/' "$REL" >"$WORK/release3.go"
-		cmp -s "$REL" "$WORK/release3.go" && fail "the release overlay changed nothing: release.go is not as expected"
-		printf '{"Replace": {"%s": "%s"}}\n' "$REL" "$WORK/release3.go" >"$WORK/overlay-r3.json"
-		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-r3.json" -o "$WORK/nextgen-r3" ./cmd/nextgen) >"$WORK/build-r3.txt" 2>&1 ||
-			fail "the release 3 build failed: $(cat "$WORK/build-r3.txt")"
+		sed 's/^const Version = 2$/const Version = 4/' "$REL" >"$WORK/release4.go"
+		cmp -s "$REL" "$WORK/release4.go" && fail "the release overlay changed nothing: release.go is not as expected"
+		printf '{"Replace": {"%s": "%s"}}\n' "$REL" "$WORK/release4.go" >"$WORK/overlay-r4.json"
+		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-r4.json" -o "$WORK/nextgen-r4" ./cmd/nextgen) >"$WORK/build-r4.txt" 2>&1 ||
+			fail "the release 4 build failed: $(cat "$WORK/build-r4.txt")"
 		stop
 		D8R=$WORK/s8r
-		serve "$WORK/nextgen-r3" "$D8R"
+		serve "$WORK/nextgen-r4" "$D8R"
 		P8R=$PID
 		URL8R="http://$(cat "$D8R/nextgen.addr")"
-		# Release 1 is below cluster version 3 minus one: refused S0107.
+		# Release 2, this tree, is below cluster version 4 minus one: refused S0107.
 		fake fake-b "$WORK/fake8r" good=ok "$BIN" "$URL8R"
 		F8R=$FPID
 		i=0
 		until grep -q '^refused S0107' "$WORK/fake8r/log"; do
 			i=$((i + 1))
-			[ $i -gt 100 ] && fail "a release 1 agent was not refused S0107 by a cluster at version 3: $(cat "$WORK/fake8r/log")"
+			[ $i -gt 100 ] && fail "a release 2 agent was not refused S0107 by a cluster at version 4: $(cat "$WORK/fake8r/log")"
 			sleep 0.1
 		done
 		l=$(grep '^refused S0107' "$WORK/fake8r/log" | head -1)
 		need_in() { case $1 in *"$2"*) ;; *) fail "$3: $1" ;; esac; }
-		need_in "$l" "release 1 is below the cluster version 3 minus one" "S0107 does not name both"
-		say "a release 1 fake at cluster version 3: $l"
+		need_in "$l" "release 2 is below the cluster version 4 minus one" "S0107 does not name both"
+		say "a release 2 fake at cluster version 4: $l"
 		stopfake "$F8R"
-		# Release 5 is above cluster version 3 plus one: welcomed, and takes no work.
-		FAKEFLAGS="--release 5" fake fake-b "$WORK/fake8s" good=ok "$BIN" "$URL8R"
+		# Release 6 is above cluster version 4 plus one: welcomed, and takes no work.
+		FAKEFLAGS="--release 6" fake fake-b "$WORK/fake8s" good=ok "$BIN" "$URL8R"
 		F8S=$FPID
 		i=0
 		until grep -q '^takes no work' "$WORK/fake8s/log"; do
 			i=$((i + 1))
-			[ $i -gt 100 ] && fail "a release 5 agent took work at cluster version 3: $(cat "$WORK/fake8s/log")"
+			[ $i -gt 100 ] && fail "a release 6 agent took work at cluster version 4: $(cat "$WORK/fake8s/log")"
 			sleep 0.1
 		done
-		grep -q '^welcomed' "$WORK/fake8s/log" && fail "a release 5 agent opened a session: $(cat "$WORK/fake8s/log")"
-		say "a release 5 fake at cluster version 3: $(grep '^takes no work' "$WORK/fake8s/log" | head -1)"
+		grep -q '^welcomed' "$WORK/fake8s/log" && fail "a release 6 agent opened a session: $(cat "$WORK/fake8s/log")"
+		say "a release 6 fake at cluster version 4: $(grep '^takes no work' "$WORK/fake8s/log" | head -1)"
 		stopfake "$F8S"
 		kill -TERM "$P8R"
 		wait "$P8R"

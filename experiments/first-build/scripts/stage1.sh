@@ -222,7 +222,7 @@ if wants 1; then
 	# The seed's pin (plans/stage3.md, decision 7): a seed change without a new release fails here.
 	pin=$("$BIN" debug seed --check 2>&1) || fail "debug seed --check: $pin"
 	case $pin in "ok sha256:"*) ;; *) fail "debug seed --check printed: $pin" ;; esac
-	say "the seed matches release 1's pin: $pin"
+	say "the seed matches its release's pin: $pin"
 
 	# The bootstrap's apply dies; the restart applies the saved entry, once.
 	MAIN_PID=$PID

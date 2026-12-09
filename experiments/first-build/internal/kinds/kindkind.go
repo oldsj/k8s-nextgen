@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,7 +17,7 @@ const (
 	CodeReleaseRead = "P0501" // a field or kind this release's own code reads
 	CodeDecision    = "P0502" // a decision kind
 	CodeKindKind    = "P0503" // the kind that describes kinds
-	CodeKindChange  = "P0504" // any other change to an existing kind, until stage 3
+	CodeKindChange  = "P0504" // deleting a kind, or the objects of a kind delete is not built for
 	CodeNotBuilt    = "P0505" // a construct the kind that describes kinds names but this release does not build
 )
 
@@ -28,6 +29,7 @@ const (
 	KindFieldCopies    FieldID = 4
 	KindFieldNext      FieldID = 5
 	KindFieldDiagnoses FieldID = 6
+	KindFieldMigration FieldID = 7 // release 2 (plans/stage3.md, decision 14)
 )
 
 // systemColumns are the names every kind's table already uses. A tenant's kind may not take
@@ -64,8 +66,9 @@ func kindKind() KindRev {
 			{ID: KindFieldCopies, Name: "copies", Type: Type{Base: "list", Elem: &Type{Base: "string"}}, Default: ptr(JSONValue([]byte("[]"))), Effect: "live"},
 			{ID: KindFieldNext, Name: "next_field", Type: Type{Base: "int", Min: i64(1)}, Effect: "live"},
 			{ID: KindFieldDiagnoses, Name: "diagnoses", Type: Type{Base: "list", Elem: &Type{Base: "record"}}, Default: ptr(JSONValue([]byte("[]"))), Effect: "live"},
+			{ID: KindFieldMigration, Name: "migration", Type: Type{Base: "list", Elem: &Type{Base: "record"}}, Default: ptr(JSONValue([]byte("[]"))), Effect: "live"},
 		},
-		NextField: 7,
+		NextField: 8,
 	}
 }
 
@@ -85,7 +88,16 @@ func (kr KindRev) Values() map[FieldID]Value {
 	}
 	dg, _ := json.Marshal(diags)
 	dg, _ = Canonical(dg)
+	// No steps render exactly as the field's default, [], so the finalize entry that adds the
+	// field writes no update to a kind object that has none.
+	steps := kr.Migration
+	if steps == nil {
+		steps = []MigrationStep{}
+	}
+	mg, _ := json.Marshal(steps)
+	mg, _ = Canonical(mg)
 	return map[FieldID]Value{
+		KindFieldMigration: JSONValue(mg),
 		KindFieldDiagnoses: JSONValue(dg),
 		KindFieldClass:     StrValue(string(kr.Class)),
 		KindFieldConverges: StrValue(kr.Converges),
@@ -132,6 +144,7 @@ type kindInput struct {
 	Copies      []string        `json:"copies"`
 	NextField   json.RawMessage `json:"next_field"` // accepted so a kind read back can be put again; the server sets it
 	Diagnoses   json.RawMessage `json:"diagnoses"`
+	Migration   json.RawMessage `json:"migration"`
 	Labels      json.RawMessage `json:"labels"`
 	Constraints json.RawMessage `json:"constraints"`
 }
@@ -160,15 +173,21 @@ type typeInput struct {
 // kind. It assigns field identities: a field keeps its identity by its "id" or, without one,
 // by its name; a new field gets the next identity, and none is reused.
 //
-// Stage 1 creates kinds and refuses every change to an existing one. If nothing changes, it
-// returns prev and no rejection: the put is unchanged. Rejections carry prev's name, or no
-// name for a new kind.
+// A change to an existing kind is CheckKindChange's (migrate.go): CheckKind gives its new
+// revision. If nothing changes, it returns prev and no rejection: the put is unchanged.
+// Rejections carry prev's name, or no name for a new kind.
 func CheckKind(in json.RawMessage, prev *KindRev) (KindRev, []Rejection) {
-	kr, rej := compile(in, prev, false)
-	if len(rej) > 0 || prev == nil {
-		return kr, rej
+	if prev == nil {
+		return compile(in, nil, false)
 	}
-	return changeOf(*prev, kr)
+	c, rej := CheckKindChange(in, *prev)
+	switch {
+	case len(rej) > 0:
+		return KindRev{}, rej
+	case c == nil:
+		return *prev, nil
+	}
+	return c.To, nil
 }
 
 func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Rejection) {
@@ -216,16 +235,21 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 	}
 	var diags []DiagnosisDecl
 	if len(ki.Diagnoses) > 0 && string(ki.Diagnoses) != "null" && string(ki.Diagnoses) != "[]" {
-		if !release {
-			add(CodeNotBuilt, "diagnoses", "a tenant kind cannot declare diagnoses until tenant controllers are built")
-		} else if err := json.Unmarshal(ki.Diagnoses, &diags); err != nil {
+		err := json.Unmarshal(ki.Diagnoses, &diags)
+		switch {
+		case err != nil:
 			add(CodeType, "diagnoses", "not a list of diagnosis declarations: %v", err)
-		} else {
+		case release:
 			checkDiagnoses(diags, add)
+		case prev == nil || !sameJSON(diags, prev.Diagnoses):
+			// A kind read back carries the diagnoses its release declared; putting those back
+			// unchanged declares nothing.
+			add(CodeNotBuilt, "diagnoses", "a tenant kind cannot declare diagnoses until tenant controllers are built")
 		}
 	}
+	steps, renames := parseMigration(ki.Migration, prev, add)
 
-	kr := KindRev{N: 1, Class: Class(ki.Class), Converges: ki.Converges, Copies: ki.Copies, Diagnoses: diags}
+	kr := KindRev{N: 1, Class: Class(ki.Class), Converges: ki.Converges, Copies: ki.Copies, Diagnoses: diags, Migration: steps}
 	switch kr.Class {
 	case Declared:
 	case Decision:
@@ -303,7 +327,12 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 		case fi.ID != nil:
 			f.ID = *fi.ID
 		case prev != nil:
-			if pf, ok := prev.FieldByName(fi.Name); ok {
+			// A field a rename step names keeps the identity of the field it renames.
+			from := fi.Name
+			if old, ok := renames[fi.Name]; ok {
+				from = old
+			}
+			if pf, ok := prev.FieldByName(from); ok {
 				f.ID = pf.ID
 			}
 		}
@@ -397,7 +426,19 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 	for i := range kr.Fields {
 		f := &kr.Fields[i]
 		if d := defaults[i]; len(d) > 0 && string(d) != "null" && !f.Required {
-			if v, code, msg := convert(f.Type, d); code != "" {
+			v, code, msg := convert(f.Type, d)
+			if code != "" {
+				// A kind read back holds its defaults in the stored form ({"s": "commit"}), so
+				// that form is taken too, after the authored one, and a kind read back can be
+				// put again.
+				var tv Value
+				if json.Unmarshal(d, &tv) == nil {
+					if v2, c2, _ := convert(f.Type, Display(*f, tv)); c2 == "" {
+						v, code = v2, ""
+					}
+				}
+			}
+			if code != "" {
 				add(code, f.Name+".default", "the default %s", msg)
 			} else {
 				f.Default = &v
@@ -420,18 +461,25 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 	return kr, nil
 }
 
-// changeOf is a tenant's change to an existing kind, compiled against it as kr. Stage 1
-// refuses every change; an unchanged put returns prev.
-func changeOf(prev, kr KindRev) (KindRev, []Rejection) {
+// unchanged says whether kr, compiled against prev, changes nothing of it but its migration
+// steps, which say how a revision was made and are not a change on their own.
+func unchanged(prev, kr KindRev) bool {
+	return len(changedFields(prev, kr)) == 0 && prev.Class == kr.Class && prev.Converges == kr.Converges &&
+		reflect.DeepEqual(prev.Copies, kr.Copies) && sameJSON(prev.Diagnoses, kr.Diagnoses)
+}
+
+// releaseReads refuses a change to a kind or field this release's own code reads, naming the
+// reader (P0501). stepped are the fields a migration step rewrites, changed or not.
+func releaseReads(prev, kr KindRev, stepped []FieldID) []Rejection {
 	var rej []Rejection
 	add := func(code, field, format string, a ...any) {
 		rej = append(rej, Rejection{Code: code, Object: prev.Name, Field: field, Message: fmt.Sprintf(format, a...)})
 	}
 	changed := changedFields(prev, kr)
-	whole := prev.Class != kr.Class || prev.Converges != kr.Converges || !reflect.DeepEqual(prev.Copies, kr.Copies) ||
-		!reflect.DeepEqual(prev.Diagnoses, kr.Diagnoses)
-	if len(changed) == 0 && !whole {
-		return prev, nil
+	for _, id := range stepped {
+		if !slices.Contains(changed, id) {
+			changed = append(changed, id)
+		}
 	}
 	// The release's reads are matched by name: a stored kind's identities can differ from the
 	// compiled seed's (decision 4 of plans/stage3.md), and the stored ones are named here.
@@ -456,10 +504,7 @@ func changeOf(prev, kr KindRev) (KindRev, []Rejection) {
 			}
 		}
 	}
-	if len(rej) == 0 {
-		add(CodeKindChange, "", "kind changes come in stage 3")
-	}
-	return KindRev{}, rej
+	return rej
 }
 
 // changedFields lists the identities of fields added, removed or changed between a and b.

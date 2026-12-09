@@ -40,7 +40,11 @@ const (
 // StoredKind is one kind the store holds in the root tenant, as the release compiler reads it.
 type StoredKind struct {
 	Rev       KindRev // its current revision
-	ByRelease bool    // its kind object was last written by the release's actor
+	ByRelease bool    // the release's actor wrote its kind object, last or before a person changed it
+	// ReleaseFields are the fields of the revision the release last wrote, when a person has
+	// changed the kind since (slice 3): a field the release never wrote is the person's, and
+	// is kept. Nil when the release wrote the kind last.
+	ReleaseFields []FieldID
 }
 
 // PlanLine is one change in a release's plan.
@@ -128,6 +132,15 @@ func PlanRelease(stored map[string]StoredKind, taken map[string][]string) Releas
 			to, rej = compile(json.RawMessage(seedKinds[i-1].def), &from, true)
 			for _, r := range rej {
 				lines = append(lines, PlanLine{Code: r.Code, Text: fmt.Sprintf("    %s: %s", r.Field, r.Message)})
+			}
+			// A field a person added to the kind after the release wrote it stays as it is.
+			if have.ReleaseFields != nil && len(rej) == 0 {
+				for _, f := range from.Fields {
+					if _, ok := to.Field(f.ID); !ok && !slices.Contains(have.ReleaseFields, f.ID) {
+						to.Fields = append(to.Fields, f)
+					}
+				}
+				to.Migration = from.Migration
 			}
 		}
 		if len(lines) == 0 {
@@ -398,6 +411,7 @@ func sameJSON(a, b any) bool {
 // new hash here.
 var SeedPins = map[int]string{
 	1: "sha256:83ed4516b3d4e55cbb449144eccb37dd0bd6480a6d4462165ea2e7e65443ceba",
+	2: "sha256:3f99d6e00ec7158866c0bfdd02e39d7925e6b4415e6abbd36ea598747d5f7d5c", // the kind that describes kinds gains migration (slice 3)
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

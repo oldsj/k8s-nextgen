@@ -6,7 +6,7 @@
 #
 #   scripts/stage3.sh
 #   NEXTGEN=/path/to/nextgen scripts/stage3.sh       # a prebuilt binary
-#   STEPS="R 1" scripts/stage3.sh                    # only these steps (default: R 1 2)
+#   STEPS="R 1" scripts/stage3.sh                    # only these steps (default: R 1 2 3)
 #
 # Step R needs a binary from before slice R to compare with. It builds one from
 # the commit BASE_REF (default: the commit the stage 3 plan was written at, the
@@ -14,9 +14,13 @@
 # the work directory, or takes NEXTGEN_BASE, a prebuilt one.
 #
 # Step 1 builds three more binaries from this tree with `go build -overlay`, as
-# stage 2 does, into the work directory: B and C as release 2, B1 as release 1
+# stage 2 does, into the work directory: B and C as release 3, B1 as release 2
 # with B's seed. It needs the source tree even when NEXTGEN is given. Step 2
 # builds B too, unless step 1 left it.
+#
+# Step 3 needs a binary from before slice 3 (release 1). It builds one from
+# SLICE2_REF (default: the tree slice 3 was built on) as step R does, or takes
+# NEXTGEN_SLICE2, a prebuilt one.
 #
 # What the script relies on from nextgen, beyond stage 1's list (scripts/stage1.sh):
 #   - `history --id ID` prints "rev R at index I by WRITER, STATE" per revision,
@@ -37,6 +41,14 @@
 #   - `status --field cluster_version`, and `log read --dir D --from 1` prints
 #     one JSON line per log entry, a store entry under "entry".
 #   - `debug seed --check` prints "ok sha256:..." or fails.
+#   - `debug store --dir D --kind K` prints "K revision N: C live (...)" per
+#     revision of the kind; `decisions --from I --target ID --count` prints a count.
+#   - `plan` prints, for a change to a kind, "migration of kind K: revision F ->
+#     T, ..." then its lines, "  tenant T: N objects rewritten" with one
+#     "    K NAME ID (writer W): CHANGES" line per object, "  warning[W0801]: ..."
+#     per other tenant, "  N objects rewritten", and "  entry size N bytes, of a
+#     migration limit of M". `apply` adds "N objects rewritten ..." and warnings.
+#   - `list KIND` prints "NAME  ID  rev R  WRITER  STATE" per object.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -46,7 +58,8 @@ TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage3.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 BASE_REF=${BASE_REF:-6efc48e71826728d85a9c11ac8f4f21db9094771}
-STEPS=${STEPS:-"R 1 2"}
+SLICE2_REF=${SLICE2_REF:-0d3860d531d49611aeb69ceb7a96e4a6d97fcafc}
+STEPS=${STEPS:-"R 1 2 3"}
 STEP=""
 PID=""
 D=$WORK/main
@@ -130,12 +143,12 @@ say "running on $(uname -s) $(uname -m)"
 TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1) || fail "token add owner"
 [ -n "$TOKEN_owner" ] || fail "token add printed no token"
 
-# Binary A is this tree: release 1. B is release 2 with three compatible seed
+# Binary A is this tree: release 2. B is release 3 with three compatible seed
 # changes: a new declared kind no code reads, a defaulted list field inserted
 # mid-list in domain, and an index on workload.image. C is B plus three
 # refused ones: a field's type changed (tenant.description), a field removed
 # (secret.provider) and a required field without a default (volume.owner).
-# B1 is B's seed under release 1. Each is an overlay build (plans/stage3.md,
+# B1 is B's seed under release 2. Each is an overlay build (plans/stage3.md,
 # slice 1, "The check's binaries"); the added files sort first in
 # internal/kinds, so their init runs before reads.go's.
 #
@@ -144,8 +157,8 @@ TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail 
 overlays() {
 	local OV=$WORK/overlay KD=$ROOT/internal/kinds REL=$ROOT/internal/release/release.go
 	mkdir -p "$OV"
-	sed 's/^const Version = 1$/const Version = 2/' "$REL" >"$OV/release2.go"
-	cmp -s "$REL" "$OV/release2.go" && fail "the release overlay changed nothing: release.go is not as expected"
+	sed 's/^const Version = 2$/const Version = 3/' "$REL" >"$OV/release3.go"
+	cmp -s "$REL" "$OV/release3.go" && fail "the release overlay changed nothing: release.go is not as expected"
 	cat >"$OV/seed_b.go" <<'EOF'
 package kinds
 
@@ -154,7 +167,7 @@ import (
 	"encoding/json"
 )
 
-// Release 2's seed changes for scripts/stage3.sh step 1. An overlay; never in the tree.
+// Release 3's seed changes for scripts/stage3.sh step 1. An overlay; never in the tree.
 func init() {
 	stage3Edit("domain", func(fs []any) []any {
 		return stage3Insert(fs, "records_credential",
@@ -236,8 +249,8 @@ func init() {
 	})
 }
 EOF
-	printf '{"Replace": {"%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release2.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" >"$OV/b.json"
-	printf '{"Replace": {"%s": "%s", "%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release2.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" \
+	printf '{"Replace": {"%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release3.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" >"$OV/b.json"
+	printf '{"Replace": {"%s": "%s", "%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release3.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" \
 		"$KD/aab_stage3_c.go" "$OV/seed_c.go" >"$OV/c.json"
 	printf '{"Replace": {"%s": "%s"}}\n' "$KD/aaa_stage3_b.go" "$OV/seed_b.go" >"$OV/b1.json"
 	for x in "$@"; do
@@ -329,7 +342,7 @@ if wants 1; then
 	B=$WORK/nextgen-b
 	C=$WORK/nextgen-c
 	B1=$WORK/nextgen-b1
-	say "built B and C (release 2) and B1 (B's seed at release 1) with go build -overlay"
+	say "built B and C (release 3) and B1 (B's seed at release 2) with go build -overlay"
 
 	# entries DIR: the store entries in DIR's log (raft's own empty entries, one
 	# per election, are not counted). finalizes DIR: the finalize entries.
@@ -387,7 +400,7 @@ EOF
 	# they did there instead of as A wrote them.
 	state() {
 		local bin=$1 name=$2 want=${3:-}
-		[ "$(field cluster_version "$bin")" = 2 ] || fail "$name: cluster_version is $(field cluster_version "$bin")"
+		[ "$(field cluster_version "$bin")" = 3 ] || fail "$name: cluster_version is $(field cluster_version "$bin")"
 		[ "$(field failed_entries "$bin")" = 0 ] || fail "$name: failed_entries is $(field failed_entries "$bin")"
 		# 3. The two changed kinds at revision 2, the new kind and every other at 1.
 		nx 0 "$bin" list kind --tenant root
@@ -458,13 +471,13 @@ EOF
 	start "$B" "$D"
 	tail -n +$((n0 + 1)) "$D.out" >"$WORK/b.out"
 	OUT=$(cat "$WORK/b.out")
-	need "release 2 brings this store forward from cluster version 1, in one finalize entry" "B's start"
+	need "release 3 brings this store forward from cluster version 2, in one finalize entry" "B's start"
 	need "  + kind release_note: declared, 1 fields" "B's plan"
 	need "  ~ kind domain revision 1 -> 2" "B's plan"
 	need "    + keep_records (field $NEXT): list of string, default []" "B's plan"
 	need "  ~ kind workload revision 1 -> 2" "B's plan"
 	need "    + index on image (field 1)" "B's plan"
-	need "  cluster version 1 -> 2" "B's plan"
+	need "  cluster version 2 -> 3" "B's plan"
 	need "finalize written at index" "B's start"
 	p=$(grep -n 'brings this store forward' "$WORK/b.out" | cut -d: -f1)
 	r=$(grep -n '^running time continues' "$WORK/b.out" | cut -d: -f1)
@@ -475,9 +488,9 @@ EOF
 	[ "$(grep -c '^    ' "$WORK/b.plan")" = 2 ] || fail "B's plan names other changes: $OUT"
 	[ "$(wc -l <"$WORK/b.plan" | tr -d ' ')" = 8 ] || fail "B's plan has other lines: $OUT"
 	grep -q 'error\[' "$WORK/b.plan" && fail "B's plan refuses a change: $OUT"
-	[ "$(field cluster_version "$B")" = 2 ] || fail "cluster_version is $(field cluster_version "$B")"
+	[ "$(field cluster_version "$B")" = 3 ] || fail "cluster_version is $(field cluster_version "$B")"
 	[ "$(field failed_entries "$B")" = 0 ] || fail "failed_entries is $(field failed_entries "$B")"
-	say "2. B printed the plan and wrote one finalize entry before serving; cluster_version 2, failed_entries 0"
+	say "2. B printed the plan and wrote one finalize entry before serving; cluster_version 3, failed_entries 0"
 
 	# 3 to 6.
 	state "$B" b
@@ -554,37 +567,37 @@ EOF
 	n0=$(wc -l <"$CR.out")
 	D=$CR
 	start "$B" "$D"
-	if [ "$(field cluster_version "$B")" = 1 ]; then
+	if [ "$(field cluster_version "$B")" = 2 ]; then
 		nx 0 "$B" list kind --tenant root
-		has "kind revision 2" && fail "cluster_version 1 with a kind at revision 2: $OUT"
-		fail "the store is still at cluster version 1 after B's restart"
+		has "kind revision 2" && fail "cluster_version 2 with a kind at revision 2: $OUT"
+		fail "the store is still at cluster version 2 after B's restart"
 	fi
 	state "$B" crash
 	stop
 	[ "$(finalizes "$D")" = 1 ] || fail "after the crash the log holds $(finalizes "$D") finalize entries"
 	if tail -n +$((n0 + 1)) "$CR.out" | grep -q 'brings this store forward'; then
-		how="the restart found the store at cluster version 1 and planned again"
+		how="the restart found the store at cluster version 2 and planned again"
 	else
 		how="the restart applied the logged finalize entry whole"
 	fi
-	say "9. a crash in the finalize entry's apply, then a restart ($how): cluster_version 2, failed_entries 0, the state of 3 to 6, and one finalize entry in the log"
+	say "9. a crash in the finalize entry's apply, then a restart ($how): cluster_version 3, failed_entries 0, the state of 3 to 6, and one finalize entry in the log"
 	D=$WORK/s
 
 	# 10. A refuses the brought-forward store, and its backup.
 	refused "$A" "$D" a-on-b
 	OUT=$(cat "$WORK/a-on-b.out" "$WORK/a-on-b.err")
-	need "cluster version 2" "A on the brought-forward store"
-	need "release 1" "A on the brought-forward store"
+	need "cluster version 3" "A on the brought-forward store"
+	need "release 2" "A on the brought-forward store"
 	need "P0506" "A on the brought-forward store"
 	has "running time continues" && fail "A went on to serve: $OUT"
 	say "10. A on the store: exit $CODE: $(tail -1 "$WORK/a-on-b.err")"
 	"$A" restore --from "$BK" --secret-key "$D.secrets.key" --secret-key-to "$WORK/r10.secrets.key" --dir "$WORK/r10" \
 		--tokens "$WORK/r10.tokens" >"$WORK/r10.out" 2>&1 && fail "A restored the brought-forward store's backup: $(tail -5 "$WORK/r10.out")"
 	OUT=$(cat "$WORK/r10.out")
-	need "cluster version 2" "A's restore"
-	need "release 1" "A's restore"
+	need "cluster version 3" "A's restore"
+	need "release 2" "A's restore"
 	need "P0506" "A's restore"
-	say "    A's restore of its backup: $(grep 'cluster version 2' "$WORK/r10.out" | tail -1)"
+	say "    A's restore of its backup: $(grep 'cluster version 3' "$WORK/r10.out" | tail -1)"
 
 	# 11. C refuses a fresh copy of S, naming each refused change, and writes nothing.
 	CC=$(copy c)
@@ -601,17 +614,17 @@ EOF
 	[ "$(finalizes "$CC")" = 0 ] || fail "C wrote a finalize entry"
 	D=$CC
 	start "$A" "$D"
-	[ "$(field cluster_version)" = 1 ] || fail "C's copy is at cluster version $(field cluster_version)"
+	[ "$(field cluster_version)" = 2 ] || fail "C's copy is at cluster version $(field cluster_version)"
 	stop
 	D=$WORK/s
-	say "11. C refused the store with P0508, P0509 and P0510 and wrote nothing: $L store entries, cluster_version 1, and A opens it"
+	say "11. C refused the store with P0508, P0509 and P0510 and wrote nothing: $L store entries, cluster_version 2, and A opens it"
 
 	# 12. The seed's pin.
 	OUT=$("$A" debug seed --check 2>&1) || fail "debug seed --check on the tree: $OUT"
 	need "ok sha256:" "debug seed --check"
-	OUT=$("$B1" debug seed --check 2>&1) && fail "debug seed --check passed B's seed under release 1: $OUT"
-	need "release 1's pin is" "B1's debug seed --check"
-	say "12. debug seed --check: the tree $(say "$("$A" debug seed --check)"); B's seed under release 1 fails: $OUT"
+	OUT=$("$B1" debug seed --check 2>&1) && fail "debug seed --check passed B's seed under release 2: $OUT"
+	need "release 2's pin is" "B1's debug seed --check"
+	say "12. debug seed --check: the tree $(say "$("$A" debug seed --check)"); B's seed under release 2 fails: $OUT"
 	B1D=$(copy b1)
 	refused "$B1" "$B1D" b1-on-s
 	OUT=$(cat "$WORK/b1-on-s.out" "$WORK/b1-on-s.err")
@@ -841,6 +854,381 @@ if wants 2; then
 	D=$WORK/h
 	rm -f "$B"
 	say "7. B on a store A made: get domain s --at $L0 shows no keep_records; get domain s shows keep_records []"
+	say "10. stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
+fi
+
+if wants 3; then
+	step "3. One declared migration"
+	# Tenant demo with child demo/sub; kinds team and ticket declared in demo
+	# (examples/stage3). 300 tickets in demo by the owner and 200 in demo/sub by
+	# p3, a second person, admin at the root. Ticket revision 2 adds note
+	# (extends 1); revision 3 converts size from string to int (tables of its
+	# own); revision 4 renames note to remark (extends 3).
+	X3=$ROOT/examples/stage3
+	# A token file of its own: a grant waiting in another step's file (step 2's p2)
+	# would be written by enrolment at each start, through admission, and so hit
+	# admit-propose in assertion 6 before the changeset does.
+	TOK=$WORK/tokens3
+	TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1) || fail "token add owner"
+	TOKEN_p3=$("$BIN" token add --file "$TOK" --person p3 --role admin | tail -1) || fail "token add p3"
+	field() { nx 0 "${2:-$BIN}" status --field "$1"; say "$OUT"; }
+	# as TOKEN WANT ARGS...: nx with another token.
+	as() {
+		local tok=$1 want=$2
+		shift 2
+		OUT=$(NEXTGEN_TOKEN=$tok "$BIN" "$@" --dir "$D" 2>&1)
+		CODE=$?
+		if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
+			fail "nextgen $* exited $CODE, want $want: $OUT"
+		fi
+	}
+	# krev: the revision number kind ticket describes now.
+	krev() {
+		nx 0 "$BIN" get kind ticket --tenant demo
+		say "$OUT" | sed -n 's/^  describes  kind revision \([0-9][0-9]*\) (.*$/\1/p'
+	}
+	# counts: debug store --kind ticket, which reads the database file.
+	counts() { "$BIN" debug store --dir "$D" --kind ticket 2>&1 || fail "debug store: $("$BIN" debug store --dir "$D" --kind ticket 2>&1)"; }
+	# live500 NAME: 500 live tickets in exactly one revision, the kind's current one.
+	live500() {
+		local n c
+		n=$(krev)
+		c=$(counts)
+		[ "$(say "$c" | grep -vc ': 0 live')" = 1 ] || fail "$1: live tickets in more than one revision, or none: $c"
+		say "$c" | grep -q "^ticket revision $n: 500 live " || fail "$1: kind ticket is at revision $n, and its 500 live tickets are not there: $c"
+		say "$n"
+	}
+	# tickets: name, identity and writer of every ticket in demo and demo/sub, and their revisions.
+	tickets() {
+		nx 0 "$BIN" list ticket --tenant demo
+		say "$OUT" >"$1.demo"
+		nx 0 "$BIN" list ticket --tenant demo/sub
+		say "$OUT" >"$1.sub"
+		cat "$1.demo" "$1.sub" | awk '{print $1, $2, $5}' | sort >"$1.writers"
+		cat "$1.demo" "$1.sub" | awk '{print $1, $2, $4}' | sort >"$1.revs"
+	}
+
+	# 1. The kind that describes kinds has migration, field 7, on a fresh store
+	# and on one slice 2's binary made.
+	D=$WORK/m
+	start "$BIN" "$D"
+	nx 0 "$BIN" get kind kind --tenant root
+	say "$OUT" | grep -Eq '^ +7 migration +list of record; default \{"j":\[\]\}, effect live$' || fail "get kind kind does not list migration as field 7: $OUT"
+	say "$OUT" | grep -Eq '^ +5 next_field +8$' || fail "the kind that describes kinds' next_field is not 8: $OUT"
+	S2=${NEXTGEN_SLICE2:-}
+	if [ -z "$S2" ]; then
+		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel) || fail "not in a git checkout; give NEXTGEN_SLICE2"
+		mkdir -p "$WORK/s2src"
+		(cd "$TOP" && git archive "$SLICE2_REF" experiments/first-build) | tar -x -C "$WORK/s2src" || fail "git archive $SLICE2_REF"
+		(cd "$WORK/s2src/experiments/first-build" && nice -n 19 go build -p 2 -o "$WORK/nextgen-s2" ./cmd/nextgen) || fail "go build at $SLICE2_REF"
+		rm -rf "$WORK/s2src"
+		S2=$WORK/nextgen-s2
+	fi
+	stop
+	D=$WORK/m1
+	start "$S2" "$D"
+	sed "s/NAME/demo/" "$X3/tenant.json" >"$WORK/m-demo.json"
+	nx 0 "$S2" apply -f "$WORK/m-demo.json" --tenant root
+	nx 0 "$S2" get kind kind --tenant root
+	has " migration " && fail "slice 2's binary already has migration: $OUT"
+	stop
+	n0=$(wc -l <"$D.out")
+	start "$BIN" "$D"
+	tail -n +$((n0 + 1)) "$D.out" >"$WORK/m1.start"
+	OUT=$(cat "$WORK/m1.start")
+	need "release 2 brings this store forward from cluster version 1, in one finalize entry" "the start on slice 2's store"
+	need "  ~ kind kind revision 1 -> 2" "the finalize plan"
+	need "    + migration (field 7)" "the finalize plan"
+	need "finalize written at index" "the start on slice 2's store"
+	[ "$(field cluster_version)" = 2 ] || fail "cluster_version is $(field cluster_version)"
+	nx 0 "$BIN" get kind kind --tenant root
+	say "$OUT" | grep -Eq '^ +7 migration +list of record' || fail "get kind kind on the brought-forward store: $OUT"
+	need "describes  kind revision 2 (" "get kind kind on the brought-forward store"
+	stop
+	[ "$("$BIN" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 1 ] || fail "the brought-forward store's log does not hold one finalize entry"
+	say "1. get kind kind lists migration as field 7; slice 2's store is brought forward by one finalize entry: $(grep '+ migration' "$WORK/m1.start")"
+	rm -f "$WORK/nextgen-s2"
+
+	# The tickets.
+	D=$WORK/m
+	start "$BIN" "$D"
+	nx 0 "$BIN" apply -f "$WORK/m-demo.json" --tenant root
+	sed "s/NAME/sub/" "$X3/tenant.json" >"$WORK/m-sub.json"
+	nx 0 "$BIN" apply -f "$WORK/m-sub.json" --tenant demo
+	nx 0 "$BIN" apply -f "$X3/kind-team.json" --tenant demo
+	nx 0 "$BIN" apply -f "$X3/kind-ticket.json" --tenant demo
+	# batch PREFIX COUNT: COUNT tickets; size is a number as a string, and "XL" for every 50th.
+	batch() {
+		local i=0 size
+		printf '{"changes": ['
+		while [ $i -lt "$2" ]; do
+			[ $i -gt 0 ] && printf ','
+			size=$((i % 8 + 1))
+			[ $((i % 50)) = 49 ] && size=XL
+			printf '{"op": "put", "kind": "ticket", "name": "%s%d", "fields": {"size": "%s", "team": "t1"}}' "$1" $i "$size"
+			i=$((i + 1))
+		done
+		printf ']}\n'
+	}
+	batch t 300 >"$WORK/m-t.json"
+	batch s 200 >"$WORK/m-s.json"
+	nx 0 "$BIN" apply -f "$WORK/m-t.json" --tenant demo
+	as "$TOKEN_p3" 0 apply -f "$WORK/m-s.json" --tenant demo/sub
+	tickets "$WORK/m-t0"
+	[ "$(wc -l <"$WORK/m-t0.writers" | tr -d ' ')" = 500 ] || fail "not 500 tickets: $(wc -l <"$WORK/m-t0.writers")"
+
+	# 2. A compatible change: an optional note.
+	sed 's/"effect": "live"}]}}]}/"effect": "live"}, {"name": "note", "type": {"base": "string", "max_len": 200}, "default": "", "effect": "live"}]}}]}/' \
+		"$X3/kind-ticket.json" >"$WORK/m-k2.json"
+	nx 0 "$BIN" plan -f "$WORK/m-k2.json" --tenant demo
+	need "migration of kind ticket: revision 1 -> 2, extends revision 1's tables" "the plan of note"
+	need '    + note (field 3): string, default ""' "the plan of note"
+	need "  0 objects rewritten" "the plan of note"
+	nx 0 "$BIN" apply -f "$WORK/m-k2.json" --tenant demo
+	need committed "the apply of note"
+	has "rewritten" && fail "the apply of note rewrote objects: $OUT"
+	tickets "$WORK/m-t1"
+	diff "$WORK/m-t0.revs" "$WORK/m-t1.revs" >/dev/null || fail "a ticket's revision changed with note: $(diff "$WORK/m-t0.revs" "$WORK/m-t1.revs" | head -5)"
+	[ "$(krev)" = 2 ] || fail "kind ticket is at revision $(krev), want 2"
+	say "2. note added: kind revision 2, extending 1; the plan says 0 objects rewritten, and none of the 500 tickets' revisions changed"
+
+	# 3. size from string to int, without steps.
+	sed -e 's/"size", "type": {"base": "string", "max_len": 16}/"size", "type": {"base": "int"}/' "$WORK/m-k2.json" >"$WORK/m-k3.json"
+	cmp -s "$WORK/m-k2.json" "$WORK/m-k3.json" && fail "the int change changed nothing"
+	nx 2 "$BIN" apply -f "$WORK/m-k3.json" --tenant demo
+	need "error[P0508] ticket.size: size (field 1): its type changes from string to int, and the change carries no migration step for it" "the change without steps"
+	say "3. size to int without steps: $OUT"
+
+	# 4. A convert whose fallback is not an int.
+	L=$(field last)
+	sed 's/}]}}]}$/}], "migration": [{"step": "convert", "field": "size", "fallback": "none"}]}}]}/' "$WORK/m-k3.json" >"$WORK/m-k4.json"
+	nx 2 "$BIN" apply -f "$WORK/m-k4.json" --tenant demo
+	need 'error[P0518] ticket.migration[0]: convert size (fallback "none"): the fallback "none" is not of the new type int' "the wrong fallback"
+	[ "$(field last)" = "$L" ] || fail "the refused convert moved the log from $L to $(field last)"
+	say "4. a convert with fallback \"none\": refused, the log's last index still $L: $OUT"
+
+	# A copy for each crash of assertion 6, before the convert.
+	stop
+	cp -R "$D" "$WORK/m0" && cp "$D.secrets.key" "$WORK/m0.secrets.key" || fail "copy the store"
+	start "$BIN" "$D"
+
+	# 5. The convert, fallback 0, over 500 tickets in two tenants.
+	sed 's/"fallback": "none"/"fallback": 0/' "$WORK/m-k4.json" >"$WORK/m-k5.json"
+	nx 0 "$BIN" plan -f "$WORK/m-k5.json" --tenant demo
+	say "$OUT" >"$WORK/m-plan5"
+	need "migration of kind ticket: revision 2 -> 3, tables of its own" "the convert's plan"
+	need "    ~ size (field 1): converted from string to int, fallback 0" "the convert's plan"
+	need "  tenant root/demo: 300 objects rewritten" "the convert's plan"
+	need "  tenant root/demo/sub: 200 objects rewritten" "the convert's plan"
+	need "warning[W0801]: tenant root/demo/sub: 200 of its ticket objects are rewritten by tenant root/demo's change to kind ticket" "the convert's plan"
+	need "  500 objects rewritten" "the convert's plan"
+	need "    ticket t49 " "the convert's plan"
+	say "$OUT" | grep -q '^    ticket t49 .*(writer owner): size: "XL" -> 0$' || fail "the plan does not show t49's fallback: $(grep ' t49 ' "$WORK/m-plan5")"
+	say "$OUT" | grep -q '^    ticket s1 .*(writer p3): size: "2" -> 2$' || fail "the plan does not show s1: $(grep ' s1 ' "$WORK/m-plan5")"
+	[ "$(grep -c '^    ticket ' "$WORK/m-plan5")" = 500 ] || fail "the plan lists $(grep -c '^    ticket ' "$WORK/m-plan5") tickets, want 500"
+	SIZE=$(sed -n 's/^  entry size \([0-9]*\) bytes, of a migration limit of 4194304$/\1/p' "$WORK/m-plan5")
+	[ -n "$SIZE" ] || fail "the plan does not give the entry's size against the limit: $OUT"
+	RID=01a25b00-0000-7000-8000-000000000005
+	nx 0 "$BIN" apply -f "$WORK/m-k5.json" --tenant demo --request-id "$RID"
+	need committed "the convert"
+	need ", 1 outcomes" "the convert"
+	need "500 objects rewritten into the kind's new revision, with no outcome each" "the convert"
+	[ "$(field failed_entries)" = 0 ] || fail "failed_entries is $(field failed_entries)"
+	C=$(counts)
+	say "$C"
+	say "$C" | grep -q '^ticket revision 3: 500 live ' || fail "debug store: $C"
+	say "$C" | grep -q '^ticket revision 1: 0 live ' || fail "debug store: $C"
+	say "$C" | grep -q '^ticket revision 2: 0 live ' || fail "debug store: $C"
+	[ "$(live500 convert)" = 3 ] || fail "kind ticket is not at revision 3"
+	tickets "$WORK/m-t2"
+	diff "$WORK/m-t0.writers" "$WORK/m-t2.writers" >/dev/null || fail "a ticket's writer changed: $(diff "$WORK/m-t0.writers" "$WORK/m-t2.writers" | head -5)"
+	[ "$(grep -c ' owner$' "$WORK/m-t2.writers")" = 300 ] && [ "$(grep -c ' p3$' "$WORK/m-t2.writers")" = 200 ] || fail "the writers: $(awk '{print $3}' "$WORK/m-t2.writers" | sort | uniq -c)"
+	nx 0 "$BIN" get kind ticket --tenant demo
+	KR3=$(say "$OUT" | sed -n 's/^  describes  kind revision 3 (\(.*\))$/\1/p')
+	nx 0 "$BIN" get ticket t1 --tenant demo --field id
+	T1=$OUT
+	nx 0 "$BIN" history --id "$T1"
+	H=$OUT
+	[ "$(say "$H" | grep -c '^rev ')" = 2 ] || fail "t1's history does not hold two revisions: $H"
+	say "$H" | sed -n '2p' | grep -q '^  size = "2"$' || fail "t1's first revision is not in its own shape: $H"
+	say "$H" | grep -q '^  size = 2$' || fail "t1's newest revision does not hold size 2: $H"
+	nx 0 "$BIN" get ticket t1 --tenant demo
+	need "(kind revision $KR3)" "ticket t1"
+	say "5. the convert: the plan lists 500 tickets by tenant ($(grep -c '^    ticket ' "$WORK/m-plan5")), warns demo/sub, and gives an entry of $SIZE bytes against 4194304; applied with 1 outcome; debug store: revision 3 500 live, 1 and 2 none; writers kept (300 owner, 200 p3); t1's history: size \"2\" then 2, under kind revision 3"
+	nx 0 "$BIN" get ticket s0 --tenant demo/sub --field index
+	SI=$OUT
+	stop
+	MOVES=$("$BIN" log read --dir "$D" --from 1 | grep -o '"op":"move"' | wc -l | tr -d ' ')
+	[ "$MOVES" = 500 ] || fail "the log holds $MOVES move rows, want 500"
+
+	# 6. A crash at each of three points, each on a fresh copy of the store before
+	# the convert, then a restart.
+	for P in admit-propose apply-move reply-before; do
+		D=$WORK/m-$P
+		cp -R "$WORK/m0" "$D" && cp "$WORK/m0.secrets.key" "$D.secrets.key" || fail "copy for $P"
+		export NEXTGEN_CRASH=$P@1
+		start "$BIN" "$D"
+		unset NEXTGEN_CRASH
+		nx any "$BIN" apply -f "$WORK/m-k5.json" --tenant demo --request-id "$RID"
+		wait "$PID" 2>/dev/null
+		PID=""
+		tail -1 "$D.err" | grep -q "^crash point $P\$" || fail "$P: the server's stderr does not end with the crash point: $(tail -3 "$D.err")"
+		start "$BIN" "$D"
+		N=$(live500 "$P")
+		case $P in
+		admit-propose)
+			[ "$N" = 2 ] || fail "$P: after the restart the kind is at revision $N, want 2 (old)"
+			nx 0 "$BIN" apply -f "$WORK/m-k5.json" --tenant demo --request-id "$RID"
+			need committed "$P: the retry"
+			need "500 objects rewritten" "$P: the retry"
+			N2=$(live500 "$P retried")
+			[ "$N2" = 3 ] || fail "$P: after the retry the kind is at revision $N2"
+			nx 0 "$BIN" apply -f "$WORK/m-k5.json" --tenant demo --request-id "$RID"
+			need replayed "$P: a second retry"
+			how="old (revision 2) after the restart; the retry applied it (revision 3), and a second retry replayed"
+			;;
+		apply-move)
+			[ "$N" = 3 ] || fail "$P: after the restart the kind is at revision $N, want 3 (new)"
+			how="new (revision 3) after the restart"
+			;;
+		reply-before)
+			[ "$N" = 3 ] || fail "$P: after the restart the kind is at revision $N, want 3 (new)"
+			nx 0 "$BIN" apply -f "$WORK/m-k5.json" --tenant demo --request-id "$RID"
+			need replayed "$P: the retry"
+			how="new (revision 3) after the restart; the retry replied replayed"
+			;;
+		esac
+		[ "$(field failed_entries)" = 0 ] || fail "$P: failed_entries is $(field failed_entries)"
+		stop
+		rm -rf "$D" "$D.secrets.key"
+		say "6. $P: 500 live in one revision, the kind's current one: $how"
+	done
+	D=$WORK/m
+	rm -rf "$WORK/m0" "$WORK/m0.secrets.key"
+	start "$BIN" "$D"
+
+	# 9. A write to a rewritten ticket in demo/sub warns once. (Before 7, so the
+	# rename's later kind revision is in the way.)
+	tickets "$WORK/m-t3"
+	sed 's/"note", "type"/"remark", "type"/; s/"migration": \[.*\]}}\]}$/"migration": [{"step": "rename", "field": "note", "to": "remark"}]}}]}/' \
+		"$WORK/m-k5.json" >"$WORK/m-k7.json"
+	nx 0 "$BIN" plan -f "$WORK/m-k7.json" --tenant demo
+	P7=$OUT
+	nx 0 "$BIN" apply -f "$WORK/m-k7.json" --tenant demo
+	need committed "the rename"
+	printf '{"changes": [{"op": "put", "kind": "ticket", "name": "s0", "fields": {"size": 10, "team": "t1"}}]}\n' >"$WORK/m-s0.json"
+	as "$TOKEN_p3" 0 apply -f "$WORK/m-s0.json" --tenant demo/sub
+	need "warning[W0801]: ticket s0 was rewritten by tenant root/demo's change to kind ticket (by owner, at index $SI); this is the first write to it since" "p3's write to s0"
+	W9=$(say "$OUT" | grep 'warning\[W0801\]')
+	[ "$(say "$OUT" | grep -c 'warning\[')" = 1 ] || fail "p3's write to s0 warns more than once: $OUT"
+	printf '{"changes": [{"op": "put", "kind": "ticket", "name": "s0", "fields": {"size": 11, "team": "t1"}}]}\n' >"$WORK/m-s0b.json"
+	as "$TOKEN_p3" 0 apply -f "$WORK/m-s0b.json" --tenant demo/sub
+	has "warning[" && fail "the second write to s0 warns again: $OUT"
+	printf '{"changes": [{"op": "put", "kind": "ticket", "name": "t0", "fields": {"size": 10, "team": "t1"}}]}\n' >"$WORK/m-t0.json"
+	nx 0 "$BIN" apply -f "$WORK/m-t0.json" --tenant demo
+	has "warning[" && fail "a write in demo, the kind's own tenant, warns: $OUT"
+	say "9. p3's first write to s0 in demo/sub: $W9; the second write, and a write in demo, warn nothing"
+
+	# 7. The rename: note to remark.
+	OUT=$P7
+	need "    ~ note (field 3): renamed to remark" "the rename's plan"
+	need "  0 objects rewritten" "the rename's plan"
+	nx 0 "$BIN" get kind ticket --tenant demo
+	say "$OUT" | grep -Eq '^ +3 remark +string' || fail "remark is not field 3: $OUT"
+	has " note " && fail "kind ticket still has note: $OUT"
+	[ "$(krev)" = 4 ] || fail "kind ticket is at revision $(krev) after the rename, want 4"
+	say "$(counts)" | grep -q '^ticket revision 4: 500 live (extends revision 3;' || fail "debug store after the rename: $(counts)"
+	grep -v '^s0 \|^t0 ' "$WORK/m-t3.revs" >"$WORK/m-t3.revs2"
+	tickets "$WORK/m-t4"
+	grep -v '^s0 \|^t0 ' "$WORK/m-t4.revs" | diff "$WORK/m-t3.revs2" - >/dev/null || fail "a ticket's revision changed with the rename"
+	say "7. note renamed to remark: field 3 kept, kind revision 4 extending 3, 0 objects rewritten, no ticket's revision changed"
+	# On the root workload kind: a field added by changeset, then renamed.
+	nx 0 "$BIN" apply -f "$EX/front.json" --tenant demo
+	nx 0 "$BIN" get workload front --tenant demo --field id
+	FID=$OUT
+	nx 0 "$BIN" get workload front --tenant demo --field rev
+	FREV=$OUT
+	# wk FIELDS_TAIL: the workload kind as it reads, put back with FIELDS_TAIL after its fields.
+	wk() {
+		local cl cv cp dg fs
+		nx 0 "$BIN" get kind workload --tenant root --field class
+		cl=$OUT
+		nx 0 "$BIN" get kind workload --tenant root --field converges
+		cv=$OUT
+		nx 0 "$BIN" get kind workload --tenant root --field copies
+		cp=$OUT
+		nx 0 "$BIN" get kind workload --tenant root --field diagnoses
+		dg=$OUT
+		nx 0 "$BIN" get kind workload --tenant root --field fields
+		fs=$(say "$OUT" | sed "s/]\$/$1]/")
+		printf '{"changes": [{"op": "put", "kind": "kind", "name": "workload", "fields": {"class": "%s", "converges": "%s", "copies": %s, "diagnoses": %s, "fields": %s%s}}]}\n' \
+			"$cl" "$cv" "$cp" "$dg" "$fs" "${2:-}"
+	}
+	wk ',{"name":"label","type":{"base":"string","max_len":40},"default":"","effect":"live"}' >"$WORK/m-wk1.json"
+	nx 0 "$BIN" apply -f "$WORK/m-wk1.json" --tenant root
+	need committed "the label field on workload"
+	L=$(field last)
+	wk '' ', "migration": [{"step": "rename", "field": "label", "to": "tag"}]' | sed 's/"name":"label"/"name":"tag"/' >"$WORK/m-wk2.json"
+	nx 0 "$BIN" plan -f "$WORK/m-wk2.json" --tenant root
+	need "~ label (field 31): renamed to tag" "the workload rename's plan"
+	need "  0 objects rewritten" "the workload rename's plan"
+	nx 0 "$BIN" apply -f "$WORK/m-wk2.json" --tenant root
+	need committed "the workload rename"
+	sleep 5
+	nx 0 "$BIN" get workload front --tenant demo --field rev
+	[ "$OUT" = "$FREV" ] || fail "workload front went from revision $FREV to $OUT"
+	nx 0 "$BIN" decisions --from "$L" --target "$FID" --count
+	[ "$OUT" = 0 ] || fail "$OUT decisions name workload front after the rename"
+	wk '' ', "migration": [{"step": "rename", "field": "image", "to": "img"}]' | sed 's/"id":1,"name":"image"/"id":1,"name":"img"/' >"$WORK/m-wk3.json"
+	nx 2 "$BIN" apply -f "$WORK/m-wk3.json" --tenant root
+	need "error[P0501] workload.image (field 1): read by this release (" "the rename of image"
+	R7=$OUT
+	# The release's next start keeps the person's field and writes nothing.
+	stop
+	n0=$(wc -l <"$D.out")
+	E0=$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')
+	start "$BIN" "$D"
+	tail -n +$((n0 + 1)) "$D.out" | grep -q 'brings this store forward' && fail "the restart planned a finalize: $(tail -n +$((n0 + 1)) "$D.out")"
+	nx 0 "$BIN" get kind workload --tenant root
+	say "$OUT" | grep -Eq '^ +31 tag +string' || fail "after a restart workload has no field 31 tag: $OUT"
+	stop
+	[ "$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')" = "$E0" ] || fail "the restart added an entry"
+	start "$BIN" "$D"
+	say "7. workload: label added by changeset and renamed to tag (field 31), front still at revision $FREV, 0 decisions name it in 5 s, and a restart keeps tag and writes no entry; renaming image: $R7"
+
+	# 8. A migration above the size limit.
+	cat >"$WORK/m-kblob.json" <<'EOF'
+{"changes": [{"op": "put", "kind": "kind", "name": "blob", "fields": {"class": "declared", "fields": [
+  {"name": "data", "type": {"base": "string", "max_len": 65536}, "default": "", "effect": "live"}]}}]}
+EOF
+	nx 0 "$BIN" apply -f "$WORK/m-kblob.json" --tenant demo
+	V=$(head -c 45000 /dev/zero | tr '\0' x)
+	for part in 0 1; do
+		{
+			printf '{"changes": ['
+			i=0
+			while [ $i -lt 50 ]; do
+				[ $i -gt 0 ] && printf ','
+				printf '{"op": "put", "kind": "blob", "name": "b%d-%d", "fields": {"data": "%s"}}' $part $i "$V"
+				i=$((i + 1))
+			done
+			printf ']}\n'
+		} >"$WORK/m-blobs$part.json"
+		nx 0 "$BIN" apply -f "$WORK/m-blobs$part.json" --tenant demo
+	done
+	cat >"$WORK/m-kblob2.json" <<'EOF'
+{"changes": [{"op": "put", "kind": "kind", "name": "blob", "fields": {"class": "declared", "fields": [
+  {"name": "data", "type": {"base": "list", "elem": {"base": "string", "max_len": 65536}}, "default": [], "effect": "live"}],
+  "migration": [{"step": "convert", "field": "data", "fallback": []}]}}]}
+EOF
+	L=$(field last)
+	nx 2 "$BIN" apply -f "$WORK/m-kblob2.json" --tenant demo
+	need "error[P0603] blob: the migration's entry is " "the large migration"
+	need " bytes, over the limit of 4194304 bytes for a migration" "the large migration"
+	[ "$(field last)" = "$L" ] || fail "the refused migration moved the log from $L to $(field last)"
+	say "8. 100 blobs of 45,000 bytes, data converted to a list: $OUT"
+	[ "$(field failed_entries)" = 0 ] || fail "failed_entries is $(field failed_entries)"
+	stop
 	say "10. stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
 fi
 

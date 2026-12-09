@@ -66,7 +66,7 @@ func (m *Member) Chain(i uint64) (string, error) {
 type Options struct {
 	Checkpoints   CheckpointPolicy // DefaultCheckpoints()
 	SnapshotEvery uint64           // 10,000 entries
-	Readers       int              // read-only connections for Read; 4
+	Readers       int              // read-only connections for Read; 8 (the store splits them, 4 and 4)
 	// DBCheck is how the database is checked at every start, before the member trusts it.
 	// "rebuild", the default, trusts state.db only after a clean stop whose recorded SHA-256
 	// the file still has (see clean.go); after any other stop it rebuilds the database from
@@ -204,7 +204,7 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 		o.SnapshotEvery = 10_000
 	}
 	if o.Readers == 0 {
-		o.Readers = 4
+		o.Readers = 8
 	}
 	switch o.DBCheck {
 	case "":

@@ -28,7 +28,7 @@
 
 - **Builds:**
   - A single-member `etcd-io/raft` log. One apply loop is the only writer to SQLite, with the applied index in the same transaction. The Raft loop sends before it syncs and applies before its next save, as etcd does; checkpoint work runs beside the apply loop in 1 MiB steps and stays out of its commit as far as the write-ahead log's bound allows; a log snapshot carries the voter configuration ([ADR 0009](adr/0009-sqlite-under-raft-in-process.md)).
-  - The narrow store interface: commit returning a revision, a snapshot reader with a cost budget, subscribe from a revision, history and as-of reads. No SQLite type crosses it.
+  - The narrow store interface: commit returning a revision, a snapshot reader with a cost budget that also serves history and as-of reads, and subscribe from a revision. No SQLite type crosses it.
   - A table per kind revision, named by an id, with generated SQL and no SQLite views. The number of schema objects is checked against a budget at admission ([research/spike-store.md](research/spike-store.md)).
   - Kinds as objects. The kind that describes kinds is checked by compiled code. The seed holds the workload kind and the decision kinds. The release lists the kinds and fields its own code reads, and the leader refuses a changeset that changes any of them ([ADR 0001](adr/0001-kinds-are-objects.md)).
   - Objects with an identity, a tenant in the tenant tree, a kind and a revision. The type system, enough for the workload kind. References, resolved or unresolved, with the dependency obligation.

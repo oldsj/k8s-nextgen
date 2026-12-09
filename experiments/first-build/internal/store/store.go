@@ -19,6 +19,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,12 +42,14 @@ type Store interface {
 	// an error other than a failed entry leaves the entry's fate unknown.
 	Commit(ctx context.Context, e *entry.Entry) (Committed, error)
 	// Read opens a snapshot at the latest applied index. Every call on the View counts against b.
+	// It waits at most ReadWait for one of its counter's readers (readers.go), and fails at
+	// once with ErrNestedRead on a goroutine that already holds a view (readcheck.go).
 	Read(ctx context.Context, b Budget) (View, error)
 	// Subscribe streams changes after from, in log order. ErrCompacted if from is before the
 	// log's first entry.
 	Subscribe(ctx context.Context, from rev.Index, f Filter) (<-chan Change, error)
-	History(ctx context.Context, id ident.ID, b Budget) ([]Object, error) // every revision, oldest first
-	AsOf(ctx context.Context, at rev.Index, id ident.ID, b Budget) (Object, error)
+	// History and as-of reads are on the View only, so a holder of a view never needs a
+	// second reader connection for them (readcheck.go).
 	Snapshot(ctx context.Context) (rev.Index, error) // a log snapshot, as stage 1a's
 	// Chain is the log's hash chain at index i, in hex (entry format 2). ErrCompacted if the
 	// log no longer holds it: below its newest snapshot.
@@ -56,8 +59,10 @@ type Store interface {
 }
 
 type Options struct {
-	Member  member.Options
-	Readers int // default 4
+	Member member.Options
+	// ServerReaders and APIReaders split one pool of reader connections (readers.go):
+	// DefaultServerReaders and DefaultAPIReaders, 4 each, when zero.
+	ServerReaders, APIReaders int
 	// Clock gives entries their running time: the cluster's running time, which leaves out
 	// pauses and continues from the last entry. Without one, the process's own time is used.
 	Clock Clock
@@ -175,7 +180,8 @@ type Figure struct {
 var CrashPoints = append([]string{"apply-rows"}, member.CrashPoints...)
 
 type store struct {
-	m *member.Member
+	m           *member.Member
+	server, api *readers // the two counters over the member's reader pool (readers.go)
 
 	mu   sync.Mutex
 	krs  map[ident.ID]kinds.KindRev // kind revisions are immutable: cached once read
@@ -203,17 +209,17 @@ type seedInfo struct {
 // Open opens the member in dir with the store's applier. It returns once the member leads; the
 // caller (admission) waits for the log to be applied and writes the seed.
 func Open(dir string, o Options) (Store, error) {
-	s := &store{krs: map[ident.ID]kinds.KindRev{}, start: time.Now(), clock: o.Clock}
+	sr, ar := cmp.Or(o.ServerReaders, DefaultServerReaders), cmp.Or(o.APIReaders, DefaultAPIReaders)
+	s := &store{krs: map[ident.ID]kinds.KindRev{}, start: time.Now(), clock: o.Clock,
+		server: newReaders("server", sr), api: newReaders("API", ar)}
 	mo := o.Member
-	if o.Readers > 0 {
-		mo.Readers = o.Readers
-	}
+	mo.Readers = sr + ar
 	m, err := member.Open(dir, &applier{s: s}, mo)
 	if err != nil {
 		return nil, err
 	}
 	s.m = m
-	return s, nil
+	return &handle{store: s, r: s.server}, nil
 }
 
 func (s *store) Close() error { return s.m.Close() }
@@ -274,14 +280,11 @@ func (s *store) noteApplied(t, r int64) {
 
 // lastLogged reads the last applied entry's times from store_log; zeros before the bootstrap.
 func (s *store) lastLogged() (t, r int64, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	forgetRead(noteRead()) // reports a read begun under a held view (readcheck.go)
-	rd, err := s.m.Read(ctx)
+	rd, done, err := s.readTx(context.Background(), 5*time.Second, s.server)
 	if err != nil {
 		return 0, 0, err
 	}
-	defer rd.Close()
+	defer done()
 	var n int
 	if err := rd.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_log'`).Scan(&n); err != nil || n == 0 {
 		return 0, 0, err
@@ -381,14 +384,41 @@ func (s *store) seedInfo(q querier) (*seedInfo, error) {
 	return si, nil
 }
 
-func (s *store) Status() Status {
+// readTx opens a short read of the store's own, for at most d once a reader is held, under
+// the same rules as Read: one reader from p, and never on a goroutine that holds a view.
+func (s *store) readTx(ctx context.Context, d time.Duration, p *readers) (*member.ReadTx, func(), error) {
+	held, err := noteRead()
+	if err != nil {
+		return nil, nil, err
+	}
+	release, err := p.take(ctx, held)
+	if err != nil {
+		forgetRead(held)
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, d)
+	r, err := s.m.Read(ctx)
+	if err != nil {
+		cancel()
+		release()
+		forgetRead(held)
+		return nil, nil, err
+	}
+	return r, func() {
+		r.Close()
+		cancel()
+		release()
+		forgetRead(held)
+	}, nil
+}
+
+// status is Status, read with one of p's readers. A read it cannot open (every reader busy,
+// or a nested read) leaves the store's own figures at zero and the member's in place.
+func (s *store) status(p *readers) Status {
 	ms := s.m.Status()
 	st := Status{Last: ms.LastIndex, Term: ms.Term}
 	st.Applied = rev.Index{Gen: s.generation(), I: ms.Applied}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	forgetRead(noteRead()) // reports a read begun under a held view (readcheck.go)
-	if r, err := s.m.Read(ctx); err == nil {
+	if r, done, err := s.readTx(context.Background(), 2*time.Second, p); err == nil {
 		if si, err := s.seedInfo(r); err == nil && si != nil {
 			st.Generation = si.gen
 			r.QueryRow(`SELECT bootstrap_index FROM store_info WHERE id = 1`).Scan(&st.BootstrapIndex)
@@ -407,7 +437,7 @@ func (s *store) Status() Status {
 		if st.Generation != 0 {
 			r.QueryRow(`SELECT count(*) FROM store_decisions`).Scan(&st.Decisions)
 		}
-		r.Close()
+		done()
 	}
 	add := func(n string, v any) { st.Figures = append(st.Figures, Figure{n, v}) }
 	add("member", ms.ID)

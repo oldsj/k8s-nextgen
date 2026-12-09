@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,19 +11,26 @@ import (
 	"sync"
 )
 
-// A check for one defect: a goroutine that holds a view and opens a second read. The store
-// has a fixed number of reader connections (four by default). When that many goroutines each
-// hold one and ask for another, every read of the store stops until the views' budgets end.
-// That happened in controller:outcomes, where four workers each held a view and asked for an
-// object's history.
+// One read at a time. A goroutine that holds a view and opens a second read can stop every
+// read of the store: when as many goroutines as there are reader connections each hold one
+// and ask for another, none is given back until the views' budgets end. That happened in
+// controller:outcomes, where four workers each held a view and asked for an object's history
+// from a pool of four connections.
 //
-// With NEXTGEN_TEST_HOOKS=1 every read notes its goroutine and the place that opened it, and a
-// read begun by a goroutine that still holds a view is reported once for each pair of places,
-// on standard error, and appended to the file NEXTGEN_READ_CHECK names, if any. The stages run
-// with the hooks, so they find the shape without having to hit the stall. Without the hooks
-// nothing is noted and a read costs what it did. A view that is never closed is reported the
-// same way, at its goroutine's next read.
-var readCheck = os.Getenv("NEXTGEN_TEST_HOOKS") == "1"
+// The check is always on. Every read notes its goroutine and the place that opened it. A read
+// begun by a goroutine that still holds a view fails at once with ErrNestedRead, naming both
+// places. Go cannot make the nesting a compile error, so this is the nearest: it fails on the
+// first run of the path, not only when the pool happens to be full. Nesting across goroutines
+// (a view held on one, a read begun on another that the first waits for) is not seen here; it
+// fails after the connection wait instead (readers.go).
+//
+// Each pair of places is also reported once on standard error, and appended to the file
+// NEXTGEN_READ_CHECK names, if any: the stage scripts set it and fail when the file is not
+// empty. A view that is never closed is found the same way, at its goroutine's next read.
+//
+// Cost: finding the goroutine and the caller takes a few microseconds per read (inference;
+// not measured).
+var ErrNestedRead = errors.New("store: nested read")
 
 type heldRead struct {
 	g    uint64
@@ -35,11 +43,9 @@ var (
 	heldSaid = map[string]bool{}
 )
 
-// noteRead reports a nested read, then records this one. It returns nil without the hooks.
-func noteRead() *heldRead {
-	if !readCheck {
-		return nil
-	}
+// noteRead records a read about to begin on this goroutine. If the goroutine already holds a
+// view it records nothing and returns ErrNestedRead, naming both places.
+func noteRead() (*heldRead, error) {
 	h := &heldRead{g: goid(), site: readSite()}
 	heldMu.Lock()
 	defer heldMu.Unlock()
@@ -56,9 +62,10 @@ func noteRead() *heldRead {
 				}
 			}
 		}
+		return nil, fmt.Errorf("%w: this goroutine holds a view opened at %s and opens another read at %s; close the view first, or read through it", ErrNestedRead, first, h.site)
 	}
 	heldBy[h.g] = append(heldBy[h.g], h)
-	return h
+	return h, nil
 }
 
 // forgetRead ends a record: the view closed, or the read never opened. Twice is harmless.
@@ -83,7 +90,7 @@ func forgetRead(h *heldRead) {
 }
 
 // goid is the calling goroutine's number, read from its stack's first line. The runtime
-// offers no other way; this runs under the test hooks only.
+// offers no other way.
 func goid() uint64 {
 	var b [40]byte
 	s := strings.TrimPrefix(string(b[:runtime.Stack(b[:], false)]), "goroutine ")
@@ -94,13 +101,15 @@ func goid() uint64 {
 	return id
 }
 
-// readSite is the first caller outside this package: "controllers/outcomes.go:150".
+// readSite is the first caller outside this package and its member: "controllers/outcomes.go:150".
+// The conformance package counts as outside, so its checks name their own lines.
 func readSite() string {
 	var pcs [24]uintptr
 	fr := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
 	for {
 		f, more := fr.Next()
-		if !strings.Contains(f.Function, "/internal/store.") && !strings.Contains(f.Function, "/internal/store/") {
+		if !strings.Contains(f.Function, "/internal/store.") && !strings.Contains(f.Function, "/internal/store/member.") &&
+			!strings.Contains(f.Function, "/internal/store/internal/") {
 			return filepath.Base(filepath.Dir(f.File)) + "/" + filepath.Base(f.File) + ":" + strconv.Itoa(f.Line)
 		}
 		if !more {

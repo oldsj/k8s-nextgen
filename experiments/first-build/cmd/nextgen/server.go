@@ -341,7 +341,11 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{s}}, Budget: store.DefaultBudget,
+	// The API reads with its own four readers; the controllers, sessions and the secrets
+	// service keep the server's four (store/readers.go). Admission's reads for an API request
+	// are the API's too: every request's context is marked, below.
+	apiStore := store.ForAPI(s)
+	srv := &http.Server{Handler: apiReads((&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: apiStore, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{apiStore}}, Budget: store.DefaultBudget,
 		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Restored: restoredAt, RestoredIdx: restoredIdx, Timing: t, Running: clock.Cluster, Figures: stage2,
 		Secrets: secSvc,
 		Enrol: func(ctx context.Context) ([]string, error) {
@@ -355,7 +359,7 @@ func server(args []string) error {
 				logf("%s", l)
 			}
 			return lines, err
-		}}).Handler()}
+		}}).Handler())}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"
@@ -386,6 +390,14 @@ func figures(st store.Status) map[string]any {
 		m[f.Name] = f.Value
 	}
 	return m
+}
+
+// apiReads marks every request's context, so the reads made for it, admission's included,
+// draw on the API's readers (store.ForAPIRequest).
+func apiReads(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(store.ForAPIRequest(r.Context())))
+	})
 }
 
 // grantReader reads an actor's live grants for authz.Grants, from a fresh view.

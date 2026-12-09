@@ -140,17 +140,13 @@ func missing(has bool, state string, gen int64, h evidence.Health) string {
 // convergeDelete converges the progressing outcomes of a retired workload's revisions: the
 // delete's, once its tombstone is written.
 //
-// It holds one read at a time: the history first, which the store reads and closes, and only
-// then a view for the outcomes and the decisions. The store has four reader connections and
-// this controller four workers. When each worker held a view and then asked for the history,
-// the four views were every connection and each worker waited for a fifth: every read of the
-// store stopped until the views' 60 s budget ended, and then again for the next four retired
-// workloads. The caller therefore holds no view when it calls this.
+// It holds one read: the history, the outcomes and the decisions all come through one view.
+// When this controller's four workers each held a view and asked the store for the history
+// through a second read, the four views were every server reader and each worker waited for
+// a fifth: every read of the store stopped until the views' 60 s budget ended. The store now
+// refuses such a second read at once (store/readcheck.go). The caller holds no view when it
+// calls this.
 func (c *Controllers) convergeDelete(ctx context.Context, w store.Object) error {
-	hist, err := c.o.Store.History(ctx, w.ID, c.o.Budget)
-	if err != nil {
-		return err
-	}
 	v, w, gone, err := c.read(ctx, w.ID)
 	if gone || err != nil {
 		return err
@@ -158,6 +154,10 @@ func (c *Controllers) convergeDelete(ctx context.Context, w store.Object) error 
 	defer v.Close()
 	if w.State != store.Retired {
 		return nil
+	}
+	hist, err := v.History(w.ID)
+	if err != nil {
+		return err
 	}
 	seen := map[ident.ID]bool{}
 	var ds []admission.Decision

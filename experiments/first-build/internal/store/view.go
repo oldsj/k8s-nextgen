@@ -35,6 +35,9 @@ type View interface {
 	// History is every revision of one object, oldest first, read through this view: a
 	// holder of a view asks it here and needs no second reader connection (readcheck.go).
 	History(id ident.ID) ([]Object, error)
+	// AsOf is the revision of one object that was current at log index at, read through
+	// this view. ErrNotFound if the object had no revision by then.
+	AsOf(at rev.Index, id ident.ID) (Object, error)
 	Approval(id ident.ID) (ApprovalRecord, error)
 	SchemaObjects() (int, error)
 	// LiveCount counts the live objects of the kind object kind, in every tenant and every
@@ -190,19 +193,35 @@ type view struct {
 	seed   *seedInfo
 	index  rev.Index
 	names  map[ident.ID]string // ActorName's answers, for this read
-	held   *heldRead           // the nested-read check's record, under the test hooks
+	held   *heldRead           // the nested-read check's record (readcheck.go)
+	free   func()              // gives the reader's place back to its counter, once (readers.go)
 }
 
-func (s *store) Read(ctx context.Context, b Budget) (View, error) {
+// read opens a view with one of p's readers. The nested-read check comes first, so a nested
+// read fails at once and never waits for a reader. The budget's time starts once the reader
+// is held: a wait for one is bounded by ReadWait, not by the budget.
+func (s *store) read(ctx context.Context, b Budget, p *readers) (View, error) {
 	if b.Rows == 0 && b.Time == 0 {
 		b = DefaultBudget
 	}
+	held, err := noteRead()
+	if err != nil {
+		return nil, err
+	}
+	release, err := p.take(ctx, held)
+	if err != nil {
+		forgetRead(held)
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, b.Time)
-	held := noteRead()
+	// A view whose budget ends gives its connection back (database/sql rolls the read back),
+	// so its place goes back too, whether or not it is ever closed.
+	context.AfterFunc(ctx, release)
 	r, err := s.m.Read(ctx)
 	if err != nil {
 		forgetRead(held)
 		cancel()
+		release()
 		return nil, budgetErr(err)
 	}
 	si, err := s.seedInfo(r)
@@ -210,9 +229,10 @@ func (s *store) Read(ctx context.Context, b Budget) (View, error) {
 		forgetRead(held)
 		r.Close()
 		cancel()
+		release()
 		return nil, budgetErr(err)
 	}
-	v := &view{s: s, r: r, cancel: cancel, budget: b, seed: si, held: held}
+	v := &view{s: s, r: r, cancel: cancel, budget: b, seed: si, held: held, free: release}
 	v.index = rev.Index{Gen: s.generation(), I: r.Applied()}
 	return v, nil
 }
@@ -230,6 +250,7 @@ func (v *view) Close() error {
 	forgetRead(v.held)
 	err := v.r.Close()
 	v.cancel()
+	v.free()
 	return err
 }
 
@@ -666,16 +687,6 @@ func (v *view) SchemaObjects() (int, error) {
 	return n, err
 }
 
-// History returns every revision of the object, oldest first.
-func (s *store) History(ctx context.Context, id ident.ID, bud Budget) ([]Object, error) {
-	vi, err := s.Read(ctx, bud)
-	if err != nil {
-		return nil, err
-	}
-	defer vi.Close()
-	return vi.History(id)
-}
-
 func (v *view) History(id ident.ID) ([]Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return nil, err
@@ -687,14 +698,7 @@ func (v *view) History(id ident.ID) ([]Object, error) {
 	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? ORDER BY gen, rev`, columns(kr), history(kr.ID)), b(id))
 }
 
-// AsOf returns the revision of the object that was current at log index at.
-func (s *store) AsOf(ctx context.Context, at rev.Index, id ident.ID, bud Budget) (Object, error) {
-	vi, err := s.Read(ctx, bud)
-	if err != nil {
-		return Object{}, err
-	}
-	v := vi.(*view)
-	defer v.Close()
+func (v *view) AsOf(at rev.Index, id ident.ID) (Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return Object{}, err
 	}

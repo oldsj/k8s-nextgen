@@ -744,7 +744,29 @@ The supervisor applies these.
 
 ## Build log
 
-None yet.
+### Build log: slice R
+
+Built as the slice says. `History` and `AsOf` are on the View only (`View.AsOf(at, id)` is new). One member pool of 8 reader connections is split by two counters, 4 for the server's own readers and 4 for the API (`internal/store/readers.go`). The API server and its grant reads get `store.ForAPI(s)`. A wait for a place fails after 1.5 s with "store: all 4 API readers are in use (waited 1.5 s)", or the same naming the server's readers, and matches `store.ErrReadersBusy`. A read's budget starts once its place is held. The nested-read check is always on: an inner read on a goroutine that holds a view fails at once with `store.ErrNestedRead`, naming both call sites, and is still written once per pair to stderr and to the file `NEXTGEN_READ_CHECK` names. Conformance has two new checks, `pools` and `nested`. `scripts/stage3.sh` has step R.
+
+Measured on the laptop, one run of `debug conformance`: with the 4 API readers held, a server read opened in about 1 ms; a fifth API read failed after 1.50 s; a nested read was refused in about 0.5 ms.
+
+Where the code forced a different choice, or the plan was silent:
+
+- **Files beyond the plan's list.** `internal/store/readers.go` is new: the counters, their wait and the API handle. `internal/store/subscribe.go` changed, because a subscription's kind-revision read now takes a server reader under the same rules. `internal/api/nodes.go` changed, because `view.Explainer` lost its `History` callback: explain reads history through the view it is given.
+- **The store's own short reads follow the same rules.** `Status`, the first commit's read of the last entry's times, and a subscription's kind-revision read each take a place on a counter and are refused on a goroutine that holds a view. A refused `Status` leaves the store's own figures at zero and the member's in place; it has no error to return.
+- **Admission's reads for an API request are the API's.** Stage 1 step 13 failed three runs in three with the plan's split alone: after a restart on 5,000 tenants, four start-up walks held every server reader for over 1.5 s (`controllers/controllers.go:124`, `controllers/records.go:242`, `controllers/signin.go:110`, `secrets/service.go:667`), and a person's `apply`, whose plan admission reads through the server's handle, failed with "all 4 server readers are in use". These were long walks, not nested reads. The fix: `cmd/nextgen/server.go` marks every API request's context (`store.ForAPIRequest`), and a read made under a marked context draws on the API's counter whichever handle makes it. Admission, the controllers, the sessions and the secrets service keep the server's handle; their reads made under a request's context (an apply's plan, and by inference a node's session reads on its HTTP request) count as the API's, and their own work as the server's. Step 13 then passed three runs in three. The busy error now also lists where the held readers were opened.
+- **What this leaves.** With the server's readers held by start-up walks, a controller's own read still fails after 1.5 s and is retried on its next pass. On a store of 5,000 tenants each start-up walk takes over 1.5 s on the laptop (not measured more closely). Nothing in the scripts shows this as a failure.
+- **One budget for history and its display.** `GET /v1/history` and `GET /v1/object?id=&at=` read and show the object in one view, so the history and its display share one budget (10,000 rows by default) where before each had its own.
+- **A view that is never closed.** Its place on the counter comes back when its budget ends, because the connection does. Its goroutine's later reads fail as nested until it is closed.
+- **The conformance run's own report.** The `nested` check makes one nested read on purpose. `scripts/stage1.sh` step 12 gives the conformance run a report file of its own and requires exactly that one line in it.
+- **Step R's comparison.** Step R compares with a binary from before the slice. It builds one from `BASE_REF` (default: the commit this plan was written at) by exporting `experiments/first-build` at that commit into its temporary directory, then deletes the export. `NEXTGEN_BASE` gives a prebuilt one instead. On one store, the older binary writes a workload at two revisions; `history --id`, `get --id --at` at both revisions and at an index before the object existed, and `get --id` print the same text and exit codes from both binaries.
+
+#### What this means for the ADRs
+
+- **ADR 0009, "One read at a time":** as the plan says above. Add the limit: "A nested read on one goroutine fails at once. Nesting across goroutines is not detected; it fails after the 1.5 s wait. The store's own status read, refused under a held view, shows zero figures."
+- **ADR 0009, the store interface:** add `View.AsOf(index, object)` beside `View.History(object)`.
+- **ADR 0009, the two counters:** add "A read made for an API request draws on the API's four, admission's included; the server's four are for its own work: start-up, the controllers and the services' checks."
+- **ADR 0012 (or wherever the API's read budget is stated):** "A history read and its display share one read's budget." Not re-read for this slice; the supervisor places it.
 
 ## Critical files for implementation
 

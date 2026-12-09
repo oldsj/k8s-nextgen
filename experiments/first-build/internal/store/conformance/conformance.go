@@ -12,6 +12,11 @@
 //     revision once, in order.
 //  6. times: the commit and running times never decrease, and the chain at the last index
 //     survives a restart and a compaction.
+//  7. pools: with the API's four readers held, a server read opens within 100 ms, and a fifth
+//     API read fails in 1.0 to 2.0 s with "API readers are in use".
+//  8. nested: a second read on a goroutine that holds a view fails within 50 ms with
+//     store.ErrNestedRead, naming both call sites. It writes one line to the file
+//     NEXTGEN_READ_CHECK names, by design.
 //
 // The digest is a SHA-256 over every object's identity, kind revision, revision, writer and
 // fields, in identity order.
@@ -71,7 +76,7 @@ type run struct {
 	names  map[ident.ID]string // object names
 }
 
-// Run runs the six checks on a fresh store in dir, printing "ok NAME" for each. child is the
+// Run runs the eight checks on a fresh store in dir, printing "ok NAME" for each. child is the
 // command line that runs Child on a directory given as its last argument. It returns the
 // first failure.
 func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
@@ -95,7 +100,7 @@ func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
 		name string
 		f    func() error
 	}{{"verdicts", r.verdicts}, {"replay", r.replay}, {"rebuild", r.rebuild}, {"subscribe", r.subscribe},
-		{"history", r.history}, {"times", r.timesAndChain}} {
+		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}} {
 		if err := c.f(); err != nil {
 			var f *Failure
 			if !errors.As(err, &f) {
@@ -224,21 +229,18 @@ func (r *run) digest(at *rev.Index) (string, error) {
 	ids := slices.Clone(r.ids)
 	slices.SortFunc(ids, func(a, b ident.ID) int { return bytes.Compare(a[:], b[:]) })
 	h := sha256.New()
-	var v store.View
-	if at == nil {
-		var err error
-		if v, err = r.s.Read(r.ctx, store.DefaultBudget); err != nil {
-			return "", err
-		}
-		defer v.Close()
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return "", err
 	}
+	defer v.Close()
 	for _, id := range ids {
 		var o store.Object
 		var err error
 		if at == nil {
 			o, err = v.ObjectByID(id)
 		} else {
-			o, err = r.s.AsOf(r.ctx, *at, id, store.DefaultBudget)
+			o, err = v.AsOf(*at, id)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
@@ -557,8 +559,13 @@ func (r *run) history() error {
 			return fail("history", "AsOf %d gives digest %s; after commit %d it was %s", i, got, i, r.after[i])
 		}
 	}
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
 	for _, id := range r.ids {
-		h, err := r.s.History(r.ctx, id, store.DefaultBudget)
+		h, err := v.History(id)
 		if err != nil {
 			return err
 		}
@@ -586,4 +593,116 @@ func (r *run) timesAndChain() error {
 		return fail("times", "only %d commits were timed", len(r.times))
 	}
 	return nil
+}
+
+// 7. pools: with the API's four readers held, each by its own goroutine, a read of the
+// server's own opens at once, and a fifth API read fails after the connection wait, naming
+// the API's readers. Once they are given back, an API read opens at once.
+func (r *run) pools() error {
+	apiStore := store.ForAPI(r.s)
+	const n = store.DefaultAPIReaders
+	release := make(chan struct{})
+	opened := make(chan error, n)
+	done := make(chan struct{}, n)
+	for range n {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			v, err := apiStore.Read(r.ctx, store.Budget{Rows: 100, Time: 30 * time.Second})
+			opened <- err
+			if err != nil {
+				return
+			}
+			<-release
+			v.Close()
+		}()
+	}
+	freeAll := func() {
+		close(release)
+		for range n {
+			<-done
+		}
+	}
+	for range n {
+		if err := <-opened; err != nil {
+			freeAll()
+			return fail("pools", "API read with fewer than %d held: %v", n, err)
+		}
+	}
+	t0 := time.Now()
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	took := time.Since(t0)
+	if err != nil {
+		freeAll()
+		return fail("pools", "a server read with every API reader held: %v", err)
+	}
+	v.Close()
+	if took > 100*time.Millisecond {
+		freeAll()
+		return fail("pools", "a server read with every API reader held opened in %v, over 100 ms", took)
+	}
+	t0 = time.Now()
+	v, err = apiStore.Read(r.ctx, store.DefaultBudget)
+	waited := time.Since(t0)
+	if err == nil {
+		v.Close()
+		freeAll()
+		return fail("pools", "a fifth API read opened with %d held", n)
+	}
+	freeAll()
+	if !errors.Is(err, store.ErrReadersBusy) || !strings.Contains(err.Error(), "API readers are in use") {
+		return fail("pools", "a fifth API read failed with %q, not the API readers' wait", err)
+	}
+	if waited < time.Second || waited > 2*time.Second {
+		return fail("pools", "a fifth API read failed after %v, not within 1.0 to 2.0 s", waited)
+	}
+	busy := err
+	t1 := time.Now()
+	v, err = apiStore.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return fail("pools", "an API read after the four were given back: %v", err)
+	}
+	v.Close()
+	fmt.Fprintf(r.out, "pools: server read in %v with %d API readers held; a fifth API read failed in %.2f s: %v; one after them opened in %v\n",
+		took.Round(time.Microsecond), n, waited.Seconds(), busy, time.Since(t1).Round(time.Microsecond))
+	return nil
+}
+
+// 8. nested: a goroutine that holds a view and opens a second read, through either handle,
+// is refused at once with an error that names both call sites. Once the view closes, a read
+// opens again.
+func (r *run) nested() error {
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return err
+	}
+	for _, h := range []struct {
+		name string
+		s    store.Store
+	}{{"server", r.s}, {"API", store.ForAPI(r.s)}} {
+		t0 := time.Now()
+		inner, err := h.s.Read(r.ctx, store.DefaultBudget)
+		took := time.Since(t0)
+		if err == nil {
+			inner.Close()
+			v.Close()
+			return fail("nested", "a second %s read on a goroutine that holds a view opened", h.name)
+		}
+		if !errors.Is(err, store.ErrNestedRead) || strings.Count(err.Error(), "conformance/conformance.go:") != 2 {
+			v.Close()
+			return fail("nested", "a second %s read failed with %q, not a nested read naming both places", h.name, err)
+		}
+		if took > 50*time.Millisecond {
+			v.Close()
+			return fail("nested", "a second %s read failed after %v, over 50 ms", h.name, took)
+		}
+		if h.name == "server" {
+			fmt.Fprintf(r.out, "nested: refused in %v: %v\n", took.Round(time.Microsecond), err)
+		}
+	}
+	v.Close()
+	v, err = r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return fail("nested", "a read after the view closed: %v", err)
+	}
+	return v.Close()
 }

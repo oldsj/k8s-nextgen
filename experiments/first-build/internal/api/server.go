@@ -257,25 +257,29 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principa
 		if err != nil {
 			return bad("%v", err)
 		}
-		var o store.Object
-		if at := q.Get("at"); at != "" {
-			x, err := rev.ParseIndex(at)
+		var at *rev.Index
+		if a := q.Get("at"); a != "" {
+			x, err := rev.ParseIndex(a)
 			if err != nil {
 				return bad("%v", err)
 			}
-			if o, err = s.Store.AsOf(r.Context(), x, oid, s.Budget); err != nil {
-				return err
-			}
+			at = &x
 		}
+		// One view for the as-of read and for showing it: a second read here would be a
+		// second reader for one request.
 		v, err := s.read(r)
 		if err != nil {
 			return err
 		}
 		defer v.Close()
-		if o.ID.IsZero() {
-			if o, err = v.ObjectByID(oid); err != nil {
-				return err
-			}
+		var o store.Object
+		if at != nil {
+			o, err = v.AsOf(*at, oid)
+		} else {
+			o, err = v.ObjectByID(oid)
+		}
+		if err != nil {
+			return err
 		}
 		out, err := Show(v, o)
 		if err != nil {
@@ -364,15 +368,15 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Princip
 	if err != nil {
 		return bad("%v", err)
 	}
-	objs, err := s.Store.History(r.Context(), id, s.Budget)
-	if err != nil {
-		return err
-	}
 	v, err := s.read(r)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
+	objs, err := v.History(id)
+	if err != nil {
+		return err
+	}
 	out := []Object{}
 	for _, o := range objs {
 		x, err := Show(v, o)

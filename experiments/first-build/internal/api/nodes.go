@@ -317,9 +317,6 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 		return err
 	}
 	e := view.Explainer{
-		// Through the view this request holds: a second read here would be a second reader
-		// connection for one request, and four such requests at once would be all of them.
-		History: v.History,
 		Live:    s.live(),
 		Started: s.Started, StartIndex: s.StartIdx,
 	}

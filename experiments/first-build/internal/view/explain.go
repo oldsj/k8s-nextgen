@@ -77,10 +77,10 @@ func (d DecisionFact) String() string {
 	return fmt.Sprintf("%s %s: %s [%s]", d.Index, d.Controller, d.Reason, strings.Join(rows, ", "))
 }
 
-// Explainer holds what explain reads besides one view: each object's history, the evidence,
-// and when this control plane started (reports from before it are not kept).
+// Explainer holds what explain reads besides the one view it is given: the evidence, and when
+// this control plane started (reports from before it are not kept). Each object's history is
+// read through that view, never a second read.
 type Explainer struct {
-	History func(id ident.ID) ([]store.Object, error)
 	Live    Live
 	Started time.Time
 	// StartIndex is the log index when this control plane started. A generation placed at or
@@ -170,8 +170,8 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 	// The range of the log this story covers.
 	var from, until rev.Index
 	appliedRev := ""
-	if !cs.IsZero() && e.History != nil {
-		hist, err := e.History(target)
+	if !cs.IsZero() {
+		hist, err := v.History(target)
 		if err != nil {
 			return st, err
 		}

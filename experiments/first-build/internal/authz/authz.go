@@ -36,9 +36,11 @@ type Principal struct {
 	// a secret object (internal/secrets). No token carries it.
 	SecretSet bool
 	Roles     []string
-	// Tenant is where a token's roles hold, as a path: "" or "root" for the root tenant. A grant
-	// below the root lets its actor read that tenant and the tenants below it, through the
-	// routes that check a read's scope (Scope); nothing else (plans/stage3.md, slice 2).
+	// Tenant is where a token's roles hold, as a path: "" or "root" for the root tenant. Below
+	// the root it binds the token itself, whatever other grants its actor holds: a request
+	// made with it may only read that tenant and the tenants below it, through the routes that
+	// check a read's scope (Scope), and never a secret object. Authorize refuses it everything
+	// else (plans/stage3.md, slice 2 and "Verification and fix: slice 2").
 	Tenant string
 
 	ID       ident.ID // the actor: the agent if there is one, else the person, node or controller
@@ -108,6 +110,10 @@ func (p Principal) ValidName() error {
 	return nil
 }
 
+// Below says whether the token's line holds below the root: such a token is read only,
+// limited to its tenant (Tenant).
+func (p Principal) Below() bool { return p.Tenant != "" && p.Tenant != "root" }
+
 type Op string
 
 const (
@@ -143,10 +149,17 @@ type GrantReader interface {
 
 // Grants reads grant objects from the live store at each request. Admin on the root tenant
 // may do everything but open a node's session; node may open its own node's session (the
-// session checks the Hello names the token's node). Grants below the root are not built.
+// session checks the Hello names the token's node). A token whose line holds below the root
+// may do nothing here: it reads through Scope only. Nothing else of grants below the root is
+// built.
 type Grants struct{ Store GrantReader }
 
 func (g Grants) Authorize(ctx context.Context, r Request) error {
+	if r.Principal.Below() {
+		// The token's own line limits it, so an actor that also holds a grant on the root
+		// gains nothing through this token: it reads through Scope, and nothing else.
+		return fmt.Errorf("error[%w] %s may not %s: this token holds on %s, below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff", ErrDenied, r.Principal.Actor(), r.Op, r.Principal.Tenant)
+	}
 	roles, root, err := g.Store.RolesOf(ctx, r.Principal.ID)
 	if err != nil {
 		return err
@@ -168,13 +181,17 @@ func (g Grants) Authorize(ctx context.Context, r Request) error {
 	return fmt.Errorf("error[%w] %s may not %s%s: it has no grant of the role admin on the root tenant", ErrDenied, r.Principal.Actor(), r.Op, where)
 }
 
-// Scope is where an actor may read through the routes that check a read's scope (the API's
-// object, objects, history and diff routes): All for admin on the root tenant, else the
-// tenants its admin grants below the root name, each with the tenants below it. A node holds
-// none. Grants below the root give nothing else: every other route needs admin on the root.
+// Scope is where a token may read through the routes that check a read's scope (the API's
+// object, objects, history and diff routes). A token whose line holds on the root reads all
+// if its actor is admin on the root, else nothing. A token whose line holds below the root
+// reads Path and the tenants below it, and only while its actor holds admin on Path (in
+// Tenants, its admin grants): the scope is the token's, not the actor's. A node holds none.
+// It gives nothing else: every other route needs admin on the root, and no secret object is
+// read through it.
 type Scope struct {
 	All     bool
 	Tenants []ident.ID
+	Path    string // the token line's tenant, below the root
 }
 
 // Scoper is an Authorizer that also gives a read's scope (Grants is one).
@@ -188,13 +205,15 @@ func (g Grants) Scope(ctx context.Context, p Principal) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	if p.Node != "" {
+	switch {
+	case p.Node != "":
 		return Scope{}, nil
-	}
-	if slices.Contains(roles["admin"], root) {
+	case p.Below():
+		return Scope{Tenants: roles["admin"], Path: p.Tenant}, nil
+	case slices.Contains(roles["admin"], root):
 		return Scope{All: true}, nil
 	}
-	return Scope{Tenants: roles["admin"]}, nil
+	return Scope{}, nil
 }
 
 // Meter is the metering hook: a counter in stage 1, budgets later.

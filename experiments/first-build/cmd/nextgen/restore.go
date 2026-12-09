@@ -659,8 +659,8 @@ func doRestore(o restoreOpts) error {
 		case "node":
 			c = fmt.Sprintf("nextgen token add --file %s --node %s   # then give it to that node's agent (install.sh keeps it in /etc/nextgen/agent.env)", tokens, l.Name)
 		}
-		if l.Tenant != "" && l.Type != "node" {
-			c += " --tenant " + l.Tenant // a grant below the root stays below it
+		if l.Tenant != "" && l.Tenant != "root" && l.Type != "node" {
+			c += " --tenant " + l.Tenant + "   # read only, below the root" // the token stays bound to its tenant
 		}
 		if !seen[c] {
 			seen[c] = true

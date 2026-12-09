@@ -151,6 +151,26 @@ func (v *view) objectKind(id ident.ID) (ident.ID, error) {
 	return kr.Kind, nil
 }
 
+// Owner is the tenant of the object id and the kind revision it reads as now: one row of
+// store_objects and the tenant column of one row of its table, both by primary key, whatever
+// the object's size or the length of its history. A read checked against a scope asks it
+// before any read whose cost depends on the object (plans/stage3.md, "Verification and fix:
+// slice 2"). Objects never move between tenants, so the tenant holds for every revision.
+func (v *view) Owner(id ident.ID) (ident.ID, kinds.KindRev, error) {
+	if err := v.bootstrapped(); err != nil {
+		return ident.ID{}, kinds.KindRev{}, err
+	}
+	kr, t, _, err := v.krOf(id)
+	if err != nil {
+		return ident.ID{}, kinds.KindRev{}, err
+	}
+	var tenant []byte
+	if err := v.row(fmt.Sprintf(`SELECT tenant FROM %s WHERE id = ?`, t), b(id)).Scan(&tenant); err != nil {
+		return ident.ID{}, kinds.KindRev{}, fmt.Errorf("object %s: %w", id, err)
+	}
+	return ident.ID(tenant), kr, nil
+}
+
 // laterRev orders two revisions of one object.
 func laterRev(a, b Object) bool {
 	if a.Rev.Gen != b.Rev.Gen {

@@ -136,6 +136,11 @@ func Get(args []string) int {
 		return fail(err)
 	}
 	if *field != "" {
+		if strings.HasSuffix(*field, ".resolved") && o.RefsUnknown != "" {
+			// Never a guess: with the references at the read point not known, there is no
+			// target to print, not "none" (decision 9).
+			return fail(fmt.Errorf("%s %s: references not known: %s", o.Kind, o.Name, o.RefsUnknown))
+		}
 		v, ok := Value(o, *field)
 		if !ok {
 			return usageErr("get", fmt.Sprintf("%s %s has no field %q", o.Kind, o.Name, *field))
@@ -156,6 +161,26 @@ func TenantPath(t string) string {
 		return t
 	}
 	return "root/" + t
+}
+
+// tenantPathOK checks a tenant path that starts at root: each name below the root follows the
+// rule for an object's name, as a tenant's does, and there are at most 64 of them (the depth
+// the store resolves). A path that can never name a tenant is refused here rather than left
+// to wait at every enrolment.
+func tenantPathOK(path string) error {
+	parts := strings.Split(path, "/")
+	if parts[0] != kinds.RootTenant {
+		return fmt.Errorf("tenant %q: a path starts at root", path)
+	}
+	if len(parts)-1 > 64 {
+		return fmt.Errorf("tenant %q: more than 64 tenants below the root", path)
+	}
+	for _, n := range parts[1:] {
+		if !kinds.ValidName(n) {
+			return fmt.Errorf("tenant %q: %q is not a tenant's name (lower-case letters, digits and '-', starting and ending with a letter or digit, at most 63)", path, n)
+		}
+	}
+	return nil
 }
 
 // Value is one value of an object, as text.
@@ -587,7 +612,7 @@ func Token(args []string) int {
 	agent := fs.String("agent", "", "an agent acting for the person")
 	node := fs.String("node", "", "a node agent's token, for this node; its role is node")
 	dir := fs.String("dir", "", "the store's directory, to see whether the node was given as lost at a restore (default: looked for beside the token file and where install.sh puts it)")
-	tenant := fs.String("tenant", "", "a person's roles hold on this tenant (default root); below the root they let the person read that tenant and the ones below it, through get, list, history and diff, and nothing else")
+	tenant := fs.String("tenant", "", "a person's roles hold on this tenant (default root). Below the root the token is read only: it reads that tenant and the ones below it, through get, list, history and diff, never a secret, and nothing else, whatever other tokens the person holds")
 	var roles []string
 	fs.Func("role", "a role; admin is the only one built (repeatable)", func(s string) error {
 		roles = append(roles, s)
@@ -602,6 +627,9 @@ func Token(args []string) int {
 	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles}
 	if *tenant != "" {
 		p.Tenant = TenantPath(*tenant)
+		if err := tenantPathOK(p.Tenant); err != nil {
+			return usageErr("token", err.Error())
+		}
 	}
 	if *node != "" {
 		// A node given as lost at a restore: its lines from before the restore are refused by
@@ -636,8 +664,8 @@ func Token(args []string) int {
 		return fail(err)
 	}
 	on := ""
-	if p.Tenant != "" && p.Tenant != kinds.RootTenant {
-		on = " on " + p.Tenant
+	if p.Below() {
+		on = " on " + p.Tenant + ", read only, below the root"
 	}
 	fmt.Fprintf(Out, "token for %s, actor %s, roles %v%s (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), id, roles, on, tok)
 	return ExitOK

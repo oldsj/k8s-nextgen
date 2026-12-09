@@ -53,7 +53,7 @@ func (hidden) Error() string {
 func (hidden) Is(target error) bool { return target == store.ErrNotFound }
 
 // scopeKey carries a read's scope from authAs to the handler: absent, the token reads
-// everything (admin on the root).
+// everything (admin on the root); present, the token's line holds below the root.
 type scopeKey struct{}
 
 func scopeOf(r *http.Request) *authz.Scope {
@@ -69,20 +69,20 @@ func hide(r *http.Request, at bool, err error) error {
 	return err
 }
 
-// mayRead says whether the request's scope holds the tenant t: one of its tenants is t or
-// above it.
+// mayRead says whether the request's scope holds the tenant t: t is the token's tenant or
+// below it, and the token's actor holds admin on the token's tenant.
 func mayRead(v store.View, r *http.Request, t ident.ID) (bool, error) {
 	sc := scopeOf(r)
 	if sc == nil || sc.All {
 		return true, nil
 	}
 	for range store.MaxTenantDepth + 1 {
-		if slices.Contains(sc.Tenants, t) {
-			return true, nil
-		}
 		x, err := v.TenantByID(t)
 		if err != nil {
 			return false, err
+		}
+		if x.Path == sc.Path {
+			return slices.Contains(sc.Tenants, x.ID), nil
 		}
 		if x.Parent == t {
 			return false, nil // the root
@@ -90,6 +90,38 @@ func mayRead(v store.View, r *http.Request, t ident.ID) (bool, error) {
 		t = x.Parent
 	}
 	return false, nil
+}
+
+// secretKind is the seed kind a scoped token never reads through these routes, not even an
+// object's metadata (its versions, who set and revealed them): the secret routes refuse such
+// a token too. A tenant cannot declare a kind of this name (P0207).
+const secretKind = "secret"
+
+// mayReadKind says whether the request's scope may read objects of the kind named kind.
+func mayReadKind(r *http.Request, kind string) bool {
+	sc := scopeOf(r)
+	return sc == nil || sc.All || kind != secretKind
+}
+
+// scopeID decides a scoped token's read of the object id before any read whose cost depends
+// on the object: Owner reads two small rows by primary key, whatever the object's size or
+// history. A missing object, another tenant's and a secret get the same answer (H0101), and
+// the same work up to it. A token that reads everything skips it.
+func scopeID(v store.View, r *http.Request, id ident.ID) error {
+	if sc := scopeOf(r); sc == nil || sc.All {
+		return nil
+	}
+	t, kr, err := v.Owner(id)
+	if err == nil {
+		var ok bool
+		if ok, err = mayRead(v, r, t); err == nil && (!ok || !mayReadKind(r, kr.Name)) {
+			err = store.ErrNotFound
+		}
+	}
+	if err != nil {
+		return hide(r, true, err)
+	}
+	return nil
 }
 
 // readPoint resolves an `at` parameter in the request's view: GENERATION.COUNTER, a bare
@@ -194,8 +226,10 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 	if (q.Get("id") == "") == (q.Get("tenant") == "") || q.Get("from") == "" || q.Get("to") == "" {
 		return bad("diff needs from, to, and one of id and tenant")
 	}
+	// A token granted below the root diffs a tenant under the default budget: four such diffs
+	// must not hold the API's readers for the scan budget's minute.
 	budget := s.Budget
-	if q.Get("tenant") != "" {
+	if q.Get("tenant") != "" && scopeOf(r) == nil {
 		budget = store.ScanBudget
 	}
 	v, err := s.Store.Read(r.Context(), budget)
@@ -219,6 +253,9 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 		oid, err := ident.Parse(id)
 		if err != nil {
 			return bad("%v", err)
+		}
+		if err := scopeID(v, r, oid); err != nil {
+			return err
 		}
 		c := store.ChangedObject{ID: oid}
 		for _, x := range []struct {
@@ -259,6 +296,9 @@ func (s *Server) diff(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 		}
 	}
 	for _, c := range changed {
+		if c.KindName != "" && !mayReadKind(r, c.KindName) {
+			continue
+		}
 		d, ok, err := objectDiff(v, c)
 		if err != nil {
 			return err

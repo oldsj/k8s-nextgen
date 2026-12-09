@@ -86,8 +86,8 @@ func (s *Server) Handler() http.Handler {
 		s.watch.Do(func() { go s.watchTokens() })
 	}
 	mux := http.NewServeMux()
-	// These four check a read's scope: a token whose grants lie below the root reads its
-	// tenants through them, and nothing else (plans/stage3.md, slice 2).
+	// These four check a read's scope: a token whose line holds below the root reads its
+	// tenant through them, and nothing else (plans/stage3.md, slice 2).
 	mux.HandleFunc("GET /v1/object", s.authAs(authz.Read, true, s.object))
 	mux.HandleFunc("GET /v1/objects", s.authAs(authz.Read, true, s.objects))
 	mux.HandleFunc("GET /v1/history", s.authAs(authz.Read, true, s.history))
@@ -126,8 +126,8 @@ type handler func(w http.ResponseWriter, r *http.Request, p authz.Principal) err
 // auth turns the bearer token into a principal (401 without one) and runs the hook (403).
 func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc { return s.authAs(op, false, h) }
 
-// authAs is auth; with scoped, a token the hook refuses may still read the tenants its grants
-// below the root name, and the handler checks each read against them (scopeOf).
+// authAs is auth; with scoped, a token whose line holds below the root, which the hook always
+// refuses, may still read its tenant, and the handler checks each read against it (scopeOf).
 func (s *Server) authAs(op authz.Op, scoped bool, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.tokensNow(r.Context())
@@ -262,6 +262,11 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principa
 		rp = &x
 	}
 	var o store.Object
+	if !oid.IsZero() {
+		if err := scopeID(v, r, oid); err != nil {
+			return err
+		}
+	}
 	switch {
 	case !oid.IsZero() && rp != nil:
 		o, err = v.AsOf(rp.Index, oid)
@@ -272,7 +277,7 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principa
 		var kr kinds.KindRev
 		t, kr, err = kindIn(v, q.Get("tenant"), q.Get("kind"))
 		if err == nil {
-			if ok, merr := mayRead(v, r, t.ID); merr != nil || !ok {
+			if ok, merr := mayRead(v, r, t.ID); merr != nil || !ok || !mayReadKind(r, kr.Name) {
 				return hide(r, true, orElse(merr, store.ErrNotFound))
 			}
 			if rp != nil {
@@ -350,7 +355,7 @@ func (s *Server) objects(w http.ResponseWriter, r *http.Request, _ authz.Princip
 	if err != nil {
 		return hide(r, rp != nil, err)
 	}
-	if ok, err := mayRead(v, r, t.ID); err != nil || !ok {
+	if ok, err := mayRead(v, r, t.ID); err != nil || !ok || !mayReadKind(r, kr.Name) {
 		return hide(r, true, orElse(err, store.ErrNotFound))
 	}
 	var objs []store.Object
@@ -391,6 +396,11 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Princip
 		return err
 	}
 	defer v.Close()
+	// The scope first: History's cost grows with the object's history, so a scoped token must
+	// not reach it for an object it may not read.
+	if err := scopeID(v, r, id); err != nil {
+		return err
+	}
 	objs, err := v.History(id)
 	if err != nil {
 		return hide(r, false, err)

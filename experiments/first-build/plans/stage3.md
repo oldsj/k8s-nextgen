@@ -863,6 +863,44 @@ Where the code forced a different choice, or the plan was silent:
 - **design.md, "State store":** as the plan says above.
 - **CONTEXT.md:** if "read point" is to be a term: "the log index an as-of answer was read at, and that index's commit time".
 
+### Verification and fix: slice 2
+
+The verifier attacked slice 2 on the laptop and found three medium defects and seven lows. No other tenant's data was read, no write got through, and the reference history matched `store_refs` after every crash point. All three mediums are fixed here. The token granted below the root stays, narrowed to a read-only token bound to its own tenant.
+
+**Medium 1. A scoped read told another tenant's large object from a missing one.**
+`history`, and `object` and `diff` by identity, read the object before the scope check, so a long history in another tenant answered `422 R0101` in 16 ms against `404 H0101` in 0.8 ms for a missing identity.
+- **Changed:** `View.Owner(id)` (new, `internal/store/history.go`) reads an object's tenant and kind revision from two rows by primary key, whatever its size or history. `scopeID` in `internal/api/history.go` runs it, and the scope check, before `History`, `AsOf`, `ObjectByID` or a diff's reads. A missing object, another tenant's and a secret get H0101 there, after the same small reads. A token that reads everything skips it.
+- **Shown by:** `slice2_setup.sh`, a token on `demo/sib`, `slice2_longhist.sh`, then 20 requests each. Before: `history other-tenant: 422 median 0.018734s error[R0101] store: the read passed its budget` against `history missing: 404 median 0.000859s error[H0101]`. After: `history other-tenant: 404 median 0.000783s error[H0101] …` and `history missing: 404 median 0.000730s error[H0101] …`. `object` by identity, with and without `at`, and `diff --id` answer the same way (0.72 to 0.80 ms; before, 4.5 ms against 0.9 ms).
+
+**Medium 2. `get --at P --field F.resolved` printed `none` when the references at P were not known.**
+- **Changed:** `cli.Get` refuses a `.resolved` field when the answer carries `RefsUnknown`: it prints the reason and exits 1.
+- **Shown by:** `slice2_oldstore.sh OLD NEW WORK`, OLD the binary at `0101ed4`. Before: `-- get ticket b --at 1.8 --field team.resolved` printed `none`, exit 0. After: `ticket b: references not known: store: the references at that index are not known: this store has kept the history of references from index 1.10`, exit 1. From the copy index on it prints the target, exit 0.
+
+**Medium 3. A token line's tenant limited the actor's grants, not the token, so a "scoped" token could be root admin.**
+- **Changed:** the scope binds the token itself. `Principal.Below()` is true when the token's own line holds below the root. `Grants.Authorize` refuses such a principal every operation, so every route but the four that check a read's scope answers A0101, whatever other grants its actor holds. `Grants.Scope` gives it `Path`, the line's tenant, never `All`; `mayRead` admits a tenant only at or below `Path`, and only while the actor holds admin on `Path`. A token whose line holds on the root reads through those routes only if its actor is admin on the root.
+- **Why this choice and not refusing a mix at `token add`:** the check is made where every request passes, from the line the request's token came from, so no file content can widen it: a mix written by hand, by an older build or by restore cannot fail open. Refusing a mix needs checks at `token add`, at load and at enrolment, and the other direction (a root line added later for a scoped person) still has to be caught. It is also smaller: about 20 lines in `authz.go`, none in enrolment.
+- **Shown by:** `token add --file $TOK --person owner --role admin --tenant root/demo/sub` gives token T. Before: `NEXTGEN_TOKEN=T nextgen status --field applied` printed `10071`, and T read `root/demo`'s ticket a. After: `error[A0101] owner may not read: this token holds on root/demo/sub, below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff`, exit 2, and ticket a in `demo` answers H0101. The owner's root token still works. A root line added later for p2 gives p2 a root token; p2's scoped token still answers A0101 for status and H0101 for `demo`.
+- **With it:** `token add --tenant` checks each name in the path by the tenant name rule, at most 64 below the root, and refuses `root/`, `root//demo`, `root/demo/./sub`, `root/demo/sub/` and `ROOT/demo` (Low 9). A scoped tenant diff runs under the request's default budget, not `ScanBudget` (Low 8, for scoped tokens). A scoped token reads no `secret` object through get, list, history or diff, and a tenant diff leaves them out (Low 10: run, it was real, it now answers H0101). `token add` prints "read only, below the root" for such a line, and restore prints `--tenant T   # read only, below the root`.
+- **Still holds:** `slice2_scope.sh`, run with p2's token and with the owner's scoped token, gives the same 266 answers for each: 15 `200`, all inside `demo/sub`; 91 `403 A0101`; 153 byte-identical `404 H0101`; one `404` for `/v1/debug`, which has no route. No other tenant's object was read and no write got through. The nested-read log stayed empty.
+
+**The lows.**
+- **4, an index in a generation that never existed is accepted: open.** About 15 minutes: refuse an `at` whose generation the store has not had. The real-generation case needs a store that crossed a recovery generation, about an hour to build.
+- **5, `list --at` with no objects does not name its read point: open.** About 20 minutes: a read point in a response header, printed by the CLI.
+- **6, a time in the future is accepted: open.** About 10 minutes: refuse a time after the view's newest commit time.
+- **7, a delete of a commit-only kind below the root leaves the object `retiring`: open.** About 30 minutes in the applier, in slice 3's files; it is clutter only.
+- **8, a scoped token's tenant diff could hold an API reader for 60 s: closed for scoped tokens.** An admin on the root still diffs under `ScanBudget`, so four such diffs can hold the API's readers. Not measured at scale.
+- **9, `token add --tenant` accepts paths that can never be tenants: closed.** A path already in a token file is not checked again; it fails closed, as before.
+- **10, a scoped token reads secret metadata: closed.** A scoped token still sees a reference field's value that names a secret, as it sees any name in its tenant's objects.
+
+**What the verifier did not run:** a recovery-generation crossing for `IndexAt`, `CommitTimeAt` and `KindRevAt` (about an hour to build the path); `ScanBudget` at scale and four parallel diffs exhausting the pool (tens of millions of history rows, hours to write); two entries in one commit millisecond (none in 10,000 writes); an entry that fails at apply (no API path); stages 1, 2 and 4. After the fix, stages 1 and 2 and `STEPS="R 1 2" scripts/stage3.sh` pass on the laptop; stage 4 was not run.
+
+**For slice 3 and slice 4.** `View` gains `Owner`, one line in `view.go`. A route that a scoped token may use must call `scopeID` (by identity) or `mayRead` and `mayReadKind` (by tenant and kind) before any read whose cost depends on the target. A new read route is closed to scoped tokens unless it is registered with `authAs(…, true, …)`.
+
+#### What this means for the ADRs
+
+- **ADR 0022:** say what a token granted below the root is in the first build. A token line may name a tenant below the root. Such a token is read only and bound to its line: whatever other grants its actor holds, it reads that tenant and those below it, through get, list, history and diff (the API's object, objects, history and diff routes), and only while its actor holds admin on that tenant. It reads no secret object, not even its metadata. A missing object and one it may not read get one answer, decided before any read whose cost depends on the object. Its tenant diff runs under the default read budget. Every other request made with it is refused (A0101). Nothing else of authorization below the root is built: no writes, no other roles, no inheritance of grants into the token, no delegation.
+- **ADR 0012:** the not-found rule above gains "decided before any read whose cost depends on the object".
+
 ## Critical files for implementation
 
 - `experiments/first-build/internal/store/apply.go`

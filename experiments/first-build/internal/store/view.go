@@ -24,6 +24,7 @@ type View interface {
 	KindRev(id ident.ID) (kinds.KindRev, error)
 	Object(tenant, kind ident.ID, name string) (Object, error) // the live object; skips retiring ones
 	ObjectByID(id ident.ID) (Object, error)
+	Owner(id ident.ID) (tenant ident.ID, kr kinds.KindRev, err error) // two small indexed rows (history.go)
 	List(tenant, kind ident.ID, after string, limit int) ([]Object, error)
 	Referrers(target ident.ID) ([]Referrer, error)                  // dependency refs that resolve to target
 	Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) // unresolved refs to that name

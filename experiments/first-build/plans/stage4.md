@@ -887,3 +887,33 @@ Stage 4 was not run, so the new checks in steps 1 to 3 and 5 are untested agains
 - The reader has its own goroutine and a 16-frame queue. At two pings a second, the loop would have to stall for 8 s before reading stopped.
 - An `i/o timeout` therefore means no frame arrived within the 1.5 s silence. Either the control plane did not send, or the VM did not run the agent.
 - Two more step 2 runs, with 1 and 3 OOM kills, lost no session. The cause is not found. The new log line will tell next time.
+
+## Build log: the full script on the real node
+
+The unmodified `scripts/stage4.sh`, all steps, in the VM. Two runs in a row passed after three fixes. `scripts/stage2.sh` passed on the laptop.
+
+### Fixes
+1. **Agent: a memory kill is reported only once the sandbox has outlived it by 1 s.**
+   - In the Sandbox class, a kill takes the sentry, and with it the whole instance.
+   - The 200 ms poll saw `oom_kill` rise before the exit was read. A report then carried `oom_kills` 1 while the execution still ran, and childhog opened R0108 for one decision before R0106.
+2. **Agent: `/etc/hosts` is a read-only bind mount of `DIR/exec/ID/hosts`, rewritten in place when the live `calls` change.**
+   - The control plane placed `good` 7 ms before its callee `srv`, so good's first assignment had no calls. wget then failed with `bad address 'srv:8080'`.
+   - runsc's bind mounts see host changes: a rewrite was visible inside within 0.5 s.
+   - The plan's "a callee added this way has no hosts entry until the next generation" no longer holds.
+3. **Script (B's file): step 1 waits up to 15 s for `crash: to stdout`** instead of reading the view once.
+   - The view shows the current execution's output. When the read lands on a new generation that has just started, it has none yet.
+
+### Result lines, both passing runs
+- Step 1: `api ready at generation 4 (it was at 3)`; diagnoses ended api then web.
+- R0109: `nocmd: the sandbox did not start`, and the view shows `the node said: running container: ...`.
+- Step 2: `childhog: R0106 at its limit of 32 MiB and generation 2`.
+- Step 3:
+  - (a) `adopted 2 running`, never not ready.
+  - (b) `exit 137 (killed)`; generation 2 after a 500 ms backoff.
+  - (c) a lost supervisor; generation 3 ready.
+  - (d) the clone was refused S0108 10 times; with another machine ID it exited 4.
+- Step 4: bad reached srv 0.0 s after `calls: [srv]`, on its first try.
+- Step 5: tiny at 32 MiB was ready for 30 s, with no kills and a peak of 18 MiB.
+- Step 6 passed.
+- End: `refused S0110` and `stopped 1 instances`, exit 3, nothing left on the machine. With a new token, the agent was welcomed with a new key.
+- No session was lost in these runs. A passing run deletes the agent's log, so a loss would not have been seen unless it failed a step.

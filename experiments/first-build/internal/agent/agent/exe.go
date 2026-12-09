@@ -27,6 +27,7 @@ const (
 	probeFresh  = 2 * time.Second
 	listenEvery = 5 * time.Second
 	checkEvery  = time.Second // the supervisor's liveness
+	oomSettle   = time.Second // a kill counts as a child's once the sandbox outlives it this long
 )
 
 // exe is one execution. Its fields are guarded by the agent's mutex; its goroutine (run) is the
@@ -54,6 +55,7 @@ type exe struct {
 	listening  []int
 	oomBase    int64 // oom_kill when this agent first saw the execution
 	oomCount   int64 // the latest oom_kill
+	oomPrev    int64 // oom_kill before the latest rise
 	oomBoot    int64 // the boot clock at the last rise
 	samples    []oomSample
 	limit      int64
@@ -111,7 +113,14 @@ func (x *exe) execution(now int64) nodeproto.Execution {
 	}
 	if x.state == "running" {
 		e.UpMs = (now - x.startBoot) / 1e6
-		if c := x.oomCount - x.oomBase; c > 0 {
+		// A rise is reported only once the sandbox has outlived it by oomSettle: in the Sandbox
+		// class a kill takes the sentry, and with it the whole instance, so a rise followed by
+		// the exit is the instance's own end, not a child's.
+		c := x.oomCount
+		if now-x.oomBoot < int64(oomSettle) {
+			c = x.oomPrev
+		}
+		if c -= x.oomBase; c > 0 {
 			e.OOMKills, e.SinceOOMMs = c, max((now-x.oomBoot)/1e6, 1)
 		}
 		if x.readyBoot > 0 && now-x.probeBoot < int64(probeFresh) && now-x.startBoot >= int64(minUp) {
@@ -210,12 +219,10 @@ func (x *exe) start() bool {
 		if err := ag.cache.Unpack(a.Image, r.Bundle); err != nil {
 			return err
 		}
-		host := a.WorkloadName
-		if host == "" {
-			host = strings.ReplaceAll(a.Name, "/", "-")
-		}
+		host := hostName(a)
 		return sandbox.PatchSpec(r.Bundle, sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host,
-			NetNS: netns.Path(ns), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts(addr, host, a.Calls)})
+			NetNS: netns.Path(ns), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts(addr, host, a.Calls),
+			HostsFile: filepath.Join(x.dir, "hosts")})
 	}
 	if err := step(); err != nil {
 		return fail(func() { x.startErr = err.Error() })
@@ -230,6 +237,9 @@ func (x *exe) start() bool {
 	ag.finished[x.id] = true
 	ag.mu.Unlock()
 	x.set(func() { x.state, x.startBoot = "running", r.StartedBoot })
+	ag.mu.Lock()
+	x.rewriteHosts() // calls that changed while the execution was prepared
+	ag.mu.Unlock()
 	ag.logf("started %s", x.id)
 	return true
 }
@@ -338,7 +348,7 @@ func (x *exe) poll() {
 			x.oomBase = m.OOMKill
 		}
 		if m.OOMKill > x.oomCount {
-			x.oomBoot = now
+			x.oomPrev, x.oomBoot = x.oomCount, now
 		}
 		x.oomCount, x.peak = m.OOMKill, m.Peak
 		if m.Max > 0 {
@@ -587,4 +597,25 @@ func capLog(p string, limit int64) {
 	n, _ := f.ReadAt(b, st.Size()-limit)
 	f.Close()
 	state.WriteFile(p, b[:n], 0o600)
+}
+
+func hostName(a nodeproto.Assignment) string {
+	if a.WorkloadName != "" {
+		return a.WorkloadName
+	}
+	return strings.ReplaceAll(a.Name, "/", "-")
+}
+
+// rewriteHosts writes the live calls into the running sandbox's /etc/hosts; the caller holds
+// the mutex.
+func (x *exe) rewriteHosts() {
+	if x.r == nil || x.ended {
+		return
+	}
+	addr, err := netip.ParseAddr(x.r.Address)
+	if err != nil {
+		return
+	}
+	text, p := hosts(addr, hostName(x.a), x.a.Calls), filepath.Join(x.dir, "hosts")
+	go sandbox.WriteHosts(p, text)
 }

@@ -18,6 +18,10 @@ type SpecOptions struct {
 	Cgroup   string // linux.cgroupsPath
 	Memory   int64
 	Hosts    string // /etc/hosts content
+	// HostsFile, when set, is a host file holding Hosts, bind-mounted read-only at /etc/hosts,
+	// so the agent can rewrite it while the sandbox runs (a bind mount is not under the
+	// rootfs overlay).
+	HostsFile string
 }
 
 // PatchSpec patches bundle/config.json and writes /etc/hosts and an empty
@@ -77,6 +81,14 @@ func PatchSpec(bundle string, o SpecOptions) error {
 	// (/proc/meminfo). swap equal to limit means no swap in OCI.
 	res["memory"] = map[string]any{"limit": o.Memory, "swap": o.Memory}
 	ensureShm(cfg)
+	if o.HostsFile != "" {
+		if err := WriteHosts(o.HostsFile, o.Hosts); err != nil {
+			return err
+		}
+		mounts, _ := cfg["mounts"].([]any)
+		cfg["mounts"] = append(mounts, map[string]any{"destination": "/etc/hosts", "type": "bind",
+			"source": o.HostsFile, "options": []string{"rbind", "ro"}})
+	}
 
 	etc := filepath.Join(bundle, "rootfs", "etc")
 	if err := os.MkdirAll(etc, 0o755); err != nil {
@@ -109,4 +121,18 @@ func ensureShm(cfg map[string]any) {
 		"destination": "/dev/shm", "type": "tmpfs", "source": "shm",
 		"options": []string{"nosuid", "noexec", "nodev", "mode=1777", "size=65536k"},
 	})
+}
+
+// WriteHosts rewrites a hosts file in place, keeping its inode, so a bind mount of it sees the
+// new content.
+func WriteHosts(path, content string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(content); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }

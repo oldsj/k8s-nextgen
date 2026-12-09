@@ -219,7 +219,8 @@ func (te *tryEnv) prepare(r *state.Record, cache image.Cache, pfx, pool netip.Pr
 	}
 	hosts := fmt.Sprintf("127.0.0.1\tlocalhost\n::1\tlocalhost\n%s\t%s\n", r.Address, r.Instance)
 	return sandbox.PatchSpec(r.Bundle, sandbox.SpecOptions{Args: r.Args, Env: r.Env, Hostname: r.Instance,
-		NetNS: netns.Path(r.NetNS), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts})
+		NetNS: netns.Path(r.NetNS), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts,
+		HostsFile: filepath.Join(te.d.ExecDir(r.ID), "hosts")})
 }
 
 // execution is one execution being watched.

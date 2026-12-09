@@ -379,7 +379,8 @@ if wants 1; then
 		waitfor 30 "${c#*|}" view workload "${c%%|*}" --tenant s1
 		say "$OUT" | grep -E "${c#*|}" | head -1
 	done
-	nx 0 view workload crash --tenant s1
+	# The view shows the current execution's output; a new generation has none until it runs.
+	waitfor 15 'crash: to stdout' view workload crash --tenant s1
 	need "crash: to stdout" "crash's output"
 	need "crash: to stderr" "crash's output"
 	nx 0 view workload listener --tenant s1

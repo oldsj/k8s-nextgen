@@ -16,6 +16,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -471,7 +472,11 @@ func (ag *Agent) assign(set []nodeproto.Assignment) {
 			ag.old = append(ag.old, x)
 			delete(ag.execs, inst)
 		default:
-			x.a.ReadyWithinMs, x.a.Calls = a.ReadyWithinMs, a.Calls // live fields; the rules are slice 6
+			changed := !reflect.DeepEqual(x.a.Calls, a.Calls)
+			x.a.ReadyWithinMs, x.a.Calls = a.ReadyWithinMs, a.Calls // live fields
+			if changed {
+				x.rewriteHosts() // the rules follow from the rebuild after every assignment
+			}
 			delete(want, inst)
 		}
 	}

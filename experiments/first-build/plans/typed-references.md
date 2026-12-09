@@ -754,3 +754,18 @@ All on the laptop (Darwin arm64) unless named, on 9 December, one run each:
 - **Decision 7:** the hints have a bound, 8 names a changeset.
 - **`CONTEXT.md`:** no change.
 
+## Verification: slice 3
+
+An independent verifier attacked commit `029e125` on the laptop. Its scripts are `verify/attack/typed-refs-slice3-*.sh`.
+
+**Held:** the cross-tenant rule (26 cases: only a reference to a root-only kind resolves in the root, and none reaches a sibling tenant); a gateway's delete against every way it is used (17 of 18: P0301 names each referrer and its tenant, no reference row is left after a delete, a recreate under the same name is a new identity); what a token scoped below the root can read (27); the hint bound and its cache; R0303 and R0302 while the workload retires untouched, the fall-back by name, and the volume deletable once the workload has retired; a kill at four apply crash points in a changeset that deletes a gateway (20); every slice 1 and slice 2 attack, but for the two known cases of a refused start that still elects a leader.
+
+**Found,** to be fixed at the start of slice 4:
+
+1. **Medium: R0303 and R0302 miss a retiring workload's volume after a migration of its kind.** Adding a field to the workload kind in the root rewrites the retiring workload one revision up. The checks read the reference history at the index before the workload's current revision, which is then after its references were cleared. The volume's delete commits, and a new workload mounting it plans with no error. Slice 3's build log said nothing writes a retiring workload; a migration does.
+2. **Medium: a route stops being served and no plan line names it.** One changeset in the root moves a tenant's default to a gateway that does not exist and deletes the old gateway. It applies. A route that relied on the default is served by nothing, and neither R0206 nor a diagnosis names it; a new route on that default would be refused R0206. Moving the default alone did this in release 2; the delete in the same changeset is new.
+3. **Low:** a token scoped to a tenant sees the identity of the root gateway its tenant refers to (`get tenant` prints `gateway[0] -> edge <id> in root`), though it cannot read the gateway.
+4. **Low, not new:** the route check of 200 routes in a tenant 64 deep takes about 2.8 s a changeset, and an unrelated apply waits that long. Release 2 took 5.3 s.
+
+**Not run:** stage 4; sign-in and certificates together with a gateway delete; P0301 with 5,000 referrers; the real node agent; a crash during finding 1's migration.
+

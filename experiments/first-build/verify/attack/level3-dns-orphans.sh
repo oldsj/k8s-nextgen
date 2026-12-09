@@ -10,7 +10,9 @@
 #   1e  the wildcard name.
 #   1d  the zone cannot be listed (transfer refused, then cut short): nothing may be written
 #       or removed.
-#   1a  a store restored from before a route existed: the orphan goes, and only it.
+#   1a  a store restored from before a route existed: the orphan is left exactly as it is and
+#       listed in R0411 (changed by the builder for the decision on N3: removing a record no
+#       route wants is never automatic).
 #   D4  the store has the route and no row, the zone has the address and this cluster's TXT.
 #   1c  two control planes on copies of one store (one cluster identifier), one zone, a route
 #       each: DEFEATED when one removes the other's record as an orphan.
@@ -327,9 +329,13 @@ op add "tb.$Z" A 192.0.2.10; apply1 tb "tb.$Z" >/dev/null; sleep 4
 echo "   without an ownership record: tb [$(A "tb.$Z")], R0213 open: $(nx diagnoses --tenant t1 2>/dev/null | grep -c R0213)"
 
 echo "== 1a. A store restored from before a route existed"
-stop; cp -R "$D" "$W/snap"; serve
+# (builder: the token is keyed since N5, so tb's ownership record cannot be forged here; the
+# owner deletes the hand-made tb record instead and the cluster writes its own, after the
+# snapshot, so the restored store has the route and no row.)
+stop; cp -R "$D" "$W/snap"; op del "tb.$Z" A 192.0.2.10; serve
+untilA 30 "tb.$Z" 192.0.2.10 && has "_nextgen.tb.$Z" || echo "   (tb was not written by the cluster)"
 apply1 orph "orph.$Z" >/dev/null; untilA 30 "orph.$Z" 192.0.2.10 || echo "   (orph was not written)"
-op add "keep.$Z" A 198.51.100.50; op add "keep.$Z" TXT '"hand made"'; forge "tb.$Z" 192.0.2.10
+op add "keep.$Z" A 198.51.100.50; op add "keep.$Z" TXT '"hand made"'
 before=$(dump | grep -v "orph.$Z")
 stop; rm -rf "$D"; mv "$W/snap" "$D"
 echo "== 1d. ... while the zone cannot be listed (refused, then cut short)"
@@ -342,9 +348,9 @@ n2=$(grep -a '^UPDATE' "$W/dns.log" | tail -n +$((n0 + 1)) | grep -v 'nextgen-se
 has "orph.$Z A" && [ "$n2" = 0 ] && verdict ok "transfer cut short: nothing written or removed" || verdict bad "transfer cut short, yet $n2 updates were sent"
 echo "   $(grep -a 'could not be listed\|self-check' "$W/srv.out" "$W/srv.err" | tail -1 | cut -c1-200)"
 op axfr ok; stop; serve; sleep 9
-after=$(dump)
+after=$(dump | grep -v "orph.$Z")
 echo "   orph after the restore: A [$(A "orph.$Z")], ownership records: $(dump | grep -c "_nextgen.orph.$Z TXT")"
-[ -z "$(A "orph.$Z")" ] && ! has "_nextgen.orph.$Z" && verdict ok "1a the orphan and its ownership record were removed" || verdict bad "1a the orphan was not removed"
+[ "$(A "orph.$Z")" = 192.0.2.10 ] && has "_nextgen.orph.$Z" && nx decisions --from 1.0 --kind diagnosis 2>/dev/null | grep -q "R0411.*orph.$Z A 192.0.2.10" && verdict ok "1a the orphan was left as it is and listed in R0411" || verdict bad "1a the orphan was removed, or R0411 does not list it: $(nx decisions --from 1.0 --kind diagnosis 2>/dev/null | grep R0411 | cut -c1-160)"
 [ "$before" = "$after" ] && verdict ok "1a nothing else in the zone changed" || { verdict bad "1a something else changed:"; diff <(echo "$before") <(echo "$after") | head -8; }
 echo "== D4. The store has the route but no row; the zone has the address and this cluster's ownership record"
 echo "   tb [$(A "tb.$Z")], R0213 open: $(nx diagnoses --tenant t1 2>/dev/null | grep -c 'R0213.*tb')  log: $(grep -a "tb.$Z" "$W/srv.out" | tail -1 | cut -c1-170)"

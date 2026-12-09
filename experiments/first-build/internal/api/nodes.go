@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +18,9 @@ import (
 // not wrapped in a body limit or a timeout: the connection lives as long as the session.
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	s.tokensNow(r.Context())
+	if s.tokenRefusal(w) {
+		return
+	}
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	p, hash, known := s.Tokens.Find(tok)
 	if ok && !known && s.enrolUnknown(r.Context()) {
@@ -51,10 +55,67 @@ func (s *Server) tokensNow(ctx context.Context) {
 	}
 	if _, err := s.Enrol(ctx); err != nil {
 		s.lastReload = time.Now() // only a failed try is held back
+		// Said of the file only when the file is what failed, not enrolment after it.
+		if _, ferr := authz.LoadTokens(s.Tokens.Path()); ferr != nil {
+			s.tokenFailed(ferr)
+		}
 		return
 	}
 	s.lastEnrol = time.Now()
+	s.tokenOK()
 	s.endWithout()
+}
+
+// tokenCheck looks at whether the token file can be read at all. tokensNow cannot see a file
+// that is gone or closed to this user: such a file "has not changed". watchTokens calls it
+// once a second, under no lock but the trouble's own.
+func (s *Server) tokenCheck() {
+	if err := s.Tokens.Check(); err != nil {
+		s.tokenFailed(err)
+		return
+	}
+	if s.tokenTrouble.Load() != nil && !s.Tokens.Changed() {
+		s.tokenOK() // readable again and the same file as was read: nothing to read anew
+	}
+}
+
+// tokenFailed records that the token file does not read, and says so once, in the log. The
+// tokens last read stay in force for what is open: a node's session, a subscription. A new
+// request is refused until the file reads (tokenRefusal). It fails neither wholly open nor
+// wholly closed: nodes keep working through a slip, and nobody new gets in on a file the
+// control plane cannot read.
+func (s *Server) tokenFailed(err error) {
+	why := err.Error()
+	if old := s.tokenTrouble.Swap(&why); old != nil {
+		return
+	}
+	last := "at this server's start"
+	if t := s.tokenRead.Load(); t != 0 {
+		last = "at " + time.Unix(t, 0).UTC().Format(time.RFC3339)
+	}
+	fmt.Printf("tokens: the token file %s does not read: %s. The tokens read %s stay in force for the sessions and requests that are open; every new request is refused until the file reads again. Removing the file shuts nobody out: to end a token, `nextgen token remove`; to end them all, make the file empty\n", s.Tokens.Path(), why, last)
+}
+
+// tokenOK records that the token file reads, and says so if it did not before.
+func (s *Server) tokenOK() {
+	s.tokenRead.Store(time.Now().Unix())
+	if old := s.tokenTrouble.Swap(nil); old != nil {
+		fmt.Printf("tokens: the token file %s reads again (it did not: %s); requests are answered again, by the tokens it holds now\n", s.Tokens.Path(), *old)
+	}
+}
+
+// tokenRefusal refuses a request while the token file does not read, in a message that names
+// the file. 503, not 401: the caller's token may be good, and an agent treats the answer as a
+// control plane that is not ready and tries again.
+func (s *Server) tokenRefusal(w http.ResponseWriter) bool {
+	why := s.tokenTrouble.Load()
+	if why == nil {
+		return false
+	}
+	writeErr(w, http.StatusServiceUnavailable, "error[A0103] this control plane cannot read its token file "+s.Tokens.Path()+": "+*why+"\n"+
+		"  It answers no new request until the file reads again; sessions that were open stay.\n"+
+		"  help: on the control plane's machine, put the file back, owned by the server's user with mode 0600. The server reads it within a second, with no restart")
+	return true
 }
 
 // endWithout ends what was opened with a token the file no longer holds: a node's session,
@@ -101,6 +162,7 @@ type openRequest struct {
 // within a second even when no other request arrives.
 func (s *Server) watchTokens() {
 	for range time.Tick(time.Second) {
+		s.tokenCheck()
 		s.tokensNow(context.Background())
 	}
 }

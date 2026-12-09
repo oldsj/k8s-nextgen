@@ -157,6 +157,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"records","type":{"base":"enum","values":["none","dns"]},"default":"none","effect":"live"},
 		{"name":"records_dns","type":{"base":"enum","values":["rfc2136","cloudflare"]},"effect":"live"},
 		{"name":"records_credential","type":{"base":"ref","ref":"secret"},"effect":"live"},
+		{"name":"remove_records","type":{"base":"list","elem":{"base":"string","max_len":300}},"default":[],"effect":"live"},
 		{"name":"directory","type":{"base":"string","max_len":512},"default":"` + ACMEDirectory + `","effect":"live"},
 		{"name":"directory_root","type":{"base":"string","max_len":16384},"default":"","effect":"live"},
 		{"name":"contact","type":{"base":"string","max_len":254},"default":"","effect":"live"},
@@ -567,7 +568,7 @@ const identityProviderDiagnoses = `[
 	 "help":"change {other} instead"}]`
 
 // domainDiagnoses are the domain kind's. Plan raises R0403 to R0409 at plan time; the
-// certificates controller opens R0401 and R0402 on the domain; controller:records opens R0410.
+// certificates controller opens R0401 and R0402 on the domain; controller:records opens R0410 and R0411.
 const domainDiagnoses = `[
 	{"code":"R0401","title":"the domain's DNS self-check failed",
 	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"method","type":{"base":"string"},"required":true},
@@ -613,7 +614,11 @@ const domainDiagnoses = `[
 	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"method","type":{"base":"string"},"required":true},
 	          {"name":"error","type":{"base":"string"},"required":true}],
 	 "message":"domain {domain}: the records half's self-check through {method} failed: {error}; no route record is written or removed until it passes",
-	 "help":"the records half writes A and AAAA records: give its credential that right (BIND: grant KEY zonesub TXT A AAAA); nextgen domain check {domain} says what each DNS host needs. The self-check runs again after a backoff"}]`
+	 "help":"the records half writes A and AAAA records: give its credential that right (BIND: grant KEY zonesub TXT A AAAA); nextgen domain check {domain} says what each DNS host needs. The self-check runs again after a backoff"},
+	{"code":"R0411","title":"records this cluster wrote that no route in this store wants",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"records","type":{"base":"string"},"required":true}],
+	 "message":"domain {domain}: {records}: written by this cluster, wanted by no route in this store: the store may have been restored from before the route was made, or another control plane restored from the same backup may serve it; they are left exactly as they are",
+	 "help":"if no control plane serves them, put each, as written here (HOST TYPE VALUE), in the domain's remove_records and apply: the plan lists them, and the cluster then removes each with its ownership record. If another control plane serves them, stop it or leave them"}]`
 
 // memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of
 // plans/stage4.md). Below it, plan refuses the field.

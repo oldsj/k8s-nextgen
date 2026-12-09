@@ -190,6 +190,8 @@ load_state() {
 }
 # dq NAME: the test bed's authoritative answer for NAME's A record.
 dq() { dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "$1" A; }
+# own NAME: the ownership record beside NAME's address record (_nextgen.NAME TXT).
+own() { dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.$1" TXT; }
 # untilA SECS NAME VALUE: wait until dq NAME is VALUE ("" for none).
 untilA() { local i=0; until [ "$(dq "$2")" = "$3" ]; do i=$((i + 1)); [ $i -gt $(($1 * 2)) ] && return 1; sleep 0.5; done; }
 # byname CMD...: CMD with the system's resolver pointed at the test bed's DNS (127.0.0.1:53),
@@ -330,6 +332,7 @@ checks)
 	t "$APP A $ADDR is answered by the zone's server: written by controller:records for the route, with nothing set but the route and the domain's records: dns" '[ "$(dq "$APP")" = "$ADDR" ]'
 	nx decisions --from 1.0 --kind dns_record
 	printf '%s\n' "$OUT" | grep -E "A ($APP|$S) ->" | cut -c1-200 | sed 's/^/   /'
+	t "beside it, the ownership record: _nextgen.$APP TXT \"nextgen cluster=... v=...\"" 'own "$APP" | grep -q "^\"nextgen cluster=[^ ]* v=[^ ]*\"$"'
 	untilA 60 "$S" "$ADDR"
 	t "the gateway's sign-in host has its record too: $S A $ADDR" '[ "$(dq "$S")" = "$ADDR" ]'
 	t "by name, with no --resolve or --connect-to: the system's resolver, pointed at the zone's server, finds $APP and the signed-in page is served" 'byname curl -sS -m 10 --cacert "$ST/roots.pem" -b "$ST/jar" "https://$APP/" | grep -q "Visit number"'
@@ -427,12 +430,14 @@ after)
 	# so they are started again here. The zone's journal kept the records.
 	TESTBED_NO_VG=1 TESTBED_DNS_LOCAL=127.0.0.1 bash "$TB" up >/dev/null 2>"$ST/tb.err"
 	t "after the power-off, with the zone's server started again, $APP A $ADDR is still answered" 'untilA 30 "$APP" "$ADDR"'
+	t "the ownership record survived the power-off" 'own "$APP" | grep -q "^\"nextgen cluster="'
 	printf '{"changes":[{"op":"delete","kind":"route","name":"app"}]}' >"$ST/delapp.json"
 	nx plan -f "$ST/delapp.json" --tenant $T
 	say "   plan: $(printf '%s\n' "$OUT" | grep 'record removed' | cut -c1-200)"
 	t "the route's delete plan says its record goes" 'printf "%s" "$OUT" | grep -q "record removed: A $APP -> $ADDR"'
 	nx delete route app --tenant $T
 	t "the route deleted: its record is gone from the zone's server within a minute, and the sign-in host's stays" 'untilA 60 "$APP" "" && [ "$(dq "$S")" = "$ADDR" ]'
+	t "its ownership record went with it, and the sign-in host's stays" '[ -z "$(own "$APP")" ] && [ -n "$(own "$S")" ]'
 	say "after: $PASSN passed, $FAILN failed"
 	;;
 clean)

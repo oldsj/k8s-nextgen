@@ -14,6 +14,9 @@
 #   7  ownership records (the third independent check, D1 to D5): an explicit record under a
 #      wildcard, a name holding only MX or TXT, a name changed by hand, a store restored from
 #      before its record, and a domain's apex
+#   8  two control planes from one backup on one zone (the re-check at 887c4e1, N3): neither
+#      removes the other's records; each lists them in R0411; a person's remove_records removes
+#      one, and a wildcard companion (N4) does not stall the domain
 #
 # It needs the test bed up (TESTBED_NO_VG=1 scripts/home-trial/testbed.sh up > tb.env, as root
 # on Linux; a container will do), its variables in the environment, and root, because step 4
@@ -26,7 +29,7 @@ BIN=${NEXTGEN:-bin/nextgen}
 for v in TESTBED_ZONE TESTBED_DNS TESTBED_DNS_PORT TESTBED_TSIG_NAME TESTBED_TSIG_FILE TESTBED_TSIG_SECRET_FILE TESTBED_ACME_DIRECTORY TESTBED_API_ROOT; do
 	[ -n "${!v:-}" ] || { echo "cp-shown: $v is not set; bring the test bed up and load its variables" >&2; exit 1; }
 done
-STEPS=${*:-1 2 3 4 5 6 7}
+STEPS=${*:-1 2 3 4 5 6 7 8}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cp-shown.XXXXXX")
 TOK=$WORK/tokens
 AUTH="$TESTBED_DNS:$TESTBED_DNS_PORT"
@@ -142,7 +145,7 @@ setup() {
 
 # fresh: each step starts with a new store, so the names an earlier step's store wrote would
 # be foreign to it; they are cleared first.
-fresh() { for n in a b c other nas wild mail note late gone "*"; do nsup "update delete $n.$Z"; nsup "update delete _nextgen.$n.$Z"; done; nsup "update delete _nextgen.$Z"; nsup "update delete $Z A"; }
+fresh() { for n in a b c other nas wild mail note late gone one two three four "*"; do nsup "update delete $n.$Z"; nsup "update delete _nextgen.$n.$Z"; done; nsup "update delete _nextgen.$Z"; nsup "update delete $Z A"; }
 
 for s in $STEPS; do fresh; case $s in
 1)
@@ -412,11 +415,22 @@ PY
 	say "$OUT" | grep "late\." | tail -1 | sed 's/ \[.*//' | cut -c1-260 | sed 's/^/    /'
 	nx 0 decisions --from 1.0 --kind diagnosis
 	say "$OUT" | grep -q "R0213.*late\." && fail "the cluster's own record was called foreign after the restore"
+	waitfor 30 "R0411.*gone.$Z A 192.0.2.10" decisions --from 1.0 --kind diagnosis
+	say "$OUT" | grep R0411 | tail -1 | sed 's/ \[.*//' | cut -c1-260 | sed 's/^/    /'
+	[ "$(dq "gone.$Z")" = "192.0.2.10,198.51.100.11" ] || fail "gone.$Z changed: $(dq "gone.$Z")"
+	[ -n "$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.gone.$Z" TXT)" ] || fail "the ownership record of gone.$Z went"
+	say "PASS N3: gone.$Z, written after the backup for a route the restored store lacks, is left exactly as it is and listed in R0411"
+	domain dns
+	python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["changes"][0]["fields"]["remove_records"]=[sys.argv[2]]; json.dump(d,open(sys.argv[1],"w"))' "$WORK/tb.json" "gone.$Z A 192.0.2.10"
+	nx 0 plan -f "$WORK/tb.json" --tenant root
+	need "remove_records: controller:records removes gone.$Z A 192.0.2.10" "the plan lists the record to remove"
+	nx 0 apply -f "$WORK/tb.json" --tenant root
 	until_dns 30 "gone.$Z" A 198.51.100.11
 	[ -z "$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.gone.$Z" TXT)" ] || fail "the ownership record of gone.$Z stayed"
-	waitfor 30 "gone.$Z: A 192.0.2.10 and its ownership record removed" decisions --from 1.0 --kind dns_record
-	say "$OUT" | grep "gone\." | tail -1 | sed 's/ \[.*//' | cut -c1-300 | sed 's/^/    /'
-	say "PASS D4: gone.$Z, written after the backup for a route the restored store lacks, is removed with its ownership record; the owner's value there stays"
+	waitfor 30 "R0411 ends" decisions --from 1.0 --kind diagnosis
+	say "PASS N3: named in remove_records, which the plan lists, gone.$Z's record and ownership record go; the owner's value stays and R0411 ends"
+	domain dns
+	nx 0 apply -f "$WORK/tb.json" --tenant root
 	nsup "update delete gone.$Z A"
 	gateway 192.0.2.30
 	until_dns 30 "late.$Z" A 192.0.2.30
@@ -424,6 +438,55 @@ PY
 	until_dns 30 "late.$Z" A ""
 	[ -z "$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.late.$Z" TXT)" ] || fail "the ownership record of late.$Z stayed"
 	say "PASS D4: a store restored from before late.$Z's record finds it by its ownership record and takes it back; it then follows the gateway and goes with the route, ownership record and all"
+	stop
+	;;
+8)
+	step "8. Two control planes from one backup on one zone"
+	setup
+	route one
+	until_dns 30 "one.$Z" A 192.0.2.10
+	sleep 3
+	stop
+	cp -a "$WORK/main" "$WORK/two"
+	cp -p "$WORK/main.secrets.key" "$WORK/two.secrets.key"
+	serve "$WORK/main"
+	P1=$PID
+	serve "$WORK/two"
+	P2=$PID
+	PPID5="$P1 $P2"
+	# Each lists the zone at its next write, so the writes alternate: two (the clone), three
+	# (the live one, which then sees two), four (the clone, which then sees three).
+	DIR=$WORK/two
+	route two
+	until_dns 30 "two.$Z" A 192.0.2.10
+	DIR=$WORK/main
+	route three
+	until_dns 30 "three.$Z" A 192.0.2.10
+	waitfor 30 "R0411.*two.$Z A 192.0.2.10" decisions --from 1.0 --kind diagnosis
+	say "$OUT" | grep R0411 | tail -1 | sed 's/ \[.*//' | cut -c1-300 | sed 's/^/    /'
+	# N4: an ownership-looking TXT at the wildcard companion name stalls nothing.
+	nsup "update add _nextgen.*.$Z 300 TXT \"$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.one.$Z" TXT | tr -d '"')\""
+	DIR=$WORK/two
+	route four
+	until_dns 30 "four.$Z" A 192.0.2.10
+	waitfor 30 "R0411.*three.$Z A 192.0.2.10" decisions --from 1.0 --kind diagnosis
+	say "PASS N4: with a TXT naming this cluster at _nextgen.*.$Z, the clone still writes four.$Z"
+	t0=$(date +%s)
+	sleep 20
+	for h in one two three four; do [ "$(dq "$h.$Z")" = 192.0.2.10 ] || fail "$h.$Z was removed: $(dq "$h.$Z")"; done
+	grep -h "removed" "$WORK/main.out" "$WORK/two.out" | grep -E "(two|three|four)\.$Z" && fail "a control plane removed the other's record"
+	say "PASS N3: two control planes from one backup, a route each, for $(($(date +%s) - t0)) s and more: neither removed the other's record; each lists the other's in R0411"
+	kill -TERM "$P2"; wait "$P2"
+	PID=$P1 DIR=$WORK/main PPID5=""
+	domain dns
+	python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["changes"][0]["fields"]["remove_records"]=sys.argv[2:]; json.dump(d,open(sys.argv[1],"w"))' "$WORK/tb.json" "two.$Z A 192.0.2.10" "four.$Z A 192.0.2.10"
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	until_dns 30 "two.$Z" A ""
+	until_dns 30 "four.$Z" A ""
+	[ "$(dq "three.$Z")" = 192.0.2.10 ] || fail "three.$Z went"
+	say "PASS N3: the clone stopped, the owner names its records in remove_records and they go; the live cluster's stay"
+	nsup "update delete _nextgen.*.$Z TXT"
+	for h in one two three four; do nsup "update delete $h.$Z"; nsup "update delete _nextgen.$h.$Z"; done
 	stop
 	;;
 *) fail "no step $s" ;;

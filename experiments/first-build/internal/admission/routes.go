@@ -481,6 +481,22 @@ func (e *edge) checkDomain(pd *pending) error {
 		e.lines["domain/"+name] = append(e.lines["domain/"+name], fmt.Sprintf("records: dns through %s: controller:records keeps one A or AAAA record, TTL %d s, for each route under %s and each gateway's sign-in host under it, pointing at the gateway's address, with an ownership record beside each (TXT at _nextgen.HOST, naming this cluster); it self-checks the credential first, decides from the zone's own records (rfc2136 lists them by a zone transfer the key must be allowed), writes only names that hold nothing of any type, and never changes or removes a record it did not write",
 			method, int(dnswrite.RecordTTL.Seconds()), d))
 	}
+	// remove_records: records this cluster wrote that no route wants (R0411), each named by a
+	// person to be removed. Each is HOST TYPE VALUE under the domain; the plan lists them.
+	var rm []string
+	view.FJSON(kr, o, kinds.DomainRemoveRecords, &rm)
+	for _, r := range rm {
+		f := strings.Fields(strings.ToLower(r))
+		ip, err := netip.ParseAddr(fieldAt(f, 2))
+		ok := len(f) == 3 && err == nil && derive.ValidHost(f[0]) && (f[0] == d || strings.HasSuffix(f[0], "."+d)) &&
+			((f[1] == "a" && ip.Is4()) || (f[1] == "aaaa" && ip.Is6() && !ip.Is4In6()))
+		if !ok {
+			e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "remove_records",
+				Message: fmt.Sprintf("remove_records entry %q is not HOST TYPE VALUE with a host under %s, a type A or AAAA and an address of that type, as R0411 lists them", r, d)})
+			continue
+		}
+		e.lines["domain/"+name] = append(e.lines["domain/"+name], fmt.Sprintf("remove_records: controller:records removes %s %s %s and its ownership record from the zone, if this cluster's ownership record vouches for it and no route or sign-in host in this store wants it; otherwise it is left alone", f[0], strings.ToUpper(f[1]), ip))
+	}
 	if pd.row.Op == entry.Update && view.FStr(kr, o, kinds.DomainRecords) != "dns" {
 		if gone := e.keptRecords(pd.row.ID, ""); len(gone) > 0 {
 			e.lines["domain/"+name] = append(e.lines["domain/"+name], "records removed at the DNS host, the ones controller:records wrote and no other: "+strings.Join(gone, ", "))
@@ -565,4 +581,11 @@ func (e *edge) recordLine(host string, dom store.Object, address string) string 
 	}
 	return fmt.Sprintf("record: %s %s -> %s, TTL %d s, written in zone %s through %s by domain %s; with its ownership record at _nextgen.%[2]s; removed when the route goes or moves; if the name already holds a record the cluster did not write, of any type, that record is left alone and R0213 opens",
 		t, host, address, int(dnswrite.RecordTTL.Seconds()), zone, method, dom.Name)
+}
+
+func fieldAt(f []string, i int) string {
+	if i < len(f) {
+		return f[i]
+	}
+	return ""
 }

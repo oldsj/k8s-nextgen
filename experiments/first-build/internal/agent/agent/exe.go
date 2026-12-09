@@ -70,7 +70,10 @@ type exe struct {
 	volMissing ident.ID   // a volume it attaches could not be made or mounted
 	volErr     string
 
-	after  *exe // the previous generation, gone before this one starts
+	// after is closed when the previous generation is gone, before this one starts. Only its
+	// channel is kept: a pointer to the previous execution kept every generation in memory,
+	// each holding its last lines and its assignment (plans/home-trial.md, "Where the memory goes").
+	after  <-chan struct{}
 	stopc  chan struct{}
 	stopOn bool
 	done   chan struct{}
@@ -80,8 +83,12 @@ type oomSample struct{ boot, count int64 }
 
 func (ag *Agent) newExe(a nodeproto.Assignment, after *exe) *exe {
 	id := ExecID(a.Instance, a.Generation)
-	return &exe{ag: ag, a: a, id: id, dir: ag.d.ExecDir(id), state: "pulling", after: after,
+	x := &exe{ag: ag, a: a, id: id, dir: ag.d.ExecDir(id), state: "pulling",
 		limit: a.Memory, stopc: make(chan struct{}), done: make(chan struct{})}
+	if after != nil {
+		x.after = after.done
+	}
+	return x
 }
 
 // requestStop asks the execution to stop; the caller holds the mutex.
@@ -142,7 +149,7 @@ func (x *exe) run() {
 	defer close(x.done)
 	if x.after != nil {
 		select {
-		case <-x.after.done:
+		case <-x.after:
 		case <-x.stopc:
 			x.set(func() { x.state, x.ended = "stopped", true })
 			return

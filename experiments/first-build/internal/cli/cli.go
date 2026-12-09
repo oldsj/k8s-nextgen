@@ -219,6 +219,9 @@ func PrintObject(w io.Writer, o api.Object) {
 	}
 	fmt.Fprintf(w, "  writer     %s, changeset %s\n", o.Writer, cs)
 	fmt.Fprintf(w, "  state      %s\n", o.State)
+	if o.Held != "" {
+		fmt.Fprintf(w, "  held       %s\n", o.Held)
+	}
 	if o.Describes != nil {
 		fmt.Fprintf(w, "  describes  kind revision %d (%s)\n", o.Describes.N, o.Describes.ID)
 	}

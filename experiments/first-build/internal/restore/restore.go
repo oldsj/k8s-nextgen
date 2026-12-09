@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -42,6 +44,171 @@ type Marker struct {
 	NodesLost []string `json:"nodes_lost"`
 	// Authenticated is false for a backup restored with --accept-unauthenticated.
 	Authenticated bool `json:"authenticated"`
+	// Tokens is the token file the restore placed. A server that reads another file says so
+	// at its start: the tokens in force are then that file's, not the backup's.
+	Tokens string `json:"tokens"`
+	// Held is true from the restore until a person says this control plane is the live one
+	// (`nextgen restore live`). While it is true nothing is written outside the machine: a
+	// copy of a control plane shares its cluster's identity and root key, so nothing outside
+	// can tell the two apart. LiftedAt and LiftedBy record the lift.
+	Held     bool       `json:"held"`
+	LiftedAt *time.Time `json:"lifted_at,omitempty"`
+	LiftedBy string     `json:"lifted_by,omitempty"`
+}
+
+// TokenFileRecord is the file in the store's directory where a server writes, at each start,
+// the path of the token file it reads. Restore reads it from the directory it replaces, so a
+// restore with no --tokens writes the file the server reads. It is never in a backup.
+const TokenFileRecord = "token-file"
+
+// RecordTokens writes the record. The server calls it once the store's directory is its own.
+func RecordTokens(dir, tokens string) error {
+	path := filepath.Join(dir, TokenFileRecord)
+	if b, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(b)) == tokens {
+		return nil
+	}
+	os.Remove(path + ".tmp")
+	if err := writeFile(path+".tmp", []byte(tokens+"\n")); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// RecordedTokens is the token file the server that last ran on dir read, or "".
+func RecordedTokens(dir string) string {
+	b, err := os.ReadFile(filepath.Join(dir, TokenFileRecord))
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimSpace(string(b))
+	if !filepath.IsAbs(p) || strings.ContainsAny(p, "\n\x00") {
+		return ""
+	}
+	return p
+}
+
+// UnitTokens is the token file an installed unit starts the server of dir with: the --tokens
+// of the ExecStart line of the unit file, when that line's --dir is dir and both are plain
+// paths (no variable). "" if the unit is not there, is for another directory, or names none.
+func UnitTokens(unit, dir string) string {
+	b, err := os.ReadFile(unit)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart=")
+		if !ok {
+			continue
+		}
+		var d, t string
+		f := strings.Fields(rest)
+		for i := 0; i+1 < len(f); i++ {
+			switch f[i] {
+			case "--dir":
+				d = f[i+1]
+			case "--tokens":
+				t = f[i+1]
+			}
+		}
+		if d == dir && filepath.IsAbs(t) && !strings.ContainsAny(t, "$%") {
+			return t
+		}
+	}
+	return ""
+}
+
+// The hold, for this process: set once by the server at its start, asked by the controllers.
+var (
+	holdMu   sync.Mutex
+	holdDir  string
+	holdMark *Marker
+	holdNow  atomic.Pointer[string] // the sentence while held; nil when not
+	onLift   []func()
+)
+
+// SetHold tells this process what the store's marker says. The server calls it once, before
+// any controller starts. m is nil for a store that was never restored.
+func SetHold(dir string, m *Marker) {
+	holdMu.Lock()
+	defer holdMu.Unlock()
+	holdDir, holdMark = dir, m
+	holdNow.Store(nil)
+	if m != nil && m.Held {
+		why := fmt.Sprintf("this control plane was restored from backup %s at %s and holds every write outside this machine (DNS records, certificate orders and their challenges) until a person says it is the live one: nextgen restore live",
+			m.Backup, m.At.UTC().Format(time.RFC3339))
+		holdNow.Store(&why)
+	}
+}
+
+// Held says whether this control plane holds its outward writes, and why, in one sentence
+// that ends with the command that lifts the hold. It is true from a restore until a person
+// lifts it, and false for a store that was never restored. It is safe from any goroutine and
+// costs one atomic load: a controller asks it before every write, removal, order or
+// challenge outside the machine, and does none of them while it is true.
+func Held() (held bool, why string) {
+	if w := holdNow.Load(); w != nil {
+		return true, *w
+	}
+	return false, ""
+}
+
+// OnLift registers f to be called once, on its own goroutine, when the hold is lifted: a
+// controller's way to run its pass again at once.
+func OnLift(f func()) {
+	holdMu.Lock()
+	defer holdMu.Unlock()
+	onLift = append(onLift, f)
+}
+
+// HoldState gives the marker as this process knows it, for status; nil if never restored.
+func HoldState() *Marker {
+	holdMu.Lock()
+	defer holdMu.Unlock()
+	if holdMark == nil {
+		return nil
+	}
+	m := *holdMark
+	return &m
+}
+
+// Lift ends the hold: by is the person, at the time. The marker is rewritten first, through
+// a file beside it and a rename, so the lift survives a restart; then this process stops
+// holding. It is an error when nothing is held.
+func Lift(by string, at time.Time) (Marker, error) {
+	holdMu.Lock()
+	defer holdMu.Unlock()
+	switch {
+	case holdMark == nil:
+		return Marker{}, errors.New("this control plane was not restored: it holds nothing")
+	case !holdMark.Held && holdMark.LiftedAt != nil:
+		return *holdMark, fmt.Errorf("nothing is held: %s said this control plane is the live one at %s", holdMark.LiftedBy, holdMark.LiftedAt.UTC().Format(time.RFC3339))
+	case !holdMark.Held:
+		return *holdMark, errors.New("nothing is held")
+	}
+	m := *holdMark
+	at = at.UTC().Truncate(time.Millisecond)
+	m.Held, m.LiftedAt, m.LiftedBy = false, &at, by
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return Marker{}, err
+	}
+	path := filepath.Join(holdDir, MarkerName)
+	os.Remove(path + ".tmp")
+	if err := writeFile(path+".tmp", append(b, '\n')); err != nil {
+		return Marker{}, err
+	}
+	if err := os.Rename(path+".tmp", path); err != nil {
+		return Marker{}, err
+	}
+	if err := SyncDir(holdDir); err != nil {
+		return Marker{}, err
+	}
+	holdMark = &m
+	holdNow.Store(nil)
+	for _, f := range onLift {
+		go f()
+	}
+	return m, nil
 }
 
 // ReadMarker reads dir's marker. A store that was not restored has none: nil, nil.

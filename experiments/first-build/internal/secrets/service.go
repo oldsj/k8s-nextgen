@@ -36,6 +36,9 @@ type Service struct {
 	mu sync.Mutex // one secret command at a time, so two sets cannot take one version number
 }
 
+// OwnershipMAC is the MAC that keys the records controller's DNS ownership tokens (File.OwnershipMAC).
+func (s *Service) OwnershipMAC(msg []byte) []byte { return s.Provider.OwnershipMAC(msg) }
+
 // Value is the name of a one-value secret's field.
 const Value = "value"
 

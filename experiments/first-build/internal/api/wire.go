@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -34,6 +35,16 @@ type Object struct {
 	Describes *KindRevRef `json:"describes,omitempty"`
 	// Refs are the references the object holds, by field and position.
 	Refs []Ref `json:"refs,omitempty"`
+	// Held is set on a domain, a certificate, a route and a DNS record while a restored
+	// control plane holds its writes outside the machine: why, and the command that lifts it.
+	Held string `json:"held,omitempty"`
+}
+
+// RestoreLive is the answer to POST /v1/restore/live: who lifted the hold, and when.
+type RestoreLive struct {
+	By     string    `json:"by"`
+	At     time.Time `json:"at"`
+	Backup string    `json:"backup"`
 }
 
 // Ref is one reference: the target's name, and its identity once resolved.

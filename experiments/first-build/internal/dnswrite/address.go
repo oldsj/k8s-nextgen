@@ -3,7 +3,6 @@ package dnswrite
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/netip"
@@ -253,20 +252,25 @@ const OwnerLabel = "_nextgen"
 // OwnerName is the name of host's ownership record.
 func OwnerName(host string) string { return OwnerLabel + "." + host }
 
-// OwnerToken is the first 16 hex digits of SHA-256 over the cluster, the host and the address.
-// Its inputs are all public already (the address record, and the cluster in the same TXT), so
-// it reveals nothing new; it is derived, so it survives any restore with no state to keep; and
-// it tells which address at a name the cluster wrote, so a value the owner put there in its
-// place is never taken for the cluster's.
-func OwnerToken(cluster, host string, ip netip.Addr) string {
-	h := sha256.Sum256([]byte("nextgen-owner\x00" + cluster + "\x00" + strings.ToLower(host) + "\x00" + ip.String()))
+// MAC keys ownership tokens: HMAC-SHA-256 under a key only the cluster holds (the secrets
+// provider derives it from the root key; see secrets.File.OwnershipMAC).
+type MAC func(msg []byte) []byte
+
+// OwnerToken is the first 16 hex digits (64 bits) of mac over the cluster, the host and the
+// address. Without the key it cannot be made, so a party that may write TXT records in the
+// zone (another ACME client's key, say) cannot make the cluster take an address for its own.
+// The key comes from the root key, which a restore keeps, so ownership survives a restore. It
+// tells which address at a name the cluster wrote, so a value the owner put there in place of
+// the cluster's is never taken for the cluster's.
+func OwnerToken(mac MAC, cluster, host string, ip netip.Addr) string {
+	h := mac([]byte("nextgen-owner\x00" + cluster + "\x00" + strings.ToLower(host) + "\x00" + ip.String()))
 	return hex.EncodeToString(h[:8])
 }
 
 // OwnerValue is the ownership record's value for the address ip at host, written by cluster
 // (the root tenant's identifier, which survives a restore).
-func OwnerValue(cluster, host string, ip netip.Addr) string {
-	return "nextgen cluster=" + cluster + " v=" + OwnerToken(cluster, host, ip)
+func OwnerValue(mac MAC, cluster, host string, ip netip.Addr) string {
+	return "nextgen cluster=" + cluster + " v=" + OwnerToken(mac, cluster, host, ip)
 }
 
 // OwnedBy says whether an ownership record's value names cluster.
@@ -275,23 +279,26 @@ func OwnedBy(value, cluster string) bool {
 }
 
 // OwnedAddrs are the values of addrs that one of the ownership records own vouches for.
-func OwnedAddrs(cluster, host string, addrs, own []string) []string {
+func OwnedAddrs(mac MAC, cluster, host string, addrs, own []string) []string {
 	var out []string
 	for _, a := range addrs {
 		ip, err := netip.ParseAddr(a)
-		if err == nil && slices.Contains(own, OwnerValue(cluster, host, ip)) {
+		if err == nil && slices.Contains(own, OwnerValue(mac, cluster, host, ip)) {
 			out = append(out, a)
 		}
 	}
 	return out
 }
 
-// OwnedHosts are the hosts whose companion name holds an ownership record naming cluster.
+// OwnedHosts are the plain hosts whose companion name holds an ownership record naming
+// cluster. Names are compared exactly as the zone lists them: a record at "_nextgen.*.D" is
+// written at the literal name "*", is no host's companion, and is passed over, so one such
+// record cannot stall the domain.
 func (l Listing) OwnedHosts(cluster string) []string {
 	var out []string
 	for n, rrs := range l {
 		h, ok := strings.CutPrefix(n, OwnerLabel+".")
-		if !ok {
+		if !ok || !plainHost(h) {
 			continue
 		}
 		for _, rr := range rrs {
@@ -303,6 +310,25 @@ func (l Listing) OwnedHosts(cluster string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// plainHost says whether h could be a route's host: letters, digits and hyphens in each label,
+// no wildcard and no label starting with "_".
+func plainHost(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, l := range strings.Split(h, ".") {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, r := range l {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // Listing is the zone's own records as the method lists them, by absolute lower-case name

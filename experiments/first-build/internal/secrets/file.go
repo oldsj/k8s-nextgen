@@ -11,6 +11,8 @@ package secrets
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -63,6 +65,9 @@ type File struct {
 	aead  cipher.AEAD
 	keyID string
 	data  fileData
+	// ownKey is the key DNS ownership tokens are keyed under, derived from the root key with
+	// its own label (OwnershipMAC). The root key itself is not kept.
+	ownKey []byte
 }
 
 type fileData struct {
@@ -97,7 +102,7 @@ func Open(dir, keyPath string) (*File, error) {
 	case os.IsNotExist(ferr):
 		return nil, fmt.Errorf("secrets: %s is missing, but the root key %s exists: restore the sealed file from the same backup as the store; if the key belongs to another store, give this one its own key with --secret-key (nothing was changed)", path, keyPath)
 	}
-	aead, id, err := loadKey(keyPath)
+	aead, id, own, err := loadKey(keyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +110,7 @@ func Open(dir, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("secrets: %v", err)
 	}
-	f := &File{path: path, aead: aead, keyID: id}
+	f := &File{path: path, aead: aead, keyID: id, ownKey: own}
 	if err := json.Unmarshal(b, &f.data); err == nil && f.data.Format == 1 {
 		return nil, fmt.Errorf("secrets: %s is a format 1 provider file, one unnamed value per version; this release reads format %d, a version's named fields sealed together, and converts nothing: start a fresh store directory and set the secrets again (nothing was changed)", path, format)
 	}
@@ -139,7 +144,11 @@ func create(path, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &File{path: path, aead: aead, keyID: keyID(k), data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
+	own, err := ownershipKey(k)
+	if err != nil {
+		return nil, err
+	}
+	f := &File{path: path, aead: aead, keyID: keyID(k), ownKey: own, data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
 	if f.data.Check, err = f.seal([]byte(checkPT), checkAAD); err != nil {
 		return nil, err
 	}
@@ -149,33 +158,55 @@ func create(path, keyPath string) (*File, error) {
 	return f, nil
 }
 
-func loadKey(keyPath string) (cipher.AEAD, string, error) {
+func loadKey(keyPath string) (cipher.AEAD, string, []byte, error) {
 	fi, err := os.Lstat(keyPath)
 	if err != nil {
-		return nil, "", fmt.Errorf("secrets: %v", err)
+		return nil, "", nil, fmt.Errorf("secrets: %v", err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, "", fmt.Errorf("secrets: the root key %s is a symbolic link; give --secret-key the file itself (nothing was changed)", keyPath)
+		return nil, "", nil, fmt.Errorf("secrets: the root key %s is a symbolic link; give --secret-key the file itself (nothing was changed)", keyPath)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, "", fmt.Errorf("secrets: the root key %s is not a regular file (nothing was changed)", keyPath)
+		return nil, "", nil, fmt.Errorf("secrets: the root key %s is not a regular file (nothing was changed)", keyPath)
 	}
 	if uid, ok := fileOwner(fi); ok && uid != os.Geteuid() {
-		return nil, "", fmt.Errorf("secrets: the root key %s is owned by user %d, not by the server's user %d (chown it) (nothing was changed)", keyPath, uid, os.Geteuid())
+		return nil, "", nil, fmt.Errorf("secrets: the root key %s is owned by user %d, not by the server's user %d (chown it) (nothing was changed)", keyPath, uid, os.Geteuid())
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, "", fmt.Errorf("secrets: the root key %s has mode %04o; it must be readable by its owner only (chmod 600) (nothing was changed)", keyPath, fi.Mode().Perm())
+		return nil, "", nil, fmt.Errorf("secrets: the root key %s has mode %04o; it must be readable by its owner only (chmod 600) (nothing was changed)", keyPath, fi.Mode().Perm())
 	}
 	b, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, "", fmt.Errorf("secrets: %v", err)
+		return nil, "", nil, fmt.Errorf("secrets: %v", err)
 	}
 	k, err := hex.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil || len(k) != keyBytes {
-		return nil, "", fmt.Errorf("secrets: the root key %s is not %d hex digits (nothing was changed)", keyPath, 2*keyBytes)
+		return nil, "", nil, fmt.Errorf("secrets: the root key %s is not %d hex digits (nothing was changed)", keyPath, 2*keyBytes)
 	}
 	a, err := newAEAD(k)
-	return a, keyID(k), err
+	if err != nil {
+		return nil, "", nil, err
+	}
+	own, err := ownershipKey(k)
+	return a, keyID(k), own, err
+}
+
+// ownershipInfo is the HKDF label of the key DNS ownership tokens are keyed under: this use's
+// alone, so the key seals no secret and authenticates nothing else.
+const ownershipInfo = "nextgen dns ownership v1"
+
+func ownershipKey(root []byte) ([]byte, error) {
+	return hkdf.Key(sha256.New, root, nil, ownershipInfo, 32)
+}
+
+// OwnershipMAC is HMAC-SHA-256, under a key derived from the root key by HKDF-SHA-256 with the
+// label "nextgen dns ownership v1", over msg. The records controller asks for it; it never
+// sees the root key or the derived key. A restore keeps the root key, so the same message
+// gives the same MAC after it; a store whose root key is lost gives other MACs.
+func (f *File) OwnershipMAC(msg []byte) []byte {
+	h := hmac.New(sha256.New, f.ownKey)
+	h.Write(msg)
+	return h.Sum(nil)
 }
 
 // keyID names a root key without revealing it: 16 hex digits of a SHA-256 of a fixed label and

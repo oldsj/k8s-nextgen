@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -23,6 +24,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/restore"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/secrets"
@@ -73,6 +75,10 @@ type Server struct {
 	openN      uint64
 	watch      sync.Once
 	lastReload time.Time // the last failed try at reading a changed token file (tokensNow)
+	// tokenTrouble is why the token file does not read now, or nil. While it is set, requests
+	// that carry a token are refused with it (tokenCheck, tokenRefusal).
+	tokenTrouble atomic.Pointer[string]
+	tokenRead    atomic.Int64 // when the token file last read, in Unix seconds
 }
 
 func (s *Server) Handler() http.Handler {
@@ -88,6 +94,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
 	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
 	mux.HandleFunc("POST /v1/snapshot", s.auth(authz.Admin, s.snapshot))
+	mux.HandleFunc("POST /v1/restore/live", s.auth(authz.Admin, s.restoreLive))
 	mux.HandleFunc("POST /v1/plan", s.auth(authz.Plan, s.plan))
 	mux.HandleFunc("POST /v1/apply", s.auth(authz.Apply, s.apply))
 	mux.HandleFunc("POST /v1/approve", s.auth(authz.Approve, s.approve))
@@ -117,6 +124,9 @@ type handler func(w http.ResponseWriter, r *http.Request, p authz.Principal) err
 func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.tokensNow(r.Context())
+		if s.tokenRefusal(w) {
+			return
+		}
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		p, hash, known := s.Tokens.Find(tok)
 		if !ok {
@@ -271,6 +281,7 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principa
 		if err != nil {
 			return err
 		}
+		out.Held = heldFor(out.Kind)
 		return writeJSON(w, out)
 	}
 	v, err := s.read(r)
@@ -290,7 +301,37 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principa
 	if err != nil {
 		return err
 	}
+	out.Held = heldFor(out.Kind)
 	return writeJSON(w, out)
+}
+
+// heldKinds are the kinds whose work is written outside the machine: a restored control
+// plane shows on each why that work waits. The sentence is made when the object is read, so
+// it goes when the hold is lifted and nothing is stored for it.
+var heldKinds = map[string]bool{"domain": true, "certificate": true, "route": true, "dns_record": true}
+
+func heldFor(kind string) string {
+	if held, why := restore.Held(); held && heldKinds[kind] {
+		return why
+	}
+	return ""
+}
+
+// restoreLive answers POST /v1/restore/live: a person says this restored control plane is
+// the live one, and its outward writes start. Who and when are recorded in the marker and in
+// the server's log. An agent's or a node's token cannot do it.
+func (s *Server) restoreLive(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
+	if p.Person == "" || p.Agent != "" || p.Node != "" || p.Controller != "" || p.Release {
+		writeErr(w, http.StatusForbidden, "error[A0101] only a person may say a restored control plane is the live one; this token is "+p.Actor())
+		return nil
+	}
+	m, err := restore.Lift(p.Actor(), time.Now())
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return nil
+	}
+	fmt.Printf("restored: %s said this control plane is the live one at %s; writes outside this machine (DNS records, certificate orders) run from now\n", m.LiftedBy, m.LiftedAt.Format(time.RFC3339))
+	return writeJSON(w, RestoreLive{By: m.LiftedBy, At: *m.LiftedAt, Backup: m.Backup})
 }
 
 func (s *Server) objects(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {

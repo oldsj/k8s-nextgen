@@ -11,6 +11,9 @@
 # kept or lost; for a drill, where no agent connects, either answer does: give --node-kept.
 # Without an answer the command's refusal names the nodes.
 #
+# The restored copy is held, and this drill never lifts the hold (`nextgen restore live`): it
+# is a copy, so its server writes nothing outside the machine, whatever flags it is given.
+#
 # BACKUP is one nextgen-<time>/ directory. FILE is the secrets root key, restored from the
 # owner's password manager; the drill never copies or prints it, and refuses a key inside
 # the backup. NEXTGEN_TOKEN is the owner's token (also from the password manager); without

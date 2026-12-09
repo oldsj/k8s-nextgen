@@ -214,6 +214,76 @@ type Tokens struct {
 	byHash map[[32]byte]Principal
 	lines  []Line
 	seen   os.FileInfo // the file as it was when read
+	// lost are the nodes a restore's owner gave as lost, each with the restore's time. A
+	// node line under such a name stands only if token add wrote it at or after that time;
+	// refused are the lines that do not, as of the last read.
+	lost    map[string]time.Time
+	refused map[[32]byte]bool
+}
+
+// Path is the token file's path.
+func (t *Tokens) Path() string { return t.path }
+
+// RefuseNodes makes every token line of these nodes that was added before at unknown, in
+// whatever token file is read, now and after every reload. The server calls it at start with
+// the nodes a restore's marker gives as lost: a lost node's old agent stays out even when the
+// server reads a token file the restore did not write. A line with no added time is from
+// before the field and is refused. The time is compared to the second, the precision a line
+// carries, so a line added in the restore's own second stands.
+func (t *Tokens) RefuseNodes(names []string, at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.lost == nil {
+		t.lost = map[string]time.Time{}
+	}
+	for _, n := range names {
+		t.lost[n] = at.UTC().Truncate(time.Second)
+	}
+	t.markRefused()
+}
+
+// markRefused works out the refused lines again; the caller holds the lock.
+func (t *Tokens) markRefused() {
+	t.refused = map[[32]byte]bool{}
+	for _, l := range t.lines {
+		at, ok := t.lost[l.Name]
+		if !ok || l.Type != "node" {
+			continue
+		}
+		if added, err := time.Parse(time.RFC3339, l.Added); err != nil || added.Before(at) {
+			t.refused[l.Hash] = true
+		}
+	}
+}
+
+// Refused are the node lines the file holds that RefuseNodes keeps out.
+func (t *Tokens) Refused() []Line {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	var out []Line
+	for _, l := range t.lines {
+		if t.refused[l.Hash] {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// Check says whether the token file can be read now: it is there, a regular file, and opens.
+// Changed cannot tell: a file that is gone or closed to this user "has not changed".
+func (t *Tokens) Check() error {
+	fi, err := os.Stat(t.path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", t.path)
+	}
+	f, err := os.Open(t.path)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // Changed says whether the token file is no longer the file that was read: another file under
@@ -230,11 +300,21 @@ func (t *Tokens) Changed() bool {
 	return t.seen == nil || !os.SameFile(fi, t.seen) || fi.Size() != t.seen.Size() || !fi.ModTime().Equal(t.seen.ModTime())
 }
 
-// Lines are the file's lines, in order, for enrolment.
+// Lines are the file's lines, in order, for enrolment, without the lines RefuseNodes keeps
+// out: such a node is, to enrolment, a node with no token.
 func (t *Tokens) Lines() []Line {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.lines
+	if len(t.refused) == 0 {
+		return t.lines
+	}
+	var out []Line
+	for _, l := range t.lines {
+		if !t.refused[l.Hash] {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Reload reads the token file again, for enrolment after start. On an error the tokens in
@@ -246,6 +326,7 @@ func (t *Tokens) Reload() error {
 	}
 	t.mu.Lock()
 	t.byHash, t.lines, t.seen = n.byHash, n.lines, n.seen
+	t.markRefused()
 	t.mu.Unlock()
 	return nil
 }
@@ -306,6 +387,9 @@ func (t *Tokens) Principal(bearer string) (Principal, bool) {
 	h := sha256.Sum256([]byte(bearer))
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if t.refused[h] {
+		return Principal{}, false
+	}
 	for k, p := range t.byHash {
 		if subtle.ConstantTimeCompare(k[:], h[:]) == 1 {
 			return p, true
@@ -326,7 +410,7 @@ func (t *Tokens) Has(h [32]byte) bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	_, ok := t.byHash[h]
-	return ok
+	return ok && !t.refused[h]
 }
 
 // AddToken makes a new token for p, appends its line to the file (created 0600), and returns

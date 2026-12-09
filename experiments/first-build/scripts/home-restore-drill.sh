@@ -227,6 +227,7 @@ life2)
 	rm -rf /var/tmp/drill-check
 	owner $RESTORE --replace --node-lost node-1
 	[ -f /var/lib/nextgen/server/restored ] || die "nextgen restore did not put the store in place"
+	grep -q '"held": true' /var/lib/nextgen/server/restored || die "the restored store is not held"
 	say "-- 3. The server starts, before the node: what it believes"
 	owner systemctl start nextgen-server
 	sleep 3
@@ -290,7 +291,28 @@ life2)
 	pw=$(pwsum)
 	[ "$pw" = "$(sed -n 's/^pw=//p' "$FACTS")" ] || die "the password file differs from the first life's"
 	say "  the generated password came back with the secrets (sha256 $pw…, the same); pg_restore signed in with it over TCP, nobody typed it"
-	say "-- 7. The page"
+	say "-- 7. The owner says this is the live one"
+	# The first life's machine is gone, so this restored control plane is the live one, and
+	# only the owner knows it. Until they say so it has written nothing outside this machine:
+	# no DNS record, no certificate order, no backup.
+	onx status --field held
+	[ -n "$OUT" ] && nx status --field held || die "the restored control plane does not show that it is held: $OUT"
+	for r in $(nx list route --tenant $T; say "$OUT" | awk '$NF == "live" { print $1 }' | head -1); do
+		nx get route "$r" --tenant $T
+		say "owner\$ nextgen get route $r --tenant $T   # its held line"
+		say "$OUT" | grep -q '^  held' || die "route $r does not show the hold: $OUT"
+		say "$OUT" | grep '^  held' | sed 's/^/    /'
+	done
+	say "owner\$ backup.sh --target /var/tmp/drill-no-backup"
+	mkdir -p /var/tmp/drill-no-backup
+	if out=$(bash "$SRC/scripts/home-trial/backup.sh" --target /var/tmp/drill-no-backup 2>&1); then die "backup.sh made a backup from a held control plane"; fi
+	say "    $out"
+	rmdir /var/tmp/drill-no-backup
+	onx restore live
+	nx status --field held && die "still held after the lift: $OUT"
+	grep -q '"lifted_by": "owner"' /var/lib/nextgen/server/restored || die "the marker does not record who lifted the hold"
+	owner sh -c "journalctl -u nextgen-server --since '@$t0' --no-pager -o cat | grep -E '^HELD|said this control plane is the live one' | cut -c1-200"
+	say "-- 8. The page"
 	i=0
 	until [ "$(page)" = 200 ]; do i=$((i + 1)); [ $i -ge 300 ] && die "the page does not answer 200 with a verified certificate in 300 s: $(page)"; sleep 1; done
 	tpage=$(el)

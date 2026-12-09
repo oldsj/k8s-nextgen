@@ -281,6 +281,20 @@ func (c *Client) Node(ctx context.Context, name string) (session.Info, error) {
 
 // NodeRemove removes a node (decision 5 of plans/stage4.md). It answers the node's name and
 // the enrolment lines.
+// RestoreLive says this restored control plane is the live one.
+func (c *Client) RestoreLive(ctx context.Context) (RestoreLive, error) {
+	var o RestoreLive
+	resp, err := c.do(ctx, http.MethodPost, "/v1/restore/live", nil, nil)
+	if err != nil {
+		return o, err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
+		return o, fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return o, nil
+}
+
 func (c *Client) NodeRemove(ctx context.Context, name string) (NodeRemoved, error) {
 	var o NodeRemoved
 	resp, err := c.do(ctx, http.MethodPost, "/v1/node/remove", url.Values{"name": {name}}, nil)

@@ -2738,3 +2738,132 @@ Built for darwin, linux/arm64 and linux/amd64. The node protocol is unchanged.
 - A node given as lost at a restore is removed: token, record and key.
 - A token's removal ends every connection opened with it, within a second.
 - A restore and a server of one store exclude each other by a lock beside the store's directory.
+
+## Build log: fixes from the re-check at 887c4e1 (DNS records)
+
+The re-check (`reports/level2-verification.md`, "Re-check at 887c4e1") found D1 to D5 fixed, and three new findings in the records half: N3, N4 and N5.
+
+### What changed
+
+- **N3 (a): removing a record that no route wants is never automatic** (`internal/controllers/records.go`, `internal/kinds/seed.go`, `internal/admission/routes.go`).
+  - **What it is.** A record whose ownership record vouches for it, at a host that no route or sign-in host in this store wants, is left exactly as it is.
+  - **R0411** on the domain lists each one as `HOST TYPE VALUE`. Its message: "written by this cluster, wanted by no route in this store: the store may have been restored from before the route was made, or another control plane restored from the same backup may serve it; they are left exactly as they are". It ends when the list empties. When the list changes it ends, and opens again at the next pass with the new list.
+  - **Removing one.** A person names it in the domain's new field `remove_records` (a list of `HOST TYPE VALUE`, as R0411 prints them) and applies. The plan lists each entry: "remove_records: controller:records removes HOST A VALUE and its ownership record from the zone, if this cluster's ownership record vouches for it and no route or sign-in host in this store wants it; otherwise it is left alone".
+  - **The removal.** The controller removes that address and its ownership record. A decision on the domain says so, and its row marks the record removed. A value the owner put at the name is never removed.
+  - **The plan refuses** an entry that is not a host under the domain, A or AAAA, and an address of that type.
+  - **Before (`887c4e1`):** such a record was removed at once. Two control planes from one backup removed each other's records at every pass.
+- **N3 (b): a restored control plane holds its outward writes.** Both controllers ask `restore.Held()`, the restore implementer's function, before each domain's work.
+  - While held, `controller:records` writes and removes no DNS record and lists nothing. `controller:certificates` runs no self-check, no order and no challenge.
+  - Neither changes anything in the store about it: no failure is counted and no backoff grows. Each logs the hold's sentence once, ending with `nextgen restore live`. Both loops poll every 2 s, so a lift takes effect within 2 s without `OnLift`.
+  - Not shown in a script here: the `restore live` command is not yet in the shared tree's `cmd/nextgen`. The call sites were built and vetted only.
+- **N5: the ownership token is keyed.** The token is now 16 hex digits of HMAC-SHA-256 over the cluster identifier, the host and the address.
+  - **The key** is derived from the secrets root key by HKDF-SHA-256 with its own label, "nextgen dns ownership v1". `internal/secrets/file.go` derives it when the provider opens and keeps only the derived key, never the root key. The provider and the service offer `OwnershipMAC(msg)`; the controller asks the service for a MAC and holds neither key.
+  - **Effect.** A party that may write only TXT records in the zone can no longer make an ownership record the cluster accepts, so it cannot make the cluster take any address for its own. With (a) in place, a forged record could not cause a removal anyway; the key closes the overwrite path too.
+  - **A restore keeps the root key,** so ownership survives a restore. Two control planes from one backup share the key, so each takes the other's records for its own. With (a) in place, neither removes them.
+- **N4: an ownership-looking TXT at `_nextgen.*.<domain>` no longer stalls the domain.** Only names exactly as the zone lists them count, and only plain hosts (letters, digits and hyphens, no `*`, no `_` label) are a host's companion. The wildcard companion is passed over. Before, every pass failed with "not a plain host name".
+- **The verifier's script** `verify/attack/level3-dns-orphans.sh` changed in three places, each marked "builder":
+  - 1a now expects the orphan left alone and listed in R0411, the decision on N3.
+  - tb's ownership record in the D4 bed can no longer be forged, as the token is keyed. Instead the owner deletes the hand-made record before the restart and the cluster writes its own.
+  - 1a reads diagnoses with `nextgen decisions --kind diagnosis`. The script's `nextgen diagnoses` does not exist, so its "R0213 open: N" counts always read 0.
+
+### Results
+
+- **`verify/attack/level3-dns-orphans.sh bin/nextgen`, on the laptop: HELD, every case.**
+  - D5, 1b, 1e, 1d (refused and cut short), 1a (left alone and listed; nothing else changed) and D4 all held.
+  - 1c: in 20 s, neither clone removed the other's record. The script's own formula no longer computes the token ("NO (my formula is wrong)"), as intended.
+- **`scripts/cp-shown.sh 7 8`, in the container with BIND: PASS.**
+  - Step 7: `gone` is now left exactly as it is with R0411. Named in `remove_records`, which the plan lists, it goes with its ownership record. The owner's value there stays and R0411 ends.
+  - New step 8: two control planes from one backup (store and root key copied), both serving, a route each.
+    - Each lists the other's records in R0411, and neither removes one.
+    - With a TXT naming this cluster at `_nextgen.*.ZONE`, the clone still writes a new route's record (N4).
+    - With the clone stopped, the owner names its records in `remove_records`: they go, and the live cluster's stay.
+- The full `scripts/cp-shown.sh` (steps 1 to 8) and `scripts/certs-testbed.sh`, in the container: PASS. Stages 1 and 2 on the laptop: PASS.
+
+### For the owner
+
+- **A store whose root key is lost loses ownership of its records.** Its tokens no longer match, so its own records read as foreign (R0213) and are left alone. To take them back, delete them at the DNS host and the cluster writes them again.
+- **Records no route wants stay in the zone until a person names them** in `remove_records`. A restore from an old backup can leave several, each listed in R0411.
+- **The three costs from the third check stand:**
+  - one zone transfer per pass, which grows with the zone;
+  - a DNS host that grants updates but not transfers cannot be used;
+  - the cluster identifier is public.
+- **Not run:** Cloudflare; the hold end to end (waiting on `nextgen restore live`); `home3.sh` with these changes. The node implementer runs `home3.sh` from `887c4e1`, which has the public token and automatic orphan removal.
+
+## Build log: fixes from the re-check at 887c4e1 (restore)
+
+The re-check (`reports/level2-verification.md`, "Re-check at 887c4e1") left three things open for restore and one stated limit that was silent. Each is below, then what was run and what was not.
+
+### N1. The MAC covers what was read from the source
+
+`backup.sh` built the backup in `TARGET/.partial-<time>`, hashed it there and sealed it there. A line added to the copied token file before the hashing got a genuine MAC.
+
+It now builds, checks, hashes and seals the backup in a staging directory: a new directory from `mktemp -d`, mode 0700, beside the store's directory on the control plane's own disk (`--staging DIR` names another parent). It refuses a staging path that another user could write or replace: every directory from the staging parent up to `/` must belong to this user or to root, and be closed to group and others or carry the sticky bit. It refuses a staging directory inside the target.
+
+Only the sealed backup goes to the target. It is copied to `TARGET/.partial-<time>`; the copy's MANIFEST must be byte for byte the sealed one, every file must match it, and no other file may be there; then the copy is renamed to `TARGET/nextgen-<time>`. The sealed backup stays in staging until the copy checks out. A copy that something else changed while it was written is removed and made again, 3 times at most; after that the run fails and no backup is made.
+
+Which of the two options: the private directory, not "hash each file from one read". One place to reason about, and the checks the script already runs on the copy (the snapshot's own hash, `log verify`, "no file equals the root key") now also run where nobody else can write.
+
+The cost is the same whether the target is on the control plane's filesystem or another. The backup's bytes are written twice and read once more for the check, and the control plane's disk needs room for one whole backup while a run lasts. It is always a copy, never a rename: a rename would hand the target the only sealed copy before it was checked.
+
+What a writer of the target can still do: remove a backup, or spoil one after it has its name, which restore refuses under the key. They can make a run fail by spoiling the copy 3 times. They cannot get a line of theirs sealed. The verifier's condition "the backup target is writable only by the control plane's own user" is no longer a condition for the MAC.
+
+### N2. `--node-lost` is true whatever token file the server reads
+
+Two changes, and the second is the one the claim rests on.
+
+**Restore finds the server's token file.** In order: `--tokens`; else the file the server that last ran on the directory read; else the file the installed unit starts the server with; else the server's own default, `DIR/tokens`. When the second and third disagree, `--tokens` is required. The second comes from a new one-line file, `DIR/token-file`, which the server writes at each start with the path of the token file it reads; restore reads it from the directory it is about to replace. The third is the `--tokens` of the `ExecStart` line of `/etc/systemd/system/nextgen-server.service`, when that line's `--dir` is this directory. Restore prints which it took and why.
+
+It does not require `--tokens` on a new directory with no unit, where the coordinator's text would. The server's default there is `DIR/tokens`, the same file, and the claim below does not depend on the guess. Requiring it would also have emptied the verifier's case 3, which restores into a new directory with no `--tokens`.
+
+**The store itself keeps the lost node out.** The marker already names the nodes given as lost and the restore's time. At its start the server refuses every token line of such a node that was added before the restore, in whatever token file it reads, at start and after every reload. A line with no `added` time is from before that field and is refused. Enrolment does not see a refused line, so the node is a node with no token. A token added after the restore enrols the name as a new node, as before. The server prints each refused line with the `token remove` command, and prints when the token file it reads is not the one the restore wrote: "the tokens in force are this file's, not the backup's".
+
+So the sentence restore prints is now this one: "the server refuses every token of that node added before this restore, whatever token file it reads". The time is compared to the second, the precision a line carries: a line added in the restore's own second stands.
+
+### N3. A restored control plane is held until a person says it is the live one
+
+A copy of a control plane has the cluster's identifier and the root key. Nothing in a zone can tell it from the original; only the person restoring knows.
+
+- **The marker says `held: true`.** Restore writes it. Restore's last lines say what is held, why, and the one command that lifts it.
+- **One function for the controllers:** `restore.Held() (held bool, why string)` in `internal/restore`. One atomic load. `why` is a sentence that ends with the command. The server sets it from the marker before any controller starts (`restore.SetHold`). `restore.OnLift(func())` lets a controller run its pass at the lift. The two call sites in `records.go` and `certificates.go` are the control-plane implementer's.
+- **The lift is `nextgen restore live`**, a request to the running server (`POST /v1/restore/live`). It needs the admin role and a person's own token: an agent's token is refused even with the role, a node's has no such role. The server rewrites the marker (`held: false`, `lifted_by`, `lifted_at`) through a file beside it and a rename, then stops holding, with no restart, and logs who and when. A second lift is refused and says who lifted it. After a restart the server prints who said it and when.
+- **Where it shows.** `nextgen status` has a figure `held` with the sentence, and after the lift `live_said_by` and `live_said_at`. `nextgen get` of a domain, a certificate, a route or a DNS record prints a `held` line with the sentence. The line is made when the object is read, so it is not stored and goes with the lift. The server's log has a `HELD:` line at each start while held.
+- **A drill never lifts it.** `restore-drill.sh` and `backup-drill.sh` do not call the command. `home-restore-drill.sh` does, as its step 7, because there the first life's machine is gone and the restored control plane is the live one.
+
+**What else writes outside the machine.** DNS record writes and removals, certificate orders and their DNS challenges are the controllers' (the control-plane implementer's call sites). One more was found: `backup.sh`. A held copy on a machine with the backup timer and the same target would put its backups beside the live one's, and the newest would be the copy's. `backup.sh` now reads the marker and makes no backup while it says held. The sign-in controller's fetches are reads and run. Nothing else in the server dials out: the nodes dial in, and a copy at another address has no nodes.
+
+### The token file that does not read
+
+Decision: the coordinator's. A token file that is gone, closed to the server's user, or does not parse leaves the tokens last read in force for what is open, a node's session or a subscription, and every new request is refused until the file reads again.
+
+- The refusal is `error[A0103]`, status 503, and names the file and the reason. 503, not 401, so an agent takes it as a control plane that is not ready and tries again, and no caller is told its token is wrong.
+- The server looks once a second (a stat and an open). It logs the first failure, with the reason and when the tokens in force were read, and every recovery. The failure line says that removing the file shuts nobody out, and what does: `token remove`, or an empty file.
+- Why not as it was, open and logged: an owner who removes the file to shut everyone out now does shut out every new request, and is told so by the first command they run. Why not wholly closed: ending the nodes' sessions on a slip with one file would stop the control plane's view of every workload.
+- The cost: a node whose session drops while the file does not read cannot open another until it does, and is treated as any node not heard from. And the refusal goes to any caller, before its token is looked at, so the token file's path is shown to anyone who can reach the API's port.
+
+### What was run
+
+- **`verify/attack/level3-restore.sh`, on the laptop: HELD 1, 2, 3, 4 and 5.** Case 5: restore with `--tokens` left out took the token file the last server had recorded, and the node given as lost was not welcomed back.
+- **`verify/attack/level3-backup-race.sh`, on the build machine, three times: HELD each time.** Each time the racer did append its line to the copy on the target; `backup.sh` said the copy did not match the sealed backup, made it again, and the backup that restored did not hold the line.
+- **`scripts/backup-drill.sh`, on the build machine: PASS.**
+- **`scripts/home-restore-drill.sh`, on the build machine: PASS**, the page at 46 s. Step 7 shows `status --field held`, the route's `held` line, `backup.sh` refusing while held, `nextgen restore live` by the owner, and the server's two log lines.
+- **A check on loopback** (not in the tree): a never-restored server refuses the lift; a node's and an agent's token are refused; the owner's lifts it, the marker records it, a second lift is refused, a restart stays lifted. The token file at mode 000 and then removed: the request is refused with A0103 each time, and the log holds two failures and two recoveries.
+- **A second check on loopback** (not in the tree), the marker alone: a server whose marker gives `n1` as lost, reading a token file that still holds `n1`'s line and is not the file the restore wrote. The old token is refused (A0100), another node's token is not, and a token added for `n1` afterwards stands; the server printed the refused line and that it reads another file. Shown by the token's standing, not by a node's session.
+- **Stages 1 and 2: PASS**, each run alone on the laptop.
+- Built for darwin, linux/arm64 and linux/amd64; `nextgen debug protocol --check` unchanged.
+
+### What was not shown
+
+- The hold stopping a real DNS write or certificate order: the call sites are the control-plane implementer's, and in the drill the first life's certificate came back with the store, so nothing was ordered.
+- The staging path's refusals (another user's directory, a writable parent): read, not run. A different local user racing the target: not run.
+- The lost node kept out by the marker alone was shown by its token's standing on loopback, not with an agent: the verifier's case 5 passed through the first change (the recorded token file).
+- The unit's `ExecStart` as the source of the token file: the drill gives `--tokens`.
+- `list` and `explain` do not carry the `held` line; `get` and `status` do.
+- A node's reconnect while the token file does not read. A person's long-lived stream.
+
+### What this means for the ADRs
+
+- A backup is sealed where only the control plane's user can write, and only then leaves the machine. The backup target is not trusted for the contents, only for keeping them.
+- A restored control plane is held: it writes nothing outside its machine until a person says it is the live one. The lift is a recorded act (who, when) through the server. This is the answer to two control planes from one backup, alongside the keyed ownership token.
+- Giving a node as lost is recorded in the restored store, not only in a token file: the store refuses that node's older tokens whatever file the server reads.
+- The server records which token file it reads, in its store's directory.
+- A token file that does not read: what is open stays, new requests are refused with a message that names the file, and the server says so at once and at every recovery.

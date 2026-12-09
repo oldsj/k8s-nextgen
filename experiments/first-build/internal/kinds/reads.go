@@ -94,6 +94,7 @@ var (
 	DomainRecords                = reads("domain", "records", "plan's domain checks; the records controller")
 	DomainRecordsDNS             = reads("domain", "records_dns", "plan's domain checks; the records controller")
 	DomainRecordsCredential      = reads("domain", "records_credential", "plan's domain checks; the records controller")
+	DomainRemoveRecords          = reads("domain", "remove_records", "plan's domain checks; the records controller")
 	DomainDirectory              = reads("domain", "directory", "plan's domain checks; the certificates controller")
 	DomainDirectoryRoot          = reads("domain", "directory_root", "plan's domain checks; the certificates controller")
 	DomainSecretVers             = reads("domain", "secret_versions", "the version of each credential the domain runs, recorded by admission")

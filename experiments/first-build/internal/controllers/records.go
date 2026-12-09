@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -17,6 +18,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/dnswrite"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/restore"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -52,6 +54,7 @@ type recordsState struct {
 	next     time.Time
 	failures int
 	verified time.Time
+	removing string // the domain's remove_records as last acted on
 }
 
 // wantRecord is one host the records half should hold.
@@ -76,6 +79,12 @@ type recordsWork struct {
 	// under says whether a host's record is this domain's to keep: the deepest live domain
 	// that covers it.
 	under func(host string) bool
+	// remove are the domain's remove_records: "HOST TYPE VALUE", lower case, each a record
+	// this cluster wrote that a person asked to remove.
+	remove []string
+	// orphanDiag is the open R0411, when orphanOpen.
+	orphanDiag store.Object
+	orphanOpen bool
 }
 
 func (c *Controllers) runRecords(ctx context.Context) {
@@ -195,11 +204,18 @@ func (c *Controllers) recordsWork(v store.View) ([]recordsWork, error) {
 		if w.diag, w.open, err = view.OpenDiagnosisOf(v, k, d.ID, "R0410"); err != nil {
 			return nil, err
 		}
+		if w.orphanDiag, w.orphanOpen, err = view.OpenDiagnosisOf(v, k, d.ID, "R0411"); err != nil {
+			return nil, err
+		}
+		view.FJSON(k.Domain, d, kinds.DomainRemoveRecords, &w.remove)
+		for i, r := range w.remove {
+			w.remove[i] = strings.ToLower(strings.Join(strings.Fields(r), " "))
+		}
 		kept := false
 		for _, r := range w.rows {
 			kept = kept || view.Str(k.DNSRecord, r, "status") == "kept"
 		}
-		if w.on || kept || w.open || len(w.foreignOpen) > 0 {
+		if w.on || kept || w.open || w.orphanOpen || len(w.foreignOpen) > 0 {
 			out = append(out, w)
 		}
 	}
@@ -230,6 +246,9 @@ func (c *Controllers) recordsPass(ctx context.Context, o CertOptions, st map[ide
 		if now.Before(s.next) {
 			continue
 		}
+		if c.held("records") {
+			continue // a restored control plane writes nothing outside the machine until lifted
+		}
 		if err := c.recordsDomain(ctx, o, w, s, now); err != nil {
 			s.failures++
 			wait := backoff
@@ -251,7 +270,7 @@ func (c *Controllers) recordsNeedWriter(w recordsWork, now time.Time, s *records
 	if w.on && s.checked != c.recordsSetup(w.dom) {
 		return true
 	}
-	if now.Sub(s.verified) >= recordsVerify {
+	if now.Sub(s.verified) >= recordsVerify || strings.Join(w.remove, ",") != s.removing {
 		return true
 	}
 	for host, r := range w.rows {
@@ -349,7 +368,7 @@ func (c *Controllers) recordsDomain(ctx context.Context, o CertOptions, w record
 	if err != nil {
 		return err
 	}
-	z := zoneNow{l: l, zone: dw.Zone, cluster: c.k.Root.String()}
+	z := zoneNow{l: l, zone: dw.Zone, cluster: c.k.Root.String(), mac: c.ownMAC()}
 	var errs []string
 	hosts := make([]string, 0, len(w.rows))
 	for h := range w.rows {
@@ -426,9 +445,11 @@ func (c *Controllers) recordsDomain(ctx context.Context, o CertOptions, w record
 		}
 	}
 	// A record whose ownership record names this cluster, at a host no route or sign-in host in
-	// the store wants and no row keeps: written for a route the store no longer has, as after
-	// a restore from before the route was deleted. It goes, with its ownership record; a value
-	// the owner put there stays.
+	// the store wants and no row keeps. This store may be restored from before its route was
+	// made, or another control plane restored from the same backup may serve it: so it is
+	// never removed on its own. R0411 lists each; a person removes one by naming it in the
+	// domain's remove_records, whose plan lists it. A value the owner put there is never one.
+	var orphans []string
 	for _, host := range l.OwnedHosts(z.cluster) {
 		if _, wanted := w.want[host]; wanted || !w.under(host) {
 			continue
@@ -436,10 +457,21 @@ func (c *Controllers) recordsDomain(ctx context.Context, o CertOptions, w record
 		if r, has := w.rows[host]; has && view.Str(k.DNSRecord, r, "status") == "kept" {
 			continue
 		}
-		if err := c.removeOrphan(ctx, dw, w, host, z); err != nil {
-			errs = append(errs, err.Error())
+		addrs, _, own, _ := z.at(host)
+		for _, a := range dnswrite.OwnedAddrs(z.mac, z.cluster, host, addrs, own) {
+			ip, _ := netip.ParseAddr(a)
+			e := host + " " + strings.ToLower(dnswrite.AddrType(ip)) + " " + a
+			if !w.on || !slices.Contains(w.remove, e) {
+				orphans = append(orphans, host+" "+dnswrite.AddrType(ip)+" "+a)
+				continue
+			}
+			if err := c.removeOrphan(ctx, dw, w, host, ip, z); err != nil {
+				errs = append(errs, err.Error())
+			}
 		}
 	}
+	c.reportOrphans(ctx, w, orphans)
+	s.removing = strings.Join(w.remove, ",")
 	if verify {
 		s.verified = now
 	}
@@ -454,6 +486,7 @@ type zoneNow struct {
 	l       dnswrite.Listing
 	zone    string
 	cluster string
+	mac     dnswrite.MAC
 }
 
 // at is what the zone holds at host (address values, every other record) and at its
@@ -488,45 +521,68 @@ func holdsAll(addrs, others, ownOthers []string, host string) []string {
 // rest is a token derived from the cluster, the host and the address, which names no tenant,
 // route or gateway.
 func (c *Controllers) ownerValue(host string, ip netip.Addr) string {
-	return dnswrite.OwnerValue(c.k.Root.String(), host, ip)
+	return dnswrite.OwnerValue(c.ownMAC(), c.k.Root.String(), host, ip)
 }
 
-// removeOrphan removes, at a host nothing in the store wants, each address the cluster's
-// ownership records vouch for and those ownership records, and says so in a decision on the
-// domain.
-func (c *Controllers) removeOrphan(ctx context.Context, dw *dnswrite.Writer, w recordsWork, host string, z zoneNow) error {
-	addrs, _, own, _ := z.at(host)
-	owned := dnswrite.OwnedAddrs(z.cluster, host, addrs, own)
-	var gone []string
-	if len(owned) == 0 {
-		if err := dw.RemoveOwned(ctx, host, netip.Addr{}, own); err != nil {
-			return err
-		}
+// ownershipKeyed is the secrets service's ownership MAC: HMAC-SHA-256 under a key it derives
+// from the root key with its own label. The controller never holds either key.
+type ownershipKeyed interface{ OwnershipMAC([]byte) []byte }
+
+// ownMAC keys ownership tokens. Without a secrets service that offers it, nothing is the
+// cluster's own and every write is refused, as no token can be made.
+func (c *Controllers) ownMAC() dnswrite.MAC {
+	if m, ok := c.o.Certs.Secrets.(ownershipKeyed); ok {
+		return m.OwnershipMAC
 	}
-	for i, a := range owned {
-		ip, _ := netip.ParseAddr(a)
-		o := []string{c.ownerValue(host, ip)}
-		if i == len(owned)-1 {
-			o = own
-		}
-		if err := dw.RemoveOwned(ctx, host, ip, o); err != nil {
-			return err
-		}
-		gone = append(gone, dnswrite.AddrType(ip)+" "+a)
+	return func([]byte) []byte { panic("records: the secrets service keys no ownership tokens") }
+}
+
+// removeOrphan removes, at a host nothing in the store wants, an address this cluster's
+// ownership record vouches for and that a person named in the domain's remove_records, with
+// its ownership record, and says so in a decision on the domain.
+func (c *Controllers) removeOrphan(ctx context.Context, dw *dnswrite.Writer, w recordsWork, host string, ip netip.Addr, z zoneNow) error {
+	if err := dw.RemoveOwned(ctx, host, ip, []string{c.ownerValue(host, ip)}); err != nil {
+		return err
 	}
-	if len(gone) == 0 {
-		c.o.Logf("controller:records: %s: removed an ownership record of this cluster's that stood alone, with no address it wrote", host)
-		return nil
-	}
-	what := strings.Join(gone, ", ") + " and its ownership record"
-	kept := ""
-	if len(addrs) > len(owned) {
-		kept = "; the other values there are not the cluster's and stay"
-	}
-	c.o.Logf("controller:records: %s: removed %s, which this cluster wrote and nothing in the store wants", host, what)
+	what := dnswrite.AddrType(ip) + " " + ip.String()
+	c.o.Logf("controller:records: %s: removed %s and its ownership record, as the domain's remove_records asks", host, what)
 	return c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
-		Reason: fmt.Sprintf("%s: %s removed from zone %s: the zone holds this cluster's ownership record for it, and no route or sign-in host in the store wants it (the store was restored from before its route was deleted or moved)%s",
-			host, what, dw.Zone, kept), Rows: []admission.DecisionRow{c.orphanRow(w, host, owned[0], dw.Zone)}})
+		Reason: fmt.Sprintf("%s: %s and its ownership record removed from zone %s, as the domain's remove_records asks: this cluster wrote it and no route or sign-in host in the store wants it",
+			host, what, dw.Zone), Rows: []admission.DecisionRow{c.orphanRow(w, host, ip.String(), dw.Zone)}})
+}
+
+// reportOrphans keeps R0411 on the domain listing the records this cluster wrote that nothing
+// in the store wants: opened when there are some, ended when there are none, and ended to be
+// opened again at the next pass when the list changes.
+func (c *Controllers) reportOrphans(ctx context.Context, w recordsWork, orphans []string) {
+	list := strings.Join(orphans, ", ")
+	if w.orphanOpen {
+		var f map[string]string
+		view.JSON(c.k.Diagnosis, w.orphanDiag, "facts", &f)
+		if f["records"] == list {
+			return
+		}
+		why := "the records it listed are gone or wanted again"
+		if list != "" {
+			why = "the list changed; it opens again with the new list"
+		}
+		c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
+			Reason: fmt.Sprintf("domain %s: R0411 ends: %s", w.dom.Name, why), Rows: []admission.DecisionRow{endRow(w.orphanDiag, "ready")}})
+		return
+	}
+	if list == "" {
+		return
+	}
+	facts := map[string]string{"domain": w.dom.Name, "records": list}
+	ins := admission.DecisionRow{Op: "insert", Kind: "diagnosis", Name: w.dom.Name, Fields: map[string]json.RawMessage{
+		"target": raw(w.dom.ID.String()), "target_rev": raw(w.dom.Rev.String()), "code": raw("R0411"), "state": raw("open"), "facts": raw(facts)}}
+	line := "R0411"
+	if decl, ok := c.k.Domain.Diagnosis("R0411"); ok {
+		line = diag.Render(decl, facts).Line()
+	}
+	c.o.Logf("controller:records: domain %s: %s", w.dom.Name, line)
+	c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID, Reason: "opens " + line,
+		Rows: []admission.DecisionRow{ins}})
 }
 
 // orphanRow records a removed orphan as a dns_record row with status removed, so the store
@@ -558,7 +614,7 @@ func (c *Controllers) writeRecord(ctx context.Context, dw *dnswrite.Writer, w re
 	domain := view.FStr(c.k.Domain, w.dom, kinds.DomainName)
 	addrs, others, own, ownOthers := z.at(want.host)
 	wantS := dnswrite.AddrType(want.ip) + " " + want.ip.String()
-	owned := dnswrite.OwnedAddrs(z.cluster, want.host, addrs, own)
+	owned := dnswrite.OwnedAddrs(z.mac, z.cluster, want.host, addrs, own)
 	foreign := len(others) > 0 || len(ownOthers) > 0 || len(owned) < len(addrs)
 	if foreign {
 		if w.foreignOpen[want.host].ID.IsZero() {
@@ -756,4 +812,23 @@ func (c *Controllers) recordsDecide(ctx context.Context, d admission.Decision) e
 		return err
 	}
 	return c.decide(ctx, v, recordsP, d)
+}
+
+// heldSaid records, per controller, that the hold was logged, so it is logged once.
+var heldSaid sync.Map
+
+// held says whether this control plane holds its outward writes (restore.Held): a restored
+// store, until a person runs nextgen restore live. While held the caller does nothing outside
+// the machine and changes nothing in the store about it: no failure counted, no backoff
+// grown. The hold is logged once per controller; the views show it from the same sentence.
+func (c *Controllers) held(controller string) bool {
+	h, why := restore.Held()
+	if !h {
+		heldSaid.Delete(controller)
+		return false
+	}
+	if _, said := heldSaid.LoadOrStore(controller, true); !said {
+		c.o.Logf("controller:%s: %s", controller, why)
+	}
+	return true
 }

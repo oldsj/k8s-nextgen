@@ -4,7 +4,7 @@
 #
 #   backup.sh --target DIR [--dir /var/lib/nextgen/server] [--tokens /etc/nextgen/tokens]
 #             [--agent-dir /var/lib/nextgen/agent] [--secret-key FILE] [--bin PATH] [--keep N]
-#             [--owner-token /etc/nextgen/owner.token]
+#             [--owner-token /etc/nextgen/owner.token] [--staging DIR]
 #
 # The owner's token ($NEXTGEN_TOKEN, else --owner-token's file) asks the server for a snapshot.
 #
@@ -24,6 +24,26 @@
 # anything else, so a backup that someone without the key wrote or changed is refused. The
 # key itself is read here and never copied: this script must run where the key is readable
 # (nextgen-backup.service runs it as root, the key's owner).
+#
+# Where it is built. The MAC says the key's holder sealed these files, so the files must be
+# the ones this script read, and nobody else may write them before they are sealed. The
+# backup is therefore built, checked, hashed and sealed in a staging directory that only
+# this user can write: a new directory, mode 0700, beside the store's directory on the control
+# plane's own disk (--staging names another parent). The script refuses a staging parent that
+# another user can write. Only the sealed backup goes to the target: it is copied to
+# TARGET/.partial-<time>, every file there is checked against the sealed MANIFEST, and the
+# copy is renamed to TARGET/nextgen-<time>. The sealed backup stays in the staging directory
+# until the copy checks out: a copy that something else changed while it was written is
+# removed and made again, 3 times at most, and then the run fails with no backup. A writer of
+# the target can still remove or spoil a backup once it has its name, and restore then refuses
+# it; they can no longer get a line of theirs sealed.
+# The cost, the same whether the target is on the control plane's filesystem or another: the
+# backup's bytes are written twice and read once more for the check, and the control plane's
+# disk needs room for one whole backup while a run lasts. It is always a copy, never a rename:
+# a rename would hand the target the only sealed copy before it was checked.
+#
+# A restored control plane that nobody has said is the live one makes no backup (the store's
+# directory holds a marker that says held): its backups would land beside the live one's.
 #
 # The live segments are copied as well as the sealed ones: the server will not start from a
 # snapshot alone, since the log's hard state (its commit index) is in the live segments. They
@@ -63,7 +83,7 @@ say() { printf '%s\n' "$*"; }
 die() { printf 'backup: %s\n' "$*" >&2; exit 1; }
 
 target="" dir=/var/lib/nextgen/server tokens=/etc/nextgen/tokens agentdir=/var/lib/nextgen/agent
-key="" bin=/usr/local/bin/nextgen keep=14 ownertok=/etc/nextgen/owner.token
+key="" bin=/usr/local/bin/nextgen keep=14 ownertok=/etc/nextgen/owner.token staging=""
 while [ $# -gt 0 ]; do
 	case $1 in
 	--target) target=$2; shift 2 ;;
@@ -74,7 +94,8 @@ while [ $# -gt 0 ]; do
 	--bin) bin=$2; shift 2 ;;
 	--keep) keep=$2; shift 2 ;;
 	--owner-token) ownertok=$2; shift 2 ;;
-	*) die "usage: backup.sh --target DIR [--dir D] [--tokens F] [--agent-dir D] [--secret-key F] [--bin PATH] [--keep N] [--owner-token F]" ;;
+	--staging) staging=$2; shift 2 ;;
+	*) die "usage: backup.sh --target DIR [--dir D] [--tokens F] [--agent-dir D] [--secret-key F] [--bin PATH] [--keep N] [--owner-token F] [--staging DIR]" ;;
 	esac
 done
 [ -n "$target" ] || die "--target is required"
@@ -84,6 +105,11 @@ if [ -z "$key" ] && [ -r /etc/nextgen/server.env ]; then
 fi
 [ -n "$key" ] || die "the secrets root key's path is unknown: give --secret-key (it is read to authenticate the backup's MANIFEST and to check the backup does not hold it)"
 [ -r "$key" ] || die "the secrets root key $key is not readable by this user: the backup's MANIFEST is authenticated under it, so run the backup as the key's owner"
+
+# A restored control plane that is still held writes nothing outside the machine.
+if grep -qs '"held": *true' "$dir/restored"; then
+	die "this control plane was restored and is held: it makes no backup until a person says it is the live one (nextgen restore live)"
+fi
 
 # The refusals: a target that would hold the root key.
 mkdir -p "$target"
@@ -105,11 +131,30 @@ else
 	say "no snapshot asked for (the server is not running, or no owner token): copying the newest one on disk"
 fi
 
+# The staging directory: made new by mktemp, mode 0700, under a path no other user can
+# write (so nobody can rename it away or put another in its place). The backup is built and
+# sealed in it; the target sees only the sealed backup.
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-part="$rt/.partial-$stamp"
-rm -rf "$part"
-mkdir -p "$part"
-trap 'rm -rf "$part"' EXIT
+[ -n "$staging" ] || staging=$(dirname "$rd")
+[ -d "$staging" ] || die "the staging directory $staging is not there"
+sp=$(cd "$staging" && pwd -P)
+case "$sp/" in "$rt"/*) die "the staging directory $staging is inside the target: the backup must be sealed where only this user can write" ;; esac
+me=$(id -u)
+p=$sp
+while :; do
+	own=$(stat -c %u "$p"); mode=$(stat -c %a "$p")
+	if [ "$own" != "$me" ] && [ "$own" != 0 ]; then die "the staging directory's path: $p belongs to user $own, who could put another directory in its place; give --staging a directory only this user can write"; fi
+	om=$((8#$mode))
+	if [ $((om & 8#022)) -ne 0 ] && [ $((om & 8#1000)) -eq 0 ]; then die "the staging directory's path: $p (mode $mode) can be written by other users; give --staging a directory only this user can write"; fi
+	[ "$p" = / ] && break
+	p=$(dirname "$p")
+done
+stage=$(mktemp -d "$sp/.nextgen-backup.XXXXXXXX") || die "no staging directory could be made under $sp"
+dest="$rt/.partial-$stamp"
+trap 'rm -rf "$stage" "$dest"' EXIT
+[ "$(stat -c '%u %a' "$stage")" = "$me 700" ] || die "the staging directory $stage is not this user's with mode 0700"
+part="$stage/b"
+mkdir "$part"
 
 # The newest snapshot, then the log: sealed segments, then live ones. A try is kept when the
 # snapshot's data matches the size and SHA-256 its .snap records, and the copied log verifies
@@ -182,8 +227,27 @@ fi
 # The MAC, last: it covers every line above it, so every file's name and SHA-256.
 "$bin" backup mac --dir "$part" --secret-key "$key" || die "the MANIFEST could not be authenticated; the backup is removed"
 chmod -R go-rwx "$part"
-mv "$part" "$rt/nextgen-$stamp"
+# Sealed. Only now does it leave the staging directory. The copy on the target is checked
+# against the sealed MANIFEST before it gets its name: this guards the move, and restore
+# checks the same again under the key.
+sealed=$(sha256sum "$part/MANIFEST" | cut -d' ' -f1)
+named=$(grep -cE '^[0-9a-f]{64}  \./' "$part/MANIFEST")
+good=""
+for try in 1 2 3; do
+	rm -rf "$dest"
+	cp -a "$part" "$dest" || die "the sealed backup could not be copied to $rt"
+	if [ "$(sha256sum "$dest/MANIFEST" 2>/dev/null | cut -d' ' -f1)" = "$sealed" ] &&
+		(cd "$dest" && grep -E '^[0-9a-f]{64}  \./' MANIFEST | sha256sum --check --quiet --strict - >/dev/null 2>&1) &&
+		[ "$(cd "$dest" && find . ! -type d ! -name MANIFEST | wc -l)" = "$named" ]; then
+		good=1
+		break
+	fi
+	say "the copy at $dest does not match the sealed backup: something else wrote to the target while it was copied (try $try of 3)"
+done
+[ -n "$good" ] || die "the copy on the target was changed 3 times while it was written, so no backup was made: something else writes $rt"
+mv -T "$dest" "$rt/nextgen-$stamp"
 trap - EXIT
+rm -rf "$stage"
 say "backup $rt/nextgen-$stamp: snapshot at index $snapidx, log indexes $first..$last in $segs segments, $(du -sh "$rt/nextgen-$stamp" | cut -f1)"
 
 # Keep the newest N.

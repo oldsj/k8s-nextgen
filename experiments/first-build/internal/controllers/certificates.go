@@ -222,6 +222,9 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 		if s.rev != w.dom.Rev.String() { // the domain changed: try at once
 			s.rev, s.next, s.failures = w.dom.Rev.String(), time.Time{}, 0
 		}
+		if c.held("certificates") {
+			continue // no self-check, order or challenge from a restored control plane until lifted
+		}
 		if c.certCurrent(w, now) {
 			s.issued = nil
 			if setup := c.dnsSetup(w.dom); s.checked != setup && !now.Before(s.next) {

@@ -29,7 +29,10 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
-const restoreUsage = "restore --from BACKUP --secret-key FILE --dir D [--tokens F] [--secret-key-to F] [--replace] [--node-lost NAME]... [--node-kept NAME]... [--accept-unauthenticated]"
+const restoreUsage = "restore --from BACKUP --secret-key FILE --dir D [--tokens F] [--secret-key-to F] [--replace] [--node-lost NAME]... [--node-kept NAME]... [--accept-unauthenticated]\n       nextgen restore live [--server URL | --dir D]"
+
+// serverUnit is where install.sh puts the server's unit; its ExecStart names the token file.
+const serverUnit = "/etc/systemd/system/nextgen-server.service"
 
 const backupUsage = "backup mac --dir BACKUP --secret-key FILE"
 
@@ -119,14 +122,25 @@ func readRootKey(path string) (key []byte, id string, err error) {
 // Then, in this order: the root key, the token file, and last the store's directory, by one
 // rename. What was there before is kept beside each, named *.replaced-<time>, never removed.
 // The store's directory carries a marker with the time and the backup's last revision.
+//
+// The token file is the one the server of this store reads: --tokens; else the file the
+// server that last ran on the directory recorded there; else the one the installed unit
+// starts it with; else the server's own default, DIR/tokens. When two of these disagree
+// --tokens is required.
+//
+// The restored store is held: its server writes nothing outside the machine until a person
+// says it is the live one, with `nextgen restore live`, which goes to the running server.
 func runRestore(args []string) int {
+	if len(args) > 0 && args[0] == "live" {
+		return cli.RestoreLive(args[1:])
+	}
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
 	var o restoreOpts
 	fs.StringVar(&o.from, "from", "", "one backup: a nextgen-<time> directory made by backup.sh")
 	fs.StringVar(&o.key, "secret-key", "", "the secrets root key, as the owner holds it")
 	fs.StringVar(&o.keyTo, "secret-key-to", "", "where the server reads its key: the key is put there (default: --secret-key stays where it is)")
 	fs.StringVar(&o.dir, "dir", "", "the store's directory, as the server's --dir")
-	fs.StringVar(&o.tokens, "tokens", "", "the token file, as the server's --tokens (default DIR/tokens)")
+	fs.StringVar(&o.tokens, "tokens", "", "the token file, as the server's --tokens (default: the file the server of DIR reads, as it recorded or its unit says; else DIR/tokens)")
 	fs.BoolVar(&o.replace, "replace", false, "replace a store, token file or key already there; each is kept beside it as *.replaced-<time>")
 	fs.BoolVar(&o.unauth, "accept-unauthenticated", false, "restore a backup whose MANIFEST carries no MAC: anyone who could write its directory could have changed it")
 	fs.Func("node-lost", "a node whose machine is gone or taken: its token and record end at the restore (repeatable)", func(s string) error {
@@ -167,8 +181,19 @@ func doRestore(o restoreOpts) error {
 		return p
 	}
 	from, key, dir, tokens, lost, kept := abs(o.from), abs(o.key), abs(o.dir), o.tokens, o.lost, o.kept
+	tokensHow := "given with --tokens"
 	if tokens == "" {
-		tokens = filepath.Join(dir, "tokens")
+		rec, unit := restore.RecordedTokens(dir), restore.UnitTokens(serverUnit, dir)
+		switch {
+		case rec != "" && unit != "" && rec != unit:
+			return fail("--tokens is required: the server that last ran on %s read the token file %s, and the unit %s starts it with %s. Say which the server will read", dir, rec, serverUnit, unit)
+		case rec != "":
+			tokens, tokensHow = rec, "the file the server that last ran on "+dir+" read, as it recorded in "+filepath.Join(dir, restore.TokenFileRecord)
+		case unit != "":
+			tokens, tokensHow = unit, "the file the unit "+serverUnit+" starts the server with"
+		default:
+			tokens, tokensHow = filepath.Join(dir, "tokens"), "the server's default: no server has run on "+dir+" and no installed unit names it"
+		}
 	}
 	tokens = abs(tokens)
 	keyDst := key
@@ -450,7 +475,8 @@ func doRestore(o restoreOpts) error {
 	// Into place: the key, the token file, then the store by one rename. From here a signal
 	// waits: a restore stopped between the renames would leave a store without its tokens.
 	mk := restore.Marker{At: time.Now().UTC().Truncate(time.Millisecond), Backup: filepath.Base(from), Made: m.Made,
-		SnapshotIndex: m.SnapshotIndex, LogLast: m.LogLast, Index: facts.index, NodesLost: lost, Authenticated: m.MAC != nil}
+		SnapshotIndex: m.SnapshotIndex, LogLast: m.LogLast, Index: facts.index, NodesLost: lost, Authenticated: m.MAC != nil,
+		Tokens: tokens, Held: true}
 	if mk.NodesLost == nil {
 		mk.NodesLost = []string{}
 	}
@@ -538,17 +564,25 @@ func doRestore(o restoreOpts) error {
 			say("   %s", d)
 		}
 	}
+	say("   the token file is %s", tokensHow)
 	say("   marked restored at %s from backup %s, whose last revision is index %s", mk.At.Format(time.RFC3339), mk.Backup, mk.Index)
 	say("")
 	say("RESTORED. Start the server as the user that ran this command:")
 	say("  nextgen server --dir %s --tokens %s --secret-key %s [the flags it ran with]", dir, tokens, keyDst)
+	say("  It must read that token file. A server started with another says so at its start, and the tokens in force are then that file's, not the backup's.")
+	say("")
+	say("HELD. The restored control plane writes nothing outside this machine: no DNS record is written or removed, no certificate is ordered and no challenge is answered; backup.sh makes no backup.")
+	say("  A copy of a control plane has the cluster's identifier and root key, so nothing outside can tell it from the original: two of them on one zone remove each other's records.")
+	say("  Only you know whether this is the live one. If it is, and the control plane it replaces will not write again, say so once the server runs, with a person's admin token:")
+	say("    nextgen restore live")
+	say("  A drill never says it. Until it is said, `nextgen status` shows held, and every domain, certificate, route and DNS record shown by `nextgen get` says why.")
 	say("")
 	say("TOKENS ARE AS OF THE BACKUP (made %s). The restored token file holds exactly these %d lines, and each works again from the server's start, whatever was removed since:", m.Made, len(toks.Lines()))
 	for _, l := range toks.Lines() {
 		say("    %s", tokenLine(l))
 	}
 	for _, name := range lost {
-		say("  Left out: the %d token line(s) of node %s, given as lost. Its old agent is refused.", lostLines[name], name)
+		say("  Left out: the %d token line(s) of node %s, given as lost. The marker in the store names it: the server refuses every token of that node added before this restore (%s), whatever token file it reads.", lostLines[name], name, mk.At.Truncate(time.Second).Format(time.RFC3339))
 	}
 	had := func(set []authz.Line, l authz.Line) bool {
 		return slices.ContainsFunc(set, func(x authz.Line) bool { return x.Hash == l.Hash })
@@ -610,7 +644,7 @@ func doRestore(o restoreOpts) error {
 	say("- The nodes' sessions.")
 	for _, nd := range facts.nodes {
 		if slices.Contains(lost, nd.name) {
-			say("    node %s: lost, as you said. Its token is not in the restored file, and its record (incarnation %s) and key end at the server's first start. Its old agent is refused if it still runs. A node enrols under the name only with a new token, as a new node with a new key.", nd.name, nd.incarnation)
+			say("    node %s: lost, as you said. Its token is not in the restored file, and its record (incarnation %s) and key end at the server's first start. The server refuses any token of it added before this restore, in whatever token file it reads, so its old agent stays out if it still runs. A node enrols under the name only with a token added after the restore, as a new node with a new key.", nd.name, nd.incarnation)
 		} else {
 			say("    node %s: kept, as you said. Its agent (incarnation %s) reconnects as itself; another agent under the name waits %.0f s for it.", nd.name, nd.incarnation, timing.Real().Grace().Seconds())
 		}

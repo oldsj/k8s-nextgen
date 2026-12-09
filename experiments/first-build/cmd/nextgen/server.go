@@ -169,10 +169,34 @@ func server(args []string) error {
 			return fmt.Errorf("%s: its index %q does not read: %v", filepath.Join(*dir, restore.MarkerName), mark.Index, err)
 		}
 		restoredAt, nodesLost = mark.At, mark.NodesLost
+		// A node given as lost stays out whatever token file this server reads.
+		toks.RefuseNodes(mark.NodesLost, mark.At)
+		for _, l := range toks.Refused() {
+			fmt.Printf("restored: node %s was given as lost: its token line in %s, added before the restore, is refused. Remove it with `nextgen token remove --file %s --node %s`\n", l.Name, *tokens, *tokens, l.Name)
+		}
+		at, _ := filepath.Abs(*tokens)
+		mine, err1 := os.Stat(at)
+		theirs, err2 := os.Stat(mark.Tokens)
+		if mark.Tokens != "" && (err1 != nil || err2 != nil || !os.SameFile(mine, theirs)) {
+			fmt.Printf("restored: the restore wrote the backup's token file to %s; this server reads %s. The tokens in force are this file's, not the backup's\n", mark.Tokens, at)
+		}
 		fmt.Printf("restored: put in place %s from backup %s (made %s), whose last revision is index %s; nothing a node reported before that is known now\n",
 			mark.At.UTC().Format(time.RFC3339), mark.Backup, mark.Made, mark.Index)
 		if !strings.HasPrefix(fmt.Sprint(fig["last_stop"]), "clean") {
 			fmt.Println("if this is the first start since the restore, the last stop reads as not clean because a backup is a copy of a running store: expected")
+		}
+	}
+	// The hold: a restored control plane writes nothing outside the machine until a person
+	// says it is the live one. Set before any controller starts.
+	restore.SetHold(*dir, mark)
+	if held, why := restore.Held(); held {
+		fmt.Printf("HELD: %s\n", why)
+	} else if mark != nil && mark.LiftedAt != nil {
+		fmt.Printf("restored: %s said this control plane is the live one at %s\n", mark.LiftedBy, mark.LiftedAt.UTC().Format(time.RFC3339))
+	}
+	if at, err := filepath.Abs(*tokens); err == nil {
+		if err := restore.RecordTokens(*dir, at); err != nil {
+			return err
 		}
 	}
 	if r := fig["rebuilt_from"]; r != uint64(0) {
@@ -289,6 +313,11 @@ func server(args []string) error {
 		if mark != nil {
 			figs = append(figs, store.Figure{Name: "restored_at", Value: mark.At.UTC().Format(time.RFC3339)},
 				store.Figure{Name: "restored_from", Value: mark.Backup}, store.Figure{Name: "restored_index", Value: mark.Index})
+			if held, why := restore.Held(); held {
+				figs = append(figs, store.Figure{Name: "held", Value: why})
+			} else if now := restore.HoldState(); now != nil && now.LiftedAt != nil {
+				figs = append(figs, store.Figure{Name: "live_said_by", Value: now.LiftedBy}, store.Figure{Name: "live_said_at", Value: now.LiftedAt.UTC().Format(time.RFC3339)})
+			}
 		}
 		return figs
 	}

@@ -19,6 +19,7 @@ import (
 
 	"go.etcd.io/raft/v3"
 
+	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/cli"
 	"github.com/oldsj/k8s-nextgen/internal/restore"
@@ -406,9 +407,32 @@ func doRestore(o restoreOpts) error {
 	if err != nil {
 		return fail("the backup's store does not open: %v", err)
 	}
-	if err := sameSeed(ctx, s); err != nil {
+	// This release's plan for the store, as a dry run (plans/stage3.md, slice 1): a store a
+	// newer release brought forward is refused, as the server refuses it, and so is one whose
+	// changes this release does not bring forward. An older store is brought forward at the next
+	// start (ADR 0020's restore option A), and the restored store is then not exactly the state
+	// that was backed up.
+	if err := admission.WaitApplied(ctx, s, time.Minute); err != nil {
 		s.Close()
-		return fail("the backup's store is not one this release opens: %v", err)
+		return fail("the backup's store does not read: %v", err)
+	}
+	plan, err := admission.ReadPlan(ctx, s, store.ScanBudget)
+	if err != nil {
+		s.Close()
+		return fail("the backup's store does not read: %v", err)
+	}
+	if plan.Refusal != nil {
+		s.Close()
+		for _, l := range plan.Lines() {
+			say("  %s", l)
+		}
+		return fail("the backup's store is not one this release opens: %v", plan.Refusal)
+	}
+	if plan.Changes() {
+		say("   the store is at cluster version %d; release %d brings it forward at the next start, in one finalize entry:", plan.From, plan.To)
+		for _, l := range plan.Lines() {
+			say("  %s", l)
+		}
 	}
 	facts, err := readRestored(ctx, s, prov, m.LogLast)
 	s.Close()

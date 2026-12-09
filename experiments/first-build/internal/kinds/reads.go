@@ -5,8 +5,10 @@ import (
 	"strings"
 )
 
-// Read is one kind and field the release's own code reads, with the code that reads it. Field
-// 0 means the kind as a whole: any change to it.
+// Read is one kind and field the release's own code reads, with the code that reads it. An
+// empty FieldName means the kind as a whole: any change to it. Field is the compiled seed's
+// identity, for display: a stored kind's identity can differ (decision 4 of plans/stage3.md),
+// so a read is matched against a stored kind by FieldName.
 type Read struct {
 	Kind      string
 	Field     FieldID

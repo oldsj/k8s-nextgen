@@ -10,7 +10,6 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
-	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store/member"
 )
@@ -113,13 +112,28 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 
 	idx := int64(index)
 	gen := int64(e.Gen)
+	if err := finalize(tx, e); err != nil {
+		return nil, err
+	}
 	entryKRs := map[ident.ID]kinds.KindRev{}
+	kindRev := func(id ident.ID) (kinds.KindRev, error) {
+		if kr, ok := entryKRs[id]; ok {
+			return kr, nil
+		}
+		return a.s.kindRev(tx, id)
+	}
 	for _, kr := range e.KindRevs {
 		def, err := jsonText(kr)
 		if err != nil {
 			return nil, err
 		}
-		for _, q := range createTable(kr) {
+		stmts := createTable(kr)
+		if !kr.Extends.IsZero() {
+			if stmts, err = a.extension(tx, kr, kindRev); err != nil {
+				return nil, fmt.Errorf("kind revision %s (%s revision %d): %w", kr.ID, kr.Name, kr.N, err)
+			}
+		}
+		for _, q := range stmts {
 			if err := tx.Exec(q); err != nil {
 				return nil, fmt.Errorf("kind revision %s: %w", kr.ID, err)
 			}
@@ -129,12 +143,6 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 			return nil, err
 		}
 		entryKRs[kr.ID] = kr
-	}
-	kindRev := func(id ident.ID) (kinds.KindRev, error) {
-		if kr, ok := entryKRs[id]; ok {
-			return kr, nil
-		}
-		return a.s.kindRev(tx, id)
 	}
 
 	var changeset []byte
@@ -160,7 +168,11 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", i, err)
 		}
-		if err := writeRow(tx, kr, r, gen, idx, changeset); err != nil {
+		root, err := rootOf(kr, kindRev)
+		if err != nil {
+			return nil, fmt.Errorf("row %d: %w", i, err)
+		}
+		if err := writeRow(tx, kr, root, r, gen, idx, changeset); err != nil {
 			return nil, fmt.Errorf("row %d (%s %s): %w", i, kr.Name, r.Name, err)
 		}
 		note := ""
@@ -255,15 +267,80 @@ func bootstrap(tx member.Tx, e *entry.Entry, index uint64) error {
 	if root.IsZero() {
 		return errors.New("bootstrap: no root tenant (an object that is its own tenant)")
 	}
+	// The cluster version the entry says, not this binary's: a newer release that rebuilds
+	// the database from the log replays the bootstrap, and then the finalize entry that
+	// brought the store forward. A bootstrap entry without one was written by release 1.
+	version := 1
+	if r := e.Release; r != nil {
+		if r.From != 0 || r.To < 1 {
+			return fmt.Errorf("bootstrap: cluster versions %d to %d; a bootstrap goes from 0 to the version the store starts at", r.From, r.To)
+		}
+		version = r.To
+	}
 	return tx.Exec(`INSERT INTO store_info (id, generation, bootstrap_index, payload_format, root, cluster_version) VALUES (1, ?, ?, ?, ?, ?)`,
-		int64(e.Gen), int64(index), entry.Format, b(root), release.Version)
+		int64(e.Gen), int64(index), entry.Format, b(root), version)
+}
+
+// finalize checks and applies a finalize entry's cluster versions (plans/stage3.md, slice 1):
+// the store must be at From, and goes to To. Only a finalize entry and the bootstrap carry
+// them; bootstrap applies its own. A finalize entry's kind revisions and rows are applied as
+// any entry's are, in the same transaction, so a crash anywhere in it leaves the store at
+// From, and the restart applies the entry from the log.
+func finalize(tx member.Tx, e *entry.Entry) error {
+	switch {
+	case e.Type == entry.Bootstrap:
+		return nil
+	case e.Type != entry.FinalizeT && e.Release == nil:
+		return nil
+	case e.Type != entry.FinalizeT:
+		return fmt.Errorf("a %s entry carries cluster versions; only a finalize entry does", e.Type)
+	case e.Release == nil:
+		return errors.New("a finalize entry without its cluster versions")
+	case e.Release.To <= e.Release.From:
+		return fmt.Errorf("a finalize entry from cluster version %d to %d: it only goes up", e.Release.From, e.Release.To)
+	}
+	var cv int
+	if err := tx.QueryRow(`SELECT cluster_version FROM store_info WHERE id = 1`).Scan(&cv); err != nil {
+		return err
+	}
+	if cv != e.Release.From {
+		return fmt.Errorf("a finalize entry from cluster version %d, and the store is at %d", e.Release.From, cv)
+	}
+	return tx.Exec(`UPDATE store_info SET cluster_version = ? WHERE id = 1`, e.Release.To)
+}
+
+// extension checks kr, a revision that extends another, and gives the statements that apply it
+// to the chain's tables (extendTable). It extends its kind's newest revision, as the next one:
+// the same kind object, name and tenant, and N one higher. get finds a revision, this entry's
+// own first.
+func (a *applier) extension(tx member.Tx, kr kinds.KindRev, get func(ident.ID) (kinds.KindRev, error)) ([]string, error) {
+	prev, err := get(kr.Extends)
+	if err != nil {
+		return nil, fmt.Errorf("it extends %s: %w", kr.Extends, err)
+	}
+	if prev.Kind != kr.Kind || prev.Name != kr.Name || prev.Tenant != kr.Tenant || kr.N != prev.N+1 {
+		return nil, fmt.Errorf("it extends %s (%s revision %d), which is not the revision before it of the same kind", prev.ID, prev.Name, prev.N)
+	}
+	var later int
+	if err := tx.QueryRow(`SELECT count(*) FROM store_kind_revs WHERE kind = ? AND n >= ?`, b(kr.Kind), kr.N).Scan(&later); err != nil {
+		return nil, err
+	}
+	if later > 0 {
+		return nil, fmt.Errorf("the kind has a revision %d already", kr.N)
+	}
+	root, err := rootOf(prev, get)
+	if err != nil {
+		return nil, err
+	}
+	return extendTable(root, prev, kr)
 }
 
 // writeRow inserts, updates or retires one object, and adds the new revision to its history.
 // An update or retirement matches the previous revision: the tripwire. If no row matches, the
-// entry fails, the same way on every member.
-func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, changeset []byte) error {
-	t, h := table(kr.ID), history(kr.ID)
+// entry fails, the same way on every member. The rows are in the tables of root, the first
+// revision of kr's extends chain.
+func writeRow(tx member.Tx, kr kinds.KindRev, root ident.ID, r entry.Row, gen, idx int64, changeset []byte) error {
+	t, h := table(root), history(root)
 	cols := columns(kr)
 	switch r.Op {
 	case entry.Insert:

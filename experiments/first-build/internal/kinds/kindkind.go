@@ -134,7 +134,11 @@ type typeInput struct {
 // returns prev and no rejection: the put is unchanged. Rejections carry prev's name, or no
 // name for a new kind.
 func CheckKind(in json.RawMessage, prev *KindRev) (KindRev, []Rejection) {
-	return compile(in, prev, false)
+	kr, rej := compile(in, prev, false)
+	if len(rej) > 0 || prev == nil {
+		return kr, rej
+	}
+	return changeOf(*prev, kr)
 }
 
 func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Rejection) {
@@ -374,32 +378,51 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 	if len(rej) > 0 {
 		return KindRev{}, rej
 	}
-	if prev == nil {
-		return kr, nil
+	if prev != nil {
+		// Compiled against a stored revision: the same kind, at the next revision. Its
+		// identities are prev's by name, and a new field takes prev's next identity (decision
+		// 4 of plans/stage3.md).
+		kr.ID, kr.Kind, kr.Name, kr.Tenant, kr.N = prev.ID, prev.Kind, prev.Name, prev.Tenant, prev.N
+		if kr.NextField < prev.NextField {
+			kr.NextField = prev.NextField
+		}
 	}
+	return kr, nil
+}
 
-	// A change to an existing kind.
-	kr.ID, kr.Kind, kr.Name, kr.Tenant, kr.N = prev.ID, prev.Kind, prev.Name, prev.Tenant, prev.N
-	if kr.NextField < prev.NextField {
-		kr.NextField = prev.NextField
+// changeOf is a tenant's change to an existing kind, compiled against it as kr. Stage 1
+// refuses every change; an unchanged put returns prev.
+func changeOf(prev, kr KindRev) (KindRev, []Rejection) {
+	var rej []Rejection
+	add := func(code, field, format string, a ...any) {
+		rej = append(rej, Rejection{Code: code, Object: prev.Name, Field: field, Message: fmt.Sprintf(format, a...)})
 	}
-	changed := changedFields(*prev, kr)
+	changed := changedFields(prev, kr)
 	whole := prev.Class != kr.Class || prev.Converges != kr.Converges || !reflect.DeepEqual(prev.Copies, kr.Copies) ||
 		!reflect.DeepEqual(prev.Diagnoses, kr.Diagnoses)
 	if len(changed) == 0 && !whole {
-		return *prev, nil
+		return prev, nil
+	}
+	// The release's reads are matched by name: a stored kind's identities can differ from the
+	// compiled seed's (decision 4 of plans/stage3.md), and the stored ones are named here.
+	name := func(id FieldID) string {
+		if f, ok := prev.Field(id); ok {
+			return f.Name
+		}
+		f, _ := kr.Field(id)
+		return f.Name
 	}
 	for _, r := range ReleaseReads {
 		if r.Kind != prev.Name {
 			continue
 		}
-		if r.Field == 0 {
+		if r.FieldName == "" {
 			add(CodeReleaseRead, "", "read by this release (%s)", r.Reader)
 			continue
 		}
 		for _, id := range changed {
-			if id == r.Field {
-				add(CodeReleaseRead, fmt.Sprintf("%s (field %d)", r.FieldName, r.Field), "read by this release (%s)", r.Reader)
+			if name(id) == r.FieldName {
+				add(CodeReleaseRead, fmt.Sprintf("%s (field %d)", r.FieldName, id), "read by this release (%s)", r.Reader)
 			}
 		}
 	}

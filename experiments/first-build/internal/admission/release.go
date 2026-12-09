@@ -1,0 +1,337 @@
+package admission
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/release"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+)
+
+// A newer release on an older store (plans/stage3.md, slice 1). At start, before anything is
+// admitted, the release compares what it needs with what the store holds and prints a plan.
+// It then brings the store forward with one finalize entry, when every change is compatible,
+// or refuses the store, naming each refused change, and writes nothing. The version rules are
+// decision 6's:
+//   - a store at a cluster version above this release is refused;
+//   - a store at this release's version whose seed kinds differ from this build's was made by
+//     another build of the release, and is refused;
+//   - a store at a lower version is brought forward when every change is compatible.
+//
+// ADR 0020's rule that a member refuses a store more than one release below it is not
+// enforced (decision 6 (b)): compatible changes compose.
+
+// ReleasePlan is what this release would do to a store.
+type ReleasePlan struct {
+	From, To int // the store's cluster version, and this release's
+	Kinds    kinds.ReleasePlan
+	Actors   []string // the controllers the store has no actor for
+	// Refusal is why the store is refused, or nil. A refused store is not written.
+	Refusal error
+
+	gen      rev.Gen
+	root     ident.ID
+	writer   ident.ID                // the release's actor
+	kindKR   kinds.KindRev           // the kind that describes kinds, as stored
+	actorKR  kinds.KindRev           // the actor kind, as stored
+	kindObjs map[string]store.Object // the root tenant's kind objects, by name
+}
+
+// Changes says whether the store needs a finalize entry.
+func (p *ReleasePlan) Changes() bool { return p.Refusal == nil && p.From < p.To }
+
+// Lines is the plan as printed: each kind's line, indented two spaces, then its changes,
+// indented four; each controller's new actor; and the cluster version. A refused change
+// starts with its code, as error[CODE].
+func (p *ReleasePlan) Lines() []string {
+	var out []string
+	for _, st := range p.Kinds.Steps {
+		for _, l := range st.Lines {
+			text := strings.TrimLeft(l.Text, " ")
+			indent := l.Text[:len(l.Text)-len(text)]
+			if indent == "" {
+				indent = "  "
+			}
+			if l.Code != "" {
+				text = "error[" + l.Code + "] " + text
+			}
+			out = append(out, indent+text)
+		}
+	}
+	for _, c := range p.Actors {
+		out = append(out, "  + actor controller:"+c)
+	}
+	if p.From != p.To {
+		out = append(out, fmt.Sprintf("  cluster version %d -> %d", p.From, p.To))
+	}
+	return out
+}
+
+// SchemaObjects is how many schema objects the finalize entry adds to the database file.
+func (p *ReleasePlan) SchemaObjects() int {
+	n := 0
+	for _, st := range p.Kinds.Steps {
+		n += store.SchemaObjectsDelta(st.From, st.To)
+	}
+	return n
+}
+
+// WaitApplied waits, up to d, until the member has applied every entry in its log.
+func WaitApplied(ctx context.Context, s store.Store, d time.Duration) error {
+	for deadline := time.Now().Add(d); ; {
+		st := s.Status()
+		if st.Applied.I >= st.Last {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("admission: the member applied %d of %d entries within %v", st.Applied.I, st.Last, d)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
+// ReadPlan reads the store and plans what this release would do to it. It writes nothing:
+// restore runs it as a dry run on its copy. The caller waits for the member to apply its log.
+func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan, error) {
+	v, err := s.Read(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	defer v.Close()
+	p := &ReleasePlan{To: release.Version, gen: v.Index().Gen, kindObjs: map[string]store.Object{}}
+	if p.From, err = v.ClusterVersion(); err != nil {
+		return nil, err
+	}
+	if p.From > p.To {
+		p.Refusal = fmt.Errorf("this store is at cluster version %d, above release %d: a release does not open a store that a newer release brought forward (%s); start it with release %d or later",
+			p.From, p.To, kinds.CodeStoreNewer, p.From)
+		return p, nil
+	}
+	root, err := v.Tenant(kinds.RootTenant)
+	if err != nil {
+		return nil, err
+	}
+	p.root = root.ID
+	if p.kindKR, err = v.Kind(root.ID, "kind"); err != nil {
+		return nil, err
+	}
+	if p.actorKR, err = v.Kind(root.ID, "actor"); err != nil {
+		return nil, err
+	}
+	actors, err := v.Actors()
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, x := range actors {
+		switch {
+		case x.Type == kinds.ActorRelease && x.Display == kinds.ReleaseActor && x.State == store.Live:
+			p.writer = x.ID
+		case x.Type == kinds.ActorController && x.State == store.Live:
+			have[x.Display] = true
+		}
+	}
+	if p.writer.IsZero() {
+		return nil, errors.New("the store has no release actor")
+	}
+	for _, c := range kinds.Controllers {
+		if !have[c] {
+			p.Actors = append(p.Actors, c)
+		}
+	}
+	// The root tenant's kinds, each at its current revision, and who last wrote its kind object.
+	stored := map[string]kinds.StoredKind{}
+	for after := ""; ; {
+		objs, err := v.List(root.ID, p.kindKR.Kind, after, 1000)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range objs {
+			if o.State != store.Live {
+				continue
+			}
+			kr, err := v.Kind(root.ID, o.Name)
+			if err != nil {
+				return nil, err
+			}
+			stored[o.Name] = kinds.StoredKind{Rev: kr, ByRelease: o.Writer == p.writer}
+			p.kindObjs[o.Name] = o
+		}
+		if len(objs) < 1000 {
+			break
+		}
+		after = objs[len(objs)-1].Name
+	}
+	// A new seed kind's name held by a tenant below the root.
+	taken := map[string][]string{}
+	for _, name := range kinds.SeedNames() {
+		if _, ok := stored[name]; ok {
+			continue
+		}
+		ts, err := v.KindTenants(name)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ts {
+			t, err := v.TenantByID(id)
+			if err != nil {
+				return nil, err
+			}
+			taken[name] = append(taken[name], t.Path)
+		}
+	}
+	p.Kinds = kinds.PlanRelease(stored, taken)
+	differs := len(p.Kinds.Steps) > 0 || len(p.Actors) > 0
+	var codes []string
+	for _, l := range p.Kinds.Refused() {
+		codes = append(codes, l.Code)
+	}
+	switch {
+	case p.From == p.To && differs:
+		p.Refusal = fmt.Errorf("this store was made by another build of release %d: its seed differs from this build's (%s); raise the release to bring it forward",
+			p.To, kinds.CodeSameRelease)
+	case len(codes) > 0:
+		p.Refusal = fmt.Errorf("release %d does not bring this store forward from cluster version %d: %d changes are refused (%s), and nothing is written; start it with the release that made it, or start this release on a new directory",
+			p.To, p.From, len(codes), strings.Join(dedupe(codes), ", "))
+	}
+	return p, nil
+}
+
+func dedupe(xs []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, x := range xs {
+		if !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// Finalized says what Finalize did.
+type Finalized struct {
+	Index   rev.Index // the finalize entry's log index, when one was written
+	Written bool
+}
+
+// Finalize runs after Run and before anything is admitted. It plans what this release needs
+// of the store, prints the plan to out, and then refuses the store, writing nothing, or
+// brings it forward with one finalize entry. A store this release needs nothing of gets no
+// entry and no line, so a restart after a finalize adds nothing.
+func (a *Admitter) Finalize(ctx context.Context, out io.Writer) (Finalized, error) {
+	if err := WaitApplied(ctx, a.s, a.o.CommitDeadline); err != nil {
+		return Finalized{}, err
+	}
+	p, err := ReadPlan(ctx, a.s, a.o.Budget)
+	if err != nil {
+		return Finalized{}, fmt.Errorf("admission: reading the store for this release's plan: %w", err)
+	}
+	if p.Refusal != nil {
+		if lines := p.Lines(); len(lines) > 0 && p.From <= p.To {
+			fmt.Fprintf(out, "release %d refuses this store at cluster version %d, and writes nothing. The plan:\n", p.To, p.From)
+			for _, l := range lines {
+				fmt.Fprintln(out, l)
+			}
+		}
+		return Finalized{}, p.Refusal
+	}
+	if !p.Changes() {
+		return Finalized{}, nil
+	}
+	fmt.Fprintf(out, "release %d brings this store forward from cluster version %d, in one finalize entry that adds %d schema objects. The plan:\n",
+		p.To, p.From, p.SchemaObjects())
+	for _, l := range p.Lines() {
+		fmt.Fprintln(out, l)
+	}
+	e, err := p.entry()
+	if err != nil {
+		return Finalized{}, err
+	}
+	cctx, cancel := context.WithTimeout(ctx, a.o.CommitDeadline)
+	defer cancel()
+	c, err := a.s.Commit(cctx, e)
+	if err != nil {
+		return Finalized{}, fmt.Errorf("admission: the finalize entry's fate is unknown: %w", err)
+	}
+	if c.Failed != "" {
+		return Finalized{}, errors.New("admission: the finalize entry failed to apply: " + c.Failed)
+	}
+	fmt.Fprintf(out, "finalize written at index %s: cluster version %d\n", c.Index, p.To)
+	return Finalized{Index: c.Index, Written: true}, nil
+}
+
+// entry builds the finalize entry: row-level parts only. The new kind revisions (a new kind's
+// with tables of its own, a changed kind's extending its tables), the kind objects they
+// describe, an actor for each new controller, and the new cluster version. Its writer is the
+// release's actor.
+func (p *ReleasePlan) entry() (*entry.Entry, error) {
+	e := &entry.Entry{V: entry.Format, Gen: p.gen, Type: entry.FinalizeT, Release: &entry.Release{From: p.From, To: p.To}}
+	revs := map[string]kinds.KindRev{}
+	for _, st := range p.Kinds.Steps {
+		to := st.To
+		to.ID = ident.New()
+		if st.New() {
+			to.Kind, to.Tenant, to.N = ident.New(), p.root, 1
+		}
+		e.KindRevs = append(e.KindRevs, to)
+		revs[st.Name] = to
+	}
+	kindKR := p.kindKR
+	if k, ok := revs["kind"]; ok {
+		kindKR = k
+	}
+	for _, st := range p.Kinds.Steps {
+		to := revs[st.Name]
+		vals := to.Values()
+		if st.New() {
+			e.Rows = append(e.Rows, entry.Row{Op: entry.Insert, KindRev: kindKR.ID, ID: to.Kind, Tenant: p.root, Name: st.Name,
+				Rev: rev.Revision{Gen: p.gen, N: 1}, Writer: p.writer, Set: vals})
+			continue
+		}
+		o, ok := p.kindObjs[st.Name]
+		if !ok {
+			return nil, fmt.Errorf("admission: the kind %s has no kind object", st.Name)
+		}
+		set, old := map[kinds.FieldID]kinds.Value{}, map[kinds.FieldID]kinds.Value{}
+		for id, x := range vals {
+			if prev, ok := o.Fields[id]; !ok || !kinds.Equal(prev, x) {
+				set[id], old[id] = x, prev
+			}
+		}
+		if len(set) == 0 {
+			continue
+		}
+		e.Rows = append(e.Rows, entry.Row{Op: entry.Update, KindRev: kindKR.ID, ID: o.ID, Tenant: o.Tenant, Name: o.Name,
+			Rev: o.Rev.Next(p.gen), Prev: o.Rev, Writer: p.writer, Set: set, Old: old})
+	}
+	actorKR := p.actorKR
+	if k, ok := revs["actor"]; ok {
+		actorKR = k
+	}
+	for _, c := range p.Actors {
+		d, _ := json.Marshal(c)
+		t, _ := json.Marshal(kinds.ActorController)
+		vals, rej := kinds.Validate(actorKR, map[string]json.RawMessage{"display": d, "type": t})
+		if len(rej) > 0 {
+			return nil, fmt.Errorf("admission: the actor of controller %s does not check: %v", c, rej)
+		}
+		id := ident.New()
+		e.Rows = append(e.Rows, entry.Row{Op: entry.Insert, KindRev: actorKR.ID, ID: id, Tenant: p.root, Name: id.String(),
+			Rev: rev.Revision{Gen: p.gen, N: 1}, Writer: p.writer, Set: vals})
+	}
+	return e, nil
+}

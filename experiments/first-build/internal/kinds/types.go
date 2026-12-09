@@ -118,13 +118,19 @@ const (
 	Decision Class = "decision"
 )
 
-// KindRev is one revision of one kind. Its identity names the kind revision's tables.
+// KindRev is one revision of one kind. The identity of the first revision of its extends
+// chain names its tables.
 type KindRev struct {
-	ID        ident.ID `json:"id"`
-	Kind      ident.ID `json:"kind"` // the kind object
-	Name      string   `json:"name"`
-	Tenant    ident.ID `json:"tenant"`
-	N         int      `json:"n"` // 1 in this stage
+	ID     ident.ID `json:"id"`
+	Kind   ident.ID `json:"kind"` // the kind object
+	Name   string   `json:"name"`
+	Tenant ident.ID `json:"tenant"`
+	N      int      `json:"n"` // 1, 2, ... in the order the kind's revisions were made
+	// Extends is the revision this one extends (plans/stage3.md, decision 2), or zero. An
+	// extending revision has no tables of its own: it adds columns, with the new fields'
+	// defaults, to its predecessor's tables, and creates or drops their index. A release
+	// writes one only in a finalize entry. Older binaries halt on it (strict decoding).
+	Extends   ident.ID `json:"extends,omitzero"`
 	Class     Class    `json:"class"`
 	Converges string   `json:"converges"` // "commit" | "controller": when an object's outcome is converged
 	Fields    []Field  `json:"fields"`

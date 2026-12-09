@@ -18,6 +18,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
@@ -27,14 +28,30 @@ const Format = 2
 // MaxBytes caps one encoded entry. Admission refuses a changeset whose entry would pass it.
 const MaxBytes = 8 << 20
 
-type Type string // "bootstrap" | "changeset" | "approval" | "decision"
+type Type string // "bootstrap" | "changeset" | "approval" | "decision" | "finalize"
 
 const (
 	Bootstrap  Type = "bootstrap"
 	ChangesetT Type = "changeset"
 	ApprovalT  Type = "approval"
 	DecisionT  Type = "decision"
+	// FinalizeT brings a store made by an older release forward to this one (plans/stage3.md,
+	// slice 1): its kind revisions (new kinds, and revisions that extend a kind's tables),
+	// the kind objects they describe, an actor for each new controller, and the new cluster
+	// version in Release. Its writer is the release's actor. It is entry format 2 with
+	// optional fields (decision 8): an older binary halts on it.
+	FinalizeT Type = "finalize"
 )
+
+// Release is a finalize entry's cluster versions: the store's before, and after. The bootstrap
+// entry carries one too, From 0 and To the cluster version the store starts at, so a member
+// that rebuilds its database from the log records the version the store was made at, not the
+// version of the binary that replays it. A bootstrap entry without one was written by
+// release 1, before the field existed.
+type Release struct {
+	From int `json:"from"`
+	To   int `json:"to"`
+}
 
 type Op string // "insert" | "update" | "retire" | "tombstone"
 
@@ -61,7 +78,8 @@ type Entry struct {
 	Approval  *Approval       `json:"ap,omitempty"`
 	Decision  *Decision       `json:"dec,omitempty"`
 	Request   *Request        `json:"req,omitempty"`
-	KindRevs  []kinds.KindRev `json:"krs,omitempty"` // new kind revisions; the applier generates their tables
+	Release   *Release        `json:"rel,omitempty"` // a finalize entry's cluster versions
+	KindRevs  []kinds.KindRev `json:"krs,omitempty"` // new kind revisions; the applier generates or extends their tables
 	Rows      []Row           `json:"rows,omitempty"`
 	Refs      []RefSet        `json:"refs,omitempty"`
 	Resolves  []Resolve       `json:"res,omitempty"`
@@ -228,9 +246,10 @@ func Decode(b []byte) (*Entry, error) {
 }
 
 // FromSeed builds the bootstrap entry from the seed: its kind revisions and one insert per
-// object, at revision 1 of the seed's generation. The store stamps its times as it proposes.
+// object, at revision 1 of the seed's generation, and this release's version as the cluster
+// version the store starts at. The store stamps its times as it proposes.
 func FromSeed(s kinds.SeedSet) *Entry {
-	e := &Entry{V: Format, Gen: s.Gen, Type: Bootstrap, KindRevs: s.KindRevs}
+	e := &Entry{V: Format, Gen: s.Gen, Type: Bootstrap, KindRevs: s.KindRevs, Release: &Release{To: release.Version}}
 	for _, o := range s.Objects {
 		e.Rows = append(e.Rows, Row{
 			Op: Insert, KindRev: o.KindRev, ID: o.ID, Tenant: o.Tenant, Name: o.Name,

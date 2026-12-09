@@ -11,10 +11,11 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
-const debugUsage = "debug seed | debug validate -f FILE | debug fairq | debug dbcheck --db FILE [--check full|quick] | debug decide [--dir D] | " + debugDNSTXTUsage + " | " + debugConformanceUsage
+const debugUsage = "debug seed [--hash|--check] | debug validate -f FILE | debug fairq | debug dbcheck --db FILE [--check full|quick] | debug decide [--dir D] | " + debugDNSTXTUsage + " | " + debugConformanceUsage
 
 func runDebug(args []string) int {
 	if len(args) == 0 {
@@ -23,7 +24,7 @@ func runDebug(args []string) int {
 	}
 	switch args[0] {
 	case "seed":
-		return debugSeed()
+		return debugSeed(args[1:])
 	case "validate":
 		return debugValidate(args[1:])
 	case "fairq":
@@ -46,7 +47,25 @@ func runDebug(args []string) int {
 }
 
 // debugSeed prints the bootstrap entry as the leader would propose it, then its canonical diff.
-func debugSeed() int {
+// --hash prints the seed's hash; --check compares it with this release's pin and prints
+// "ok HASH", or fails naming both (plans/stage3.md, decision 7): a seed change made without a
+// release bump fails it.
+func debugSeed(args []string) int {
+	switch {
+	case len(args) == 1 && args[0] == "--hash":
+		fmt.Println(kinds.SeedHash())
+		return exitOK
+	case len(args) == 1 && args[0] == "--check":
+		if err := kinds.CheckSeedPin(release.Version); err != nil {
+			fmt.Fprintln(os.Stderr, "nextgen debug seed:", err)
+			return exitError
+		}
+		fmt.Println("ok", kinds.SeedHash())
+		return exitOK
+	case len(args) > 0:
+		fmt.Fprintln(os.Stderr, "usage: nextgen debug seed [--hash|--check]")
+		return exitError
+	}
 	s := kinds.Seed(rev.First)
 	e := entry.FromSeed(s)
 	b, err := entry.Encode(e)

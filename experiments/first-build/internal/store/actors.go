@@ -17,11 +17,15 @@ func (v *view) Actors() ([]Actor, error) {
 	if err := v.bootstrapped(); err != nil {
 		return nil, err
 	}
-	kr, err := v.KindRev(v.seed.actorKR)
+	kr, err := v.currentRev(v.seed.actorKind)
 	if err != nil {
 		return nil, err
 	}
-	objs, err := v.all(kr, fmt.Sprintf(`SELECT %s FROM %s ORDER BY id`, columns(kr), table(kr.ID)))
+	t, _, err := v.tables(kr)
+	if err != nil {
+		return nil, err
+	}
+	objs, err := v.all(kr, fmt.Sprintf(`SELECT %s FROM %s ORDER BY id`, columns(kr), t))
 	if err != nil {
 		return nil, err
 	}
@@ -49,11 +53,15 @@ func (v *view) actor(id ident.ID) (Actor, bool) {
 	if v.seed == nil {
 		return Actor{}, false
 	}
-	kr, err := v.KindRev(v.seed.actorKR)
+	kr, err := v.currentRev(v.seed.actorKind)
 	if err != nil {
 		return Actor{}, false
 	}
-	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ?`, columns(kr), table(kr.ID)), b(id))
+	t, _, err := v.tables(kr)
+	if err != nil {
+		return Actor{}, false
+	}
+	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ?`, columns(kr), t), b(id))
 	if err != nil {
 		return Actor{}, false
 	}
@@ -96,11 +104,15 @@ func (v *view) Grants() ([]Grant, error) {
 	if err := v.bootstrapped(); err != nil {
 		return nil, err
 	}
-	kr, err := v.KindRev(v.seed.grantKR)
+	kr, err := v.currentRev(v.seed.grantKind)
 	if err != nil {
 		return nil, err
 	}
-	objs, err := v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE state = 0 ORDER BY id`, columns(kr), table(kr.ID)))
+	t, _, err := v.tables(kr)
+	if err != nil {
+		return nil, err
+	}
+	objs, err := v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE state = 0 ORDER BY id`, columns(kr), t))
 	if err != nil {
 		return nil, err
 	}

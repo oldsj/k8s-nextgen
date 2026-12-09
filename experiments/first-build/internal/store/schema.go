@@ -109,12 +109,6 @@ func createTable(kr kinds.KindRev) []string {
 		fmt.Sprintf(`CREATE TABLE %s (id BLOB PRIMARY KEY, %s%s) STRICT`, t, sys, fields.String()),
 		fmt.Sprintf(`CREATE TABLE %s (id BLOB NOT NULL, %s%s, PRIMARY KEY (id, gen, rev)) STRICT`, h, sys, fields.String()),
 	}
-	indexed := kinds.FieldID(0)
-	for _, f := range kr.Fields {
-		if f.Indexed {
-			indexed = f.ID
-		}
-	}
 	// Every kind's name index covers every row, live or not, so a list of one tenant's objects
 	// (View.List) reads that tenant's rows only. A partial index on live rows cannot serve that
 	// query, and a walk over every tenant then read the whole table once per tenant: 22 s to
@@ -122,20 +116,126 @@ func createTable(kr kinds.KindRev) []string {
 	switch {
 	case kr.Class == kinds.Decision:
 		out = append(out, fmt.Sprintf(`CREATE INDEX %s_name ON %s(tenant, name)`, t, t))
-		if indexed != 0 {
-			out = append(out, fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s)`, t, col(indexed), t, col(indexed)))
-		}
 	default:
 		// Names are unique among live objects (stage 2's assumed choice 10, applied now): every
 		// live row's third key is 0, and every other row's is its own identity.
 		out = append(out, fmt.Sprintf(`CREATE UNIQUE INDEX %s_name ON %s(tenant, name, (CASE WHEN state = 0 THEN 0 ELSE id END))`, t, t))
-		// A declared kind's indexed field (a route's host) is looked up across every tenant,
-		// live rows only: a partial index, so it costs nothing for rows that are gone.
-		if indexed != 0 {
-			out = append(out, fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s) WHERE state = 0`, t, col(indexed), t, col(indexed)))
-		}
+	}
+	if indexed := indexedField(kr); indexed != 0 {
+		out = append(out, indexStmt(kr.Class, t, indexed))
 	}
 	return out
+}
+
+// indexedField is kr's one indexed field, or 0.
+func indexedField(kr kinds.KindRev) kinds.FieldID {
+	for _, f := range kr.Fields {
+		if f.Indexed {
+			return f.ID
+		}
+	}
+	return 0
+}
+
+// indexStmt makes the index on a kind's indexed field, in the table t. A declared kind's
+// indexed field (a route's host) is looked up across every tenant, live rows only: a partial
+// index, so it costs nothing for rows that are gone. A decision kind's covers every row.
+func indexStmt(class kinds.Class, t string, f kinds.FieldID) string {
+	if class == kinds.Decision {
+		return fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s)`, t, col(f), t, col(f))
+	}
+	return fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s) WHERE state = 0`, t, col(f), t, col(f))
+}
+
+// extendTable gives the statements that apply kr, a revision that extends prev, to the tables
+// of root, the first revision of the chain (plans/stage3.md, decision 2): one column per new
+// field, on the kind's table and its history table, with the field's default as a constant,
+// and the index created or dropped. No row is rewritten: SQLite's ADD COLUMN changes no row on
+// disk, and a row from before reads the default. They are generated here from the revision
+// alone; the entry carries no SQL.
+//
+// It refuses what an extension cannot be: a field of prev missing or in another column type,
+// a new field that is required (rows before it would have no value), or another class. The
+// release compiler refuses all of these first; this keeps a bad entry from changing a table.
+func extendTable(root ident.ID, prev, kr kinds.KindRev) ([]string, error) {
+	if kr.Class != prev.Class {
+		return nil, fmt.Errorf("an extending revision keeps the class %s, got %s", prev.Class, kr.Class)
+	}
+	t, h := table(root), history(root)
+	for _, f := range prev.Fields {
+		nf, ok := kr.Field(f.ID)
+		if !ok {
+			return nil, fmt.Errorf("field %d (%s) is missing: an extending revision keeps every field", f.ID, f.Name)
+		}
+		if colType(nf.Type) != colType(f.Type) {
+			return nil, fmt.Errorf("field %d (%s) changes its column from %s to %s", f.ID, f.Name, colType(f.Type), colType(nf.Type))
+		}
+	}
+	var out []string
+	for _, f := range kr.Fields {
+		if _, ok := prev.Field(f.ID); ok {
+			continue
+		}
+		if f.Required {
+			return nil, fmt.Errorf("the new field %d (%s) is required: the rows before it would have no value", f.ID, f.Name)
+		}
+		def, err := sqlDefault(f)
+		if err != nil {
+			return nil, err
+		}
+		for _, tb := range []string{t, h} {
+			out = append(out, fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s%s`, tb, col(f.ID), colType(f.Type), def))
+		}
+	}
+	if pi, ki := indexedField(prev), indexedField(kr); pi != ki {
+		if pi != 0 {
+			out = append(out, fmt.Sprintf(`DROP INDEX %s_%s`, t, col(pi)))
+		}
+		if ki != 0 {
+			out = append(out, indexStmt(kr.Class, t, ki))
+		}
+	}
+	return out, nil
+}
+
+// sqlDefault is a new column's DEFAULT clause: the field's default as the constant toSQL
+// stores for it, so a row from before reads exactly what an insert without the field would
+// have written. No default gives NULL, which reads as absent.
+func sqlDefault(f kinds.Field) (string, error) {
+	if f.Default == nil {
+		return "", nil
+	}
+	switch x := toSQL(*f.Default).(type) {
+	case nil:
+		return "", nil
+	case int64:
+		return fmt.Sprintf(" DEFAULT %d", x), nil
+	case string:
+		if strings.ContainsRune(x, 0) {
+			return "", fmt.Errorf("field %d (%s): its default holds a NUL, which a constant cannot", f.ID, f.Name)
+		}
+		return " DEFAULT '" + strings.ReplaceAll(x, "'", "''") + "'", nil
+	default:
+		return "", fmt.Errorf("field %d (%s): a default of %T", f.ID, f.Name, x)
+	}
+}
+
+// SchemaObjectsDelta is what a kind revision adds to the database file: SchemaObjectsFor's
+// count for a revision with tables of its own; for one that extends prev, one for an index
+// created and minus one for an index dropped. A column is not a schema object.
+func SchemaObjectsDelta(prev *kinds.KindRev, kr kinds.KindRev) int {
+	if prev == nil {
+		return SchemaObjectsFor(kr)
+	}
+	pi, ki := indexedField(*prev), indexedField(kr)
+	n := 0
+	if pi != ki && pi != 0 {
+		n--
+	}
+	if pi != ki && ki != 0 {
+		n++
+	}
+	return n
 }
 
 // toSQL gives a value's column value: NULL for absent.

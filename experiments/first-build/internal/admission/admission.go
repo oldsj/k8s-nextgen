@@ -78,19 +78,8 @@ type Seeded struct {
 // bootstrap: the restart applies the saved one before Run looks. Nothing is admitted before Run
 // returns.
 func (a *Admitter) Run(ctx context.Context) (Seeded, error) {
-	for deadline := time.Now().Add(a.o.CommitDeadline); ; {
-		st := a.s.Status()
-		if st.Applied.I >= st.Last {
-			break
-		}
-		if time.Now().After(deadline) {
-			return Seeded{}, fmt.Errorf("admission: the member applied %d of %d entries within %v", st.Applied.I, st.Last, a.o.CommitDeadline)
-		}
-		select {
-		case <-ctx.Done():
-			return Seeded{}, ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
+	if err := WaitApplied(ctx, a.s, a.o.CommitDeadline); err != nil {
+		return Seeded{}, err
 	}
 	if st := a.s.Status(); st.Generation != 0 {
 		return Seeded{Index: rev.Index{Gen: st.Generation, I: st.BootstrapIndex}}, nil

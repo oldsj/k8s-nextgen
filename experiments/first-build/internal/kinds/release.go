@@ -1,0 +1,429 @@
+package kinds
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+)
+
+// The release compiler (plans/stage3.md, slice 1). A release opening a store an older release
+// made compares what it needs with what the store holds, in one direction (decision 3): each
+// of its seed kinds, and each field of those, must be in the store in a compatible shape, or is
+// added. Kinds the store holds beyond the seed stay as they are. Its seed kinds are compiled
+// against the stored revisions, so a field keeps its stored identity by name and a new field
+// takes the stored next identity (decision 4). Decision 5 lists what is compatible; anything
+// else is refused with a code.
+
+// Refusal codes of a release's plan, after CheckKind's.
+const (
+	CodeStoreNewer    = "P0506" // the store's cluster version is above this release
+	CodeSameRelease   = "P0507" // the store is at this release's version, and its seed kinds differ
+	CodeFieldType     = "P0508" // a field's type changed
+	CodeFieldRemoved  = "P0509" // a field removed
+	CodeFieldRequired = "P0510" // a new field that is required, so it has no default
+	CodeNarrowed      = "P0511" // a constraint narrowed, or a field made required
+	CodeKindShape     = "P0512" // a kind's class, converges or copies changed
+	CodeKindRemoved   = "P0513" // a kind the release made is missing from its seed
+	CodeDiagnosisGone = "P0514" // a diagnosis code removed, or its facts changed
+	CodeKindTaken     = "P0515" // a new seed kind's name is a kind someone else declared
+	CodeNotCompatible = "P0516" // any other change: not on decision 5's list of compatible changes
+)
+
+// StoredKind is one kind the store holds in the root tenant, as the release compiler reads it.
+type StoredKind struct {
+	Rev       KindRev // its current revision
+	ByRelease bool    // its kind object was last written by the release's actor
+}
+
+// PlanLine is one change in a release's plan.
+type PlanLine struct {
+	Text string
+	Code string // the refusal code, or "" for a compatible change
+}
+
+// Step is one kind's part of a release's plan.
+type Step struct {
+	Name string
+	// From is the stored revision, nil for a new kind. To is the revision the finalize entry
+	// writes: for a new kind without identities; for a changed kind with From's kind, name and
+	// tenant, N one above From's and Extends set to From, and no identity of its own yet.
+	From  *KindRev
+	To    KindRev
+	Lines []PlanLine
+}
+
+// New says whether the step adds a kind.
+func (s Step) New() bool { return s.From == nil }
+
+// ReleasePlan is the release compiler's answer: one step per kind that changes or is refused,
+// in the seed's order, then the kinds the seed no longer has.
+type ReleasePlan struct {
+	Steps []Step
+}
+
+// Refused lists the refused changes.
+func (p ReleasePlan) Refused() []PlanLine {
+	var out []PlanLine
+	for _, s := range p.Steps {
+		for _, l := range s.Lines {
+			if l.Code != "" {
+				out = append(out, l)
+			}
+		}
+	}
+	return out
+}
+
+// SeedNames lists the seed's kinds, the kind that describes kinds first.
+func SeedNames() []string {
+	out := []string{"kind"}
+	for _, k := range seedKinds {
+		out = append(out, k.name)
+	}
+	return out
+}
+
+// PlanRelease compares this release's seed with the kinds the store's root tenant holds,
+// stored by name. taken names, for each seed kind the root does not hold, the tenants below
+// it that hold a kind of that name.
+func PlanRelease(stored map[string]StoredKind, taken map[string][]string) ReleasePlan {
+	var p ReleasePlan
+	defs := seedDefs()
+	inSeed := map[string]bool{}
+	for i, want := range defs {
+		inSeed[want.Name] = true
+		have, ok := stored[want.Name]
+		if !ok {
+			st := Step{Name: want.Name, To: want}
+			if ts := taken[want.Name]; len(ts) > 0 {
+				st.Lines = append(st.Lines, PlanLine{Code: CodeKindTaken,
+					Text: fmt.Sprintf("+ kind %s: tenant %s holds a kind of that name", want.Name, strings.Join(ts, ", "))})
+			} else {
+				st.Lines = append(st.Lines, PlanLine{Text: fmt.Sprintf("+ kind %s: %s, %d fields", want.Name, want.Class, len(want.Fields))})
+			}
+			p.Steps = append(p.Steps, st)
+			continue
+		}
+		from := have.Rev
+		head := fmt.Sprintf("~ kind %s revision %d -> %d", want.Name, from.N, from.N+1)
+		if !have.ByRelease {
+			p.Steps = append(p.Steps, Step{Name: want.Name, From: &from, Lines: []PlanLine{{Code: CodeKindTaken,
+				Text: fmt.Sprintf("~ kind %s: the root tenant declares it, not the release", want.Name)}}})
+			continue
+		}
+		var to KindRev
+		var lines []PlanLine
+		if want.Name == "kind" {
+			to, lines = kindKindAgainst(from)
+		} else {
+			var rej []Rejection
+			to, rej = compile(json.RawMessage(seedKinds[i-1].def), &from, true)
+			for _, r := range rej {
+				lines = append(lines, PlanLine{Code: r.Code, Text: fmt.Sprintf("    %s: %s", r.Field, r.Message)})
+			}
+		}
+		if len(lines) == 0 {
+			lines = classify(from, to)
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		to.ID, to.N, to.Extends = ident.ID{}, from.N+1, from.ID
+		p.Steps = append(p.Steps, Step{Name: want.Name, From: &from, To: to,
+			Lines: append([]PlanLine{{Text: head}}, lines...)})
+	}
+	var gone []string
+	for name, sk := range stored {
+		if !inSeed[name] && sk.ByRelease {
+			gone = append(gone, name)
+		}
+	}
+	sort.Strings(gone)
+	for _, name := range gone {
+		from := stored[name].Rev
+		p.Steps = append(p.Steps, Step{Name: name, From: &from, Lines: []PlanLine{{Code: CodeKindRemoved,
+			Text: fmt.Sprintf("- kind %s: the release made it and its seed no longer has it; a release does not remove a kind in this build", name)}}})
+	}
+	return p
+}
+
+// kindKindAgainst is the kind that describes kinds, as this release compiles it, at the
+// stored revision's identities. CheckKind refuses it, so it is compared field by field: its
+// identities are constants the code reads, and must be the stored ones.
+func kindKindAgainst(stored KindRev) (KindRev, []PlanLine) {
+	want := kindKind()
+	var bad []PlanLine
+	for _, f := range want.Fields {
+		if sf, ok := stored.FieldByName(f.Name); ok && sf.ID != f.ID {
+			bad = append(bad, PlanLine{Code: CodeNotCompatible,
+				Text: fmt.Sprintf("    %s (field %d): this release reads it as field %d", f.Name, sf.ID, f.ID)})
+		} else if sf, ok := stored.Field(f.ID); ok && sf.Name != f.Name {
+			bad = append(bad, PlanLine{Code: CodeNotCompatible,
+				Text: fmt.Sprintf("    %s (field %d): this release reads that field as %s", sf.Name, sf.ID, f.Name)})
+		}
+	}
+	want.ID, want.Kind, want.Name, want.Tenant, want.N = stored.ID, stored.Kind, stored.Name, stored.Tenant, stored.N
+	want.NextField = max(want.NextField, stored.NextField)
+	return want, bad
+}
+
+// classify lists the changes from a stored revision to the release's, compiled against it,
+// each compatible or refused under decision 5. None means the release needs nothing.
+func classify(from, to KindRev) []PlanLine {
+	var out []PlanLine
+	ok := func(format string, a ...any) {
+		out = append(out, PlanLine{Text: "    " + fmt.Sprintf(format, a...)})
+	}
+	refuse := func(code, format string, a ...any) {
+		out = append(out, PlanLine{Code: code, Text: "    " + fmt.Sprintf(format, a...)})
+	}
+	if from.Class != to.Class {
+		refuse(CodeKindShape, "class changes from %s to %s", from.Class, to.Class)
+	}
+	if from.Converges != to.Converges {
+		refuse(CodeKindShape, "converges changes from %s to %s", from.Converges, to.Converges)
+	}
+	if !slices.Equal(from.Copies, to.Copies) {
+		refuse(CodeKindShape, "copies change from %v to %v", from.Copies, to.Copies)
+	}
+	for _, f := range from.Fields {
+		t, has := to.Field(f.ID)
+		if !has {
+			refuse(CodeFieldRemoved, "- %s (field %d): a release does not remove a field in this build", f.Name, f.ID)
+			continue
+		}
+		for _, l := range fieldChanges(f, t) {
+			out = append(out, PlanLine{Text: "    " + l.Text, Code: l.Code})
+		}
+	}
+	for _, t := range to.Fields {
+		if _, has := from.Field(t.ID); has {
+			continue
+		}
+		if t.Required {
+			refuse(CodeFieldRequired, "+ %s (field %d): %s, required: a required field has no default, so objects made before it would have no value", t.Name, t.ID, shortType(t.Type))
+			continue
+		}
+		d := "no default"
+		if t.Default != nil {
+			d = "default " + string(Display(t, *t.Default))
+		}
+		ok("+ %s (field %d): %s, %s", t.Name, t.ID, shortType(t.Type), d)
+		if t.Indexed {
+			ok("+ index on %s (field %d)", t.Name, t.ID)
+		}
+	}
+	for _, d := range from.Diagnoses {
+		nd, has := to.Diagnosis(d.Code)
+		switch {
+		case !has:
+			refuse(CodeDiagnosisGone, "- diagnosis %s: a release does not remove a diagnosis code", d.Code)
+		case !sameJSON(d.Facts, nd.Facts):
+			refuse(CodeDiagnosisGone, "~ diagnosis %s: its facts change; a stored diagnosis keeps the facts it was written with", d.Code)
+		case !sameJSON(d, nd):
+			ok("~ diagnosis %s: reworded", d.Code)
+		}
+	}
+	for _, nd := range to.Diagnoses {
+		if _, has := from.Diagnosis(nd.Code); !has {
+			ok("+ diagnosis %s", nd.Code)
+		}
+	}
+	return out
+}
+
+// fieldChanges compares one field that both revisions hold.
+func fieldChanges(f, t Field) []PlanLine {
+	var out []PlanLine
+	name := fmt.Sprintf("%s (field %d)", f.Name, f.ID)
+	if sameField(f, t) {
+		return nil
+	}
+	if !sameKind(f.Type, t.Type) {
+		return []PlanLine{{Code: CodeFieldType, Text: fmt.Sprintf("~ %s: its type changes from %s to %s", name, shortType(f.Type), shortType(t.Type))}}
+	}
+	if IsRecordList(f.Type) && !sameJSON(f.Type.Elem.Fields, t.Type.Elem.Fields) {
+		return []PlanLine{{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: its records' sub-fields change; not brought forward in this build", name)}}
+	}
+	if w, n := widening(f.Type, t.Type); n != "" {
+		out = append(out, PlanLine{Code: CodeNarrowed, Text: fmt.Sprintf("~ %s: narrowed (%s)", name, n)})
+	} else if w != "" {
+		out = append(out, PlanLine{Text: fmt.Sprintf("~ %s: widened (%s)", name, w)})
+	}
+	switch {
+	case !f.Required && t.Required:
+		out = append(out, PlanLine{Code: CodeNarrowed, Text: fmt.Sprintf("~ %s: becomes required", name)})
+	case f.Required && !t.Required:
+		out = append(out, PlanLine{Text: fmt.Sprintf("~ %s: widened (no longer required)", name)})
+	}
+	if !sameJSON(f.Default, t.Default) && !(f.Required && !t.Required) {
+		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: its default changes; not brought forward in this build", name)})
+	}
+	if f.Effect != t.Effect {
+		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: its effect changes from %s to %s; not brought forward in this build", name, f.Effect, t.Effect)})
+	}
+	switch {
+	case !f.Indexed && t.Indexed:
+		out = append(out, PlanLine{Text: fmt.Sprintf("+ index on %s", name)})
+	case f.Indexed && !t.Indexed:
+		out = append(out, PlanLine{Text: fmt.Sprintf("- index on %s", name)})
+	}
+	if len(out) == 0 {
+		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: changes in a way this build does not bring forward", name)})
+	}
+	return out
+}
+
+// sameKind says whether two types store the same thing: the same base, unit and reference
+// target, down through elements, and records with the same sub-fields by identity, name and
+// type. Constraints may differ: widening compares them.
+func sameKind(a, b Type) bool {
+	if a.Base != b.Base || a.Unit != b.Unit || a.Ref != b.Ref || (a.Elem == nil) != (b.Elem == nil) || len(a.Fields) != len(b.Fields) {
+		return false
+	}
+	for i := range a.Fields {
+		x, y := a.Fields[i], b.Fields[i]
+		if x.ID != y.ID || x.Name != y.Name || !sameKind(x.Type, y.Type) {
+			return false
+		}
+	}
+	return a.Elem == nil || sameKind(*a.Elem, *b.Elem)
+}
+
+// widening says how b's constraints differ from a's, for two types of the same kind: what
+// widens and what narrows, each as text, or "".
+func widening(a, b Type) (wide, narrow string) {
+	var w, n []string
+	switch {
+	case a.MaxLen == b.MaxLen:
+	case b.MaxLen == 0 || (a.MaxLen != 0 && b.MaxLen > a.MaxLen):
+		w = append(w, fmt.Sprintf("max_len %s -> %s", limit(a.MaxLen), limit(b.MaxLen)))
+	default:
+		n = append(n, fmt.Sprintf("max_len %s -> %s", limit(a.MaxLen), limit(b.MaxLen)))
+	}
+	bound := func(name string, x, y *int64, wider func(x, y int64) bool) {
+		switch {
+		case x == nil && y == nil, x != nil && y != nil && *x == *y:
+		case y == nil || (x != nil && wider(*x, *y)):
+			w = append(w, fmt.Sprintf("%s %s -> %s", name, ptrText(x), ptrText(y)))
+		default:
+			n = append(n, fmt.Sprintf("%s %s -> %s", name, ptrText(x), ptrText(y)))
+		}
+	}
+	bound("min", a.Min, b.Min, func(x, y int64) bool { return y < x })
+	bound("max", a.Max, b.Max, func(x, y int64) bool { return y > x })
+	var gone, added []string
+	for _, v := range a.Values {
+		if !contains(b.Values, v) {
+			gone = append(gone, v)
+		}
+	}
+	for _, v := range b.Values {
+		if !contains(a.Values, v) {
+			added = append(added, v)
+		}
+	}
+	if len(gone) > 0 {
+		n = append(n, "values lose "+strings.Join(gone, ", "))
+	}
+	if len(added) > 0 {
+		w = append(w, "values add "+strings.Join(added, ", "))
+	}
+	if a.Elem != nil && b.Elem != nil {
+		ew, en := widening(*a.Elem, *b.Elem)
+		if ew != "" {
+			w = append(w, "elements: "+ew)
+		}
+		if en != "" {
+			n = append(n, "elements: "+en)
+		}
+	}
+	return strings.Join(w, "; "), strings.Join(n, "; ")
+}
+
+func limit(n int) string {
+	if n == 0 {
+		return "none"
+	}
+	return fmt.Sprint(n)
+}
+
+func ptrText(x *int64) string {
+	if x == nil {
+		return "none"
+	}
+	return fmt.Sprint(*x)
+}
+
+// shortType names a type in a plan line: "string", "list of string", "ref to workload".
+func shortType(t Type) string {
+	s := t.Base
+	switch {
+	case t.Base == "ref":
+		s = "ref to " + t.Ref
+	case t.Unit != "":
+		s += " (" + t.Unit + ")"
+	case t.Base == "record":
+		var names []string
+		for _, f := range t.Fields {
+			names = append(names, f.Name)
+		}
+		s = "record {" + strings.Join(names, ", ") + "}"
+	}
+	if t.Elem != nil {
+		s += " of " + shortType(*t.Elem)
+	}
+	return s
+}
+
+func sameJSON(a, b any) bool {
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	return bytes.Equal(ja, jb)
+}
+
+// The seed's pin (decision 7). A seed change made without a release bump would give two
+// builds of one release different seeds, and decision 6 would refuse the second build's store
+// only when it is opened. SeedHash is over what the seed fixes without identities: the kinds
+// as compiled, the controllers and the release's actor. `debug seed --check` compares it with
+// this release's pin. Every seed change is a new release: raise release.Version, and add the
+// new hash here.
+var SeedPins = map[int]string{
+	1: "sha256:83ed4516b3d4e55cbb449144eccb37dd0bd6480a6d4462165ea2e7e65443ceba",
+}
+
+// SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.
+func SeedHash() string {
+	b, err := json.Marshal(struct {
+		Kinds       []KindRev `json:"kinds"`
+		Controllers []string  `json:"controllers"`
+		Release     string    `json:"release"`
+	}{seedDefs(), Controllers, ReleaseActor})
+	if err != nil {
+		panic(err)
+	}
+	if b, err = Canonical(b); err != nil {
+		panic(err)
+	}
+	s := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(s[:])
+}
+
+// CheckSeedPin says whether the seed is release version's pin.
+func CheckSeedPin(version int) error {
+	pin, ok := SeedPins[version]
+	switch {
+	case !ok:
+		return fmt.Errorf("release %d has no seed pin; add SeedPins[%d] = %q in internal/kinds/release.go", version, version, SeedHash())
+	case pin != SeedHash():
+		return fmt.Errorf("the seed is %s, and release %d's pin is %s: a seed change needs a new release (raise release.Version and pin the new seed)", SeedHash(), version, pin)
+	}
+	return nil
+}

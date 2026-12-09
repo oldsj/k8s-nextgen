@@ -71,7 +71,7 @@ type View interface {
 	// RunningAt is the running time, in ms, of the entry at index i. Deadlines and backoffs
 	// are measured from it.
 	RunningAt(i rev.Index) (int64, error)
-	// ClusterVersion is the version recorded at bootstrap.
+	// ClusterVersion is the version recorded at bootstrap, or by the last finalize entry.
 	ClusterVersion() (int, error)
 	Close() error
 }
@@ -193,8 +193,11 @@ type view struct {
 	seed   *seedInfo
 	index  rev.Index
 	names  map[ident.ID]string // ActorName's answers, for this read
-	held   *heldRead           // the nested-read check's record (readcheck.go)
-	free   func()              // gives the reader's place back to its counter, once (readers.go)
+	// The kind revisions this read has resolved, at its own index: each kind object's current
+	// revision, and the revision an object stored under a revision reads as (view.effective).
+	cur, eff map[ident.ID]kinds.KindRev
+	held     *heldRead // the nested-read check's record (readcheck.go)
+	free     func()    // gives the reader's place back to its counter, once (readers.go)
 }
 
 // read opens a view with one of p's readers. The nested-read check comes first, so a nested
@@ -323,9 +326,13 @@ func (v *view) Tenant(path string) (Tenant, error) {
 		return Tenant{}, fmt.Errorf("tenant %q: a path starts at %s: %w", path, kinds.RootTenant, ErrNotFound)
 	}
 	t := Tenant{ID: v.seed.root, Parent: v.seed.root, Path: kinds.RootTenant}
+	tt, err := v.kindTable(v.seed.tenantKind)
+	if err != nil {
+		return Tenant{}, err
+	}
 	for _, name := range parts[1:] {
 		var id []byte
-		err := v.row(fmt.Sprintf(`SELECT id FROM %s WHERE tenant = ? AND name = ? AND state = 0`, table(v.seed.tenantKR)), b(t.ID), name).Scan(&id)
+		err := v.row(fmt.Sprintf(`SELECT id FROM %s WHERE tenant = ? AND name = ? AND state = 0`, tt), b(t.ID), name).Scan(&id)
 		if err != nil {
 			return Tenant{}, fmt.Errorf("tenant %q: %w", path, err)
 		}
@@ -339,6 +346,10 @@ func (v *view) TenantByID(id ident.ID) (Tenant, error) {
 		return Tenant{}, err
 	}
 	t := Tenant{ID: id}
+	tt, err := v.kindTable(v.seed.tenantKind)
+	if err != nil {
+		return Tenant{}, err
+	}
 	var path []string
 	for depth := 0; ; depth++ {
 		if id == v.seed.root {
@@ -353,7 +364,7 @@ func (v *view) TenantByID(id ident.ID) (Tenant, error) {
 		}
 		var parent []byte
 		var name string
-		if err := v.row(fmt.Sprintf(`SELECT tenant, name FROM %s WHERE id = ?`, table(v.seed.tenantKR)), b(id)).Scan(&parent, &name); err != nil {
+		if err := v.row(fmt.Sprintf(`SELECT tenant, name FROM %s WHERE id = ?`, tt), b(id)).Scan(&parent, &name); err != nil {
 			return Tenant{}, fmt.Errorf("tenant %s: %w", t.ID, err)
 		}
 		if t.Parent.IsZero() {
@@ -394,13 +405,97 @@ func (v *view) Kind(tenant ident.ID, name string) (kinds.KindRev, error) {
 	return kinds.KindRev{}, fmt.Errorf("kind %q: %w", name, ErrNotFound)
 }
 
-// currentRev is the newest kind revision of the kind object kind.
+// currentRev is the newest kind revision of the kind object kind, at this read's index.
 func (v *view) currentRev(kind ident.ID) (kinds.KindRev, error) {
+	if kr, ok := v.cur[kind]; ok {
+		return kr, nil
+	}
 	var id []byte
 	if err := v.row(`SELECT id FROM store_kind_revs WHERE kind = ? ORDER BY n DESC LIMIT 1`, b(kind)).Scan(&id); err != nil {
 		return kinds.KindRev{}, fmt.Errorf("kind %s: %w", kind, err)
 	}
-	return v.KindRev(ident.ID(id))
+	kr, err := v.KindRev(ident.ID(id))
+	if err != nil {
+		return kinds.KindRev{}, err
+	}
+	if v.cur == nil {
+		v.cur = map[ident.ID]kinds.KindRev{}
+	}
+	v.cur[kind] = kr
+	return kr, nil
+}
+
+// tables names the tables that hold kr's rows: those of the first revision of its extends
+// chain (plans/stage3.md, decision 2).
+func (v *view) tables(kr kinds.KindRev) (string, string, error) {
+	root, err := v.s.tableRoot(v.r, kr)
+	if err != nil {
+		return "", "", err
+	}
+	return table(root), history(root), nil
+}
+
+// kindTable names the table of the kind object kind, with its current revision.
+func (v *view) kindTable(kind ident.ID) (string, error) {
+	kr, err := v.currentRev(kind)
+	if err != nil {
+		return "", err
+	}
+	t, _, err := v.tables(kr)
+	return t, err
+}
+
+// effective is the revision an object stored under the revision id reads as, at this read's
+// index: its kind's newest revision whose rows are in the same tables (plans/stage3.md, slice
+// 1). A row in a table that an extending revision has widened has every column of the newest
+// one, the ones added after it holding their defaults. So an object reports its kind's current
+// revision, and admission writes its next row under that revision.
+func (v *view) effective(id ident.ID) (kinds.KindRev, error) {
+	if kr, ok := v.eff[id]; ok {
+		return kr, nil
+	}
+	kr, err := v.KindRev(id)
+	if err != nil {
+		return kinds.KindRev{}, err
+	}
+	cur, err := v.currentRev(kr.Kind)
+	if err != nil {
+		return kinds.KindRev{}, err
+	}
+	if cur.ID != kr.ID {
+		root, err := v.s.tableRoot(v.r, kr)
+		if err != nil {
+			return kinds.KindRev{}, err
+		}
+		// The newest revision of the kind on the same tables: the current one unless a later
+		// revision has tables of its own (an incompatible change, which slice 1 does not make).
+		var later [][]byte
+		if err := v.each(func(scan func(...any) error) error {
+			var x []byte
+			err := scan(&x)
+			later = append(later, x)
+			return err
+		}, `SELECT id FROM store_kind_revs WHERE kind = ? AND n > ? ORDER BY n DESC`, b(kr.Kind), kr.N); err != nil {
+			return kinds.KindRev{}, err
+		}
+		for _, x := range later {
+			c, err := v.KindRev(ident.ID(x))
+			if err != nil {
+				return kinds.KindRev{}, err
+			}
+			if r, err := v.s.tableRoot(v.r, c); err != nil {
+				return kinds.KindRev{}, err
+			} else if r == root {
+				kr = c
+				break
+			}
+		}
+	}
+	if v.eff == nil {
+		v.eff = map[ident.ID]kinds.KindRev{}
+	}
+	v.eff[id] = kr
+	return kr, nil
 }
 
 // scanObject reads one row of a kind revision's table, in columns(kr) order.
@@ -443,7 +538,11 @@ func (v *view) Object(tenant, kind ident.ID, name string) (Object, error) {
 	if err != nil {
 		return Object{}, err
 	}
-	return v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND name = ? AND state = 0`, columns(kr), table(kr.ID)), b(tenant), name)
+	t, _, err := v.tables(kr)
+	if err != nil {
+		return Object{}, err
+	}
+	return v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND name = ? AND state = 0`, columns(kr), t), b(tenant), name)
 }
 
 // first returns the first row of q, or ErrNotFound.
@@ -473,23 +572,28 @@ func (v *view) all(kr kinds.KindRev, q string, args ...any) ([]Object, error) {
 	return out, err
 }
 
-func (v *view) krOf(id ident.ID) (kinds.KindRev, error) {
+// krOf is the revision the object id reads as, and the tables that hold it.
+func (v *view) krOf(id ident.ID) (kr kinds.KindRev, t, h string, err error) {
 	var krID []byte
 	if err := v.row(`SELECT kind_rev FROM store_objects WHERE id = ?`, b(id)).Scan(&krID); err != nil {
-		return kinds.KindRev{}, fmt.Errorf("object %s: %w", id, err)
+		return kinds.KindRev{}, "", "", fmt.Errorf("object %s: %w", id, err)
 	}
-	return v.KindRev(ident.ID(krID))
+	if kr, err = v.effective(ident.ID(krID)); err != nil {
+		return kinds.KindRev{}, "", "", err
+	}
+	t, h, err = v.tables(kr)
+	return kr, t, h, err
 }
 
 func (v *view) ObjectByID(id ident.ID) (Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return Object{}, err
 	}
-	kr, err := v.krOf(id)
+	kr, t, _, err := v.krOf(id)
 	if err != nil {
 		return Object{}, err
 	}
-	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ?`, columns(kr), table(kr.ID)), b(id))
+	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ?`, columns(kr), t), b(id))
 	if err != nil {
 		return Object{}, fmt.Errorf("object %s: %w", id, err)
 	}
@@ -504,7 +608,11 @@ func (v *view) List(tenant, kind ident.ID, after string, limit int) ([]Object, e
 	if limit <= 0 {
 		limit = 1000
 	}
-	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND name > ? ORDER BY name, id LIMIT ?`, columns(kr), table(kr.ID)),
+	t, _, err := v.tables(kr)
+	if err != nil {
+		return nil, err
+	}
+	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND name > ? ORDER BY name, id LIMIT ?`, columns(kr), t),
 		b(tenant), after, limit)
 }
 
@@ -630,7 +738,11 @@ func (v *view) Outcomes(changeset ident.ID) ([]Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return nil, err
 	}
-	kr, err := v.KindRev(v.seed.outcomeKR)
+	kr, err := v.currentRev(v.seed.outcomeKind)
+	if err != nil {
+		return nil, err
+	}
+	t, _, err := v.tables(kr)
 	if err != nil {
 		return nil, err
 	}
@@ -638,7 +750,7 @@ func (v *view) Outcomes(changeset ident.ID) ([]Object, error) {
 	if !ok {
 		return nil, errors.New("the outcome kind has no changeset field")
 	}
-	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), table(kr.ID), col(f.ID)), changeset.String())
+	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), t, col(f.ID)), changeset.String())
 }
 
 func (v *view) Approval(id ident.ID) (ApprovalRecord, error) {
@@ -670,10 +782,24 @@ func (v *view) LiveCount(kind ident.ID) (int, error) {
 	}, `SELECT id FROM store_kind_revs WHERE kind = ?`, b(kind)); err != nil {
 		return 0, err
 	}
+	// Revisions that extend another share its tables: each table is counted once.
 	total := 0
+	counted := map[string]bool{}
 	for _, id := range revs {
+		kr, err := v.KindRev(ident.ID(id))
+		if err != nil {
+			return 0, err
+		}
+		t, _, err := v.tables(kr)
+		if err != nil {
+			return 0, err
+		}
+		if counted[t] {
+			continue
+		}
+		counted[t] = true
 		var n int
-		if err := v.row(fmt.Sprintf(`SELECT count(*) FROM %s WHERE state = %d`, table(ident.ID(id)), Live)).Scan(&n); err != nil {
+		if err := v.row(fmt.Sprintf(`SELECT count(*) FROM %s WHERE state = %d`, t, Live)).Scan(&n); err != nil {
 			return 0, err
 		}
 		total += n
@@ -691,23 +817,26 @@ func (v *view) History(id ident.ID) ([]Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return nil, err
 	}
-	kr, err := v.krOf(id)
+	// Every revision reads as the object's current kind revision: a revision written before an
+	// extending revision added a column shows that column's default (slice 2 shows each
+	// revision in the kind revision it was written under).
+	kr, _, h, err := v.krOf(id)
 	if err != nil {
 		return nil, err
 	}
-	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? ORDER BY gen, rev`, columns(kr), history(kr.ID)), b(id))
+	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? ORDER BY gen, rev`, columns(kr), h), b(id))
 }
 
 func (v *view) AsOf(at rev.Index, id ident.ID) (Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return Object{}, err
 	}
-	kr, err := v.krOf(id)
+	kr, _, h, err := v.krOf(id)
 	if err != nil {
 		return Object{}, err
 	}
 	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? AND (gen < ? OR (gen = ? AND log_index <= ?)) ORDER BY gen DESC, rev DESC`,
-		columns(kr), history(kr.ID)), b(id), int64(at.Gen), int64(at.Gen), int64(at.I))
+		columns(kr), h), b(id), int64(at.Gen), int64(at.Gen), int64(at.I))
 	if err != nil {
 		return Object{}, fmt.Errorf("object %s as of %s: %w", id, at, err)
 	}
@@ -718,7 +847,11 @@ func (v *view) WithoutOutcomes() (int, int, error) {
 	if err := v.bootstrapped(); err != nil {
 		return 0, 0, err
 	}
-	kr, err := v.KindRev(v.seed.outcomeKR)
+	kr, err := v.currentRev(v.seed.outcomeKind)
+	if err != nil {
+		return 0, 0, err
+	}
+	t, _, err := v.tables(kr)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -732,7 +865,7 @@ func (v *view) WithoutOutcomes() (int, int, error) {
 		err := scan(&cs)
 		have[cs] = true
 		return err
-	}, fmt.Sprintf(`SELECT DISTINCT %s FROM %s`, col(f.ID), table(kr.ID)))
+	}, fmt.Sprintf(`SELECT DISTINCT %s FROM %s`, col(f.ID), t))
 	if err != nil {
 		return 0, 0, err
 	}
@@ -755,7 +888,11 @@ func (v *view) OutcomeCount(changeset ident.ID) (int, error) {
 	if err := v.bootstrapped(); err != nil {
 		return 0, err
 	}
-	kr, err := v.KindRev(v.seed.outcomeKR)
+	kr, err := v.currentRev(v.seed.outcomeKind)
+	if err != nil {
+		return 0, err
+	}
+	t, _, err := v.tables(kr)
 	if err != nil {
 		return 0, err
 	}
@@ -765,7 +902,7 @@ func (v *view) OutcomeCount(changeset ident.ID) (int, error) {
 	}
 	n := 0
 	err = v.each(func(scan func(...any) error) error { return scan(&n) },
-		fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s = ?`, table(kr.ID), col(f.ID)), changeset.String())
+		fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s = ?`, t, col(f.ID)), changeset.String())
 	return n, err
 }
 
@@ -808,12 +945,16 @@ func (v *view) ByIndex(kind ident.ID, val kinds.Value) ([]Object, error) {
 	if err != nil {
 		return nil, err
 	}
+	t, _, err := v.tables(kr)
+	if err != nil {
+		return nil, err
+	}
 	for _, f := range kr.Fields {
 		if f.Indexed && kr.Class == kinds.Decision {
-			return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), table(kr.ID), col(f.ID)), toSQL(val))
+			return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), t, col(f.ID)), toSQL(val))
 		}
 		if f.Indexed { // a declared kind's: its live objects, through the partial index
-			return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? AND state = 0 ORDER BY id`, columns(kr), table(kr.ID), col(f.ID)), toSQL(val))
+			return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? AND state = 0 ORDER BY id`, columns(kr), t, col(f.ID)), toSQL(val))
 		}
 	}
 	return nil, fmt.Errorf("kind %s has no indexed field", kr.Name)

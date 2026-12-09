@@ -226,10 +226,11 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
-	// A store made by an earlier release may lack kinds or fields this release's seed has. This
-	// build does not upgrade a store, so it refuses one in a line that names what is missing.
+	// A store made by an older release is brought forward to this one with one finalize entry,
+	// or refused with a plan that names each refused change; a store a newer release brought
+	// forward is refused (plans/stage3.md, slice 1). Before anything is admitted.
 	if !seeded.Written {
-		if err := sameSeed(ctx, s); err != nil {
+		if _, err := adm.Finalize(ctx, os.Stdout); err != nil {
 			return err
 		}
 	}
@@ -424,58 +425,4 @@ func (g grantReader) RolesOf(ctx context.Context, actor ident.ID) (map[string][]
 		}
 	}
 	return out, root.ID, nil
-}
-
-// sameSeed refuses a store whose seed lacks a kind, a kind's field, or a field's index, of this
-// release's seed. Restore runs it on its throwaway copy too.
-func sameSeed(ctx context.Context, s store.Store) error {
-	v, err := s.Read(ctx, store.ScanBudget)
-	if err != nil {
-		return err
-	}
-	defer v.Close()
-	root, err := v.Tenant(kinds.RootTenant)
-	if err != nil {
-		return err
-	}
-	var noKind, noField, noIndex []string
-	for _, want := range kinds.Seed(1).KindRevs {
-		have, err := v.Kind(root.ID, want.Name)
-		if errors.Is(err, store.ErrNotFound) {
-			noKind = append(noKind, want.Name)
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		held := map[string]kinds.Field{}
-		for _, f := range have.Fields {
-			held[f.Name] = f
-		}
-		for _, f := range want.Fields {
-			h, ok := held[f.Name]
-			switch {
-			case !ok:
-				noField = append(noField, want.Name+"."+f.Name)
-			case f.Indexed && !h.Indexed:
-				// The store has the field but no index on it: every read of the index fails.
-				noIndex = append(noIndex, want.Name+"."+f.Name)
-			}
-		}
-	}
-	if len(noKind) == 0 && len(noField) == 0 && len(noIndex) == 0 {
-		return nil
-	}
-	var lacks []string
-	if len(noKind) > 0 {
-		lacks = append(lacks, "kinds "+strings.Join(noKind, ", "))
-	}
-	if len(noField) > 0 {
-		lacks = append(lacks, "fields "+strings.Join(noField, ", "))
-	}
-	if len(noIndex) > 0 {
-		lacks = append(lacks, "the index on the indexed fields "+strings.Join(noIndex, ", "))
-	}
-	return fmt.Errorf("this store was made by an earlier release and this release does not open it: it lacks %s; a release does not change a store's kinds in this build, so start the store with the release that made it, or start this one on a new directory",
-		strings.Join(lacks, " and "))
 }

@@ -198,12 +198,15 @@ type store struct {
 	appliedTime, appliedRun int64 // the last applied entry's, as the applier saw it
 }
 
-// seedInfo is what every read needs from the seed: the root tenant and three kind revisions.
+// seedInfo is what every read needs from the seed: the root tenant and five of the seed's kind
+// objects. It holds kind objects, not kind revisions: a finalize entry gives a seed kind a new
+// revision, and a kind object never changes, so nothing here goes stale. A view resolves a
+// kind object to its current revision at the view's own index (view.currentRev).
 type seedInfo struct {
-	root                        ident.ID
-	kindKR, tenantKR, outcomeKR ident.ID
-	actorKR, grantKR            ident.ID
-	gen                         rev.Gen
+	root                              ident.ID
+	kindKind, tenantKind, outcomeKind ident.ID
+	actorKind, grantKind              ident.ID
+	gen                               rev.Gen
 }
 
 // Open opens the member in dir with the store's applier. It returns once the member leads; the
@@ -345,6 +348,30 @@ func (s *store) kindRev(q querier, id ident.ID) (kinds.KindRev, error) {
 	return kr, nil
 }
 
+// maxExtends bounds a walk along an extends chain: one step per finalize entry that changed
+// the kind. A longer chain means a corrupt store.
+const maxExtends = 100_000
+
+// tableRoot is the first revision of kr's extends chain: the revision whose tables hold kr's
+// rows (plans/stage3.md, decision 2). Every statement that names a kind's table goes through it.
+func (s *store) tableRoot(q querier, kr kinds.KindRev) (ident.ID, error) {
+	return rootOf(kr, func(id ident.ID) (kinds.KindRev, error) { return s.kindRev(q, id) })
+}
+
+func rootOf(kr kinds.KindRev, get func(ident.ID) (kinds.KindRev, error)) (ident.ID, error) {
+	for i := 0; !kr.Extends.IsZero(); i++ {
+		if i >= maxExtends {
+			return ident.ID{}, fmt.Errorf("kind revision %s: its extends chain is longer than %d", kr.ID, maxExtends)
+		}
+		p, err := get(kr.Extends)
+		if err != nil {
+			return ident.ID{}, fmt.Errorf("kind revision %s extends %s: %w", kr.ID, kr.Extends, err)
+		}
+		kr = p
+	}
+	return kr.ID, nil
+}
+
 // querier is what the applier's transaction and a read transaction share.
 type querier interface {
 	QueryRow(q string, args ...any) member.Row
@@ -370,10 +397,10 @@ func (s *store) seedInfo(q querier) (*seedInfo, error) {
 	}
 	si.gen = rev.Gen(gen)
 	copy(si.root[:], root)
-	for name, dst := range map[string]*ident.ID{"kind": &si.kindKR, "tenant": &si.tenantKR, "outcome": &si.outcomeKR,
-		"actor": &si.actorKR, "grant": &si.grantKR} {
+	for name, dst := range map[string]*ident.ID{"kind": &si.kindKind, "tenant": &si.tenantKind, "outcome": &si.outcomeKind,
+		"actor": &si.actorKind, "grant": &si.grantKind} {
 		var id []byte
-		if err := q.QueryRow(`SELECT id FROM store_kind_revs WHERE tenant = ? AND name = ? ORDER BY n DESC LIMIT 1`, root, name).Scan(&id); err != nil {
+		if err := q.QueryRow(`SELECT kind FROM store_kind_revs WHERE tenant = ? AND name = ? ORDER BY n DESC LIMIT 1`, root, name).Scan(&id); err != nil {
 			return nil, fmt.Errorf("the seed's kind %s: %w", name, err)
 		}
 		copy(dst[:], id)

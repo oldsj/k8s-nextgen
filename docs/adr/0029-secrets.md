@@ -38,7 +38,7 @@ A secret a controller makes, such as the sign-in key, a certificate's key or the
 - An environment variable leaks into logs and crash reports, and stays in the sandbox runtime's saved configuration, in memory-backed storage that can be swapped to disk, for as long as the instance runs.
 - In the first build, delivery uses the node's session with the control plane, not the workload's identity, and there is no local socket. Whatever can act as the node's agent receives the values of every instance placed there. The node's connection is plain HTTP, so values cross it in the clear; a second node must not be added before it is authenticated and encrypted.
 - In the first build the list of a secret's versions grows without bound until old versions are destroyed, and the default provider addresses a secret by name, not identity, so a store restored to an earlier point can use a version number again for a different value.
-- The first build's restore drill opens values only after the server already takes changes, and each check is a recorded reveal.
+- A restore opens every secret version on a copy before anything is put in place, so a backup whose sealed file lacks a version is refused, not restored with a gap. The check costs two copies of the backup beside the store's directory, and a failed restore can leave a scratch copy that holds the key.
 
 ## Open
 

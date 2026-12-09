@@ -1,0 +1,632 @@
+# C4: sign-in at the gateway
+
+This plan covers step C4 of [home-trial.md](home-trial.md): a route says who may reach it, the built-in gateway signs the person in against an OpenID Connect provider, and the app receives who the person is in headers. It is a plan only. Nothing here is built.
+
+Two implementers build it in parallel after a short shared step. **B** has the control plane. **A** has the node. The owner is not present while it is built, so every choice made for the owner is listed under "Assumed, for the owner to overturn".
+
+**How to read the marks.** *[code]* means I read it in this repository on 8 December. *[source]* means I read the library's source at the version named. *[inference]* is reasoning. *[memory]* is a claim about a standard or a browser that I did not open a page for today; the verifier should treat each one as a thing to test. "Not verified" at the end collects them.
+
+## Words used here
+
+The glossary already uses three words this slice would reach for, so the plan avoids them.
+
+- **A sign-in** is one person's signed-in state on one route's host, held by their browser as a cookie. The glossary's Session is a node agent's contact with the control plane, so this is never called a session.
+- **The sign-in host** is the one hostname per gateway where the provider sends people back. Decision 17 and the research note call it "the sign-in name".
+- **The person** is who signs in. The glossary's Identity is the store's identifier of an object, so the plan says "who the person is", and keeps "identity provider" (design.md's term) and "identity headers" (the code's name since slice 7).
+- **The provider** here always means the identity provider: the OpenID Connect server outside the cluster. At home it is "the home provider".
+
+## The shape, in brief
+
+- **One `identity_provider` object, in the root tenant,** names the issuer, the client ID and the secret that holds the client secret. A gateway gains one field, `sign_in_host`. A route says `who: signed-in`. Nothing else is set.
+- **The control plane checks the provider** when it is declared: it reads the provider's discovery document and its signing keys, records them as a decision, and opens a diagnosis if it cannot. It sends the endpoints, the keys, the client secret and a cookie key to the gateway's node.
+- **The gateway runs the flow:** authorization code with PKCE. The provider sends the person back to the sign-in host. The gateway redeems the code there, checks the ID token, and hands the result to the route's host in a one-minute ticket. The route's host sets a host-only, encrypted cookie.
+- **The app receives** `X-Nextgen-User` and four more headers, set by the gateway after it removes anything the client sent.
+- **Nothing is kept on the node's disk and nothing in the gateway's memory matters:** a sign-in survives a restart of the gateway, the agent and the control plane.
+
+## Decisions
+
+Each has the option I recommend, the options I rejected, and the cost.
+
+### D1. The kinds
+
+**Recommended.**
+
+- **`identity_provider`, a new declared kind, in the root tenant only** (P0209 elsewhere, as for a gateway and a domain). One object per cluster in this build. Fields:
+
+  | Field | Type | Default | Why |
+  |---|---|---|---|
+  | `issuer` | string, 512 | none, required | It names an outside party. No default can know it. |
+  | `client_id` | string, 255 | none, required | It is the registration a person made at that party. |
+  | `client_secret` | reference to a `secret` | none, required | The value is field `value` of that secret. See D8 for why it is not optional. |
+  | `ca` | string, 16384 | `""` | One more trusted root, as PEM, for a provider whose certificate is not public. Same shape as the domain's `directory_root`. |
+  | `name_claim` | enum `sub`, `preferred_username`, `email` | `sub` | Which claim fills `X-Nextgen-User` (D5). `sub` is the safe one. |
+  | `signed_in_for` | duration, 1 min to 30 days | 12 h | How long a sign-in lasts (D6). |
+
+- **`gateway.sign_in_host`**, a string, default `""`. It is needed only once a route on the gateway says `signed-in`. It has no default because a gateway belongs to no domain, and because a person types the same name into the provider: a silent default could not make the provider agree. The refusal that asks for it suggests `sign-in.<the route's domain>`.
+- **`route.who: signed-in`** is served. `members` is still refused (D2).
+- **`provider_metadata`, a new decision kind,** written by a new controller, `controller:sign-in`. It records what the provider said about itself: the endpoints, the algorithms, the scopes asked for and the provider's public signing keys. The keys are public, so they may be in the store.
+- **Scopes are not a field.** The gateway asks for `openid profile email`, and adds `groups` only when the provider's discovery document lists it. The decision records what was asked.
+
+**How it relates to the gateway and to a domain.**
+- The provider is how people sign in to the cluster, so it is the cluster's, not a route's and not a domain's. A gateway signs people in through it. A tenant that uses an offered gateway accepts the provider that gateway uses, and the plan says so on every `signed-in` route.
+- The sign-in host is the gateway's, because a gateway's address serves it and a second gateway would need its own. It must sit one label below a declared domain, so that domain's shared certificate covers it. It serves routes under any domain, because the hand-over to a route's host shares no cookie (D3).
+- In the design beyond this build, the object would live in the tenant that owns the gateway and be offered with it. Offers are not built, so it is root-only, as gateways and domains are.
+
+**What the plan prints for a route that requires sign-in.** Under the route's existing three lines:
+
+```text
+who: signed-in: anyone that identity provider home (id.example.com) signs in; no member list is checked
+sign-in: at https://sign-in.home.example.com on gateway home; its redirect URI, registered once at the provider, is https://sign-in.home.example.com/.nextgen/sign-in/callback
+  its limits: a person stays signed in for 12h, then signs in again; a person removed at the provider keeps this route for up to 12h; a request that is not a page load gets 401, never a redirect; a WebSocket is closed when its sign-in ends
+the app receives: X-Nextgen-User (the provider's sub claim), X-Nextgen-Subject, X-Nextgen-Issuer, X-Nextgen-Email when the provider says it is verified, X-Nextgen-Groups when the provider sends groups
+  its limits: the app must trust these headers only from the gateway; workloads that call web directly can send them too: none declares a call to it
+  the gateway keeps the path /.nextgen/ on this host for itself
+```
+
+- With `name_claim: preferred_username` the third line adds: "the provider may let a person change this name or give it to another person; an app that keys its accounts on it would then hand one person's account to another".
+- When a workload in the tenant declares a call to the route's workload, the "none declares" clause names each one instead.
+
+**Rejected.**
+- **The provider's fields on the gateway object.** The API will sign people in through the same provider later, and two gateways would repeat it.
+- **A provider per tenant.** `members` is defined against the cluster's people, and a provider per tenant needs a sign-in host and keys per tenant. Cost of not doing it: a tenant cannot bring its own provider.
+- **More than one provider.** It needs a page where the person chooses. Refused at plan time (R0605).
+- **A `scopes` field.** One more thing to set, for a list that is the same at nearly every provider.
+
+**Cost.** One provider signs in everyone on every gateway. The sign-in host takes one hostname from routes.
+
+### D2. What `who` means, and what is refused
+
+Decisions 9, 10 and 17 of home-trial.md, settled as recommendations:
+
+- **`public`:** unchanged.
+- **`signed-in`: anyone the provider signs in.** No list is checked in the cluster. The provider decides who has an account, and may restrict which accounts can use this client. That restriction covers every `signed-in` route at once: one route cannot be narrower than another in this build.
+- **`members`: refused at plan time,** R0205, as today, with its text changed to say that sign-in is built and the member list is not. The default `who` stays `members`, so a route must still write its `who`. That is the design's default doing its job: nothing is served with less than it declares.
+- **Decision 9, how the person reaches the app: headers set by the gateway** (D7). A signed assertion is not built.
+- **Decision 10: `signed-in` only.** O1 (`members`) stays an optional later slice.
+- **Decision 17: one sign-in host per gateway,** registered once (D3).
+
+**Also refused at plan time, as not built:**
+- a `signed-in` route while no identity provider is declared (R0210);
+- a `signed-in` route on a gateway with no `sign_in_host` (R0211);
+- a route whose host is a gateway's sign-in host (R0209);
+- a second identity provider (R0605).
+
+**Cost of `signed-in` only.** Every account at the home provider reaches every `signed-in` route. An app for one person needs `members`, or its own check of `X-Nextgen-User`.
+
+### D3. Where the provider sends people back
+
+**Recommended: one sign-in host per gateway, and the code never reaches a route's host.**
+
+- The redirect URI is `https://<sign-in host>/.nextgen/sign-in/callback`. It is registered once. A new `signed-in` route needs nothing at the provider, which is what principle 6 asks.
+- The gateway redeems the code at the sign-in host, then sends the browser to `https://<route host>/.nextgen/sign-in/done` with a ticket. The ticket is encrypted, lasts 60 seconds, names one route, and is tied to the browser that started.
+- Cookies are host-only, one per route's host. No cookie is set on the sign-in host and none on a parent domain. A person who opens a second route is sent round again; if the provider still knows them, that is a few redirects and no prompt.
+- The sign-in host serves only the callback path. Every other path there is 404. No route may take that host.
+
+**Why the code must stay on the sign-in host.** *[inference]* Every route shares one client and one redirect URI, so the provider cannot tell a code meant for one route from a code meant for another. A simpler design would forward the code to the route's host and redeem it there, with the PKCE verifier in that host's cookie. It fails like this: a tenant's app can register a service worker on its own host, and a service worker sees the address of every page load on that host, the gateway's reserved path included. The tenant starts a sign-in at a victim route in its own browser, copies the challenge and nonce from the address bar, and sends a person a link that pairs them with a state for the tenant's own route. The person's code then lands on the tenant's host, the service worker reads it, and the tenant redeems it at the victim route with its own verifier. With the exchange on the sign-in host, where no tenant content is ever served, a state fixes both the verifier and the route, and what reaches a tenant's host is a ticket good for that tenant's route only.
+
+**Rejected.**
+- **A reserved callback path on every route's host.** The provider then binds each code to its route, and the flow is one hop shorter. Cost: every `signed-in` route's host is registered at the provider by hand. Wildcard redirect URIs are not standard *[memory]*. This is decision 17's "overturn" option, and it is the right choice if the owner would rather register hosts than run the hand-over.
+- **One cookie on the parent domain.** One sign-in for every route. Cost: the browser sends it to every host under the domain, including hosts this gateway does not serve, and any app under the domain can plant a cookie of the same name for its siblings. The `__Host-` prefix stops that planting and cannot be used with a domain cookie *[memory]*.
+- **A cookie on the sign-in host, to skip the provider on the second route.** It saves one round trip to the provider. Cost: a second long-lived cookie and a second thing to sign out of. The provider's own memory of the person already does this.
+
+**Cost.** Two hops after the provider instead of one. One hostname reserved. A ticket in one URL for up to 60 seconds.
+
+### D4. The flow, step by step
+
+Names: `R` is the route's host, `S` is the sign-in host, `P` is the provider. All random values come from `crypto/rand`. "Sealed" means the format in D6.
+
+1. **A request arrives at `R`** with no valid sign-in cookie.
+   - If it is a page load, go on. A page load is a `GET` whose `Sec-Fetch-Mode` is `navigate`, or, when the browser sent no `Sec-Fetch-Mode`, whose `Accept` contains `text/html`.
+   - Anything else gets `401` with the text `sign-in required: open https://R/ in a browser`. It is never redirected.
+2. **The gateway starts.** It makes `rid` (16 bytes), a PKCE verifier (32 bytes, base64url) and a nonce (16 bytes, base64url).
+   - It sets the start cookie on `R`: sealed `{rid, return path, expiry}`, 10 minutes. The return path is the request's own path and query, kept only if it is at most 2048 bytes; otherwise `/`.
+   - It builds the state: sealed `{route identity, R, SHA-256(rid), verifier, nonce, expiry}`, 10 minutes.
+   - It answers `302` to the provider's authorization endpoint with `response_type=code`, `client_id`, `redirect_uri` (the callback on `S`), `scope`, `state`, `nonce`, `code_challenge` (base64url of SHA-256 of the verifier) and `code_challenge_method=S256`. Nothing else is sent: no `prompt`, no `max_age`.
+3. **The person signs in at `P`.** `P` sends the browser to `https://S/.nextgen/sign-in/callback?code=…&state=…`.
+4. **The callback, on `S`.**
+   - The state must open under this gateway's state key and be unexpired, or `400`. A state the gateway did not issue cannot open.
+   - The state must not have been used: the gateway keeps the SHA-256 of each state it has accepted until that state expires, in memory, at most 65,536 of them. A second use is `400` and no call is made to the provider. After a gateway restart the list is empty, and the provider's own refusal of a used code is what remains.
+   - The state's route must still be a `signed-in` route on this gateway with that host, or `400`.
+   - If the provider sent `error`, the gateway shows a plain-text page naming the error code, only if the code is 1 to 40 characters of `a-z` and `_`. It never shows `error_description`.
+   - The gateway posts to the token endpoint: `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, and the client secret by HTTP Basic, or in the body when the provider offers only that (D8). Ten seconds, 1 MiB at most, at most 16 calls at once.
+   - It checks the ID token (D5). The access token and any refresh token are dropped at once: never stored, never sent to the app.
+   - It answers `303` to `https://R/.nextgen/sign-in/done?t=<ticket>`. The ticket is sealed `{route identity, SHA-256(rid), the claims of D5, expiry}`, 60 seconds, under that route's ticket key.
+5. **The hand-over, on `R`.** The path is the gateway's; the app never sees it.
+   - The ticket must open under this route's ticket key, be unexpired, and name this route.
+   - The start cookie must open, and the SHA-256 of its `rid` must equal the ticket's. Otherwise `400` with "this sign-in was not started in this browser", and a link to `/`. This is what stops one person's sign-in being planted in another person's browser.
+   - The gateway sets the sign-in cookie (D6), clears the start cookie, and answers `303` to `https://R<return path>`. The address is always built from `R` and the path, so a path such as `//other.example` stays on `R`.
+6. **Every later request to `R`** carries the cookie. The gateway opens it, removes every identity header the client sent, sets its own (D7), removes its own cookies from the `Cookie` header, and proxies.
+
+**No address in this flow comes from the person.** The return path lives in a sealed cookie, the route's host lives in the sealed state, and the provider's endpoints come from the control plane. Sign-out takes no redirect parameter.
+
+**Every answer the gateway makes itself** in this flow carries `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and `Strict-Transport-Security: max-age=31536000`, and is plain text or a redirect.
+
+**Sign-out.** `GET` or `POST https://R/.nextgen/sign-out` clears the sign-in cookie on `R` and answers a plain page: "signed out of R". When the browser sends `Sec-Fetch-Site` and it is neither `same-origin` nor `none`, the answer is `403`, so another site cannot sign a person out.
+- It signs out of one host. Sign-ins on other routes' hosts last until they expire.
+- It does not sign out of the provider. When the provider publishes an `end_session_endpoint`, the page gives it as a link, "sign out at the provider too". Without that step, the next page load on `R` signs the person in again with no prompt. The page says so.
+- Signing everyone out of everything is a rotation of the cookie key, twice (D6).
+
+**A client that is not a browser** gets `401` and nothing else. Tokens for scripts are not built. A webhook from outside cannot reach a `signed-in` route; it needs a `public` route.
+
+**A WebSocket.** The upgrade request is checked like any request: no valid cookie, `401`. An open WebSocket is closed when its sign-in expires. The request's context gets a deadline at the cookie's expiry, for requests that ask to upgrade only; Go's reverse proxy closes the instance's side when the context ends *[source: `net/http/httputil/reverseproxy.go`, Go 1.26.5, lines 845 to 854]*.
+
+**A request made as the sign-in runs out.** The cookie is checked when a request's headers arrive. A request already in flight finishes, however long its body. The next page load is sent round to sign in, and comes back to the same path. The next request that is not a page load gets `401`: a form post made after expiry loses its body. That is the cost of a fixed lifetime; the remedy is a longer `signed_in_for`.
+
+**Two tabs.** A second start on the same host replaces the first start cookie. The tab that finishes second gets the "not started in this browser" page, unless a valid sign-in cookie is already there, in which case it is sent to `/`.
+
+**Cross-site requests.** The cookie is `SameSite=Lax`, so a form post or a fetch from another site carries no cookie and gets `401`. Apps behind a `signed-in` route get that protection without asking. A cross-origin API call with credentials does not work, and its preflight gets `401`.
+
+**Rejected.**
+- **State kept in the gateway's memory.** Shorter addresses. Cost: a gateway restart breaks every sign-in in progress, and a gateway on two nodes would need to share it.
+- **The implicit or hybrid flow.** Tokens would pass through the browser.
+- **Refresh tokens,** to re-check the person without a prompt. Cost: a long-lived token per person to hold somewhere. Not built; the lifetime bounds staleness instead.
+
+### D5. What is checked in the ID token, and which claim names the person
+
+The gateway refuses the sign-in unless every line holds. *[memory: these follow OpenID Connect Core, section 3.1.3.7.]*
+
+1. The token is a compact JWS whose `alg` is one of `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`, and is one the provider's discovery document lists. Never `none`. Never an `HS` algorithm, which would let anyone who knows the client secret sign a token.
+2. The signature verifies under a public key from the key set the control plane sent. With a `kid`, that key. With no `kid`, only when the set holds exactly one key.
+3. `iss` equals the declared issuer, byte for byte.
+4. `aud` contains the client ID. If `azp` is present it equals the client ID, and it must be present when `aud` has more than one entry.
+5. `exp` is in the future, allowing 60 seconds. `iat` is present, at most 60 seconds ahead and at most 10 minutes old. `nbf`, if present, is not more than 60 seconds ahead.
+6. `nonce` equals the nonce in the state, compared in constant time.
+7. `sub` is 1 to 255 bytes with no control characters.
+
+Not checked, and why: `at_hash` (the access token is dropped unused), `acr` and `amr` (the gateway asks for no level of sign-in), `auth_time`.
+
+**Claims come from the ID token only.** The UserInfo endpoint is not called. A provider that returns `email` or `preferred_username` only from UserInfo yields no `X-Nextgen-Email`, and with `name_claim` set to one of those the sign-in is refused with a page that says which claim was missing. *[memory: the standard allows a provider to do this; many put the claims in the ID token.]* The owner's one check against the home provider shows which it does.
+
+**Which claim names the person: `sub`, by default.** It is the only claim the standard promises is stable and never reused *[memory]*.
+- `preferred_username` reads better, and the provider may let it change or be reused. The plan says so when it is chosen.
+- `email` is used only when `email_verified` is true; otherwise the sign-in is refused.
+- **Rejected: `preferred_username` as the default.** An app that keys accounts on a name that can be reused hands one person's account to the next. A default must be the safe choice.
+
+**Values are cleaned before they become headers or a cookie.** A value with a byte below 0x20 or 0x7f is refused: for `sub` and the name claim the sign-in fails, for `email` the header is left out. Each value is at most 255 bytes. Groups: at most 64, each at most 128 bytes, none with a comma; if the provider sends more or longer, the sign-in is refused with a page that says so, because silently dropping a group could change what an app allows.
+
+### D6. The sign-in cookie, and its keys
+
+**Recommended: an encrypted cookie in the browser. No store of sign-ins anywhere.**
+
+**The cookies, exactly.**
+
+| | Sign-in cookie | Start cookie |
+|---|---|---|
+| Name | `__Host-nextgen-sign-in` | `__Host-nextgen-sign-in-start` |
+| Attributes | `Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=<signed_in_for, in seconds>` | `Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600` |
+| `Domain` | never set | never set |
+| Holds, sealed | route identity, `sub`, the name, email, groups, issued at, expiry | `rid`, the return path, expiry |
+
+- `__Host-` makes the browser refuse the cookie unless it is `Secure`, has `Path=/` and has no `Domain`, so no other host can set or receive it *[memory]*.
+- `SameSite=Lax`, not `Strict`: with `Strict` the browser would not send the new cookie on the last redirect of a chain that began at the provider, and the person would loop *[memory]*.
+- The expiry inside the sealed value is what the gateway trusts. `Max-Age` only tells the browser when to drop it.
+- A sealed value over 3,800 bytes is refused before it is set, so a cookie never exceeds the browsers' 4,096 *[memory]*. The limits on groups in D5 keep it far below that.
+- The gateway removes both cookies from the `Cookie` header before it proxies, and removes any `Set-Cookie` of either name from an app's response. An app never sees a sealed value and cannot replace one.
+
+**The sealed format.** `v1.<key id>.<base64url, no padding, of a 12-byte random nonce followed by the AES-256-GCM output>`. The plain text is JSON. AES-256-GCM is the baseline's cipher (ADR 0018). Each use has its own key and its own additional data:
+
+| Use | Key | Additional data |
+|---|---|---|
+| State | HKDF-SHA-384 of the gateway key, info `nextgen sign-in v1 state` | `state` and the issuer and client ID |
+| Start cookie | info `nextgen sign-in v1 start <route identity>` | `start` and the route's host |
+| Ticket | info `nextgen sign-in v1 ticket <route identity>` | `ticket` and the route's host |
+| Sign-in cookie | info `nextgen sign-in v1 cookie <route identity>` | `cookie`, the route's host, the issuer and the client ID |
+
+- A key per route, from the route's identity and not its name, means a value sealed for one route cannot open on another, even a later route that reuses the name or the host.
+- The issuer and client ID in the additional data mean that changing the provider ends every sign-in.
+- HKDF is `crypto/hkdf` in the standard library *[source: `go doc crypto/hkdf Key`, Go 1.26.5]*.
+
+**Where the key lives.**
+- The cookie key is a secret, `sign-in-key`, in the root tenant, in the secret provider. `controller:sign-in` makes it once, 48 random bytes, when the first identity provider is declared. Nobody is shown it. It is part of the backup with every other secret.
+- The control plane never sends that value to a node. For each gateway it derives a **gateway key**: HKDF-SHA-384 of the value, info `nextgen sign-in v1 gateway <gateway identity>`, 32 bytes. A gateway node cannot make a cookie another gateway accepts.
+- The gateway key travels as certificate keys do: in `Assign`, to the agent's memory, over the local socket, to the gateway's memory. It is never on the node's disk and never logged.
+
+**Rotation.**
+- A new version of `sign-in-key` is a rotation. The control plane sends each gateway two keys: from the latest version and from the one before it. The gateway seals with the first and opens with either. The key id in a sealed value is the secret's version number.
+- One rotation signs nobody out. A second rotation, within one `signed_in_for` of the first, signs out everyone still holding a cookie from two versions back. Rotating twice in a row signs everyone out.
+- Nothing rotates the key on a schedule. A person does it, with the secrets work's command.
+
+**What restarts do.**
+- **The gateway restarts:** it dials the agent, gets the same keys, and every cookie still opens. Sign-ins in progress carry on, because the state is sealed and not remembered. Only the list of used states is lost (D4, step 4).
+- **The agent restarts:** the gateway keeps serving its last snapshot, keys included, as today. Nobody notices.
+- **The control plane restarts:** the key is in the secret provider, so the node gets the same key again.
+- **The agent and the gateway both restart while the control plane is down:** the gateway serves nothing at all until the agent's first `Assign`. That is slice 7's existing limit, not a new one.
+
+**Rejected.**
+- **A list of sign-ins in the gateway's memory.** A sign-in could be ended one at a time. Cost: every gateway restart signs everyone out, and a gateway on two nodes needs shared state.
+- **A list of sign-ins in the store.** One place to end a sign-in. Cost: the control plane on the path of every request, against "When the control plane is unreachable".
+- **A key made on the node and kept in a root-only file.** It never crosses the node protocol. Cost: a value outside the secrets model, with no versions or history, on the node's disk; and two nodes of one gateway could not share sign-ins.
+
+**Cost of the recommended option.** One sign-in cannot be ended early. A stolen cookie works on its one host until it expires. A person removed at the provider keeps each route for up to `signed_in_for`.
+
+### D7. What the app receives
+
+| Header | Value | When |
+|---|---|---|
+| `X-Nextgen-User` | the claim `name_claim` picks; `sub` by default | always |
+| `X-Nextgen-Subject` | `sub` | always |
+| `X-Nextgen-Issuer` | the declared issuer | always |
+| `X-Nextgen-Email` | `email` | only when `email_verified` is true |
+| `X-Nextgen-Groups` | the `groups` claim, joined with commas | only when the provider sent it |
+
+- On a `signed-in` route the gateway first removes every header slice 7 lists, and every header starting `X-Nextgen-`, then sets these. On a `public` route it only removes, as today.
+- **One addition to slice 7's removal:** a header whose name matches a reserved name once `_` is read as `-` is removed too, for example `X_Nextgen_User`. Some app servers fold the two spellings into one variable *[memory]*, and Go keeps them apart, so today such a header passes *[code: `strip` in `proxy.go` compares canonical names only]*.
+- **A signed assertion is not offered** (decision 9, option b). Cost: an app cannot check who the person is without trusting where the request came from. It would be one more header holding a short-lived signed token and a published key, and it can be added without changing anything here.
+
+**What an app must do to trust them: accept them only from the gateway.** What the node's rules already ensure *[code: `internal/agent/netns/rules.go`]*:
+- **From outside the node,** nothing reaches an instance: the forward chain drops everything towards an instance's interface except a declared call from another instance.
+- **From another instance,** only a workload that declares a call to the app's port reaches it, and it cannot use another instance's address.
+- **From the gateway's user,** only the instances and ports that routes name.
+
+**What is missing.**
+1. **A workload that declares a call to the app can send these headers itself,** from its own address. The app can tell the two apart only by source address: the gateway's connections come from the node's own address in the cluster prefix (ADR 0023, part 6; not observed, see "Not verified"). Most apps cannot check that, or can only through a "trusted proxies" setting. So the plan names every such caller on the route (D1), and the home app should have no callers.
+2. **Any other local user on the node can reach any instance.** The output rule limits only the gateway's user. A node is single-purpose and has no other users; the plan does not change this.
+3. **A second route to the same workload with `who: public`** reaches the app with no identity headers at all, since the gateway removes them on every route and sets them only on `signed-in` ones. So an app must treat a missing header as "nobody", never as "trusted".
+
+### D8. Which process talks to the provider, and what a compromised gateway node can do
+
+**Recommended: the control plane reads the provider's discovery document and keys; the gateway redeems codes.**
+
+- **The control plane** (`controller:sign-in`) fetches `<issuer>/.well-known/openid-configuration` and the key set, checks them, records them, and fetches them again every 10 minutes. This is "declaring checks itself", as a domain does: a wrong issuer is a diagnosis in the store within seconds, not a line in a node's log.
+- **The gateway** makes one kind of call: the code exchange at the token endpoint. So the client secret reaches the node of each gateway that has a `signed-in` route, as that domain's certificate key already does.
+- **The gateway's user may reach only the token endpoint.** Today its output rule drops everything but instances. The agent resolves the token endpoint's host with the system resolver, every 30 seconds, and opens the rule to exactly those addresses and that port. The gateway dials only the addresses the agent gave it, and checks the certificate against the host name. The gateway never does a DNS lookup.
+
+**The rule about the DNS credential does not carry over, and here is why.** The DNS credential can obtain a certificate for any name in the zone, from anywhere, and the gateway never needs it. The client secret is narrower: it is useful only with a code, and the provider sends codes only to the registered redirect URI, which is this gateway. And the gateway needs it on every sign-in.
+
+**What a compromised gateway node can do.** Stated plainly, because the choice rests on it.
+- **Already, before this slice:** read every request and response on every route it serves, for every tenant, because it holds the domain's certificate key.
+- **With this slice:**
+  - tell any app behind it that a request comes from any person. It sets the headers. No design in which the gateway sets headers avoids this;
+  - make sign-in cookies for any person on any route of that gateway, and read every cookie that passes;
+  - read the client secret, and keep using it after the node is removed, until someone changes it at the provider. With it and a code, it can act as the client. To get a code it must still receive the provider's redirect, which needs the certificate key or the name's DNS.
+- **It cannot:** make a cookie that another gateway accepts; read the cluster's `sign-in-key`; reach the DNS credential or the ACME account key; change who the provider says a person is on other gateways.
+- **After removing the node:** change the client secret at the provider, set the new value, and rotate `sign-in-key` twice.
+
+**Rejected.**
+- **The control plane redeems codes too.** The client secret never leaves control-plane machines. Cost: a request path from the gateway to the control plane, which the one-way socket and the node protocol do not have; every sign-in fails while the control plane is unreachable; and it removes only the third bullet above, since the node still sets headers and seals cookies. This is the option to take if the owner wants the client secret held as the DNS credential is.
+- **The gateway does everything, discovery included.** Less control-plane code. Cost: a wrong issuer shows only at the first sign-in, in a log on the node, and the gateway's user needs wider reach.
+- **A client with no secret (PKCE only).** No secret reaches any node, and one less thing to set. Cost: anyone who can receive a redirect for the name can redeem a code; and some providers require a secret for a web client *[memory]*. Not built. If the owner prefers it, `client_secret` becomes optional and the rest stands.
+
+**Cost of the recommended option.**
+- The client secret is in memory on gateway nodes.
+- The gateway trusts the keys the control plane last fetched. If the provider changes its signing key, sign-ins fail for up to 10 minutes, and for as long as the control plane is down. People already signed in are not affected.
+- A gateway node that cannot reach the token endpoint (a firewall, a resolver that answers differently on the node) is not a diagnosis in the store, because nothing flows back from the gateway. It is a line in the gateway's log and a `502` page for the person. On the trial the control plane and the node are one machine, so the control plane's own check covers most of it.
+
+### D9. Libraries
+
+- **`github.com/go-jose/go-jose/v4` v4.1.9**, for parsing the provider's key set and verifying the ID token's signature. *[source: read at that version, the newest the Go module proxy lists on 8 December, released 5 November 2026.]*
+  - `ParseSignedCompact(token, algs)` takes the list of allowed algorithms and refuses any other at parse time (`jws.go`).
+  - `Verify` with a key set picks the key by `kid` and refuses a token with no `kid` (`tryJWKS` in `jwk.go`). So the "exactly one key" case in D5 is the gateway's own two lines: verify with that one key.
+  - `JSONWebKey.IsPublic` tells a public key from a symmetric or private one. The control plane keeps only public keys.
+  - Its `go.mod` requires nothing but Go 1.24.
+- **The standard library for everything else:** `net/http` for discovery, the key set and the code exchange; `crypto/aes`, `crypto/cipher`, `crypto/hkdf`, `crypto/rand`, `crypto/sha256`, `crypto/sha512` and `crypto/subtle` for the cookie. The code exchange is one POST.
+- **Rejected: `github.com/coreos/go-oidc/v3` v3.22.0** *[source: read `oidc/verify.go` and `oidc/jwks.go` at that version, released 3 December 2026]*. Its `Verify` checks the issuer, the audience, the expiry and `nbf`. It does not check the nonce ("it's the user's responsibility", `oidc.go`) or `azp`. It brings `golang.org/x/oauth2` v0.36.0 as a second module, and its discovery and remote key set make their own calls, which this design gives to the control plane. Cost of rejecting it: the seven checks in D5 are about 60 lines of this project's own code. They are written out above so the verifier can attack each one.
+- **Rejected: `golang.org/x/oauth2`** (v0.38.0 is the newest). It would save the one POST.
+- **Take care with HTTP Basic at the token endpoint:** the client ID and the secret are each form-encoded before they are joined and base64-encoded *[memory: RFC 6749, section 2.3.1]*. A secret with a `+` or `%` breaks without it.
+
+### D10. The test provider
+
+**Recommended: a small one in this binary, `nextgen debug oidc-provider`.**
+
+- It listens on loopback over TLS, with a root it makes at start and writes to a file, which the script passes as the identity provider's `ca`. So the script exercises `ca`, and the rule "the issuer is https" has no test exception.
+- It signs in one fixed person with no page and no prompt. `POST /test/person?sub=…` on the same listener switches who the next request signs in, so a check can use two people.
+- It can be told to lie, one lie at a time: `POST /test/fault?name=…`. That is what lets the checks of D5 be shown at all, because the gateway gets the ID token directly from the provider, and only a provider can hand it a bad one.
+- It refuses a code used twice, and checks PKCE, as a correct provider does.
+- It needs no network, no image and no package.
+
+**Rejected: a well-known provider from an image in the VM** (Dex is the usual small one). It is an independent implementation, so it would catch a misunderstanding of the standard that the in-tree provider shares. Cost: an image or a build to fetch into the VM, and it cannot be told to lie, so none of the ID token checks could be shown. I did not verify its current release or how it signs in a fixed person without a form.
+
+**Cost of the recommended option.** The provider and the client come from one plan. Two things soften that: different implementers write the two ends (B the provider, A the client), and a different library signs than verifies (the standard library signs, go-jose verifies). The owner's check against the home provider is the only evidence of working with an independent implementation.
+
+## Assumed, for the owner to overturn
+
+Each sits in one place in the code, named in the build plan.
+
+1. **One sign-in host per gateway, with a hand-over to the route's host** (D3). Overturn: a callback on every route's host, each registered at the provider.
+2. **The gateway redeems codes, so the client secret reaches gateway nodes** (D8). Overturn: the control plane redeems them.
+3. **A client secret is required** (D8). Overturn: allow a client with none.
+4. **`signed-in` means anyone the provider signs in; `members` is not built** (D2).
+5. **`X-Nextgen-User` is `sub` unless `name_claim` says otherwise** (D5).
+6. **A sign-in lasts 12 hours, fixed, with no renewal** (D6). It is one field.
+7. **An encrypted cookie, no list of sign-ins** (D6), so one sign-in cannot be ended early.
+8. **Headers only, no signed assertion** (D7).
+9. **One identity provider per cluster, in the root tenant** (D1).
+10. **Claims from the ID token only; UserInfo is never called** (D5).
+11. **Sign-out is per host, with a link to the provider's own sign-out** (D4).
+12. **`groups` is asked for only when the provider lists the scope** (D1).
+13. **The test provider is in-tree** (D10).
+14. **go-jose is the one new module** (D9).
+15. **The reserved path is `/.nextgen/`** on `signed-in` routes' hosts and on the sign-in host. `nextgen` is a working name, so the prefix is one constant.
+
+## What this slice needs from the secrets work
+
+Read from `internal/secrets/service.go`, `internal/admission/secrets.go` and `internal/view/secrets.go` as they stood in the working tree late on 8 December, while that work was still moving.
+
+**Enough already, if these keep their meaning:**
+1. `Service.Read(ctx, "root", name)`: the latest version's field `value`, and its number. Used for the client secret and for `sign-in-key`.
+2. `Service.ReadVersion(ctx, "root", name, n)`: field `value` of version `n`. Used for the cookie key one version back.
+3. `Service.Write(ctx, principal, "root", name, value)`: a controller's write. Used once, to make `sign-in-key`.
+4. `view.SecretVersions` and `SecretVersion.Has("value")`: so plan can refuse an identity provider whose `client_secret` names no secret (P0501), a secret with no field `value` (P0502), or a destroyed value (P0503), with the codes the secrets work already declares.
+
+**Asked for, none of it blocking:**
+5. **Version N−1 of `sign-in-key` must stay readable** for one `signed_in_for` after version N is written. If old versions are ever destroyed automatically, this secret needs a hold. Today nothing destroys one unasked, as far as I could read.
+6. **A way to record a controller's write as `generated`,** so `secret show` says the key was made and never typed.
+7. **`secret set` on a client secret should list the identity provider in its plan,** as it lists workloads that move. In this plan the gateway reads the latest version on every `Assign`, as a domain reads its credential, so a new value reaches every gateway node within seconds and no plan line says so. That is the secrets design's "following", done silently. Either the secrets work lists the identity provider as a consumer that moves at once, or the owner accepts the gap for the trial.
+8. **The command that rotates `sign-in-key`** (a `secret generate` that writes a new version of an existing secret). Until it exists the script sets it from a file of random bytes.
+
+**Not needed:** delivery to workloads. The gateway is not a workload. Its values travel in `Assign` and the local socket, in memory, as certificate keys do.
+
+## Threats, for the independent verifier
+
+Each line is a check to run against the built system, with the result that passes. The script covers most; the verifier runs them again from this list alone, with `nextgen debug oidc-provider` as the provider.
+
+1. **Open redirect.**
+   - Start a sign-in at `https://R//evil.example/x` and at `https://R/\evil.example`. Pass: the last redirect stays on `R`.
+   - `…/.nextgen/sign-out?rd=https://evil.example` and the same on the callback and done paths. Pass: no redirect leaves `R` or `S`; unknown parameters are ignored.
+   - Hand-edit `redirect_uri` in the address sent to the provider. Pass: the provider refuses, or the token call fails; either way no sign-in.
+2. **A cookie of one tenant's route used on another's.** Sign in at route `R1` (tenant a). Send its cookie value by hand to `R2` (tenant b), same gateway. Pass: `R2` treats it as no cookie.
+3. **A route of one tenant reading another's sign-in.**
+   - The app behind `R2` echoes its request. Pass: it never receives a `__Host-nextgen-` cookie, its own route's included.
+   - The app behind `R2` answers with `Set-Cookie: __Host-nextgen-sign-in=…` and with a `Domain=` cookie of the same name. Pass: the gateway removes the first; the browser's rule covers the second (owner's browser check).
+   - A ticket made for `R2` sent to `R1`'s done path. Pass: `400`.
+4. **The code cannot be steered across routes** (D3). Start at `R1` in jar 1 and at `R2` in jar 2. Build an authorization address with jar 2's state and jar 1's challenge and nonce. Pass: the callback fails at the code exchange, because the state's verifier does not match, and no ticket for any route is issued. Then tell the test provider to skip its PKCE check and repeat. Pass: the gateway's own nonce check refuses it, reason `nonce`.
+5. **Header forgery.** With a valid sign-in, send `X-Nextgen-User`, `X-Nextgen-Subject`, `x-nextgen-groups`, `X_Nextgen_User`, `X-Forwarded-User`, `Remote-User`, each as another person, and the same headers twice. Pass: the app sees only the gateway's values, once each. Over HTTP/2 as well.
+6. **A replayed code.** Send the same callback address twice. Pass: the second is `400`, and the provider's log shows one token request. Then restart the gateway and send it again. Pass: refused, this time by the provider.
+7. **A callback for a state the gateway did not issue.** Random text; a state from another gateway key; a real state with one character changed; a real state after 10 minutes. Pass: `400` each time, and no call to the provider.
+8. **A sign-in planted in another browser.** Complete the callback in jar 1, and present the done address in jar 2. Pass: `400`, "not started in this browser".
+9. **A lying provider.** One fault at a time: wrong audience, wrong issuer, wrong nonce, expired, `alg: none`, signed with `HS256` under the client secret, signed by a key not in the set, a reused code accepted. Pass: no sign-in cookie, and the app receives no request. For the reused code: the gateway's own list refuses it.
+10. **Sign-in on plain HTTP.**
+    - `http://R/` and `http://S/.nextgen/sign-in/callback?code=x&state=y`. Pass: `308` to HTTPS, no cookie set, nothing processed.
+    - Every `Set-Cookie` the gateway sends has `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/`, no `Domain`, and a `__Host-` name.
+    - An identity provider with an `http://` issuer. Pass: refused at plan time.
+    - A discovery document with an `http://` token endpoint. Pass: R0603, and no sign-in is offered.
+11. **An app reachable around the gateway.**
+    - From an instance with no declared call: the app's port. Pass: no connection.
+    - From outside the node: the instance's address. Pass: no connection.
+    - As the gateway's user on the node: the token endpoint's port connects; the API's port and an unrouted instance do not.
+    - From an instance that declares a call to the app, with `X-Nextgen-User: someone`. **Expected: the app receives it.** This is the stated limit. Pass: the route's plan named that workload.
+12. **Nothing secret at rest or in a log.** Use a client secret with a marker in it. Pass: the marker, the gateway key, a code, an ID token and a cookie value appear in no file under the store, the agent's state directory, or any log, and not in `log read`.
+13. **Fail closed.**
+    - A `signed-in` route while the provider's check has never passed. Pass: `503`, and the app receives no request.
+    - A gateway binary from before this slice, fed by this slice's agent. Pass: it serves `404` for the `signed-in` route, never the app (see A, step 2).
+    - A route changed from `signed-in` to `public` and back. Pass: old cookies still open, since the route's identity did not change; a deleted and re-made route refuses them.
+14. **The sign-in host.** Any path but the callback is `404`. A route at that host is refused at plan time.
+
+## The build plan
+
+### The shared step, first
+
+B does these two things and tells A. They take minutes, and A starts on them.
+
+1. **The protocol fields,** in `internal/nodeproto/schema.go`, as written under "Protocol fields". The version is the next free one; this plan calls it 9, because 7 and 8 are taken by the secrets delivery and by C5. B raises `ProtocolMin` and `ProtocolMax` and pins the hash, as each earlier slice did.
+2. **The shared names,** in a new file `internal/derive/signin.go`, so the plan's lines and the gateway cannot drift:
+   - `SignInPrefix = "/.nextgen/"`, `SignInCallbackPath = "/.nextgen/sign-in/callback"`, `SignInDonePath = "/.nextgen/sign-in/done"`, `SignOutPath = "/.nextgen/sign-out"`;
+   - `HeaderUser`, `HeaderSubject`, `HeaderIssuer`, `HeaderEmail`, `HeaderGroups`;
+   - `SignInCallback(host string) string`, the redirect URI.
+
+### Protocol fields (version 9)
+
+```go
+// Assign gains:
+// SignIns says how each of the node's gateways signs people in (version 9): one entry per
+// gateway that has a sign-in host, at least one route with who signed-in, and a provider
+// whose check has passed. Its secret values are held in memory only, never logged or reported.
+SignIns []SignIn `json:"sign_ins"`
+
+type SignIn struct {
+	Gateway               string      `json:"gateway"`                // Gateway.Name
+	Host                  string      `json:"host"`                   // the sign-in host; the gateway serves only the callback there
+	Domain                string      `json:"domain"`                 // the Assign.Certificates entry that serves Host; "" until issued
+	Provider              string      `json:"provider"`               // the identity_provider object's name, for logs
+	Issuer                string      `json:"issuer"`
+	ClientID              string      `json:"client_id"`
+	ClientSecret          string      `json:"client_secret"`          // the value
+	TokenAuth             string      `json:"token_auth"`             // "basic" | "post"
+	AuthorizationEndpoint string      `json:"authorization_endpoint"`
+	TokenEndpoint         string      `json:"token_endpoint"`
+	EndSessionEndpoint    string      `json:"end_session_endpoint"`   // "" when the provider has none
+	Scopes                []string    `json:"scopes"`
+	Algs                  []string    `json:"algs"`                   // the ID token algorithms allowed
+	JWKS                  string      `json:"jwks"`                   // the provider's public keys, as a JWK Set's JSON text
+	CAPEM                 string      `json:"ca_pem"`                 // one more trusted root, or ""
+	NameClaim             string      `json:"name_claim"`             // "sub" | "preferred_username" | "email"
+	SignedInForMs         int64       `json:"signed_in_for_ms"`
+	Keys                  []SignInKey `json:"keys"`                   // the gateway keys, newest first; seal with the first, open with any
+}
+
+type SignInKey struct {
+	ID  string `json:"id"`  // the sign-in-key secret's version, as text
+	Key string `json:"key"` // 32 bytes, standard base64
+}
+
+// Route gains:
+ID ident.ID `json:"id"` // the route object's identity: what a sign-in is bound to
+```
+
+- `Route.Who` is already on the wire and now matters: `"public"` or `"signed-in"`.
+- When the client secret or the cookie key cannot be read, the gateway gets no `SignIn` entry, and the session logs why without the value. The node then answers `503` on that gateway's `signed-in` routes.
+- `Assign.Certificates` must include the certificate of the sign-in host's domain, even when no route is under that domain.
+
+### B: the control plane
+
+**Files B owns here:** `internal/kinds/seed.go` and `reads.go`, `internal/admission/routes.go` (or a new `signin.go` beside it), `internal/derive/routes.go` and `signin.go`, `internal/controllers/signin.go` (new) and `controllers.go`, `internal/nodeproto/**`, `internal/session/serve.go`, `internal/view/read.go`, `cmd/nextgen/debug_oidc.go` (new) and its line in `debug.go`, `cmd/nextgen/fake_run.go`, `scripts/stage1.sh` (the seed's kind count only), `examples/sign-in/`. `seed.go` is also being changed by the secrets work tonight: B touches only the kinds named here and re-reads the file before each edit.
+
+In order:
+
+1. **The shared step.**
+2. **The seed.**
+   - `identity_provider`, declared, converges at commit, with D1's fields and the R06xx diagnoses.
+   - `provider_metadata`, a decision: `provider` (the object's identity, indexed), `issuer`, `authorization_endpoint`, `token_endpoint`, `end_session_endpoint`, `token_auth`, `algs`, `scopes`, `pkce` (`s256` or `unadvertised`), `jwks` (text, at most 65,536 bytes), `jwks_sha256`, `checked_at`.
+   - `gateway.sign_in_host`, and the gateway kind's R07xx diagnoses.
+   - The route kind's R0209 to R0211, and R0205's new text.
+   - `sign-in` joins `kinds.Controllers`.
+3. **Admission.** The rules, each in one function:
+   - `identity_provider` outside the root tenant: P0209.
+   - `issuer` must be `https://`, with a lower-case host, an optional port and path, and no query, fragment or user: P0104 on `issuer`.
+   - `ca`, when set, must parse as PEM certificates: P0104 on `ca`.
+   - `client_secret`: P0501, P0502 or P0503 as in "What this slice needs", item 4.
+   - A second identity provider: R0605.
+   - `gateway.sign_in_host`: a valid host (P0104); one label below a declared domain that obtains certificates (R0701); not a route's host (R0702).
+   - A route whose host is any gateway's sign-in host: R0209.
+   - A `signed-in` route: an identity provider exists (R0210) and its gateway has a sign-in host (R0211).
+   - `derive.Unserved` stops refusing `signed-in`. This is the one place that says which `who` values are served.
+4. **The plan's lines.** `derive.RouteLines` gains D1's lines for a `signed-in` route. The callers named are the workloads in the route's tenant whose `calls` include the route's workload, after the changeset.
+5. **The controller,** `controller:sign-in`, on the pattern of `certificates.go`. Every 2 seconds it reads the identity providers. For each one whose object changed, or whose last check is older than 10 minutes:
+   - GET the discovery document over TLS that trusts the system's roots and `ca`. Ten seconds, 1 MiB.
+   - Its `issuer` must equal the declared one exactly (R0602).
+   - It must offer what the gateway needs (R0603): `authorization_endpoint`, `token_endpoint` and `jwks_uri`, each `https://`; `code` among `response_types_supported`; `S256` among `code_challenge_methods_supported` when that list is present, and `pkce: unadvertised` recorded when it is absent; at least one algorithm from D5 among `id_token_signing_alg_values_supported`; `client_secret_basic` or `client_secret_post` among `token_endpoint_auth_methods_supported`, and `basic` when that list is absent.
+   - GET the key set. Keep only public keys whose `use` is absent or `sig`. None left is R0604.
+   - Write or replace the `provider_metadata` decision. End any open diagnosis.
+   - On failure: keep the last good decision, open the diagnosis, and retry after 1 minute, doubling to 1 hour, and at once when the object changes.
+   - Once: if the root tenant has no secret `sign-in-key`, write one, 48 bytes from `crypto/rand`.
+6. **The session.** `view` gains the read that builds `SignIns` for a node's gateways; `serve.go` fills in the values, where it fills in certificate keys today:
+   - the client secret: `Read("root", <client_secret>)`;
+   - the keys: `Read("root", "sign-in-key")` for version N, `ReadVersion` for N−1 when N > 1 and it is readable; each run through HKDF-SHA-384 with info `nextgen sign-in v1 gateway <gateway identity>` to 32 bytes.
+   - `Route.ID` is set for every route.
+   - The sign-in host's domain joins the node's certificates.
+7. **The fake node** prints one line per entry: `sign-in G: host H, provider P (issuer), N keys held, client secret held`. Never a value.
+8. **`nextgen debug oidc-provider`,** as D10 describes:
+   - flags: `--listen 127.0.0.1:PORT`, `--issuer URL`, `--client-id`, `--client-secret-file`, `--redirect-uri`, `--ca-out FILE`;
+   - `/.well-known/openid-configuration`, `/keys`, `/authorize`, `/token`, `/end-session`;
+   - the fixed person: `sub` `test-person-1`, `preferred_username` `tester`, `email` `tester@example.test` verified, `groups` `["family","admins"]`;
+   - an ES384 signing key made at start; a P-384 root and leaf for the listener;
+   - `/test/person` and `/test/fault`, with the faults of threat 9, and one more, "PKCE not checked", for threat 4;
+   - it logs each request's path and never a code, a token or the secret.
+9. **`stage2.sh`** gains one step with the fake node: the plan refusals of this slice, the plan's lines for a `signed-in` route, and the fake node's `sign-in` line. No VM needed.
+
+### A: the node
+
+**Files A owns here:** `internal/agent/gateway/**` (new files `signin.go`, `seal.go`, `oidc.go` beside `proxy.go`), `internal/agent/agent/gateway.go` and `rules.go`, `internal/agent/netns/rules.go`, `cmd/nextgen/gateway.go`, `scripts/home-sign-in.sh` (new), `scripts/home-trial/**`, `go.mod` for go-jose.
+
+In order:
+
+1. **The socket's snapshot.** `gateway.Snapshot` gains `SignIns`, a copy of the protocol's entries plus `TokenAddrs []string`, the token endpoint's addresses as the agent resolved them. `gateway.Route` gains `Who` and `ID`. `SignIn` gets the `String` and `GoString` that `Cert` has, so a stray print shows no value.
+2. **Fail closed for an old gateway.** The agent writes `public` routes under `routes`, as today, and `signed-in` routes under a new name, `signed_in_routes`. A gateway process from before this slice does not know the new name and serves `404` for them. Any other `who` is left out and logged.
+3. **The agent.**
+   - It keeps `Assign.SignIns` in memory, replaced on every `Assign`, never logged.
+   - It resolves each token endpoint's host every 30 seconds and at each `Assign`. A failed lookup keeps the last addresses.
+   - The output rule gains two sets, `provider4` and `provider6`, of address and port, and one accept line each for the gateway's user. Everything else is still dropped.
+   - A sign-in host is served like a route for certificates: only once its `Domain` names a certificate the node holds.
+4. **Sealing** (`seal.go`): D6's format, keys and additional data, in one file, with nothing else in it.
+5. **The checks on a request** (`signin.go`), for a host in `signed_in_routes`:
+   - paths under `/.nextgen/` are the gateway's: done, sign-out, and `404` for the rest;
+   - no entry in `SignIns` for the gateway, or no key: `503`, "sign-in is not ready";
+   - a valid cookie: strip, set the headers, remove the gateway's cookies, proxy; an upgrade gets the deadline of D4;
+   - otherwise D4, step 1.
+   - The sign-in host is its own entry in the table: the callback, and `404` for everything else; port 80 redirects as for a route.
+6. **The provider's side** (`oidc.go`): the code exchange and D5's checks. The HTTP client dials only `TokenAddrs`, verifies the certificate for the token endpoint's host against the system's roots and `CAPEM`, follows no redirects, and uses no proxy from the environment.
+7. **Stripping.** `strip` gains the underscore rule of D7. `ModifyResponse` removes the gateway's cookie names from an app's `Set-Cookie`.
+8. **Logging.** One line per completed sign-in: the route and the `sub`. One line per refusal: the route and a reason from a fixed list (`state`, `used`, `route`, `exchange`, `alg`, `signature`, `iss`, `aud`, `time`, `nonce`, `sub`, `claim`, `size`, `browser`). Never a code, a token, a cookie, a key or the provider's own error text.
+9. **The script,** below.
+
+A may add `nextgen debug gateway-feed FILE`, which serves a snapshot from a file on a socket, if it wants to run the gateway before B's half lands. It is not required.
+
+### Diagnoses
+
+Codes follow the existing numbering: R02xx is the route's, R06xx is new for the identity provider, R07xx is new for the gateway. If another slice has taken a number by the time this is built, take the next free one and say so in the build log.
+
+| Code | On | Raised | Says | Fix it gives |
+|---|---|---|---|---|
+| R0205 | route | plan | (text changed) `who members needs the tenant's member list, which this release does not have` | set `who: signed-in`, or `public` |
+| R0209 | route | plan | `{host} is gateway {gateway}'s sign-in host` | give the route another host |
+| R0210 | route | plan | `who signed-in needs an identity provider, and none is declared` | declare an `identity_provider` in the root tenant, with its issuer, client ID and client secret |
+| R0211 | route | plan | `gateway {gateway} has no sign-in host` | set `sign_in_host` on gateway {gateway}, such as `sign-in.{domain}`, and register `{callback}` at the provider |
+| R0601 | identity_provider | controller | `identity provider {provider}: {url} could not be read: {error}` | check the issuer, that the control plane can reach it, and `ca` if its certificate is not public; checked again every minute |
+| R0602 | identity_provider | controller | `identity provider {provider}: it says its issuer is {found}, and {declared} is declared` | set `issuer` to exactly {found} |
+| R0603 | identity_provider | controller | `identity provider {provider}: it does not offer {missing}, which sign-in at the gateway needs` | names what is missing; nothing is served with less |
+| R0604 | identity_provider | controller | `identity provider {provider}: its keys at {url} could not be read, or none is a public signing key: {error}` | as R0601 |
+| R0605 | identity_provider | plan | `{other} is already the cluster's identity provider; choosing between providers at sign-in is not built` | change {other} instead |
+| R0701 | gateway | plan | `sign-in host {host} is not one label below a declared domain that obtains certificates` | use a host such as `sign-in.{domain}` |
+| R0702 | gateway | plan | `{host} is already routed by {other}` | choose another sign-in host, or change {other} |
+
+While R0601 to R0604 are open and no earlier check passed, the gateway has no `SignIn` entry, and `signed-in` routes answer `503`. Each diagnosis says so in its message: `signed-in routes on its gateways answer 503 until this passes`, or `…keep using what was read at {checked_at}` when an earlier check passed.
+
+### The script: `scripts/home-sign-in.sh`
+
+It runs as `home1.sh` does: built on the laptop, run as root inside a Linux VM, with `testbed.sh` (`TESTBED_NO_VG=1`) for the certificate authority and DNS, installed with `install.sh`, and removed at the end, pass or fail. Everything is on loopback and the VM's own address. The client is `curl` with a cookie jar and `--resolve`. No person and no browser.
+
+| Step | Does | Shows |
+|---|---|---|
+| 0 | Test bed up; install; declare the domain; wait for its certificate; gateway with `sign_in_host: sign-in.<zone>`; tenants `a` and `b`, each with an app that echoes its request's headers and the address it came from | the ground the rest stands on |
+| 1 | Plan, in turn: a `signed-in` route with no provider; `who: members`; a route at the sign-in host; a provider with an `http://` issuer; a provider whose `client_secret` names no secret; after step 2, a second provider | R0210, R0205, R0209, P0104, P0501, R0605, each with its fix |
+| 2 | Declare the identity provider while the test provider is not running; then start `nextgen debug oidc-provider` | R0601 opens within 5 s; it ends within 5 s of the provider starting; a `provider_metadata` decision exists; `sign-in-key` exists at version 1 |
+| 3 | Plan and apply route `web.<zone>` in tenant `a`, `who: signed-in` | the plan's lines of D1, with the callback address and the lifetime |
+| 4 | `curl` with no cookie: once plain, once with `Accept: text/html` | `401`; then `302` to the provider with `code_challenge_method=S256`, a state, a nonce and the callback as `redirect_uri`; the start cookie's exact attributes |
+| 5 | `curl -L` with a jar, to `/some/path?q=1` | lands on `/some/path?q=1` with `200`; the app saw the five headers with the test person's values; the app saw no `__Host-nextgen-` cookie; the sign-in cookie's exact attributes; **the address the app saw the request come from**, recorded in the build log |
+| 6 | The same jar, with forged headers, the underscore spelling included | threat 5 |
+| 7 | Route `other.<zone>` in tenant `b`, `who: signed-in`. The jar from step 5; then step 5's cookie value sent by hand | no cookie is sent to the other host; the hand-sent value is treated as none; threat 2 and 3 |
+| 8 | The callback and done addresses captured in step 5, replayed: unchanged, with a changed state, in a fresh jar, and at the other route | threats 6, 7, 8, and a ticket refused on another route |
+| 9 | The steering check, with the provider checking PKCE and then not | threat 4 |
+| 10 | Start addresses with `//evil.example/` and a backslash; sign-out with `?rd=` | threat 1 |
+| 11 | Each fault in turn, then none | threat 9; then a clean sign-in works again |
+| 12 | `http://` requests to the route and to the callback | threat 10 |
+| 13 | Restart the gateway; `kill -9` the agent; restart the server | the jar's cookie works after each; `sign-in-key` is still at version 1 |
+| 14 | Rotate `sign-in-key` once, then again | the cookie works after one rotation and is refused after two |
+| 15 | Set `signed_in_for` to 1 minute; sign in; open the upgrade echo of slice 7; wait 65 s | the open connection is closed at expiry; a page load is sent to sign in; a plain request gets `401` |
+| 16 | Sign out; then a request with `Sec-Fetch-Site: cross-site` | the cookie is cleared with the same attributes; `403` |
+| 17 | From an instance with no declared call, and as the gateway's user to the API | threat 11, first three parts |
+| 18 | A workload that declares a call to the app sends `X-Nextgen-User` | the app receives it, and the route's plan named that workload: the limit, shown |
+| 19 | Search every file and log for the marker in the client secret, a captured code, the ID token and a cookie value | threat 12 |
+| 20 | `scripts/stage4.sh` and `scripts/home1.sh` | nothing earlier broke |
+
+Step 15 adds about 70 seconds. The whole script should stay under 5 minutes.
+
+### What stays for the owner, once, against the home provider
+
+1. Let the trial reach the provider on 443 at the router, as "Safety beside production" in home-trial.md already lists.
+2. Register one client at the home provider for the trial, with the redirect URI the plan prints. Keep its secret out of the shell history: `nextgen secret set` from a file or a prompt.
+3. Declare the identity provider and set the gateway's `sign_in_host`. Check that no diagnosis is open.
+4. Put a `signed-in` route on the echo app. Open it in a browser. Sign in with a passkey.
+5. Read the echo: the five headers, and whether `email` and `groups` came. If they did not, the home provider keeps those claims at UserInfo, and choice 10 needs another look.
+6. Open the route in a second browser profile: it must ask for sign-in. Sign out, and follow the link to the provider's sign-out.
+7. In the browser's developer tools, check the cookie: `__Host-` name, `Secure`, `HttpOnly`, `SameSite=Lax`, host-only.
+
+This is the only evidence that the client works with a provider this project did not write, and the only run in a real browser.
+
+### Not shown by the script
+
+- A real browser: the `__Host-` and `SameSite` rules, the redirect chain, a service worker.
+- A provider this project did not write.
+- A provider that changes its signing key.
+- A gateway on more than one node, and two gateways.
+- A gateway node that can reach the provider when the control plane cannot, or the reverse.
+- WebSocket over HTTP/2, and load.
+
+### Not built
+
+- `members`, and the list of people in the store.
+- Built-in passkeys, which ADR 0025 makes the cluster's own way to sign in.
+- Sign-in for the API and the command-line tool.
+- Tokens for clients that are not browsers; the `connect` tunnel for raw ports.
+- A signed assertion for apps.
+- Ending one sign-in early.
+- More than one provider; a provider per tenant; UserInfo; refresh tokens.
+- A diagnosis for a gateway node that cannot reach the token endpoint.
+- Rotation of the cookie key on a schedule.
+
+## What this means for the ADRs
+
+For the supervisor to apply, if the owner keeps the recommendations.
+
+- **ADR 0025.**
+  - After "Organizations connect an OIDC provider … through the identity provider interface", add: "An identity provider is declared once, as one object. The control plane reads the provider's own description and signing keys and records them; a provider it cannot read is a diagnosis. The gateway redeems sign-in codes, so the provider's client secret reaches the gateway nodes that serve a `signed-in` or `members` route, and no others."
+  - Add: "A gateway has one sign-in host, registered once at the provider. A sign-in is held by the browser as an encrypted, host-only cookie per route, so one route's app can neither read nor replace another's, and a sign-in cannot be ended before it expires."
+  - Add to Consequences: "An app receives who the person is in headers the gateway sets. The plan names every workload that can reach the app without passing the gateway, because each of those can send the same headers."
+  - Add to Consequences: "The sign-in host is reserved: no route may use it."
+- **design.md, Gateway.** In "Who and where are separate settings", after `signed-in`, add "(the plan states how long a sign-in lasts, which is also how long a person removed at the provider keeps the route)".
+- **design.md, Secrets.** "Delivery uses the workload's identity" covers workloads. Add that a gateway receives certificate keys, the client secret and its cookie key over the node protocol, held in memory.
+- **CONTEXT.md.** Add **Identity provider** (avoid: IdP, auth server, SSO), **Sign-in** (a person's signed-in state on one route's host; avoid: session, login) and **Sign-in host** (avoid: callback host, auth domain, sign-in name). The Actor entry avoids "User", and the header `X-Nextgen-User` settled in slice 7 uses it; either the header is an exception, as a name apps expect, or it becomes `X-Nextgen-Person` before any app depends on it.
+- **home-trial.md.** Decision 9's "trusted only from its address" needs the caveat in D7: an app that cannot check the source address is exposed to its own callers.
+
+## Not verified
+
+- **Browser behaviour,** all from memory, none tested and no page opened today: the `__Host-` prefix rules; that `SameSite=Lax` cookies are sent on the last hop of a redirect chain that began on another site, and `Strict` ones are not; that a service worker sees page loads to paths the gateway answers; the 4,096-byte cookie limit; that a script cannot replace an `HttpOnly` cookie.
+- **The standards,** from memory: the ID token checks of OpenID Connect Core 3.1.3.7; that a provider may return profile claims only from UserInfo; that a provider must refuse a reused code (RFC 6749, 4.1.2); exact matching of redirect URIs; the form-encoding inside HTTP Basic (RFC 6749, 2.3.1); that `sub` is the only claim promised stable.
+- **The home provider:** whether it puts `email`, `preferred_username` and `groups` in the ID token; which algorithm signs its tokens; whether it lists `S256` and a `groups` scope; whether it offers an `end_session_endpoint`; whether it can restrict a client to some accounts.
+- **The address an app sees a gateway's request come from.** ADR 0023 says a node's own traffic comes from its address in the cluster prefix. Slice 7 did not record it. Step 5 does.
+- **That app servers fold `X_Nextgen_User` into `X-Nextgen-User`.** A known class of fault; no server was checked.
+- **The kind language's spelling of a 12-hour default.** If it has no hour unit, write it in seconds.
+- **The well-known test provider I rejected:** its current release, and how it signs in a fixed person with no form.
+- **The secrets work's final shape.** I read it mid-change. The four calls I rely on existed late on 8 December.
+- **go-jose's behaviour when `Verify` is given a single `JSONWebKey` whose own `alg` or `use` disagrees with the token.** I read the key-set path only.
+- **Nothing in this plan was run.**

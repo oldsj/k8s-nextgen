@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -13,8 +14,9 @@ import (
 
 // checkDelete checks the delete of a route or a domain, and says in the plan what stops.
 //   - A route: its host is no longer served, from each node's next assignment.
-//   - A domain: renewal and the DNS self-check stop, its open diagnosis ends, the certificate
-//     decision stays on record, and the key secret is left for `secret destroy`. Which routes
+//   - A domain: renewal and the DNS self-check stop, its open diagnosis ends, its certificate
+//     ends (the controller drops its chain and names; the record stays), and the key secret is
+//     left for `secret destroy`. Which routes
 //     move, and the refusal while a route would be left with none (R0407), are checkMoves'.
 func (e *edge) checkDelete(pd *pending) error {
 	name := pd.row.Name
@@ -31,12 +33,12 @@ func (e *edge) checkDelete(pd *pending) error {
 	if certs, err := e.v.ByIndex(e.k.Certificate.Kind, kinds.StrValue(pd.row.ID.String())); err == nil {
 		for _, c := range certs {
 			if c.State == store.Live {
-				lines = append(lines, fmt.Sprintf("its certificate decision stays on record (serial %s, not after %s); no node is sent it",
+				lines = append(lines, fmt.Sprintf("its certificate ends: the controller drops its chain and the names it covers and keeps the record (serial %s, not after %s); no node is sent it, and a domain declared again under this name orders a new one",
 					view.Str(e.k.Certificate, c, "serial"), view.Str(e.k.Certificate, c, "not_after")))
 			}
 		}
 	}
-	lines = append(lines, fmt.Sprintf("left behind: the certificate key's secret %s in the root tenant, with every version; `secret destroy` removes it", derive.CertificateKeySecret(name)))
+	lines = append(lines, fmt.Sprintf("left behind: the certificate key's secret %s in the root tenant, with every version; nextgen secret destroy %s --version N --tenant root removes each", derive.CertificateKeySecret(name), derive.CertificateKeySecret(name)))
 	e.lines["domain/"+name] = lines
 	return nil
 }
@@ -130,11 +132,12 @@ func (e *edge) checkMoves() error {
 		return err
 	}
 	var before []string
-	objOf := map[string]string{} // domain name before -> its object's name
+	objOf := map[string]string{}         // domain name before -> its object's name
+	liveObj := map[string]store.Object{} // domain name before -> its object
 	for _, o := range live {
 		if o.State == store.Live {
 			n := view.FStr(e.dom, o, kinds.DomainName)
-			before, objOf[n] = append(before, n), o.Name
+			before, objOf[n], liveObj[n] = append(before, n), o.Name, o
 		}
 	}
 	after, err := e.domainNames(false)
@@ -153,9 +156,39 @@ func (e *edge) checkMoves() error {
 	}
 	stranded := map[string][]string{} // object -> routes
 	var order []string
+	waiting := map[string][]string{} // object -> routes that would wait for another domain's certificate
+	waitFor := map[string]string{}   // object -> the domain they would wait for
+	var worder []string
 	for _, r := range routes {
 		b, bc := derive.CertificateFor(r.host, before)
 		a, ac := derive.CertificateFor(r.host, after)
+		// The domain whose issued certificate serves the route now, and the one that would
+		// after the change. A route served now whose every covering domain after the change
+		// has no certificate that names it would not be served until one is issued, or ever,
+		// if the order fails: refused (R0409) until the certificate exists.
+		if ac {
+			now, then := "", ""
+			for _, d := range derive.Covering(r.host, before) {
+				if e.issuedFor(liveObj, d, r.host) {
+					now = d
+					break
+				}
+			}
+			for _, d := range derive.Covering(r.host, after) {
+				if e.issuedFor(liveObj, d, r.host) {
+					then = d
+					break
+				}
+			}
+			if now != "" && then == "" {
+				obj := objOf[now]
+				if _, ok := waiting[obj]; !ok {
+					worder = append(worder, obj)
+				}
+				waiting[obj] = append(waiting[obj], fmt.Sprintf("%s (%s)", r.path, r.host))
+				waitFor[obj] = a
+			}
+		}
 		switch {
 		case bc && !ac:
 			obj := objOf[b]
@@ -191,5 +224,43 @@ func (e *edge) checkMoves() error {
 		}
 		e.refuseDomain(obj, "", code, map[string]string{"domain": d, "routes": strings.Join(stranded[obj], ", ")})
 	}
+	for _, obj := range worder {
+		d := obj
+		for n, o := range objOf {
+			if o == obj {
+				d = n
+			}
+		}
+		e.refuseDomain(obj, "", "R0409", map[string]string{"domain": d, "routes": strings.Join(waiting[obj], ", "), "other": waitFor[obj]})
+	}
 	return nil
+}
+
+// issuedFor says whether the domain named d, declared before the changeset, has a live
+// certificate that names host and has not expired. A domain new in the changeset has none.
+func (e *edge) issuedFor(liveObj map[string]store.Object, d, host string) bool {
+	o, ok := liveObj[d]
+	if !ok {
+		return false
+	}
+	recs, err := e.v.ByIndex(e.k.Certificate.Kind, kinds.StrValue(o.ID.String()))
+	if err != nil {
+		return false
+	}
+	_, parent, _ := strings.Cut(host, ".")
+	for _, c := range recs {
+		if c.State != store.Live {
+			continue
+		}
+		var names []string
+		view.JSON(e.k.Certificate, c, "names", &names)
+		if !slices.Contains(names, host) && (parent == "" || !slices.Contains(names, "*."+parent)) {
+			continue
+		}
+		na, err := time.Parse(time.RFC3339, view.Str(e.k.Certificate, c, "not_after"))
+		if err == nil && time.Now().Before(na) {
+			return true
+		}
+	}
+	return false
 }

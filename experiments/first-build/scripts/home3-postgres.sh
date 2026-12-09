@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# Postgres, its dumps and the restore drill on a real node (plans/home-trial.md, C6 and
+# "Build log: C6"). It brings up examples/postgres: Postgres on a Pinned volume with a
+# generated password nobody sees, and the dump workload on a second Pinned volume. Then:
+#
+#   1. a client writes rows, each acknowledged only after Postgres commits it;
+#   2. the gate: Postgres's sandbox is killed with SIGKILL mid-write, and every acknowledged
+#      row is there after the restart;
+#   3. a stop by the agent gives Postgres a clean shutdown: the next start needs no recovery;
+#   4. a dump and a restore test, with the restore test's memory peak under 80% of its limit;
+#   5. the machine is lost, as near as one node allows: the agent and every sandbox are killed,
+#      and the data volume's logical volume is removed. Once the node's session has expired,
+#      `volume replace pg-data --empty`; the agent comes back, and Postgres starts empty;
+#   6. the newest dump is restored, and the rows are all there.
+#
+#   . ../local.env; export STAGE4_VM; scripts/home3-postgres.sh
+#
+# On the laptop it builds the Linux binary and runs itself inside the OrbStack machine named
+# by STAGE4_VM, as root, as scripts/secrets-node.sh does. On a Linux machine with runsc, run
+# as root, it runs in place. It refuses on a machine marked live (/etc/nextgen/live), and it
+# never creates, starts or stops a machine. Volumes come from the test bed's volume group
+# (scripts/home-trial/testbed.sh): if the group is there it is used and left up, else the
+# script brings the test bed up and takes it down again. The script removes only the logical
+# volumes it made.
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+CACHE=${STAGE4_IMAGE_CACHE:-/var/tmp/nextgen-images}
+RSROOT=/run/nextgen/runsc
+NODE=node-a
+T=pg
+say() { printf '%s\n' "$*"; }
+
+if [ "${PG_INSIDE:-0}" != 1 ]; then
+	command -v orb >/dev/null 2>&1 || { say "SKIP: no orb, and not inside the machine"; exit 0; }
+	VM=${STAGE4_VM:-}
+	case $VM in nextgen-*) ;; *) say "SKIP: STAGE4_VM is not set to a nextgen- machine"; exit 0 ;; esac
+	[ "$(orb list 2>/dev/null | awk -v m="$VM" '$1 == m { print $2 }')" = running ] || { say "SKIP: the machine is not running"; exit 0; }
+	case $(orb -m "$VM" uname -m) in aarch64 | arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac
+	BINL=$ROOT/bin/nextgen-pg-linux-$ARCH
+	(cd "$ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen) || { say "FAIL: go build" >&2; exit 1; }
+	exec orb -m "$VM" -u root env PG_INSIDE=1 NEXTGEN="$BINL" TMPDIR=/var/tmp STAGE4_IMAGE_CACHE="$CACHE" bash "$ROOT/scripts/home3-postgres.sh"
+fi
+
+[ -e /etc/nextgen/live ] && { say "FAIL: /etc/nextgen/live marks this machine live" >&2; exit 1; }
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && command -v runsc >/dev/null 2>&1 || { say "FAIL: needs Linux, root and runsc" >&2; exit 1; }
+pgrep -f 'nextgen.* (agent|server) ' >/dev/null 2>&1 && { say "FAIL: a nextgen server or agent is running on this machine; another run is in progress" >&2; exit 1; }
+
+WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/home3-postgres.XXXXXX")
+BIN=$NEXTGEN
+D=$WORK/main A=$WORK/agent TOK=$WORK/tokens
+STEP="" PID="" APID="" PASSED=0 OUT="" CODE=0 TBUP=0 VG=ngtestbed LVS0=""
+step() { STEP=$1; say ""; say "== $1"; }
+fail() {
+	say "FAIL in step \"$STEP\": $*" >&2
+	say "work directory kept: $WORK" >&2
+	kill -TERM $$ 2>/dev/null
+	exit 1
+}
+trap 'exit 1' TERM
+# The logical volumes in the group that this run did not find there.
+ours() { lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d ' ' | grep -vxF -e "${LVS0:-none}" | grep '^ngv-'; }
+cleanup() {
+	local p m lv
+	for p in $APID $PID; do kill -9 "$p" 2>/dev/null; done
+	wait 2>/dev/null
+	"$BIN" agent clean 2>&1 | tail -1
+	umount /run/nextgen/secrets 2>/dev/null
+	for m in "$A"/volumes/*; do [ -d "$m" ] && umount "$m" 2>/dev/null; done
+	for lv in $(ours); do lvremove -qq -y "$VG/$lv" >/dev/null 2>&1 || say "could not remove $VG/$lv"; done
+	[ "$TBUP" = 1 ] && bash "$ROOT/scripts/home-trial/testbed.sh" down >/dev/null 2>&1
+	[ "$PASSED" = 1 ] && rm -rf "$WORK"
+}
+trap cleanup EXIT
+nx() {
+	local want=$1
+	shift
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" "$@" --dir "$D" 2>&1)
+	CODE=$?
+	[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* exited $CODE, want $want: $OUT"
+}
+has() { case $OUT in *"$1"*) return 0 ;; esac; return 1; }
+need() { has "$1" || fail "${2:-output} lacks \"$1\": $OUT"; }
+vf() { nx 0 view workload "$1" --tenant $T --field "$2"; say "$OUT"; }
+eid() { printf '%s-%010d' "$(vf "$1" instance.id)" "$(vf "$1" instance.generation)"; }
+log() { cat "$A/exec/$(eid "$1")/log" 2>/dev/null; }
+rs() { runsc --root "$RSROOT" "$@"; }
+# ready NAME SECS [GEN]: until NAME is ready, at generation GEN or later when given.
+ready() {
+	local i=0
+	until [ "$(vf "$1" ready)" = true ] && [ "$(vf "$1" instance.generation)" -ge "${3:-0}" ]; do
+		i=$((i + 1))
+		[ $i -ge "$2" ] && fail "waited $2 s for $1 to be ready: $(nx any view workload "$1" --tenant $T; say "$OUT" | tail -8)"
+		sleep 1
+	done
+}
+# sql SQL: run in pg's sandbox over its local socket (the image trusts local connections).
+sql() { rs exec "$(eid pg)" psql -U postgres -d app -Atc "$1" 2>&1; }
+acked() { log pg-writer | sed -n 's/^ack //p' | tail -1; }
+volid() { sed -n "s/.*volume $1 (\([^)]*\)): mounted.*/\1/p" "$A.out" | tail -1; }
+
+say "running on $(uname -s) $(uname -m), $(runsc --version 2>&1 | head -1); memory: $(free -m | awk '/^Mem:/ { print $2 " MiB, " $7 " MiB available" }')"
+if ! vgs "$VG" >/dev/null 2>&1; then
+	TBUP=1
+	bash "$ROOT/scripts/home-trial/testbed.sh" up >"$WORK/tb.env" 2>"$WORK/tb.err" || fail "testbed.sh up: $(tail -3 "$WORK/tb.err")"
+fi
+LVS0=$(lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d ' ')
+say "volume group $VG: $(vgs --noheadings --units m -o vg_size,vg_free "$VG" | awk '{ print $1 " in all, " $2 " free" }')"
+say "agent clean: $("$BIN" agent clean 2>&1 | tail -1)"
+TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
+TOKEN_node=$("$BIN" token add --file "$TOK" --node "$NODE" | tail -1)
+[ -n "$TOKEN_owner" ] && [ -n "$TOKEN_node" ] || fail "token add printed no token"
+mkdir -p "$D" "$A"
+"$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" --progress-deadline 120s >>"$D.out" 2>>"$D.err" &
+PID=$!
+i=0
+until [ -f "$D/nextgen.addr" ]; do
+	i=$((i + 1))
+	[ $i -gt 300 ] && fail "server not ready: $(tail -3 "$D.err")"
+	sleep 0.1
+done
+URL="http://$(cat "$D/nextgen.addr")"
+agent() {
+	"$BIN" agent --server "$URL" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$CACHE" --volume-group "$VG" >>"$A.out" 2>&1 &
+	APID=$!
+}
+agent
+printf '{"changes":[{"op":"put","kind":"tenant","name":"%s","fields":{"description":"made by scripts/home3-postgres.sh"}}]}' $T >"$WORK/tenant.json"
+nx 0 apply -f "$WORK/tenant.json" --tenant root
+EX=$ROOT/examples/postgres
+
+step "0. Bring up Postgres and the dump workload"
+nx 0 secret generate pg password --tenant $T
+say "$OUT"
+nx 0 plan -f "$EX/postgres.json" --tenant $T
+say "$OUT" | grep -iE 'secret|volume|memory|stop' | sed 's/^/  plan: /'
+need "secret pg field password: version 1, a file at /run/secrets/pg-password, mode 0400" "the plan"
+nx 0 apply -f "$EX/postgres.json" --tenant $T
+t0=$(date +%s)
+ready pg 300
+say "pg ready $(($(date +%s) - t0)) s after apply (with the image pull, if any), generation $(vf pg instance.generation), image $(vf pg image_digest)"
+ready pg-backup 120
+say "pg-backup ready; its report: $(cat "$A/volumes/$(volid pg-dumps)/data/report" 2>/dev/null | tail -1)"
+log pg | grep -E 'initdb|PostgreSQL init process complete|ready to accept' | sed 's/^/  pg: /'
+PGDATA_ID=$(volid pg-data)
+[ -n "$PGDATA_ID" ] || fail "the agent's log names no volume pg-data"
+say "pg-data is volume $PGDATA_ID; host view of its data directory: $(ls "$A/volumes/$PGDATA_ID/data" | head -5 | tr '\n' ' ')"
+[ -e "$A/volumes/$PGDATA_ID/data/PG_VERSION" ] || fail "no PG_VERSION at the top of pg-data: is PGDATA on the volume?"
+
+step "1. A client writes rows, each acknowledged after its commit"
+nx 0 apply -f "$EX/writer.json" --tenant $T
+ready pg-writer 60
+i=0
+until [ "$(acked)" -ge 200 ] 2>/dev/null; do
+	i=$((i + 1))
+	[ $i -ge 60 ] && fail "the writer acknowledged $(acked) rows in 60 s: $(log pg-writer | tail -3)"
+	sleep 1
+done
+say "acknowledged so far: $(acked)"
+
+step "2. The gate: Postgres killed with SIGKILL mid-write keeps every acknowledged row"
+g=$(vf pg instance.generation)
+before=$(acked)
+rs kill "$(eid pg)" KILL || fail "runsc kill"
+say "killed pg generation $g with SIGKILL at ack $before"
+ready pg 120 $((g + 1))
+log pg | grep -E 'not properly shut down|automatic recovery|redo done|ready to accept' | sed 's/^/  pg: /'
+i=0
+until [ "$(acked)" -ge $((before + 100)) ] 2>/dev/null; do
+	i=$((i + 1))
+	[ $i -ge 60 ] && fail "the writer did not go on after the restart: $(log pg-writer | tail -3)"
+	sleep 1
+done
+nx 0 delete workload pg-writer --tenant $T
+sleep 3
+M=$(acked)
+got=$(sql "select count(*) from acks where n <= $M")
+extra=$(sql "select count(*) from acks where n > $M")
+say "last acknowledged: $M; rows 1 to $M present: $got; rows past it (committed, ack not printed): $extra"
+[ "$got" = "$M" ] || fail "acknowledged rows lost: $got of $M"
+log pg-writer | grep -c '^fail ' | sed 's/^/  inserts that failed while pg was down: /'
+
+step "3. A stop by the agent gives Postgres a clean shutdown"
+g=$(vf pg instance.generation)
+old=$(eid pg)
+sed 's/"POSTGRES_DB": "app"}/"POSTGRES_DB": "app", "DRILL": "restart"}/' "$EX/postgres.json" >"$WORK/pg2.json"
+nx 0 apply -f "$WORK/pg2.json" --tenant $T
+ready pg 120 $((g + 1))
+grep -E 'SIGTERM|shutting down|shut down|exited' "$A/exec/$old/log" | sed 's/^/  old pg: /'
+log pg | grep -E 'was shut down at|not properly|automatic recovery' | sed 's/^/  new pg: /'
+log pg | grep -q 'not properly shut down' && fail "the restart after a stop needed recovery"
+log pg | grep -q 'was shut down at' || fail "the new generation's log does not say the last shutdown was clean"
+
+step "4. A dump and a restore test"
+R=$(sql "select count(*) from acks")
+say "rows before the dump: $R"
+DUMPS=$A/volumes/$(volid pg-dumps)/data
+touch "$DUMPS/now"
+i=0
+until grep -q 'restore test ok\|FAILED' "$DUMPS/report" 2>/dev/null; do
+	i=$((i + 1))
+	[ $i -ge 180 ] && fail "no restore test report in 180 s: $(tail -3 "$DUMPS/report" 2>/dev/null) $(log pg-backup | tail -3)"
+	sleep 1
+done
+sed 's/^/  report: /' "$DUMPS/report"
+grep -q FAILED "$DUMPS/report" && fail "the dump workload reported a failure"
+ls -l "$DUMPS" | sed 's/^/  dumps: /'
+peak=$(vf pg-backup memory_peak)
+lim=$((512 << 20))
+say "pg-backup memory peak: $((peak >> 20)) MiB of $((lim >> 20)) MiB ($((peak * 100 / lim))%); pg: $(($(vf pg memory_peak) >> 20)) MiB of 512 MiB"
+[ "$peak" -lt $((lim * 8 / 10)) ] || fail "the restore test's memory peak is over 80% of its limit"
+
+step "5. The machine is lost: the agent and its sandboxes killed, pg-data's logical volume removed"
+kill -9 "$APID"
+wait "$APID" 2>/dev/null
+"$BIN" agent clean 2>&1 | tail -1 | sed 's/^/  agent clean: /'
+for m in "$A"/volumes/*; do umount "$m" 2>/dev/null; done
+lvremove -qq -y "$VG/ngv-$PGDATA_ID" || fail "lvremove"
+say "removed $VG/ngv-$PGDATA_ID"
+nx 1 volume replace pg-data --empty --tenant $T
+say "  while the session lasts: $OUT"
+need "still reports volume pg-data present" "volume replace while the node's session lasts"
+i=0
+while :; do
+	nx any volume replace pg-data --empty --tenant $T --plan
+	[ "$CODE" = 0 ] && break
+	i=$((i + 1))
+	[ $i -ge 9 ] && fail "volume replace is still refused after 90 s: $OUT"
+	sleep 10
+done
+say "$OUT" | sed 's/^/  plan: /'
+nx 0 volume replace pg-data --empty --tenant $T
+say "  $(say "$OUT" | tail -1)"
+agent
+g=$(vf pg instance.generation)
+ready pg 180 $((g + 1))
+log pg | grep -E 'initdb|init process complete' | head -2 | sed 's/^/  pg: /'
+say "after the replace: $(sql "select count(*) from acks" | tail -1)"
+sql "select count(*) from acks" | grep -qx "$R" && fail "the table survived the lost volume: the drill lost nothing"
+
+step "6. The newest dump is restored"
+ready pg-backup 120
+newest=$(ls -1 "$DUMPS"/app-*.dump | sort | tail -1)
+say "restoring $(basename "$newest")"
+rs exec "$(eid pg-backup)" sh -c 'PGPASSWORD=$(cat /run/secrets/pg-password) pg_restore -h pg -U postgres -d app --clean --if-exists --no-owner "$0"' "/dumps/$(basename "$newest")" 2>&1 | sed 's/^/  pg_restore: /'
+got=$(sql "select count(*) from acks")
+say "rows after the restore: $got (before the dump: $R)"
+[ "$got" = "$R" ] || fail "the restore holds $got rows, the dump $R"
+
+step "end"
+nx 0 delete workload pg-backup --tenant $T
+nx 0 delete workload pg --tenant $T
+PASSED=1
+say ""
+say "PASS"

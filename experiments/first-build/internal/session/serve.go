@@ -474,7 +474,7 @@ func (r *Registry) assign(n *node, c *conn) {
 	}
 	var refs []view.CertRef
 	if err == nil && r.o.Keys != nil {
-		refs, err = view.NodeCertificates(v, r.k, gws)
+		refs, err = view.NodeCertificates(v, r.k, gws, time.Now())
 	}
 	// The tenant of each workload that runs a secret, to read its secrets' values.
 	tenants := map[ident.ID]string{}

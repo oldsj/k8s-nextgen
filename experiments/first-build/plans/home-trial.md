@@ -1701,3 +1701,28 @@ The backup never copies the root key. It refuses a target that would hold the ke
 - **The restore drill opens values with `secret reveal`, after the server already takes changes,** and each reveal is recorded. The check the design asks for, where restore asks for the key and opens every value before taking changes, belongs to the secrets work.
 - **A gateway that the node refuses shows in `nextgen node`, but opens no diagnosis on the gateway object.** That needs gateway diagnoses in the seed, and a controller that opens and ends them from the in-memory report, as R0112 does from volume evidence.
 - **Not run on the real node:** the verifier's two scripts. The test bed cases above reproduce them with the fake node.
+
+## Build log: four defects from the level 1 re-check
+
+### Built
+- **A route is never left waiting for a certificate that is not issued (R0409).** For every route, the check that runs on a changeset that puts or deletes a domain now asks which domain's issued, unexpired certificate serves the route before the change, and which would after it. A route served now that would have none after is refused: "this change to domain D cannot be made yet: ROUTE would move to domain OTHER's certificate, which is not issued, and would not be served until it is". The help says to declare the other domain first and wait for its certificate. This covers deleting the outer domain while the inner one has no certificate, and one changeset that declares the inner domain and deletes the outer. A refusal was chosen over deferring the delete, since nothing in the store holds a deferred delete today.
+- **A changed DNS set-up is self-checked at once.** The plan of a domain change to `dns`, `certificates_dns`, `credential`, `certificates_credential`, `dns_server`, `dns_key_name` or `zone` says: "the DNS set-up changes (FIELDS): the controller self-checks it at once after the change, and a failure opens R0401 on the domain; the current certificate stays until T, and its renewal at T works only with the new set-up". Plan writes no DNS records, so the check runs in the certificates controller: it self-checks a domain whose set-up differs from the one that last passed, even while its certificate needs nothing. A failure opens R0401 at once and retries with the usual backoff; a pass ends an open R0401. After a server start, a domain changed since its certificate was recorded is checked once; the others are not.
+- **A host is never served an expired certificate while another valid one names it.** The node's certificates are chosen among those valid now, longest domain first. Only when no covering domain has a valid certificate is an expired one sent, as before.
+- **A deleted domain's certificate ends.** The certificates controller updates it: it names no host, holds no chain and has no renewal time. The serial, issuer, dates and the key secret it used stay on record. A domain declared again under the same name takes that record over at its first issue, so `get certificate NAME` shows one certificate. The delete's plan says so, and names the key's secret as left behind, with the command: `nextgen secret destroy tls-NAME --version N --tenant root`, once per version.
+- **A renewal time is never earlier than a third of the certificate's life from now** (or from not-before, if later). The authority's renewal information on a 150 s certificate named a time already past, so the controller ordered again seconds after the first issue. The decision's reason says when the floor was used.
+
+### Shown
+- **`scripts/certs-testbed.sh` 4b:** after `delete domain sub`, its certificate names nothing and holds no chain; its serial stays.
+- **4f:** a route `deep` served with the zone's certificate. A changeset that declares domain `deep.ZONE` and deletes the zone's domain: R0409, naming the route. The inner domain declared without its zone, so its self-check never passes, then `delete domain`: R0409, and the route is still served with the zone's certificate.
+- **4g:** the 150 s domain's zone changed to a wrong one. The plan names the change. R0401 opens seconds after the apply, not at renewal. At the inner certificate's expiry, the route moves to the zone's valid certificate.
+- **On the test VM,** with the level 1 installation (`scripts/home1.sh` to its step 4) and the test bed's Pebble at 150 s, the verifier's three scripts each printed HELD:
+  - `level1-takedown.sh`: 200 after the domain was declared at the route's host.
+  - `level1-outer-delete.sh`: `delete domain outer` refused with R0409, naming `root/home/inner`; the host still answered 200.
+  - `level1-renewal.sh`: the page answered with a verified certificate after the first one expired.
+  - The renewal floor was used once in that run. The VM was left clean.
+- `scripts/stage1.sh` and `scripts/stage2.sh`: PASS.
+
+### Not shown, and limits
+- The set-up self-check after a change writes one TXT record per change; it does not run at plan time, so a wrong zone is still accepted, and is reported seconds later.
+- A route on a domain with no valid certificate at all is still sent the expired one. Whether serving nothing is better is for the owner.
+- The certificate record of a deleted domain is ended by the controller, a few seconds after the delete; until then the node is not sent it anyway, since the domain is no longer declared.

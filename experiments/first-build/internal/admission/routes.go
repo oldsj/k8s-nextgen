@@ -444,5 +444,31 @@ func (e *edge) checkDomain(pd *pending) error {
 			}
 		}
 	}
+	// A change to the DNS set-up is not checked here, since plan writes no DNS records; the
+	// certificates controller self-checks it at once after the change, and a failure opens
+	// R0401 then, not at the next renewal.
+	if pd.row.Op == entry.Update {
+		var changed []string
+		for _, f := range []kinds.ReadField{kinds.DomainDNS, kinds.DomainCertificatesDNS, kinds.DomainCredential, kinds.DomainCertificatesCredential,
+			kinds.DomainServer, kinds.DomainKeyName, kinds.DomainZone} {
+			if fd, ok := kr.FieldByName(f.Name); ok {
+				if _, was := pd.row.Old[fd.ID]; was {
+					changed = append(changed, f.Name)
+				}
+			}
+		}
+		if len(changed) > 0 {
+			line := fmt.Sprintf("the DNS set-up changes (%s): the controller self-checks it at once after the change, and a failure opens R0401 on the domain", strings.Join(changed, ", "))
+			if certs, err := e.v.ByIndex(e.k.Certificate.Kind, kinds.StrValue(pd.row.ID.String())); err == nil {
+				for _, c := range certs {
+					if c.State == store.Live && view.Str(e.k.Certificate, c, "renew_at") != "" {
+						line += fmt.Sprintf("; the current certificate stays until %s, and its renewal at %s works only with the new set-up",
+							view.Str(e.k.Certificate, c, "not_after"), view.Str(e.k.Certificate, c, "renew_at"))
+					}
+				}
+			}
+			e.lines["domain/"+name] = append(e.lines["domain/"+name], line)
+		}
+	}
 	return nil
 }

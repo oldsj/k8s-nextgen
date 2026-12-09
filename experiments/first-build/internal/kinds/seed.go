@@ -427,7 +427,7 @@ const routeDiagnoses = `[
 	 "message":"{host} is under domain {domain}, which obtains no certificates (domain {object} has certificates: none)",
 	 "help":"set certificates: dns-challenge on domain {object}, with a DNS method and its credential"}]`
 
-// domainDiagnoses are the domain kind's. Plan raises R0403 to R0408 at plan time; the
+// domainDiagnoses are the domain kind's. Plan raises R0403 to R0409 at plan time; the
 // certificates controller opens R0401 and R0402 on the domain.
 const domainDiagnoses = `[
 	{"code":"R0401","title":"the domain's DNS self-check failed",
@@ -464,7 +464,12 @@ const domainDiagnoses = `[
 	{"code":"R0408","title":"the change leaves routes with no certificate",
 	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"routes","type":{"base":"string"},"required":true}],
 	 "message":"this change to domain {domain} leaves {routes} with no certificate: no declared domain's certificate names them after it",
-	 "help":"change or delete those routes first, or declare a domain that covers them, in the same changeset or before"}]`
+	 "help":"change or delete those routes first, or declare a domain that covers them, in the same changeset or before"},
+	{"code":"R0409","title":"routes would wait for a certificate not yet issued",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"routes","type":{"base":"string"},"required":true},
+	          {"name":"other","type":{"base":"string"},"required":true}],
+	 "message":"this change to domain {domain} cannot be made yet: {routes} would move to domain {other}'s certificate, which is not issued, and would not be served until it is",
+	 "help":"declare domain {other} first and wait until nextgen get certificate shows its certificate issued; then delete or change domain {domain}"}]`
 
 // memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of
 // plans/stage4.md). Below it, plan refuses the field.

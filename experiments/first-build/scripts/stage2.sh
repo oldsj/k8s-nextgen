@@ -1528,7 +1528,7 @@ if wants 17; then
 	need "renewal stops: no certificate is ordered or renewed for d17.example.com and *.d17.example.com" "the domain delete's plan"
 	need "left behind: the certificate key's secret tls-d17 in the root tenant" "the domain delete's plan"
 	say "the domain's delete plans:"
-	say "$OUT" | grep -E 'renewal|left behind|decision stays' | sed 's/^/    /'
+	say "$OUT" | grep -E 'renewal|left behind|certificate ends' | sed 's/^/    /'
 	from=$(field last)
 	nx 0 delete domain d17 --tenant root
 	waitfor 20 'ended' decisions --from "$from" --target "$did" --kind diagnosis

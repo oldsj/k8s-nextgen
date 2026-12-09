@@ -16,6 +16,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -79,6 +80,11 @@ type certState struct {
 	// and the certificate unexpired. It lives in memory only: a restart forgets it, and its
 	// key version stays in the secret, named by nothing.
 	issued *issued
+	// checked is the DNS set-up (dnsSetup) whose self-check last passed. A domain whose set-up
+	// differs is self-checked at once, even while its certificate needs nothing: a wrong
+	// change then opens R0401 now, not at renewal. A restart forgets it; after a start, a
+	// domain changed since its certificate was recorded is self-checked once.
+	checked string
 }
 
 // issued is an issued certificate's decision, ready to record.
@@ -121,8 +127,12 @@ type domainWork struct {
 	dom  store.Object
 	cert store.Object
 	has  bool
-	diag store.Object
-	open bool
+	// prior is a live certificate of the same name left by a deleted domain: the first issue
+	// for this domain updates it, since a name is held once.
+	prior    store.Object
+	hasPrior bool
+	diag     store.Object
+	open     bool
 }
 
 func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.ID]*certState) error {
@@ -137,12 +147,22 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 		return err
 	}
 	var work []domainWork
-	var ended []domainWork // deleted domains whose diagnosis is still open
+	var ended []domainWork   // deleted domains whose diagnosis is still open
+	var cleared []domainWork // deleted domains whose certificate still names something
 	for _, d := range doms {
 		if d.State != store.Live {
 			delete(st, d.ID) // a deleted domain's retries end
 			if dg, open, err := view.OpenDiagnosis(v, k, d.ID); err == nil && open {
 				ended = append(ended, domainWork{dom: d, diag: dg, open: true})
+			}
+			if recs, err := v.ByIndex(k.Certificate.Kind, kinds.StrValue(d.ID.String())); err == nil {
+				for _, r := range recs {
+					var names []string
+					view.JSON(k.Certificate, r, "names", &names)
+					if r.State == store.Live && (len(names) > 0 || view.Str(k.Certificate, r, "chain") != "") {
+						cleared = append(cleared, domainWork{dom: d, cert: r, has: true})
+					}
+				}
 			}
 			continue
 		}
@@ -162,6 +182,11 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 				}
 			}
 		}
+		if !w.has {
+			if p, err := v.Object(d.Tenant, k.Certificate.Kind, d.Name); err == nil && p.State == store.Live {
+				w.prior, w.hasPrior = p, true
+			}
+		}
 		if w.diag, w.open, err = view.OpenDiagnosis(v, k, d.ID); err != nil {
 			v.Close()
 			return err
@@ -170,13 +195,21 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 	}
 	v.Close()
 	for _, w := range ended {
-		c.endDomainDiagnosis(ctx, w)
+		c.endDomainDiagnosis(ctx, w, "retired", fmt.Sprintf("domain %s: deleted; %s ends", w.dom.Name, view.Str(c.k.Diagnosis, w.diag, "code")))
+	}
+	for _, w := range cleared {
+		c.endCertificate(ctx, w)
 	}
 	now := time.Now()
 	for _, w := range work {
 		s := st[w.dom.ID]
 		if s == nil {
 			s = &certState{}
+			// At a start, a domain unchanged since its certificate was recorded counts as
+			// self-checked: the check passed before that issue. One changed since is checked.
+			if w.has && w.dom.Index.Compare(w.cert.Index) < 0 {
+				s.checked = c.dnsSetup(w.dom)
+			}
 			st[w.dom.ID] = s
 		}
 		if s.rev != w.dom.Rev.String() { // the domain changed: try at once
@@ -184,6 +217,19 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 		}
 		if c.certCurrent(w, now) {
 			s.issued = nil
+			if setup := c.dnsSetup(w.dom); s.checked != setup && !now.Before(s.next) {
+				if err := c.recheck(ctx, o, w); err != nil {
+					s.failures++
+					wait := o.Backoff
+					for i := 1; i < s.failures && wait < o.BackoffCap; i++ {
+						wait *= 2
+					}
+					s.next = now.Add(min(wait, o.BackoffCap))
+					c.o.Logf("controller:certificates: domain %s: %v; next self-check in %s", w.dom.Name, err, min(wait, o.BackoffCap))
+					continue
+				}
+				s.checked, s.failures, s.next = setup, 0, time.Time{}
+			}
 			continue
 		}
 		if now.Before(s.next) {
@@ -296,6 +342,7 @@ func (c *Controllers) certAttempt(ctx context.Context, o CertOptions, w domainWo
 		return fmt.Errorf("self-check: %w", err)
 	}
 	c.o.Logf("controller:certificates: domain %s: the DNS self-check through %s passed", w.dom.Name, mname)
+	s.checked = c.dnsSetup(w.dom)
 	is, err := c.order(ctx, o, w, dw)
 	if err == nil {
 		is.domRev = w.dom.Rev.String()
@@ -417,7 +464,7 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 	if err != nil {
 		return nil, fmt.Errorf("keeping the certificate key: %w", err)
 	}
-	renewAt, renewBy := renewal(octx, cl.Client, leaf)
+	renewAt, renewBy, floored := renewal(octx, cl.Client, leaf, time.Now())
 	got := slices.Clone(leaf.DNSNames)
 	slices.Sort(got)
 	fields := map[string]json.RawMessage{
@@ -427,8 +474,8 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 		"renew_by": raw(renewBy), "chain": raw(chain), "key_secret": raw(derive.CertificateKeySecret(w.dom.Name)),
 		"key_version": raw(keyVersion), "directory": raw(directory), "account": raw(acct.Location)}
 	return &issued{fields: fields, notAfter: leaf.NotAfter,
-		reason: fmt.Sprintf("certificate %s issued by %s, expires %s, renew at %s (%s)", strings.Join(got, ","),
-			leaf.Issuer.CommonName, leaf.NotAfter.UTC().Format(time.RFC3339), renewAt.UTC().Format(time.RFC3339), renewBy)}, nil
+		reason: fmt.Sprintf("certificate %s issued by %s, expires %s, renew at %s (%s%s)", strings.Join(got, ","),
+			leaf.Issuer.CommonName, leaf.NotAfter.UTC().Format(time.RFC3339), renewAt.UTC().Format(time.RFC3339), renewBy, floored)}, nil
 }
 
 // record writes an issued certificate's decision: an insert for the domain's first, else an
@@ -436,6 +483,9 @@ func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw
 // made). It ends an open diagnosis on the domain.
 func (c *Controllers) record(ctx context.Context, w domainWork, is *issued) error {
 	row := admission.DecisionRow{Op: "insert", Kind: "certificate", Name: w.dom.Name, Fields: is.fields}
+	if !w.has && w.hasPrior {
+		row = admission.DecisionRow{Op: "update", Kind: "certificate", ID: w.prior.ID, Prev: w.prior.Rev, Fields: is.fields}
+	}
 	if w.has {
 		fields := maps.Clone(is.fields)
 		delete(fields, "domain")
@@ -455,13 +505,30 @@ func (c *Controllers) record(ctx context.Context, w domainWork, is *issued) erro
 }
 
 // renewal is when to renew: the time the issuer's renewal information selects, else two
-// thirds of the way through the certificate's life.
-func renewal(ctx context.Context, cl *acme.Client, leaf *x509.Certificate) (time.Time, string) {
-	if ri, err := cl.GetRenewalInfo(ctx, leaf); err == nil && ri.HasWindow() && !ri.SelectedTime.IsZero() {
-		return ri.SelectedTime, "ari"
-	}
+// thirds of the way through the certificate's life. Neither is earlier than a third of the
+// life after now (or after not-before, when that is later): a renewal time already past, or
+// one moments away, would order again at once after every issue, a loop that a strange
+// answer from an authority could start. The third string says when the floor was used.
+func renewal(ctx context.Context, cl *acme.Client, leaf *x509.Certificate, now time.Time) (time.Time, string, string) {
 	life := leaf.NotAfter.Sub(leaf.NotBefore)
-	return leaf.NotBefore.Add(life * 2 / 3), "two-thirds"
+	at, by := leaf.NotBefore.Add(life*2/3), "two-thirds"
+	if ri, err := cl.GetRenewalInfo(ctx, leaf); err == nil && ri.HasWindow() && !ri.SelectedTime.IsZero() {
+		at, by = ri.SelectedTime, "ari"
+	}
+	if floor := renewalFloor(leaf.NotBefore, leaf.NotAfter, now); at.Before(floor) {
+		return floor, by, fmt.Sprintf("; its time %s was earlier than a third of the life from now, so that is used", at.UTC().Format(time.RFC3339))
+	}
+	return at, by, ""
+}
+
+// renewalFloor is the earliest renewal time renewal gives: a third of the certificate's life
+// after now, or after not-before when that is later.
+func renewalFloor(notBefore, notAfter, now time.Time) time.Time {
+	from := now
+	if notBefore.After(now) {
+		from = notBefore
+	}
+	return from.Add(notAfter.Sub(notBefore) / 3)
 }
 
 // key reads the ECDSA P-256 key kept in secret name, or makes one. A key made for a
@@ -531,11 +598,10 @@ func httpClient(extraRoot string) (*http.Client, error) {
 }
 
 // endDomainDiagnosis ends a deleted domain's open diagnosis, as retired.
-func (c *Controllers) endDomainDiagnosis(ctx context.Context, w domainWork) {
-	d := admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
-		Reason: fmt.Sprintf("domain %s: deleted; %s ends", w.dom.Name, view.Str(c.k.Diagnosis, w.diag, "code")),
+func (c *Controllers) endDomainDiagnosis(ctx context.Context, w domainWork, endReason, reason string) {
+	d := admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID, Reason: reason,
 		Rows: []admission.DecisionRow{{Op: "update", Kind: "diagnosis", ID: w.diag.ID, Prev: w.diag.Rev, Fields: map[string]json.RawMessage{
-			"state": raw("ended"), "end_reason": raw("retired")}}}}
+			"state": raw("ended"), "end_reason": raw(endReason)}}}}
 	v, err := c.o.Store.Read(ctx, c.o.Budget)
 	if err != nil {
 		return
@@ -572,4 +638,63 @@ func (c *Controllers) openDomainDiagnosis(ctx context.Context, w domainWork, cod
 	if err := c.decide(ctx, v, certificatesP, d); err != nil {
 		c.o.Logf("controller:certificates: domain %s: %v", w.dom.Name, err)
 	}
+}
+
+// endCertificate ends a deleted domain's certificate decision: the record stays, with its
+// serial, issuer, dates and the key secret it used, but it names no host and holds no chain,
+// so nothing can serve it. A domain declared again under the same name takes the record over
+// at its first issue. The key's secret is left for `secret destroy`, as the delete's plan says.
+func (c *Controllers) endCertificate(ctx context.Context, w domainWork) {
+	d := admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
+		Reason: fmt.Sprintf("domain %s: deleted; its certificate (serial %s) ends: it names no host and its chain is dropped",
+			w.dom.Name, view.Str(c.k.Certificate, w.cert, "serial")),
+		Rows: []admission.DecisionRow{{Op: "update", Kind: "certificate", ID: w.cert.ID, Prev: w.cert.Rev, Fields: map[string]json.RawMessage{
+			"names": raw([]string{}), "chain": raw(""), "renew_at": raw("")}}}}
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return
+	}
+	if err := c.decide(ctx, v, certificatesP, d); err != nil {
+		c.o.Logf("controller:certificates: domain %s: ending its certificate: %v", w.dom.Name, err)
+	}
+}
+
+// dnsSetup is what the domain's DNS self-check depends on: the certificates half's method,
+// server, key name, zone and credential with its recorded version.
+func (c *Controllers) dnsSetup(dom store.Object) string {
+	dkr := c.k.Domain
+	name := view.FStr(dkr, dom, kinds.DomainCertificatesDNS)
+	if name == "" {
+		name = view.FStr(dkr, dom, kinds.DomainDNS)
+	}
+	cred := view.FStr(dkr, dom, kinds.DomainCertificatesCredential)
+	if cred == "" {
+		cred = view.FStr(dkr, dom, kinds.DomainCredential)
+	}
+	return strings.Join([]string{name, view.FStr(dkr, dom, kinds.DomainServer), view.FStr(dkr, dom, kinds.DomainKeyName),
+		view.FStr(dkr, dom, kinds.DomainZone), cred, strconv.FormatInt(view.DomainSecretVersions(dkr, dom)[cred], 10)}, "\x00")
+}
+
+// recheck self-checks a domain whose certificate needs nothing but whose DNS set-up changed.
+// A failure opens R0401 at once; a pass ends an open R0401.
+func (c *Controllers) recheck(ctx context.Context, o CertOptions, w domainWork) error {
+	domain := view.FStr(c.k.Domain, w.dom, kinds.DomainName)
+	m, mname, err := c.method(ctx, o, w.dom)
+	var dw *dnswrite.Writer
+	if err == nil {
+		dw, err = dnswrite.New(m, domain)
+	}
+	if err == nil {
+		dw.Authority = o.DNSAuthority
+		err = selfCheck(ctx, dw, domain)
+	}
+	if err != nil {
+		c.openDomainDiagnosis(ctx, w, "R0401", map[string]string{"domain": domain, "method": mname, "error": err.Error(), "days_left": c.daysLeft(w)})
+		return fmt.Errorf("self-check after a change to its DNS set-up: %w", err)
+	}
+	c.o.Logf("controller:certificates: domain %s: the DNS self-check through %s passed", w.dom.Name, mname)
+	if w.open && view.Str(c.k.Diagnosis, w.diag, "code") == "R0401" {
+		c.endDomainDiagnosis(ctx, w, "ready", fmt.Sprintf("domain %s: the DNS self-check through %s passed; R0401 ends", w.dom.Name, mname))
+	}
+	return nil
 }

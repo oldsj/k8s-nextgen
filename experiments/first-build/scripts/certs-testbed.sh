@@ -3,7 +3,9 @@
 # slice 6"). A domain is declared on the test bed's zone; its DNS self-check passes; the test
 # authority issues the wildcard; a restart orders nothing; a fake node with a route under the
 # domain receives the certificate; a wrong TSIG secret fails at set-up in seconds with R0401;
-# and neither key, nor the TSIG secret, appears in the store, the kept log or any output.
+# a domain whose routes would wait for an unissued certificate is not deleted; a wrong zone is
+# self-checked at once, and at expiry a route moves to a valid outer certificate; and neither
+# key, nor the TSIG secret, appears in the store, the kept log or any output.
 #
 # It needs the test bed up, and its variables in the environment:
 #   TESTBED_NO_VG=1 scripts/home-trial/testbed.sh up > tb.env   # as root, on Linux
@@ -177,15 +179,18 @@ n=$(grep -c 'self-check through rfc2136 passed' "$D.out")
 say "after 10 s: 2 certificate decisions, the self-checks and the orders not repeated"
 nx 0 snapshot
 
-step "4b. Deleting the domain below the apex: renewal stops, the record and the key stay"
+step "4b. Deleting the domain below the apex: renewal stops, its certificate ends, the key stays"
 printf '{"changes":[{"op":"delete","kind":"domain","name":"sub"}]}' >"$WORK/delsub.json"
 nx 0 plan -f "$WORK/delsub.json" --tenant root
-need "its certificate decision stays on record" "the domain delete's plan"
+need "its certificate ends: the controller drops its chain" "the domain delete's plan"
 need "left behind: the certificate key's secret tls-sub" "the domain delete's plan"
-say "$OUT" | grep -E 'renewal|stays on record|left behind' | sed 's/^/    /'
+say "$OUT" | grep -E 'renewal|certificate ends|left behind' | sed 's/^/    /'
 nx 0 delete domain sub --tenant root
-nx 0 decisions --from 1.0 --kind certificate --count
-say "deleted; certificate decisions on record: $OUT"
+waitfor 15 '^\[\]$' get certificate sub --tenant root --field names
+nx 0 get certificate sub --tenant root --field chain
+[ -z "$OUT" ] || fail "the deleted domain's certificate still holds its chain"
+nx 0 get certificate sub --tenant root --field serial
+say "deleted; its certificate ends: no names, no chain, serial $OUT kept on record"
 
 # fakeup: the fake node again, serving page, for the steps below.
 fakeup() {
@@ -237,6 +242,42 @@ tail -n +"$FROM" "$WORK/fake/log" | grep -E '^(  route|    served|certificate)' 
 nx 0 delete domain pg --tenant root
 kill -TERM "$FPID"; wait "$FPID" 2>/dev/null; FPID=""
 
+# servedby ROUTE: the domain whose certificate the fake node last showed for ROUTE, from FROM.
+servedby() { tail -n +"$FROM" "$WORK/fake/log" | awk -v r="$1" '$1 == "route" && $2 == r { want = 1; d = "none"; next } want && /^    served with the certificate of / { d = $NF; next } want { want = 0; last = d } END { if (want) last = d; print last }'; }
+
+step "4f. A domain whose routes would wait for another domain's certificate is not deleted"
+printf '{"changes":[{"op":"put","kind":"route","name":"deep","fields":{"host":"deep.%s","to":"page","port":8080,"who":"public"}}]}' "$TESTBED_ZONE" >"$WORK/deep-route.json"
+nx 0 apply -f "$WORK/deep-route.json" --tenant t1
+FROM=$(($(wc -l <"$WORK/fake/log") + 1))
+fakeup
+fakewait 30 "served with the certificate of $TESTBED_ZONE"
+[ "$(servedby t1/deep)" = "$TESTBED_ZONE" ] || fail "route deep is served by $(servedby t1/deep), want $TESTBED_ZONE"
+# One changeset that declares the inner domain and deletes the outer one.
+domain deep tsig "deep.$TESTBED_ZONE" "$TESTBED_ZONE"
+python3 -I - "$WORK/deep.json" >"$WORK/swap.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["changes"].append({"op": "delete", "kind": "domain", "name": "tb"})
+print(json.dumps(d))
+PY
+nx 2 plan -f "$WORK/swap.json" --tenant root
+need "R0409" "the plan of a changeset that declares the inner domain and deletes the outer"
+need "root/t1/deep (deep.$TESTBED_ZONE) would move to domain deep.$TESTBED_ZONE's certificate, which is not issued" "R0409"
+say "$OUT" | grep -A1 R0409 | sed 's/^/    /'
+# The inner domain declared without its zone: its self-check never passes. Then the delete.
+domain deep tsig "deep.$TESTBED_ZONE"
+nx 0 apply -f "$WORK/deep.json" --tenant root
+sleep 3
+nx 2 delete domain tb --tenant root
+need "R0409" "delete domain tb while deep's certificate is not issued"
+say "    delete domain tb: $(say "$OUT" | grep R0409 | head -1)"
+nx 0 get domain tb --tenant root --field domain
+[ "$(servedby t1/deep)" = "$TESTBED_ZONE" ] || fail "route deep is served by $(servedby t1/deep) after the refused delete"
+say "route deep is still served with $TESTBED_ZONE's certificate"
+nx 0 delete domain deep --tenant root
+nx 0 delete route deep --tenant t1
+kill -TERM "$FPID"; wait "$FPID" 2>/dev/null; FPID=""
+
 step "4e. Renewal reaching its time: a second test authority issues certificates valid for 150 s"
 TB=$(dirname "$(dirname "$TESTBED_ISSUING_ROOT")")
 mkdir -p "$WORK/pebble2"
@@ -278,6 +319,28 @@ nx 0 decisions --from 1.0 --target "$id" --kind certificate
 say "$OUT" | cut -c1-220 | sed 's/^/    /'
 grep -q 'P0203' "$D.out" && fail "a decision was refused with P0203: $(grep P0203 "$D.out" | head -2)"
 say "renewed before the first expired; the fake node received the new certificate (not after $second)"
+
+step "4g. A wrong zone is self-checked at once; at expiry the route is served with the outer domain's valid certificate"
+domain short tsig "short.$TESTBED_ZONE" "$TESTBED_PARENT_ZONE" "https://127.0.0.1:14100/dir"
+nx 0 plan -f "$WORK/short.json" --tenant root
+need "the DNS set-up changes (zone): the controller self-checks it at once after the change, and a failure opens R0401 on the domain" "the zone change's plan"
+say "$OUT" | grep 'DNS set-up changes' | sed 's/^/    /'
+t0=$(date +%s)
+nx 0 apply -f "$WORK/short.json" --tenant root
+waitfor 30 'R0401' decisions --from 1.0 --target "$id" --kind diagnosis
+say "    R0401 opened $(($(date +%s) - t0)) s after the change: $(say "$OUT" | grep R0401 | tail -1 | cut -c1-200)"
+[ "$(servedby t1/short)" = "short.$TESTBED_ZONE" ] || fail "before expiry route short is served by $(servedby t1/short)"
+left=$(($(date -u -d "$second" +%s) - $(date -u +%s)))
+say "    waiting $left s for the inner certificate to expire"
+FROM=$(($(wc -l <"$WORK/fake/log") + 1))
+i=0
+until [ "$(servedby t1/short)" = "$TESTBED_ZONE" ]; do
+	i=$((i + 1))
+	[ $i -gt $(((left + 30) * 2)) ] && fail "after the inner certificate expired, route short is served by $(servedby t1/short), want $TESTBED_ZONE"
+	sleep 0.5
+done
+[ "$(date -u +%s)" -ge "$(date -u -d "$second" +%s)" ] || fail "route short moved to the outer certificate before the inner one expired"
+say "at expiry route short moved to $TESTBED_ZONE's certificate, which is valid and names it"
 kill -TERM "$FPID"; wait "$FPID" 2>/dev/null; FPID=""
 nx 0 delete route short --tenant t1
 nx 0 delete domain short --tenant root

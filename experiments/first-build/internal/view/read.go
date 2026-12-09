@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -655,6 +656,14 @@ func namesHost(names []string, host string) bool {
 	return slices.Contains(names, host) || (parent != "" && slices.Contains(names, "*."+parent))
 }
 
+// validAt says whether a certificate whose not-after is notAfter (RFC 3339) is still valid at
+// now. One that cannot be read counts as valid: the choice then falls back to the longest
+// domain, as before.
+func validAt(notAfter string, now time.Time) bool {
+	t, err := time.Parse(time.RFC3339, notAfter)
+	return err != nil || now.Before(t)
+}
+
 // CertRef is one domain's issued certificate a node's gateways need, without its key: the
 // session reads the key from the secret it names.
 type CertRef struct {
@@ -664,10 +673,11 @@ type CertRef struct {
 }
 
 // NodeCertificates fills each route's Domain in gws and lists the certificates they need: for
-// each route, the longest declared domain whose live certificate names its host. A domain
+// each route, the longest declared domain whose live certificate names its host and is valid
+// at now; only when none is valid, the longest whose certificate names it. A domain
 // declared at or above a served route's host takes the route over only once its certificate
 // exists; until then the route keeps the certificate it had (derive.CertificateFor).
-func NodeCertificates(v store.View, k Kinds, gws []nodeproto.Gateway) ([]CertRef, error) {
+func NodeCertificates(v store.View, k Kinds, gws []nodeproto.Gateway, now time.Time) ([]CertRef, error) {
 	var hosts int
 	for _, g := range gws {
 		hosts += len(g.Routes)
@@ -714,20 +724,31 @@ func NodeCertificates(v store.View, k Kinds, gws []nodeproto.Gateway) ([]CertRef
 	for gi := range gws {
 		for ri := range gws[gi].Routes {
 			r := &gws[gi].Routes[ri]
-			for _, dn := range derive.Covering(r.Host, names) {
-				ref, err := certOf(dn)
-				if err != nil {
-					return nil, err
+			// Certificates valid now first, longest domain first; an expired one only when no
+			// covering domain has a valid one.
+			chosen := ""
+			for _, valid := range []bool{true, false} {
+				for _, dn := range derive.Covering(r.Host, names) {
+					ref, err := certOf(dn)
+					if err != nil {
+						return nil, err
+					}
+					if ref == nil || !namesHost(ref.Cert.Names, r.Host) || (valid && !validAt(ref.Cert.NotAfter, now)) {
+						continue
+					}
+					chosen = dn
+					break
 				}
-				if ref == nil || !namesHost(ref.Cert.Names, r.Host) {
-					continue
+				if chosen != "" {
+					break
 				}
-				r.Domain = dn
-				if !used[dn] {
-					used[dn] = true
-					out = append(out, *ref)
+			}
+			if chosen != "" {
+				r.Domain = chosen
+				if !used[chosen] {
+					used[chosen] = true
+					out = append(out, *certs[chosen])
 				}
-				break
 			}
 		}
 	}

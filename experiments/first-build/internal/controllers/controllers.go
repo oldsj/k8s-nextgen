@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -56,6 +57,12 @@ type Controllers struct {
 	byInst    map[ident.ID]ident.ID // instance -> workload
 
 	secretsSeen map[ident.ID]bool // secrets the secrets controller found missing a version
+
+	// recordsChanges counts the store's changes that controller:records reads (routes,
+	// gateways, domains, DNS records, diagnoses, tenants), and every resubscription. An idle
+	// records pass whose count is unchanged reuses what it read, and reads nothing.
+	recordsChanges atomic.Uint64
+	recordsDirty   atomic.Bool // controller:records decided something since it last read
 }
 
 func New(o Options) *Controllers {
@@ -185,8 +192,18 @@ func (c *Controllers) watch(ctx context.Context) {
 		}
 		c.scan(ctx)
 		c.Poke()
+		c.recordsChanges.Add(1)
 		for ch2 := range ch {
 			o := ch2.Object
+			// A change whose kind the store could not look up is counted too: what was not
+			// read is not taken as seen, so the records pass reads the store again.
+			if o.Kind.IsZero() {
+				c.recordsChanges.Add(1)
+			}
+			switch o.Kind {
+			case c.k.Route.Kind, c.k.Gateway.Kind, c.k.Domain.Kind, c.k.DNSRecord.Kind, c.k.Diagnosis.Kind, c.k.Tenant.Kind:
+				c.recordsChanges.Add(1)
+			}
 			switch o.Kind {
 			case c.k.Workload.Kind:
 				c.mu.Lock()

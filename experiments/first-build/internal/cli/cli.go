@@ -533,7 +533,8 @@ func Token(args []string) int {
 		// A node given as lost at a restore: its lines from before the restore are refused by
 		// the server, and a line added beside one would take its actor, which the restore
 		// ended. They are removed first, so the new line is a new node's and the only one.
-		if at, where := lostAt(*file, *dir, *node); !at.IsZero() {
+		at, where, asked := lostAt(*file, *dir, *node)
+		if !at.IsZero() {
 			if n, err := authz.LostNodeLines(*file, *node, at); err != nil {
 				return fail(err)
 			} else if n > 0 {
@@ -543,6 +544,16 @@ func Token(args []string) int {
 				}
 				fmt.Fprintf(Out, "removed %d line(s) of node %s first: the store at %s was restored at %s with %s given as lost, and its server refuses them. The token below enrols %s as a new node\n",
 					k, *node, where, at.UTC().Format(time.RFC3339), *node, *node)
+			}
+		} else if !asked {
+			// No store to ask, and the file already has a line for the node: if the node was
+			// given as lost, the server refuses the old line and the new one beside it. Say so
+			// here, where the person is, and not only in the server's log.
+			if n, err := authz.LostNodeLines(*file, *node, time.Now().Add(time.Hour)); err != nil {
+				return fail(err)
+			} else if n > 0 {
+				fmt.Fprintf(Out, "note: could not tell whether %s was given as lost at a restore: no store whose server reads %s was found, and the file already holds %d line(s) for %s. If it was, the server refuses the token below: run again with --dir D (the store's directory), or remove its old line first with nextgen token remove --file %s --node %s\n",
+					*node, *file, n, *node, *file, *node)
 			}
 		}
 	}
@@ -561,25 +572,41 @@ func Token(args []string) int {
 // when the token file is its DIR/tokens, or when its server recorded that it reads this file.
 // The zero time means none was found: the add goes on as ever, and a server that refuses the
 // new line says why in its log.
-func lostAt(file, dir, node string) (time.Time, string) {
+//
+// asked says whether there was a store to ask: dir, if given and a directory, or a place
+// looked in that holds a store (its state, a restore marker or the server's record of its
+// token file) whose server reads this file. Without one the caller cannot tell a node that
+// was never lost from one whose restored store is somewhere else, and says so.
+func lostAt(file, dir, node string) (at time.Time, where string, asked bool) {
 	abs, err := filepath.Abs(file)
 	if err != nil {
-		return time.Time{}, ""
+		return time.Time{}, "", false
 	}
 	cands := []string{dir}
 	if dir == "" {
 		cands = []string{filepath.Dir(abs), filepath.Join(filepath.Dir(abs), "server"), "/var/lib/nextgen/server"}
 	}
 	for _, d := range cands {
+		reads := dir != "" || abs == filepath.Join(d, "tokens") || restore.RecordedTokens(d) == abs
 		m, err := restore.ReadMarker(d)
-		if err != nil || m == nil || !slices.Contains(m.NodesLost, node) {
+		if err != nil || !reads {
 			continue
 		}
-		if dir != "" || abs == filepath.Join(d, "tokens") || restore.RecordedTokens(d) == abs {
-			return m.At, d
+		if m != nil && slices.Contains(m.NodesLost, node) {
+			return m.At, d, true
+		}
+		if dir != "" {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				asked = true
+			}
+			continue
+		}
+		_, serr := os.Stat(filepath.Join(d, "state.db"))
+		if m != nil || serr == nil || restore.RecordedTokens(d) != "" {
+			asked = true
 		}
 	}
-	return time.Time{}, ""
+	return time.Time{}, "", asked
 }
 
 func tokenRemove(args []string) int {

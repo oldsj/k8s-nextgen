@@ -110,7 +110,7 @@ i=0
 until [ "$(dq "$last")" = 192.0.2.10 ]; do i=$((i + 1)); [ $i -gt 1200 ] && fail "$last not answered in 600 s"; sleep 0.5; done
 t2=$(ms)
 nx 0 decisions --from 1.0 --kind dns_record --count
-say "$ROUTES workloads and routes applied in $((t1 - t0)) ms; every record answered $((t2 - t1)) ms after the last apply; $OUT dns_record decisions"
+say "$ROUTES workloads and routes applied in $((t1 - t0)) ms ($(((t1 - t0) / ROUTES)) ms an apply, with $TENANTS tenants); every record answered $((t2 - t1)) ms after the last apply; $OUT dns_record decisions"
 say "  records passes while writing: $(passes records "$from" | stats)"
 say "  certificates passes while writing: $(passes certificates "$from" | stats)"
 say "  memory with the fake node serving: $(rss)"
@@ -126,6 +126,7 @@ until passes records "$from" | grep -q 'sent [1-9]'; do i=$((i + 1)); [ $i -gt 2
 sleep 10
 say "  the first records pass after a start checks every kept record: $(passes records "$from" | grep 'sent [1-9]' | head -1 | sed 's/.*a pass/a pass/')"
 say "  records passes since the start: $(passes records "$from" | stats)"
+say "  idle records passes since the start (no DNS query): $(passes records "$from" | grep 'sent 0 ' | stats)"
 say "  certificates passes since the start: $(passes certificates "$from" | stats)"
 say "  memory, 10 s after that pass: $(rss)"
 grep -q 'budget' "$D.err" "$D.out" && say "  a read passed its budget: $(grep budget "$D.err" "$D.out" | head -2)"

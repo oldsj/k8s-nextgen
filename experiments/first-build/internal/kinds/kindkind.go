@@ -307,10 +307,8 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 		}
 		if f.Indexed {
 			indexed++
-			if kr.Class != Decision {
-				add(CodeType, path+".indexed", "only a decision kind has an indexed field")
-			} else if indexed > 1 {
-				add(CodeType, path+".indexed", "a decision kind has at most one indexed field")
+			if indexed > 1 {
+				add(CodeType, path+".indexed", "a kind has at most one indexed field")
 			}
 		}
 		t, ok := checkType(fi.Type, path+".type", false, add)

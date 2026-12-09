@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -30,6 +31,10 @@ import (
 
 // helloWithin is how long an agent has to send its Hello after the upgrade.
 const helloWithin = 5 * time.Second
+
+// maxRemovedProofs is how many removed nodes' agents may be proving their key at once
+// (TellRemoved).
+const maxRemovedProofs = 4
 
 // ticksKept is how many Ping send times a session keeps, to age the reports that echo them.
 const ticksKept = 64
@@ -74,6 +79,8 @@ type Registry struct {
 	gen  uint64
 	term uint64
 	ctx  context.Context
+
+	removedProofs atomic.Int32 // TellRemoved calls in hand
 
 	mu      sync.Mutex
 	nodes   map[string]*node
@@ -171,6 +178,7 @@ func (r *Registry) Start(ctx context.Context) error {
 // plus Grace, by the long-pause rule. It returns the nodes given as lost at a restore whose
 // record is still the backup's.
 func (r *Registry) load(ctx context.Context) (lost []string, err error) {
+	st := r.o.Store.Status() // a read of its own, so before the view is opened
 	v, err := r.o.Store.Read(ctx, r.o.Budget)
 	if err != nil {
 		return nil, err
@@ -191,7 +199,6 @@ func (r *Registry) load(ctx context.Context) (lost []string, err error) {
 	if err != nil {
 		return nil, err
 	}
-	st := r.o.Store.Status()
 	r.mu.Lock()
 	r.cluster = cluster
 	r.prefix = netaddr.Prefix(root.ID)

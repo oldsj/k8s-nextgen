@@ -406,6 +406,10 @@ func doRestore(o restoreOpts) error {
 	if err != nil {
 		return fail("the backup's store does not open: %v", err)
 	}
+	if err := sameSeed(ctx, s); err != nil {
+		s.Close()
+		return fail("the backup's store is not one this release opens: %v", err)
+	}
 	facts, err := readRestored(ctx, s, prov, m.LogLast)
 	s.Close()
 	if err != nil {
@@ -474,7 +478,9 @@ func doRestore(o restoreOpts) error {
 
 	// Into place: the key, the token file, then the store by one rename. From here a signal
 	// waits: a restore stopped between the renames would leave a store without its tokens.
-	mk := restore.Marker{At: time.Now().UTC().Truncate(time.Millisecond), Backup: filepath.Base(from), Made: m.Made,
+	// The marker's time is kept as fine as the clock gives it: the server compares each lost
+	// node's token lines with it exactly (authz.RefuseNodes).
+	mk := restore.Marker{At: time.Now().UTC(), Backup: filepath.Base(from), Made: m.Made,
 		SnapshotIndex: m.SnapshotIndex, LogLast: m.LogLast, Index: facts.index, NodesLost: lost, Authenticated: m.MAC != nil,
 		Tokens: tokens, Held: true}
 	if mk.NodesLost == nil {
@@ -582,7 +588,7 @@ func doRestore(o restoreOpts) error {
 		say("    %s", tokenLine(l))
 	}
 	for _, name := range lost {
-		say("  Left out: the %d token line(s) of node %s, given as lost. The marker in the store names it: the server refuses every token of that node added before this restore (%s), whatever token file it reads.", lostLines[name], name, mk.At.Truncate(time.Second).Format(time.RFC3339))
+		say("  Left out: the %d token line(s) of node %s, given as lost. The marker in the store names it: the server refuses every token of that node added before this restore (%s), whatever token file it reads.", lostLines[name], name, mk.At.Format(time.RFC3339Nano))
 	}
 	had := func(set []authz.Line, l authz.Line) bool {
 		return slices.ContainsFunc(set, func(x authz.Line) bool { return x.Hash == l.Hash })

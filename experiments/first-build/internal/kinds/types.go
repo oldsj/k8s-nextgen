@@ -108,7 +108,7 @@ type Field struct {
 	Required bool    `json:"required,omitempty"`
 	Default  *Value  `json:"default,omitempty"`
 	Effect   string  `json:"effect"`            // "live" | "restart" | "replace"
-	Indexed  bool    `json:"indexed,omitempty"` // decision kinds only; at most one per kind
+	Indexed  bool    `json:"indexed,omitempty"` // at most one per kind
 }
 
 type Class string

@@ -9,7 +9,6 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
-	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -29,6 +28,11 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if why := s.Tokens.WhyRefused(hash); ok && !known && why != "" {
 		writeErr(w, http.StatusUnauthorized, "error[A0100] this token's line is in the control plane's token file and is refused: "+why)
+		return
+	}
+	// A node removed after its token was: its agent, cut off when the token went, comes back
+	// with that token. It gets no session; it is told once that the node was removed (S0110).
+	if node, was := s.Tokens.GoneNode(hash); ok && !known && was && s.Nodes.TellRemoved(w, r, node) {
 		return
 	}
 	if !ok || !known || p.Node == "" {
@@ -66,6 +70,10 @@ func (s *Server) tokensNow(ctx context.Context) {
 		} else {
 			fmt.Printf("tokens: %s was read again, but enrolment after it failed, so a token added since may not work: %v\n", s.Tokens.Path(), err)
 		}
+		// The file may have been read before enrolment failed, and it is then not read again
+		// until it changes. So the sessions of a token it no longer holds end here too: this
+		// goes by the tokens in force, and ends nothing when the file did not read.
+		s.endWithout()
 		return
 	}
 	s.lastEnrol = time.Now()
@@ -187,6 +195,9 @@ func (s *Server) enrolUnknown(ctx context.Context) bool {
 	}
 	s.lastEnrol = time.Now()
 	_, err := s.Enrol(ctx)
+	// This call may be the one that reads a token's removal from the file, whatever enrolment
+	// then says, so the sessions of a token no longer in force end here as in tokensNow.
+	s.endWithout()
 	return err == nil
 }
 
@@ -306,7 +317,9 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 		return err
 	}
 	e := view.Explainer{
-		History: func(id ident.ID) ([]store.Object, error) { return s.Store.History(r.Context(), id, s.Budget) },
+		// Through the view this request holds: a second read here would be a second reader
+		// connection for one request, and four such requests at once would be all of them.
+		History: v.History,
 		Live:    s.live(),
 		Started: s.Started, StartIndex: s.StartIdx,
 	}

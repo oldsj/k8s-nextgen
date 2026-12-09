@@ -117,7 +117,8 @@ func server(args []string) error {
 		for _, l := range toks.Refused() {
 			if !said[l.Hash] {
 				said[l.Hash] = true
-				fmt.Printf("tokens: the line for node %s added %s is refused: %s\n", l.Name, cmp.Or(l.Added, "at a time the file does not record"), toks.WhyRefused(l.Hash))
+				fmt.Printf("tokens: the line for node %s added %s is refused: %s. Or in one step, which removes the node's refused lines first: nextgen token add --file %s --node %s --dir %s\n",
+					l.Name, cmp.Or(l.Added, "at a time the file does not record"), toks.WhyRefused(l.Hash), *tokens, l.Name, *dir)
 			}
 		}
 	}
@@ -413,7 +414,8 @@ func (g grantReader) RolesOf(ctx context.Context, actor ident.ID) (map[string][]
 	return out, root.ID, nil
 }
 
-// sameSeed refuses a store whose seed lacks a kind, or a kind's field, of this release's seed.
+// sameSeed refuses a store whose seed lacks a kind, a kind's field, or a field's index, of this
+// release's seed. Restore runs it on its throwaway copy too.
 func sameSeed(ctx context.Context, s store.Store) error {
 	v, err := s.Read(ctx, store.ScanBudget)
 	if err != nil {
@@ -424,7 +426,7 @@ func sameSeed(ctx context.Context, s store.Store) error {
 	if err != nil {
 		return err
 	}
-	var noKind, noField []string
+	var noKind, noField, noIndex []string
 	for _, want := range kinds.Seed(1).KindRevs {
 		have, err := v.Kind(root.ID, want.Name)
 		if errors.Is(err, store.ErrNotFound) {
@@ -434,17 +436,22 @@ func sameSeed(ctx context.Context, s store.Store) error {
 		if err != nil {
 			return err
 		}
-		held := map[string]bool{}
+		held := map[string]kinds.Field{}
 		for _, f := range have.Fields {
-			held[f.Name] = true
+			held[f.Name] = f
 		}
 		for _, f := range want.Fields {
-			if !held[f.Name] {
+			h, ok := held[f.Name]
+			switch {
+			case !ok:
 				noField = append(noField, want.Name+"."+f.Name)
+			case f.Indexed && !h.Indexed:
+				// The store has the field but no index on it: every read of the index fails.
+				noIndex = append(noIndex, want.Name+"."+f.Name)
 			}
 		}
 	}
-	if len(noKind) == 0 && len(noField) == 0 {
+	if len(noKind) == 0 && len(noField) == 0 && len(noIndex) == 0 {
 		return nil
 	}
 	var lacks []string
@@ -453,6 +460,9 @@ func sameSeed(ctx context.Context, s store.Store) error {
 	}
 	if len(noField) > 0 {
 		lacks = append(lacks, "fields "+strings.Join(noField, ", "))
+	}
+	if len(noIndex) > 0 {
+		lacks = append(lacks, "the index on the indexed fields "+strings.Join(noIndex, ", "))
 	}
 	return fmt.Errorf("this store was made by an earlier release and this release does not open it: it lacks %s; a release does not change a store's kinds in this build, so start the store with the release that made it, or start this one on a new directory",
 		strings.Join(lacks, " and "))

@@ -2878,6 +2878,145 @@ The last pass found that `token add --node N` succeeds while N's refused old lin
 
 **Not run:** `token add` finding the store with no `--dir` (install.sh's layout); a real agent.
 
+### Stage 4 at 6abf39c: every read of the store stopped for a minute, and the removal step hung
+
+Stage 4 failed at step 3 from `6abf39c`: for about 58 s at a time, twice in a row, no read of the store returned. A person's 2 s reads failed and the server's own 60 s reads just made it.
+
+**The cause, from a goroutine dump taken during the stall.** Every reader waited for a connection. Nobody held a view while blocked elsewhere, except four `controller:outcomes` workers: each was in `reconcileOutcome`, which holds a view, and inside it in `convergeDelete`, which asked the store for the workload's history, a second read. The store has four reader connections and the controller has four workers. Four views held and four more wanted is every connection: nothing moved until the views' 60 s budget ended, and then the next four retired workloads did it again.
+
+- The code is from stage 2. It needs four retired workloads reconciled in the same instant, which step 2 of stage 4 sets up by retiring eight.
+- It failed every time on the laptop's test machine (7 processors) and passed steps 0 to 3 on the build machine (4 processors) from the same tree. The coordinator's bisect put the first failing commit at `887c4e1`, the records pass that reads the store more. Why that pass made it certain was not worked out.
+- It was not the token file's check, the sessions tied to a token, the re-enrolment fix or the agent.
+
+**The fix.** `reconcileOutcome` closes its view before `convergeDelete`, which reads the history first and only then takes a view. One read at a time for each worker.
+
+**The same shape elsewhere.** A scan of the controllers, the session registry, the API and evidence for a call that takes a reader while a view is held found two more, both fixed:
+
+- `nextgen explain` read each object's history with a second read under the request's view. Four such requests at once would have stopped reads for their 2 s budget. A view now serves an object's history itself (`View.History`), and `explain` uses it.
+- The session registry's start read the store's status under its view. One goroutine, once, so it could not stall by itself; the status is now read first.
+
+Everything else the scan listed closes its view before it decides (`decide` does this) or calls only evidence, which reads no store. The scan was a pattern match over those packages, not a proof: admission, the secrets service and the views' own helpers were not scanned.
+
+**Made loud.** With `NEXTGEN_TEST_HOOKS=1` the store notes each read's goroutine and the place that opened it. A read begun by a goroutine that still holds a view is reported once for each pair of places, on standard error and in the file `NEXTGEN_READ_CHECK` names. Stages 1, 2 and 4 run with the hooks, so they report the shape without having to hit the stall. Without the hooks nothing is noted. A view never closed is reported the same way at its goroutine's next read. The scripts do not yet fail on a report.
+
+**The removal step hung, a second fault, from R4.** With the stall gone, stage 4 hung at its last step. Since "removing a node's token ends its session at once", `node remove`, which needs the token gone first, found no session to send S0110 on. The agent kept its instances and dialled for ever, and the script waited for it to exit. This has been so since `be1f823`; stage 4 was not run then.
+
+The fix keeps R4's rule and adds one stated exception. The token file's reader remembers, in memory, which node each removed node token named. When an agent dials with such a token and that node's record is removed, the server accepts the connection, checks that the Hello proves the key and incarnation the record ended with, sends S0110 (stop everything, delete the key, exit) and closes. No session opens and no assignment or secret is sent. If the record is not removed, or the proof fails, the answer is the refusal any unknown token gets. After a server restart the removed tokens are not known, and such an agent gets only that refusal.
+
+**Run.** All from the working tree with these fixes and the control-plane implementer's scale fixes, unless said.
+
+- **`scripts/stage4.sh` in full: PASS on the laptop's test machine** (arm64, 7 processors), where steps 0 to 3 had failed every time, and **PASS on the build machine** (amd64, 4 processors). No nested read was reported in the test machine's run.
+- **Stage 2 on the laptop: PASS**, no nested read reported.
+- **The check fires on the old code:** the outcome controller as committed, run under the check in the test machine (steps 0 to 2), reported "a goroutine that holds a view opened at controllers/controllers.go:242 opens another read at controllers/outcomes.go:140".
+- **`scripts/backup-drill.sh` on the build machine: PASS.** It was built a few minutes earlier, before the removed-node answer landed.
+- **`scripts/home-restore-drill.sh` on the build machine: FAIL, twice, in the first life, before any restore.** Once "pg not ready in 300 s" (R0105: port 5432 does not accept connections, though the instance listens on it), once "the page does not answer 200 in 120 s". Not explained. It passed at 08:44 UTC on the tree before `6abf39c`. Four servers and agents of another check (`/var/tmp/userck.*`, started 07:21 to 07:31 UTC) are still running on that machine; they were there when it passed, too.
+- Built for darwin, linux/arm64 and linux/amd64; the protocol pin is unchanged.
+
+**Not shown.** Why the stall did not show before `887c4e1`. The restore drill's first life fails on the build machine in three different ways across three runs (the coordinator's "no dump in 180 s" at `6abf39c`, and the two above): none is explained, and none was traced to the control plane. The removed-node answer has no check of its own beyond stage 4's last step: a wrong key or another incarnation was not tried. Stage 1's one failure at step 13 earlier tonight is not explained by this: that step retires no workload and runs no `explain`.
+
+
+### A nested read fails stages 1, 2 and 4; the hold shown after a real restore with a zone
+
+**The gate.** `scripts/stage1.sh`, `stage2.sh` and `stage4.sh` set `NEXTGEN_READ_CHECK` to `nested-reads` in their work directory, and every server they start inherits it. At the end each script fails if the file is not empty, prints the two call sites of each pair (the view held, then the read begun) and keeps the work directory. A step that fails earlier says so too if the file has a line. The gate's own function was run on a line in the check's format and on no file; it was not run against a server with a nested read put back.
+
+**The rest of the scan.** Read by hand for a read begun while a view is held:
+
+- **Admission:** seven places open a view. Each closes its view before the next read; `run` closes the turn's view before the commit; the functions given a view get only the view, and the store is named nowhere inside them. Nothing found.
+- **The secrets service:** three places open a read (`current`, `infos`, `each`). Under them only the view and the sealed file are used, and every call into admission comes after `current` has returned. Nothing found.
+- **The view helpers:** they take a view and hold no store and no context, so they cannot open a read. Nothing found.
+- **Their callers** that hold a view in other packages (the volume replace request, the session's secret reads, the sign-in controller's key write, the overload reply): each closes its view first.
+
+Nothing was changed in the code. This is a reading, not a proof; the gate is what catches the next one.
+
+**Runs with the gate on, from the working tree:** stage 4 in full on the build machine PASS; stage 1 PASS and stage 2 PASS on the laptop. No nested read was reported in any of them.
+
+**The hold after a real restore, with a zone attached, on a node.** `scripts/home-restore-drill.sh` now lists the test bed's zone by a signed zone transfer and counts the test authority's order lines in its log.
+
+- **First life:** the domain has `records: dns`, so route `page` has its record and its ownership record in the zone. After the backup a second route, `late`, is applied: its record and ownership record were in the zone 1 s later.
+- **The loss:** the zone the machine leaves has 8 records (the SOA not counted), and the authority's log 1 order line. Both are kept for comparison.
+- **Held:** the restored store has route `page` and no route `late`. The owner then declares route `new` and domain `sub`, which wants a certificate. 46 s after the restored server started, the last 10 s with those two declared, the zone was record for record as the lost machine left it, and the log still had 1 order line. `late`'s record and ownership record were there, untouched. R0411 was not open: the records controller reports nothing while held.
+- **Lifted, with no restart:** `new`'s record and ownership record were in the zone 2 s after the lift; `sub`'s certificate was ordered and issued within 8 s (2 order lines); R0411 opened on the domain naming `late`'s record. Every record the lost machine left was still in the zone, `late`'s with them, and the only additions were `new`'s two.
+
+One run on the build machine, PASS: the page served at 57 s and the database answered at 39 s after the install began.
+
+**Not shown.**
+
+- A route deleted while held, whose record should go only after the lift: the drill adds, it does not delete. The container test bed's step 9 covers it with a fake node.
+- A write wanted for a record that already exists: `page`'s record is the same before and after, since the machine keeps its address, so the hold is seen through `new` and `sub` only.
+- R0411 is reported after the lift, not before it. While held the owner sees the hold in `status` and `get`, and no list of what the zone holds beyond the store.
+- The order count is a count of lines in the test authority's log that match three patterns, the same ones the control-plane script uses.
+- The drill's clean phase left the boot probe unit of `home2-node.sh setup` on the machine. It now removes it; that change was run by hand on the machine, not by a second run of the drill.
+
+
+### Two low findings from the check of the late changes
+
+**`token add --node N` with no store to ask (L2).** The command looks for a restored store beside the token file, in `server` beside it, and at the install path. When it finds none whose server reads the file, and the file already holds a line for the node, it now prints a note above the token: it could not tell whether the node was given as lost at a restore; if it was, the server refuses the token; run again with `--dir D`, or remove the old line first with `nextgen token remove`. A first token for a node prints no note, since there is no old line to stand beside. The token is still alone on the last line. The server's log line for a refused line now ends with the one-step command, `nextgen token add --file F --node N --dir D`, with its own file and directory filled in, after the `token remove` it already named. The store's directory is in the server's log only, not in the 401 the agent gets.
+
+**A removed token with no key (L3).** At most four removed-node proofs are in hand at once (`maxRemovedProofs`); the count covers the read of the store and the wait for the Hello. Past four the caller gets the plain 401. Shown with a fake node on the laptop: ten callers with the removed token and no key got four 101s, each held 5 s, and six 401s at once; the owner's `status` took 0.04 s meanwhile; the node's own agent, let go afterwards, was told S0110 once and exited.
+
+What stays, and why it is accepted:
+
+- The answers still differ: a holder of a removed token learns whether that node's record was removed (a 101 held up to 5 s, against a 401). They already held the node's token, which named the node and once gave everything the node had; the fact that it was removed is not worth hiding from them.
+- The same holder can keep all four places taken, 5 s at a time. The removed node's own agent then gets the plain refusal and dials again, so its stop is delayed for as long as they keep at it. Nothing else waits on those places.
+
+**Run.** `scripts/backup-drill.sh` on the build machine, PASS, with both checks added: the note from `token add`, and the server's line naming both commands. Built for darwin, linux/arm64 and linux/amd64; the protocol pin is unchanged. See the runs below for what was run after the change that followed.
+
+**Found on the way: the lock-out failed open within the restore's second. Fixed, failing closed.** The backup drill's first run failed: the lost node's old agent opened a session. The old line was added in the same second as the restore (10:32:37Z against 10:32:37.911Z), and `RefuseNodes` let a line from the restore's own second stand, because a line carried its time only to the second. The coordinator's decision, for the owner to overturn: a node named lost is locked out, so a line that cannot be told from one older than the restore is refused.
+
+- `token add` now writes a line's time with nine digits of a second, and `nextgen restore` keeps the marker's time as fine as the clock gives it (it was cut to the millisecond). Such a line is compared with the restore exactly; a time equal to the restore's is refused.
+- A line from an older build carries a whole second. It is refused when its second is the restore's second or an earlier one. A line with no time, or one that does not parse, is refused as before.
+- The file's format did not change: the field is the same RFC 3339 string, an older build reads the finer time, and this build reads older files.
+- A refused line is logged once with its reason and the two commands, as any refused line is. `token add --node N --dir D` counts it among the lost node's lines, removes them and adds a new one.
+- A token added by this build after the restore, even within the same second, is later than the restore to the nanosecond and stands. Only a whole-second line from an older build, added after the restore inside its second, is refused though it was in fact newer; the person sees the reason in the log and adds it again.
+
+The backup drill no longer waits. It hits the edge on purpose: one old line is stamped, to the second, with the restore's own second, and a second old line is left as written. Both are refused, each with its own reason, and `token add --dir` removes all three of the node's lines.
+
+**Runs after this change, from the working tree:** `scripts/backup-drill.sh` on the build machine PASS; `verify/attack/level3-restore.sh`, unchanged, on the laptop, five of five HELD; `scripts/home-restore-drill.sh` on the build machine PASS (page at 57 s, database at 41 s, the hold and the zone as before, and its clean phase now leaves no unit); stage 2 with the gate on the laptop PASS, no nested read. Stages 1 and 4 were not run again.
+
+**Not shown.** Two clocks: a token file written on another machine with a clock behind the restoring machine's would have newer lines refused, and one ahead would let an older line stand. The token file and the restore are on one machine in the home trial.
+
+**Limits, older than this change.** The agent's link to the server is plain HTTP. Whoever can answer for the server can tell a live agent S0110, and it stops everything and deletes its key. On the home trial the agent and the server are on one machine.
+
+
+### Two "not shown" lines closed: the gate against the real defect, and a delete and a change while held
+
+**The gate against the real defect.** In a private copy of the tree, `outcomes.go` was put back as committed at `6abf39c`, with the nested read. `STEPS="0 1 2 3" scripts/stage4.sh` from that copy, in the laptop's test machine, one run: steps 0 to 3 printed their results, then the script failed at its end, exit 1:
+
+```text
+FAIL: a nested read of the store, by call site (the view held, then the read begun):
+    controllers/controllers.go:247  then  controllers/outcomes.go:140
+work directory kept: ...
+```
+
+This run did not stall at step 3; the gate caught the shape without the stall. The copy is deleted, the kept work directory is removed, and the shared tree was not touched.
+
+**A delete and a change while held, in the restore drill.** A script-only change to `scripts/home-restore-drill.sh`.
+
+- **First life, before the backup:** route `old`, and route `moved`, which names a second gateway, `side`, at the documentation address 192.0.2.10. The node does not hold that address, so it refuses to serve that gateway and what it serves is untouched; the records controller writes the record all the same. The zone the lost machine leaves has 12 records.
+- **Held:** besides route `new` and domain `sub`, the owner deletes route `old` and moves gateway `side` to 192.0.2.20. 51 s after the restored server started, the last 10 s with all four declared, the zone was record for record as left: `old`'s record still there, `moved` still at 192.0.2.10, 1 order line.
+- **Lifted:** `old`'s record and ownership record were gone 6 s after the lift. `moved` pointed at 192.0.2.20 and no longer at 192.0.2.10, with the controller's decision "now points at 192.0.2.20, not 192.0.2.10 (its gateway's address changed; the new value was written before the old was removed)". Against the zone as left, the only records gone were `old`'s two and `moved`'s two at the old address; the only ones written were `moved`'s two at the new address and `new`'s two. `late`'s stayed, under R0411.
+
+One run on the build machine, PASS: the page at 62 s and the database at 45 s after the install began.
+
+**Still not shown.** "New before old" is the controller's own decision line and the zone's state after; the drill does not catch the zone between the two writes. The changed record belongs to a gateway the node does not serve: a change of the address the node does serve was not made, since it would move what the machine listens on.
+
+
+### A read of the whole uncommitted change, and five small fixes from it
+
+A fresh reviewer read every Go hunk of the uncommitted change with its callers, and ran nothing. It found no data race, no leak, no lock-order fault, and nothing in the token or lost-node code that lets a removed or lost node in. With test hooks off, the read check changes no behaviour and costs nothing.
+
+- **One fault in older code: a removed token's session could stay open.** The server reads the token file again and then runs enrolment. When enrolment failed after the file was read, the sessions of a removed token were not ended, and the file was not read again until it next changed. A client that hung up at that moment was enough to fail enrolment. Now the sessions and open requests of a token no longer in force end whatever enrolment returned, in both places that read the file (`tokensNow` and `enrolUnknown`, `internal/api/nodes.go`). This goes by the tokens in force, so a file that did not read ends nothing. Fixed from reading; no fault test makes enrolment fail at that moment.
+- **A time written with a comma.** The parser takes a fraction after a comma as well as after a point, and such a line took the whole-second rule with its fraction still on. The whole-second rule now cuts the time to its second first (`notAfter`, `internal/authz/authz.go`). Only a hand-written line can carry a comma.
+- **Two comments** said the old rule and now say the code's (`Tokens.lost`, `View.ByIndex`).
+- **Checked after these fixes:** the reviewer read them again and found them right, with no lock cycle. Stages 1, 2 and 4 pass, with level 1, the secrets script, sign-in in node mode, the backup drill, the verifier's restore attack script (5 of 5 held), `cp-shown.sh` 1 to 9 and `sign-in-cp.sh`.
+- **Found and left:**
+  - A failed enrolment is not tried again until the token file changes. A token added since may not work, and a removed token's actor and grant stay in the store until then. The server's log says the first half.
+  - The records pass reads the store only when the watch counts a change. If the watch stalled, the pass would act on an old reading with no bound; no path that stalls it for good was found. A bound would be to read again when the reading is older than the two-minute check.
+  - `token add --dir D` with a directory that holds no store removes nothing and prints no note. The server still refuses the line and logs why.
+  - The read check drops the error when it cannot write its report file, so a stage's gate would pass. The line still goes to the server's standard error.
+  - The host check may count a live route under a tenant that is not live (not confirmed).
+  - A lost node's old agent that dials again can be told the node was removed, and it then deletes its key. That is the removed-node answer working as written; it is a behaviour to know.
+
 ### What this means for the ADRs
 
 - A backup is sealed where only the control plane's user can write, and only then leaves the machine. The backup target is not trusted for the contents, only for keeping them.
@@ -2913,3 +3052,81 @@ Step 9, in the container test bed, PASS:
 - No call site was missing.
 
 Stage 2 on the laptop, after this change: PASS. `scripts/certs-testbed.sh` in the container passed through step 4d. During step 4e (renewal with 150 s certificates) the laptop's Docker daemon went away, and the run ended there unfinished, not failed. It was not run again.
+
+## Build log: where the memory goes (node)
+
+`scripts/home-shown.sh memory 1000`, built from e402917 and again with the fix: 1,000 applies of a changed workload, one every 2.2 s, on the trial machine. Resident memory every 100 applies. Heap profiles at 0, 500 and 1,000 applies, from a test hook: with `NEXTGEN_TEST_HOOKS=1`, SIGUSR2 makes the process write a heap profile to `/var/tmp/nextgen-heap` (`cmd/nextgen/heaphook.go`). No port is opened.
+
+| After applies | 0 | 500 | 1,000 |
+|---|---|---|---|
+| Agent RSS, before the fix (e402917) | 22.0 MiB | 45.2 MiB | 67.9 MiB |
+| Agent live heap, before the fix | 2.6 MiB | 14.7 MiB | 26.2 MiB |
+| Agent RSS, with the fix | 21.8 MiB | 24.0 MiB | 24.5 MiB |
+| Agent live heap, with the fix | 2.5 MiB | 3.1 MiB | 3.3 MiB |
+| Server RSS (both runs) | 35.2 MiB | 49.8 MiB | 60.6 MiB |
+| Server live heap | 3.9 MiB | 8.4 MiB | 11.3 MiB |
+| Server anonymous memory | 15.2 MiB | 29.6 MiB | 40.6 MiB |
+| Store files (`.seg` plus `state.db`) | 1.0 MiB | 4.2 MiB | 9.1 MiB |
+
+**The agent leaked, about 43 KiB a change. Fixed.**
+- Each execution kept a pointer to the previous generation's, to wait for it to be gone. That chain held every generation ever run on the node, with its last lines and its assignment.
+- The profile named `agent.lastLines` (16 KiB read buffers held by the lines that point into them), `strings.genSplit` and `agent.(*Agent).newExe`.
+- Now an execution keeps only the previous one's `done` channel (`internal/agent/agent/exe.go`). The agent is flat from 100 to 1,000 applies.
+
+**The server grows about 2.6 MiB per 100 changes. This is the store, and it is bounded.**
+- 6.7 MiB of the 7.4 MiB live heap added by 1,000 applies is raft entries held in memory: `go.etcd.io/raft/v3.(*raft).appendEntry` and `protobuf/internal/impl.mergeBytes`, under the store's `raft.MemoryStorage`.
+- `internal/store/raftlog` drops them at each snapshot, every 10,000 entries (`member.SnapshotEvery`). No snapshot fell within these 1,000 applies, so the drop was not seen. That the curve is a sawtooth with a top is read from the code, not measured.
+- About 10 MiB of the server's anonymous memory is outside the Go heap: Go's own total (`Sys`) was 32 MiB, and the anonymous memory 41 MiB. This is inferred to be SQLite's page cache (modernc), which allocates outside the Go heap. Its cap is `cache_size` -65536, that is 64 MiB, and it is filled only as far as the database (4.8 MiB) lets it. Not measured separately.
+- The file-backed memory, the binary, stayed at 20.7 MiB. The store is not mapped.
+- Nothing grows that belongs to the control plane's own code.
+
+**Not shown.** A run long enough to cross a snapshot (10,000 entries) and see the server's memory fall. At this rate that is several thousand applies, about three hours.
+
+`scripts/home3.sh` from a fresh install, built from a clean export of cae9dec (which has the fix): PASS, 2 runs, 70 of 70 checks (25 and 10 per run, twice). The page was back 79 s and 75 s after the power-off. The ownership record `_nextgen.app.ZONE` was written beside the address record, survived the power-off, and went with the route, while the sign-in host's stayed. The run did not meet the restore hold.
+
+## Build log: the two scale findings (route hosts, the records controller)
+
+**A route apply no longer walks every tenant. Fixed.**
+- The route kind's `host` is now an indexed field (`internal/kinds/seed.go`). A declared kind may now carry one indexed field, as a decision kind could (`internal/kinds/kindkind.go`).
+- The store gives it a partial index over live rows, `WHERE state = 0`, the way the name index was done (`internal/store/schema.go`). `ByIndex` reads it for declared kinds (`internal/store/view.go`).
+- `routedBy` asks the index for the host and checks only the rows it returns (`internal/admission/routes.go`).
+- Cost: one index entry for each live route, written with the route. Nothing at start-up: the restart took 825 ms before and 826 ms after, at 5,000 tenants.
+- Limit: `ByIndex` reads the current route kind revision's table only. A route still on an older revision of the kind is not seen by the check.
+- The seed changed, so this needs a fresh store.
+
+**An idle records pass no longer reads every tenant. Fixed.**
+- The watermark is a change counter, not the store's revision. The controllers' watch (`Store.Subscribe`) adds one for each change to a route, gateway, domain, DNS record, diagnosis or tenant, and once on each subscribe (`internal/controllers/controllers.go`). The store has no rows-changed-since read to use instead.
+- A pass rereads the store only when the counter moved, or when the controller made a decision on the pass before. Otherwise it reuses the work it read last (`internal/controllers/records.go`).
+- The zone's name servers are looked up once for each domain's pass, not on every query (`internal/dnswrite/dnswrite.go`).
+
+**Measured with `scripts/cp-scale.sh` in the container, 5,000 tenants, 200 routes, before (6abf39c) and after.**
+
+| | Before | After |
+|---|---|---|
+| Route apply, each | 1,189 ms | 17 ms |
+| 200 applies, total | 238 s | 3.4 s |
+| Records passes while routes were applied | 14, mean 15.4 s, longest 47.4 s | 2, mean 2.7 s, longest 3.6 s |
+| Idle records passes | mean 1,081 ms, longest 1,151 ms | mean 336 ms, longest 1,344 ms |
+| Last record answered after the last apply | 4.2 s | 4.2 s |
+| Store | 13 MB | 12 MB |
+
+- The longest idle pass after the change is one reread after a change. The rest do no store read and send no DNS query.
+
+On the changed build in the container: stages 1 and 2 PASS, `scripts/cp-shown.sh` steps 1 to 9 PASS, `scripts/certs-testbed.sh` PASS. No read went over its budget. Not committed: the change stays in the working tree.
+
+**Fixes from the check of the late changes (L1, L4).**
+- **L1. A store made before the host index is refused at start, and by restore.** `sameSeed` (`cmd/nextgen/server.go`) now also checks that each field this release's seed indexes is indexed in the store. Before this, a store from 6abf39c opened with no warning, and then every route put failed with `kind route has no indexed field`.
+  - At start, the server refuses in one line: `... it lacks the index on the indexed fields route.host; ...`.
+  - Restore runs the same check on its throwaway copy (`cmd/nextgen/restore.go`). It refuses with the same line before anything is replaced: `(nothing was changed)`.
+  - Shown with a store made by a 6abf39c server. For restore, the backup was made by `backup.sh` from that server, then restored by the new build.
+- **What a migration would take (not written).** The kind revision that declares `host` indexed is a new revision of the route kind, with its own table and index. A migration would:
+  - commit that revision through the log, so every member and every replay of a backup agrees;
+  - move each live route into it;
+  - only then let `routedBy` trust the index.
+  Until every route has moved, the check would have to read both tables. The server's start would have to run it before admission opens.
+- **L4. A records pass that read nothing stays due.**
+  - A failed store read marks the cached reading not valid (`cache.ok = false`), so the next pass reads again even though the dirty flag was cleared (`internal/controllers/records.go`).
+  - A change whose kind the watch could not look up is counted as a change (`internal/controllers/controllers.go`), so it is not taken as seen.
+  - Not shown by a fault test: both read from the code.
+- **Checks on the tree with these fixes.** Stage 1 PASS on the laptop. `cp-shown.sh` steps 1 to 9 PASS in the container, with no budget lines and no nested-read report.
+- **Before these fixes**, on the tree with the restore implementer's late changes: `certs-testbed.sh`, `cp-shown.sh` steps 1 to 9 and `sign-in-cp.sh` all PASS in the container. That run had `NEXTGEN_TEST_HOOKS=1` and `NEXTGEN_READ_CHECK` set, and the nested-read check fired nowhere: not at `routedBy`'s `ByIndex` read, and not in the records controller.

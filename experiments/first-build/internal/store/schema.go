@@ -50,11 +50,11 @@ var systemTables = []string{
 }
 
 // SchemaObjectsFor is what one new kind revision adds to the database file: the table and its
-// key index, the name index, the history table and its key index, and for a decision kind
-// with an indexed field, that field's index.
+// key index, the name index, the history table and its key index, and for a kind with an
+// indexed field, that field's index.
 func SchemaObjectsFor(kr kinds.KindRev) int {
 	for _, f := range kr.Fields {
-		if f.Indexed && kr.Class == kinds.Decision {
+		if f.Indexed {
 			return 6
 		}
 	}
@@ -129,6 +129,11 @@ func createTable(kr kinds.KindRev) []string {
 		// Names are unique among live objects (stage 2's assumed choice 10, applied now): every
 		// live row's third key is 0, and every other row's is its own identity.
 		out = append(out, fmt.Sprintf(`CREATE UNIQUE INDEX %s_name ON %s(tenant, name, (CASE WHEN state = 0 THEN 0 ELSE id END))`, t, t))
+		// A declared kind's indexed field (a route's host) is looked up across every tenant,
+		// live rows only: a partial index, so it costs nothing for rows that are gone.
+		if indexed != 0 {
+			out = append(out, fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s) WHERE state = 0`, t, col(indexed), t, col(indexed)))
+		}
 	}
 	return out
 }

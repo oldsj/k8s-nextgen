@@ -371,34 +371,21 @@ func (e *edge) routedBy(host string, self *pending) (string, error) {
 			return e.t.Path + "/" + k[1], nil
 		}
 	}
-	ts, err := view.Tenants(e.v, e.k)
+	// Every other tenant's live routes at host, through the index on the route kind's host:
+	// one lookup, whatever the number of tenants.
+	objs, err := e.v.ByIndex(e.route.Kind, kinds.StrValue(host))
 	if err != nil {
 		return "", err
 	}
-	for _, t := range ts {
-		after := ""
-		for {
-			objs, err := e.v.List(t.ID, e.route.Kind, after, 0)
-			if err != nil {
-				return "", err
-			}
-			for _, o := range objs {
-				if o.State != store.Live || (t.ID == e.t.ID && (e.byName[[2]string{"route", o.Name}] != nil || e.gone[[2]string{"route", o.Name}] != nil)) {
-					continue
-				}
-				kr, err := e.v.KindRev(o.KindRev)
-				if err != nil {
-					return "", err
-				}
-				if view.FStr(kr, o, kinds.RouteHost) == host {
-					return t.Path + "/" + o.Name, nil
-				}
-			}
-			if len(objs) < 1000 {
-				break
-			}
-			after = objs[len(objs)-1].Name
+	for _, o := range objs {
+		if o.State != store.Live || (o.Tenant == e.t.ID && (e.byName[[2]string{"route", o.Name}] != nil || e.gone[[2]string{"route", o.Name}] != nil)) {
+			continue
 		}
+		t, err := e.v.TenantByID(o.Tenant)
+		if err != nil {
+			return "", err
+		}
+		return t.Path + "/" + o.Name, nil
 	}
 	return "", nil
 }

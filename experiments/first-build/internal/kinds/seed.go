@@ -134,7 +134,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"sign_in_host","type":{"base":"string","max_len":253},"default":"","effect":"live"}],
 		"diagnoses":` + gatewayDiagnoses + `}`},
 	{"route", `{"class":"declared","converges":"commit","fields":[
-		{"name":"host","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"host","indexed":true,"type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"to","type":{"base":"ref","ref":"workload"},"required":true,"effect":"live"},
 		{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true,"effect":"live"},
 		{"name":"gateway","type":{"base":"string","max_len":63},"effect":"live"},

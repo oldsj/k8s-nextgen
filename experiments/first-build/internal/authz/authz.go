@@ -179,8 +179,9 @@ type tokenLine struct {
 	Person string   `json:"person,omitempty"` // an agent's person
 	For    ident.ID `json:"for,omitzero"`     // an agent's person's identity
 	Roles  []string `json:"roles"`
-	// Added is when token add wrote the line, RFC 3339 in UTC. A line from before this field
-	// has none.
+	// Added is when token add wrote the line, RFC 3339 in UTC with nine digits of a second
+	// (AddedLayout). A line from an older build carries whole seconds, and one from before
+	// the field has none.
 	Added string `json:"added,omitempty"`
 }
 
@@ -215,11 +216,24 @@ type Tokens struct {
 	lines  []Line
 	seen   os.FileInfo // the file as it was when read
 	// lost are the nodes a restore's owner gave as lost, each with the restore's time. A
-	// node line under such a name stands only if token add wrote it at or after that time;
+	// node line under such a name stands only if token add wrote it after that time;
 	// refused are the lines that do not, as of the last read.
 	lost    map[string]time.Time
 	refused map[[32]byte]bool
 	why     map[[32]byte]string // for each refused line, the reason in a sentence
+	// gone are the node tokens whose lines left the file while this server ran, by hash, with
+	// the node each named. Such a token gives no standing; it only lets the server know which
+	// node's agent is calling, to tell a removed node's agent that it was removed (GoneNode).
+	gone map[[32]byte]string
+}
+
+// GoneNode says which node a token named whose line was removed from the file while this
+// server ran. It is kept in memory only: after a restart no removed token is known.
+func (t *Tokens) GoneNode(h [32]byte) (string, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	n, ok := t.gone[h]
+	return n, ok
 }
 
 // Path is the token file's path.
@@ -228,9 +242,8 @@ func (t *Tokens) Path() string { return t.path }
 // RefuseNodes makes every token line of these nodes that was added before at unknown, in
 // whatever token file is read, now and after every reload. The server calls it at start with
 // the nodes a restore's marker gives as lost: a lost node's old agent stays out even when the
-// server reads a token file the restore did not write. A line with no added time is from
-// before the field and is refused. The time is compared to the second, the precision a line
-// carries, so a line added in the restore's own second stands.
+// server reads a token file the restore did not write. Which lines count as from before is
+// notAfter's rule: it fails closed.
 func (t *Tokens) RefuseNodes(names []string, at time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -238,9 +251,39 @@ func (t *Tokens) RefuseNodes(names []string, at time.Time) {
 		t.lost = map[string]time.Time{}
 	}
 	for _, n := range names {
-		t.lost[n] = at.UTC().Truncate(time.Second)
+		t.lost[n] = at.UTC()
 	}
 	t.markRefused()
+}
+
+// AddedLayout is how token add writes a line's time: always nine digits of a second, so a
+// line that carries a finer time is told from an older build's by the point in it.
+const AddedLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+// notAfter says whether a line with this added time must be taken as from before the restore
+// at at, and why. A node given as lost is locked out, so a line that cannot be told from an
+// older one is refused, never let stand:
+//
+//   - no time, or one that does not parse: from before lines carried a time;
+//   - a time with a fraction of a second: compared exactly, and one equal to the restore's
+//     is refused;
+//   - a whole-second time, as older builds wrote: refused when its second is the restore's
+//     second or an earlier one, since the line may be from before the restore within it. A
+//     fraction written after a comma, which the parser also takes, is cut to its second and
+//     falls here.
+func notAfter(added string, at time.Time) (bool, string) {
+	a, err := time.Parse(time.RFC3339, added)
+	switch {
+	case err != nil:
+		return true, "it carries no time, so it is taken as added before the restore of " + at.Format(time.RFC3339Nano)
+	case strings.Contains(added, "."):
+		return !a.After(at), "it was added before the restore of " + at.Format(time.RFC3339Nano)
+	case a.Truncate(time.Second).Before(at.Truncate(time.Second)):
+		return true, "it was added before the restore of " + at.Format(time.RFC3339Nano)
+	case a.Truncate(time.Second).Equal(at.Truncate(time.Second)):
+		return true, "its time is kept to the second and is the second of the restore of " + at.Format(time.RFC3339Nano) + ", so it cannot be told from a line added before the restore"
+	}
+	return false, ""
 }
 
 // markRefused works out the refused lines again; the caller holds the lock.
@@ -256,9 +299,9 @@ func (t *Tokens) markRefused() {
 		if !ok || l.Type != "node" {
 			continue
 		}
-		if added, err := time.Parse(time.RFC3339, l.Added); err != nil || added.Before(at) {
+		if before, why := notAfter(l.Added, at); before {
 			t.refused[l.Hash], dead[l.ID] = true, true
-			t.why[l.Hash] = fmt.Sprintf("it was added before the restore of %s, where node %s was given as lost. Remove it: nextgen token remove --file %s --node %s", at.Format(time.RFC3339), l.Name, t.path, l.Name)
+			t.why[l.Hash] = fmt.Sprintf("%s, where node %s was given as lost. Remove it: nextgen token remove --file %s --node %s", why, l.Name, t.path, l.Name)
 		}
 	}
 	for _, l := range t.lines {
@@ -276,8 +319,8 @@ func (t *Tokens) WhyRefused(h [32]byte) string {
 	return t.why[h]
 }
 
-// LostNodeLines counts the lines the token file at path holds for the node that were added
-// before at (or carry no time): the lines a server restored with the node given as lost
+// LostNodeLines counts the lines the token file at path holds for the node that are taken as
+// added before at (notAfter): the lines a server restored with the node given as lost
 // refuses, and beside which a new line would carry a retired actor.
 func LostNodeLines(path, node string, at time.Time) (int, error) {
 	lines, err := readLines(path)
@@ -285,12 +328,12 @@ func LostNodeLines(path, node string, at time.Time) (int, error) {
 		return 0, err
 	}
 	n := 0
-	at = at.UTC().Truncate(time.Second)
+	at = at.UTC()
 	for _, x := range lines {
 		if x.Type != "node" || x.Name != node {
 			continue
 		}
-		if added, err := time.Parse(time.RFC3339, x.Added); err != nil || added.Before(at) {
+		if before, _ := notAfter(x.Added, at); before {
 			n++
 		}
 	}
@@ -366,6 +409,14 @@ func (t *Tokens) Reload() error {
 		return err
 	}
 	t.mu.Lock()
+	for h, p := range t.byHash {
+		if _, still := n.byHash[h]; !still && p.Node != "" {
+			if t.gone == nil {
+				t.gone = map[[32]byte]string{}
+			}
+			t.gone[h] = p.Node
+		}
+	}
 	t.byHash, t.lines, t.seen = n.byHash, n.lines, n.seen
 	t.markRefused()
 	t.mu.Unlock()
@@ -500,7 +551,7 @@ func AddToken(path string, p Principal) (string, ident.ID, error) {
 	token := base64.RawURLEncoding.EncodeToString(raw[:])
 	h := sha256.Sum256([]byte(token))
 	l.SHA256 = hex.EncodeToString(h[:])
-	l.Added = time.Now().UTC().Format(time.RFC3339)
+	l.Added = time.Now().UTC().Format(AddedLayout)
 	line, err := json.Marshal(l)
 	if err != nil {
 		return "", ident.ID{}, err

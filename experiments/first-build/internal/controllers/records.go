@@ -49,6 +49,14 @@ var recordsP = authz.Principal{Controller: admission.Records}
 // recordsVerify is how often a kept record is checked at the zone's servers.
 const recordsVerify = 2 * time.Minute
 
+// recordsCache is the last pass's reading of the store, with the watch's change count when it
+// was read.
+type recordsCache struct {
+	work []recordsWork
+	gen  uint64
+	ok   bool
+}
+
 type recordsState struct {
 	checked  string // the DNS set-up whose self-check last passed
 	next     time.Time
@@ -104,9 +112,10 @@ func (c *Controllers) runRecords(ctx context.Context) {
 		cap = time.Hour
 	}
 	st := map[ident.ID]*recordsState{}
+	cache := &recordsCache{}
 	for {
 		t0, q0 := time.Now(), dnswrite.Queries()
-		if err := c.recordsPass(ctx, o, st, backoff, cap); err != nil && ctx.Err() == nil {
+		if err := c.recordsPass(ctx, o, st, cache, backoff, cap); err != nil && ctx.Err() == nil {
 			c.o.Logf("controller:records: %v", err)
 		}
 		if d, q := time.Since(t0), dnswrite.Queries()-q0; q > 0 || d > time.Second || passTimes() {
@@ -222,15 +231,26 @@ func (c *Controllers) recordsWork(v store.View) ([]recordsWork, error) {
 	return out, nil
 }
 
-func (c *Controllers) recordsPass(ctx context.Context, o CertOptions, st map[ident.ID]*recordsState, backoff, cap time.Duration) error {
-	v, err := c.o.Store.Read(ctx, c.o.Budget)
-	if err != nil {
-		return err
-	}
-	work, err := c.recordsWork(v)
-	v.Close()
-	if err != nil {
-		return err
+func (c *Controllers) recordsPass(ctx context.Context, o CertOptions, st map[ident.ID]*recordsState, cache *recordsCache, backoff, cap time.Duration) error {
+	// What the records half wants changes only with the store: while the watch has seen no
+	// change of a kind it reads, and this controller decided nothing, the last pass's reading
+	// stands and nothing is read. Only the per-domain timers (the two-minute check, a
+	// backoff) are looked at, and they cost nothing that grows with tenants.
+	gen := c.recordsChanges.Load()
+	work := cache.work
+	if !cache.ok || gen != cache.gen || c.recordsDirty.Swap(false) {
+		v, err := c.o.Store.Read(ctx, c.o.Budget)
+		if err != nil {
+			cache.ok = false // nothing was read, so the next pass is due whatever the watch shows
+			return err
+		}
+		work, err = c.recordsWork(v)
+		v.Close()
+		if err != nil {
+			cache.ok = false
+			return err
+		}
+		cache.work, cache.gen, cache.ok = work, gen, true
 	}
 	now := time.Now()
 	for _, w := range work {
@@ -807,6 +827,7 @@ func (c *Controllers) openRecordsDiagnosis(ctx context.Context, w recordsWork, f
 }
 
 func (c *Controllers) recordsDecide(ctx context.Context, d admission.Decision) error {
+	c.recordsDirty.Store(true) // the next pass reads the store again, whatever the watch has seen
 	v, err := c.o.Store.Read(ctx, c.o.Budget)
 	if err != nil {
 		return err

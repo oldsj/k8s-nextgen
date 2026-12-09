@@ -32,6 +32,9 @@ type View interface {
 	Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error)
 	Changeset(id ident.ID) (ChangesetRecord, bool, error)
 	Outcomes(changeset ident.ID) ([]Object, error)
+	// History is every revision of one object, oldest first, read through this view: a
+	// holder of a view asks it here and needs no second reader connection (readcheck.go).
+	History(id ident.ID) ([]Object, error)
 	Approval(id ident.ID) (ApprovalRecord, error)
 	SchemaObjects() (int, error)
 	// LiveCount counts the live objects of the kind object kind, in every tenant and every
@@ -47,7 +50,8 @@ type View interface {
 	// Belonging lists the objects of the decision kind kind (the kind object's identity) that
 	// belong to target, through their belongs-to references.
 	Belonging(target, kind ident.ID) ([]Object, error)
-	// ByIndex lists the objects of the decision kind kind whose one indexed field is v.
+	// ByIndex lists the objects of the kind kind (the kind object's identity) whose one indexed
+	// field is v. For a declared kind these are the live objects only.
 	ByIndex(kind ident.ID, v kinds.Value) ([]Object, error)
 	// Decisions lists up to limit decision records after the log index after, in log order.
 	Decisions(after rev.Index, f DecisionFilter, limit int) ([]DecisionRecord, error)
@@ -186,6 +190,7 @@ type view struct {
 	seed   *seedInfo
 	index  rev.Index
 	names  map[ident.ID]string // ActorName's answers, for this read
+	held   *heldRead           // the nested-read check's record, under the test hooks
 }
 
 func (s *store) Read(ctx context.Context, b Budget) (View, error) {
@@ -193,18 +198,21 @@ func (s *store) Read(ctx context.Context, b Budget) (View, error) {
 		b = DefaultBudget
 	}
 	ctx, cancel := context.WithTimeout(ctx, b.Time)
+	held := noteRead()
 	r, err := s.m.Read(ctx)
 	if err != nil {
+		forgetRead(held)
 		cancel()
 		return nil, budgetErr(err)
 	}
 	si, err := s.seedInfo(r)
 	if err != nil {
+		forgetRead(held)
 		r.Close()
 		cancel()
 		return nil, budgetErr(err)
 	}
-	v := &view{s: s, r: r, cancel: cancel, budget: b, seed: si}
+	v := &view{s: s, r: r, cancel: cancel, budget: b, seed: si, held: held}
 	v.index = rev.Index{Gen: s.generation(), I: r.Applied()}
 	return v, nil
 }
@@ -219,6 +227,7 @@ func budgetErr(err error) error {
 func (v *view) Index() rev.Index { return v.index }
 
 func (v *view) Close() error {
+	forgetRead(v.held)
 	err := v.r.Close()
 	v.cancel()
 	return err
@@ -663,8 +672,11 @@ func (s *store) History(ctx context.Context, id ident.ID, bud Budget) ([]Object,
 	if err != nil {
 		return nil, err
 	}
-	v := vi.(*view)
-	defer v.Close()
+	defer vi.Close()
+	return vi.History(id)
+}
+
+func (v *view) History(id ident.ID) ([]Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return nil, err
 	}
@@ -793,8 +805,11 @@ func (v *view) ByIndex(kind ident.ID, val kinds.Value) ([]Object, error) {
 		return nil, err
 	}
 	for _, f := range kr.Fields {
-		if f.Indexed {
+		if f.Indexed && kr.Class == kinds.Decision {
 			return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), table(kr.ID), col(f.ID)), toSQL(val))
+		}
+		if f.Indexed { // a declared kind's: its live objects, through the partial index
+			return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? AND state = 0 ORDER BY id`, columns(kr), table(kr.ID), col(f.ID)), toSQL(val))
 		}
 	}
 	return nil, fmt.Errorf("kind %s has no indexed field", kr.Name)

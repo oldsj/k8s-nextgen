@@ -60,6 +60,9 @@ type Writer struct {
 		libdns.RecordDeleter
 	}
 	zoneArg string // the zone as the provider takes it
+	// servers caches Servers for the writer's life (one domain's pass): the zone's name
+	// servers are looked up once, not before every query.
+	servers []string
 	server  string // rfc2136's server, asked about the zone when a write fails
 }
 
@@ -252,6 +255,9 @@ func (w *Writer) Servers(ctx context.Context) ([]string, error) {
 	if w.Authority != "" {
 		return []string{w.Authority}, nil
 	}
+	if w.servers != nil {
+		return w.servers, nil
+	}
 	ns, err := NameServers(ctx, w.Resolver, w.Zone)
 	if err != nil {
 		return nil, err
@@ -269,6 +275,7 @@ func (w *Writer) Servers(ctx context.Context) ([]string, error) {
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no address for any name server of %s", w.Zone)
 	}
+	w.servers = out
 	return out, nil
 }
 

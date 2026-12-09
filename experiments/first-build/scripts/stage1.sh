@@ -72,11 +72,24 @@ step() { STEP=$1; say ""; say "== $1"; }
 # fail works inside $(...) too: it stops the whole script, not only the subshell.
 fail() {
 	say "FAIL in step \"$STEP\": $*" >&2
+	[ -s "${NEXTGEN_READ_CHECK:-}" ] && say "a nested read of the store was reported: $NEXTGEN_READ_CHECK" >&2
 	say "work directory kept: $WORK" >&2
 	kill -TERM $$ 2>/dev/null
 	exit 1
 }
 trap 'exit 1' TERM
+
+# Every server these steps start runs with the store's read check on (the test
+# hook). A read begun by a goroutine that still holds a view is written here,
+# one line for each pair of call sites, and the script fails at the end on it.
+export NEXTGEN_READ_CHECK=$WORK/nested-reads
+nested_reads() {
+	[ -s "$NEXTGEN_READ_CHECK" ] || return 0
+	say "FAIL: a nested read of the store, by call site (the view held, then the read begun):" >&2
+	sed -E 's/^.*holds a view opened at (.*) opens another read at ([^;]*);.*$/    \1  then  \2/' "$NEXTGEN_READ_CHECK" | sort -u >&2
+	say "work directory kept: $WORK" >&2
+	exit 1
+}
 wants() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
 cleanup() {
 	if [ -n "$PID" ]; then
@@ -735,6 +748,7 @@ if wants 13; then
 fi
 
 stop
+nested_reads
 say ""
 say "PASS"
 rm -rf "$WORK"

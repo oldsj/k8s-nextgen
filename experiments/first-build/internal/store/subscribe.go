@@ -78,6 +78,7 @@ func (s *store) cachedKindRev(ctx context.Context, id [16]byte) (kinds.KindRev, 
 	if ok {
 		return kr, nil
 	}
+	forgetRead(noteRead()) // reports a read begun under a held view (readcheck.go)
 	r, err := s.m.Read(ctx)
 	if err != nil {
 		return kinds.KindRev{}, err

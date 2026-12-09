@@ -276,6 +276,7 @@ func (s *store) noteApplied(t, r int64) {
 func (s *store) lastLogged() (t, r int64, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	forgetRead(noteRead()) // reports a read begun under a held view (readcheck.go)
 	rd, err := s.m.Read(ctx)
 	if err != nil {
 		return 0, 0, err
@@ -386,6 +387,7 @@ func (s *store) Status() Status {
 	st.Applied = rev.Index{Gen: s.generation(), I: ms.Applied}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
+	forgetRead(noteRead()) // reports a read begun under a held view (readcheck.go)
 	if r, err := s.m.Read(ctx); err == nil {
 		if si, err := s.seedInfo(r); err == nil && si != nil {
 			st.Generation = si.gen

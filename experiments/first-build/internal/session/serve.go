@@ -313,6 +313,55 @@ func (r *Registry) Remove(ctx context.Context, name string, by string) (found bo
 	return true, nil
 }
 
+// TellRemoved answers the agent of a node that was removed (decision 5) after its token was.
+// Removing a node's token ends its session at once, so `node remove`, which needs the token
+// gone first, finds no session to send S0110 on, and the agent would run its instances and
+// dial for ever. The agent dials again with the removed token. That token gives no standing;
+// the caller here has only shown which node's it was. If that node's record is removed, and
+// the Hello proves the key and incarnation the record ended with, the agent is told S0110,
+// stop everything and exit, and the connection is closed: no session, no assignment, no
+// secret. It says whether it answered; false leaves the caller to refuse as for any unknown
+// token.
+//
+// A caller here holds a removed token and may not hold the key, and each answer costs a read
+// of the store and a connection kept for up to helloWithin. So at most maxRemovedProofs are
+// in hand at once; past that the caller is refused as for any unknown token, and a removed
+// node's own agent, which dials again, is answered on a later try.
+func (r *Registry) TellRemoved(w http.ResponseWriter, req *http.Request, node string) bool {
+	if r.removedProofs.Add(1) > maxRemovedProofs {
+		r.removedProofs.Add(-1)
+		return false
+	}
+	defer r.removedProofs.Add(-1)
+	v, err := r.o.Store.Read(req.Context(), r.o.Budget)
+	if err != nil {
+		return false
+	}
+	ns, rec, err := view.ReadNodeSession(v, r.k, node)
+	v.Close()
+	if err != nil || !rec || !ns.Removed {
+		return false
+	}
+	nc, err := nodeproto.Accept(w, req)
+	if err != nil {
+		return true
+	}
+	defer nc.Close()
+	nc.SetReadDeadline(time.Now().Add(helloWithin))
+	m, err := nc.Recv()
+	if err != nil || m.Hello == nil {
+		return true
+	}
+	h := m.Hello
+	if h.Node != node || h.Incarnation != ns.Incarnation || nodeproto.Fingerprint(h.Key) != ns.Key || nodeproto.VerifyProof(nc.Nonce(), h) != nil {
+		return true // not the removed record's agent: closed with nothing said
+	}
+	msg := fmt.Sprintf("node %s was removed; stop every instance, delete the key and the incarnation, and exit", node)
+	r.logf("node %s: refused S0110 %s (its agent came back with the token that was removed before the node was)", node, msg)
+	nc.Send(nodeproto.Msg{Refused: &nodeproto.Refused{Code: "S0110", StopAll: true, Message: msg}})
+	return true
+}
+
 // EndWithout closes every open session whose token the token file no longer holds: has says
 // whether a token's SHA-256 still has a line. Nothing more is sent on a closed connection;
 // the agent's next connection is refused at the upgrade (A0100). The node's record stays:

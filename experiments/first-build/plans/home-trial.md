@@ -944,3 +944,49 @@ The edge's kinds, `gateway`, `route` and `certificate_provider`, with the route'
   - A new incarnation per boot would do it with no protocol change. But the glossary keeps the incarnation across restarts, and a takeover waits for the old session to expire (S0101).
 - A real reboot and power cut, on the trial VM.
 - How systemd orders the units at a real boot.
+
+## Build log: the test bed
+
+`scripts/home-trial/testbed.sh up|status|down`, as root on a Linux VM, in `/var/tmp/ng-testbed` (`TESTBED_DIR`). It refuses where `/etc/nextgen/live` exists. `up` can run again; it prints only shell assignments on stdout, for `eval "$(testbed.sh up)"`. The names are `TESTBED_ACME_DIRECTORY`, `TESTBED_API_ROOT`, `TESTBED_ISSUING_ROOT`, `TESTBED_ZONE`, `TESTBED_DNS`, `TESTBED_DNS_PORT`, `TESTBED_TSIG_NAME`, `TESTBED_TSIG_ALGORITHM`, `TESTBED_TSIG_FILE`, `TESTBED_TSIG_SECRET_FILE` and `TESTBED_VG`. The secret is never printed.
+
+### What it runs
+- **The ACME test authority.** Pebble v2.10.3, the release binary, checked against the sha256 GitHub records for each asset (arm64 and amd64).
+  - From its README at that tag:
+    - its API needs a TLS certificate;
+    - `-dnsserver` sets the one DNS server it queries;
+    - the issuing root is new at each start and is served at the management API's `/roots/0`;
+    - `PEBBLE_VA_NOSLEEP=1` removes its random validation delay;
+    - `-strict false` is advised for steady tests.
+  - The API's certificate comes from a root made by `up` (`ca/root.pem`), not Pebble's test root, whose key is public. `up` saves the issuing root as `pebble/issuing-root.pem`.
+  - It listens on `127.0.0.1:14000` (ACME) and `127.0.0.1:15000` (management), and queries `127.0.0.1:5353`.
+- **The DNS server.** BIND's `named`, authoritative for `trial.example.test` on `127.0.0.1:5353` only, with no recursion.
+  - Updates must be signed with the TSIG key `ng-testbed-update` (hmac-sha256, made by `tsig-keygen`). The policy grants TXT records only (`zonesub TXT`).
+  - `dns/tsig.key` is in BIND's format for `nsupdate -k`; `dns/tsig.secret` holds the base64 secret alone. Both are mode 600.
+  - It runs as root under `setsid`, with every file under the test bed's directory.
+- **The volume group** `ngtestbed`: a sparse 4 GiB file, `vg.img`, on a loop device.
+- **Packages.** `bind9`, `bind9-utils`, `bind9-dnsutils` and `lvm2` come from the distribution's signed archive. On this VM that is 14 packages with dependencies.
+  - `up` records every package the install added; `down` purges exactly those, and leaves any that were there before.
+  - The stock `named.service` is kept from starting during the install by a temporary `policy-rc.d`, then disabled.
+  - After installing lvm2, `up` reloads udev's rules. Without that, the first `lvcreate` found no `/dev` node.
+  - On a machine with initramfs-tools, installing lvm2 rebuilds the initramfs; this VM has none.
+- **`down`:**
+  - refuses while a logical volume in the group is mounted;
+  - otherwise removes the group, the physical volume and the loop device;
+  - stops Pebble and named, and purges the recorded packages;
+  - removes LVM's metadata copies of the group in `/etc/lvm` (and the directory, when lvm2 was ours) and the test bed's directory.
+
+### Shown, on the laptop's VM, with stock tools only
+- **DNS.**
+  - `nsupdate -k` added a TXT record at `_acme-challenge.web.trial.example.test`, and `dig` answered it. A signed delete removed it, and `dig` answered nothing.
+  - An unsigned update, and a signed one for an A record, were both REFUSED.
+  - The VM's LAN address got connection refused on 5353.
+- **ACME.** `curl --cacert ca/root.pem` fetched the directory. Without the root, curl refused the certificate. The issuing root read `CN = Pebble Root CA …`.
+- **Volume.** A 256 MiB logical volume was made, formatted ext4, mounted and written. `down` refused while it was mounted. It was then unmounted and removed. The 4 GiB file held 128 KiB on disk.
+- **The whole cycle.** `up` from nothing took 11 s, most of it apt. A second `up` changed nothing.
+- **After `down`:** no packages, loop device, mapper device, process, `/etc/lvm`, `/etc/bind` or directory left.
+- **Live marker:** with it present, `up` refused.
+
+### Not shown
+- A DNS-01 order from start to finish. That needs an ACME client, which waits for the owner's choice of library.
+- Pebble actually querying `127.0.0.1:5353` during a validation.
+- Debian, amd64, and a machine with AppArmor confining `named`. A named from a stock Ubuntu profile may not read files under `/var/tmp`; inferred, not checked.

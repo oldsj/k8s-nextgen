@@ -21,6 +21,7 @@ A diagnosis is about one object, and its cause is followed along references when
 - A changeset records an outcome, and apply waits for it by default.
 - A diagnosis reports what was observed. It does not guess at causes the system cannot see.
 - What a TCP readiness probe observes is a completed handshake, not an application that answers. Under gVisor the handshake completed before the application called `accept`, and a process that accepted connections and never answered was ready, with its caller ready too while the caller's requests timed out ([spike-tracer-bullet.md](../research/spike-tracer-bullet.md); [NODE-NOTES.md](../../experiments/tracer-bullet/vm/NODE-NOTES.md)).
+- A caller whose callee is not up starts at once, and its diagnosis names the callee's ([ADR 0008](0008-identity-references-and-deletion.md)).
 - The facts a diagnosis needs come from the node agent through a typed protocol ([ADR 0028](0028-evidence-outcomes-and-watches.md)), so a diagnosis's test covers the agent's side as well as the control plane's.
 - Scenarios it must survive: a chain of three workloads whose last exits on start and is then fixed; a cycle of two workloads, neither ready, where the real fault must still show; a process that becomes ready and then crashes, which is not reported as exiting on start; a child process killed for memory while the main process runs, which restarts nothing.
 

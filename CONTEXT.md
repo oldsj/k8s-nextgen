@@ -75,7 +75,7 @@ What deleting a declared object starts: no new decisions, no new reference resol
 _Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:
-The one actor allowed to change a given object. A kind migration rewrites an object's shape without changing its writer. Whether an agent acting for a person writes as the person or as itself is not yet decided; the first build assumes the person, with the agent recorded as the actor.
+The one actor allowed to change a given object. A kind migration rewrites an object's shape without changing its writer. An agent acting for a person writes as the person, with the agent recorded as the actor.
 _Avoid_: Owner, manager, field manager
 
 **Migration**:
@@ -314,7 +314,7 @@ What became of a changeset after it was applied, for each object it changed: con
 _Avoid_: Status, result, rollout status
 
 **Progress deadline**:
-How long a changeset's target has to converge before its outcome fails. Whether an outcome fails at a deadline or at its first diagnosis is open; the first build assumes a deadline of ten minutes.
+How long a changeset's target has to converge before its outcome fails. It is ten minutes, server-wide; a brief failure that recovers within it converges.
 _Avoid_: Timeout
 
 **Diagnosis**:
@@ -346,7 +346,7 @@ One immutable version of one object.
 _Avoid_: Version, generation
 
 **Recovery generation**:
-A number each store restore would start, carried in every revision, cursor, placement, session and credential, so nothing issued before the restore sorts after it. Whether revisions carry one is not yet decided; the first build assumes they do, from the first entry.
+A number each store restore starts, carried in every revision, cursor, placement, session and credential from the first entry, so nothing issued before the restore sorts after it.
 _Avoid_: Generation, epoch, restore count
 
 **Source**:

@@ -98,13 +98,13 @@ Not fixed. Each is under an `## Open` heading in its ADR, or in the plan or repo
 
 ## Choices made for you
 
-The build assumed eleven choices so it could proceed. None is decided. Each sits under `## Open` in its ADR with what overturning it would change.
+The build made eleven choices so it could proceed, and all eleven are now confirmed. Each is written into its ADR as the current decision, with its cost.
 
-| Choice assumed | ADR |
+| Choice | ADR |
 |---|---|
 | Revisions carry a recovery generation | 0009 |
 | Fields have an identity apart from their name | 0002 |
-| The person is the writer; the agent is recorded as the actor | 0004 |
+| The person is the writer; the agent is recorded as the actor | 0004, 0022 |
 | Lists and maps replicate as whole values | 0009 |
 | The first entry writes the whole seed on one path | 0001 |
 | No tenant-leading keys | 0012 |
@@ -112,7 +112,7 @@ The build assumed eleven choices so it could proceed. None is decided. Each sits
 | An outcome fails on a progress deadline | 0028 |
 | A second agent under one node name is refused until the first session expires | 0014 |
 | A retiring object's name is reused at once | 0008 |
-| A caller whose callee is not up starts at once, and its diagnosis names the callee | 0008 |
+| A caller whose callee is not up starts at once, and its diagnosis names the callee | 0008, 0017 |
 
 Smaller decisions made while building are listed for confirmation in [stage1b.md](../experiments/first-build/plans/stage1b.md) (37) and [stage2.md](../experiments/first-build/plans/stage2.md) (18).
 

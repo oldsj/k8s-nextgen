@@ -1827,3 +1827,25 @@ Restart after a power cut. The order at boot:
 
 ### Not shown
 - A WebSocket on a removed route, and the gateway taking a renewed certificate with no failed requests. Both wait for the next round on the node, now that deletes and renewal exist.
+
+## Build log: a store past 3,000 tenants would not start
+
+The trial machine's power-cut runs found it (C2's third finding above): a server whose store held about 3,460 tenants failed every start with `store: the read passed its budget: more than 10000 rows`. The read was the controllers' first scan at start (`view.Workloads`, which walks every tenant through `view.Tenants`), held to `store.DefaultBudget`, the 10,000-row budget that protects the server from a person's read. The sessions' assignment build (`view.NodeVolumes` walks every tenant), the secrets service's checks and admission's plan of a route or domain delete walk every tenant the same way, and would have failed at the same size.
+
+What changed:
+- **The server's own reads use `store.ScanBudget`** (10,000,000 rows, 60 s): start-up, the controllers, the sessions, the secrets service and admission. A person's reads through the API keep `DefaultBudget`. A person's read that walks every tenant can still pass it; it fails with an error, and nothing else stops.
+- **A tenant budget, held at plan time.** Admission refuses a changeset that would take the live tenants past `--tenant-budget` (20,000 by default, the root included) with `P0604`, so the bound is met when the write is planned and never at the next start.
+- **Every kind's name index now covers every row.** Object kinds had a unique index on `(tenant, name)` over live rows only. SQLite cannot use a partial index for `View.List`'s query, which does not name the state, so each list of one tenant's objects read the whole table: a walk over every tenant was quadratic, and a start with 19,000 tenants took 22 s. The index is now `(tenant, name, CASE WHEN state = 0 THEN 0 ELSE id END)`, unique, which keeps live names unique and serves the list. Decision kinds with an indexed field (`volume_node`, `instance`, ...) had no tenant index at all; they now have both, six schema objects in place of five. A store made before this change keeps its old indexes: still slow at that size, but it starts.
+
+Measured on the laptop (Apple silicon, one member):
+
+| Tenants | Start before | Start after |
+| --- | --- | --- |
+| 3,600 | fails (budget) | 1.4 s (ScanBudget only), under 1 s with the index |
+| 19,001 | fails (budget) | 22 s without the index, 2.7 s with it |
+
+The largest store tried held 19,001 tenants (33 MB); the 20,000th changeset of 1,000 was refused with P0604 at 19,001 of 20,000. Applying them took about 9 s. Stage 1's step 13 shows it in about 4 s: 5,000 tenants under a budget of 5,001, the next one refused with P0604, a restart that serves in about 1 s, and a workload committed in the last tenant.
+
+Not done: a page through the walks instead of one large read; the sessions' and controllers' walks still read every tenant on every scan, which costs about 0.1 s per scan at 19,000 tenants. The tenant budget bounds that cost; a node or workload count past the scan budget is not yet refused at plan time, and at 10,000,000 rows it would take far more than the tenant budget allows.
+
+The backup unit: `nextgen-backup.service` now has `ExecCondition` testing that `NEXTGEN_BACKUP_TARGET` is set, and reads `backup.env` only if it is there. With no target the hourly run is skipped and the unit stays inactive; a configured run that fails still marks it failed. Checked on the test VM (systemd 255) with a transient unit of the same condition: an empty target left it inactive, a set target with a failing run left it failed.

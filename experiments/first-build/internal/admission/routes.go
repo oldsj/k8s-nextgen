@@ -34,6 +34,10 @@ type edge struct {
 	lines    map[string][]string    // route name, or "domain/" and a domain's name -> what plan prints under it
 	reject   func(kinds.Rejection)
 	rejected map[string]bool
+	// Sign-in at the gateway (signin.go): the identity provider's kind, and the workloads this
+	// changeset deletes.
+	idp      kinds.KindRev
+	retiring map[string]bool
 }
 
 // object is a pending put as an object, so the view's field helpers read it.
@@ -47,7 +51,11 @@ func (pd *pending) object() store.Object {
 func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
 	e := &edge{v: v, t: t, byName: map[[2]string]*pending{}, gone: map[[2]string]*pending{}, lines: map[string][]string{}, reject: add, rejected: map[string]bool{}}
 	edgeObjs, workloads := 0, 0
+	e.retiring = map[string]bool{}
 	for _, pd := range objs {
+		if pd.row.Op == entry.Retire && pd.kr.Name == "workload" {
+			e.retiring[pd.row.Name] = true
+		}
 		if pd.row.Op == entry.Retire && pd.newKR == nil && (pd.kr.Name == "route" || pd.kr.Name == "domain") {
 			e.gone[[2]string{pd.kr.Name, pd.row.Name}] = pd
 			edgeObjs++
@@ -58,7 +66,7 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 		}
 		e.byName[[2]string{pd.kr.Name, pd.row.Name}] = pd
 		switch pd.kr.Name {
-		case "route", "gateway", "domain":
+		case "route", "gateway", "domain", "identity_provider":
 			edgeObjs++
 		case "workload":
 			workloads++
@@ -74,7 +82,7 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 	if e.root, err = v.TenantByID(e.k.Root); err != nil {
 		return nil, err
 	}
-	for name, p := range map[string]*kinds.KindRev{"gateway": &e.gw, "domain": &e.dom, "route": &e.route} {
+	for name, p := range map[string]*kinds.KindRev{"gateway": &e.gw, "domain": &e.dom, "route": &e.route, "identity_provider": &e.idp} {
 		if *p, err = v.Kind(e.root.ID, name); err != nil {
 			return nil, err
 		}
@@ -89,6 +97,15 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 			continue
 		}
 		switch pd.kr.Name {
+		case "identity_provider":
+			if t.ID != e.root.ID {
+				add(kinds.Rejection{Code: CodeRootOnly, Object: pd.row.Name,
+					Message: "an identity_provider lives in the root tenant: it is how people sign in to the cluster, on every gateway"})
+				continue
+			}
+			if err := e.checkProvider(pd); err != nil {
+				return nil, err
+			}
 		case "gateway", "domain":
 			if t.ID != e.root.ID {
 				add(kinds.Rejection{Code: CodeRootOnly, Object: pd.row.Name,
@@ -100,6 +117,9 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 				if ip, err := netip.ParseAddr(addr); err != nil || ip.Zone() != "" {
 					add(kinds.Rejection{Code: kinds.CodeRange, Object: pd.row.Name, Field: "address",
 						Message: fmt.Sprintf("%q is not an IP address", addr)})
+				}
+				if err := e.checkGatewaySignIn(pd); err != nil {
+					return nil, err
 				}
 			} else if err := e.checkDomain(pd); err != nil {
 				return nil, err
@@ -155,12 +175,12 @@ func (e *edge) checkRoute(pd *pending) error {
 		}
 	}
 	var gw store.Object
+	gwFound := false
 	if gwName != "" {
-		var ok bool
 		var err error
-		if gw, ok, err = e.lookup(e.gw, gwName); err != nil {
+		if gw, gwFound, err = e.lookup(e.gw, gwName); err != nil {
 			return err
-		} else if !ok {
+		} else if !gwFound {
 			e.refuse(name, "gateway", "R0206", map[string]string{"tenant": e.t.Path, "gateway": gwName})
 		}
 	}
@@ -210,9 +230,15 @@ func (e *edge) checkRoute(pd *pending) error {
 		e.checkPort(name, to, port, view.FPorts(e.k.Workload, w, kinds.WorkloadPorts))
 	}
 
+	// Sign-in: a route at a sign-in host, and what who signed-in needs (signin.go).
+	signInLines, err := e.checkRouteSignIn(pd, host, gwName, gw, gwFound, domain)
+	if err != nil {
+		return err
+	}
+
 	if !e.rejected[name] {
-		e.lines[name] = derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
-			view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, view.FStr(e.dom, dom, kinds.DomainDirectory))
+		e.lines[name] = append(derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
+			view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, view.FStr(e.dom, dom, kinds.DomainDirectory)), signInLines...)
 	}
 	return nil
 }

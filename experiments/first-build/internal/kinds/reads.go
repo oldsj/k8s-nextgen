@@ -73,6 +73,7 @@ var (
 	GatewayNode                  = reads("gateway", "node", "the node's gateways")
 	GatewayAddress               = reads("gateway", "address", "the node's gateways")
 	GatewayReach                 = reads("gateway", "reach", "the node's gateways")
+	GatewaySignInHost            = reads("gateway", "sign_in_host", "plan's sign-in checks; the node's sign-ins")
 	RouteHost                    = reads("route", "host", "plan's route checks; the node's gateways")
 	RouteTo                      = reads("route", "to", "plan's route checks; the node's gateways")
 	RoutePort                    = reads("route", "port", "plan's route checks; the node's gateways")
@@ -94,6 +95,20 @@ var (
 	DomainDirectoryRoot          = reads("domain", "directory_root", "plan's domain checks; the certificates controller")
 	DomainSecretVers             = reads("domain", "secret_versions", "the version of each credential the domain runs, recorded by admission")
 	DomainContact                = reads("domain", "contact", "plan's domain checks; the certificates controller")
+)
+
+// The identity provider's fields that this release reads: plan's sign-in checks, the sign-in
+// controller and the node's sign-ins.
+var (
+	ProviderIssuer       = reads("identity_provider", "issuer", "plan's sign-in checks; the sign-in controller; the node's sign-ins")
+	ProviderClientID     = reads("identity_provider", "client_id", "the node's sign-ins")
+	ProviderClientSecret = reads("identity_provider", "client_secret", "plan's secret checks; the node's sign-ins")
+	ProviderSecretField  = reads("identity_provider", "client_secret_field", "plan's secret checks; the node's sign-ins")
+	ProviderCA           = reads("identity_provider", "ca", "plan's sign-in checks; the sign-in controller; the node's sign-ins")
+	ProviderNameClaim    = reads("identity_provider", "name_claim", "plan's route lines; the node's sign-ins")
+	ProviderSignedInFor  = reads("identity_provider", "signed_in_for", "plan's route lines; the node's sign-ins")
+	ProviderKeyRotations = reads("identity_provider", "key_rotations", "plan's sign-in checks; the sign-in controller")
+	ProviderSecretVers   = reads("identity_provider", "secret_versions", "the version of the client secret the provider runs, recorded by admission")
 )
 
 // decisionReads lists every field of every decision kind, and the kind that describes kinds,

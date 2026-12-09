@@ -1,0 +1,358 @@
+package admission
+
+import (
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/derive"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+// Sign-in at the gateway, at plan time (plans/c4-sign-in.md, D1 and D2). Each rule is one
+// function here:
+//   - checkProvider: an identity provider's own fields, that it is the cluster's only one,
+//     and what plan prints under it;
+//   - checkGatewaySignIn: a gateway's sign-in host;
+//   - checkRouteSignIn: a route at a sign-in host, and what a signed-in route needs.
+//
+// The client secret's reference is checked with the other secret references, in secrets.go.
+
+var secretField = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,62}$`)
+
+// refuseOn adds one of kr's declared diagnoses as a refusal of an object of that kind.
+func (e *edge) refuseOn(kr kinds.KindRev, object, field, code string, facts map[string]string) {
+	d, _ := kr.Diagnosis(code)
+	r := diag.Render(d, facts)
+	msg := r.First
+	for _, m := range r.More {
+		msg += "\n  " + m
+	}
+	e.reject(kinds.Rejection{Code: code, Object: object, Field: field, Message: msg, Help: r.Help, Facts: facts})
+}
+
+// rootObjects lists the root tenant's live objects of kr after the changeset, by name.
+func (e *edge) rootObjects(kr kinds.KindRev) ([]store.Object, error) {
+	live, err := e.v.List(e.root.ID, kr.Kind, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	inRoot := e.t.ID == e.root.ID
+	var out []store.Object
+	for _, o := range live {
+		if o.State != store.Live || (inRoot && (e.byName[[2]string{kr.Name, o.Name}] != nil || e.gone[[2]string{kr.Name, o.Name}] != nil)) {
+			continue
+		}
+		out = append(out, o)
+	}
+	if inRoot {
+		for k, pd := range e.byName {
+			if k[0] == kr.Name {
+				out = append(out, pd.object())
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b store.Object) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// signInHosts maps each gateway's sign-in host to the gateway, after the changeset.
+func (e *edge) signInHosts() (map[string]string, error) {
+	gws, err := e.rootObjects(e.gw)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, g := range gws {
+		if h := view.FStr(e.gw, g, kinds.GatewaySignInHost); h != "" {
+			out[h] = g.Name
+		}
+	}
+	return out, nil
+}
+
+// checkProvider checks an identity provider put: its issuer, its extra root, its client ID,
+// that the cluster has no other, and that key_rotations only rises. It says in the plan what
+// declaring it does.
+func (e *edge) checkProvider(pd *pending) error {
+	o, name, kr := pd.object(), pd.row.Name, pd.kr
+	p := view.ReadProvider(kr, o)
+	bad := func(field, format string, a ...any) {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: field, Message: fmt.Sprintf(format, a...)})
+	}
+	if why := derive.ValidIssuer(p.Issuer); why != "" {
+		bad("issuer", "%q is not an issuer: %s", p.Issuer, why)
+	}
+	certs := 0
+	if p.CA != "" {
+		rest := []byte(p.CA)
+		for len(strings.TrimSpace(string(rest))) > 0 {
+			var blk *pem.Block
+			if blk, rest = pem.Decode(rest); blk == nil {
+				certs = -1
+				break
+			}
+			if _, err := x509.ParseCertificate(blk.Bytes); err != nil || blk.Type != "CERTIFICATE" {
+				certs = -1
+				break
+			}
+			certs++
+		}
+		if certs <= 0 {
+			bad("ca", "ca is not PEM certificates: give the root that signed the provider's certificate, as PEM, or leave it empty for a provider whose certificate is public")
+		}
+	}
+	if p.ClientID == "" || strings.ContainsFunc(p.ClientID, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
+		bad("client_id", "a client ID is 1 to 255 visible ASCII characters, as the provider shows it")
+	}
+	if !secretField.MatchString(p.SecretField) {
+		bad("client_secret_field", "%q is not a secret's field name", p.SecretField)
+	}
+	others, err := e.rootObjects(e.idp)
+	if err != nil {
+		return err
+	}
+	for _, other := range others {
+		if other.Name != name {
+			e.refuseOn(e.idp, name, "", "R0605", map[string]string{"other": other.Name})
+			break
+		}
+	}
+	was := view.Provider{}
+	if pd.row.Op == entry.Update {
+		cur, err := e.v.ObjectByID(pd.row.ID)
+		if err != nil {
+			return err
+		}
+		ckr, err := e.v.KindRev(cur.KindRev)
+		if err != nil {
+			return err
+		}
+		was = view.ReadProvider(ckr, cur)
+		if p.KeyRotations < was.KeyRotations {
+			bad("key_rotations", "key_rotations counts rotations of the sign-in key and only rises; it is %d", was.KeyRotations)
+		}
+	}
+
+	// What plan says declaring it does.
+	trusted := "the system's roots"
+	if certs > 0 {
+		trusted = fmt.Sprintf("the system's roots and the %d in ca", certs)
+	}
+	lines := []string{
+		fmt.Sprintf("checked: the control plane reads %s/.well-known/openid-configuration and the provider's signing keys once this is applied, then every 10 min, trusting %s",
+			strings.TrimSuffix(p.Issuer, "/"), trusted),
+		"  a provider it cannot read, or that lacks what sign-in needs, is a diagnosis on this object; signed-in routes answer 503 until a first check passes",
+	}
+	hosts, err := e.signInHosts()
+	if err != nil {
+		return err
+	}
+	if len(hosts) == 0 {
+		lines = append(lines, "redirect URI: none yet; no gateway has a sign_in_host, which a signed-in route needs")
+	}
+	for _, h := range slices.Sorted(mapKeys(hosts)) {
+		lines = append(lines, fmt.Sprintf("redirect URI to register at the provider, once: %s (gateway %s)", derive.SignInCallback(h), hosts[h]))
+	}
+	lines = append(lines,
+		"the client secret reaches: the node of each gateway that serves a signed-in route, held in memory there; no other node, and no workload",
+		fmt.Sprintf("the sign-in key: secret %s in the root tenant, made by the control plane and shown to nobody; each gateway is sent keys derived from it, never the key", derive.SignInKeySecret),
+		fmt.Sprintf("a sign-in lasts %s, and cannot be ended earlier; every account the provider lets use this client reaches every signed-in route", derive.Lifetime(p.SignedInForMs)))
+	if pd.row.Op == entry.Update {
+		if was.Issuer != p.Issuer || was.ClientID != p.ClientID {
+			lines = append(lines, "every sign-in ends: a sign-in is bound to the issuer and the client ID, and this changes one")
+		}
+		switch n := p.KeyRotations - was.KeyRotations; {
+		case n == 1:
+			lines = append(lines, fmt.Sprintf("the sign-in key is rotated once: sign-ins made before it keep working, since the previous key is sent for %s more; a second rotation within that time ends them",
+				derive.Lifetime(p.SignedInForMs)))
+		case n > 1:
+			lines = append(lines, fmt.Sprintf("the sign-in key is rotated %d times: every sign-in made before this change ends, since no key sent afterwards opens it", n))
+		}
+	}
+	e.lines["identity_provider/"+name] = lines
+	return nil
+}
+
+// checkGatewaySignIn checks a gateway's sign-in host: a host one label below a declared
+// domain that obtains certificates, which no route and no other gateway has.
+func (e *edge) checkGatewaySignIn(pd *pending) error {
+	o, name := pd.object(), pd.row.Name
+	host := view.FStr(pd.kr, o, kinds.GatewaySignInHost)
+	was := ""
+	if pd.row.Op == entry.Update {
+		if cur, err := e.v.ObjectByID(pd.row.ID); err == nil {
+			if ckr, err := e.v.KindRev(cur.KindRev); err == nil {
+				was = view.FStr(ckr, cur, kinds.GatewaySignInHost)
+			}
+		}
+	}
+	if host == "" {
+		if was != "" {
+			e.lines["gateway/"+name] = []string{fmt.Sprintf("sign-in stops on this gateway: %s is no longer served, and each signed-in route on the gateway answers 503 until it has a sign-in host again", was)}
+		}
+		return nil
+	}
+	if !derive.ValidHost(host) {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "sign_in_host",
+			Message: fmt.Sprintf("%q is not a host: lower-case DNS labels, two or more", host)})
+		return nil
+	}
+	doms, err := e.domains()
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(doms))
+	for _, d := range doms {
+		names = append(names, view.FStr(e.dom, d, kinds.DomainName))
+	}
+	domain, covered := derive.CertificateFor(host, names)
+	ok := covered && host != domain && view.FStr(e.dom, doms[slices.Index(names, domain)], kinds.DomainCertificates) == "dns-challenge"
+	if !ok {
+		// Suggest a host under the domain that holds this one, else under any declared domain.
+		instead := ""
+		for i, d := range doms {
+			if view.FStr(e.dom, d, kinds.DomainCertificates) == "dns-challenge" && (names[i] == domain || instead == "") {
+				instead = derive.SignInHostFor(names[i])
+			}
+		}
+		if instead == "" {
+			instead = "sign-in.<a domain declared in the root tenant, with certificates: dns-challenge>"
+		}
+		e.refuseOn(e.gw, name, "sign_in_host", "R0701", map[string]string{"host": host, "instead": instead})
+	}
+	if other, err := e.routedBy(host, nil); err != nil {
+		return err
+	} else if other != "" {
+		e.refuseOn(e.gw, name, "sign_in_host", "R0702", map[string]string{"host": host, "other": other})
+	}
+	hosts, err := e.rootObjects(e.gw)
+	if err != nil {
+		return err
+	}
+	for _, g := range hosts {
+		if g.Name != name && view.FStr(e.gw, g, kinds.GatewaySignInHost) == host {
+			e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "sign_in_host",
+				Message: fmt.Sprintf("%s is already gateway %s's sign-in host; each gateway has its own", host, g.Name)})
+		}
+	}
+	if ok {
+		lines := []string{
+			fmt.Sprintf("sign-in host: https://%s serves only the provider's callback, with the certificate of domain %s; no route may take this host", host, domain),
+			fmt.Sprintf("  register %s at the identity provider, once; every signed-in route on this gateway uses it", derive.SignInCallback(host)),
+		}
+		if was != "" && was != host {
+			lines = append(lines, fmt.Sprintf("  the sign-in host changes from %s: until the provider is given the new redirect URI, every new sign-in fails; sign-ins already made keep working", was))
+		}
+		e.lines["gateway/"+name] = lines
+	}
+	return nil
+}
+
+// checkRouteSignIn checks a route against sign-in: its host is no gateway's sign-in host
+// (R0209), and with who signed-in an identity provider is declared (R0210) and its gateway has
+// a sign-in host (R0211). It returns what plan prints under a signed-in route.
+func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Object, gwFound bool, domain string) ([]string, error) {
+	name, o := pd.row.Name, pd.object()
+	hosts, err := e.signInHosts()
+	if err != nil {
+		return nil, err
+	}
+	if g, taken := hosts[host]; taken {
+		e.refuse(name, "host", "R0209", map[string]string{"host": host, "gateway": g})
+	}
+	if view.FStr(pd.kr, o, kinds.RouteWho) != "signed-in" {
+		return nil, nil
+	}
+	ps, err := e.rootObjects(e.idp)
+	if err != nil {
+		return nil, err
+	}
+	if len(ps) == 0 {
+		e.refuse(name, "who", "R0210", map[string]string{"tenant": e.t.Path})
+	}
+	signInHost := ""
+	if gwFound {
+		if signInHost = view.FStr(e.gw, gw, kinds.GatewaySignInHost); signInHost == "" {
+			under := domain
+			if under == "" {
+				under = parentDomain(host)
+			}
+			e.refuse(name, "who", "R0211", map[string]string{"gateway": gwName, "instead": derive.SignInHostFor(under),
+				"callback": derive.SignInCallback(derive.SignInHostFor(under))})
+		}
+	}
+	if len(ps) == 0 || signInHost == "" {
+		return nil, nil
+	}
+	pkr, err := e.v.KindRev(ps[0].KindRev)
+	if err != nil {
+		pkr = e.idp // a provider put in this changeset: the tenant's current kind revision
+	}
+	p := view.ReadProvider(pkr, ps[0])
+	to := view.FStr(pd.kr, o, kinds.RouteTo)
+	callers, err := e.callers(to)
+	if err != nil {
+		return nil, err
+	}
+	return derive.RouteSignInLines(derive.SignIn{Provider: p.Object.Name, Issuer: p.Issuer, Gateway: gwName, Host: signInHost,
+		NameClaim: p.NameClaim, SignedInForMs: p.SignedInForMs, Workload: to, Callers: callers}), nil
+}
+
+// callers names the workloads in the route's tenant that declare a call to workload, after
+// the changeset: each can reach the app without passing the gateway.
+func (e *edge) callers(workload string) ([]string, error) {
+	var out []string
+	calls := func(kr kinds.KindRev, o store.Object) {
+		var cs []string
+		view.FJSON(kr, o, kinds.WorkloadCalls, &cs)
+		if slices.Contains(cs, workload) {
+			out = append(out, o.Name)
+		}
+	}
+	for k, pd := range e.byName {
+		if k[0] == "workload" {
+			calls(pd.kr, pd.object())
+		}
+	}
+	after := ""
+	for {
+		ws, err := e.v.List(e.t.ID, e.k.Workload.Kind, after, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, w := range ws {
+			if w.State != store.Live || e.byName[[2]string{"workload", w.Name}] != nil || e.retiring[w.Name] {
+				continue
+			}
+			kr, err := e.v.KindRev(w.KindRev)
+			if err != nil {
+				return nil, err
+			}
+			calls(kr, w)
+		}
+		if len(ws) < 1000 {
+			break
+		}
+		after = ws[len(ws)-1].Name
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func mapKeys(m map[string]string) func(yield func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}

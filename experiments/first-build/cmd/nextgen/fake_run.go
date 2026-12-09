@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/fakenode"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -39,6 +42,13 @@ func fakeRun(args []string) int {
 	proto := fs.String("protocol", fmt.Sprintf("%d-%d", nodeproto.ProtocolMin, nodeproto.ProtocolMax), "")
 	rel := fs.Int("release", release.Version, "") // hidden: the release the Hello names
 	reboot := fs.Bool("reboot", false, "pretend the node's machine restarted: a new boot, and no executions kept")
+	// Hidden: the capability the Hello carries. The fake node serves nothing, so it says it
+	// enforces sign-in; 1 is an agent from before sign-in, which is sent no signed-in route.
+	capability := fs.Int("capability", nodeproto.CapabilitySignIn, "")
+	// Hidden, and refused without NEXTGEN_TEST_HOOKS=1: a file that receives the sign-ins as
+	// sent, values included, so a test can search the store and the logs for them and compare
+	// what two nodes were sent. The test keeps the file outside what it searches, and removes it.
+	signInsOut := fs.String("test-sign-ins-out", "", "")
 	var pmin, pmax int
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *dir == "" {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
@@ -68,7 +78,14 @@ func fakeRun(args []string) int {
 		fmt.Printf("rebooted: boot %s\n", n.Boot)
 	}
 	logf := func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
-	a := &agent{n: n, name: *name, logf: logf, silence: t.Silence, base: t.ReconnectBase, cap: t.ReconnectCap, pmin: pmin, pmax: pmax, release: *rel}
+	a := &agent{n: n, name: *name, logf: logf, silence: t.Silence, base: t.ReconnectBase, cap: t.ReconnectCap, pmin: pmin, pmax: pmax, release: *rel, capability: *capability}
+	if *signInsOut != "" {
+		if os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+			fmt.Fprintln(os.Stderr, "nextgen fake run: --test-sign-ins-out is a test hook; it needs NEXTGEN_TEST_HOOKS=1")
+			return exitError
+		}
+		a.signInsOut = *signInsOut
+	}
 	for {
 		wait, code, done := a.connect(*server, *token)
 		if done {
@@ -89,6 +106,9 @@ type agent struct {
 	pmin      int // the protocol versions the Hello offers
 	pmax      int
 	release   int // the release the Hello names
+	// capability is what the Hello carries: nodeproto.CapabilitySignIn unless a test asks for less.
+	capability int
+	signInsOut string // a test hook's file; see fakeRun
 }
 
 // jitter is the next reconnect wait: full jitter over base doubling to cap.
@@ -112,7 +132,7 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 	}
 	defer c.Close()
 	now := time.Now()
-	hello := nodeproto.Hello{Node: a.name, Incarnation: a.n.Incarnation, Agent: fakeAgent, Capability: 1,
+	hello := nodeproto.Hello{Node: a.name, Incarnation: a.n.Incarnation, Agent: fakeAgent, Capability: a.capability,
 		Schema: nodeproto.SchemaHash(), Inventory: a.n.Inventory(now),
 		ProtocolMin: a.pmin, ProtocolMax: a.pmax, Release: a.release,
 		Run: a.n.Run, Classes: []string{"sandbox"}, Runtime: "fake", Boot: a.n.Boot}
@@ -239,7 +259,11 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 				version = m.Assign.Version
 				vols = m.Assign.Volumes
 				gws = m.Assign.Gateways
-				if g := gatewayLines(m.Assign.Gateways, m.Assign.Certificates); g != lastGateways {
+				if a.signInsOut != "" {
+					b, _ := json.Marshal(m.Assign.SignIns)
+					os.WriteFile(a.signInsOut, b, 0o600)
+				}
+				if g := gatewayLines(m.Assign.Gateways, m.Assign.Certificates) + signInLines(m.Assign.SignIns); g != lastGateways {
 					lastGateways = g
 					fmt.Print(g)
 				}
@@ -378,6 +402,9 @@ func gatewayLines(gws []nodeproto.Gateway, certs []nodeproto.Certificate) string
 		for _, r := range g.Routes {
 			fmt.Fprintf(&b, "  route %s %s -> %s port %d, who %s, where %s, %d backends\n",
 				r.Name, r.Host, r.Workload, r.Port, r.Who, r.Where, len(r.Backends))
+			if r.ID.IsZero() {
+				fmt.Fprintf(&b, "    it carries no identity\n")
+			}
 			if r.Domain != "" {
 				fmt.Fprintf(&b, "    served with the certificate of %s\n", r.Domain)
 			}
@@ -389,6 +416,48 @@ func gatewayLines(gws []nodeproto.Gateway, certs []nodeproto.Certificate) string
 			key = "its key held"
 		}
 		fmt.Fprintf(&b, "certificate %s: %s, not after %s, %s\n", c.Domain, strings.Join(c.Names, ","), c.NotAfter, key)
+	}
+	return b.String()
+}
+
+// signInLines is what the fake node prints of the sign-ins it is sent: one line per gateway,
+// with names, the lifetime and byte counts, and one per gateway key with its version. It
+// never prints the client secret, a key or the provider's key set, and keeps none: a SignIn
+// is used for these lines and dropped.
+func signInLines(sis []nodeproto.SignIn) string {
+	var b strings.Builder
+	for _, s := range sis {
+		cert := "no certificate for its host yet"
+		if s.Domain != "" {
+			cert = "its host served with the certificate of " + s.Domain
+		}
+		secret := "no client secret"
+		if s.ClientSecret != "" {
+			secret = fmt.Sprintf("client secret held (%d bytes)", len(s.ClientSecret))
+		}
+		ca := "the system's roots"
+		if s.CAPEM != "" {
+			ca = fmt.Sprintf("the system's roots and one more (%d bytes of PEM)", len(s.CAPEM))
+		}
+		var ids []string
+		for _, k := range s.Keys {
+			raw, err := base64.StdEncoding.DecodeString(k.Key)
+			if err != nil {
+				ids = append(ids, "version "+k.ID+" (not base64)")
+				continue
+			}
+			ids = append(ids, fmt.Sprintf("version %s (%d bytes)", k.ID, len(raw)))
+		}
+		var set struct {
+			Keys []json.RawMessage `json:"keys"`
+		}
+		json.Unmarshal([]byte(s.JWKS), &set)
+		fmt.Fprintf(&b, "sign-in %s: host %s, provider %s (%s), %d keys held, %s\n", s.Gateway, s.Host, s.Provider, s.Issuer, len(s.Keys), secret)
+		fmt.Fprintf(&b, "  %s; client %s; a sign-in lasts %s; names people by %s\n", cert, s.ClientID, derive.Lifetime(s.SignedInForMs), s.NameClaim)
+		fmt.Fprintf(&b, "  gateway keys, newest first: %s\n", strings.Join(ids, ", "))
+		fmt.Fprintf(&b, "  authorization %s; token %s (%s), trusting %s; end session %q\n", s.AuthorizationEndpoint, s.TokenEndpoint, s.TokenAuth, ca, s.EndSessionEndpoint)
+		fmt.Fprintf(&b, "  scopes %s; ID token algorithms %s; the provider's key set: %d public keys, %d bytes\n",
+			strings.Join(s.Scopes, " "), strings.Join(s.Algs, " "), len(set.Keys), len(s.JWKS))
 	}
 	return b.String()
 }

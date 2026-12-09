@@ -20,7 +20,13 @@ import (
 const (
 	Format     byte = 1 // JSON
 	Capability      = 1
-	MaxFrame        = 4 << 20
+	// CapabilitySignIn is the capability an agent sends in its Hello once it enforces a
+	// route's who: it serves a signed-in route only through sign-in, and never as public
+	// (plans/c4-sign-in.md, "Build log: C4 (control plane)"). The control plane sends a
+	// signed-in route, and any SignIn entry, only to a node whose Hello carries at least this.
+	// An agent that sends Capability is sent its gateways without those routes.
+	CapabilitySignIn = 2
+	MaxFrame         = 4 << 20
 
 	// Upgrade is the protocol name in the HTTP Upgrade header, and Path the route.
 	Upgrade = "nextgen-node/1"

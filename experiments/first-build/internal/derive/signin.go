@@ -1,0 +1,166 @@
+package derive
+
+import (
+	"crypto/hkdf"
+	"crypto/sha512"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+)
+
+// Sign-in at the gateway (plans/c4-sign-in.md). This file holds the names and rules the
+// control plane and the gateway share, so the plan's lines and what the gateway serves cannot
+// drift: the reserved paths, the identity headers, the redirect URI, the algorithms an ID
+// token may be signed with, the gateway key's derivation and what plan prints.
+
+// The gateway keeps SignInPrefix on every signed-in route's host and on the sign-in host.
+// "nextgen" is a working name, so the prefix is this one constant.
+const (
+	SignInPrefix       = "/.nextgen/"
+	SignInCallbackPath = SignInPrefix + "sign-in/callback"
+	SignInDonePath     = SignInPrefix + "sign-in/done"
+	SignOutPath        = SignInPrefix + "sign-out"
+)
+
+// The headers an app behind a signed-in route receives, set by the gateway after it removes
+// anything the client sent.
+const (
+	HeaderUser    = "X-Nextgen-User"
+	HeaderSubject = "X-Nextgen-Subject"
+	HeaderIssuer  = "X-Nextgen-Issuer"
+	HeaderEmail   = "X-Nextgen-Email"
+	HeaderGroups  = "X-Nextgen-Groups"
+)
+
+// SignInCallback is the redirect URI registered once at the provider for a sign-in host.
+func SignInCallback(host string) string { return "https://" + host + SignInCallbackPath }
+
+// SignInKeySecret is the cluster's sign-in key: a secret in the root tenant that
+// controller:sign-in makes and rotates. Its value never leaves the control plane; each
+// gateway gets keys derived from it (GatewayKey).
+const SignInKeySecret = "sign-in-key"
+
+// SignInKeyBytes is how many random bytes a version of the sign-in key is made from.
+const SignInKeyBytes = 48
+
+// SignInAlgs are the algorithms an ID token may be signed with, in the order the control
+// plane records them. Never "none", and never an HS algorithm: anyone who knows the client
+// secret could sign a token with one.
+var SignInAlgs = []string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
+
+// SignInScopes are the scopes the gateway asks for: groups only when the provider lists it.
+func SignInScopes(supported []string) []string {
+	out := []string{"openid", "profile", "email"}
+	if slices.Contains(supported, "groups") {
+		out = append(out, "groups")
+	}
+	return out
+}
+
+// GatewayKey derives one gateway's key from a version of the sign-in key: HKDF-SHA-384, no
+// salt, info "nextgen sign-in v1 gateway <gateway identity>", 32 bytes. A gateway node holds
+// only its own gateways' keys, so it cannot make a cookie another gateway accepts.
+func GatewayKey(signInKey []byte, gatewayID string) ([]byte, error) {
+	return hkdf.Key(sha512.New384, signInKey, nil, "nextgen sign-in v1 gateway "+gatewayID, 32)
+}
+
+// ValidIssuer says why s cannot be an identity provider's issuer, or "": it is https, with a
+// lower-case host, an optional port and path, and no query, fragment or user.
+func ValidIssuer(s string) string {
+	u, err := url.Parse(s)
+	switch {
+	case err != nil:
+		return "it is not a URL"
+	case u.Scheme != "https":
+		return "an issuer is https://, so the provider's own description and its keys are read over verified TLS"
+	case u.User != nil:
+		return "it names a user"
+	case u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#"):
+		return "it has a query or a fragment"
+	case u.Hostname() == "" || u.Hostname() != strings.ToLower(u.Hostname()):
+		return "its host is empty or not lower case"
+	case u.Opaque != "" || strings.ContainsAny(s, " \t\r\n"):
+		return "it is not a plain https URL"
+	}
+	return ""
+}
+
+// Origin is a URL's scheme, host and port, with the scheme's default port left out:
+// "https://id.example.com". It is "" for a URL that does not parse or has no host.
+func Origin(s string) string {
+	u, err := url.Parse(s)
+	if err != nil || u.Hostname() == "" {
+		return ""
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port == "" || (u.Scheme == "https" && port == "443") || (u.Scheme == "http" && port == "80") {
+		return u.Scheme + "://" + host
+	}
+	return u.Scheme + "://" + host + ":" + port
+}
+
+// SignInHostFor suggests a sign-in host under a route's domain.
+func SignInHostFor(domain string) string { return "sign-in." + domain }
+
+// Lifetime writes a sign-in's lifetime as plan shows it: "12h", "30m", "36h".
+func Lifetime(ms int64) string {
+	d := time.Duration(ms) * time.Millisecond
+	s := d.String() // "12h0m0s", "1m30s"
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
+}
+
+// SignIn is what RouteSignInLines needs to know of a signed-in route.
+type SignIn struct {
+	Provider, Issuer string   // the identity_provider object's name, and its issuer
+	Gateway, Host    string   // the route's gateway and that gateway's sign-in host
+	NameClaim        string   // sub | preferred_username | email
+	SignedInForMs    int64    // how long a sign-in lasts
+	Workload         string   // the route's workload
+	Callers          []string // the workloads in the route's tenant that declare a call to it
+}
+
+// RouteSignInLines are what plan prints under a route that requires sign-in, below
+// RouteLines: who is let in, where they sign in and its limits, and what the app receives
+// and from whom it must not trust it.
+func RouteSignInLines(s SignIn) []string {
+	life := Lifetime(s.SignedInForMs)
+	callers := "none declares a call to it"
+	if len(s.Callers) > 0 {
+		callers = strings.Join(s.Callers, ", ") + " declare a call to it"
+		if len(s.Callers) == 1 {
+			callers = s.Callers[0] + " declares a call to it"
+		}
+	}
+	lines := []string{
+		fmt.Sprintf("who: signed-in: anyone that identity provider %s (%s) signs in; no member list is checked", s.Provider, issuerHost(s.Issuer)),
+		fmt.Sprintf("sign-in: at https://%s on gateway %s; its redirect URI, registered once at the provider, is %s", s.Host, s.Gateway, SignInCallback(s.Host)),
+		fmt.Sprintf("  its limits: a person stays signed in for %s, then signs in again; a person removed at the provider keeps this route for up to %s; a request that is not a page load gets 401, never a redirect; a WebSocket is closed when its sign-in ends", life, life),
+		fmt.Sprintf("the app receives: %s (the provider's %s claim), %s, %s, %s when the provider says it is verified, %s when the provider sends groups",
+			HeaderUser, s.NameClaim, HeaderSubject, HeaderIssuer, HeaderEmail, HeaderGroups),
+	}
+	if s.NameClaim == "preferred_username" {
+		lines = append(lines, "  the provider may let a person change this name or give it to another person; an app that keys its accounts on it would then hand one person's account to another")
+	}
+	return append(lines,
+		fmt.Sprintf("  its limits: the app must trust these headers only from the gateway; workloads that call %s directly can send them too: %s", s.Workload, callers),
+		fmt.Sprintf("  the gateway keeps the path %s on this host for itself", SignInPrefix),
+		"  a node whose agent does not enforce sign-in is not sent this route, and does not serve it")
+}
+
+func issuerHost(issuer string) string {
+	if u, err := url.Parse(issuer); err == nil && u.Host != "" {
+		return u.Host + strings.TrimSuffix(u.Path, "/")
+	}
+	return issuer
+}

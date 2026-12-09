@@ -111,7 +111,12 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 			Gateways: []nodeproto.Gateway{{Name: "home", Class: "built-in", Address: "192.0.2.10", Reach: "private",
 				Routes: []nodeproto.Route{{Name: "demo/listener", Host: "listener.home.example.com", Who: "public", Where: "private",
 					Workload: "listener", Port: port, Backends: []nodeproto.Backend{{Instance: inst, Address: "fd00:0:0:1::2"}},
-					Domain: "home.example.com"}}}},
+					Domain: "home.example.com", ID: wl}}}},
+			SignIns: []nodeproto.SignIn{{Gateway: "home", Host: "sign-in.home.example.com", Domain: "home.example.com", Provider: "home",
+				Issuer: "https://id.example.com", ClientID: "nextgen", ClientSecret: "(the value; never logged)", TokenAuth: "basic",
+				AuthorizationEndpoint: "https://id.example.com/authorize", TokenEndpoint: "https://id.example.com/token",
+				Scopes: []string{"openid", "profile", "email"}, Algs: []string{"ES384"}, JWKS: `{"keys":[]}`, NameClaim: "sub",
+				SignedInForMs: 12 * 3600 * 1000, Keys: []nodeproto.SignInKey{{ID: "2", Key: "(32 bytes, base64; never logged)"}}}},
 			Certificates: []nodeproto.Certificate{{Domain: "home.example.com", Names: []string{"*.home.example.com"},
 				NotAfter: "2026-03-01T00:00:00Z", ChainPEM: "-----BEGIN CERTIFICATE-----\n...", KeyPEM: "(the key; never logged)"}}}}, true
 	case "report":

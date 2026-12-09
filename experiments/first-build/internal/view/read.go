@@ -25,6 +25,7 @@ type Kinds struct {
 	Root                                                                   ident.ID
 	Tenant, Workload, Instance, Placement, Outcome, NodeSession, Diagnosis kinds.KindRev
 	Gateway, Route, Volume, VolumeNode, Domain, Certificate, Secret        kinds.KindRev
+	IdentityProvider, ProviderMetadata                                     kinds.KindRev // sign-in at the gateway (C4)
 }
 
 func LoadKinds(v store.View) (Kinds, error) {
@@ -36,7 +37,8 @@ func LoadKinds(v store.View) (Kinds, error) {
 	for name, p := range map[string]*kinds.KindRev{"tenant": &k.Tenant, "workload": &k.Workload, "instance": &k.Instance,
 		"placement": &k.Placement, "outcome": &k.Outcome, "node_session": &k.NodeSession, "diagnosis": &k.Diagnosis,
 		"gateway": &k.Gateway, "route": &k.Route, "volume": &k.Volume, "volume_node": &k.VolumeNode,
-		"domain": &k.Domain, "certificate": &k.Certificate, "secret": &k.Secret} {
+		"domain": &k.Domain, "certificate": &k.Certificate, "secret": &k.Secret,
+		"identity_provider": &k.IdentityProvider, "provider_metadata": &k.ProviderMetadata} {
 		kr, err := v.Kind(root.ID, name)
 		if err != nil {
 			return Kinds{}, err
@@ -571,7 +573,7 @@ func route(v store.View, k Kinds, t store.Tenant, r store.Object) nodeproto.Rout
 	to := FStr(k.Route, r, kinds.RouteTo)
 	out := nodeproto.Route{Name: strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + r.Name, Host: FStr(k.Route, r, kinds.RouteHost),
 		Who: FStr(k.Route, r, kinds.RouteWho), Where: FStr(k.Route, r, kinds.RouteWhere), Workload: to,
-		Port: int(FInt(k.Route, r, kinds.RoutePort)), Backends: []nodeproto.Backend{}}
+		Port: int(FInt(k.Route, r, kinds.RoutePort)), Backends: []nodeproto.Backend{}, ID: r.ID}
 	w, err := v.Object(t.ID, k.Workload.Kind, to)
 	if err != nil {
 		return out

@@ -91,6 +91,7 @@ type secretNow struct {
 func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal, cs Changeset, writer ident.ID, gen rev.Gen,
 	objs *[]*pending, ev *evaluation, add func(kinds.Rejection)) (map[string][]string, error) {
 	var wls, doms []*pending
+	var idps []*pending // identity providers: the client secret's reference (plans/c4-sign-in.md)
 	putSecret := map[string]*pending{}
 	for _, pd := range *objs {
 		if pd.newKR != nil || pd.row.Op == entry.Retire {
@@ -101,6 +102,8 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 			wls = append(wls, pd)
 		case "domain":
 			doms = append(doms, pd)
+		case "identity_provider":
+			idps = append(idps, pd)
 		case "secret":
 			putSecret[pd.row.Name] = pd
 		}
@@ -112,7 +115,7 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 	if err := a.checkDestroyed(v, t, putSecret, wls, add); err != nil {
 		return nil, err
 	}
-	if len(wls) == 0 && len(doms) == 0 && roll == nil {
+	if len(wls) == 0 && len(doms) == 0 && len(idps) == 0 && roll == nil {
 		return nil, nil
 	}
 	secKR, err := v.Kind(t.ID, "secret")
@@ -263,6 +266,41 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		if good {
 			record(pd, fRec, before, rec)
 		}
+	}
+
+	// An identity provider's client secret: one field of a secret in the root tenant. Unlike a
+	// domain's credential it must exist: the gateway cannot redeem a sign-in code without it,
+	// so a provider that names no secret is refused, not left waiting.
+	for _, pd := range idps {
+		fRec, ok := pd.kr.FieldByName(kinds.ProviderSecretVers.Name)
+		if !ok {
+			continue
+		}
+		name := pd.row.Name
+		before, prior := recordedBefore(pd, fRec)
+		p := view.ReadProvider(pd.kr, pd.object())
+		s, err := secret(p.Secret)
+		if err != nil {
+			return nil, err
+		}
+		if s == nil {
+			refuse(CodeNoSecret, name, "client_secret", fmt.Sprintf("set it first, from a file or a prompt: nextgen secret set %s --tenant %s", p.Secret, t.Path),
+				"there is no secret %s in tenant %s", p.Secret, t.Path)
+			continue
+		}
+		n := s.latest
+		if prior[p.Secret] > 0 {
+			n = prior[p.Secret]
+		}
+		if !usable(name, "client_secret", p.Secret, s, n, []view.SecretRef{{Secret: p.Secret, Field: p.SecretField}}) {
+			continue
+		}
+		l := fmt.Sprintf("secret %s field %s: version %d, the client secret", p.Secret, p.SecretField, n)
+		if n != s.latest {
+			l += fmt.Sprintf(" (recorded); latest is %d; nextgen secret roll %s moves it", s.latest, p.Secret)
+		}
+		lines["identity_provider/"+name] = append(lines["identity_provider/"+name], l)
+		record(pd, fRec, before, map[string]int64{p.Secret: n})
 	}
 
 	for _, pd := range wls {
@@ -513,6 +551,37 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		}
 		after = ws[len(ws)-1].Name
 	}
+	// The identity provider, which lives in the root tenant: when the secret holds its client
+	// secret, it moves too, and each gateway node that serves a signed-in route is sent the new
+	// value at its next assignment. Nothing restarts and nobody is signed out.
+	if ikr, err := v.Kind(t.ID, "identity_provider"); err == nil && t.ID == t.Parent {
+		ps, err := v.List(t.ID, ikr.Kind, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, o := range ps {
+			if o.State != store.Live || inChangeset["identity_provider/"+o.Name] {
+				continue
+			}
+			okr, err := v.KindRev(o.KindRev)
+			if err != nil {
+				return nil, err
+			}
+			p := view.ReadProvider(okr, o)
+			if p.Secret != roll.Secret {
+				continue
+			}
+			if p.SecretVersion == roll.To {
+				sp.Stays = append(sp.Stays, SecretStay{Kind: "identity_provider", Name: o.Name, Version: roll.To})
+				continue
+			}
+			if !usable(o.Name, "client_secret", roll.Secret, s, roll.To, []view.SecretRef{{Secret: roll.Secret, Field: p.SecretField}}) {
+				continue
+			}
+			move(o, okr, kinds.ProviderSecretVers.Name, map[string]int64{roll.Secret: p.SecretVersion},
+				"each gateway that serves a signed-in route is sent the new client secret at its node's next assignment; nothing restarts, and nobody is signed out")
+		}
+	}
 	// Domains, which live in the root tenant: a domain that names the secret as a credential
 	// moves too. Nothing restarts: its controller reads the recorded version at each attempt.
 	dkr, err := v.Kind(t.ID, "domain")
@@ -679,6 +748,16 @@ func (a *Admitter) checkDestroyed(v store.View, t store.Tenant, putSecret map[st
 			break
 		}
 		after = cs[len(cs)-1].Name
+	}
+	// The identity provider's client secret, at the version recorded for it.
+	ps, err := view.Providers(v, k)
+	if err != nil {
+		return err
+	}
+	for _, p := range ps {
+		if gone[p.Secret][p.SecretVersion] {
+			refuse(p.Secret, p.SecretVersion, "identity_provider "+p.Object.Name)
+		}
 	}
 	return nil
 }

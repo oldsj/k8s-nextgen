@@ -747,3 +747,98 @@ The gateway's half, built on 8 and 9 December. The control-plane half, the agent
 ### Left in place
 
 The pod `c4-dev` in the spike namespace, with `/work/c4` (two binaries, the two scripts, their run logs). Nothing else in the cluster was touched.
+
+## Build log: C4 (control plane)
+
+The control plane's half, built on 8 and 9 December: the kinds and plan-time checks, the sign-in controller, the sign-in key, protocol version 9 and what the session sends. It ran with fake nodes, the test provider and a lying stand-in, on loopback. No gateway and no agent ran against it, and nobody signed in through it.
+
+### What was built
+
+- **The kinds** (`internal/kinds/seed.go`, 19 kinds now). `identity_provider`, declared, root tenant only: `issuer`, `client_id`, `client_secret` (a secret's name), `client_secret_field` (default `value`), `ca`, `name_claim` (default `sub`), `signed_in_for` (default `12h`, 1 min to 30 days), `key_rotations` (default 0), and `secret_versions`, which admission records as it does for a domain. `provider_metadata`, a decision kind indexed by provider: the issuer, the three endpoints, `jwks_uri`, `token_auth`, `algs`, `scopes`, `pkce`, `jwks`, `jwks_sha256`, `checked_at`. `gateway` gains `sign_in_host` as its last field (field 5). Diagnoses: R0209 to R0212 on a route, R0601 to R0605 on an identity provider, R0701 and R0702 on a gateway.
+- **Plan** (`internal/admission/signin.go`, hooks in `routes.go`, `secrets.go`, `evaluate.go`). Refused: an identity provider outside the root tenant (P0209); an issuer that is not an `https` URL with no query, fragment or user, a `ca` that is not PEM certificates, a client ID with a space or control character, `key_rotations` lowered (P0104); a client secret that names no secret, field or live version (P0501 to P0503); a second provider (R0605); a sign-in host that is not one label below a declared domain with `certificates: dns-challenge` (R0701), that a route already has (R0702), or that another gateway has (P0104); a route at a sign-in host (R0209); `who: signed-in` with no provider (R0210) or on a gateway with no sign-in host (R0211, which names `sign-in.<domain>` and the redirect URI); `who: members` (R0205, now "needs the tenant's member list"). Printed: D1's lines under a signed-in route, with the workloads that declare a call to the app; the redirect URI to register under a gateway and under the provider; where the client secret goes; "every sign-in ends" when the issuer or client ID changes; what a rotation does. `secret set` on the client secret lists `identity_provider home` among what moves, and `secret show` names it as the version's user. `secret destroy` of the recorded version is refused.
+- **The controller,** `controller:sign-in` (`internal/controllers/signin.go`, `signin_fetch.go`), one pass every 2 s. It reads the issuer's `/.well-known/openid-configuration` and the key set when the object changes and then every 10 min. It records `provider_metadata` only when the content differs. A failure keeps the last decision, opens the diagnosis, and retries after 1 min, doubling to 1 h, and at once when the object changes. `NEXTGEN_SIGNIN_REFRESH`, honoured only with `NEXTGEN_TEST_HOOKS=1`, shortens the refresh and the first retry.
+- **The provider's answers as untrusted input.** One origin: only the declared issuer's origin is ever asked, the key set must be on it, and no redirect is followed to any host. HTTPS, TLS 1.2 or later, the system's roots plus `ca`, no proxy. 10 s a request, 64 KiB of headers, 1 MiB a body, 64 keys, 64 KiB of kept keys. The description must name the declared issuer exactly (R0602) and offer the code flow, S256 when it lists challenge methods, one of D5's ten algorithms, and `client_secret_basic` or `client_secret_post` (R0603). `algs` recorded is the provider's list cut to D5's ten. Text the provider controls is cut to 200 bytes and quoted before it enters a diagnosis or the log.
+- **The usable-key rule,** `derive.SignInKeys` (`internal/derive/signin_keys.go`): public only, RSA of 2048 to 4096 bits, P-256, P-384, P-521 or Ed25519, `use` absent or `sig`, an `alg` that fits the key and the recorded list. A key with any private or symmetric member is dropped. Kept keys are written out again from their parsed numbers, so `x5c`, `x5u` and anything else in a key never reaches a gateway. None kept is R0604. No JOSE library is in the control plane: the rule is in the standard library, so nothing rests on go-jose's handling of `alg`, `use` or a key set.
+- **The sign-in key.** While a provider is declared, the controller keeps the secret `sign-in-key` in the root tenant at version `1 + key_rotations`, one new version a pass, 48 bytes from the system's random source. The controller is the secret's writer, so the owner's `secret set`, `reveal` and `destroy` on it are refused (P0401). **Rotation is `key_rotations` raised by one on the identity provider.** The session sends each gateway `HKDF-SHA384(key version, info "nextgen sign-in v1 gateway " + the gateway's identity)`, 32 bytes, for the latest version, and for the version before it while now is less than one `signed_in_for` after the latest was written. The key itself is never sent.
+- **Protocol version 9** (`internal/nodeproto`), pinned `sha256:2b262293…ae891` on top of version 8 as it stood: `Assign.sign_ins[]` with the plan's `SignIn` and `SignInKey` as written, `Route.id`, and `CapabilitySignIn = 2`. `ProtocolMin` and `ProtocolMax` are both 9, as earlier versions did. B's volume flag is not in this pin: whoever lands second pins 9 over both.
+- **What a node is sent** (`internal/session/signin.go`, `internal/view/signin.go`). A `SignIn` entry is built only for a gateway on that node with a sign-in host and at least one signed-in route, when one provider is declared, its recorded description is for the issuer it declares now, and its client secret has a recorded version. The client secret and the keys are read from the secret provider at send time, for that node only.
+- **The capability gate.** A node whose Hello has `capability` below 2 is sent no route that is not `public`, and no `SignIn`. The fake node says 2; its hidden `--capability 1` plays an agent from before sign-in. The real agent still says 1.
+- **A withheld route is visible in two places** (the coordinator's addition): a `not served` line in `nextgen node NAME`, naming the route, gateway and node; and diagnosis R0212 on the route, opened by `controller:sign-in` and ended when the node's agent supports sign-in or the route stops needing it. There is no route view to put a line in.
+- **The fake node** prints one block per sign-in: names, the lifetime, key versions and byte counts. Its hidden `--test-sign-ins-out FILE`, refused without `NEXTGEN_TEST_HOOKS=1`, writes what it was sent to a file so the script can compare and search for it.
+- **`scripts/sign-in-cp.sh`,** a script of its own: `stage2.sh` is 1,590 lines and B was editing it. `stage1.sh` now expects 19 kinds, and step 11 of `stage2.sh` expects R0210 for `signed-in` and the new R0205 text for `members`.
+- **`verify/oidc-standin`,** a lying provider for the description and the key set. The test provider's 27 lies are all about ID tokens, so it cannot show a wrong issuer in the description, an oversized description or refused keys. It should gain those lies and this program should go.
+
+### Shown: `scripts/sign-in-cp.sh`, every step passed
+
+`NEXTGEN=… OIDC_STANDIN=… scripts/sign-in-cp.sh`, in the pod `c4cp-dev` (linux/amd64) and on the laptop (darwin), about 2 minutes.
+
+1. Refusals before a provider: R0210, R0205, P0209, P0501, P0104 (plain HTTP issuer, a `ca` that is not PEM).
+2. The provider declared against `nextgen debug oidc-provider`: its plan with `(default)` marks; the decision (`1 public signing keys … ES384, token endpoint auth basic, PKCE s256`); R0605 for a second one.
+3. The sign-in key at version 1, written by `controller:sign-in`; the owner's `reveal` and `set` refused.
+4. R0211 with its suggestion, R0701, R0702, R0209, two gateways with one sign-in host; the plans of the gateway and of the signed-in route.
+5. Two fake nodes: `fake-a`, whose gateway serves the signed-in route, holds the client secret as set, one 32-byte key, endpoints on the issuer's origin and one public key; `fake-b`, with one public route, was sent `sign_ins: []`. A third, `fake-c`, with `--capability 1`: no signed-in route, no sign-in, the `not served` line and R0212.
+6. `secret set` on the client secret: the plan names the identity provider; the node holds the new value.
+7. A rotation: the plan's line; the node holds version 2 then version 1, and version 1 is the key it held before. `key_rotations` lowered is refused.
+8. Diagnoses, each with the node still holding its sign-in: a wrong issuer in the description (R0602), a description over 1 MiB (R0601), keys that must not be used (R0604: symmetric, RSA 1024, one with its private part, one for HS256), only HS256 and `none` offered (R0603), a redirect (R0601), a key set on another host (R0603, and that host was never asked), nothing listening (R0601, retries at 3, 6 and 12 s). From a provider listing ES256, RS256, HS256 and `none`, the node is sent ES256 and RS256. An issuer never read: the diagnosis says 503 and the node's sign-in goes. Back at the first issuer: read at once, the diagnosis ends.
+9. Both client secrets and both gateway keys, as text, as base64 at each alignment, and the keys as hex: in no file under the work directory and in no command's output.
+
+Also: the tree with this slice built for darwin, linux/arm64 and linux/amd64, and `go vet` and `debug protocol --check` were clean, at the moment it was brought in.
+
+### Not shown
+
+- **Anything with a gateway, an agent or a browser.** The two halves have not met: the fields match by reading, below, and nothing more.
+- **The sign-in key's own value was not searched for.** Nothing outside the control plane can read it. The keys derived from it were searched for.
+- **The previous key dropped after one sign-in lifetime,** and two rotations in a row: there is no clock hook. It is one comparison in `session/signin.go`.
+- **Two gateways holding different keys.** Only one gateway with a signed-in route had a node that supports sign-in. The gateway's identity is in the HKDF info; no run compared two.
+- **The sign-in host's certificate.** No test bed ran, so `domain` was empty ("no certificate for its host yet"). The lookup reuses `view.NodeCertificates` and was not exercised with a certificate.
+- **A client secret or key that cannot be read at send time,** a destroyed previous key version, a provider with `client_secret_field` other than `value`, `secret roll` or `--stage` on the client secret, the `secret destroy` refusal, a response slower than 10 s, oversized headers, a key set of over 64 keys or 64 KiB, R0212 ending.
+- **A provider this project did not write.**
+- **A store seeded before this build.** It has neither new kind, and `view.LoadKinds` needs both. What the server does on the home trial's store was not checked.
+
+### The fields, against the gateway's half
+
+Names and types are the plan's and match "The fields" above, read side by side. Every difference:
+
+1. **The control plane is stricter about endpoints.** The gateway takes any `https` endpoint. The controller records only endpoints on the issuer's origin, so a provider that serves its token endpoint or keys from another host is refused with R0603. `end_session_endpoint` elsewhere is left out.
+2. **The key rule is one rule now,** in `derive.SignInKeys`, with the gateway's limits (RSA to 4096 bits). It is also stricter in two ways the gateway accepts without harm: a key whose own `alg` is not in the recorded list is dropped, and members other than the public numbers are removed.
+3. **`algs` is the intersection,** as the gateway expects. `scopes` is `openid profile email`, plus `groups` only when the provider lists it.
+4. **No entry means 503 for people already signed in too.** The session leaves the entry out only when it cannot work: no provider, no recorded description for the declared issuer, no recorded client secret version, a client secret that cannot be read, or no sign-in key. A failed refresh keeps the last description, and the entry keeps going out. A previous key that cannot be read is left out alone.
+5. **`domain` is filled when the sign-in host's certificate is held, else empty.** The entry is sent either way.
+6. **`keys[].id`** is the secret's version number as text; at most two keys are sent.
+7. **`token_addrs`** is the agent's. Nothing here fills it.
+
+**What should move.** `internal/derive/signin.go` now exists with `SignInPrefix`, the three paths, the five header names, `SignInAlgs` and `GatewayKey`. The gateway's own copies of the paths and header names (`internal/agent/gateway/signin.go`) should come from it, and its key check can call `derive.SignInKeys` or use `derive.SignInRSAMinBits` and `SignInRSAMaxBits`. The agent raises its capability to `nodeproto.CapabilitySignIn` in the change that builds the join, not before.
+
+### Where the plan was wrong, unsafe or unbuildable, and what was done
+
+1. **Unsafe: sending a signed-in route to today's agent.** It serves every route it is sent and ignores `who`. The capability gate above.
+2. **Unbuildable: rotation by `secret set`.** Only a secret's writer can set it, and the controller is the writer. Rotation is `key_rotations`.
+3. **Wrong: the key is not recorded as `generated`.** `generate` makes 32 letters and digits. The controller writes 48 random bytes as 64 base64 characters, recorded as `set` by `controller:sign-in`.
+4. **Not said: a diagnosis opened for an earlier issuer.** The same code stayed open with the old issuer's facts. A diagnosis opened for an earlier revision of the object is now replaced.
+5. **Not said: what the owner reads a provider's diagnosis in.** There is no view for an identity provider, a gateway or a route. The decision's line in `nextgen decisions --target ID --kind diagnosis` carries the message and what the gateways do meanwhile.
+6. **`go.mod` was not touched.** The plan gave the JOSE library to the node side, and the control plane does not use it.
+
+### Limits
+
+- **An identity provider and a gateway cannot be deleted,** as before this slice: delete exists for workloads, volumes, routes and domains.
+- **Not refused at plan time,** each failing closed with 503: clearing or changing `sign_in_host` while signed-in routes use it (plan prints what stops), changing a tenant's default gateway, deleting the domain over a sign-in host.
+- **Old versions of `sign-in-key` are never destroyed.**
+- **R0212 costs one index read per route per 2 s pass,** in every tenant.
+
+### Choices for the owner
+
+- **Endpoints must be on the issuer's origin.** It keeps the control plane and the gateway talking to one declared host. It refuses providers that split hosts. A declared list of further origins on the kind would relax it.
+- **`key_rotations` as the way to rotate.** A command (`nextgen sign-in rotate`) would read better and would need a way for a person to ask a controller for a write.
+- **Refresh every 10 min; retries 1 min doubling to 1 h.** A provider that rotates its signing key and drops the old one at once fails sign-ins for up to 10 min.
+- **A node with no session is not diagnosed.** R0212 opens only once the node's agent has said what it supports.
+- **The fake node's `--test-sign-ins-out`** writes secrets to a file on purpose, behind the test-hook variable.
+
+### What this means for the ADRs
+
+- A decision kind can hold what an outside system said about itself (`provider_metadata`), not only what a controller decided about a declared object.
+- A controller can be a secret's writer, and then no person can read or set that secret. The secrets ADR should say so, and say how a person asks for a rotation.
+- The node protocol's `capability` is now a gate on what a node is sent, by number.
+
+### Left in place
+
+The pod `c4cp-dev` in the spike namespace, with `/work/c4cp` (the tree as built, two binaries, the run logs). Nothing else in the cluster was touched.

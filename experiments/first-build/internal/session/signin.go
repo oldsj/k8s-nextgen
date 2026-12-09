@@ -1,0 +1,123 @@
+package session
+
+import (
+	"encoding/base64"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/derive"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+// Sign-in at the gateway, in the session (plans/c4-sign-in.md, "B: the control plane", step
+// 6). This file is the one place a client secret or a sign-in key is read for a node:
+//   - only for a node whose gateway serves a signed-in route (view.SignIns lists nothing else);
+//   - only for a node whose agent says it enforces sign-in (withhold);
+//   - the sign-in key itself is never sent: each gateway gets keys derived from it for that
+//     gateway alone (derive.GatewayKey).
+//
+// Nothing here is logged but names, versions and errors that hold no value.
+
+// withhold removes every route that is not public from gws when the node's agent does not
+// say it enforces a route's who (Hello.capability below nodeproto.CapabilitySignIn), and
+// returns one line per route removed. Such an agent would serve the route to everyone.
+func (r *Registry) withhold(n *node, gws []nodeproto.Gateway) []string {
+	r.mu.Lock()
+	capability := n.hello.capability
+	r.mu.Unlock()
+	if capability >= nodeproto.CapabilitySignIn {
+		return nil
+	}
+	var out []string
+	for gi := range gws {
+		kept := []nodeproto.Route{}
+		for _, rt := range gws[gi].Routes {
+			if rt.Who == "public" {
+				kept = append(kept, rt)
+				continue
+			}
+			out = append(out, fmt.Sprintf("route %s (%s, who %s) on gateway %s is not sent to node %s and not served there: its agent does not support sign-in yet (capability %d, needs %d)",
+				rt.Name, rt.Host, rt.Who, gws[gi].Name, n.name, capability, nodeproto.CapabilitySignIn))
+		}
+		gws[gi].Routes = kept
+	}
+	return out
+}
+
+// signIns fills each gateway's sign-in with its client secret and its gateway keys. An entry
+// whose client secret or key cannot be read is left out, and the reason is logged without a
+// value: the node then answers 503 on that gateway's signed-in routes.
+//
+// The keys: one derived from the sign-in key's latest version, and one from the version
+// before it while that version's sign-ins can still be alive, which is for one sign-in
+// lifetime after the latest version was written. Past that, the previous key is not sent, so
+// a key that has leaked stops opening anything.
+func (r *Registry) signIns(n *node, sis []view.SignInRef, key view.SignInKey, withheld []string) []nodeproto.SignIn {
+	out := []nodeproto.SignIn{}
+	var notes []string
+	for _, ref := range sis {
+		si := ref.SignIn
+		fields, err := r.o.Keys.ReadFields(r.ctx, "root", ref.Secret, ref.Version)
+		if err == nil {
+			secret, ok := fields[ref.Field]
+			if !ok || len(secret) == 0 {
+				err = fmt.Errorf("it has no field %s", ref.Field)
+			}
+			si.ClientSecret = string(secret)
+			for _, b := range fields {
+				clear(b)
+			}
+		}
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("sign-in for gateway %s not sent: its client secret, secret %s version %d: %v", si.Gateway, ref.Secret, ref.Version, err))
+			continue
+		}
+		if key.Latest == 0 {
+			notes = append(notes, fmt.Sprintf("sign-in for gateway %s not sent: the sign-in key, secret %s, does not exist yet", si.Gateway, derive.SignInKeySecret))
+			continue
+		}
+		versions := []int64{key.Latest}
+		if at, err := time.Parse(time.RFC3339, key.LatestAt); err == nil && key.Previous &&
+			time.Since(at) < time.Duration(si.SignedInForMs)*time.Millisecond {
+			versions = append(versions, key.Latest-1)
+		}
+		for i, ver := range versions {
+			raw, err := r.o.Keys.ReadVersion(r.ctx, "root", derive.SignInKeySecret, ver)
+			var gk []byte
+			if err == nil {
+				gk, err = derive.GatewayKey(raw, ref.GatewayID.String())
+				clear(raw)
+			}
+			if err != nil {
+				if i == 0 {
+					notes = append(notes, fmt.Sprintf("sign-in for gateway %s not sent: the sign-in key, secret %s version %d: %v", si.Gateway, derive.SignInKeySecret, ver, err))
+					si.Keys = nil
+					break
+				}
+				notes = append(notes, fmt.Sprintf("gateway %s: the previous sign-in key, version %d, is not sent: %v", si.Gateway, ver, err))
+				continue
+			}
+			si.Keys = append(si.Keys, nodeproto.SignInKey{ID: strconv.FormatInt(ver, 10), Key: base64.StdEncoding.EncodeToString(gk)})
+			clear(gk)
+		}
+		if len(si.Keys) == 0 {
+			continue
+		}
+		out = append(out, si)
+	}
+	// One log line per change, not one per keepalive.
+	note := strings.Join(append(append([]string{}, withheld...), notes...), "\n")
+	r.mu.Lock()
+	changed := note != n.signInNote
+	n.signInNote, n.withheld = note, withheld
+	r.mu.Unlock()
+	if changed && note != "" {
+		for _, l := range strings.Split(note, "\n") {
+			r.o.Logf("node %s: %s", n.name, l)
+		}
+	}
+	return out
+}

@@ -61,6 +61,7 @@ func server(args []string) error {
 	secretKey := fs.String("secret-key", "", "the secret provider's root key, a file readable by its owner only (default "+secrets.RootKeyDir+"/secrets-HASH.key as root, else ~/.config/nextgen/secrets-HASH.key, HASH named for DIR; never in DIR, never in a backup of DIR); made on the first start")
 	dnsAuthority := fs.String("dns-authority", "", "test hook: ask only this host:port as every domain's authoritative DNS server")
 	schemaBudget := fs.Int("schema-budget", 10_000, "schema objects the store may hold")
+	tenantBudget := fs.Int("tenant-budget", 20_000, "live tenants the store may hold, the root included")
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
 	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
 	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
@@ -150,7 +151,7 @@ func server(args []string) error {
 	}
 
 	q := fairq.New(fairq.Options{MaxWaiting: *fairWaiting})
-	adm := admission.New(s, q, admission.Options{SchemaBudget: *schemaBudget, CommitDeadline: *commitDeadline})
+	adm := admission.New(s, q, admission.Options{SchemaBudget: *schemaBudget, TenantBudget: *tenantBudget, Budget: store.ScanBudget, CommitDeadline: *commitDeadline})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	seeded, err := adm.Run(ctx)
@@ -158,7 +159,7 @@ func server(args []string) error {
 		return err
 	}
 	// The cluster's running time continues from the last applied entry's.
-	if v0, err := s.Read(ctx, store.DefaultBudget); err == nil {
+	if v0, err := s.Read(ctx, store.ScanBudget); err == nil {
 		if _, run, err := v0.Times(); err == nil {
 			clock.SetBase(runclock.Running(time.Duration(run) * time.Millisecond))
 		}
@@ -186,8 +187,8 @@ func server(args []string) error {
 	}
 	ev := evidence.New(t, clock)
 	var ctrls *controllers.Controllers
-	secSvc := &secrets.Service{Store: s, Admit: adm, Provider: sp, Budget: store.DefaultBudget}
-	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.DefaultBudget, Logf: logf, Keys: secSvc,
+	secSvc := &secrets.Service{Store: s, Admit: adm, Provider: sp, Budget: store.ScanBudget}
+	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.ScanBudget, Logf: logf, Keys: secSvc,
 		OnPlaceable: func() {
 			if ctrls != nil {
 				ctrls.Poke()
@@ -199,13 +200,19 @@ func server(args []string) error {
 	buckets := diag.NewBuckets(t.Bucket, t.Refill)
 	started := time.Now()
 	var startIdx rev.Index
-	if v0, err := s.Read(ctx, store.DefaultBudget); err == nil {
+	if v0, err := s.Read(ctx, store.ScanBudget); err == nil {
 		startIdx = v0.Index()
 		v0.Close()
 	}
-	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.DefaultBudget,
+	// Sign-in at the gateway: the controller that reads the identity provider and keeps the
+	// sign-in key. A test may shorten its refresh and its first retry, with the test hooks on.
+	signIn := controllers.SignInOptions{Secrets: secSvc}
+	if d, err := time.ParseDuration(os.Getenv("NEXTGEN_SIGNIN_REFRESH")); err == nil && d > 0 && os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
+		signIn.Refresh, signIn.Backoff = d, d
+	}
+	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.ScanBudget,
 		Buckets: buckets, Clock: clock, Logf: logf,
-		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc})
+		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc, SignIn: signIn})
 	ev.OnChange = ctrls.EvidenceChanged
 	if err := ctrls.Start(ctx); err != nil {
 		return err

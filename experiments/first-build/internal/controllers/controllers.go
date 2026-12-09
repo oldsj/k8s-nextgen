@@ -37,6 +37,8 @@ type Options struct {
 	// Secrets, when set, runs the secrets controller: a diagnosis per version the store names
 	// that the provider lacks.
 	Secrets MissingSecrets
+	// SignIn are the sign-in controller's settings; it runs when SignIn.Secrets is set.
+	SignIn SignInOptions
 }
 
 type Controllers struct {
@@ -90,6 +92,7 @@ func (c *Controllers) Start(ctx context.Context) error {
 	c.diagnoses.run(ctx, c.reconcileDiagnosis)
 	go c.watch(ctx)
 	go c.runCertificates(ctx)
+	go c.runSignIn(ctx)
 	if c.o.Secrets != nil {
 		go c.runSecretsCheck(ctx, c.o.Secrets)
 	}

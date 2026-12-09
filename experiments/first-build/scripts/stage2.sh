@@ -1015,9 +1015,9 @@ if wants 11; then
 	need "error[R0206] page.gateway" "a route naming no gateway"
 	need "it names nope, which is not a gateway in the root tenant" "R0206's facts"
 	rplan 2 's/, "who": "public"//'
-	need "error[R0205] page.who: who members needs sign-in at the gateway" "who left to its default"
+	need "error[R0205] page.who: who members needs the tenant's member list" "who left to its default"
 	rplan 2 's/"who": "public"/"who": "signed-in"/'
-	need "error[R0205] page.who: who signed-in needs" "who signed-in"
+	need "error[R0210] page.who: who signed-in needs an identity provider, and none is declared" "who signed-in"
 	rplan 2 's/"who": "public"/"who": "public", "where": "internet"/'
 	need "error[R0205] page.where: where internet needs" "where internet"
 	rplan 2 's/page.home.example.com/page.example.org/'
@@ -1033,7 +1033,7 @@ if wants 11; then
 	need "error[R0207] page.certificate: certificate cluster needs the cluster's own authority" "certificate cluster"
 	rplan 2 's/"who": "public"/"who": "public", "certificate": "own"/'
 	need "error[R0207] page.certificate: certificate own needs" "certificate own"
-	say "plan refuses R0201, R0202, R0204, R0205 (members, signed-in, internet), R0206 and R0207 (cluster, own), each with its facts and fix"
+	say "plan refuses R0201, R0202, R0204, R0205 (members, internet), R0210 (signed-in, with no identity provider), R0206 and R0207 (cluster, own), each with its facts and fix"
 	nx 0 plan -f "$P" --tenant s11
 	need "ports (field 3) = [{\"port\":8080,\"protocol\":\"tcp\"}]    (default protocol)" "the page's plan"
 	need 'isolation (field 5) = "sandbox"    (default)' "the page's plan"

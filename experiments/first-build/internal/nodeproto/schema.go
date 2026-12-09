@@ -98,6 +98,42 @@ type Assign struct {
 	// declared domain that has a route on one of the node's gateways and an issued certificate.
 	// The key is in KeyPEM: the node holds it in memory only, and never logs or reports it.
 	Certificates []Certificate `json:"certificates"`
+	// SignIns says how each of the node's gateways signs people in (version 9): one entry per
+	// gateway that has a sign-in host, at least one route with who signed-in, and a provider
+	// whose check has passed. Its secret values are held in memory only, never logged or
+	// reported. A gateway with a signed-in route and no entry here answers 503 on that route.
+	SignIns []SignIn `json:"sign_ins"`
+}
+
+// SignIn is one gateway's sign-in (version 9; plans/c4-sign-in.md): the provider as the
+// control plane last read it, the client's registration and secret, and the gateway's keys.
+// It is sent only to the node of a gateway that serves a signed-in route.
+type SignIn struct {
+	Gateway               string      `json:"gateway"`                // Gateway.Name
+	Host                  string      `json:"host"`                   // the sign-in host; the gateway serves only the callback there
+	Domain                string      `json:"domain"`                 // the Assign.Certificates entry that serves Host; "" until issued
+	Provider              string      `json:"provider"`               // the identity_provider object's name, for logs
+	Issuer                string      `json:"issuer"`                 // as declared; an ID token's iss equals it byte for byte
+	ClientID              string      `json:"client_id"`              //
+	ClientSecret          string      `json:"client_secret"`          // the value
+	TokenAuth             string      `json:"token_auth"`             // "basic" | "post"
+	AuthorizationEndpoint string      `json:"authorization_endpoint"` //
+	TokenEndpoint         string      `json:"token_endpoint"`         // on the issuer's origin
+	EndSessionEndpoint    string      `json:"end_session_endpoint"`   // "" when the provider has none
+	Scopes                []string    `json:"scopes"`                 // what the gateway asks for
+	Algs                  []string    `json:"algs"`                   // the ID token algorithms allowed
+	JWKS                  string      `json:"jwks"`                   // the provider's public keys, as a JWK Set's JSON text
+	CAPEM                 string      `json:"ca_pem"`                 // one more trusted root, or ""
+	NameClaim             string      `json:"name_claim"`             // "sub" | "preferred_username" | "email"
+	SignedInForMs         int64       `json:"signed_in_for_ms"`       //
+	Keys                  []SignInKey `json:"keys"`                   // the gateway keys, newest first; seal with the first, open with any
+}
+
+// SignInKey is one gateway key (version 9): 32 bytes derived from one version of the
+// cluster's sign-in key for this gateway alone.
+type SignInKey struct {
+	ID  string `json:"id"`  // the sign-in-key secret's version, as text
+	Key string `json:"key"` // 32 bytes, standard base64
 }
 
 // Certificate is one domain's shared certificate, *.<domain>, and its key (version 6).
@@ -231,7 +267,7 @@ type Gateway struct {
 type Route struct {
 	Name     string    `json:"name"`  // "home/page": the tenant's path below the root, and the route
 	Host     string    `json:"host"`  // "page.example.com"
-	Who      string    `json:"who"`   // "public"
+	Who      string    `json:"who"`   // "public" | "signed-in"
 	Where    string    `json:"where"` // "private"
 	Workload string    `json:"workload"`
 	Port     int       `json:"port"`
@@ -239,6 +275,9 @@ type Route struct {
 	// Domain names the Assign.Certificates entry that serves Host (version 6); "" while no
 	// certificate is issued, and the gateway then serves nothing for Host: never plain HTTP.
 	Domain string `json:"domain"`
+	// ID is the route object's identity (version 9): what a sign-in is bound to, so a value
+	// sealed for one route does not open on a later route that reuses its name or host.
+	ID ident.ID `json:"id"`
 }
 
 // Backend is one instance a route reaches.

@@ -59,7 +59,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage1.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12 13"}
 STEP=""
 PID=""
 D=$WORK/main
@@ -180,15 +180,15 @@ TOKEN_loop=$("$BIN" token add --file "$TOK" --person loop --role admin | tail -1
 start "$D"
 
 # seed_there: the fourteen kinds of the seed (stage 2 added node_session, foundation slice 1 actor and
-# grant, the home trial's slice 4 secret and slice 3 gateway and route, C1 volume and volume_node, and slice 6 domain and certificate), each once at kind revision 1, and failed_entries 0, in the server at $D.
+# grant, the home trial's slice 4 secret and slice 3 gateway and route, C1 volume and volume_node, slice 6 domain and certificate, and C4 identity_provider and provider_metadata), each once at kind revision 1, and failed_entries 0, in the server at $D.
 seed_there() {
 	local k
 	nx 0 owner list kind --tenant root
-	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 17 ] || fail "${1:-}: list kind shows: $OUT"
-	for k in kind tenant actor grant secret gateway route domain workload volume placement instance outcome diagnosis node_session volume_node certificate; do
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 19 ] || fail "${1:-}: list kind shows: $OUT"
+	for k in kind tenant actor grant secret gateway route domain workload volume placement instance outcome diagnosis node_session volume_node certificate identity_provider provider_metadata; do
 		[ "$(count "$k")" = 1 ] || fail "${1:-}: kind $k is not there once: $OUT"
 	done
-	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 17 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
+	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 19 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
 	[ "$(field generation)" = 1 ] || fail "${1:-}: generation is not 1"
 	[ "$(field bootstrap_index)" = 3 ] || fail "${1:-}: bootstrap_index is not 3"
 	no_failed
@@ -205,7 +205,7 @@ if wants 1; then
 	for f in " 1 image " " 2 command " " 3 ports " " 4 calls " " 7 memory " "10 stop_grace "; do
 		need "$f" "get kind workload's field identities"
 	done
-	say "seed: 17 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
+	say "seed: 19 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
 
 	# The bootstrap's apply dies; the restart applies the saved entry, once.
 	MAIN_PID=$PID
@@ -692,6 +692,46 @@ if wants 12; then
 		need "ok $c" "debug conformance"
 	done
 	grep -q 'rebuilding .*the last stop was not clean' "$WORK/conf.err" || fail "the rebuild check did not rebuild: $(grep -v '^raft' "$WORK/conf.err" | tail -3)"
+fi
+
+if wants 13; then
+	step "13. A store of 5,000 tenants starts and serves"
+	# The server's own walks over every tenant (start-up, the controllers, the sessions'
+	# assignments, admission's plan) read with store.ScanBudget, not a person's 10,000-row
+	# budget, and the tenant budget is held at plan time (P0604), never at the next start.
+	stop
+	MAIN_D=$D
+	D=$WORK/many
+	start "$D" --tenant-budget 5001
+	n=0
+	while [ $n -lt 5000 ]; do
+		i=$n
+		{
+			printf '{"changes":['
+			while [ $i -lt $((n + 1000)) ]; do
+				[ $i -gt $n ] && printf ','
+				printf '{"op":"put","kind":"tenant","name":"m%05d","fields":{}}' $i
+				i=$((i + 1))
+			done
+			printf ']}\n'
+		} >"$WORK/many.json"
+		nx 0 owner apply -f "$WORK/many.json" --tenant root
+		n=$((n + 1000))
+	done
+	nx 2 owner apply -f "$(ex m05000 tenant.json)" --tenant root
+	need "error[P0604] tenant: adds 1 tenants; the store holds 5001 of a budget of 5001" "the 5,001st tenant"
+	stop
+	t0=$(date +%s)
+	start "$D" --tenant-budget 5001
+	t1=$(date +%s)
+	grep -q 'budget' "$D.err" "$D.out" && fail "a read passed its budget at start: $(grep budget "$D.err" "$D.out" | head -2)"
+	nx 0 owner get tenant m04999 --tenant root --field id
+	nx 0 owner apply -f "$EX/solo.json" --tenant m04999
+	need "committed" "a workload in the last tenant"
+	say "5,000 tenants: the 5,001st refused at plan time (P0604); restarted and serving in $((t1 - t0)) s"
+	stop
+	D=$MAIN_D
+	start "$D"
 fi
 
 stop

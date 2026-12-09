@@ -19,7 +19,10 @@ import (
 )
 
 type Options struct {
-	SchemaBudget int          // 10,000
+	SchemaBudget int // 10,000
+	// TenantBudget caps the live tenants. Every walk the server makes over all tenants is
+	// sized to it (store.ScanBudget); a write past it is refused at plan time (P0604).
+	TenantBudget int          // 20,000
 	MaxChanges   int          // 1,000
 	Budget       store.Budget // store.DefaultBudget
 	// CommitDeadline bounds one proposal's wait for its apply. Past it the entry's fate is
@@ -42,6 +45,9 @@ type Admitter struct {
 func New(s store.Store, q *fairq.Queue, o Options) *Admitter {
 	if o.SchemaBudget == 0 {
 		o.SchemaBudget = 10_000
+	}
+	if o.TenantBudget == 0 {
+		o.TenantBudget = 20_000
 	}
 	if o.MaxChanges == 0 {
 		o.MaxChanges = 1_000

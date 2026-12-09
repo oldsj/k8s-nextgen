@@ -69,6 +69,9 @@ func Node(args []string) int {
 	for _, g := range in.Gateways {
 		fmt.Fprintf(Out, "  gateway      %s\n", g)
 	}
+	for _, w := range in.Withheld {
+		fmt.Fprintf(Out, "  not served   %s\n", w)
+	}
 	return ExitOK
 }
 

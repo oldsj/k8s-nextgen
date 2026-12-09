@@ -97,11 +97,10 @@ func Instead(host, domain string) string {
 func Unserved(who, where string) (setting, value, ability, fix string) {
 	switch who {
 	case "members":
-		return "who", who, "sign-in at the gateway and the tenant's member list",
-			"set who to public to serve everyone who can reach the gateway's private address; members comes with sign-in"
-	case "signed-in":
-		return "who", who, "sign-in at the gateway through an identity provider",
-			"set who to public to serve everyone who can reach the gateway's private address; signed-in comes with sign-in"
+		// Sign-in at the gateway is built (plans/c4-sign-in.md); the member list is not. This is
+		// the one place that says which who values are served: public and signed-in.
+		return "who", who, "the tenant's member list",
+			"set who to signed-in to serve anyone the identity provider signs in, or to public to serve everyone who can reach the gateway's private address"
 	}
 	if where == "internet" {
 		return "where", where, "a gateway class that is reachable from the internet",

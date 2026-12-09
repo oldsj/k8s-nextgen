@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/decider"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/netaddr"
@@ -246,7 +248,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 	if len(rt) > 128 {
 		rt = rt[:128]
 	}
-	n.hello = helloFacts{key: key, run: h.Run, classes: classes, runtime: rt}
+	n.hello = helloFacts{key: key, run: h.Run, classes: classes, runtime: rt, capability: h.Capability}
 	if n.inc != h.Incarnation {
 		n.inc, n.told = h.Incarnation, map[instGen]bool{}
 	}
@@ -472,9 +474,41 @@ func (r *Registry) assign(n *node, c *conn) {
 	if err == nil {
 		vols, err = view.NodeVolumes(v, r.k, n.name)
 	}
+	// Sign-in at the gateway (plans/c4-sign-in.md). An agent that does not say it enforces a
+	// route's who is sent public routes only: it would serve a signed-in route to everyone.
+	var withheld []string
+	if err == nil {
+		withheld = r.withhold(n, gws)
+	}
 	var refs []view.CertRef
 	if err == nil && r.o.Keys != nil {
 		refs, err = view.NodeCertificates(v, r.k, gws, time.Now())
+	}
+	// Each gateway's sign-in, without its secret values, and the certificate that serves each
+	// sign-in host: a host no route has, so it is asked for as a route of its own.
+	var sis []view.SignInRef
+	var signKey view.SignInKey
+	if err == nil && r.o.Keys != nil {
+		sis, err = view.SignIns(v, r.k, gws)
+	}
+	if err == nil && len(sis) > 0 {
+		hosts := make([]nodeproto.Gateway, len(sis))
+		for i, s := range sis {
+			hosts[i] = nodeproto.Gateway{Name: s.SignIn.Gateway, Routes: []nodeproto.Route{{Host: s.SignIn.Host}}}
+		}
+		var more []view.CertRef
+		if more, err = view.NodeCertificates(v, r.k, hosts, time.Now()); err == nil {
+			for i := range sis {
+				sis[i].SignIn.Domain = hosts[i].Routes[0].Domain
+			}
+			for _, m := range more {
+				if !slices.ContainsFunc(refs, func(x view.CertRef) bool { return x.Cert.Domain == m.Cert.Domain }) {
+					refs = append(refs, m)
+				}
+			}
+			slices.SortFunc(refs, func(a, b view.CertRef) int { return strings.Compare(a.Cert.Domain, b.Cert.Domain) })
+		}
+		signKey, _ = view.ReadSignInKey(v, r.k, derive.SignInKeySecret)
 	}
 	// The tenant of each workload that runs a secret, to read its secrets' values.
 	tenants := map[ident.ID]string{}
@@ -504,6 +538,11 @@ func (r *Registry) assign(n *node, c *conn) {
 					if gws[gi].Routes[ri].Domain == ref.Cert.Domain {
 						gws[gi].Routes[ri].Domain = ""
 					}
+				}
+			}
+			for i := range sis {
+				if sis[i].SignIn.Domain == ref.Cert.Domain {
+					sis[i].SignIn.Domain = ""
 				}
 			}
 			continue
@@ -543,7 +582,8 @@ func (r *Registry) assign(n *node, c *conn) {
 	}
 	// The last set sent is remembered as a digest, so no second copy of a key or a secret's
 	// value is kept for the comparison.
-	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs})
+	signIns := r.signIns(n, sis, signKey, withheld)
+	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns})
 	sum := sha256.Sum256(b)
 	clear(b)
 	digest := hex.EncodeToString(sum[:])
@@ -560,7 +600,7 @@ func (r *Registry) assign(n *node, c *conn) {
 			c.sentAt[k] = c.version
 		}
 	}
-	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws, Volumes: vols, Certificates: certs}
+	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns}
 	r.mu.Unlock()
 	if c.nc.Send(nodeproto.Msg{Assign: &msg}) != nil {
 		r.close(n, c, false)

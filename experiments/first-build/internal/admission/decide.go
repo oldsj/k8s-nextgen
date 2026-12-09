@@ -37,6 +37,7 @@ const (
 	Retirement   = "controller:retirement"
 	Certificates = "controller:certificates"
 	SecretsCheck = "controller:secrets"
+	SignIn       = "controller:sign-in"
 )
 
 // Decision is what a controller sends: rows of decision kinds about one declared object, the
@@ -68,7 +69,7 @@ var decisionName = regexp.MustCompile(`^[a-z0-9][a-z0-9./_-]{0,252}$`)
 // targetField names, per decision kind, the field that holds the identity of the declared
 // object its rows belong to. node_session belongs to no declared object.
 var targetField = map[string]string{"placement": "workload", "instance": "workload", "outcome": "target", "diagnosis": "target",
-	"volume_node": "volume", "certificate": "domain"}
+	"volume_node": "volume", "certificate": "domain", "provider_metadata": "provider"}
 
 // MaxReason bounds a decision's reason, in bytes.
 const MaxReason = 1024
@@ -640,6 +641,8 @@ func note(dr *decided) string {
 		return join("node", get("node"), "", "")
 	case "certificate":
 		return join("not_after", get("not_after"), "renew_at", get("renew_at"))
+	case "provider_metadata":
+		return join("issuer", get("issuer"), "checked_at", get("checked_at"))
 	case "instance":
 		s := join("", get("state"), "generation", get("generation"), "node", get("node"))
 		if f := get("failures"); f != "" && f != "0" {

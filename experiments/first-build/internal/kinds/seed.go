@@ -25,7 +25,7 @@ const ReleaseActor = "release"
 
 // Controllers are the release's controllers, seeded as actors of type controller. Each acts as
 // "controller:<name>".
-var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement", "certificates", "secrets"}
+var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement", "certificates", "secrets", "sign-in"}
 
 // Actor types, as the actor kind's type field holds them.
 const (
@@ -129,7 +129,9 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"class","type":{"base":"enum","values":["built-in"]},"default":"built-in","effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"address","type":{"base":"string","max_len":45},"required":true,"effect":"live"},
-		{"name":"reach","type":{"base":"enum","values":["private"]},"default":"private","effect":"live"}]}`},
+		{"name":"reach","type":{"base":"enum","values":["private"]},"default":"private","effect":"live"},
+		{"name":"sign_in_host","type":{"base":"string","max_len":253},"default":"","effect":"live"}],
+		"diagnoses":` + gatewayDiagnoses + `}`},
 	{"route", `{"class":"declared","converges":"commit","fields":[
 		{"name":"host","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"to","type":{"base":"ref","ref":"workload"},"required":true,"effect":"live"},
@@ -160,6 +162,23 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"zone","type":{"base":"string","max_len":253},"default":"","effect":"live"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"default":{},"effect":"live"}],
 		"diagnoses":` + domainDiagnoses + `}`},
+	// The cluster's identity provider (plans/c4-sign-in.md, D1): an OpenID Connect provider
+	// outside the cluster, declared once, in the root tenant. client_secret names a secret
+	// there and client_secret_field its field; secret_versions is the version recorded for it,
+	// written by admission as a domain's is. key_rotations counts the rotations of the
+	// cluster's sign-in key a person has asked for: controller:sign-in keeps the secret
+	// sign-in-key at version 1 + key_rotations.
+	{"identity_provider", `{"class":"declared","converges":"commit","fields":[
+		{"name":"issuer","type":{"base":"string","max_len":512},"required":true,"effect":"live"},
+		{"name":"client_id","type":{"base":"string","max_len":255},"required":true,"effect":"live"},
+		{"name":"client_secret","type":{"base":"ref","ref":"secret"},"required":true,"effect":"live"},
+		{"name":"client_secret_field","type":{"base":"string","max_len":63},"default":"value","effect":"live"},
+		{"name":"ca","type":{"base":"string","max_len":16384},"default":"","effect":"live"},
+		{"name":"name_claim","type":{"base":"enum","values":["sub","preferred_username","email"]},"default":"sub","effect":"live"},
+		{"name":"signed_in_for","type":{"base":"quantity","unit":"duration","min":60000,"max":2592000000},"default":"12h","effect":"live"},
+		{"name":"key_rotations","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"default":{},"effect":"live"}],
+		"diagnoses":` + identityProviderDiagnoses + `}`},
 	// The decision kinds (stage 2's fields). Each has its one index, names the facts it copies
 	// (ADR 0003), and refers to the declared object it is about by identity, as text: a name
 	// can be reused while a retiring object still holds it. The belongs-to reference is in
@@ -242,6 +261,24 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"key_version","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"directory","type":{"base":"string","max_len":512},"default":"","effect":"live"},
 		{"name":"account","type":{"base":"string","max_len":512},"default":"","effect":"live"}]}`},
+	// What an identity provider said about itself when controller:sign-in last read it
+	// (plans/c4-sign-in.md, D1 and D8): its endpoints, what the gateway asks of it, and its
+	// public signing keys as a JWK Set. Everything here is public. checked_at is when this
+	// content was first read: a later read that finds the same writes nothing.
+	{"provider_metadata", `{"class":"decision","converges":"commit","fields":[
+		{"name":"provider","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
+		{"name":"issuer","type":{"base":"string","max_len":512},"default":"","effect":"live"},
+		{"name":"authorization_endpoint","type":{"base":"string","max_len":2048},"default":"","effect":"live"},
+		{"name":"token_endpoint","type":{"base":"string","max_len":2048},"default":"","effect":"live"},
+		{"name":"end_session_endpoint","type":{"base":"string","max_len":2048},"default":"","effect":"live"},
+		{"name":"jwks_uri","type":{"base":"string","max_len":2048},"default":"","effect":"live"},
+		{"name":"token_auth","type":{"base":"enum","values":["basic","post"]},"default":"basic","effect":"live"},
+		{"name":"algs","type":{"base":"list","elem":{"base":"string","max_len":16}},"default":[],"effect":"live"},
+		{"name":"scopes","type":{"base":"list","elem":{"base":"string","max_len":64}},"default":[],"effect":"live"},
+		{"name":"pkce","type":{"base":"enum","values":["s256","unadvertised"]},"default":"s256","effect":"live"},
+		{"name":"jwks","type":{"base":"string","max_len":65536},"default":"","effect":"live"},
+		{"name":"jwks_sha256","type":{"base":"string","max_len":64},"default":"","effect":"live"},
+		{"name":"checked_at","type":{"base":"string","max_len":40},"default":"","effect":"live"}]}`},
 }
 
 // A secret reference (design.md, "Secrets"): the secret's name, one field or the whole secret,
@@ -425,7 +462,66 @@ const routeDiagnoses = `[
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
 	          {"name":"object","type":{"base":"string"},"required":true}],
 	 "message":"{host} is under domain {domain}, which obtains no certificates (domain {object} has certificates: none)",
-	 "help":"set certificates: dns-challenge on domain {object}, with a DNS method and its credential"}]`
+	 "help":"set certificates: dns-challenge on domain {object}, with a DNS method and its credential"},
+	{"code":"R0209","title":"the host is a gateway's sign-in host",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"gateway","type":{"base":"string"},"required":true}],
+	 "message":"{host} is gateway {gateway}'s sign-in host",
+	 "help":"give the route another host; the gateway serves only the provider's callback at its sign-in host"},
+	{"code":"R0210","title":"no identity provider is declared",
+	 "facts":[{"name":"tenant","type":{"base":"string"}}],
+	 "message":"who signed-in needs an identity provider, and none is declared",
+	 "help":"declare an identity_provider in the root tenant, with its issuer, client ID and client secret"},
+	{"code":"R0211","title":"the route's gateway has no sign-in host",
+	 "facts":[{"name":"gateway","type":{"base":"string"},"required":true},{"name":"instead","type":{"base":"string"}},
+	          {"name":"callback","type":{"base":"string"}}],
+	 "message":"gateway {gateway} has no sign-in host",
+	 "help":"set sign_in_host on gateway {gateway}, such as {instead}, and register {callback} at the provider"},
+	{"code":"R0212","title":"the gateway's node does not support sign-in",
+	 "facts":[{"name":"route","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
+	          {"name":"gateway","type":{"base":"string"},"required":true}],
+	 "message":"route {route} is not served: node {node}, which serves gateway {gateway}, does not support sign-in yet, so the route is not sent to it",
+	 "help":"run an agent on node {node} whose gateway enforces sign-in; the route is sent once the node's agent says it does. It is never served as public meanwhile"}]`
+
+// gatewayDiagnoses are the gateway kind's. Plan raises each one and refuses the change.
+const gatewayDiagnoses = `[
+	{"code":"R0701","title":"the sign-in host is not under a declared domain",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"instead","type":{"base":"string"}}],
+	 "message":"sign-in host {host} is not one label below a declared domain that obtains certificates",
+	 "help":"use a host such as {instead}"},
+	{"code":"R0702","title":"the sign-in host is already routed",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true}],
+	 "message":"{host} is already routed by {other}",
+	 "help":"choose another sign-in host, or change {other}"}]`
+
+// identityProviderDiagnoses are the identity provider kind's. Plan raises R0605 and refuses
+// the change. controller:sign-in opens R0601 to R0604 on the object when it cannot read the
+// provider's own description or keys, or they are not what sign-in at the gateway needs;
+// state says what the gateways do meanwhile.
+const identityProviderDiagnoses = `[
+	{"code":"R0601","title":"the provider's description cannot be read",
+	 "facts":[{"name":"provider","type":{"base":"string"},"required":true},{"name":"url","type":{"base":"string"},"required":true},
+	          {"name":"error","type":{"base":"string"},"required":true},{"name":"state","type":{"base":"string"}}],
+	 "message":"identity provider {provider}: {url} could not be read: {error}\n{state}",
+	 "help":"check the issuer, that the control plane can reach it, and ca if its certificate is not public; it is read again after 1 min, doubling to 1 h, and at once when the object changes"},
+	{"code":"R0602","title":"the provider names another issuer",
+	 "facts":[{"name":"provider","type":{"base":"string"},"required":true},{"name":"found","type":{"base":"string"},"required":true},
+	          {"name":"declared","type":{"base":"string"},"required":true},{"name":"state","type":{"base":"string"}}],
+	 "message":"identity provider {provider}: it says its issuer is {found}, and {declared} is declared\n{state}",
+	 "help":"set issuer to exactly {found}, if that is the provider you mean"},
+	{"code":"R0603","title":"the provider does not offer what sign-in needs",
+	 "facts":[{"name":"provider","type":{"base":"string"},"required":true},{"name":"missing","type":{"base":"string"},"required":true},
+	          {"name":"state","type":{"base":"string"}}],
+	 "message":"identity provider {provider}: it does not offer {missing}, which sign-in at the gateway needs\n{state}",
+	 "help":"nothing is served with less; change the provider's settings for this client, or use a provider that offers it"},
+	{"code":"R0604","title":"the provider's signing keys cannot be read",
+	 "facts":[{"name":"provider","type":{"base":"string"},"required":true},{"name":"url","type":{"base":"string"},"required":true},
+	          {"name":"error","type":{"base":"string"},"required":true},{"name":"state","type":{"base":"string"}}],
+	 "message":"identity provider {provider}: its keys at {url} could not be read, or none is a public signing key: {error}\n{state}",
+	 "help":"check the provider's key set; it is read again after 1 min, doubling to 1 h, and at once when the object changes"},
+	{"code":"R0605","title":"the cluster already has an identity provider",
+	 "facts":[{"name":"other","type":{"base":"string"},"required":true}],
+	 "message":"{other} is already the cluster's identity provider; choosing between providers at sign-in is not built",
+	 "help":"change {other} instead"}]`
 
 // domainDiagnoses are the domain kind's. Plan raises R0403 to R0409 at plan time; the
 // certificates controller opens R0401 and R0402 on the domain.

@@ -137,6 +137,17 @@ func (s *Service) infos(ctx context.Context, tenant, only string) ([]Info, error
 		}); err != nil {
 			return nil, err
 		}
+		// The identity provider, by the version recorded for its client secret (C4).
+		ps, err := view.Providers(v, k)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range ps {
+			if p.SecretVersion > 0 {
+				u := use{p.Secret, p.SecretVersion}
+				users[u] = append(users[u], User{Kind: "identity_provider", Name: p.Object.Name})
+			}
+		}
 	}
 	actor := func(id string) string {
 		if x, err := ident.Parse(id); err == nil {

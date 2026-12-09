@@ -11,7 +11,10 @@ Type=oneshot
 # best on another device. NEXTGEN_SECRET_KEY, read from server.env, is used only to refuse a
 # target that would hold the key.
 EnvironmentFile=/etc/nextgen/server.env
-EnvironmentFile=/etc/nextgen/backup.env
+EnvironmentFile=-/etc/nextgen/backup.env
+# An unconfigured backup is quiet: with no target, the run is skipped, not failed (exit 1 of
+# an ExecCondition). A configured one that fails marks the unit failed, as before.
+ExecCondition=/bin/sh -c 'test -n "$${NEXTGEN_BACKUP_TARGET}"'
 ExecStart=/usr/local/lib/nextgen/backup.sh --target ${NEXTGEN_BACKUP_TARGET} --secret-key ${NEXTGEN_SECRET_KEY}
 Nice=10
 IOSchedulingClass=idle

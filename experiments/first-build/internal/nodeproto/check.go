@@ -182,12 +182,13 @@ func isScalar(t reflect.Type) bool {
 // adds the certificates and keys for the node's routes, and each route's domain. Version 7 is
 // the secrets delivery's (Assignment.secrets). Version 8 is C5's: each instance's outside
 // destinations (Assignment.outside), and the gateways a node serves or refuses
-// (Report.gateways). The binary speaks the newest version only; stores are disposable and
+// (Report.gateways). Version 9 is C4's: how each gateway signs people in (Assign.sign_ins), and
+// each route's identity (Route.id). The binary speaks the newest version only; stores are disposable and
 // every part ships in one binary. Earlier versions stay pinned so their hashes
 // are on record.
 const (
-	ProtocolMin = 8
-	ProtocolMax = 8
+	ProtocolMin = 9
+	ProtocolMax = 9
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -202,6 +203,7 @@ var Pinned = map[int]string{
 	// it alone, since 8 landed in the tree first. 8 is pinned over both.
 	7: "sha256:13beef37eca89fb92403336de75fb81c2f9909c341da05cf7ce1da67b0862e07",
 	8: "sha256:94bf0187189b4864a2711c510caddb1594780c12ab530cf3364b4f69899f1ad3",
+	9: "sha256:2b262293dbc354d09cfa948ba4c6c83af8a4bfb8d0237933cb534fbe6a9ae891",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

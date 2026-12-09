@@ -90,6 +90,10 @@ type node struct {
 	inc      ident.ID                  // the incarnation the told set is about
 	told     map[instGen]bool          // assignments the incarnation acknowledged, across its sessions
 	gateways []nodeproto.GatewayReport // the last report's, held in memory only
+	// withheld is each route the last assignment left out because the node's agent does not
+	// say it enforces sign-in, and signInNote why a gateway's sign-in was not sent, if it was not.
+	withheld   []string
+	signInNote string
 }
 
 // helloFacts are what the current session's Hello said about the node, for `node` and placement.
@@ -99,6 +103,9 @@ type helloFacts struct {
 	classes []string
 	runtime string
 	address string
+	// capability is the Hello's: nodeproto.CapabilitySignIn or more says the agent enforces a
+	// route's who. Below it, the node is sent no signed-in route (serve.go, assign).
+	capability int
 }
 
 type tick struct {
@@ -247,6 +254,9 @@ type Info struct {
 	Address string   `json:"address"`
 	// Gateways is each gateway the node last reported, as "NAME served" or "NAME refused: why".
 	Gateways []string `json:"gateways"`
+	// Withheld is each route the node is not sent, and why: a signed-in route on a node whose
+	// agent does not support sign-in. Such a route is not served there.
+	Withheld []string `json:"withheld"`
 }
 
 // Node gives one node's info. ok is false for a node the control plane has never heard of.
@@ -266,7 +276,7 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 	if !rec && n == nil {
 		return Info{}, false, nil
 	}
-	in := Info{Name: name, Replaced: []string{}, Classes: []string{}, Gateways: []string{}}
+	in := Info{Name: name, Replaced: []string{}, Classes: []string{}, Gateways: []string{}, Withheld: []string{}}
 	if rec {
 		in.Incarnation, in.Agent, in.Replaced, in.Index = ns.Incarnation.String(), ns.Agent, ns.Replaced, ns.Object.Index.String()
 		in.Key, in.Removed = ns.Key, ns.Removed
@@ -283,6 +293,7 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 			}
 			in.Gateways = append(in.Gateways, line)
 		}
+		in.Withheld = append(in.Withheld, n.withheld...)
 		if !n.hello.run.IsZero() {
 			in.Run, in.Classes, in.Runtime, in.Address = n.hello.run.String(), slices.Clone(n.hello.classes), n.hello.runtime, n.hello.address
 		}
@@ -308,3 +319,16 @@ func (r *Registry) placeableChanged() {
 func (r *Registry) logf(format string, args ...any) { r.o.Logf(format, args...) }
 
 func secs(d time.Duration) string { return fmt.Sprintf("%.1f s", d.Seconds()) }
+
+// EnforcesSignIn says whether a node's agent enforces sign-in. known is false for a node with
+// no session since the control plane started: nothing is known of its agent, and it is sent
+// nothing. With known true and enforces false, the node is sent no signed-in route.
+func (r *Registry) EnforcesSignIn(node string) (known, enforces bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.nodes[node]
+	if n == nil || n.cur == nil {
+		return false, false
+	}
+	return true, n.hello.capability >= nodeproto.CapabilitySignIn
+}

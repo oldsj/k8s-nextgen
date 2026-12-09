@@ -30,6 +30,7 @@ const (
 	CodeSchemaBudget = "P0601" // the schema budget
 	CodeTooMany      = "P0602" // more than MaxChanges changes
 	CodeTooBig       = "P0603" // the entry is over entry.MaxBytes
+	CodeTenantBudget = "P0604" // the tenant budget
 	CodeRequestID    = "P0701" // a request ID reused for other content
 	CodeApprovalDiff = "P0702" // the approved diff is not the diff now
 	CodeNoApproval   = "P0703" // no such approval, or one for another tenant
@@ -363,6 +364,25 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				need, have, a.o.SchemaBudget)
 		}
 	}
+	// The tenant budget: the server's own reads walk every tenant (store.ScanBudget), so the
+	// count is held here, when the write is planned, and never met at the next start.
+	newTenants, tenantKind := 0, ident.ID{}
+	for _, pd := range objs {
+		if pd.row.Op == entry.Insert && pd.kr.Name == "tenant" {
+			newTenants++
+			tenantKind = pd.kr.Kind
+		}
+	}
+	if newTenants > 0 {
+		have, err := v.LiveCount(tenantKind)
+		if err != nil {
+			return nil, err
+		}
+		if have+newTenants > a.o.TenantBudget {
+			reject(CodeTenantBudget, "tenant", "", "adds %d tenants; the store holds %d of a budget of %d",
+				newTenants, have, a.o.TenantBudget)
+		}
+	}
 	if len(ev.rej) > 0 {
 		return ev, nil
 	}
@@ -412,6 +432,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 		if pd.kr.Name == "domain" {
 			od.Derives = append(od.Derives, routeLines["domain/"+pd.row.Name]...)
+		}
+		if pd.kr.Name == "gateway" || pd.kr.Name == "identity_provider" { // sign-in at the gateway (signin.go)
+			od.Derives = append(od.Derives, routeLines[pd.kr.Name+"/"+pd.row.Name]...)
 		}
 		if pd.kr.Name == "volume" {
 			od.Derives = append(od.Derives, replaceLines[pd.row.Name]...)

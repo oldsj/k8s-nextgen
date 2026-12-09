@@ -8,7 +8,7 @@
 #
 # O. A release 2 store, with pg placed on the fake node, started under this build: refused
 #    before serving, every file of the store directory byte for byte the same, the plan naming
-#    each changed field of workload and placement and the removed R0303; release 2 still
+#    each changed field of workload and placement and (since slice 3) no removed R0303; release 2 still
 #    serves it afterwards.
 # B. A backup the release 2 server made (scripts/home-trial/backup.sh), restored by this build:
 #    refused the same way, or the restored store refused at start.
@@ -63,7 +63,7 @@ if diff "$W/before.sums" "$W/after.sums" >"$W/sums.diff"; then held "O3 every fi
 fi
 n=$(say "$PLAN" | grep -c 'error\[P0508\] ~ \(mounts\|secrets\)')
 [ "$n" = 4 ] && held "O4 the plan names four sub-field changes (workload's and placement's mounts and secrets)" || bad "O4 $n sub-field lines"
-say "$PLAN" | grep -q 'P0514.*R0303' && held "O5 the plan names R0303's removal" || bad "O5 no R0303 line"
+say "$PLAN" | grep -q 'P0514.*R0303' && bad "O5 the plan names R0303's removal, which slice 3 restored: $(say "$PLAN" | grep R0303)" || held "O5 the plan names no removal of R0303 (restored in slice 3)"
 say "$PLAN" | grep -q 'kind workload revision' && say "$PLAN" | grep -q 'kind placement revision' && held "O6 the plan groups the lines under each kind (workload, volume, placement)" || bad "O6 the plan does not name the kinds"
 NEXTGEN=$NEXTGEN_R2
 start "$D2" || bad "O7 release 2 no longer starts on its store"

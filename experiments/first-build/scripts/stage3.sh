@@ -991,7 +991,7 @@ if wants 3; then
 	# Slice 3's release 2 brought such a store forward with one finalize entry
 	# that added migration. Release 3 (plans/typed-references.md, slice 2)
 	# starts only on a fresh store (decision 12): it refuses this one before it
-	# serves, writes nothing, and its plan still names the kind that describes
+	# serves, writes no store entry, and its plan still names the kind that describes
 	# kinds gaining migration.
 	E0=$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')
 	rm -f "$D/nextgen.addr"
@@ -999,7 +999,7 @@ if wants 3; then
 		fail "this build served slice 2's store"
 	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on slice 2's store"
 	OUT=$(cat "$WORK/m1.start" "$WORK/m1.err")
-	need "release $RA refuses this store at cluster version 1, and writes nothing" "the start on slice 2's store"
+	need "release $RA refuses this store at cluster version 1, and writes no store entry" "the start on slice 2's store"
 	need "  ~ kind kind revision 1 -> 2" "the refused plan"
 	need "    + migration (field 7)" "the refused plan"
 	need "release $RA does not bring this store forward from cluster version 1" "the start on slice 2's store"

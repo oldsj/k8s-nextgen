@@ -20,7 +20,7 @@ import (
 // A newer release on an older store (plans/stage3.md, slice 1). At start, before anything is
 // admitted, the release compares what it needs with what the store holds and prints a plan.
 // It then brings the store forward with one finalize entry, when every change is compatible,
-// or refuses the store, naming each refused change, and writes nothing. The version rules are
+// or refuses the store, naming each refused change, and writes no store entry. The version rules are
 // decision 6's:
 //   - a store at a cluster version above this release is refused;
 //   - a store at this release's version whose seed kinds differ from this build's was made by
@@ -294,7 +294,7 @@ type Finalized struct {
 }
 
 // Finalize runs after Run and before anything is admitted. It plans what this release needs
-// of the store, prints the plan to out, and then refuses the store, writing nothing, or
+// of the store, prints the plan to out, and then refuses the store, writing no store entry, or
 // brings it forward with one finalize entry. A store this release needs nothing of gets no
 // entry and no line, so a restart after a finalize adds nothing.
 func (a *Admitter) Finalize(ctx context.Context, out io.Writer) (Finalized, error) {
@@ -307,7 +307,10 @@ func (a *Admitter) Finalize(ctx context.Context, out io.Writer) (Finalized, erro
 	}
 	if p.Refusal != nil {
 		if lines := p.Lines(); len(lines) > 0 && p.From <= p.To {
-			fmt.Fprintf(out, "release %d refuses this store at cluster version %d, and writes nothing. The plan:\n", p.To, p.From)
+			// No store entry is written. The log is not byte for byte as it was: the node
+			// is elected before the store is read, so the term, an election entry and the
+			// clean-stop marker change (slice 2's verification, finding 4).
+			fmt.Fprintf(out, "release %d refuses this store at cluster version %d, and writes no store entry. The plan:\n", p.To, p.From)
 			for _, l := range lines {
 				fmt.Fprintln(out, l)
 			}

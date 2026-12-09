@@ -75,7 +75,8 @@ type Ref struct {
 	Field  string   `json:"field"`
 	Pos    int      `json:"pos"`
 	Name   string   `json:"name"`
-	Target ident.ID `json:"target,omitzero"` // zero while unresolved
+	Target ident.ID `json:"target,omitzero"`  // zero while unresolved
+	Tenant string   `json:"tenant,omitempty"` // where it resolves, when not the object's own tenant
 }
 
 type Field struct {

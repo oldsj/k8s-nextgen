@@ -63,7 +63,7 @@ type SeedSet struct {
 var seedKinds = []struct{ name, def string }{
 	{"tenant", `{"class":"declared","converges":"commit","fields":[
 		{"name":"description","type":{"base":"string","max_len":1024},"effect":"live"},
-		{"name":"gateway","type":{"base":"string","max_len":63},"effect":"live"}]}`},
+		{"name":"gateway","type":{"base":"ref","ref":"gateway"},"effect":"live"}]}`},
 	// Actors and grants (foundation slice 1). An actor object's name is its identity as text,
 	// so a person, an agent and a node may share a display name, and an agent's name is
 	// unique only under its person. "for" and a grant's "actor" and "tenant" hold identities
@@ -124,8 +124,10 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"replacements","type":{"base":"int","min":0},"default":0,"effect":"live"}],
 		"diagnoses":` + volumeDiagnoses + `}`},
 	// The edge (plans/home-trial.md, slice 3). Gateways and certificate providers live in the
-	// root tenant, and a route or a tenant names a gateway there by name, as text: a reference
-	// resolves in the referrer's own tenant. A route's gateway, when absent, is its tenant's.
+	// root tenant. A route's gateway and a tenant's gateway are references (release 3,
+	// plans/typed-references.md slice 3) to a kind that lives only in the root, so they resolve
+	// there from any tenant (admission/refs.go, rootOnly). A route's gateway, when absent, is
+	// its tenant's.
 	{"gateway", `{"class":"declared","converges":"commit","fields":[
 		{"name":"class","type":{"base":"enum","values":["built-in"]},"default":"built-in","effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
@@ -137,7 +139,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"host","indexed":true,"type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"to","type":{"base":"ref","ref":"workload"},"required":true,"effect":"live"},
 		{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true,"effect":"live"},
-		{"name":"gateway","type":{"base":"string","max_len":63},"effect":"live"},
+		{"name":"gateway","type":{"base":"ref","ref":"gateway"},"effect":"live"},
 		{"name":"who","type":{"base":"enum","values":["public","signed-in","members"]},"default":"members","effect":"live"},
 		{"name":"where","type":{"base":"enum","values":["private","internet"]},"default":"private","effect":"live"},
 		{"name":"certificate","type":{"base":"enum","values":["shared","own","supplied","cluster"]},"default":"shared","effect":"live"}],
@@ -421,10 +423,14 @@ const volumeDiagnoses = `[
 	          {"name":"other","type":{"base":"string"},"required":true}],
 	 "message":"{workload} attaches volume {volume}, which {other} already attaches read-write",
 	 "help":"a pinned volume is attached by one workload; give {workload} its own volume"},
+	{"code":"R0303","title":"the volume is attached by a workload",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true}],
+	 "message":"{volume} is attached by {workload}, which is retiring and may still have it mounted",
+	 "help":"delete {volume} once {workload} has retired: its node stops it and reports it stopped"},
 	{"code":"R0304","title":"there is no such volume",
 	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true},
 	          {"name":"tenant","type":{"base":"string"},"required":true}],
-	 "message":"{workload} attaches volume {volume}, which tenant {tenant} does not have",
+	 "message":"{workload} attaches volume {volume}, which tenant {tenant} does not have after this changeset",
 	 "help":"put a volume named {volume} in the same changeset or first"},
 	{"code":"R0305","title":"a volume's class or size does not change",
 	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"field","type":{"base":"string"},"required":true}],

@@ -219,7 +219,15 @@ func ShowAt(v store.View, o store.Object, at *rev.Index) (Object, error) {
 		return Object{}, err
 	}
 	for _, r := range refs {
-		out.Refs = append(out.Refs, Ref{Field: fieldName(kr, r.Field), Pos: r.Pos, Name: r.TargetName, Target: r.Target})
+		ref := Ref{Field: fieldName(kr, r.Field), Pos: r.Pos, Name: r.TargetName, Target: r.Target}
+		// A reference that resolves in another tenant: to a kind that lives only in the root
+		// (plans/typed-references.md, decision 5).
+		if !r.TargetTenant.IsZero() && r.TargetTenant != o.Tenant {
+			if tt, err := v.TenantByID(r.TargetTenant); err == nil {
+				ref.Tenant = tt.Path
+			}
+		}
+		out.Refs = append(out.Refs, ref)
 	}
 	return out, nil
 }

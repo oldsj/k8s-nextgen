@@ -1,6 +1,7 @@
 package admission
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -22,8 +24,10 @@ import (
 //
 // A workload's mounts[].volume is a reference (plans/typed-references.md, slice 2): whether a
 // volume exists, and which one, is the reference as rr resolves it, never a second lookup of
-// the name. A volume a workload still attaches is not deleted by the one rule, P0301
-// (evaluate.go), which reads the stored references.
+// the name. A volume a live workload attaches is not deleted by the one rule, P0301
+// (evaluate.go), which reads the stored references. A volume a retiring workload may still
+// have mounted is not deleted either: R0303, here, since a retiring workload holds no
+// reference.
 func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
 	var vols, wls []*pending
 	for _, pd := range objs {
@@ -90,11 +94,20 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 
 	// Every workload's mounts after the changeset: the changeset's puts, and the tenant's other
 	// workloads that are not retired and that it does not delete.
-	attach := map[string]string{} // volume -> the workload that attaches it
-	changed := map[string]bool{}
+	//   - A live workload's mount is matched by the volume's name: its reference holds the live
+	//     volume of that name (decision 8 of plans/typed-references.md).
+	//   - A retiring workload holds no reference: its sets are cleared when its retirement
+	//     begins. Its instance may still run with its volumes mounted until its node reports
+	//     it stopped, so its mounts are the references it held at the index before its
+	//     retirement began, matched by the volume's identity. On a store that kept no history
+	//     of references then, by name, as release 2 did.
+	attach := map[string]attacher{}         // volume name -> a live workload that attaches it
+	retiring := map[ident.ID]attacher{}     // volume identity -> a retiring workload that attached it
+	retiringByName := map[string]attacher{} // the same, where its references are not known
+	changed := map[ident.ID]bool{}
 	var put []*pending
 	for _, pd := range wls {
-		changed[pd.row.Name] = true
+		changed[pd.row.ID] = true
 		if pd.row.Op != entry.Retire {
 			put = append(put, pd)
 		}
@@ -106,21 +119,64 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 			return nil, err
 		}
 		for _, w := range ws {
-			if w.State == store.Retired || changed[w.Name] {
+			if w.State == store.Retired || changed[w.ID] {
 				continue
 			}
 			wkr, err := v.KindRev(w.KindRev)
 			if err != nil {
 				return nil, err
 			}
-			for _, m := range view.FMounts(wkr, w) {
-				attach[m.Volume] = w.Name
+			who := attacher{w.ID, w.Name}
+			if w.State == store.Live {
+				for _, m := range view.FMounts(wkr, w) {
+					attach[m.Volume] = who
+				}
+				continue
+			}
+			before := rev.Index{Gen: w.Index.Gen, I: w.Index.I - 1}
+			refs, err := v.RefsFromAt(before, w.ID)
+			if errors.Is(err, store.ErrRefsUnknown) || w.Index.I == 0 {
+				for _, m := range view.FMounts(wkr, w) {
+					retiringByName[m.Volume] = who
+				}
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			sub := subFieldID(wkr, kinds.WorkloadMounts.Name, "volume")
+			for _, r := range refs {
+				if r.Field == sub && !r.Target.IsZero() {
+					retiring[r.Target] = who
+				}
 			}
 		}
 		if nextPos.Done() {
 			break
 		}
 		after = nextPos
+	}
+
+	// A volume a retiring workload may still have mounted is not deleted (R0303). The one
+	// rule (P0301) covers a live workload's mounts only, since a retiring one holds no
+	// reference; deleting the workload and the volume in one changeset is not refused.
+	for _, pd := range vols {
+		if pd.row.Op != entry.Retire {
+			continue
+		}
+		who, ok := retiring[pd.row.ID]
+		if !ok {
+			who, ok = retiringByName[pd.row.Name]
+		}
+		if ok {
+			refuse(pd.row.Name, "", "R0303", map[string]string{"volume": pd.row.Name, "workload": who.name})
+		}
+	}
+	deleted := map[string]bool{}
+	for _, pd := range vols {
+		if pd.row.Op == entry.Retire {
+			deleted[pd.row.Name] = true
+		}
 	}
 
 	lines := map[string][]string{}
@@ -162,22 +218,33 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 				return nil, err
 			}
 			if ref.ref.Target.IsZero() {
-				hints, err := rr.hints("volume", m.Volume)
+				var hints []string
+				if deleted[m.Volume] {
+					hints = append(hints, fmt.Sprintf("this changeset deletes volume %s", m.Volume))
+				}
+				more, err := rr.hints("volume", m.Volume)
 				if err != nil {
 					return nil, err
 				}
-				refuse(name, field+".volume", "R0304", map[string]string{"volume": m.Volume, "workload": name, "tenant": t.Path}, hints...)
+				refuse(name, field+".volume", "R0304", map[string]string{"volume": m.Volume, "workload": name, "tenant": t.Path}, append(hints, more...)...)
 				continue
 			}
 			o, vkr, err := volume(ref.ref.Target)
 			if err != nil {
 				return nil, err
 			}
-			if other := attach[m.Volume]; other != "" && other != name {
-				refuse(name, field+".volume", "R0302", map[string]string{"volume": m.Volume, "workload": name, "other": other})
+			other, ok := attach[m.Volume]
+			if !ok {
+				other, ok = retiring[ref.ref.Target]
+			}
+			if !ok {
+				other, ok = retiringByName[m.Volume]
+			}
+			if ok && other.id != pd.row.ID {
+				refuse(name, field+".volume", "R0302", map[string]string{"volume": m.Volume, "workload": name, "other": other.name})
 				continue
 			}
-			attach[m.Volume] = name
+			attach[m.Volume] = attacher{pd.row.ID, name}
 			node := ""
 			if !o.ID.IsZero() {
 				if node, err = view.VolumeNode(v, k, o.ID); err != nil {
@@ -202,6 +269,12 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 		}
 	}
 	return lines, nil
+}
+
+// attacher is a workload that attaches a volume, by identity and name.
+type attacher struct {
+	id   ident.ID
+	name string
 }
 
 // userText is a workload's user as plan prints it.

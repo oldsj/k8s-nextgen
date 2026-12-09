@@ -437,9 +437,10 @@ var SeedPins = map[int]string{
 	1: "sha256:83ed4516b3d4e55cbb449144eccb37dd0bd6480a6d4462165ea2e7e65443ceba",
 	2: "sha256:3f99d6e00ec7158866c0bfdd02e39d7925e6b4415e6abbd36ea598747d5f7d5c", // the kind that describes kinds gains migration (slice 3)
 	// A workload's mounts[].volume and secrets[].secret become references, placement's copies
-	// follow, and R0303 goes (plans/typed-references.md, slice 2). Slices 3 and 4 rewrite
-	// this pin (decision 13).
-	3: "sha256:fc4da98746d3d1caa5bcb2392be925cfe6638c165ded43e80b1abef7fb2f722a",
+	// follow (plans/typed-references.md, slice 2); R0303 stays, reworded, for a volume a
+	// retiring workload may still have mounted, and R0304 is reworded; a route's gateway and a
+	// tenant's gateway become references (slice 3). Slice 4 rewrites this pin (decision 13).
+	3: "sha256:e9380bea5b3acd9c3b0fb87d9cc26eb85911d5688731ec57ab7450063877abe4",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

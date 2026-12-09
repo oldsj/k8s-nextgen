@@ -671,3 +671,86 @@ An independent verifier attacked commit `3d95307` on the laptop. Its scripts are
 
 **Not run:** stage 4; the real node agent; a newer release extending a seed kind against the identity rule; hint cost between depths 8 and 64; a crash during a seed-kind migration.
 
+## Build log: slice 3
+
+### Slice 2's findings, fixed first
+
+1. **A hint's cost.** The resolver (`internal/admission/refs.go`) now bounds the work a changeset's hints can do:
+   - A kind is looked up in the root first, then in the referrer's tenant only if the root does not have it. A seed kind lives in the root, and P0207 keeps a tenant from declaring a name a tenant above or below declares, so a kind found in the root is the one every tenant sees. Before, each lookup walked from the referrer's tenant to the root, once per hinted kind and per level.
+   - The chain of tenants above the referrer is read once per changeset, and each (kind, name) pair's hints are kept, so a name is hinted once.
+   - **The bound:** hints are given for the first 8 missing names of a changeset (`MaxHinted`). The ninth adds one line, "hints are given for the first 8 missing names of a changeset; the hints for the rest were left out", and the rest get none. Every refusal line (R0304, P0501, R0206) is still given, one per missing name.
+   - **Timings,** laptop, one run each, `verify/attack/typed-refs-slice2-hints.sh` case K and a copy of its 200-name apply. Before is this tree's slice-2 binary, after is this build.
+
+     | case | before | after |
+     | --- | --- | --- |
+     | depth 8, 1 missing secret (plan) | not run | 39 ms |
+     | depth 8, 40 missing | not run | 44 ms |
+     | depth 64, no missing (baseline) | 99 ms | 91 ms |
+     | depth 64, 1 missing | 418 ms | 90 ms |
+     | depth 64, 40 missing | 12,087 ms | 191 ms |
+     | depth 64, apply naming 200 missing | not run (the verification's 60 s, R0101) | 202 ms, refused, 200 P0501 lines |
+     | a one-volume apply in another tenant during it | (the verification's 57 s) | 53 ms |
+
+2. **A volume's delete while its workload is retiring** is refused again, R0303, back in the seed: `error[R0303] db: db is attached by pg, which is retiring and may still have it mounted`, with the help "delete db once pg has retired: its node stops it and reports it stopped". A retiring workload's reference sets are cleared when its retirement begins, as before. Its mounts are read from the reference history at the index before its current revision, which is its retirement, and matched by the volume's identity (`checkVolumes`, `internal/admission/volumes.go`). Where the store kept no history at that index (`ErrRefsUnknown`), they are matched by name, as release 2 did. Deleting the workload and the volume in one changeset still applies, since the workload is then not left behind. With R0303 back, the refused start on a release-2 store no longer names R0303's removal (P0514): `typed-refs.sh` step 2 point 8 and `verify/attack/typed-refs-slice2-older.sh` case O5 now expect no such line. `verify/attack/typed-refs-slice2-delete.sh` case R1 prints HELD.
+3. **R0302 counted a retiring workload's old volume** against a new volume of the same name. The identity from fix 2 came at no extra cost, so this is fixed too: a retiring workload's mounts are matched by identity, a live workload's by name (its reference holds the live volume of that name). `typed-refs-slice2-delete.sh` case R2, and a new case R3 (pg and db deleted with the node away, then a new db, and pg2 or a new pg mounting it), print HELD; the slice-2 binary fails R1, R2 and R3b.
+4. **A refused start** now says it "writes no store entry", not "writes nothing": `release 3 refuses this store at cluster version 2, and writes no store entry. The plan:`. The log still elects a leader first, so its term, the log file and the clean-stop marker change. `typed-refs.sh` and `stage3.sh` expect the new words.
+5. **R0304** reads `w2 attaches volume nope, which tenant root/demo does not have after this changeset`, and a volume the same changeset deletes adds the hint `this changeset deletes volume db`.
+
+### What was built
+
+- **The seed** (`internal/kinds/seed.go`): `route.gateway` and `tenant.gateway` are `ref gateway`. R0303 is back (above); R0304 is reworded. `SeedPins[3]` is rewritten.
+- **Decision 5's list** (`refs.go`, `rootOnly`): gateway, domain and identity_provider. A reference to one of them resolves in the root; a reference to any other kind resolves in the referrer's tenant. The stored reference's `Tenant` is the root for these. A changeset's own creations count only when the changeset is in the tenant the reference resolves in, so a gateway reference from `root/demo` never takes a pending object of `root/demo` with the name.
+- **Routes** (`internal/admission/routes.go`): `lookup` is gone. A route naming a gateway reads the reference's resolution from the resolver; with no gateway named, `tenantGateway` reads the tenant object's stored reference (its target, from `RefsFrom`), or, in the root's own changeset, the pending tenant object's reference. An unresolved reference, or none with no tenant default, is R0206 with its existing facts, so `stage2.sh`'s R0206 lines hold word for word. A wrong-kind name gets a hint line (decision 7) under R0206, as a secret or volume reference does.
+- **A gateway's delete** (`evaluate.go`, `edgedelete.go`): a gateway was not deletable before (P0504). It is now planned, so a route or tenant object naming it refuses it by the one rule. A referrer in another tenant is named with its tenant: `error[P0301] edge: route api <id> in root/demo depends on it through gateway[0]; change or delete api in root/demo first`. A referrer in the gateway's own tenant keeps the slice-1 line (`… change or delete demo in the same changeset`). A delete that applies plans `serving stops: node n1 is no longer given gateway edge (192.0.2.10) from its next assignment`.
+- **`get` names the target's tenant** where it differs from the referrer's: `gateway[0] -> edge <id> in root`. The API's reference gains `tenant`, set in the same case (`internal/api/wire.go`, `history.go`, `cli.go`).
+- **Scripts:** `scripts/typed-refs.sh` step 3 (the default steps are now 1 2 3); the stale lines in `typed-refs.sh` step 2, `stage3.sh`, `typed-refs-slice2-older.sh`; case R3 in `typed-refs-slice2-delete.sh`.
+
+### Differences from the plan, and why
+
+- **Point 3's line names the tenant:** `db is a volume in root, not a gateway`, not `db is a volume, not a gateway`. A gateway reference from `root/demo` is hinted in both places it could mean: the referrer's tenant and the root. A volume `db` in `root/demo` gets `db is a volume, not a gateway`; one in the root gets the line with `in root`, so the two are told apart.
+- **Point 5 is two changesets, not one.** A changeset writes one tenant. Tenant `demo`'s object lives in the root and route `api` in `root/demo`, so `api` moves to `edge2` first, in `root/demo`, and then one root changeset points `demo` at `edge2` and deletes `edge`. The P0301 help says so for a referrer in another tenant ("change or delete api in root/demo first").
+- **The first trap ("a changeset that changes both the tenant object and a route") cannot be reached by a person.** A route's default is its tenant's object, which lives in the parent tenant, so the two are in one changeset only in the root, and the root's own tenant object is the release's to write (P0401). The code reads the pending reference in that case. The demonstration shows the case a person can reach: in one `root/demo` changeset, tenant `root/demo/demo`'s object naming `edge` (deleted, so unresolved) beside a route of `root/demo`; the route's plan says `gateway: edge2, the tenant's default`, from `root/demo`'s own object, not the pending one of the same name.
+- **A tenant object may name a gateway that does not exist yet.** It waits, unresolved (decision 4), and resolves in the root changeset that makes the gateway; until then a route relying on it is refused R0206. Before, the name was text and the route check was the only one. Step 3 point 6 shows it with `edge3`.
+- **`get tenant demo --tenant root` shows no `in root`,** since the tenant object and the gateway are both in the root; only the identity is shown. `get route api` shows `in root`.
+- **The plan's file list** missed `internal/admission/edgedelete.go` (the delete's plan line), the delete list in `evaluate.go`, and the API and CLI files for the target's tenant.
+
+### Shortcuts
+
+- **The view and the node's assignment still read a gateway by name** (`internal/view`), as decision 8 allows; only admission reads the reference.
+- **R0303 for a retiring workload is matched at the index before its current revision.** That is its retirement only if nothing writes the retiring workload again before it retires; nothing does in this build. On a store without that history it falls back to the name.
+- **P0301 names every referrer.** A gateway named by 5,000 tenant objects (`scripts/cp-scale.sh`) would print 5,000 lines on a refused delete, and reads each referrer's tenant path.
+- **The hint bound is a count of names, not of time:** a changeset naming 8 missing names in a tenant 64 deep still does 8 walks of 64 levels (about 100 ms above the baseline at depth 64).
+
+### Pins
+
+- Seed: release 3, `sha256:e9380bea5b3acd9c3b0fb87d9cc26eb85911d5688731ec57ab7450063877abe4`.
+- Protocol: unchanged, `sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`. `internal/nodeproto` was not touched.
+
+### Results
+
+All on the laptop (Darwin arm64) unless named, on 9 December, one run each:
+
+- `go build ./...`, `go vet ./...` and `go test ./...`: clean. `debug seed --check`: `ok sha256:e9380bea...`. `debug protocol --check`: ok, unchanged.
+- `scripts/typed-refs.sh` (steps 1, 2 and 3): PASS, 13 s. Step 3's lines:
+  1. `get route api`: `gateway[0] -> edge <id> in root`; `get tenant demo --tenant root`: `gateway[0] -> edge <id>`, the same identity. The fake node prints `gateway edge built-in at 192.0.2.10 (private), 2 routes`, with `route demo/page` (no gateway named, the tenant's default) and `route demo/api`.
+  2. `error[R0206] nope.gateway: no gateway serves it in tenant root/demo`, with `it names nope, which is not a gateway in the root tenant`, and no line about other tenants.
+  3. The same R0206 for `db`, with `db is a volume in root, not a gateway`.
+  4. A secret in the root, named from `root/demo`: P0501 with `secret rootonly is in root; a reference does not reach another tenant (offers are not built)`. Points 1 to 3 carry no such line for a gateway.
+  5. `delete gateway edge` in the root: `error[P0301] edge: route api <id> in root/demo depends on it through gateway[0]; change or delete api in root/demo first` and `error[P0301] edge: tenant demo <id> depends on it through gateway[0]; change or delete demo in the same changeset`; the last index unchanged. Then `api` to `edge2` in `root/demo`, and one root changeset pointing `demo` at `edge2` and deleting `edge`: both apply, `edge` is retiring, and the fake node prints `gateway edge2 built-in at 192.0.2.11 (private), 2 routes`. The first trap: tenant `root/demo/demo`'s object naming `edge` beside a route of `root/demo`, in one changeset: the route plans with `gateway: edge2, the tenant's default`.
+  6. `get tenant x --tenant root/demo`: `gateway[0] -> edge2 <id> in root`, the root's `edge2`; a route in `root/demo/x` plans with `edge2`. Tenant `y` named `edge3` before it existed (`edge3 unresolved in root`), and resolved when the root made it. `delete gateway edge2` is refused naming `tenant x <id> in root/demo`.
+- `scripts/stage1.sh`: PASS, 49 s. `scripts/stage2.sh`: PASS, 201 s, its R0206 lines unchanged. `scripts/stage3.sh`: PASS, 47 s.
+- `scripts/stage4.sh` with `STAGE4_REQUIRE=1`, on the laptop's test VM: PASS, 115 s. The VM's `/var/tmp`, processes, network namespaces and links were the same before and after.
+- `scripts/sign-in-cp.sh` (three gateways, routes naming them from other tenants): every step passed, 101 s.
+- `verify/attack/typed-refs-slice1-*.sh`: crash 25, history 25, identity 19, scope 37, sets 56 HELD; no DEFEATED.
+- `verify/attack/typed-refs-slice2-*.sh`: crash 16, delete 8, hints 15, history 10, identity 11, same 21 HELD, no DEFEATED; older 10 HELD and 2 DEFEATED, O3 and N2. Both are finding 4: a refused start elects a leader, so the log, its term and the clean-stop marker change; no store entry does. The fix was to the words, as asked.
+- **Not run:** `scripts/cp-shown.sh` and `scripts/cp-scale.sh` (they need the test bed; both name a gateway from tenant objects, which now resolves in the root as before by name), `scripts/certs-testbed.sh`, and every home-only script. Read for this slice, none needed a change: `home1.sh` (through `examples/home1/edge.json`), `home3.sh`, `home-sign-in.sh`, `home-restore-drill.sh` and `scripts/home-trial/` put gateways and routes in the root or name a gateway from a tenant object, and none deletes a gateway or greps a changed line.
+- No nested read was reported.
+
+### Document changes this implies
+
+- **ADR 0008, the first-build paragraph:** a route's and a tenant's gateway are references, resolving in the root. A gateway's node is a name until slice 4.
+- **ADR 0008, "dependents first" (open point):** for volumes, a retiring workload's hold on its volume is kept by R0303, a check written for the volume kind, not by the reference rule, because a retiring object's references are cleared when its retirement begins. Whether a retiring object should keep its references until it has retired, so that the one rule covers this, is not decided here.
+- **`docs/design.md`, Data model:** a route's and a tenant's gateway are references. Deleting a gateway that a route or tenant names is refused by the one rule, naming the referrer's tenant. Deleting a volume that a retiring workload may still have mounted is refused R0303.
+- **Decision 7:** the hints have a bound, 8 names a changeset.
+- **`CONTEXT.md`:** no change.
+

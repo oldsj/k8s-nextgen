@@ -12,8 +12,11 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
-// checkDelete checks the delete of a route or a domain, and says in the plan what stops.
+// checkDelete checks the delete of a route, a domain or a gateway, and says in the plan what
+// stops.
 //   - A route: its host is no longer served, from each node's next assignment.
+//   - A gateway: its node is no longer given it. Nothing names it by then: a route or tenant
+//     that does refuses the delete (P0301).
 //   - A domain: renewal and the DNS self-check stop, its open diagnosis ends, its certificate
 //     ends (the controller drops its chain and names; the record stays), and the key secret is
 //     left for `secret destroy`. Which routes
@@ -35,7 +38,13 @@ func (e *edge) checkDelete(pd *pending) error {
 		return nil
 	}
 	if e.t.ID != e.root.ID {
-		return nil // the delete's own lookup refuses a domain outside the root tenant: there is none
+		return nil // the delete's own lookup refuses a domain or gateway outside the root tenant: there is none
+	}
+	if pd.kr.Name == "gateway" {
+		// A route or tenant that still names it refuses the delete (P0301, evaluate.go).
+		e.lines["gateway/"+name] = []string{fmt.Sprintf("serving stops: node %s is no longer given gateway %s (%s) from its next assignment",
+			view.FStr(pd.kr, pd.object(), kinds.GatewayNode), name, view.FStr(pd.kr, pd.object(), kinds.GatewayAddress))}
+		return nil
 	}
 	d := view.FStr(pd.kr, pd.object(), kinds.DomainName)
 	lines := []string{"renewal stops: no certificate is ordered or renewed for " + d + " and *." + d + ", and its DNS self-check and retries end; an open diagnosis on it ends"}

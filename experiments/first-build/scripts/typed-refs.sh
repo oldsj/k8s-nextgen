@@ -6,7 +6,7 @@
 #
 #   scripts/typed-refs.sh
 #   NEXTGEN=/path/to/nextgen scripts/typed-refs.sh   # a prebuilt binary
-#   STEPS="1" scripts/typed-refs.sh                  # only these steps (default: 1 2)
+#   STEPS="1" scripts/typed-refs.sh                  # only these steps (default: 1 2 3)
 #
 # Step 1 (slice 1): references inside records, for any kind. In tenant
 # root/demo a person declares kind backup with sources, a list of records
@@ -18,6 +18,9 @@
 # 1f7aa12, the tree the plan was written at) by exporting experiments/first-build
 # at that commit into the work directory.
 #
+# Step 3 (slice 3): a route's and a tenant's gateway are references, resolved in
+# the root tenant, where a gateway lives (decision 5). It runs a fake node.
+#
 # What the script relies on from nextgen, beyond stage 1's and stage 3's lists
 # (scripts/stage1.sh, scripts/stage3.sh):
 #   - `plan` and `apply` print, under "references", one line per reference:
@@ -28,7 +31,10 @@
 #     for a reference inside a record, and `--field FIELD.SUB.resolved` prints its
 #     targets.
 #   - a refused delete prints "error[P0301] NAME: KIND OBJ ID depends on it
-#     through FIELD[POS].SUB; ...".
+#     through FIELD[POS].SUB; ...", with "ID in TENANT" for a referrer in
+#     another tenant.
+#   - `get` adds " in TENANT" to a reference whose target lives in another
+#     tenant: "    gateway[0] -> edge ID in root".
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,7 +43,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/typed-refs.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2"}
+STEPS=${STEPS:-"1 2 3"}
 R2_REF=${R2_REF:-1f7aa12}
 FPID=""
 STEP=""
@@ -314,7 +320,7 @@ if wants 2; then
 	wl() { printf '{"changes": [{"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", %s}}]}\n' "$1" "$2" >"$WORK/wl-$1.json"; }
 	wl w2 '"mounts": [{"volume": "nope", "path": "/data"}]'
 	nx 2 plan -f "$WORK/wl-w2.json" --tenant demo
-	need "error[R0304] w2.mounts[0].volume: w2 attaches volume nope, which tenant root/demo does not have" "a volume that does not exist"
+	need "error[R0304] w2.mounts[0].volume: w2 attaches volume nope, which tenant root/demo does not have after this changeset" "a volume that does not exist"
 	R2a=$(say "$OUT" | grep 'error\[R0304\]')
 	wl w3 '"secrets": [{"secret": "nope", "field": "value", "path": "/run/secrets/x"}]'
 	nx 2 plan -f "$WORK/wl-w3.json" --tenant demo
@@ -411,10 +417,9 @@ if wants 2; then
 	[ "$C8" != 0 ] || fail "this build served the release 2 store"
 	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on the release 2 store"
 	OUT=$(tail -n +$((n0 + 1)) "$D.out")
-	need "release 3 refuses this store at cluster version 2, and writes nothing. The plan:" "the start on the release 2 store"
+	need "release 3 refuses this store at cluster version 2, and writes no store entry. The plan:" "the start on the release 2 store"
 	need "error[P0508] ~ mounts (field 11): its sub-field volume (field 18) changes type from string to ref to volume" "the start on the release 2 store"
 	need "error[P0508] ~ secrets (field 12): its sub-field secret (field 20) changes type from string to ref to secret" "the start on the release 2 store"
-	need "error[P0514] - diagnosis R0303" "the start on the release 2 store"
 	ERR=$(grep 'does not bring this store forward' "$D.err" | tail -1)
 	[ -n "$ERR" ] || fail "the refusal's reason is not in the server's errors: $(tail -3 "$D.err")"
 	E1=$(entries "$D")
@@ -434,6 +439,155 @@ if wants 2; then
 	OUT=$("$BIN" debug seed --check 2>&1) || fail "debug seed --check: $OUT"
 	need "ok sha256:" "debug seed --check"
 	say "9. debug seed --check: $OUT; stages 1 to 4: run on their own"
+fi
+
+if wants 3; then
+	step "3. A route's and a tenant's gateway"
+	if [ -z "${TOKEN_n1:-}" ]; then
+		TOKEN_n1=$("$BIN" token add --file "$TOK" --node n1 | tail -1)
+		[ -n "$TOKEN_n1" ] || fail "token add --node n1 printed no token"
+	fi
+	D=$WORK/s3
+	start "$D"
+	nx 0 secret set dns --tenant root < <(printf '%s' "not-a-real-tsig-key")
+	gw() { printf '{"op": "put", "kind": "gateway", "name": "%s", "fields": {"node": "n1", "address": "%s"}}' "$1" "$2"; }
+	tn() { printf '{"op": "put", "kind": "tenant", "name": "%s", "fields": {"description": "made by scripts/typed-refs.sh"%s}}' "$1" "${2:+, \"gateway\": \"$2\"}"; }
+	rt() { printf '{"op": "put", "kind": "route", "name": "%s", "fields": {"host": "%s.home.example.com", "to": "page", "port": 8080, "who": "public"%s}}' "$1" "$1" "${2:+, \"gateway\": \"$2\"}"; }
+	page='{"op": "put", "kind": "workload", "name": "page", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}}'
+	dom='{"op": "put", "kind": "domain", "name": "home", "fields": {"domain": "home.example.com", "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns"}}'
+	# cs3 FILE CHANGE...: one changeset of the changes given, in FILE.
+	cs3() {
+		local f=$1 IFS=,
+		shift
+		printf '{"changes": [%s]}\n' "$*" >"$f"
+	}
+
+	# 1. Gateway edge in root; tenant demo's object in root names it. Route page in
+	# root/demo names no gateway and is served through edge, the tenant's default;
+	# route api names edge. Each reference resolves in the root.
+	cs3 "$WORK/edge.json" "$(gw edge 192.0.2.10)" "$(gw edge2 192.0.2.11)" "$dom" "$(tn demo edge)" \
+		'{"op": "put", "kind": "volume", "name": "db", "fields": {"class": "pinned", "size": "64Mi"}}'
+	nx 0 plan -f "$WORK/edge.json" --tenant root
+	need "demo.gateway[0] -> edge (new in this changeset)" "plan of the edge"
+	at "$WORK/edge.json" root >/dev/null
+	nx 0 get gateway edge --tenant root --field id
+	EDGE=$OUT
+	nx 0 get gateway edge2 --tenant root --field id
+	EDGE2=$OUT
+	cs3 "$WORK/routes.json" "$page" "$(rt page)" "$(rt api edge)"
+	nx 0 plan -f "$WORK/routes.json" --tenant demo
+	need "gateway: edge, the tenant's default" "plan of route page"
+	need "api.gateway[0] -> edge $EDGE" "plan of route api"
+	at "$WORK/routes.json" demo >/dev/null
+	nx 0 get route api --tenant demo --field id
+	API=$OUT
+	nx 0 get route api --tenant demo
+	need "gateway[0] -> edge $EDGE in root" "get route api"
+	G1a=$(say "$OUT" | grep 'gateway\[0\] -> ' | sed 's/^ *//')
+	nx 0 get tenant demo --tenant root --field id
+	DEMO=$OUT
+	nx 0 get tenant demo --tenant root
+	need "gateway[0] -> edge $EDGE" "get tenant demo"
+	G1b=$(say "$OUT" | grep 'gateway\[0\] -> ' | sed 's/^ *//')
+	mkdir -p "$WORK/f3"
+	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node n1 --token "$TOKEN_n1" --dir "$WORK/f3" --script "page=listen:8080" >>"$WORK/f3/log" 2>&1 &
+	FPID=$!
+	waitlog "$WORK/f3/log" '^  route demo/page page\.home\.example\.com -> page port 8080'
+	waitlog "$WORK/f3/log" '^gateway edge built-in at 192\.0\.2\.10 \(private\), 2 routes'
+	say "1. get route api: $G1a; get tenant demo --tenant root: $G1b; the fake node n1:"
+	grep -E '^(gateway edge |  route demo/)' "$WORK/f3/log" | sort -u | sed 's/^/     /'
+
+	# 2. Missing: a route naming gateway nope is refused R0206, as stage2.sh has it.
+	cs3 "$WORK/nope.json" "$(rt nope nope)"
+	nx 2 plan -f "$WORK/nope.json" --tenant demo
+	need "error[R0206] nope.gateway: no gateway serves it in tenant root/demo" "a route naming gateway nope"
+	need "it names nope, which is not a gateway in the root tenant" "a route naming gateway nope"
+	has "does not reach another tenant" && fail "a gateway reference was given the across-tenants hint: $OUT"
+	say "2. $(say "$OUT" | grep -A1 'error\[R0206\]' | sed 's/^ *//' | tr '\n' '|')"
+
+	# 3. Wrong kind: a route whose gateway is db, a volume in root.
+	cs3 "$WORK/wrong.json" "$(rt wrong db)"
+	nx 2 plan -f "$WORK/wrong.json" --tenant demo
+	need "error[R0206] wrong.gateway: no gateway serves it in tenant root/demo" "a route naming volume db"
+	need "  db is a volume in root, not a gateway" "a route naming volume db"
+	say "3. $(say "$OUT" | grep -A2 'error\[R0206\]' | sed 's/^ *//' | tr '\n' '|')"
+
+	# 4. Not across tenants: a secret in root is out of reach from root/demo, with
+	# the hint; a gateway, which lives only in the root, is reached by rule, and its
+	# refusals never carry that hint (points 2 and 3).
+	nx 0 secret set rootonly --tenant root < <(printf '%s' "root-only")
+	printf '{"changes": [{"op": "put", "kind": "workload", "name": "w5", "fields": {"image": "docker.io/library/busybox:1.37", "secrets": [{"secret": "rootonly", "field": "value", "path": "/run/secrets/x"}]}}]}\n' >"$WORK/w5.json"
+	nx 2 plan -f "$WORK/w5.json" --tenant demo
+	need "  secret rootonly is in root; a reference does not reach another tenant (offers are not built)" "a secret in another tenant"
+	say "4. a secret: $(say "$OUT" | grep -A1 'error\[P0501\]' | sed 's/^ *//' | tr '\n' '|')"
+	say "   a gateway: route api in root/demo resolves edge in root (point 1); points 2 and 3 carry no across-tenants line"
+
+	# 5. Delete: edge is refused while route api (in root/demo) and tenant demo name
+	# it. A changeset writes one tenant, so api moves to edge2 first, in root/demo;
+	# then one changeset in root points demo at edge2 and deletes edge, which the
+	# delete check reads from that changeset (pending), not from the store.
+	L=$(last)
+	nx 2 delete gateway edge --tenant root
+	need "error[P0301] edge: route api $API in root/demo depends on it through gateway[0]; change or delete api in root/demo first" "delete gateway edge"
+	need "error[P0301] edge: tenant demo $DEMO depends on it through gateway[0]; change or delete demo in the same changeset" "delete gateway edge"
+	R5=$(say "$OUT" | grep 'error\[P0301\]')
+	[ "$(last)" = "$L" ] || fail "the refused delete moved the last index from $L to $(last)"
+	cs3 "$WORK/api2.json" "$(rt api edge2)"
+	I5a=$(at "$WORK/api2.json" demo)
+	cs3 "$WORK/move.json" "$(tn demo edge2)" '{"op": "delete", "kind": "gateway", "name": "edge"}'
+	nx 0 plan -f "$WORK/move.json" --tenant root
+	need "serving stops: node n1 is no longer given gateway edge (192.0.2.10) from its next assignment" "plan of edge's delete"
+	I5b=$(at "$WORK/move.json" root)
+	nx 0 get --id "$EDGE" --field state
+	S5=$OUT
+	waitlog "$WORK/f3/log" '^gateway edge2 built-in at 192\.0\.2\.11 \(private\), 2 routes'
+	say "5. refused, last index still $L:"
+	say "$R5" | sed 's/^/     /'
+	say "   api to edge2 at $I5a (root/demo); demo to edge2 and delete edge at $I5b (root): edge is $S5; the fake node: $(grep '^gateway edge2 ' "$WORK/f3/log" | tail -1)"
+
+	# The same tenant object and route in one changeset. A tenant object lives in
+	# its parent, so a changeset in root/demo can hold tenant root/demo/demo's object
+	# and a route of root/demo: the route's default is demo's own object, in root,
+	# not the pending object of the same name. (The root's own tenant object, the one
+	# a route of its own tenant reads, is the release's to write: P0401.)
+	cs3 "$WORK/same.json" "$(tn demo edge)" "$(rt same)"
+	nx 0 plan -f "$WORK/same.json" --tenant demo
+	need "gateway: edge2, the tenant's default" "plan of route same beside tenant root/demo/demo's object"
+	need "demo.gateway[0] -> edge (unresolved)" "plan of tenant root/demo/demo naming the deleted edge"
+	say "   one changeset in root/demo, tenant demo (root/demo/demo) naming edge and route same: same's plan says $(say "$OUT" | grep "the tenant's default" | sed 's/^ *//'); demo.gateway[0] -> edge (unresolved)"
+
+	# 6. Two deep: tenant root/demo/x's object lives in root/demo and names edge2;
+	# it resolves to the root's edge2. One naming edge3, before edge3 exists, waits,
+	# and resolves in the root changeset that makes edge3.
+	cs3 "$WORK/x.json" "$(tn x edge2)" "$(tn y edge3)"
+	nx 0 plan -f "$WORK/x.json" --tenant demo
+	need "x.gateway[0] -> edge2 $EDGE2" "plan of tenant x"
+	need "y.gateway[0] -> edge3 (unresolved)" "plan of tenant y"
+	at "$WORK/x.json" demo >/dev/null
+	nx 0 get tenant x --tenant root/demo
+	need "gateway[0] -> edge2 $EDGE2 in root" "get tenant x"
+	G6a=$(say "$OUT" | grep 'gateway\[0\] -> ' | sed 's/^ *//')
+	cs3 "$WORK/xpage.json" "$page" "$(rt xpage)"
+	nx 0 plan -f "$WORK/xpage.json" --tenant root/demo/x
+	need "gateway: edge2, the tenant's default" "plan of a route in root/demo/x"
+	nx 0 get tenant y --tenant root/demo
+	need "gateway[0] -> edge3 unresolved in root" "get tenant y before edge3"
+	cs3 "$WORK/edge3.json" "$(gw edge3 192.0.2.12)"
+	at "$WORK/edge3.json" root >/dev/null
+	nx 0 get gateway edge3 --tenant root --field id
+	EDGE3=$OUT
+	nx 0 get tenant y --tenant root/demo
+	need "gateway[0] -> edge3 $EDGE3 in root" "get tenant y after edge3"
+	G6b=$(say "$OUT" | grep 'gateway\[0\] -> ' | sed 's/^ *//')
+	nx 2 delete gateway edge2 --tenant root
+	need "error[P0301] edge2: tenant x $(nx 0 get tenant x --tenant root/demo --field id; say "$OUT") in root/demo depends on it through gateway[0]; change or delete x in root/demo first" "delete gateway edge2"
+	stopfake
+	stop
+	nested_reads
+	say "6. get tenant x --tenant root/demo: $G6a; a route in root/demo/x plans with edge2, the tenant's default"
+	say "   tenant y named edge3 before it existed (unresolved in root); after edge3: $G6b"
+	say "   delete gateway edge2 is refused, naming tenant x in root/demo"
+	say "7. stages 1 to 4: run on their own; stage2.sh's R0206 lines are its own"
 fi
 
 say ""

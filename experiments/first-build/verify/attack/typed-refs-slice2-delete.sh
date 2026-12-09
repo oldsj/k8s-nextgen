@@ -11,6 +11,8 @@
 #    held every workload not retired). The reference rule reads only live referrers' sets, and
 #    a retiring workload holds none. Then a new volume db is made under the same name, and the
 #    node comes back: what is it given, and what does get workload pg show?
+# R3. (Added in slice 3.) pg and db deleted in one changeset with the node away; then a new db,
+#    and workloads pg2 and a new pg mounting it: R0302 must not count retiring pg's old db.
 # S. Secret paths besides delete: secret destroy of a version a workload runs; a tenant's
 #    delete; a delete of a referred-to secret in a changeset that also deletes the workload.
 . "$(dirname "$0")/typed-refs-slice2-common.sh"
@@ -91,6 +93,32 @@ if [ "$DELCODE" = 0 ]; then
 	nx get --id "$PGID" --field state
 	note "pg is now $OUT"
 fi
+stop
+
+# R3 (added with slice 3's fix of R1 and of R2's finding): pg and db deleted in one changeset
+# while the node is away, which both releases commit; then a new volume db and a workload pg2
+# mounting it. A retiring workload's mounts are matched by the volume's identity, so retiring
+# pg's old db does not count against the new one. A new workload named pg mounting the new db
+# is admitted too: it is not the retiring pg.
+say ""
+say "== R3: a retiring workload's old volume and a new one of the same name"
+NEXTGEN=$R3
+start "$W/r3b" || exit 2
+tenant demo >/dev/null
+cs demo "$(P volume db "$V")" "$(P workload pg "$(wl "[$(m db /data)]" "[]")")"
+committed || { say "setup refused: $OUT"; exit 2; }
+fake "$W/r3b.f1" "pg=ok"
+waitlog "$W/r3b.f1/log" '^volume demo/db attached$' 30 || { say "the fake node never attached db: $(tail -5 "$W/r3b.f1/log")"; exit 2; }
+sleep 1
+killfake
+cs demo "$(Dl workload pg)" "$(Dl volume db)"
+committed && held "R3a pg and db deleted in one changeset with the node away: committed" || bad "R3a pg and db together: $OUT"
+cs demo "$(P volume db "$V")"
+committed || { say "the new db refused: $OUT"; exit 2; }
+csplan demo "$(P workload pg2 "$(wl "[$(m db /data)]" "[]")")"
+has 'error[R0302]' && bad "R3b pg2 mounting the new db is refused R0302 by retiring pg's old db: $OUT" || held "R3b pg2 may mount the new db while pg, which mounted the old db, retires"
+csplan demo "$(P workload pg "$(wl "[$(m db /data)]" "[]")")"
+has 'error[' && bad "R3c a new pg mounting the new db: $OUT" || held "R3c a new workload pg may mount the new db while the old pg retires"
 stop
 
 say ""

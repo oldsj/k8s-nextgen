@@ -229,8 +229,10 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			// A secret's delete is planned so that a reference to it refuses it by the one rule
 			// (P0301), and is then refused as not built (below, after the dependencies): its
 			// values would stay in the provider under its name.
-			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "secret" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
-				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
+			// A gateway's delete is planned so that the routes and tenants that name it refuse
+			// it by the one rule (plans/typed-references.md, slice 3).
+			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
+				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains, gateways and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
 				continue
 			}
 			if !exists {
@@ -289,15 +291,15 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 	}
 
+	// References are resolved once, here, for the entry and for the checks that read a
+	// reference's target.
+	rr := newRefResolver(v, t, root, creates, deletes)
 	// The edge: every route the changeset puts or leaves behind is checked against the store
 	// after it, and what plan prints under each route is found.
-	routeLines, err := a.checkRoutes(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	routeLines, err := a.checkRoutes(v, t, rr, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
 		return nil, err
 	}
-	// References are resolved once, here, for the entry and for the checks that read a
-	// reference's target.
-	rr := newRefResolver(v, t, creates, deletes)
 	volumeLines, err := a.checkVolumes(v, t, rr, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
 		return nil, err
@@ -395,8 +397,20 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			if err != nil {
 				return nil, err
 			}
-			reject(CodeDepended, pd.row.Name, "", "%s %s %s depends on it through %s; change or delete %s in the same changeset",
-				fkr.Name, r.From.Name, r.From.ID, kinds.RefAt(fieldName(fkr, r.Field), r.Pos), r.From.Name)
+			through := kinds.RefAt(fieldName(fkr, r.Field), r.Pos)
+			if r.From.Tenant != t.ID {
+				// A referrer in another tenant: a reference to a kind that lives only in the
+				// root (decision 5). A changeset writes one tenant, so it is changed first.
+				ft, err := v.TenantByID(r.From.Tenant)
+				if err != nil {
+					return nil, err
+				}
+				reject(CodeDepended, pd.row.Name, "", "%s %s %s in %s depends on it through %s; change or delete %s in %s first",
+					fkr.Name, r.From.Name, r.From.ID, ft.Path, through, r.From.Name, ft.Path)
+			} else {
+				reject(CodeDepended, pd.row.Name, "", "%s %s %s depends on it through %s; change or delete %s in the same changeset",
+					fkr.Name, r.From.Name, r.From.ID, through, r.From.Name)
+			}
 			depended[id] = true
 		}
 	}

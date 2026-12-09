@@ -283,7 +283,11 @@ func PrintObject(w io.Writer, o api.Object) {
 			if !r.Target.IsZero() {
 				to = r.Target.String()
 			}
-			fmt.Fprintf(w, "    %s -> %s %s\n", kinds.RefAt(r.Field, r.Pos), r.Name, to)
+			in := ""
+			if r.Tenant != "" {
+				in = " in " + r.Tenant
+			}
+			fmt.Fprintf(w, "    %s -> %s %s%s\n", kinds.RefAt(r.Field, r.Pos), r.Name, to, in)
 		}
 	}
 	fmt.Fprintln(w, "  fields")

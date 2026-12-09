@@ -31,6 +31,7 @@ type edge struct {
 	route    kinds.KindRev
 	root     store.Tenant
 	t        store.Tenant
+	rr       *refResolver           // a route's and a tenant's gateway are references (refs.go)
 	byName   map[[2]string]*pending // (kind name, object name) -> a put in this changeset
 	gone     map[[2]string]*pending // (kind name, object name) -> a delete in this changeset
 	lines    map[string][]string    // route name, or "domain/" and a domain's name -> what plan prints under it
@@ -50,15 +51,19 @@ func (pd *pending) object() store.Object {
 // checkRoutes checks every route the changeset puts, and every route a workload change
 // leaves on a port the workload no longer declares. Each refusal is one of the route kind's
 // declared diagnoses. It returns what plan prints under each route.
-func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
-	e := &edge{v: v, t: t, byName: map[[2]string]*pending{}, gone: map[[2]string]*pending{}, lines: map[string][]string{}, reject: add, rejected: map[string]bool{}}
+//
+// A route's gateway and a tenant's gateway are references to a kind that lives only in the
+// root, so they resolve there from any tenant (plans/typed-references.md, slice 3). Whether
+// the gateway exists, and which one, is the reference as rr resolves it.
+func (a *Admitter) checkRoutes(v store.View, t store.Tenant, rr *refResolver, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
+	e := &edge{v: v, t: t, rr: rr, byName: map[[2]string]*pending{}, gone: map[[2]string]*pending{}, lines: map[string][]string{}, reject: add, rejected: map[string]bool{}}
 	edgeObjs, workloads := 0, 0
 	e.retiring = map[string]bool{}
 	for _, pd := range objs {
 		if pd.row.Op == entry.Retire && pd.kr.Name == "workload" {
 			e.retiring[pd.row.Name] = true
 		}
-		if pd.row.Op == entry.Retire && pd.newKR == nil && (pd.kr.Name == "route" || pd.kr.Name == "domain") {
+		if pd.row.Op == entry.Retire && pd.newKR == nil && (pd.kr.Name == "route" || pd.kr.Name == "domain" || pd.kr.Name == "gateway") {
 			e.gone[[2]string{pd.kr.Name, pd.row.Name}] = pd
 			edgeObjs++
 			continue
@@ -142,14 +147,12 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 	return e.lines, nil
 }
 
-// refuse adds one of the route kind's diagnoses as a refusal of the route.
-func (e *edge) refuse(route, field, code string, facts map[string]string) {
+// refuse adds one of the route kind's diagnoses as a refusal of the route, with a line for
+// each hint.
+func (e *edge) refuse(route, field, code string, facts map[string]string, hints ...string) {
 	d, _ := e.route.Diagnosis(code)
 	r := diag.Render(d, facts)
-	msg := r.First
-	for _, m := range r.More {
-		msg += "\n  " + m
-	}
+	msg := withHints(withHints(r.First, r.More), hints)
 	e.rejected[route] = true
 	e.reject(kinds.Rejection{Code: code, Object: route, Field: field, Message: msg, Help: r.Help, Facts: facts})
 }
@@ -168,22 +171,42 @@ func (e *edge) checkRoute(pd *pending) error {
 		e.refuse(name, setting, "R0205", map[string]string{"setting": setting, "value": value, "ability": ability, "fix": fix})
 	}
 
-	// The gateway: named, or the tenant's default.
+	// The gateway: named, or the tenant's default. Each is a reference that resolves in the
+	// root, read as the resolver found it; R0206 when it does not resolve or there is none.
 	gwName, tenantDefault := view.FStr(rk, o, kinds.RouteGateway), false
+	var gwTarget ident.ID
 	if gwName == "" {
 		tenantDefault = true
-		if gwName, _ = e.tenantGateway(); gwName == "" {
+		var err error
+		if gwName, gwTarget, err = e.tenantGateway(); err != nil {
+			return err
+		}
+		if gwName == "" {
 			e.refuse(name, "gateway", "R0206", map[string]string{"tenant": e.t.Path})
 		}
+	} else {
+		f, _ := rk.FieldByName(kinds.RouteGateway.Name)
+		x, _, err := e.rr.at(pd, f.ID, 0)
+		if err != nil {
+			return err
+		}
+		gwTarget = x.ref.Target
 	}
 	var gw store.Object
 	gwFound := false
 	if gwName != "" {
-		var err error
-		if gw, gwFound, err = e.lookup(e.gw, gwName); err != nil {
-			return err
-		} else if !gwFound {
-			e.refuse(name, "gateway", "R0206", map[string]string{"tenant": e.t.Path, "gateway": gwName})
+		if gwTarget.IsZero() {
+			hints, err := e.rr.hints("gateway", gwName)
+			if err != nil {
+				return err
+			}
+			e.refuse(name, "gateway", "R0206", map[string]string{"tenant": e.t.Path, "gateway": gwName}, hints...)
+		} else {
+			var err error
+			if gw, err = e.gateway(gwName, gwTarget); err != nil {
+				return err
+			}
+			gwFound = true
 		}
 	}
 
@@ -292,18 +315,15 @@ func (e *edge) checkWorkloadPorts(pd *pending) error {
 	return nil
 }
 
-// lookup finds a root-tenant object of kr after the changeset.
-func (e *edge) lookup(kr kinds.KindRev, name string) (store.Object, bool, error) {
+// gateway is the gateway a resolved reference names, as it is after the changeset: a put in
+// this changeset, which only the root's changesets hold, or the stored one.
+func (e *edge) gateway(name string, target ident.ID) (store.Object, error) {
 	if e.t.ID == e.root.ID {
-		if pd := e.byName[[2]string{kr.Name, name}]; pd != nil {
-			return pd.object(), true, nil
+		if pd := e.byName[[2]string{"gateway", name}]; pd != nil && pd.row.ID == target {
+			return pd.object(), nil
 		}
 	}
-	o, err := e.v.Object(e.root.ID, kr.Kind, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return store.Object{}, false, nil
-	}
-	return o, err == nil, err
+	return e.v.ObjectByID(target)
 }
 
 // workload finds the route's workload in its tenant after the changeset.
@@ -318,23 +338,54 @@ func (e *edge) workload(name string) (store.Object, bool, error) {
 	return o, err == nil, err
 }
 
-// tenantGateway is the route's tenant's default gateway: its own tenant object's gateway
-// field, not inherited from the tenants above it.
-func (e *edge) tenantGateway() (string, error) {
+// tenantGateway is the route's tenant's default gateway: the name its own tenant object's
+// gateway reference holds, and its target after the changeset (zero when it does not
+// resolve). It is not inherited from the tenants above. A tenant object lives in its parent,
+// so only the root's own tenant object can be in the changeset (the root's routes): then its
+// pending reference is read, not the stored one. Otherwise the stored reference is read; one
+// still waiting resolves to a gateway this changeset creates, as the entry's own resolves
+// will make it, and one whose gateway this changeset deletes resolves to nothing.
+func (e *edge) tenantGateway() (string, ident.ID, error) {
 	tn := e.t.Path[strings.LastIndex(e.t.Path, "/")+1:]
 	if e.t.ID == e.root.ID { // only the root's tenant object is in the changeset's own tenant
 		if pd := e.byName[[2]string{"tenant", tn}]; pd != nil {
-			return view.FStr(e.k.Tenant, pd.object(), kinds.TenantGateway), nil
+			name := view.FStr(e.k.Tenant, pd.object(), kinds.TenantGateway)
+			if name == "" {
+				return "", ident.ID{}, nil
+			}
+			f, _ := pd.kr.FieldByName(kinds.TenantGateway.Name)
+			x, _, err := e.rr.at(pd, f.ID, 0)
+			return name, x.ref.Target, err
 		}
 	}
 	o, err := e.v.Object(e.t.Parent, e.k.Tenant.Kind, tn)
 	if errors.Is(err, store.ErrNotFound) {
-		return "", nil
+		return "", ident.ID{}, nil
 	}
 	if err != nil {
-		return "", err
+		return "", ident.ID{}, err
 	}
-	return view.FStr(e.k.Tenant, o, kinds.TenantGateway), nil
+	name := view.FStr(e.k.Tenant, o, kinds.TenantGateway)
+	if name == "" {
+		return "", ident.ID{}, nil
+	}
+	f, _ := e.k.Tenant.FieldByName(kinds.TenantGateway.Name)
+	refs, err := e.v.RefsFrom(o.ID)
+	if err != nil {
+		return "", ident.ID{}, err
+	}
+	var target ident.ID
+	for _, r := range refs {
+		if r.Field == f.ID {
+			target = r.Target
+		}
+	}
+	if target.IsZero() || e.rr.deletes[target] != nil {
+		if target, _, err = e.rr.resolve(e.gw, name); err != nil {
+			return "", ident.ID{}, err
+		}
+	}
+	return name, target, nil
 }
 
 // domains lists the declared domains after the changeset.

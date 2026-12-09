@@ -213,6 +213,11 @@ func (e *edge) checkRoute(pd *pending) error {
 		if choice == "shared" && view.FStr(e.dom, dom, kinds.DomainCertificates) != "dns-challenge" {
 			e.refuse(name, "certificate", "R0208", map[string]string{"host": host, "domain": domain, "object": dom.Name})
 		}
+		// A domain's apex is the owner's own name: with the records half on, only a route in
+		// the root tenant may claim it (the third independent check, D5).
+		if host == domain && view.FStr(e.dom, dom, kinds.DomainRecords) == "dns" && e.t.ID != e.t.Parent {
+			e.refuse(name, "host", "R0214", map[string]string{"host": host, "domain": domain, "tenant": e.t.Path})
+		}
 	}
 
 	// One route per host, in the whole cluster.
@@ -473,7 +478,7 @@ func (e *edge) checkDomain(pd *pending) error {
 			cred = view.FStr(kr, o, kinds.DomainCredential)
 		}
 		checkHalf("records", method, cred)
-		e.lines["domain/"+name] = append(e.lines["domain/"+name], fmt.Sprintf("records: dns through %s: controller:records keeps one A or AAAA record, TTL %d s, for each route under %s and each gateway's sign-in host under it, pointing at the gateway's address; it self-checks the credential first, writes only names that hold nothing, and never changes or removes a record it did not write",
+		e.lines["domain/"+name] = append(e.lines["domain/"+name], fmt.Sprintf("records: dns through %s: controller:records keeps one A or AAAA record, TTL %d s, for each route under %s and each gateway's sign-in host under it, pointing at the gateway's address, with an ownership record beside each (TXT at _nextgen.HOST, naming this cluster); it self-checks the credential first, decides from the zone's own records (rfc2136 lists them by a zone transfer the key must be allowed), writes only names that hold nothing of any type, and never changes or removes a record it did not write",
 			method, int(dnswrite.RecordTTL.Seconds()), d))
 	}
 	if pd.row.Op == entry.Update && view.FStr(kr, o, kinds.DomainRecords) != "dns" {
@@ -558,6 +563,6 @@ func (e *edge) recordLine(host string, dom store.Object, address string) string 
 	if strings.Contains(address, ":") {
 		t = "AAAA"
 	}
-	return fmt.Sprintf("record: %s %s -> %s, TTL %d s, written in zone %s through %s by domain %s; removed when the route goes or moves; if the name already holds a record the cluster did not write, that record is left alone and R0213 opens",
+	return fmt.Sprintf("record: %s %s -> %s, TTL %d s, written in zone %s through %s by domain %s; with its ownership record at _nextgen.%[2]s; removed when the route goes or moves; if the name already holds a record the cluster did not write, of any type, that record is left alone and R0213 opens",
 		t, host, address, int(dnswrite.RecordTTL.Seconds()), zone, method, dom.Name)
 }

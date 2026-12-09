@@ -11,6 +11,9 @@
 #   5  the certificates controller meeting a tls-* secret it did not make, and R0606 ending
 #      once the sign-in key someone chose is destroyed
 #   6  an agent's commands on the control plane's own secrets (after step 5, in its store)
+#   7  ownership records (the third independent check, D1 to D5): an explicit record under a
+#      wildcard, a name holding only MX or TXT, a name changed by hand, a store restored from
+#      before its record, and a domain's apex
 #
 # It needs the test bed up (TESTBED_NO_VG=1 scripts/home-trial/testbed.sh up > tb.env, as root
 # on Linux; a container will do), its variables in the environment, and root, because step 4
@@ -23,7 +26,7 @@ BIN=${NEXTGEN:-bin/nextgen}
 for v in TESTBED_ZONE TESTBED_DNS TESTBED_DNS_PORT TESTBED_TSIG_NAME TESTBED_TSIG_FILE TESTBED_TSIG_SECRET_FILE TESTBED_ACME_DIRECTORY TESTBED_API_ROOT; do
 	[ -n "${!v:-}" ] || { echo "cp-shown: $v is not set; bring the test bed up and load its variables" >&2; exit 1; }
 done
-STEPS=${*:-1 2 3 4 5 6}
+STEPS=${*:-1 2 3 4 5 6 7}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cp-shown.XXXXXX")
 TOK=$WORK/tokens
 AUTH="$TESTBED_DNS:$TESTBED_DNS_PORT"
@@ -44,7 +47,7 @@ policy() { sed -i "s/grant $TESTBED_TSIG_NAME zonesub [A-Z ]*;/grant $TESTBED_TS
 cleanup() {
 	for p in $FPID $PID ${PPID5:-}; do kill -9 "$p" 2>/dev/null; done
 	wait 2>/dev/null
-	grep -q "zonesub TXT;" "$TB/dns/named.conf" 2>/dev/null && policy "TXT A AAAA"
+	grep -q "zonesub TXT;" "$TB/dns/named.conf" 2>/dev/null && policy "TXT A AAAA MX"
 }
 trap cleanup EXIT
 
@@ -139,7 +142,7 @@ setup() {
 
 # fresh: each step starts with a new store, so the names an earlier step's store wrote would
 # be foreign to it; they are cleared first.
-fresh() { for n in a b c other; do nsup "update delete $n.$Z"; done; }
+fresh() { for n in a b c other nas wild mail note late "*"; do nsup "update delete $n.$Z"; nsup "update delete _nextgen.$n.$Z"; done; nsup "update delete _nextgen.$Z"; nsup "update delete $Z A"; }
 
 for s in $STEPS; do fresh; case $s in
 1)
@@ -227,7 +230,7 @@ for s in $STEPS; do fresh; case $s in
 	say "$OUT" | grep R0410 | tail -1 | cut -c1-300 | sed 's/^/    /'
 	[ -z "$(dq "a.$Z")" ] || fail "a record was written while the self-check fails"
 	say "PASS R0410 opens $(($(date +%s) - t0)) s after the apply, and nothing is written"
-	policy "TXT A AAAA"
+	policy "TXT A AAAA MX"
 	t0=$(date +%s)
 	until_dns 150 "a.$Z" A 192.0.2.10
 	waitfor 10 'R0410 ends' decisions --from 1.0 --target "$id" --kind diagnosis
@@ -326,6 +329,91 @@ PY
 	nx 0 secret show tls-tb --tenant root
 	need "latest: v2" "tls-tb after the agent's commands"
 	say "PASS an agent's $n commands (reveal, set, stage, roll, destroy, generate on sign-in-key, tls-tb, a tls- name not made yet and acme-account) and a workload naming tls-tb: each refused, reveal with S0403 (no agent is shown a value) and the rest with P0507, and nothing changed"
+	stop
+	;;
+7)
+	step "7. Ownership records: what the zone holds decides, not what a resolver answers"
+	setup
+	own=$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.a.$Z" TXT)
+	case $own in *"nextgen cluster="*" for=route t1/a"*) ;; *) fail "no ownership record beside a.$Z: $own" ;; esac
+	say "    _nextgen.a.$Z TXT $own"
+	rid() { NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get route "$1" --tenant t1 --field id --dir "$DIR"; }
+	# D1: an explicit record under a wildcard, with the wildcard's value, is the owner's.
+	nsup "update add *.$Z 300 A 198.51.100.7"
+	nsup "update add nas.$Z 300 A 198.51.100.7"
+	route nas
+	route wild
+	waitfor 30 'R0213' decisions --from 1.0 --target "$(rid nas)" --kind diagnosis
+	until_dns 30 "wild.$Z" A 192.0.2.10
+	[ "$(dq "nas.$Z")" = 198.51.100.7 ] || fail "nas.$Z was changed: $(dq "nas.$Z")"
+	say "PASS D1: under a wildcard, an explicit nas.$Z with the wildcard's value is left alone with R0213; wild.$Z, which only the wildcard answered, gets the gateway's record"
+	# D2: a name that holds only MX, or only TXT.
+	nsup "update add mail.$Z 300 MX 10 mx.other.example.test."
+	nsup "update add note.$Z 300 TXT \"v=spf1 -all\""
+	route mail
+	route note
+	waitfor 30 'R0213' decisions --from 1.0 --target "$(rid mail)" --kind diagnosis
+	say "$OUT" | grep R0213 | tail -1 | sed 's/ \[.*//' | cut -c1-240 | sed 's/^/    /'
+	waitfor 30 'R0213' decisions --from 1.0 --target "$(rid note)" --kind diagnosis
+	[ -z "$(dq "mail.$Z")$(dq "note.$Z")" ] || fail "an address was written at a name holding MX or TXT"
+	say "PASS D2: names holding only MX or only TXT get no address, and R0213 opens on each route"
+	nsup "update delete *.$Z A"
+	# D3: the owner repoints a name the cluster wrote; the first pass after a start checks.
+	nsup "update delete a.$Z A 192.0.2.10"
+	nsup "update add a.$Z 300 A 198.51.100.9"
+	stop
+	serve "$WORK/main"
+	waitfor 30 'R0213' decisions --from 1.0 --target "$(rid a)" --kind diagnosis
+	need "198.51.100.9" "the diagnosis names the owner's value"
+	need "A 192.0.2.10" "the diagnosis names the cluster's value"
+	sleep 3
+	[ "$(dq "a.$Z")" = 198.51.100.9 ] || fail "a.$Z was written over: $(dq "a.$Z")"
+	say "PASS D3: a name repointed by hand is not written over; R0213 names both values"
+	nsup "update delete a.$Z A 198.51.100.9"
+	stop
+	serve "$WORK/main"
+	until_dns 30 "a.$Z" A 192.0.2.10
+	waitfor 30 'R0213 ends' decisions --from 1.0 --target "$(rid a)" --kind diagnosis
+	say "PASS D3: the owner deleted their record; the cluster's is written again and R0213 ends"
+	# D5: a domain's apex.
+	printf '{"changes":[{"op":"put","kind":"route","name":"apex","fields":{"host":"%s","to":"page","port":8080,"who":"public"}}]}' "$Z" >"$WORK/apex.json"
+	nx 2 plan -f "$WORK/apex.json" --tenant t1
+	need "error[R0214]" "an apex route in tenant t1"
+	say "$OUT" | grep R0214 | head -1 | cut -c1-200 | sed 's/^/    /'
+	printf '{"changes":[{"op":"put","kind":"workload","name":"page","fields":{"image":"docker.io/library/busybox:1.37","ports":[{"port":8080}]}},{"op":"put","kind":"route","name":"apex","fields":{"host":"%s","to":"page","port":8080,"who":"public","gateway":"edge"}}]}' "$Z" >"$WORK/apex-root.json"
+	nx 0 apply -f "$WORK/apex-root.json" --tenant root
+	until_dns 30 "$Z" A 192.0.2.10
+	say "PASS D5: a route at the apex is refused in tenant t1 (R0214) and written for the root tenant"
+	nx 0 delete route apex --tenant root
+	until_dns 30 "$Z" A ""
+	# D4: a store restored from before its record was decided.
+	domain none
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	until_dns 30 "b.$Z" A ""
+	route late
+	sleep 3 # let the controllers' decisions in flight commit before the stop
+	stop
+	cp -a "$WORK/main" "$WORK/main.backup"
+	serve "$WORK/main"
+	domain dns
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	until_dns 30 "late.$Z" A 192.0.2.10
+	stop
+	rm -rf "$WORK/main"
+	mv "$WORK/main.backup" "$WORK/main"
+	serve "$WORK/main"
+	nx 0 decisions --from 1.0 --kind dns_record
+	nx 0 apply -f "$WORK/tb.json" --tenant root
+	waitfor 30 "late.$Z -> 192.0.2.10.*taken back" decisions --from 1.0 --kind dns_record
+	say "$OUT" | grep "late\." | tail -1 | sed 's/ \[.*//' | cut -c1-260 | sed 's/^/    /'
+	nx 0 decisions --from 1.0 --kind diagnosis
+	say "$OUT" | grep -q "R0213.*late\." && fail "the cluster's own record was called foreign after the restore"
+	gateway 192.0.2.30
+	until_dns 30 "late.$Z" A 192.0.2.30
+	nx 0 delete route late --tenant t1
+	until_dns 30 "late.$Z" A ""
+	[ -z "$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.late.$Z" TXT)" ] || fail "the ownership record of late.$Z stayed"
+	say "PASS D4: a store restored from before late.$Z's record finds it by its ownership record and takes it back; it then follows the gateway and goes with the route, ownership record and all"
 	stop
 	;;
 *) fail "no step $s" ;;

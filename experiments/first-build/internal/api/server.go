@@ -65,12 +65,20 @@ type Server struct {
 	// Secrets serves the secret commands. Nil serves no secret routes.
 	Secrets *secrets.Service
 
-	enrolMu    sync.Mutex
-	lastEnrol  time.Time
+	enrolMu   sync.Mutex
+	lastEnrol time.Time
+	// open is every request in flight, by the SHA-256 of its token (track, endWithout).
+	openMu     sync.Mutex
+	open       map[uint64]openRequest
+	openN      uint64
+	watch      sync.Once
 	lastReload time.Time // the last failed try at reading a changed token file (tokensNow)
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.Enrol != nil {
+		s.watch.Do(func() { go s.watchTokens() })
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/object", s.auth(authz.Read, s.object))
 	mux.HandleFunc("GET /v1/objects", s.auth(authz.Read, s.objects))
@@ -110,7 +118,7 @@ func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.tokensNow(r.Context())
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		p, known := s.Tokens.Principal(tok)
+		p, hash, known := s.Tokens.Find(tok)
 		if !ok {
 			writeErr(w, http.StatusUnauthorized, "error[A0100] no bearer token was sent\n  help: set NEXTGEN_TOKEN to a token `nextgen token add` printed for this control plane")
 			return
@@ -125,6 +133,11 @@ func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
 			writeErr(w, http.StatusForbidden, err.Error())
 			return
 		}
+		// The request ends with its token's line: a subscription does not outlive it.
+		rctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer s.track(hash, cancel)()
+		r = r.WithContext(rctx)
 		if err := h(w, r, p); err != nil {
 			code := http.StatusInternalServerError
 			var rej *admission.Rejected

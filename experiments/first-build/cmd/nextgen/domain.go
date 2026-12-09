@@ -82,13 +82,13 @@ func printDelegation(name string) {
 
 // printRecords says what the records half needs: the right to write address records too.
 func printRecords(name, method string) {
-	fmt.Printf("  records half (records: dns), for a route's record to come unasked: the cluster writes one A or AAAA record per route under %s, TTL %d s, pointing at its gateway's address, private ones included; it writes only names that hold nothing and never touches a record it did not write\n",
+	fmt.Printf("  records half (records: dns), for a route's record to come unasked: the cluster writes one A or AAAA record per route under %s, TTL %d s, pointing at its gateway's address, private ones included, with an ownership record beside it (TXT at _nextgen.HOST naming this cluster); it reads the zone's own records to decide, writes only names that hold nothing of any type, and never touches a record it did not write\n",
 		name, int(dnswrite.RecordTTL.Seconds()))
 	switch method {
 	case "cloudflare":
-		fmt.Println("    the same token's Zone.DNS:Edit covers it; or give the half its own token with records_credential")
+		fmt.Println("    the same token's Zone.DNS:Edit covers it, listing included; or give the half its own token with records_credential")
 	default:
-		fmt.Println("    BIND: the key also needs A and AAAA: update-policy { grant KEYNAME zonesub TXT A AAAA; }; or a second key for the half alone, set as records_credential")
+		fmt.Println("    BIND: the key also needs A and AAAA, and to list the zone: update-policy { grant KEYNAME zonesub TXT A AAAA; }; allow-transfer { key KEYNAME; }; or a second key for the half alone, set as records_credential")
 	}
 	fmt.Println("    a delegated _acme-challenge CNAME does not serve the records half: the half writes in the domain's own zone")
 	fmt.Println("    without the half: DNS must already answer each route's name with its gateway's address (a record or a wildcard you keep), and nothing is written")

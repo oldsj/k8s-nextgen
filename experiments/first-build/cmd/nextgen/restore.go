@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"go.etcd.io/raft/v3"
@@ -24,67 +29,151 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
-const restoreUsage = "restore --from BACKUP --secret-key FILE --dir D [--tokens F] [--secret-key-to F] [--replace] [--node-lost NAME]... [--node-kept NAME]..."
+const restoreUsage = "restore --from BACKUP --secret-key FILE --dir D [--tokens F] [--secret-key-to F] [--replace] [--node-lost NAME]... [--node-kept NAME]... [--accept-unauthenticated]"
+
+const backupUsage = "backup mac --dir BACKUP --secret-key FILE"
+
+// runBackup is `nextgen backup mac`: it appends to a backup's MANIFEST the root key's id and
+// a MAC of the MANIFEST under a key derived from the root key. scripts/home-trial/backup.sh
+// runs it as its last step, where the key is readable; restore verifies it before it reads
+// anything else of the backup.
+func runBackup(args []string) int {
+	fs := flag.NewFlagSet("backup mac", flag.ContinueOnError)
+	dir := fs.String("dir", "", "one backup's directory, with its MANIFEST written")
+	key := fs.String("secret-key", "", "the secrets root key")
+	if len(args) < 1 || args[0] != "mac" {
+		fmt.Fprintln(os.Stderr, "usage: nextgen", backupUsage)
+		return exitError
+	}
+	if pos, err := cli.Parse(fs, args[1:]); err != nil || len(pos) != 0 || *dir == "" || *key == "" {
+		fmt.Fprintln(os.Stderr, "usage: nextgen", backupUsage)
+		return exitError
+	}
+	err := func() error {
+		k, id, err := readRootKey(*key)
+		if err != nil {
+			return err
+		}
+		defer clear(k)
+		root, err := os.OpenRoot(*dir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		b, err := root.ReadFile("MANIFEST")
+		if err != nil {
+			return err
+		}
+		out, err := restore.Seal(b, id, func(body []byte) ([]byte, error) { return secrets.BackupMAC(k, body) })
+		if err != nil {
+			return err
+		}
+		// Written beside and renamed, so a MANIFEST is never half written.
+		if err := root.WriteFile("MANIFEST.mac-tmp", out, 0o600); err != nil {
+			return err
+		}
+		return root.Rename("MANIFEST.mac-tmp", "MANIFEST")
+	}()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen backup mac:", err)
+		return exitError
+	}
+	return exitOK
+}
+
+// readRootKey reads the root key's file once. The file must be a regular file, not a link.
+// The key stays in memory: the caller clears it.
+func readRootKey(path string) (key []byte, id string, err error) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("--secret-key %s is not a regular file: give the root key's own file", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer clear(b)
+	key, id, err = secrets.RootKey(b)
+	if err != nil {
+		return nil, "", fmt.Errorf("--secret-key %s is %v", path, err)
+	}
+	return key, id, nil
+}
 
 // runRestore puts a control plane back from one backup made by scripts/home-trial/backup.sh
-// (plans/home-trial.md, "Build log: restore as a command"). The server must not be running.
+// (plans/home-trial.md, "Build log: restore as a command" and "fixes from the third
+// independent check (restore)"). The server must not be running.
 //
-// Before anything is put in place it copies the backup beside the store's directory, checks
-// every copied file against the MANIFEST, checks the log, opens the sealed secrets with the
-// key, starts the store on a second copy and opens every secret version the store names, and
-// reads the token file. Any failure ends it there with nothing put in place.
+// First it reads the root key, once, into memory, and checks the backup's MANIFEST against
+// the MAC made under that key: a backup that anyone without the key wrote or changed is
+// refused there. It then takes the lock a server of this store also takes, and holds it to
+// its last line.
 //
-// Then, in this order: the root key (when --secret-key-to names where the server reads it),
-// the token file, and last the store's directory, by one rename. What was there before is
-// kept beside each, named *.replaced-<time>, never removed. The store's directory carries a
-// marker with the time and the backup's last revision.
+// Before anything is put in place it copies the backup's store beside the store's directory,
+// each file read once through a root on the backup and checked against the MANIFEST, checks
+// the log, opens the sealed secrets from the backup's own bytes, starts the store on a second
+// copy and opens every secret version the store names, and reads the token file. Any failure
+// or signal ends it there with nothing put in place and the scratch directory removed. The
+// root key is written nowhere but where --secret-key-to says the server reads it.
+//
+// Then, in this order: the root key, the token file, and last the store's directory, by one
+// rename. What was there before is kept beside each, named *.replaced-<time>, never removed.
+// The store's directory carries a marker with the time and the backup's last revision.
 func runRestore(args []string) int {
 	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
-	from := fs.String("from", "", "one backup: a nextgen-<time> directory made by backup.sh")
-	key := fs.String("secret-key", "", "the secrets root key, as the owner holds it")
-	keyTo := fs.String("secret-key-to", "", "where the server reads its key: the key is put there (default: --secret-key stays where it is)")
-	dir := fs.String("dir", "", "the store's directory, as the server's --dir")
-	tokens := fs.String("tokens", "", "the token file, as the server's --tokens (default DIR/tokens)")
-	replace := fs.Bool("replace", false, "replace a store, token file or key already there; each is kept beside it as *.replaced-<time>")
-	var lost, kept []string
-	fs.Func("node-lost", "a node whose machine is gone: its recorded session ends at the restore (repeatable)", func(s string) error {
-		lost = append(lost, s)
+	var o restoreOpts
+	fs.StringVar(&o.from, "from", "", "one backup: a nextgen-<time> directory made by backup.sh")
+	fs.StringVar(&o.key, "secret-key", "", "the secrets root key, as the owner holds it")
+	fs.StringVar(&o.keyTo, "secret-key-to", "", "where the server reads its key: the key is put there (default: --secret-key stays where it is)")
+	fs.StringVar(&o.dir, "dir", "", "the store's directory, as the server's --dir")
+	fs.StringVar(&o.tokens, "tokens", "", "the token file, as the server's --tokens (default DIR/tokens)")
+	fs.BoolVar(&o.replace, "replace", false, "replace a store, token file or key already there; each is kept beside it as *.replaced-<time>")
+	fs.BoolVar(&o.unauth, "accept-unauthenticated", false, "restore a backup whose MANIFEST carries no MAC: anyone who could write its directory could have changed it")
+	fs.Func("node-lost", "a node whose machine is gone or taken: its token and record end at the restore (repeatable)", func(s string) error {
+		o.lost = append(o.lost, s)
 		return nil
 	})
 	fs.Func("node-kept", "a node whose agent still runs or may come back: a new agent under its name waits for it (repeatable)", func(s string) error {
-		kept = append(kept, s)
+		o.kept = append(o.kept, s)
 		return nil
 	})
-	if pos, err := cli.Parse(fs, args); err != nil || len(pos) != 0 || *from == "" || *key == "" || *dir == "" {
+	if pos, err := cli.Parse(fs, args); err != nil || len(pos) != 0 || o.from == "" || o.key == "" || o.dir == "" {
 		fmt.Fprintln(os.Stderr, "usage: nextgen", restoreUsage)
 		return exitError
 	}
-	if err := doRestore(*from, *key, *keyTo, *dir, *tokens, *replace, lost, kept); err != nil {
+	if err := doRestore(o); err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen restore:", err)
 		return exitError
 	}
 	return exitOK
 }
 
+type restoreOpts struct {
+	from, key, keyTo, dir, tokens string
+	replace, unauth               bool
+	lost, kept                    []string
+}
+
 // nothing ends a refusal made before anything was put in place.
 const nothing = " (nothing was changed)"
 
-func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []string) error {
+func doRestore(o restoreOpts) error {
 	say := func(format string, a ...any) { fmt.Printf(format+"\n", a...) }
+	fail := func(format string, a ...any) error { return fmt.Errorf(format+nothing, a...) }
 	abs := func(p string) string {
 		if a, err := filepath.Abs(p); err == nil {
 			return a
 		}
 		return p
 	}
-	from, key, dir = abs(from), abs(key), abs(dir)
+	from, key, dir, tokens, lost, kept := abs(o.from), abs(o.key), abs(o.dir), o.tokens, o.lost, o.kept
 	if tokens == "" {
 		tokens = filepath.Join(dir, "tokens")
 	}
 	tokens = abs(tokens)
 	keyDst := key
-	if keyTo != "" {
-		keyDst = abs(keyTo)
+	if o.keyTo != "" {
+		keyDst = abs(o.keyTo)
 	}
 	inside := func(p, d string) bool { return p == d || strings.HasPrefix(p, d+string(filepath.Separator)) }
 	real := func(p string) string {
@@ -94,41 +183,119 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 		return p
 	}
 	if inside(real(key), real(from)) {
-		return fmt.Errorf("the key %s is inside the backup %s: a backup must not hold its key%s", key, from, nothing)
+		return fail("the key %s is inside the backup %s: a backup must not hold its key", key, from)
 	}
 	if inside(real(dir), real(from)) || inside(real(from), real(dir)) {
-		return fmt.Errorf("the backup %s and the store's directory %s are one inside the other%s", from, dir, nothing)
+		return fail("the backup %s and the store's directory %s are one inside the other", from, dir)
 	}
 	if inside(keyDst, dir) {
-		return fmt.Errorf("the key would be kept at %s, inside the store's directory %s, where the next backup would copy it: keep it apart%s", keyDst, dir, nothing)
-	}
-	m, err := restore.ReadManifest(from)
-	if err != nil {
-		return fmt.Errorf("%v%s", err, nothing)
-	}
-	if len(m.Under("server/snap/")) == 0 || m.Files["tokens"] == "" {
-		return fmt.Errorf("the backup %s names no snapshot or no token file in its MANIFEST: not a whole backup%s", from, nothing)
-	}
-	if kfi, err := os.Lstat(key); err != nil || !kfi.Mode().IsRegular() {
-		return fmt.Errorf("--secret-key %s is not a regular file: give the root key's own file%s", key, nothing)
+		return fail("the key would be kept at %s, inside the store's directory %s, where the next backup would copy it: keep it apart", keyDst, dir)
 	}
 
-	// What is there now. A running server is refused whatever was asked.
-	if restore.InUse(dir) {
-		return fmt.Errorf("a server is running on %s: stop it first (on a machine set up by install.sh: systemctl stop nextgen-agent nextgen-gateway nextgen-server)%s", dir, nothing)
+	// A signal before anything is put in place ends the restore with its scratch directory
+	// removed; once placing has begun it waits for the end. The handler is set before the
+	// first file is made.
+	var mu sync.Mutex
+	placing, scratch := false, ""
+	sigc := make(chan os.Signal, 2)
+	signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigc)
+	go func() {
+		for sig := range sigc {
+			mu.Lock()
+			if placing {
+				mu.Unlock()
+				fmt.Fprintf(os.Stderr, "nextgen restore: %v came while things were being put in place: the restore finishes first\n", sig)
+				continue
+			}
+			// The store on the copy may still be writing there: remove until it is gone.
+			for i := 0; scratch != "" && i < 50; i++ {
+				os.RemoveAll(scratch)
+				if _, err := os.Lstat(scratch); err != nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			fmt.Fprintf(os.Stderr, "nextgen restore: ended by %v before anything was put in place; its scratch directory is removed%s\n", sig, nothing)
+			os.Exit(exitError)
+		}
+	}()
+
+	// The key, once, into memory. kraw is the file's own bytes, for --secret-key-to.
+	kraw, err := os.ReadFile(key)
+	if err != nil {
+		return fail("--secret-key: %v", err)
 	}
+	defer clear(kraw)
+	rk, keyID, err := readRootKey(key)
+	if err != nil {
+		return fail("%v", err)
+	}
+	defer clear(rk)
+
+	// The backup is authenticated before anything else of it is read or believed.
+	b, err := restore.OpenBackup(from)
+	if err != nil {
+		return fail("%v", err)
+	}
+	defer b.Root.Close()
+	m := b.M
+	switch {
+	case m.MAC == nil && !o.unauth:
+		return fail("the backup %s carries no MAC in its MANIFEST: it was made before backups were authenticated, or its MANIFEST was written again by someone without the root key. Nothing shows who wrote it or whether it was changed.\n"+
+			"  To restore it all the same, give --accept-unauthenticated. That trusts everyone who could write the backup's directory since it was made as you trust the control plane's own disk: one added line in its token file is an administrator of the restored installation, and any object in its store may have been changed", from)
+	case m.MAC == nil:
+		say("WARNING: this backup carries no MAC and is restored because --accept-unauthenticated was given. Its files match its MANIFEST, and nothing shows who wrote the MANIFEST. Whoever could write %s could have added an administrator's token or changed any object. Read the token list at the end, line by line.", from)
+	case m.KeyID != keyID:
+		return fail("the backup %s was made under root key %s, and the key given is key %s: a wrong key", from, m.KeyID, keyID)
+	default:
+		want, err := secrets.BackupMAC(rk, m.Body)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if !hmac.Equal(want, m.MAC) {
+			return fail("the backup %s does not verify under the root key: its MANIFEST was changed after the backup was made, by someone without the key. Do not use it", from)
+		}
+	}
+	if len(m.Under("server/snap/")) == 0 || m.Files["tokens"] == "" {
+		return fail("the backup %s names no snapshot or no token file in its MANIFEST: not a whole backup", from)
+	}
+
+	// The lock a server of this store takes too, held to the last line; then the store's own.
+	lock, err := restore.Lock(dir, true)
+	if err != nil {
+		return fail("%v", err)
+	}
+	defer lock.Close()
+	if restore.InUse(dir) {
+		return fail("a server is running on %s: stop it first (on a machine set up by install.sh: systemctl stop nextgen-agent nextgen-gateway nextgen-server)", dir)
+	}
+	swept, err := restore.Sweep(dir)
+	if err != nil {
+		return fail("%v", err)
+	}
+	for _, d := range swept {
+		say("removed %s, the scratch directory an earlier restore left when it was killed", d)
+	}
+
 	stamp := time.Now().UTC().Format("20060102T150405Z")
 	var would []string
 	holds := restore.Holds(dir)
 	if len(holds) > 0 {
 		would = append(would, fmt.Sprintf("the store's directory %s, which holds %s; kept as %s.replaced-%s", dir, strings.Join(holds, "; "), dir, stamp))
 	}
+	// The token file on this machine now, if any: what the backup's is compared with.
+	var cur []authz.Line
+	curRead := false
+	if t, err := authz.LoadTokens(tokens); err == nil {
+		cur, curRead = t.Lines(), true
+	}
 	tokOld := false
-	if _, err := os.Lstat(tokens); err == nil && !inside(tokens, dir) && !restore.SameFile(tokens, filepath.Join(from, "tokens")) {
+	if _, err := os.Lstat(tokens); err == nil && !inside(tokens, dir) {
 		tokOld = true
 		line := fmt.Sprintf("the token file %s", tokens)
-		if t, err := authz.LoadTokens(tokens); err == nil {
-			line += fmt.Sprintf(", which holds %s: every token in it stops working", tokenNames(t.Lines()))
+		if curRead {
+			line += fmt.Sprintf(", which holds %s: every token in it that the backup does not hold stops working", tokenNames(cur))
 		}
 		would = append(would, line+fmt.Sprintf("; kept as %s.replaced-%s", tokens, stamp))
 	}
@@ -137,66 +304,69 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 		keyOld = true
 		would = append(would, fmt.Sprintf("the root key %s, a different key: whatever it sealed can be read only with it; kept as %s.replaced-%s", keyDst, keyDst, stamp))
 	}
-	if len(would) > 0 && !replace {
-		return fmt.Errorf("this restore would replace:\n  %s\ngive --replace to go on; each is kept beside the new one, never removed%s", strings.Join(would, "\n  "), nothing)
+	if len(would) > 0 && !o.replace {
+		return fail("this restore would replace:\n  %s\ngive --replace to go on; each is kept beside the new one, never removed", strings.Join(would, "\n  "))
 	}
 
-	// The copies, beside the store's directory so the last step is one rename.
+	// The copies, beside the store's directory so the last step is one rename. The scratch
+	// directory holds the backup's store twice and its token file, and never the key.
 	parent := filepath.Dir(dir)
-	if err := os.MkdirAll(parent, 0o700); err != nil {
-		return fmt.Errorf("%v%s", err, nothing)
-	}
-	scratch := filepath.Join(parent, fmt.Sprintf(".%s.restore-%d", filepath.Base(dir), os.Getpid()))
-	if err := os.Mkdir(scratch, 0o700); err != nil {
-		return fmt.Errorf("%v%s", err, nothing)
-	}
-	defer func() {
-		// The scratch directory is this command's own: two copies of the backup and one of
-		// the key. It goes whether the restore ended well or not.
-		if err := os.RemoveAll(scratch); err != nil {
-			fmt.Fprintf(os.Stderr, "nextgen restore: %s is left behind and holds a copy of the root key: remove it (%v)\n", scratch, err)
-		}
-	}()
-	fail := func(format string, a ...any) error { return fmt.Errorf(format+nothing, a...) }
-
-	newDir, check := filepath.Join(scratch, "server"), filepath.Join(scratch, "check")
-	n, err := restore.CopyTree(from, m, "server/", newDir)
+	mu.Lock()
+	scratch = fmt.Sprintf("%s%d", restore.ScratchPrefix(dir), os.Getpid())
+	err = os.Mkdir(scratch, 0o700)
+	mu.Unlock()
 	if err != nil {
 		return fail("%v", err)
 	}
-	if _, err := restore.CopyTree(from, m, "server/", check); err != nil {
+	defer func() {
+		if err := os.RemoveAll(scratch); err != nil {
+			fmt.Fprintf(os.Stderr, "nextgen restore: %s is left behind: the next restore removes it (%v)\n", scratch, err)
+		}
+	}()
+	sroot, err := os.OpenRoot(scratch)
+	if err != nil {
 		return fail("%v", err)
 	}
-	newTok := filepath.Join(scratch, "tokens")
-	if err := restore.CopyVerified(from, m, "tokens", newTok); err != nil {
+	defer sroot.Close()
+	newDir, check, newTok := filepath.Join(scratch, "server"), filepath.Join(scratch, "check"), filepath.Join(scratch, "tokens")
+	n, err := b.CopyTree("server/", sroot, "server")
+	if err != nil {
 		return fail("%v", err)
 	}
-	say("1. the backup %s, made %s: %d files of the store and the token file copied and checked against its MANIFEST", filepath.Base(from), m.Made, n)
+	if _, err := b.CopyTree("server/", sroot, "check"); err != nil {
+		return fail("%v", err)
+	}
+	tokBytes, err := b.ReadVerified("tokens")
+	if err != nil {
+		return fail("%v", err)
+	}
+	if err := sroot.WriteFile("tokens", tokBytes, 0o600); err != nil {
+		return fail("%v", err)
+	}
+	auth := "its MANIFEST verified under the root key"
+	if m.MAC == nil {
+		auth = "its MANIFEST NOT authenticated"
+	}
+	say("1. the backup %s, made %s, %s: %d files of the store and the token file copied and checked against it", filepath.Base(from), m.Made, auth, n)
 
 	toks, err := authz.LoadTokens(newTok)
 	if err != nil {
 		return fail("the backup's token file does not read: %v", err)
 	}
+	backupLines := toks.Lines()
 	if _, err := raftlog.Verify(check); err != nil {
 		return fail("the backup's log does not verify: %v", err)
 	}
-
-	// The key, as this user's own file, so the same checks as the server's apply to the copy.
-	kb, err := os.ReadFile(key)
-	if err != nil {
-		return fail("%v", err)
-	}
-	newKey := filepath.Join(scratch, "key")
-	werr := os.WriteFile(newKey, kb, 0o600)
-	clear(kb)
-	if werr != nil {
-		return fail("%v", werr)
-	}
-	sealed := slices.Contains(m.Under("server/"), secrets.FileName)
+	// The sealed file is opened from the backup's own bytes, read once and checked, with the
+	// key in memory.
 	var prov *secrets.File
-	if sealed {
-		if prov, err = secrets.Open(check, newKey); err != nil {
-			return fail("%s", strings.TrimSuffix(strings.ReplaceAll(err.Error(), newKey, key), nothing))
+	if _, ok := m.Files["server/"+secrets.FileName]; ok {
+		sealed, err := b.ReadVerified("server/" + secrets.FileName)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if prov, err = secrets.OpenSealed(sealed, rk); err != nil {
+			return fail("%v", err)
 		}
 	}
 
@@ -218,16 +388,16 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 	}
 	if len(facts.bad) > 0 {
 		var lines []string
-		for _, b := range facts.bad {
+		for _, x := range facts.bad {
 			why := "does not open with this key"
-			if b.Missing {
+			if x.Missing {
 				why = "is missing from the backup's sealed file"
 			}
-			lines = append(lines, fmt.Sprintf("secret %s version %d in %s %s", b.Name, b.Version, b.Tenant, why))
+			lines = append(lines, fmt.Sprintf("secret %s version %d in %s %s", x.Name, x.Version, x.Tenant, why))
 		}
 		return fail("%d secret versions the store names cannot be read:\n  %s\n%d others open. Use a backup whose sealed file and store were taken together, and the key they were sealed under", len(lines), strings.Join(lines, "\n  "), facts.opened)
 	}
-	if !sealed && facts.opened == 0 {
+	if prov == nil && facts.opened == 0 {
 		say("2. the store reads; its last revision is index %s; it names no secret version, and the backup holds no sealed file", facts.index)
 	} else {
 		say("2. the store reads; its last revision is index %s; the key opens the sealed file and every one of the %d secret versions the store names", facts.index, facts.opened)
@@ -254,15 +424,33 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 	if len(unsaid) > 0 {
 		grace := timing.Real().Grace()
 		return fail("the backup records a session for %s. Say for each which holds:\n"+
-			"  --node-lost NAME  its machine is gone, or its agent's directory is: the recorded session ends at the restore, and a new agent with the node's token takes the name at once. If the old agent does still run, two agents act under one name until the old one next connects and is told to stop\n"+
-			"  --node-kept NAME  its agent still runs or may come back: it reconnects as itself, and a new agent under the name waits %.0f s for it",
+			"  --node-lost NAME  its machine is gone, or taken, or its agent's directory is. Its token is left out of the restored token file and its record and key end at the server's first start: the old agent, if it still runs, is refused, and a node enrols under the name only with a token added after the restore, as a new node with a new key\n"+
+			"  --node-kept NAME  its agent still runs or may come back: it reconnects as itself with its token, and a new agent under the name waits %.0f s for it",
 			nodeNames2(unsaid), grace.Seconds())
 	}
 	slices.Sort(lost)
+	lost = slices.Compact(lost)
+	// A lost node's token lines are left out: its old agent is refused from the first request.
+	lostLines := map[string]int{}
+	for _, name := range lost {
+		k, err := authz.RemoveTokens(newTok, authz.Principal{Node: name})
+		if err != nil {
+			return fail("the token file could not be written without node %s's lines: %v", name, err)
+		}
+		lostLines[name] = k
+	}
+	placeTok, err := os.ReadFile(newTok)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if toks, err = authz.LoadTokens(newTok); err != nil {
+		return fail("%v", err)
+	}
 
-	// Into place: the key, the token file, then the store by one rename.
+	// Into place: the key, the token file, then the store by one rename. From here a signal
+	// waits: a restore stopped between the renames would leave a store without its tokens.
 	mk := restore.Marker{At: time.Now().UTC().Truncate(time.Millisecond), Backup: filepath.Base(from), Made: m.Made,
-		SnapshotIndex: m.SnapshotIndex, LogLast: m.LogLast, Index: facts.index, NodesLost: lost}
+		SnapshotIndex: m.SnapshotIndex, LogLast: m.LogLast, Index: facts.index, NodesLost: lost, Authenticated: m.MAC != nil}
 	if mk.NodesLost == nil {
 		mk.NodesLost = []string{}
 	}
@@ -272,6 +460,9 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 	if err := restore.SyncDir(newDir); err != nil {
 		return fail("%v", err)
 	}
+	mu.Lock()
+	placing = true
+	mu.Unlock()
 	var done []string
 	half := func(err error) error {
 		if len(done) == 0 {
@@ -285,7 +476,7 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 			aside = keyDst + ".replaced-" + stamp
 		}
 		if !restore.SameFile(keyDst, key) {
-			if err := restore.PlaceFile(newKey, keyDst, keyDst+".replaced-"+stamp); err != nil {
+			if err := restore.PlaceBytes(kraw, keyDst, keyDst+".replaced-"+stamp); err != nil {
 				return half(err)
 			}
 			done = append(done, "the root key at "+keyDst+asideNote(aside))
@@ -300,16 +491,14 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 		if tokOld {
 			aside = tokens + ".replaced-" + stamp
 		}
-		if !restore.SameFile(tokens, newTok) {
-			if err := restore.PlaceFile(newTok, tokens, tokens+".replaced-"+stamp); err != nil {
-				return half(err)
-			}
+		if err := restore.PlaceBytes(placeTok, tokens, tokens+".replaced-"+stamp); err != nil {
+			return half(err)
 		}
 		done = append(done, "the token file at "+tokens+asideNote(aside))
 	} else {
 		// The server's default: the token file inside the store's directory.
 		rel, _ := filepath.Rel(dir, tokens)
-		if err := restore.PlaceFile(newTok, filepath.Join(newDir, rel), ""); err != nil {
+		if err := restore.PlaceBytes(placeTok, filepath.Join(newDir, rel), ""); err != nil {
 			return half(err)
 		}
 	}
@@ -338,6 +527,10 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 	if err := restore.SyncDir(parent); err != nil {
 		return fmt.Errorf("the store is in place at %s, but its directory's parent did not sync: %v", dir, err)
 	}
+	// RESTORED is said only of the store that is in place now, under the lock still held.
+	if got, err := restore.ReadMarker(dir); err != nil || got == nil || !got.At.Equal(mk.At) || got.Backup != mk.Backup || restore.InUse(dir) {
+		return fmt.Errorf("the store now at %s is not the one this restore put there, or a server took it while the restore ran: stop every server of it and run the restore again with --replace", dir)
+	}
 	say("3. in place: the store at %s%s; the token file at %s; the root key at %s. Each is owned by user %d, readable by that user only",
 		dir, asideNote(aside), tokens, keyDst, os.Geteuid())
 	for _, d := range done {
@@ -350,25 +543,74 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 	say("RESTORED. Start the server as the user that ran this command:")
 	say("  nextgen server --dir %s --tokens %s --secret-key %s [the flags it ran with]", dir, tokens, keyDst)
 	say("")
-	say("What this backup does not hold, and what to do for each:")
-	say("- Tokens. The token file holds hashes only, for %s. A token you still hold works as before. A token that lived only on the lost machine is gone: make a new one, which the running server sees within a second.", tokenNames(toks.Lines()))
+	say("TOKENS ARE AS OF THE BACKUP (made %s). The restored token file holds exactly these %d lines, and each works again from the server's start, whatever was removed since:", m.Made, len(toks.Lines()))
 	for _, l := range toks.Lines() {
+		say("    %s", tokenLine(l))
+	}
+	for _, name := range lost {
+		say("  Left out: the %d token line(s) of node %s, given as lost. Its old agent is refused.", lostLines[name], name)
+	}
+	had := func(set []authz.Line, l authz.Line) bool {
+		return slices.ContainsFunc(set, func(x authz.Line) bool { return x.Hash == l.Hash })
+	}
+	if curRead {
+		var back, gone []string
+		for _, l := range toks.Lines() {
+			if !had(cur, l) {
+				back = append(back, tokenLine(l))
+			}
+		}
+		for _, l := range cur {
+			if !had(backupLines, l) {
+				gone = append(gone, tokenLine(l))
+			}
+		}
+		if len(back) > 0 {
+			say("  In the backup and NOT in the token file this restore replaced (%s). If one of these was removed on purpose since the backup, it works again: remove it again with `nextgen token remove --file %s ...`:", tokens, tokens)
+			for _, l := range back {
+				say("    %s", l)
+			}
+		}
+		if len(gone) > 0 {
+			say("  In the replaced token file and not in the backup: these stop working (A0100).")
+			for _, l := range gone {
+				say("    %s", l)
+			}
+		}
+		if len(back) == 0 && len(gone) == 0 {
+			say("  The token file this restore replaced held the same tokens.")
+		}
+	} else {
+		say("  No token file was on this machine to compare with. If a token was removed after the backup was made, it works again: check the list above and `nextgen token remove --file %s ...` what should not be there.", tokens)
+	}
+	say("  The file holds hashes only. A token you still hold works as before. A token that lived only on the lost machine is gone: make a new one, which the running server sees within a second.")
+	seen := map[string]bool{}
+	for _, l := range toks.Lines() {
+		var c string
 		switch l.Type {
 		case "person":
-			say("    nextgen token add --file %s --person %s --role %s", tokens, l.Name, strings.Join(l.Roles, " --role "))
+			c = fmt.Sprintf("nextgen token add --file %s --person %s --role %s", tokens, l.Name, strings.Join(l.Roles, " --role "))
 		case "agent":
-			say("    nextgen token add --file %s --person %s --agent %s --role %s", tokens, l.Person, l.Name, strings.Join(l.Roles, " --role "))
+			c = fmt.Sprintf("nextgen token add --file %s --person %s --agent %s --role %s", tokens, l.Person, l.Name, strings.Join(l.Roles, " --role "))
 		case "node":
-			say("    nextgen token add --file %s --node %s   # then give it to that node's agent (install.sh keeps it in /etc/nextgen/agent.env)", tokens, l.Name)
+			c = fmt.Sprintf("nextgen token add --file %s --node %s   # then give it to that node's agent (install.sh keeps it in /etc/nextgen/agent.env)", tokens, l.Name)
+		}
+		if !seen[c] {
+			seen[c] = true
+			say("    %s", c)
 		}
 	}
-	say("  A token made on this machine since the backup (a fresh install's owner and node tokens) is not in the restored file, and is refused with A0100.")
+	for _, name := range lost {
+		say("    nextgen token add --file %s --node %s   # for the machine that takes the lost node's name", tokens, name)
+	}
+	say("")
+	say("What this backup does not hold, and what to do for each:")
 	say("- The server's flags. They are not in the store or the backup: start the server with the flags it ran with, such as --listen and --dns-authority. install.sh keeps them in /etc/nextgen/server.env (NEXTGEN_SERVER_FLAGS), which is not backed up.")
 	say("- The backup's own settings: where backups go and how many are kept (install.sh keeps them in /etc/nextgen/backup.env). Set them again, or no backup is taken from now on.")
 	say("- The nodes' sessions.")
 	for _, nd := range facts.nodes {
 		if slices.Contains(lost, nd.name) {
-			say("    node %s: lost, as you said. Its recorded session (incarnation %s) ended at the restore; the first agent with the node's token takes the name, as a new incarnation.", nd.name, nd.incarnation)
+			say("    node %s: lost, as you said. Its token is not in the restored file, and its record (incarnation %s) and key end at the server's first start. Its old agent is refused if it still runs. A node enrols under the name only with a new token, as a new node with a new key.", nd.name, nd.incarnation)
 		} else {
 			say("    node %s: kept, as you said. Its agent (incarnation %s) reconnects as itself; another agent under the name waits %.0f s for it.", nd.name, nd.incarnation, timing.Real().Grace().Seconds())
 		}
@@ -388,6 +630,20 @@ func doRestore(from, key, keyTo, dir, tokens string, replace bool, lost, kept []
 	say("- Everything observed. What nodes reported before the restore is not evidence now: `nextgen view workload` and `nextgen node` say \"not known since the restore\" until each node reports again.")
 	say("- Changes committed after this backup was made (%s). They are lost.", m.Made)
 	return nil
+}
+
+// tokenLine is one token line as restore lists it: never de-duplicated, since two lines for
+// one name are two tokens.
+func tokenLine(l authz.Line) string {
+	who := l.Type + " " + l.Name
+	if l.Type == "agent" {
+		who = fmt.Sprintf("agent %s of %s", l.Name, l.Person)
+	}
+	added := "added " + l.Added
+	if l.Added == "" {
+		added = "added before lines carried a time"
+	}
+	return fmt.Sprintf("%-24s roles %-8s %s; sha256 %s…", who, strings.Join(l.Roles, ","), added, hex.EncodeToString(l.Hash[:6]))
 }
 
 func asideNote(aside string) string {

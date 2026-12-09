@@ -28,8 +28,11 @@ import (
 )
 
 // Serve runs one node connection: the upgrade, the Hello, the session's opening, then the
-// loop. p is the token's principal, which names the node. It returns when the connection ends.
-func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Principal) {
+// loop. p is the token's principal, which names the node, and token the token's SHA-256: the
+// session ends when the token file no longer holds its line (EndWithout). held is asked once
+// more after the session opens, for a token removed between the upgrade and the opening. It
+// returns when the connection ends.
+func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Principal, token [32]byte, held func([32]byte) bool) {
 	nc, err := nodeproto.Accept(w, req)
 	if err != nil {
 		return
@@ -82,8 +85,13 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 		return
 	}
 
-	c, lossAll, restarted, ok := r.open(n, nc, h, refuse)
+	c, lossAll, restarted, ok := r.open(n, nc, h, token, refuse)
 	if !ok {
+		return
+	}
+	if held != nil && !held(token) {
+		r.logf("node %s: session %s ended as it opened: its token is no longer in the token file", n.name, c.sess)
+		r.close(n, c, false)
 		return
 	}
 	r.mu.Lock()
@@ -118,7 +126,7 @@ type refuseFunc func(n *node, code string, retry time.Duration, stopAll bool, fo
 // (decision 3). A second live process of the recorded incarnation, with another run, is
 // refused S0108 while the first one's connection is open; the open session is kept
 // (decision 4). The same run again replaces its own connection.
-func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse refuseFunc) (*conn, bool, bool, bool) {
+func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, token [32]byte, refuse refuseFunc) (*conn, bool, bool, bool) {
 	n.open.Lock()
 	defer n.open.Unlock()
 	ctx := r.ctx
@@ -205,10 +213,6 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 		r.mu.Lock()
 		now := r.o.Clock.Now()
 		dl := r.deadlineLocked(n)
-		why := "expired"
-		if n.ended && !n.heardSet {
-			why = "ended at the restore of " + r.o.Restored.UTC().Format(time.RFC3339) + ", where the node was given as lost"
-		}
 		live := ""
 		if n.cur != nil {
 			live = " " + n.cur.sess.String()
@@ -227,7 +231,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 			replaced = replaced[len(replaced)-replacedKept:]
 		}
 		d := admission.Decision{RequestID: ident.New(),
-			Reason: fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s %s", h.Node, h.Incarnation, agent, ns.Incarnation, why),
+			Reason: fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s expired", h.Node, h.Incarnation, agent, ns.Incarnation),
 			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
 				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "replaced": raw(replaced), "boot": raw(boot)}}}}
 		if !r.decide(n, d, refuse) {
@@ -238,7 +242,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 
 	r.mu.Lock()
 	r.counter++
-	c := &conn{nc: nc, inc: h.Incarnation, run: h.Run, kick: make(chan struct{}, 1), done: make(chan struct{}),
+	c := &conn{nc: nc, inc: h.Incarnation, run: h.Run, token: token, kick: make(chan struct{}, 1), done: make(chan struct{}),
 		sess:   nodeproto.SessionNo{Gen: rev.Gen(r.gen), Term: r.term, N: r.counter},
 		sentAt: map[instGen]uint64{}, ticks: []tick{{0, time.Now()}}}
 	old := n.cur
@@ -307,6 +311,32 @@ func (r *Registry) Remove(ctx context.Context, name string, by string) (found bo
 	}
 	r.placeableChanged()
 	return true, nil
+}
+
+// EndWithout closes every open session whose token the token file no longer holds: has says
+// whether a token's SHA-256 still has a line. Nothing more is sent on a closed connection;
+// the agent's next connection is refused at the upgrade (A0100). The node's record stays:
+// `node remove` ends that. It returns the nodes whose session it closed.
+func (r *Registry) EndWithout(has func([32]byte) bool) []string {
+	type open struct {
+		n *node
+		c *conn
+	}
+	var ends []open
+	r.mu.Lock()
+	for _, n := range r.nodes {
+		if c := n.cur; c != nil && !c.closed && !has(c.token) {
+			ends = append(ends, open{n, c})
+		}
+	}
+	r.mu.Unlock()
+	var names []string
+	for _, e := range ends {
+		r.logf("node %s: session %s ended: its token is no longer in the token file; nothing more is sent to it", e.n.name, e.c.sess)
+		r.close(e.n, e.c, false)
+		names = append(names, e.n.name)
+	}
+	return names
 }
 
 // decide writes one node_session decision, waiting out Q0101 with the same request ID. A

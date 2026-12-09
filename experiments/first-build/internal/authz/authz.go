@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
@@ -178,6 +179,9 @@ type tokenLine struct {
 	Person string   `json:"person,omitempty"` // an agent's person
 	For    ident.ID `json:"for,omitzero"`     // an agent's person's identity
 	Roles  []string `json:"roles"`
+	// Added is when token add wrote the line, RFC 3339 in UTC. A line from before this field
+	// has none.
+	Added string `json:"added,omitempty"`
 }
 
 // Line is one token line as enrolment reads it.
@@ -186,6 +190,8 @@ type Line struct {
 	Type, Name string
 	Person     string
 	Roles      []string
+	Added      string   // when the line was added; "" for a line from before that was kept
+	Hash       [32]byte // the token's SHA-256, which is all the file holds of it
 }
 
 func (l tokenLine) principal() Principal {
@@ -290,7 +296,7 @@ func LoadTokens(path string) (*Tokens, error) {
 			return nil, fmt.Errorf("%s line %d: an agent's line needs its person's identity", path, n)
 		}
 		t.byHash[h] = p
-		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles})
+		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Added: l.Added, Hash: h})
 	}
 	return t, sc.Err()
 }
@@ -306,6 +312,21 @@ func (t *Tokens) Principal(bearer string) (Principal, bool) {
 		}
 	}
 	return Principal{}, false
+}
+
+// Find is Principal, with the token's SHA-256: what names the token's line while a
+// long-lived connection made with it stays open.
+func (t *Tokens) Find(bearer string) (Principal, [32]byte, bool) {
+	p, ok := t.Principal(bearer)
+	return p, sha256.Sum256([]byte(bearer)), ok
+}
+
+// Has says whether the file, as last read, holds a line for the token with this SHA-256.
+func (t *Tokens) Has(h [32]byte) bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	_, ok := t.byHash[h]
+	return ok
 }
 
 // AddToken makes a new token for p, appends its line to the file (created 0600), and returns
@@ -354,6 +375,7 @@ func AddToken(path string, p Principal) (string, ident.ID, error) {
 	token := base64.RawURLEncoding.EncodeToString(raw[:])
 	h := sha256.Sum256([]byte(token))
 	l.SHA256 = hex.EncodeToString(h[:])
+	l.Added = time.Now().UTC().Format(time.RFC3339)
 	line, err := json.Marshal(l)
 	if err != nil {
 		return "", ident.ID{}, err

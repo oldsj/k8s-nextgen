@@ -18,7 +18,7 @@ import (
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	s.tokensNow(r.Context())
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	p, known := s.Tokens.Principal(tok)
+	p, hash, known := s.Tokens.Find(tok)
 	if ok && !known && s.enrolUnknown(r.Context()) {
 		// A token added since the last enrolment: a node enrolled again after its removal.
 		p, known = s.Tokens.Principal(tok)
@@ -31,7 +31,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}
-	s.Nodes.Serve(w, r, p)
+	s.Nodes.Serve(w, r, p, hash, s.Tokens.Has)
 }
 
 // tokensNow makes the tokens in force match the token file when the file has changed since
@@ -54,6 +54,55 @@ func (s *Server) tokensNow(ctx context.Context) {
 		return
 	}
 	s.lastEnrol = time.Now()
+	s.endWithout()
+}
+
+// endWithout ends what was opened with a token the file no longer holds: a node's session,
+// and a person's or an agent's request that is still open, such as a subscription. It runs
+// after every read of a changed token file, so a removed token's standing ends with its line.
+func (s *Server) endWithout() {
+	if s.Nodes != nil {
+		s.Nodes.EndWithout(s.Tokens.Has)
+	}
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	for id, o := range s.open {
+		if !s.Tokens.Has(o.token) {
+			o.cancel()
+			delete(s.open, id)
+		}
+	}
+}
+
+// track records an open request by its token, so endWithout can end it; the returned
+// function forgets it.
+func (s *Server) track(token [32]byte, cancel context.CancelFunc) func() {
+	s.openMu.Lock()
+	defer s.openMu.Unlock()
+	if s.open == nil {
+		s.open = map[uint64]openRequest{}
+	}
+	s.openN++
+	id := s.openN
+	s.open[id] = openRequest{token, cancel}
+	return func() {
+		s.openMu.Lock()
+		delete(s.open, id)
+		s.openMu.Unlock()
+	}
+}
+
+type openRequest struct {
+	token  [32]byte
+	cancel context.CancelFunc
+}
+
+// watchTokens looks at the token file once a second, so a removed token's open session ends
+// within a second even when no other request arrives.
+func (s *Server) watchTokens() {
+	for range time.Tick(time.Second) {
+		s.tokensNow(context.Background())
+	}
 }
 
 // enrolUnknown runs enrolment for an unknown bearer token on the node route, at most once a

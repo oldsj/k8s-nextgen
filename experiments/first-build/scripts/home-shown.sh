@@ -5,6 +5,8 @@
 #   . ../local.env; scripts/home-shown.sh signin     a new sign-in after a hard power-off
 #   . ../local.env; scripts/home-shown.sh churn [N]  N applies of a changed workload (200), then
 #                                                    memory, disk, leftovers, the log and the journal
+#   . ../local.env; scripts/home-shown.sh memory [N] N applies (1000): memory every 100, and heap
+#                                                    profiles at the start, half way and the end
 #   . ../local.env; scripts/home-shown.sh restarts   a gateway and an agent restart during a
 #                                                    WebSocket and during a long download
 #
@@ -56,6 +58,15 @@ EOF
 		rc=$?
 		;;
 	churn) r churn "${2:-200}"; rc=$? ;;
+	memory)
+		# Where the memory goes: N applies (1000), the memory every 100, and heap profiles at
+		# the start, half way and the end, copied back to HEAPOUT (the scratchpad, not the tree).
+		N=${2:-1000}
+		r churn "$N" 100 "0,$((N / 2)),$N"
+		rc=$?
+		out=${HEAPOUT:-/tmp}/heap
+		mkdir -p "$out" && ssh $SSHO "$H" "sudo -n tar -C /var/tmp -cf - nextgen-heap" | tar -C "$out" -xf - && say "   heap profiles in $out/nextgen-heap: $(ls "$out/nextgen-heap" | wc -l | tr -d ' ') files"
+		;;
 	fixes)
 		# The two node fixes of this log: ended executions pruned (churn), and IPv6 forwarding
 		# guarded like IPv4. The forwarding state before the first start was taken before setup.
@@ -214,7 +225,28 @@ fresh)
 	;;
 churn)
 	load
-	N=${2:-200}
+	N=${2:-200} EVERY=${3:-50} PROFAT=",${4:-},"
+	# heap: with NEXTGEN_TEST_HOOKS=1 (home3.sh sets it), SIGUSR2 makes the server and the agent
+	# write a heap profile and a line of Go memory statistics under /var/tmp/nextgen-heap.
+	heap() {
+		local u p
+		for u in nextgen-server nextgen-agent; do
+			p=$(systemctl show -p MainPID --value $u)
+			[ "${p:-0}" != 0 ] && kill -USR2 "$p"
+		done
+		sleep 3
+		for f in $(ls -t /var/tmp/nextgen-heap/*.txt | head -2); do say "   heap at $1: $(basename "$f" .txt | cut -d- -f1) $(cut -d' ' -f2- "$f")"; done
+	}
+	# mem: resident memory split into anonymous (heap, stacks) and file-backed (the store's
+	# mapped file and the binary), and the store's files.
+	mem() {
+		local u p
+		for u in nextgen-server nextgen-agent; do
+			p=$(systemctl show -p MainPID --value $u)
+			printf '%s anon_kib %s file_kib %s; ' "${u#nextgen-}" "$(awk '/^RssAnon/ {print $2}' /proc/$p/status)" "$(awk '/^RssFile/ {print $2}' /proc/$p/status)"
+		done
+		printf 'store files: %s\n' "$(find /var/lib/nextgen/server -type f -size +64k -printf '%f %k KiB, ' | sed 's/, $//')"
+	}
 	# The churned workload prints 40 KiB at each start, so its logs are not empty.
 	churn() { printf '{"changes":[{"op":"put","kind":"workload","name":"churn","fields":{"image":"docker.io/library/busybox:1.37","command":["sh","-c","i=0; while [ $i -lt 640 ]; do echo churn %s line $i 0123456789012345678901234567890123456789012345678901; i=$((i+1)); done; exec sleep 2147483647"]}}]}' "$1" >"$ST/churn.json"; }
 	churn 0
@@ -222,6 +254,8 @@ churn)
 	for i in $(seq 120); do nx view workload churn --tenant $T --field ready; [ "$OUT" = ready ] && break; sleep 0.5; done
 	sleep 10
 	say "before: $(measure)"
+	[ "$EVERY" != 50 ] && say "   $(mem)"
+	case $PROFAT in *,0,*) heap 0 ;; esac
 	t0=$(date +%s) slow=0
 	for i in $(seq 1 "$N"); do
 		churn "$i"
@@ -235,7 +269,11 @@ churn)
 			sleep 0.5
 		done
 		[ "$j" = 60 ] && slow=$((slow + 1))
-		[ $((i % 50)) = 0 ] && say "after $i applies ($(($(date +%s) - t0)) s): $(measure)"
+		if [ $((i % EVERY)) = 0 ]; then
+			say "after $i applies ($(($(date +%s) - t0)) s): $(measure)"
+			[ "$EVERY" != 50 ] && say "   $(mem)"
+		fi
+		case $PROFAT in *,$i,*) heap "$i" ;; esac
 	done
 	sleep 15
 	say "after $N applies and 15 s: $(measure)"
@@ -367,6 +405,7 @@ UNIT
 	;;
 clean)
 	bash "$H3" node clean
+	rm -rf /var/tmp/nextgen-heap
 	systemctl disable ng-boot-probe.service >/dev/null 2>&1
 	rm -f /etc/systemd/system/ng-boot-probe.service
 	systemctl daemon-reload

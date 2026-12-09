@@ -203,20 +203,175 @@ func (w *Writer) WaitAddress(ctx context.Context, name string, ip netip.Addr, pr
 }
 
 // SelfCheckAddress writes an A record at a random name under the domain with a documentation
-// address (192.0.2.1, RFC 5737), waits until every authoritative server answers it, and
-// removes it: the records half's credential can write address records in the zone.
+// address (192.0.2.1, RFC 5737) and its ownership record, waits until every authoritative
+// server answers it, lists the zone and finds both, and removes both: the records half's
+// credential can write address and TXT records in the zone, and list it.
 func (w *Writer) SelfCheckAddress(ctx context.Context) error {
 	b := make([]byte, 6)
 	rand.Read(b)
 	name := "nextgen-self-check-" + hex.EncodeToString(b) + "." + w.Domain
 	ip := netip.MustParseAddr("192.0.2.1")
-	if err := w.AddAddress(ctx, name, ip); err != nil {
+	owner := "nextgen self-check"
+	if err := w.AddOwned(ctx, name, ip, owner); err != nil {
 		return err
 	}
 	werr := w.WaitAddress(ctx, name, ip, true)
-	rerr := w.RemoveAddress(context.WithoutCancel(ctx), name, ip)
+	if werr == nil {
+		// The zone must list what was written, since the half decides from the listing.
+		var l Listing
+		if l, werr = w.List(ctx); werr == nil {
+			addrs, _ := l.Holds(name, w.Zone)
+			_, at := l.Owner(name, "-")
+			if !slices.Contains(addrs, ip.String()) || !slices.Contains(at, "TXT "+owner) {
+				werr = fmt.Errorf("the zone's listing does not show what was written at %s (addresses %v; at %s: %v)", name, addrs, OwnerName(name), at)
+			}
+		}
+	}
+	rerr := w.RemoveOwned(context.WithoutCancel(ctx), name, ip, []string{owner})
 	if werr != nil {
 		return werr
 	}
 	return rerr
+}
+
+// Ownership. Beside every address record the records half writes one TXT record at a companion
+// name, OwnerName(host), whose value names this cluster and what the record is for. A name is
+// the cluster's own if and only if that record is there and names this cluster: the zone, not
+// only the store, proves what the cluster wrote, so a store restored from before a record was
+// written finds it again. The companion's first label starts with "_", which no host may, so
+// it is never a route's host; "_nextgen" is not "_acme-challenge", so it never meets a
+// challenge record; and a wildcard "*.D" in the zone never answers it in a listing, which
+// holds only records written at their own names.
+
+// OwnerLabel is the companion name's first label.
+const OwnerLabel = "_nextgen"
+
+// OwnerName is the name of host's ownership record.
+func OwnerName(host string) string { return OwnerLabel + "." + host }
+
+// OwnerValue is the ownership record's value for cluster (an identifier that survives a
+// restore) and what the record is for ("route t1/app").
+func OwnerValue(cluster, forWhat string) string {
+	return "nextgen cluster=" + cluster + " for=" + forWhat
+}
+
+// OwnedBy says whether an ownership record's value names cluster.
+func OwnedBy(value, cluster string) bool {
+	return strings.HasPrefix(strings.Trim(value, `"`), "nextgen cluster="+cluster+" ")
+}
+
+// Listing is the zone's own records as the method lists them, by absolute lower-case name
+// without the trailing dot: what is written at each name, never what a wildcard answers.
+// rfc2136 lists by a zone transfer (AXFR) signed with the same key, so the DNS server must
+// allow the key to transfer the zone; Cloudflare lists through its API, every type.
+type Listing map[string][]libdns.RR
+
+// List reads the zone's records. An error means nothing can be told about any name, and the
+// records half then writes and removes nothing.
+func (w *Writer) List(ctx context.Context) (Listing, error) {
+	recs, err := w.p.GetRecords(ctx, w.zoneArg)
+	if err != nil {
+		return nil, fmt.Errorf("the zone %s could not be listed, so nothing is written or removed (rfc2136 lists by a zone transfer, which the server must allow the key): %w", w.Zone, scrub(err))
+	}
+	l := Listing{}
+	for _, r := range recs {
+		rr := r.RR()
+		n := strings.ToLower(strings.TrimSuffix(libdns.AbsoluteName(rr.Name, dns.Fqdn(w.Zone)), "."))
+		l[n] = append(l[n], rr)
+	}
+	return l, nil
+}
+
+// apexOwn are the types a zone's apex always holds for itself, and the DNSSEC records any
+// signed name holds: none of them is a record someone made at a host.
+var apexOwn = map[string]bool{"SOA": true, "NS": true, "DNSKEY": true, "CDS": true, "CDNSKEY": true, "NSEC3PARAM": true}
+var signing = map[string]bool{"RRSIG": true, "NSEC": true, "NSEC3": true}
+
+// Holds is what the zone holds at name: its A and AAAA values, and every other record as
+// "TYPE data". At the zone's apex its own SOA, NS and keys are left out, and DNSSEC records
+// everywhere.
+func (l Listing) Holds(name, zone string) (addrs, others []string) {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	apex := name == strings.ToLower(strings.TrimSuffix(zone, "."))
+	for _, rr := range l[name] {
+		switch {
+		case rr.Type == "A" || rr.Type == "AAAA":
+			if ip, err := netip.ParseAddr(rr.Data); err == nil {
+				addrs = append(addrs, ip.String())
+			}
+		case signing[rr.Type], apex && apexOwn[rr.Type]:
+		default:
+			others = append(others, rr.Type+" "+rr.Data)
+		}
+	}
+	slices.Sort(addrs)
+	return slices.Compact(addrs), others
+}
+
+// Owner is what the zone holds at host's companion name: the ownership records that name
+// cluster, and anything else there.
+func (l Listing) Owner(host, cluster string) (own, others []string) {
+	for _, rr := range l[strings.ToLower(OwnerName(host))] {
+		if rr.Type == "TXT" && OwnedBy(rr.Data, cluster) {
+			own = append(own, rr.Data)
+			continue
+		}
+		if !signing[rr.Type] {
+			others = append(others, rr.Type+" "+rr.Data)
+		}
+	}
+	return own, others
+}
+
+func (w *Writer) owner(host, value string) libdns.Record {
+	return libdns.TXT{Name: libdns.RelativeName(dns.Fqdn(OwnerName(host)), dns.Fqdn(w.Zone)), TTL: RecordTTL, Text: strings.Trim(value, `"`)}
+}
+
+// AddOwned writes host's ownership record and its address record, in one update where the
+// method allows (rfc2136: one message, so neither is ever there without the other).
+func (w *Writer) AddOwned(ctx context.Context, host string, ip netip.Addr, owner string) error {
+	if err := w.hostAllowed(host); err != nil {
+		return err
+	}
+	recs := append([]libdns.Record{w.owner(host, owner)}, w.address(host, ip, RecordTTL)...)
+	if _, err := w.p.AppendRecords(ctx, w.zoneArg, recs); err != nil {
+		if z := w.zoneProblem(ctx); z != "" {
+			return fmt.Errorf("add %s %s and its ownership record: %s (the server answered %q)", AddrType(ip), host, z, scrub(err).Error())
+		}
+		return fmt.Errorf("add %s %s and its ownership record: %w", AddrType(ip), host, scrub(err))
+	}
+	return nil
+}
+
+// AddOwner writes host's ownership record alone.
+func (w *Writer) AddOwner(ctx context.Context, host, owner string) error {
+	if err := w.hostAllowed(host); err != nil {
+		return err
+	}
+	if _, err := w.p.AppendRecords(ctx, w.zoneArg, []libdns.Record{w.owner(host, owner)}); err != nil {
+		return fmt.Errorf("add the ownership record of %s: %w", host, scrub(err))
+	}
+	return nil
+}
+
+// RemoveOwned removes host's address record ip (when valid) and the ownership records given,
+// in one update where the method allows. Any other value at either name stays.
+func (w *Writer) RemoveOwned(ctx context.Context, host string, ip netip.Addr, owners []string) error {
+	if err := w.hostAllowed(host); err != nil {
+		return err
+	}
+	var recs []libdns.Record
+	if ip.IsValid() {
+		recs = append(recs, w.address(host, ip, RecordTTL)...)
+	}
+	for _, o := range owners {
+		recs = append(recs, w.owner(host, o))
+	}
+	if len(recs) == 0 {
+		return nil
+	}
+	if _, err := w.p.DeleteRecords(ctx, w.zoneArg, recs); err != nil {
+		return fmt.Errorf("remove %s and its ownership record: %w", host, scrub(err))
+	}
+	return nil
 }

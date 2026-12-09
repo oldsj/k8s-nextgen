@@ -53,9 +53,11 @@ type Options struct {
 	// is sent, and an instance that names a secret is sent an error in place of its values.
 	// Restored is when `nextgen restore` put the store in place (zero if it never did),
 	// RestoredIndex the backup's last revision, and NodesLost the nodes the owner gave as lost
-	// with their machines. The session such a node had recorded in the backup is counted as
-	// ended at the restore: no agent is waited for. Only the owner can know a machine is gone,
-	// so no node is taken as lost without being named.
+	// with their machines. Start ends the record of such a node while it is still the
+	// backup's, exactly as `node remove` does: its incarnation and key end, and a node enrols
+	// under the name only as a first join. The restore left the node's token out of the token
+	// file, so the old agent is refused before it reaches the registry. Only the owner can
+	// know a machine is gone, so no node is taken as lost without being named.
 	Restored      time.Time
 	RestoredIndex rev.Index
 	NodesLost     []string
@@ -94,9 +96,6 @@ type node struct {
 	// Guarded by Registry.mu.
 	heard    runclock.Running
 	heardSet bool
-	// ended is set at Start for a node the owner gave as lost at a restore, while its
-	// recorded session is still the backup's. It holds until a session opens (heardSet).
-	ended    bool
 	cur      *conn
 	refusals int
 	hello    helloFacts                // from the current session's Hello
@@ -131,8 +130,10 @@ type conn struct {
 	sess nodeproto.SessionNo
 	inc  ident.ID
 	run  ident.ID
-	kick chan struct{}
-	done chan struct{}
+	// token is the SHA-256 of the bearer token the connection was made with.
+	token [32]byte
+	kick  chan struct{}
+	done  chan struct{}
 
 	// Guarded by Registry.mu.
 	closed  bool
@@ -150,28 +151,45 @@ func New(o Options) *Registry {
 	return &Registry{o: o, nodes: map[string]*node{}}
 }
 
-// Start loads the recorded nodes. Each starts awaiting its agent, with a deadline of the start
-// plus Grace, by the long-pause rule. It runs after admission seeded the store.
+// Start loads the recorded nodes, then ends the record of each node given as lost at a
+// restore. It runs after admission seeded the store and enrolment matched the token file.
 func (r *Registry) Start(ctx context.Context) error {
-	v, err := r.o.Store.Read(ctx, r.o.Budget)
+	lost, err := r.load(ctx)
 	if err != nil {
 		return err
+	}
+	for _, name := range lost {
+		by := "the restore of " + r.o.Restored.UTC().Format(time.RFC3339) + ", where its owner gave it as lost"
+		if _, err := r.Remove(ctx, name, by); err != nil {
+			return fmt.Errorf("node %s was given as lost at the restore, and its record could not be ended: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// load loads the recorded nodes. Each starts awaiting its agent, with a deadline of the start
+// plus Grace, by the long-pause rule. It returns the nodes given as lost at a restore whose
+// record is still the backup's.
+func (r *Registry) load(ctx context.Context) (lost []string, err error) {
+	v, err := r.o.Store.Read(ctx, r.o.Budget)
+	if err != nil {
+		return nil, err
 	}
 	defer v.Close()
 	if r.k, err = view.LoadKinds(v); err != nil {
-		return err
+		return nil, err
 	}
 	recs, err := view.NodeSessions(v, r.k)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	cluster, err := v.ClusterVersion()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	root, err := v.Tenant(kinds.RootTenant)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	st := r.o.Store.Status()
 	r.mu.Lock()
@@ -182,20 +200,17 @@ func (r *Registry) Start(ctx context.Context) error {
 	for _, ns := range recs {
 		if !ns.Removed {
 			n := r.nodeLocked(ns.Object.Name)
-			// Lost at the restore, and the record is still the backup's: a record written
-			// since (a takeover, or the old agent's new boot) is a session after the restore,
-			// and the wait applies to it as to any other.
+			// Lost at the restore, and the record is still the backup's. A record written
+			// since is a node enrolled after the restore, and is left alone.
 			if !r.o.Restored.IsZero() && slices.Contains(r.o.NodesLost, n.name) && ns.Object.Index.Compare(r.o.RestoredIndex) <= 0 {
-				n.ended = true
-				r.logf("node %s: its recorded session (incarnation %s) ended at the restore of %s, where it was given as lost; no agent is waited for",
-					n.name, ns.Incarnation, r.o.Restored.UTC().Format(time.RFC3339))
+				lost = append(lost, n.name)
 			}
 		}
 	}
 	r.startAt = time.Now()
 	r.ctx = ctx
 	r.started = true
-	return nil
+	return lost, nil
 }
 
 func (r *Registry) nodeLocked(name string) *node {
@@ -210,9 +225,6 @@ func (r *Registry) nodeLocked(name string) *node {
 // deadlineLocked is when the node's current session expires, on the running clock: the later
 // of last heard plus Expiry and the last resume (or start) plus Grace.
 func (r *Registry) deadlineLocked(n *node) runclock.Running {
-	if n.ended && !n.heardSet {
-		return 0 // ended at the restore: already expired
-	}
 	resume, _ := r.o.Clock.LastResume()
 	d := resume + runclock.Running(r.o.Timing.Grace())
 	if n.heardSet {
@@ -341,9 +353,6 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 		}
 		switch {
 		case n.heardSet || !rec:
-		case n.ended:
-			in.SessionNote = fmt.Sprintf("ended at the restore of %s, where this node was given as lost; the first agent with the node's token takes the name",
-				r.o.Restored.UTC().Format(time.RFC3339))
 		default:
 			since := "this control plane started at " + r.startAt.UTC().Format(time.RFC3339)
 			if !r.o.Restored.IsZero() && ns.Object.Index.Compare(r.o.RestoredIndex) <= 0 {

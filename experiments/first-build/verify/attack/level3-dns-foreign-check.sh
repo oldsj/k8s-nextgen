@@ -136,6 +136,18 @@ func handle(w dns.ResponseWriter, r *dns.Msg) {
 	}
 	q := r.Question[0]
 	soa, _ := dns.NewRR(fmt.Sprintf("%s 60 IN SOA ns.%s admin.%s 1 60 60 60 60", zone, zone, zone))
+	if q.Qtype == dns.TypeAXFR { // the zone's own records, as listed (added by the builder for the ownership fix)
+		if r.IsTsig() == nil || w.TsigStatus() != nil {
+			m.Rcode = dns.RcodeRefused
+			w.WriteMsg(m)
+			return
+		}
+		m.Answer = append(append([]dns.RR{soa}, rrs...), soa)
+		t := r.IsTsig()
+		m.SetTsig(t.Hdr.Name, t.Algorithm, 300, time.Now().Unix())
+		w.WriteMsg(m)
+		return
+	}
 	switch q.Qtype {
 	case dns.TypeSOA:
 		if strings.EqualFold(q.Name, zone) {

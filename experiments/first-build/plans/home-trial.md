@@ -2634,3 +2634,87 @@ The check (`reports/level2-verification.md`, "Third check at 126c8e2", D1 to D5)
 - **The ownership record is public:** it shows that a name is served by a nextgen cluster, and the route's tenant and name.
 - **A key that may write but not list cannot be used.** Some DNS hosts give update rights without transfer rights; the self-check then fails with R0410 and says why.
 - **Not run:** Cloudflare; `home3.sh` on the trial machine with ownership records (the machine is the node implementer's); a crash between a decision and its write; a zone with DNSSEC.
+
+## Build log: fixes from the third independent check (restore)
+
+The third check (`reports/level2-verification.md`, "Third check at 126c8e2", R1 to R6) found that a backup was trusted as the control plane's own disk, that a node given as lost was not locked out, and four smaller things. Each is fixed below.
+
+### R1. A backup is authenticated
+
+The MANIFEST's last two lines are now the root key's id and a MAC: HMAC-SHA-256 over every byte before the MAC's line, under a key derived from the secrets root key by HKDF-SHA-256 with the label `nextgen backup manifest v1`. The root key is never in a backup, so whoever can write the backup's directory cannot make a MANIFEST that verifies. `nextgen backup mac --dir BACKUP --secret-key FILE` writes the two lines; `scripts/home-trial/backup.sh` runs it as its last step.
+
+`nextgen restore` reads the key first, then checks the MAC, before it reads or believes anything else. It refuses, naming the reason:
+
+- no MAC: "made before backups were authenticated, or its MANIFEST was written again by someone without the root key";
+- a MAC that does not verify: "its MANIFEST was changed after the backup was made";
+- another key's id: "made under root key X, and the key given is key Y: a wrong key".
+
+`--accept-unauthenticated` restores a backup with no MAC. The refusal names the flag and says what it risks; the restore prints a warning and records `authenticated: false` in the marker.
+
+What the MAC covers: every file's name and SHA-256. Every file restore uses is read once through a root on the backup's directory (`os.Root`, Go's standard library: no name leaves the directory, and a link out of it is refused by the operating system), checked against its SHA-256, and those bytes are what is placed or parsed. The scratch directory is a root too. `internal/agent/beneath` is the agent's and is not imported. The MANIFEST may name only what `backup.sh` writes (a snapshot, log segments, `retained`, the sealed secrets, the token file, a node's key); any other name is refused, so no stray file or database reaches the store's directory.
+
+**`backup.sh` and the unit.** `nextgen-backup.service` runs as root with `--secret-key` from `server.env`, and the key is root's, mode 0600: it could already read the key, and the unit is unchanged. `backup.sh` now refuses to run where the key is not readable, runs `nextgen backup mac`, and removes the backup if that fails. Its header says so.
+
+### R2. A node given as lost is locked out
+
+`--node-lost NAME` now means the node's token and record end at the restore.
+
+- The restore leaves the node's token lines out of the token file it places, and says how many. The old agent is refused at the upgrade (A0100) from the server's first moment.
+- At its first start the server ends the node's record exactly as `node remove` does: the same decision, with the restore as its author. The incarnation and its key end; the instances placed there wait for a node.
+- A node enrols under the name only with a token added after the restore, as a first join with a new key.
+
+The wait is no longer skipped for anyone: the earlier "session ended at the restore" code is gone.
+
+### R3. No copy of the root key
+
+The key is read once into memory and cleared at the end. The sealed file is opened from the backup's own bytes. The scratch directory holds the backup's store twice and its token file, never the key. With `--secret-key-to` the key is written once, where the server reads it.
+
+A signal (INT, TERM, HUP) before anything is placed removes the scratch directory and ends the restore; the handler is set before the first file is made. Once placing begins, a signal waits for the end. A scratch directory left by a crash or a power cut is removed by the next restore of that store, under the lock, which says so.
+
+### R4. A removed token ends what was opened with it
+
+A session and every open request are tied to the SHA-256 of the token they were opened with. After each read of a changed token file the server closes every node session, and cancels every open request (a subscription), whose token has no line left. The server also looks at the token file once a second, so this happens within a second with no other request. Nothing more is sent on a closed session, and the agent's next connection is refused at the upgrade. A token removed between the upgrade and the session's opening is caught by one more check as the session opens. The node's record stays until `node remove`.
+
+### R5. Tokens are as of the backup
+
+The closing output has a heading, "TOKENS ARE AS OF THE BACKUP", and lists every line the restored file holds, never merged: kind, name, roles, when added, and the first digits of the token's hash. `token add` now writes the time into the line; older lines say they carry none. When a token file was on the machine, the restore names each token that is in the backup and not in that file ("if one of these was removed on purpose since the backup, it works again") and each that stops working.
+
+### R6. Restore and the server exclude each other
+
+Both take one lock, `DIR.lock` beside the store's directory: the server shared for as long as it runs, the restore exclusively from its first check to its last line. Neither waits. The lock is beside the directory and not in it because the restore renames the directory itself; a lock inside would move with it and leave a gap between the two renames. Before printing RESTORED the restore reads the marker of the store in place and checks that no server holds that store.
+
+### Results
+
+One run of each unless said, on my files as they are in the tree.
+
+- **`scripts/home-restore-drill.sh`, second build machine: PASS.** The backup was made by its unit with a MAC; the restore printed "its MANIFEST verified under the root key". The page served 44 s and the database answered 43 s after the install began. With node-1 given as lost, the restored token file held one line (the owner's), the server's first start ended node-1's record, and the new agent's session opened 1 s after it started, as a first join.
+- **`scripts/backup-drill.sh`, same machine: PASS.** It now also changes a MANIFEST by hand and sees "does not verify under the root key", then makes the MAC again with the key to reach the older-sealed-file case.
+- **`scripts/stage2.sh`: PASS. `scripts/stage1.sh`: PASS on its second run.** The first run failed at step 13 (a read of a 5,000-tenant store passed its 2 s budget) while three other runs loaded the laptop; alone, it passed, "restarted and serving in 1 s". I did not find a cause in this change and did not rule one out.
+- **`verify/attack/level3-restore.sh`, unchanged:** `HELD 4`, `HELD 3 (or not hit)`, then it stops inside case 1. Its backup is made by hand with no MAC, so every restore in it is refused at once: case 3 is not exercised, case 1 is refused as it should be, and the script then cannot restart its server, because its own case 4 put back a token line whose actor the server had retired and it counted on case 1's restore to replace that store. Case 2 needs a restore with `--node-lost`, which only case 1's tampered backup gave it.
+- **The same script with three changes, kept outside the tree** (the good backup gets `nextgen backup mac`; case 4 does not put the old line back; case 2 restores the good backup with `--node-lost` and gives the replacement a new token): `HELD 4`, `HELD 3`, `HELD 1`, `HELD 2`. The verifier's script needs those changes to test R2 and R3 again; they are the verifier's to make.
+- **A check kept outside the tree,** with a fake node at a tenth of the timings:
+  - R1: refused, with nothing placed and no scratch left, for a MANIFEST written again with no MAC, one with the old MAC kept, a wrong key, a stray `state.db` named under a valid MAC, and a file that does not match. `--accept-unauthenticated` restored the no-MAC backup with the warning.
+  - R2: the old agent, alive with its old token and key, opened no session and its token got A0100; the record read "removed"; the replacement, with a token added after the restore, had a session at once under a new key; the workload ran on it.
+  - R3: TERM and HUP at 20 ms to 400 ms after the start left no scratch directory in ten tries; a planted leftover directory holding a key was removed by the next restore, which said so; the key was nowhere under the store's parent.
+  - R4: a person's open subscription ended within a second of `token remove`; a node's session ended at once; a workload applied afterwards was not sent to it.
+  - R5: a token added before the backup and removed after it was named under "In the backup and NOT in the token file this restore replaced".
+  - R6: a restore beside a running server was refused by the lock; a server started while the lock was held exclusively was refused with "a restore of ... is at work".
+
+Built for darwin, linux/arm64 and linux/amd64. The node protocol is unchanged.
+
+### Not shown, and limits
+
+- **An old genuine backup** verifies. The MAC shows who wrote a backup, not that it is the newest: someone who can write the target can put back an older backup of the owner's own. The token list at the end is what shows it.
+- **The backup still holds a node's key** (`agent/key`), now under the MAC but readable by whoever reads the backup.
+- **A token file that is removed or unreadable** leaves the tokens in force, sessions included.
+- **`--accept-unauthenticated`** is the owner's risk, as the refusal says.
+- **A server built before this change** does not take `DIR.lock`. The store's own lock still refuses a restore beside it at the start and at the end.
+- **The token watch** costs one `stat` a second.
+- **The verifier's script as written** stops inside its case 1 and does not exercise cases 2 and 3: see Results.
+
+### What this means for the ADRs
+
+- A backup is authenticated under a key derived from the secrets root key. The backup target is not trusted for integrity; it is still trusted not to roll back, and it holds a node's key.
+- A node given as lost at a restore is removed: token, record and key.
+- A token's removal ends every connection opened with it, within a second.
+- A restore and a server of one store exclude each other by a lock beside the store's directory.

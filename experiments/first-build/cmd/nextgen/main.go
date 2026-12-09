@@ -42,6 +42,7 @@ var modes = map[string]mode{
 	"token":      {"token add --file F (--person P [--agent A] --role admin | --node NAME)", cli.Token},
 	"log":        {logUsage, runLog},
 	"restore":    {restoreUsage, runRestore},
+	"backup":     {backupUsage, runBackup},
 	"debug":      {debugUsage, runDebug},
 	"domain":     {domainUsage, runDomain},
 	"fake":       {fakeUsage, runFake},

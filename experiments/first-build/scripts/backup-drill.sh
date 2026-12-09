@@ -92,6 +92,13 @@ cp -a "$new" "$WORK/mixed"
 cp "$old/server/secrets.sealed" "$WORK/mixed/server/secrets.sealed"
 sum=$(sha256sum "$WORK/mixed/server/secrets.sealed" | cut -d' ' -f1)
 sed -i "s|^[0-9a-f]\{64\}  ./server/secrets.sealed$|$sum  ./server/secrets.sealed|" "$WORK/mixed/MANIFEST"
+# The MANIFEST was changed by hand, so its MAC no longer verifies: restore must refuse it.
+"$BIN" restore --from "$WORK/mixed" --secret-key "$KEYDIR/secrets.key" --dir "$WORK/r2x/server" >"$WORK/drill2x" 2>&1 && fail "restore took a backup whose MANIFEST was changed after its MAC"
+grep -q "does not verify under the root key" "$WORK/drill2x" || fail "drill 2x: $(cat "$WORK/drill2x")"
+say "  a MANIFEST changed after its MAC: $(cut -c1-120 "$WORK/drill2x" | head -1)"
+# The owner mixing two of their own backups, with the key at hand, makes the MAC again.
+sed -i '/^key_id /d; /^mac /d' "$WORK/mixed/MANIFEST"
+"$BIN" backup mac --dir "$WORK/mixed" --secret-key "$KEYDIR/secrets.key" || fail "backup mac"
 "$HT/restore-drill.sh" --from "$WORK/mixed" --into "$WORK/r2" --secret-key "$KEYDIR/secrets.key" --bin "$BIN" >"$WORK/drill2" 2>&1 && fail "the drill passed a sealed file older than the store: $(cat "$WORK/drill2")"
 # `nextgen restore`, the drill's first step, now names the version before anything is put in place.
 grep -q "secret late version 1 in root/bk is missing from the backup's sealed file" "$WORK/drill2" || fail "drill 2: $(cat "$WORK/drill2")"

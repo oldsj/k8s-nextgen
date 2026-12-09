@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -114,8 +115,12 @@ func (c *Controllers) runCertificates(ctx context.Context) {
 	}
 	st := map[ident.ID]*certState{}
 	for {
+		t0 := time.Now()
 		if err := c.certPass(ctx, o, st); err != nil && ctx.Err() == nil {
 			c.o.Logf("controller:certificates: %v", err)
+		}
+		if d := time.Since(t0); d > time.Second || passTimes() {
+			c.o.Logf("controller:certificates: a pass took %d ms", d.Milliseconds())
 		}
 		select {
 		case <-ctx.Done():
@@ -706,4 +711,11 @@ func (c *Controllers) recheck(ctx context.Context, o CertOptions, w domainWork) 
 		c.endDomainDiagnosis(ctx, w, "ready", fmt.Sprintf("domain %s: the DNS self-check through %s passed; R0401 ends", w.dom.Name, mname))
 	}
 	return nil
+}
+
+// passTimes is a test hook: with it, the certificates and records controllers log every
+// pass's time, for scripts/cp-scale.sh. Without it they log a pass over 1 s, and the records
+// controller a pass that sent DNS queries.
+func passTimes() bool {
+	return os.Getenv("NEXTGEN_TEST_HOOKS") == "1" && os.Getenv("NEXTGEN_TEST_PASS_TIMES") == "1"
 }

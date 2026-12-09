@@ -15,7 +15,15 @@
 #   server/secrets.sealed             the secrets provider's sealed file
 #   tokens                            the token file (hashes of the tokens, not the tokens)
 #   agent/key, agent/incarnation      this machine's node key, if --agent-dir holds one
-#   MANIFEST                          the snapshot's index, the log's last, every file's SHA-256
+#   MANIFEST                          the snapshot's index, the log's last, every file's SHA-256,
+#                                     then the root key's id and a MAC of all of it
+#
+# The MANIFEST is authenticated. Its last two lines are written by `nextgen backup mac`: the
+# id of the secrets root key and an HMAC-SHA-256 of the MANIFEST under a key derived from the
+# root key. `nextgen restore` checks it with the key the owner supplies before it reads
+# anything else, so a backup that someone without the key wrote or changed is refused. The
+# key itself is read here and never copied: this script must run where the key is readable
+# (nextgen-backup.service runs it as root, the key's owner).
 #
 # The live segments are copied as well as the sealed ones: the server will not start from a
 # snapshot alone, since the log's hard state (its commit index) is in the live segments. They
@@ -74,7 +82,8 @@ done
 if [ -z "$key" ] && [ -r /etc/nextgen/server.env ]; then
 	key=$(sed -n 's/^NEXTGEN_SECRET_KEY=//p' /etc/nextgen/server.env)
 fi
-[ -n "$key" ] || die "the secrets root key's path is unknown: give --secret-key (it is read only to check the backup does not hold it)"
+[ -n "$key" ] || die "the secrets root key's path is unknown: give --secret-key (it is read to authenticate the backup's MANIFEST and to check the backup does not hold it)"
+[ -r "$key" ] || die "the secrets root key $key is not readable by this user: the backup's MANIFEST is authenticated under it, so run the backup as the key's owner"
 
 # The refusals: a target that would hold the root key.
 mkdir -p "$target"
@@ -170,6 +179,8 @@ fi
 	say "made $stamp"
 	(cd "$part" && find . -type f ! -name MANIFEST -print0 | sort -z | xargs -0 sha256sum)
 } >"$part/MANIFEST"
+# The MAC, last: it covers every line above it, so every file's name and SHA-256.
+"$bin" backup mac --dir "$part" --secret-key "$key" || die "the MANIFEST could not be authenticated; the backup is removed"
 chmod -R go-rwx "$part"
 mv "$part" "$rt/nextgen-$stamp"
 trap - EXIT

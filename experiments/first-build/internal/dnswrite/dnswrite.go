@@ -15,6 +15,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/libdns/cloudflare"
@@ -54,6 +55,7 @@ type Writer struct {
 	// default the first in /etc/resolv.conf.
 	Resolver string
 	p        interface {
+		libdns.RecordGetter
 		libdns.RecordAppender
 		libdns.RecordDeleter
 	}
@@ -349,7 +351,14 @@ func ask(ctx context.Context, resolver, name string, t uint16) (*dns.Msg, error)
 	return r, nil
 }
 
+// queries counts the DNS queries this process has sent through exchange.
+var queries atomic.Int64
+
+// Queries is the number of DNS queries sent so far (updates through a provider not counted).
+func Queries() int64 { return queries.Load() }
+
 func exchange(ctx context.Context, server string, m *dns.Msg) (*dns.Msg, error) {
+	queries.Add(1)
 	c := &dns.Client{Timeout: 3 * time.Second}
 	r, _, err := c.ExchangeContext(ctx, m, server)
 	if err == nil && r.Truncated {

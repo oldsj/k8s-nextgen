@@ -5,16 +5,17 @@
 package restore
 
 import (
-	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,8 @@ type Marker struct {
 	// NodesLost are the nodes the owner said are gone with their machines. The session each
 	// had recorded in the backup is counted as ended at At.
 	NodesLost []string `json:"nodes_lost"`
+	// Authenticated is false for a backup restored with --accept-unauthenticated.
+	Authenticated bool `json:"authenticated"`
 }
 
 // ReadMarker reads dir's marker. A store that was not restored has none: nil, nil.
@@ -66,25 +69,70 @@ func WriteMarker(dir string, m Marker) error {
 	return writeFile(filepath.Join(dir, MarkerName), append(b, '\n'))
 }
 
-// Manifest is a backup's MANIFEST, as scripts/home-trial/backup.sh writes it.
+// Manifest is a backup's MANIFEST, as scripts/home-trial/backup.sh writes it: three facts, one
+// line per file with its SHA-256, and last the id of the root key and a MAC under a key
+// derived from it (`nextgen backup mac`). The MAC covers every byte before its own line, so
+// every file's name and hash is covered, and with them every byte restore reads or places.
 type Manifest struct {
 	SnapshotIndex uint64
 	LogLast       uint64
 	Made          string
 	Files         map[string]string // path under the backup, slash separated -> SHA-256 in hex
+	KeyID         string            // the root key the MAC was made under; "" with no MAC
+	MAC           []byte            // nil for a MANIFEST with no MAC line
+	Body          []byte            // the bytes the MAC covers
 }
 
-// ReadManifest reads from/MANIFEST. Every file line must name a path inside the backup.
-func ReadManifest(from string) (Manifest, error) {
-	m := Manifest{Files: map[string]string{}}
-	f, err := os.Open(filepath.Join(from, "MANIFEST"))
+// macLine starts the MANIFEST's last line.
+const macLine = "mac hmac-sha256 "
+
+// allowed are the only files a backup may name: what backup.sh writes. Restore places the
+// ones under server/ and reads tokens; a MANIFEST that names anything else is refused, so no
+// stray file, directory or database reaches the store's directory.
+var allowed = regexp.MustCompile(`^(server/snap/[0-9a-f]{16}\.(snap|data)|server/raft/(history/)?[0-9a-f]{16}\.seg|server/raft/retained|server/secrets\.sealed|tokens|agent/key|agent/incarnation)$`)
+
+// Backup is one backup's directory, opened as a root: no name read through it leaves the
+// directory, and a symbolic link that points out of it is refused by the operating system
+// (os.Root, Go's own; the agent's internal/agent/beneath does the same for the node and is
+// not imported here).
+type Backup struct {
+	Root *os.Root
+	M    Manifest
+}
+
+// OpenBackup opens from and parses its MANIFEST. It does not check the MAC: the caller does,
+// with the key, before it reads anything else.
+func OpenBackup(from string) (*Backup, error) {
+	root, err := os.OpenRoot(from)
 	if err != nil {
-		return m, fmt.Errorf("%s is not a backup made by backup.sh: it has no MANIFEST", from)
+		return nil, fmt.Errorf("%s is not a backup's directory: %v", from, err)
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	for n := 1; sc.Scan(); n++ {
-		line := sc.Text()
+	b, err := root.ReadFile("MANIFEST")
+	if err != nil {
+		root.Close()
+		return nil, fmt.Errorf("%s is not a backup made by backup.sh: it has no MANIFEST", from)
+	}
+	m, err := ParseManifest(b)
+	if err != nil {
+		root.Close()
+		return nil, fmt.Errorf("%s: %v", filepath.Join(from, "MANIFEST"), err)
+	}
+	return &Backup{Root: root, M: m}, nil
+}
+
+// ParseManifest parses a MANIFEST's bytes. Every file line must name a file backup.sh writes.
+func ParseManifest(b []byte) (Manifest, error) {
+	m := Manifest{Files: map[string]string{}, Body: b}
+	if i := bytes.LastIndex(b, []byte("\n"+macLine)); i >= 0 {
+		last := strings.TrimSuffix(string(b[i+1+len(macLine):]), "\n")
+		mac, err := hex.DecodeString(last)
+		if err != nil || len(mac) != sha256.Size {
+			return m, fmt.Errorf("the MAC line is not %d hex digits, or is not the last line", 2*sha256.Size)
+		}
+		m.MAC, m.Body = mac, b[:i+1]
+	}
+	var err error
+	for n, line := range strings.Split(strings.TrimSuffix(string(m.Body), "\n"), "\n") {
 		switch {
 		case strings.HasPrefix(line, "snapshot_index "):
 			m.SnapshotIndex, err = strconv.ParseUint(strings.TrimPrefix(line, "snapshot_index "), 10, 64)
@@ -92,10 +140,20 @@ func ReadManifest(from string) (Manifest, error) {
 			m.LogLast, err = strconv.ParseUint(strings.TrimPrefix(line, "log_last "), 10, 64)
 		case strings.HasPrefix(line, "made "):
 			m.Made = strings.TrimPrefix(line, "made ")
+		case strings.HasPrefix(line, "key_id "):
+			m.KeyID = strings.TrimPrefix(line, "key_id ")
 		case len(line) > 66 && line[64:66] == "  ":
-			p := filepath.ToSlash(filepath.Clean(line[66:]))
-			if _, herr := hex.DecodeString(line[:64]); herr != nil || !fs.ValidPath(p) {
+			p := strings.TrimPrefix(line[66:], "./")
+			if _, herr := hex.DecodeString(line[:64]); herr != nil {
 				err = fmt.Errorf("not a file's line")
+				break
+			}
+			if !allowed.MatchString(p) {
+				err = fmt.Errorf("names %q, which is not a file backup.sh writes: nothing but a store's snapshot, log and sealed secrets, the token file and a node's key is taken from a backup", p)
+				break
+			}
+			if _, dup := m.Files[p]; dup {
+				err = fmt.Errorf("names %q twice", p)
 				break
 			}
 			m.Files[p] = line[:64]
@@ -104,16 +162,34 @@ func ReadManifest(from string) (Manifest, error) {
 			err = fmt.Errorf("not a line backup.sh writes")
 		}
 		if err != nil {
-			return m, fmt.Errorf("%s line %d: %v", filepath.Join(from, "MANIFEST"), n, err)
+			return m, fmt.Errorf("line %d: %v", n+1, err)
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return m, err
-	}
 	if m.Made == "" || len(m.Files) == 0 {
-		return m, fmt.Errorf("%s names no files or no time: not a whole MANIFEST", filepath.Join(from, "MANIFEST"))
+		return m, fmt.Errorf("names no files or no time: not a whole MANIFEST")
 	}
 	return m, nil
+}
+
+// Seal returns the two lines `nextgen backup mac` appends to a MANIFEST that has none: the
+// key's id, then the MAC over everything before the MAC's line, the key's id included.
+func Seal(manifest []byte, keyID string, mac func(body []byte) ([]byte, error)) ([]byte, error) {
+	m, err := ParseManifest(manifest)
+	if err != nil {
+		return nil, err
+	}
+	if m.MAC != nil || m.KeyID != "" {
+		return nil, fmt.Errorf("the MANIFEST already carries a MAC")
+	}
+	if len(manifest) == 0 || manifest[len(manifest)-1] != '\n' {
+		return nil, fmt.Errorf("the MANIFEST does not end with a newline")
+	}
+	body := append(bytes.Clone(manifest), []byte("key_id "+keyID+"\n")...)
+	sum, err := mac(body)
+	if err != nil {
+		return nil, err
+	}
+	return append(body, []byte(macLine+hex.EncodeToString(sum)+"\n")...), nil
 }
 
 // Under lists the manifest's files under prefix ("server/"), sorted, without the prefix.
@@ -128,77 +204,127 @@ func (m Manifest) Under(prefix string) []string {
 	return out
 }
 
-// CopyVerified copies the manifest's file rel from the backup to dst, mode 0600, synced, and
-// returns an error unless the bytes written have the SHA-256 the manifest records. The copy is
-// what is checked, so what is put in place is what the manifest names.
-func CopyVerified(from string, m Manifest, rel, dst string) error {
-	want, ok := m.Files[rel]
+// ReadVerified reads the manifest's file rel from the backup, once, and returns its bytes
+// only if they have the SHA-256 the manifest records. What the caller then uses is what was
+// checked, whatever happens to the file afterwards.
+func (b *Backup) ReadVerified(rel string) ([]byte, error) {
+	want, ok := b.M.Files[rel]
 	if !ok {
-		return fmt.Errorf("the backup's MANIFEST does not name %s", rel)
+		return nil, fmt.Errorf("the backup's MANIFEST does not name %s", rel)
 	}
-	src := filepath.Join(from, filepath.FromSlash(rel))
-	fi, err := os.Lstat(src)
+	fi, err := b.Root.Lstat(rel)
 	if err != nil {
-		return fmt.Errorf("the backup lacks %s, which its MANIFEST names", rel)
+		return nil, fmt.Errorf("the backup lacks %s, which its MANIFEST names (%v)", rel, err)
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%s in the backup is not a regular file", rel)
+		return nil, fmt.Errorf("%s in the backup is not a regular file", rel)
 	}
-	in, err := os.Open(src)
+	data, err := b.Root.ReadFile(rel)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("%s in the backup does not read: %v", rel, err)
 	}
-	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != want {
+		return nil, fmt.Errorf("%s in the backup does not match its MANIFEST (sha256 %s…, recorded %s…): the backup is damaged", rel, got[:12], want[:12])
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	h := sha256.New()
-	_, err = io.Copy(io.MultiWriter(out, h), in)
-	if err == nil {
-		err = out.Sync()
-	}
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	if got := hex.EncodeToString(h.Sum(nil)); got != want {
-		return fmt.Errorf("%s in the backup does not match its MANIFEST (sha256 %s…, recorded %s…): the backup is damaged", rel, got[:12], want[:12])
-	}
-	return nil
+	return data, nil
 }
 
-// CopyTree copies every manifest file under prefix into dst, verified, and syncs the
-// directories it made.
-func CopyTree(from string, m Manifest, prefix, dst string) (int, error) {
-	files := m.Under(prefix)
-	if err := os.MkdirAll(dst, 0o700); err != nil {
+// CopyTree copies every manifest file under prefix into dst/under, each read once and
+// checked (ReadVerified), mode 0600 in directories 0700, synced. dst is a root too: nothing
+// is written outside it.
+func (b *Backup) CopyTree(prefix string, dst *os.Root, under string) (int, error) {
+	files := b.M.Under(prefix)
+	if err := dst.MkdirAll(under, 0o700); err != nil {
 		return 0, err
 	}
-	dirs := map[string]bool{dst: true}
+	dirs := map[string]bool{under: true}
 	for _, rel := range files {
-		to := filepath.Join(dst, filepath.FromSlash(rel))
-		if err := CopyVerified(from, m, prefix+rel, to); err != nil {
+		data, err := b.ReadVerified(prefix + rel)
+		if err != nil {
 			return 0, err
 		}
-		for d := filepath.Dir(to); len(d) >= len(dst); d = filepath.Dir(d) {
+		to := path.Join(under, rel)
+		if err := dst.MkdirAll(path.Dir(to), 0o700); err != nil {
+			return 0, err
+		}
+		for d := path.Dir(to); len(d) >= len(under); d = path.Dir(d) {
 			dirs[d] = true
-			if d == dst {
-				break
-			}
+		}
+		f, err := dst.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return 0, err
+		}
+		_, err = f.Write(data)
+		if err == nil {
+			err = f.Sync()
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return 0, err
 		}
 	}
 	for d := range dirs {
-		if err := SyncDir(d); err != nil {
+		f, err := dst.Open(d)
+		if err != nil {
+			return 0, err
+		}
+		err = f.Sync()
+		f.Close()
+		if err != nil {
 			return 0, err
 		}
 	}
 	return len(files), nil
+}
+
+// Lock takes the lock that a restore and a server of one store's directory exclude each
+// other by: the file DIR.lock beside the directory, since a restore renames the directory
+// itself. A restore holds it exclusively from its first check to its last line; a server
+// holds it shared for as long as it runs. Neither waits: the error says who holds it. The
+// lock goes when the returned file is closed or the process ends.
+func Lock(dir string, exclusive bool) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(dir+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	how := syscall.LOCK_SH
+	if exclusive {
+		how = syscall.LOCK_EX
+	}
+	if err := syscall.Flock(int(f.Fd()), how|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if exclusive {
+			return nil, fmt.Errorf("a server, or another restore, holds %s.lock: stop the server first (on a machine set up by install.sh: systemctl stop nextgen-agent nextgen-gateway nextgen-server)", dir)
+		}
+		return nil, fmt.Errorf("a restore of %s is at work (it holds %s.lock): start the server when it has ended", dir, dir)
+	}
+	return f, nil
+}
+
+// ScratchPrefix names a restore's scratch directories beside the store's directory.
+func ScratchPrefix(dir string) string {
+	return filepath.Join(filepath.Dir(dir), "."+filepath.Base(dir)+".restore-")
+}
+
+// Sweep removes the scratch directories earlier restores of dir left behind: a restore that
+// was killed or lost power. The caller holds the exclusive lock, so none is in use. It
+// returns the ones it removed.
+func Sweep(dir string) ([]string, error) {
+	old, _ := filepath.Glob(ScratchPrefix(dir) + "*")
+	var gone []string
+	for _, d := range old {
+		if err := os.RemoveAll(d); err != nil {
+			return gone, fmt.Errorf("%s, left by an earlier restore, could not be removed: %v", d, err)
+		}
+		gone = append(gone, d)
+	}
+	return gone, nil
 }
 
 // Holds describes what a store's directory holds now, one line per thing; none for a
@@ -267,13 +393,9 @@ func SameFile(a, b string) bool {
 	return err == nil && string(x) == string(y)
 }
 
-// PlaceFile puts src's bytes at dst, mode 0600 and owned by this process's user: written
-// beside dst, synced, then renamed over it. A file already at dst is first renamed to aside.
-func PlaceFile(src, dst, aside string) error {
-	b, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
+// PlaceBytes puts b at dst, mode 0600 and owned by this process's user: written beside dst,
+// synced, then renamed over it. A file already at dst is first renamed to aside.
+func PlaceBytes(b []byte, dst, aside string) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}

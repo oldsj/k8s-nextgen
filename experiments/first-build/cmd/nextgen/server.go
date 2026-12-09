@@ -89,6 +89,14 @@ func server(args []string) error {
 	if *tokens == "" {
 		*tokens = filepath.Join(*dir, "tokens")
 	}
+	// A restore of this store and a server of it exclude each other: the server holds
+	// DIR.lock shared for as long as it runs, and `nextgen restore` takes it exclusively
+	// from its first check to its last line.
+	restoreLock, err := restore.Lock(*dir, false)
+	if err != nil {
+		return err
+	}
+	defer restoreLock.Close()
 	known := append(append(append([]string{}, store.CrashPoints...), admission.CrashPoints...), api.CrashPoints...)
 	if err := crashpoint.Check(known); err != nil {
 		return err

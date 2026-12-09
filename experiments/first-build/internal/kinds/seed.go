@@ -501,8 +501,13 @@ const routeDiagnoses = `[
 	{"code":"R0213","title":"the route's DNS name already holds a record the cluster did not write",
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"holds","type":{"base":"string"},"required":true},
 	          {"name":"want","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true}],
-	 "message":"{host} already answers {holds} at the zone's servers, a record the cluster did not write; it is left alone, and the route's record ({want}) is not written",
-	 "help":"if {host} should point at the gateway, delete that record at the DNS host; the cluster then writes its own within a minute. Domain {domain} never changes or removes a record it did not write"}]`
+	 "message":"{host} holds {holds} in the zone, a record the cluster did not write; it is left alone, and the route's record ({want}) is not written",
+	 "help":"if {host} should point at the gateway, delete that record at the DNS host, or delete the route; the cluster then writes its own at its next check, within two minutes. Domain {domain} never changes or removes a record it did not write"},
+	{"code":"R0214","title":"only the root tenant may route a domain's apex",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
+	          {"name":"tenant","type":{"base":"string"},"required":true}],
+	 "message":"{host} is the apex of domain {domain}, whose records half writes the cluster's DNS records; a route in tenant {tenant} may not claim it",
+	 "help":"put the route in the root tenant, or use a host one label below {domain}"}]`
 
 // gatewayDiagnoses are the gateway kind's. Plan raises each one and refuses the change.
 const gatewayDiagnoses = `[
@@ -518,7 +523,12 @@ const gatewayDiagnoses = `[
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"holds","type":{"base":"string"},"required":true},
 	          {"name":"want","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true}],
 	 "message":"{host} already answers {holds} at the zone's servers, a record the cluster did not write; it is left alone, and the sign-in host's record ({want}) is not written",
-	 "help":"if {host} should point at the gateway, delete that record at the DNS host; the cluster then writes its own within a minute. Domain {domain} never changes or removes a record it did not write"}]`
+	 "help":"if {host} should point at the gateway, delete that record at the DNS host, or delete the route; the cluster then writes its own at its next check, within two minutes. Domain {domain} never changes or removes a record it did not write"},
+	{"code":"R0214","title":"only the root tenant may route a domain's apex",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
+	          {"name":"tenant","type":{"base":"string"},"required":true}],
+	 "message":"{host} is the apex of domain {domain}, whose records half writes the cluster's DNS records; a route in tenant {tenant} may not claim it",
+	 "help":"put the route in the root tenant, or use a host one label below {domain}"}]`
 
 // identityProviderDiagnoses are the identity provider kind's. Plan raises R0605 and refuses
 // the change. controller:sign-in opens R0601 to R0604 on the object when it cannot read the

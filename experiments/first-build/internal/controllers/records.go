@@ -73,6 +73,9 @@ type recordsWork struct {
 	open bool
 	// foreignOpen are the targets with an open R0213 or R0703, by host.
 	foreignOpen map[string]store.Object
+	// under says whether a host's record is this domain's to keep: the deepest live domain
+	// that covers it.
+	under func(host string) bool
 }
 
 func (c *Controllers) runRecords(ctx context.Context) {
@@ -155,6 +158,7 @@ func (c *Controllers) recordsWork(v store.View) ([]recordsWork, error) {
 			dom, _ := derive.CertificateFor(host, live)
 			return dom == name
 		}
+		w.under = under
 		for _, r := range routes {
 			host := view.FStr(k.Route, r.Route, kinds.RouteHost)
 			if !under(host) {
@@ -386,8 +390,8 @@ func (c *Controllers) recordsDomain(ctx context.Context, o CertOptions, w record
 				errs = append(errs, err.Error())
 			}
 		case verify || !w.foreignOpen[host].ID.IsZero():
-			if len(own) == 0 {
-				if err := dw.AddOwner(ctx, host, c.ownerValue(want)); err != nil {
+			if !slices.Contains(own, c.ownerValue(host, old)) {
+				if err := dw.AddOwner(ctx, host, c.ownerValue(host, old)); err != nil {
 					errs = append(errs, err.Error())
 					continue
 				}
@@ -418,6 +422,21 @@ func (c *Controllers) recordsDomain(ctx context.Context, o CertOptions, w record
 			continue // a foreign name is looked at again at the next periodic check
 		}
 		if err := c.writeRecord(ctx, dw, w, want, r, has, z); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	// A record whose ownership record names this cluster, at a host no route or sign-in host in
+	// the store wants and no row keeps: written for a route the store no longer has, as after
+	// a restore from before the route was deleted. It goes, with its ownership record; a value
+	// the owner put there stays.
+	for _, host := range l.OwnedHosts(z.cluster) {
+		if _, wanted := w.want[host]; wanted || !w.under(host) {
+			continue
+		}
+		if r, has := w.rows[host]; has && view.Str(k.DNSRecord, r, "status") == "kept" {
+			continue
+		}
+		if err := c.removeOrphan(ctx, dw, w, host, z); err != nil {
 			errs = append(errs, err.Error())
 		}
 	}
@@ -464,10 +483,62 @@ func holdsAll(addrs, others, ownOthers []string, host string) []string {
 	return append(out, prefixed(dnswrite.OwnerName(host)+": ", ownOthers)...)
 }
 
-// ownerValue is the ownership record's value for a wanted record. The cluster is named by the
-// root tenant's identifier, which the seed writes once and a restore brings back.
-func (c *Controllers) ownerValue(want wantRecord) string {
-	return dnswrite.OwnerValue(c.k.Root.String(), want.forWhat)
+// ownerValue is the ownership record's value for the address ip at host. The cluster is named
+// by the root tenant's identifier, which the seed writes once and a restore brings back; the
+// rest is a token derived from the cluster, the host and the address, which names no tenant,
+// route or gateway.
+func (c *Controllers) ownerValue(host string, ip netip.Addr) string {
+	return dnswrite.OwnerValue(c.k.Root.String(), host, ip)
+}
+
+// removeOrphan removes, at a host nothing in the store wants, each address the cluster's
+// ownership records vouch for and those ownership records, and says so in a decision on the
+// domain.
+func (c *Controllers) removeOrphan(ctx context.Context, dw *dnswrite.Writer, w recordsWork, host string, z zoneNow) error {
+	addrs, _, own, _ := z.at(host)
+	owned := dnswrite.OwnedAddrs(z.cluster, host, addrs, own)
+	var gone []string
+	if len(owned) == 0 {
+		if err := dw.RemoveOwned(ctx, host, netip.Addr{}, own); err != nil {
+			return err
+		}
+	}
+	for i, a := range owned {
+		ip, _ := netip.ParseAddr(a)
+		o := []string{c.ownerValue(host, ip)}
+		if i == len(owned)-1 {
+			o = own
+		}
+		if err := dw.RemoveOwned(ctx, host, ip, o); err != nil {
+			return err
+		}
+		gone = append(gone, dnswrite.AddrType(ip)+" "+a)
+	}
+	if len(gone) == 0 {
+		c.o.Logf("controller:records: %s: removed an ownership record of this cluster's that stood alone, with no address it wrote", host)
+		return nil
+	}
+	what := strings.Join(gone, ", ") + " and its ownership record"
+	kept := ""
+	if len(addrs) > len(owned) {
+		kept = "; the other values there are not the cluster's and stay"
+	}
+	c.o.Logf("controller:records: %s: removed %s, which this cluster wrote and nothing in the store wants", host, what)
+	return c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
+		Reason: fmt.Sprintf("%s: %s removed from zone %s: the zone holds this cluster's ownership record for it, and no route or sign-in host in the store wants it (the store was restored from before its route was deleted or moved)%s",
+			host, what, dw.Zone, kept), Rows: []admission.DecisionRow{c.orphanRow(w, host, owned[0], dw.Zone)}})
+}
+
+// orphanRow records a removed orphan as a dns_record row with status removed, so the store
+// holds what was done at that host.
+func (c *Controllers) orphanRow(w recordsWork, host, a, zone string) admission.DecisionRow {
+	ip, _ := netip.ParseAddr(a)
+	f := c.recordFields(w, wantRecord{host: host, ip: ip, forWhat: "nothing in the store (found by its ownership record)"}, zone)
+	f["status"] = raw("removed")
+	if r, has := w.rows[host]; has {
+		return admission.DecisionRow{Op: "update", Kind: "dns_record", ID: r.ID, Prev: r.Rev, Fields: f}
+	}
+	return admission.DecisionRow{Op: "insert", Kind: "dns_record", Name: host, Fields: f}
 }
 
 func (c *Controllers) recordFields(w recordsWork, want wantRecord, zone string) map[string]json.RawMessage {
@@ -487,7 +558,8 @@ func (c *Controllers) writeRecord(ctx context.Context, dw *dnswrite.Writer, w re
 	domain := view.FStr(c.k.Domain, w.dom, kinds.DomainName)
 	addrs, others, own, ownOthers := z.at(want.host)
 	wantS := dnswrite.AddrType(want.ip) + " " + want.ip.String()
-	foreign := len(others) > 0 || len(ownOthers) > 0 || (len(addrs) > 0 && !(len(own) > 0 && slices.Equal(addrs, []string{want.ip.String()})))
+	owned := dnswrite.OwnedAddrs(z.cluster, want.host, addrs, own)
+	foreign := len(others) > 0 || len(ownOthers) > 0 || len(owned) < len(addrs)
 	if foreign {
 		if w.foreignOpen[want.host].ID.IsZero() {
 			h := strings.Join(holdsAll(addrs, others, ownOthers, want.host), ", ")
@@ -496,36 +568,45 @@ func (c *Controllers) writeRecord(ctx context.Context, dw *dnswrite.Writer, w re
 		}
 		return nil
 	}
-	fields := c.recordFields(w, want, dw.Zone)
+	// A value this cluster wrote, found at the name: taken back as it is. When it is not the
+	// value now wanted (the gateway moved while the store did not know of the record), the
+	// next pass moves it, make before break.
+	took := want
+	if len(owned) > 0 && !slices.Contains(owned, want.ip.String()) {
+		took.ip, _ = netip.ParseAddr(owned[0])
+	}
+	fields := c.recordFields(w, took, dw.Zone)
 	row := admission.DecisionRow{Op: "insert", Kind: "dns_record", Name: want.host, Fields: fields}
 	if has {
 		row = admission.DecisionRow{Op: "update", Kind: "dns_record", ID: prev.ID, Prev: prev.Rev, Fields: fields}
 	}
-	reason := fmt.Sprintf("%s %s -> %s, TTL %d s, in zone %s, for %s", dnswrite.AddrType(want.ip), want.host, want.ip,
+	reason := fmt.Sprintf("%s %s -> %s, TTL %d s, in zone %s, for %s", dnswrite.AddrType(took.ip), want.host, took.ip,
 		int(dnswrite.RecordTTL/time.Second), dw.Zone, want.forWhat)
-	if len(own) > 0 {
+	if len(owned) > 0 {
 		reason += "; the zone holds this cluster's ownership record for it, so it is the cluster's own and taken back"
 	}
 	if err := c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
 		Reason: reason, Rows: []admission.DecisionRow{row}}); err != nil {
 		return err
 	}
-	var err error
-	switch {
-	case len(own) == 0:
-		err = dw.AddOwned(ctx, want.host, want.ip, c.ownerValue(want))
-	case len(addrs) == 0:
-		err = dw.AddAddress(ctx, want.host, want.ip)
-	}
-	if err != nil {
-		return err
+	if len(owned) == 0 {
+		// Nothing at the name: an ownership record left with no address (a crash between
+		// two updates) goes, and the pair is written together.
+		if len(own) > 0 {
+			if err := dw.RemoveOwned(ctx, want.host, netip.Addr{}, own); err != nil {
+				return err
+			}
+		}
+		if err := dw.AddOwned(ctx, want.host, want.ip, c.ownerValue(want.host, want.ip)); err != nil {
+			return err
+		}
 	}
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := dw.WaitAddress(wctx, want.host, want.ip, true); err != nil {
+	if err := dw.WaitAddress(wctx, want.host, took.ip, true); err != nil {
 		return err
 	}
-	c.o.Logf("controller:records: domain %s: %s %s -> %s is answered by the zone's servers", domain, dnswrite.AddrType(want.ip), want.host, want.ip)
+	c.o.Logf("controller:records: domain %s: %s %s -> %s is answered by the zone's servers", domain, dnswrite.AddrType(took.ip), want.host, took.ip)
 	c.endForeignAt(ctx, w, want)
 	return nil
 }
@@ -569,12 +650,8 @@ func (c *Controllers) removeRecord(ctx context.Context, dw *dnswrite.Writer, w r
 // value the owner added there, so it is not used. It is called only when the name holds
 // nothing but the cluster's own record.
 func (c *Controllers) moveRecord(ctx context.Context, dw *dnswrite.Writer, w recordsWork, r store.Object, old netip.Addr, want wantRecord, own []string) error {
-	if len(own) == 0 {
-		if err := dw.AddOwner(ctx, want.host, c.ownerValue(want)); err != nil {
-			return err
-		}
-	}
-	if err := dw.AddAddress(ctx, want.host, want.ip); err != nil {
+	nv := c.ownerValue(want.host, want.ip)
+	if err := dw.AddOwned(ctx, want.host, want.ip, nv); err != nil {
 		return err
 	}
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -583,7 +660,7 @@ func (c *Controllers) moveRecord(ctx context.Context, dw *dnswrite.Writer, w rec
 	if err != nil {
 		return err
 	}
-	if err := dw.RemoveAddress(ctx, want.host, old); err != nil {
+	if err := dw.RemoveOwned(ctx, want.host, old, slices.DeleteFunc(slices.Clone(own), func(o string) bool { return o == nv })); err != nil {
 		return err
 	}
 	return c.recordsDecide(ctx, admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,

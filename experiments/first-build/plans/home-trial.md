@@ -2594,9 +2594,9 @@ The check (`reports/level2-verification.md`, "Third check at 126c8e2", D1 to D5)
 ### What changed
 
 - **Ownership is proved in the zone** (D4, and the basis for the rest; `internal/dnswrite/address.go`, `internal/controllers/records.go`).
-  - Beside every address record the controller writes one TXT record at `_nextgen.<host>`. Its value is `nextgen cluster=<id> for=<route t1/app | gateway home sign-in>`.
+  - Beside every address record the controller writes one TXT record at `_nextgen.<host>`. Its value is `nextgen cluster=<id> v=<token>` (see the change after acceptance below; the first version also named the route, which published it).
   - A name is the cluster's own if and only if that record is there and names this cluster. The two are written in one update where the method allows (rfc2136: one message, so neither is ever there without the other), and removed together.
-  - **The cluster's identifier** is the root tenant's ID. The seed writes it once, the store keeps it, and a restore brings it back. Two stores restored from one backup share it. The value is published in DNS and reveals nothing else.
+  - **The cluster's identifier** is the root tenant's ID. The seed writes it once, the store keeps it, and a restore brings it back. Two stores restored from one backup share it, and would each take the other's records for their own.
   - **The companion name collides with nothing.** Its first label starts with `_`, which no host may (P0104), so it is never a route's host. `_nextgen` is not `_acme-challenge`, so it never meets a challenge record, the wildcard's (`_acme-challenge.<domain>`) included. A wildcard `*.<domain>` in the zone is never read as an explicit record at it, because the listing below holds only records written at their own names.
   - **After a restore** that forgot a record, the controller finds the ownership record. The address record is then the cluster's own: the row is decided again ("taken back") and the record moves and goes with its route. A name whose ownership record names another cluster, or holds any other TXT, is foreign.
 - **The zone's own records decide, not a resolver's answers** (D1, D2, D3). Each pass that has DNS work lists the zone once:
@@ -2628,12 +2628,32 @@ The check (`reports/level2-verification.md`, "Third check at 126c8e2", D1 to D5)
   - D4: a store restored from before `late`'s record took it back ("the zone holds this cluster's ownership record for it, so it is the cluster's own and taken back"). The record then followed the gateway to a new address and went with the route, ownership record and all.
 - The full `scripts/cp-shown.sh` (steps 1 to 7) and `scripts/certs-testbed.sh`, in the container: PASS. Stages 1 and 2 on the laptop: PASS.
 
-### Cost and limits
+### Change after acceptance: the ownership record publishes no names
 
-- **One zone transfer per pass with DNS work,** in place of four queries per record: 802 queries at 200 records before. A transfer grows with the whole zone, not with the cluster's records. A large zone (thousands of hand-made records) costs a larger transfer every 2 minutes.
-- **The ownership record is public:** it shows that a name is served by a nextgen cluster, and the route's tenant and name.
-- **A key that may write but not list cannot be used.** Some DNS hosts give update rights without transfer rights; the self-check then fails with R0410 and says why.
-- **Not run:** Cloudflare; `home3.sh` on the trial machine with ownership records (the machine is the node implementer's); a crash between a decision and its write; a zone with DNSSEC.
+A TXT record in a public zone is readable by anyone. The first value, `nextgen cluster=<id> for=route t1/app`, published every tenant's and route's name, and which hosts are sign-in hosts. The value is now `nextgen cluster=<root tenant ID> v=<token>`.
+
+- **The token** is the first 16 hex digits of SHA-256 over a fixed label, the cluster's identifier, the host and the address written. Its inputs are all public already (the address record beside it, the identifier in the same value), so it reveals nothing new. It is derived, so it survives any restore with nothing to keep.
+  - It tells which address at a name the cluster wrote. An owner's value put there in place of the cluster's is never taken for the cluster's, even with the ownership record still there.
+  - A move writes the new address with its own ownership record, then removes the old pair.
+  - The `dns_record` decision's ID was not used. A store restored from before the record was written does not have it, which is the case ownership must cover.
+- **After a restore,** an ownership record of this cluster's can sit at a host that nothing in the store wants: the route was deleted or moved after the backup.
+  - The controller removes each address there that a token vouches for, and the ownership record with it. The decision on the domain says so: "<host>: A <ip> and its ownership record removed from zone <zone>: the zone holds this cluster's ownership record for it, and no route or sign-in host in the store wants it (the store was restored from before its route was deleted or moved)". The decision's row marks the record removed.
+  - A value the owner put at that name stays, and the reason says so.
+  - An ownership record left with no address of the cluster's (a crash between two updates) is removed quietly.
+  - Only hosts under the domain are looked at, and only those whose deepest live domain is this one.
+- **Shown:** `scripts/cp-shown.sh 7`, in the container, PASS. The value it reads is `"nextgen cluster=01a259d7-... v=4ed3fdadf7f1ae29"`, and the step fails on any other form.
+  - New in the step: `gone`, written after the backup for a route the restored store lacks, with a value the owner added there. After the restore its cluster address and ownership record were removed, with the decision above, and the owner's value stayed.
+  - `late` was taken back as before.
+  - The verifier's script does not read the value, so it is unchanged.
+  - The full `scripts/cp-shown.sh` (steps 1 to 7) and `scripts/certs-testbed.sh`, in the container: PASS. The verifier's script on the laptop: HELD.
+
+### For the owner
+
+- **One zone transfer per pass with DNS work,** in place of four queries per record (802 queries at 200 records before). A transfer grows with the whole zone, not with the cluster's records, so a zone with thousands of hand-made records costs a larger transfer every 2 minutes.
+- **A DNS host that grants updates but not transfers cannot be used** with rfc2136. The self-check then fails with R0410 and says why.
+- **The cluster identifier is public.** Every ownership record carries the root tenant's ID, so anyone can tell that a name is served by a nextgen cluster, and which names are served by the same one. It names no tenant, route or gateway.
+- **Cloudflare's path is still unrun.** Its listing and its handling of a TXT beside an address are untested.
+- **Not run either:** `home3.sh` on the trial machine with ownership records (the machine is the node implementer's), a crash between a decision and its write, and a zone with DNSSEC.
 
 ## Build log: fixes from the third independent check (restore)
 

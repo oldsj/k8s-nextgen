@@ -142,7 +142,7 @@ setup() {
 
 # fresh: each step starts with a new store, so the names an earlier step's store wrote would
 # be foreign to it; they are cleared first.
-fresh() { for n in a b c other nas wild mail note late "*"; do nsup "update delete $n.$Z"; nsup "update delete _nextgen.$n.$Z"; done; nsup "update delete _nextgen.$Z"; nsup "update delete $Z A"; }
+fresh() { for n in a b c other nas wild mail note late gone "*"; do nsup "update delete $n.$Z"; nsup "update delete _nextgen.$n.$Z"; done; nsup "update delete _nextgen.$Z"; nsup "update delete $Z A"; }
 
 for s in $STEPS; do fresh; case $s in
 1)
@@ -335,7 +335,7 @@ PY
 	step "7. Ownership records: what the zone holds decides, not what a resolver answers"
 	setup
 	own=$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.a.$Z" TXT)
-	case $own in *"nextgen cluster="*" for=route t1/a"*) ;; *) fail "no ownership record beside a.$Z: $own" ;; esac
+	echo "$own" | grep -Eq '^"nextgen cluster=[0-9a-f-]{36} v=[0-9a-f]{16}"$' || fail "the ownership record beside a.$Z is not the cluster and a token alone: $own"
 	say "    _nextgen.a.$Z TXT $own"
 	rid() { NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get route "$1" --tenant t1 --field id --dir "$DIR"; }
 	# D1: an explicit record under a wildcard, with the wildcard's value, is the owner's.
@@ -398,6 +398,10 @@ PY
 	domain dns
 	nx 0 apply -f "$WORK/tb.json" --tenant root
 	until_dns 30 "late.$Z" A 192.0.2.10
+	route gone
+	until_dns 30 "gone.$Z" A 192.0.2.10
+	nsup "update add gone.$Z 300 A 198.51.100.11"
+	sleep 3
 	stop
 	rm -rf "$WORK/main"
 	mv "$WORK/main.backup" "$WORK/main"
@@ -408,6 +412,12 @@ PY
 	say "$OUT" | grep "late\." | tail -1 | sed 's/ \[.*//' | cut -c1-260 | sed 's/^/    /'
 	nx 0 decisions --from 1.0 --kind diagnosis
 	say "$OUT" | grep -q "R0213.*late\." && fail "the cluster's own record was called foreign after the restore"
+	until_dns 30 "gone.$Z" A 198.51.100.11
+	[ -z "$(dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_nextgen.gone.$Z" TXT)" ] || fail "the ownership record of gone.$Z stayed"
+	waitfor 30 "gone.$Z: A 192.0.2.10 and its ownership record removed" decisions --from 1.0 --kind dns_record
+	say "$OUT" | grep "gone\." | tail -1 | sed 's/ \[.*//' | cut -c1-300 | sed 's/^/    /'
+	say "PASS D4: gone.$Z, written after the backup for a route the restored store lacks, is removed with its ownership record; the owner's value there stays"
+	nsup "update delete gone.$Z A"
 	gateway 192.0.2.30
 	until_dns 30 "late.$Z" A 192.0.2.30
 	nx 0 delete route late --tenant t1

@@ -3,6 +3,7 @@ package dnswrite
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/netip"
@@ -235,13 +236,16 @@ func (w *Writer) SelfCheckAddress(ctx context.Context) error {
 }
 
 // Ownership. Beside every address record the records half writes one TXT record at a companion
-// name, OwnerName(host), whose value names this cluster and what the record is for. A name is
-// the cluster's own if and only if that record is there and names this cluster: the zone, not
-// only the store, proves what the cluster wrote, so a store restored from before a record was
-// written finds it again. The companion's first label starts with "_", which no host may, so
-// it is never a route's host; "_nextgen" is not "_acme-challenge", so it never meets a
-// challenge record; and a wildcard "*.D" in the zone never answers it in a listing, which
-// holds only records written at their own names.
+// name, OwnerName(host), whose value names this cluster and carries a token for the address
+// written. A name is the cluster's own if and only if that record is there and names this
+// cluster: the zone, not only the store, proves what the cluster wrote, so a store restored
+// from before a record was written finds it again. The companion's first label starts with
+// "_", which no host may, so it is never a route's host; "_nextgen" is not "_acme-challenge",
+// so it never meets a challenge record; and a wildcard "*.D" in the zone never answers it in a
+// listing, which holds only records written at their own names.
+//
+// The value is public, as every record in a public zone is. It names no tenant, route or
+// gateway: only the cluster's identifier and the token.
 
 // OwnerLabel is the companion name's first label.
 const OwnerLabel = "_nextgen"
@@ -249,15 +253,56 @@ const OwnerLabel = "_nextgen"
 // OwnerName is the name of host's ownership record.
 func OwnerName(host string) string { return OwnerLabel + "." + host }
 
-// OwnerValue is the ownership record's value for cluster (an identifier that survives a
-// restore) and what the record is for ("route t1/app").
-func OwnerValue(cluster, forWhat string) string {
-	return "nextgen cluster=" + cluster + " for=" + forWhat
+// OwnerToken is the first 16 hex digits of SHA-256 over the cluster, the host and the address.
+// Its inputs are all public already (the address record, and the cluster in the same TXT), so
+// it reveals nothing new; it is derived, so it survives any restore with no state to keep; and
+// it tells which address at a name the cluster wrote, so a value the owner put there in its
+// place is never taken for the cluster's.
+func OwnerToken(cluster, host string, ip netip.Addr) string {
+	h := sha256.Sum256([]byte("nextgen-owner\x00" + cluster + "\x00" + strings.ToLower(host) + "\x00" + ip.String()))
+	return hex.EncodeToString(h[:8])
+}
+
+// OwnerValue is the ownership record's value for the address ip at host, written by cluster
+// (the root tenant's identifier, which survives a restore).
+func OwnerValue(cluster, host string, ip netip.Addr) string {
+	return "nextgen cluster=" + cluster + " v=" + OwnerToken(cluster, host, ip)
 }
 
 // OwnedBy says whether an ownership record's value names cluster.
 func OwnedBy(value, cluster string) bool {
 	return strings.HasPrefix(strings.Trim(value, `"`), "nextgen cluster="+cluster+" ")
+}
+
+// OwnedAddrs are the values of addrs that one of the ownership records own vouches for.
+func OwnedAddrs(cluster, host string, addrs, own []string) []string {
+	var out []string
+	for _, a := range addrs {
+		ip, err := netip.ParseAddr(a)
+		if err == nil && slices.Contains(own, OwnerValue(cluster, host, ip)) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// OwnedHosts are the hosts whose companion name holds an ownership record naming cluster.
+func (l Listing) OwnedHosts(cluster string) []string {
+	var out []string
+	for n, rrs := range l {
+		h, ok := strings.CutPrefix(n, OwnerLabel+".")
+		if !ok {
+			continue
+		}
+		for _, rr := range rrs {
+			if rr.Type == "TXT" && OwnedBy(rr.Data, cluster) {
+				out = append(out, h)
+				break
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // Listing is the zone's own records as the method lists them, by absolute lower-case name
@@ -313,7 +358,7 @@ func (l Listing) Holds(name, zone string) (addrs, others []string) {
 func (l Listing) Owner(host, cluster string) (own, others []string) {
 	for _, rr := range l[strings.ToLower(OwnerName(host))] {
 		if rr.Type == "TXT" && OwnedBy(rr.Data, cluster) {
-			own = append(own, rr.Data)
+			own = append(own, strings.Trim(rr.Data, `"`))
 			continue
 		}
 		if !signing[rr.Type] {

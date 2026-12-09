@@ -729,3 +729,26 @@ Two implementers work after stage 4.
 - Scale to zero, serverless Postgres, passkeys, `where: internet`, raw routes, and HTTP/3.
 - The cluster's authority, and routes that choose it explicitly.
 - Logs through the API, config files, and IPv4-only listeners (ADR 0023 option B).
+
+## Build log: slice 2
+
+`scripts/home-fence.sh` is written. Its header lists the `local.env` keys, with placeholder examples only. It has not run on the trial VM, which does not exist yet.
+
+**Tested** in the dev pod, as root, against loopback listeners started for the test. `sh -n` and `shellcheck -s sh` are clean.
+- Must-refuse: a closed loopback port, a documentation address that never answers, and a name that does not resolve. Must-answer: a loopback listener on IPv4 and one on IPv6. Result: each as it must be, `PASS`, exit 0.
+- The IPv4 listener added to the must-refuse list: `FAIL ... OPEN (must be REFUSED)`, exit 1.
+- A must-answer target with nothing listening: exit 1. An empty must-refuse list: exit 2.
+- fsync on the pod's disk, 100 writes of 4 KiB: p50 about 3.7 ms, p99 5 to 7 ms, of which about 1.4 ms is starting `dd` and the timing.
+
+**Not tested.** `--netns` and `icmp:` targets: the pod has no `ip` and no `ping`. The script refuses with exit 2 when they are missing. The slice's done condition, exit 1 with the router's resolver on the must-refuse list, needs the trial VM.
+
+**Decisions.**
+1. **Keys:** `HOME_FENCE_REFUSE` and `HOME_FENCE_ANSWER`, each separated by spaces, are required. `HOME_FENCE_STORE` (default `/var/lib/nextgen`), `HOME_FENCE_TIMEOUT` (3 s) and `HOME_FENCE_SYNCS` (200) are optional. `--env FILE` reads another file.
+2. **Targets:** `host:port` over TCP, with IPv6 as `[address]:port`, and `icmp:host`. UDP is left out, because a UDP probe cannot tell "refused" from "no reply" without an answering service.
+3. **REFUSED means no connection,** whatever the reason: a reset, no route, a name that does not resolve, or no answer within the timeout. The reason is printed after it. A must-answer target that is REFUSED fails the run too, so a dead network cannot pass.
+4. **Either list empty is exit 2,** not a pass.
+5. **TCP probes use bash's `/dev/tcp` under `timeout`,** because `nc` differs between distributions and is often missing. The script is POSIX sh; bash is only the probe.
+6. **fsync is timed one `dd ... conv=fsync` at a time,** with `date +%s%N`, to get percentiles from stock tools. Starting `dd` is in each number, so the same loop without fsync runs first and its p50 is printed as the overhead. The numbers are printed, not judged.
+7. **The output names no host.** It prints the kernel release and the targets the owner listed, so a run pasted into a report holds only what `local.env` already holds.
+
+**On placement order** (asked by the coordinator; nothing changed). A caller placed before its callee is not worth fixing in the scheduler. A callee can be placed again at any time later, so the agent has to update a caller's peers while it runs anyway, and it now does. Ordering the first placement would hide that path in the common case without removing it.

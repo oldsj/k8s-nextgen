@@ -85,7 +85,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [agent-substrate/substrate: architecture](https://github.com/agent-substrate/substrate/blob/v1.0.1/docs/concepts/architecture.md). Cited in [agent-platforms.md](agent-platforms.md), [runtime-open-questions.md](runtime-open-questions.md).
 - [neondatabase/autoscaling: ARCHITECTURE.md](https://github.com/neondatabase/autoscaling/blob/main/ARCHITECTURE.md). Cited in [neon.md](neon.md).
 - [tigerbeetle/tigerbeetle: ARCHITECTURE.md](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/ARCHITECTURE.md). Cited in [store-unconstrained.md](store-unconstrained.md).
-- [aurae-runtime/aurae: aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
+- [aurae-runtime/aurae: Aurae](https://github.com/aurae-runtime/aurae). Cited in [node-os.md](node-os.md), [design.md](../design.md).
 - [awslabs/aws-sigv4-proxy: aws-sigv4-proxy](https://github.com/awslabs/aws-sigv4-proxy). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [hashicorp/nomad-autoscaler: aws.go](https://github.com/hashicorp/nomad-autoscaler/blob/c14358cb3c4e8c3821654c396b906669e3738ddc/plugins/builtin/target/aws-asg/plugin/aws.go#L115-L295). Cited in [node-edge-open-questions.md](node-edge-open-questions.md).
 - [kubernetes-sigs/cluster-api-provider-aws: awsmachine_controller.go](https://github.com/kubernetes-sigs/cluster-api-provider-aws/blob/ebac8ceba4bc71a45b747bbe1d676e67beb9d2d6/controllers/awsmachine_controller.go#L500-L530). Cited in [node-edge-open-questions.md](node-edge-open-questions.md).
@@ -1781,7 +1781,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 
 ## docs.dolthub.com
 
-- [querying history](https://docs.dolthub.com/sql-reference/version-control/querying-history). Cited in [state-model-prior-art.md](state-model-prior-art.md), [store-options.md](store-options.md), [design.md](../design.md).
+- [Querying history](https://docs.dolthub.com/sql-reference/version-control/querying-history). Cited in [state-model-prior-art.md](state-model-prior-art.md), [store-options.md](store-options.md), [design.md](../design.md).
 - [system tables](https://docs.dolthub.com/sql-reference/version-control/dolt-system-tables). Cited in [state-model-prior-art.md](state-model-prior-art.md).
 
 ## docs.gitlab.com

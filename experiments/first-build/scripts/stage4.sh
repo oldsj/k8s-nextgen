@@ -142,7 +142,9 @@ command -v runsc >/dev/null 2>&1 || {
 	exit 1
 }
 
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage4.XXXXXX")
+TMPROOT=${TMPDIR:-/tmp}
+TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
+WORK=$(mktemp -d "$TMPROOT/stage4.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 STEP=""
 PID=""

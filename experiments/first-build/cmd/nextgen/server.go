@@ -233,7 +233,18 @@ func server(args []string) error {
 		return err
 	}
 	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{s}}, Budget: store.DefaultBudget,
-		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Running: clock.Cluster, Figures: stage2}).Handler()}
+		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Running: clock.Cluster, Figures: stage2,
+		Enrol: func(ctx context.Context) ([]string, error) {
+			// Enrolment on demand: the token file again, then the actors and grants to match.
+			if err := toks.Reload(); err != nil {
+				return nil, err
+			}
+			lines, err := adm.Enrol(ctx, toks.Lines())
+			for _, l := range lines {
+				logf("%s", l)
+			}
+			return lines, err
+		}}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"

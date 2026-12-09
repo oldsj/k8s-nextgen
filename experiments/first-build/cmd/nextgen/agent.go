@@ -1,0 +1,93 @@
+//go:build linux
+
+package main
+
+// `nextgen agent` is the node agent (plans/stage4.md, "The agent"); `agent clean` removes
+// this stage's names from the machine; `agent try` is slice 1's hidden runner.
+
+import (
+	"flag"
+	"fmt"
+	"net/netip"
+	"os"
+	"strings"
+
+	nodeagent "github.com/oldsj/k8s-nextgen/internal/agent/agent"
+	"github.com/oldsj/k8s-nextgen/internal/release"
+)
+
+func runAgent(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "try":
+			return agentTry(args[1:])
+		case "clean":
+			return agentClean(args[1:])
+		}
+	}
+	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
+	server := fs.String("server", "", "the control plane's URL")
+	node := fs.String("node", "", "this node's name")
+	token := fs.String("token", os.Getenv("NEXTGEN_TOKEN"), "the node's token (default $NEXTGEN_TOKEN)")
+	dir := fs.String("dir", "/var/lib/nextgen/agent", "state directory")
+	cache := fs.String("image-cache", "", "OCI layout shared across runs (default DIR/images)")
+	pool := fs.String("ipv4-pool", "10.89.0.0/24", "node-local IPv4 pool")
+	prefix := fs.String("prefix", "fd6e:6774:7279::/48", "cluster prefix when the welcome names none")
+	runscPath := fs.String("runsc", "runsc", "runsc binary")
+	die := fs.String("die-after-ready", "", "test hook: exit with no cleanup after the first report showing WORKLOAD ready")
+	machine := fs.String("machine-id", "", "test hook: the machine ID")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "usage: nextgen "+agentUsage)
+		return exitError
+	}
+	if (*die != "" || *machine != "") && os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --die-after-ready and --machine-id need NEXTGEN_TEST_HOOKS=1")
+		return exitError
+	}
+	if *server == "" || *node == "" || *token == "" {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --server, --node and --token are required")
+		return exitError
+	}
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "nextgen agent: runs as root")
+		return exitError
+	}
+	p4, err := netip.ParsePrefix(*pool)
+	if err != nil || !p4.Addr().Is4() {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --ipv4-pool:", *pool)
+		return exitError
+	}
+	p6, err := netip.ParsePrefix(*prefix)
+	if err != nil || !p6.Addr().Is6() {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --prefix:", *prefix)
+		return exitError
+	}
+	rp, err := lookPath(*runscPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return exitError
+	}
+	if err := os.MkdirAll(*dir, 0o700); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return exitError
+	}
+	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Node: *node, Token: *token,
+		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
+		Release: release.Version, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
+		DieAfterReady: *die, MachineID: *machine})
+}
+
+func agentClean(args []string) int {
+	fs := flag.NewFlagSet("agent clean", flag.ContinueOnError)
+	runscPath := fs.String("runsc", "runsc", "runsc binary")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
+		fmt.Fprintln(os.Stderr, "usage: nextgen agent clean [--runsc PATH]")
+		return exitError
+	}
+	rp, err := lookPath(*runscPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent clean:", err)
+		return exitError
+	}
+	return nodeagent.Clean(rp)
+}

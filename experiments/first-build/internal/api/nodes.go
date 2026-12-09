@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -16,6 +18,10 @@ import (
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	p, known := s.Tokens.Principal(tok)
+	if ok && !known && s.enrolUnknown(r.Context()) {
+		// A token added since the last enrolment: a node enrolled again after its removal.
+		p, known = s.Tokens.Principal(tok)
+	}
 	if !ok || !known || p.Node == "" {
 		writeErr(w, http.StatusUnauthorized, "error[A0100] a node session needs a node's bearer token")
 		return
@@ -25,6 +31,60 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Nodes.Serve(w, r, p)
+}
+
+// enrolUnknown runs enrolment for an unknown bearer token on the node route, at most once a
+// second. It says whether enrolment ran.
+func (s *Server) enrolUnknown(ctx context.Context) bool {
+	if s.Enrol == nil {
+		return false
+	}
+	s.enrolMu.Lock()
+	defer s.enrolMu.Unlock()
+	if time.Since(s.lastEnrol) < time.Second {
+		return false
+	}
+	s.lastEnrol = time.Now()
+	_, err := s.Enrol(ctx)
+	return err == nil
+}
+
+// nodeRemove answers POST /v1/node/remove?name=: decision 5 of plans/stage4.md. The node must
+// have no token line left. Enrolment runs at once, retiring the node's actor and grant; then
+// the sessions registry marks its node_session removed and refuses the open session S0110.
+func (s *Server) nodeRemove(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		return bad("name is required")
+	}
+	if s.Enrol == nil {
+		return bad("this server does not remove nodes")
+	}
+	s.enrolMu.Lock()
+	defer s.enrolMu.Unlock()
+	if err := s.Tokens.Reload(); err != nil {
+		return err
+	}
+	for _, l := range s.Tokens.Lines() {
+		if l.Type == "node" && l.Name == name {
+			writeErr(w, http.StatusConflict, "error[A0102] node "+name+" still has a token; run token remove --node "+name+" first")
+			return nil
+		}
+	}
+	enrolled, err := s.Enrol(r.Context())
+	if err != nil {
+		return err
+	}
+	s.lastEnrol = time.Now()
+	found, err := s.Nodes.Remove(r.Context(), name, p.Actor())
+	if err != nil {
+		return err
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "no node "+name+" has a session record to remove")
+		return nil
+	}
+	return writeJSON(w, map[string]any{"removed": name, "enrolled": enrolled})
 }
 
 // node answers GET /v1/node?name=: the node's recorded incarnation, its open session if any,

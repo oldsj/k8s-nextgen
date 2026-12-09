@@ -171,3 +171,15 @@ func NotAccepting(x nodeproto.Execution) []int {
 	}
 	return out
 }
+
+// IPv4Only lists the declared ports the node reported as accepting at the instance's IPv4
+// address and not at its IPv6 one: what R0110 names.
+func IPv4Only(x nodeproto.Execution) []int {
+	var out []int
+	for _, p := range x.PortsAccepting {
+		if !p.Accepting && p.IPv4Accepting {
+			out = append(out, p.Port)
+		}
+	}
+	return out
+}

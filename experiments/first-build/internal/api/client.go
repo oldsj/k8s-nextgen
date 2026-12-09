@@ -278,6 +278,27 @@ func (c *Client) Node(ctx context.Context, name string) (session.Info, error) {
 	return o, err
 }
 
+// NodeRemove removes a node (decision 5 of plans/stage4.md). It answers the node's name and
+// the enrolment lines.
+func (c *Client) NodeRemove(ctx context.Context, name string) (NodeRemoved, error) {
+	var o NodeRemoved
+	resp, err := c.do(ctx, http.MethodPost, "/v1/node/remove", url.Values{"name": {name}}, nil)
+	if err != nil {
+		return o, err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
+		return o, fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return o, nil
+}
+
+// NodeRemoved is node remove's answer.
+type NodeRemoved struct {
+	Removed  string   `json:"removed"`
+	Enrolled []string `json:"enrolled"`
+}
+
 // View gives a workload's view.
 func (c *Client) View(ctx context.Context, tenant, kind, name string) (view.Workload, error) {
 	var o view.Workload

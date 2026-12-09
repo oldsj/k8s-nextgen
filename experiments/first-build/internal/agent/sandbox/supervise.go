@@ -140,4 +140,27 @@ func finish(r *state.Record, e *state.Exit) {
 	}
 	m := ReadMem(r.ID)
 	e.OOMKill, e.Peak = m.OOMKill, m.Peak
+	if e.Code == 128 {
+		e.StartError = StartError(filepath.Join(filepath.Dir(r.Bundle), "log"))
+	}
+}
+
+// StartError finds runsc's own error in an execution's log: when the sandbox does not start,
+// runsc exits 128 and writes a line beginning "running container: ". An application that
+// exits 128 writes no such line. (An application could print one; that is not guarded.)
+func StartError(log string) string {
+	b, err := os.ReadFile(log)
+	if err != nil {
+		return ""
+	}
+	if len(b) > 64<<10 {
+		b = b[len(b)-64<<10:]
+	}
+	ls := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	for i := len(ls) - 1; i >= 0; i-- {
+		if strings.HasPrefix(ls[i], "running container: ") {
+			return ls[i]
+		}
+	}
+	return ""
 }

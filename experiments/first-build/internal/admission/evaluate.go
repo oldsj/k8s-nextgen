@@ -372,6 +372,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				lc = *pd.vals[f.ID].Str
 			}
 			od.Derives = derive.Lines(string(pd.row.Op), pd.row.Name, lc)
+			if f, ok := pd.kr.FieldByName(kinds.WorkloadMemory.Name); ok && pd.vals[f.ID].Int != nil && pd.row.Op != entry.Retire {
+				od.Derives = append(od.Derives, derive.MemoryLine(*pd.vals[f.ID].Int))
+			}
 		}
 		ev.plan.Objects = append(ev.plan.Objects, od)
 

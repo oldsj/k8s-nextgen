@@ -1,0 +1,224 @@
+//go:build linux
+
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
+	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
+	"github.com/oldsj/k8s-nextgen/internal/agent/state"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+)
+
+// adoption is what the start-up read found, acted on after the first welcome.
+type adoption struct {
+	running, exited, dropped int
+	clean                    []*state.Record // preparing or dropped: cleaned up after the welcome
+	again                    []*state.Record // preparing: its directory is removed, so it may start again
+	waits                    []*exe          // running with a dead supervisor: supervise --wait after the welcome
+}
+
+// adoptRead is step 2 of "Adoption, when the agent starts". It only reads the machine: the
+// executions it adopts are probed once, so the hello reports them ready, and their watchers
+// start after the welcome.
+func (ag *Agent) adoptRead() {
+	ad := &adoption{}
+	ag.adopt = ad
+	recs, err := ag.d.Records()
+	if err != nil {
+		ag.logf("adoption: %v", err)
+		return
+	}
+	for _, r := range recs {
+		if r.Phase == state.Ended {
+			continue
+		}
+		var a nodeproto.Assignment
+		if len(r.Assignment) == 0 || json.Unmarshal(r.Assignment, &a) != nil {
+			ad.clean = append(ad.clean, r) // not the agent's: try's, or unreadable
+			continue
+		}
+		dir := ag.d.ExecDir(r.ID)
+		e, _ := state.ReadExit(dir)
+		st := ""
+		if e == nil {
+			st = ag.rs.State(r.ID)
+		}
+		x := ag.newExe(a, nil)
+		x.r, x.adopted, x.startBoot = r, true, r.StartedBoot
+		x.everReady, x.maxReadyMs, x.digest = r.EverReady, r.MaxReadyMs, r.Digest
+		x.limit = r.Memory
+		switch {
+		case e != nil && r.Phase == state.Started:
+			ad.exited++
+			x.end(e, false, false)
+		case r.Phase == state.Started && st == "running":
+			ad.running++
+			x.state = "running"
+			m := sandbox.ReadMem(r.ID)
+			// Kills before this agent saw the execution are counted from zero: the cgroup is new
+			// with the execution.
+			x.oomCount, x.peak = m.OOMKill, m.Peak
+			if m.OOMKill > 0 {
+				x.oomBoot = state.BootNanos()
+			}
+			x.probe()
+			if !sandbox.SupervisorAlive(r) {
+				ad.waits = append(ad.waits, x)
+			}
+		case r.Phase == state.Preparing:
+			ad.again = append(ad.again, r)
+			continue
+		default:
+			ad.dropped++
+			ad.clean = append(ad.clean, r)
+			continue
+		}
+		ag.execs[a.Instance] = x
+		ag.finished[r.ID] = true
+	}
+}
+
+// afterWelcome is step 5: start the watchers, clean up what adoption dropped, remove orphans,
+// and log the adoption.
+func (ag *Agent) afterWelcome() {
+	ad := ag.adopt
+	if ad == nil {
+		ad = &adoption{}
+	}
+	for _, x := range ad.waits {
+		pid, start, err := sandbox.StartSupervisor(x.dir, true)
+		if err != nil {
+			ag.logf("%s: supervise --wait: %v", x.id, err)
+			continue
+		}
+		x.r.SupervisorPID, x.r.SupervisorStart = pid, start
+		ag.d.WriteRecord(x.r)
+	}
+	for _, r := range ad.clean {
+		cleanup(ag.d, ag.rs, r)
+	}
+	for _, r := range ad.again {
+		cleanup(ag.d, ag.rs, r)
+		os.RemoveAll(ag.d.ExecDir(r.ID))
+	}
+	ag.mu.Lock()
+	known := map[string]bool{}
+	live := map[string]bool{}
+	var xs []*exe
+	for _, x := range ag.execs {
+		known[x.id] = true
+		live[x.r.NetNS], live[x.r.Veth] = true, true
+		xs = append(xs, x)
+	}
+	ag.mu.Unlock()
+	orphans := removeOrphans(ag.rs, known, live, nil)
+	for _, x := range xs {
+		if x.unclean {
+			x.cleanup(x.r)
+			close(x.done)
+			continue
+		}
+		go x.run()
+	}
+	ag.logf("adopted %d running, %d exited, %d dropped, %d orphans removed", ad.running, ad.exited, ad.dropped, orphans)
+	ag.adopt = nil
+}
+
+// removeOrphans removes containers, namespaces, veths and cgroups with this stage's names that
+// no live execution holds. say, when set, is told each one.
+func removeOrphans(rs sandbox.Runsc, known, live map[string]bool, say func(string)) int {
+	n := 0
+	note := func(s string) {
+		n++
+		if say != nil {
+			say(s)
+		}
+	}
+	if ids, err := rs.List(); err == nil {
+		for _, id := range ids {
+			if !known[id] && rs.Delete(id) == nil {
+				note("container " + id)
+			}
+		}
+	}
+	nss, veths := netns.Ours()
+	for _, ns := range nss {
+		if !live[ns] {
+			netns.Teardown(ns, "ngh"+strings.TrimPrefix(ns, "ng-"))
+			note("namespace " + ns)
+		}
+	}
+	for _, v := range veths {
+		if !live[v] {
+			if _, err := os.Stat("/sys/class/net/" + v); err == nil {
+				netns.Teardown("ng-"+strings.TrimPrefix(v, "ngh"), v)
+				note("veth " + v)
+			}
+		}
+	}
+	for _, c := range sandbox.Cgroups() {
+		if !known[c] && sandbox.RemoveCgroup(c) == nil {
+			note("cgroup " + c)
+		}
+	}
+	return n
+}
+
+// Clean is `nextgen agent clean`: it removes every container under the agent's runsc root,
+// and every namespace, veth, cgroup and nft table with this stage's names. It prints each, then
+// `removed N`. It reads no state directory, so run it with no agent running.
+func Clean(runsc string) int {
+	rs := sandbox.Runsc{Path: runsc, Root: sandbox.Root}
+	if ids, err := rs.List(); err == nil {
+		for _, id := range ids {
+			rs.Kill(id, "KILL")
+		}
+	}
+	n := removeOrphans(rs, map[string]bool{}, map[string]bool{}, func(s string) { fmt.Println("removed", s) })
+	if netns.RemoveTable() {
+		n++
+		fmt.Println("removed nft table inet nextgen")
+	}
+	fmt.Printf("removed %d\n", n)
+	return ExitOK
+}
+
+// hostSetup is the agent's change to the whole machine at a welcome: the node's address on
+// nextgen0, and IPv6 forwarding on, with accept_ra 2 on the uplink when the kernel takes its
+// router from router advertisements. The nft table is slice 6.
+func hostSetup(node netip.Addr) error {
+	if err := netns.NodeSetup(node); err != nil {
+		return err
+	}
+	if up := uplink(); up != "" {
+		p := "/proc/sys/net/ipv6/conf/" + up + "/accept_ra"
+		if b, err := os.ReadFile(p); err == nil && strings.TrimSpace(string(b)) == "1" {
+			if err := os.WriteFile(p, []byte("2"), 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	return os.WriteFile("/proc/sys/net/ipv6/conf/all/forwarding", []byte("1"), 0o644)
+}
+
+// uplink is the interface of the IPv6 default route, or "".
+func uplink() string {
+	out, err := exec.Command("ip", "-6", "route", "show", "default").Output()
+	if err != nil {
+		return ""
+	}
+	f := strings.Fields(string(out))
+	for i := 0; i+1 < len(f); i++ {
+		if f[i] == "dev" {
+			return f[i+1]
+		}
+	}
+	return ""
+}

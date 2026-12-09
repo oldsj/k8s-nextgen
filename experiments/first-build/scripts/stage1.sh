@@ -55,7 +55,9 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 EX=$ROOT/examples/stage1
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage1.XXXXXX")
+TMPROOT=${TMPDIR:-/tmp}
+TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
+WORK=$(mktemp -d "$TMPROOT/stage1.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12"}
 STEP=""

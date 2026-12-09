@@ -122,6 +122,8 @@ func missing(has bool, state string, gen int64, h evidence.Health) string {
 		return "no instance placed: waiting for a node with a session"
 	case state == "backoff":
 		return fmt.Sprintf("generation %d ended; waiting to restart", gen)
+	case state == "waiting":
+		return fmt.Sprintf("generation %d lost its node; waiting for a node with a session", gen)
 	case h.Node == "":
 		return fmt.Sprintf("no counted report about generation %d", gen)
 	case h.State == evidence.Unknown:

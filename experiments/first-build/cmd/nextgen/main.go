@@ -26,7 +26,7 @@ var modes = map[string]mode{
 	"delete":     {"delete KIND NAME --tenant T [--request-id ID]", cli.Delete},
 	"server":     {serverUsage, runServer},
 	"view":       {"view workload NAME --tenant T [--field F]", cli.View},
-	"node":       {"node NAME [--field incarnation|session|refusals]", cli.Node},
+	"node":       {"node NAME [--field incarnation|session|refusals|key|run|classes|runtime] | node remove NAME", cli.Node},
 	"explain":    {"explain --changeset C | --request R [--actor A] | --id ID | KIND NAME --tenant T [--json] [--field F]", cli.Explain},
 	"get":        {"get KIND NAME --tenant T [--field F] | get --id ID [--at 1.42]", cli.Get},
 	"list":       {"list KIND --tenant T", cli.List},

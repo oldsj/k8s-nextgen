@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
@@ -81,7 +82,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"calls","type":{"base":"list","elem":{"base":"ref","ref":"workload"}},"default":[],"effect":"live"},
 		{"name":"isolation","type":{"base":"enum","values":["sandbox"]},"default":"sandbox","effect":"replace"},
 		{"name":"lifecycle","type":{"base":"enum","values":["service","job"]},"default":"service","effect":"replace"},
-		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":16777216,"max":68719476736},"default":"256Mi","effect":"restart"},
+		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":` + memoryFloor + `,"max":68719476736},"default":"256Mi","effect":"restart"},
 		{"name":"ready_within","type":{"base":"quantity","unit":"duration","min":1000,"max":600000},"default":"10s","effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"restart"},
 		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"}],
@@ -95,7 +96,9 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"incarnation","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"since_session","type":{"base":"string","max_len":64},"effect":"live"},
 		{"name":"agent","type":{"base":"string","max_len":128},"effect":"live"},
-		{"name":"replaced","type":{"base":"list","elem":{"base":"string"}},"default":[],"effect":"live"}]}`},
+		{"name":"replaced","type":{"base":"list","elem":{"base":"string"}},"default":[],"effect":"live"},
+		{"name":"key","type":{"base":"string","max_len":128},"effect":"live"},
+		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
 		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
@@ -109,18 +112,19 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"ports","type":{"base":"list","elem":{"base":"record","fields":[{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"effect":"live"},
 		{"name":"isolation","type":{"base":"enum","values":["sandbox"]},"effect":"live"},
 		{"name":"lifecycle","type":{"base":"enum","values":["service","job"]},"effect":"live"},
-		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":16777216,"max":68719476736},"effect":"live"},
+		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":` + memoryFloor + `,"max":68719476736},"effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"}]}`},
 	{"instance", `{"class":"decision","converges":"commit","fields":[
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
 		{"name":"placement","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
-		{"name":"state","type":{"base":"enum","values":["placed","backoff","stopped","done"]},"required":true,"effect":"live"},
+		{"name":"state","type":{"base":"enum","values":["placed","backoff","stopped","done","waiting"]},"required":true,"effect":"live"},
 		{"name":"failures","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"last_end","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
-		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"}]}`},
+		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"},
+		{"name":"address","type":{"base":"string","max_len":45},"effect":"live"}]}`},
 	{"outcome", `{"class":"decision","converges":"commit","fields":[
 		{"name":"changeset","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"target","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
@@ -141,7 +145,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"replaced_by","type":{"base":"string","max_len":36},"effect":"live"}]}`},
 }
 
-// workloadDiagnoses are the seven declarations on the workload kind (plans/stage2.md, "The
+// workloadDiagnoses are the ten declarations on the workload kind (plans/stage2.md, "The
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
@@ -182,7 +186,25 @@ const workloadDiagnoses = `[
 	          {"name":"callee","type":{"base":"string"},"required":true},{"name":"callee_id","type":{"base":"string"},"required":true},
 	          {"name":"callee_code","type":{"base":"string"}}],
 	 "message":"{workload} has run {ran} and is not ready; it calls {callee}, which is not ready",
-	 "help":"fix {callee} first; {workload} is not restarted for this, so it becomes ready by itself once {callee} is"}]`
+	 "help":"fix {callee} first; {workload} is not restarted for this, so it becomes ready by itself once {callee} is"},
+	{"code":"R0108","title":"a child process was killed for memory",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"memory","type":{"base":"quantity","unit":"bytes"},"required":true},
+	          {"name":"kills","type":{"base":"int"},"required":true},{"name":"since","type":{"base":"quantity","unit":"duration"},"required":true}],
+	 "message":"{workload}: a child process was killed for memory ({kills} so far in this execution, the last {since} ago)\nthe main process runs on within its limit of {memory}",
+	 "help":"raise memory above {memory}, or make the children use less; memory is both what is reserved and the limit, and the sandbox's own share counts in it"},
+	{"code":"R0109","title":"the sandbox did not start",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"error","type":{"base":"string"},"required":true}],
+	 "message":"{workload}: the sandbox did not start\nthe node said: {error}",
+	 "help":"the runtime refused the instance before its process ran; the node's log for the instance says why"},
+	{"code":"R0110","title":"a port accepts connections on IPv4 only",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true},
+	          {"name":"port","type":{"base":"int"},"required":true}],
+	 "message":"{workload} has run {ran}; port {port} accepts connections on IPv4 only, and the cluster reaches instances over IPv6",
+	 "help":"listen on [::]:{port}"}]`
+
+// memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of
+// plans/stage4.md). Below it, plan refuses the field.
+var memoryFloor = fmt.Sprint(release.MemoryFloor)
 
 // seedDefs compiles the seed's kinds without identities: the kind that describes kinds first,
 // then the rest through the same code that checks a tenant's kind. It panics on a bug in the

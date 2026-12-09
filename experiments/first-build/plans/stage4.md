@@ -775,3 +775,57 @@ The demonstration script, `scripts/stage4.sh`, and its workloads in `examples/st
 
 - A `STAGE4_VM` that does not start with `nextgen-` is a failure, not a SKIP.
 - Step 6 uses no `late:` script. The agent's hello after `kill -CONT` is the late report, as the plan says. The explain checks are stage 2's, with this node's name.
+
+## Build log: slice 4
+
+### What was built
+- `internal/agent/agent`: the session (hello with the proof, the inventory, classes `sandbox` and the runtime from `runsc --version`), reconnect with full jitter, S0108 retried after `retry_after`, S0102 and S0110 stop everything and exit 3, reports on every change (checked every 50 ms) and on every ping, reconcile of the assignment set, the memory poll every 200 ms, probes every 1 s, listening ports every 5 s while not ready, a lost supervisor (`supervise --wait`, or the exit written with `lost_status` when the container is gone), adoption read before the hello and acted on after the welcome, and `agent clean`.
+- `internal/agent/probe`: the TCP probe at IPv6 and IPv4, and the `/proc/net/tcp` parser.
+- `cmd/nextgen/agent.go`: `agent`, `agent clean` and `agent try`.
+- `state`: a record keeps the whole assignment, so adoption can report it; the exit keeps `start_error`; writes use a temporary name of their own, and the IPv4 pool takes a lock, because executions start in parallel. The first run lost an execution to a shared `.tmp` name.
+- Hooks left for slice 6: `removed()` for S0110, and the live `calls` copied into the held assignment with no rules yet. The welcome turns on IPv6 forwarding, and sets `accept_ra` 2 on the uplink only when the kernel takes routes from RAs (on the VM it is 0: networkd does it).
+
+### R0109: a sandbox that does not start
+`runsc run` exits 128 and writes one line beginning `running container: ` to the log, for example `... creating process: failed to load /nonexistent: no such file or directory` (or `permission denied` for a file that is not executable). An application's own exit 128 writes no such line. The supervisor stores that line as `start_error`, and the agent reports the execution `failed` with it. An application that prints such a line would be read as a start failure.
+
+### Step 2 does not hold under gVisor
+A child that runs out of memory takes the whole sandbox. The kernel's OOM killer picks `gvisor_sentry` (dmesg: `Killed process ... (gvisor_sentry)`), so `runsc run` exits 137 with `oom_kill` 1, three times in three generations. `memory.oom.group` 0 does not help, because every guest process lives in the one sentry. The agent reads it, correctly, as R0106. R0108 needs a guest-side limit below the cgroup's, so that the sentry kills the child first; that is not in runsc's flags as checked, and is open.
+
+### Steps 0 to 3 in the VM
+With `scripts/stage4.sh` as written, step 1 stops at the first check that depends on the control plane. With a copy changed in four places, steps 0, 1 and 3 pass; step 2 fails as above. The four changes, each outside the agent:
+1. `FLOOR` is read by `ex tenant.json floor` before it is set; `set -u` stops the script. Run with `FLOOR=0` in the environment.
+2. R0110's text from the control plane has no `(ready_within 4 s)`.
+3. The view does not show an execution's output, so `crash: to stdout` is missing; the agent reports it (`output`, the last 5 lines).
+4. `api is ready at generation 2`: at time scale 10 the crash loop reached generation 4 before the fix in one run of three. Step 3b's `exit 137 (killed)` is `exit 137 after ready 0 s` in the decision. Step 3d takes `c0` when `outcome.state` still says `converged` from generation 2, before generation 3's container exists, so the clone looks as if it changed the containers. It changed nothing: the containers it was blamed for were started by the main agent 0.1 s before the copy.
+
+Measured on the way: adoption after `kill -9` of the agent reported `adopted 2 running` with the same containers, supervisors and incarnation, no decisions, and never not ready. The clone was refused S0108 10 times in 10 s. During step 2's three OOM kills the agent once lost its session to the 1.5 s silence deadline and was welcomed again at once; the cause, the agent or the loaded VM, was not found. A lost supervisor's end reached the control plane within 1 s as `exit -1`, `lost_status`.
+
+## Build log: slice 3
+
+Protocol 2 and node identity, on the control plane and the fake node. `scripts/stage1.sh` and `scripts/stage2.sh` pass in the pod. The proto attack, run from this tree, refused T8 S0109 for a stolen incarnation with its own key and S0108 for a copied key and incarnation, 5 of 5 tries each, with the session unchanged, the first connection open and no decisions.
+
+### Decisions the owner should see
+
+1. **Removal is an update, not a tombstone.** The store tombstones only retiring objects, and admission lets only controller:retirement write a tombstone. So `node remove` sets the node_session's `state` to `removed`, and the instance on that node gets `state: waiting` with no node. controller:instances then places it again as generation + 1 with reason `lost` on a placeable node. The instance keeps its ID and its address.
+2. **A rejoin after removal updates the same node_session record** back to `joined` with the new key and incarnation, rather than inserting a second record.
+3. **A0102** is the new code for `node remove` while a node token line remains (HTTP 409). The order is: reload the token file, refuse if a line names the node, run enrolment, then remove.
+4. **Enrolment on demand.** The connect route runs enrolment when a node token is unknown, at most once a second. Without it, `token add` after a removal would need a server restart.
+5. **S0109 also covers a hello with no run** or a proof that does not verify, as well as a key that does not match the incarnation's recorded key.
+6. **S0108 retries after 1 s.** The same run reconnecting replaces its own connection, as before.
+7. **The key on the wire** is base64 of the PKIX DER encoding of a P-384 public key. The fingerprint is `sha256:` and the hex of the DER's SHA-256. The proof is ECDSA over SHA-384 of a length-prefixed message: a fixed context string, the nonce, the node, the incarnation, the run and the key.
+8. **Address collisions** are checked by scanning each node_session's node index for live instances. Nothing indexes addresses yet.
+9. **The fake node's IPv4 pool is 10.88.0.0/16**, for the `ipv4` field only.
+10. **Exit.Signal is an int**, the signal number. The fake node gives 9 for code 137.
+11. **The memory line goes in the plan's Derives lines**: `memory 32Mi: about 12Mi of it is the sandbox's own (measured for this release)`. A retire has no line.
+12. **The timing field `child_oom_ms`** is new: R0108 holds for 10 minutes after a child's OOM kill, scaled.
+13. **R0108's message** reads "a child process was killed for memory (N so far in this execution, the last T ago)". It is shown while the execution stays ready.
+14. **A Refused frame inside a session** is now acted on by the fake node, so S0110 stops it even when it comes after the Welcome.
+
+### The two constants
+
+`release.MemoryFloor` is 32 MiB and `release.SandboxShare` is 12 MiB, from slice 1's measurements. They were measured on one arm64 VM, with the runs at the same time, under no traffic. The seed's memory minimum is the floor, so `examples/stage1/kind-workload-image.json` now says 33554432.
+
+### Not done
+
+- `verify/attack/proto.go` covers T8's two cases. No attack covers `node remove`, or the rejoin after it. Those were checked once by hand in the pod: the fake node exited 3 after S0110 and deleted its key; the instance waited and was placed again as generation 2 with the same address when the node rejoined with a new key.
+- Classes are checked only for `sandbox`. No fake node offers another class.

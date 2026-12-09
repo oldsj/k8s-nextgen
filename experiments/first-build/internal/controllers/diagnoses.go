@@ -187,6 +187,9 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 		case x.PullError != "":
 			facts["image"], facts["error"] = view.Str(k.Placement, p, "image"), x.PullError
 			return candidate{code: "R0101", facts: facts}
+		case x.StartError != "":
+			facts["error"] = x.StartError
+			return candidate{code: "R0109", facts: facts}
 		case x.Exit == nil:
 			return candidate{} // stopped
 		case x.Exit.OOMKilled:
@@ -209,6 +212,16 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 		return candidate{}
 	}
 	h := c.o.Evidence.Health(inst.ID, gen)
+	// A child killed for memory while the main process runs: R0108, whatever the readiness,
+	// until ChildOOM passes with no new kill.
+	if x := h.Exec; h.State != evidence.Unknown && x.State == "running" && x.OOMKills > 0 {
+		if left := c.o.Timing.ChildOOM - time.Duration(x.SinceOOMMs)*time.Millisecond; left > 0 {
+			p, _ := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+			facts["memory"], facts["kills"], facts["since"] = ms(view.Int(k.Placement, p, "memory")), ms(x.OOMKills), ms(x.SinceOOMMs)
+			c.diagnoses.AddAfter(w.ID, left+10*time.Millisecond)
+			return candidate{code: "R0108", facts: facts}
+		}
+	}
 	switch {
 	case h.State == evidence.Ready:
 		return candidate{ready: true}
@@ -235,6 +248,10 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 			}
 			return candidate{code: "R0107", facts: facts}
 		}
+	}
+	if v4 := evidence.IPv4Only(h.Exec); len(v4) > 0 {
+		facts["port"] = strconv.Itoa(v4[0])
+		return candidate{code: "R0110", facts: facts}
 	}
 	facts["ready_within"] = ms(within)
 	ports := []string{}

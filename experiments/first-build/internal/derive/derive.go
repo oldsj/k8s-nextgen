@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 )
 
 // Desired is one instance a workload wants: its name and lifecycle.
@@ -77,4 +78,21 @@ func Runs(placement, revision map[string]kinds.Value) bool {
 		}
 	}
 	return true
+}
+
+// MemoryLine is plan's line on a workload's memory (decision 1 of plans/stage4.md): a declared
+// size includes the sandbox's own memory, and this release's measured share is shown.
+func MemoryLine(bytes int64) string {
+	return fmt.Sprintf("memory %s: about %s of it is the sandbox's own (measured for this release)",
+		mebi(bytes), mebi(release.SandboxShare))
+}
+
+func mebi(b int64) string {
+	if b%(1<<30) == 0 {
+		return fmt.Sprintf("%dGi", b>>30)
+	}
+	if b%(1<<20) == 0 {
+		return fmt.Sprintf("%dMi", b>>20)
+	}
+	return fmt.Sprintf("%d bytes", b)
 }

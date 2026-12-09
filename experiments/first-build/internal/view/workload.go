@@ -47,6 +47,10 @@ type Health struct {
 	UpMs       int64  `json:"up_ms"`
 	ReadyForMs int64  `json:"ready_for_ms"`
 	State      string `json:"exec_state"`
+	IPv4       string `json:"ipv4"`
+	OOMKills   int64  `json:"oom_kills"`
+	MemoryPeak int64  `json:"memory_peak"`
+	Image      string `json:"image_digest"`
 }
 
 type Instance struct {
@@ -60,6 +64,7 @@ type Instance struct {
 	RetryInMs  int64             `json:"retry_in_ms,omitempty"` // in backoff: running time until the restart
 	Placement  string            `json:"placement"`
 	PlacedAt   string            `json:"placed_at"` // the log index of the current placement
+	Address    string            `json:"address"`   // its IPv6 address, kept across generations
 	LastEnd    map[string]string `json:"last_end,omitempty"`
 }
 
@@ -103,7 +108,11 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		in := &Instance{ID: inst.ID.String(), Name: inst.Name, Node: Str(k.Instance, inst, "node"),
 			Generation: Int(k.Instance, inst, "generation"), State: Str(k.Instance, inst, "state"),
 			Failures: Int(k.Instance, inst, "failures"), BackoffMs: Int(k.Instance, inst, "backoff_ms"),
-			Placement: Str(k.Instance, inst, "placement")}
+			Placement: Str(k.Instance, inst, "placement"), Address: Str(k.Instance, inst, "address")}
+		if in.State == "waiting" {
+			in.Node = "" // its node was removed; it has none until it is placed again
+			out.Now = "waiting for a node with a session"
+		}
 		if in.State == "backoff" && live.Running != nil {
 			if began, err := v.RunningAt(inst.Index); err == nil {
 				in.RetryInMs = max(1, began+in.BackoffMs-time.Duration(live.Running()).Milliseconds())
@@ -119,8 +128,11 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 			out.Ready = h.State
 			if h.Node != "" {
 				out.Health = &Health{Node: h.Node, Session: h.Session.String(), Seq: h.Seq, AgeMs: h.Age.Milliseconds(),
-					UpMs: h.Exec.UpMs, ReadyForMs: h.Exec.ReadyForMs, State: h.Exec.State}
-				out.Now = nowLine(h)
+					UpMs: h.Exec.UpMs, ReadyForMs: h.Exec.ReadyForMs, State: h.Exec.State,
+					IPv4: h.Exec.IPv4, OOMKills: h.Exec.OOMKills, MemoryPeak: h.Exec.MemoryPeak, Image: h.Exec.ImageDigest}
+				if in.State != "waiting" {
+					out.Now = nowLine(h)
+				}
 			}
 			out.Flips = live.Evidence.Flips(inst.ID, live.FlipWindow)
 		}

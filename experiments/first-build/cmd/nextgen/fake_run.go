@@ -120,28 +120,7 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 	case err != nil:
 		return a.jitter(), 0, false
 	case m.Refused != nil:
-		r := m.Refused
-		a.logf("refused %s %s", r.Code, r.Message)
-		if r.StopAll {
-			k, err := a.n.StopAll(time.Now())
-			if err != nil {
-				a.logf("stopping the instances failed: %v", err)
-			}
-			if r.Code == "S0110" {
-				// Removed: the key and the incarnation go, so the next start joins as a new node.
-				if err := a.n.Forget(); err != nil {
-					a.logf("forgetting the key failed: %v", err)
-				}
-				a.logf("removed; stopped %d instances", k)
-				return 0, exitReplaced, true
-			}
-			a.logf("replaced by another agent; stopped %d instances", k)
-			return 0, exitReplaced, true
-		}
-		if r.RetryAfterMs > 0 {
-			return time.Duration(r.RetryAfterMs)*time.Millisecond + 20*time.Millisecond, 0, false
-		}
-		return a.jitter(), 0, false
+		return a.refused(m.Refused)
 	case m.Welcome == nil:
 		a.logf("the control plane sent %s before Welcome", m.Kind())
 		return a.jitter(), 0, false
@@ -160,13 +139,42 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 	if w.ReconnectMs > 0 && w.ReconnectCapMs > 0 {
 		a.base, a.cap = time.Duration(w.ReconnectMs)*time.Millisecond, time.Duration(w.ReconnectCapMs)*time.Millisecond
 	}
-	a.session(c, w.Session)
+	if code, done := a.session(c, w.Session); done {
+		return 0, code, true
+	}
+	return a.jitter(), 0, false
+}
+
+// refused acts on a Refused frame, before the Welcome or in a session: S0102 and S0110 stop
+// every instance and exit 3, and S0110 also deletes the key and the incarnation, so the next
+// start joins as a new node. Others wait the time the refusal names, or a jittered backoff.
+func (a *agent) refused(r *nodeproto.Refused) (time.Duration, int, bool) {
+	a.logf("refused %s %s", r.Code, r.Message)
+	if r.StopAll {
+		k, err := a.n.StopAll(time.Now())
+		if err != nil {
+			a.logf("stopping the instances failed: %v", err)
+		}
+		if r.Code == "S0110" {
+			if err := a.n.Forget(); err != nil {
+				a.logf("forgetting the key failed: %v", err)
+			}
+			a.logf("removed; stopped %d instances", k)
+			return 0, exitReplaced, true
+		}
+		a.logf("replaced by another agent; stopped %d instances", k)
+		return 0, exitReplaced, true
+	}
+	if r.RetryAfterMs > 0 {
+		return time.Duration(r.RetryAfterMs)*time.Millisecond + 20*time.Millisecond, 0, false
+	}
 	return a.jitter(), 0, false
 }
 
 // session runs one open session: Assign applies the set, Ping is answered with a report, and
-// a report also goes out whenever the inventory changes, checked every 50 ms.
-func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) {
+// a report also goes out whenever the inventory changes, checked every 50 ms. A Refused frame
+// in the session (S0110) ends it; done is true when the process should exit with code.
+func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, done bool) {
 	frames := make(chan nodeproto.Msg, 16)
 	errc := make(chan error, 1)
 	go func() {
@@ -195,11 +203,21 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) {
 	for {
 		select {
 		case err := <-errc:
+			// A frame read before the error, such as a Refused, still counts.
+			for len(frames) > 0 {
+				if m := <-frames; m.Refused != nil {
+					_, code, done := a.refused(m.Refused)
+					return code, done
+				}
+			}
 			a.logf("connection lost: %v", err)
-			return
+			return 0, false
 		case m := <-frames:
 			now := time.Now()
 			switch {
+			case m.Refused != nil:
+				_, code, done := a.refused(m.Refused)
+				return code, done
 			case m.Assign != nil:
 				if err := a.n.Assign(m.Assign.Instances, now); err != nil {
 					a.logf("assign: %v", err)

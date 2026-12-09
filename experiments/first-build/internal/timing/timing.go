@@ -24,6 +24,7 @@ type Settings struct {
 	Refill     time.Duration // the damping bucket gains one transition this often
 	FlipWindow time.Duration // the view counts readiness changes over this window
 	Bucket     int           // the damping bucket's size
+	ChildOOM   time.Duration // R0108 ends after this long with no new child killed for memory
 
 	MinUp           time.Duration // the agent's readiness needs the process up this long
 	FakePull        time.Duration // the fake node's image pull
@@ -40,7 +41,7 @@ func Real() Settings {
 		ReconnectBase: 500 * time.Millisecond, ReconnectCap: 30 * time.Second,
 		Settle: 10 * time.Second, ProgressDeadline: 10 * time.Minute,
 		BackoffBase: 5 * time.Second, BackoffCap: 5 * time.Minute, ResetAfter: 10 * time.Minute,
-		Refill: 100 * time.Second, FlipWindow: 10 * time.Minute, Bucket: 6,
+		Refill: 100 * time.Second, FlipWindow: 10 * time.Minute, Bucket: 6, ChildOOM: 10 * time.Minute,
 		MinUp: time.Second, FakePull: 300 * time.Millisecond, FakeExitOnStart: 800 * time.Millisecond,
 		PauseTick: 100 * time.Millisecond, PauseThreshold: time.Second,
 	}
@@ -57,7 +58,7 @@ func (s Settings) Scaled(n int) Settings {
 	for _, v := range []*time.Duration{
 		&s.Ping, &s.Silence, &s.Fresh, &s.Expiry, &s.ReconnectBase, &s.ReconnectCap,
 		&s.Settle, &s.ProgressDeadline, &s.BackoffBase, &s.BackoffCap, &s.ResetAfter,
-		&s.Refill, &s.FlipWindow, &s.MinUp, &s.FakePull, &s.FakeExitOnStart,
+		&s.Refill, &s.FlipWindow, &s.ChildOOM, &s.MinUp, &s.FakePull, &s.FakeExitOnStart,
 	} {
 		d(v)
 	}
@@ -82,7 +83,7 @@ func (s Settings) Fields() []Field {
 		{"expiry_ms", ms(s.Expiry)}, {"reconnect_base_ms", ms(s.ReconnectBase)}, {"reconnect_cap_ms", ms(s.ReconnectCap)},
 		{"grace_ms", ms(s.Grace())}, {"settle_ms", ms(s.Settle)}, {"progress_deadline_ms", ms(s.ProgressDeadline)},
 		{"backoff_base_ms", ms(s.BackoffBase)}, {"backoff_cap_ms", ms(s.BackoffCap)}, {"reset_after_ms", ms(s.ResetAfter)},
-		{"refill_ms", ms(s.Refill)}, {"flip_window_ms", ms(s.FlipWindow)}, {"bucket", int64(s.Bucket)},
+		{"refill_ms", ms(s.Refill)}, {"flip_window_ms", ms(s.FlipWindow)}, {"bucket", int64(s.Bucket)}, {"child_oom_ms", ms(s.ChildOOM)},
 		{"min_up_ms", ms(s.MinUp)}, {"fake_pull_ms", ms(s.FakePull)}, {"fake_exit_on_start_ms", ms(s.FakeExitOnStart)},
 		{"pause_tick_ms", ms(s.PauseTick)}, {"pause_threshold_ms", ms(s.PauseThreshold)},
 	}

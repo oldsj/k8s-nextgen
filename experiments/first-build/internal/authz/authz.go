@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
@@ -199,12 +200,31 @@ func (l tokenLine) principal() Principal {
 
 // Tokens maps the SHA-256 of each bearer token to its principal. The file never holds a token.
 type Tokens struct {
+	path   string
+	mu     sync.RWMutex
 	byHash map[[32]byte]Principal
 	lines  []Line
 }
 
 // Lines are the file's lines, in order, for enrolment.
-func (t *Tokens) Lines() []Line { return t.lines }
+func (t *Tokens) Lines() []Line {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.lines
+}
+
+// Reload reads the token file again, for enrolment after start. On an error the tokens in
+// force stay.
+func (t *Tokens) Reload() error {
+	n, err := LoadTokens(t.path)
+	if err != nil {
+		return err
+	}
+	t.mu.Lock()
+	t.byHash, t.lines = n.byHash, n.lines
+	t.mu.Unlock()
+	return nil
+}
 
 // ErrOldFormat means the token file is from a release before entry format 2: a line has no
 // actor identity.
@@ -225,7 +245,7 @@ func LoadTokens(path string) (*Tokens, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tokens{byHash: map[[32]byte]Principal{}}
+	t := &Tokens{path: path, byHash: map[[32]byte]Principal{}}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for n := 1; sc.Scan(); n++ {
 		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
@@ -260,6 +280,8 @@ func LoadTokens(path string) (*Tokens, error) {
 // Principal returns the principal a bearer token stands for.
 func (t *Tokens) Principal(bearer string) (Principal, bool) {
 	h := sha256.Sum256([]byte(bearer))
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	for k, p := range t.byHash {
 		if subtle.ConstantTimeCompare(k[:], h[:]) == 1 {
 			return p, true

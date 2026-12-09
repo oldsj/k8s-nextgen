@@ -24,14 +24,6 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/agent/state"
 )
 
-func runAgent(args []string) int {
-	if len(args) > 0 && args[0] == "try" {
-		return agentTry(args[1:])
-	}
-	fmt.Fprintln(os.Stderr, "nextgen agent: the agent itself is not built yet (stage 4, slice 4)")
-	return exitError
-}
-
 type listFlag []string
 
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }

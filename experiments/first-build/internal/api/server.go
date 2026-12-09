@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
@@ -53,6 +54,12 @@ type Server struct {
 	Timing   timing.Settings
 	Running  func() runclock.Running // the cluster's running time, for backoff and damping waits
 	Figures  func() []store.Figure
+	// Enrol reads the token file again and makes the actors and grants match it (enrolment on
+	// demand, plans/stage4.md decision 5). Nil serves no node remove.
+	Enrol func(ctx context.Context) ([]string, error)
+
+	enrolMu   sync.Mutex
+	lastEnrol time.Time
 }
 
 func (s *Server) Handler() http.Handler {
@@ -72,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	if s.Nodes != nil {
 		mux.HandleFunc("GET "+nodeproto.Path, s.connect)
 		mux.HandleFunc("GET /v1/node", s.auth(authz.Read, s.node))
+		mux.HandleFunc("POST /v1/node/remove", s.auth(authz.Admin, s.nodeRemove))
 		mux.HandleFunc("GET /v1/view", s.auth(authz.Read, s.view))
 		mux.HandleFunc("GET /v1/explain", s.auth(authz.Read, s.explain))
 	}

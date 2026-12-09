@@ -10,6 +10,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -17,6 +18,8 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/netaddr"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -58,7 +61,8 @@ type Registry struct {
 	nodes   map[string]*node
 	counter uint64
 	started bool
-	cluster int // the cluster version, read at Start; the handshake refuses releases below it minus one
+	cluster int          // the cluster version, read at Start; the handshake refuses releases below it minus one
+	prefix  netip.Prefix // the cluster's /48, from the root tenant's identity
 }
 
 type instGen struct {
@@ -75,8 +79,18 @@ type node struct {
 	heardSet bool
 	cur      *conn
 	refusals int
+	hello    helloFacts       // from the current session's Hello
 	inc      ident.ID         // the incarnation the told set is about
 	told     map[instGen]bool // assignments the incarnation acknowledged, across its sessions
+}
+
+// helloFacts are what the current session's Hello said about the node, for `node` and placement.
+type helloFacts struct {
+	key     string // the key's fingerprint
+	run     ident.ID
+	classes []string
+	runtime string
+	address string
 }
 
 type tick struct {
@@ -88,6 +102,7 @@ type conn struct {
 	nc   *nodeproto.Conn
 	sess nodeproto.SessionNo
 	inc  ident.ID
+	run  ident.ID
 	kick chan struct{}
 	done chan struct{}
 
@@ -126,13 +141,20 @@ func (r *Registry) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	root, err := v.Tenant(kinds.RootTenant)
+	if err != nil {
+		return err
+	}
 	st := r.o.Store.Status()
 	r.mu.Lock()
 	r.cluster = cluster
+	r.prefix = netaddr.Prefix(root.ID)
 	defer r.mu.Unlock()
 	r.gen, r.term = uint64(st.Generation), st.Term
 	for _, ns := range recs {
-		r.nodeLocked(ns.Object.Name)
+		if !ns.Removed {
+			r.nodeLocked(ns.Object.Name)
+		}
 	}
 	r.ctx = ctx
 	r.started = true
@@ -160,17 +182,28 @@ func (r *Registry) deadlineLocked(n *node) runclock.Running {
 }
 
 // Placeable lists the nodes whose current session has an open connection, by name.
-func (r *Registry) Placeable() []string {
+func (r *Registry) Placeable() []string { return r.PlaceableFor("") }
+
+// PlaceableFor lists the placeable nodes that run an isolation class, by name. An empty class
+// is any.
+func (r *Registry) PlaceableFor(class string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []string
 	for name, n := range r.nodes {
-		if n.cur != nil && !n.cur.closed {
+		if n.cur != nil && !n.cur.closed && (class == "" || slices.Contains(n.hello.classes, class)) {
 			out = append(out, name)
 		}
 	}
 	slices.Sort(out)
 	return out
+}
+
+// Prefix is the cluster's /48, known once Start has run.
+func (r *Registry) Prefix() netip.Prefix {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.prefix
 }
 
 // Kick asks every open connection to send its assignment set again if it changed.
@@ -196,7 +229,14 @@ type Info struct {
 	Refusals    int      `json:"refusals"`
 	ExpiresInMs int64    `json:"expires_in_ms"` // until the current session expires; 0 once expired
 	Replaced    []string `json:"replaced"`
-	Index       string   `json:"index"` // where the incarnation was recorded
+	Index       string   `json:"index"`   // where the incarnation was recorded
+	Key         string   `json:"key"`     // the recorded key's fingerprint
+	Removed     bool     `json:"removed"` // node remove ended the record
+	// From the current session's Hello, since the control plane started.
+	Run     string   `json:"run"`
+	Classes []string `json:"classes"`
+	Runtime string   `json:"runtime"`
+	Address string   `json:"address"`
 }
 
 // Node gives one node's info. ok is false for a node the control plane has never heard of.
@@ -216,15 +256,19 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 	if !rec && n == nil {
 		return Info{}, false, nil
 	}
-	in := Info{Name: name, Replaced: []string{}}
+	in := Info{Name: name, Replaced: []string{}, Classes: []string{}}
 	if rec {
 		in.Incarnation, in.Agent, in.Replaced, in.Index = ns.Incarnation.String(), ns.Agent, ns.Replaced, ns.Object.Index.String()
+		in.Key, in.Removed = ns.Key, ns.Removed
 		if in.Replaced == nil {
 			in.Replaced = []string{}
 		}
 	}
 	if n != nil {
 		in.Refusals = n.refusals
+		if !n.hello.run.IsZero() {
+			in.Run, in.Classes, in.Runtime, in.Address = n.hello.run.String(), slices.Clone(n.hello.classes), n.hello.runtime, n.hello.address
+		}
 		if n.cur != nil && !n.cur.closed {
 			in.Session = n.cur.sess.String()
 		}

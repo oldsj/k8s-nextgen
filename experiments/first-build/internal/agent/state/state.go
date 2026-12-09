@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -153,8 +154,12 @@ type Record struct {
 
 	CreatedBoot int64 `json:"created_boot_ns"`
 	StartedBoot int64 `json:"started_boot_ns,omitempty"`
-	EverReady   bool  `json:"ever_ready,omitempty"`
-	MaxReadyMs  int64 `json:"max_ready_for_ms,omitempty"`
+	// Assignment is the agent's whole assignment for this execution, kept as the agent
+	// received it, so that adoption can report and reconcile it.
+	Assignment json.RawMessage `json:"assignment,omitempty"`
+
+	EverReady  bool  `json:"ever_ready,omitempty"`
+	MaxReadyMs int64 `json:"max_ready_for_ms,omitempty"`
 }
 
 // Exit is what a supervisor writes when its execution ends.
@@ -167,6 +172,9 @@ type Exit struct {
 	EndWall    time.Time `json:"end"`
 	LostStatus bool      `json:"lost_status,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	// StartError is runsc's own error when the sandbox did not start: runsc then exits
+	// 128 and writes "running container: ..." to the log.
+	StartError string `json:"start_error,omitempty"`
 }
 
 // ExecDir is DIR/exec/ID.
@@ -228,10 +236,14 @@ func ReadExit(execDir string) (*Exit, error) {
 	return &e, nil
 }
 
+var allocMu sync.Mutex
+
 // AllocIPv4 returns the instance's node-local IPv4 from pool, kept in
 // DIR/ipv4.json across generations. The pool's first host address is the
 // gateway and is never given out.
 func (d *Dir) AllocIPv4(pool netip.Prefix, instance string) (netip.Addr, error) {
+	allocMu.Lock()
+	defer allocMu.Unlock()
 	p := filepath.Join(d.Path, "ipv4.json")
 	m := map[string]string{}
 	if err := readJSON(p, &m); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -266,9 +278,15 @@ func WriteJSON(path string, v any) error {
 
 // WriteFile writes data by rename, with fsync of the file and its directory.
 func WriteFile(path string, data []byte, mode os.FileMode) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	// A temporary name of its own: the agent writes from several goroutines.
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp*")
 	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // after a successful rename it is gone already
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
 		return err
 	}
 	if _, err := f.Write(data); err != nil {

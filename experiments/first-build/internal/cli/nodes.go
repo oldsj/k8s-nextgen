@@ -10,10 +10,14 @@ import (
 )
 
 // Node prints a node's session info: its recorded incarnation, its open session (empty when
-// none is open) and its refusals since the control plane started.
+// none is open) and its refusals since the control plane started. `node remove NAME` removes
+// the node.
 func Node(args []string) int {
+	if len(args) > 0 && args[0] == "remove" {
+		return nodeRemove(args[1:])
+	}
 	fs := flag.NewFlagSet("node", flag.ContinueOnError)
-	field := fs.String("field", "", "print one value alone: incarnation, session, refusals, agent, expires_in_ms")
+	field := fs.String("field", "", "print one value alone: incarnation, session, refusals, agent, expires_in_ms, key, run, classes, runtime, address, removed")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil || len(pos) != 1 {
@@ -31,7 +35,8 @@ func Node(args []string) int {
 	}
 	vals := map[string]string{"name": in.Name, "incarnation": in.Incarnation, "agent": in.Agent, "session": in.Session,
 		"refusals": strconv.Itoa(in.Refusals), "expires_in_ms": strconv.FormatInt(in.ExpiresInMs, 10),
-		"replaced": strings.Join(in.Replaced, ","), "index": in.Index}
+		"replaced": strings.Join(in.Replaced, ","), "index": in.Index, "key": in.Key, "run": in.Run,
+		"classes": strings.Join(in.Classes, ","), "runtime": in.Runtime, "address": in.Address, "removed": strconv.FormatBool(in.Removed)}
 	if *field != "" {
 		v, ok := vals[*field]
 		if !ok {
@@ -48,6 +53,15 @@ func Node(args []string) int {
 	fmt.Fprintf(Out, "  incarnation  %s (agent %s, recorded at %s)\n", in.Incarnation, in.Agent, in.Index)
 	fmt.Fprintf(Out, "  session      %s; expires in %.1f s unless heard\n", sess, float64(in.ExpiresInMs)/1000)
 	fmt.Fprintf(Out, "  refusals     %d since the control plane started\n", in.Refusals)
+	if in.Key != "" {
+		fmt.Fprintf(Out, "  key          %s\n", in.Key)
+	}
+	if in.Run != "" {
+		fmt.Fprintf(Out, "  run          %s; classes %s; runtime %s; address %s\n", in.Run, strings.Join(in.Classes, ","), in.Runtime, in.Address)
+	}
+	if in.Removed {
+		fmt.Fprintf(Out, "  removed      yes; a new token enrols it again as a new node\n")
+	}
 	if len(in.Replaced) > 0 {
 		fmt.Fprintf(Out, "  replaced     %s\n", strings.Join(in.Replaced, ", "))
 	}
@@ -59,7 +73,7 @@ func Node(args []string) int {
 func View(args []string) int {
 	fs := flag.NewFlagSet("view", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
-	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, flips")
+	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, flips, address, ipv4, oom_kills, memory_peak, image_digest")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil || len(pos) != 2 {
@@ -161,6 +175,15 @@ func viewField(w view.Workload, name string) (string, bool) {
 		return in.Node, true
 	case "instance.state":
 		return in.State, true
+	case "address", "instance.address":
+		return in.Address, true
+	case "ipv4", "oom_kills", "memory_peak", "image_digest":
+		h := w.Health
+		if h == nil {
+			return "", true
+		}
+		return map[string]string{"ipv4": h.IPv4, "oom_kills": strconv.FormatInt(h.OOMKills, 10),
+			"memory_peak": strconv.FormatInt(h.MemoryPeak, 10), "image_digest": h.Image}[name], true
 	case "outcome.state":
 		return o.State, true
 	case "outcome.changeset":
@@ -179,4 +202,30 @@ func viewField(w view.Workload, name string) (string, bool) {
 		return strconv.Itoa(w.Flips), true
 	}
 	return "", false
+}
+
+// nodeRemove is `node remove NAME`: decision 5 of plans/stage4.md. The node's token must be
+// removed first (token remove --node NAME). It prints `removed NAME`.
+func nodeRemove(args []string) int {
+	fs := flag.NewFlagSet("node remove", flag.ContinueOnError)
+	cf := connFlags(fs)
+	pos, err := Parse(fs, args)
+	if err != nil || len(pos) != 1 {
+		return usageErr("node", "usage: node remove NAME")
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	out, err := c.NodeRemove(cx, pos[0])
+	if err != nil {
+		return fail(err)
+	}
+	for _, l := range out.Enrolled {
+		fmt.Fprintln(Out, l)
+	}
+	fmt.Fprintf(Out, "removed %s\n", out.Removed)
+	return ExitOK
 }

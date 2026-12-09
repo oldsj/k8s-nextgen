@@ -13,6 +13,8 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/netaddr"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -62,16 +64,20 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		if w.State != store.Live {
 			return nil
 		}
-		nodes := c.o.Sessions.Placeable()
+		nodes := c.o.Sessions.PlaceableFor(isolation(k, w))
 		if len(nodes) == 0 {
 			return nil // queued again when a node opens a session
 		}
 		node := nodes[0]
 		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
-		d.Reason = fmt.Sprintf("%s: first placement on %s", name, node)
+		addr, err := c.address(v, instID)
+		if err != nil {
+			return err
+		}
+		d.Reason = fmt.Sprintf("%s: first placement on %s, address %s", name, node, addr)
 		d.Rows = []admission.DecisionRow{
 			{Op: "insert", Kind: "instance", ID: instID, Name: name, Fields: map[string]json.RawMessage{
-				"generation": raw(1), "placement": raw(placeID.String()), "state": raw("placed"), "node": raw(node)}},
+				"generation": raw(1), "placement": raw(placeID.String()), "state": raw("placed"), "node": raw(node), "address": raw(addr)}},
 			{Op: "insert", Kind: "placement", ID: placeID, Name: name + ".1", Fields: map[string]json.RawMessage{
 				"instance": raw(instID.String()), "node": raw(node), "generation": raw(1), "reason": raw("first")}},
 		}
@@ -96,6 +102,8 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 
 	if w.State == store.Retiring {
 		switch state {
+		case "waiting":
+			d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and it has no node", inst.Name)
 		case "backoff":
 			d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and no execution runs", inst.Name)
 		case "placed":
@@ -108,6 +116,29 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			return nil
 		}
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("stopped")})}
+		return c.decide(ctx, v, instancesP, d)
+	}
+
+	// A removed node's instances lose their placement at once and wait for a node (decision
+	// 5 of plans/stage4.md); the instance keeps its identity and address.
+	if state == "placed" || state == "backoff" {
+		if ns, rec, err := view.ReadNodeSession(v, k, node); err != nil {
+			return err
+		} else if rec && ns.Removed {
+			d.Reason = fmt.Sprintf("%s: node %s was removed; generation %d loses its placement and waits for a node", inst.Name, node, gen)
+			d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("waiting")})}
+			return c.decide(ctx, v, instancesP, d)
+		}
+	}
+	if state == "waiting" {
+		nodes := c.o.Sessions.PlaceableFor(isolation(k, w))
+		if len(nodes) == 0 {
+			return nil // queued again when a node opens a session
+		}
+		node = nodes[0]
+		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed", inst.Name, gen+1, node)
+		d.Rows = restart("lost", 0)
+		d.Rows[0].Fields["node"] = raw(node)
 		return c.decide(ctx, v, instancesP, d)
 	}
 
@@ -181,6 +212,41 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		return c.decide(ctx, v, instancesP, d)
 	}
 	return nil
+}
+
+// isolation is the workload's isolation class; a node must list it in its hello.
+func isolation(k view.Kinds, w store.Object) string {
+	if s := view.FStr(k.Workload, w, kinds.WorkloadIsolation); s != "" {
+		return s
+	}
+	return "sandbox"
+}
+
+// address chooses a new instance's IPv6 address: subnet 1 of the cluster's prefix, from the
+// instance's identity, at the first attempt no live instance holds.
+func (c *Controllers) address(v store.View, inst ident.ID) (string, error) {
+	held := map[string]bool{}
+	recs, err := view.NodeSessions(v, c.k)
+	if err != nil {
+		return "", err
+	}
+	for _, ns := range recs {
+		insts, err := v.ByIndex(c.k.Instance.Kind, kinds.StrValue(ns.Object.Name))
+		if err != nil {
+			return "", err
+		}
+		for _, in := range insts {
+			if in.State != store.Retired {
+				held[view.Str(c.k.Instance, in, "address")] = true
+			}
+		}
+	}
+	prefix := c.o.Sessions.Prefix()
+	for i := 0; ; i++ {
+		if a := netaddr.Instance(prefix, inst, i).String(); !held[a] {
+			return a, nil
+		}
+	}
 }
 
 // decide closes the view the decision was made from, then sends the decision through

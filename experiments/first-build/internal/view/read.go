@@ -120,6 +120,12 @@ func FInt(kr kinds.KindRev, o store.Object, r kinds.ReadField) int64 {
 	return integer(o, f, ok)
 }
 
+// FStr reads a declared kind's string or enum field that kinds.ReleaseReads lists.
+func FStr(kr kinds.KindRev, o store.Object, r kinds.ReadField) string {
+	f, ok := declared(kr, r)
+	return str(o, f, ok)
+}
+
 func FHas(kr kinds.KindRev, o store.Object, r kinds.ReadField) bool {
 	f, ok := declared(kr, r)
 	return has(o, f, ok)
@@ -253,6 +259,15 @@ type NodeSession struct {
 	Incarnation ident.ID
 	Replaced    []string
 	Agent       string
+	Key         string // the fingerprint of the incarnation's node key
+	Removed     bool   // node remove ended it; the next join starts afresh
+}
+
+func nodeSession(k Kinds, o store.Object) NodeSession {
+	ns := NodeSession{Object: o, Incarnation: ID(k.NodeSession, o, "incarnation"), Agent: Str(k.NodeSession, o, "agent"),
+		Key: Str(k.NodeSession, o, "key"), Removed: Str(k.NodeSession, o, "state") == "removed"}
+	JSON(k.NodeSession, o, "replaced", &ns.Replaced)
+	return ns
 }
 
 func ReadNodeSession(v store.View, k Kinds, node string) (NodeSession, bool, error) {
@@ -263,9 +278,7 @@ func ReadNodeSession(v store.View, k Kinds, node string) (NodeSession, bool, err
 	if err != nil {
 		return NodeSession{}, false, err
 	}
-	ns := NodeSession{Object: o, Incarnation: ID(k.NodeSession, o, "incarnation"), Agent: Str(k.NodeSession, o, "agent")}
-	JSON(k.NodeSession, o, "replaced", &ns.Replaced)
-	return ns, true, nil
+	return nodeSession(k, o), true, nil
 }
 
 // NodeSessions lists every node's recorded session.
@@ -281,9 +294,7 @@ func NodeSessions(v store.View, k Kinds) ([]NodeSession, error) {
 			if o.State != store.Live {
 				continue
 			}
-			ns := NodeSession{Object: o, Incarnation: ID(k.NodeSession, o, "incarnation"), Agent: Str(k.NodeSession, o, "agent")}
-			JSON(k.NodeSession, o, "replaced", &ns.Replaced)
-			out = append(out, ns)
+			out = append(out, nodeSession(k, o))
 		}
 		if len(objs) < 1000 {
 			return out, nil
@@ -313,13 +324,13 @@ func Assignments(v store.View, k Kinds, node string) ([]nodeproto.Assignment, er
 		if err != nil {
 			continue
 		}
-		out = append(out, assignment(k, w, in, p))
+		out = append(out, assignment(v, k, w, in, p))
 	}
 	slices.SortFunc(out, func(a, b nodeproto.Assignment) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
 }
 
-func assignment(k Kinds, w, in, p store.Object) nodeproto.Assignment {
+func assignment(v store.View, k Kinds, w, in, p store.Object) nodeproto.Assignment {
 	a := nodeproto.Assignment{
 		Instance: in.ID, Name: in.Name, Workload: w.ID, WorkloadName: w.Name,
 		Generation: Int(k.Instance, in, "generation"), Placement: p.ID,
@@ -329,11 +340,37 @@ func assignment(k Kinds, w, in, p store.Object) nodeproto.Assignment {
 	}
 	JSON(k.Placement, p, "command", &a.Command)
 	JSON(k.Placement, p, "env", &a.Env)
-	a.Ports = []nodeproto.Port{}
-	for _, pt := range Ports(k.Placement, p, "ports") {
-		a.Ports = append(a.Ports, nodeproto.Port{Port: pt.Port, Protocol: pt.Protocol})
+	a.Ports = nodePorts(Ports(k.Placement, p, "ports"))
+	a.Address, a.Isolation = Str(k.Instance, in, "address"), Str(k.Placement, p, "isolation")
+	// calls is live: each callee's instance, address and ports, from the workload's calls now.
+	// A callee with no instance yet is left out until it has one.
+	a.Calls = []nodeproto.Call{}
+	var calls []string
+	FJSON(k.Workload, w, kinds.WorkloadCalls, &calls)
+	for _, name := range calls {
+		callee, err := v.Object(w.Tenant, k.Workload.Kind, name)
+		if err != nil || callee.State != store.Live {
+			continue
+		}
+		ci, ok, err := InstanceOf(v, k, callee.ID)
+		if err != nil || !ok {
+			continue
+		}
+		a.Calls = append(a.Calls, nodeproto.Call{Workload: name, Instance: ci.ID, Address: Str(k.Instance, ci, "address"),
+			Ports: nodePorts(FPorts(k.Workload, callee, kinds.WorkloadPorts))})
 	}
 	return a
+}
+
+func nodePorts(ps []Port) []nodeproto.Port {
+	out := []nodeproto.Port{}
+	for _, pt := range ps {
+		if pt.Protocol == "" {
+			pt.Protocol = "tcp"
+		}
+		out = append(out, nodeproto.Port{Port: pt.Port, Protocol: pt.Protocol})
+	}
+	return out
 }
 
 // Diagnoses lists a workload's diagnoses, oldest first.

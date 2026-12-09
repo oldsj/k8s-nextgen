@@ -8,10 +8,12 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Root is runsc's state directory, given on every call: runsc's default
@@ -92,4 +94,13 @@ func (r Runsc) Wait(id string) (int, error) {
 		return 0, fmt.Errorf("runsc wait: %q: %v", s, err)
 	}
 	return w.ExitStatus, nil
+}
+
+// Exec runs a command in the container and returns its output, with a time limit.
+func (r Runsc) Exec(id string, limit time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	c := exec.CommandContext(ctx, r.Path, append([]string{"--root", r.Root, "exec", id}, args...)...)
+	b, err := c.Output()
+	return string(b), err
 }

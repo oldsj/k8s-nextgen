@@ -1,0 +1,550 @@
+//go:build linux
+
+// Package agent is the node agent (plans/stage4.md, "The agent"): the session with the control
+// plane, reconcile of the assignment set, reports, and adoption at start. Each execution runs
+// under its own supervisor (package sandbox); the agent observes and can die at any time.
+package agent
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/agent/image"
+	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
+	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
+	"github.com/oldsj/k8s-nextgen/internal/agent/state"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/timing"
+)
+
+// Exit codes of Run.
+const (
+	ExitOK      = 0
+	ExitError   = 1
+	ExitStopped = 3 // S0102 or S0110: every instance stopped
+	ExitMachine = 4 // the state directory was made on another machine
+)
+
+// Options are the agent's flags.
+type Options struct {
+	Server, Node, Token string
+	Dir, ImageCache     string
+	Runsc               string       // absolute path
+	IPv4Pool            netip.Prefix // node-local IPv4
+	Prefix              netip.Prefix // used only when the welcome names none
+	Release             int
+	Version             string // the hello's agent string
+	DieAfterReady       string // test hook: exit after the first report showing this workload ready
+	MachineID           string // test hook
+	Out                 io.Writer
+}
+
+// Agent is one agent process on its state directory.
+type Agent struct {
+	o     Options
+	d     *state.Dir
+	rs    sandbox.Runsc
+	cache image.Cache
+	key   *ecdsa.PrivateKey
+	inc   ident.ID
+	run   ident.ID
+	t     timing.Settings
+	logw  *os.File
+
+	mu       sync.Mutex
+	execs    map[ident.ID]*exe // each instance's current execution
+	old      []*exe            // earlier generations still stopping; not in the inventory
+	finished map[string]bool   // execution IDs that never start again
+	prefix   netip.Prefix
+	node     netip.Addr
+	welcomed bool
+	adopt    *adoption // what adoption found, acted on at the first welcome
+	changed  chan struct{}
+	runtime  string
+	attempt  int
+
+	rulesc    chan struct{}
+	rulesMu   sync.Mutex
+	rulesText string
+	rulesOff  bool // set when the agent stops everything: no rebuild after the table is removed
+}
+
+// Run is the agent's main: it returns the process's exit code.
+func Run(o Options) int {
+	if o.Out == nil {
+		o.Out = os.Stdout
+	}
+	d, err := state.Open(o.Dir, o.MachineID)
+	if err != nil {
+		if errors.Is(err, state.ErrOtherMachine) {
+			fmt.Fprintln(os.Stderr, "nextgen agent: refusing to run:", err)
+			return ExitMachine
+		}
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return ExitError
+	}
+	defer d.Close()
+	ag := &Agent{o: o, d: d, rs: sandbox.Runsc{Path: o.Runsc, Root: sandbox.Root},
+		cache: image.Cache{Dir: o.ImageCache}, run: ident.New(), t: timing.Real(),
+		execs: map[ident.ID]*exe{}, finished: map[string]bool{}, changed: make(chan struct{}, 1), rulesc: make(chan struct{}, 1),
+		prefix: o.Prefix}
+	if ag.cache.Dir == "" {
+		ag.cache.Dir = filepath.Join(o.Dir, "images")
+	}
+	if ag.logw, err = os.OpenFile(filepath.Join(o.Dir, "log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return ExitError
+	}
+	if err := ag.identity(); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return ExitError
+	}
+	ag.runtime = "runsc " + ag.rs.Version()
+	ag.adoptRead() // reads only: the machine changes after a welcome
+	for {
+		wait, code, done := ag.connect()
+		if done {
+			return code
+		}
+		time.Sleep(wait)
+	}
+}
+
+// logf writes one event line to DIR/log and to the agent's output.
+func (ag *Agent) logf(format string, args ...any) {
+	line := fmt.Sprintf(format, args...) + "\n"
+	ag.logw.WriteString(line)
+	io.WriteString(ag.o.Out, line)
+}
+
+// identity loads the node key and the incarnation, or makes them on first use.
+func (ag *Agent) identity() error {
+	kp := filepath.Join(ag.o.Dir, "key")
+	b, err := os.ReadFile(kp)
+	switch {
+	case err == nil:
+		if ag.key, err = nodeproto.ParsePrivate(b); err != nil {
+			return fmt.Errorf("%s: %v", kp, err)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if ag.key, err = nodeproto.NewKey(); err != nil {
+			return err
+		}
+		if b, err = nodeproto.MarshalPrivate(ag.key); err != nil {
+			return err
+		}
+		if err := state.WriteFile(kp, b, 0o600); err != nil {
+			return err
+		}
+	default:
+		return err
+	}
+	ip := filepath.Join(ag.o.Dir, "incarnation")
+	b, err = os.ReadFile(ip)
+	switch {
+	case err == nil:
+		ag.inc, err = ident.Parse(strings.TrimSpace(string(b)))
+		return err
+	case errors.Is(err, os.ErrNotExist):
+		ag.inc = ident.New()
+		return state.WriteFile(ip, []byte(ag.inc.String()+"\n"), 0o600)
+	}
+	return err
+}
+
+// stopEverything follows a refusal with stop_all (S0102, S0110): every execution stops, and
+// the machine is left with none of this stage's names. After S0110 the node was removed: the
+// key and the incarnation are deleted, so the next start joins as a new node with a new key.
+func (ag *Agent) stopEverything(code string) int {
+	n := ag.stopAll()
+	removeOrphans(ag.rs, map[string]bool{}, map[string]bool{}, nil)
+	ag.rulesMu.Lock()
+	ag.rulesOff = true
+	netns.RemoveTable()
+	ag.rulesMu.Unlock()
+	if code == "S0110" {
+		os.Remove(filepath.Join(ag.o.Dir, "key"))
+		os.Remove(filepath.Join(ag.o.Dir, "incarnation"))
+	}
+	ag.logf("stopped %d instances", n)
+	return ExitStopped
+}
+
+// connect opens one session and runs it until the connection ends. It returns how long to wait
+// before the next attempt, or done with the process's exit code.
+func (ag *Agent) connect() (time.Duration, int, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	c, err := nodeproto.Dial(ctx, ag.o.Server, ag.o.Token)
+	cancel()
+	if err != nil {
+		return ag.jitter(), 0, false
+	}
+	defer c.Close()
+	hello := nodeproto.Hello{Node: ag.o.Node, Incarnation: ag.inc, Agent: ag.o.Version, Capability: nodeproto.Capability,
+		Schema: nodeproto.SchemaHash(), Inventory: ag.inventory(),
+		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: ag.o.Release,
+		Run: ag.run, Classes: []string{"sandbox"}, Runtime: ag.runtime}
+	if err := nodeproto.Prove(ag.key, c.Nonce(), &hello); err != nil {
+		ag.logf("proof: %v", err)
+		return ag.jitter(), 0, false
+	}
+	if err := c.Send(nodeproto.Msg{Hello: &hello}); err != nil {
+		return ag.jitter(), 0, false
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	m, err := c.Recv()
+	switch {
+	case err != nil:
+		return ag.jitter(), 0, false
+	case m.Refused != nil:
+		r := m.Refused
+		ag.logf("refused %s %s", r.Code, r.Message)
+		if r.StopAll {
+			return 0, ag.stopEverything(r.Code), true
+		}
+		if r.RetryAfterMs > 0 {
+			return time.Duration(r.RetryAfterMs)*time.Millisecond + 20*time.Millisecond, 0, false
+		}
+		return ag.jitter(), 0, false
+	case m.Welcome == nil:
+		ag.logf("the control plane sent %s before the welcome", m.Kind())
+		return ag.jitter(), 0, false
+	}
+	w := m.Welcome
+	if ag.o.Release > w.ClusterVersion+1 {
+		ag.logf("takes no work: release %d is above the cluster version %d plus one", ag.o.Release, w.ClusterVersion)
+		return ag.t.ReconnectCap, 0, false
+	}
+	ag.logf("welcomed %s", w.Session)
+	ag.attempt = 0
+	if w.ReconnectMs > 0 && w.ReconnectCapMs > 0 {
+		ag.t.ReconnectBase = time.Duration(w.ReconnectMs) * time.Millisecond
+		ag.t.ReconnectCap = time.Duration(w.ReconnectCapMs) * time.Millisecond
+	}
+	if w.SilenceMs > 0 {
+		ag.t.Silence = time.Duration(w.SilenceMs) * time.Millisecond
+	}
+	if err := ag.welcome(w); err != nil {
+		ag.logf("node setup: %v", err)
+	}
+	if code, done := ag.session(c, w.Session); done {
+		return 0, code, true
+	}
+	return ag.jitter(), 0, false
+}
+
+func (ag *Agent) jitter() time.Duration {
+	d := ag.t.ReconnectBase << min(ag.attempt, 20)
+	if d <= 0 || d > ag.t.ReconnectCap {
+		d = ag.t.ReconnectCap
+	}
+	ag.attempt++
+	return time.Duration(rand.Int64N(int64(d) + 1))
+}
+
+// welcome takes the welcome's addresses and, at the process's first welcome, acts on what
+// adoption found: the machine changes only now.
+func (ag *Agent) welcome(w *nodeproto.Welcome) error {
+	ag.mu.Lock()
+	first := !ag.welcomed
+	ag.welcomed = true
+	if p, err := netip.ParsePrefix(w.Prefix); err == nil && p.Addr().Is6() {
+		ag.prefix = p.Masked()
+	} else if first {
+		ag.logf("the welcome names no prefix; using %s", ag.prefix)
+	}
+	if a, err := netip.ParseAddr(w.NodeAddress); err == nil {
+		ag.node = a
+	} else {
+		ag.node = netns.Addr(ag.prefix, 0, ag.o.Node)
+	}
+	node := ag.node
+	ag.mu.Unlock()
+	err := hostSetup(node)
+	if first {
+		go ag.rulesLoop()
+		ag.afterWelcome()
+	}
+	return err
+}
+
+// session runs one open session: an Assign is applied, a Ping is answered with a report, and
+// a report goes out whenever the inventory changes, at most one per 50 ms.
+func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool) {
+	frames := make(chan nodeproto.Msg, 16)
+	errc := make(chan error, 1)
+	silence := ag.t.Silence
+	quit := make(chan struct{})
+	defer close(quit)
+	// lastFrame and the slowest step of this loop go into the "connection lost" line, to tell a
+	// silent control plane from an agent that stopped reading.
+	var lastFrame atomic.Int64
+	lastFrame.Store(time.Now().UnixNano())
+	var slowest time.Duration
+	slowName := ""
+	go func() {
+		for {
+			c.SetReadDeadline(time.Now().Add(silence))
+			m, err := c.Recv()
+			if err != nil {
+				errc <- err
+				return
+			}
+			lastFrame.Store(time.Now().UnixNano())
+			select {
+			case frames <- m:
+			case <-quit:
+				return
+			}
+		}
+	}()
+	timed := func(name string, t0 time.Time) {
+		if d := time.Since(t0); d > slowest {
+			slowest, slowName = d, name
+		}
+	}
+	var echo, version, seq uint64
+	last := map[ident.ID]string{}
+	report := func() bool {
+		defer timed("report", time.Now())
+		inv := ag.inventory()
+		seq++
+		r := nodeproto.Report{Session: sess, Seq: seq, Echo: echo, AssignVersion: version, Executions: inv}
+		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
+			return false
+		}
+		last = signatures(inv)
+		ag.sent(inv)
+		return true
+	}
+	if !report() {
+		return 0, false
+	}
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-errc:
+			ag.logf("connection lost: %v (last frame %d ms ago; slowest step of the session loop %d ms, %s; %d frames queued)",
+				err, time.Since(time.Unix(0, lastFrame.Load())).Milliseconds(), slowest.Milliseconds(), slowName, len(frames))
+			return 0, false
+		case m := <-frames:
+			switch {
+			case m.Assign != nil:
+				t0 := time.Now()
+				ag.assign(m.Assign.Instances)
+				ag.rulesLater()
+				timed("assign", t0)
+				version = m.Assign.Version
+				if !report() {
+					return 0, false
+				}
+			case m.Ping != nil:
+				echo = m.Ping.Tick
+				if !report() {
+					return 0, false
+				}
+			case m.Refused != nil:
+				r := m.Refused
+				ag.logf("refused %s %s", r.Code, r.Message)
+				if r.StopAll {
+					return ag.stopEverything(r.Code), true
+				}
+				return 0, false
+			case m.Ack != nil:
+				for _, x := range m.Ack.Refused {
+					ag.logf("report %d: %s %s", m.Ack.Seq, x.Code, x.Message)
+				}
+			}
+		case <-ag.changed:
+		case <-tick.C:
+			// A change is a change of state, readiness, exit, ports or kills; times are not.
+			if !sameSigs(last, signatures(ag.inventory())) && !report() {
+				return 0, false
+			}
+		}
+	}
+}
+
+func signatures(inv []nodeproto.Execution) map[ident.ID]string {
+	out := map[ident.ID]string{}
+	for _, e := range inv {
+		x := e
+		x.UpMs, x.ReadyForMs, x.MaxReadyForMs, x.Output, x.SinceOOMMs, x.MemoryPeak = 0, 0, 0, nil, 0, 0
+		b, _ := json.Marshal(x)
+		out[e.Instance] = string(b)
+	}
+	return out
+}
+
+func sameSigs(a, b map[ident.ID]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// poke tells the session something changed.
+func (ag *Agent) poke() {
+	select {
+	case ag.changed <- struct{}{}:
+	default:
+	}
+}
+
+// inventory is every execution the agent holds, in instance-name order.
+func (ag *Agent) inventory() []nodeproto.Execution {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	xs := make([]*exe, 0, len(ag.execs))
+	for _, x := range ag.execs {
+		xs = append(xs, x)
+	}
+	sort.Slice(xs, func(i, j int) bool { return xs[i].a.Name < xs[j].a.Name })
+	out := make([]nodeproto.Execution, 0, len(xs))
+	now := state.BootNanos()
+	for _, x := range xs {
+		out = append(out, x.execution(now))
+	}
+	return out
+}
+
+// sent records that a report carrying inv went out: a stopped execution has now been shown,
+// and the die-after-ready hook fires on the first report showing its workload ready.
+func (ag *Agent) sent(inv []nodeproto.Execution) {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	for _, e := range inv {
+		x := ag.execs[e.Instance]
+		if x == nil {
+			continue
+		}
+		if x.ended {
+			x.endSent = true
+		}
+		if ag.o.DieAfterReady != "" && e.Ready && x.a.WorkloadName == ag.o.DieAfterReady {
+			ag.logw.WriteString("die-after-ready " + ag.o.DieAfterReady + ": exiting with no cleanup\n")
+			os.Exit(ExitError)
+		}
+	}
+}
+
+// assign applies the whole assignment set. An instance new to the node, or at a new
+// generation, starts a new execution; the new generation starts once the old one is gone. A
+// held instance missing from the set is stopped; once a report has shown it stopped, the next
+// set drops it.
+func (ag *Agent) assign(set []nodeproto.Assignment) {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	want := map[ident.ID]nodeproto.Assignment{}
+	for _, a := range set {
+		want[a.Instance] = a
+	}
+	for inst, x := range ag.execs {
+		a, ok := want[inst]
+		switch {
+		case !ok && x.ended && x.endSent:
+			delete(ag.execs, inst)
+		case !ok:
+			x.requestStop()
+		case a.Generation != x.a.Generation:
+			x.requestStop()
+			ag.old = append(ag.old, x)
+			delete(ag.execs, inst)
+		default:
+			x.a.ReadyWithinMs, x.a.Calls = a.ReadyWithinMs, a.Calls // live fields; the rules are slice 6
+			delete(want, inst)
+		}
+	}
+	for _, a := range set {
+		if _, ok := want[a.Instance]; !ok {
+			continue
+		}
+		if _, held := ag.execs[a.Instance]; held {
+			continue
+		}
+		id := ExecID(a.Instance, a.Generation)
+		if ag.finished[id] {
+			continue // an execution starts at most once
+		}
+		var after *exe
+		for _, o := range ag.old {
+			if o.a.Instance == a.Instance {
+				after = o
+			}
+		}
+		x := ag.newExe(a, after)
+		ag.execs[a.Instance] = x
+		go x.run()
+	}
+	// Forget earlier generations that are gone.
+	keep := ag.old[:0]
+	for _, o := range ag.old {
+		select {
+		case <-o.done:
+		default:
+			keep = append(keep, o)
+		}
+	}
+	ag.old = keep
+}
+
+// stopAll stops every execution and waits for them, and returns how many were running.
+func (ag *Agent) stopAll() int {
+	ag.mu.Lock()
+	var all []*exe
+	n := 0
+	for _, x := range ag.execs {
+		if x.running() {
+			n++
+		}
+		if ag.welcomed {
+			x.requestStop()
+		}
+		all = append(all, x)
+	}
+	all = append(all, ag.old...)
+	welcomed := ag.welcomed
+	ag.mu.Unlock()
+	if !welcomed {
+		// Nothing was taken over by this process: stop what adoption found directly.
+		for _, x := range all {
+			x.stopDirect()
+		}
+		return n
+	}
+	deadline := time.After(30 * time.Second)
+	for _, x := range all {
+		select {
+		case <-x.done:
+		case <-deadline:
+			return n
+		}
+	}
+	return n
+}
+
+// ExecID is an execution's runsc ID: the instance's identity, then the generation padded to
+// ten digits, so no ID is a prefix of another.
+func ExecID(inst ident.ID, gen int64) string {
+	return state.ExecID(inst.String(), uint64(gen))
+}

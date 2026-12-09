@@ -18,7 +18,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
-const debugProtocolUsage = "debug protocol [--check] [--hash] [--sample MSG] [--loopback]"
+const debugProtocolUsage = "debug protocol [--check] [--hash] [--newest] [--sample MSG] [--loopback]"
 
 // debugProtocol checks the node protocol's schema, prints its hash or a sample message, or
 // runs one session's first four frames through a real upgrade on 127.0.0.1.
@@ -26,10 +26,11 @@ func debugProtocol(args []string) int {
 	fs := flag.NewFlagSet("debug protocol", flag.ContinueOnError)
 	check := fs.Bool("check", false, "check the schema's four rules and that its hash is the newest protocol version's pin; print ok and the hash")
 	hash := fs.Bool("hash", false, "print the schema hash")
+	newest := fs.Bool("newest", false, "print the newest pinned protocol version")
 	sample := fs.String("sample", "", "print a sample message: hello, welcome, refused, assign, report, ack or ping")
 	loop := fs.Bool("loopback", false, "run Hello, Welcome, Report and Ack through an upgrade on 127.0.0.1")
 	fs.String("dir", "", "accepted and ignored, as every client command takes it")
-	if fs.Parse(args) != nil || fs.NArg() > 0 || (!*check && !*hash && *sample == "" && !*loop) {
+	if fs.Parse(args) != nil || fs.NArg() > 0 || (!*check && !*hash && !*newest && *sample == "" && !*loop) {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+debugProtocolUsage)
 		return exitError
 	}
@@ -49,6 +50,9 @@ func debugProtocol(args []string) int {
 	}
 	if *hash {
 		fmt.Println(nodeproto.SchemaHash())
+	}
+	if *newest {
+		fmt.Println(nodeproto.Newest())
 	}
 	if *sample != "" {
 		m, ok := sampleMsg(*sample)
@@ -82,7 +86,8 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 	case "hello":
 		return nodeproto.Msg{Hello: &nodeproto.Hello{Node: "fake-a", Incarnation: ident.New(), Agent: "fake/stage2",
 			Capability: nodeproto.Capability, Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{exec},
-			ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: release.Version}}, true
+			ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: release.Version,
+			Run: ident.New(), Classes: []string{"sandbox"}, Runtime: "fake"}}, true
 	case "welcome":
 		return nodeproto.Msg{Welcome: &nodeproto.Welcome{Session: sess, PingMs: 5000, SilenceMs: 15000,
 			ReconnectMs: 500, ReconnectCapMs: 30000}}, true
@@ -155,6 +160,13 @@ func loopback() error {
 	fmt.Println("agent: upgraded")
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	hello, _ := sampleMsg("hello")
+	key, err := nodeproto.NewKey()
+	if err != nil {
+		return err
+	}
+	if err := nodeproto.Prove(key, c.Nonce(), hello.Hello); err != nil {
+		return err
+	}
 	if err := c.Send(hello); err != nil {
 		return err
 	}
@@ -190,6 +202,11 @@ func serveLoopback(c *nodeproto.Conn) error {
 	}
 	printFrame("server", h)
 	v, code, msg := nodeproto.Negotiate(h.Hello, release.Version)
+	if code == "" {
+		if err := nodeproto.VerifyProof(c.Nonce(), h.Hello); err != nil {
+			code, msg = "S0109", err.Error()
+		}
+	}
 	if code != "" {
 		return c.Send(nodeproto.Msg{Refused: &nodeproto.Refused{Code: code, Message: msg}})
 	}

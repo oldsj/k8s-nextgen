@@ -72,7 +72,9 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 EX=$ROOT/examples/stage2
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage2.XXXXXX")
+TMPROOT=${TMPDIR:-/tmp}
+TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
+WORK=$(mktemp -d "$TMPROOT/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9"}
 SCALE=${STAGE2_SCALE:-10}
@@ -281,10 +283,10 @@ say "server at $URL"
 FA=$WORK/fake-a # fake-a keeps one directory, so one incarnation, through steps 1 to 4
 FLAP=400ms
 [ "$LITERAL" = 1 ] && FLAP=4s # the write-rate table's workloads: ready 4 s, not ready 4 s; a crash 4 s after each ready
-SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:$FLAP/$FLAP,flapcall=listen:9090,crashy=crashready:$FLAP,w4a=ok,w4b=ok+die:200ms"
+SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:$FLAP/$FLAP,flapcall=listen:9090,crashy=crashready:$FLAP,w4a=ok,w4b=ok+die:200ms,childhog=childoom:500,v4only=listen4:8080"
 
 if wants 1; then
-	step "1. Five diagnoses"
+	step "1. Seven diagnoses"
 	tenant s1
 	fake fake-a "$FA" "$SCRIPT_A"
 	PA=$FPID
@@ -294,7 +296,9 @@ if wants 1; then
 		'listener|^ *error\[R0105\] listener has run [0-9.]+ s \(ready_within 1 s\); port 8080 does not accept connections' \
 		'hog|^ *error\[R0106\] hog ran out of memory: killed at its limit of 64 MiB after [0-9.]+ s' \
 		'api|^ *error\[R0102\] api exits on start: ' \
-		'web|^ *error\[R0107\] web has run [0-9.]+ s and is not ready; it calls api, which is not ready'; do
+		'web|^ *error\[R0107\] web has run [0-9.]+ s and is not ready; it calls api, which is not ready' \
+		'childhog|^ *error\[R0108\] childhog: a child process was killed for memory \([0-9]+ so far in this execution' \
+		'v4only|^ *error\[R0110\] v4only has run [0-9.]+ s; port 8080 accepts connections on IPv4 only'; do
 		waitfor 15 "${c#*|}" view workload "${c%%|*}" --tenant s1
 		say "$OUT" | grep -E "${c#*|}" | head -1
 	done
@@ -304,13 +308,22 @@ if wants 1; then
 	nx 0 view workload web --tenant s1
 	needre 'caused by error\[R0102\]' "web's view"
 	need "deepest known cause: error[R0102] in api" "web's view"
+	nx 0 view workload v4only --tenant s1
+	need "listen on [::]:8080" "v4only's help"
+	# A child killed for memory: the main process runs on, ready, at generation 1.
+	waitfor 15 '^ready$' view workload childhog --tenant s1 --field ready
+	[ "$(vf s1 childhog diagnosis.code)" = R0108 ] || fail "childhog's diagnosis is $(vf s1 childhog diagnosis.code), want R0108 while ready"
+	[ "$(vf s1 childhog oom_kills)" -ge 1 ] || fail "childhog shows oom_kills $(vf s1 childhog oom_kills)"
+	[ "$(vf s1 childhog instance.generation)" = 1 ] || fail "childhog left generation 1"
+	case $(vf s1 childhog address) in fd*:*) ;; *) fail "childhog's address is $(vf s1 childhog address), want one in the cluster's fd00::/8 prefix" ;; esac
+	say "childhog: R0108 while ready at generation 1, oom_kills $(vf s1 childhog oom_kills), address $(vf s1 childhog address), ipv4 $(vf s1 childhog ipv4)"
 	b0=$(vf s1 missing instance.backoff_ms)
-	for c in missing:R0101 crash:R0102 listener:R0105 hog:R0106 api:R0102 web:R0107; do
+	for c in missing:R0101 crash:R0102 listener:R0105 hog:R0106 api:R0102 web:R0107 v4only:R0110; do
 		waitfor 12 '^failed$' view workload "${c%%:*}" --tenant s1 --field outcome.state
 		o=$(outcome_of s1 "${c%%:*}")
 		case $o in *"error[${c#*:}]"*) ;; *) fail "${c%%:*}'s outcome does not copy ${c#*:}: $o" ;; esac
 	done
-	say "all six outcomes failed, each copying its code"
+	say "all seven outcomes failed, each copying its code"
 	[ "$(vf s1 web instance.generation)" = 1 ] || fail "web is at generation $(vf s1 web instance.generation), want 1: a caller is not restarted for its callee"
 	nx 0 view workload web --tenant s1
 	webrev=$(say "$OUT" | sed -n '1s/.* rev \([0-9.]*\).*/\1/p')
@@ -331,7 +344,7 @@ if wants 1; then
 	[ "${b0:-0}" -gt 0 ] && [ "$b1" -ge $((b0 * 4)) ] || fail "missing's backoff went from $b0 to $b1 ms, want at least two doublings"
 	say "after the fix: api's R0102 ended ready and its outcome converged; web's R0107 ended ready at rev $webrev, generation 1, first outcome still failed; missing's backoff $b0 -> $b1 ms"
 	no_failed
-	retire s1 missing crash listener hog web api
+	retire s1 missing crash listener hog web api childhog v4only
 	stopfake "$PA"
 fi
 
@@ -659,6 +672,8 @@ if wants 8; then
 		need ok "debug protocol --check"
 		needre 'sha256:[0-9a-f]{64}' "debug protocol --check"
 		H0=$("$BIN" debug protocol --hash)
+		NEWEST=$("$BIN" debug protocol --newest)
+		ABOVE=$((NEWEST + 1))
 		re='^\([[:space:]]*\)PortsAccepting\([[:space:]]*\)\[\]PortResult\([[:space:]]*\)`json:"ports_accepting"`'
 		sed "s/$re/\1PortsOpen\2[]PortResult\3\`json:\"ports_accepting\"\`/" "$SCHEMA" >"$WORK/schema-a.go"
 		sed "s/$re/\1PortsAccepting\2[]int\3\`json:\"ports_accepting\"\`/" "$SCHEMA" >"$WORK/schema-b.go"
@@ -683,7 +698,7 @@ if wants 8; then
 		[ "$H0" != "$H1" ] || fail "(c) has the same schema hash"
 		# (c) changed the schema without a new protocol version: its own check names the pin.
 		OUT=$("$WORK/nextgen-c" debug protocol --check 2>&1) && fail "(c)'s debug protocol --check passed: $OUT"
-		need "is not the pin for protocol version 1, $H0" "(c)'s debug protocol --check"
+		need "is not the pin for protocol version $NEWEST, $H0" "(c)'s debug protocol --check"
 		say "(c) debug protocol --check: $OUT"
 		# (c)'s own server and fake node, on a store of their own.
 		stop
@@ -723,18 +738,18 @@ if wants 8; then
 		wait "$P8"
 		PID=""
 		start
-		# An agent offering only protocol version 2: no version in common.
-		FAKEFLAGS="--protocol 2-2" fake fake-b "$WORK/fake8v" good=ok
+		# An agent offering only a version above the newest pin: no version in common.
+		FAKEFLAGS="--protocol $ABOVE-$ABOVE" fake fake-b "$WORK/fake8v" good=ok
 		F8V=$FPID
 		i=0
 		until grep -q '^refused S0106' "$WORK/fake8v/log"; do
 			i=$((i + 1))
-			[ $i -gt 100 ] && fail "an agent offering 2-2 was not refused S0106: $(cat "$WORK/fake8v/log")"
+			[ $i -gt 100 ] && fail "an agent offering $ABOVE-$ABOVE was not refused S0106: $(cat "$WORK/fake8v/log")"
 			sleep 0.1
 		done
 		l=$(grep '^refused S0106' "$WORK/fake8v/log" | head -1)
-		case $l in *"the agent speaks 2-2, the control plane 1-1"*) ;; *) fail "S0106 does not name both ranges: $l" ;; esac
-		say "a fake offering 2-2: $l"
+		case $l in *"the agent speaks $ABOVE-$ABOVE, the control plane "*"-$NEWEST"*) ;; *) fail "S0106 does not name both ranges: $l" ;; esac
+		say "a fake offering $ABOVE-$ABOVE: $l"
 		stopfake "$F8V"
 		# Releases: a control plane built as release 3 bootstraps a store at cluster version 3.
 		REL=$ROOT/internal/release/release.go

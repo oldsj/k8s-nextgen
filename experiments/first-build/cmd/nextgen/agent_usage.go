@@ -1,6 +1,6 @@
 package main
 
 const (
-	agentUsage     = "agent   (the node agent; Linux only, not built yet)"
+	agentUsage     = "agent --server URL --node NAME --token T --dir DIR [--image-cache DIR] [--ipv4-pool CIDR] [--runsc PATH] | agent clean   (the node agent; Linux only)"
 	superviseUsage = "supervise [--wait] DIR/exec/ID   (started by the agent, one per execution)"
 )

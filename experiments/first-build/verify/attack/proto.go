@@ -10,11 +10,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"encoding/binary"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
-	"net"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -50,9 +51,39 @@ type hand struct {
 	sent     int
 }
 
-// dialHand opens a session as node name with incarnation inc and the given inventory. It
-// returns the agent with refused set if the control plane refused it.
+// machine is one agent process's identity beyond its incarnation (protocol 2): the node key,
+// which lives in the state directory, and the run, new for each process.
+type machine struct {
+	key *ecdsa.PrivateKey
+	run ident.ID
+}
+
+// machines holds each incarnation's own machine: the process that made it. dialHand speaks as
+// that process, so its reconnects replace its own connection.
+var machines = map[ident.ID]machine{}
+
+func newMachine() machine {
+	k, err := nodeproto.NewKey()
+	if err != nil {
+		panic(err)
+	}
+	return machine{key: k, run: ident.New()}
+}
+
+// dialHand opens a session as node name with incarnation inc and the given inventory, as the
+// incarnation's own process. It returns the agent with refused set if the control plane
+// refused it.
 func dialHand(s *server, name, tok string, inc ident.ID, inv []nodeproto.Execution) (*hand, error) {
+	m, ok := machines[inc]
+	if !ok {
+		m = newMachine()
+		machines[inc] = m
+	}
+	return dialAs(s, name, tok, inc, m, inv)
+}
+
+// dialAs opens a session as a given machine: a key and a run.
+func dialAs(s *server, name, tok string, inc ident.ID, who machine, inv []nodeproto.Execution) (*hand, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	c, err := nodeproto.Dial(ctx, s.base, tok)
 	cancel()
@@ -63,8 +94,13 @@ func dialHand(s *server, name, tok string, inc ident.ID, inv []nodeproto.Executi
 		inv = []nodeproto.Execution{}
 	}
 	h := &hand{name: name, tok: tok, inc: inc, c: c, state: map[ident.ID]nodeproto.Execution{}}
-	if err := c.Send(nodeproto.Msg{Hello: &nodeproto.Hello{Node: name, Incarnation: inc, Agent: "verify/hand", Capability: 1,
-		Schema: nodeproto.SchemaHash(), Inventory: inv}}); err != nil {
+	hello := &nodeproto.Hello{Node: name, Incarnation: inc, Agent: "verify/hand", Capability: 1,
+		Schema: nodeproto.SchemaHash(), Inventory: inv, ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax,
+		Release: 1, Run: who.run, Classes: []string{"sandbox"}, Runtime: "verify"}
+	if err := nodeproto.Prove(who.key, c.Nonce(), hello); err != nil {
+		return nil, err
+	}
+	if err := c.Send(nodeproto.Msg{Hello: hello}); err != nil {
 		return nil, err
 	}
 	c.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -261,7 +297,7 @@ func attackProto() bool {
 	c := s.as(own)
 	c.must("root", put("tenant", "pt", map[string]any{}))
 	wfields := func(extra map[string]any) map[string]any {
-		f := map[string]any{"image": "docker.io/library/busybox:1.37", "command": []string{"sleep", "3600"}, "ready_within": "1s", "port": 8080}
+		f := map[string]any{"image": "docker.io/library/busybox:1.37", "command": []string{"sleep", "3600"}, "ready_within": "1s", "ports": []map[string]any{{"port": 8080}}}
 		for k, v := range extra {
 			f[k] = v
 		}
@@ -491,29 +527,45 @@ func attackProto() bool {
 
 	// T8: the incarnation is a claim, not a credential. A second "machine" with fake-a's token
 	// reads fake-a's incarnation from the API and says it in its Hello, with an empty inventory.
-	// The plan (assumed choice 9) refuses a second agent until the first session expires.
+	// Protocol 2 binds the incarnation to the node key (S0109), and refuses a second live
+	// process of one incarnation (S0108) without touching the open session.
 	A, _ = dialHand(s, "fake-a", nodeTok["fake-a"], incA, []nodeproto.Execution{readyExec(a1b), readyExec(a2)})
 	A.state[a1.Instance], A.state[a2.Instance] = readyExec(a1b), readyExec(a2)
 	A.beat()
 	time.Sleep(time.Second)
 	from = last()
+	sess0 := cli(s, own, "node", "fake-a", "--field", "session")
 	stolen, _ := ident.Parse(cli(s, own, "node", "fake-a", "--field", "incarnation"))
-	Z, err := dialHand(s, "fake-a", nodeTok["fake-a"], stolen, []nodeproto.Execution{})
-	switch {
-	case err != nil:
-		say("T8: %v", err)
-	case Z.refused != nil:
-		say("T8 a second machine claiming fake-a's incarnation: refused %s", Z.refused.Code)
-	default:
-		Z.beat()
-		time.Sleep(2 * time.Second)
-		nd := cli(s, own, "decisions", "--from", from)
-		say("T8 a second machine claiming fake-a's recorded incarnation: welcomed at once as %s while the first agent was live; A's connection closed %v; %d decisions since:\n%s",
-			Z.sess, A.isClosed(), decCount(from), indent(nd))
-		broke(&ok, "T8: a second agent that copies the recorded incarnation is welcomed at once (assumed choice 9 refuses a second agent until expiry)")
-		Z.stopBeat()
-		Z.c.Close()
+	t8 := func(what, want string, who machine) {
+		codes := map[string]int{}
+		for i := 0; i < 5; i++ {
+			Z, err := dialAs(s, "fake-a", nodeTok["fake-a"], stolen, who, []nodeproto.Execution{})
+			switch {
+			case err != nil:
+				codes["error: "+err.Error()]++
+			case Z.refused != nil:
+				codes[Z.refused.Code]++
+				if i == 0 {
+					say("T8 %s: refused %s %s", what, Z.refused.Code, Z.refused.Message)
+				}
+			default:
+				codes["welcomed"]++
+				Z.c.Close()
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		sess1 := cli(s, own, "node", "fake-a", "--field", "session")
+		say("T8 %s, 5 tries in 1.5 s: %v; fake-a's session %s -> %s; A's connection closed %v; decisions %d",
+			what, codes, sess0, sess1, A.isClosed(), decCount(from))
+		if codes[want] != 5 || sess1 != sess0 || A.isClosed() || decCount(from) != 0 {
+			broke(&ok, "T8 %s: %v, want %s every time with no session churn (session %s -> %s, A closed %v, %d decisions)",
+				what, codes, want, sess0, sess1, A.isClosed(), decCount(from))
+		}
 	}
+	// (a) A stolen incarnation, with the second machine's own key.
+	t8("a second machine claiming fake-a's incarnation with its own key", "S0109", newMachine())
+	// (b) A copied state directory: the same key and incarnation, a new process.
+	t8("a clone with fake-a's key and incarnation, a second process", "S0108", machine{key: machines[incA].key, run: ident.New()})
 	A.stopBeat()
 	A.c.Close()
 

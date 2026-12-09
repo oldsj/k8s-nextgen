@@ -1,0 +1,590 @@
+//go:build linux
+
+package agent
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
+	"github.com/oldsj/k8s-nextgen/internal/agent/probe"
+	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
+	"github.com/oldsj/k8s-nextgen/internal/agent/state"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+)
+
+// The agent's fixed times (plans/stage4.md, "Readiness" and "Memory"). They are never scaled.
+const (
+	pollEvery   = 200 * time.Millisecond
+	minUp       = time.Second
+	probeFresh  = 2 * time.Second
+	listenEvery = 5 * time.Second
+	checkEvery  = time.Second // the supervisor's liveness
+)
+
+// exe is one execution. Its fields are guarded by the agent's mutex; its goroutine (run) is the
+// only writer of the machine for it.
+type exe struct {
+	ag  *Agent
+	a   nodeproto.Assignment
+	id  string
+	dir string
+	r   *state.Record
+
+	state      string // pulling, running, exited, failed, stopped
+	pullErr    string
+	startErr   string
+	exit       *nodeproto.Exit
+	output     []string
+	digest     string
+	startBoot  int64 // the boot clock at launch
+	endBoot    int64
+	ports      []probe.Result
+	probeBoot  int64 // when the last probe finished
+	readyBoot  int64 // since when ready, continuously; 0 when not ready
+	everReady  bool
+	maxReadyMs int64
+	listening  []int
+	oomBase    int64 // oom_kill when this agent first saw the execution
+	oomCount   int64 // the latest oom_kill
+	oomBoot    int64 // the boot clock at the last rise
+	samples    []oomSample
+	limit      int64
+	peak       int64
+	ended      bool // ended and cleaned up
+	endSent    bool // a sent report showed it ended
+	adopted    bool
+	unclean    bool // ended at adoption; cleaned up after the welcome
+
+	after  *exe // the previous generation, gone before this one starts
+	stopc  chan struct{}
+	stopOn bool
+	done   chan struct{}
+}
+
+type oomSample struct{ boot, count int64 }
+
+func (ag *Agent) newExe(a nodeproto.Assignment, after *exe) *exe {
+	id := ExecID(a.Instance, a.Generation)
+	return &exe{ag: ag, a: a, id: id, dir: ag.d.ExecDir(id), state: "pulling", after: after,
+		limit: a.Memory, stopc: make(chan struct{}), done: make(chan struct{})}
+}
+
+// requestStop asks the execution to stop; the caller holds the mutex.
+func (x *exe) requestStop() {
+	if !x.stopOn {
+		x.stopOn = true
+		close(x.stopc)
+	}
+}
+
+func (x *exe) running() bool { return x.state == "running" }
+
+func (x *exe) set(f func()) {
+	x.ag.mu.Lock()
+	f()
+	x.ag.mu.Unlock()
+	x.ag.poke()
+}
+
+// execution is the execution's report; the caller holds the mutex.
+func (x *exe) execution(now int64) nodeproto.Execution {
+	e := nodeproto.Execution{Instance: x.a.Instance, Generation: x.a.Generation, State: x.state,
+		PortsAccepting: []nodeproto.PortResult{}, Listening: []int{}, Output: []string{},
+		MemoryLimit: x.limit, MemoryPeak: x.peak, PullError: x.pullErr, StartError: x.startErr,
+		ImageDigest: x.digest, Address: x.a.Address, EverReady: x.everReady, MaxReadyForMs: x.maxReadyMs,
+		Exit: x.exit}
+	if x.r != nil {
+		e.Address, e.IPv4 = x.r.Address, x.r.IPv4
+	}
+	e.Output = append(e.Output, x.output...)
+	e.Listening = append(e.Listening, x.listening...)
+	for _, p := range x.ports {
+		e.PortsAccepting = append(e.PortsAccepting, nodeproto.PortResult{Port: p.Port, Accepting: p.Accepting, Error: p.Error, IPv4Accepting: p.IPv4})
+	}
+	if x.state == "running" {
+		e.UpMs = (now - x.startBoot) / 1e6
+		if c := x.oomCount - x.oomBase; c > 0 {
+			e.OOMKills, e.SinceOOMMs = c, max((now-x.oomBoot)/1e6, 1)
+		}
+		if x.readyBoot > 0 && now-x.probeBoot < int64(probeFresh) && now-x.startBoot >= int64(minUp) {
+			e.Ready, e.ReadyForMs = true, (now-x.readyBoot)/1e6
+			e.MaxReadyForMs = max(e.MaxReadyForMs, e.ReadyForMs)
+		}
+	}
+	return e
+}
+
+// run is the execution's life on this agent: wait for the previous generation, prepare, start
+// the supervisor, then watch until the exit.
+func (x *exe) run() {
+	defer close(x.done)
+	if x.after != nil {
+		select {
+		case <-x.after.done:
+		case <-x.stopc:
+			x.set(func() { x.state, x.ended = "stopped", true })
+			return
+		}
+	}
+	if x.r == nil { // not adopted
+		if !x.start() {
+			return
+		}
+	}
+	x.watch()
+}
+
+// start runs steps 1 to 5 of "Running an execution". It returns false when the execution
+// ended before it started.
+func (x *exe) start() bool {
+	ag := x.ag
+	if r, _ := state.ReadRecord(x.dir); r != nil {
+		// An execution starts at most once.
+		x.set(func() { x.state, x.ended = "failed", true; x.startErr = "execution " + x.id + " was started before" })
+		return false
+	}
+	a := x.a
+	ag.mu.Lock()
+	pfx, node, pool := ag.prefix, ag.node, ag.o.IPv4Pool
+	ag.mu.Unlock()
+	addr, err := netip.ParseAddr(a.Address)
+	if err != nil {
+		addr = netns.Addr(pfx, 1, a.Instance.String())
+	}
+	ns, veth := netns.Names(x.id)
+	raw, _ := json.Marshal(a)
+	r := &state.Record{ID: x.id, Instance: a.Instance.String(), Generation: uint64(a.Generation), Phase: state.Preparing,
+		Image: a.Image, Args: a.Command, Env: envList(a.Env), Memory: a.Memory, Ports: portList(a.Ports),
+		Address: addr.String(), NetNS: ns, Veth: veth, Cgroup: sandbox.CgroupPath(x.id),
+		Bundle: filepath.Join(x.dir, "bundle"), Runsc: ag.rs.Path, RunscRoot: ag.rs.Root,
+		CreatedBoot: state.BootNanos(), Assignment: raw}
+	fail := func(f func()) bool {
+		x.cleanup(r)
+		x.set(func() { f(); x.state, x.ended = "failed", true; x.output = lastLines(filepath.Join(x.dir, "log"), 5) })
+		ag.logf("failed %s: %s%s", x.id, x.pullErr, x.startErr)
+		return false
+	}
+	if err := ag.d.WriteRecord(r); err != nil {
+		return fail(func() { x.startErr = err.Error() })
+	}
+	x.set(func() { x.r = r })
+	dg, _, err := ag.cache.Pull(a.Image)
+	if err != nil {
+		msg := strings.TrimSpace(err.Error())
+		os.WriteFile(filepath.Join(x.dir, "log"), []byte("pulling "+a.Image+"\npull failed: "+msg+"\n"), 0o600)
+		return fail(func() { x.pullErr = msg })
+	}
+	x.set(func() { x.digest = dg })
+	r.Digest = dg
+	step := func() error {
+		if err := sandbox.EnsureParent(); err != nil {
+			return err
+		}
+		if err := sandbox.CreateCgroup(r.ID, r.Memory); err != nil {
+			return err
+		}
+		v4, err := ag.d.AllocIPv4(pool, r.Instance)
+		if err != nil {
+			return err
+		}
+		r.IPv4 = v4.String()
+		if err := ag.d.WriteRecord(r); err != nil {
+			return err
+		}
+		if err := netns.Setup(netns.Config{NS: ns, Veth: veth, Prefix: pfx, Node: node, Addr: addr,
+			IPv4: v4, Gateway4: pool.Masked().Addr().Next()}); err != nil {
+			return err
+		}
+		// The rules know the new veth before its sandbox can send.
+		if err := ag.rulesNow(); err != nil {
+			return err
+		}
+		if err := ag.cache.Unpack(a.Image, r.Bundle); err != nil {
+			return err
+		}
+		host := a.WorkloadName
+		if host == "" {
+			host = strings.ReplaceAll(a.Name, "/", "-")
+		}
+		return sandbox.PatchSpec(r.Bundle, sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host,
+			NetNS: netns.Path(ns), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts(addr, host, a.Calls)})
+	}
+	if err := step(); err != nil {
+		return fail(func() { x.startErr = err.Error() })
+	}
+	pid, start, err := sandbox.StartSupervisor(x.dir, false)
+	if err != nil {
+		return fail(func() { x.startErr = err.Error() })
+	}
+	r.Phase, r.SupervisorPID, r.SupervisorStart, r.StartedBoot = state.Started, pid, start, state.BootNanos()
+	ag.d.WriteRecord(r)
+	ag.mu.Lock()
+	ag.finished[x.id] = true
+	ag.mu.Unlock()
+	x.set(func() { x.state, x.startBoot = "running", r.StartedBoot })
+	ag.logf("started %s", x.id)
+	return true
+}
+
+// watch polls memory every 200 ms, probes every 1 s, reads listening ports while not ready,
+// checks the supervisor every 1 s, and handles a stop request, until the exit.
+func (x *exe) watch() {
+	ag := x.ag
+	var lastProbe, lastListen, lastCheck, lastSave time.Time
+	stopping := false
+	var stopAt time.Time
+	grace := time.Duration(x.a.StopGraceMs) * time.Millisecond
+	if grace <= 0 {
+		grace = 10 * time.Second
+	}
+	killed := false
+	tick := time.NewTicker(pollEvery)
+	defer tick.Stop()
+	for {
+		if e, _ := state.ReadExit(x.dir); e != nil {
+			x.poll()
+			x.end(e, stopping, true)
+			return
+		}
+		x.poll()
+		now := time.Now()
+		if !stopping && now.Sub(lastProbe) >= probe.Every {
+			lastProbe = now
+			x.probe()
+		}
+		ag.mu.Lock()
+		ready := x.readyBoot > 0
+		ag.mu.Unlock()
+		if !stopping && !ready && now.Sub(lastListen) >= listenEvery && state.BootNanos()-x.startBoot >= int64(minUp) {
+			lastListen = now
+			if out, err := ag.rs.Exec(x.id, 3*time.Second, "cat", "/proc/net/tcp", "/proc/net/tcp6"); err == nil || out != "" {
+				l := probe.Listening(out)
+				x.set(func() { x.listening = l })
+			}
+		}
+		if now.Sub(lastCheck) >= checkEvery {
+			lastCheck = now
+			if x.checkSupervisor() {
+				continue
+			}
+		}
+		if now.Sub(lastSave) >= 5*time.Second {
+			lastSave = now
+			x.save()
+		}
+		select {
+		case <-x.stopc:
+			if !stopping {
+				stopping, stopAt = true, now
+				ag.rs.Kill(x.id, "TERM")
+			}
+		default:
+		}
+		if stopping && !killed && time.Since(stopAt) >= grace {
+			killed = true
+			ag.rs.Kill(x.id, "KILL")
+		}
+		if stopping && time.Since(stopAt) >= grace+5*time.Second {
+			// No exit five seconds after KILL: delete the container; the supervisor then ends.
+			ag.rs.Delete(x.id)
+		}
+		<-tick.C
+	}
+}
+
+// checkSupervisor handles a supervisor that died before writing the exit. It returns true when
+// the exit was written here.
+func (x *exe) checkSupervisor() bool {
+	r := x.r
+	if sandbox.SupervisorAlive(r) {
+		return false
+	}
+	if e, _ := state.ReadExit(x.dir); e != nil {
+		return false
+	}
+	if x.ag.rs.State(x.id) == "running" {
+		pid, start, err := sandbox.StartSupervisor(x.dir, true)
+		if err == nil {
+			r.SupervisorPID, r.SupervisorStart = pid, start
+			x.ag.d.WriteRecord(r)
+			x.ag.logf("supervisor of %s lost: supervise --wait %d", x.id, pid)
+			return false
+		}
+	}
+	m := sandbox.ReadMem(x.id)
+	e := &state.Exit{Code: -1, OOMKill: m.OOMKill, Peak: m.Peak, EndBoot: state.BootNanos(), EndWall: time.Now(),
+		LostStatus: true, Error: "the supervisor died and the container is gone"}
+	state.WriteExit(x.dir, e)
+	return true
+}
+
+// poll reads the cgroup's memory.events and peak.
+func (x *exe) poll() {
+	m := sandbox.ReadMem(x.id)
+	if !m.OK {
+		return
+	}
+	now := state.BootNanos()
+	x.set(func() {
+		if len(x.samples) == 0 && !x.adopted {
+			x.oomBase = m.OOMKill
+		}
+		if m.OOMKill > x.oomCount {
+			x.oomBoot = now
+		}
+		x.oomCount, x.peak = m.OOMKill, m.Peak
+		if m.Max > 0 {
+			x.limit = m.Max
+		}
+		x.samples = append(x.samples, oomSample{now, m.OOMKill})
+		if len(x.samples) > 64 {
+			x.samples = x.samples[len(x.samples)-32:]
+		}
+	})
+}
+
+// probe checks every declared port once.
+func (x *exe) probe() {
+	v6, _ := netip.ParseAddr(x.r.Address)
+	v4, _ := netip.ParseAddr(x.r.IPv4)
+	res := probe.Ports(v6, v4, x.r.Ports)
+	now := state.BootNanos()
+	ok := probe.All(res)
+	became := false
+	x.set(func() {
+		x.ports, x.probeBoot = res, now
+		up := now-x.startBoot >= int64(minUp)
+		switch {
+		case ok && up && x.readyBoot == 0:
+			x.readyBoot, x.everReady, became = now, true, true
+		case !ok:
+			if x.readyBoot > 0 {
+				x.maxReadyMs = max(x.maxReadyMs, (now-x.readyBoot)/1e6)
+			}
+			x.readyBoot = 0
+		}
+		if x.readyBoot > 0 {
+			x.maxReadyMs = max(x.maxReadyMs, (now-x.readyBoot)/1e6)
+		}
+	})
+	if became {
+		x.save()
+	}
+}
+
+// save writes ever_ready and max_ready_for_ms to the record, so a restart keeps them.
+func (x *exe) save() {
+	x.ag.mu.Lock()
+	x.r.EverReady, x.r.MaxReadyMs = x.everReady, x.maxReadyMs
+	x.ag.mu.Unlock()
+	x.ag.d.WriteRecord(x.r)
+}
+
+// end turns the supervisor's exit into the report's. With clean, it also cleans up; adoption
+// leaves that until the welcome.
+func (x *exe) end(e *state.Exit, stopped, clean bool) {
+	ag := x.ag
+	ag.mu.Lock()
+	var base int64 = x.oomBase
+	for _, s := range x.samples {
+		if s.boot <= e.EndBoot-int64(2*pollEvery) {
+			base = s.count
+		}
+	}
+	ag.mu.Unlock()
+	if x.adopted && len(x.samples) == 0 {
+		base = 0
+	}
+	ex := &nodeproto.Exit{Code: e.Code, Signal: e.Signal, LostStatus: e.LostStatus, Process: process(x.a),
+		OOMKilled: e.Signal == 9 && e.OOMKill > base}
+	if x.startBoot > 0 && e.EndBoot > x.startBoot {
+		ex.RanMs = (e.EndBoot - x.startBoot) / 1e6
+	}
+	out := lastLines(filepath.Join(x.dir, "log"), 5)
+	if clean {
+		x.cleanup(x.r)
+	} else {
+		x.unclean = true
+	}
+	x.set(func() {
+		x.output, x.endBoot, x.readyBoot, x.ports, x.listening, x.ended = out, e.EndBoot, 0, nil, nil, true
+		if e.Peak > 0 {
+			x.peak = e.Peak
+		}
+		x.oomCount = e.OOMKill
+		switch {
+		case e.StartError != "":
+			x.state, x.startErr = "failed", e.StartError
+		case stopped:
+			x.state = "stopped"
+		default:
+			x.state, x.exit = "exited", ex
+		}
+	})
+	ag.rulesLater()
+	if stopped {
+		ag.logf("stopped %s", x.id)
+	} else {
+		tail := ""
+		if ex.OOMKilled {
+			tail = " oom_killed"
+		}
+		if ex.LostStatus {
+			tail += " lost_status"
+		}
+		ag.logf("exited %s: code %d signal %d%s%s", x.id, ex.Code, ex.Signal, tail, ifs(e.StartError != "", " start_error "+e.StartError))
+	}
+}
+
+func ifs(c bool, s string) string {
+	if c {
+		return s
+	}
+	return ""
+}
+
+// cleanup removes the container, the namespace, the cgroup and the bundle, caps the log and
+// marks the record ended. The record, exit.json and log stay.
+func (x *exe) cleanup(r *state.Record) {
+	cleanup(x.ag.d, x.ag.rs, r)
+}
+
+func cleanup(d *state.Dir, rs sandbox.Runsc, r *state.Record) {
+	if r == nil {
+		return
+	}
+	rs.Delete(r.ID)
+	if r.NetNS != "" {
+		netns.Teardown(r.NetNS, r.Veth)
+	}
+	for i := 0; i < 50; i++ {
+		if err := sandbox.RemoveCgroup(r.ID); err == nil || os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if r.Bundle != "" {
+		os.RemoveAll(r.Bundle)
+	}
+	capLog(filepath.Join(d.ExecDir(r.ID), "log"), 1<<20)
+	r.Phase = state.Ended
+	d.WriteRecord(r)
+}
+
+// stopDirect stops an adopted execution without its goroutine: used only when the process is
+// told to stop everything before it ever ran one.
+func (x *exe) stopDirect() {
+	if x.r == nil || x.ended {
+		return
+	}
+	rs := x.ag.rs
+	if e, _ := state.ReadExit(x.dir); e == nil {
+		rs.Kill(x.id, "TERM")
+		grace := time.Duration(x.a.StopGraceMs) * time.Millisecond
+		if grace <= 0 {
+			grace = 10 * time.Second
+		}
+		if !waitExit(x.dir, grace) {
+			rs.Kill(x.id, "KILL")
+			waitExit(x.dir, 3*time.Second)
+		}
+	}
+	x.cleanup(x.r)
+	x.ag.logf("stopped %s", x.id)
+}
+
+func waitExit(dir string, d time.Duration) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if e, _ := state.ReadExit(dir); e != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func process(a nodeproto.Assignment) string {
+	if len(a.Command) > 0 && a.Command[0] != "" {
+		return path.Base(a.Command[0])
+	}
+	return a.WorkloadName
+}
+
+func envList(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k, v := range m {
+		out = append(out, k+"="+v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func portList(ps []nodeproto.Port) []int {
+	out := []int{}
+	for _, p := range ps {
+		if p.Protocol == "" || strings.EqualFold(p.Protocol, "tcp") {
+			out = append(out, p.Port)
+		}
+	}
+	return out
+}
+
+// hosts is /etc/hosts: the instance itself and every callee, by workload name.
+func hosts(self netip.Addr, name string, calls []nodeproto.Call) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "127.0.0.1\tlocalhost\n::1\tlocalhost\n%s\t%s\n", self, name)
+	for _, c := range calls {
+		if a, err := netip.ParseAddr(c.Address); err == nil && c.Workload != "" {
+			fmt.Fprintf(&b, "%s\t%s\n", a, c.Workload)
+		}
+	}
+	return b.String()
+}
+
+func lastLines(p string, n int) []string {
+	f, err := os.Open(p)
+	if err != nil {
+		return []string{}
+	}
+	defer f.Close()
+	st, _ := f.Stat()
+	off := int64(0)
+	if st != nil && st.Size() > 16<<10 {
+		off = st.Size() - 16<<10
+	}
+	b := make([]byte, 16<<10)
+	k, _ := f.ReadAt(b, off)
+	ls := strings.Split(strings.TrimRight(string(b[:k]), "\n"), "\n")
+	if off > 0 && len(ls) > 0 {
+		ls = ls[1:]
+	}
+	if len(ls) == 1 && ls[0] == "" {
+		return []string{}
+	}
+	if len(ls) > n {
+		ls = ls[len(ls)-n:]
+	}
+	return ls
+}
+
+func capLog(p string, limit int64) {
+	st, err := os.Stat(p)
+	if err != nil || st.Size() <= limit {
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return
+	}
+	b := make([]byte, limit)
+	n, _ := f.ReadAt(b, st.Size()-limit)
+	f.Close()
+	state.WriteFile(p, b[:n], 0o600)
+}

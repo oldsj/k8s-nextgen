@@ -6,7 +6,7 @@
     {"name": "calls", "type": {"base": "list", "elem": {"base": "ref", "ref": "workload"}}, "default": [], "effect": "live"},
     {"name": "isolation", "type": {"base": "enum", "values": ["sandbox"]}, "default": "sandbox", "effect": "replace"},
     {"name": "lifecycle", "type": {"base": "enum", "values": ["service", "job"]}, "default": "service", "effect": "replace"},
-    {"name": "memory", "type": {"base": "quantity", "unit": "bytes", "min": 16777216, "max": 68719476736}, "default": "256Mi", "effect": "restart"},
+    {"name": "memory", "type": {"base": "quantity", "unit": "bytes", "min": 33554432, "max": 68719476736}, "default": "256Mi", "effect": "restart"},
     {"name": "ready_within", "type": {"base": "quantity", "unit": "duration", "min": 1000, "max": 600000}, "default": "10s", "effect": "live"},
     {"name": "env", "type": {"base": "map", "elem": {"base": "string"}}, "default": {}, "effect": "restart"},
     {"name": "stop_grace", "type": {"base": "quantity", "unit": "duration", "max": 300000}, "default": "10s", "effect": "live"}]}}]}

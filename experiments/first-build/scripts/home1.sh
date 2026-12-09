@@ -362,23 +362,16 @@ printf '%s\n' "$OUT" | grep R0401 | sed 's/^/      /'
 printf '%s\n' "$OUT" | grep -q 'bad authentication\|BADSIG\|BADKEY\|NOTAUTH' || fail "R0401 does not name the refused signature: $OUT"
 
 step "9. The route removed, then the domain"
-NOTSHOWN=""
-nx any delete route page --tenant home
-if [ "$CODE" = 0 ]; then
-	i=0
-	until [ "$(get "$PAGE" /)" != 200 ]; do
-		i=$((i + 1))
-		[ $i -gt 100 ] && fail "the page is still served 10 s after its route was removed"
-		sleep 0.1
-	done
-	say "    $PAGE is no longer served once its route is removed"
-else
-	# Delete is B's area: until a route can be deleted, this half of the step is not shown.
-	say "    NOT SHOWN: 'nextgen delete route page --tenant home' exited $CODE: $OUT"
-	NOTSHOWN="9 (removing the route)"
-fi
-nx any delete domain trial --tenant root
-say "    delete domain trial: exit $CODE: $(printf '%s\n' "$OUT" | head -2 | tr '\n' ' ')"
+nx 0 delete route page --tenant home
+i=0
+until [ "$(get "$PAGE" /)" != 200 ]; do
+	i=$((i + 1))
+	[ $i -gt 100 ] && fail "the page is still served 10 s after its route was removed"
+	sleep 0.1
+done
+say "    $PAGE is no longer served once its route is removed"
+nx 0 delete domain trial --tenant root
+say "    delete domain trial: $(printf '%s\n' "$OUT" | head -1)"
 
 step "10. No key and no DNS secret in any output, log or store"
 tsig=$(tr -d '\n' <"$TESTBED_TSIG_SECRET_FILE")
@@ -389,8 +382,4 @@ say "    no \"PRIVATE KEY\" and no TSIG secret in the commands' outputs, the thr
 
 PASSED=1
 say ""
-if [ -n "$NOTSHOWN" ]; then
-	say "PASS, with step $NOTSHOWN not shown"
-else
-	say "PASS"
-fi
+say "PASS"

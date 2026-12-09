@@ -110,7 +110,7 @@ for cut in $CUTS; do
 	idle) ;;
 	apply)
 		ssh $SSHO "$H" "S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n'; \$S bash $RD/scripts/home2-node.sh applies c$n" |
-			sed -n "s/^ack \([0-9]*\).*/pc-c$n-\1/p" >>"$WORK/store.acks" &
+			sed -n "s/^ack \([0-9][0-9]*\) [0-9][0-9.]*$/pc-c$n-\1/p" >>"$WORK/store.acks" & # whole lines only: a cut can tear the last
 		LOOPS="$LOOPS $!"
 		;;
 	burst)

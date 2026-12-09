@@ -109,8 +109,10 @@ facts)
 	;;
 applies)
 	tag=${2:?tag}
+	# At most 400 a cut: with some 3,500 tenants the server refused to start (a read budget
+	# of 10,000 rows on the tenant kind), which is not what this script tests.
 	i=0
-	while :; do
+	while [ $i -lt "${3:-400}" ]; do
 		i=$((i + 1))
 		printf '{"changes":[{"op":"put","kind":"tenant","name":"pc-%s-%d","fields":{"description":"power-cut probe"}}]}' "$tag" "$i" >"$ST/probe.json"
 		if nx apply -f "$ST/probe.json" --tenant root; then

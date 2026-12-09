@@ -26,6 +26,7 @@
 set -euo pipefail
 
 UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service"
+BACKUP_UNITS="nextgen-backup.service nextgen-backup.timer"
 GWUSER=nextgen-gw
 LIVE=/etc/nextgen/live
 BIN=/usr/local/bin/nextgen
@@ -72,8 +73,15 @@ install)
 	printf 'NEXTGEN_VOLUME_GROUP=%s\n' "$vg" >>/etc/nextgen/agent.env
 	(umask 077 && printf 'NEXTGEN_LISTEN=%s\nNEXTGEN_SECRET_KEY=%s\nNEXTGEN_SERVER_FLAGS=%s\n' "$listen" "$key" "$sflags" >/etc/nextgen/server.env)
 	for u in $UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
+	# The control plane's backup: hourly, to NEXTGEN_BACKUP_TARGET in backup.env. It stays
+	# empty until the owner sets it; until then each run is refused and copies nothing.
+	install -d -m 755 /usr/local/lib/nextgen
+	install -m 755 "$here/backup.sh" /usr/local/lib/nextgen/backup.sh
+	for u in $BACKUP_UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
+	[ -f /etc/nextgen/backup.env ] || (umask 077 && printf 'NEXTGEN_BACKUP_TARGET=\n' >/etc/nextgen/backup.env)
 	systemctl daemon-reload
 	systemctl enable $UNITS >/dev/null 2>&1
+	systemctl enable nextgen-backup.timer >/dev/null 2>&1
 	if [ "$live" = 1 ]; then
 		: >"$LIVE"
 		say "marked live: $LIVE"
@@ -83,24 +91,28 @@ install)
 	# units then read as masked and nothing started at boot (C2, cut 1).
 	sync
 	systemctl restart $UNITS
+	systemctl start nextgen-backup.timer
 	say "installed and started: $UNITS"
 	;;
 remove)
 	purge=0
 	[ "${1:-}" = --purge ] && purge=1
 	[ -e "$LIVE" ] && die "refusing: $LIVE marks this machine live"
-	for u in $UNITS; do
+	for u in nextgen-backup.timer nextgen-backup.service $UNITS; do
 		systemctl disable --now "$u" >/dev/null 2>&1 || true
 		rm -f "/etc/systemd/system/$u"
 	done
+	rm -rf /usr/local/lib/nextgen
 	systemctl daemon-reload
-	systemctl reset-failed $UNITS >/dev/null 2>&1 || true
+	systemctl reset-failed $UNITS $BACKUP_UNITS >/dev/null 2>&1 || true
 	if [ -x "$BIN" ]; then "$BIN" agent clean | tail -1; fi
 	rm -f "$BIN" /run/nextgen/gateway.sock
-	# The node's address device and runsc's state directory, where runsc leaves a bind-mounted
-	# null-netns. Both come back at the agent's next start.
+	# The node's address device, runsc's state directory, where runsc leaves a bind-mounted
+	# null-netns, and the secrets' ramfs. All come back at the agent's next start.
 	ip link del nextgen0 2>/dev/null || true
 	umount /run/nextgen/runsc/null-netns 2>/dev/null || true
+	# The secrets' ramfs: unmounting it drops every delivered value with it.
+	umount /run/nextgen/secrets 2>/dev/null && rmdir /run/nextgen/secrets
 	rm -rf --one-file-system /run/nextgen/runsc
 	rmdir /run/nextgen 2>/dev/null || true
 	if [ "$purge" = 1 ]; then
@@ -112,7 +124,7 @@ remove)
 		say "removed /var/lib/nextgen, /etc/nextgen and the user $GWUSER"
 	fi
 	sync
-	say "removed: $UNITS and $BIN"
+	say "removed: $UNITS, $BACKUP_UNITS, /usr/local/lib/nextgen and $BIN"
 	;;
 *)
 	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--secret-key FILE] [--server-flags FLAGS] [--live] | remove [--purge]"

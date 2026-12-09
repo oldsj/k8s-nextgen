@@ -1726,3 +1726,104 @@ The backup never copies the root key. It refuses a target that would hold the ke
 - The set-up self-check after a change writes one TXT record per change; it does not run at plan time, so a wrong zone is still accepted, and is reported seconds later.
 - A route on a domain with no valid certificate at all is still sent the expired one. Whether serving nothing is better is for the owner.
 - The certificate record of a deleted domain is ended by the controller, a few seconds after the delete; until then the node is not sent it anyway, since the domain is no longer declared.
+
+## Build log: the trial VM
+
+A fresh install on a stock amd64 machine: Ubuntu Server 24.04.5, kernel 6.8, 2 vCPU, 3.9 GiB, under Hyper-V with nested virtualisation, and an empty second disk of 40 GiB.
+
+### Prerequisites
+- **From the distribution's archive.** `scripts/stage4-vm.sh install` adds skopeo, umoci, nftables, iproute2, bzip2, curl and ca-certificates. It took 16 s. python3, openssl, lvm2 and bind9-dnsutils were already in the stock image. The test bed adds bind9 and bind9-utils.
+- **Downloads.**
+  - gVisor release 20261130.0 from storage.googleapis.com, checked against its SHA-512.
+  - Pebble, from GitHub, fetched by the test bed.
+- **The volume group.** `pvcreate /dev/sdb` and `vgcreate nextgen /dev/sdb`.
+
+### Results
+- `scripts/stage4.sh`: PASS in 109 s.
+- `scripts/home1.sh`: PASS in 55 s, and again in 44 s.
+  - The first 200 came 2 s after the apply.
+  - Across the agent's `kill -9`: 103 requests, 0 failed.
+  - Across the gateway's restart: 45 requests, 1 failed, the longest gap 125 ms.
+  - Across the server's restart: 152 requests, 0 failed.
+  - The laptop VM's runs were not timed as a whole, so there is no comparison. Each step's timings match slice 9's.
+- **The sandbox platform is systrap.** `/dev/kvm` exists, but the agent passes no `--platform`, so runsc uses its default.
+- **Memory at rest,** with the page and the counter running, from each unit's `MemoryCurrent`:
+  - the server: 16 MiB;
+  - the agent: 37 MiB, which includes the two instances' supervisors;
+  - the gateway: 5 MiB.
+  - Resident sizes: the server 31 MiB, the agent 19 MiB, the gateway 16 MiB, each supervisor 15 MiB. The machine used 507 MiB of 3.9 GiB in all.
+
+### What broke, and the fixes
+- **runsc.** Release 20261130.0 publishes no bare `runsc`, only `gvisor.tar.bz2`. Its runsc also needs the sidecars in `gvisor-bin/` beside it (139 MB). Without them every sandbox failed with `sidecar "gvisor_sentry" not usable`. `stage4-vm.sh` now falls back to the tarball and installs both.
+- **BIND under AppArmor.** Ubuntu's profile for `named` let it read nothing under `/var/tmp`, so the test bed's `named` stopped at once with `named.conf: permission denied`. The test bed now keeps its DNS files in `/var/lib/bind/ng-testbed`, with a link from its own directory. `down` removes them.
+- **`home1.sh` step 2** expected `secret tsig: version 1`. The secrets work changed the reply to `secret root/tsig: version 1`.
+- **`home1.sh` step 9** now needs both deletes to pass. Before, a refused delete was only "not shown".
+- **`install.sh remove` left things behind.**
+  - The `nextgen0` device kept one address per node identity. A new installation or a stage 4 run brings a new identity. An ordinary restart of the agent leaks nothing, since the node keeps its address.
+    - The agent now removes every other address from `nextgen0` once its own is in place.
+    - `remove` deletes the device.
+  - `remove` also unmounts runsc's `null-netns` and the secrets' ramfs, and removes `/run/nextgen`.
+  - After the last run, nothing of the installation was left: no units, no `/etc/nextgen`, `/var/lib/nextgen`, `/run/nextgen` or `nextgen0`, and no nft table.
+  - For `STAGE4_VM`, once it is free: `install.sh remove --purge`, or by hand `ip link del nextgen0; umount /run/nextgen/runsc/null-netns; rm -rf /run/nextgen/runsc`.
+- **The backup.** `install.sh` installs B's `backup.sh` to `/usr/local/lib/nextgen` and both of its units. It writes `/etc/nextgen/backup.env` with an empty `NEXTGEN_BACKUP_TARGET`, and enables the timer. `remove` takes them away again.
+  - While the target is empty, each hourly run fails at its argument check and copies nothing. The unit is then left marked failed. An `ExecCondition` that skips the run while the target is empty would keep it quiet; the unit is B's.
+
+## Build log: C2
+
+Restart after a power cut. The order at boot:
+- the server starts first;
+- the agent follows, and mounts volumes before it starts anything;
+- the gateway serves once the agent has given it state;
+- the store rebuilds after an unclean stop.
+
+### What was built
+- **The units' order.**
+  - The agent: `After=nextgen-server.service network-online.target lvm2-monitor.service`.
+  - The gateway: `After=` and `Wants=` on the agent and `network-online.target`.
+  - The agent takes nothing from the server until it has been welcomed. The gateway serves nothing until the agent's first snapshot.
+- **Volumes at start.** When a volume's device is missing, the agent activates the logical volume (`lvchange -ay`) before waiting for udev. Its log names each volume it mounts.
+- **The installation reaches the disk.** `install.sh` runs `sync` before it starts the units, and again at the end of `remove`.
+- **The image cache survives a cut.**
+  - After a pull, the agent syncs the cache's file system.
+  - Before an image is used, the agent checks it: the layout's files must parse, the manifest must match its hash, and every blob must have its recorded size.
+  - A damaged cache is emptied, and its images are pulled again.
+- **`scripts/home2-powercut.sh`** runs from the laptop. **`scripts/home2-node.sh`** runs on the machine.
+  - It refuses `STAGE4_VM` by name, by ssh target and by the remote host's name.
+  - It sets up the test bed, an installation, a domain with its certificate, the page, and a counter on a Pinned volume. The counter's CGI appends each value and runs `sync -d` before it answers.
+  - It then cuts power six times: with `echo b > /proc/sysrq-trigger`, and with `Stop-VM -TurnOff -Force` and then `Start-VM` on the hypervisor. Each kind is cut three times: idle, during applies (each acknowledged one recorded on the laptop, at most 400 a cut), and during a burst of counter writes.
+  - After each cut it checks:
+    - every acknowledged store write is there;
+    - the counter has no gaps and holds the highest acknowledged value;
+    - the page is served with the same certificate fingerprint, and there is one certificate decision;
+    - both workloads are ready again;
+    - the server recorded `execution N lost: node node-1 restarted ... restart at once`.
+
+### Results: PASS, 6 cuts in a row, nothing lost
+| Cut | New boot | Page back | Counter back | Acknowledged in the cut |
+|---|---|---|---|---|
+| sysrq, idle | 5 s | 7 s | 8 s | none |
+| sysrq, applies | 6 s | 8 s | 8 s | 214 store writes |
+| sysrq, burst | 6 s | 7 s | 8 s | 74 counter values |
+| hypervisor, idle | 66 s | 68 s | 69 s | none |
+| hypervisor, applies | 71 s | 71 s | 71 s | 400 store writes |
+| hypervisor, burst | 67 s | 69 s | 70 s | 756 counter values |
+
+- All 614 acknowledged store writes and all 830 acknowledged counter values were there after every cut.
+- The certificate stayed the same, with 1 decision throughout.
+- No cut needed a hand.
+- Most of a hypervisor cut's time is the machine's own boot.
+- **A secret's file after a cut.** A workload with a secret file was served over a route, then cut with sysrq.
+  - The file came back with the same value 3 s after the machine answered.
+  - The value was in no file under `/var/lib/nextgen`, `/etc`, `/var/tmp`, `/var/log`, `/root` or `/home`, and in no journal line.
+
+### What the cuts found, before the fixes above
+1. **The installation itself was lost.** The first cut came 17 s after `install.sh`. The three unit files, `/usr/local/bin/nextgen`, `owner.token` and `server.env` were all empty after it. systemd read the empty units as masked, and nothing started at boot. Fixed with `sync`.
+2. **The image cache was damaged, and the workloads never came back.** `index.json` and `oci-layout` were empty, so every pull failed with `skopeo copy: initializing destination ...: EOF`. The instances retried with backoff for good. skopeo does not sync what it writes. Fixed in the agent as above.
+3. **The server would not start with 3,459 tenants (B's area).** An earlier run's apply loop wrote some 3,000 tenants during one cut, because the hypervisor's ssh stalled. After that cut, every start of the server ended with `kind 01a2592a-...: store: the read passed its budget: more than 10000 rows`. That kind is `tenant`, with 3,459 rows; its history had 3,459 rows and outcomes had 3,472.
+   - This is not damage from the cut: the store rebuilt, and its last stop read `clean` on later tries. Any restart at that size would fail the same way.
+   - No acknowledged write was lost: a copy of the store held all 3,280 acknowledged tenants, plus 177 more whose acknowledgements never reached the laptop.
+   - The loop is now capped at 400 a cut.
+4. **Instance logs** of executions lost in a cut can be empty. They were never acknowledged, and the server's record of the loss is what counts.
+
+### Not shown
+- A WebSocket on a removed route, and the gateway taking a renewed certificate with no failed requests. Both wait for the next round on the node, now that deletes and renewal exist.

@@ -90,8 +90,16 @@ func (c Cache) Pull(ref string) (digest string, cached bool, err error) {
 		return "", false, err
 	}
 	defer unlock()
-	if d := c.Digest(ref); d != "" {
+	if d := c.Digest(ref); d != "" && c.check(d) == nil {
 		return d, true, nil
+	}
+	// skopeo does not sync what it writes. After a power cut the layout can hold empty
+	// or short files: index.json, oci-layout or blobs. When the layout does not parse,
+	// or ref's image in it is short, start the cache again. Its images are pulled again.
+	if c.damaged() || c.Digest(ref) != "" {
+		if err := c.reset(); err != nil {
+			return "", false, err
+		}
 	}
 	if err := run(or(c.Skopeo, "skopeo"), "copy", "--retry-times", "2",
 		"docker://"+Qualify(ref), "oci:"+c.Dir+":"+tag(ref)); err != nil {
@@ -101,7 +109,82 @@ func (c Cache) Pull(ref string) (digest string, cached bool, err error) {
 	if d == "" {
 		return "", false, fmt.Errorf("skopeo copy %s: no manifest in the layout afterwards", ref)
 	}
+	if err := c.check(d); err != nil {
+		return "", false, fmt.Errorf("skopeo copy %s: %v", ref, err)
+	}
+	// The pull is on disk before any execution uses it.
+	if err := syncfs(c.Dir); err != nil {
+		return "", false, err
+	}
 	return d, false, nil
+}
+
+// damaged is whether the layout's own files exist but do not parse.
+func (c Cache) damaged() bool {
+	for _, f := range []string{"oci-layout", "index.json"} {
+		b, err := os.ReadFile(filepath.Join(c.Dir, f))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !json.Valid(b) {
+			return true
+		}
+	}
+	return false
+}
+
+// check is whether the manifest with digest d and every blob it names are whole:
+// the manifest by its hash, the config and layers by their sizes.
+func (c Cache) check(d string) error {
+	blob := func(dg string) string {
+		alg, hex, _ := strings.Cut(dg, ":")
+		return filepath.Join(c.Dir, "blobs", alg, hex)
+	}
+	b, err := os.ReadFile(blob(d))
+	if err != nil {
+		return err
+	}
+	if h := sha256.Sum256(b); "sha256:"+hex.EncodeToString(h[:]) != d {
+		return fmt.Errorf("manifest %s does not match its hash", d)
+	}
+	type desc struct {
+		Digest string `json:"digest"`
+		Size   int64  `json:"size"`
+	}
+	var m struct {
+		Config desc   `json:"config"`
+		Layers []desc `json:"layers"`
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return fmt.Errorf("manifest %s: %v", d, err)
+	}
+	for _, x := range append([]desc{m.Config}, m.Layers...) {
+		fi, err := os.Stat(blob(x.Digest))
+		if err != nil {
+			return err
+		}
+		if fi.Size() != x.Size {
+			return fmt.Errorf("blob %s is %d bytes, not %d", x.Digest, fi.Size(), x.Size)
+		}
+	}
+	return nil
+}
+
+// reset empties the cache but for its lock, which the caller holds.
+func (c Cache) reset() error {
+	es, err := os.ReadDir(c.Dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range es {
+		if e.Name() == ".lock" {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(c.Dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Unpack unpacks ref into a fresh bundle directory.

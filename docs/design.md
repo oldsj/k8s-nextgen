@@ -19,7 +19,7 @@ This design changes the foundations: the state store, the workload unit, the net
 
 ## Principles
 
-Five ideas recur through the design and settle most arguments within it.
+Six ideas recur through the design and settle most arguments within it.
 
 1. **The state model is the center.** Transactions, typed references, plan and apply, history and explain come first. Built-in nodes, networking, autoscaling and delivery are what the state model makes cheap.
 2. **Integrated inside, pluggable at the edges.** Everything below the API is one product with one supported path. Provider interfaces exist only where the system meets something it cannot choose for the user.
@@ -30,6 +30,10 @@ Five ideas recur through the design and settle most arguments within it.
    - A person who approves a change reads the plan, not the source, so the plan stays readable by a person.
 4. **Choices state their limits.** Where options differ in what they can do, there is a small fixed set of named choices, and the plan states each choice's limits when it is made, never when something fails. Choosing a Pinned volume says at once that the workload cannot be moved live. Volume classes, isolation classes, device classes, node modes, node trust tiers and lifecycles, tenant separation levels, priority classes, gateway classes and cut-off behaviors all follow this.
 5. **Failures explain themselves.** Every failure has a stable code, the facts, the root cause and a fix, and its message is tested like any other feature. Nobody should need to learn where the system keeps its clues. See [ADR 0017](adr/0017-diagnoses-are-declared.md).
+6. **It works with nothing set.** One binary and one command make a working cluster on one machine. A declaration that names an image, a port and a hostname is served over HTTPS, with certificates obtained and renewed unasked. Every default is stated in the kind and shown in the plan. A new required field needs a reason a default could not serve.
+   - A declaration is short because the kind's defaults fill in the rest, never because of a shorthand syntax. Principle 3 stands: explicit over terse, and the plan shows each default it filled in.
+   - A default is the safe choice for what the thing is. A route's reach defaults to `members` and `private` ([Gateway](#gateway)).
+   - Extension stays at the edges, as principle 2 says: no plugins are compiled into the core.
 
 ## Problem
 
@@ -435,7 +439,7 @@ A layer 4 and layer 7 gateway is part of the network layer. Other core features 
 | **Managed L7** | A cloud application load balancer, or a CDN in front | Whatever the provider lacks, such as holding a connection during a wake |
 | **Tunnel** | An outbound tunnel for a cluster behind NAT | Whatever the provider lacks, such as raw UDP |
 - **Certificates are handled.** Public certificates come from a certificate provider (ACME by default). Internal certificates come from the cluster's own authority, and they and every encrypted channel in the system use one algorithm baseline, P-384 with ML-KEM-1024 ([ADR 0018](adr/0018-p384-and-ml-kem-1024-crypto-baseline.md)). Go's TLS defaults prefer a different hybrid, so every internal endpoint names the baseline's key exchange explicitly.
-- **One proxy implementation.** The gateway and the per-tenant L7 proxy are the same Go proxy in the node agent's binary, built on existing libraries (Caddy embedded as a library brings ACME and HTTP/3) rather than a new HTTP stack. The API is routes and declared dependencies, so the data plane can change, for example to Envoy at the edge, without the API changing.
+- **One proxy implementation.** The gateway and the per-tenant L7 proxy are the same Go proxy in the node agent's binary, built on existing libraries (Caddy embedded as a library brings ACME and HTTP/3) rather than a new HTTP stack. Caddy is also the model for the sixth principle: a hostname in a declaration is enough for the site to be served over HTTPS. The API is routes and declared dependencies, so the data plane can change, for example to Envoy at the edge, without the API changing.
 
 ### Delivery from Git
 
@@ -706,6 +710,8 @@ The core comes first: the store, the typed model, plan and apply, history and ex
 5. Query the state as it was before.
 6. Change incompatibly a kind whose fields the release's own code does not read, such as a kind the tenant declared, and see the plan list every affected object and carry the migration. A change to a field the release reads is refused instead. Steps 5 and 6 also run in the other order.
 7. Approve a change, lose the reply, lose the controller, replace the workload under the same name, reconnect the old node, and ask what happened to the original change. The answer names the original object, the applied revision, the controller's decision, what actually ran and any missing evidence. This step needs the workload's name while its old object is still retiring, which works because a retiring object's name is reused at once ([ADR 0008](adr/0008-identity-references-and-deletion.md)), and an approval bound to the canonical diff, which stage 1 of the first build has built. Stage 2 runs the step on a fake node ([stage1b.md](../experiments/first-build/plans/stage1b.md); [stage2.md](../experiments/first-build/plans/stage2.md); [ADR 0027](adr/0027-admission-and-idempotent-requests.md)).
+
+The demonstration also counts two things: the lines a static page's declaration takes, and the commands a fresh machine takes to serve it.
 
 The first build includes whatever would reshape the store if it were added later, and leaves out whatever can be layered on. Its stages are in the [build plan](build-plan.md).
 

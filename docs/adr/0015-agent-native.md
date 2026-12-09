@@ -4,7 +4,7 @@ status: proposed
 
 # Agent-native
 
-Agents are expected to be the main users of this system: they write the configuration, read the plans and diagnoses, and operate the cluster, while people state intent, approve changes and audit what happened. The design therefore favors rigor over convenience in what is written (strict types, explicit over terse, no shortcuts that exist only to save typing), makes every answer from the server structured data an agent can act on, and has the server describe its own kinds, policies and documentation. One surface is kept readable for people, the plan, because a person who approves a change has to understand what they are approving.
+Agents are expected to be the main users of this system: they write the configuration, read the plans and diagnoses, and operate the cluster, while people state intent, approve changes and audit what happened. The design therefore favors rigor over convenience in what is written (strict types, explicit over terse, no shortcuts that exist only to save typing; a declaration is still short, because each kind's defaults fill in what it leaves out and the plan shows every default it filled in), makes every answer from the server structured data an agent can act on, and has the server describe its own kinds, policies and documentation. One surface is kept readable for people, the plan, because a person who approves a change has to understand what they are approving.
 
 ## Considered Options
 

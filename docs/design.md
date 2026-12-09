@@ -1,6 +1,6 @@
 # Next-generation cluster orchestrator: design sketch
 
-- **Status:** Draft, exploratory. Nothing here is built.
+- **Status:** Draft, exploratory. A prototype of the first two stages of the [build plan](build-plan.md) exists under `experiments/first-build`; nothing else is built.
 - **Date:** 2026-12-07
 - **Purpose:** A thought experiment and a solo open-source project, built to learn and to be used by its author first. A product is a long shot, not a goal.
 - **Center:** The state model. Built-in nodes, networking, autoscaling and delivery are what the state model makes cheap, not the reason to build.

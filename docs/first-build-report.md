@@ -24,6 +24,7 @@ The store is SQLite under an `etcd-io/raft` log ([ADR 0009](adr/0009-sqlite-unde
 
 - The slow tail seen overnight came from SQLite's checkpoints. Copying the log in 1 MiB steps on a background connection, with a sync after each, cut the p99 on a 1,000,000-object database at 300 decisions a second from 104–116 ms to 35–51 ms.
 - With that fix, the p99 stays at or under 51 ms at 300 decisions a second on databases up to 3,000,000 objects, which is about 15,000 nodes. It fails at 1,000 a second on 200,000 objects and more.
+- These figures come from the spike's member with a synthetic applier, batched applies and no admission. The first build admits one changeset at a time, about 185 writes a second on an empty database in one run, and its entries write more per decision. The real stack has not been measured under load.
 - The smallest machine for 5, 20 or 100 nodes is 1 core, 512 MB for the store (1 GB at 100 nodes) and an SSD with a durable flush.
 - Each decision costs about 100 KB of drive writes. At 300 a second that is 3.4 TB a day.
 
@@ -115,6 +116,10 @@ The build made eleven choices so it could proceed, and all eleven are now confir
 | A caller whose callee is not up starts at once, and its diagnosis names the callee | 0008, 0017 |
 
 Smaller decisions made while building are listed for confirmation in [stage1b.md](../experiments/first-build/plans/stage1b.md) (37) and [stage2.md](../experiments/first-build/plans/stage2.md) (18).
+
+## An independent review
+
+A reviewer who had not seen the work read the design, the plans and the code, and ran both scripts. Its verdict is to keep building, on conditions, and to change the order of what remains. The review is in [first-build-review.md](first-build-review.md).
 
 ## Housekeeping
 

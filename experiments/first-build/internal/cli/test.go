@@ -91,7 +91,7 @@ func Load(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	c.HTTP = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: *conc * 2}}
+	c.Conns(*conc * 2) // keeps Dial's transport and its redirect rule
 	var committed, refused, others atomic.Int64
 	var mu sync.Mutex
 	var firstRefusal, firstOther string

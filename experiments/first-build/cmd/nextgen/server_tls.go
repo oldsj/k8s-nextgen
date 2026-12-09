@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
@@ -31,10 +32,12 @@ const (
 
 	// The TLS listener faces the network: a connection that sends no request headers, or
 	// does not finish its handshake, within tlsHeaderTimeout is closed; so is one idle for
-	// tlsIdleTimeout between requests. Request headers are capped at tlsMaxHeader bytes.
+	// tlsIdleTimeout between requests. Request headers are capped at tlsMaxHeader bytes. A
+	// request's body must arrive within tlsBodyTimeout of its headers (bodyDeadline).
 	tlsHeaderTimeout = 10 * time.Second
 	tlsIdleTimeout   = 2 * time.Minute
 	tlsMaxHeader     = 64 << 10
+	tlsBodyTimeout   = 30 * time.Second
 )
 
 type tlsOptions struct {
@@ -104,11 +107,11 @@ func (o *tlsOptions) start(ctx context.Context, dir string, sp *secrets.File, s 
 	// header, read and write timeouts for it), and the read deadline is lifted once the
 	// headers are in; Accept clears every deadline when it takes the connection. There is no
 	// ReadTimeout or WriteTimeout: they would cut the API's streamed responses (subscribe) and
-	// a long request. Still unbounded: how long a response takes to write, a request body's
-	// read (each handler limits its size, not its time), and how many connections are open.
-	// A node session is bounded by its own deadlines instead: the hello's, the silence, and
-	// each frame's write (nodeproto.WriteTimeout).
-	srv := &http.Server{Handler: logTLS(h), TLSConfig: a.ServerConfig(), Protocols: p,
+	// a long request. A request's body is bounded by bodyDeadline instead, before the token
+	// is looked at too. Still unbounded: how long a response takes to write, and how many
+	// connections are open. A node session is bounded by its own deadlines: the hello's, the
+	// silence, and each frame's write (nodeproto.WriteTimeout).
+	srv := &http.Server{Handler: logTLS(bodyDeadline(h)), TLSConfig: a.ServerConfig(), Protocols: p,
 		ReadHeaderTimeout: tlsHeaderTimeout, IdleTimeout: tlsIdleTimeout, MaxHeaderBytes: tlsMaxHeader}
 	go func() {
 		if err := srv.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -152,6 +155,41 @@ func logTLS(h http.Handler) http.Handler {
 		fmt.Printf("tls request %s %s from %s\n", r.Method, r.URL.Path, r.RemoteAddr)
 		h.ServeHTTP(w, r)
 	})
+}
+
+// bodyDeadline bounds a request body's read on the TLS listener (the verification's L2). With
+// no ReadTimeout nothing else does: net/http waits for an unread body of under 256 KiB before
+// it writes the response, so a client that sent headers and a Content-Length but no body held
+// its connection, with no token at all. The read deadline is set once the headers are in and
+// lifted when the body has been read to its end, so a handler that works on after reading is
+// not cut off. A request with no body (every GET: the node route, which hijacks, and
+// subscribe, which streams) is left as it was. net/http sets the next request's deadlines
+// itself.
+func bodyDeadline(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 && r.Body != nil && r.Body != http.NoBody {
+			rc := http.NewResponseController(w)
+			if rc.SetReadDeadline(time.Now().Add(tlsBodyTimeout)) == nil {
+				r.Body = &deadlineBody{ReadCloser: r.Body, lift: func() { rc.SetReadDeadline(time.Time{}) }}
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// deadlineBody lifts the read deadline once its body has been read to the end.
+type deadlineBody struct {
+	io.ReadCloser
+	lift func()
+	once sync.Once
+}
+
+func (b *deadlineBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err == io.EOF {
+		b.once.Do(b.lift)
+	}
+	return n, err
 }
 
 // writeOutput writes an output file whole: a temporary file, then a rename.

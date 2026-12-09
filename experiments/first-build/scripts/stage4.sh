@@ -22,7 +22,9 @@
 # [plan] = fixed by plans/stage4.md; [chosen] = the plan leaves it open, chosen here.
 #   Commands and flags
 #   - [plan] `nextgen agent --server URL --node NAME --token T --dir DIR --image-cache DIR`,
-#     with `NEXTGEN_TEST_HOOKS=1` for `--die-after-ready WORKLOAD` and `--machine-id X`.
+#     with `NEXTGEN_TEST_HOOKS=1` for `--die-after-ready WORKLOAD` and `--machine-id X`. URL is
+#     the server's `--listen-tls` address as https://, with `--authority PIN` from `nextgen
+#     authority` (plans/node-link.md, Build log: verification fixes).
 #     It exits 3 after S0102 or S0110, and 4 when the machine ID differs.
 #   - [plan] `nextgen agent clean` prints `removed N`.
 #   - [plan] `token add --file F --node N`, `token remove --file F --node N`, `node remove N`.
@@ -198,6 +200,7 @@ A=$WORK/agent
 TOK=$WORK/tokens
 LISTEN=""
 URL=""
+PIN=""
 PASSED=0
 
 step() { STEP=$1; say ""; say "== $1"; }
@@ -261,10 +264,15 @@ serve() {
 	done
 }
 start() {
+	# The agent dials only https:// with the pin, on loopback too (plans/node-link.md, Build
+	# log: verification fixes, M1): the first start takes a TLS port, and every restart keeps
+	# both ports.
+	[ -n "$LISTEN" ] || LISTEN="--listen-tls 127.0.0.1:0"
 	serve
-	if [ -z "$LISTEN" ]; then
-		LISTEN="--listen $(cat "$D/nextgen.addr")"
-		URL="http://$(cat "$D/nextgen.addr")"
+	if [ -z "$URL" ]; then
+		LISTEN="--listen $(cat "$D/nextgen.addr") --listen-tls $(cat "$D/nextgen.tls-addr")"
+		URL="https://$(cat "$D/nextgen.tls-addr")"
+		PIN=$("$BIN" authority --dir "$D" --secret-key "$D.secrets.key") || fail "nextgen authority: $PIN"
 	fi
 }
 alive() { kill -0 "$PID" 2>/dev/null; }
@@ -357,7 +365,7 @@ agent() {
 	local dir=$1
 	shift
 	mkdir -p "$dir"
-	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "$URL" --node "$NODE" --token "$TOKEN_node" --dir "$dir" \
+	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$dir" \
 		--image-cache "$CACHE" "$@" >>"$dir.out" 2>&1 &
 	APID=$!
 }
@@ -579,7 +587,7 @@ if wants 3; then
 	[ "$(containers | tr '\n' ' ')" = "$c0" ] || fail "containers changed while the clone ran"
 	kill -9 "$CLONE"
 	wait "$CLONE" 2>/dev/null
-	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "$URL" --node "$NODE" --token "$TOKEN_node" --dir "$A2" \
+	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$A2" \
 		--image-cache "$CACHE" --machine-id other >"$A2.out4" 2>&1
 	code=$?
 	[ "$code" = 4 ] || fail "the clone with another machine ID exited $code, want 4: $(cat "$A2.out4")"

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/authority/trust"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -60,13 +61,14 @@ func Parse(fs *flag.FlagSet, args []string) ([]string, error) {
 }
 
 // conn holds the flags every client command takes.
-type conn struct{ dir, server, token *string }
+type conn struct{ dir, server, token, authority *string }
 
 func connFlags(fs *flag.FlagSet) conn {
 	return conn{
-		dir:    fs.String("dir", "", "the server's directory; its nextgen.addr names the server"),
-		server: fs.String("server", "", "the server's URL"),
-		token:  fs.String("token", "", "the bearer token (default $NEXTGEN_TOKEN)"),
+		dir:       fs.String("dir", "", "the server's directory; its nextgen.addr names the server"),
+		server:    fs.String("server", "", "the server's URL: https://IP:PORT with --authority, or http:// to a loopback IP"),
+		token:     fs.String("token", "", "the bearer token (default $NEXTGEN_TOKEN)"),
+		authority: fs.String("authority", "", "the cluster's authority pin, sha256:HEX[,sha256:HEX], as `nextgen authority --dir DIR` prints it (default $NEXTGEN_AUTHORITY); https:// needs it"),
 	}
 }
 
@@ -78,7 +80,18 @@ func (c conn) client() (*api.Client, error) {
 	if tok == "" {
 		return nil, errors.New("no token: give --token or set NEXTGEN_TOKEN")
 	}
-	return api.Dial(*c.dir, *c.server, tok)
+	pin := *c.authority
+	if pin == "" {
+		pin = os.Getenv("NEXTGEN_AUTHORITY")
+	}
+	var pins []string
+	if strings.TrimSpace(pin) != "" {
+		var err error
+		if pins, err = trust.ParsePins(pin); err != nil {
+			return nil, err
+		}
+	}
+	return api.Dial(*c.dir, *c.server, tok, pins)
 }
 
 // fail prints err and returns its exit code.

@@ -11,7 +11,13 @@
 # On the first install it makes the token file with one owner token (saved, readable by root
 # only, in /etc/nextgen/owner.token) and the node's token (in /etc/nextgen/agent.env). Run
 # again, it replaces the binary and the units and restarts them; the agent takes its running
-# instances back. --listen is the server's address, 127.0.0.1:7600 by default. --secret-key is
+# instances back. --listen is the server's plain address, 127.0.0.1:7600 by default, for the
+# command-line tool on this machine. The server also listens with TLS on 127.0.0.1:7643, and
+# the agent dials only that, with the cluster's authority pin, which install reads with
+# `nextgen authority` once the server has started and writes into /etc/nextgen/agent.env as
+# NEXTGEN_AUTHORITY, with NEXTGEN_SERVER, at every install (plans/node-link.md, "Build log:
+# verification fixes"): on the plain port a local user who took it while the server was down
+# could tell the agent its node was removed. --secret-key is
 # the secrets root key, /etc/nextgen/secrets.key by default; the server makes it on its first
 # start. Keep one copy of it in a password manager: a backup of the store is unreadable
 # without it. --server-flags adds flags to the server, such as a test hook. --live writes
@@ -44,7 +50,7 @@ cmd=${1:-}
 
 case $cmd in
 install)
-	src="" node=node-1 listen=127.0.0.1:7600 live=0 vg="" key=/etc/nextgen/secrets.key sflags=""
+	src="" node=node-1 listen=127.0.0.1:7600 listen_tls=127.0.0.1:7643 live=0 vg="" key=/etc/nextgen/secrets.key sflags=""
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--bin) src=$2; shift 2 ;;
@@ -65,13 +71,13 @@ install)
 	if [ ! -f /etc/nextgen/tokens ]; then
 		(umask 077 && "$BIN" token add --file /etc/nextgen/tokens --person owner --role admin | tail -1 >/etc/nextgen/owner.token)
 		tok=$("$BIN" token add --file /etc/nextgen/tokens --node "$node" | tail -1)
-		(umask 077 && printf 'NEXTGEN_TOKEN=%s\nNEXTGEN_SERVER=http://%s\nNEXTGEN_NODE=%s\n' "$tok" "$listen" "$node" >/etc/nextgen/agent.env)
+		(umask 077 && printf 'NEXTGEN_TOKEN=%s\nNEXTGEN_NODE=%s\n' "$tok" "$node" >/etc/nextgen/agent.env)
 		say "made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token"
 	fi
 	# The volume group is set at every install; empty means the node takes no volumes.
 	sed -i '/^NEXTGEN_VOLUME_GROUP=/d' /etc/nextgen/agent.env
 	printf 'NEXTGEN_VOLUME_GROUP=%s\n' "$vg" >>/etc/nextgen/agent.env
-	(umask 077 && printf 'NEXTGEN_LISTEN=%s\nNEXTGEN_SECRET_KEY=%s\nNEXTGEN_SERVER_FLAGS=%s\n' "$listen" "$key" "$sflags" >/etc/nextgen/server.env)
+	(umask 077 && printf 'NEXTGEN_LISTEN=%s\nNEXTGEN_LISTEN_TLS=%s\nNEXTGEN_SECRET_KEY=%s\nNEXTGEN_SERVER_FLAGS=%s\n' "$listen" "$listen_tls" "$key" "$sflags" >/etc/nextgen/server.env)
 	for u in $UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
 	# The control plane's backup: hourly, to NEXTGEN_BACKUP_TARGET in backup.env. It stays
 	# empty until the owner sets it; until then each run is refused and copies nothing.
@@ -89,6 +95,13 @@ install)
 	# Put the binary, the unit files, the tokens and the settings on disk before anything
 	# starts. Without this a power cut in the next 30 s or so left each of them empty: the
 	# units then read as masked and nothing started at boot (C2, cut 1).
+	sync
+	# The server first: on the first install it makes the root key, and the pin comes from it.
+	# The agent then dials the TLS address with that pin, set at every install.
+	systemctl restart nextgen-server.service
+	pin=$("$BIN" authority --dir /var/lib/nextgen/server --secret-key "$key") || die "nextgen authority: no pin for the agent"
+	sed -i '/^NEXTGEN_SERVER=/d; /^NEXTGEN_AUTHORITY=/d' /etc/nextgen/agent.env
+	printf 'NEXTGEN_SERVER=https://%s\nNEXTGEN_AUTHORITY=%s\n' "$listen_tls" "$pin" >>/etc/nextgen/agent.env
 	sync
 	systemctl restart $UNITS
 	systemctl start nextgen-backup.timer

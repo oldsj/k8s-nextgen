@@ -7,8 +7,10 @@
 #
 # Steps: 0 (N0, plain HTTP stays on loopback, and the tap's baseline), 1 (N1, the cluster's
 # authority and the TLS listener), 2 (N2, the node's session over TLS, its proof bound to the
-# connection) and 3 (N3, a node's token cannot bring a new key). `all`, or no argument, runs
-# every step built.
+# connection; 2.9 is the verification's M1, an impostor on the port of a stopped control
+# plane), 3 (N3, a node's token cannot bring a new key), 4 (N4, the command-line tool over TLS
+# with the pin) and 5 (N5, a second machine's view: a network namespace on a veth pair).
+# `all`, or no argument, runs every step built.
 #
 # Where it runs (plans/node-link.md, "Where it runs"): on the laptop it builds the Linux binary
 # for the host STAGE4_SSH names, runs go vet, copies this script, scripts/home-trial/backup.sh,
@@ -25,7 +27,10 @@
 # script kills what it started, runs `agent clean`, unmounts the agent's secrets ramfs,
 # removes nextgen0 and runsc's state under /run/nextgen when the run made them (as
 # scripts/home-trial/install.sh does; agent clean leaves them), and fails if forwarding, the
-# table, nextgen0 or the uplink's accept_ra are not as they were.
+# table, nextgen0 or the uplink's accept_ra are not as they were. Step 5 makes the network
+# namespace nl-peer and the veth pair nlh0 (here) and nlp0 (in it), on the first /30 of
+# 10.250.47, 10.251.83, 172.31.250 and 192.168.250 that no address or route here uses, and
+# deletes both on every exit path; they are part of the network state compared.
 # The image cache is a copy of /var/tmp/nextgen-images, which is only read. Every server runs
 # with the store's read check (NEXTGEN_READ_CHECK); a nested read fails the run.
 #
@@ -49,14 +54,20 @@
 #     (NEXTGEN_TEST_HOOKS=1) prints `attack: refused CODE ...`, `attack, no binding: refused
 #     CODE ...` and, with --control, `control: refused CODE ...`. Each step starts no agent
 #     while another this script started runs: the agent's names are the machine's.
+#   - Step 2.9: a real agent refuses plain http:// unless NEXTGEN_TEST_HOOKS=1 (step 0.4's
+#     baseline sets it: the plain link is what it measures). The impostor is
+#     verify/attack/nodelink's `impostor` mode, run as nobody with setpriv; it logs
+#     `impostor: METHOD PATH, a bearer token of N characters` for each request it reads.
 #   - Step 3: `fake run` prints `refused CODE MESSAGE` and `welcomed SESSION`, and exits 3 after
 #     S0102. Step 3.4 runs `STEPS=5 NEXTGEN=BIN scripts/stage2.sh` on the host, which needs perl.
+#   - Step 4: a refused control plane's error names both fingerprints ("it is sha256:..., and
+#     the pin is sha256:..."); `history --id` names the writer (`by owner`).
 set -u
 
 say() { printf '%s\n' "$*"; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RD=/var/tmp/nextgen-node-link
-ALL="0 1 2 3"
+ALL="0 1 2 3 4 5"
 STEPS=${*:-all}
 [ "$STEPS" = all ] && STEPS=$ALL
 for s in $STEPS; do
@@ -86,20 +97,22 @@ if [ "${NODELINK_INSIDE:-0}" != 1 ]; then
 	BINL=$ROOT/bin/nextgen-linux-$ARCH
 	say "building $BINL"
 	(cd "$ROOT" && nice -n 19 go vet ./cmd/... ./internal/... &&
-		GOOS=linux GOARCH=$ARCH nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen) || {
+		GOOS=linux GOARCH=$ARCH nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen &&
+		GOOS=linux GOARCH=$ARCH nice -n 19 go build -p 2 -o "$ROOT/bin/nodelink-linux-$ARCH" ./verify/attack/nodelink) || {
 		say "FAIL: go vet or go build" >&2
 		exit 1
 	}
 	AS="S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n';"
 	remote_clean() {
 		# Whatever the run left: its processes, the agent's names, the copy.
-		$SSH "$H" "$AS \$S pkill -9 -f '^$RD/bin/nextgen ' 2>/dev/null; [ -x $RD/bin/nextgen ] && \$S $RD/bin/nextgen agent clean >/dev/null 2>&1; \$S umount /run/nextgen/secrets 2>/dev/null; [ -e $RD/nextgen0-absent-before ] && \$S ip link del nextgen0 2>/dev/null; \$S rm -rf $RD" ||
+		$SSH "$H" "$AS \$S pkill -9 -f '^$RD/bin/(nextgen|nodelink) ' 2>/dev/null; [ -x $RD/bin/nextgen ] && \$S $RD/bin/nextgen agent clean >/dev/null 2>&1; \$S umount /run/nextgen/secrets 2>/dev/null; [ -e $RD/nextgen0-absent-before ] && \$S ip link del nextgen0 2>/dev/null; [ -e $RD/nl-peer-made ] && { \$S ip netns del nl-peer; \$S ip link del nlh0; } 2>/dev/null; \$S rm -rf $RD" ||
 			say "the copy on the host could not be removed: remove $RD there by hand" >&2
 	}
 	trap 'say "interrupted"; remote_clean; exit 1' INT TERM
 	{ tar -C "$ROOT" -cf - scripts/node-link.sh scripts/home-trial/backup.sh scripts/stage2.sh examples/stage2 |
 		$SSH "$H" "$AS \$S rm -rf $RD; mkdir -p $RD/bin && tar -C $RD -xf -" &&
-		$SSH "$H" "cat > $RD/bin/nextgen && chmod 755 $RD/bin/nextgen" <"$BINL"; } || {
+		$SSH "$H" "cat > $RD/bin/nextgen && chmod 755 $RD/bin/nextgen" <"$BINL" &&
+		$SSH "$H" "cat > $RD/bin/nodelink && chmod 755 $RD/bin/nodelink" <"$ROOT/bin/nodelink-linux-$ARCH"; } || {
 		say "FAIL: copying to the host named by STAGE4_SSH" >&2
 		remote_clean
 		exit 1
@@ -113,7 +126,7 @@ if [ "${NODELINK_INSIDE:-0}" != 1 ]; then
 	$SSH "$H" "$AS cd $RD 2>/dev/null && \$S find . \\( -name '*.out' -o -name '*.err' -o -name log \\) -type f -print0 | \$S xargs -0 -r tar -cf -" 2>/dev/null |
 		tar -C "$LOGS" -xf - 2>/dev/null
 	remote_clean
-	left=$($SSH "$H" "ls -d $RD 2>/dev/null; pgrep -af '^$RD/bin/nextgen ' 2>/dev/null; pgrep -af '^runsc .*/run/nextgen' 2>/dev/null")
+	left=$($SSH "$H" "ls -d $RD 2>/dev/null; pgrep -af '^$RD/bin/(nextgen|nodelink) ' 2>/dev/null; pgrep -af '^runsc .*/run/nextgen' 2>/dev/null; ip netns list 2>/dev/null | grep -w nl-peer; ip -o link show nlh0 2>/dev/null")
 	[ -z "$left" ] || {
 		say "FAIL: left on the host: $left" >&2
 		code=1
@@ -168,10 +181,12 @@ UPLINK=$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) 
 netstate() {
 	local ra=none
 	[ -n "$UPLINK" ] && ra=$(cat "/proc/sys/net/ipv6/conf/$UPLINK/accept_ra" 2>/dev/null)
-	printf 'ipv4 forwarding %s, ipv6 forwarding %s, nft table inet nextgen %s, link nextgen0 %s, accept_ra on %s %s' \
+	printf 'ipv4 forwarding %s, ipv6 forwarding %s, nft table inet nextgen %s, link nextgen0 %s, accept_ra on %s %s, netns nl-peer %s, link nlh0 %s' \
 		"$(cat /proc/sys/net/ipv4/ip_forward)" "$(cat /proc/sys/net/ipv6/conf/all/forwarding)" \
 		"$(nft list table inet nextgen >/dev/null 2>&1 && say present || say absent)" \
-		"$(ip link show nextgen0 >/dev/null 2>&1 && say present || say absent)" "${UPLINK:-no uplink}" "$ra"
+		"$(ip link show nextgen0 >/dev/null 2>&1 && say present || say absent)" "${UPLINK:-no uplink}" "$ra" \
+		"$(ip netns list 2>/dev/null | grep -qw nl-peer && say present || say absent)" \
+		"$(ip link show nlh0 >/dev/null 2>&1 && say present || say absent)"
 }
 OWN=""
 NET0=$(netstate)
@@ -197,6 +212,12 @@ cleanup() {
 	# scripts/home-trial/install.sh removes it, and only when the run made it: the node's
 	# address device, runsc's bind-mounted null-netns and its state directory.
 	[ "$LINK0" = absent ] && ip link del nextgen0 2>/dev/null
+	# Step 5's namespace and veth pair, when this run made them.
+	if [ -e "$RD/nl-peer-made" ]; then
+		ip netns del nl-peer 2>/dev/null
+		ip link del nlh0 2>/dev/null
+		rm -f "$RD/nl-peer-made"
+	fi
 	if [ "$RUN0" = absent ] && [ -d /run/nextgen ]; then
 		umount /run/nextgen/runsc/null-netns 2>/dev/null
 		rm -rf --one-file-system /run/nextgen/runsc
@@ -419,7 +440,9 @@ if wants 0; then
 	tap base 127.0.0.1:0 "$SADDR"
 	A=$WORK/agent
 	mkdir -p "$A"
-	"$BIN" agent --server "http://$TAPADDR" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$WORK/images" >>"$A.out" 2>&1 &
+	# The real agent dials plain http:// only under the test hook (step 2.9): this baseline is
+	# the plain link's, so it sets it.
+	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "http://$TAPADDR" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$WORK/images" >>"$A.out" 2>&1 &
 	PIDS="$PIDS $!"
 	waitlog 15 "$A" 1 welcomed
 	marked
@@ -763,6 +786,97 @@ if wants 2; then
 	OUT=$("$BIN" debug protocol --check 2>&1) || fail "debug protocol --check: $OUT"
 	say "$OUT" | grep -Eqx 'ok sha256:[0-9a-f]{64}' || fail "debug protocol --check printed: $OUT"
 	say "  $OUT"
+
+	say "2.9 a false removal on loopback (the verification's M1): a local user's impostor on the control plane's freed port"
+	# The impostor is the verifier's (verify/attack/nodelink, impostor): a plain HTTP server
+	# that answers the node route and sends S0110 with stop_all. It runs as nobody, as any
+	# local user could, on the port the control plane held until it stopped.
+	NOBODY=$(id -u nobody)
+	NOGROUP=$(id -g nobody)
+	# impostor ADDR LOG: the impostor on ADDR, as nobody, its pid in $IMP.
+	impostor() {
+		setpriv --reuid="$NOBODY" --regid="$NOGROUP" --clear-groups "$RD/bin/nodelink" impostor -listen "$1" >"$2" 2>&1 &
+		IMP=$!
+		PIDS="$PIDS $IMP"
+		waitfile 10 "$2" "$IMP"
+		grep -q '^impostor listening on ' "$2" || fail "the impostor did not take $1: $(cat "$2")"
+	}
+	TM=$("$BIN" token add --file "$TOK" --node "$NODE" | tail -1)
+	[ -n "$TM" ] || fail "token add --node printed no token"
+	noagents
+	# The control, which shows the impostor works: under the test hook the agent still dials
+	# plain http:// on loopback, and there the impostor stops it.
+	D=$WORK/m1plain
+	serve "$D" --listen 127.0.0.1:0
+	MP=$SPID
+	MPLAIN=$(cat "$D/nextgen.addr")
+	AC=$WORK/m1plain-agent
+	mkdir -p "$AC"
+	NEXTGEN_TEST_HOOKS=1 "$BIN" agent --server "http://$MPLAIN" --node "$NODE" --token "$TM" --dir "$AC" --image-cache "$WORK/images" >>"$AC.out" 2>&1 &
+	ACP=$!
+	PIDS="$PIDS $ACP"
+	waitlog 20 "$AC" 1 welcomed
+	stop "$MP"
+	impostor "$MPLAIN" "$WORK/impostor-plain.out"
+	i=0
+	while kill -0 "$ACP" 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -gt 600 ] && fail "the control: the agent on the plain link did not exit within 60 s of the impostor taking the port: $(tail -3 "$AC/log")"
+		sleep 0.1
+	done
+	wait "$ACP"
+	code=$?
+	[ "$code" = 3 ] && grep -q '^refused S0110 node removed (sent by an impostor' "$AC/log" && [ ! -e "$AC/key" ] || fail "the control: the impostor did not stop the plain agent (exit $code): $(tail -3 "$AC/log")"
+	grep -q "a bearer token of ${#TM} characters" "$WORK/impostor-plain.out" || fail "the control: the impostor did not receive the token: $(cat "$WORK/impostor-plain.out")"
+	say "  the control, NEXTGEN_TEST_HOOKS=1 and plain http://: the impostor, as nobody, received the node's token (${#TM} characters) and sent S0110; the agent exited 3 with its key deleted"
+	kill -9 "$IMP" 2>/dev/null
+	wait "$IMP" 2>/dev/null
+	noagents
+	# Without the hook, plain http:// is refused at start, before anything is made.
+	AR=$WORK/m1-refused
+	OUT=$(env -u NEXTGEN_TEST_HOOKS timeout 10 "$BIN" agent --server "http://$MPLAIN" --node "$NODE" --token "$TM" --dir "$AR" --image-cache "$WORK/images" 2>&1)
+	c=$?
+	{ [ "$c" != 0 ] && [ "$c" != 124 ]; } || fail "the agent given plain http:// on loopback without the test hook exited $c, want a refusal: $OUT"
+	say "$OUT" | grep -q 'dials only https://' && say "$OUT" | grep -q 'NEXTGEN_TEST_HOOKS=1' || fail "the agent's refusal of plain http:// does not say why: $OUT"
+	[ ! -e "$AR" ] || fail "the refused agent made its directory"
+	say "  without the hook, agent --server http://127.0.0.1:P: exit $c, nothing made: $(say "$OUT" | cut -c1-150)..."
+	# The fix: the agent, with no test hook, dials https:// on loopback with the pin.
+	D=$WORK/m1
+	serve "$D" --listen-tls 127.0.0.1:0
+	MP=$SPID
+	MADDR=$(cat "$D/nextgen.tls-addr")
+	MPIN=$(pinline "$D")
+	AM=$WORK/m1-agent
+	mkdir -p "$AM"
+	env -u NEXTGEN_TEST_HOOKS "$BIN" agent --server "https://$MADDR" --authority "$MPIN" --node "$NODE" --token "$TM" --dir "$AM" --image-cache "$WORK/images" >>"$AM.out" 2>&1 &
+	AMP=$!
+	PIDS="$PIDS $AMP"
+	waitlog 20 "$AM" 1 welcomed
+	hm=$(hashes "$AM")
+	[ -n "$hm" ] || fail "the agent's key and incarnation files are missing"
+	stop "$MP"
+	impostor "$MADDR" "$WORK/impostor-tls.out"
+	t0=$(date +%s)
+	waitlog 30 "$AM" 1 "cannot reach the control plane at https://$MADDR: .*first record does not look like a TLS handshake"
+	sleep 10 # more attempts, each against the impostor
+	kill -0 "$AMP" 2>/dev/null || fail "the agent exited while the impostor held the port: $(tail -3 "$AM/log")"
+	grep -q '^refused' "$AM/log" && fail "the agent was refused while the impostor held the port: $(grep '^refused' "$AM/log" | tail -1)"
+	[ "$(hashes "$AM")" = "$hm" ] || fail "the agent's key or incarnation changed while the impostor held the port"
+	grep -q '^impostor: ' "$WORK/impostor-tls.out" && fail "a request reached the impostor: $(grep '^impostor: ' "$WORK/impostor-tls.out" | head -2)"
+	grep -qF -- "$TM" "$WORK/impostor-tls.out" && fail "the impostor's log holds the node's token"
+	say "  the agent, no hook, https:// on loopback with the pin: $(grep 'first record does not look like a TLS handshake' "$AM/log" | head -1 | sed "s|$MADDR|127.0.0.1:P|" | cut -c1-160)"
+	say "  $(($(date +%s) - t0)) s with the impostor on the port: the agent still runs, was refused nothing, its key and incarnation are unchanged, and no request and no token reached the impostor"
+	kill -9 "$IMP" 2>/dev/null
+	wait "$IMP" 2>/dev/null
+	nw=$(($(logcount "$AM" welcomed) + 1))
+	serve "$D" --listen-tls "$MADDR"
+	MP=$SPID
+	waitlog 60 "$AM" "$nw" welcomed
+	say "  the control plane back on its port: the same agent is welcomed again"
+	kill -9 "$AMP" 2>/dev/null
+	wait "$AMP" 2>/dev/null
+	stop "$MP"
+	noagents
 fi
 
 if wants 3; then
@@ -881,6 +995,277 @@ if wants 3; then
 	mkdir -p "$WORK/stage2"
 	STEPS=5 NEXTGEN=$BIN TMPDIR=$WORK/stage2 bash "$RD/scripts/stage2.sh" >"$WORK/stage2.out" 2>&1 || fail "stage2.sh 5: $(tail -5 "$WORK/stage2.out")"
 	grep -E '^(== |C2 |after the restart|PASS)' "$WORK/stage2.out" | sed 's/^/  /'
+fi
+
+if wants 4; then
+	step "4. The command-line tool and the API over TLS (N4)"
+	D=$WORK/api
+	serve "$D" --listen-tls 127.0.0.1:0
+	APIPID=$SPID
+	AADDR=$(cat "$D/nextgen.tls-addr")
+	APIN=$(pinline "$D")
+	say "$APIN" | grep -Eqx 'sha256:[0-9a-f]{64}' || fail "the server printed no pin: $(head -3 "$D.out")"
+	# cx WANT URL ARGS...: a client command as the owner against URL, with the pin, never --dir.
+	cx() {
+		local want=$1 url=$2
+		shift 2
+		OUT=$(env -u NEXTGEN_AUTHORITY "$BIN" "$@" --server "$url" --authority "$APIN" --token "$TOKEN_owner" 2>&1)
+		CODE=$?
+		[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* --server $url exited $CODE, want $want: $OUT"
+	}
+
+	say "4.1 the tool over https:// with the pin: status, apply, view, and the writer is the owner"
+	n0=$(tlsreqs "$D")
+	cx 0 "https://$AADDR" status --field applied
+	say "  status --field applied: $OUT"
+	printf '{"changes":[{"op":"put","kind":"tenant","name":"nl4","fields":{"description":"made by scripts/node-link.sh, step 4"}}]}' >"$WORK/tenant4.json"
+	cx 0 "https://$AADDR" apply -f "$WORK/tenant4.json" --tenant root
+	say "  apply: $(say "$OUT" | head -1)"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"w4","fields":{"image":"docker.io/library/busybox:1.37","command":["sh","-c","sleep 3600"]}}]}' >"$WORK/w4.json"
+	cx 0 "https://$AADDR" apply -f "$WORK/w4.json" --tenant nl4
+	cx 0 "https://$AADDR" view workload w4 --tenant nl4
+	say "  view workload w4: $(say "$OUT" | head -1)"
+	cx 0 "https://$AADDR" get tenant nl4 --tenant root --field id
+	cx 0 "https://$AADDR" history --id "$OUT"
+	say "$OUT" | head -1 | grep -q ' by owner' || fail "the tenant's history does not name the owner as its writer: $OUT"
+	say "  history of the tenant: $(say "$OUT" | head -1)"
+	# NEXTGEN_AUTHORITY in place of the flag.
+	OUT=$(NEXTGEN_AUTHORITY=$APIN NEXTGEN_TOKEN=$TOKEN_owner "$BIN" status --field applied --server "https://$AADDR" 2>&1) || fail "status with NEXTGEN_AUTHORITY: $OUT"
+	say "  NEXTGEN_AUTHORITY in place of --authority: status answers ($OUT)"
+	[ "$(tlsreqs "$D")" -ge $((n0 + 7)) ] || fail "the TLS listener logged $(($(tlsreqs "$D") - n0)) requests, want at least 7"
+	say "  the TLS listener passed on $(($(tlsreqs "$D") - n0)) requests"
+
+	say "4.2 through a tap: secret set of a marker leaves neither the token nor the marker in the capture"
+	tap api 127.0.0.1:0 "$AADDR"
+	M4="nextgen-node-link-api-marker-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+	P4=$M4
+	for o in 0 1 2; do
+		t=${M4:$o}
+		P4="$P4
+$(printf '%s' "${t:0:$((${#t} / 3 * 3))}" | base64 | tr -d '\n')"
+	done
+	OUT=$(env -u NEXTGEN_AUTHORITY "$BIN" secret set marker4 value=- --tenant nl4 --server "https://$TAPADDR" --authority "$APIN" --token "$TOKEN_owner" 2>&1 < <(printf '%s' "$M4")) || fail "secret set through the tap: $OUT"
+	say "  secret set: $(say "$OUT" | head -1)"
+	[ "$(accepted api)" -ge 1 ] || fail "the tap accepted no connection"
+	sleep 0.5
+	for f in "$WORK"/cap/api.*.c2s "$WORK"/cap/api.*.s2c; do
+		[ -s "$f" ] || fail "$(basename "$f") is empty"
+		[ "$(head -c2 "$f" | od -An -tx1 | tr -d ' \n')" = 1603 ] || fail "$(basename "$f") does not start with a TLS handshake record"
+	done
+	grep -qaF -- "$TOKEN_owner" "$WORK"/cap/api.* && fail "a capture holds the owner's token"
+	grep -qaF -- "$P4" "$WORK"/cap/api.* && fail "a capture holds the secret's marker"
+	for w in 'PRIVATE KEY' Authorization 'POST ' 'HTTP/1.1'; do
+		grep -qaF -- "$w" "$WORK"/cap/api.* && fail "a capture holds \"$w\""
+	done
+	say "  $(accepted api) connection(s), $(size "$WORK"/cap/api.*.c2s) bytes to the control plane and $(size "$WORK"/cap/api.*.s2c) back, each starting 16 03; no token, no marker (raw or base64), no PRIVATE KEY, Authorization, POST or HTTP/1.1"
+
+	say "4.3 a wrong control plane: another cluster's TLS listener, with this cluster's pin"
+	DI4=$WORK/api-impostor
+	serve "$DI4" --listen-tls 127.0.0.1:0
+	IPID4=$SPID
+	IADDR4=$(cat "$DI4/nextgen.tls-addr")
+	PINI4=$(pinline "$DI4")
+	[ -n "$PINI4" ] && [ "$PINI4" != "$APIN" ] || fail "the impostor's pin is $PINI4, the cluster's $APIN"
+	cx any "https://$IADDR4" status
+	[ "$CODE" != 0 ] || fail "status against the impostor succeeded: $OUT"
+	say "$OUT" | grep -qF -- "$APIN" && say "$OUT" | grep -qF -- "$PINI4" || fail "the refusal does not name both fingerprints: $OUT"
+	sleep 0.3
+	[ "$(tlsreqs "$DI4")" = 0 ] || fail "the impostor logged $(tlsreqs "$DI4") requests, so the token may have been sent"
+	say "  exit $CODE: $(say "$OUT" | sed "s|$IADDR4|IMPOSTOR|g")"
+	say "  the impostor logged no request: the token was never sent"
+	stop "$IPID4"
+
+	say "4.4 https:// without a pin is refused before any connection"
+	tap nopin 127.0.0.1:0 "$AADDR"
+	OUT=$(env -u NEXTGEN_AUTHORITY NEXTGEN_TOKEN=$TOKEN_owner "$BIN" status --server "https://$TAPADDR" 2>&1)
+	c=$?
+	[ "$c" != 0 ] || fail "status over https:// without a pin succeeded: $OUT"
+	say "$OUT" | grep -q 'needs the cluster.s authority pin' || fail "the refusal does not ask for the pin: $OUT"
+	sleep 0.5
+	[ "$(accepted nopin)" = 0 ] || fail "the tap accepted $(accepted nopin) connections from a client with no pin"
+	say "  exit $c, the tap counted 0 connections: $OUT"
+
+	say "4.5 plain http:// beyond loopback is refused before any connection"
+	tap own4 "$OWN:0" "$(cat "$D/nextgen.addr")"
+	P5=${TAPADDR##*:}
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" status --server "http://$OWN:$P5" --authority "$APIN" 2>&1)
+	c=$?
+	[ "$c" != 0 ] || fail "status over plain http:// beyond loopback succeeded"
+	say "$OUT" | grep -q loopback || fail "the refusal does not name loopback: $(say "$OUT" | mask)"
+	sleep 0.5
+	[ "$(accepted own4)" = 0 ] || fail "the tap on the machine's own address accepted $(accepted own4) connections"
+	say "  exit $c, the tap on OWN-ADDRESS:$P5 counted 0 connections: $(say "$OUT" | mask)"
+	stop "$APIPID"
+fi
+
+if wants 5; then
+	step "5. A second machine's view: a network namespace on a veth pair (N5)"
+	noagents
+	images
+	# A /30 no address, route or link on this machine uses: the namespace's side is .2, ours .1.
+	NET5=""
+	for b in 10.250.47 10.251.83 172.31.250 192.168.250; do
+		ip -4 -o addr show | grep -qF " $b." && continue
+		ip -4 route show table all | grep -qF "$b." && continue
+		NET5=$b
+		break
+	done
+	[ -n "$NET5" ] || fail "every candidate range is in use on this machine"
+	H5=$NET5.1
+	P5=$NET5.2
+	ip netns list | grep -qw nl-peer && fail "a network namespace nl-peer already exists"
+	ip link show nlh0 >/dev/null 2>&1 && fail "a link nlh0 already exists"
+	: >"$RD/nl-peer-made" # tells this script's cleanup and the laptop's that the run made them
+	ip netns add nl-peer || fail "ip netns add nl-peer"
+	ip link add nlh0 type veth peer name nlp0 netns nl-peer || fail "ip link add nlh0 type veth"
+	ip addr add "$H5/30" dev nlh0 && ip link set nlh0 up &&
+		ip -n nl-peer addr add "$P5/30" dev nlp0 && ip -n nl-peer link set nlp0 up && ip -n nl-peer link set lo up ||
+		fail "addressing the veth pair"
+	# peer ARGS...: a command inside the namespace.
+	peer() { ip netns exec nl-peer "$@"; }
+
+	say "5.1 the namespace nl-peer and its veth pair are up, and the control plane listens for TLS on the veth address"
+	D=$WORK/v
+	serve "$D" --listen-tls "$H5:0"
+	VPID=$SPID
+	VADDR=$(cat "$D/nextgen.tls-addr")
+	VPORT=${VADDR##*:}
+	PPORT=$(sed 's/.*://' "$D/nextgen.addr")
+	[ "$VADDR" = "$H5:$VPORT" ] || fail "the TLS listener is on $VADDR, not on $H5"
+	VPIN=$(pinline "$D")
+	say "$VPIN" | grep -Eqx 'sha256:[0-9a-f]{64}' || fail "the server printed no pin: $(head -3 "$D.out")"
+	peer ip -4 -o addr show dev nlp0 | grep -qF " $P5/30" || fail "the namespace's end has no $P5"
+	say "  the namespace's address $P5 on nlp0, ours $H5 on nlh0 (a /30 no address or route here used); the TLS listener on $H5:$VPORT, the plain one on 127.0.0.1:$PPORT"
+
+	say "5.2 the real agent (nl-1, this machine) and a fake node in the namespace (nl-2), both welcomed over TLS"
+	T51=$("$BIN" token add --file "$TOK" --node nl-1 | tail -1)
+	T52=$("$BIN" token add --file "$TOK" --node nl-2 | tail -1)
+	[ -n "$T51" ] && [ -n "$T52" ] || fail "token add --node printed no token"
+	# The tap runs in the namespace too: what it forwards crosses the veth pair, as a second
+	# machine's traffic would.
+	rm -f "$WORK/peer.addr"
+	mkdir -p "$WORK/cap"
+	peer env NEXTGEN_TEST_HOOKS=1 "$BIN" debug tap --listen 127.0.0.1:0 --to "$VADDR" --out "$WORK/cap/peer" --addr-file "$WORK/peer.addr" >"$WORK/peer.out" 2>&1 &
+	PIDS="$PIDS $!"
+	waitfile 10 "$WORK/peer.addr" $!
+	PTAP=$(cat "$WORK/peer.addr")
+	F5=$WORK/nl-2
+	mkdir -p "$F5"
+	peer "$BIN" fake run --server "https://$PTAP" --authority "$VPIN" --node nl-2 --token "$T52" --dir "$F5" >>"$F5/log" 2>&1 &
+	FPID5=$!
+	PIDS="$PIDS $FPID5"
+	waitlog 20 "$F5" 1 welcomed
+	marked
+	nx 0 view workload marked --tenant nl --field instance.node
+	[ "$OUT" = nl-2 ] || fail "marked runs on $OUT, not nl-2"
+	grep -q '^secret [^ ]*marked[^ ]* generation [0-9]*: marker version 1 (value 49 bytes)' "$F5/log" || fail "nl-2 did not log the marker's delivery: $(grep '^secret' "$F5/log")"
+	A5=$WORK/nl-1
+	mkdir -p "$A5"
+	"$BIN" agent --server "https://$VADDR" --authority "$VPIN" --node nl-1 --token "$T51" --dir "$A5" --image-cache "$WORK/images" >>"$A5.out" 2>&1 &
+	APID5=$!
+	PIDS="$PIDS $APID5"
+	waitlog 30 "$A5" 1 welcomed
+	nx 0 list node_session --tenant root
+	say "$OUT" | grep -q '^nl-1 .* live$' && say "$OUT" | grep -q '^nl-2 .* live$' || fail "the joined nodes are not nl-1 and nl-2: $OUT"
+	[ "$(say "$OUT" | grep -c ' live$')" = 2 ] || fail "want two joined nodes: $OUT"
+	for n in nl-1 nl-2; do
+		nx 0 node "$n" --field session
+		[ -n "$OUT" ] || fail "$n has no open session"
+	done
+	say "  welcomed: nl-1 at $(grep -m1 '^welcomed' "$A5/log"), nl-2 at $(grep -m1 '^welcomed' "$F5/log"); list node_session --tenant root:"
+	nx 0 list node_session --tenant root
+	say "$OUT" | sed 's/^/    /'
+
+	say "5.3 the marker workload on nl-2; the tap in the namespace captures no token, no marker and no PRIVATE KEY"
+	say "  marked converged on nl-2: $(grep -m1 '^secret [^ ]*marked' "$F5/log")"
+	sleep 6 # a ping and a report or two more after the convergence
+	n=0
+	for f in "$WORK"/cap/peer.*.c2s "$WORK"/cap/peer.*.s2c; do
+		[ -e "$f" ] || fail "no capture from the namespace's tap: $(cat "$WORK/peer.out")"
+		[ -s "$f" ] || continue
+		[ "$(head -c2 "$f" | od -An -tx1 | tr -d ' \n')" = 1603 ] || fail "$(basename "$f") does not start with a TLS handshake record"
+		n=$((n + 1))
+	done
+	c2s=$(size "$WORK"/cap/peer.*.c2s)
+	s2c=$(size "$WORK"/cap/peer.*.s2c)
+	[ "$c2s" -gt 1024 ] && [ "$s2c" -gt 4096 ] || fail "the captures hold $c2s bytes from nl-2 and $s2c to it"
+	grep -qaF -- "$T52" "$WORK"/cap/peer.* && fail "a capture holds nl-2's token"
+	grep -qaF -- "$PATS" "$WORK"/cap/peer.* && fail "a capture holds the secret's marker"
+	for w in 'PRIVATE KEY' nextgen-node Authorization; do
+		grep -qaF -- "$w" "$WORK"/cap/peer.* && fail "a capture holds \"$w\""
+	done
+	say "  $(grep -c '^accepted' "$WORK/peer.out") connection(s): $c2s bytes from nl-2, $s2c to it; all $n capture files start 16 03; none holds the token, the marker (raw or base64), PRIVATE KEY, nextgen-node or Authorization"
+
+	say "5.4 plain HTTP from the namespace is refused"
+	OUT=$(peer timeout 5 bash -c "exec 3<>/dev/tcp/$H5/$PPORT" 2>&1)
+	c=$?
+	[ "$c" != 0 ] && say "$OUT" | grep -q 'Connection refused' || fail "a connection to $H5:$PPORT (the plain listener's port) from the namespace: exit $c: $OUT"
+	say "  http://$H5:$PPORT (the plain listener's port, on the veth address): connection refused"
+	n1=$(tlsreqs "$D")
+	OUT=$(peer timeout 5 bash -c "exec 3<>/dev/tcp/$H5/$VPORT && printf 'GET /v1/status HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n' >&3 && head -c 200 <&3" 2>&1)
+	say "$OUT" | head -1 | grep -q '^HTTP/1.0 400 Bad Request' || fail "a plain request to the TLS port did not get 400: $OUT"
+	[ "$(tlsreqs "$D")" = "$n1" ] || fail "the TLS listener passed on a plain request"
+	say "  http://$H5:$VPORT (the TLS port): $(say "$OUT" | tr -d '\r' | grep -v '^$' | tr '\n' ' '), and nothing reached the API"
+	OUT=$(peer timeout 10 "$BIN" fake run --server "http://$H5:$VPORT" --authority "$VPIN" --node nl-2 --token "$T52" --dir "$WORK/nl-2-plain" 2>&1)
+	c=$?
+	[ "$c" != 0 ] && [ "$c" != 124 ] || fail "fake run --server http://$H5:$VPORT exited $c: $OUT"
+	say "$OUT" | grep -q loopback || fail "fake run's refusal does not name loopback: $OUT"
+	[ ! -e "$WORK/nl-2-plain" ] || fail "fake run made its directory before refusing"
+	[ "$(tlsreqs "$D")" = "$n1" ] || fail "the control plane logged a request from the refused fake"
+	say "  fake run --server http://$H5:$VPORT: exit $c, nothing made: $OUT"
+
+	say "5.5 removing nl-2 delivers S0110 over TLS"
+	nx 0 get workload marked --tenant nl --field id
+	MID=$OUT
+	nx 0 delete workload marked --tenant nl # retired first, so it is not placed on nl-1 when nl-2 goes
+	waitfor 30 '^retired$' get --id "$MID" --field state
+	"$BIN" token remove --file "$TOK" --node nl-2 >/dev/null || fail "token remove --node nl-2"
+	a0=$(grep -c '^accepted' "$WORK/peer.out")
+	nx 0 node remove nl-2
+	i=0
+	while kill -0 "$FPID5" 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -gt 600 ] && fail "nl-2 did not exit within 60 s of its removal: $(tail -5 "$F5/log")"
+		sleep 0.1
+	done
+	wait "$FPID5"
+	code=$?
+	[ "$code" = 3 ] || fail "nl-2 exited $code, want 3: $(tail -5 "$F5/log")"
+	grep -q '^refused S0110' "$F5/log" || fail "nl-2 logged no refused S0110: $(tail -5 "$F5/log")"
+	[ ! -e "$F5/key" ] && [ ! -e "$F5/incarnation" ] || fail "nl-2's key or incarnation file is still there"
+	# The removal ends nl-2's session; nl-2 dials again, through the tap, and its hello is
+	# refused S0110 on that connection.
+	a1=$(grep -c '^accepted' "$WORK/peer.out")
+	[ "$a1" -gt "$a0" ] || fail "nl-2 opened no connection through the tap after its removal, so S0110 came another way"
+	for f in "$WORK"/cap/peer.*.c2s "$WORK"/cap/peer.*.s2c; do
+		[ -s "$f" ] || continue
+		[ "$(head -c2 "$f" | od -An -tx1 | tr -d ' \n')" = 1603 ] || fail "$(basename "$f") does not start with a TLS handshake record"
+	done
+	grep -qaF S0110 "$WORK"/cap/peer.* && fail "a capture holds S0110 in the clear"
+	grep -qaF -- "$T52" "$WORK"/cap/peer.* && fail "a capture holds nl-2's token"
+	nx 0 node nl-1 --field session
+	[ -n "$OUT" ] || fail "nl-1 lost its session when nl-2 was removed"
+	say "  $(grep '^refused S0110' "$F5/log" | tail -1 | cut -c1-120)"
+	say "  nl-2's session ended ($(grep -m1 '^connection lost' "$F5/log")); it dialled again through the tap (connection $a1) and its hello was refused S0110 there; every capture starts 16 03 and none holds S0110 or the token in the clear"
+	say "  exit 3; nl-2's key and incarnation are gone; nl-1 keeps its session"
+
+	say "5.6 nothing is left: no process, namespace or veth"
+	kill -9 "$APID5" 2>/dev/null
+	wait "$APID5" 2>/dev/null
+	noagents
+	pkill -9 -f "^$BIN debug tap " 2>/dev/null
+	stop "$VPID"
+	sleep 0.3
+	ip netns pids nl-peer 2>/dev/null | grep -q . && fail "processes still run in nl-peer: $(ip netns pids nl-peer | tr '\n' ' ')"
+	ip netns del nl-peer || fail "ip netns del nl-peer"
+	ip link del nlh0 2>/dev/null # gone with its peer's namespace
+	rm -f "$RD/nl-peer-made"
+	ip netns list | grep -qw nl-peer && fail "the namespace nl-peer is still there"
+	ip link show nlh0 >/dev/null 2>&1 && fail "the link nlh0 is still there"
+	ip -4 -o addr show | grep -qF " $NET5." && fail "an address in $NET5.0/30 is still there"
+	left=$(pgrep -af "^$BIN " 2>/dev/null)
+	[ -z "$left" ] || fail "processes are left: $left"
+	say "  no namespace nl-peer, no link nlh0, no address in $NET5.0/30, no process of this run"
 fi
 
 PASSED=1

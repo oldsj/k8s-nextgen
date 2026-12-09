@@ -98,7 +98,7 @@ func debugTLS(args []string) int {
 	if err != nil {
 		return fail("the request after the handshake:", err)
 	}
-	fmt.Println("http", strings.Fields(line+" ?")[1])
+	fmt.Println("http", strings.Fields(line + " ?")[1])
 	return exitOK
 }
 

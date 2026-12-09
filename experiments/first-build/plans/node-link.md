@@ -853,3 +853,120 @@ A node's session is bounded by its own deadlines: the hello's 5 s, the silence, 
 - **design.md, Nodes.** The replacement sentence gains the token rule, and the operator's order: stop the old agent, add a token, start the new one.
 - **The home trial.** A reinstalled node, or a node whose state directory is wiped, needs `nextgen token add --node NAME` again. Stage 4's removal path (`node remove`, then a new token) is a first join and is unchanged.
 - **ADR 0018, ADRs 0022 and 0029.** No change from N3.
+
+### Build log: verification fixes
+
+**Result.** The verification's M1 and L1 to L3 are fixed. L4, the macOS directory left after a failed bind, is not this track's and is unchanged. M1's reproduction is now step 2.9 of `scripts/node-link.sh`, and it is an assertion: the run fails unless the agent refuses the impostor.
+
+**M1 before and after (step 2.9, on the trial machine, the impostor running as `nobody` with `setpriv`).**
+- **Before, the control.** The plain link, with the agent under the test hook: the control plane is stopped, and the verifier's `nodelink impostor` takes its port. The agent logs `refused S0110 node removed (sent by an impostor on loopback)`, exits 3 and loses its key and incarnation, and the impostor logs a bearer token of 43 characters. This is the verifier's result, run again.
+- **The refusal.** Without `NEXTGEN_TEST_HOOKS=1`, `nextgen agent --server http://127.0.0.1:P` exits 1 before it makes its directory: "the agent dials only https:// with --authority, on loopback too", naming `--listen-tls`, `nextgen authority` and the hook.
+- **After.** The agent dials `https://127.0.0.1:P --authority PIN`, without the hook, and is welcomed. The control plane is stopped and the impostor takes the TLS port. The agent logs `cannot reach the control plane at https://127.0.0.1:P: tls: first record does not look like a TLS handshake; retrying`. After 10 s the agent still runs, was refused nothing, its key and incarnation hash the same, and the impostor's log has no request and no token. The control plane restarts on the same port, and the agent is welcomed again.
+
+**What was built.**
+- **`cmd/nextgen/agent.go`.** The real agent refuses to start unless `--server` is `https://`, on loopback too, unless `NEXTGEN_TEST_HOOKS=1`. `nodeproto.CheckServer` still requires the pin for https and a loopback IP for http. `fake run` is unchanged: fake nodes and the stage scripts keep plain loopback.
+- **The home trial.** `scripts/home-trial/install.sh` starts the server with `--listen-tls 127.0.0.1:7643` as well as the plain `--listen 127.0.0.1:7600`. After the server starts, it reads the pin with `nextgen authority --dir /var/lib/nextgen/server --secret-key KEY` and writes `NEXTGEN_SERVER=https://127.0.0.1:7643` and `NEXTGEN_AUTHORITY=PIN` into `agent.env`, replacing any earlier lines, then starts the agent. `nextgen-server.service` passes `--listen-tls ${NEXTGEN_LISTEN_TLS}`. `nextgen-agent.service` changes only its comment, since the agent reads `NEXTGEN_AUTHORITY` from its environment. The owner's commands on the machine keep the plain loopback port. Nothing else about the home trial changes.
+- **Scripts moved to TLS with the pin.** Each starts its server with `--listen-tls 127.0.0.1:0`, reads the pin with `nextgen authority`, and gives the agent `https://` and `--authority`: `scripts/stage4.sh`, `scripts/secrets-node.sh`, `scripts/home3-postgres.sh` and `verify/attack/level2-image-symlink.sh`. `stage4.sh` keeps `NEXTGEN_TEST_HOOKS=1` on its agents, as before, for `--die-after-ready` and `--machine-id`; on a restart it keeps both ports, so the agent's URL and pin stay the same.
+- **L1, `internal/authority/trust/trust.go`.** `Verify` requires the leaf to name `ExtKeyUsageServerAuth` itself. A leaf with no extended key usage, which Go reads as any usage, is refused: "the control plane's certificate does not name server authentication among its extended key usages". The authority's leaves already name it.
+- **L2, `cmd/nextgen/server_tls.go`.** The TLS listener's handler sets a 30 s read deadline on a request that carries a body (`Content-Length` not 0), and lifts it when the body has been read to its end, so a handler that streams its answer, and the node route after it takes over the connection, are not cut. The node route's upgrade has no body. With the verifier's `nodelink hold -mode slowbody`, the connection is now closed after 30.0 s with `HTTP/1.1 401 Unauthorized`; before, it stayed open past 45 s.
+- **L3, `internal/api/client.go` and `internal/cli/test.go`.** `api.Dial` builds the client's own transport, never `http.DefaultTransport`, so no proxy from the environment, and its redirect check holds each redirect to the rule the first URL meets. `nextgen load` no longer replaces the client's `http.Client`; it raises the idle connections with `Client.Conns(n)`. With the verifier's redirector answering 307 to the machine's own address, `load` now stops at the redirect ("plain http:// is dialled only to a loopback IP"), and a tap on that address counts 0 connections.
+
+**The TLS listener's timeouts (L2), all of them.**
+- **The handshake, the request line and the headers:** 10 s (`ReadHeaderTimeout`, which also bounds the handshake). A silent client, or one that sends its headers slowly, is closed at 10 s.
+- **A request's body:** 30 s from the handler's start, whatever the token, lifted once the body is read.
+- **Between requests on one connection:** 2 minutes (`IdleTimeout`).
+- **Headers' size:** 64 KiB (`MaxHeaderBytes`).
+- **No `ReadTimeout` and no `WriteTimeout`.** Either would cut a subscription's stream and the node's session, which outlive any fixed time. The node route sets its own deadlines once it takes the connection over.
+
+**What a client with no token can still hold open.**
+- **Any number of connections.** Nothing bounds the count. Each is closed 10 s after it opens unless it sends a request, and 2 minutes after its last answer unless it sends another. Each request without a token is answered 401 at once. So a client that sends a cheap request at least every 2 minutes keeps each connection, one file descriptor and one goroutine each, for as long as it likes, until the process runs out of file descriptors. The verifier's cost for measuring that is about 15 minutes on the trial machine; it was not run.
+- **Nothing beyond that.** A response to a request without a token is a few hundred bytes, so a slow reader holds no handler. With a token, a slow reader of a long answer, such as a subscription, holds its handler: there is no write deadline.
+- **The plain loopback listener** has the same handler and server settings apart from TLS; it is reachable only from the machine.
+
+**Departures from the plan and the brief.**
+1. **Step 0.4's baseline runs the real agent over plain loopback with `NEXTGEN_TEST_HOOKS=1`.** The baseline measures what the plain link carries, so it must be plain. Every other real agent in the scripts dials TLS with the pin.
+2. **M1's reproduction is step 2.9,** in the step that builds the node's session over TLS, not a step of its own. The laptop now also builds `verify/attack/nodelink` and copies it to the host for it; the impostor runs as `nobody` through `setpriv`, which the trial machine has.
+3. **`secrets-node.sh`, `home3-postgres.sh` and `level2-image-symlink.sh` were moved but not run.** They target the laptop's test VM or the build machine, which this track does not use. Each change is the one `stage4.sh` and the home trial show working.
+4. **The verifier's `trust_test.go` changed one case.** The leaf with no extended key usage was expected to pass, as L1's evidence; it now expects the refusal. `go test ./verify/attack/nodelink/` passes.
+5. **`Client.Conns`** is new, so that `load` keeps `Dial`'s transport and redirect rule.
+6. **The home trial's TLS port is fixed, 7643,** beside the plain 7600, so `agent.env` can name it before the server has started once. The pin is read after the server's first start and does not change while the root key stays.
+7. **The cumulative patch after part 1 already held part of part 2.** The parts were built in one tree; part 2's patch is the reference for L1 to L3.
+
+**What this means for the ADRs.**
+- **ADR 0014 and design.md's limit "A false removal over plain HTTP".** The real agent no longer dials plain HTTP, on loopback either, outside the test hook; the home trial's agent dials TLS on loopback with the pin. The recorded cost, "acceptable while both run on one machine", now applies only to fake nodes and to agents run under the test hook. The plan's sentence "only the real control plane can send S0110" holds for the real agent. The ADR 0014 text the plan proposes ("On the plain loopback link, root on the machine can") should read: "The agent dials only TLS with the pin, on loopback too; plain HTTP on loopback serves the owner's commands and the test scripts' fake nodes." The cost to add to the plain loopback listener: a local user who binds its port while the control plane is down receives what local clients send next, the owner's token included.
+- **ADR 0018.** The leaf must name server authentication; an absent extended key usage is refused.
+- **ADR 0022.** The API's listeners bound a request's body to 30 s and leave the connection count unbounded, as listed above.
+- **The home trial.** An existing installation gets the TLS listener and the pin when `install.sh` runs again; its tokens and store are kept.
+
+### Build log: N4
+
+**Result.** `scripts/node-link.sh 4` passes on the trial machine, and so does the whole script, twice in a row (see N5's log). `go vet` and the build are clean. The protocol is unchanged at version 10: `debug protocol --check` prints `ok sha256:7fa0c5f3...` (the full line under N5).
+
+**What step 4 showed.**
+1. **The tool over TLS.** `status`, `apply`, `view` and `history` with `--server https://127.0.0.1:P --authority PIN --token T` work; the tenant's history reads `rev 1.1 at index 1.6 by owner, live`. `NEXTGEN_AUTHORITY` in place of `--authority` works. The TLS listener logged each request.
+2. **Through a tap,** `secret set` of a fresh marker: 1 connection, about 2.4 KB to the control plane and 4.7 KB back, both starting `16 03`. The capture holds neither the owner's token nor the marker, raw or as base64 at any alignment, and no `PRIVATE KEY`, `Authorization`, `POST` or `HTTP/1.1`.
+3. **A wrong control plane** (another cluster's TLS listener, given this cluster's pin): `status` exits 1 with `the control plane is not trusted: the control plane's authority is not the pinned one: it is sha256:<theirs>, and the pin is sha256:<ours>`. The impostor logged no request, so the token was not sent.
+4. **`https://` with no pin** exits 1 before any connection ("https:// needs the cluster's authority pin, --authority sha256:HEX (or $NEXTGEN_AUTHORITY)"); a tap in front of the control plane counted 0 connections.
+5. **`--server http://<the machine's own address>:P`** exits 1 before any connection ("plain http:// is dialled only to a loopback IP ..."); a tap on that address counted 0.
+
+**What was built.**
+- **`internal/api/client.go`.** `Dial(dir, server, token, pins)`. `https://` needs at least one pin, and the transport's TLS settings are `trust.ClientConfig(pins)`: TLS 1.3, the hybrid group only, the chain checked against the pinned authority and never the system's roots. The transport speaks HTTP/1.1 only (`Protocols` with only HTTP/1), takes no proxy from the environment, dials in 30 s and handshakes in 10 s. Plain `http://` still dials only a literal loopback IP; any other scheme is refused. Each redirect is held to the same rules. A refused certificate is reported as `ErrUntrusted`, not as a lost connection, so the command exits 1, not 4.
+- **`internal/cli/cli.go`.** The connection flags gain `--authority`, defaulting to `$NEXTGEN_AUTHORITY`, parsed with `trust.ParsePins`, and passed to `api.Dial`. Nothing else in the file changed; it sits on top of stage 3 slice 2's change to the same file.
+- **`scripts/node-link.sh`.** Step 4.
+
+**Departures from the plan.**
+1. **`status` and `history` in place of `id`.** `id` prints a new identity and never dials (as step 0's note says). `status` answers over TLS, and `history --id` of the tenant the step made names the owner as its writer.
+2. **A refused control plane exits 1, not 4.** Exit 4 means a lost connection, which a retry may cure; a refused certificate is not cured by a retry.
+3. **The plan names `authority.ClientConfig`.** It is `trust.ClientConfig`, after N2's package split.
+
+**Not refused, and said so.**
+- A stolen person's token works over TLS from anywhere that reaches the API, until it is removed. TLS does not bind it to a key.
+- A token sent on the plain loopback listener can be replayed over TLS.
+- A pin copied from an untrusted channel trusts the wrong control plane.
+- Any leaf the cluster's authority signs for the fixed name is accepted; the pin names the authority, not the control plane's current certificate.
+- `--dir` still reads `nextgen.addr` and dials the plain loopback listener: a tool on the control plane's machine uses plain HTTP unless it is given `--server https://... --authority`.
+- A client with no token can hold TLS connections open, as listed under "Build log: verification fixes".
+
+**What this means for the ADRs.**
+- **ADR 0022.** As the plan proposes: beyond loopback the API is TLS only, and a token is still a bearer token. Add: the tool takes the pin as `--authority` or `NEXTGEN_AUTHORITY`, the same as the agent.
+- **design.md.** The tool's channel to the control plane is built over TLS with the pin, as the node's is.
+
+### Build log: N5
+
+**Result.** `scripts/node-link.sh` passes on the trial machine twice in a row, with every step (0 to 5 and M1's step 2.9): 2 min 33 s and 2 min 48 s. After that:
+- on the laptop, over plain HTTP on loopback, `scripts/stage1.sh` passes in 50 s and `scripts/stage2.sh` in 3 min 22 s;
+- on the trial machine, `STAGE4_REQUIRE=1 scripts/stage4.sh` passes in 1 min 50 s, its agents now over TLS with the pin;
+- `scripts/home1.sh` passes in 44 s with the TLS install.
+
+`go run ./cmd/nextgen debug protocol --check` prints `ok sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`: protocol version 10, and no frame changed.
+
+**What step 5 showed.**
+1. **The network.** The namespace `nl-peer` and a veth pair, `nlh0` on this machine and `nlp0` in the namespace, on the first of four candidate /30 ranges that no address or route on the machine uses (10.250.47.0/30 on the trial machine). The control plane listens for TLS on the veth address, `--listen-tls 10.250.47.1:0`; its plain listener stays on 127.0.0.1.
+2. **Two nodes, both over TLS.** The fake node `nl-2` runs in the namespace and dials, through a tap also in the namespace, the veth address with the pin. The real agent `nl-1` runs on the machine and dials `https://10.250.47.1:P` with the pin, without the test hook. Both are welcomed, and `list node_session --tenant root` lists `nl-1` and `nl-2`, both live; `node NAME --field session` shows each one's open session.
+3. **The marker workload on nl-2.** `marked`, which mounts a secret holding a fresh marker, converges on `nl-2`, which logs `secret marked/0 generation 1: marker version 1 (value 49 bytes) as file /run/secrets/marker mode 0400`: the value crossed. The tap's capture, about 8 KB from `nl-2` and 5.6 KB to it, starts `16 03` in each direction and holds no token, no marker (raw or base64), no `PRIVATE KEY`, no `nextgen-node` and no `Authorization`.
+4. **Plain HTTP from the namespace.** A connection to the veth address on the plain listener's port is refused ("Connection refused"). A plain request to the TLS port is answered `HTTP/1.0 400 Bad Request`, "Client sent an HTTP request to an HTTPS server", and reaches no handler. `fake run --server http://10.250.47.1:P` exits 1 before it makes its directory: "plain http:// is dialled only to a loopback IP".
+5. **Removal over TLS.** `node remove nl-2` ends `nl-2`'s session (`connection lost: EOF`). It dials again through the tap, and its hello is refused `S0110 node nl-2 was removed; stop every instance, delete the key and the incarnation, and exit`. It exits 3, its key and incarnation are gone, and `nl-1` keeps its session. Every capture file starts `16 03`, and none holds `S0110` or the token in the clear.
+6. **Nothing left.** After the step: no namespace `nl-peer`, no link `nlh0`, no address in the range, no process of the run. The network state compared at the script's end (forwarding, the nft table, `nextgen0`, `accept_ra`, the namespace and `nlh0`) is as it was before.
+
+**What was built.**
+- **`scripts/node-link.sh`.** Step 5. The namespace and the veth pair are deleted on every exit path: by the step itself, by the cleanup trap when the run made them (a marker file in the run's directory says so), and by the laptop's last-resort cleanup on the same marker. The laptop also checks that neither is left. No Go code changed for N5.
+
+**Departures from the plan.**
+1. **`nextgen node` lists no nodes;** it shows one by name. `list node_session --tenant root` lists the joined nodes, and `node NAME --field session` shows each open session.
+2. **S0110 arrives on a second connection.** The removal ends the session first; the node's next hello is refused S0110. Both connections cross the tap over TLS.
+3. **"connection refused" is for the plain listener's port.** The plain listener is on loopback only, so its port on the veth address refuses the connection. The TLS port answers a plain request with Go's 400 and nothing reaches the API.
+4. **The marker workload is retired before `nl-2` is removed,** so it is not placed again on `nl-1`, which would pull and run it under runsc. `nl-2` logs `stopped 0 instances`.
+5. **The tap runs in the namespace,** in front of `nl-2`: `nl-2` dials the tap on the namespace's loopback, and the tap carries the connection across the veth pair. The real agent dials the veth address directly.
+6. **The range is chosen by the script** from four candidates, each refused if any address or route on the machine falls in it.
+
+**What replaces the refusals.** As the plan says: plain HTTP stays on loopback only, for the owner's commands and fake nodes; the real agent and every node beyond loopback need TLS with the pinned authority, a binding-bound proof and a key-bound token.
+
+**What this means for the ADRs.**
+- **ADR 0014.** The changes the plan lists stand, with the M1 change under "Build log: verification fixes": a second node joins over TLS with the pin, and removal reaches it over TLS, shown on a second network namespace. A namespace on one machine shares the kernel and the clock; it shows the network path, not a second machine's failures.
+- **design.md, Build path.** The first build's limit "a second node" is lifted for the link: a node beyond loopback joins, is placed work and is removed over TLS.
+- **ADR 0018, 0022, 0024 and 0029.** No change from N5.
+
+**After the runs, on the trial machine.**
+- `stage4.sh` left `nextgen0`, `/run/nextgen` (runsc's null-netns mount) and `/var/tmp/nextgen-stage4`, as it did before this track. They were removed by hand.
+- After `home1.sh` the machine showed none of these: `/etc/nextgen`, `/run/nextgen`, `/usr/local/bin/nextgen`, a nextgen unit, an nft table, `nextgen0`, a network namespace, a veth link, or a nextgen listener or process. Forwarding was 0 and 0.
+- The directories under `/var/tmp` that were there before the track are still there.

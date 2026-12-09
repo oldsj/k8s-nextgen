@@ -7,11 +7,12 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-# NEXTGEN_LISTEN, NEXTGEN_SECRET_KEY (the secrets root key, given explicitly), and
+# NEXTGEN_LISTEN (plain HTTP, loopback only), NEXTGEN_LISTEN_TLS (TLS, which the agent
+# dials), NEXTGEN_SECRET_KEY (the secrets root key, given explicitly), and
 # NEXTGEN_SERVER_FLAGS (more flags, split on spaces; usually empty).
 EnvironmentFile=/etc/nextgen/server.env
 ExecStartPre=/bin/rm -f /var/lib/nextgen/server/nextgen.addr
-ExecStart=/usr/local/bin/nextgen server --dir /var/lib/nextgen/server --tokens /etc/nextgen/tokens --listen ${NEXTGEN_LISTEN} --secret-key ${NEXTGEN_SECRET_KEY} $NEXTGEN_SERVER_FLAGS
+ExecStart=/usr/local/bin/nextgen server --dir /var/lib/nextgen/server --tokens /etc/nextgen/tokens --listen ${NEXTGEN_LISTEN} --listen-tls ${NEXTGEN_LISTEN_TLS} --secret-key ${NEXTGEN_SECRET_KEY} $NEXTGEN_SERVER_FLAGS
 ExecStartPost=/bin/sh -c 'i=0; until [ -s /var/lib/nextgen/server/nextgen.addr ]; do i=$((i+1)); [ $i -gt 600 ] && exit 1; sleep 0.1; done'
 Restart=always
 # Back-off: 2 s, growing to 60 s over 5 restarts (RestartSteps needs systemd 254; older ones

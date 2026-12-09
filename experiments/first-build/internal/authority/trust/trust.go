@@ -78,7 +78,7 @@ var ErrPin = errors.New("the control plane's authority is not the pinned one")
 //   - the authority's SubjectPublicKeyInfo hash among pins;
 //   - the authority to be a CA with a P-384 key, self-signed with ECDSA and SHA-384;
 //   - the leaf to verify against a pool holding only that authority, for ServerName and
-//     server authentication;
+//     server authentication, which the leaf must name itself;
 //   - a P-384 leaf key, signed with ECDSA and SHA-384.
 func Verify(cs tls.ConnectionState, pins []string, loose bool) error {
 	if !loose && cs.Version != tls.VersionTLS13 {
@@ -105,6 +105,11 @@ func Verify(cs tls.ConnectionState, pins []string, loose bool) error {
 	pool.AddCert(auth)
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: pool, DNSName: ServerName, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
 		return fmt.Errorf("authority: the control plane's certificate: %v", err)
+	}
+	// x509 reads a leaf with no extended key usage as good for any; the leaf must name server
+	// authentication itself (the verification's L1).
+	if !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) {
+		return errors.New("authority: the control plane's certificate does not name server authentication among its extended key usages")
 	}
 	if !p384(leaf) || leaf.SignatureAlgorithm != x509.ECDSAWithSHA384 {
 		return errors.New("authority: the control plane's certificate is not a P-384 key signed with ECDSA and SHA-384")

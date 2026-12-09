@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 
@@ -65,6 +66,15 @@ func runAgent(args []string) int {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err) // refuses to start (plans/node-link.md, N0 and N2)
+		return exitError
+	}
+	// The real agent dials only https:// with a pinned authority, on loopback too: on a plain
+	// link whoever holds the port while the control plane is down answers for it, and could
+	// send S0110, which stops every instance and deletes the node's key (plans/node-link.md,
+	// "Build log: verification fixes", M1). Plain loopback stays for the stage scripts, under
+	// the test hook. `fake run` is not the real agent and keeps plain loopback.
+	if u, _ := url.Parse(*server); (u == nil || u.Scheme != "https") && os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+		fmt.Fprintf(os.Stderr, "nextgen agent: --server %s: the agent dials only https:// with --authority, on loopback too: on plain http:// any local user who takes the port while the control plane is down could tell it the node was removed. Give the control plane --listen-tls 127.0.0.1:PORT and the agent --server https://127.0.0.1:PORT --authority PIN (nextgen authority --dir DIR prints it). Plain http:// on loopback is a test hook (NEXTGEN_TEST_HOOKS=1)\n", *server)
 		return exitError
 	}
 	if os.Geteuid() != 0 {

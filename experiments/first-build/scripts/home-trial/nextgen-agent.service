@@ -12,7 +12,9 @@ After=nextgen-server.service network-online.target lvm2-monitor.service
 Wants=nextgen-server.service network-online.target
 
 [Service]
-# NEXTGEN_TOKEN, NEXTGEN_SERVER, NEXTGEN_NODE, NEXTGEN_VOLUME_GROUP (empty: no volumes). The token stays off the command line.
+# NEXTGEN_TOKEN, NEXTGEN_SERVER (https:// on loopback), NEXTGEN_AUTHORITY (the pin, which the
+# agent reads from its environment), NEXTGEN_NODE, NEXTGEN_VOLUME_GROUP (empty: no volumes).
+# The token stays off the command line.
 EnvironmentFile=/etc/nextgen/agent.env
 ExecStart=/usr/local/bin/nextgen agent --server ${NEXTGEN_SERVER} --node ${NEXTGEN_NODE} --dir /var/lib/nextgen/agent --image-cache /var/lib/nextgen/images --volume-group ${NEXTGEN_VOLUME_GROUP} --gateway-user nextgen-gw
 KillMode=process

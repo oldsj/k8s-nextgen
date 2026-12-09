@@ -127,7 +127,7 @@ TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail 
 TOKEN_node=$("$BIN" token add --file "$TOK" --node "$NODE" | tail -1)
 [ -n "$TOKEN_owner" ] && [ -n "$TOKEN_node" ] || fail "token add printed no token"
 mkdir -p "$D" "$A"
-"$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" --progress-deadline 120s >>"$D.out" 2>>"$D.err" &
+"$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" --listen-tls 127.0.0.1:0 --progress-deadline 120s >>"$D.out" 2>>"$D.err" &
 PID=$!
 i=0
 until [ -f "$D/nextgen.addr" ]; do
@@ -135,9 +135,13 @@ until [ -f "$D/nextgen.addr" ]; do
 	[ $i -gt 300 ] && fail "server not ready: $(tail -3 "$D.err")"
 	sleep 0.1
 done
-URL="http://$(cat "$D/nextgen.addr")"
+# The real agent dials only https:// with the cluster's authority pin, on loopback too
+# (plans/node-link.md, "Build log: verification fixes"). The server writes nextgen.tls-addr
+# before nextgen.addr.
+URL="https://$(cat "$D/nextgen.tls-addr")"
+PIN=$("$BIN" authority --dir "$D" --secret-key "$D.secrets.key") || fail "nextgen authority: $PIN"
 agent() {
-	"$BIN" agent --server "$URL" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$CACHE" --volume-group "$VG" >>"$A.out" 2>&1 &
+	"$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --token "$TOKEN_node" --dir "$A" --image-cache "$CACHE" --volume-group "$VG" >>"$A.out" 2>&1 &
 	APID=$!
 }
 agent

@@ -36,12 +36,13 @@ func runAgent(args []string) int {
 	runscPath := fs.String("runsc", "runsc", "runsc binary")
 	die := fs.String("die-after-ready", "", "test hook: exit with no cleanup after the first report showing WORKLOAD ready")
 	machine := fs.String("machine-id", "", "test hook: the machine ID")
+	bootFile := fs.String("boot-id-file", "", "test hook: read the boot ID from this file instead of /proc/sys/kernel/random/boot_id")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+agentUsage)
 		return exitError
 	}
-	if (*die != "" || *machine != "") && os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
-		fmt.Fprintln(os.Stderr, "nextgen agent: --die-after-ready and --machine-id need NEXTGEN_TEST_HOOKS=1")
+	if (*die != "" || *machine != "" || *bootFile != "") && os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --die-after-ready, --machine-id and --boot-id-file need NEXTGEN_TEST_HOOKS=1")
 		return exitError
 	}
 	if *server == "" || *node == "" || *token == "" {
@@ -74,7 +75,7 @@ func runAgent(args []string) int {
 	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Node: *node, Token: *token,
 		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
 		Release: release.Version, RootfsWrites: release.RootfsWrites, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
-		DieAfterReady: *die, MachineID: *machine})
+		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile})
 }
 
 func agentClean(args []string) int {

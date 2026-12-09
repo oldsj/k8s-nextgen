@@ -5,6 +5,10 @@
 #                                  the same command)
 #   scripts/stage4-vm.sh check     print each requirement as met or missing; exit 1 if any is
 #                                  missing
+#   scripts/stage4-vm.sh clean     remove what stage 4 leaves on the machine: containers under
+#                                  /run/nextgen/runsc, ng-* namespaces, ngh* links, cgroups under
+#                                  nextgen, table inet nextgen. It refuses on a machine marked live
+#                                  (/etc/nextgen/live, scripts/home-trial/install.sh --live).
 #
 # Which machine, in this order:
 # - On Linux, run as root: the machine it runs on.
@@ -23,8 +27,8 @@ CACHE=/var/tmp/nextgen-images      # the shared OCI layout, outside any agent's 
 IMAGES="busybox:1.37 busybox:1.36"
 here=$(cd "$(dirname "$0")" && pwd)
 cmd=${1:-check}
-case $cmd in check | setup) ;; install) cmd=setup ;; *)
-	echo "usage: $0 check|install" >&2
+case $cmd in check | setup | clean) ;; install) cmd=setup ;; *)
+	echo "usage: $0 check|install|clean" >&2
 	exit 1
 	;;
 esac
@@ -44,6 +48,22 @@ qualify() { case $1 in */*) echo "$1" ;; *) echo "docker.io/library/$1" ;; esac;
 tagof() { printf %s "$(qualify "$1")" | sha256sum | cut -c1-32; }
 cached() { grep -q "\"org.opencontainers.image.ref.name\":\"$(tagof "$1")\"" "$CACHE/index.json"; }
 
+if [ "$cmd" = clean ]; then
+  if [ -e /etc/nextgen/live ]; then echo "refusing: /etc/nextgen/live marks this machine live" >&2; exit 1; fi
+  n=0
+  for id in $(runsc --root /run/nextgen/runsc list -q 2>/dev/null); do
+    runsc --root /run/nextgen/runsc delete --force "$id" >/dev/null 2>&1 && n=$((n + 1))
+  done
+  for ns in $(ip netns list 2>/dev/null | awk '$1 ~ /^ng-/ {print $1}'); do ip netns delete "$ns" && n=$((n + 1)); done
+  for l in $(ip -o link show 2>/dev/null | awk -F': ' '$2 ~ /^ngh/ {sub(/@.*/, "", $2); print $2}'); do ip link delete "$l" 2>/dev/null && n=$((n + 1)); done
+  if [ -d /sys/fs/cgroup/nextgen ]; then
+    for c in /sys/fs/cgroup/nextgen/*/; do [ -d "$c" ] && rmdir "$c" 2>/dev/null && n=$((n + 1)); done
+    rmdir /sys/fs/cgroup/nextgen 2>/dev/null
+  fi
+  nft delete table inet nextgen 2>/dev/null && n=$((n + 1))
+  echo "removed $n"
+  exit 0
+fi
 if [ "$cmd" = setup ]; then
   if command -v apt-get >/dev/null 2>&1; then
     export DEBIAN_FRONTEND=noninteractive

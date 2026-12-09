@@ -8,7 +8,9 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
 	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
@@ -19,6 +21,7 @@ import (
 // adoption is what the start-up read found, acted on after the first welcome.
 type adoption struct {
 	running, exited, dropped int
+	booted                   []*state.Record // from a previous boot: ended after the welcome
 	clean                    []*state.Record // preparing or dropped: cleaned up after the welcome
 	again                    []*state.Record // preparing: its directory is removed, so it may start again
 	waits                    []*exe          // running with a dead supervisor: supervise --wait after the welcome
@@ -37,6 +40,15 @@ func (ag *Agent) adoptRead() {
 	}
 	for _, r := range recs {
 		if r.Phase == state.Ended {
+			continue
+		}
+		if ag.newBoot {
+			// Left out of the hello's full inventory, so the server counts each as lost and the
+			// controller places a new execution at once, as for a node that really restarted.
+			// Marked finished: an assignment of it that arrives before that decision is not
+			// started and not reported, so it is not counted as a failure.
+			ad.booted = append(ad.booted, r)
+			ag.finished[r.ID] = true
 			continue
 		}
 		var a nodeproto.Assignment
@@ -101,6 +113,9 @@ func (ag *Agent) afterWelcome() {
 		x.r.SupervisorPID, x.r.SupervisorStart = pid, start
 		ag.d.WriteRecord(x.r)
 	}
+	if ag.newBoot {
+		ag.endBoot(ad.booted)
+	}
 	for _, r := range ad.clean {
 		cleanup(ag.d, ag.rs, r)
 	}
@@ -127,7 +142,7 @@ func (ag *Agent) afterWelcome() {
 		}
 		go x.run()
 	}
-	ag.logf("adopted %d running, %d exited, %d dropped, %d orphans removed", ad.running, ad.exited, ad.dropped, orphans)
+	ag.logf("took back %d running, %d exited, %d dropped, %d orphans removed", ad.running, ad.exited, ad.dropped, orphans)
 	ag.adopt = nil
 }
 
@@ -171,10 +186,19 @@ func removeOrphans(rs sandbox.Runsc, known, live map[string]bool, say func(strin
 	return n
 }
 
+// LiveMarker marks a machine whose instances matter (scripts/home-trial/install.sh --live).
+// What removes instances wholesale refuses to run where it exists: `agent clean`,
+// scripts/stage4.sh and scripts/stage4-vm.sh clean.
+const LiveMarker = "/etc/nextgen/live"
+
 // Clean is `nextgen agent clean`: it removes every container under the agent's runsc root,
 // and every namespace, veth, cgroup and nft table with this stage's names. It prints each, then
 // `removed N`. It reads no state directory, so run it with no agent running.
 func Clean(runsc string) int {
+	if _, err := os.Stat(LiveMarker); err == nil {
+		fmt.Fprintf(os.Stderr, "nextgen agent clean: refusing: %s marks this machine live\n", LiveMarker)
+		return ExitError
+	}
 	rs := sandbox.Runsc{Path: runsc, Root: sandbox.Root}
 	if ids, err := rs.List(); err == nil {
 		for _, id := range ids {
@@ -235,4 +259,59 @@ func supervised(r *state.Record, dir string) bool {
 		return true
 	}
 	return false
+}
+
+// bootFile holds the boot ID the state was written in.
+const bootFile = "boot_id"
+
+// bootCheck compares the boot ID with the one in the state. A state from another boot is a
+// node restart: nothing from it is taken back. A state with no boot ID (a first start, or one
+// from before boot IDs) is taken as this boot's.
+func (ag *Agent) bootCheck() error {
+	id, err := state.BootID(ag.o.BootIDFile)
+	if err != nil {
+		return err
+	}
+	ag.bootID = id
+	p := filepath.Join(ag.o.Dir, bootFile)
+	b, err := os.ReadFile(p)
+	switch {
+	case err == nil:
+		if prev := strings.TrimSpace(string(b)); prev != id {
+			ag.newBoot = true
+			ag.logf("new boot: the state is from boot %s, this is boot %s", prev, id)
+		}
+		return nil
+	case os.IsNotExist(err):
+		return state.WriteFile(p, []byte(id+"\n"), 0o600)
+	default:
+		return err
+	}
+}
+
+// endBoot ends every execution from a previous boot, after the welcome. After a real reboot
+// none of them runs. One that still runs (the boot ID was replaced, or a kernel kept
+// processes across a boot) is ended too, not taken back: the hello has already left it out,
+// so the controller is placing a new execution, and its times are on another boot's clock.
+// Its supervisor is killed first so it writes nothing more; then the container, namespace and
+// cgroup go. The whole nft table goes, and the rules are written again from what runs now.
+// The new boot ID is written last, so an agent that dies part way does all of it again.
+func (ag *Agent) endBoot(recs []*state.Record) {
+	for _, r := range recs {
+		if sandbox.SupervisorAlive(r) {
+			syscall.Kill(r.SupervisorPID, syscall.SIGKILL)
+		} else if pid, _, ok := sandbox.FindSupervisor(ag.d.ExecDir(r.ID)); ok {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+		ag.rs.Kill(r.ID, "KILL")
+		cleanup(ag.d, ag.rs, r)
+	}
+	ag.rulesMu.Lock()
+	netns.RemoveTable()
+	ag.rulesText = ""
+	ag.rulesMu.Unlock()
+	if err := state.WriteFile(filepath.Join(ag.o.Dir, bootFile), []byte(ag.bootID+"\n"), 0o600); err != nil {
+		ag.logf("new boot: %v", err)
+	}
+	ag.logf("new boot: dropped %d executions from the previous boot (node restarted)", len(recs))
 }

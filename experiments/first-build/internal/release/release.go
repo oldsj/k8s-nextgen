@@ -21,3 +21,8 @@ const (
 // keeps the writes in a file on the node's disk; past this a write fails with ENOSPC inside
 // the instance (plans/stage4.md, "Build log: a limit on root filesystem writes").
 const RootfsWrites = 512 << 20
+
+// LogRotate is how large an instance's log grows while it runs, in bytes, before the
+// supervisor moves it to log.1, replacing the older file. One older file is kept, so an
+// instance's output takes at most twice this on the node's disk.
+const LogRotate = 4 << 20

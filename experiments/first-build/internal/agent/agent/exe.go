@@ -497,6 +497,7 @@ func cleanup(d *state.Dir, rs sandbox.Runsc, r *state.Record) {
 		os.RemoveAll(r.Bundle)
 	}
 	capLog(filepath.Join(d.ExecDir(r.ID), "log"), 1<<20)
+	os.Remove(filepath.Join(d.ExecDir(r.ID), "log.1"))
 	r.Phase = state.Ended
 	d.WriteRecord(r)
 }
@@ -588,7 +589,11 @@ func lastLines(p string, n int) []string {
 		ls = ls[1:]
 	}
 	if len(ls) == 1 && ls[0] == "" {
-		return []string{}
+		ls = []string{}
+	}
+	if len(ls) < n && !strings.HasSuffix(p, ".1") {
+		// The supervisor has just moved the log to log.1: the last lines are there.
+		ls = append(lastLines(p+".1", n-len(ls)), ls...)
 	}
 	if len(ls) > n {
 		ls = ls[len(ls)-n:]

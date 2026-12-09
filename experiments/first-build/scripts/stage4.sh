@@ -49,7 +49,7 @@
 #     step 3d sit beside it, not inside it.
 #   The agent's log, DIR/log, one event a line, at the start of the line
 #   - [plan] `welcomed S`, `refused CODE MESSAGE`, `started ID`, `stopped ID`,
-#     `adopted R running, X exited, D dropped, O orphans removed`, `stopped N instances`.
+#     `took back R running, X exited, D dropped, O orphans removed`, `stopped N instances`.
 #   - [chosen] exit 4 prints a line containing `machine` on the agent's stderr.
 #   Diagnosis lines, each the first line of its view [chosen where the plan has no text]
 #   - R0101 `missing: image nextgen.invalid/missing:1 cannot be pulled`
@@ -167,6 +167,12 @@ NEXTGEN=$RD/bin/nextgen STEPS='$STEPS' TMPDIR=/var/tmp STAGE4_IMAGE_CACHE=$CACHE
 fi
 
 # From here on: Linux, as root, with runsc.
+# A machine marked live (scripts/home-trial/install.sh --live) is never used: the script removes
+# every instance with this stage's names.
+[ -e /etc/nextgen/live ] && {
+	say "FAIL: /etc/nextgen/live marks this machine live; stage 4 does not run here" >&2
+	exit 1
+}
 [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] || {
 	say "FAIL: stage 4 runs as root on Linux" >&2
 	exit 1
@@ -475,7 +481,7 @@ if wants 3; then
 	inc0=$(nodef "$NODE" incarnation)
 	n0=$(containers | wc -l | tr -d ' ')
 	from=$(field last)
-	nad=$(logcount "$A" adopted)
+	nad=$(logcount "$A" "took back")
 	killagent
 	agent "$A"
 	# Read every 200 ms through the restart, until 2 s after the adoption.
@@ -485,17 +491,17 @@ if wants 3; then
 		for w in probe w3a; do
 			[ "$(vf s3 $w ready)" = "not ready" ] && fail "$w read not ready during the restart"
 		done
-		if [ -z "$t_end" ] && [ "$(logcount "$A" adopted)" -gt "$nad" ]; then t_end=$(($(now_ms) + 2000)); fi
-		[ -z "$t_end" ] && [ $(($(now_ms) - t0)) -gt 15000 ] && fail "no adopted line 15 s after the restart: $(tail -5 "$A/log")"
+		if [ -z "$t_end" ] && [ "$(logcount "$A" "took back")" -gt "$nad" ]; then t_end=$(($(now_ms) + 2000)); fi
+		[ -z "$t_end" ] && [ $(($(now_ms) - t0)) -gt 15000 ] && fail "no took back line 15 s after the restart: $(tail -5 "$A/log")"
 		[ -n "$t_end" ] && [ "$(now_ms)" -ge "$t_end" ] && break
 		sleep 0.2
 	done
-	grep '^adopted' "$A/log" | tail -1 | grep -q "^adopted $n0 running" || fail "the log does not say adopted $n0 running: $(grep adopted "$A/log" | tail -1)"
+	grep '^took back' "$A/log" | tail -1 | grep -q "^took back $n0 running" || fail "the log does not say took back $n0 running: $(grep 'took back' "$A/log" | tail -1)"
 	[ "$(containers | tr '\n' ' ')" = "$c0" ] || fail "containers changed: $c0 -> $(containers | tr '\n' ' ')"
 	[ "$(supervisors)" = "$p0" ] || fail "supervisors changed: $p0 -> $(supervisors)"
 	[ "$(nodef "$NODE" incarnation)" = "$inc0" ] || fail "the incarnation changed"
 	[ "$(dec_count "$from")" = 0 ] || fail "decisions written across the restart: $(dec_count "$from")"
-	say "(a) restart: $(grep '^adopted' "$A/log" | tail -1); containers, supervisors and incarnation the same, no decisions, never not ready"
+	say "(a) restart: $(grep '^took back' "$A/log" | tail -1); containers, supervisors and incarnation the same, no decisions, never not ready"
 
 	s0=$(nodef "$NODE" session)
 	killagent

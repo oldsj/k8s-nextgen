@@ -486,7 +486,7 @@ func (te *tryEnv) adopt(hold time.Duration) int {
 			fmt.Printf("orphan cgroup %s removed\n", c)
 		}
 	}
-	fmt.Printf("adopted %d running, %d exited, %d dropped, %d orphans removed\n", running, exited, dropped, orphans)
+	fmt.Printf("took back %d running, %d exited, %d dropped, %d orphans removed\n", running, exited, dropped, orphans)
 
 	end := time.Now().Add(hold)
 	for len(live) > 0 && time.Now().Before(end) {

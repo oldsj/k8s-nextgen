@@ -1,0 +1,23 @@
+# The server: the store, admission and the controllers (plans/home-trial.md, slice 8).
+# It starts first. It counts as started once it listens: ExecStartPost waits for the address
+# file, so the agent's unit, ordered after this one, starts against a server that answers.
+[Unit]
+Description=nextgen server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/nextgen/server.env
+ExecStartPre=/bin/rm -f /var/lib/nextgen/server/nextgen.addr
+ExecStart=/usr/local/bin/nextgen server --dir /var/lib/nextgen/server --tokens /etc/nextgen/tokens --listen ${NEXTGEN_LISTEN}
+ExecStartPost=/bin/sh -c 'i=0; until [ -s /var/lib/nextgen/server/nextgen.addr ]; do i=$((i+1)); [ $i -gt 600 ] && exit 1; sleep 0.1; done'
+Restart=always
+# Back-off: 2 s, growing to 60 s over 5 restarts (RestartSteps needs systemd 254; older ones
+# ignore the two lines and wait 2 s each time). It never gives up.
+RestartSec=2
+RestartSteps=5
+RestartMaxDelaySec=60
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

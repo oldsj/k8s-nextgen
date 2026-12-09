@@ -50,6 +50,7 @@ type Options struct {
 	Release             int
 	Version             string // the hello's agent string
 	RootfsWrites        int64  // bytes an instance may write to its root filesystem (runsc --overlay2 size)
+	BootIDFile          string // test hook: read the boot ID here instead of the kernel's
 	DieAfterReady       string // test hook: exit after the first report showing this workload ready
 	MachineID           string // test hook
 	Out                 io.Writer
@@ -75,6 +76,8 @@ type Agent struct {
 	node     netip.Addr
 	welcomed bool
 	adopt    *adoption // what adoption found, acted on at the first welcome
+	bootID   string    // this boot's ID
+	newBoot  bool      // the state was written in another boot: nothing is taken back
 	changed  chan struct{}
 	runtime  string
 	attempt  int
@@ -116,6 +119,10 @@ func Run(o Options) int {
 		return ExitError
 	}
 	ag.runtime = "runsc " + ag.rs.Version()
+	if err := ag.bootCheck(); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return ExitError
+	}
 	ag.adoptRead() // reads only: the machine changes after a welcome
 	for {
 		wait, code, done := ag.connect()

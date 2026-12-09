@@ -894,3 +894,53 @@ The edge's kinds, `gateway`, `route` and `certificate_provider`, with the route'
 - A tenant policy that forbids values.
 - Port ranges and raw TCP or UDP routes.
 - Certificates, which are slice 6, and serving, which is slice 7.
+
+## Build log: slice 8
+
+### What was built
+- **Units** in `scripts/home-trial/`: `nextgen-server.service` and `nextgen-agent.service`.
+  - The server's unit counts as started only once the server listens: `ExecStartPost` waits for `nextgen.addr`.
+  - The agent's unit is ordered after it, and the agent retries until the server answers.
+  - Both units: `Restart=always`, 2 s growing to 60 s over 5 restarts (`RestartSteps` needs systemd 254; older ones wait 2 s each time).
+  - The agent's unit has `KillMode=process`. `RestartPreventExitStatus=3 4` keeps a stop asked by the server, or a state from another machine, down until the owner acts.
+  - The gateway's unit goes in `UNITS` in `install.sh` with slice 7.
+- **`install.sh`.**
+  - `install --bin PATH [--node NAME] [--listen ADDR] [--live]` installs the binary and the units, and starts both.
+    - On the first install, it makes the token file, the owner's token (`/etc/nextgen/owner.token`) and the node's token. The node's token goes in `/etc/nextgen/agent.env`, read as `$NEXTGEN_TOKEN`, so it is not on a command line.
+    - Run again, it upgrades in place, and the agent takes its instances back.
+  - `remove [--purge]` disables and removes the units and the binary, and ends the instances with `agent clean`. `--purge` also removes `/var/lib/nextgen` and `/etc/nextgen`.
+  - It does not yet write the setup changeset from flags, as the plan says. That waits for slice 3's kinds.
+- **The live marker** `/etc/nextgen/live` is written only by `install --live`. `nextgen agent clean`, `install.sh remove`, `stage4-vm.sh clean` (new) and `stage4.sh` refuse to run where it exists.
+- **A new boot.**
+  - The agent keeps the boot ID in `DIR/boot_id`. A different one at start means every execution in the state is from a previous boot.
+  - Those executions are left out of the hello and not taken back, even when they still run. They are marked finished, so a repeated assignment is neither started nor reported.
+  - After the welcome, the agent:
+    1. kills their supervisors and containers;
+    2. removes their namespaces and cgroups, and the whole nft table;
+    3. writes the new boot ID last;
+    4. logs `new boot: dropped N executions from the previous boot (node restarted)`.
+  - A test hook, `--boot-id-file` with `NEXTGEN_TEST_HOOKS=1`, reads another file in place of the kernel's boot ID.
+- **Sandboxes from a previous boot that still run are ended, not taken back.** After a real boot none can run, so one that does means the boot ID was replaced or misread. The hello has already left it out, so the controller is placing a new execution, and two copies must not run. Its times are also on another boot's clock.
+- **The log while running.**
+  - runsc writes to a FIFO, `exec/ID/out`, opened for reading and writing. The supervisor copies the FIFO to `log`, and moves `log` to `log.1` before it passes `release.LogRotate`, 4 MiB.
+  - With the supervisor dead, a write blocks once the 64 KiB pipe buffer fills, rather than failing, until `supervise --wait` reads again.
+  - The agent's last lines read `log.1` when `log` was just rotated. An ended execution keeps a 1 MiB `log`, as before, and no `log.1`.
+- **Words.** The agent's line is now `took back R running, X exited, D dropped, O orphans removed` (also in `agent try --adopt`). `stage4.sh` expects `took back`.
+
+### Shown, on the laptop's VM (systemd 255), with no reboot
+- **Start order.** The server's unit became active 1.3 ms before the agent's, and only once the server was listening. The agent was welcomed at once.
+- **The log cap.** `chatty` runs `yes` into stdout. Its execution directory, read every 2 s for 10 s, held 8.1 to 9.4 MiB in all (`log` 0.5 to 1.4 MB, `log.1` 4 MiB). It stayed ready.
+- **A restart through systemd.** `systemctl restart nextgen-agent` gave `took back 2 running`, with the same containers and supervisors. A second `install.sh install`, an upgrade in place, gave the same.
+- **A new boot, the old sandboxes still running:** `dropped 2`. No old container or namespace was left, and new generations became ready.
+- **A new boot, the old sandboxes gone first:** supervisors killed and the machine's names removed, as a reboot would. It also gave `dropped 2`, then new generations ready.
+- **Live marker:** each of the four refused, and the instances stayed.
+- **`install.sh remove --purge`:** no unit files, binary, state or instances left.
+- **`scripts/stage4.sh`, all steps:** PASS.
+
+### Not shown, and what it needs
+- **The decision does not say "node restarted".** The session keeps its incarnation, so the server counts each missing execution as dropped after it acknowledged the set. That counts as a failure, with a backoff (5 s at the first, doubling). Before the fix above, a repeated assignment was even reported as "the sandbox did not start".
+  - To restart at once with that reason, B adds a field to the hello: the boot ID, or a flag that the state is from another boot.
+  - The server would then count the missing executions as at a takeover (`LossAll`), with the reason "node restarted".
+  - A new incarnation per boot would do it with no protocol change. But the glossary keeps the incarnation across restarts, and a takeover waits for the old session to expire (S0101).
+- A real reboot and power cut, on the trial VM.
+- How systemd orders the units at a real boot.

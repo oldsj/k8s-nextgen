@@ -76,28 +76,31 @@ func SupervisorAlive(r *state.Record) bool {
 	return alive && st == r.SupervisorStart
 }
 
-// Supervise runs `runsc run` in the foreground as its child, with the log
-// opened O_APPEND (without it, stdout and stderr overwrite each other). When
-// runsc exits, it reads the cgroup and writes exit.json. It does nothing else.
+// Supervise runs `runsc run` in the foreground as its child, with stdout and stderr on the
+// execution's FIFO, and copies the FIFO into the log, rotating at logLimit bytes (out.go).
+// When runsc exits, it reads the cgroup and writes exit.json. It does nothing else.
 //
 // It sets no parent-death signal on runsc: killing `runsc run` takes the
 // sandbox down with it (measured in slice 1), while an orphaned `runsc run`
 // keeps the sandbox and the exit status for `supervise --wait`.
-func Supervise(execDir string) error {
+func Supervise(execDir string, logLimit int64) error {
 	r, err := state.ReadRecord(execDir)
 	if err != nil {
 		return err
 	}
-	log, err := os.OpenFile(filepath.Join(execDir, "log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	out, in, err := openOut(execDir)
 	if err != nil {
 		return err
 	}
-	defer log.Close()
+	done := make(chan struct{})
+	go copyOut(out, execDir, logLimit, done)
 	args := append([]string{"--root", r.RunscRoot}, r.RunscArgs...)
 	args = append(args, "run", "--bundle", r.Bundle, r.ID)
 	cmd := exec.Command(r.Runsc, args...)
-	cmd.Stdout, cmd.Stderr = log, log // stdin is /dev/null
+	cmd.Stdout, cmd.Stderr = in, in // stdin is /dev/null
 	err = cmd.Run()
+	in.Close()
+	drained(done)
 	e := &state.Exit{EndBoot: state.BootNanos(), EndWall: time.Now()}
 	var xe *exec.ExitError
 	switch {
@@ -120,11 +123,13 @@ func Supervise(execDir string) error {
 
 // SuperviseWait stands in for a supervisor that died: it runs `runsc wait`.
 // If runsc no longer has the status, the end is recorded with lost_status.
-func SuperviseWait(execDir string) error {
+func SuperviseWait(execDir string, logLimit int64) error {
 	r, err := state.ReadRecord(execDir)
 	if err != nil {
 		return err
 	}
+	done := outFor(execDir, logLimit)
+	defer drained(done)
 	code, err := Runsc{Path: r.Runsc, Root: r.RunscRoot}.Wait(r.ID)
 	e := &state.Exit{Code: code, EndBoot: state.BootNanos(), EndWall: time.Now()}
 	if err != nil {

@@ -842,3 +842,84 @@ Names and types are the plan's and match "The fields" above, read side by side. 
 ### Left in place
 
 The pod `c4cp-dev` in the spike namespace, with `/work/c4cp` (the tree as built, two binaries, the run logs). Nothing else in the cluster was touched.
+
+## Build log: C4 (the join)
+
+The two halves joined, on 9 December: the agent passes protocol 9's sign-in entries to the gateway, the node's rule lets the gateway's user reach the provider's token endpoint, and the agent says it enforces sign-in. It ran end to end on the laptop's test VM (arm64, runsc) through the installed server, agent and gateway, with the test bed's authority and DNS and the test provider on the node's loopback. Nothing ran in a browser.
+
+### What was built
+
+- **The join** (`internal/agent/agent/gateway.go`). A route with `who: public` goes under the gateway's `routes`; one with `who: signed-in` goes under `signed_in_routes` with its identity; any other `who` is left out with a log line, never served as public. `Assign.sign_ins` is kept in memory, never logged, and passed on for the gateways this node serves, without `domain` and with `token_addrs`.
+- **The token endpoint's addresses.** The agent resolves each token endpoint's host at an assignment (only hosts it has no address for, 3 s at most) and every 30 s. A failed lookup keeps the addresses held and logs a line. A host that is an address is used as it is. At most 16 addresses.
+- **The pair check before feeding.** A certificate whose key does not fit it is not given to the gateway. It is logged, and the last good pair for that domain, held in the agent's memory, is fed in its place.
+- **The node's rule** (`internal/agent/netns/rules.go`): `GatewayOut.Provider`, sets `provider4` and `provider6` (address and port), and two accept lines for the gateway's user before its drop, in a block of their own. Nothing wider: the token endpoint's addresses on its one port. The gateway never fetches the provider's keys, so no key endpoint is opened.
+- **The capability** (`internal/agent/agent/agent.go`, one line): the Hello says `nodeproto.CapabilitySignIn`.
+- **The test provider's lies about itself** (`cmd/nextgen/debug_oidc.go`): `desc-issuer`, `desc-big`, `desc-hs-only`, `desc-mixed`, `desc-redirect`, `desc-keys-elsewhere`, `keys-weak`. 34 lies now.
+- **`scripts/home-sign-in.sh`, `MODE=node`.** It installs as `scripts/home1.sh` does, declares a domain, a sign-in host, the identity provider (its `ca` is the test provider's root) and five busybox workloads: `web` and `other` behind signed-in routes, `pub` behind a public one, `caller` with a declared call to `web`, `stranger` with none. Each app answers with the request it received, byte for byte. It removes the installation at the end, pass or fail. `MODE=hook` is unchanged but for two checks.
+
+### The differences between the halves, settled
+
+1. **Endpoints off the issuer's origin: the stricter rule holds in both.** The gateway now refuses an entry whose authorization or token endpoint is not on the issuer's origin (503 on its signed-in routes), and leaves out an `end_session_endpoint` elsewhere. No reason was found to keep the looser rule: the browser and the client secret go to the one host the owner declared.
+2. **Keys: one rule, held in two places.** The gateway now drops a key whose own `alg` is not in the entry's list, and an RSA key over 4096 bits. It does not call `derive.SignInKeys`, and it does not import `internal/derive` for the paths and header names either: the agent's import rule (`importcheck` in `scripts/stage4.sh`) allows `internal/agent/...` only `agent`, `nodeproto`, `timing`, `ident` and `rev`. Instead `cmd/nextgen/gateway.go` compares the gateway's four paths, five header names and two RSA limits with `internal/derive`'s at compile time, and `nextgen gateway` refuses to start if the two algorithm lists differ. A drift does not build.
+3. **At most two keys, with version numbers as ids:** the gateway accepts 1 to 8 keys with ids of letters and digits. That holds what the control plane sends, and was left.
+4. **`domain`:** the join does not read it. The entry is passed either way. Until the certificate comes, the handshake at the sign-in host fails and nothing else does.
+5. **An entry left out is 503 for people already signed in:** the agent replaces its entries at every assignment and keeps none from before. A restarted agent sends the gateway nothing until its first assignment, so a restart is not such a gap (shown).
+
+### Shown: `MODE=node scripts/home-sign-in.sh`, 94 PASS, 0 FAIL, 137 s
+
+`OLD_NEXTGEN` was built from the commit before the join (`1546589`), `NEXTGEN` from the tree as landed (`4e723c0` with this script). Both carry protocol 9 as pinned at `sha256:9464…6832`, so no run mixed two pins. The pin has moved since, for a field unrelated to sign-in; nothing was run on that state. By section:
+
+1. **The capability gate (6).** With the old binary installed: `nextgen node` says both signed-in routes are not sent and not served, the route has R0212, its host answers 404, the public route answers. The binary replaced by the new one: the route answers 401, R0212 ends, nothing is listed as not served, the agent logs where the token endpoint is and the gateway loads one sign-in.
+2. **A sign-in (10).** 401 for a plain request and an upgrade; 302 with D4's parameters; the callback, the ticket, the cookie with its exact attributes; the five headers at the app. **The app saw the request come from the node's own address on the instances' network; the client's address is in `X-Forwarded-For`.**
+3. **Forged headers (4).** The 27 spellings, on the signed-in route and the public one, over both protocols.
+4. **The second host and the public route (5).** Its own cookie by hand-over with one more code; each cookie refused on the other host; the public route untouched.
+5. **Replays, redirects, plain HTTP, tampering (12).**
+6. **The lying provider (23).** All 22 ID-token and token-endpoint lies, and the provider's error.
+7. **The node's rules (6).** `stranger` cannot reach the app's address. **`caller`, which declares a call to `web`, reaches it without the gateway and sends `X-Nextgen-User: forged-by-caller`; the app receives it. Sign-in does not cover a declared caller: the app cannot tell it from the gateway.** The route's plan names `caller` for this reason. The gateway's user reaches the token endpoint; its attempts at the control plane on the same loopback address, the test authority and an address outside the node are dropped, and the rule's counter rises. The sets held `127.0.0.1 . 19443` and `::1 . 19443`.
+8. **Restarts (6).** The agent killed with `kill -9` between the start and the callback: the sign-in completes, and for 10 s across the new agent's start a signed-in person is never refused. The gateway restarted between the provider and the callback: the sign-in completes at the new process, and earlier cookies open on both hosts. The server restarted: no refusal for 10 s, and a new sign-in works.
+9. **Sign-out (2).**
+10. **Rotation (6),** with `signed_in_for: 1m`, the shortest the kind allows. `key_rotations` raised by one: the gateway holds two keys, earlier cookies open, a new one is sealed under key 2. 55 s later the control plane sends key 2 alone. **A 12-hour cookie made before `signed_in_for` was lowered stops opening then too:** the earlier key is kept for one lifetime as declared at that moment, not for the longest cookie still out.
+11. **The provider goes away (4).** Before the code is redeemed: a plain 502 page, no cookie, reason `exchange (connect)`. People signed in stay in. R0601 opens on the identity provider. A new page load is still sent to the provider's address: the gateway does not probe it.
+12. **Cookies and secrets (9).** The client secret (as text, as base64, and as the token request sends it), a code, a state, a ticket and two cookie values are in none of: the three units' journals, `/var/lib/nextgen` (the store and the agent's state), `/etc/nextgen`, `/run/nextgen`, any process's environment or command line. No file in the agent's state names a client secret or a key. The machine is left with no installation, device, rule table or process.
+
+`MODE=hook` in the pod, with the same gateway: 149 PASS, 0 FAIL, twice.
+
+### Not shown
+
+- **The gateway's keys and the sign-in key were not searched for.** The script cannot read them to compare.
+- **R0601 within a minute rests on a test hook:** the server ran with `NEXTGEN_SIGNIN_REFRESH=5s`. At the default it takes up to 10 min.
+- **Built and never run:** a certificate pair that does not fit (the control plane cannot be made to send one); a token endpoint's host that stops resolving or moves; a route with a `who` the agent does not know.
+- **The gate replaced the whole binary,** server and gateway too, not the agent alone. An old gateway under a new agent was shown only with a file (the gateway's build log).
+- **An address outside the node trying the app. Two gateways, or two nodes. A WebSocket on the node** (shown in the pod). **A provider this project did not write.**
+- **The provider's seven new lies against the controller.** Each answer was read once with curl. `scripts/sign-in-cp.sh` still uses the stand-in.
+
+### For the owner, with a browser
+
+Each needs the home provider and two signed-in routes, `a.<domain>` and `b.<domain>`. None was run.
+
+1. **The chain as a browser runs it.** In a private window open `https://a.<domain>/some/path?q=1`. Sign in at the provider. Expect to land on the same path, with the address bar never left on the sign-in host. Press Back twice: expect the provider's page or a 400 "already used" page, never a second sign-in.
+2. **No second prompt.** In the same window open `https://b.<domain>/`. Expect the app with no password asked.
+3. **`HttpOnly`.** On `a`, in the console: `document.cookie`. Expect no `__Host-nextgen-sign-in`.
+4. **`__Host-` against a sibling (threat 3).** On `b`, in the console: `document.cookie = "__Host-nextgen-sign-in=x; Domain=<domain>; Path=/; Secure"`. Expect the browser to store nothing (Application, Cookies). Reload `a`: still signed in as yourself.
+5. **`SameSite=Lax`.** From a page on another site (a local HTML file will do), submit a form with `method=post` to `https://a.<domain>/`, and run `fetch("https://a.<domain>/", {credentials: "include"})`. Expect 401 for both. Follow a plain link from that page: expect the app.
+6. **Sign-out from elsewhere.** From that other page, follow a link to `https://a.<domain>/.nextgen/sign-out`. Expect 403 and to stay signed in. Open the same address from `a`'s own page: expect "signed out", and `b` still signed in.
+7. **A service worker cannot see a code (D3, threat 4).** With the developer tools open on `a`, sign in again. Expect the request that carries `code=` to go to the sign-in host only, and no service worker listed for that host.
+8. **Two tabs.** Signed out, open `a` in two tabs at once and sign in. Expect both to end signed in, the second perhaps at `/`.
+9. **A WebSocket.** With `signed_in_for: 1m`, open a page of an app that holds a WebSocket. Expect it to close within a minute and the next page load to sign in again.
+10. **Plain HTTP.** Type `http://a.<domain>/`. Expect HTTPS, and no request over HTTP the second time.
+11. **The provider itself.** Check that the email header appears (`email_verified` must be JSON `true`) and what the groups header holds.
+
+### The stand-in
+
+`verify/oidc-standin` can go when `scripts/sign-in-cp.sh` step 8 sets the test provider's lies instead of the mode file: `wrong-issuer` is `desc-issuer`, `big` is `desc-big`, `hs-only` is `desc-hs-only`, `redirect` is `desc-redirect`, `other-origin` is `desc-keys-elsewhere`, `weak-keys` is `keys-weak`, and the stand-in's ordinary answer (four algorithms listed, an `x5u` member) is `desc-mixed`. Two expectations change: the test provider signs with ES384 on P-384, so the node is sent ES384 and RS256, and it offers both client authentication methods. The script and the stand-in are their owner's to change and remove.
+
+### Choices for the owner
+
+- **A token endpoint on a private or loopback address is allowed.** The home provider may sit on the LAN or on the node. `netns.Public` was not used to refuse one. What a wrong DNS answer can do is bounded by TLS: the certificate must verify for the host name before the client secret is sent.
+- **The earlier key lives one lifetime as declared at the rotation** (10 above). Lowering `signed_in_for` and then rotating ends long cookies early. It fails closed; plan does not say so.
+- **The shared names are compared, not imported** (2 above). Letting the gateway import `internal/derive` would need the import rule in `scripts/stage4.sh` changed.
+- **A bad certificate pair is still only a log line.** `nodeproto.Report` has no field for it.
+
+### Left in place
+
+On the test VM: one work directory of a failed first run, `/var/tmp/home-sign-in.jX9NA3`, with a test client secret and logs. A safety check refused its removal by the agent, so a person removes it. `/run/nextgen/secrets`, an empty directory from before this work, was left. The pod `c4-dev` is as before, with the newer binary, script and run logs.

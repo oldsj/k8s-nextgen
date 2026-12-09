@@ -1,28 +1,56 @@
 #!/usr/bin/env bash
-# Sign-in at the gateway (plans/c4-sign-in.md): the gateway's half, shown with no person and
-# no browser. A test person signs in through `nextgen debug oidc-provider`, the app receives
-# who they are in headers, a second route's host gets its own cookie, and then the attacks of
-# the plan's "Threats" list that need no browser are run. Each check prints one PASS or FAIL
-# line; the last line is the count, and the exit status is 0 only when nothing failed.
+# Sign-in at the gateway (plans/c4-sign-in.md), shown with no person and no browser. A test
+# person signs in through `nextgen debug oidc-provider`, the app receives who they are in
+# headers, a second route's host gets its own cookie, and then the attacks of the plan's
+# "Threats" list that need no browser are run. Each check prints one PASS or FAIL line; the
+# last line is the count, and the exit status is 0 only when nothing failed.
 #
-#   NEXTGEN=/path/to/nextgen scripts/home-sign-in.sh
-#   OLD_NEXTGEN=/path/to/an-older-nextgen   optional: a gateway from before sign-in, for the
-#                                           check that it answers 404 on a signed-in route
+#   NEXTGEN=/path/to/nextgen scripts/home-sign-in.sh             MODE=hook, the default
+#   . ../local.env; MODE=node scripts/home-sign-in.sh            on the laptop: inside STAGE4_VM
+#   MODE=node NEXTGEN=/path/to/nextgen scripts/home-sign-in.sh   on a Linux machine, as root
+#   OLD_NEXTGEN=/path/to/an-older-nextgen   optional: a binary from before sign-in (see below)
 #   KEEP=1                                  keep the work directory and its logs
 #
-# MODE=hook (the only mode built): everything runs here, on loopback, as ordinary processes.
-# The gateway takes its snapshot from a file through its test hook (NEXTGEN_TEST_HOOKS=1),
-# listens on high ports and needs no agent, no control plane and no capability. It refuses to
-# run as root, so as root it is started as `nobody`. Linux, bash, curl, openssl, awk.
+# MODE=hook: the gateway alone. Everything runs here, on loopback, as ordinary processes. The
+# gateway takes its snapshot from a file through its test hook (NEXTGEN_TEST_HOOKS=1), listens
+# on high ports and needs no agent and no control plane. It refuses to run as root, so as root
+# it is started as `nobody`. OLD_NEXTGEN is a gateway from before sign-in, with the test flags,
+# for the check that it answers 404 on a signed-in route. Linux, bash, curl, openssl, awk.
 #
-# MODE=node is for later, when the control plane sends sign-in settings (protocol version 9):
-# the same checks against an installed node. What changes then is setup(), reconf(), gwlog()
-# and gwrestart(); the checks use only those and the curl helpers.
+# MODE=node: the whole path on one machine, as scripts/home1.sh sets one up: the server, the
+# agent and the gateway installed as units, the test bed's authority and DNS, a domain and its
+# wildcard, an identity provider declared once against the test provider on the node's
+# loopback, two signed-in routes and a public one. It then runs the checks that still apply,
+# and the ones only a node can show: the node's rules, restarts, a key rotation and the
+# provider going away. OLD_NEXTGEN is then a binary whose agent is from before sign-in: the
+# script installs it first, shows that its node is not sent the signed-in routes, and installs
+# NEXTGEN over it. It refuses a machine marked live and a machine that has an installation,
+# and removes its own installation at the end, pass or fail. As root on Linux with runsc, or
+# on the laptop with orb and STAGE4_VM.
 set -u
 MODE=${MODE:-hook}
-if [ "$MODE" != hook ]; then
-	echo "SKIP home-sign-in: MODE=$MODE is not built; it needs the control-plane half of plans/c4-sign-in.md"
-	exit 0
+case $MODE in hook | node) ;; *)
+	echo "home-sign-in: MODE is hook or node" >&2
+	exit 2
+	;;
+esac
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+if [ "$MODE" = node ] && ! { [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; }; then
+	# On the laptop: build if no binary was named, then run inside the machine.
+	command -v orb >/dev/null 2>&1 || { echo "SKIP home-sign-in: MODE=node needs a Linux machine as root, or orb and STAGE4_VM"; exit 0; }
+	VM=${STAGE4_VM:-}
+	case $VM in nextgen-*) ;; *)
+		echo "SKIP home-sign-in: STAGE4_VM is not set to a machine whose name starts with nextgen- (export it from experiments/local.env)"
+		exit 0
+		;;
+	esac
+	[ "$(orb list 2>/dev/null | awk -v m="$VM" '$1 == m { print $2 }')" = running ] || { echo "SKIP home-sign-in: the machine is not running; this script does not start it"; exit 0; }
+	if [ -z "${NEXTGEN:-}" ]; then
+		case $(orb -m "$VM" uname -m) in aarch64 | arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac
+		NEXTGEN=$ROOT/bin/nextgen-linux-$ARCH
+		(cd "$ROOT" && GOOS=linux GOARCH=$ARCH nice -n 19 go build -p 2 -o "$NEXTGEN" ./cmd/nextgen) || { echo "FAIL: go build" >&2; exit 1; }
+	fi
+	exec orb -m "$VM" -u root env MODE=node NEXTGEN="$NEXTGEN" OLD_NEXTGEN="${OLD_NEXTGEN:-}" KEEP="${KEEP:-}" TMPDIR=/var/tmp bash "$ROOT/scripts/home-sign-in.sh"
 fi
 BIN=${NEXTGEN:?set NEXTGEN to a nextgen binary}
 [ "$(uname -s)" = Linux ] || { echo "SKIP home-sign-in: MODE=hook needs Linux"; exit 0; }
@@ -39,8 +67,10 @@ W=$(mktemp -d "${TMPDIR:-/tmp}/home-sign-in.XXXXXX")
 mkdir -p "$W/hdr"
 chmod 755 "$W"
 PIDS=""
+NODE_UP=0 TBOURS=0
 cleanup() {
 	for p in $PIDS; do kill "$p" 2>/dev/null; done
+	[ "$NODE_UP" = 1 ] && node_down
 	[ "${KEEP:-}" = 1 ] && echo "kept $W" || rm -rf "$W"
 }
 trap cleanup EXIT
@@ -93,6 +123,51 @@ signin() { # signin JAR URL [curl args for the first request]
 	local jar=$1 url=$2
 	shift 2
 	start "$jar" "$url" "$@" && authz "$AUTH" && callback "$CB" && finish "$jar" "$DONE"
+}
+
+# lie FAULT STATUS REASON: the provider tells one lie during a sign-in; the callback must
+# answer STATUS with no ticket and no cookie, log REASON once, and send nothing to the app.
+lie() {
+	local f=$1 want=$2 reason=$3 n0 r0
+	fault "$f"
+	n0=$(reqs 1) r0=$(refused "$reason")
+	newjar lie
+	start "$J" "https://$R1/" && authz "$AUTH"
+	callback "$CB"
+	fault none
+	if [ "$CBCODE" = "$want" ] && [ -z "$DONE" ] && [ -z "$(hdr set-cookie)" ] && [ "$(refused "$reason")" = $((r0 + 1)) ] && [ "$(reqs 1)" = "$n0" ] && ! grep -q DESCRIPTION-MARKER "$B"; then
+		pass "lie $f: $(grep -h "^$f:" "$W/faults" | cut -d' ' -f2-): refused, $want, reason $reason, no ticket, no cookie, nothing to the app"
+	else
+		fail "lie $f: status $CBCODE (want $want), ticket '${DONE:+issued}', reason $reason logged $(($(refused "$reason") - r0)) times"
+	fi
+}
+lies() {
+	for f in iss aud azp azp-other nonce no-nonce expired iat-future iat-old alg-none hs256 unknown-key unknown-kid bad-signature sub-control sub-empty groups-many groups-comma groups-string no-id-token token-redirect token-500 email-unverified no-kid error reuse-code no-pkce; do
+		cu -X POST "$ISSUER/test/fault?name=$f" >>"$W/faults"
+	done
+	fault none
+	lie iss 403 iss
+	lie aud 403 aud
+	lie azp 403 aud
+	lie azp-other 403 aud
+	lie nonce 403 nonce
+	lie no-nonce 403 nonce
+	lie expired 403 time
+	lie iat-future 403 time
+	lie iat-old 403 time
+	lie alg-none 403 alg
+	lie hs256 403 alg
+	lie unknown-key 403 signature
+	lie unknown-kid 403 signature
+	lie bad-signature 403 signature
+	lie sub-control 403 sub
+	lie sub-empty 403 sub
+	lie groups-many 403 size
+	lie groups-comma 403 claim
+	lie groups-string 403 claim
+	lie no-id-token 502 exchange
+	lie token-redirect 502 exchange
+	lie token-500 502 exchange
 }
 
 # ---- the provider, the apps and the gateway ---------------------------------------------
@@ -193,6 +268,461 @@ setup() {
 	chmod 666 "$W/gw.log"
 	gwstart
 }
+
+if [ "$MODE" = node ]; then
+	# ---- MODE=node: the same person and the same attacks, through an installed node --------
+	[ -e /etc/nextgen/live ] && { echo "FAIL: /etc/nextgen/live marks this machine live; home-sign-in does not run here" >&2; exit 1; }
+	for f in /etc/systemd/system/nextgen-server.service /etc/systemd/system/nextgen-agent.service /usr/local/bin/nextgen /etc/nextgen /var/lib/nextgen; do
+		[ -e "$f" ] && { echo "FAIL: $f exists: this machine has an installation, and home-sign-in does not run over one" >&2; exit 1; }
+	done
+	command -v runsc >/dev/null 2>&1 || { echo "FAIL: no runsc (scripts/stage4-vm.sh install installs it)" >&2; exit 1; }
+	TB=$ROOT/scripts/home-trial/testbed.sh INSTALL=$ROOT/scripts/home-trial/install.sh EX=$ROOT/examples/home1
+	OLD=${OLD_NEXTGEN:-}
+	T0=$(date '+%Y-%m-%d %H:%M:%S')
+	NODE=node-1
+	node_down() {
+		NODE_UP=0
+		echo "cleaning up: $(bash "$INSTALL" remove --purge 2>&1 | tail -1)"
+		if [ "$TBOURS" = 1 ]; then TESTBED_NO_VG=1 bash "$TB" down >/dev/null 2>&1 && echo "the test bed is down" || echo "testbed.sh down failed"; fi
+	}
+	die() { echo "FAIL setup: $*" >&2; KEEP=1; exit 1; }
+	OUT=""
+	# nx ARGS: a client command against the installed server, as the owner; its output in $OUT.
+	nx() {
+		local rc
+		OUT=$(NEXTGEN_TOKEN=$(cat /etc/nextgen/owner.token) "$BIN" "$@" --server http://127.0.0.1:7600 2>&1)
+		rc=$?
+		printf '$ nextgen %s\n%s\n' "$*" "$OUT" >>"$W/outputs"
+		return $rc
+	}
+	# waitfor SECS PATTERN ARGS: run the client command until its output matches.
+	waitfor() {
+		local secs=$1 pat=$2 i=0
+		shift 2
+		until nx "$@" && printf '%s\n' "$OUT" | grep -Eq -- "$pat"; do
+			i=$((i + 1))
+			[ $i -gt $((secs * 2)) ] && return 1
+			sleep 0.5
+		done
+	}
+	put() { printf '{"changes":[{"op":"put","kind":"%s","name":"%s","fields":%s}]}' "$1" "$2" "$3" >"$W/put.json"; nx apply -f "$W/put.json" --tenant "$4"; }
+	fill() {
+		python3 -I - "$1" "$ZONE" "$TESTBED_DNS:$TESTBED_DNS_PORT" "$TESTBED_TSIG_NAME" "$TESTBED_ACME_DIRECTORY" "$TESTBED_API_ROOT" "$NODE" "$ADDR" <<'PY'
+import json, sys
+path, zone, dns, key, directory, root, node, addr = sys.argv[1:]
+doc = json.load(open(path))
+values = {"ZONE": zone, "DNS_SERVER": dns, "KEY_NAME": key, "DIRECTORY": directory, "ROOT_PEM": open(root).read(), "NODE": node, "ADDRESS": addr}
+for c in doc["changes"]:
+    for k, v in c["fields"].items():
+        if isinstance(v, str) and v in values:
+            c["fields"][k] = values[v]
+print(json.dumps(doc))
+PY
+	}
+	# idp LIFETIME ROTATIONS: the one identity provider, declared in the root tenant.
+	idp() {
+		python3 -I - "$ISSUER" "$CLIENT" "$W/provider-root.pem" "$1" "$2" >"$W/idp.json" <<'PY'
+import json, sys
+issuer, client, ca, life, rot = sys.argv[1:]
+print(json.dumps({"changes": [{"op": "put", "kind": "identity_provider", "name": "home", "fields": {
+    "issuer": issuer, "client_id": client, "client_secret": "oidc", "ca": open(ca).read(), "signed_in_for": life, "key_rotations": int(rot)}}]}))
+PY
+		nx apply -f "$W/idp.json" --tenant root
+	}
+	# install_bin BINARY: install or replace, with the sign-in controller reading the provider
+	# every 5 s (10 min otherwise), so the step where the provider goes away takes seconds.
+	install_bin() {
+		bash "$INSTALL" install --bin "$1" --node "$NODE" --secret-key "$W/secrets.key" \
+			--server-flags "--dns-authority $TESTBED_DNS:$TESTBED_DNS_PORT" >>"$W/install.out" 2>&1 || return 1
+		printf 'NEXTGEN_TEST_HOOKS=1\nNEXTGEN_SIGNIN_REFRESH=5s\n' >>/etc/nextgen/server.env
+		systemctl restart nextgen-server
+	}
+	vf() { nx view workload "$1" --tenant home --field "$2" >/dev/null; printf '%s' "$OUT"; }
+	eid() { printf '%s-%010d' "$(vf "$1" instance.id)" "$(vf "$1" instance.generation)"; }
+	rs() { runsc --root /run/nextgen/runsc "$@"; }
+	reqs() {
+		local w=pub
+		case $1 in 1) w=web ;; 2) w=other ;; esac
+		rs exec "$(eid $w)" sh -c 'wc -l </tmp/reqs' 2>/dev/null | tr -d ' '
+	}
+	gwlog() { journalctl -u nextgen-gateway --since "$T0" --no-pager -o cat; }
+	aglog() { journalctl -u nextgen-agent --since "$T0" --no-pager -o cat; }
+	held() { gwlog | grep 'loaded:' | tail -1 | grep -o '[0-9]* keys held'; }
+	# until_code SECS WANT CURL-ARGS: ask until the status is WANT.
+	until_code() {
+		local secs=$1 want=$2 i=0
+		shift 2
+		until req "$@" && [ "$CODE" = "$want" ]; do
+			i=$((i + 1))
+			[ $i -gt $((secs * 4)) ] && return 1
+			sleep 0.25
+		done
+	}
+	# steady SECS CURL-ARGS: ask five times a second for SECS; the count of answers that were not 200.
+	steady() {
+		local n=$(($1 * 5)) bad=0 i
+		shift
+		for i in $(seq $n); do
+			req "$@"
+			[ "$CODE" = 200 ] || bad=$((bad + 1))
+			sleep 0.2
+		done
+		echo $bad
+	}
+
+	echo "== setup: the test bed, an installation, a domain, the test provider, five workloads and three routes"
+	if TESTBED_NO_VG=1 bash "$TB" status >/dev/null 2>&1; then echo "   the test bed is already up; it is left up"; else TBOURS=1; fi
+	NODE_UP=1
+	TESTBED_NO_VG=1 bash "$TB" up >"$W/tb.env" 2>"$W/tb.err" || die "testbed.sh up: $(tail -3 "$W/tb.err")"
+	set -a
+	. "$W/tb.env"
+	set +a
+	ZONE=$TESTBED_ZONE
+	R1=web.$ZONE R2=other.$ZONE PUB=pub.$ZONE S=sign-in.$ZONE
+	IDH=localhost PP=19443
+	ISSUER=https://$IDH:$PP
+	ADDR=$(ip -4 -o addr show scope global | awk '{ split($4, a, "/"); print a[1]; exit }')
+	[ -n "$ADDR" ] || die "no global IPv4 address for the gateway"
+	CT=()
+	for h in $R1 $R2 $PUB $S; do CT+=(--connect-to "$h:443:$ADDR:443" --connect-to "$h:80:$ADDR:80"); done
+	first=$BIN
+	[ -n "$OLD" ] && first=$OLD
+	install_bin "$first" || die "install.sh: $(tail -5 "$W/install.out")"
+	for u in nextgen-server nextgen-agent nextgen-gateway; do
+		[ "$(systemctl is-active $u)" = active ] || die "$u is not active: $(journalctl -u $u -n 5 --no-pager -o cat)"
+	done
+	fill "$EX/edge.json" >"$W/edge.json"
+	nx apply -f "$W/edge.json" --tenant root || die "$OUT"
+	nx secret set tsig --tenant root <"$TESTBED_TSIG_SECRET_FILE" || die "$OUT"
+	fill "$EX/domain.json" >"$W/domain.json"
+	nx apply -f "$W/domain.json" --tenant root || die "$OUT"
+	waitfor 120 'certificate \*\.' decisions --from 1.0 --kind certificate || die "no certificate within 120 s: $OUT"
+	put gateway home "{\"node\":\"$NODE\",\"address\":\"$ADDR\",\"sign_in_host\":\"$S\"}" root || die "$OUT"
+	(umask 077 && printf '%s' "$SECRET" >"$W/client-secret")
+	"$BIN" debug oidc-provider --listen 127.0.0.1:$PP --issuer "$ISSUER" --client-id "$CLIENT" --client-secret-file "$W/client-secret" \
+		--redirect-uri "https://$S/.nextgen/sign-in/callback" --ca-out "$W/provider-root.pem" >"$W/provider.log" 2>&1 &
+	PROV=$!
+	PIDS="$PIDS $PROV"
+	for i in $(seq 50); do [ -s "$W/provider-root.pem" ] && break; sleep 0.1; done
+	cat "$TESTBED_ISSUING_ROOT" "$W/provider-root.pem" >"$W/roots.pem"
+	nx secret set oidc --tenant root <"$W/client-secret" || die "$OUT"
+	idp 12h 0 || die "$OUT"
+	nx get identity_provider home --tenant root --field id || die "$OUT"
+	IDP=$OUT
+	waitfor 30 provider_metadata decisions --from 1.0 --target "$IDP" --kind provider_metadata || die "the provider was not read: $OUT"
+	echo "   the identity provider is declared once, in the root tenant; the control plane read it: $(printf '%s\n' "$OUT" | grep provider_metadata | tail -1 | cut -c1-160)"
+	python3 -I - "$ZONE" >"$W/apps.json" <<'PY'
+import json, sys
+zone = sys.argv[1]
+def app(name, calls=()):
+    # The app answers with the request it received, byte for byte, below a line naming itself.
+    script = """cat > /tmp/app.sh <<'EOF'
+#!/bin/sh
+b=
+while IFS= read -r l; do l=${l%?}; [ -z "$l" ] && break; b="$b$l
+"; done
+[ -n "$b" ] || exit 0
+echo x >> /tmp/reqs
+printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\napp: NAME\\n%s' "$b"
+EOF
+chmod 755 /tmp/app.sh; : > /tmp/reqs; exec nc -n -v -lk -p 8080 -e /tmp/app.sh 2>>/tmp/nc.log""".replace("NAME", name)
+    f = {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", script], "ports": [{"port": 8080}]}
+    if calls:
+        f["calls"] = list(calls)
+    return {"op": "put", "kind": "workload", "name": name, "fields": f}
+def route(name, who):
+    return {"op": "put", "kind": "route", "name": name, "fields": {"host": name + "." + zone, "to": name, "port": 8080, "who": who}}
+print(json.dumps({"changes": [app("web"), app("other"), app("pub"), app("caller", ["web"]), app("stranger"),
+                              route("web", "signed-in"), route("other", "signed-in"), route("pub", "public")]}))
+PY
+	nx plan -f "$W/apps.json" --tenant home || die "$OUT"
+	printf '%s\n' "$OUT" >"$W/plan.out"
+	nx apply -f "$W/apps.json" --tenant home || die "$OUT"
+	for w in web other pub caller stranger; do
+		waitfor 120 '^ready$' view workload $w --tenant home --field ready || die "workload $w is not ready: $OUT"
+	done
+	until_code 60 200 "https://$PUB/" || die "the public route does not answer: $CODE $(tail -2 "$W/curl.err")"
+	echo "   work directory $W; gateway at $ADDR; routes $R1 and $R2 (signed-in), $PUB (public); sign-in host $S; provider $ISSUER"
+	t "the plan of the signed-in route says who is let in, where they sign in, what the app receives, and which workload can send the headers itself" 'grep -q "who: signed-in: anyone that identity provider home" "$W/plan.out" && grep -q "https://$S/.nextgen/sign-in/callback" "$W/plan.out" && grep -q "caller declares a call to it" "$W/plan.out"'
+
+	echo "== 1. an agent from before sign-in (the capability gate)"
+	if [ -n "$OLD" ]; then
+		t "its node is not sent the signed-in routes: \`nextgen node\` says each is not served there" 'waitfor 30 "route home/web .*is not sent to node $NODE and not served there" node $NODE && printf "%s" "$OUT" | grep -q "route home/other .*not served there"'
+		nx get route web --tenant home --field id
+		RID=$OUT
+		t "the route has diagnosis R0212" 'waitfor 30 "R0212" decisions --from 1.0 --target "$RID" --kind diagnosis'
+		req -H 'Accept: text/html' "https://$R1/"
+		c1=$CODE
+		req "https://$PUB/"
+		t "its gateway answers 404 on the signed-in route's host, and serves the public route" '[ "$c1" = 404 ] && [ "$CODE" = 200 ] && saw "^app: pub"'
+		install_bin "$BIN" || die "install.sh, the second time: $(tail -5 "$W/install.out")"
+		t "the binary replaced by one whose agent enforces sign-in: the route answers 401 to a plain request" 'until_code 90 401 "https://$R1/"'
+		t "... R0212 ends, and \`nextgen node\` lists nothing as not served" 'waitfor 30 "R0212.*ended" decisions --from 1.0 --target "$RID" --kind diagnosis && nx node $NODE && ! printf "%s" "$OUT" | grep -q "not served"'
+	else
+		skip "an agent from before sign-in is not sent signed-in routes: set OLD_NEXTGEN to such a binary"
+		until_code 60 401 "https://$R1/" || die "the signed-in route does not answer 401: $CODE"
+	fi
+	until_code 60 200 "https://$PUB/" || die "the public route does not answer after the install"
+	t "the agent resolved the token endpoint's host, and the gateway loaded one sign-in" 'aglog | grep -q "sign-in: the token endpoint.s host localhost is at" && gwlog | grep "loaded:" | tail -1 | grep -q "sign-in home: host $S, provider home ($ISSUER), 1 keys held"'
+
+	echo "== 2. no sign-in, then a test person signs in"
+	n0=$(reqs 1)
+	req "https://$R1/"
+	t "a request that is not a page load gets 401 and no redirect" '[ "$CODE" = 401 ] && [ -z "$(loc)" ] && grep -q "sign-in required: open https://$R1/ in a browser" "$B"'
+	req --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "https://$R1/ws"
+	t "a WebSocket upgrade with no cookie gets 401" '[ "$CODE" = 401 ]'
+	newjar a
+	start "$J" "https://$R1/some/path?q=1"
+	t "a page load gets 302 to the provider's authorization endpoint, with the client, S256 PKCE, a state, a nonce and the callback on the sign-in host" '[ "$CODE" = 302 ] && [ "${AUTH%%\?*}" = "$ISSUER/authorize" ] && [ "$(param "$AUTH" client_id)" = "$CLIENT" ] && [ "$(param "$AUTH" code_challenge_method)" = S256 ] && [ -n "$(param "$AUTH" state)" ] && [ -n "$(param "$AUTH" nonce)" ] && [ "$(param "$AUTH" redirect_uri)" = "https%3A%2F%2F$S%2F.nextgen%2Fsign-in%2Fcallback" ]'
+	t "the app received none of these requests" '[ "$(reqs 1)" = "$n0" ]'
+	authz "$AUTH"
+	CB1=$CB
+	callback "$CB"
+	t "the callback on the sign-in host answers 303 to the route's host with a ticket, and sets no cookie there" '[ "$CODE" = 303 ] && [ "${DONE%%\?*}" = "https://$R1/.nextgen/sign-in/done" ] && [ -n "$(param "$DONE" t)" ] && [ -z "$(hdr set-cookie)" ]'
+	DONE1=$DONE
+	finish "$J" "$DONE"
+	c=$(setc __Host-nextgen-sign-in)
+	t "the hand-over answers 303 to the path first asked for, with the sign-in cookie: __Host- name, Path=/, Max-Age=43200, HttpOnly, Secure, SameSite=Lax, no Domain" '[ "$CODE" = 303 ] && [ "$FINAL" = "https://$R1/some/path?q=1" ] && printf %s "$c" | grep -q "; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax$" && ! printf %s "$c" | grep -qi domain'
+	JA=$J
+	COOKIE1=$(cookie "$JA" $R1 __Host-nextgen-sign-in)
+	req -b "$JA" "$FINAL"
+	t "the page then loads: 200 from the app, at the same path" '[ "$CODE" = 200 ] && saw "^GET /some/path?q=1 HTTP/1.1" && saw "^app: web"'
+	t "the app received X-Nextgen-User, -Subject, -Issuer, -Email and -Groups with the test person's values, and no cookie of the gateway's" 'sawline "X-Nextgen-User: test-person-1" && sawline "X-Nextgen-Subject: test-person-1" && sawline "X-Nextgen-Issuer: $ISSUER" && sawline "X-Nextgen-Email: tester@example.test" && sawline "X-Nextgen-Groups: family,admins" && ! saw "__Host-nextgen"'
+	WEBADDR=$(vf web address)
+	src=$(rs exec "$(eid web)" tail -1 /tmp/nc.log 2>/dev/null | sed -n 's/.* from \([^ ]*\).*/\1/p')
+	xff=$(tr -d '\r' <"$B" | sed -n 's/^X-Forwarded-For: //p')
+	NODE6=$(ip -6 -o addr show dev nextgen0 scope global 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }')
+	echo "   the app, at [$WEBADDR]:8080, saw the request come from $src; the node's own address on the instances' network is $NODE6; X-Forwarded-For said $xff"
+	t "the source address the app sees is the node's own, never the client's; the client's is in X-Forwarded-For" '[ -n "$NODE6" ] && case "$src" in *"$NODE6"*) true ;; *) false ;; esac && [ "$xff" = "$ADDR" ]'
+	t "the gateway logged one line for the sign-in: the route and the subject" '[ "$(gwlog | grep -c "signed in: home/web: test-person-1$")" = 1 ]'
+
+	echo "== 3. forged identity headers (threat 5)"
+	FORGED=(-H 'X-Nextgen-User: forged1' -H 'x-nextgen-user: forged2' -H 'X_Nextgen_User: forged3' -H 'X-Nextgen_User: forged4'
+		-H 'X-Nextgen-Subject: forged5' -H 'x_nextgen_groups: forged6' -H 'X-NEXTGEN-EMAIL: forged7' -H 'X-Nextgen-Issuer: forged8'
+		-H 'X-Nextgen-Anything: forged9' -H 'Remote-User: forged10' -H 'Remote_User: forged11' -H 'REMOTE_GROUPS: forged12'
+		-H 'X-Forwarded-User: forged13' -H 'X_Forwarded_User: forged14' -H 'X-Forwarded-Email: forged15' -H 'x_forwarded_groups: forged16'
+		-H 'X-Auth-Request-User: forged17' -H 'X_Auth_Request_Email: forged18' -H 'X-Auth-Request-Anything: forged19'
+		-H 'X_Remote_User: forged20' -H 'X_WEBAUTH_USER: forged21' -H 'X-Webauth-Role: forged22' -H 'X-Nextgen-User: forged23'
+		-H 'X-Forwarded-Preferred-Username: forged24' -H 'X_Forwarded_Access_Token: forged25' -H 'Remote-Name: forged26' -H 'Remote_Email: forged27')
+	for proto in --http1.1 --http2; do
+		req -b "$JA" $proto "${FORGED[@]}" "https://$R1/"
+		t "signed-in route, ${proto#--}: 27 forged headers in every spelling; the app sees none, and the gateway's own once each" '[ "$CODE" = 200 ] && ! saw forged && [ "$(grep -ci "^x[-_]nextgen[-_]user:" "$B")" = 1 ] && sawline "X-Nextgen-User: test-person-1" && [ "$(grep -ci "nextgen[-_]" "$B")" = 5 ]'
+		req $proto "${FORGED[@]}" -H "Cookie: __Host-nextgen-sign-in=$COOKIE1" "https://$PUB/"
+		t "public route, ${proto#--}: the same headers; the app sees none, no identity header at all, and no gateway cookie" '[ "$CODE" = 200 ] && saw "^app: pub" && ! saw forged && ! saw nextgen'
+	done
+
+	echo "== 4. a second route's host; a public route (threats 2 and 3)"
+	tk=$(tokens)
+	req -b "$JA" "https://$R2/"
+	t "the first host's cookie is not sent to the second host, which answers 401" '[ "$CODE" = 401 ]'
+	signin "$JA" "https://$R2/two"
+	t "the second host signs the same browser in through the hand-over, with one more code redeemed" '[ "$CODE" = 303 ] && [ "$FINAL" = "https://$R2/two" ] && [ "$(tokens)" = $((tk + 1)) ]'
+	COOKIE2=$(cookie "$JA" $R2 __Host-nextgen-sign-in)
+	req -b "$JA" "https://$R2/two"
+	t "each host has its own cookie, and the second app received the person's headers" '[ -n "$COOKIE2" ] && [ "$COOKIE1" != "$COOKIE2" ] && [ "$CODE" = 200 ] && saw "^app: other" && sawline "X-Nextgen-User: test-person-1"'
+	n2=$(reqs 2)
+	req -H "Cookie: __Host-nextgen-sign-in=$COOKIE1" "https://$R2/"
+	c1=$CODE
+	req -H "Cookie: __Host-nextgen-sign-in=$COOKIE2" "https://$R1/"
+	t "one route's cookie presented by hand to the other counts as no cookie, both ways: 401, and the app receives nothing" '[ "$c1" = 401 ] && [ "$CODE" = 401 ] && [ "$(reqs 2)" = "$n2" ]'
+	req "https://$PUB/open"
+	t "the public route is unaffected: 200 with no cookie, no redirect, no identity header" '[ "$CODE" = 200 ] && saw "^app: pub" && ! saw nextgen && [ -z "$(hdr set-cookie)" ]'
+
+	echo "== 5. replays, redirects, plain HTTP, tampered cookies (threats 1, 6, 7, 8, 10)"
+	tk=$(tokens)
+	req "$CB1"
+	t "the same callback address a second time: 400, and no call to the provider" '[ "$CODE" = 400 ] && [ -z "$(loc)" ] && [ "$(tokens)" = "$tk" ]'
+	req "https://$S/.nextgen/sign-in/callback?code=abc&state=v1.1.$(head -c 120 /dev/urandom | base64 | tr -d '\n=' | tr '+/' '-_')"
+	t "a state the gateway did not issue: 400, no call" '[ "$CODE" = 400 ] && [ "$(tokens)" = "$tk" ]'
+	newjar b
+	start "$J" "https://$R1/" && authz "$AUTH"
+	st=$(param "$CB" state)
+	flip=$(printf %s "$st" | awk '{m=int(length($0)/2); c=substr($0,m,1); r=(c=="A")?"B":"A"; print substr($0,1,m-1) r substr($0,m+1)}')
+	req "https://$S/.nextgen/sign-in/callback?code=$(param "$CB" code)&state=$flip"
+	t "a real state with one character changed: 400, no call" '[ "$CODE" = 400 ] && [ "$(tokens)" = "$tk" ]'
+	callback "$CB"
+	DONEB=$DONE JB=$W/jar.b
+	newjar d
+	req -b "$J" -c "$J" "$DONEB"
+	t "a ticket presented by a browser that did not start it: 400, no cookie" '[ "$CODE" = 400 ] && grep -q "this sign-in was not started in this browser" "$B" && [ -z "$(setc __Host-nextgen-sign-in)" ]'
+	req -b "$JB" "https://$R2/.nextgen/sign-in/done?t=$(param "$DONEB" t)"
+	t "a ticket for route web sent to route other's done path: 400" '[ "$CODE" = 400 ]'
+	finish "$JB" "$DONEB"
+	t "the browser that started it then finishes with the same ticket" '[ "$CODE" = 303 ] && [ -n "$(cookie "$JB" $R1 __Host-nextgen-sign-in)" ]'
+	for p in '//evil.example/x' '/%5Cevil.example' '/x?next=https://evil.example/&rd=//evil.example'; do
+		newjar g
+		signin "$J" "https://$R1$p" --path-as-is
+		t "a sign-in started at $p ends on the route's own host" '[ "$CODE" = 303 ] && case "$FINAL" in "https://$R1/"*) true;; *) false;; esac && ! printf %s "$FINAL" | grep -q "^https://$R1[^/]" && ! printf %s "$FINAL" | grep -qF "\\"'
+	done
+	req -H 'Accept: text/html' "http://$R1/x?y=1"
+	t "a page load over http gets 308 to https, and no cookie" '[ "$CODE" = 308 ] && [ "$(loc)" = "https://$R1/x?y=1" ] && [ -z "$(hdr set-cookie)" ]'
+	bad() { req -H "Cookie: __Host-nextgen-sign-in=$1" "https://$R1/"; [ "$CODE" = 401 ]; }
+	mid=$(printf %s "$COOKIE1" | awk '{m=int(length($0)/2); c=substr($0,m,1); r=(c=="A")?"B":"A"; print substr($0,1,m-1) r substr($0,m+1)}')
+	t "a cookie with one character changed, cut short, or with a ticket's value: 401 each; the untouched one still opens" 'bad "$mid" && bad "${COOKIE1%????????}" && bad "$(param "$DONE1" t)" && req -b "$JA" "https://$R1/" && [ "$CODE" = 200 ]'
+	for p in / /x /.nextgen/ /.nextgen/sign-in/done /.nextgen/sign-out; do
+		req "https://$S$p"
+		[ "$CODE" = 404 ] || break
+	done
+	t "the sign-in host answers 404 on every path but the callback" '[ "$CODE" = 404 ]'
+
+	echo "== 6. a lying provider (threat 9, and each line of D5)"
+	lies
+	fault error
+	newjar err
+	start "$J" "https://$R1/" && authz "$AUTH"
+	callback "$CB"
+	fault none
+	t "the provider sends an error back: a page with its code, never its description, and no ticket" '[ "$CBCODE" = 403 ] && grep -q "the identity provider refused the sign-in: access_denied" "$B" && ! grep -q DESCRIPTION-MARKER "$B" && [ -z "$DONE" ]'
+
+	echo "== 7. the node's rules: who reaches the app, and where the gateway's user may go (threat 11)"
+	t "an instance with no declared call cannot reach the app at its address" '! rs exec "$(eid stranger)" wget -q -T 2 -O /dev/null "http://[$WEBADDR]:8080/"'
+	out=$(rs exec "$(eid caller)" wget -q -T 3 -O - --header 'X-Nextgen-User: forged-by-caller' "http://[$WEBADDR]:8080/" 2>&1)
+	t "an instance with a declared call reaches the app without the gateway, and the app receives the identity header that caller wrote: sign-in does not cover a declared caller, as the route's plan says" 'printf "%s\n" "$out" | tr -d "\r" | grep -qx "X-Nextgen-User: forged-by-caller"'
+	GU=(setpriv --reuid nextgen-gw --regid nextgen-gw --clear-groups)
+	t "the gateway's user reaches the provider's token endpoint" '"${GU[@]}" curl -s -m 3 -o /dev/null --cacert "$W/provider-root.pem" "$ISSUER/keys"'
+	t "... and not the control plane on the same loopback address, which root reaches" 'curl -s -m 2 -o /dev/null http://127.0.0.1:7600/; r=$?; "${GU[@]}" curl -s -m 2 -o /dev/null http://127.0.0.1:7600/; g=$?; [ "$r" != 28 ] && [ "$r" != 7 ] && [ "$g" = 28 ]'
+	drops() { nft list chain inet nextgen output | sed -n 's/.*counter packets \([0-9]*\).*drop.*/\1/p'; }
+	d0=$(drops)
+	"${GU[@]}" curl -sk -m 2 -o /dev/null "$TESTBED_ACME_DIRECTORY"
+	a=$?
+	d1=$(drops)
+	"${GU[@]}" curl -s -m 2 -o /dev/null http://192.0.2.1/
+	b=$?
+	t "... nor the test bed's authority on loopback, nor an address outside the node: each attempt is dropped by the node's rule, whose counter rises" '[ "$a" != 0 ] && [ "$b" != 0 ] && [ "$d1" -gt "$d0" ] && [ "$(drops)" -gt "$d1" ]'
+	echo "   the rule's sets: $(nft list set inet nextgen provider4 | grep elements | tr -s ' \t' ' ');$(nft list set inet nextgen provider6 | grep elements | tr -s ' \t' ' ')"
+	t "the provider sets hold the token endpoint's addresses with its one port, and nothing else" '[ "$(nft -j list set inet nextgen provider4 | grep -o "\"concat\"" | wc -l)" = 1 ] && nft list set inet nextgen provider4 | grep -q "127.0.0.1 . $PP" && ! nft list set inet nextgen provider6 | grep "elements" | grep -v "::1 . $PP"'
+
+	echo "== 8. restarts: the agent killed, the gateway restarted, the server restarted"
+	newjar r1
+	start "$J" "https://$R1/kill"
+	apid=$(systemctl show -p MainPID --value nextgen-agent)
+	tk0=$(date '+%Y-%m-%d %H:%M:%S')
+	kill -9 "$apid"
+	authz "$AUTH" && callback "$CB" && finish "$J" "$DONE"
+	t "the agent killed with kill -9 between the start and the callback: the sign-in completes" '[ "$CODE" = 303 ] && [ "$FINAL" = "https://$R1/kill" ]'
+	t "across the kill, the new agent's start and its first assignment (10 s), a person signed in before is never refused" '[ "$(steady 10 -b "$JA" "https://$R1/")" = 0 ] && [ "$(systemctl show -p MainPID --value nextgen-agent)" != "$apid" ] && journalctl -u nextgen-agent --since "$tk0" --no-pager -o cat | grep -q "^took back"'
+	newjar r2
+	start "$J" "https://$R1/gw" && authz "$AUTH"
+	gpid=$(systemctl show -p MainPID --value nextgen-gateway)
+	systemctl restart nextgen-gateway
+	until_code 20 200 "https://$PUB/"
+	callback "$CB" && finish "$J" "$DONE"
+	t "the gateway restarted between the provider and the callback: the sign-in completes at the new process" '[ "$CODE" = 303 ] && [ "$FINAL" = "https://$R1/gw" ] && [ "$(systemctl show -p MainPID --value nextgen-gateway)" != "$gpid" ]'
+	req -b "$JA" "https://$R1/"
+	c1=$CODE
+	req -b "$JA" "https://$R2/two"
+	t "people signed in before the gateway's restart stay signed in, on both hosts: its keys come from the agent again, never from disk" '[ "$c1" = 200 ] && [ "$CODE" = 200 ]'
+	systemctl restart nextgen-server
+	t "the server restarted: for 10 s after, a person signed in is never refused" '[ "$(steady 10 -b "$JA" "https://$R1/")" = 0 ]'
+	newjar r3
+	signin "$J" "https://$R1/after"
+	t "... and a new sign-in works" '[ "$CODE" = 303 ] && [ "$FINAL" = "https://$R1/after" ]'
+
+	echo "== 9. sign-out"
+	newjar out
+	signin "$J" "https://$R1/"
+	JO=$J
+	req -b "$JO" -H 'Sec-Fetch-Site: cross-site' "https://$R1/.nextgen/sign-out"
+	t "sign-out asked for by another site: 403, and the cookie is not cleared" '[ "$CODE" = 403 ] && [ -z "$(hdr set-cookie)" ]'
+	req -b "$JO" -c "$JO" -H 'Sec-Fetch-Site: same-origin' "https://$R1/.nextgen/sign-out"
+	c1=$CODE
+	req -b "$JO" "https://$R1/"
+	t "sign-out clears the cookie, and the browser then has no sign-in on that host; another host's is untouched" '[ "$c1" = 200 ] && [ "$CODE" = 401 ] && req -b "$JA" "https://$R2/two" && [ "$CODE" = 200 ]'
+
+	echo "== 10. the sign-in key rotated by key_rotations, with signed_in_for at its shortest, 1m"
+	newjar k0
+	signin "$J" "https://$R1/"
+	JK0=$J # a 12 h cookie, made before anything below
+	n=$(gwlog | grep -c 'loaded:')
+	idp 1m 0 || fail "the identity provider with signed_in_for 1m: $OUT"
+	i=0
+	until [ "$(gwlog | grep -c 'loaded:')" -gt "$n" ] || [ $i -gt 60 ]; do i=$((i + 1)); sleep 0.5; done
+	newjar k1
+	signin "$J" "https://$R1/"
+	JK1=$J
+	t "signed_in_for lowered to 1m reaches the gateway: a new sign-in's cookie has Max-Age=60" 'setc __Host-nextgen-sign-in | grep -q "; Max-Age=60; "'
+	idp 1m 1 || fail "key_rotations raised: $OUT"
+	i=0
+	until [ "$(held)" = "2 keys held" ] || [ $i -gt 60 ]; do i=$((i + 1)); sleep 0.5; done
+	TR=$(date +%s)
+	t "key_rotations raised by one: the gateway holds two keys" '[ "$(held)" = "2 keys held" ]'
+	req -b "$JK0" "https://$R1/"
+	c1=$CODE
+	req -b "$JK1" "https://$R1/"
+	t "cookies sealed before the rotation still open: the 12 h one and the 1 min one" '[ "$c1" = 200 ] && [ "$CODE" = 200 ]'
+	newjar k2
+	signin "$J" "https://$R1/"
+	t "a new sign-in is sealed under the new key" 'case "$(cookie "$J" $R1 __Host-nextgen-sign-in)" in v1.2.*) true;; *) false;; esac'
+	i=0
+	until [ "$(held)" = "1 keys held" ] || [ $i -gt 240 ]; do i=$((i + 1)); sleep 0.5; done
+	gone=$(($(date +%s) - TR))
+	t "one lifetime after the rotation the control plane stops sending the earlier key: the gateway holds one key ($gone s after the rotation)" '[ "$(held)" = "1 keys held" ] && [ "$gone" -ge 55 ]'
+	req -b "$JK0" "https://$R1/"
+	c1=$CODE
+	req -b "$JK1" "https://$R1/"
+	t "the cookies sealed before the rotation no longer open: the 12 h one because the key that sealed it is gone (its own expiry is hours away), the 1 min one for both reasons" '[ "$c1" = 401 ] && [ "$CODE" = 401 ]'
+	idp 12h 1 || fail "the identity provider back at 12h: $OUT"
+	sleep 3
+
+	echo "== 11. the provider goes away"
+	newjar p1
+	signin "$J" "https://$R1/"
+	JP=$J
+	newjar p2
+	start "$J" "https://$R1/" && authz "$AUTH"
+	r0=$(refused 'exchange (connect)')
+	kill "$PROV"
+	wait "$PROV" 2>/dev/null
+	callback "$CB"
+	t "the provider gone before the code is redeemed: a plain error page, 502, no ticket, no cookie, logged as exchange (connect)" '[ "$CBCODE" = 502 ] && grep -q "sign-in failed: the identity provider did not redeem the sign-in code" "$B" && [ -z "$DONE" ] && [ -z "$(hdr set-cookie)" ] && [ "$(refused "exchange (connect)")" = $((r0 + 1)) ]'
+	req -b "$JP" "https://$R1/"
+	t "a person signed in before the provider went away stays signed in" '[ "$CODE" = 200 ] && sawline "X-Nextgen-User: test-person-1"'
+	t "the identity provider gets a diagnosis within a minute" 'waitfor 60 "R0601" decisions --from 1.0 --target "$IDP" --kind diagnosis'
+	echo "   $(printf '%s\n' "$OUT" | grep R0601 | tail -1 | cut -c1-260)"
+	req -b "$JP" "https://$R1/"
+	c1=$CODE
+	newjar p3
+	start "$J" "https://$R2/"
+	t "with the diagnosis open the gateway keeps its settings: the person stays in, and a new page load is still sent to the provider's address, which does not answer" '[ "$c1" = 200 ] && [ "$CODE" = 302 ] && [ "${AUTH%%\?*}" = "$ISSUER/authorize" ]'
+
+	echo "== 12. every Set-Cookie of the run, and where secrets are not (threats 10 and 12)"
+	all=$(cat "$W"/hdr/*.h | tr -d '\r' | grep -i '^set-cookie:' | sort -u)
+	t "every Set-Cookie the gateway sent ($(printf '%s\n' "$all" | wc -l | tr -d ' ') distinct) has a __Host- name, Path=/, HttpOnly, Secure, SameSite=Lax and no Domain" '[ -n "$all" ] && ! printf "%s\n" "$all" | grep -Ev "^[Ss]et-[Cc]ookie: __Host-nextgen-sign-in(-start)?=[A-Za-z0-9._-]*; Path=/; Max-Age=[0-9]+; HttpOnly; Secure; SameSite=Lax$"'
+	t "no redirect in this whole run names another host than the routes', the sign-in host's and the provider's" '! cat "$W"/hdr/*.h | tr -d "\r" | grep -i "^location:" | grep -Ev "^[Ll]ocation: https://($R1|$R2|$S|$IDH:$PP)/"'
+	t "every refusal the gateway logged gave a reason from the fixed list" '! gwlog | grep "sign-in refused:" | grep -Ev ": (state|used|route|exchange|alg|signature|iss|aud|time|nonce|sub|claim|size|browser|provider|busy)( \(.*\))?$"'
+	# What must be nowhere: the client secret (as text, as base64, and as sent in the token
+	# request), and one each of a code, a state, a ticket, a cookie and any token.
+	{
+		printf '%s\n' 'SECRET-MARKER'
+		printf '%s' "$SECRET" | base64 | cut -c1-24
+		printf '%s' "$CLIENT:$SECRET" | base64 | cut -c1-24
+		param "$CB1" code
+		param "$CB1" state
+		param "$DONE1" t
+		printf '%s\n' "$COOKIE1" "$COOKIE2"
+	} >"$W/secret.pat"
+	journalctl -u nextgen-server -u nextgen-agent -u nextgen-gateway --since "$T0" --no-pager -o cat >"$W/journal.txt"
+	t "the three units' journals hold no client secret, code, state, ticket, cookie value or token" '[ -s "$W/journal.txt" ] && ! grep -qFf "$W/secret.pat" "$W/journal.txt" && ! grep -q "eyJ" "$W/journal.txt" && ! grep -q "ACCESS-TOKEN-MARKER" "$W/journal.txt"'
+	hits=$(grep -rlFf "$W/secret.pat" /var/lib/nextgen /etc/nextgen /run/nextgen 2>/dev/null)
+	t "the store, the agent's state on disk, /etc/nextgen and /run/nextgen hold none of them as text: the client secret is in the store only as the secrets provider keeps it${hits:+ (found in: $hits)}" '[ -z "$hits" ]'
+	t "the agent's state on disk holds no sign-in settings at all: no file names a client secret or a gateway key" '! grep -rlE "client_secret|sign_ins|\"keys\"" /var/lib/nextgen/agent 2>/dev/null | grep -q .'
+	procs=$(for p in /proc/[0-9]*; do tr '\0' '\n' <"$p/environ" 2>/dev/null; tr '\0' '\n' <"$p/cmdline" 2>/dev/null; done | grep -cFf "$W/secret.pat")
+	t "no process's environment or command line holds any of them" '[ "$procs" = 0 ]'
+	t "the provider's log holds paths only: no code and no secret" '! grep -qFf "$W/secret.pat" "$W/provider.log"'
+	echo "   not searched for: the gateway's keys and the sign-in key themselves, which nothing outside the control plane and the two processes' memory can read to compare"
+
+	node_down
+	left=""
+	for f in /etc/nextgen /var/lib/nextgen /usr/local/bin/nextgen /etc/systemd/system/nextgen-agent.service /run/nextgen/gateway.sock; do [ -e "$f" ] && left="$left $f"; done
+	ip link show nextgen0 >/dev/null 2>&1 && left="$left nextgen0"
+	nft list table inet nextgen >/dev/null 2>&1 && left="$left table-inet-nextgen"
+	pgrep -f '/usr/local/bin/nextgen|oidc-provider' >/dev/null && left="$left a-process"
+	t "the machine is left as it was found: no installation, no device, no rule table, no process${left:+ (left:$left)}" '[ -z "$left" ]'
+	echo "== not shown here: everything that needs a real browser (the build log lists the steps for a person), a provider this project did not write, two gateways, and an address outside the node trying the app"
+	echo "$PASSN passed, $FAILN failed, $SKIPN not shown, in $SECONDS s"
+	[ "$FAILN" = 0 ]
+	exit $?
+fi
 
 echo "== setup: a test provider, three apps and the gateway, all on loopback"
 setup || { echo "FAIL setup"; exit 1; }
@@ -395,51 +925,16 @@ for f in SI_TOKEN SI_AUTHZ; do
 	req -b "$JA" -H 'Accept: text/html' "https://$R1/"
 	t "settings with an http:// ${f#SI_} endpoint are refused whole: the signed-in route answers 503, cookie or not, and the app receives nothing" '[ "$CODE" = 503 ] && grep -q "sign-in is not ready" "$B" && [ "$(reqs 1)" = "$n0" ]'
 	eval "$f=\$old"; reconf
+	eval "$f=https://elsewhere.example.test:$PP/x"; reconf
+	req -b "$JA" -H 'Accept: text/html' "https://$R1/"
+	t "settings with a ${f#SI_} endpoint off the issuer's origin are refused whole: 503" '[ "$CODE" = 503 ] && grep -q "sign-in is not ready" "$B" && gwlog | tail -3 | grep -q "endpoint is not on the issuer.s origin"'
+	eval "$f=\$old"; reconf
 done
 
 # ---- 9. A lying provider ------------------------------------------------------------------
 echo "== 9. a lying provider (threat 9, and each line of D5)"
 # lie FAULT STATUS REASON: one sign-in attempt under one lie.
-lie() {
-	local f=$1 want=$2 reason=$3 n0 r0
-	fault "$f"
-	n0=$(reqs 1) r0=$(refused "$reason")
-	newjar lie
-	start "$J" "https://$R1/" && authz "$AUTH"
-	callback "$CB"
-	fault none
-	if [ "$CBCODE" = "$want" ] && [ -z "$DONE" ] && [ -z "$(hdr set-cookie)" ] && [ "$(refused "$reason")" = $((r0 + 1)) ] && [ "$(reqs 1)" = "$n0" ] && ! grep -q DESCRIPTION-MARKER "$B"; then
-		pass "lie $f: $(grep -h "^$f:" "$W/faults" | cut -d' ' -f2-): refused, $want, reason $reason, no ticket, no cookie, nothing to the app"
-	else
-		fail "lie $f: status $CBCODE (want $want), ticket '${DONE:+issued}', reason $reason logged $(($(refused "$reason") - r0)) times"
-	fi
-}
-for f in iss aud azp azp-other nonce no-nonce expired iat-future iat-old alg-none hs256 unknown-key unknown-kid bad-signature sub-control sub-empty groups-many groups-comma groups-string no-id-token token-redirect token-500 email-unverified no-kid error reuse-code no-pkce; do
-	cu -X POST "$ISSUER/test/fault?name=$f" >>"$W/faults"
-done
-fault none
-lie iss 403 iss
-lie aud 403 aud
-lie azp 403 aud
-lie azp-other 403 aud
-lie nonce 403 nonce
-lie no-nonce 403 nonce
-lie expired 403 time
-lie iat-future 403 time
-lie iat-old 403 time
-lie alg-none 403 alg
-lie hs256 403 alg
-lie unknown-key 403 signature
-lie unknown-kid 403 signature
-lie bad-signature 403 signature
-lie sub-control 403 sub
-lie sub-empty 403 sub
-lie groups-many 403 size
-lie groups-comma 403 claim
-lie groups-string 403 claim
-lie no-id-token 502 exchange
-lie token-redirect 502 exchange
-lie token-500 502 exchange
+lies
 fault error
 newjar err
 start "$J" "https://$R1/" && authz "$AUTH"
@@ -473,11 +968,9 @@ req -b "$JA" "https://$R1/"
 SI_ADDRS=$old; reconf
 t "with no address for the token endpoint (the agent could not resolve it): a new sign-in fails, 502, and a sign-in already made still opens" '[ "$CBCODE" = 502 ] && [ "$(refused "exchange (connect)")" = $((r0 + 1)) ] && [ "$CODE" = 200 ]'
 old=$SI_ALGS; SI_ALGS='"RS256"'; reconf
-r0=$(refused alg)
-newjar wa
-start "$J" "https://$R1/" && authz "$AUTH"; callback "$CB"
+req -b "$JA" -H 'Accept: text/html' "https://$R1/"
 SI_ALGS=$old; reconf
-t "an honest ES384 token when the settings allow only RS256: 403, reason alg" '[ "$CBCODE" = 403 ] && [ "$(refused alg)" = $((r0 + 1)) ]'
+t "settings that allow only RS256 while the provider's one key says it is for ES384: no key is usable, and the settings are refused whole, 503" '[ "$CODE" = 503 ] && grep -q "sign-in is not ready" "$B" && gwlog | grep -q "jwks: no public signing key"'
 old=$SI_ALGS; SI_ALGS='"none","HS256"'; reconf
 req -b "$JA" "https://$R1/"
 SI_ALGS=$old; reconf

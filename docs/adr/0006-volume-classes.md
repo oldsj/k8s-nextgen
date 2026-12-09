@@ -17,7 +17,7 @@ A lost volume is never silently replaced: the system never reports success over 
 
 ## Consequences
 
-- A volume lost by accident keeps its workload down until a person acknowledges the loss. In the first build the control plane and the fake node hold to this; the real node's agent does not yet, and makes a missing volume again, empty.
+- A volume lost by accident keeps its workload down until a person acknowledges the loss. In the first build the control plane, the fake node and the real node's agent hold to this.
 - The set of classes is closed. A storage system that fits none of them cannot be offered as a volume.
 - Cloud block storage qualifies as portable only with a stop-and-copy move, so each class has to state the cost of its move for the scheduler.
 - Software that insists on running as its own user ID may not run on a Shared volume, because its writes are made as the volume's owner.

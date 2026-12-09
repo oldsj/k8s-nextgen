@@ -24,6 +24,7 @@ A diagnosis is about one object, and its cause is followed along references when
 - A caller whose callee is not up starts at once, and its diagnosis names the callee's ([ADR 0008](0008-identity-references-and-deletion.md)).
 - The facts a diagnosis needs come from the node agent through a typed protocol ([ADR 0028](0028-evidence-outcomes-and-watches.md)), so a diagnosis's test covers the agent's side as well as the control plane's.
 - Scenarios it must survive: a chain of three workloads whose last exits on start and is then fixed; a cycle of two workloads, neither ready, where the real fault must still show; a process that becomes ready and then crashes, which is not reported as exiting on start; a child process killed for memory while the main process runs, which restarts nothing in a class with a guest kernel (R0108, run in the first build on the fake node only); in the Sandbox class the whole instance ends and is diagnosed as running out of memory ([ADR 0013](0013-isolation-classes.md)).
+- In the first build no message has a test of its own. The demonstration scripts fix many messages, and some codes appear in no script, so those can degrade unnoticed.
 
 ## Open
 

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`k8s-nextgen` (a working name) is the design for a cluster orchestrator built around a transactional, typed, versioned state store. It is in early development: the repository is documents and experiments. A first build of stages 1, 2 and 4 of the build plan lives under `experiments/first-build`; it is a prototype that tests the design, and no code exists outside `experiments/`. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
+`k8s-nextgen` (a working name) is the design for a cluster orchestrator built around a transactional, typed, versioned state store. It is in early development: the repository is documents and experiments. A first build of stages 1, 2 and 4 of the build plan, and the home trial built on it after stage 4, lives under `experiments/first-build`; it is a prototype that tests the design, and no code exists outside `experiments/`. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
 
 ## Layout
 

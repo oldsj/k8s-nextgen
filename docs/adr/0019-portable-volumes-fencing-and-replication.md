@@ -38,7 +38,7 @@ The decisions within it:
 - **Self-replicating databases default to Pinned.** A named option, **Portable with one copy**, keeps snapshot, fork and scale to zero without replicating twice. It has no replica: its snapshots and clones live in the same thin pool, so they share the node's failure domain, and if the node is lost the volume is unavailable until the node returns or the volume is restored from a backup. The plan says so.
 - **Store backups need an external target**, and the plan warns when none is set. The built-in bucket shares the cluster's failure domain.
 - **No built-in Shared provider.** A Shared volume is storage on another system, such as an NFS export, EFS or CephFS, declared once as an object with its provider, its location and one owner. The cluster attaches it and never creates or deletes it, and every instance writes to it as its owner ([ADR 0006](0006-volume-classes.md)).
-- **Replication is built after the first build.** In the build plan the first build has no volumes, and local volumes arrive with the serverless Postgres demonstration ([build-plan.md](../build-plan.md)).
+- **Replication is built after the first build.** The first build has the Pinned class only, a volume on one node with no copy; Portable volumes and their replication arrive with the serverless Postgres demonstration ([build-plan.md](../build-plan.md)).
 
 ## Considered Options
 

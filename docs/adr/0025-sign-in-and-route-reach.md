@@ -52,7 +52,7 @@ A domain's certificate names the domain and its wildcard. A host is served by th
 - Writing address records needs a credential with write access to the zone, wider than one limited to challenge records. A domain that asks for records holds that wider credential on control-plane machines.
 - The DNS methods are a short list shipped in the binary ([ADR 0026](0026-gateway-classes.md)). A domain whose DNS host is not on the list delegates its challenge name to one that is, by CNAME. Each shipped method is a dependency this project answers for.
 - Certificate lifetimes are falling to 100 days for certificates issued from 15 March 2027 and 47 days from 15 March 2029, so renewal runs often, and the control plane owns its backoff and the issuer's limits ([research/certificates-for-routes.md](../research/certificates-for-routes.md), section 4).
-- In the first build, offers are not built, so domains, built as the `certificate_provider` kind, live in the root tenant only, as gateways do ([experiments/first-build/plans/home-trial.md](../../experiments/first-build/plans/home-trial.md), "Build log: slice 3").
+- In the first build, offers are not built, so domains, built as the `domain` kind, live in the root tenant only, as gateways do ([experiments/first-build/plans/home-trial.md](../../experiments/first-build/plans/home-trial.md), "Build log: slice 3").
 
 ## Open
 

@@ -1,0 +1,476 @@
+# Foundation pass: entry format 2, the kept log, and the seams
+
+This pass comes before any new stage. It changes the stored formats once, while every store is disposable. It also fixes what the review ([first-build-review.md](../../../docs/first-build-review.md)) and the store study ([store-unconstrained.md](../../../docs/research/store-unconstrained.md)) found cheap to change now and expensive later.
+
+The two scripts stay the tests. A slice adds a script line only where a new behaviour would otherwise have no check. After every slice, `scripts/stage1.sh` and `scripts/stage2.sh` pass in the dev pod. On the laptop, build only with `nice -n 19 go build -p 2`.
+
+The owner's decisions come first. Each one is recommended, not decided. The slices and the ADR sentences assume the recommendation.
+
+## Decisions for the owner
+
+### 1. Actors and grants
+- **Options.**
+  - (a) Actors are objects of a seed kind `actor`, with identities. Roles are objects of a seed kind `grant`: an actor, a tenant and a role. Writer, agent, actor and controller are identities in every row, history row, request key and entry.
+  - (b) The token file assigns identities, and grants stay in the file.
+  - (c) Names, as now.
+- **Recommended: (a).** Stage 3 filters queries by grants at the query's time, so grants must be in the store (design.md, "Roles").
+  - Only enrolment writes actors and grants. At start, the server makes them match the token file, through changesets written by the release's actor.
+  - `token add` chooses the actor's identity. This is the only identity chosen outside admission.
+- **Who applies an approval, under (a).** Only its approver, directly or through an agent acting for them. The approver is the writer of the result. Anyone else is refused, and the refusal names the approver. This settles ADR 0027's open item, listed under the review's "Settle before more is built".
+- **Overturning.**
+  - (b) saves two kinds and enrolment, but stage 3 then adds grants to the store anyway.
+  - (c) costs nothing now, and a rewrite of every stored row later.
+  - Letting any admin apply an approval means removing one check.
+
+### 2. Records, tagged unions and observed kinds
+- **Options.**
+  - (a) Build records and unions now. That means the kind kind, validation, input, the plan's diff and display: roughly 1,500 lines that stages 1 and 2 never use.
+  - (b) Decide the representation now, and build it where it is first used.
+  - (c) Flatten records and unions into top-level fields.
+- **Recommended: (b).**
+  - A record or union field holds one value, carried whole in the entry like a list or map. A record is a JSON object keyed by sub-field identity. A union is `{"t": variant identity, "v": value}`.
+  - Sub-field identities come from the kind's one identity space and are never reused.
+  - A query shows a union as ADR 0012 says: a tag column and a column per variant. How an engine stores it is the engine's business.
+  - An observed kind belongs to a third class, `observed`. Its kind object is in the store and checked like any other, and its objects are never in the log. A member keeps each object's current observation in memory, rebuilt from reports after a restart, with no history.
+  - Nothing stored changes when these are built, because values already carry JSON and the kind kind only gains constructs (ADR 0001, Open).
+  - Stage 4 builds records first, for its ports.
+- **Overturning.** (a) adds the pass's largest slice. (c) is cheap now, but rules out a list of records, such as ports.
+
+### 3. The version rule
+- **Options.**
+  - (a) Schema-hash equality, as now: the control plane and every node are one build.
+  - (b) Numbered protocol versions, each with a pinned schema hash.
+    - The hello carries a version range and the agent's release.
+    - The control plane picks the highest version both sides have.
+    - The cluster version is in the store and in the welcome.
+    - A log entry or stored kind definition with a field the release does not know halts the member.
+  - (c) As (b), but entries keep unknown fields, as Protobuf does.
+- **Recommended: (b).**
+  - ADR 0020 needs agents one release behind.
+  - A new entry field is written only after finalize, and a binary below the cluster version refuses to start. So an unknown entry field means a binary that should not be running, and ADR 0020 already says such a member halts.
+  - Unknown *kind* fields are already kept, by field identity.
+  - Keeping unknown entry fields, (c), is what the review suggests. It lets two releases store different things from one entry, which is the drift the review found.
+- **Overturning.** (a) is a revert of about 100 lines. (c) needs a raw side map in every stored record.
+
+### 4. The commit time
+- **Options.**
+  - (a) The leader's wall-clock millisecond, never below the previous entry's.
+  - (b) A hybrid logical clock: the same, plus a counter.
+  - (c) The time inside each identity, as now. It can step back, and not every entry has one.
+- **Recommended: (a), plus a second number on every entry: the cluster's running time.** It continues from the last entry after a restart.
+  - As-of needs a per-entry time that never decreases. A counter adds nothing the log index does not already give.
+  - Deadlines need a time that no wall-clock step moves (slice 3).
+  - Cost: a clock stepped ahead drags commit times ahead until real time catches up, so status shows the lead.
+  - Cost: running time between the last entry and a stop is lost. That moves deadlines later, never earlier.
+- **Overturning.** Before v0.1.0, it costs a fresh store. After v0.1.0, every stored entry carries the meaning.
+
+### 5. What the log keeps, and for how long
+- **Options.**
+  - (a) Every sealed segment.
+  - (b) A window by age and size.
+  - (c) Nothing below the newest snapshot, as now.
+- **Recommended: (b), by default 7 days and 8 GB, whichever comes first.**
+  - The oldest sealed segment goes first, and status shows the first index kept.
+  - Disk at about 1 KB an entry (the study): 43 MB a day at 0.5 entries a second, 173 MB at 2, 0.86 GB at 10, 1.0 GB at the home cluster's 12, and 26 GB at 300.
+  - So 8 GB holds a week at the home cluster, and about 7 hours at 300 entries a second.
+  - Format 2 adds 64 bytes a record, about 6% at 1 KB.
+  - SQLite's history tables do not change and still keep everything, so history is on disk twice.
+- **What waits, with its cost.**
+  - The logical checkpoint, as the recovery point in place of the SQLite copy. It holds rows by kind revision in the entry's value encoding, with the chain at its index. Cost: about 600 lines, and a file near the size of current state per snapshot, which is not measured.
+  - Serving History and AsOf from the kept log.
+- **Overturning.** The defaults are a setting. (c) loses the chain's record beyond one snapshot.
+
+### Also assumed, for the owner to overturn
+- **Source position.**
+  - It is `{path, line}` on each declared row, as the client read it.
+  - The request's content hash covers it, so a retry is the same request.
+  - The canonical diff does not cover it, so reformatting a file does not void an approval.
+  - A change of position alone writes nothing, so a stored position can be stale until the next real change.
+- **The history partition key is derived, not stored.** It is the top-level tenant, the kind's retention class and a window of commit time. The entry already carries all three, so partitioning later needs no format change. The first build does not partition.
+- **An entry fails in only three ways:** its previous revision does not match, its identity exists, or its live name is taken. This is the study's verdict rule.
+  - Any other apply error, a panic included, halts the member at that entry. Today such an entry is recorded as failed.
+  - Cost: an applier bug stops the member until a fixed release, the same way on every member.
+- **A suspend counts as a pause.**
+  - When the wall clock moves ahead of the monotonic clock by more than the threshold, the running clock takes it as a pause of that length.
+  - A forward wall-clock step looks the same, and costs one grace period.
+- **Identities in the API.** Objects and records carry `writer` as today's display string, and `writer_id` as the identity. Scripts and attacks that read `writer` keep working.
+
+## Entry format 2, the one break
+
+**What changes now, together:**
+- **Entry** (`internal/entry`):
+  - `Format = 2`.
+  - `Time` is the commit time in Unix ms. `Running` is the cluster's running time in ms.
+  - These become identities: `Row.Writer`, `Changeset.Writer` and `Agent`, `Approval.Writer` and `Agent`, `Request.Actor`, and `Decision.Controller`.
+  - `Row.Source` is optional.
+  - `Decode` refuses unknown fields.
+- **Rows** (`internal/store/schema.go`):
+  - `writer BLOB` on every `k_` and `h_` table, and on `store_changesets` and `store_approvals`. Their `agent` is a nullable BLOB.
+  - `store_requests` is keyed by `(actor BLOB, id)`.
+  - `store_decisions.controller` is a BLOB.
+  - A new table, `store_log (idx INTEGER PRIMARY KEY, time, running)`, at about 25 bytes an entry.
+  - `store_info.cluster_version`, and `store_meta` format 2.
+  - Kind definitions decode strictly.
+- **Seed:**
+  - Kind `actor`. Fields: `type`, which is person, agent, node, controller or release; and `for`, a reference to an actor, for agents.
+  - Kind `grant`. Fields: `actor`, `tenant`, and `role`, which is admin or node.
+  - The release reads both kinds whole.
+  - The release's actor and the five controllers are seeded as actor objects.
+  - The instance kind loses `backoff_until` (slice 3).
+- **Log segments** (`internal/store/raftlog`):
+  - Segment format 2.
+  - Each entry record carries its payload's SHA-256 and `chain(i) = SHA-256(chain(i-1) ‖ index ‖ term ‖ payload hash)`, with `chain(0)` all zeros.
+  - A re-written index recomputes the chain from `i-1`.
+  - The snapshot descriptor, now `v: 2`, records the chain at its index.
+- **Token file:** each line holds the actor's identity, type, name, the identity of the person an agent acts for, and roles.
+- **Node protocol:**
+  - The hello gains `protocol_min`, `protocol_max` and `release`.
+  - The welcome gains `protocol` and `cluster_version`.
+  - The hello stays decodable by every release.
+
+**What can be added later without another break:**
+- records and unions, inside JSON values;
+- the observed class;
+- history partitions;
+- the logical checkpoint, as a new file beside each snapshot;
+- dropping old payloads, since each record keeps its payload's hash;
+- protocol versions after 1;
+- more roles, and grants below the root, as new enum values;
+- new entry fields, behind finalize.
+
+## Refusing an old store
+
+Every format check runs before the member removes its clean-stop marker or opens any file for writing. So a refused store is left exactly as it was. Each check prints one line and exits non-zero:
+
+```
+nextgen: /path/D holds a store in format 1 (log segment raft/0000000000000001.seg); this release reads format 2 only. Stores are disposable until v0.1.0: remove /path/D and start again.
+```
+
+The checks run in this order:
+1. The token file. A line with no actor identity: the message names the file and line, and says to make the tokens again.
+2. Each log segment's header.
+3. The snapshot descriptor (`snap/*.snap`).
+4. The format in `store_meta`.
+
+`entry.Decode` still halts on any other format, for an entry that gets past these checks.
+
+What else changes with it:
+- The scripts and `scripts/dbstart.sh` make fresh stores and tokens, so they change only where a slice says.
+- `verify/attack/dbdamage2.go` parses segments. The verifier updates it in the independent pass.
+- No example changes. Slice 1 adds one.
+
+## Slices
+
+**Ownership.** Two implementers can work at once.
+- A owns slices 1 and 3. B owns slices 2, 4 and 5.
+- Slice 0 is already in the working tree, and its author finishes it.
+- A slice edits only its own steps of a script. New steps are appended at the end.
+- Shared files are edited in separate hunks:
+  - `internal/store/member/member.go`: A adds the format check, B adds the retention options.
+  - `cmd/nextgen/main.go`: A adds `token remove`, B adds `log`.
+  - `internal/store/store.go`: A first, then B in slice 5.
+
+**Order.**
+1. Slice 0 lands first.
+2. Slices 1 (A) and 2 (B) run in parallel.
+3. After slice 1: slices 3 (A) and 4 (B).
+4. After slices 1 and 2: slice 5 (B).
+5. Then the independent pass.
+
+### Slice 0: the reads list, the two weak checks, and explain (in the working tree)
+The uncommitted changes recorded in `plans/stage2.md`, "After the review", already do this work:
+- Declared-kind fields are read only through `kinds.ReadField` declarations, all ten workload fields included.
+- Step 7's `missing:` check names the exact line.
+- Step 2's `flapcall` calls `flappy`.
+- Explain counts a report that the outcome's decision records, and says once which reports came before the start.
+
+Its "Evidence" is not written yet.
+- Finish it as written.
+- Its limit stands: the guard works at run time, and `KindRev.FieldByName` bypasses it. The independent pass looks for bypasses.
+- **Done when:** `scripts/stage2.sh` and `STEPS=8 scripts/stage1.sh` pass, and the evidence is filled in.
+
+### Slice 1 (A): entry format 2, actors and grants
+**Files:**
+- `internal/entry/*`, `internal/authz/*`, `internal/admission/*`, `internal/api/*`, `internal/cli/*`
+- `internal/kinds/seed.go`, and two lines in `internal/kinds/reads.go`
+- `internal/store/{schema,apply,view,store}.go`, and the format check in `internal/store/member/member.go`
+- `cmd/nextgen/{server,main}.go`
+- a new `internal/release` package (`Version = 1`)
+- `examples/stage1/second.json` (new)
+- `scripts/stage1.sh` steps 1, 2, 6 and 7
+
+**What changes:**
+- Everything in "Entry format 2" except the segments, the protocol and `backoff_until`.
+- **Times.**
+  - Admission's propose path is the one place proposals are encoded. It sets `Time = max(wall now, last Time)` and `Running = max(base + process running time, last Running)`. Base and last come from the last applied entry.
+  - The bootstrap entry gets both in `entry.FromSeed`.
+  - The applier halts if either one decreases, and writes `store_log`.
+- **Enrolment.** It runs after the member leads and has applied its log, and before the API serves.
+  - One changeset per new actor, with its grants.
+  - One changeset retiring the actors whose token lines are gone, grants first.
+- **Authorization.** `AdminOnly` becomes `Grants`, which reads the live store. It allows admin on the root tenant, or node for a node's own sessions.
+- **Display.** Identities show as today's strings: `owner`, `owner via agent-a`, `controller:instances`, `node:fake-a` and `release`. A retired actor shows as `second (retired)`. So the scripts' writer checks keep their text.
+- **Source.** `apply -f` fills in path and line. `get --field source` prints `path:line`.
+- **Status** gains `cluster_version`, and `commit_lead_ms`: the commit time's lead over the wall clock, when positive.
+- **`token remove --file F --person P [--agent A] | --node N`** removes token lines.
+- **Script changes.**
+  - Step 1: the message counts 10 kinds.
+  - Step 2: one `get --field source` check.
+  - Step 6: second applies `second.json`. Second's token is removed and added again. After a restart, second's put of the same object is refused P0401, naming `second (retired)`.
+  - Step 7: second applies a fresh approval made by owner, and is refused with a new P07 code that names owner.
+- **Done when:** `scripts/stage1.sh && scripts/stage2.sh` pass on format 2, and `STEPS="6 7" scripts/stage1.sh` prints both refusals.
+
+### Slice 2 (B): the kept log
+**Files:**
+- `internal/store/raftlog/raftlog.go`
+- `internal/store/member/snapshot.go`, and the retention options in `internal/store/member/member.go`
+- `cmd/nextgen/log.go` (new) and `cmd/nextgen/main.go`
+- `scripts/stage1.sh` step 11 (new)
+
+**What changes:**
+- **Segment format 2 and the chain**, as above.
+  - At open, the member verifies the chain over the live log, starting from the newest snapshot's chain value.
+  - A chain mismatch on a record whose checksum is good is damage, never a torn tail. The member refuses to start, naming the segment, offset and index.
+- **Sealing.** `Compact` renames segments wholly below the snapshot into `raft/history/`, and syncs both directories. Retention then removes the oldest sealed segments past `--log-keep-age` or `--log-keep-bytes`. Status shows `log_kept_first`.
+- **`nextgen log verify --dir D`** checks every record's checksum, payload hash and chain, across history and live segments. It prints the range and the last chain value, or the first bad segment, offset and index.
+- **`nextgen log read --dir D --from I [--to J]`** prints each entry, decoded, as one JSON line.
+- Both commands read files only. Sealed segments never change.
+- **`--log-segment-bytes`**, default 64 MiB, lets a script seal segments.
+- **Step 11.** Use small segments, make 200 applies, then run `snapshot`. Then check:
+  - `raft/history` holds segments;
+  - `log verify` passes;
+  - `log read --from 3 --to 3` prints the bootstrap entry;
+  - a byte flipped inside a sealed record makes `log verify` name that record;
+  - a restart with `--log-keep-bytes 1`, then a snapshot, empties `raft/history` and moves `log_kept_first`;
+  - setting a live segment's format to 1 makes `server` print the refusal above and leaves the directory unchanged.
+- **Done when:** `STEPS="1 11" scripts/stage1.sh` passes.
+
+### Slice 3 (A): clocks
+**Files:**
+- `internal/runclock/runclock.go`
+- `internal/controllers/{controllers,outcomes,instances,diagnoses}.go`
+- `internal/view/workload.go`
+- the instance kind in `internal/kinds/seed.go`
+- `cmd/nextgen/debug_clock.go`
+
+**What changes:**
+- **The cluster's running time** is the last applied entry's `Running` at start, plus the process's running clock. Controllers and the view read only this. No wall time is stored or compared.
+- **Progress deadline.** It is the changeset entry's `Running` plus `ProgressDeadline`, or the last resume plus `Grace` if that is later. Both are in running time. `out.ID.Time()` is no longer used.
+- **Backoff.**
+  - `backoff_ms` stays and `backoff_until` goes.
+  - A backoff ends at its row's entry's `Running` plus `backoff_ms`.
+  - The diagnosis damping window reads the running times of its transitions' entries, not `ID.Time()`.
+- **Suspend.** At each tick, the clock compares the wall delta, read with `Round(0)`, with the monotonic delta. If the wall delta is ahead by more than the threshold, that is a pause of that length, with cause `wall`. `debug clock` prints the cause.
+- **The one test.**
+  - Go's documentation says the monotonic clock may stop while the computer sleeps. So today a sleep is probably not seen as a pause.
+  - The owner runs this on the laptop, natively, and only once the benchmark is done: run `nextgen debug clock --for 5m`, and sleep the machine for at least 60 s.
+  - With a build from before this slice, it should print no pause. That settles finding 9 by a run, not inference.
+  - After this slice, it should print one pause of about the sleep's length, with cause `wall`.
+  - The result goes into ADR 0028.
+- **Existing checks.**
+  - stage2 steps 1, 9 and 9L already cover deadlines, backoff and the grace after a pause.
+  - Steps 5 and 7 restart the control plane, and a deadline now leaves out the downtime. Check the waits in those steps.
+- **Done when:** `scripts/stage2.sh` passes, and the laptop sleep prints the pause.
+
+### Slice 4 (B): the handshake's version range
+**Files:**
+- `internal/nodeproto/{schema,check}.go`
+- `internal/session/serve.go`
+- `internal/fakenode/*`
+- `cmd/nextgen/debug_protocol.go` and `cmd/nextgen/fake*.go`
+- `scripts/stage2.sh` step 8
+
+**What changes:**
+- **Pinned versions.** `nodeproto.Pinned` maps each protocol version to its schema hash. Only version 1 exists. `debug protocol --check` fails when the schema's hash is not the newest version's pin, and says to add a version.
+- **The handshake.** The control plane picks the highest version both ranges contain.
+  - No common version: refused S0106, naming both ranges.
+  - The same version with another schema hash: refused S0105, as now.
+  - An agent release below the cluster version minus one: refused S0107.
+  - The welcome carries the chosen version and the cluster version. The agent takes no work if its release is above the cluster version plus one.
+- **A hidden fake flag**, `--protocol MIN-MAX`.
+- **Step 8.**
+  - `nextgen-c debug protocol --check` fails, naming the pin.
+  - A fake started with `--protocol 2-2` is refused S0106.
+  - The mixed pair's S0105 check stays.
+- **Done when:** `STEPS=8 scripts/stage2.sh` passes.
+
+### Slice 5 (B): the store's seam
+**Files:**
+- `internal/store/conformance/` (new) and `cmd/nextgen/debug_conformance.go` (new)
+- `internal/store/{store,apply}.go` and `internal/store/member/apply.go`
+- `internal/kinds/kindkind.go`
+- `scripts/stage1.sh` step 12 (new)
+
+**What changes:**
+- **Verdicts.** The applier names the three failures and records them as today. Anything else halts the member.
+- **Engine limits, marked.**
+  - A comment block at the top of `store.go` lists what is SQLite's own: Status's write-ahead log and checkpoint figures, `View.SchemaObjects`, `SchemaObjectsFor`, `CheckFile`, `Checkpoints`, `Options.Member`, and the field caps.
+  - Status's engine figures move under `Status.Engine`. The names `status --field` takes do not change.
+  - The caps in `kindkind.go` become the engine's named limits, and the refusal says "the store's engine".
+- **`nextgen debug conformance --dir D`.** It runs on a fresh store, through `store.Store` and `store.View` only. It prints `ok NAME`, or the first difference. Each check comes from an invariant the scripts already show:
+  1. Verdicts: three crafted commits each fail with their own verdict, and change nothing else (stage1 steps 5 and 6).
+  2. Replay: the digest after Close and Open equals the digest before (stage1 step 3).
+  3. Rebuild: a child process commits past a snapshot and exits without Close. Open rebuilds to the same digest (stage1 step 1).
+  4. Subscribe: from revision R, each later commit arrives once, in order. Below the first index after a compaction, Subscribe returns ErrCompacted, never a gap (stage2's sessions).
+  5. History and as-of: AsOf at index i gives the digest taken after commit i. History lists each revision once, in order.
+  6. Times and chain: `Time` and `Running` never decrease, and the chain at the last index survives a restart and a compaction.
+- **The digest** is a SHA-256 over every object's identity, kind revision, revision, writer and fields, in identity order.
+- **Done when:** `STEPS=12 scripts/stage1.sh` passes.
+
+## The independent pass
+
+This is a brief for a verifier who built none of this.
+
+**Limits.** At most 45 minutes, in the dev pod, at the commit the slices end on.
+
+**First, rerun the earlier attacks:** `COMMIT=<commit> DEST=/work/verify3 experiments/first-build/verify/run.sh stage2 fairtree dbdamage2`. Update `dbdamage2.go` for segment format 2 first.
+
+**Then attack, in this order, and stop at the time limit:**
+1. **The damaged-log cut, on the chained log.** Kill the member. Then damage:
+   - a middle record;
+   - a record, with its checksum recomputed after the change;
+   - a sealed segment;
+   - the history directory as a whole.
+
+   Expected: every damage short of a torn tail is refused, or named by `log verify`. No damage makes the member serve a shorter log without saying so.
+2. **Identities.**
+   - Remove a person and add them again.
+   - Check whether an agent and its person share request-ID scope.
+   - Apply another actor's approval.
+   - Enrol a node and a person under one name.
+
+   Expected: no new actor inherits an old actor's objects, requests or approvals.
+3. **Deadlines and backoff across restarts.**
+   - kill -9 during a backoff, and near a progress deadline.
+   - SIGSTOP across one of them.
+   - Restart several times.
+
+   Expected: none fires before its length in running time, or before one grace period after the last start or resume.
+4. **The four stage 2 fixes that only their builder checked.**
+   - Alternating codes: use a caller whose own code is not R0105.
+   - Backoff for lost executions.
+   - The queue key for a missing tenant.
+   - Explain after a restart, for a failed outcome and for a node that is away.
+5. **Reads the list lacks.** Look for a read of a declared kind's field that bypasses `kinds.ReadField`, through `FieldByName` or any other way. In a scratch copy with the stage 3 refusal lifted, rename that field.
+6. **The version rule.**
+   - Fakes with overlapping ranges and with disjoint ranges.
+   - The same version with another schema.
+   - A release two behind.
+   - An entry with an unknown field, made with a scratch build.
+
+   Expected: S0106, S0105 and S0107 for the agents, and a halt that names the entry.
+
+**Report.** Write `verify/REPORT-foundation.md`, with findings ranked by severity. Give each finding a line that `run.sh` can rerun.
+
+## What this means for the ADRs
+
+The builder edits none of these. The owner changes them together.
+
+**ADR 0001.** After "Such a change ships in a release, through expand and finalize", add:
+> The release's code reads a declared kind's field only through the list's own declarations, so a read the list lacks cannot be written. The guard is at run time ([first-build-review.md](../first-build-review.md), finding 2).
+
+**ADR 0003.** At the end of the "Observed objects" bullet, add:
+> An observed kind is a kind of the observed class: its kind object is in the store and checked like any other, and its objects are never in the log. A member keeps each object's current observation in memory, rebuilt from reports after a restart, with no history.
+
+**ADR 0004.**
+- Replace "The writer is a column on every row from the first log entry." with:
+  > The writer is an actor's identity, never its name, in a column on every row from the first log entry. Actors are objects in the store, so a person removed and added again under one name is a new writer and inherits nothing.
+- After "...until names were restricted to characters that cannot form it (REPORT.md, finding 9).", add:
+  > Request IDs are now scoped to the actor's identity.
+
+**ADR 0009.**
+- Replace "the storage engine's own limits included: a kind has at most 1,000 fields and field identities up to 1,000,000, so its table stays under SQLite's 2,000 columns." with:
+  > the engine's own limits included, which the store names as the engine's: in SQLite a kind has at most 1,000 fields and field identities up to 1,000,000, so its table stays under 2,000 columns.
+- Replace "The apply loop is the only writer of the state database, and it never stops on a data error: an entry whose rows break a constraint is rolled back and recorded as failed, the same way on every member." with:
+  > The apply loop is the only writer of the state database. An entry fails in only three ways, fixed by the entry format and not by the engine: its previous revision does not match, its identity exists, or its live name is taken. A failed entry is rolled back and recorded, the same way on every member. Any other error, a panic included, halts the member at that entry.
+- At the end of that same bullet, add:
+  > Since entry format 2, the panicking entry halts the member instead.
+- After the torn-tail rule, add a new rule:
+  > **The log is kept, and chained.** At each snapshot, segments wholly below it are sealed into a history directory, not deleted, and are removed only under a retention setting of age and size, by default 7 days and 8 GB. Each entry record carries its payload's SHA-256 and a chain hash over the previous record's chain, its index, its term and that payload hash. The snapshot records the chain at its index, and a member verifies the chain over its live log at start. At about 1 KB an entry, the kept log grows 1.0 GB a day at the home cluster's 12 entries a second, and 26 GB a day at 300 ([store-unconstrained.md](../research/store-unconstrained.md)).
+- After "Decision history lives in time-partitioned tables in the same database file, dropped whole.", add:
+  > A partition is keyed by top-level tenant, the kind's retention class and a window of commit time, all carried by the entry. The first build does not partition.
+- Replace "The log entry format is part of the design: tenant, kind, object identity, revision, operation, logical field values, changeset, request ID, actor and cause, with the kind revision each row follows." with:
+  > The log entry format is part of the design: tenant, kind, object identity, revision, operation, logical field values, changeset, request ID, the writer's and actor's identities, cause, source position, the leader's commit time and the cluster's running time, with the kind revision each row follows. A member that meets an entry field it does not know halts (ADR 0020).
+- Replace "A logical export and import exists and is tested, because snapshots, restore and any engine change depend on it. A conformance suite runs against every implementation of the interface, including a history checker for linearizable commits and gap-free subscriptions." with:
+  > Restore and any engine change need a logical export and import, which is not yet built (Open). Conformance checks run against the store's interface (`nextgen debug conformance`): the three verdicts, replay, rebuild, gap-free subscription, history and as-of, and commit times that never decrease. A history checker for linearizable commits comes with a second member.
+- Under Open, add two items:
+  > **A logical checkpoint as the recovery point.** Rows by kind revision in the entry's value encoding, with the chain at its index, written beside each snapshot, so that the database copy becomes a fast path. Cost: about 600 lines, and per snapshot a file near the size of current state, not measured. Until it exists, recovery depends on a SQLite file.
+
+  > **A member that lost log entries** ([store-unconstrained.md](../research/store-unconstrained.md), section 5.6). With more than one member, a member that starts after an unclean stop does not vote until it has caught up with a leader elected after it started, and a member whose chain shows damage inside its log rejoins under a new identity. The rule needs a way out for when every member stopped uncleanly. It stays a design note until a model in TLA+ or Quint checks it, before three members run.
+
+**ADR 0011.**
+- After the first paragraph, add:
+  > Records and tagged unions are values of one field, carried whole in a log entry like lists and maps. A record is a JSON object keyed by sub-field identity, and a union names its variant's identity and holds its value. Sub-field identities come from the kind's one identity space and are never reused. How a query shows them is ADR 0012's, and how an engine stores them is the engine's.
+- Under Consequences, add:
+  > Changing one sub-field writes the whole field, and a change effect belongs to a top-level field.
+
+**ADR 0012.**
+- "Each kind revision is a physical table named by an id" becomes "In the current engine, each kind revision is a physical table named by an id".
+- Replace "Scalar fields and unions are typed columns; lists and maps are JSON columns shown as child tables." with:
+  > Scalar fields are typed columns; lists and maps are JSON columns shown as child tables.
+- Replace "A time resolves to the last entry at or before it." with:
+  > A time resolves to the last entry whose commit time is at or before it. The leader gives each entry a commit time that never decreases.
+- In the list of system columns, "writer" becomes "writer (an actor's identity, shown by name)".
+
+**ADR 0020.**
+- Replace "and an N leader preserves fields it does not understand when it writes results." with:
+  > and an N leader preserves kind fields it does not understand, by field identity, when it writes results. A field of the entry format itself is written only after finalize, so a member that meets one it does not know halts.
+- After the sentence on the handshake that is never contracted, add:
+  > The hello carries the agent's release and a range of protocol versions, each version with a pinned schema. The control plane picks the highest version both speak, and refuses an agent with no common version, or with another schema at the same version. The first build records cluster version 1 at bootstrap and sends it in the welcome.
+
+**ADR 0022.** Replace "an authorization hook (with a single admin role behind it)" with:
+> an authorization hook that reads grant objects from the store (an actor, a tenant and a role, admin or node)
+
+**ADR 0027.** Move the Open item "Who may apply an approval, and who is then the writer." into the decision, as:
+> **Only the approver applies an approval.** An approval records its approver's identity. Apply re-plans the approved input as that person, directly or through an agent acting for them, and the person is the writer of what it creates. Any other actor is refused, naming the approver. Cost: an approval cannot be handed to a colleague, who must approve again.
+
+**ADR 0028.**
+- After "...whether it was stopped, suspended, starved of CPU or restarted.", add:
+  > Each log entry carries the running time, so it continues from the last entry after a restart. A suspend stops the monotonic clock too, so a suspend is found as the wall clock moving ahead of the monotonic clock by more than the threshold. A forward wall-clock step counts as a pause as well, at the cost of one grace period.
+- Replace "A target that has not converged ten minutes after its changeset fails" with:
+  > A target that has not converged within ten minutes of running time after its changeset fails
+- Replace the Open item "Which clock backoff and the progress deadline read." with a Consequence, followed by the laptop sleep's result:
+  > Backoff and the progress deadline are measured in running time, from the entry that started them, so no wall-clock step moves them. Cost: running time between the last entry and a stop is lost, which moves them later, never earlier.
+
+**design.md.**
+- In "One writer per object", before "When an agent acts for a person", add "Writers and actors are identities of actor objects in the store, never names."
+- Under "Types", after the "Tagged unions" item, add "Records and unions are values of one field, carried whole and keyed by sub-field identity."
+- "ten minutes after its changeset" becomes "ten minutes of the control plane's running time after its changeset".
+- In the first build's "The model", add "actors and grants as objects".
+- "The authorization hook, with a single admin role behind it" becomes "The authorization hook, reading grant objects with two roles, admin and node".
+- Remove two open questions, "Who may apply an approval" and "Which clock backoff and the progress deadline read". Add two, "A member that lost log entries" and "A logical checkpoint", each pointing to ADR 0009, Open.
+
+**CONTEXT.md.**
+- **Actor:** "A person, a source or a controller that makes a change." becomes "A person, an agent, a source, a node or a controller that makes a change. Each is an object in the store, with an identity."
+- **Writer:** add "It is recorded as the actor's identity, never its name."
+- **Observed object:** add "Its kind is of the observed class, and its objects are never in the log."
+- New **Grant:** "A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store. _Avoid_: Binding, permission"
+- New **Commit time:** "The time the leader gives a log entry: its clock's time, or the previous entry's if that is later, so it never decreases. An as-of time resolves to the last entry at or before it. _Avoid_: Timestamp"
+- New **Running time:** "Time the control plane has spent running. It stops while the control plane is stopped, suspended or paused. Each log entry carries it, so it continues after a restart. _Avoid_: Uptime, monotonic time"
+- New **Source position:** "The file and line a declaration was read from, kept on its revision. _Avoid_: Location"
+- New **Protocol version:** "A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have. _Avoid_: Schema hash"
+
+**build-plan.md.**
+- Replace "upgrades between releases, with ADR 0020's choice, safe to leave out because the first build is one release that refuses changes to what it reads;" with:
+  > upgrades between releases, with ADR 0020's choice; the first build carries the cluster version and the protocol range they need. Stores and nodes are disposable until v0.1.0: a release may refuse a store or an agent from an earlier one, and says so at start;
+- In "A second control-plane member", "the conformance suite with its linearizability and gap-free history checker" becomes "the linearizability and gap-free history checker, beside the conformance checks the foundation pass adds".
+- Before stage 3, add:
+  > The foundation pass ([plans/foundation.md](../experiments/first-build/plans/foundation.md)): entry format 2, the kept log and the seams.
+
+## Not in this pass
+- Three members, stage 3, stage 4, tenant queries, and moving state to memory.
+- Building records, unions and the observed class. Stage 4 builds records first.
+- The logical checkpoint; History and AsOf served from the kept log; dropping old payloads; history partitions.
+- A model of the section 5.6 rule, in TLA+ or Quint. It comes before three members.
+- Node identity and clone detection, before stage 4.
+- Another writer's reference pinning or resolving an object, before stage 3b.
+- More roles, grants below the root, and limits on delegation.
+- The real-stack load run of finding 6, when measurement resumes.
+- Everything the review lists under "Can wait":
+  - turns counted, not timed;
+  - request-result expiry;
+  - the 4 MiB update limit;
+  - the 30 s stall exit;
+  - failing snapshots, and a damaged newest snapshot;
+  - the forged marker;
+  - CPU steal, and a runaway writer.

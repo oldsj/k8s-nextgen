@@ -624,7 +624,7 @@ Records and ports, built from decision 6 and "Slice 2 (B)".
 
 **What was built.**
 
-- Records, minimally. A record is allowed only as a list's element. Its sub-fields are scalars (no references). The kind check refuses a record at the top level or in a map with P0505. It also refuses a list or map inside a record. The code is `internal/kinds/record.go`.
+- Records, minimally. A record is allowed only as a list's element. Its sub-fields are scalars (no references; a reference sub-field came later, in [typed-references.md](typed-references.md), slice 1). The kind check refuses a record at the top level or in a map with P0505. It also refuses a list or map inside a record. The code is `internal/kinds/record.go`.
 - A record's value is stored as a JSON object keyed by sub-field identity. Authored and displayed values are keyed by name. `Display`, `view.JSON` and `view.Named` re-key them by name.
 - Sub-field identities come from the kind's one identity space. They are assigned after every top-level field has its identity, so the existing ids do not move. A sub-field keeps its id by name from the previous revision, and an id is never reused. Kind changes are still refused until stage 3, so keeping an id has not been exercised.
 - On the workload, `ports` replaces `port`. Each element is `{port: int 1..65535, required; protocol: enum [tcp], default tcp}`. The field is optional with no default, as `port` was. Its effect stays `replace`. `kinds.WorkloadPorts` is the release's read.

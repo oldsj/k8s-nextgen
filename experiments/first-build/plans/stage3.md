@@ -257,8 +257,8 @@ Each decision is recommended by the planner and taken for the build unless the o
 - **Recommended:** (c).
 - **Why:**
   - These are fields the release reads, so a changeset may not change them. A release migration of seed kinds is not built.
-  - A reference inside a record is refused today (`record.go:212`).
-  - `store_refs`' key `(src, field, pos)` cannot name a sub-field, so the key must change. That is a layout choice the v0.1.0 freeze must make anyway.
+  - A reference inside a record is refused today (`record.go:212`). (Built since: [typed-references.md](typed-references.md), slice 1.)
+  - `store_refs`' key `(src, field, pos)` cannot name a sub-field, so the key must change. That is a layout choice the v0.1.0 freeze must make anyway. (Not so since this stage's decision 4: a sub-field has its own identity, so the key names it. The key need change only for a record inside a map or a nested record; typed-references.md, decision 1.)
   - A gateway's node cannot be a reference until nodes are objects named by their node name. Today a node is an actor whose name is its identity.
 - **Cost:**
   - By inference, one to two days, plus one fresh trial store.

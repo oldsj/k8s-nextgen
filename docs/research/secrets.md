@@ -1,6 +1,6 @@
 # Secrets: the working position checked against existing systems
 
-Compiled on 2026-12-07. This file checks the "Secrets" section of [the design sketch](../design.md) against how Kubernetes, Nomad and Vault, SPIFFE/SPIRE, Fly.io, systemd, Docker Swarm and AWS ECS handle secrets, and what their own documentation says goes wrong. Terms follow [CONTEXT.md](../../CONTEXT.md).
+Compiled on 2026-12-07; section 7 added on 2026-12-08. This file checks the "Secrets" section of [the design sketch](../design.md) against how Kubernetes, Nomad and Vault, SPIFFE/SPIRE, Fly.io, systemd, Docker Swarm and AWS ECS handle secrets, and what their own documentation says goes wrong. Terms follow [CONTEXT.md](../../CONTEXT.md).
 
 Sourcing: a plain link was opened on that date. A link marked "(search)" was not opened; the claim rests on what the search result showed for that page. Anything else is under "Not verified" at the end. "What the working position gets right" and "What it has not answered" combine sourced facts with reasoning about this design. "Suggested refinements" is judgment only.
 
@@ -89,6 +89,22 @@ Sourcing: a plain link was opened on that date. A link marked "(search)" was not
 | Files on a memory-backed filesystem | Kubernetes, CSI driver, Swarm, systemd, Nomad templates | Possible if the platform rewrites the file and the application re-reads or is signalled; systemd and Swarm choose not to | Scoped by file permissions; a privileged container on the node reads all of them (Kubernetes) |
 | Local socket or API | SPIFFE Workload API, systemd `AF_UNIX` source, Nomad Task API | Natural: the workload asks again or holds a stream | Smallest surface; the caller is identified by the kernel (SPIRE); the application must be written for it; works offline only if the local agent holds a cache |
 
+## 7. Command lines for setting and reading values
+
+Every page in this section was opened on 2026-12-08. Short phrases in quotation marks were checked against the page.
+
+- **Kubernetes.** Its guide tells people to write values with `echo -n`, because "the extra newline character gets encoded too" when kubectl reads a file and base64-encodes it. A Secret has no versions ([managing Secrets with kubectl](https://kubernetes.io/docs/tasks/configmap-secret/managing-secret-using-kubectl/)).
+- **Vault kv.** A secret is a map of keys. `kv put` takes literals and also reads a value from a file prefixed with `@` ([kv put](https://developer.hashicorp.com/vault/docs/commands/kv/put)); `-cas` makes a write check-and-set. `kv get` prints every value by default, and `-field` prints one ([kv get](https://developer.hashicorp.com/vault/docs/commands/kv/get)). A rollback writes the old data "as a new version": rolling back to 2 from 5 creates 6 ([kv rollback](https://developer.hashicorp.com/vault/docs/commands/kv/rollback)). Deleting a version and destroying it are separate commands, and metadata sets how many versions are kept ([kv metadata](https://developer.hashicorp.com/vault/docs/commands/kv/metadata)).
+- **Nomad variables.** An item's value can be a string, an `@`-prefixed file or `-` for standard input, read "as-is". Items are limited to 64 KiB, summed over all keys and values of a variable ([var put](https://developer.hashicorp.com/nomad/docs/commands/var/put)).
+- **Fly.io.** `--stage` sets a secret and defers updating the machines to a later deploy. `fly secrets list` shows a digest, not the value. File contents must be base64-encoded ([Fly secrets](https://docs.fly.io/apps/secrets)).
+- **GitHub CLI.** `gh secret set` reads from standard input when no value is given, and `-f` loads names and values from a dotenv file, or from standard input with `-f -` ([gh secret set](https://cli.github.com/manual/gh_secret_set)).
+- **Doppler.** `secrets set` takes an interactive mode, key-value pairs or standard input, and `secrets upload` takes an existing `.env` or JSON file. Its advice for keeping literals out of shell history is a shell setting, `HISTIGNORE` ([setting secrets](https://docs.doppler.com/docs/setting-secrets)).
+- **1Password.** A secret reference names the vault, item, optional section and field, `op://vault/item/field`, and `op run` conceals values in a child's output by default ([secret references](https://www.1password.dev/cli/secret-references/)).
+- **Docker Swarm.** `docker secret create` takes a file or `-` for standard input ([docker secret create](https://docs.docker.com/reference/cli/docker/secret/create/)).
+- **systemd-creds.** A credential sealed to the TPM "can only be decrypted again by the local machine", and `--not-after` sets an expiry checked at decryption ([systemd-creds](https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html)).
+
+Inference, from the list above: a read can print every value by default (Vault), base64 is a common trap (Kubernetes, Fly.io), and a literal on the command line is the default almost everywhere, with history left to the shell. None of the systems checked records a pin per workload revision; Fly.io's `--stage` comes closest, by separating writing a value from moving the machines to it.
+
 ## What the working position gets right
 
 - **Keeping values out of a store with unlimited history.** Every history or cache layer in the Kubernetes ecosystem that held values became a leak: etcd backups, Helm release revisions, Argo CD's render cache.
@@ -131,6 +147,8 @@ Everything in this section is judgment, not sourced fact.
 10. **Make backup one operation with three outputs.** Store snapshot and provider snapshot taken at the same commit, and the root key kept apart. A restore check confirms that every referenced secret version decrypts before the cluster accepts changesets.
 
 ## Not verified
+
+- **Section 7.** Vault's default number of kept versions and what Fly.io's digest is computed from were not stated on the pages opened. `fly secrets import` was not checked. sops, age and Infisical were not checked: their command pages did not load. systemd's limits on `LoadCredential` were not read.
 
 - **External Secrets Operator.** The project's own documentation was not opened; the sync and `refreshInterval` behavior rests on a third-party guide, and what happens to the synced Secret when the provider is unreachable was not found.
 - **Kubernetes on a cut-off cold boot.** Whether a kubelet can restart pods that need Secrets when the API server is unreachable after a reboot was not found in a primary source.

@@ -8,19 +8,22 @@
 #      row is there after the restart;
 #   3. a stop by the agent gives Postgres a clean shutdown: the next start needs no recovery;
 #   4. a dump and a restore test, with the restore test's memory peak under 80% of its limit;
-#   5. the machine is lost, as near as one node allows: the agent and every sandbox are killed,
-#      and the data volume's logical volume is removed. Once the node's session has expired,
-#      `volume replace pg-data --empty`; the agent comes back, and Postgres starts empty;
+#   5. the data volume is lost: the agent and every sandbox are killed, the volume's logical
+#      volume is removed, and the agent comes back. It reports the volume missing (R0112) and
+#      does not make it again, since the control plane says it existed; `volume replace
+#      pg-data --empty` acknowledges the loss, and Postgres starts empty;
 #   6. the newest dump is restored, and the rows are all there.
 #
 #   . ../local.env; export STAGE4_VM; scripts/home3-postgres.sh
+#   BUILD_SSH=<ssh alias> scripts/home3-postgres.sh     # a machine reached by ssh, with sudo
 #
 # On the laptop it builds the Linux binary and runs itself inside the OrbStack machine named
 # by STAGE4_VM, as root, as scripts/secrets-node.sh does. On a Linux machine with runsc, run
 # as root, it runs in place. It refuses on a machine marked live (/etc/nextgen/live), and it
-# never creates, starts or stops a machine. Volumes come from the test bed's volume group
-# (scripts/home-trial/testbed.sh): if the group is there it is used and left up, else the
-# script brings the test bed up and takes it down again. The script removes only the logical
+# never creates, starts or stops a machine. Volumes come from the volume group HOME3_VG: by
+# default the test bed's (scripts/home-trial/testbed.sh), and over ssh the machine's own
+# group "nextgen". If the group is there it is used and left up, else the script brings the
+# test bed up and takes it down again. The script removes only the logical
 # volumes it made.
 set -u
 
@@ -31,6 +34,18 @@ NODE=node-a
 T=pg
 say() { printf '%s\n' "$*"; }
 
+if [ "${PG_INSIDE:-0}" != 1 ] && [ -n "${BUILD_SSH:-}" ]; then
+	# A machine reached by ssh (BUILD_SSH, an alias from ~/.ssh/config): the binary, this
+	# script, the test bed script and the examples are copied to /var/tmp/home3-src there, and
+	# the script runs as root through sudo.
+	case $(ssh "$BUILD_SSH" uname -m) in aarch64 | arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac
+	BINL=$ROOT/bin/nextgen-pg-linux-$ARCH
+	(cd "$ROOT" && GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen) || { say "FAIL: go build" >&2; exit 1; }
+	(cd "$ROOT" && COPYFILE_DISABLE=1 tar --no-xattrs -czf - scripts/home3-postgres.sh scripts/home-trial/testbed.sh examples/postgres -C bin "$(basename "$BINL")") |
+		ssh "$BUILD_SSH" 'rm -rf /var/tmp/home3-src && mkdir -p /var/tmp/home3-src/bin && tar -xzf - -C /var/tmp/home3-src && mv /var/tmp/home3-src/nextgen-pg-linux-* /var/tmp/home3-src/bin/nextgen' ||
+		{ say "FAIL: copy to the machine" >&2; exit 1; }
+	exec ssh "$BUILD_SSH" sudo env PG_INSIDE=1 HOME3_VG="${HOME3_VG:-nextgen}" NEXTGEN=/var/tmp/home3-src/bin/nextgen TMPDIR=/var/tmp STAGE4_IMAGE_CACHE="$CACHE" bash /var/tmp/home3-src/scripts/home3-postgres.sh
+fi
 if [ "${PG_INSIDE:-0}" != 1 ]; then
 	command -v orb >/dev/null 2>&1 || { say "SKIP: no orb, and not inside the machine"; exit 0; }
 	VM=${STAGE4_VM:-}
@@ -49,7 +64,7 @@ pgrep -f 'nextgen.* (agent|server) ' >/dev/null 2>&1 && { say "FAIL: a nextgen s
 WORK=$(mktemp -d "${TMPDIR:-/var/tmp}/home3-postgres.XXXXXX")
 BIN=$NEXTGEN
 D=$WORK/main A=$WORK/agent TOK=$WORK/tokens
-STEP="" PID="" APID="" PASSED=0 OUT="" CODE=0 TBUP=0 VG=ngtestbed LVS0=""
+STEP="" PID="" APID="" PASSED=0 OUT="" CODE=0 TBUP=0 VG=${HOME3_VG:-ngtestbed} LVS0=""
 step() { STEP=$1; say ""; say "== $1"; }
 fail() {
 	say "FAIL in step \"$STEP\": $*" >&2
@@ -210,30 +225,38 @@ lim=$((512 << 20))
 say "pg-backup memory peak: $((peak >> 20)) MiB of $((lim >> 20)) MiB ($((peak * 100 / lim))%); pg: $(($(vf pg memory_peak) >> 20)) MiB of 512 MiB"
 [ "$peak" -lt $((lim * 8 / 10)) ] || fail "the restore test's memory peak is over 80% of its limit"
 
-step "5. The machine is lost: the agent and its sandboxes killed, pg-data's logical volume removed"
+step "5. pg-data's logical volume is lost: the node reports it missing, and does not make it again"
+# The agent and its sandboxes are killed, the volume is unmounted and its logical volume
+# removed, and the agent comes back. The control plane recorded pg-data's contents as existing
+# when the node first reported it made, and says so in every Assign (Volume.existing): the
+# node reports it missing (R0112) and does not make an empty one under the same identity. The
+# loss is acknowledged with volume replace --empty; then the node makes it empty, and
+# Postgres starts on an empty cluster.
 kill -9 "$APID"
 wait "$APID" 2>/dev/null
 "$BIN" agent clean 2>&1 | tail -1 | sed 's/^/  agent clean: /'
 for m in "$A"/volumes/*; do umount "$m" 2>/dev/null; done
 lvremove -qq -y "$VG/ngv-$PGDATA_ID" || fail "lvremove"
 say "removed $VG/ngv-$PGDATA_ID"
-nx 1 volume replace pg-data --empty --tenant $T
-say "  while the session lasts: $OUT"
-need "still reports volume pg-data present" "volume replace while the node's session lasts"
+g=$(vf pg instance.generation)
+agent
 i=0
 while :; do
-	nx any volume replace pg-data --empty --tenant $T --plan
-	[ "$CODE" = 0 ] && break
+	nx 0 view workload pg --tenant $T
+	has R0112 && break
+	lvs "$VG/ngv-$PGDATA_ID" >/dev/null 2>&1 && fail "the node made pg-data again, empty, under the same identity: the node's half of Volume.existing is not in ($(lvs --noheadings -o lv_name,lv_time "$VG/ngv-$PGDATA_ID" 2>/dev/null))"
 	i=$((i + 1))
-	[ $i -ge 9 ] && fail "volume replace is still refused after 90 s: $OUT"
-	sleep 10
+	[ $i -ge 90 ] && fail "no R0112 within 90 s: $OUT"
+	sleep 1
 done
-say "$OUT" | sed 's/^/  plan: /'
+say "$OUT" | grep -E 'R0112|the node said' | sed 's/^ */  /'
+nx 2 volume replace pg-data --tenant $T
+need "volume replace needs --empty" "replace without --empty"
+nx 0 volume replace pg-data --empty --tenant $T --plan
+say "$OUT" | grep -E 'replacements|gone|starts empty' | sed 's/^/  plan: /'
 nx 0 volume replace pg-data --empty --tenant $T
 say "  $(say "$OUT" | tail -1)"
-agent
-g=$(vf pg instance.generation)
-ready pg 180 $((g + 1))
+ready pg 240 $((g + 1))
 log pg | grep -E 'initdb|init process complete' | head -2 | sed 's/^/  pg: /'
 say "after the replace: $(sql "select count(*) from acks" | tail -1)"
 sql "select count(*) from acks" | grep -qx "$R" && fail "the table survived the lost volume: the drill lost nothing"

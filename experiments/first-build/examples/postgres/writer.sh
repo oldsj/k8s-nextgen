@@ -7,5 +7,14 @@ i=$(psql -d app -Atc 'select coalesce(max(n), 0) from acks')
 echo "writer: from $i"
 while :; do
 	i=$((i + 1))
-	if psql -d app -qc "insert into acks (n) values ($i)" 2>/dev/null; then echo "ack $i"; else echo "fail $i"; i=$((i - 1)); sleep 0.5; fi
+	if psql -d app -qc "insert into acks (n) values ($i)" 2>/dev/null; then
+		echo "ack $i"
+	else
+		# The commit may have landed with its acknowledgement lost: read where the table is,
+		# rather than retry the same row into a duplicate key. Such a row is in the table and
+		# was never acknowledged; the gate counts acknowledged rows only.
+		echo "fail $i"
+		sleep 0.5
+		j=$(psql -d app -Atc 'select coalesce(max(n), 0) from acks' 2>/dev/null) && i=$j || i=$((i - 1))
+	fi
 done

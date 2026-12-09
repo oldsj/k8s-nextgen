@@ -51,6 +51,7 @@ type Node struct {
 	ctlSize     int64
 	last        map[ident.ID]string // each execution's signature at the last Changed
 	dieAt       time.Time
+	missing     map[ident.ID]string // volumes the last SyncVolumes found missing, with why
 }
 
 // Adopted is an instance found in the state directory when the node opened.
@@ -266,7 +267,14 @@ func (n *Node) Assign(set []nodeproto.Assignment, now time.Time) error {
 }
 
 func (n *Node) start(a nodeproto.Assignment, now time.Time) *record {
-	return &record{Assignment: a, Behaviour: n.script.Of(a.WorkloadName).Text, Start: now, Times: n.times}
+	r := &record{Assignment: a, Behaviour: n.script.Of(a.WorkloadName).Text, Start: now, Times: n.times}
+	for _, at := range a.Volumes {
+		if why := n.missing[at.Volume]; why != "" {
+			r.MissingVolume, r.MissingError = at.Volume, why
+			break
+		}
+	}
+	return r
 }
 
 // StopAll stops every execution at once, as told by S0102, and returns how many were running.

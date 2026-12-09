@@ -62,6 +62,9 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		c.byInst[inst.ID] = wid
 		c.mu.Unlock()
 	}
+	if done, err := c.volumeContents(ctx, v, w, inst, has); done || err != nil {
+		return err
+	}
 	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid}
 	if !has {
 		if w.State != store.Live {
@@ -317,13 +320,58 @@ func (c *Controllers) fixVolume(ctx context.Context, v store.View, w store.Objec
 		d.Reason = fmt.Sprintf("volume %s: fixed again, empty, on node %s for %s, after volume replace --empty (its data on %s is lost)",
 			vol.Name, node, w.Name, view.Str(c.k.VolumeNode, pn.stale, "node"))
 		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: pn.stale.ID, Prev: pn.stale.Rev,
-			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n)}}}
+			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n), "contents": raw("new")}}}
 	}
 	if err := c.decide(ctx, v, instancesP, d); err != nil {
 		return err
 	}
 	c.instances.Add(w.ID)
 	return nil
+}
+
+// volumeContents records what is known of a pinned volume's data, one decision at a time:
+//   - once the volume's node reports it made or attached, its contents are existing, and every
+//     later Assign tells the node so (Volume.existing): a node that then cannot find it reports
+//     it missing (R0112) and never makes it empty;
+//   - after volume replace --empty, while the instance stays on the volume's node (which
+//     reported it missing), the volume is fixed again there with contents new, so the node
+//     makes it empty at the instance's next start.
+//
+// done is true when it decided; the workload is queued again.
+func (c *Controllers) volumeContents(ctx context.Context, v store.View, w, inst store.Object, has bool) (done bool, err error) {
+	pins, err := c.pins(v, w)
+	if err != nil {
+		return false, err
+	}
+	for _, pn := range pins {
+		switch {
+		case pn.hasStale && has && view.Str(c.k.Instance, inst, "node") == view.Str(c.k.VolumeNode, pn.stale, "node") &&
+			slices.Contains(c.o.Sessions.Placeable(), view.Str(c.k.VolumeNode, pn.stale, "node")):
+			return true, c.fixVolume(ctx, v, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"))
+		case pn.node != "" && c.o.Evidence != nil:
+			rec, ok, err := view.VolumeNodeRecord(v, c.k, pn.vol.ID)
+			if err != nil || !ok {
+				return false, err
+			}
+			if view.Str(c.k.VolumeNode, rec, "contents") == "existing" {
+				continue
+			}
+			st := c.o.Evidence.Volume(pn.node, pn.vol.ID).State
+			if st != "made" && st != "attached" {
+				continue
+			}
+			d := admission.Decision{Tenant: pn.vol.Tenant, RequestID: ident.New(), Target: pn.vol.ID,
+				Reason: fmt.Sprintf("volume %s: node %s reports it %s; its data now exists there, and the node is told so", pn.vol.Name, pn.node, st),
+				Rows: []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: rec.ID, Prev: rec.Rev,
+					Fields: map[string]json.RawMessage{"contents": raw("existing")}}}}
+			if err := c.decide(ctx, v, instancesP, d); err != nil {
+				return true, err
+			}
+			c.instances.Add(w.ID)
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // isolation is the workload's isolation class; a node must list it in its hello.

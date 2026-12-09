@@ -67,13 +67,20 @@ func run(name string, args ...string) (string, error) {
 	return out.String(), nil
 }
 
+// ErrNoGroup is a volume group that is not there, or not yet: after a boot its disk may not
+// have been found. It means "not ready", never "the volume is gone".
+var ErrNoGroup = errors.New("no volume group")
+
+// ErrGone is a volume made before whose logical volume or filesystem is not there.
+var ErrGone = errors.New("volume gone")
+
 // Check says whether the volume group exists, in words a person can act on.
 func (l LVM) Check() error {
 	if l.VG == "" {
-		return errors.New("this node has no volume group: start the agent with --volume-group NAME")
+		return fmt.Errorf("%w: this node has no volume group: start the agent with --volume-group NAME", ErrNoGroup)
 	}
 	if _, err := run("vgs", "--noheadings", "-o", "vg_name", l.VG); err != nil {
-		return fmt.Errorf("volume group %s does not exist on this node (the agent's --volume-group): %v", l.VG, err)
+		return fmt.Errorf("%w: volume group %s is not on this node, or not yet (the agent's --volume-group): %v", ErrNoGroup, l.VG, err)
 	}
 	return nil
 }
@@ -110,9 +117,10 @@ func (l LVM) size(name string) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(out), 10, 64)
 }
 
-// Ensure makes the volume's logical volume if it is not there: thick, of at least size
-// bytes (LVM rounds up to its extent size). It returns the device path.
-func (l LVM) Ensure(id string, size int64) (string, error) {
+// Ensure returns the volume's device path. When the logical volume is not there it makes
+// one, thick, of at least size bytes (LVM rounds up to its extent size), but only when
+// create is set: a volume made before is never made again, empty, under the same id.
+func (l LVM) Ensure(id string, size int64, create bool) (string, error) {
 	if err := l.Check(); err != nil {
 		return "", err
 	}
@@ -125,6 +133,10 @@ func (l LVM) Ensure(id string, size int64) (string, error) {
 	case have < 0:
 		if as, _ := l.size(AsidePrefix + id); as >= 0 {
 			return "", fmt.Errorf("volume %s was set aside (%s/%s); it is not made again", id, l.VG, AsidePrefix+id)
+		}
+		if !create {
+			return "", fmt.Errorf("%w: the logical volume %s/%s is not in the group, and this volume was made before; "+
+				"it is not made again empty: restore it, or acknowledge the loss with volume replace --empty", ErrGone, l.VG, name)
 		}
 		if _, err := run("lvcreate", "-q", "-y", "--type", "linear", "-L", strconv.FormatInt(size, 10)+"b", "-n", name, l.VG); err != nil {
 			return "", fmt.Errorf("making %s/%s of %d bytes: %v", l.VG, name, size, err)
@@ -192,10 +204,20 @@ func devNum(dev string) (string, error) {
 	return fmt.Sprintf("%d:%d", unix.Major(st.Rdev), unix.Minor(st.Rdev)), nil
 }
 
-// Mount mounts dev at dir, formatting it first only when it carries no signature, and makes
-// the data subdirectory. A dev already mounted at dir is left as it is. It returns the path
-// to pass into the sandbox.
-func Mount(dev, dir string) (string, error) {
+// FSUUID is the filesystem UUID on dev, or "".
+func FSUUID(dev string) string {
+	out, err := exec.Command("blkid", "-p", "-s", "UUID", "-o", "value", dev).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// Mount mounts dev at dir and makes the data subdirectory. It formats dev first only when
+// format is set and dev carries no signature at all. When uuid is not "", the filesystem must
+// be that one. A dev already mounted at dir is left as it is. It returns the path to pass
+// into the sandbox.
+func Mount(dev, dir string, format bool, uuid string) (string, error) {
 	want, err := devNum(dev)
 	if err != nil {
 		return "", err
@@ -214,17 +236,24 @@ func Mount(dev, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	switch sig {
-	case "":
+	switch {
+	case sig == "" && !format:
+		return "", fmt.Errorf("%w: %s holds no filesystem, and this volume was made before; it is not formatted again: "+
+			"restore it, or acknowledge the loss with volume replace --empty", ErrGone, dev)
+	case sig == "":
 		if _, err := run("mkfs.ext4", "-q", "-m", "0", dev); err != nil {
 			return "", fmt.Errorf("formatting %s: %v", dev, err)
 		}
 		if sig, err = signature(dev); err != nil || sig != "ext4" {
 			return "", fmt.Errorf("%s: no ext4 signature after formatting (%q, %v)", dev, sig, err)
 		}
-	case "ext4":
+	case sig == "ext4":
 	default:
 		return "", fmt.Errorf("%s carries a %s signature, not ext4; the agent formats only a device with no signature at all, and left it untouched", dev, sig)
+	}
+	if got := FSUUID(dev); uuid != "" && got != uuid {
+		return "", fmt.Errorf("%w: %s holds filesystem %q, not %s, the one made for this volume; it is not mounted: "+
+			"restore it, or acknowledge the loss with volume replace --empty", ErrGone, dev, got, uuid)
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err

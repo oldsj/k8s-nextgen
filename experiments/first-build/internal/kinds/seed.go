@@ -216,7 +216,8 @@ var seedKinds = []struct{ name, def string }{
 	{"volume_node", `{"class":"decision","converges":"commit","fields":[
 		{"name":"volume","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
-		{"name":"replacement","type":{"base":"int","min":0},"default":0,"effect":"live"}]}`},
+		{"name":"replacement","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"contents","type":{"base":"enum","values":["new","existing"]},"default":"new","effect":"live"}]}`},
 	{"instance", `{"class":"decision","converges":"commit","fields":[
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},

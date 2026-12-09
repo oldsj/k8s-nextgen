@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 )
 
@@ -29,6 +30,9 @@ type record struct {
 	Times      Times                `json:"times"`
 	StoppedAt  *time.Time           `json:"stopped_at"`
 	StopSent   bool                 `json:"stop_sent"` // a report showing it stopped went out
+	// A volume the instance attaches was missing when it started (SyncVolumes).
+	MissingVolume ident.ID `json:"missing_volume,omitempty"`
+	MissingError  string   `json:"missing_error,omitempty"`
 }
 
 // exitEvent is one line of control.log: the workload's process exits with Code at At.
@@ -83,6 +87,12 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 		return ex
 	}
 	ex.ImageDigest = fakeDigest(a.Image)
+	if !r.MissingVolume.IsZero() {
+		ex.State = "failed"
+		ex.VolumeMissing, ex.VolumeError = r.MissingVolume, r.MissingError
+		ex.Output = []string{"not started: " + ex.VolumeError}
+		return ex
+	}
 	if b.Kind == "volmissing" && len(a.Volumes) > 0 {
 		// The node cannot find the data of a volume the instance attaches, so the instance is
 		// not started.

@@ -1850,3 +1850,72 @@ The largest store tried held 19,001 tenants (33 MB); the twentieth changeset of 
 Not done: paging the walks instead of one large read. The sessions' and controllers' walks still read every tenant on every scan; the tenant budget bounds that cost, and the time per scan at 20,000 tenants was not measured. Workloads, volumes and other objects have no count budget of their own yet: a store would pass the scan budget's 10,000,000 rows only far beyond any size tried here.
 
 The backup unit: `nextgen-backup.service` now has `ExecCondition` testing that `NEXTGEN_BACKUP_TARGET` is set, and reads `backup.env` only if it is there. With no target the hourly run is skipped and the unit stays inactive; a configured run that fails still marks it failed. Checked on the test VM (systemd 255) with a transient unit of the same condition: an empty target left it inactive, a set target with a failing run left it failed.
+
+## Build log: a volume that existed is never made again, empty
+
+The C6 drill found it: an agent whose logical volume had vanished made a new, empty one under the same identity and reported it `made`, so Postgres would have started on an empty cluster with no diagnosis. This is the control plane's half, and the fake node's.
+
+- **The record.** `volume_node` has a new field, `contents`: `new` until the volume's node reports it `made` or `attached`, then `existing`. controller:instances writes it, one decision, reason "node N reports it made; its data now exists there, and the node is told so".
+- **The wire.** Protocol version 9 carries `Assign.volumes[].existing`. It is true when the volume's record says `existing` and no `volume replace --empty` came after it. A node told `existing` that cannot find the volume's storage reports it `missing`, so the instance is not started and R0112 opens. It never makes the volume. Version 9 is pinned over this block and C4's sign-in block together.
+- **Lifting it.** `volume replace --empty` is allowed once the node reports the volume missing. If the instance stays on that node, the controller fixes the volume again there with `contents: new`, so the next Assign says `existing: false` and the node makes it empty. If the node is gone, the existing path fixes the volume on the next node, also with `contents: new`.
+- **The fake node** keeps each volume it makes as a file, DIR/volumes/<id>. Removing the file loses the volume, as `lvremove` does on a real node. At the next start it reports the volume missing ("existed on this node and is gone from its volume group; it is not made again, empty").
+- **Stage 2, step 19:** pg on fake-j; `contents` becomes `existing`; the file is removed and pg exits; R0112 opens with the node's words, and no file is made; `volume replace --empty`; pg is attached again with a new file, and `contents` becomes `existing` again.
+
+Not done here: the real agent's half (`internal/agent`, another implementer). Until it lands, `scripts/home3-postgres.sh` step 5 fails on a real node with "the node made pg-data again, empty". The control plane and the fake node show the path; a real node does not yet.
+
+## Build log: the vanished volume, the agent's half
+
+The agent's side of the block above, on the real node.
+
+- **The rule.** A volume is made, and formatted, only when the Assign says `existing: false`. Told `existing: true`, the agent never makes it. Three things make it report the volume `missing` with the reason, and create nothing:
+  - the logical volume `ngv-<id>` is not in the group;
+  - the logical volume holds no filesystem signature;
+  - its filesystem UUID is not the one the agent recorded when it made it.
+- **The agent's record**, the second line of defence. At a volume's first mount the agent writes `<agent dir>/volume-records/<id>.json`: the group, the filesystem UUID from `blkid -p`, and the time. The folder's entry is synced. The control plane does not know the UUID, so only the record catches a logical volume of the right name with another filesystem on it. When the control plane says `existing: false` for a volume the agent has a record of (after `volume replace --empty`), the agent makes it empty, logs that it did, and replaces the record.
+- **The volume group not there** is "not ready", never "gone". `Check` fails with `ErrNoGroup`; the agent logs one "waiting" line, reports nothing for the volume, and tries again every 2 s. An inactive logical volume is listed by `lvs` and activated by `Ensure`, so it is never taken as gone either. In the six power cuts the group was active before the agent started every time, and the counter came back with its value each time.
+
+### Shown on the trial VM
+- **Removed under a stopped node.** The counter answered 2, 3, 4. The agent was stopped, the volume unmounted and `lvremove`d, and the agent started. 20 s later the group held no logical volume. The volume read `missing: volume gone: the logical volume ... is not in the group`, and R0112 was open with the node's words.
+- **`volume replace counter --empty`.** It committed, the agent made the logical volume again, the counter was ready again after the backoff, and it answered 1.
+- **No group at the start.** The counter answered 3. The agent was stopped, the group deactivated, and the physical volume's SCSI device deleted, so the group was gone. The agent started, and for 15 s the workload was not ready with its volume "not reported", never missing. The log held one "waiting: no volume group" line. The disk was rescanned; 2 s later the counter answered 4 and the group held the same logical volume.
+
+## Build log: C5 (node), the parts outside the rules
+
+The rules (`internal/agent/netns/rules.go`) wait for the sign-in join, which is changing that file. Built so far:
+
+- **The default route.** Each instance gets a default IPv4 route via the pool's first address, as well as the route to that address. The node's rules decide what passes. With no outbound rules yet, the forward chain drops all of the instance's IPv4, as before.
+- **resolv.conf** names the pool's first address. Before, it was empty.
+- **The resolver** (`internal/agent/agent/outside.go`). It runs in the agent on the pool's first address, port 53, UDP and TCP. The sockets bind with `IP_FREEBIND`, because the address lives on each instance's host veth and may not exist yet. The asker is known by its source address.
+  - An A query for a name the asker declares is forwarded to the machine's own resolvers (`/etc/resolv.conf`, over TCP when the answer is truncated). Each public address joins the asker's allow list on each declared port of that name. It stays for the answer's TTL, at least 30 s and at most 1 h. The answer leaves only after the rules hold its addresses.
+  - An address that is not public is dropped from the answer and never joins the list. A declared public name pointed at a home address (DNS rebinding) cannot open the LAN. Naming a private prefix is the only way to reach one.
+  - AAAA and other types for a declared name get an empty answer. An undeclared name gets NXDOMAIN. A source that is no instance gets REFUSED.
+- **The allow lists** (`outsideAllowed`): for each live instance, its prefixes on their ports, its `internet` ports, and its unexpired name answers. Answers for a name or port no longer declared are dropped. `outside` is now a live field on the running instance. `netns.NotPublic` lists what `internet` never reaches: 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12, 192.0.0/24, the three documentation ranges, 192.88.99/24, 192.168/16, 198.18/15, 224/4 and 240/4. The node's own IPv4 addresses are excluded too.
+
+Shown on the trial VM, from inside three sandboxes with busybox `nslookup`. The instance that declared `example.com:443`, `localtest.me:80` and `internet:443` had these routes: `default via` the pool's first address, and the address itself. It got:
+  - example.com: two public addresses;
+  - AAAA example.com: an empty answer;
+  - example.org: NXDOMAIN;
+  - localtest.me: an empty answer, logged as "dropped 127.0.0.1, not a public address".
+
+The two instances that declared nothing got NXDOMAIN for all of them. The input rule that lets DNS reach the resolver was put in by hand for this check. It belongs in `rules.go`.
+
+Left for after the join, in `rules.go` and the welcome:
+- IPv4 forwarding and the masquerade for the pool;
+- the allow sets in the forward chain;
+- the input accept for DNS to the resolver;
+- the fence gate.
+
+`experiments/local.env` has no `HOME_FENCE_REFUSE` or `HOME_FENCE_ANSWER`, and no key file beside it holds them. The gate will use targets derived on the machine: its gateway, its DNS server, its own address, and the Hyper-V host if the alias resolves.
+
+## Build log: a removed route ends its open connections
+
+Decided: when a snapshot loads without a route, the gateway ends that route's open connections at once. This covers WebSockets and other upgraded connections, and requests still in flight. A route keeps its connections from one snapshot to the next only when its name, kind (public or signed-in), address and host are all unchanged. So a route that changes from public to signed-in also ends the connections it had while public. The stated time is the snapshot's arrival: the close follows the load at once.
+
+The change is in `internal/agent/gateway/proxy.go`, three places:
+- `route.done`, a channel that is carried over to the new table when the route is kept;
+- `load` closes the channels of the routes that were dropped, and logs "N routes removed: their open connections end now";
+- `forward` gives each request a context that is cancelled when its route's channel closes. Go's reverse proxy closes an upgraded connection when the request's context ends.
+
+Nothing else in the sign-in files changed.
+
+Shown on the trial VM: a WebSocket-style upgraded connection (101, then a line a second) to a Python backend through the gateway. `delete route ws` committed while the connection was open, and the connection ended 2.4 s after the commit.

@@ -19,6 +19,7 @@ type SpecOptions struct {
 	Cgroup   string // linux.cgroupsPath
 	Memory   int64
 	Hosts    string // /etc/hosts content
+	Resolver string // the nameserver for /etc/resolv.conf; empty: none
 	// HostsFile, when set, is a host file holding Hosts, bind-mounted read-only at /etc/hosts,
 	// so the agent can rewrite it while the sandbox runs (a bind mount is not under the
 	// rootfs overlay).
@@ -40,8 +41,8 @@ type SpecOptions struct {
 // Bind is one host directory at a path inside the sandbox.
 type Bind struct{ Source, Dest string }
 
-// PatchSpec patches bundle/config.json and writes /etc/hosts and an empty
-// /etc/resolv.conf into the rootfs. Files are written before the sandbox
+// PatchSpec patches bundle/config.json and writes /etc/hosts and /etc/resolv.conf into the
+// rootfs; resolv.conf names the agent's resolver, or is empty. Files are written before the sandbox
 // starts: with runsc's default rootfs overlay (root:self), a file the host
 // writes into the rootfs later is not seen inside.
 func PatchSpec(bundle string, o SpecOptions) error {
@@ -123,7 +124,11 @@ func PatchSpec(bundle string, o SpecOptions) error {
 		return err
 	}
 	// An image's /etc/hosts may be a symlink out of the rootfs: replace it.
-	for name, content := range map[string]string{"hosts": o.Hosts, "resolv.conf": ""} {
+	resolv := ""
+	if o.Resolver != "" {
+		resolv = "nameserver " + o.Resolver + "\n"
+	}
+	for name, content := range map[string]string{"hosts": o.Hosts, "resolv.conf": resolv} {
 		f := filepath.Join(etc, name)
 		os.Remove(f)
 		if err := os.WriteFile(f, []byte(content), 0o644); err != nil {

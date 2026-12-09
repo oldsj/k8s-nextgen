@@ -83,6 +83,7 @@ type Agent struct {
 	bootID   string    // this boot's ID
 	vols     *vols     // the node's volumes
 	gw       *gwState  // the gateway's socket; nil with no gateway user
+	out      *outside  // the resolver and its answers (outside.go)
 	newBoot  bool      // the state was written in another boot: nothing is taken back
 	changed  chan struct{}
 	runtime  string
@@ -112,7 +113,7 @@ func Run(o Options) int {
 	ag := &Agent{o: o, d: d, rs: sandbox.Runsc{Path: o.Runsc, Root: sandbox.Root},
 		cache: image.Cache{Dir: o.ImageCache}, run: ident.New(), t: timing.Real(),
 		execs: map[ident.ID]*exe{}, finished: map[string]bool{}, changed: make(chan struct{}, 1), rulesc: make(chan struct{}, 1),
-		prefix: o.Prefix}
+		prefix: o.Prefix, out: newOutside()}
 	if ag.cache.Dir == "" {
 		ag.cache.Dir = filepath.Join(o.Dir, "images")
 	}
@@ -303,6 +304,9 @@ func (ag *Agent) welcome(w *nodeproto.Welcome) error {
 	if first {
 		go ag.rulesLoop()
 		go ag.vols.loop()
+		if err := ag.resolverStart(); err != nil {
+			ag.logf("resolver: %v", err)
+		}
 		ag.afterWelcome()
 	}
 	return err
@@ -522,7 +526,7 @@ func (ag *Agent) assign(set []nodeproto.Assignment) {
 			delete(ag.execs, inst)
 		default:
 			changed := !reflect.DeepEqual(x.a.Calls, a.Calls)
-			x.a.ReadyWithinMs, x.a.Calls = a.ReadyWithinMs, a.Calls // live fields
+			x.a.ReadyWithinMs, x.a.Calls, x.a.Outside = a.ReadyWithinMs, a.Calls, a.Outside // live fields
 			if changed {
 				x.rewriteHosts() // the rules follow from the rebuild after every assignment
 			}

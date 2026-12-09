@@ -117,8 +117,10 @@ func Setup(c Config) error {
 	if c.IPv4.IsValid() {
 		steps = append(steps,
 			[]string{"-n", c.NS, "addr", "add", c.IPv4.String() + "/32", "dev", "eth0"},
-			// A route to the pool's first address only: no IPv4 default route.
+			// The pool's first address is the next hop and the resolver. The default route lets
+			// the instance try anything; the node's rules pass only what it declared (outside).
 			[]string{"-n", c.NS, "route", "add", c.Gateway4.String(), "dev", "eth0", "scope", "link"},
+			[]string{"-n", c.NS, "route", "add", "default", "via", c.Gateway4.String(), "dev", "eth0"},
 			[]string{"addr", "add", c.Gateway4.String() + "/32", "dev", c.Veth},
 			[]string{"route", "replace", c.IPv4.String() + "/32", "dev", c.Veth, "src", c.Gateway4.String()},
 		)

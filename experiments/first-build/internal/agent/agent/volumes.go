@@ -3,11 +3,16 @@
 package agent
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/agent/state"
 	"github.com/oldsj/k8s-nextgen/internal/agent/volume"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -27,6 +32,8 @@ type vols struct {
 	want  map[ident.ID]nodeproto.Volume
 	state map[ident.ID]volState // what the node holds, as last seen
 	kick  chan struct{}
+
+	noGroup bool // the group was not there at the last try: logged once until it is
 }
 
 type volState struct {
@@ -42,6 +49,44 @@ func newVols(ag *Agent) *vols {
 
 // dir is where a volume is mounted on the node.
 func (v *vols) dir(id ident.ID) string { return filepath.Join(v.ag.o.Dir, "volumes", id.String()) }
+
+// made is the agent's record of a volume it made: written, and synced, once the volume's
+// filesystem is first mounted. A volume with a record is never made again, empty, under the
+// same id, whatever the Assign says: if it is gone it is reported missing.
+type made struct {
+	VG     string    `json:"vg"`
+	FSUUID string    `json:"fs_uuid"`
+	At     time.Time `json:"at"`
+}
+
+func (v *vols) recordPath(id ident.ID) string {
+	return filepath.Join(v.ag.o.Dir, "volume-records", id.String()+".json")
+}
+
+// mkdirSynced makes dir, if it is not there, and syncs its parent so the entry survives a cut.
+func mkdirSynced(dir string) error {
+	if _, err := os.Stat(dir); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	p, err := os.Open(filepath.Dir(dir))
+	if err != nil {
+		return err
+	}
+	defer p.Close()
+	return p.Sync()
+}
+
+func (v *vols) readMade(id ident.ID) (made, bool) {
+	var m made
+	b, err := os.ReadFile(v.recordPath(id))
+	if err != nil || json.Unmarshal(b, &m) != nil {
+		return made{}, false
+	}
+	return m, true
+}
 
 // scan records what the group already holds, for the first reports.
 func (v *vols) scan() {
@@ -122,17 +167,68 @@ func (v *vols) ready(id ident.ID) (string, error) {
 	}
 	v.op.Lock()
 	defer v.op.Unlock()
-	dev, err := v.lvm.Ensure(id.String(), x.SizeBytes)
+	// A volume may be made, and formatted, only when the control plane says it is new
+	// (existing false: never reported made, or its loss acknowledged with volume replace
+	// --empty). Told it exists, the agent never makes it: a missing logical volume, a blank
+	// one, or a filesystem other than the one it recorded making is reported missing. The
+	// agent's record is the second line of defence: it holds the filesystem's UUID, which
+	// the control plane does not know.
+	v.mu.Lock()
+	if v.noGroup && v.lvm.Check() == nil {
+		v.noGroup = false
+		v.ag.logf("volume group %s: there; making volumes ready", v.lvm.VG)
+	}
+	v.mu.Unlock()
+	rec, wasMade := v.readMade(id)
+	create := !x.Existing
+	uuid := rec.FSUUID
+	if create {
+		uuid = "" // new, or a loss acknowledged: what was recorded no longer binds
+	}
+	dev, err := v.lvm.Ensure(id.String(), x.SizeBytes, create)
 	if err == nil {
 		var data string
 		was := volume.Mounted(v.dir(id))
-		if data, err = volume.Mount(dev, v.dir(id)); err == nil {
+		if data, err = volume.Mount(dev, v.dir(id), create, uuid); err == nil {
 			if !was {
 				v.ag.logf("volume %s (%s): mounted", x.Name, id) // after a boot, before its instance starts
 			}
-			v.record(id, volState{state: "made"})
-			return data, nil
+			if fs := volume.FSUUID(dev); !wasMade || fs != rec.FSUUID {
+				if wasMade {
+					v.ag.logf("volume %s (%s): made again empty, as the control plane says it is new; the record of %s is replaced",
+						x.Name, id, rec.At.Format(time.RFC3339))
+				}
+				m := made{VG: v.lvm.VG, FSUUID: fs, At: time.Now().UTC()}
+				if err = mkdirSynced(filepath.Dir(v.recordPath(id))); err == nil {
+					err = state.WriteJSON(v.recordPath(id), m)
+				}
+				if err != nil {
+					err = fmt.Errorf("recording volume %s as made: %v", id, err)
+				}
+			}
+			if err == nil {
+				v.record(id, volState{state: "made"})
+				return data, nil
+			}
 		}
+	}
+	if errors.Is(err, volume.ErrNoGroup) {
+		// Not there yet, after a boot, or not at all: not ready. The volume is not reported
+		// missing for it, and is tried again in 2 s.
+		v.mu.Lock()
+		first := !v.noGroup
+		v.noGroup = true
+		v.mu.Unlock()
+		if first {
+			v.ag.logf("volume %s (%s): waiting: %v", x.Name, id, err)
+		}
+		time.AfterFunc(2*time.Second, func() {
+			select {
+			case v.kick <- struct{}{}:
+			default:
+			}
+		})
+		return "", err
 	}
 	v.ag.logf("volume %s (%s): %v", x.Name, id, err)
 	v.record(id, volState{state: "missing", err: err.Error()})

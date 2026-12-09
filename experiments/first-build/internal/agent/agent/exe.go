@@ -252,7 +252,7 @@ func (x *exe) start() bool {
 			return err
 		}
 		host := hostName(a)
-		o := sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host,
+		o := sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host, Resolver: pool.Masked().Addr().Next().String(),
 			NetNS: netns.Path(ns), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts(addr, host, a.Calls),
 			HostsFile: filepath.Join(x.dir, "hosts"), Binds: binds}
 		// Secrets: files in the agent's ramfs, bound read-only; values for the environment

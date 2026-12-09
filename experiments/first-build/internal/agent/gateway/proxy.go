@@ -93,6 +93,10 @@ type route struct {
 	seals *routeSeals // nil with si, or when the route has no usable identity
 	ready []string
 	rr    atomic.Uint64
+	// done is closed when a snapshot loads without this route: the same name, kind, address
+	// and host. Its open connections, WebSockets and other upgraded ones among them, end
+	// then. A route kept from one snapshot to the next keeps its channel.
+	done chan struct{}
 }
 
 func (r *route) pick() string {
@@ -359,6 +363,11 @@ func (g *gw) load(s *Snapshot) {
 		ready := 0
 		add := func(r Route, kind int) *route {
 			rt := &route{name: r.Name, kind: kind, host: strings.ToLower(r.Host)}
+			if was := old.byAddr[addr][rt.host]; was != nil && was.name == rt.name && was.kind == kind && was.done != nil {
+				rt.done = was.done
+			} else {
+				rt.done = make(chan struct{})
+			}
 			for _, b := range r.Backends {
 				if b.Ready {
 					rt.ready = append(rt.ready, b.Addr)
@@ -415,6 +424,26 @@ func (g *gw) load(s *Snapshot) {
 			len(gwy.Routes)+len(gwy.SignedInRoutes), len(gwy.SignedInRoutes), ready))
 	}
 	g.t.Store(t)
+	// End the connections of every route this snapshot dropped or changed in kind.
+	kept := map[chan struct{}]bool{}
+	for _, hosts := range t.byAddr {
+		for _, rt := range hosts {
+			kept[rt.done] = true
+		}
+	}
+	ended := 0
+	for _, hosts := range old.byAddr {
+		for _, rt := range hosts {
+			if rt.done != nil && !kept[rt.done] {
+				close(rt.done)
+				kept[rt.done] = true // closed once
+				ended++
+			}
+		}
+	}
+	if ended > 0 {
+		g.logf("%d routes removed: their open connections end now", ended)
+	}
 	for _, si := range old.signIns { // the settings were rebuilt: let the old ones' idle connections go
 		si.tr.CloseIdleConnections()
 	}
@@ -549,7 +578,19 @@ func (g *gw) forward(w http.ResponseWriter, r *http.Request, rt *route, who *per
 	if who != nil {
 		f.issuer = rt.si.issuer
 	}
-	g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, f)))
+	ctx, cancel := context.WithCancel(context.WithValue(r.Context(), ctxKey{}, f))
+	defer cancel()
+	if rt.done != nil {
+		// The reverse proxy closes an upgraded connection when its request's context ends.
+		go func() {
+			select {
+			case <-rt.done:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	g.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // validRouteID says whether s can be a route's identity: 1 to 64 of 0-9, a-f and "-".

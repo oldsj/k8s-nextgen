@@ -76,7 +76,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19"}
 SCALE=${STAGE2_SCALE:-10}
 LITERAL=${STAGE2_LITERAL:-0}
 STEP=""
@@ -275,7 +275,7 @@ TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail 
 [ -n "$TOKEN_owner" ] || fail "token add printed no token"
 TOKEN_second=$("$BIN" token add --file "$TOK" --person second --role admin | tail -1) # step 14
 TOKEN_agent=$("$BIN" token add --file "$TOK" --person owner --agent helper --role admin | tail -1) # step 16
-for n in a b c d e f g h i; do
+for n in a b c d e f g h i j; do
 	t=$("$BIN" token add --file "$TOK" --node "fake-$n" | tail -1)
 	[ -n "$t" ] || fail "token add --node fake-$n printed no token"
 	eval "TOKEN_fake_$n=\$t"
@@ -1576,6 +1576,39 @@ if wants 18; then
 	say "pg runs on fake-h with db empty; the volume's node decisions:"
 	say "$OUT" | grep volume_node | sed 's/^/    /' | cut -c1-200
 	stopfake "$F18H"
+	no_failed
+fi
+
+if wants 19; then
+	# A volume that existed is never made again, empty (home trial C6). Once its node reports
+	# it made or attached, the control plane records its contents as existing and tells the
+	# node so in every Assign (Volume.existing). The fake node keeps each volume as a file;
+	# removing it loses the volume, as lvremove would. At the next start the node reports it
+	# missing (R0112) and does not make it; volume replace --empty lifts that.
+	step "19. A lost volume is reported missing, not made again empty"
+	tenant s19
+	printf '{"changes":[{"op":"put","kind":"volume","name":"db","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"workload","name":"pg","fields":{"image":"docker.io/library/postgres:17","ports":[{"port":5432}],"mounts":[{"volume":"db","path":"/var/lib/postgresql"}]}}]}' >"$WORK/pg19.json"
+	nx 0 apply -f "$WORK/pg19.json" --tenant s19
+	fake fake-j "$WORK/f19" "pg=listen:5432"
+	F19=$FPID
+	waitfor 20 'on node fake-j, attached' view workload pg --tenant s19
+	waitfor 20 'its data now exists there' decisions --from 1.0 --kind volume_node --tenant s19
+	vid=$(getf s19 volume db id)
+	[ -f "$WORK/f19/volumes/$vid" ] || fail "fake-j holds no file for volume db"
+	rm "$WORK/f19/volumes/$vid"
+	"$BIN" fake exit --dir "$WORK/f19" --workload pg --code 1 || fail "fake exit"
+	waitfor 40 'R0112' view workload pg --tenant s19
+	say "$OUT" | grep -E 'R0112|the node said' | sed 's/^ */    /'
+	need "existed on this node and is gone from its volume group; it is not made again, empty" "R0112's text"
+	[ -f "$WORK/f19/volumes/$vid" ] && fail "fake-j made volume db again, empty"
+	grep -q "volume s19/db missing" "$WORK/f19/log" || fail "fake-j did not report db missing: $(tail -5 "$WORK/f19/log")"
+	nx 0 volume replace db --empty --tenant s19
+	waitfor 40 'on node fake-j, attached' view workload pg --tenant s19
+	[ -f "$WORK/f19/volumes/$vid" ] || fail "fake-j did not make db after volume replace --empty"
+	waitfor 20 'fixed again, empty, on node fake-j' decisions --from 1.0 --kind volume_node --tenant s19
+	say "volume db's decisions:"
+	say "$OUT" | grep volume_node | sed 's/^/    /' | cut -c1-200
+	stopfake "$F19"
 	no_failed
 fi
 

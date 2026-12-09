@@ -222,10 +222,11 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 	var vols []nodeproto.Volume
 	var gws []nodeproto.Gateway
 	volState := map[ident.ID]string{} // each volume's last reported state, to print changes
+	var lost map[ident.ID]string      // volumes told existing and not found, with why
 	report := func(inv []nodeproto.Execution, now time.Time) bool {
 		a.seq++
 		r := nodeproto.Report{Session: sess, Seq: a.seq, Echo: echo, AssignVersion: version, Executions: inv,
-			Volumes: volumeReports(vols, a.n.Held(), inv, volState), Gateways: gatewayReports(gws)}
+			Volumes: volumeReports(vols, lost, a.n.Held(), inv, volState), Gateways: gatewayReports(gws)}
 		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
 			return false
 		}
@@ -253,6 +254,7 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 				_, code, done := a.refused(m.Refused)
 				return code, done
 			case m.Assign != nil:
+				lost = a.n.SyncVolumes(m.Assign.Volumes)
 				if err := a.n.Assign(m.Assign.Instances, now); err != nil {
 					a.logf("assign: %v", err)
 				}
@@ -521,11 +523,15 @@ func secretLines(insts []nodeproto.Assignment) string {
 	return b.String()
 }
 
-// volumeReports is what the fake node says of its volumes: it pretends to make each active
-// one, reports it attached while a running instance has it, missing when an instance's
-// behaviour is volmissing, and set aside once deleted. It prints each change of state.
-func volumeReports(vols []nodeproto.Volume, held []nodeproto.Assignment, inv []nodeproto.Execution, last map[ident.ID]string) []nodeproto.VolumeReport {
+// volumeReports is what the fake node says of its volumes: it makes each active one (a file in
+// its directory), reports it attached while a running instance has it, missing when an
+// instance's behaviour is volmissing or when the control plane says it exists and its file is
+// gone (lost), and set aside once deleted. It prints each change of state.
+func volumeReports(vols []nodeproto.Volume, lost map[ident.ID]string, held []nodeproto.Assignment, inv []nodeproto.Execution, last map[ident.ID]string) []nodeproto.VolumeReport {
 	attached, missing := map[ident.ID]bool{}, map[ident.ID]string{}
+	for id, why := range lost {
+		missing[id] = why
+	}
 	running := map[ident.ID]bool{}
 	for _, e := range inv {
 		if e.State == "running" {

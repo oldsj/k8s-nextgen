@@ -155,6 +155,13 @@ type Volume struct {
 	Class     string   `json:"class"`      // "pinned": a thick LV in the node's volume group
 	SizeBytes int64    `json:"size_bytes"` // the LV's size
 	State     string   `json:"state"`      // "active" | "aside"
+	// Existing (version 9, the vanished-volume block): this node has reported the volume
+	// made or attached since it was last fixed here, so its data exists. A node told
+	// Existing that cannot find the volume's storage reports it missing (R0112) and never
+	// makes it: an empty volume under the same identity would hide the loss. It is false
+	// for a volume never reported, and again after `volume replace --empty` acknowledges
+	// the loss; the node then makes it empty.
+	Existing bool `json:"existing"`
 }
 
 // Attach is one volume an instance attaches, read-write, at a path inside it.

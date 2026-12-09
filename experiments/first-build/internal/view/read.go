@@ -643,8 +643,12 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 			if vol.State != store.Live {
 				state = "aside"
 			}
+			// The data exists once this node reported the volume made or attached, unless
+			// volume replace --empty came after: then the record is stale until fixed again.
+			existing := Str(k.VolumeNode, r, "contents") == "existing" &&
+				Int(k.VolumeNode, r, "replacement") >= FInt(vkr, vol, kinds.VolumeReplacements)
 			out = append(out, nodeproto.Volume{ID: vol.ID, Name: strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + vol.Name,
-				Class: FStr(vkr, vol, kinds.VolumeClass), SizeBytes: FInt(vkr, vol, kinds.VolumeSize), State: state})
+				Class: FStr(vkr, vol, kinds.VolumeClass), SizeBytes: FInt(vkr, vol, kinds.VolumeSize), State: state, Existing: existing})
 		}
 	}
 	slices.SortFunc(out, func(a, b nodeproto.Volume) int { return strings.Compare(a.Name+a.ID.String(), b.Name+b.ID.String()) })

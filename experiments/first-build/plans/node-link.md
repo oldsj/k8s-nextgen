@@ -744,3 +744,112 @@ Build log: N0, N1, N2, N3, N4, N5. Verification log. (Empty until written by the
 - **ADR 0022.** The API is served over TLS when `--listen-tls` is given. No client in the binary dials it until N4, except the hidden probe. A token is still a bearer token.
 - **design.md.** `nextgen authority --dir DIR` prints the pin. `--listen-tls IP:PORT` serves the API and the node route over TLS 1.3, with a certificate from the cluster's authority. `authority.pem` and `nextgen.tls-addr` are output files, not state.
 - **CONTEXT.md.** The plan's proposed entry, "Cluster authority", now has code behind it.
+
+### Build log: N2
+
+**Result.** `scripts/node-link.sh 0 1 2` passes on the trial machine (x86_64, runsc release-20261130.0), with the binary cross-built for linux/amd64 by Go 1.26.5. `go vet ./cmd/... ./internal/... ./verify/...` is clean. `go run ./cmd/nextgen debug protocol --check` prints `ok sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`, on the laptop and on the trial machine. `debug protocol --loopback` passes over plain HTTP on loopback. The binding works: the control plane reads it through `r.TLS`, and a hello proven on its own connection passes `VerifyProof` there (the control in step 2.3).
+
+**What the run showed.**
+1. The capture. The real agent dialled `https://` through a tap on loopback, with the pin, and was welcomed (1 connection). The secret-marker workload converged on the node. The agent sent 8984 bytes and received 5800. Both capture files start `16 03`. Neither holds the token, the marker (raw, or as base64 at any alignment), `PRIVATE KEY`, `nextgen-node` or `Authorization`.
+2. A wrong control plane. The impostor is a second server with its own root key. The agent, given the first pin and pointed at it, logged 3 failures, each naming both fingerprints: "untrusted control plane at https://...: the control plane is not trusted: the control plane's authority is not the pinned one: it is sha256:86c1..., and the pin is sha256:a033...; retrying". The impostor logged no request and 3 refused handshakes. The SHA-256 of the agent's `key` and `incarnation` files was the same before and after.
+3. A replayed hello. `debug bind` printed:
+   - `attack: refused S0109 node node-a: the proof does not verify against the key, this connection's nonce and its TLS channel binding`;
+   - `attack, no binding: refused S0109 ...`, the same;
+   - `control: refused S0108 node node-a has a live connection, ...`. The control is a correct proof on its own connection, sent while the agent's is open. So the key, the incarnation and the hello were right in the attacks, and only the binding was wrong.
+
+   `node node-a --field key` and `--field incarnation` were unchanged.
+4. A downgrade. `debug tls --groups X25519` to the node route's listener exits 1 with `remote error: tls: handshake failure`, and no request is logged.
+5. Removal over TLS. After `token remove` and `node remove`, the agent logged `refused S0110 node node-a was removed; ...` and `stopped 0 instances`, exited 3, and its key and incarnation files were gone. With a new token it was welcomed with a new key.
+6. Restore, node kept. A backup by `backup.sh`, restored with `--node-kept node-a`. The restored control plane printed the same pin. The same agent directory, with the same pin and token, was welcomed. The node's key and incarnation, and the agent's two files, were unchanged.
+7. Restore, node lost. The same backup, restored with `--node-lost node-a`. The agent with its old token got `401 ... error[A0100] a node session needs a node's bearer token, ...` and was not welcomed; its files were unchanged. A token added to the restored token file, with a new agent directory, was welcomed with a new key.
+8. `debug protocol --check` on the trial machine prints the line above.
+
+**What was built.**
+- **`internal/nodeproto/conn.go`.**
+  - `Dial(ctx, server, token, DialOptions{Pins})`. For `https://` it runs TLS over its own TCP connection with `trust.ClientConfig(pins)` (departure 7), then keeps the channel binding, `ExportKeyingMaterial("EXPORTER-Channel-Binding", nil, 32)` (RFC 9266). If the exporter fails, the dial fails. A certificate refused by `trust.Verify` comes back wrapped in `ErrUntrusted`. For `http://` (loopback only) the binding is empty.
+  - `CheckServer(server, pins)`: `https://` needs a pin; `http://` still needs a literal loopback IP.
+  - `Accept` reads the binding from `r.TLS` before the hijack. If `r.TLS` is set and the exporter fails, it answers 500 and opens no session.
+  - `Conn.Binding()`.
+  - **A failed write ends the connection.** `Send` records the error and closes the socket under TLS (`tls.Conn.NetConn().Close()`), so no close_notify is written on a corrupt state. Every later `Send` returns that error. Nothing is written on the connection again, and the session's reader then sees the end.
+- **`internal/nodeproto/key.go`.** The proof's message adds the binding, length-prefixed, after the nonce, under the context "nextgen node hello proof, protocol 10". `Prove(k, nonce, binding, h)` and `VerifyProof(nonce, binding, h)`.
+- **`internal/nodeproto/check.go`.** `ProtocolMin` and `ProtocolMax` are 10. Version 10 is pinned by hand to version 9's hash, with a comment that says why. A version-9 agent is refused S0106.
+- **`internal/session/serve.go`.** `Serve` and `TellRemoved` verify the proof against the control plane's own binding (`nc.Binding()`), never against anything the agent sends.
+- **The dialers.** The agent (`internal/agent/agent/agent.go`, `cmd/nextgen/agent.go`), `fake run` and `fake report` take `--authority PIN[,PIN]`, defaulting to `$NEXTGEN_AUTHORITY` (`cmd/nextgen/pins.go`, new). `https://` without a pin is refused at start. `debug protocol --loopback` and `verify/attack/proto.go` pass the connection's empty binding.
+- **`cmd/nextgen/debug_bind.go`** (new, hidden, `NEXTGEN_TEST_HOOKS=1`), wired into `debug.go`.
+- **`cmd/nextgen/server_tls.go`.** The TLS listener's timeouts (below).
+- **`scripts/node-link.sh`.** Step 2. The step-1 helpers and step 0's marked workload became shared functions, so step 2 runs alone.
+
+**The TLS listener's timeouts.** `ReadHeaderTimeout` is 10 s. net/http also uses it as the TLS handshake's deadline (the smallest positive one of the read-header, read and write timeouts), and lifts the read deadline once the headers are in. Both were checked in the Go 1.26.5 source. `IdleTimeout` is 2 minutes, set explicitly, since it defaults to `ReadTimeout`. `MaxHeaderBytes` is 64 KiB. The hijacked node route is unaffected: `Accept` clears every deadline when it takes the connection. There is no `ReadTimeout` or `WriteTimeout`, which would cut `subscribe`'s streamed responses. What stays unbounded:
+- how long a response takes to write, so a client that stops reading holds its connection and its handler;
+- a request body's read time (each handler limits the size, not the time);
+- the number of open connections;
+- everything on the plain loopback listener, which has none of these timeouts (`server.go` is not changed here).
+
+A node's session is bounded by its own deadlines: the hello's 5 s, the silence, and each frame's write (`nodeproto.WriteTimeout`, 10 s).
+
+**Departures from the plan.**
+1. **`internal/cli/test.go` is unchanged.** It has no node-protocol dialer: `test crash`, `check outcomes` and `load` use the API. **`verify/attack/common.go` is unchanged** as well: the attacks dial plain HTTP on loopback, with an empty binding. **`cmd/nextgen/fake.go`** changes only its usage line.
+2. **`debug bind` does more than the plan's three steps.** It adds a second attack, B's nonce signed with no binding, as on a plain link, which is also S0109. With `--control` it sends a correct proof on a third connection and expects S0108. It reads the key and the incarnation from the agent's directory (`--dir`).
+3. **The agent logs every untrusted dial,** not each distinct error once, as it logs other dial errors. The plan's "at least 3 failures" needs it, and a wrong control plane is worth seeing each time.
+4. **Step 2 retires the marked workload after the capture,** so the restores find no instance to adopt or start, and 2.5's `stopped` line reads 0 instances. Step 2 also kills step 0's agent, which step 0 leaves running, and runs `agent clean` before starting its own (`noagents`): the agent's names are the machine's.
+5. **The proof's context string changed** from "protocol 2" to "protocol 10", so no proof made under the old message verifies.
+6. **The S0109 message** names the binding when there is one.
+7. **The authority's client side is a package of its own, `internal/authority/trust`.** The plan has `nodeproto`'s dial use `authority.ClientConfig`. That made the agent link `internal/authority`, the code that holds and issues with the authority's key, and `scripts/stage4.sh` failed its import rule: `the agent imports github.com/oldsj/k8s-nextgen/internal/authority`, then `FAIL: import rule`. `ServerName`, `Group`, `Fingerprint`, `ParsePins`, `ClientConfig`, `ErrPin` and `Verify` moved, unchanged, to `trust`, which holds no key and imports only the standard library. `internal/authority` imports it for the shared constants. `nodeproto`, `cmd/nextgen/pins.go` and `debug tls` (N1's probe, changed only for this) import only `trust`. Stage 4's import rule adds `authority/trust` and nothing else, and says why in its comment.
+
+**Not tested.** The write-timeout rule. No step makes a write time out. It rests on reading `Send` and the Go source: `tls.Conn.Write` sets a permanent error after a timeout, and `Close` would otherwise try a close_notify. One window remains: a `Close` from another goroutine between the failed write and `abort` would try that close_notify. Inference, from the source: it fails, or the peer drops it as a bad record, and it reuses no nonce, since the sequence number advanced when the failed record was sealed.
+
+**What this means for the ADRs.**
+- **ADR 0014.**
+  - A node's session beyond loopback runs over TLS 1.3 to the control plane's `--listen-tls` address. The agent dials `https://` with `--authority PIN` (or `$NEXTGEN_AUTHORITY`), and refuses to start without one. Plain HTTP stays on loopback (N0).
+  - The hello's proof signs the nonce and the TLS connection's tls-exporter channel binding (RFC 9266, 32 bytes), under the context "nextgen node hello proof, protocol 10". The control plane checks it against its own end's binding. So a proof relayed from one TLS connection to another fails, even through a relay that holds a trusted certificate. On the plain loopback link the binding is empty, and the proof is bound to the nonce alone.
+  - An agent whose control plane's certificate does not chain to its pin sends no hello, so nothing an impostor says, S0110 included, reaches it.
+  - The restore paragraph: a restored control plane has the same pin, and a kept node's agent reconnects with it unchanged (step 2.6).
+  - A failed write ends a node's connection, and nothing is written on it again.
+- **ADR 0018.** The channel binding is RFC 9266's tls-exporter. TLS 1.3 makes it safe: no renegotiation, and the exporter depends on the whole handshake.
+- **Node protocol.** Version 10, pinned by hand to version 9's hash: the pin covers the schema only. Versions 9 and 10 do not interoperate, since the proof's message differs. A version-9 agent gets S0106.
+- **design.md, Nodes.** The same as ADR 0014. The TLS listener's timeouts, and what stays unbounded, belong with `--listen-tls`.
+- **The stage 4 plan's import rule** ("Processes") changes: from `internal`, the agent imports only `nodeproto`, `timing`, `ident`, `rev` and `authority/trust`, the authority's client side, which holds no key. The agent never links `internal/authority`. The command-line tool's client (N4) should import only `trust` too.
+- **ADRs 0022 and 0029.** No change from N2.
+
+### Build log: N3
+
+**Result.** `scripts/node-link.sh 0 1 2 3` passes on the trial machine, steps 0 to 2 as in N2's log. Build and `go vet` are clean. `go run ./cmd/nextgen debug protocol --check` prints the same line as in N2: N3 changes no frame. With N2's package split (N2's departure 7) in place, the final runs: on the laptop, over plain HTTP on loopback, `scripts/stage1.sh` passes in 49 s and `scripts/stage2.sh` in 3 min 21 s, with the changes below; on the trial machine, `STAGE4_REQUIRE=1 scripts/stage4.sh` passes, its import checks included, and so does `scripts/node-link.sh 0 1 2 3` again. `stage4.sh` leaves `nextgen0`, `/run/nextgen` and its copy in `/var/tmp/nextgen-stage4` on the host, as it did before this track: node-link's run after it found `nextgen0` present and left it so. They were removed by hand after the runs, and the host then showed forwarding 0 and 0, no nft table, no `nextgen0` and no `/run/nextgen`, as before the first run.
+
+**What the run showed (step 3, over TLS, fake nodes at time scale 10: the session expires 3 s after the node is last heard).**
+1. A stolen token without the key. Fake `nl-a` joined with T1 and was stopped (SIGSTOP). A second fake with T1 and a fresh key got 1 S0101, waited the time it named, until the session expired, then got S0111 10 times in 9 s (three times the expiry) and was never welcomed. After its first S0111 it was refused nothing else. `node nl-a --field key` kept the first key's fingerprint, checked every 0.5 s. The refusal reads: `refused S0111 node nl-a's recorded key sha256:2b44... was last seen live at ...01.311Z, and this agent brings another key, sha256:be7a..., with a token added ...01.265Z. A new key needs a token for the node added after the recorded key was last seen: on the control plane's machine, nextgen token add --file TOKENS --node nl-a, and give the agent that token`.
+2. A legitimate replacement. T2 was added. The second fake, restarted on the same directory with T2, was welcomed, and the key field changed to its key. The first fake, resumed, got S0102 and exited 3.
+3. After a restart. T3 was added, then the control plane restarted. A third fake with T3 and a fresh key got 1 S0101 while the restarted control plane waited for the recorded node, then S0111, and the key did not change. With T4, added after the restart, it was welcomed with its new key.
+4. `STEPS=5 NEXTGEN=<the binary> scripts/stage2.sh` on the trial machine passes: C2, with a token added after C1 was stopped, is refused S0101, then welcomed; after the restart C1 gets S0102 and exits 3.
+
+**What was built.**
+- **`internal/authz/authz.go`.** `Tokens.Added(hash)` returns the token line's time, or "" if it has none. `AddedAfter(added, at)` is true only if the time parses and is after `at`. It is the restore lock-out's `notAfter`, so it compares the same way and fails closed the same way.
+- **`internal/api/nodes.go`.** The node route passes the token's hash, its time and the token file's path to `Registry.Serve`, as a `session.Token`.
+- **`internal/session/serve.go`, `open()`.** In the takeover branch, after S0101 has passed (the live session expired) and only when the hello's key differs from the recorded one: the token's time must be after the node's last-seen time, or the hello is refused S0111, with no retry time. The message names both keys, both times and `nextgen token add --file F --node NAME`. A hello with the recorded key, a first join and a join after `node remove` are unchanged.
+- **Last seen (`internal/session/session.go`, the `node` struct's `seen`).** Wall clock, as token times are, held in memory per node and never stored. It is set at each welcome, whose key is then the recorded one, and whenever the session's own liveness clock (`heard`) moves: each frame read on the current connection, and that connection's end from the agent's side. A silent connection's end, by the control plane's read deadline, does not set it. Before any of these, the control plane's start stands for it. While the current connection is still open, the check uses "now".
+- **`scripts/node-link.sh`.** Step 3. The laptop now also copies `scripts/stage2.sh` and `examples/stage2` to the host, for 3.4.
+- **`scripts/stage2.sh`.** Each place an agent with a new key replaces one under a recorded name gets a token added at the point the replacement becomes legitimate, and uses it. Step 5 (the plan's change): after C1 is stopped, before C2 starts. Step 6: D2 waits, refused S0101, while D1 lives; once D1 is killed, a token is added and D2 restarts with it on the same directory, so with the same key and incarnation, and still takes over between one and one and a half expiries after D1 died (3.1 s on the laptop). Steps 11, 15 and 17: before each new `fake-f` directory (f11, f15, f17; step 9's agent was the last under that name). Step 18: before `fake-i`'s f18 (step 16's was f16) and before `fake-h`'s f18h (step 12's was f12h). The release-overlay part of step 8 is untouched.
+
+**Decision 8 costs more than the plan said.** The plan lists the restart and the reinstalled machine. In practice every replacement of an agent under a recorded node name with a new key needs a token added after the old agent was last seen: a reinstall, a new or wiped state directory, a second agent taking over a dead one. Six of stage 2's nineteen steps relied on the old behaviour, with seven agent starts: steps 5, 6, 11, 15, 17 and 18. Each now adds a token at the point the replacement becomes legitimate. Other costs:
+- The token must be added after the old agent's last frame. Added while the old agent still runs, it is refused once that agent is heard again. So the order is: stop or lose the old agent, then `token add`, then start the new one.
+- After a restart of the control plane, a token added before the restart is refused for a new key (3.3), since last seen is in memory and the start stands for it.
+- The control plane ending a connection itself, on a failed write, counts as a sighting, as it counts as hearing the node today. That makes last seen later, never earlier: it fails closed and can cost one more `token add`.
+- Only the refusal and the log say why. There is no stored record of when a key was last seen.
+- A stolen token for a node that has never joined can still join it first. A token file written on a machine with another clock is not covered.
+
+**Departures from the plan.**
+1. **No change to `internal/agent/agent/agent.go` or `cmd/nextgen/fake_run.go`.** What an unknown code does today was confirmed first: both act on a refusal's `StopAll` and `RetryAfterMs` only, never its code. S0111 carries neither, so both retry with a jittered backoff capped at the reconnect cap (3 s at time scale 10). 3.1 shows it: 10 tries in 9 s, each S0111.
+2. **"Last seen" is the last time the key was heard, not the time its session ends.** Decision 8 sets it "when that key's session ends". Read as the session's expiry, that would refuse the plan's own change to stage 2 step 5: C1 is stopped, the token is added, and C1's session ends 3 s later, after the token. The key was last seen live at its last frame, so last seen follows the session's liveness clock, on the wall clock.
+3. **Stage 2 steps other than 5 changed,** with the supervisor's agreement: steps 6, 11, 15, 17 and 18, as listed under What was built. Step 6's D2 restarts once with the new token; its S0101 checks, its takeover window and its one `node_session` decision are as before. No assertion was removed or loosened.
+4. **3.4 runs on the trial machine,** not the trial VM, which stage 3 is using.
+5. **`Registry.Serve` takes a `session.Token`** (hash, time, file path) in place of the bare hash.
+
+**What this means for the ADRs.**
+- **ADR 0014.**
+  - A new key for a recorded node needs a token for that node added after the recorded key was last seen live; otherwise S0111. The designed replacement path stays ("takes over only after that session expires"), and now also needs that token.
+  - Last seen is the wall-clock time the control plane last heard the recorded key's agent, held in memory per node, with the control plane's start as its floor. Its costs are the list above, the stage 2 count included.
+  - It composes with the restore lock-out: a lost node already needs a token added after the restore, which is after the restart.
+  - Overturning to a stored field (decision 8 C) would keep last seen across a restart; it is a store change, after stage 3's first slice.
+- **The refusal codes.** S0111 is new: no retry time, no stop. The agent and `fake run` retry it like any other.
+- **design.md, Nodes.** The replacement sentence gains the token rule, and the operator's order: stop the old agent, add a token, start the new one.
+- **The home trial.** A reinstalled node, or a node whose state directory is wiped, needs `nextgen token add --node NAME` again. Stage 4's removal path (`node remove`, then a new token) is a first join and is unchanged.
+- **ADR 0018, ADRs 0022 and 0029.** No change from N3.

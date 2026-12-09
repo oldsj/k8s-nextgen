@@ -89,7 +89,10 @@ skip() {
 }
 
 # importcheck: stage 2's import rules, and the agent's: from internal it imports only
-# nodeproto, timing, ident and rev (plans/stage4.md, "Processes").
+# nodeproto, timing, ident and rev (plans/stage4.md, "Processes"), and authority/trust: the
+# pin check nodeproto's TLS dial makes (plans/node-link.md, Build log: N2). trust holds no key
+# and imports only the standard library; internal/authority, which holds and uses the
+# authority's key, stays out of the agent, and this check fails if it comes in.
 importcheck() {
 	local bad
 	bad=$(cd "$ROOT" && go list -f '{{.ImportPath}} {{join .Imports " "}}' ./cmd/... ./internal/... |
@@ -100,7 +103,7 @@ importcheck() {
 	bad=$(cd "$ROOT" && go list -deps ./internal/fakenode | grep -E '/internal/(store|admission|session|evidence|controllers|view)(/|$)')
 	[ -z "$bad" ] || { say "the fake node imports the control plane: $bad"; return 1; }
 	bad=$(cd "$ROOT" && GOOS=linux go list -deps ./internal/agent/... | grep "^$MOD/internal/" |
-		grep -Ev "^$MOD/internal/(agent|nodeproto|timing|ident|rev)(/|$)")
+		grep -Ev "^$MOD/internal/(agent|nodeproto|timing|ident|rev|authority/trust)(/|$)")
 	[ -z "$bad" ] || { say "the agent imports $bad"; return 1; }
 }
 

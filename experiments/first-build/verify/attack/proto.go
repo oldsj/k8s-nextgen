@@ -85,7 +85,7 @@ func dialHand(s *server, name, tok string, inc ident.ID, inv []nodeproto.Executi
 // dialAs opens a session as a given machine: a key and a run.
 func dialAs(s *server, name, tok string, inc ident.ID, who machine, inv []nodeproto.Execution) (*hand, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	c, err := nodeproto.Dial(ctx, s.base, tok)
+	c, err := nodeproto.Dial(ctx, s.base, tok, nodeproto.DialOptions{})
 	cancel()
 	if err != nil {
 		return nil, err
@@ -97,7 +97,7 @@ func dialAs(s *server, name, tok string, inc ident.ID, who machine, inv []nodepr
 	hello := &nodeproto.Hello{Node: name, Incarnation: inc, Agent: "verify/hand", Capability: 1,
 		Schema: nodeproto.SchemaHash(), Inventory: inv, ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax,
 		Release: 1, Run: who.run, Classes: []string{"sandbox"}, Runtime: "verify"}
-	if err := nodeproto.Prove(who.key, c.Nonce(), hello); err != nil {
+	if err := nodeproto.Prove(who.key, c.Nonce(), c.Binding(), hello); err != nil {
 		return nil, err
 	}
 	if err := c.Send(nodeproto.Msg{Hello: hello}); err != nil {

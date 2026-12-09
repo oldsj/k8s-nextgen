@@ -27,12 +27,19 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
+// Token is the token a node's connection was upgraded with.
+type Token struct {
+	Hash  [32]byte // its SHA-256: the session ends when the token file no longer holds its line (EndWithout)
+	Added string   // when its line was added (authz.Tokens.Added); a new key needs it after the recorded key was last seen
+	File  string   // the token file, named in S0111's message
+}
+
 // Serve runs one node connection: the upgrade, the Hello, the session's opening, then the
-// loop. p is the token's principal, which names the node, and token the token's SHA-256: the
-// session ends when the token file no longer holds its line (EndWithout). held is asked once
-// more after the session opens, for a token removed between the upgrade and the opening. It
-// returns when the connection ends.
-func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Principal, token [32]byte, held func([32]byte) bool) {
+// loop. p is the token's principal, which names the node, and tok the token. held is asked
+// once more after the session opens, for a token removed between the upgrade and the opening.
+// It returns when the connection ends.
+func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Principal, tok Token, held func([32]byte) bool) {
+	token := tok.Hash
 	nc, err := nodeproto.Accept(w, req)
 	if err != nil {
 		return
@@ -75,17 +82,19 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 		refuse(nil, code, 0, false, "%s", msg)
 		return
 	}
-	// The node's key: the hello proves it over this connection's nonce (decision 3).
+	// The node's key: the hello proves it over this connection's nonce (decision 3) and, over
+	// TLS, its channel binding as this end computed it (protocol 10), so a hello relayed from
+	// another TLS connection fails here.
 	if h.Run.IsZero() {
 		refuse(n, "S0109", 0, false, "the hello carries no run identity")
 		return
 	}
-	if err := nodeproto.VerifyProof(nc.Nonce(), h); err != nil {
+	if err := nodeproto.VerifyProof(nc.Nonce(), nc.Binding(), h); err != nil {
 		refuse(n, "S0109", 0, false, "node %s: %v", h.Node, err)
 		return
 	}
 
-	c, lossAll, restarted, ok := r.open(n, nc, h, token, refuse)
+	c, lossAll, restarted, ok := r.open(n, nc, h, tok, refuse)
 	if !ok {
 		return
 	}
@@ -126,7 +135,14 @@ type refuseFunc func(n *node, code string, retry time.Duration, stopAll bool, fo
 // (decision 3). A second live process of the recorded incarnation, with another run, is
 // refused S0108 while the first one's connection is open; the open session is kept
 // (decision 4). The same run again replaces its own connection.
-func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, token [32]byte, refuse refuseFunc) (*conn, bool, bool, bool) {
+//
+// A takeover with a new key needs a token for the node added after the recorded key was last
+// seen live (n.seen), or it is refused S0111 (plans/node-link.md, N3): a stolen token without
+// the key cannot take the node over, and a reinstalled machine needs a token added after its
+// old agent was last seen. A first join, a join after removal, and a takeover with the
+// recorded key are not asked.
+func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Token, refuse refuseFunc) (*conn, bool, bool, bool) {
+	token := tok.Hash
 	n.open.Lock()
 	defer n.open.Unlock()
 	ctx := r.ctx
@@ -226,6 +242,26 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, token [
 				h.Node, live, ns.Incarnation, secs(left))
 			return nil, false, false, false
 		}
+		if key != ns.Key {
+			r.mu.Lock()
+			seen := r.startAt
+			if n.seen.After(seen) {
+				seen = n.seen
+			}
+			if n.cur != nil && !n.cur.closed {
+				seen = time.Now()
+			}
+			r.mu.Unlock()
+			if !authz.AddedAfter(tok.Added, seen) {
+				added := tok.Added
+				if added == "" {
+					added = "at no recorded time"
+				}
+				refuse(n, "S0111", 0, false, "node %s's recorded key %s was last seen live at %s, and this agent brings another key, %s, with a token added %s. A new key needs a token for the node added after the recorded key was last seen: on the control plane's machine, nextgen token add --file %s --node %s, and give the agent that token",
+					h.Node, ns.Key, seen.UTC().Format(time.RFC3339Nano), key, added, tok.File, h.Node)
+				return nil, false, false, false
+			}
+		}
 		replaced := append(slices.Clone(ns.Replaced), ns.Incarnation.String())
 		if len(replaced) > replacedKept {
 			replaced = replaced[len(replaced)-replacedKept:]
@@ -248,6 +284,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, token [
 	old := n.cur
 	n.cur = c
 	n.heard, n.heardSet = r.o.Clock.Now(), true
+	n.seen = time.Now() // the key welcomed is the recorded one from here
 	classes := slices.Clone(h.Classes)
 	if len(classes) > 8 {
 		classes = classes[:8]
@@ -353,7 +390,7 @@ func (r *Registry) TellRemoved(w http.ResponseWriter, req *http.Request, node st
 		return true
 	}
 	h := m.Hello
-	if h.Node != node || h.Incarnation != ns.Incarnation || nodeproto.Fingerprint(h.Key) != ns.Key || nodeproto.VerifyProof(nc.Nonce(), h) != nil {
+	if h.Node != node || h.Incarnation != ns.Incarnation || nodeproto.Fingerprint(h.Key) != ns.Key || nodeproto.VerifyProof(nc.Nonce(), nc.Binding(), h) != nil {
 		return true // not the removed record's agent: closed with nothing said
 	}
 	msg := fmt.Sprintf("node %s was removed; stop every instance, delete the key and the incarnation, and exit", node)
@@ -412,7 +449,9 @@ func (r *Registry) reader(n *node, c *conn) {
 		r.mu.Lock()
 		current := n.cur == c
 		if current && (err == nil || !errors.Is(err, os.ErrDeadlineExceeded)) {
-			n.heard = r.o.Clock.Now()
+			// A frame, or the connection's end from the agent's side: the recorded key was seen
+			// live now. A silent connection's end is not a sighting.
+			n.heard, n.seen = r.o.Clock.Now(), time.Now()
 		}
 		r.mu.Unlock()
 		if err != nil || !current {

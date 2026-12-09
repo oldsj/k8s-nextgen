@@ -322,6 +322,27 @@ func notAfter(added string, at time.Time) (bool, string) {
 	return false, ""
 }
 
+// Added is the time the token line with this SHA-256 was added, as token add wrote it
+// (AddedLayout); "" when the line carries none, or there is no such line.
+func (t *Tokens) Added(h [32]byte) string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	for _, l := range t.lines {
+		if l.Hash == h {
+			return l.Added
+		}
+	}
+	return ""
+}
+
+// AddedAfter says whether a token line with this added time was added after at, by notAfter's
+// rule, the restore lock-out's: it fails closed. A line with no time, or a whole-second time
+// in at's second or before it, was not.
+func AddedAfter(added string, at time.Time) bool {
+	before, _ := notAfter(added, at)
+	return !before
+}
+
 // markRefused works out the refused lines again; the caller holds the lock.
 func (t *Tokens) markRefused() {
 	t.refused, t.why = map[[32]byte]bool{}, map[[32]byte]string{}

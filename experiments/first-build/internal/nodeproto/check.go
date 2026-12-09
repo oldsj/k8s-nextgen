@@ -184,12 +184,19 @@ func isScalar(t reflect.Type) bool {
 // destinations (Assignment.outside), and the gateways a node serves or refuses
 // (Report.gateways). Version 9 is C4's: how each gateway signs people in (Assign.sign_ins), and
 // each route's identity (Route.id); whether a volume's data exists (Volume.existing); and the
-// user an instance's process runs as (Assignment.user, Volume.owner). The binary speaks the newest version only; stores are disposable and
+// user an instance's process runs as (Assignment.user, Volume.owner). Version 10 is the node
+// link's (plans/node-link.md, N2 and N3): the session runs over TLS beyond loopback, the hello's
+// proof signs the TLS connection's channel binding under a new context string (key.go), and
+// S0111 refuses a new key whose token is not newer than the recorded key's last sighting. Its
+// schema is version 9's, so its hash is the same: the pin covers the schema only, not the
+// proof's message or the refusal codes, and version 10 was raised and pinned by hand. Since both
+// ends must sign and check the same message, no version-9 agent is served (ProtocolMin).
+// The binary speaks the newest version only; stores are disposable and
 // every part ships in one binary. Earlier versions stay pinned so their hashes
 // are on record.
 const (
-	ProtocolMin = 9
-	ProtocolMax = 9
+	ProtocolMin = 10
+	ProtocolMax = 10
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -210,6 +217,8 @@ var Pinned = map[int]string{
 	// sha256:946486011e53f4295788539ce6fab27a432a2f979c6ea419feabbe818d686832; and the
 	// workload's user (Assignment.user, Volume.owner). No released agent spoke 9 before this pin.
 	9: "sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28",
+	// 10 is 9's schema with the TLS binding in the proof and S0111 (above): the same hash.
+	10: "sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

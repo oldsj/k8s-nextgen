@@ -163,7 +163,7 @@ func loopback() error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := nodeproto.Dial(ctx, base, "wrong-token"); err != nil {
+	if _, err := nodeproto.Dial(ctx, base, "wrong-token", nodeproto.DialOptions{}); err != nil {
 		var ue *nodeproto.UpgradeError
 		if !errors.As(err, &ue) || ue.Status != http.StatusUnauthorized {
 			return fmt.Errorf("a wrong token: %v, want 401", err)
@@ -172,7 +172,7 @@ func loopback() error {
 	} else {
 		return errors.New("a wrong token was upgraded")
 	}
-	c, err := nodeproto.Dial(ctx, base, token)
+	c, err := nodeproto.Dial(ctx, base, token, nodeproto.DialOptions{})
 	if err != nil {
 		return err
 	}
@@ -184,7 +184,7 @@ func loopback() error {
 	if err != nil {
 		return err
 	}
-	if err := nodeproto.Prove(key, c.Nonce(), hello.Hello); err != nil {
+	if err := nodeproto.Prove(key, c.Nonce(), c.Binding(), hello.Hello); err != nil {
 		return err
 	}
 	if err := c.Send(hello); err != nil {
@@ -223,7 +223,7 @@ func serveLoopback(c *nodeproto.Conn) error {
 	printFrame("server", h)
 	v, code, msg := nodeproto.Negotiate(h.Hello, release.Version)
 	if code == "" {
-		if err := nodeproto.VerifyProof(c.Nonce(), h.Hello); err != nil {
+		if err := nodeproto.VerifyProof(c.Nonce(), c.Binding(), h.Hello); err != nil {
 			code, msg = "S0109", err.Error()
 		}
 	}

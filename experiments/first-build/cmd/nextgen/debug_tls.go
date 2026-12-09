@@ -14,13 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oldsj/k8s-nextgen/internal/authority"
+	"github.com/oldsj/k8s-nextgen/internal/authority/trust"
 )
 
 // debugTLS is a probe of the control plane's TLS listener (plans/node-link.md, N1). It is a
 // test hook: hidden, and refused without NEXTGEN_TEST_HOOKS=1.
 //
-// It connects with the client's configuration (authority.ClientConfig) and prints, one per
+// It connects with the client's configuration (trust.ClientConfig) and prints, one per
 // line: `version`, `group` (its number), `suite`, `alpn`, `leaf` and `authority` (key and
 // signature algorithm), `serial` (the leaf's, hex), `pin` (the authority's seen), then sends
 // one `GET /` and prints `http STATUS`, so a probe that gets through is seen in the control
@@ -47,11 +47,11 @@ func debugTLS(args []string) int {
 	if err != nil || u.Scheme != "https" || u.Port() == "" {
 		return fail("--server is https://IP:PORT")
 	}
-	pins, err := authority.ParsePins(*pinsFlag)
+	pins, err := trust.ParsePins(*pinsFlag)
 	if err != nil {
 		return fail(err)
 	}
-	cfg := authority.ClientConfig(pins)
+	cfg := trust.ClientConfig(pins)
 	loose := false
 	if *groups != "" {
 		cfg.CurvePreferences = nil
@@ -75,7 +75,7 @@ func debugTLS(args []string) int {
 	default:
 		return fail("--max-version is 1.3 or 1.2")
 	}
-	cfg.VerifyConnection = func(cs tls.ConnectionState) error { return authority.Verify(cs, pins, loose) }
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error { return trust.Verify(cs, pins, loose) }
 	c, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", u.Host, cfg)
 	if err != nil {
 		fmt.Println("handshake failed:", err)
@@ -91,9 +91,9 @@ func debugTLS(args []string) int {
 	fmt.Println("leaf", keyName(leaf), sigName(leaf.SignatureAlgorithm))
 	fmt.Println("authority", keyName(auth), sigName(auth.SignatureAlgorithm))
 	fmt.Println("serial", leaf.SerialNumber.Text(16))
-	fmt.Println("pin", authority.Fingerprint(auth.RawSubjectPublicKeyInfo))
+	fmt.Println("pin", trust.Fingerprint(auth.RawSubjectPublicKeyInfo))
 	c.SetDeadline(time.Now().Add(10 * time.Second))
-	fmt.Fprintf(c, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", authority.ServerName)
+	fmt.Fprintf(c, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", trust.ServerName)
 	line, err := bufio.NewReader(c).ReadString('\n')
 	if err != nil {
 		return fail("the request after the handshake:", err)

@@ -43,6 +43,7 @@ const (
 // Options are the agent's flags.
 type Options struct {
 	Server, Node, Token string
+	Pins                []string // the cluster's authority pins (--authority), for https://
 	Dir, ImageCache     string
 	Runsc               string       // absolute path
 	IPv4Pool            netip.Prefix // node-local IPv4
@@ -219,9 +220,17 @@ func (ag *Agent) stopEverything(code string) int {
 // before the next attempt, or done with the process's exit code.
 func (ag *Agent) connect() (time.Duration, int, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	c, err := nodeproto.Dial(ctx, ag.o.Server, ag.o.Token)
+	c, err := nodeproto.Dial(ctx, ag.o.Server, ag.o.Token, nodeproto.DialOptions{Pins: ag.o.Pins})
 	cancel()
 	if err != nil {
+		if errors.Is(err, nodeproto.ErrUntrusted) {
+			// Every one is logged: a control plane that is not the pinned one is worth seeing
+			// each time. Nothing else happens: no hello is sent, so nothing it could say (S0110
+			// included) reaches the agent, and the key and the incarnation stay as they are.
+			ag.dialErr = ""
+			ag.logf("untrusted control plane at %s: %v; retrying", ag.o.Server, err)
+			return ag.jitter(), 0, false
+		}
 		if m := err.Error(); m != ag.dialErr {
 			ag.dialErr = m
 			ag.logf("cannot reach the control plane at %s: %v; retrying", ag.o.Server, err)
@@ -238,7 +247,7 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 	// missing executions as lost at a restart, with no failure. A boot ID that does not parse
 	// is sent as zero, which the server ignores.
 	hello.Boot, _ = ident.Parse(ag.bootID)
-	if err := nodeproto.Prove(ag.key, c.Nonce(), &hello); err != nil {
+	if err := nodeproto.Prove(ag.key, c.Nonce(), c.Binding(), &hello); err != nil {
 		ag.logf("proof: %v", err)
 		return ag.jitter(), 0, false
 	}

@@ -45,6 +45,8 @@ func runDebug(args []string) int {
 		return debugTap(args[1:])
 	case "tls": // hidden: a test hook (debug_tls.go)
 		return debugTLS(args[1:])
+	case "bind": // hidden: a test hook (debug_bind.go)
+		return debugBind(args[1:])
 	}
 	fmt.Fprintf(os.Stderr, "nextgen debug: no command %q\n", args[0])
 	return exitError

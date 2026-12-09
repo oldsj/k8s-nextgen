@@ -27,7 +27,8 @@ func runAgent(args []string) int {
 		}
 	}
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
-	server := fs.String("server", "", "the control plane's URL")
+	server := fs.String("server", "", "the control plane's URL: https://IP:PORT with --authority, or http:// to a loopback IP")
+	pin := authorityFlag(fs)
 	node := fs.String("node", "", "this node's name")
 	token := fs.String("token", os.Getenv("NEXTGEN_TOKEN"), "the node's token (default $NEXTGEN_TOKEN)")
 	dir := fs.String("dir", "/var/lib/nextgen/agent", "state directory")
@@ -58,8 +59,12 @@ func runAgent(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent: --server, --node and --token are required")
 		return exitError
 	}
-	if err := nodeproto.CheckServer(strings.TrimSuffix(*server, "/")); err != nil {
-		fmt.Fprintln(os.Stderr, "nextgen agent:", err) // refuses to start (plans/node-link.md, N0)
+	pins, err := dialPins(*pin)
+	if err == nil {
+		err = nodeproto.CheckServer(strings.TrimSuffix(*server, "/"), pins)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err) // refuses to start (plans/node-link.md, N0 and N2)
 		return exitError
 	}
 	if os.Geteuid() != 0 {
@@ -85,7 +90,7 @@ func runAgent(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
 		return exitError
 	}
-	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Node: *node, Token: *token,
+	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Pins: pins, Node: *node, Token: *token,
 		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
 		Release: release.Version, RootfsWrites: release.RootfsWrites, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
 		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile, VolumeGroup: *vg,

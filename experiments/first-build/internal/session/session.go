@@ -113,6 +113,13 @@ type node struct {
 	// say it enforces sign-in, and signInNote why a gateway's sign-in was not sent, if it was not.
 	withheld   []string
 	signInNote string
+	// seen is when the recorded key was last seen live, by the wall clock (token times are wall
+	// clock): set at each welcome, whose key is then the recorded one, at each frame on the
+	// current connection, and at that connection's end from the agent's side. A silent
+	// connection's end does not set it. Before any of these, the control plane's start
+	// (Registry.startAt) stands for it. Held in memory only (plans/node-link.md, decision 8 A),
+	// so a restart moves it to the restart.
+	seen time.Time
 }
 
 // helloFacts are what the current session's Hello said about the node, for `node` and placement.

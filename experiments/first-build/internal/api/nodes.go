@@ -11,6 +11,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -58,7 +59,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, err.Error())
 		return
 	}
-	s.Nodes.Serve(w, r, p, hash, s.Tokens.Has)
+	s.Nodes.Serve(w, r, p, session.Token{Hash: hash, Added: s.Tokens.Added(hash), File: s.Tokens.Path()}, s.Tokens.Has)
 }
 
 // tokensNow makes the tokens in force match the token file when the file has changed since

@@ -28,6 +28,13 @@ import (
 const (
 	authorityFile = "authority.pem"
 	tlsAddrFile   = "nextgen.tls-addr"
+
+	// The TLS listener faces the network: a connection that sends no request headers, or
+	// does not finish its handshake, within tlsHeaderTimeout is closed; so is one idle for
+	// tlsIdleTimeout between requests. Request headers are capped at tlsMaxHeader bytes.
+	tlsHeaderTimeout = 10 * time.Second
+	tlsIdleTimeout   = 2 * time.Minute
+	tlsMaxHeader     = 64 << 10
 )
 
 type tlsOptions struct {
@@ -92,7 +99,17 @@ func (o *tlsOptions) start(ctx context.Context, dir string, sp *secrets.File, s 
 	}
 	p := new(http.Protocols)
 	p.SetHTTP1(true) // HTTP/1.1 only: the node route hijacks the connection
-	srv := &http.Server{Handler: logTLS(h), TLSConfig: a.ServerConfig(), Protocols: p}
+	// The timeouts that leave the hijacked node route alone (plans/node-link.md, N2). The
+	// header timeout also bounds the TLS handshake (net/http uses the smallest of the read
+	// header, read and write timeouts for it), and the read deadline is lifted once the
+	// headers are in; Accept clears every deadline when it takes the connection. There is no
+	// ReadTimeout or WriteTimeout: they would cut the API's streamed responses (subscribe) and
+	// a long request. Still unbounded: how long a response takes to write, a request body's
+	// read (each handler limits its size, not its time), and how many connections are open.
+	// A node session is bounded by its own deadlines instead: the hello's, the silence, and
+	// each frame's write (nodeproto.WriteTimeout).
+	srv := &http.Server{Handler: logTLS(h), TLSConfig: a.ServerConfig(), Protocols: p,
+		ReadHeaderTimeout: tlsHeaderTimeout, IdleTimeout: tlsIdleTimeout, MaxHeaderBytes: tlsMaxHeader}
 	go func() {
 		if err := srv.ServeTLS(ln, "", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			fmt.Fprintf(os.Stderr, "the TLS listener stopped: %v\n", err)

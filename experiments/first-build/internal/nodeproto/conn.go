@@ -3,6 +3,7 @@ package nodeproto
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/authority/trust"
 )
 
 const (
@@ -35,19 +38,32 @@ const (
 
 	// WriteTimeout bounds one Send, so a peer that stops reading cannot hold a writer for ever.
 	WriteTimeout = 10 * time.Second
+
+	// BindingLabel and BindingSize are RFC 9266's tls-exporter channel binding: the TLS
+	// connection's exporter value under this label, with an empty context, 32 bytes. The
+	// hello's proof signs it (protocol 10), so a proof made on one TLS connection fails on any
+	// other. A plain loopback link has none: its proof is bound to the nonce alone.
+	BindingLabel = "EXPORTER-Channel-Binding"
+	BindingSize  = 32
 )
 
 // Conn is one node connection after the upgrade. It is the only path to the protocol's bytes.
 // Recv is for one reader; Send may be called from several goroutines.
 type Conn struct {
-	nc    net.Conn
-	br    *bufio.Reader
-	wmu   sync.Mutex
-	nonce []byte
+	nc      net.Conn
+	br      *bufio.Reader
+	wmu     sync.Mutex
+	werr    error // the first Send that failed; guarded by wmu
+	nonce   []byte
+	binding []byte
 }
 
 // Nonce is the connection's nonce from the upgrade, which the hello's proof signs.
 func (c *Conn) Nonce() []byte { return c.nonce }
+
+// Binding is the connection's TLS channel binding (BindingLabel) as this end computed it,
+// which the hello's proof signs; nil on a plain link.
+func (c *Conn) Binding() []byte { return c.binding }
 
 // Send writes one frame: the format byte, a 4-byte big-endian length, then the JSON payload.
 func (c *Conn) Send(m Msg) error {
@@ -67,9 +83,29 @@ func (c *Conn) Send(m Msg) error {
 	copy(b[5:], p)
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	if c.werr != nil {
+		return c.werr
+	}
 	c.nc.SetWriteDeadline(time.Now().Add(WriteTimeout))
-	_, err = c.nc.Write(b)
+	if _, err = c.nc.Write(b); err != nil {
+		// A failed write ends the connection, and nothing is written on it again: after a write
+		// has timed out, a TLS connection's state is corrupt (crypto/tls, Conn.SetDeadline). The
+		// socket is closed under TLS without a close_notify, which would be one more write. The
+		// reader then sees the end, and the session ends with it.
+		c.werr = fmt.Errorf("the connection ended on a failed write: %w", err)
+		abort(c.nc)
+	}
 	return err
+}
+
+// abort closes a connection without writing to it: under TLS the socket is closed, so no
+// close_notify alert is sent on a connection whose state may be corrupt.
+func abort(nc net.Conn) {
+	if tc, ok := nc.(*tls.Conn); ok {
+		tc.NetConn().Close()
+		return
+	}
+	nc.Close()
 }
 
 // Recv reads one frame, checks its format, its size and the union, and decodes it. Any error
@@ -145,30 +181,54 @@ func LoopbackIP(host string) bool {
 	return err == nil && a.Unmap().IsLoopback()
 }
 
-// CheckServer refuses a control plane URL this build will not dial: plain http:// to anything
-// but a literal loopback IP, since what crosses a plain link (the node's token, secret values,
-// certificate keys) would cross a network in the clear; and any other scheme, since TLS for a
-// node's session is not built yet (plans/node-link.md, N0).
-func CheckServer(server string) error {
+// CheckServer refuses a control plane URL this build will not dial, before any connection:
+//   - https:// without a pin (`--authority`): nothing would say which control plane to trust;
+//   - plain http:// to anything but a literal loopback IP, since what crosses a plain link (the
+//     node's token, secret values, certificate keys) would cross a network in the clear;
+//   - any other scheme.
+func CheckServer(server string, pins []string) error {
 	u, err := url.Parse(server)
 	if err != nil {
 		return err
 	}
-	if u.Scheme != "http" {
-		return fmt.Errorf("%s: only http:// to a loopback IP is built for a node's session (TLS for it is not built yet)", server)
+	switch u.Scheme {
+	case "https":
+		if len(pins) == 0 {
+			return fmt.Errorf("%s: https:// needs the cluster's authority pin, --authority sha256:HEX (or $NEXTGEN_AUTHORITY), as `nextgen authority --dir DIR` prints it on the control plane's machine", server)
+		}
+		if u.Hostname() == "" {
+			return fmt.Errorf("%s: no host", server)
+		}
+		return nil
+	case "http":
+		if !LoopbackIP(u.Hostname()) {
+			return fmt.Errorf("%s: plain http:// is dialled only to a loopback IP (127.0.0.1 or [::1], written as an IP): beyond this machine the node's token and secret values would cross in the clear; use https:// with --authority", server)
+		}
+		return nil
 	}
-	if !LoopbackIP(u.Hostname()) {
-		return fmt.Errorf("%s: plain http:// is dialled only to a loopback IP (127.0.0.1 or [::1], written as an IP): beyond this machine the node's token and secret values would cross in the clear", server)
-	}
-	return nil
+	return fmt.Errorf("%s: a node's session is dialled with https://, or with http:// to a loopback IP", server)
 }
 
-// Dial is the agent's side. It dials TCP itself and writes the upgrade request by hand, so the
-// returned Conn keeps read deadlines on its own net.Conn. server is the control plane's base
-// URL, "http://127.0.0.1:7070", refused by CheckServer before any connection. ctx bounds the
-// dial and the upgrade only.
-func Dial(ctx context.Context, server, token string) (*Conn, error) {
-	if err := CheckServer(server); err != nil {
+// DialOptions are what Dial needs beyond the URL and the token.
+type DialOptions struct {
+	// Pins are the cluster's authority pins (trust.ParsePins). https:// needs at least one,
+	// and the control plane's certificate must chain to one of them (trust.Verify).
+	Pins []string
+}
+
+// ErrUntrusted is wrapped by Dial's error when the control plane's certificate is refused: it
+// does not chain to a pinned authority, or breaks another of trust.Verify's rules.
+var ErrUntrusted = errors.New("the control plane is not trusted")
+
+// Dial is the agent's side. It dials TCP itself, runs TLS over it for https://, and writes the
+// upgrade request by hand, so the returned Conn keeps read deadlines on its own net.Conn.
+// server is the control plane's base URL, such as "https://192.0.2.10:7643" or
+// "http://127.0.0.1:7070", refused by CheckServer before any connection. Over TLS the control
+// plane must verify against o.Pins (trust.ClientConfig), and the Conn keeps the
+// connection's channel binding for the hello's proof. ctx bounds the dial, the handshake and
+// the upgrade only.
+func Dial(ctx context.Context, server, token string, o DialOptions) (*Conn, error) {
+	if err := CheckServer(server, o.Pins); err != nil {
 		return nil, err
 	}
 	u, err := url.Parse(server)
@@ -177,23 +237,49 @@ func Dial(ctx context.Context, server, token string) (*Conn, error) {
 	}
 	host := u.Host
 	if u.Port() == "" {
-		host = net.JoinHostPort(u.Hostname(), "80")
+		port := "80"
+		if u.Scheme == "https" {
+			port = "443"
+		}
+		host = net.JoinHostPort(u.Hostname(), port)
 	}
 	var d net.Dialer
-	nc, err := d.DialContext(ctx, "tcp", host)
+	raw, err := d.DialContext(ctx, "tcp", host)
 	if err != nil {
 		return nil, err
 	}
-	stop := context.AfterFunc(ctx, func() { nc.SetDeadline(time.Unix(1, 0)) })
+	stop := context.AfterFunc(ctx, func() { raw.SetDeadline(time.Unix(1, 0)) })
 	fail := func(err error) (*Conn, error) {
 		stop()
-		nc.Close()
+		raw.Close()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, err
 	}
-	req, err := http.NewRequest(http.MethodGet, "http://"+u.Host+Path, nil)
+	nc := raw
+	var binding []byte
+	if u.Scheme == "https" {
+		cfg := trust.ClientConfig(o.Pins)
+		verify := cfg.VerifyConnection
+		cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+			if err := verify(cs); err != nil {
+				return fmt.Errorf("%w: %w", ErrUntrusted, err)
+			}
+			return nil
+		}
+		tc := tls.Client(raw, cfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			return fail(err)
+		}
+		cs := tc.ConnectionState()
+		b, err := cs.ExportKeyingMaterial(BindingLabel, nil, BindingSize)
+		if err != nil || len(b) != BindingSize {
+			return fail(fmt.Errorf("the TLS connection gives no channel binding: %v", err))
+		}
+		nc, binding = tc, b
+	}
+	req, err := http.NewRequest(http.MethodGet, u.Scheme+"://"+u.Host+Path, nil)
 	if err != nil {
 		return fail(err)
 	}
@@ -221,11 +307,11 @@ func Dial(ctx context.Context, server, token string) (*Conn, error) {
 		return fail(fmt.Errorf("the server's upgrade reply has no %d-byte %s header", NonceSize, NonceHeader))
 	}
 	if !stop() {
-		nc.Close()
+		raw.Close()
 		return nil, ctx.Err()
 	}
 	nc.SetDeadline(time.Time{})
-	return &Conn{nc: nc, br: br, nonce: nonce}, nil
+	return &Conn{nc: nc, br: br, nonce: nonce, binding: binding}, nil
 }
 
 // UpgradeError is a refused upgrade: 401 for a bad token, for example.
@@ -244,13 +330,26 @@ var ErrNotUpgrade = errors.New("not a nextgen-node/1 upgrade")
 
 // Accept is the server's side, called by the route after it has checked the token. It hijacks
 // the connection, clears the deadlines the server set, writes 101 Switching Protocols, and reads
-// frames through the hijacked reader, which may already hold the agent's first frame.
+// frames through the hijacked reader, which may already hold the agent's first frame. Over TLS
+// it keeps the connection's channel binding as this end computes it, read through r.TLS: the
+// hello's proof is checked against it, never against anything the agent sends.
 func Accept(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 	if !headerHas(r.Header, "Connection", "upgrade") || !strings.EqualFold(r.Header.Get("Upgrade"), Upgrade) {
 		w.Header().Set("Upgrade", Upgrade)
 		w.Header().Set("Connection", "Upgrade")
 		http.Error(w, "this route speaks "+Upgrade+" only", http.StatusUpgradeRequired)
 		return nil, ErrNotUpgrade
+	}
+	var binding []byte
+	if r.TLS != nil {
+		// r.TLS is a copy of the connection's state; the copy keeps the exporter.
+		b, err := r.TLS.ExportKeyingMaterial(BindingLabel, nil, BindingSize)
+		if err != nil || len(b) != BindingSize {
+			// Fails closed: a TLS connection without its binding opens no session.
+			http.Error(w, "this TLS connection gives no channel binding, so no node session opens on it", http.StatusInternalServerError)
+			return nil, fmt.Errorf("the TLS connection gives no channel binding: %v", err)
+		}
+		binding = b
 	}
 	nc, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
@@ -262,10 +361,10 @@ func Accept(w http.ResponseWriter, r *http.Request) (*Conn, error) {
 	rw.Writer.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + Upgrade + "\r\n" + NonceHeader + ": " + hex.EncodeToString(nonce) + "\r\n\r\n")
 	nc.SetWriteDeadline(time.Now().Add(WriteTimeout))
 	if err := rw.Writer.Flush(); err != nil {
-		nc.Close()
+		abort(nc)
 		return nil, err
 	}
-	return &Conn{nc: nc, br: rw.Reader, nonce: nonce}, nil
+	return &Conn{nc: nc, br: rw.Reader, nonce: nonce, binding: binding}, nil
 }
 
 func headerHas(h http.Header, key, token string) bool {

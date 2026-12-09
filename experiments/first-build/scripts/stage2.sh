@@ -528,6 +528,11 @@ if wants 5; then
 	nx 0 apply -f "$EX/z5.json" --tenant s5
 	waitfor 15 '^converged$' view workload z5 --tenant s5 --field outcome.state
 	kill -STOP "$C1"
+	# A new key under the node's name needs a token added after the recorded key was last seen
+	# live (S0111, plans/node-link.md N3): C2 gets one added once C1 is stopped.
+	sleep_ms 200
+	TOKEN_fake_c=$("$BIN" token add --file "$TOK" --node fake-c | tail -1)
+	[ -n "$TOKEN_fake_c" ] || fail "token add --node fake-c printed no token"
 	fake fake-c "$WORK/c2" z5=ok
 	C2=$FPID
 	inc2=""
@@ -596,6 +601,15 @@ if wants 6; then
 	t0=$(now_ms)
 	kill -9 "$D1"
 	wait "$D1" 2>/dev/null
+	# D1 is gone, so D2's takeover is now legitimate. A new key under a recorded name needs a
+	# token added after the old key was last seen (S0111, plans/node-link.md N3), so D2 restarts
+	# with one: the same directory, so the same key and incarnation.
+	sleep_ms 200
+	TOKEN_fake_d=$("$BIN" token add --file "$TOK" --node fake-d | tail -1)
+	[ -n "$TOKEN_fake_d" ] || fail "token add --node fake-d printed no token"
+	stopfake "$D2"
+	fake fake-d "$WORK/d2" d6=ok
+	D2=$FPID
 	waitfor 10 "^$inc2\$" node fake-d --field incarnation
 	took=$(($(now_ms) - t0))
 	[ "$took" -ge "$EXPIRY_MS" ] && [ "$took" -le $((EXPIRY_MS * 3 / 2)) ] || fail "D2 took over after $took ms, want $EXPIRY_MS to $((EXPIRY_MS * 3 / 2))"
@@ -1065,6 +1079,10 @@ if wants 11; then
 	nx 2 plan -f "$WORK/page-port.json" --tenant s11
 	need "error[R0204] page.port: page does not declare port 8080" "a workload change that leaves the route's port"
 	say "R0203 refuses a second route for the host; R0204 refuses a workload change that drops the route's port"
+	# f11 is a new directory under fake-f, so a new key, and a new key under a
+	# recorded name needs a token added after the old key was last seen (S0111, plans/node-link.md N3).
+	TOKEN_fake_f=$("$BIN" token add --file "$TOK" --node fake-f | tail -1)
+	[ -n "$TOKEN_fake_f" ] || fail "token add --node fake-f printed no token"
 	fake fake-f "$WORK/f11" page=listen:8080
 	F11=$FPID
 	i=0
@@ -1287,6 +1305,10 @@ if wants 15; then
 	say "plan refuses IPv6, a prefix of 0, link-local, host bits, wildcards, duplicates and UDP"
 	oplan 0 '[{"destination":"api.example.com","port":443},{"destination":"192.0.2.7","port":5432}]'
 	nx 0 apply -f "$WORK/up15.json" --tenant s15
+	# f15 is a new directory under fake-f, so a new key, and a new key under a
+	# recorded name needs a token added after the old key was last seen (S0111, plans/node-link.md N3).
+	TOKEN_fake_f=$("$BIN" token add --file "$TOK" --node fake-f | tail -1)
+	[ -n "$TOKEN_fake_f" ] || fail "token add --node fake-f printed no token"
 	fake fake-f "$WORK/f15" up=listen:8080
 	F15=$FPID
 	i=0
@@ -1507,6 +1529,10 @@ if wants 17; then
 		{"op":"put","kind":"workload","name":"page17","fields":{"image":"docker.io/library/busybox:1.37","ports":[{"port":8080}]}},
 		{"op":"put","kind":"route","name":"page17","fields":{"host":"page.d17.example.com","to":"page17","port":8080,"who":"public","gateway":"gw17"}}]}' >"$WORK/page17.json"
 	nx 0 apply -f "$WORK/page17.json" --tenant s17
+	# f17 is a new directory under fake-f, so a new key, and a new key under a
+	# recorded name needs a token added after the old key was last seen (S0111, plans/node-link.md N3).
+	TOKEN_fake_f=$("$BIN" token add --file "$TOK" --node fake-f | tail -1)
+	[ -n "$TOKEN_fake_f" ] || fail "token add --node fake-f printed no token"
 	fake fake-f "$WORK/f17" page17=listen:8080
 	F17=$FPID
 	i=0
@@ -1564,6 +1590,10 @@ if wants 18; then
 	tenant s18
 	printf '{"changes":[{"op":"put","kind":"volume","name":"db","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"workload","name":"pg","fields":{"image":"docker.io/library/postgres:17","ports":[{"port":5432}],"mounts":[{"volume":"db","path":"/var/lib/postgresql"}]}}]}' >"$WORK/pg18.json"
 	nx 0 apply -f "$WORK/pg18.json" --tenant s18
+	# f18 is a new directory under fake-i (step 16's was f16), so a new key, and a new key under a
+	# recorded name needs a token added after the old key was last seen (S0111, plans/node-link.md N3).
+	TOKEN_fake_i=$("$BIN" token add --file "$TOK" --node fake-i | tail -1)
+	[ -n "$TOKEN_fake_i" ] || fail "token add --node fake-i printed no token"
 	fake fake-i "$WORK/f18" "pg=listen:5432"
 	F18=$FPID
 	waitfor 20 'on node fake-i, attached' view workload pg --tenant s18
@@ -1575,6 +1605,10 @@ if wants 18; then
 	stopfake "$F18"
 	"$BIN" token remove --file "$TOK" --node fake-i >/dev/null
 	nx 0 node remove fake-i
+	# f18h is a new directory under fake-h (step 12's was f12h), so a new key, and a new key under a
+	# recorded name needs a token added after the old key was last seen (S0111, plans/node-link.md N3).
+	TOKEN_fake_h=$("$BIN" token add --file "$TOK" --node fake-h | tail -1)
+	[ -n "$TOKEN_fake_h" ] || fail "token add --node fake-h printed no token"
 	fake fake-h "$WORK/f18h" "pg=listen:5432"
 	F18H=$FPID
 	waitfor 20 'R0111' view workload pg --tenant s18

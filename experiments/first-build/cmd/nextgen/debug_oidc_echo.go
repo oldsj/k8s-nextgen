@@ -5,7 +5,9 @@ package main
 // address it came from. It reads the socket itself, with no HTTP library, so no spelling of
 // a header is folded or dropped before it is shown.
 //
-//   - A request with an Upgrade header gets 101 and then its own bytes back, until it closes.
+//   - A request with an Upgrade header gets 101 for whatever it asked, with a WebSocket
+//     handshake's answer when it asked for one, then the request's head, and then its own bytes
+//     back, until it closes.
 //   - A path that starts /set-cookie gets Set-Cookie headers that try to take the gateway's
 //     cookie names, and one harmless cookie.
 //   - Each request is one line on standard output, so a script can count them.
@@ -13,6 +15,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
 	"flag"
 	"fmt"
 	"io"
@@ -76,17 +80,27 @@ func echoConn(c net.Conn, name string, say func(string, ...any)) {
 	if len(parts) > 1 {
 		path = parts[1]
 	}
-	upgrade := false
+	upgrade, wsKey := "", ""
 	for _, l := range strings.Split(head.String(), "\r\n")[1:] {
-		if k, _, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "upgrade") {
-			upgrade = true
+		if k, v, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "upgrade") {
+			upgrade = strings.TrimSpace(v)
+		} else if ok && strings.EqualFold(strings.TrimSpace(k), "sec-websocket-key") {
+			wsKey = strings.TrimSpace(v)
 		}
 	}
 	say("%s: request %s", name, first)
-	if upgrade {
+	if upgrade != "" {
+		// It switches to whatever it is asked for, as a careless app might. For a WebSocket it
+		// gives the handshake's answer (RFC 6455); it then echoes bytes and parses no frames.
 		_ = c.SetReadDeadline(time.Time{})
 		start := time.Now()
-		fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: echo\r\nConnection: Upgrade\r\n\r\n")
+		accept := ""
+		if strings.EqualFold(upgrade, "websocket") && !strings.HasPrefix(path, "/ws-no-accept") {
+			sum := sha1.Sum([]byte(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			accept = "Sec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(sum[:]) + "\r\n"
+		}
+		fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n%s\r\n", upgrade, accept)
+		_, _ = c.Write(head.Bytes()) // first the handshake as it arrived, so a script sees its headers
 		_, _ = io.Copy(c, br)
 		say("%s: upgrade closed after %.1f s", name, time.Since(start).Seconds())
 		return

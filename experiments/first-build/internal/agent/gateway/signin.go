@@ -126,17 +126,30 @@ func (si *signIn) stateParts() []string { return []string{si.issuer, si.clientID
 func (rt *route) hostParts() []string   { return []string{rt.host} }
 func (rt *route) cookieParts() []string { return []string{rt.host, rt.si.issuer, rt.si.clientID} }
 
-// usedStates remembers each state the callback has accepted until that state expires, so a
-// callback address works once. A gateway restart empties it; the provider's own refusal of a
-// used code is what remains then.
+// usedStates remembers each state the provider has redeemed a code for, until that state
+// expires, so a callback address works once. A state enters the list only then: before the
+// provider has accepted a code for it, a state is something anyone can get by loading a page,
+// and a list of those can be filled by a stranger. After, it cost a code the provider
+// accepted, which a stranger cannot make. The callback looks a state up (has) before it calls
+// the provider, and records it (add) after. A gateway restart empties the list; the provider's
+// own refusal of a used code is what remains then.
 type usedStates struct {
 	mu    sync.Mutex
 	m     map[[32]byte]int64 // expiry, Unix seconds
 	swept int64
 }
 
+// has says whether a state is in the list and unexpired.
+func (u *usedStates) has(key [32]byte, now int64) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	e, there := u.m[key]
+	return there && e > now
+}
+
 // add records a state. ok is false when it was there already; full is true when the list
 // holds usedMax unexpired states, and then nothing is recorded and the callback is refused.
+// The bound on exchanges (limit.go) keeps the list from ever holding that many.
 func (u *usedStates) add(key [32]byte, exp int64, now int64) (ok, full bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -204,6 +217,19 @@ func (g *gw) refusal(w http.ResponseWriter, code int, where, reason, note string
 	} else {
 		g.logf("sign-in refused: %s: %s", where, reason)
 	}
+	say(w, code, lines...)
+}
+
+// busy answers a callback that a bound on exchanges refused. A flood is what makes these, so
+// the log gets one line when the refusals begin and then one a minute with their count.
+func (g *gw) busy(w http.ResponseWriter, code int, where, bound string, lines ...string) {
+	g.busyMu.Lock()
+	g.busyN++
+	if now := time.Now(); now.Sub(g.busyAt) >= time.Minute {
+		g.logf("sign-in refused: %s: busy (%s; %d such refusals since the last line like this)", where, bound, g.busyN)
+		g.busyAt, g.busyN = now, 0
+	}
+	g.busyMu.Unlock()
 	say(w, code, lines...)
 }
 
@@ -378,15 +404,11 @@ func (g *gw) serveSignInHost(w http.ResponseWriter, r *http.Request, s *route, h
 		g.refusal(w, http.StatusBadRequest, si.host, "state", "", "sign-in failed: this address is not one the gateway issued, or it is more than 10 minutes old", again)
 		return
 	}
-	// It must not have been used. The key is what the state holds, not its text, so no
-	// respelling of one state counts as another.
-	ok, full := g.used.add(sha256.Sum256([]byte(st.Route+"\n"+st.Verifier+"\n"+st.Nonce)), st.Exp, now.Unix())
-	if full {
-		w.Header().Set("Retry-After", "60")
-		g.refusal(w, http.StatusServiceUnavailable, si.host, "busy", "the list of used states is full", "sign-in is busy; try again in a minute")
-		return
-	}
-	if !ok {
+	// It must not have been used: the provider has not redeemed a code for it before. The key
+	// is what the state holds, not its text, so no respelling of one state counts as another.
+	// Nothing is recorded yet: see usedStates.
+	usedKey := sha256.Sum256([]byte(st.Route + "\n" + st.Verifier + "\n" + st.Nonce))
+	if g.used.has(usedKey, now.Unix()) {
 		g.refusal(w, http.StatusBadRequest, si.host, "used", "", "sign-in failed: this address was already used", again)
 		return
 	}
@@ -410,17 +432,46 @@ func (g *gw) serveSignInHost(w http.ResponseWriter, r *http.Request, s *route, h
 		g.refusal(w, http.StatusBadRequest, rt.name, "exchange", "no code", "sign-in failed: the identity provider sent no code", home)
 		return
 	}
+	// From here the gateway calls the provider. Anyone can reach this line with a state from
+	// a page load and a code they made up, so the calls are bounded per source and overall
+	// (limit.go), and by how many may be in flight. A refusal here uses nothing up: the state
+	// is not recorded and the code is not sent, so the same address works a moment later.
+	const reload = "nothing was used up: reload this page in a few seconds"
+	src := source(r.RemoteAddr)
+	switch g.limit.take(src, now) {
+	case "source":
+		w.Header().Set("Retry-After", "5")
+		g.busy(w, http.StatusTooManyRequests, rt.name, "source", "too many sign-ins from your network address just now", reload)
+		return
+	case "all":
+		w.Header().Set("Retry-After", "5")
+		g.busy(w, http.StatusServiceUnavailable, rt.name, "all sources", "sign-in is busy", reload)
+		return
+	}
 	select {
 	case g.tokenSem <- struct{}{}:
 	default:
+		g.limit.back(src)
 		w.Header().Set("Retry-After", "5")
-		g.refusal(w, http.StatusServiceUnavailable, rt.name, "busy", "", "sign-in is busy; try again in a moment", home)
+		g.busy(w, http.StatusServiceUnavailable, rt.name, "in flight", "sign-in is busy", reload)
 		return
 	}
 	idToken, reason, note := si.exchange(r.Context(), code, st.Verifier)
 	<-g.tokenSem
 	if reason != "" {
 		g.refusal(w, http.StatusBadGateway, rt.name, reason, note, "sign-in failed: the identity provider did not redeem the sign-in code", home)
+		return
+	}
+	// The provider redeemed a code for this state: now it is used, whatever the ID token
+	// turns out to hold. Of two callbacks that got this far with one state, one is refused.
+	ok, full := g.used.add(usedKey, st.Exp, now.Unix())
+	if full {
+		w.Header().Set("Retry-After", "60")
+		g.refusal(w, http.StatusServiceUnavailable, rt.name, "busy", "the list of used states is full", "sign-in is busy; try again in a minute")
+		return
+	}
+	if !ok {
+		g.refusal(w, http.StatusBadRequest, rt.name, "used", "", "sign-in failed: this address was already used", again)
 		return
 	}
 	who, reason, note := si.check(idToken, st.Nonce, now)

@@ -24,9 +24,11 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -131,8 +133,12 @@ type gw struct {
 	t     atomic.Pointer[table]
 	proxy *httputil.ReverseProxy
 
-	used     usedStates    // the sign-in states the callback has accepted
+	used     usedStates    // the sign-in states the provider has redeemed a code for
 	tokenSem chan struct{} // bounds the code exchanges in flight
+	limit    tokenLimit    // bounds the code exchanges per source and overall
+	busyMu   sync.Mutex
+	busyAt   time.Time // the last log line for a refusal by a bound
+	busyN    int       // such refusals since
 
 	mu      sync.Mutex
 	servers map[string]*server // by address
@@ -186,6 +192,13 @@ func Run(o Options) int {
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			stripSetCookies(resp.Header)
+			// A 101 is carried only when it is a WebSocket's: the app's answer to this
+			// handshake's own key. Anything else that switches protocols is a 502.
+			if resp.StatusCode == http.StatusSwitchingProtocols &&
+				(resp.Request == nil || resp.Request.Header.Get("Sec-Websocket-Key") == "" ||
+					resp.Header.Get("Sec-Websocket-Accept") != webSocketAccept(resp.Request.Header.Get("Sec-Websocket-Key"))) {
+				return errors.New("the app switched protocols without a WebSocket handshake's answer; not carried")
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -552,6 +565,11 @@ func (g *gw) secure(addr string) http.Handler {
 			refuse(w, http.StatusNotFound, "not found")
 			return
 		}
+		// On every route, public ones too: nothing but a WebSocket leaves HTTP.
+		if why := notCarried(r); why != "" {
+			refuse(w, http.StatusBadRequest, why)
+			return
+		}
 		switch rt.kind {
 		case routePublic:
 			g.forward(w, r, rt, nil)
@@ -563,6 +581,45 @@ func (g *gw) secure(addr string) http.Handler {
 			refuse(w, http.StatusNotFound, "not found")
 		}
 	})
+}
+
+// notCarried says why a request that asks to leave HTTP is refused, or "". After a 101 the
+// gateway is a pipe: it reads no more headers, so it strips and sets none. It therefore
+// carries one upgrade only, a WebSocket (RFC 6455), whose bytes after the handshake are
+// frames and not requests. An upgrade to HTTP/2 over clear text (h2c), any other upgrade
+// token, a list of tokens, an HTTP2-Settings header and CONNECT are refused: each would let
+// a client send the app requests the gateway never sees.
+func notCarried(r *http.Request) string {
+	if r.Method == http.MethodConnect {
+		return "CONNECT is not carried"
+	}
+	var up []string
+	for k, v := range r.Header {
+		switch foldName(k) {
+		case "http2-settings":
+			return "an upgrade to HTTP/2 is not carried"
+		case "upgrade":
+			up = append(up, v...)
+		}
+	}
+	if len(up) == 0 {
+		return ""
+	}
+	if len(up) != 1 || !strings.EqualFold(strings.TrimSpace(up[0]), "websocket") {
+		return "only a WebSocket upgrade is carried"
+	}
+	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-Websocket-Key"))
+	if r.Method != http.MethodGet || r.ProtoMajor != 1 || !upgrades(r) || err != nil || len(key) != 16 ||
+		len(r.Header.Values("Sec-Websocket-Key")) != 1 || r.Header.Get("Sec-Websocket-Version") != "13" {
+		return "not a WebSocket handshake"
+	}
+	return ""
+}
+
+// webSocketAccept is the Sec-WebSocket-Accept a server gives for a handshake's key (RFC 6455, 4.2.2).
+func webSocketAccept(key string) string {
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 // forward proxies a request to one of the route's ready instances. who is the person on a

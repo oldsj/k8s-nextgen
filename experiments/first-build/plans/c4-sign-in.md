@@ -125,10 +125,11 @@ Names: `R` is the route's host, `S` is the sign-in host, `P` is the provider. Al
 3. **The person signs in at `P`.** `P` sends the browser to `https://S/.nextgen/sign-in/callback?code=…&state=…`.
 4. **The callback, on `S`.**
    - The state must open under this gateway's state key and be unexpired, or `400`. A state the gateway did not issue cannot open.
-   - The state must not have been used: the gateway keeps the SHA-256 of each state it has accepted until that state expires, in memory, at most 65,536 of them. A second use is `400` and no call is made to the provider. After a gateway restart the list is empty, and the provider's own refusal of a used code is what remains.
+   - The state must not have been used: the gateway keeps the SHA-256 of each state the provider has redeemed a code for, until that state expires, in memory, at most 65,536 of them. A second use is `400` and no call is made to the provider. A state enters the list only after the provider redeems a code for it (below): a state costs a stranger one page load, a redeemed code cannot be made by a stranger, so the list cannot be filled from outside. After a gateway restart the list is empty, and the provider's own refusal of a used code is what remains.
    - The state's route must still be a `signed-in` route on this gateway with that host, or `400`.
    - If the provider sent `error`, the gateway shows a plain-text page naming the error code, only if the code is 1 to 40 characters of `a-z` and `_`. It never shows `error_description`.
-   - The gateway posts to the token endpoint: `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, and the client secret by HTTP Basic, or in the body when the provider offers only that (D8). Ten seconds, 1 MiB at most, at most 16 calls at once.
+   - The gateway posts to the token endpoint: `grant_type=authorization_code`, `code`, `redirect_uri`, `code_verifier`, and the client secret by HTTP Basic, or in the body when the provider offers only that (D8). Ten seconds, 1 MiB at most, at most 16 calls at once. Before each call two bounds are checked, because a state and a made-up code are enough to cause one: 30 calls and then one a second for each source (an IPv4 address or an IPv6 /64), and 60 calls and then 20 a second for all sources. A callback over a bound gets `429` (its source) or `503` (all sources, or 16 in flight) with `Retry-After: 5` and a page that says to reload; the state is not used and the code is not sent, so the reload works. Limit: every person behind one address shares that address's bound, and a flood from many addresses holds new sign-ins up for as long as it lasts.
+   - Once the provider has redeemed the code, the state is recorded as used, before the ID token is checked.
    - It checks the ID token (D5). The access token and any refresh token are dropped at once: never stored, never sent to the app.
    - It answers `303` to `https://R/.nextgen/sign-in/done?t=<ticket>`. The ticket is sealed `{route identity, SHA-256(rid), the claims of D5, expiry}`, 60 seconds, under that route's ticket key.
 5. **The hand-over, on `R`.** The path is the gateway's; the app never sees it.
@@ -148,7 +149,7 @@ Names: `R` is the route's host, `S` is the sign-in host, `P` is the provider. Al
 
 **A client that is not a browser** gets `401` and nothing else. Tokens for scripts are not built. A webhook from outside cannot reach a `signed-in` route; it needs a `public` route.
 
-**A WebSocket.** The upgrade request is checked like any request: no valid cookie, `401`. An open WebSocket is closed when its sign-in expires. The request's context gets a deadline at the cookie's expiry, for requests that ask to upgrade only; Go's reverse proxy closes the instance's side when the context ends *[source: `net/http/httputil/reverseproxy.go`, Go 1.26.5, lines 845 to 854]*.
+**A WebSocket.** It is the only upgrade the gateway carries, on any route. After a `101` the gateway passes bytes it does not read, so it can strip no header from them: an upgrade to HTTP/2 over clear text (`h2c`), any other upgrade token, a list of tokens, an `HTTP2-Settings` header and `CONNECT` get `400`, and a WebSocket handshake must be a GET over HTTP/1.1 with version 13 and one 16-byte key. The app's `101` is passed on only with the `Sec-WebSocket-Accept` for that key, else `502`. Limit: an app that answers a WebSocket handshake and then reads the bytes as HTTP requests is not covered. The upgrade request is checked like any request: no valid cookie, `401`; its headers are stripped and set as any request's. An open WebSocket is closed when its sign-in expires. The request's context gets a deadline at the cookie's expiry, for requests that ask to upgrade only; Go's reverse proxy closes the instance's side when the context ends *[source: `net/http/httputil/reverseproxy.go`, Go 1.26.5, lines 845 to 854]*.
 
 **A request made as the sign-in runs out.** The cookie is checked when a request's headers arrive. A request already in flight finishes, however long its body. The next page load is sent round to sign in, and comes back to the same path. The next request that is not a page load gets `401`: a form post made after expiry loses its body. That is the cost of a fixed lifetime; the remedy is a longer `signed_in_for`.
 
@@ -986,3 +987,65 @@ Admission calls the one rule in `internal/nodeproto/secretrule.go`, which the no
 
 - The secrets ADR needs the class: who makes such a secret, that its names are reserved in the root tenant, that nothing may name it, and how a name taken earlier is cleared.
 - The node protocol ADR can say that the session re-checks a delivery's class at send time, and the node re-checks its path and variable.
+
+## Build log: fixes from the second independent check (gateway)
+
+Defects 4, 6 and 10 of `reports/level2-verification.md`, built on 9 December. D4's callback steps and D4's WebSocket paragraph above are rewritten to match. Two earlier lines no longer hold: deviation 3 of the gateway's log ("a full used-state list") and the first choice of the join's log ("a token endpoint on a private or loopback address is allowed").
+
+### Defect 4: a flood filled the list of used states
+
+- **The root fix** (`internal/agent/gateway/signin.go`). A state enters the list only after the provider has redeemed a code for it. The callback now runs: the state opens; it is not in the list; its route is still served; no `error`; one code; the bounds below; the exchange; the state is recorded; the ID token is checked. A state costs a stranger one page load. A redeemed code cannot be made by a stranger. So a stranger cannot add an entry.
+- **Why it is sound.** A replay needs a code the provider accepts. Before the exchange there is none, so there is nothing to protect. After it the state is recorded, whatever the ID token then holds. Of two callbacks that pass the exchange with one state, the second is refused at the record.
+- **What a state no longer does.** A callback with no code, with the provider's `error`, or with a code the provider refuses leaves its state usable until it expires (10 minutes). That is the browser's own state. The start cookie and PKCE still bind it to that browser.
+- **The token endpoint is not the new amplifier** (`limit.go`). A state and a made-up code make the gateway call the provider, so two bounds stand before every call. One source, an IPv4 address or an IPv6 /64: 30 calls, then one a second. All sources: 60 calls, then 20 a second. And 16 in flight, as before. The gateway keeps 8,192 sources; past that, new sources share one bound.
+- **What a person sees at a bound.** `429` "too many sign-ins from your network address just now", or `503` "sign-in is busy", each with `Retry-After: 5` and "nothing was used up: reload this page in a few seconds". The state is not recorded and the code is not sent, so the reload signs them in.
+- **The list cannot fill.** At most 60 + 20 × 600 = 12,060 exchanges fit in a state's 10 minutes, and the list holds 65,536. The "full" refusal stays in the code and is not reachable through the callback.
+- **The log.** A refusal at a bound is one line when they begin, then one a minute with a count.
+- Limits. Everyone behind one address shares its bound: 30 sign-ins at once, then 60 a minute. A proxy in front of the gateway would make every person one source. A flood from many addresses holds new sign-ins up for as long as it lasts, and the provider then gets at most 20 calls a second from this gateway. An IPv6 /48 is 65,536 sources. A slow provider holds each call up to 10 s, so a few sources can hold the 16 places.
+
+### Defect 6: an upgrade was carried unread
+
+- **One upgrade is carried, a WebSocket** (`proxy.go`, `notCarried`), on every route, public ones too. Refused with a plain `400` before anything reaches the app: `Upgrade` with any other token or a list of tokens, `HTTP2-Settings` in any spelling the strip folds, `CONNECT`, and a WebSocket handshake that is not a GET over HTTP/1.1 with version 13 and one 16-byte key.
+- **The app's answer is checked too.** A `101` is passed on only when it carries the `Sec-WebSocket-Accept` for that request's key. Any other `101` is `502`. An app cannot be talked into another protocol by a header the gateway let through.
+- **The handshake is a request like any other.** The strip and the identity headers apply to it: the app received the gateway's `X-Nextgen-User` and neither of two forged spellings.
+- **Kept:** the closing of a removed route's connections (`route.done`, from `1546589`) and the closing at the sign-in's expiry. Neither was changed, and the expiry check still passes with a real handshake.
+- Limits. After the `101` the gateway passes bytes it does not read. An app that answers a WebSocket handshake and then reads those bytes as HTTP requests is not covered, and cannot be from here. A WebSocket over HTTP/2 is refused. An app that used another upgrade stops working: none is known.
+
+### Defect 10: a lookup's answer went into the allow set unread
+
+- **The filter** (`internal/agent/agent/gateway.go`, `tokenAddrRefused`, `tokenAddrs`). Each address a lookup gives for the token endpoint's host, and an issuer written as an address, is checked before it enters the node's sets or the gateway's snapshot. Allowed: public addresses; private ones (10/8, 172.16/12, 192.168/16, 100.64/10, IPv6 unique local), because a home provider sits there. Never: unspecified, loopback, link-local, multicast, the other ranges of `netns.NotPublic`, the IPv6 documentation range, anything in IPv6 outside 2000::/3 and fc00::/7, and the node's own addresses.
+- **The node's own addresses** come from the interfaces (`net.InterfaceAddrs`), IPv4 and IPv6. `netns.OwnIPv4` lists IPv4 only.
+- **A provider on the same node.** Three cases. Behind this node's gateway as a route: its host resolves to the gateway's address, which is the node's own and one a gateway this node serves, and that one own address is allowed. On loopback: refused. On another of the node's addresses (a bridge, an overlay): refused. The brief's "unless the owner's own DNS says so" is not built: the agent cannot tell whose DNS answered, so the rule goes by address alone.
+- **The test set-up** is the second case. `NEXTGEN_TEST_HOOKS=1` in the agent's environment allows loopback and nothing else. `scripts/home-sign-in.sh` first shows the refusal by an agent as installed, then sets the hook.
+- **When every address is refused** the host has none: the sets are empty, the gateway's load line says `0 token endpoint addresses`, a new sign-in fails at the exchange with `502`, and sign-ins already made keep working. The agent logs each address and its reason once per change. It is a log line, not a diagnosis on the provider: the node's report has no field for it.
+
+### Shown
+
+- **`MODE=hook`, in the pod: 164 PASS, 0 FAIL, 41 s** (149 before; section 14 is new, 15 checks).
+  - A real state with no code (`400`), then with a made-up code (`502`, one call): nothing used up. The real code then works once (`303`) and never twice (`400`).
+  - 3,000 states harvested and spent with no code: `400` each, no call to the provider, and a sign-in completes.
+  - One address, 400 made-up codes: 30 calls to the provider, 322 × `429`, 48 × `503`. A person at another address signs in meanwhile. A person behind that address gets `429` with the page, and the same address reloaded 3 s later signs them in.
+  - 40 addresses, 30 made-up codes each: 64 calls, 1,136 × `503`. A sign-in completes 4 s after. People already signed in were never held up.
+  - `h2c` with `HTTP2-Settings`: `400` on a signed-in route with a cookie and on a public route, nothing at the apps. Six more header forms, a handshake with no key, and `CONNECT`: refused.
+  - A WebSocket: `101` with the right accept value, bytes both ways, the gateway's headers at the app. An app's `101` without the accept value: `502`.
+- **The verifier's script** `verify/attack/level2-signin-dos.sh`, in the pod, with its 65,536 states: `HELD: a sign-in still completes after the flood`, 0 "full" lines, 14 s. It must run as a user other than root, because the gateway refuses root.
+- **`MODE=node`, on the test VM: 92 PASS, 0 FAIL, 1 not shown, 134 s.** New there: the loopback refusal and the hook (2), `h2c` refused on both routes (1), a state not used up by a callback with no code (1). OLD_NEXTGEN was not set, so the capability gate of the join's run was not repeated (1 not shown). The server and the agent were one binary, built from the shared tree at `95973ca` plus its uncommitted changes, protocol pin `sha256:7fa0c5f3…79ae28`.
+- **The address filter's table:** 38 addresses, each allowed or refused as listed above, run once in the pod as a throwaway test and not kept.
+- The first node run failed 25 checks through the script's own fault: after the agent's restart it did not wait for the gateway to load the addresses. The gateway's load line now gives the count and the script waits for it.
+- The node script now sets `NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1` for the server beside `NEXTGEN_TEST_HOOKS=1`, which the control plane needs for an issuer on loopback.
+
+### Not shown
+
+- The floods on a node, and from real separate machines: every source in the pod was a loopback address.
+- The table of 8,192 sources filling, and a slow provider holding the 16 places.
+- An own address that a gateway serves being allowed, and another own address being refused, on a node: the table covers both, no node check does.
+- A real WebSocket client and frames: the echo app answers the handshake and echoes bytes.
+- Anything with a browser.
+
+### The stand-in stays
+
+The test provider's seven lies about its description and key set have still not been run against the controller. `scripts/sign-in-cp.sh` was left alone, so `verify/oidc-standin` stays for now.
+
+### What this means for the ADRs
+
+Nothing in `design.md` or the ADRs names the used list, the bounds or the address filter. One line belongs in the sign-in decision when it is written up: the gateway carries one upgrade, a WebSocket.

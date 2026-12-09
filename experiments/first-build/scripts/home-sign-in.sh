@@ -22,7 +22,9 @@
 # wildcard, an identity provider declared once against the test provider on the node's
 # loopback, two signed-in routes and a public one. It then runs the checks that still apply,
 # and the ones only a node can show: the node's rules, restarts, a key rotation and the
-# provider going away. OLD_NEXTGEN is then a binary whose agent is from before sign-in: the
+# provider going away. The test provider is on the node's loopback, where an agent never lets
+# the gateway's user go: the script shows that refusal first, then sets NEXTGEN_TEST_HOOKS=1
+# in the agent's environment, which allows loopback and nothing else. OLD_NEXTGEN is then a binary whose agent is from before sign-in: the
 # script installs it first, shows that its node is not sent the signed-in routes, and installs
 # NEXTGEN over it. It refuses a machine marked live and a machine that has an installation,
 # and removes its own installation at the end, pass or fail. As root on Linux with runsc, or
@@ -90,7 +92,14 @@ t() {
 CT=()
 for h in $R1 $R2 $PUB $S; do CT+=(--connect-to "$h:443:127.0.0.1:$GWS" --connect-to "$h:80:127.0.0.1:$GWP"); done
 CT+=(--connect-to "$IDH:$PP:127.0.0.1:$PP")
-cu() { curl -sS --max-time 10 --cacert "$W/roots.pem" "${CT[@]}" "$@"; }
+# SRC is the address requests come from. In MODE=hook each new jar, a new browser, gets its own
+# loopback address, so the gateway's bound on code exchanges per source is met as separate
+# people meet it. In MODE=node it is empty: every request comes from the node's one address.
+SRC=() SRCN=0
+cu() { curl -sS --max-time 10 --cacert "$W/roots.pem" "${CT[@]}" "${SRC[@]}" "$@"; }
+# A WebSocket handshake's headers (RFC 6455, with the RFC's own sample key and its answer).
+WS=(-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==')
+WSACCEPT='s3pPLMBiTxaQ9kYGzzhZRbK+xOo=' 
 N=0 H=/dev/null B=/dev/null CODE=""
 # req CURL-ARGS: one request, redirects not followed; headers in $H, body in $B, status in $CODE.
 req() {
@@ -102,7 +111,14 @@ hdr() { tr -d '\r' <"$H" | awk -v k="$(printf '%s' "$1" | tr 'A-Z' 'a-z'):" 'tol
 loc() { hdr location | tail -1; }
 setc() { hdr set-cookie | grep "^$1=" | tail -1; }
 param() { printf '%s' "$1" | sed 's/^[^?]*?//' | tr '&' '\n' | awk -F= -v k="$2" '$1==k{print substr($0,length(k)+2)}'; }
-newjar() { J=$W/jar.$1; : >"$J"; }
+newjar() {
+	J=$W/jar.$1
+	: >"$J"
+	if [ "$MODE" = hook ]; then
+		SRCN=$((SRCN + 1))
+		SRC=(--interface "127.0.$((1 + SRCN / 250)).$((1 + SRCN % 250))")
+	fi
+}
 # cookie JAR HOST NAME: a cookie's value in a curl jar.
 cookie() { awk -F'\t' -v h="$2" -v n="$3" '($1==h || $1=="#HttpOnly_" h) && $6==n {print $7}' "$1" | tail -1; }
 saw() { grep -qi -- "$1" "$B"; }          # the app's echo of the request it received has this
@@ -331,10 +347,11 @@ PY
 	}
 	# install_bin BINARY: install or replace, with the sign-in controller reading the provider
 	# every 5 s (10 min otherwise), so the step where the provider goes away takes seconds.
+	# The server refuses an issuer on loopback unless it has both test variables below.
 	install_bin() {
 		bash "$INSTALL" install --bin "$1" --node "$NODE" --secret-key "$W/secrets.key" \
 			--server-flags "--dns-authority $TESTBED_DNS:$TESTBED_DNS_PORT" >>"$W/install.out" 2>&1 || return 1
-		printf 'NEXTGEN_TEST_HOOKS=1\nNEXTGEN_SIGNIN_REFRESH=5s\n' >>/etc/nextgen/server.env
+		printf 'NEXTGEN_TEST_HOOKS=1\nNEXTGEN_SIGNIN_ALLOW_LOOPBACK=1\nNEXTGEN_SIGNIN_REFRESH=5s\n' >>/etc/nextgen/server.env
 		systemctl restart nextgen-server
 	}
 	vf() { nx view workload "$1" --tenant home --field "$2" >/dev/null; printf '%s' "$OUT"; }
@@ -463,13 +480,26 @@ PY
 		until_code 60 401 "https://$R1/" || die "the signed-in route does not answer 401: $CODE"
 	fi
 	until_code 60 200 "https://$PUB/" || die "the public route does not answer after the install"
-	t "the agent resolved the token endpoint's host, and the gateway loaded one sign-in" 'aglog | grep -q "sign-in: the token endpoint.s host localhost is at" && gwlog | grep "loaded:" | tail -1 | grep -q "sign-in home: host $S, provider home ($ISSUER), 1 keys held"'
+	# The test provider is on the node's loopback, where a real agent never lets the gateway's
+	# user go. First as a real agent runs, then with the test hook that this set-up needs.
+	newjar lo
+	start "$J" "https://$R1/" && authz "$AUTH"
+	callback "$CB"
+	t "an agent as installed refuses loopback for the token endpoint, whatever the name resolves to: it says so, the rule's sets are empty, the gateway has no address to call, and a sign-in fails at the exchange with 502" 'gwlog | grep "loaded:" | tail -1 | grep -q ", 0 token endpoint addresses" && aglog | grep -q "token endpoint.s host localhost resolves to 127.0.0.1: loopback; the gateway.s user is not let out to it" && ! nft list set inet nextgen provider4 | grep -q elements && ! nft list set inet nextgen provider6 | grep -q elements && [ "$CBCODE" = 502 ]'
+	printf 'NEXTGEN_TEST_HOOKS=1\n' >>/etc/nextgen/agent.env
+	systemctl restart nextgen-agent
+	i=0
+	until nft list set inet nextgen provider4 2>/dev/null | grep -q "127.0.0.1 . $PP" || [ $i -gt 120 ]; do i=$((i + 1)); sleep 0.25; done
+	i=0 # ... and until the gateway has loaded the entry with those addresses
+	until gwlog | grep "loaded:" | tail -1 | grep -q ", 2 token endpoint addresses" || [ $i -gt 120 ]; do i=$((i + 1)); sleep 0.25; done
+	until_code 30 200 "https://$PUB/" || die "the public route does not answer after the agent's restart"
+	t "with NEXTGEN_TEST_HOOKS=1 on the agent, for this script's provider only: the agent resolved the token endpoint's host, and the gateway holds one sign-in" 'aglog | grep -q "sign-in: the token endpoint.s host localhost is at \[127.0.0.1 ::1\]" && gwlog | grep "loaded:" | tail -1 | grep -q "sign-in home: host $S, provider home ($ISSUER), 1 keys held"'
 
 	echo "== 2. no sign-in, then a test person signs in"
 	n0=$(reqs 1)
 	req "https://$R1/"
 	t "a request that is not a page load gets 401 and no redirect" '[ "$CODE" = 401 ] && [ -z "$(loc)" ] && grep -q "sign-in required: open https://$R1/ in a browser" "$B"'
-	req --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "https://$R1/ws"
+	req --http1.1 "${WS[@]}" "https://$R1/ws"
 	t "a WebSocket upgrade with no cookie gets 401" '[ "$CODE" = 401 ]'
 	newjar a
 	start "$J" "https://$R1/some/path?q=1"
@@ -478,6 +508,7 @@ PY
 	authz "$AUTH"
 	CB1=$CB
 	callback "$CB"
+	[ "$CODE" = 303 ] || echo "   the callback answered $CODE: $(head -c 200 "$B" | tr '\n' ' ')"
 	t "the callback on the sign-in host answers 303 to the route's host with a ticket, and sets no cookie there" '[ "$CODE" = 303 ] && [ "${DONE%%\?*}" = "https://$R1/.nextgen/sign-in/done" ] && [ -n "$(param "$DONE" t)" ] && [ -z "$(hdr set-cookie)" ]'
 	DONE1=$DONE
 	finish "$J" "$DONE"
@@ -564,6 +595,20 @@ PY
 		[ "$CODE" = 404 ] || break
 	done
 	t "the sign-in host answers 404 on every path but the callback" '[ "$CODE" = 404 ]'
+
+	n0=$(reqs 1) n3=$(reqs 3)
+	req -b "$JA" --http1.1 -H 'Connection: Upgrade, HTTP2-Settings' -H 'Upgrade: h2c' -H 'HTTP2-Settings: AAMAAABkAAQAAP__' "https://$R1/"
+	c1=$CODE
+	req --http1.1 -H 'Connection: Upgrade, HTTP2-Settings' -H 'Upgrade: h2c' -H 'HTTP2-Settings: AAMAAABkAAQAAP__' "https://$PUB/"
+	t "an upgrade to HTTP/2 over clear text (h2c) is refused with 400, on the signed-in route with a cookie and on the public route, and the apps receive nothing" '[ "$c1" = 400 ] && [ "$CODE" = 400 ] && [ "$(reqs 1)" = "$n0" ] && [ "$(reqs 3)" = "$n3" ]'
+	newjar s1
+	start "$J" "https://$R1/" && authz "$AUTH"
+	req "https://$S/.nextgen/sign-in/callback?state=$(param "$CB" state)"
+	c1=$CODE
+	callback "$CB"
+	c2=$CODE
+	req "$CB"
+	t "a callback with a real state and no code uses nothing up (400); the real code then works once (303) and never twice (400)" '[ "$c1" = 400 ] && [ "$c2" = 303 ] && [ "$CODE" = 400 ]'
 
 	echo "== 6. a lying provider (threat 9, and each line of D5)"
 	lies
@@ -738,7 +783,7 @@ req -X POST -H 'Accept: text/html' -d a=b "https://$R1/form"
 t "a POST that accepts text/html gets 401, not a redirect" '[ "$CODE" = 401 ]'
 req -H 'Accept: text/html' -H 'Sec-Fetch-Mode: cors' "https://$R1/"
 t "a fetch (Sec-Fetch-Mode: cors) that accepts text/html gets 401" '[ "$CODE" = 401 ]'
-req --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "https://$R1/ws"
+req --http1.1 "${WS[@]}" "https://$R1/ws"
 t "a WebSocket upgrade with no cookie gets 401" '[ "$CODE" = 401 ]'
 newjar a
 start "$J" "https://$R1/some/path?q=1"
@@ -1035,12 +1080,12 @@ t "changed back to signed-in: no cookie is 401, and the old cookie opens, since 
 old=$SI_CLIENT; SI_CLIENT=another-client; reconf
 t "a changed provider (another client ID) ends every sign-in" 'req -b "$JA" "https://$R1/" && [ "$CODE" = 401 ]'
 SI_CLIENT=$old; reconf
-t "a 12-hour sign-in holds an upgraded connection open (5 s watched)" 'cu --http1.1 -N --max-time 5 -o /dev/null -b "$JA" -H "Connection: Upgrade" -H "Upgrade: echo" "https://$R1/ws" 2>/dev/null; [ $? = 28 ]'
+t "a 12-hour sign-in holds an upgraded connection open (5 s watched)" 'cu --http1.1 -N --max-time 5 -o /dev/null -b "$JA" "${WS[@]}" "https://$R1/ws" 2>/dev/null; [ $? = 28 ]'
 SI_LIFE=4000; reconf
 newjar short; signin "$J" "https://$R1/deep/page?x=1"; JS=$J
 t "with signed_in_for 4 s the cookie's Max-Age is 4" 'setc __Host-nextgen-sign-in | grep -q "; Max-Age=4; "'
 t0=$(date +%s)
-cu --http1.1 -N --max-time 20 -o /dev/null -b "$JS" -H 'Connection: Upgrade' -H 'Upgrade: echo' "https://$R1/ws" 2>/dev/null
+cu --http1.1 -N --max-time 20 -o /dev/null -b "$JS" "${WS[@]}" "https://$R1/ws" 2>/dev/null
 rc=$? t1=$(date +%s)
 t "an upgraded connection opened under it is closed when the sign-in ends (after $((t1 - t0)) s, not the 20 s watched)" '[ $rc != 28 ] && [ $((t1 - t0)) -le 6 ] && grep -q "upgrade closed after" "$W/app1.log"'
 sleep 1
@@ -1117,6 +1162,103 @@ else
 fi
 
 # ---- 13. Every cookie, and nothing secret in a log ------------------------------------------
+echo "== 14. fixes from the second independent check: floods, upgrades"
+# A state is used up only by a code the provider redeemed.
+newjar f1
+start "$J" "https://$R1/" && authz "$AUTH"
+tk=$(tokens)
+req "https://$S/.nextgen/sign-in/callback?state=$(param "$CB" state)"
+c1=$CODE
+req "https://$S/.nextgen/sign-in/callback?code=junk&state=$(param "$CB" state)"
+c2=$CODE
+callback "$CB"
+c3=$CODE
+req "$CB"
+t "a callback with a real state and no code (400), then with a made-up code (502, one call), uses nothing up: the real code then works once (303), and never twice (400)" '[ "$c1" = 400 ] && [ "$c2" = 502 ] && [ "$c3" = 303 ] && [ "$CODE" = 400 ] && grep -q "already used" "$B" && [ "$(tokens)" = $((tk + 2)) ]'
+# flood N FIRST-OCTETS [CODE]: N page loads, then their N states sent to the callback in
+# parallel, with a made-up code or none. FIRST-OCTETS "127.0.9" with COUNT sources.
+harvest() { # harvest N FILE: N states from N page loads, no sign-in
+	awk -v n="$1" -v u="https://$R1/" 'BEGIN{for(i=0;i<n;i++) print "url = \"" u "\"\noutput = \"/dev/null\""}' >"$W/starts.cfg"
+	cu -H 'Accept: text/html' --parallel --parallel-max 64 -o /dev/null -w '%{redirect_url}\n' -K "$W/starts.cfg" 2>/dev/null | sed -n 's/.*[?&]state=\([^&]*\).*/\1/p' >"$2"
+}
+SRC=(--interface 127.0.9.1)
+harvest 3000 "$W/states1"
+tk=$(tokens)
+awk -v u="https://$S/.nextgen/sign-in/callback?state=" '{print "url = \"" u $0 "\"\noutput = \"/dev/null\""}' "$W/states1" >"$W/cbs.cfg"
+cu --parallel --parallel-max 64 -o /dev/null -w '%{http_code}\n' -K "$W/cbs.cfg" 2>/dev/null | sort | uniq -c >"$W/flood1"
+newjar f2
+signin "$J" "https://$R1/"
+t "3,000 states harvested with no sign-in and spent at the callback with no code: each 400, no call to the provider, and a sign-in then completes ($(tr -s ' \n' ' ' <"$W/flood1"))" '[ "$(wc -l <"$W/states1")" = 3000 ] && [ "$(awk "{print \$2}" "$W/flood1")" = 400 ] && [ "$CODE" = 303 ] && [ "$(tokens)" = $((tk + 1)) ] && ! gwlog | grep -q "used states is full"'
+# One source floods with made-up codes: the bound per source.
+SRC=(--interface 127.0.9.1)
+harvest 400 "$W/states2"
+tk=$(tokens)
+awk -v u="https://$S/.nextgen/sign-in/callback?code=junk&state=" '{print "url = \"" u $0 "\"\noutput = \"/dev/null\""}' "$W/states2" >"$W/cbs.cfg"
+head -n 120 "$W/cbs.cfg" >"$W/drain.cfg"
+t0=$SECONDS
+cu --parallel --parallel-max 64 -o /dev/null -w '%{http_code}\n' -K "$W/cbs.cfg" 2>/dev/null | sort | uniq -c >"$W/flood2"
+calls=$(($(tokens) - tk))
+t "one source sends 400 callbacks with made-up codes: the provider is called $calls times (at most 30 and one a second), the rest answer 429 ($(tr -s ' \n' ' ' <"$W/flood2"))" '[ "$calls" -le $((31 + SECONDS - t0)) ] && [ "$calls" -ge 25 ] && [ "$(awk "\$2==429{print \$1}" "$W/flood2")" -ge 200 ] && ! grep -qv " 429$\| 502$\| 503$" "$W/flood2"'
+newjar f3
+signin "$J" "https://$R1/"
+t "while that source is refused, a person at another address signs in" '[ "$CODE" = 303 ]'
+SRC=(--interface 127.0.9.1)
+J=$W/jar.f4
+: >"$J"
+start "$J" "https://$R1/" && authz "$AUTH"
+cu --parallel --parallel-max 64 -o /dev/null -K "$W/drain.cfg" 2>/dev/null # the flood is still going
+callback "$CB"
+c1=$CODE
+t "a person behind the flooding address is told to wait, and nothing of theirs is used up: 429, Retry-After, and a page that says to reload" '[ "$c1" = 429 ] && [ -n "$(hdr retry-after)" ] && grep -q "too many sign-ins from your network address just now" "$B" && grep -q "nothing was used up: reload this page in a few seconds" "$B"'
+sleep 3
+callback "$CB"
+t "... and the same address, reloaded three seconds later, signs them in" '[ "$CODE" = 303 ]'
+# Many sources flood with made-up codes: the bound over all sources. 40 addresses send 30
+# each, so no address meets its own bound.
+SRC=()
+harvest 1200 "$W/states3"
+tk=$(tokens)
+t0=$SECONDS
+fl=()
+for i in $(seq 1 40); do
+	awk -v i="$i" -v u="https://$S/.nextgen/sign-in/callback?code=junk&state=" 'NR % 40 == i - 1 {print "url = \"" u $0 "\"\noutput = \"/dev/null\""}' "$W/states3" >"$W/cbs.$i.cfg"
+	curl -sS --max-time 20 --cacert "$W/roots.pem" "${CT[@]}" --interface "127.0.10.$i" --parallel --parallel-max 30 -o /dev/null -w '%{http_code}\n' -K "$W/cbs.$i.cfg" >"$W/flood3.$i" 2>/dev/null &
+	fl+=($!)
+done
+wait "${fl[@]}"
+cat "$W"/flood3.[0-9]* | sort | uniq -c >"$W/flood3"
+calls=$(($(tokens) - tk))
+t "1,200 callbacks with made-up codes from 40 addresses, 30 each: the provider is called $calls times (at most 60 and 20 a second), the rest answer 503 and none 429 ($(tr -s ' \n' ' ' <"$W/flood3"))" '[ "$calls" -le $((60 + 20 * (SECONDS - t0 + 1))) ] && [ "$calls" -ge 40 ] && [ "$(awk "\$2==503{print \$1}" "$W/flood3")" -ge 900 ] && ! grep -qv " 502$\| 503$" "$W/flood3"'
+sleep 4
+newjar f5
+signin "$J" "https://$R1/"
+t "four seconds after that flood stops, a sign-in completes: a flood from many addresses holds new sign-ins up only while it lasts" '[ "$CODE" = 303 ]'
+req -b "$JA" "https://$R1/"
+t "people already signed in were never held up by any of it" '[ "$CODE" = 200 ]'
+t "the gateway logged the bound's refusals as a count, not a line each" '[ "$(gwlog | grep -c "busy (")" -le 6 ] && gwlog | grep -q "such refusals since the last line like this"'
+
+# Upgrades: a WebSocket only.
+n0=$(reqs 1) n3=$(reqs 3)
+req -b "$JA" --http1.1 -H 'Connection: Upgrade, HTTP2-Settings' -H 'Upgrade: h2c' -H 'HTTP2-Settings: AAMAAABkAAQAAP__' "https://$R1/"
+c1=$CODE
+req --http1.1 -H 'Connection: Upgrade, HTTP2-Settings' -H 'Upgrade: h2c' -H 'HTTP2-Settings: AAMAAABkAAQAAP__' "https://$PUB/"
+t "an upgrade to HTTP/2 over clear text (h2c) is refused with 400, on a signed-in route with a cookie and on a public route, and the apps receive nothing" '[ "$c1" = 400 ] && [ "$CODE" = 400 ] && [ "$(reqs 1)" = "$n0" ] && [ "$(reqs 3)" = "$n3" ]'
+bad=0
+for h in 'Upgrade: echo' 'Upgrade: websocket, h2c' 'Upgrade: h2c, websocket' 'Upgrade: TLS/1.3' 'HTTP2-Settings: AAMAAABkAAQAAP__' 'HTTP2_Settings: AAMAAABkAAQAAP__'; do
+	req -b "$JA" --http1.1 -H 'Connection: Upgrade' -H "$h" -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "https://$R1/"
+	[ "$CODE" = 400 ] || bad=$((bad + 1))
+done
+req -b "$JA" --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "https://$R1/"
+[ "$CODE" = 400 ] || bad=$((bad + 1))
+req -b "$JA" --http1.1 -X CONNECT "https://$R1/"
+t "every other upgrade token, a list of tokens, HTTP2-Settings in two spellings, a WebSocket upgrade with no handshake key, and CONNECT: 400 or 405 each, nothing to the app" '[ "$bad" = 0 ] && { [ "$CODE" = 400 ] || [ "$CODE" = 405 ]; } && [ "$(reqs 1)" = "$n0" ]'
+out=$({ printf 'GET /ws HTTP/1.1\r\nHost: %s\r\nCookie: __Host-nextgen-sign-in=%s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nX-Nextgen-User: forged\r\nX_Nextgen_Groups: forged\r\n\r\n' "$R1" "$COOKIE1"; sleep 1; printf 'bytes-after-the-handshake\n'; sleep 1; } | timeout 5 openssl s_client -quiet -connect 127.0.0.1:$GWS -servername $R1 -CAfile "$W/roots.pem" 2>/dev/null | tr -d '\r')
+t "a WebSocket still works: 101 with the handshake's answer, and bytes pass both ways after it" 'printf "%s\n" "$out" | head -1 | grep -q "^HTTP/1.1 101" && printf "%s\n" "$out" | grep -qi "^Sec-WebSocket-Accept: $WSACCEPT$" && printf "%s\n" "$out" | grep -q "^bytes-after-the-handshake$"'
+t "the handshake reached the app with the gateway's own X-Nextgen-User and none of the client's forged headers (the app sends the handshake's head back first)" 'printf "%s\n" "$out" | grep -q "^X-Nextgen-User: ." && printf "%s\n" "$out" | grep -q "^GET /ws HTTP/1.1$" && ! printf "%s\n" "$out" | grep -qi "forged"'
+req -b "$JA" --http1.1 "${WS[@]}" "https://$R1/ws-no-accept"
+t "an app that answers 101 without a WebSocket handshake's answer is not carried: 502" '[ "$CODE" = 502 ]'
+echo "   after a WebSocket's 101 the gateway carries bytes it does not read. An app that answers a WebSocket handshake and then reads those bytes as HTTP requests would trust headers the gateway never saw; the gateway cannot cover that."
+
 echo "== 13. every Set-Cookie of the run, and the logs (threats 10 and 12)"
 all=$(cat "$W"/hdr/*.h | tr -d '\r' | grep -i '^set-cookie:' | grep -v '^[Ss]et-[Cc]ookie: app=kept' | sort -u)
 t "every Set-Cookie the gateway sent ($(printf '%s\n' "$all" | wc -l | tr -d ' ') distinct) has a __Host- name, Path=/, HttpOnly, Secure, SameSite=Lax and no Domain" '[ -n "$all" ] && ! printf "%s\n" "$all" | grep -Ev "^[Ss]et-[Cc]ookie: __Host-nextgen-sign-in(-start)?=[A-Za-z0-9._-]*; Path=/; Max-Age=[0-9]+; HttpOnly; Secure; SameSite=Lax$"'

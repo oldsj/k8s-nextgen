@@ -87,12 +87,13 @@ type signIn struct {
 	state                   *sealer
 	client                  *http.Client
 	tr                      *http.Transport
+	tokenAddrN              int // how many addresses the agent gave for the token endpoint; none means new sign-ins fail
 }
 
 // String names the settings without any value.
 func (si *signIn) String() string {
-	return fmt.Sprintf("sign-in %s: host %s, provider %s (%s), %d keys held, client secret held, %d provider keys",
-		si.gateway, si.host, si.provider, si.issuer, len(si.keys), len(si.provKeys))
+	return fmt.Sprintf("sign-in %s: host %s, provider %s (%s), %d keys held, client secret held, %d provider keys, %d token endpoint addresses",
+		si.gateway, si.host, si.provider, si.issuer, len(si.keys), len(si.provKeys), si.tokenAddrN)
 }
 
 // GoString does the same for %#v.
@@ -205,6 +206,7 @@ func newSignIn(s SignIn) (*signIn, error) {
 		}
 		addrs = append(addrs, ip.String())
 	}
+	si.tokenAddrN = len(addrs)
 	// No address is not a reason to refuse the entry: sign-ins already made must keep
 	// opening while the agent cannot resolve the name. New ones fail at the exchange.
 	pool, err := x509.SystemCertPool()

@@ -15,9 +15,12 @@
 #   1. every file matches the backup's MANIFEST;
 #   2. the server starts on the copy, and its applied index is at least the snapshot's;
 #   3. the objects: the tenants, and in each the objects of the common kinds, counted;
-#   4. every secret version the store names opens: `secret reveal --version N` for each, its
-#      output to /dev/null (nothing is printed), and no secret has an open R0501, which the
-#      secrets controller opens at start for each version the provider does not hold.
+#   4. the secret versions: `secret reveal --version N` for each, its output to /dev/null
+#      (nothing is printed), and no secret has an open R0501, which the secrets controller
+#      opens at start for each version the provider does not hold. Reveal is the writer's
+#      alone, and the control plane's own secrets are shown to nobody: those refusals (P0401,
+#      P0507) are counted, not failed. For them the proof is the server's start, which refuses
+#      a root key that does not open the sealed file, and a delivery to a workload.
 # Step 4 reads values through reveal, which records the reveal in the store; it runs after
 # the index is shown. The check inside the server, that restore asks for the key and opens
 # every value before taking changes, is not built yet: until it is, a version that does not
@@ -102,12 +105,17 @@ done
 say "   $total objects of those kinds"
 
 say "4. the secret versions"
-opened=0
+opened=0 shut=0
 for t in root $(tenants root); do
 	for s in $(nx secret list --tenant "$t" --json 2>/dev/null | sed -n 's/^    "name": "\(.*\)",$/\1/p'); do
 		for n in $(nx secret show "$s" --tenant "$t" --json | sed -n 's/^ *"n": \([0-9]*\),$/\1/p'); do
 			if nx secret reveal "$s" --tenant "$t" --version "$n" --json >/dev/null 2>"$into/reveal.err"; then
 				opened=$((opened + 1))
+			elif grep -qE 'P0401|P0507' "$into/reveal.err"; then
+				# Reveal is the writer's alone (P0401), and the control plane's own secrets are
+				# shown to nobody (P0507): a refusal by rule, not a value that does not open. The
+				# key itself was checked at start against the sealed file.
+				shut=$((shut + 1))
 			else
 				bad "secret $s version $n in $t does not open: $(head -1 "$into/reveal.err")"
 			fi
@@ -117,10 +125,10 @@ for t in root $(tenants root); do
 		fi
 	done
 done
-say "   $opened secret versions open"
+say "   $opened secret versions open; $shut not shown to this token by rule (another writer's, or the control plane's own); none lacks its value (no R0501)"
 
 if [ "$failed" = 0 ]; then
-	say "RESTORED: index $applied, $total objects, $opened secret versions open"
+	say "RESTORED: index $applied, $total objects, $opened secret versions open, $shut not shown by rule; the root key opened the sealed file at start"
 else
 	say "NOT RESTORED WHOLE: see the FAIL lines"
 fi

@@ -1841,11 +1841,12 @@ Measured on the laptop (Apple silicon, one member):
 
 | Tenants | Start before | Start after |
 | --- | --- | --- |
-| 3,600 | fails (budget) | 1.4 s (ScanBudget only), under 1 s with the index |
-| 19,001 | fails (budget) | 22 s without the index, 2.7 s with it |
+| 3,600 | fails (budget) | 1.4 s (ScanBudget, old index) |
+| 5,000 | not run | about 1 s (stage 1, step 13) |
+| 19,001 | fails (budget) | 22 s with the old index, 2.7 s with the new one |
 
-The largest store tried held 19,001 tenants (33 MB); the 20,000th changeset of 1,000 was refused with P0604 at 19,001 of 20,000. Applying them took about 9 s. Stage 1's step 13 shows it in about 4 s: 5,000 tenants under a budget of 5,001, the next one refused with P0604, a restart that serves in about 1 s, and a workload committed in the last tenant.
+The largest store tried held 19,001 tenants (33 MB); the twentieth changeset of 1,000 was refused with P0604 at 19,001 of 20,000. Applying them took about 9 s. Stage 1's step 13 shows it in about 4 s: 5,000 tenants under a budget of 5,001, the next one refused with P0604, a restart that serves in about 1 s, and a workload committed in the last tenant.
 
-Not done: a page through the walks instead of one large read; the sessions' and controllers' walks still read every tenant on every scan, which costs about 0.1 s per scan at 19,000 tenants. The tenant budget bounds that cost; a node or workload count past the scan budget is not yet refused at plan time, and at 10,000,000 rows it would take far more than the tenant budget allows.
+Not done: paging the walks instead of one large read. The sessions' and controllers' walks still read every tenant on every scan; the tenant budget bounds that cost, and the time per scan at 20,000 tenants was not measured. Workloads, volumes and other objects have no count budget of their own yet: a store would pass the scan budget's 10,000,000 rows only far beyond any size tried here.
 
 The backup unit: `nextgen-backup.service` now has `ExecCondition` testing that `NEXTGEN_BACKUP_TARGET` is set, and reads `backup.env` only if it is there. With no target the hourly run is skipped and the unit stays inactive; a configured run that fails still marks it failed. Checked on the test VM (systemd 255) with a transient unit of the same condition: an empty target left it inactive, a set target with a failing run left it failed.

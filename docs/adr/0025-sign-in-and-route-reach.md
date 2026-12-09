@@ -37,7 +37,7 @@ A domain's certificate names the domain and its wildcard. A host is served by th
 
 ## Consequences
 
-- A restored control plane is held: it writes and removes no DNS record, runs no certificate order or challenge, and counts no failure for either, until a person with the admin role lifts it with `nextgen restore live`. It still serves its routes and signs people in. Two control planes from one backup share the root key, so each takes the other's records for its own; because a record no route wants is only reported, neither removes the other's. Cost: one more command after a real restore before records and certificates move.
+- A restored control plane is held: it writes and removes no DNS record, runs no certificate order or challenge, and counts no failure for either, until a person with the admin role lifts it with `nextgen restore live`. It still serves its routes and signs people in. Two control planes from one backup share the root key, so each takes the other's records for its own; because a record no route wants is only reported, neither removes the other's. Cost: one more command after a real restore before records and certificates move. Limit: only the restore command holds a copy. A copy made any other way, a cloned disk or a copied directory, is not held and writes as the live one does, so it is never started with the DNS credential.
 - Signing in to the gateway is built into the gateway; it is not a separate service.
 - A tool used while traveling is `members` on the `internet`, protected by sign-in rather than by network location.
 - The plan shows both settings for every route, and a tenant's policy can forbid any value.

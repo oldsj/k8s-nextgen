@@ -386,7 +386,7 @@ A number each store restore starts, carried in every revision, cursor, placement
 _Avoid_: Generation, epoch, restore count
 
 **Held control plane**:
-A control plane restored from a backup that writes nothing outside its machine, no DNS record, certificate order or backup, until a person with the admin role says it is the live one. Reads, serving and sign-in continue. A copy from a backup cannot be told from the original outside the machine, so only that person can decide.
+A control plane restored from a backup that writes nothing outside its machine, no DNS record, certificate order or backup, until a person with the admin role says it is the live one. Reads, serving and sign-in continue. A copy from a backup cannot be told from the original outside the machine, so only that person can decide. Only the restore command holds a copy: a cloned disk or a copied directory is not held.
 _Avoid_: Standby, passive, read-only mode, fenced
 
 **Source**:

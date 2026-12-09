@@ -16,6 +16,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/secrets"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -283,6 +284,25 @@ func (c *Client) Node(ctx context.Context, name string) (session.Info, error) {
 func (c *Client) NodeRemove(ctx context.Context, name string) (NodeRemoved, error) {
 	var o NodeRemoved
 	resp, err := c.do(ctx, http.MethodPost, "/v1/node/remove", url.Values{"name": {name}}, nil)
+	if err != nil {
+		return o, err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
+		return o, fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return o, nil
+}
+
+// SecretSet sends value as a new version of secret name in tenant; with planOnly it only
+// plans. The value goes in the body, raw, and nowhere else.
+func (c *Client) SecretSet(ctx context.Context, tenant, name string, value []byte, planOnly bool) (secrets.Reply, error) {
+	var o secrets.Reply
+	path := "/v1/secret/set"
+	if planOnly {
+		path = "/v1/secret/plan"
+	}
+	resp, err := c.do(ctx, http.MethodPost, path, url.Values{"tenant": {tenant}, "name": {name}}, bytes.NewReader(value))
 	if err != nil {
 		return o, err
 	}

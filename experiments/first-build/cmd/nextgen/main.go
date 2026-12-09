@@ -37,6 +37,7 @@ var modes = map[string]mode{
 	"status":     {"status [--field F]", cli.Status},
 	"snapshot":   {"snapshot", cli.Snapshot},
 	"id":         {"id", cli.ID},
+	"secret":     {"secret set NAME --tenant T [--plan] < VALUE", cli.Secret},
 	"token":      {"token add --file F (--person P [--agent A] --role admin | --node NAME)", cli.Token},
 	"log":        {logUsage, runLog},
 	"debug":      {debugUsage, runDebug},

@@ -31,7 +31,10 @@ type Principal struct {
 	Controller string // stage 2: a controller acting for itself, "controller:instances"
 	Node       string // stage 2: a node agent; its token names the node, not the agent
 	Release    bool   // the release's own actor: the seed and enrolment
-	Roles      []string
+	// SecretSet marks a write from `secret set` inside the server, the only path that writes
+	// a secret object (internal/secrets). No token carries it.
+	SecretSet bool
+	Roles     []string
 
 	ID       ident.ID // the actor: the agent if there is one, else the person, node or controller
 	PersonID ident.ID // an agent's person; zero otherwise

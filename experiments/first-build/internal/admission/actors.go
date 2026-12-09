@@ -18,8 +18,9 @@ import (
 // token file; a controller's and the release's are the seed's, found here by name.
 
 const (
-	CodeEnrolOnly = "P0402" // actors and grants are written by enrolment only
-	CodeNotFor    = "P0704" // an approval applied by an actor it is not for
+	CodeEnrolOnly  = "P0402" // actors and grants are written by enrolment only
+	CodeNotFor     = "P0704" // an approval applied by an actor it is not for
+	CodeSecretOnly = "P0403" // secret objects are written by secret set only
 )
 
 // resolve gives p its actor identity if it has none: a controller's or the release's, from

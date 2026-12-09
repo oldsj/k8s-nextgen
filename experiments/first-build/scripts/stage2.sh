@@ -76,7 +76,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10"}
 SCALE=${STAGE2_SCALE:-10}
 LITERAL=${STAGE2_LITERAL:-0}
 STEP=""
@@ -922,6 +922,42 @@ if wants 9L; then
 	no_failed
 	retire sl $names
 	for p in $LF; do stopfake "$p"; done
+fi
+
+if wants 10; then
+	# A secret's value never reaches the store, the kept log, log read or a log (home trial
+	# slice 4). The marker is random and never printed; the step feeds it on stdin through a
+	# pipe, so no file of the script's holds it.
+	step "10. A secret's value stays out of the store"
+	tenant s10
+	MARK="nextgen-secret-marker-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK")
+	need "+ secret db (new)" "the first plan"
+	need "value: changed (the value is never shown)" "the first plan"
+	nx 0 secret set db --tenant s10 < <(printf '%s' "$MARK")
+	need "secret db: version 1" "secret set"
+	nx 0 secret set db --tenant s10 < <(printf '%s' "$MARK")
+	need "unchanged: secret db is already this value, version 1" "the same value again"
+	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK.2")
+	need "value: changed" "a plan of another value"
+	need "version (field 1): 1 -> 2" "a plan of another value"
+	printf '{"changes":[{"op":"put","kind":"secret","name":"db2","fields":{"version":1,"versions":{}}}]}' >"$WORK/secret.json"
+	nx 2 apply -f "$WORK/secret.json" --tenant s10
+	need "error[P0403]" "a secret object put by apply"
+	say "plan shows \"value: changed\" and never the value; a second set of the same value writes nothing; apply of a secret object is refused P0403"
+	nx 0 snapshot
+	stop
+	"$BIN" log read --dir "$D" --from 1 >/dev/null 2>&1 || fail "log read failed"
+	n=$("$BIN" log read --dir "$D" --from 1 2>&1 | grep -cF -- "$MARK")
+	[ "$n" = 0 ] || fail "log read shows the marker on $n lines"
+	hits=$(grep -rlF -- "$MARK" "$WORK" 2>/dev/null)
+	[ -z "$hits" ] || fail "the marker is in: $hits"
+	say "the marker is in no file under the work directory (the store, its kept log and snapshots, the server's and the fakes' logs) and not in log read"
+	start
+	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK")
+	need "value: unchanged, the same as version 1" "a plan of the same value after a restart"
+	say "after a restart the server reads version 1 again: a plan of the same value says unchanged"
+	no_failed
 fi
 
 stop

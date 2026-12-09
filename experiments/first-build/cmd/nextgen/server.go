@@ -28,13 +28,14 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
+	"github.com/oldsj/k8s-nextgen/internal/secrets"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/store/raftlog"
 	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
-const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--log-segment-bytes B] [--log-keep-age D] [--log-keep-bytes B] [--db-check rebuild|full|quick|off] [--accept-log-loss] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--secret-key F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--log-segment-bytes B] [--log-keep-age D] [--log-keep-bytes B] [--db-check rebuild|full|quick|off] [--accept-log-loss] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
 
 func runServer(args []string) int {
 	if err := server(args); err != nil {
@@ -57,6 +58,7 @@ func server(args []string) error {
 	dir := fs.String("dir", "", "the member's directory")
 	listen := fs.String("listen", "127.0.0.1:0", "the API's address")
 	tokens := fs.String("tokens", "", "the token file (default DIR/tokens)")
+	secretKey := fs.String("secret-key", "", "the secret provider's root key, a file readable by its owner only (default DIR/"+secrets.KeyName+"); made on the first start")
 	schemaBudget := fs.Int("schema-budget", 10_000, "schema objects the store may hold")
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
 	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
@@ -93,6 +95,15 @@ func server(args []string) error {
 		return err
 	}
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
+		return err
+	}
+	// The secret provider opens before the store, so a missing or wrong root key refuses the
+	// start with one line and nothing changed.
+	if *secretKey == "" {
+		*secretKey = filepath.Join(*dir, secrets.KeyName)
+	}
+	sp, err := secrets.Open(*dir, *secretKey)
+	if err != nil {
 		return err
 	}
 	addrFile := filepath.Join(*dir, "nextgen.addr")
@@ -234,6 +245,7 @@ func server(args []string) error {
 	}
 	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{s}}, Budget: store.DefaultBudget,
 		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Running: clock.Cluster, Figures: stage2,
+		Secrets: &secrets.Service{Store: s, Admit: adm, Provider: sp, Budget: store.DefaultBudget},
 		Enrol: func(ctx context.Context) ([]string, error) {
 			// Enrolment on demand: the token file again, then the actors and grants to match.
 			if err := toks.Reload(); err != nil {

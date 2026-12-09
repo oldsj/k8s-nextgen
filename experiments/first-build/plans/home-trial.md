@@ -752,3 +752,49 @@ Two implementers work after stage 4.
 7. **The output names no host.** It prints the kernel release and the targets the owner listed, so a run pasted into a report holds only what `local.env` already holds.
 
 **On placement order** (asked by the coordinator; nothing changed). A caller placed before its callee is not worth fixing in the scheduler. A callee can be placed again at any time later, so the agent has to update a caller's peers while it runs anyway, and it now does. Ordering the first placement would hide that path in the common case without removing it.
+
+## Build log: slice 4
+
+Secrets, the core: a `secret` seed kind, the default provider, `nextgen secret set`, and a read path for controllers inside the server. There is no delivery to workloads and no change to the node protocol. Stage 2's new step 10 sets a random marker value, shows `value: changed` in the plan, and finds the marker nowhere: not in the work directory (store files, kept log segments, snapshots, and the server's and fake nodes' logs) and not in `log read`. After a restart, a plan of the same value says `unchanged`, so the server read version 1 back.
+
+**Choices, for the owner.**
+1. **The kind.** `secret` is a declared kind with three fields:
+   - `version`: the current version's number;
+   - `versions`: a map from `v1`, `v2` and so on to each version's writer identity;
+   - `provider`: `file`, the one provider.
+
+   The seed has 11 kinds, so stage 1's seed check counts 11.
+2. **Only `secret set` writes a secret object.** `apply` or `plan` of one is refused `P0403`. The server marks its own write with a principal flag that no token can carry.
+3. **A version is pinned by number, not by content hash.** A hash of a short value can be guessed offline by anyone who can read the store. Version N is the Nth distinct value set. Setting the same value again writes nothing.
+4. **What plan shows.** `secret set NAME --plan` shows the ordinary plan, with the version and versions diff, plus one line: `value: changed (the value is never shown)`, or `value: unchanged, the same as version N`.
+5. **Authorisation under the existing grants.** `--plan` needs `plan` on the tenant and `set` needs `apply`, so admin on the root allows both.
+   - The store's writer rule applies too: once one person has set a secret, another person's set is refused `P0401` ("its writer is ..."). That suits one owner. Sharing a secret between people waits for groups as writers.
+6. **The provider.** One file, `secrets.sealed`, in the store's directory.
+   - Each version is sealed with AES-256-GCM (`crypto/cipher`), with a fresh random 96-bit nonce from `crypto/rand` stored before the ciphertext. Random nonces are safe to about 2^32 seals under one key.
+   - The additional data is the version's address (the tenant's identity, the name and the version), so a sealed value moved to another address does not open.
+   - The file is rewritten whole on each set: a synced temporary file, a rename, then a synced directory.
+   - A value is at most 64 KiB. Every version is kept: nothing refers to versions yet, so nothing frees one.
+7. **The root key.** `secrets.key` in the store's directory by default; `--secret-key FILE` puts it elsewhere. It is 64 hex digits, mode 0600, and is made on the first start, when neither file exists.
+   - **This departs from the design,** as this plan says. The key is a root-only file, not sealed to the machine, and there are no recovery shares.
+   - In the default place, a copy of the store's directory carries both the key and the values. The design's backup keeps them apart, so a backup should use `--secret-key` outside the directory.
+8. **Start-up refusals.** The provider opens before the store. Each refusal is one line and changes nothing, like the store's other start-up refusals. It refuses when:
+   - the key is missing but the provider file exists;
+   - the provider file is missing but the key exists;
+   - the key file is readable by group or others;
+   - the key is not 64 hex digits;
+   - the key does not open the file's check value: a wrong key.
+9. **Order of a set.** The value is written to the provider, and synced, before the changeset that names its version. So the store never names a version the provider lacks. If the changeset then fails, a version nothing names is left behind, and the next set replaces it.
+10. **The value is every byte on stdin.** A trailing newline is part of the value, so give it with `printf`, not `echo`. An empty value is refused.
+11. **The value's path.** It goes from the client to the server as the raw body of `POST /v1/secret/set`, over the API's plain HTTP on loopback. The server clears its copy of the request after use, but Go's memory is not locked or wiped. Nothing puts the value in a reply, an error or a log line.
+12. **The read path.** `secrets.Service.Read(tenant, name)` gives the current version's value inside the server. Nothing calls it yet; slice 6 will.
+13. **Files outside the plan's list,** each needed for the route or the rule:
+    - `internal/api/secrets.go` and `client.go`: the route and the client;
+    - `internal/authz`: the flag;
+    - `internal/admission`: `P0403`;
+    - `internal/kinds/reads.go`: the reads;
+    - `cmd/nextgen/main.go`: the `secret` mode;
+    - `scripts/stage1.sh`: the seed's count.
+
+**How "no script log" was checked.** The script never prints the marker. The step greps every file under the work directory. After the run, the pod's captured stage 1 and stage 2 output was searched for the marker's fixed prefix, `nextgen-secret-marker-`, and the prefix was not found.
+
+**Not done.** Delivery to workloads, rotation of the root key, deleting a secret or a version, sealing to the machine, and a test of a crash between the provider write and the changeset.

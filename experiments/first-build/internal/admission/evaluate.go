@@ -136,6 +136,10 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			reject(CodeNotDeclared, c.Name, "", "%s is a %s kind; only controllers write its objects", kr.Name, kr.Class)
 			continue
 		}
+		if c.Kind == "secret" && !p.SecretSet {
+			reject(CodeSecretOnly, c.Name, "", "secret objects are written by nextgen secret set only, which keeps the value out of the store")
+			continue
+		}
 		if (c.Kind == "actor" || c.Kind == "grant") && !p.Release {
 			reject(CodeEnrolOnly, c.Name, "", "%s objects are written by enrolment only, from the token file at start", c.Kind)
 			continue

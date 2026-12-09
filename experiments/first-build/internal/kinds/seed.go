@@ -75,6 +75,14 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"actor","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"tenant","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"role","type":{"base":"enum","values":["admin","node"]},"required":true,"effect":"live"}]}`},
+	// A secret records that a value exists, its versions and who set each (home trial slice
+	// 4). The value is never here: it is in the secret provider (internal/secrets). Only
+	// `secret set` writes these objects. versions maps "v" and a version number (v1, v2) to
+	// its writer's identity.
+	{"secret", `{"class":"declared","converges":"commit","fields":[
+		{"name":"version","type":{"base":"int","min":1},"required":true,"effect":"live"},
+		{"name":"versions","type":{"base":"map","elem":{"base":"string"}},"required":true,"effect":"live"},
+		{"name":"provider","type":{"base":"enum","values":["file"]},"default":"file","effect":"live"}]}`},
 	{"workload", `{"class":"declared","converges":"controller","fields":[
 		{"name":"image","type":{"base":"string","max_len":512},"required":true,"effect":"replace"},
 		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"replace"},

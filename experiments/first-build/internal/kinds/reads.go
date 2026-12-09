@@ -53,6 +53,12 @@ var (
 	WorkloadStopGrace   = reads("workload", "stop_grace", "the node's assignment")
 )
 
+// The secret's fields that this release reads.
+var (
+	SecretVersion  = reads("secret", "version", "the secret provider's read path")
+	SecretVersions = reads("secret", "versions", "secret set: who set each version")
+)
+
 // decisionReads lists every field of every decision kind, and the kind that describes kinds,
 // from the seed itself.
 func decisionReads() []Read {

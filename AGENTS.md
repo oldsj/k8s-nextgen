@@ -40,16 +40,7 @@ The foundation will move, so tests cover only the most important behavior: the f
 
 ## Depth: enough to proceed
 
-At this stage a measurement, a fault test or a verification pass exists to answer one question: is this good enough to keep building on? The time box is about an hour of wall-clock time per question, start to answer.
-
-- **Name the question and the smallest result that answers it** before starting, and put both in the brief of any agent that runs it.
-- **One short run per case**, marked as a single run. Repeats and longer runs are for a result that sits on the line.
-- **A fix is checked with the one command that showed the defect.** The rest of the matrix keeps its earlier results.
-- **Run the settings the build uses.** Comparisons with settings it has dropped stay out.
-- **When a study will pass its time box, stop and report**: what is known, what is not, and what the rest would cost. The owner decides whether to continue.
-- **Write down what was not run.** A short answer with honest gaps is the deliverable.
-
-Building is the main work. Benchmarks and fault tests support a decision and then stop.
+A benchmark, fault test or verification pass answers one question: is this good enough to keep building on? Give each about an hour, with single short runs and a fix checked by the one command that showed the defect. Past the hour, stop and report what is known, what was not run, and what the rest would cost.
 
 ## Proofs and models: later
 

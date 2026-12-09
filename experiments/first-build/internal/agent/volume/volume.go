@@ -34,6 +34,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/oldsj/k8s-nextgen/internal/agent/beneath"
 )
 
 const (
@@ -232,7 +234,7 @@ func MountOwned(dev, dir string, format bool, uuid string, uid, gid int) (string
 	data := filepath.Join(dir, DataDir)
 	switch got := mountedAt(dir); {
 	case got == want:
-		return data, os.MkdirAll(data, 0o755)
+		return data, dataDir(dir, -1, -1)
 	case got != "":
 		return "", fmt.Errorf("%s has another device mounted (%s)", dir, got)
 	}
@@ -270,15 +272,35 @@ func MountOwned(dev, dir string, format bool, uuid string, uid, gid int) (string
 	if _, err := run("mount", "-t", "ext4", "-o", MountOptions, dev, dir); err != nil {
 		return "", fmt.Errorf("mounting %s: %v", dev, err)
 	}
-	if err := os.MkdirAll(data, 0o755); err != nil {
+	if !made {
+		uid, gid = -1, -1
+	}
+	if err := dataDir(dir, uid, gid); err != nil {
 		return "", err
 	}
-	if made && uid >= 0 {
-		if err := os.Chown(data, uid, gid); err != nil {
-			return "", fmt.Errorf("giving %s to user %d:%d: %v", data, uid, gid, err)
+	return data, nil
+}
+
+// dataDir makes the data subdirectory of the volume mounted at dir, and with uid not -1
+// gives it to uid and gid. The filesystem's content is the workload's, or whatever was
+// restored onto the device, and the path of data is later given to runsc as a bind source,
+// which follows a symlink the ordinary way: so data must be a real directory in this
+// filesystem. A symlink there is an error, and neither it nor its target is changed.
+func dataDir(dir string, uid, gid int) error {
+	r, err := beneath.OpenNoLinks(dir)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	if err := r.MkdirAll(DataDir, 0o755); err != nil {
+		return err
+	}
+	if uid >= 0 {
+		if err := r.Chown(DataDir, uid, gid); err != nil {
+			return fmt.Errorf("giving %s to user %d:%d: %v", filepath.Join(dir, DataDir), uid, gid, err)
 		}
 	}
-	return data, nil
+	return nil
 }
 
 // Aside unmounts the volume, if it is mounted at dir, and renames its logical volume for a

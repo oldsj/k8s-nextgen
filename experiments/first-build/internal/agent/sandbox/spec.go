@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/agent/beneath"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 )
 
@@ -131,20 +132,22 @@ func PatchSpec(bundle string, o SpecOptions) error {
 			"source": b.Source, "options": []string{"rbind", "ro"}})
 	}
 
-	etc := filepath.Join(bundle, "rootfs", "etc")
-	if err := os.MkdirAll(etc, 0o755); err != nil {
+	// The rootfs is the image's, and the agent is root: an image's etc, hosts or resolv.conf
+	// may be a symlink that points out of the rootfs. Each write is resolved beneath the
+	// rootfs by the kernel, as the sandbox itself would resolve it, and what is at the name
+	// is replaced, never followed.
+	rootfs, err := beneath.Open(filepath.Join(bundle, "rootfs"))
+	if err != nil {
 		return err
 	}
-	// An image's /etc/hosts may be a symlink out of the rootfs: replace it.
+	defer rootfs.Close()
 	resolv := ""
 	if o.Resolver != "" {
 		resolv = "nameserver " + o.Resolver + "\n"
 	}
-	for name, content := range map[string]string{"hosts": o.Hosts, "resolv.conf": resolv} {
-		f := filepath.Join(etc, name)
-		os.Remove(f)
-		if err := os.WriteFile(f, []byte(content), 0o644); err != nil {
-			return err
+	for _, f := range []struct{ name, content string }{{"etc/hosts", o.Hosts}, {"etc/resolv.conf", resolv}} {
+		if err := rootfs.WriteFile(f.name, []byte(f.content), 0o644); err != nil {
+			return fmt.Errorf("the image's /etc: %v", err)
 		}
 	}
 	out, err := json.MarshalIndent(cfg, "", "  ")
@@ -170,13 +173,8 @@ func PatchSpec(bundle string, o SpecOptions) error {
 		root = map[string]any{}
 		cfg["root"] = root
 	}
-	rp, _ := root["path"].(string)
-	if rp == "" {
-		rp = "rootfs"
-	}
-	if !filepath.IsAbs(rp) {
-		root["path"] = filepath.Join(bundle, rp)
-	}
+	// Always the bundle's own rootfs, whatever the spec said.
+	root["path"] = filepath.Join(bundle, "rootfs")
 	out, err = json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err

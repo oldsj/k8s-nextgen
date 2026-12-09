@@ -1957,70 +1957,186 @@ C6 was blocked: the postgres image starts as root, chowns its data directory and
 - `user` takes numbers only. Find the number in the image (`/etc/passwd`), not by assuming it.
 - When you change `user` on a workload with data, change the owner of the volume's files on its node yourself, as plan says.
 
-## Build log: C6, first run on a real node (blocked)
+## Build log: C6 on a real node
 
-The examples are in `examples/postgres` (`make.py` writes `postgres.json` and `writer.json`), and the drill is `scripts/home3-postgres.sh`. On the build machine (amd64, Ubuntu 24.04, 4 GiB, the volume group `nextgen` on its second disk; prerequisites from `stage4-vm.sh install`), Postgres does not start:
+The examples are in `examples/postgres` (`make.py` writes `postgres.json` and `writer.json`), and the drill is `scripts/home3-postgres.sh`. It ran on the build machine: amd64, Ubuntu 24.04, 4 CPUs, 4 GiB, with the volume group `nextgen` on its second disk and prerequisites from `stage4-vm.sh install`. It takes `BUILD_SSH` (from `experiments/local.env`) for a machine reached by ssh, and `HOME3_VG` for its volume group. Its instances have no outbound: the image came through the agent.
 
-- **The sandbox's root has three capabilities.** The bundle's `config.json`, as `umoci` writes it, runs the process as uid 0 with `CAP_AUDIT_WRITE`, `CAP_KILL` and `CAP_NET_BIND_SERVICE` only, and `noNewPrivileges`. The postgres image's entrypoint chowns its data directory and drops to the postgres user with gosu. Both fail: `chown: /var/lib/postgresql/data: Operation not permitted`. Postgres refuses to run as root. Any image that starts as root and drops to its own user fails the same way.
-- **What would fix it, in the agent (not B's area):** give the process the capabilities a container runtime gives by default (CHOWN, DAC_OVERRIDE, FOWNER, FSETID, SETUID, SETGID, SETPCAP, KILL, NET_BIND_SERVICE, SYS_CHROOT, MKNOD, AUDIT_WRITE, SETFCAP), which gVisor confines to the sandbox's own kernel. Or give the workload kind a `user` field and make a pinned volume's data directory owned by it.
-- **Changed meanwhile:** the password file is delivered owned by root, mode 0400, not by uid 70. Without `CAP_DAC_OVERRIDE` the entrypoint, still root, could not read a file owned by postgres. The entrypoint hands the password on to Postgres in its environment.
-- **The writer** re-reads `max(n)` after a failed insert, so a commit whose acknowledgement was lost does not make it retry into a duplicate key.
-- `home3-postgres.sh` takes `BUILD_SSH` (from `experiments/local.env`) for a machine reached by ssh, and `HOME3_VG` for its volume group. Its step 5 now uses the missing-volume path: the volume is lost, the node must report it missing (R0112) and not make it, and then comes `volume replace --empty`.
+### Results: PASS
 
-Not run on a real node: every step after step 0. The gate (kill -9 mid-write), the clean shutdown, the dump and restore test and the restore drill wait for the capabilities. In Docker on the laptop (earlier), the dump, pruning and restore test passed, and the clean shutdown printed "database system is shut down".
+- **Up.** Postgres was ready 18 s after apply. pg-data's root is owned by 70:70, Postgres runs as uid 70, and there is no root step. The entrypoint ran initdb with the password from the file.
+- **The gate.** Postgres was killed with SIGKILL while the writer ran. It recovered ("not properly shut down; automatic recovery", "redo done"). Rows 1 to 313, every acknowledged row, were there, plus one row committed whose acknowledgement was not printed. 12 inserts failed while Postgres was down, and the writer retried them.
+- **Clean shutdown.** A restart by the agent printed "SIGTERM: a fast shutdown", "database system is shut down" and "postgres exited 0". The next start found the database "shut down", with no recovery.
+- **Dump and restore test.** The dump was 4,132 bytes, with 1 kept, owned by 70:70. The restore test of it in a scratch Postgres gave acks 314. memory.peak was 89 MiB of 512 MiB (17%) for pg-backup and 47 MiB for pg.
+- **The lost volume.** pg-data's logical volume was removed with the agent down. The node reported it missing (R0112) and did not make it. After `volume replace --empty`, the volume was made again, owned by 70:70, and initdb ran on it.
+- **The restore.** The newest dump, restored with pg_restore, gave 314 rows, as before the dump.
 
-## Build log: the gateway picks up a renewed certificate
+The drill's own defects, fixed on the way: its ready check compared against `true`, but the view field says `ready`; its volume lookup did not expect the agent's tenant-qualified name (`pg/pg-data`); and it read the writer's log after deleting the writer. The writer re-reads `max(n)` after a failed insert, so a commit whose acknowledgement was lost does not retry into a duplicate key.
 
-The gateway needed no change for this. It was shown on the trial VM. `scripts/home-trial/testbed.sh` takes `TESTBED_CERT_VALIDITY`, in seconds. With 150, Pebble issued 150 s certificates, and the controller renewed each one about a minute before it expired (renew_at from ARI).
+### The owner's choices
 
-- **Run 1** (`verify/attack/level1-renewal.sh`): 576 requests from just after setup to 12 s past the first short certificate's expiry. 567 were answered 200 with a verified certificate, 44 of them after the old certificate expired. 9 failed to connect (curl 000), all before that expiry. The run kept no per-request times, so the 9 cannot be placed. The likely cause is that setup's first certificate came from an earlier Pebble root than the one the script verifies against, and was replaced within the first seconds of the run. That is inference, not shown.
-- **Run 2**: 740 requests over 200 s, 4 a second, each verified against Pebble's issuing root. All 740 were answered 200. In the window the controller issued a new pair at 05:49:49.718. The gateway logged "loaded: ... certificates: *.Z,Z (sha256 da7b10d99d83, until ...)" at 05:49:49.853, 135 ms later. The previous certificate expired at 05:49:52, while requests kept passing.
+- **Image:** `postgres:17.12-alpine3.25`, as user 70:70.
+- **Sizes:** pg-data 512 MiB, pg-dumps 256 MiB, both pinned.
+- **Memory:** 512 MiB for pg, which follows `pg.sh`: shared_buffers 128 MB, 10 connections, work_mem 4 MB, and one autovacuum worker. pg-backup gets 512 MiB, and pg-writer (the drill's client) 64 MiB.
+- **Dumps:** one a day, with 7 kept, and a restore test once a week (`DUMP_EVERY`, `KEEP`, `TEST_EVERY`).
+- **Reports:** a line in the instance's log and in `/dumps/report`. A failure ends the instance, which raises R0104 in `nextgen view` and restarts it with backoff. A stalled loop shows only as an old report.
+- **Off the machine:** with `UPLOAD_URL` set, each dump is also sent with an HTTP POST. That needs an `outside` entry on pg-backup and the node's half of outbound.
 
-## Build log: Report.gateways from the agent
+### Not shown
 
-The agent reports each gateway of the last Assign as `served` or `refused` with the reason. Its reasons:
-- "address A is not held by this node; not served";
-- "this node runs no gateway: its agent was started with no gateway user".
+A power cut with Postgres on the volume, a dump uploaded off the machine, and a restore across nodes.
 
-A change of the list sends a report at the next tick, as a change of volumes does. On the trial VM, `nextgen node node-1` showed `gateway home served` and `gateway spare refused: address 192.0.2.10 is not held by this node; not served` for a second gateway declared at a documentation address.
+## Build log: C8 (the app)
 
-## Build log: C5 (node), the rules and the gate
+`scripts/home3.sh` runs on the laptop against the trial machine (`TRIAL_SSH`, `TRIAL_VM` and `SPIKE_HYPERV` from `experiments/local.env`). Each run starts from a fresh install and removes it at the end. The machine's half is the same file, run as `home3.sh node setup|checks|after|clean`. It reuses `scripts/home-trial/testbed.sh` and `install.sh` as `home1.sh` does. The sign-in is the four hops of `home-sign-in.sh` (`MODE=node`), with no person and no browser. The power-off is the two hypervisor commands of `home2-powercut.sh`, on the trial VM only.
 
-Outbound has its own block in `internal/agent/netns/rules.go` (`Outbound`, `outbound()`). Sign-in's block is unchanged.
+### What runs
 
-- **Sets:**
-  - `out4` (veth . IPv4 prefix . port, interval): declared prefixes and the resolver's answers. A prefix that another prefix for the same veth and port contains is left out, because interval sets refuse overlaps.
-  - `inet4` (veth . port): the `internet` ports.
-  - `dns4` (veth): the instances that declare at least one name.
-  - `never4`: the pool, the node's own IPv4 addresses, 0/8, loopback, link-local, multicast and 240/4.
-  - `notpublic4`: `never4` plus every range in `netns.NotPublic`.
-- **The forward chain**, before the IPv6 rules:
-  - established and related IPv4 to or from an instance passes;
-  - a new TCP connection from an instance passes when its destination is in `out4` and not in `never4`, or when its port is in `inet4` and the destination is not in `notpublic4`;
-  - everything else from an instance is dropped, as before. UDP and ICMP never start a flow.
-- **The input chain:** an instance in `dns4` may reach the resolver on port 53, UDP and TCP. Others reach nothing on the node, the resolver included.
-- **The postrouting chain** (nat): the pool masquerades on every interface that is not an instance's.
-- **Forwarding.** At each welcome the agent turns IPv4 forwarding on.
-  - If it was off, the agent first writes `/run/nextgen/ipv4-forwarding` and loads the rules with a guard, `meta nfproto ipv4 iifname != "ngh*" oifname != "ngh*" drop`. Only then does it write `ip_forward`. The machine never forwards other IPv4, even for a moment.
-  - If forwarding was already on, the machine forwarded before the agent. The agent leaves it on, adds no guard, and does not turn it off.
-  - The marker is under /run, so it goes at a reboot, as the setting does.
-  - `agent clean` and a removal (S0110) turn forwarding off again, and do it before the table goes, when the agent had turned it on.
-- **Cost:** a removed destination stops new connections at once; open ones continue until they close. The same holds when a name's answer expires, so a long connection outlives its TTL. Cutting open connections would need conntrack deletes, which are not built.
+- **The edge.** The test bed stands in for Let's Encrypt and the owner's DNS. One domain is declared, and its wildcard is issued by DNS challenge. The test identity provider (`nextgen debug oidc-provider`, on the node's loopback) is declared once as the `identity_provider` `home`, and the gateway has `sign_in_host` `sign-in.<zone>`.
+- **The database.** Postgres from `examples/postgres` runs on its two Pinned volumes, with its generated password, as 70:70.
+- **The app** (`examples/home3`, `make.py` writes `app.json` from `app.sh`) is one `service`:
+  - It uses the pinned Postgres image as it is, so nothing is built or published. Its shell, `psql` and busybox `nc -lk -e` serve one small script per connection; the image has no busybox `httpd`.
+  - It runs as its own user, `1000:1000`, a number the image does not name.
+  - It reads the password from its file, owned by 1000 and mode 0400, into a `PGPASSFILE` in its own memory. The password is never in an environment or on a command line.
+  - It calls `pg` through a declared call and declares no `outside`.
+  - It greets the person named in `X-Nextgen-User` and increments one row in Postgres.
+  - No workload declares a call to it, so the gateway is the only sender that can reach it. That is why it trusts the header.
+- **The route** is `app.<zone>`, `who: signed-in`, with nothing else set.
 
-### The gate, on the trial VM
-Neither `experiments/local.env` nor any key file beside it holds fence targets. The targets were derived on the machine:
-- its IPv4 gateway and its DNS server (on this network, the same address);
-- its own address;
-- the Hyper-V host, resolved from the ssh alias.
+### Results: PASS, two runs in a row from a fresh install
 
-Each was probed on ports 22, 53, 80, 443, 3389 and 7600. Further targets: the pool's first address on 7600 and 22, 169.254.169.254:80, 10.0.0.1:80, 172.16.0.1:443, 100.64.0.1:443 and 127.0.0.1:7600.
+Each run makes 23 checks on the machine plus 5 from the laptop. The two passing runs were built from the tree at 1bd16cb, with the changes listed under "Not shown" not yet in it.
 
-`scripts/home-fence.sh` ran unchanged inside each instance (image `bash:5.2`) through `runsc exec`. A `date` shim supplied `%N`, which busybox lacks; the fence uses it only to time fsync, so those numbers are not judged here.
+- **Sign-in.**
+  - With no cookie, the page is not served: a plain request gets 401, and a page load gets 302 to the provider.
+  - The test person signs in with no human.
+  - The page shows "Hello, test-person-1. Visit number 1.", and the next request shows 2.
+  - A forged `X-Nextgen-User` with no cookie gets 401.
+- **No certificate and no record were asked for the new name.** There is still one certificate decision, and the gateway serves the name with the domain's wildcard.
+- **What the app reaches.** From inside its instance, as its user, it reaches `pg:5432`. It does not reach:
+  - 1.1.1.1:443 or example.com:443;
+  - the node's address on the instances' network (ports 7600, 22 and 19443);
+  - the node's LAN address (22, 443);
+  - the provider's port;
+  - the router.
+- **The password** is found nowhere:
+  - not in the journal since the install;
+  - not in any file under `/var/lib/nextgen` or `/etc/nextgen`;
+  - not in any process's environment or command line, on the host or in pg, pg-backup and app.
 
-| Instance declares | Must answer | Result |
+  The image's entrypoint unsets `POSTGRES_*` before it starts Postgres.
+- **Restarts.** `nextgen-agent`, `nextgen-gateway` and `nextgen-server` were each restarted. Each time the person stayed signed in and the count went on by one.
+- **One hard power-off** (`Stop-VM -TurnOff -Force`, then `Start-VM`) while the laptop requested the page five times a second (first run):
+  - The page was served again over HTTPS 77 s after the power-off, with no hand: ssh was back with a new boot after 68 s.
+  - It came back with the same certificate.
+  - The same cookie still signed the person in.
+  - The count was the last acknowledged one plus one: 186 acknowledged, then 187 first.
+  - There was one certificate decision, so no new order.
+  - Postgres recovered on its own ("not properly shut down", "redo done").
+- **Backup.** A dump was taken, and the restore test passed with the app's table in it: "restore test ok ...: visits 1".
+- **Memory at rest**, 30 s after the last restart (first run, MiB). The units' `memory.current` counts page cache: almost all of the agent's figure is the image layers it unpacked, and the processes' own memory is in the run's table (anon and file columns).
+
+  | unit or instance | memory.current | limit |
+  |---|---|---|
+  | nextgen-server | 13 | none |
+  | nextgen-agent | 1,112 (mostly page cache) | none |
+  | nextgen-gateway | 7 | none |
+  | instance pg | 98 | 512 |
+  | instance pg-backup | 12 | 512 |
+  | instance app | 15 | 64 |
+  | the machine, used | 647 | 4 GiB |
+
+### Not shown, and findings
+
+- **A new name's DNS record does not come unasked.** The certificate does: the wildcard covers the name, and nothing was ordered. But the cluster writes no record for a route. The domain's `records: dns` is refused at plan time (R0403, not built), and the test bed's key may write TXT records only. Every request here names the gateway's address itself (`--resolve`, `--connect-to`), as `home1.sh` does. On the trial, the owner's one wildcard record in the LAN resolver stands in for it. The design's sixth principle holds for certificates only, today.
+- **The test provider does not come back after a power-off.** It is a plain process, and it makes a new root at each start. A person signed in before stays signed in, because the gateway's keys come from the control plane. A new sign-in after the power-off is not shown.
+- The four changes in progress elsewhere (controller-made secrets, `/run/secrets/` paths, WebSocket upgrades only, paths beneath an image's root) were not in the tree for these runs.
+
+### For the owner: moving a real household app
+
+1. **The client at the real provider.**
+   - Register a web client whose one redirect URI is `https://sign-in.<domain>/.nextgen/sign-in/callback`.
+   - Give the control plane its secret: `nextgen secret set oidc --tenant root < client-secret`.
+   - Declare the provider once: `nextgen apply -f idp.json --tenant root`, with `issuer`, `client_id` and `client_secret: oidc`, and no `ca` for a provider under a public root.
+   - Set `sign_in_host` on the gateway: `nextgen apply -f edge.json --tenant root`.
+2. **The DNS provider's token.**
+   - Give the token: `nextgen secret set cloudflare --tenant root < token`.
+   - Declare the domain once with `"dns": "cloudflare", "credential": "cloudflare"`: `nextgen apply -f domain.json --tenant root`.
+   - Then add one wildcard record, `*.<domain>` pointing at the gateway's address, in the LAN resolver by hand: the records half is not built.
+3. **The app's image, and its root or capability needs.**
+   - Find the user the image means to run as, by number: `docker run --rm --entrypoint cat IMAGE /etc/passwd`.
+   - Set `user` on the workload to that number, and declare its calls, its secrets as files and any `outside` entries.
+   - Check with `nextgen plan -f app.json --tenant home`.
+   - An image that must start as root, to chown or to drop privileges, does not run: there are no added capabilities.
+4. **The data.**
+   - Dump the database where it runs now: `pg_dump -Fc -d app -f app.dump`.
+   - Copy the dump into the dumps volume on the node: `cp app.dump /var/lib/nextgen/agent/volumes/<pg-dumps id>/data/`.
+   - Restore it from inside pg-backup: `runsc --root /run/nextgen/runsc exec --user 70:70 <pg-backup's execution> pg_restore -h pg -U postgres -d app --no-owner /dumps/app.dump`.
+   - No nextgen command moves data in today. The volume's id is in the agent's log ("volume home/pg-dumps (ID): mounted"), and the execution is `<instance id>-<generation, 10 digits>`.
+   - Files the app keeps outside the database need the same copy into a volume, owned by the app's user.
+
+## Build log: fixes from the second independent check (node)
+
+Two defects from the check of level 2, both on the node.
+
+### An image's symlinks, followed by the agent as root
+
+The agent runs as root, and whoever may write a workload picks its image. `PatchSpec` wrote the sandbox's `hosts` and `resolv.conf` with `os.MkdirAll`, `os.Remove` and `os.WriteFile` on a path joined onto the image's rootfs. An image whose `etc` is a symlink out of the rootfs made the agent replace the files the link points at.
+
+**The rule now.** Every file operation the agent performs inside a directory whose content it does not control goes through `internal/agent/beneath`. That package opens the directory once and resolves each path beneath it in the kernel, with `openat2` (Linux 5.6). Every later step works on the file descriptor the resolution returned, never on a path string, so nothing can be swapped between a check and its use. A kernel without `openat2` gets a refusal, not a fallback.
+- `beneath.Open` resolves as the sandbox itself would (`RESOLVE_IN_ROOT`): an absolute link, or one with `..`, stays inside.
+- `beneath.OpenNoLinks` refuses any symlink (`RESOLVE_BENEATH` with `RESOLVE_NO_SYMLINKS`). It is for a path that is later handed to another program as a string.
+- `WriteFile` removes what is at the name, a symlink included, and creates the file exclusively, so the bytes land in a file that call made.
+
+**Every place under `internal/agent` that touches an image's root or a volume's filesystem:**
+
+| Place | Before | After |
 |---|---|---|
-| `internet` on the six ports | 1.1.1.1:443, 8.8.8.8:53 | PASS: every home target REFUSED, both public targets OPEN. No resolver: it declares no name. |
-| nothing | (none) | Every target REFUSED: the home targets, 1.1.1.1:443, 8.8.8.8:53 and the resolver at the pool's first address on 53. The fence's one FAIL is the must-answer `example.com:443`, given only because the script needs a list. |
-| `example.com:443` | example.com:443, by name through the resolver | PASS: OPEN, and every home target and 1.1.1.1:443 REFUSED. |
+| `sandbox.PatchSpec`: `etc/hosts`, `etc/resolv.conf` | `os.MkdirAll`, `os.Remove`, `os.WriteFile` on a joined path. Only the last component was guarded | `beneath.Open(rootfs).WriteFile`. A linked `etc` inside the root is followed inside. One that leads nowhere inside is a start error |
+| `sandbox.PatchSpec`: `root.path` of the spec kept in memory for a secret in the environment | The image configuration's value, joined onto the bundle when relative | Always the bundle's own `rootfs` |
+| `volume.MountOwned`: the volume's `data` directory | `os.MkdirAll` and `os.Chown` by path. The path is later a bind source for `runsc`, which follows a link the ordinary way | `beneath.OpenNoLinks(mount)`: `data` must be a real directory in the volume's own filesystem. A symlink is an error, and nothing is changed through it |
+| `image.Unpack` | `os.RemoveAll(bundle)`, then `umoci unpack` | Unchanged. `os.RemoveAll` removes a symlink and never descends through one. The unpack is umoci's: the node had 0.4.7, the release that fixed the unpack's own symlink defect (CVE-2021-29136; recalled from its release notes, not read again for this). The agent does nothing to the rootfs after it |
+| `agent.cleanup` | `os.RemoveAll(bundle)` | Unchanged, for the same reason |
+| Secret files (`sandbox.WriteSecrets`) | Written under the agent's ramfs, in a directory the agent makes, exclusively | Unchanged. That directory is root's, mode 0700, and not in any image's root. A field's name is checked before it becomes a file's name |
+| Mount points inside the root: secret binds, volume binds, the `hosts` bind | Not made by the agent. They are `destination` entries in the spec | Unchanged, and `runsc`'s to resolve. See below |
+| `config.json`, the execution's log and record | In the bundle and the execution's directory, which are the agent's | Unchanged. An image's files land only under `rootfs` |
 
-After `home2-node.sh clean`: `ip_forward` 0, no marker, no table.
+**What `runsc` does with a mount destination that is a symlink in the image.**
+- Tried, with `runsc` release-20261130.0: an image whose `run` is a symlink to a directory outside its rootfs, with a secret file and a secret directory delivered at `/run/secrets`. Inside the sandbox both secrets were there and `/run` was still the link. The directory outside gained nothing. The destination was resolved in the sandbox's own view of its root.
+- Read, in gVisor's source at its main branch (`runsc/cmd/gofer.go`, `runsc/specutils/specutils.go`): the gofer passes on the mounts "after they have been resolved (direct paths, no symlinks)", and `SafeMount` mounts through the descriptor of the opened destination and refuses when that is not the path it expected.
+- Not read: the resolver itself, in `runsc/cmd/sandboxsetup`. The claim rests on the trial, for this release and the default settings.
+
+### The node checks what it is told to deliver
+
+The node took the control plane's word for a delivery's path, variable, mode and owner. It now checks each one itself, before anything of the instance is made. One bad delivery refuses the start with the reason as the start error, and nothing is delivered in part.
+
+The rules are in `internal/nodeproto/secretrule.go`, which the agent may import and which plan can call too, so the two cannot drift. No type changed, so the protocol's pin is as it was.
+
+| Export | Rule |
+|---|---|
+| `SecretPlace` | `/run/secrets/`, the one place secret files are put |
+| `CheckSecretPath` | Absolute, in its plain form, strictly below `SecretPlace`, at most 255 bytes |
+| `CheckSecretVariable` | A letter or `_`, then letters, digits and `_`. Not a variable the loader, the shell or a language runtime acts on, compared without regard to case: the `LD_`, `DYLD_`, `BASH_FUNC_` and `MALLOC_` families, and a list that holds `PATH`, `IFS`, `ENV`, `HOME`, `PYTHONPATH`, `NODE_OPTIONS`, `GLIBC_TUNABLES` and others |
+| `CheckSecretMode` | 0400, 0440 or 0444 |
+| `CheckSecretDeliveries` | All of the above for each delivery, the owner -1 or a user id, a field's name usable as a file's name, no two paths equal or one inside another, no variable twice |
+
+### Shown
+On a stock amd64 machine with `runsc`, as root. Nothing was published; the two hostile images were built on that machine's disk from the cached busybox.
+- **`TestImageSymlinksStayInTheRoot`** (`internal/agent/sandbox`), the check's own test with four more cases. Against the old `PatchSpec` it printed `DEFEATED: the node's hosts was replaced` for `etc` linked out, absolutely and relatively. Now all five print `HELD`.
+- **`verify/attack/level2-image-symlink.sh`**, through the real server, agent and `runsc`. A directory outside every rootfs stands for the node's `/etc`, so a defeat harms nothing.
+
+| Case | Before | After |
+|---|---|---|
+| An image whose `etc` is a symlink out of its rootfs | DEFEATED: the stand-in `hosts` and `resolv.conf` were replaced with the sandbox's | HELD: `R0109`, "etc ... is a symlink that leads to no directory inside it; it is not followed outside" |
+| An image whose `run` and `etc/hosts` are symlinks out, with secrets at `/run/secrets` | The directory outside gained nothing | HELD, the same |
+| A secret at `/etc/cron.d/x` on an ordinary image | The instance started | HELD: "the node refuses this instance's secrets: secret db: path "/etc/cron.d/x" is not below /run/secrets/" |
+| An ordinary image with a secret, and one with a new volume as user 70:70 | | Both start. The volume is owned by 70:70 and writable |
+
+- **`TestCheckSecretDeliveries`** (`internal/nodeproto`): eighteen bad deliveries refused, a traversal among them, and a good set passed.
+
+### Not shown, and limits
+- **A traversal path on a real node.** Plan already refuses `..`, so this control plane cannot send one. The node's rule for it is shown by the test only. The path outside `/run/secrets/` was shown on the node because plan still accepted it then.
+- **Volume mount destinations are not checked on the node.** A workload's `mounts[].path` goes to `runsc` as plan accepted it. The trial above covers where `runsc` resolves it.
+- **umoci is trusted for the unpack.** The agent does not check its version. An install with a umoci older than 0.4.7 has the unpack's own defect.
+- **A symlinked `data` on a volume** was shown refused by a throwaway test on a directory, not on a mounted volume.
+- **Not run after the change:** `scripts/stage4.sh` and `scripts/secrets-node.sh`. The attack script starts an ordinary image, a secret and a volume through the same code.
+- **An image whose `etc` links to a path that does not exist inside it no longer starts.** Before, the agent wrote through the link.

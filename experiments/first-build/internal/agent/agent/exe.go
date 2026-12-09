@@ -198,6 +198,14 @@ func (x *exe) start() bool {
 		return fail(func() { x.startErr = err.Error() })
 	}
 	x.set(func() { x.r = r })
+	// The node checks each delivery itself, before anything of the instance is made: where a
+	// file lands, a variable's name, the mode and the owner (nodeproto.CheckSecretDeliveries,
+	// the rules plan applies). One bad delivery refuses the start; nothing is delivered in part.
+	if err := nodeproto.CheckSecretDeliveries(a.Secrets); err != nil {
+		msg := "the node refuses this instance's secrets: " + err.Error()
+		os.WriteFile(filepath.Join(x.dir, "log"), []byte(msg+"\n"), 0o600)
+		return fail(func() { x.startErr = msg })
+	}
 	// A secret the control plane could not read: the instance does not start without it.
 	for _, d := range a.Secrets {
 		if d.Error != "" {

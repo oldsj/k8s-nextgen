@@ -474,7 +474,6 @@ func (r *Registry) assign(n *node, c *conn) {
 	if err == nil {
 		vols, err = view.NodeVolumes(v, r.k, n.name)
 	}
-
 	// Sign-in at the gateway (plans/c4-sign-in.md). An agent that does not say it enforces a
 	// route's who is sent public routes only: it would serve a signed-in route to everyone.
 	var withheld []string

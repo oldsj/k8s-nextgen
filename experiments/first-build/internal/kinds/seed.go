@@ -198,8 +198,9 @@ const workloadDiagnoses = `[
 	 "help":"the runtime refused the instance before its process ran; the node's log for the instance says why"},
 	{"code":"R0110","title":"a port accepts connections on IPv4 only",
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"ran","type":{"base":"quantity","unit":"duration"},"required":true},
+	          {"name":"ready_within","type":{"base":"quantity","unit":"duration"},"required":true},
 	          {"name":"port","type":{"base":"int"},"required":true}],
-	 "message":"{workload} has run {ran}; port {port} accepts connections on IPv4 only, and the cluster reaches instances over IPv6",
+	 "message":"{workload} has run {ran} (ready_within {ready_within}); port {port} accepts connections on IPv4 only, and the cluster reaches instances over IPv6",
 	 "help":"listen on [::]:{port}"}]`
 
 // memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of

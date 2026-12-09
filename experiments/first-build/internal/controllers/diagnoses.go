@@ -249,11 +249,11 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 			return candidate{code: "R0107", facts: facts}
 		}
 	}
+	facts["ready_within"] = ms(within) // R0110 and R0105 both say it
 	if v4 := evidence.IPv4Only(h.Exec); len(v4) > 0 {
 		facts["port"] = strconv.Itoa(v4[0])
 		return candidate{code: "R0110", facts: facts}
 	}
-	facts["ready_within"] = ms(within)
 	ports := []string{}
 	for _, p := range evidence.NotAccepting(h.Exec) {
 		ports = append(ports, strconv.Itoa(p))

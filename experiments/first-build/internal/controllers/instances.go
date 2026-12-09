@@ -15,6 +15,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/netaddr"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -273,16 +274,33 @@ func describe(e evidence.End) string {
 		return "lost"
 	case x.PullError != "":
 		return "image pull failed: " + x.PullError
+	case x.StartError != "":
+		return "the sandbox did not start: " + x.StartError
 	case x.Exit != nil && x.Exit.OOMKilled:
 		return fmt.Sprintf("out of memory after %s", secs(time.Duration(x.Exit.RanMs)*time.Millisecond))
 	case x.Exit != nil && x.EverReady:
-		return fmt.Sprintf("exit %d after ready %s", x.Exit.Code, secs(time.Duration(x.MaxReadyForMs)*time.Millisecond))
+		return fmt.Sprintf("exit %d%s after ready %s", x.Exit.Code, how(x.Exit), secs(time.Duration(x.MaxReadyForMs)*time.Millisecond))
 	case x.Exit != nil:
-		return fmt.Sprintf("exit %d after %s, never ready", x.Exit.Code, secs(time.Duration(x.Exit.RanMs)*time.Millisecond))
+		return fmt.Sprintf("exit %d%s after %s, never ready", x.Exit.Code, how(x.Exit), secs(time.Duration(x.Exit.RanMs)*time.Millisecond))
 	case x.State == "stopped":
 		return "stopped"
 	}
 	return x.State
+}
+
+// how names what ended a process when the code alone does not: " (killed)" for SIGKILL
+// with no OOM kill, " (signal N)" for another signal, " (status lost)" when the supervisor
+// was lost and the code is unknown.
+func how(x *nodeproto.Exit) string {
+	switch {
+	case x.LostStatus:
+		return " (status lost)"
+	case x.Signal == 9:
+		return " (killed)"
+	case x.Signal > 0:
+		return fmt.Sprintf(" (signal %d)", x.Signal)
+	}
+	return ""
 }
 
 func lastEnd(e evidence.End) map[string]string {
@@ -293,6 +311,8 @@ func lastEnd(e evidence.End) map[string]string {
 		m["reason"] = "lost"
 	case x.PullError != "":
 		m["reason"], m["error"] = "pull", x.PullError
+	case x.StartError != "":
+		m["reason"], m["error"] = "start", x.StartError
 	case x.Exit != nil && x.Exit.OOMKilled:
 		m["reason"] = "oom"
 	case x.Exit != nil:

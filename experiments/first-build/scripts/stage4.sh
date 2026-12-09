@@ -53,14 +53,17 @@
 #     shows the output lines `crash: to stdout` and `crash: to stderr`.
 #   - R0105 `listener has run N s (ready_within 4 s); port 8080 does not accept
 #     connections`, and `the instance listens on 9090`.
-#   - R0106 `hog ran out of memory: killed at its limit of F MiB after N s`, F the floor.
+#   - R0106 `hog ran out of memory: killed at its limit of F MiB after N s`, F the floor;
+#     the same for `childhog` in step 2.
 #   - R0107 `web has run N s and is not ready; it calls api, which is not ready`.
 #   - [chosen] R0110 `v4only has run N s (ready_within 4 s); port 8080 accepts connections on
 #     IPv4 only`, with help containing `listen on [::]:8080`.
+#   - R0109 `nocmd: the sandbox did not start`, then `the node said: running container: ...`.
+#   - The view prints the last output lines the node reported, the first after `output`.
 #   Decisions and plan
 #   - [chosen] an end read from an exit by SIGKILL with no OOM: the decision's reason has
-#     `exit 137 (killed)`; with a lost supervisor, `lost_status` or `exit`.
-#   - [chosen] `plan` of a workload prints a line with `sandbox's share: N MiB`.
+#     `exit 137 (killed)`; with a lost supervisor, `(status lost)` or `exit`.
+#   - [plan] `plan` of a workload prints `memory M: about NMi of it is the sandbox's own`.
 #   - [stage 1] a quantity out of range is refused `must be between MIN and MAX`; the script
 #     reads the memory floor from that refusal.
 set -u
@@ -256,9 +259,11 @@ no_failed() { [ "$(field failed_entries)" = 0 ] || fail "failed_entries is $(fie
 uuid() { say "$1" | grep -o '[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}' | head -1; }
 line() { say "$OUT" | grep "^$1" | head -1; }
 # ex FILE [NAME]: an example with the memory floor filled in (and NAME, for the tenant).
+# Before the floor is known (tenant.json, which has no FLOOR), only NAME is filled in.
 ex() {
-	local out=$WORK/${2:-x}-$1
-	sed "s/NAME/${2:-NAME}/; s/FLOOR/$FLOOR/; s/BELOW/$((FLOOR - 1048576))/" "$EX/$1" >"$out"
+	local out=$WORK/${2:-x}-$1 e="s/NAME/${2:-NAME}/"
+	[ -n "${FLOOR:-}" ] && e="$e; s/FLOOR/$FLOOR/; s/BELOW/$((FLOOR - 1048576))/"
+	sed "$e" "$EX/$1" >"$out"
 	say "$out"
 }
 tenant() { nx 0 apply -f "$(ex tenant.json "$1")" --tenant root; }
@@ -360,7 +365,7 @@ else
 fi
 
 if wants 1; then
-	step "1. Five diagnoses, and IPv4"
+	step "1. Six diagnoses, and IPv4"
 	tenant s1
 	nx 0 apply -f "$(ex s1.json)" --tenant s1
 	for c in 'missing|^ *error\[R0101\] missing: image nextgen\.invalid/missing:1 cannot be pulled' \
@@ -369,7 +374,8 @@ if wants 1; then
 		"hog|^ *error\\[R0106\\] hog ran out of memory: killed at its limit of $FLOOR_MIB MiB after [0-9.]+ s" \
 		'api|^ *error\[R0102\] api exits on start: ' \
 		'web|^ *error\[R0107\] web has run [0-9.]+ s and is not ready; it calls api, which is not ready' \
-		'v4only|^ *error\[R0110\] v4only has run [0-9.]+ s \(ready_within 4 s\); port 8080 accepts connections on IPv4 only'; do
+		'v4only|^ *error\[R0110\] v4only has run [0-9.]+ s \(ready_within 4 s\); port 8080 accepts connections on IPv4 only' \
+		'nocmd|^ *error\[R0109\] nocmd: the sandbox did not start'; do
 		waitfor 30 "${c#*|}" view workload "${c%%|*}" --tenant s1
 		say "$OUT" | grep -E "${c#*|}" | head -1
 	done
@@ -380,12 +386,18 @@ if wants 1; then
 	need "the instance listens on 9090" "listener's view"
 	nx 0 view workload v4only --tenant s1
 	need "listen on [::]:8080" "v4only's help"
+	nx 0 view workload nocmd --tenant s1
+	need "the node said: running container: " "nocmd's start error"
 	[ "$(vf s1 web instance.generation)" = 1 ] || fail "web is at generation $(vf s1 web instance.generation), want 1"
 	from=$(field last)
+	# The crash loop's generation before the fix depends on timing (generation 4 in one run of
+	# three at scale 10), so what is checked is that the fix's generation is a later one.
+	ga=$(vf s1 api instance.generation)
 	nx 0 apply -f "$(ex s1-fix.json)" --tenant s1
 	waitfor 30 '^ready$' view workload api --tenant s1 --field ready
 	waitfor 30 '^ready$' view workload web --tenant s1 --field ready
-	[ "$(vf s1 api instance.generation)" = 2 ] || fail "api is ready at generation $(vf s1 api instance.generation), want 2"
+	gb=$(vf s1 api instance.generation)
+	[ "$gb" -gt "$ga" ] || fail "api is ready at generation $gb, not after $ga, its generation before the fix"
 	[ "$(vf s1 web instance.generation)" = 1 ] || fail "web left generation 1"
 	[ "$(dec_count "$from" --tenant s1 --workload web --kind placement)" = 0 ] || fail "web has a new placement"
 	waitfor 15 'ended' decisions --from "$from" --tenant s1 --workload web --kind diagnosis
@@ -393,27 +405,28 @@ if wants 1; then
 	iw=$(nx 0 decisions --from "$from" --tenant s1 --workload web --kind diagnosis && say "$OUT" | grep ended | head -1 | awk '{ print $1 }')
 	[ -n "$ia" ] && [ -n "$iw" ] || fail "api's or web's diagnosis did not end"
 	first=$(printf '%s api\n%s web\n' "$ia" "$iw" | sort -t. -k1,1n -k2,2n | awk '{ printf "%s%s", sep, $2; sep = " then " }')
-	say "after the fix: api ready at generation 2, web ready at generation 1 with no new placement; diagnoses ended: $first ($ia, $iw)"
+	say "after the fix: api ready at generation $gb (it was at $ga), web ready at generation 1 with no new placement; diagnoses ended: $first ($ia, $iw)"
 	no_failed
-	retire s1 missing crash listener hog web api v4only
+	retire s1 missing crash listener hog web api v4only nocmd
 fi
 
 if wants 2; then
-	step "2. A child killed for memory"
+	# In the Sandbox class a child that runs out of memory takes the whole instance: every guest
+	# process lives in the one gvisor_sentry, so the kernel's OOM killer kills the sentry and
+	# runsc run exits 137 with oom_kill 1. The node sees the instance run out of memory, so
+	# childhog gives R0106 and a new generation, like hog. R0108 (a child killed while the main
+	# process runs on) needs a class whose guest kernel reports it; the fake node checks it in
+	# stage 2. See plans/stage4.md, "Build log: slice 4".
+	step "2. A child killed for memory takes the sandbox"
 	tenant s2
 	from=$(field last)
 	nx 0 apply -f "$(ex childhog.json)" --tenant s2
-	C=$(uuid "$(line 'changeset ')")
-	waitfor 15 '^R0108$' view workload childhog --tenant s2 --field diagnosis.code
-	waitfor 5 '^[1-9][0-9]*$' view workload childhog --tenant s2 --field oom_kills
-	waitfor 5 '^ready$' view workload childhog --tenant s2 --field ready
-	[ "$(vf s2 childhog instance.generation)" = 1 ] || fail "childhog left generation 1"
-	[ "$(dec_count "$from" --tenant s2 --workload childhog --kind placement)" = 1 ] || fail "childhog has more than one placement decision"
-	nx 0 explain workload childhog --tenant s2
-	say "$OUT" | grep -i restart && fail "explain says childhog restarted: $OUT"
-	nx 0 explain --changeset "$C"
-	say "$OUT" | grep -i restart && fail "explain of its changeset says restarted: $OUT"
-	say "childhog: R0108 with $(vf s2 childhog oom_kills) kills, ready, generation 1, one placement; explain says nothing of a restart"
+	waitfor 30 "^ *error\\[R0106\\] childhog ran out of memory: killed at its limit of $FLOOR_MIB MiB after [0-9.]+ s" view workload childhog --tenant s2
+	say "$OUT" | grep -E 'error\[R0106\]' | head -1
+	waitfor 30 '^([2-9]|[1-9][0-9]+)$' view workload childhog --tenant s2 --field instance.generation
+	nx 0 decisions --from "$from" --tenant s2 --workload childhog
+	say "$OUT" | grep -q R0108 && fail "childhog gave R0108, which this class cannot see: $OUT"
+	say "childhog: R0106 at its limit of $FLOOR_MIB MiB and generation $(vf s2 childhog instance.generation); no R0108, since the sentry holds every guest process and the kernel kills it whole"
 	no_failed
 	retire s2 childhog
 fi
@@ -486,7 +499,12 @@ if wants 3; then
 	waitfor 20 'generation 2.*(lost_status|exit)|(lost_status|exit).*generation 2' decisions --from "$from" --tenant s3 --workload w3b
 	waitfor 30 '^3$' view workload w3b --tenant s3 --field instance.generation
 	waitfor 30 '^converged$' view workload w3b --tenant s3 --field outcome.state
-	say "(c) a lost supervisor: generation 2's end recorded, generation 3 converged"
+	# The outcome still says converged from generation 2. ready reads a report about the
+	# current generation only, so it waits for generation 3's container; 3d takes c0 after.
+	waitfor 30 '^ready$' view workload w3b --tenant s3 --field ready
+	id3=$(eid s3 w3b)
+	containers | grep -qx "$id3" || fail "w3b reads ready but $id3 is not in runsc list"
+	say "(c) a lost supervisor: generation 2's end recorded, generation 3 ready"
 
 	c0=$(containers | tr '\n' ' ')
 	s0=$(nodef "$NODE" session)
@@ -547,8 +565,8 @@ if wants 5; then
 	step "5. The memory floor"
 	tenant s5
 	nx 0 plan -f "$(ex tiny.json)" --tenant s5
-	needre "sandbox's share: [0-9]+ MiB" "plan of tiny"
-	say "$OUT" | grep "sandbox's share" | head -1
+	needre "about [0-9]+Mi of it is the sandbox's own" "plan of tiny"
+	say "$OUT" | grep "the sandbox's own" | head -1
 	nx 0 apply -f "$(ex tiny.json)" --tenant s5
 	waitfor 30 '^converged$' view workload tiny --tenant s5 --field outcome.state
 	t0=$(now_ms)
@@ -647,9 +665,14 @@ if wants end; then
 	ip netns list 2>/dev/null | grep -q '^ng-' && fail "ng- namespaces remain: $(ip netns list | grep '^ng-')"
 	[ -z "$(find /sys/fs/cgroup/nextgen -mindepth 1 -type d 2>/dev/null)" ] ||
 		fail "cgroups remain under /sys/fs/cgroup/nextgen: $(find /sys/fs/cgroup/nextgen -mindepth 1 -type d)"
+	# The removal shows on the instance, which waits for a node, and on readiness, which goes
+	# unknown once the last report is stale. tiny's outcome stays converged: an outcome is
+	# decided once for its changeset and never changes. Each is waited for, not read once.
+	waitfor 10 '^waiting$' view workload tiny --tenant s5 --field instance.state
 	[ -z "$(vf s5 tiny instance.node)" ] || fail "tiny is still on $(vf s5 tiny instance.node)"
-	[ "$(vf s5 tiny outcome.state)" = progressing ] || fail "tiny's outcome is $(vf s5 tiny outcome.state), want progressing"
-	say "removed: the agent logged refused S0110 and stopped 1 instances, exited 3; nothing left on the machine; tiny has no node"
+	waitfor 10 '^unknown$' view workload tiny --tenant s5 --field ready
+	[ "$(vf s5 tiny outcome.state)" = converged ] || fail "tiny's outcome is $(vf s5 tiny outcome.state), want converged: a decided outcome does not change"
+	say "removed: the agent logged refused S0110 and stopped 1 instances, exited 3; nothing left on the machine; tiny waits with no node, reads unknown, and its outcome stays converged"
 	TOKEN_node=$("$BIN" token add --file "$TOK" --node "$NODE" | tail -1)
 	[ -n "$TOKEN_node" ] || fail "token add --node printed no token"
 	nw=$(($(logcount "$A" welcomed) + 1))

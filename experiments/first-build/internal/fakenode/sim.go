@@ -83,6 +83,14 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 		return ex
 	}
 	ex.ImageDigest = fakeDigest(a.Image)
+	if b.Kind == "nostart" {
+		// The runtime refuses the instance before its process runs, as runsc does for a
+		// command that is not in the image.
+		ex.State = "failed"
+		ex.StartError = fmt.Sprintf("running container: starting container: %s: executable file not found in $PATH", process(a))
+		ex.Output = []string{"start failed: " + ex.StartError}
+		return ex
+	}
 	procStart := r.Start.Add(pull)
 	up := d - pull
 

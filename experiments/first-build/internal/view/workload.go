@@ -37,6 +37,7 @@ type Workload struct {
 	Outcome   *Outcome   `json:"outcome,omitempty"`
 	Diagnosis *Diagnosis `json:"diagnosis,omitempty"`
 	Flips     int        `json:"flips"`
+	Output    []string   `json:"output,omitempty"` // the last lines the node reported, any generation
 }
 
 type Health struct {
@@ -135,6 +136,7 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 				}
 			}
 			out.Flips = live.Evidence.Flips(inst.ID, live.FlipWindow)
+			out.Output = live.Evidence.Output(inst.ID)
 		}
 	} else if w.State == store.Live {
 		out.Now = "waiting for a node with a session"

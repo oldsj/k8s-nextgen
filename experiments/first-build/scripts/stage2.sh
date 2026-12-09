@@ -283,10 +283,10 @@ say "server at $URL"
 FA=$WORK/fake-a # fake-a keeps one directory, so one incarnation, through steps 1 to 4
 FLAP=400ms
 [ "$LITERAL" = 1 ] && FLAP=4s # the write-rate table's workloads: ready 4 s, not ready 4 s; a crash 4 s after each ready
-SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:$FLAP/$FLAP,flapcall=listen:9090,crashy=crashready:$FLAP,w4a=ok,w4b=ok+die:200ms,childhog=childoom:500,v4only=listen4:8080"
+SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:$FLAP/$FLAP,flapcall=listen:9090,crashy=crashready:$FLAP,w4a=ok,w4b=ok+die:200ms,childhog=childoom:500,v4only=listen4:8080,nocmd=nostart"
 
 if wants 1; then
-	step "1. Seven diagnoses"
+	step "1. Eight diagnoses"
 	tenant s1
 	fake fake-a "$FA" "$SCRIPT_A"
 	PA=$FPID
@@ -298,7 +298,8 @@ if wants 1; then
 		'api|^ *error\[R0102\] api exits on start: ' \
 		'web|^ *error\[R0107\] web has run [0-9.]+ s and is not ready; it calls api, which is not ready' \
 		'childhog|^ *error\[R0108\] childhog: a child process was killed for memory \([0-9]+ so far in this execution' \
-		'v4only|^ *error\[R0110\] v4only has run [0-9.]+ s; port 8080 accepts connections on IPv4 only'; do
+		'v4only|^ *error\[R0110\] v4only has run [0-9.]+ s \(ready_within 1 s\); port 8080 accepts connections on IPv4 only' \
+		'nocmd|^ *error\[R0109\] nocmd: the sandbox did not start'; do
 		waitfor 15 "${c#*|}" view workload "${c%%|*}" --tenant s1
 		say "$OUT" | grep -E "${c#*|}" | head -1
 	done
@@ -310,6 +311,8 @@ if wants 1; then
 	need "deepest known cause: error[R0102] in api" "web's view"
 	nx 0 view workload v4only --tenant s1
 	need "listen on [::]:8080" "v4only's help"
+	nx 0 view workload nocmd --tenant s1
+	need "the node said: running container: " "nocmd's start error"
 	# A child killed for memory: the main process runs on, ready, at generation 1.
 	waitfor 15 '^ready$' view workload childhog --tenant s1 --field ready
 	[ "$(vf s1 childhog diagnosis.code)" = R0108 ] || fail "childhog's diagnosis is $(vf s1 childhog diagnosis.code), want R0108 while ready"
@@ -318,12 +321,12 @@ if wants 1; then
 	case $(vf s1 childhog address) in fd*:*) ;; *) fail "childhog's address is $(vf s1 childhog address), want one in the cluster's fd00::/8 prefix" ;; esac
 	say "childhog: R0108 while ready at generation 1, oom_kills $(vf s1 childhog oom_kills), address $(vf s1 childhog address), ipv4 $(vf s1 childhog ipv4)"
 	b0=$(vf s1 missing instance.backoff_ms)
-	for c in missing:R0101 crash:R0102 listener:R0105 hog:R0106 api:R0102 web:R0107 v4only:R0110; do
+	for c in missing:R0101 crash:R0102 listener:R0105 hog:R0106 api:R0102 web:R0107 v4only:R0110 nocmd:R0109; do
 		waitfor 12 '^failed$' view workload "${c%%:*}" --tenant s1 --field outcome.state
 		o=$(outcome_of s1 "${c%%:*}")
 		case $o in *"error[${c#*:}]"*) ;; *) fail "${c%%:*}'s outcome does not copy ${c#*:}: $o" ;; esac
 	done
-	say "all seven outcomes failed, each copying its code"
+	say "all eight outcomes failed, each copying its code"
 	[ "$(vf s1 web instance.generation)" = 1 ] || fail "web is at generation $(vf s1 web instance.generation), want 1: a caller is not restarted for its callee"
 	nx 0 view workload web --tenant s1
 	webrev=$(say "$OUT" | sed -n '1s/.* rev \([0-9.]*\).*/\1/p')
@@ -344,7 +347,7 @@ if wants 1; then
 	[ "${b0:-0}" -gt 0 ] && [ "$b1" -ge $((b0 * 4)) ] || fail "missing's backoff went from $b0 to $b1 ms, want at least two doublings"
 	say "after the fix: api's R0102 ended ready and its outcome converged; web's R0107 ended ready at rev $webrev, generation 1, first outcome still failed; missing's backoff $b0 -> $b1 ms"
 	no_failed
-	retire s1 missing crash listener hog web api childhog v4only
+	retire s1 missing crash listener hog web api childhog v4only nocmd
 	stopfake "$PA"
 fi
 

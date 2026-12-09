@@ -436,7 +436,7 @@ Apply `missing`, `crash`, `listener`, `hog`, `api`, `web` (which calls api), `v4
 Leave `tiny` running. Run `token remove --node N`, then `node remove N`.
 - The agent logs `refused S0110` and `stopped 1 instances`, then exits 3.
 - `runsc list` is empty. There are no `ng-` namespaces in `ip netns`, and nothing under `nextgen/` in the cgroup tree.
-- tiny has no node, and its outcome is `progressing`.
+- tiny's instance is `waiting`, with no node, and it reads `unknown` once the last report is stale. Its outcome stays `converged`: an outcome is decided once for its changeset and never changes.
 - Run `token add --node N` and restart the agent. It is welcomed within 2 s with a new `key`, and tiny converges on it.
 
 ### Runtime
@@ -847,6 +847,9 @@ In the Sandbox class a child that runs out of memory takes the whole instance (s
 2. The view now prints the last output lines the node reported, under `output`, from the last report that has any, else from the last counted end. The code changed. The lines come from any generation, so in a crash loop they may be from the generation before.
 3. An end by a signal now says how: `exit 137 (killed) after ...` for SIGKILL with no OOM kill, `(signal N)` for another signal, `(status lost)` when the supervisor was lost. The code changed to match the plan; the plan's `lost_status` for the decision's text is now `(status lost)`.
 4. Found on the way: step 5 looked for `sandbox's share: N MiB`, but plan prints the line "What plan shows" gives, `about 12Mi of it is the sandbox's own`. The code was right; the script and the plan's contract list now say the plan's line.
+
+### The end step's outcome after removal
+The end step read tiny's outcome once right after `node remove` and wanted `progressing`; it read `converged` in 1 run of 3. The controller is right: an outcome is decided once for its changeset and never changes, and losing a node starts no new changeset. The pod check of `node remove` read `converged` too. The script and the demonstration text changed instead. The step now waits up to 10 s for `instance.state` `waiting` with no node, then up to 10 s for `ready` `unknown`, and checks that the outcome is still `converged`. Why the other two runs read `progressing` was not found. A changeset's outcome is `progressing` only until it converges, so they probably read tiny before step 5's outcome had converged, or under another changeset.
 
 ### R0109 is checked
 - On a real node, step 1 gains `nocmd`, whose command `does-not-exist` is not in the image. It checks R0109's line and `the node said: running container: `. Step 1 is now "Six diagnoses, and IPv4".

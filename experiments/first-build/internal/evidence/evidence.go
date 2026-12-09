@@ -123,6 +123,23 @@ func (s *Store) Ended(instance ident.ID, gen int64) (End, bool) {
 	return *r.end, true
 }
 
+// Output gives the instance's last output lines as the node reported them: from the last
+// counted report if it has any, else from the last counted end. Any generation.
+func (s *Store) Output(instance ident.ID) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.recs[instance]
+	switch {
+	case r == nil:
+		return nil
+	case r.has && len(r.exec.Output) > 0:
+		return append([]string(nil), r.exec.Output...)
+	case r.end != nil:
+		return append([]string(nil), r.end.Exec.Output...)
+	}
+	return nil
+}
+
 // Late lists the instance's late reports, oldest first.
 func (s *Store) Late(instance ident.ID) []Late {
 	s.mu.Lock()

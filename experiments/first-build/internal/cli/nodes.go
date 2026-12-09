@@ -133,6 +133,13 @@ func View(args []string) int {
 	if w.Now != "" {
 		fmt.Fprintf(Out, "  now       %s\n", w.Now)
 	}
+	for i, l := range w.Output {
+		label := ""
+		if i == 0 {
+			label = "output"
+		}
+		fmt.Fprintf(Out, "  %-9s %s\n", label, l)
+	}
 	if d := w.Diagnosis; d != nil {
 		fmt.Fprintf(Out, "  %s\n", d.Line)
 		for _, l := range d.More {

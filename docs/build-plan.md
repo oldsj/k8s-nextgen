@@ -1,6 +1,6 @@
 # Build plan for the first build
 
-- **Status:** Draft. Stages 1 and 2 are built and pass their demonstrations on Linux and macOS (`experiments/first-build/scripts/stage1.sh` and `stage2.sh`); stages 3 to 5 are not started.
+- **Status:** Draft. Stages 1 and 2 are built and pass their demonstrations on Linux and macOS (`experiments/first-build/scripts/stage1.sh` and `stage2.sh`); a foundation pass has since changed the stored formats once, while stores are disposable; stages 3 to 5 are not started.
 - **Scope:** The first build described in [design.md](design.md) (Build path): the store, the typed model, plan and apply, history and explain, and real OCI images run in the Sandbox class on one machine.
 - **Goal:** Run the seven steps of the first demonstration, and survive the failures the spikes found. Every stage ends by running some of them.
 
@@ -33,7 +33,7 @@
   - Kinds as objects. The kind that describes kinds is checked by compiled code. The seed holds the workload kind and the decision kinds. The release lists the kinds and fields its own code reads, and the leader refuses a changeset that changes any of them ([ADR 0001](adr/0001-kinds-are-objects.md)).
   - Objects with an identity, a tenant in the tenant tree, a kind and a revision. The type system, enough for the workload kind. References, resolved or unresolved, with the dependency obligation.
   - Changesets. A plan returns its differences and rejections as data. Apply carries a request ID, ordered per actor, and replies only after commit. Every check runs before proposing, one proposal at a time in commit order, the writer of each object included, so a committed entry always applies. An approval binds to the canonical diff. A changeset's outcome is opened in its own log entry ([ADR 0027](adr/0027-admission-and-idempotent-requests.md); [research/spike-admission-model.md](research/spike-admission-model.md)).
-  - The actor and tenant on every request, behind the authorization hook with one admin role. A fair write queue that follows the tenant tree. The HTTP API and the command-line tool, taking changesets as JSON.
+  - The actor and tenant on every request, behind the authorization hook with one admin role; since the foundation pass, the hook reads grant objects with two roles, admin and node. A fair write queue that follows the tenant tree. The HTTP API and the command-line tool, taking changesets as JSON.
 - **Leaves out:** history and kind changes that carry a migration (stage 3); decisions from controllers (stage 2); CEL constraints, until a kind needs one; approvals required by policy, which come with policy; pipelined admission, which waits for a second member.
 - **Done when:** this script runs.
   1. Start one member on an empty directory and see the seed written. Restart it from a log snapshot: it keeps its voter.
@@ -84,8 +84,10 @@
   - Start order of callers and callees (ADR 0008), for the dependency in step 1. Start at once: the caller runs, and its diagnosis names the callee. Wait: the caller does not start, and the wait is reported. Chosen: start at once.
 - **Carried forward to stages 3 onward.** Stages 1 and 2 left these for later stages to build or settle ([stage2.md](../experiments/first-build/plans/stage2.md), "Not handled"):
   - **Stage 3.** Nothing compacts history yet, so tombstones, decision history and stored request IDs grow without bound until retention is built. The query layer must tell a system column such as `state` from a release kind's field of the same name ([ADR 0012](adr/0012-sql-over-a-logical-schema.md)). The fair write queue orders writes only, and a flood of lists slowed a small apply to 1.3 s ([ADR 0022, Open](adr/0022-control-plane-quota-and-authorization.md#open)).
-  - **Stage 4.** The real node brings what the fake node does not: readiness probes, adopting instances, the order a chain of diagnoses ends, and a cycle where the real fault must show, which explain does not yet handle ([ADR 0017](adr/0017-diagnoses-are-declared.md)). Backoff and the progress deadline read the wall clock ([ADR 0028, Open](adr/0028-evidence-outcomes-and-watches.md#open)). Two agents from a cloned machine or a copied state directory are not detected, and there are no node keys or TLS ([ADR 0014, Open](adr/0014-node-modes-trust-tiers-and-lifecycles.md#open)). No command removes a node's record.
+  - **Stage 4.** The real node brings what the fake node does not: readiness probes, adopting instances, the order a chain of diagnoses ends, and a cycle where the real fault must show, which explain does not yet handle ([ADR 0017](adr/0017-diagnoses-are-declared.md)). Two agents from a cloned machine or a copied state directory are not detected, and there are no node keys or TLS ([ADR 0014, Open](adr/0014-node-modes-trust-tiers-and-lifecycles.md#open)). No command removes a node's record.
   - **Later.** One node and one instance per workload; the settle time and the progress deadline are server-wide; a decision refused again and again has no breaker; a damaged newest log snapshot refuses the start ([ADR 0009, Open](adr/0009-sqlite-under-raft-in-process.md#open)); and a log cut after some point looks like a torn tail to one member, and a second member needs a model-checked rule for a member that lost log entries before it can be trusted to vote ([ADR 0009, Open](adr/0009-sqlite-under-raft-in-process.md#open)).
+
+The foundation pass ([plans/foundation.md](../experiments/first-build/plans/foundation.md)): entry format 2, the kept log and the seams. The plan for stage 4 is written ([plans/stage4.md](../experiments/first-build/plans/stage4.md)) and not built.
 
 ### 3. Kind changes, history and tenant queries
 
@@ -157,7 +159,7 @@ In this order, each ending in a demonstration as the stages do.
 3. **A second control-plane member**, on whichever state machine the probation chose. It brings the logical export and import, the conformance suite with its linearizability and gap-free history checker, membership changes under load, failover beyond a killed process, and B1 rerun on the real store ([ADR 0009](adr/0009-sqlite-under-raft-in-process.md)). Pipelined admission follows it.
 4. **Replication of Portable volumes** on DRBD, with more than one node, the mesh and placement policy. It is blocked by ADR 0019's choices on handing a volume to a live move's destination, on a holder with a witness running degraded without the control plane, and on a holder writing with no peer. It is gated by runs on real machines and NICs, with three copies, power loss and a live move on a DRBD volume end to end ([research/spike-drbd-fencing.md](research/spike-drbd-fencing.md); [research/spike-fencing-model.md](research/spike-fencing-model.md)).
 
-Also after the first build: upgrades between releases, with ADR 0020's choice, safe to leave out because the first build is one release that refuses changes to what it reads; quota charged at admission, with ADR 0027's choice and real budgets, since the first build has metering hooks only; and the full role model and delegation (ADR 0022).
+Also after the first build: upgrades between releases, with ADR 0020's choice; the first build carries the cluster version and the protocol range they need. Stores and nodes are disposable until v0.1.0: a release may refuse a store or an agent from an earlier one, and says so at start; quota charged at admission, with ADR 0027's choice and real budgets, since the first build has metering hooks only; and the full role model and delegation (ADR 0022).
 
 ## Where it runs
 

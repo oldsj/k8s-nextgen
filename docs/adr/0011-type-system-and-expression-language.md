@@ -6,6 +6,8 @@ status: proposed
 
 Kinds are objects, so the types that describe them live in the store and are evaluated by the server on every plan. Kinds are described with a small fixed set of constructs (scalars with units, enums, records, lists, maps keyed by name, tagged unions, references, labels, optional fields with defaults) and constraints are written in CEL, the same expression language policy uses. The constructs answer specific Kubernetes mistakes: quantities as strings, unions with no tag, and lists that are really maps.
 
+Records and tagged unions are values of one field, carried whole in a log entry like lists and maps. A record is a JSON object keyed by sub-field identity, and a union names its variant's identity and holds its value. Sub-field identities come from the kind's one identity space and are never reused. How a query shows them is [ADR 0012](0012-sql-over-a-logical-schema.md)'s, and how an engine stores them is the engine's. The representation is decided and built with stage 4, which needs records for ports; unions are not built. Building either changes nothing stored, because field values already carry JSON and the kind that describes kinds only gains constructs.
+
 ## Considered Options
 
 - **CUE or a similar configuration language as the schema language.** Rejected: more powerful, much harder to learn, and the server needs something it can evaluate quickly and explain clearly.
@@ -16,6 +18,7 @@ Kinds are objects, so the types that describe them live in the store and are eva
 
 - The set of constructs is closed, so a shape it cannot describe cannot be a kind.
 - CEL becomes part of the public surface: kind authors and policy authors both write it.
+- Changing one sub-field of a record or union writes the whole field, and a change effect belongs to a top-level field.
 
 ## Open
 

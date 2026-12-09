@@ -23,7 +23,7 @@ An object that records what someone asked for. It changes only through a changes
 _Avoid_: Spec, desired state, manifest
 
 **Observed object**:
-An object that records what is happening, written by the system and referring to the declared object it belongs to.
+An object that records what is happening, written by the system and referring to the declared object it belongs to. Its kind is of the observed class, and its objects are never in the log.
 _Avoid_: Status, actual state
 
 **Decision**:
@@ -63,8 +63,12 @@ A key and value attached to an object for grouping and selection, never for conn
 _Avoid_: Tag, annotation, selector
 
 **Actor**:
-A person, a source or a controller that makes a change.
+A person, an agent, a source, a node or a controller that makes a change. Each is an object in the store, with an identity. A person removed and added again is a new actor.
 _Avoid_: User, principal, subject, client
+
+**Grant**:
+A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store.
+_Avoid_: Binding, permission
 
 **Identity**:
 The store-assigned identifier of an object, which never changes. A new object under an old name gets a new identity.
@@ -75,7 +79,7 @@ What deleting a declared object starts: no new decisions, no new reference resol
 _Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:
-The one actor allowed to change a given object. A kind migration rewrites an object's shape without changing its writer. An agent acting for a person writes as the person, with the agent recorded as the actor.
+The one actor allowed to change a given object. A kind migration rewrites an object's shape without changing its writer. An agent acting for a person writes as the person, with the agent recorded as the actor. The writer is recorded as the actor's identity, never its name.
 _Avoid_: Owner, manager, field manager
 
 **Migration**:
@@ -205,6 +209,10 @@ _Avoid_: Registration, agent connection
 The identity a node agent makes once and keeps across its own restarts. The log records which incarnation holds each node.
 _Avoid_: Agent ID, boot ID
 
+**Protocol version**:
+A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have.
+_Avoid_: Schema hash
+
 **Placement generation**:
 A number on an instance that advances with each new placement, including each restart the control plane decides. Only reports at the current placement generation count toward the instance's health. It is neither a revision of the declaration nor a volume's epoch.
 _Avoid_: Attempt, restart count
@@ -314,7 +322,7 @@ What became of a changeset after it was applied, for each object it changed: con
 _Avoid_: Status, result, rollout status
 
 **Progress deadline**:
-How long a changeset's target has to converge before its outcome fails. It is ten minutes, server-wide; a brief failure that recovers within it converges.
+How long a changeset's target has to converge before its outcome fails. It is ten minutes of running time, server-wide; a brief failure that recovers within it converges.
 _Avoid_: Timeout
 
 **Diagnosis**:
@@ -345,6 +353,14 @@ _Avoid_: Idempotency token, transaction ID, nonce
 One immutable version of one object.
 _Avoid_: Version, generation
 
+**Commit time**:
+The time the leader gives a log entry: its clock's time, or the previous entry's if that is later, so it never decreases. An as-of time resolves to the last entry at or before it.
+_Avoid_: Timestamp
+
+**Running time**:
+Time the control plane has spent running. It stops while the control plane is stopped, suspended or paused. Each log entry carries it, so it continues after a restart.
+_Avoid_: Uptime, monotonic time
+
 **Recovery generation**:
 A number each store restore starts, carried in every revision, cursor, placement, session and credential from the first entry, so nothing issued before the restore sorts after it.
 _Avoid_: Generation, epoch, restore count
@@ -353,8 +369,12 @@ _Avoid_: Generation, epoch, restore count
 A Git repository and ref that the cluster evaluates into changesets.
 _Avoid_: Application, repo, GitOps app
 
+**Source position**:
+The file and line a declaration was read from, kept on its revision.
+_Avoid_: Location
+
 **Approval**:
-An actor's recorded consent to a changeset, required by policy before it can be applied. It binds to the plan's canonical diff.
+An actor's recorded consent to a changeset, for a named proposer: only that actor applies it, and is the writer of what it creates. A changeset needs one only where policy requires it. It binds to the plan's canonical diff.
 _Avoid_: Review, sign-off
 
 **Canonical diff**:

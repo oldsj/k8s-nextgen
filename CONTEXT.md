@@ -186,7 +186,7 @@ The fixed set of abilities a gateway has (Built-in, Cloud L4, Managed L7 or Tunn
 _Avoid_: Ingress class, ingress controller
 
 **Route**:
-A declared way to reach a workload from outside the cluster, stating who may use it (public, signed-in or members) and where it is reachable from (internet or private).
+A declared way to reach a workload from outside the cluster, stating its hostname, who may use it (public, signed-in or members) and where it is reachable from (internet or private). It uses a gateway of its own tenant or one offered to it.
 _Avoid_: Ingress, service, load balancer, endpoint
 
 **External destination**:

@@ -10,7 +10,7 @@ import (
 )
 
 // Records (stage 4, slice 2), built minimally as the foundation's decision 2 says:
-//   - one level deep, with scalar sub-fields, and only inside a list;
+//   - one level deep, with scalar sub-fields (a reference among them), and only inside a list;
 //   - stored as a JSON object keyed by sub-field identity, so a sub-field's rename changes no
 //     stored value;
 //   - sub-field identities come from the kind's one identity space and are never reused;
@@ -209,11 +209,8 @@ func checkRecord(raw json.RawMessage, path string, add func(code, field, format 
 			ok = false
 			continue
 		}
-		if t.Base == "ref" {
-			add(CodeNotBuilt, p+".type", "a reference inside a record is not built yet")
-			ok = false
-			continue
-		}
+		// A ref sub-field needs nothing more here: its references are stored under its own
+		// identity and the record's index (plans/typed-references.md, slice 1).
 		s.Type = t
 		if len(in.Default) > 0 && string(in.Default) != "null" {
 			e, code, msg := scalar(t, in.Default)

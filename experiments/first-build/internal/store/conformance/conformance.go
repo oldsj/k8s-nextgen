@@ -21,6 +21,10 @@
 //     the crash point apply-rows inside an entry with reference sets; after Open, each
 //     object's newest reference history (RefsFromAt at the applied index) equals its current
 //     references (RefsFrom), and an earlier index shows the references it had then.
+//  10. records: a list of records with two reference sub-fields, written, reordered, changed
+//     and emptied, its sets made as admission makes them (plans/typed-references.md,
+//     decision 14); after each write RefsFromAt at the newest index equals RefsFrom, and each
+//     earlier index shows that write's set, by sub-field identity and record index.
 //
 // The digest is a SHA-256 over every object's identity, kind revision, revision, writer and
 // fields, in identity order.
@@ -80,7 +84,7 @@ type run struct {
 	names  map[ident.ID]string // object names
 }
 
-// Run runs the nine checks on a fresh store in dir, printing "ok NAME" for each. child is the
+// Run runs the ten checks on a fresh store in dir, printing "ok NAME" for each. child is the
 // command line that runs Child on a directory given as its last argument. It returns the
 // first failure.
 func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
@@ -104,7 +108,8 @@ func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
 		name string
 		f    func() error
 	}{{"verdicts", r.verdicts}, {"replay", r.replay}, {"rebuild", r.rebuild}, {"subscribe", r.subscribe},
-		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}, {"refhistory", r.refhistory}} {
+		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}, {"refhistory", r.refhistory},
+		{"records", r.records}} {
 		if err := c.f(); err != nil {
 			var f *Failure
 			if !errors.As(err, &f) {
@@ -860,6 +865,161 @@ func (r *run) refhistory() error {
 	}
 	if len(then) != 2 || then[0].Target != b || then[1].Target != d {
 		return fail("refhistory", "at index %s object %s referred to [%s], want %s and %s", resolved.Index, a, show(then), b, d)
+	}
+	return nil
+}
+
+// 10. records: references inside a list of records (plans/typed-references.md, decision
+// 14). A kind compiled by the kinds package has a list of records with two reference
+// sub-fields, so their identities come from the kind's one space, as admission's do. One
+// object's records are written, reordered, changed and emptied; each write's sets are made as
+// admission makes them, one per reference sub-field. After each write the newest reference
+// history equals the references, and at the end each earlier index still shows its write's.
+func (r *run) records() error {
+	kr, rej := kinds.CheckKind(json.RawMessage(`{"class": "declared", "fields": [
+		{"name": "label", "type": {"base": "string"}, "default": "", "effect": "live"},
+		{"name": "sources", "type": {"base": "list", "elem": {"base": "record", "fields": [
+			{"name": "volume", "type": {"base": "ref", "ref": "conformance"}, "required": true},
+			{"name": "path", "type": {"base": "string"}},
+			{"name": "spare", "type": {"base": "ref", "ref": "conformance"}}]}}, "default": [], "effect": "live"}]}`), nil)
+	if len(rej) > 0 {
+		return fail("records", "the kind does not compile: %v", rej)
+	}
+	seen := map[kinds.FieldID]bool{}
+	for _, f := range kr.Fields {
+		ids := []kinds.FieldID{f.ID}
+		if kinds.IsRecordList(f.Type) {
+			for _, s := range f.Type.Elem.Fields {
+				ids = append(ids, s.ID)
+			}
+		}
+		for _, id := range ids {
+			if seen[id] {
+				return fail("records", "identity %d is held by two fields or sub-fields of one kind", id)
+			}
+			seen[id] = true
+		}
+	}
+	sources, _ := kr.FieldByName("sources")
+	if got := kinds.RefFieldIDs(sources); len(got) != 2 {
+		return fail("records", "sources owns the reference sets %v, want two sub-fields'", got)
+	}
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return err
+	}
+	ckr, err := v.KindRev(r.kr)
+	v.Close()
+	if err != nil {
+		return err
+	}
+	kr.ID, kr.Kind, kr.Name, kr.Tenant, kr.N = ident.New(), ident.New(), "holder", r.root, 1
+	e := r.changeset()
+	e.KindRevs = []kinds.KindRev{kr}
+	if _, err := r.commit(e, ""); err != nil {
+		return err
+	}
+	byName := map[string]ident.ID{}
+	for id, n := range r.names {
+		byName[n] = id
+	}
+	// sets is what admission writes for vals: one set per reference sub-field, every target
+	// resolved (each obj-N exists); want is those sets as show prints them.
+	sets := func(h ident.ID, vals map[kinds.FieldID]kinds.Value) ([]entry.RefSet, string) {
+		var out []entry.RefSet
+		var want []string
+		uses := kinds.Refs(kr, vals)
+		for _, f := range kr.Fields {
+			for _, id := range kinds.RefFieldIDs(f) {
+				rs := entry.RefSet{From: h, Field: id, Refs: []entry.Ref{}}
+				for _, u := range uses {
+					if u.Field != id {
+						continue
+					}
+					t := byName[u.Name]
+					rs.Refs = append(rs.Refs, entry.Ref{Pos: u.Pos, Kind: ckr.Kind, Tenant: r.root, Name: u.Name, Target: t, Obl: entry.Dependency})
+					want = append(want, fmt.Sprintf("%d[%d]->%s %s", id, u.Pos, u.Name, t))
+				}
+				out = append(out, rs)
+			}
+		}
+		return out, strings.Join(want, "; ")
+	}
+	show := func(rs []store.Referrer) string {
+		var out []string
+		for _, x := range rs {
+			out = append(out, fmt.Sprintf("%d[%d]->%s %s", x.Field, x.Pos, x.TargetName, x.Target))
+		}
+		return strings.Join(out, "; ")
+	}
+	h := ident.New()
+	writes := []string{
+		`[{"volume": "obj-0", "path": "/a", "spare": "obj-1"}, {"volume": "obj-2", "path": "/b"}]`,
+		`[{"volume": "obj-2", "path": "/b"}, {"volume": "obj-0", "path": "/a", "spare": "obj-1"}]`, // reordered
+		`[{"volume": "obj-3", "path": "/c"}, {"path": "/d", "volume": "obj-3", "spare": "obj-2"}]`, // changed
+		`[]`, // emptied
+	}
+	type point struct {
+		at   rev.Index
+		want string
+	}
+	var points []point
+	for i, w := range writes {
+		vals, rej := kinds.Validate(kr, map[string]json.RawMessage{"sources": json.RawMessage(w)})
+		if len(rej) > 0 {
+			return fail("records", "write %d does not validate: %v", i, rej)
+		}
+		if n, want := len(kinds.Refs(kr, vals)), []int{3, 3, 3, 0}[i]; n != want {
+			return fail("records", "write %d holds %d references, want %d", i, n, want)
+		}
+		row := entry.Row{Op: entry.Update, KindRev: kr.ID, ID: h, Tenant: r.root, Name: "holder-0",
+			Rev: rev.Revision{Gen: rev.First, N: r.revs[h] + 1}, Prev: rev.Revision{Gen: rev.First, N: r.revs[h]}, Writer: r.writer,
+			Set: map[kinds.FieldID]kinds.Value{sources.ID: vals[sources.ID]}}
+		if i == 0 {
+			row.Op, row.Prev, row.Set = entry.Insert, rev.Revision{}, vals
+		}
+		e := r.changeset()
+		e.Rows = []entry.Row{row}
+		var want string
+		e.Refs, want = sets(h, vals)
+		c, err := r.commit(e, "")
+		if err != nil {
+			return err
+		}
+		v, err := r.s.Read(r.ctx, store.DefaultBudget)
+		if err != nil {
+			return err
+		}
+		cur, err := v.RefsFrom(h)
+		var hist []store.Referrer
+		if err == nil {
+			hist, err = v.RefsFromAt(v.Index(), h)
+		}
+		v.Close()
+		if err != nil {
+			return err
+		}
+		if show(cur) != want {
+			return fail("records", "after write %d the references are [%s], want [%s]", i, show(cur), want)
+		}
+		if show(hist) != want {
+			return fail("records", "after write %d the newest reference history is [%s], want [%s]", i, show(hist), want)
+		}
+		points = append(points, point{c.Index, want})
+	}
+	v, err = r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	for i, p := range points {
+		got, err := v.RefsFromAt(p.at, h)
+		if err != nil {
+			return err
+		}
+		if show(got) != p.want {
+			return fail("records", "at index %s (write %d) the references were [%s], want [%s]", p.at, i, show(got), p.want)
+		}
 	}
 	return nil
 }

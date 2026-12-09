@@ -402,8 +402,8 @@ func describeDiff(v store.View, approved, now json.RawMessage) string {
 	fieldName := func(o cobj, id kinds.FieldID) string {
 		if t, err := v.Tenant(o.Tenant); err == nil {
 			if kr, err := v.Kind(t.ID, o.Kind); err == nil {
-				if f, ok := kr.Field(id); ok {
-					return f.Name
+				if n, ok := kinds.RefFieldName(kr, id); ok {
+					return n
 				}
 			}
 		}
@@ -448,7 +448,7 @@ func describeDiff(v store.View, approved, now json.RawMessage) string {
 		for _, r := range o.Refs {
 			got, ok := refs[fmt.Sprint(r.Field, "/", r.Pos)]
 			if !ok || got != string(r.To) {
-				add("%s.%s[%d] -> %s: approved %s, now %s", o.Name, fieldName(o, r.Field), r.Pos, r.Name, r.To, orNone(json.RawMessage(got)))
+				add("%s.%s -> %s: approved %s, now %s", o.Name, kinds.RefAt(fieldName(o, r.Field), r.Pos), r.Name, r.To, orNone(json.RawMessage(got)))
 			}
 		}
 	}

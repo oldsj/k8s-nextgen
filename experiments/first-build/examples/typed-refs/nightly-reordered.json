@@ -1,0 +1,2 @@
+{"changes": [{"op": "put", "kind": "backup", "name": "nightly", "fields": {
+  "sources": [{"volume": "db2", "path": "/logs"}, {"volume": "db", "path": "/data"}]}}]}

@@ -706,11 +706,11 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request, _ authz.Princi
 	return writeJSON(w, SnapshotReply{Index: x})
 }
 
+// fieldName names a field, or a record's sub-field as "field.sub": a reference's field on
+// the wire, beside its position.
 func fieldName(kr kinds.KindRev, id kinds.FieldID) string {
-	if f, ok := kr.Field(id); ok {
-		return f.Name
-	}
-	return fmt.Sprintf("field %d", id)
+	n, _ := kinds.RefFieldName(kr, id)
+	return n
 }
 
 // body decodes a request body of at most entry.MaxBytes.

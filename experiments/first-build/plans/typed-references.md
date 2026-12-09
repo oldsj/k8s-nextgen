@@ -484,3 +484,68 @@ Give each about an hour, by AGENTS.md. Each attack names the command that shows 
   - `kinds.CodeNotBuilt` and `admission.CodeRecorded` are both P0505.
 
   This piece's new refusals should not reuse either. The clash predates it and is the owner's to settle.
+
+## Build log: slice 1
+
+### The plan's central claim, checked
+
+- **It holds.** `compile` in `internal/kinds/kindkind.go` gives a record's sub-fields their identities after every top-level field has its own, from the same `next` counter, and checks both against one `used` set. `next` starts at the previous revision's `NextField` and only grows, so no identity is reused across revisions either.
+- The store needed no change. `setRefs` and `Resolve` in `internal/store/apply.go` key on `(src, field, pos)` and never read the kind, and positions may have gaps (a record whose reference sub-field is absent holds no row at its index).
+- The conformance case below checks the claim on a kind the kinds package compiles: no identity is held twice across its fields and sub-fields.
+
+### What was built
+
+- `checkRecord` (`internal/kinds/record.go`) accepts a `ref` sub-field. P0505's "a reference inside a record is not built yet" is gone.
+- `internal/kinds/refs.go`:
+  - `Refs` gives, for a list of records, one `RefUse` per record and per reference sub-field: `Field` is the sub-field's identity, `Pos` the record's index. Sub-fields come in identity order, each by index.
+  - `HoldsRefs` is true for a list of records with a reference sub-field.
+  - `RefFieldIDs(f)` gives the identities whose sets a field owns: its own, or each reference sub-field's.
+  - `RefFieldName(kr, id)` names a field, or a sub-field as `sources.volume`.
+  - `RefAt(name, pos)` gives `sources[0].volume` for a sub-field and `calls[1]` for anything else, as before.
+- `RefFieldIDs` is used where a field's sets are written or cleared:
+  - `admission/evaluate.go`: the sets an insert, an update or a retire writes, and the `byField`, `rewritten` and `newRefs` maps the delete check reads;
+  - `admission/migrate.go`: a dropped field's sets, now each sub-field's for a list of records.
+- `kinds/migrate.go` needed no edit. Its `default` and `convert` refusals call `HoldsRefs`, which now covers a list of records holding references. So does its refusal of a new reference field with a default, which calls `Refs`.
+- The display:
+  - `plan`'s references: `nightly.sources[0].volume -> db (unresolved)`.
+  - The P0301 refusal: `error[P0301] db: backup nightly <id> depends on it through sources[0].volume; change or delete nightly in the same changeset`.
+  - `get` and `get --at`: `sources[0].volume -> db <id>`.
+  - An approval's drift lines.
+  - The API's `Ref` keeps `field` and `pos`; `field` reads `sources.volume`. `get --field sources.volume.resolved` prints the sub-field's targets in position order.
+- The conformance check gains a tenth case, `records` (`internal/store/conformance/conformance.go`). A kind compiled by the kinds package has a list of records with two reference sub-fields. One object's records are written, reordered, changed and emptied, its sets made by `Refs` and `RefFieldIDs` as admission makes them. After each write, `RefsFromAt` at the newest index equals `RefsFrom` and equals the expected set; at the end each earlier index still shows its write's set.
+- `examples/typed-refs/` and `scripts/typed-refs.sh` step 1.
+
+### Differences from the plan, and why
+
+- **The plan's line reads `sources[0].volume -> db (unresolved)`, not `-> volume db: unresolved`.** It keeps the format `plan` already prints for every reference, which `stage1.sh` greps. Only the place changes.
+- **Done when, point 2:** `apply` prints no resolves, so the script shows the resolve in the volume's own entry by reading the backup as of two indexes: unresolved at the backup's index, resolved to `db` at the volume's.
+- **Done when, point 7 runs before point 6** in the script, because point 6 drops the field point 7 converts.
+- **Done when, point 6's "the conformance check passes"** is the conformance run of point 8, on a fresh store, as for every other case. The script shows no set is left behind on the demonstration's store by `get backup nightly` listing no reference and by `delete volume db2` applying. A run of step 1 with the drop step clearing only the field's own identity (the defect "What could go wrong" names) failed at point 6, as it should.
+- **The convert step** in `kind-backup-convert.json` turns `sources` into a list of strings. P0518's "holds references" refusal comes before the type checks, so the target type does not matter.
+
+### Shortcuts
+
+None against the plan's "Built" list. The limits the plan names stand: a reference sits in a top-level field or in a record in a list, nowhere else; a migration has no step on references; a record's sub-fields cannot change (P0516).
+
+### Results
+
+All on the laptop (Darwin arm64, Go 1.26.5), on 9 December, one run each:
+
+- `go build ./...`, `go vet ./...` and `go test ./...`: clean.
+- `debug seed --check`: `ok sha256:3f99d6e0...`, the pin unchanged. No seed change, no release bump.
+- `scripts/typed-refs.sh` (step 1): PASS, 7 s with a cached build. Points 1 to 8 as above; `debug conformance` prints `ok records` after the nine checks it printed before.
+- `scripts/stage1.sh`: PASS, 47 s. `scripts/stage2.sh`: PASS, 198 s (R0303 unchanged; slice 2 retires it). `scripts/stage3.sh`: PASS, 46 s. Each with the same prebuilt binary.
+- `scripts/stage4.sh` with `STAGE4_REQUIRE=1`, on the laptop's test VM: PASS, 115 s.
+- No nested read was reported by any script.
+
+### Document changes this implies
+
+- **`docs/design.md`, Data model, the typed references limit (line 102):** "because a reference inside a record is not built" is no longer the reason. A reference may now sit inside a list of records, in any kind, stored under the sub-field's identity and the record's index. The five seed fields are still name strings until slices 2 to 4 land; the reason becomes "the seed change is not made yet".
+- **`docs/adr/0008-identity-references-and-deletion.md`:**
+  - Consequences, the first-build paragraph (line 37): drop "because the store's key for a reference cannot name a sub-field". The key names one: a sub-field's identity is unique in its kind.
+  - Reference history (line 38): add that a reference inside a record is kept under the sub-field's identity and the record's index, with no change to the history.
+- **`docs/adr/0011-type-system-and-expression-language.md`** (records): a record's sub-field may be a reference, in a list of records only; one level of records; a record in a map or a record in a record is not built.
+- **ADR 0001:** the first-build list of what a type may hold gains references inside records; field and sub-field identities share one space, which `store_refs` relies on.
+- **`plans/stage3.md`:** decision 18's reason 3 and the "A reference inside a record is refused today (`record.go:212`)" line (about line 260) are no longer true. The v0.1.0 freeze list's `store_refs` key item: the key need change only for a record inside a map or a nested record.
+- **`plans/stage4.md`** (about line 627): "Its sub-fields are scalars (no references)" becomes "scalars, a reference among them (plans/typed-references.md, slice 1)".
+- **`CONTEXT.md`:** no change.

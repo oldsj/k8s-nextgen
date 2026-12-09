@@ -141,7 +141,8 @@ type FieldDiff struct {
 }
 
 // RefPlan is one reference after the changeset: state "resolved", "unresolved" or "new" (an
-// object this changeset creates).
+// object this changeset creates). Field is a field's name, or "field.sub" for a record's
+// sub-field, whose Pos is the record's index.
 type RefPlan struct {
 	Object string   `json:"object"`
 	Field  string   `json:"field"`
@@ -153,7 +154,7 @@ type RefPlan struct {
 }
 
 func (r RefPlan) String() string {
-	at := fmt.Sprintf("%s.%s[%d]", r.Object, r.Field, r.Pos)
+	at := r.Object + "." + kinds.RefAt(r.Field, r.Pos)
 	if r.Key != "" {
 		at = fmt.Sprintf("%s.%s[%q]", r.Object, r.Field, r.Key)
 	}

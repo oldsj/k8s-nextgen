@@ -68,7 +68,9 @@ type RestoreLive struct {
 	Backup string    `json:"backup"`
 }
 
-// Ref is one reference: the target's name, and its identity once resolved.
+// Ref is one reference: the target's name, and its identity once resolved. Field is the
+// field's name, or "field.sub" for a reference inside a list of records, whose Pos is the
+// record's index.
 type Ref struct {
 	Field  string   `json:"field"`
 	Pos    int      `json:"pos"`

@@ -86,11 +86,15 @@ func (a *Admitter) scan(v store.View, t store.Tenant, m *migration, gen rev.Gen,
 				}
 				m.rows = append(m.rows, entry.Row{Op: entry.Move, KindRev: ident.ID{}, From: o.KindRev, ID: o.ID, Tenant: o.Tenant,
 					Name: o.Name, Rev: o.Rev.Next(gen), Prev: o.Rev, Writer: o.Writer, Set: nw, Retiring: o.State == store.Retiring})
-				// A dropped field's references go in the same entry. A retiring object holds none.
+				// A dropped field's references go in the same entry: its own set, or each
+				// reference sub-field's for a list of records. A retiring object holds none.
 				if o.State == store.Live {
 					for _, f := range ch.From.Fields {
-						if _, kept := ch.To.Field(f.ID); !kept && kinds.HoldsRefs(f) {
-							m.refs = append(m.refs, entry.RefSet{From: o.ID, Field: f.ID, Refs: []entry.Ref{}})
+						if _, kept := ch.To.Field(f.ID); kept {
+							continue
+						}
+						for _, id := range kinds.RefFieldIDs(f) {
+							m.refs = append(m.refs, entry.RefSet{From: o.ID, Field: id, Refs: []entry.Ref{}})
 						}
 					}
 				}

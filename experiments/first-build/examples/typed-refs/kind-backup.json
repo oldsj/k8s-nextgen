@@ -1,0 +1,7 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "backup", "fields": {
+  "class": "declared", "fields": [
+    {"name": "schedule", "type": {"base": "string", "max_len": 32}, "default": "daily", "effect": "live"},
+    {"name": "sources", "type": {"base": "list", "elem": {"base": "record", "fields": [
+      {"name": "volume", "type": {"base": "ref", "ref": "volume"}, "required": true},
+      {"name": "path", "type": {"base": "string", "max_len": 200}, "required": true}]}},
+     "default": [], "effect": "live"}]}}]}

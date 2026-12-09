@@ -330,10 +330,14 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				}
 			}
 		}
+		// One set per identity a written field owns: the field's own, or each reference
+		// sub-field's for a list of records (plans/typed-references.md, decision 1).
 		byField := map[kinds.FieldID][]entry.Ref{}
 		for _, f := range pd.kr.Fields {
-			if _, ok := fields[f.ID]; ok && kinds.HoldsRefs(f) {
-				byField[f.ID] = []entry.Ref{}
+			if _, ok := fields[f.ID]; ok {
+				for _, id := range kinds.RefFieldIDs(f) {
+					byField[id] = []entry.Ref{}
+				}
 			}
 		}
 		for _, u := range kinds.Refs(pd.kr, fields) {
@@ -356,16 +360,18 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			ev.plan.References = append(ev.plan.References, rp)
 		}
 		for _, f := range pd.kr.Fields {
-			refs, ok := byField[f.ID]
-			if !ok {
-				continue
+			for _, id := range kinds.RefFieldIDs(f) {
+				refs, ok := byField[id]
+				if !ok {
+					continue
+				}
+				e.Refs = append(e.Refs, entry.RefSet{From: pd.row.ID, Field: id, Refs: refs})
+				rewritten[[2]any{pd.row.ID, id}] = true
+				if newRefs[pd.row.ID] == nil {
+					newRefs[pd.row.ID] = map[kinds.FieldID][]entry.Ref{}
+				}
+				newRefs[pd.row.ID][id] = refs
 			}
-			e.Refs = append(e.Refs, entry.RefSet{From: pd.row.ID, Field: f.ID, Refs: refs})
-			rewritten[[2]any{pd.row.ID, f.ID}] = true
-			if newRefs[pd.row.ID] == nil {
-				newRefs[pd.row.ID] = map[kinds.FieldID][]entry.Ref{}
-			}
-			newRefs[pd.row.ID][f.ID] = refs
 		}
 	}
 
@@ -387,8 +393,8 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			if err != nil {
 				return nil, err
 			}
-			reject(CodeDepended, pd.row.Name, "", "%s %s %s depends on it through %s[%d]; change or delete %s in the same changeset",
-				fkr.Name, r.From.Name, r.From.ID, fieldName(fkr, r.Field), r.Pos, r.From.Name)
+			reject(CodeDepended, pd.row.Name, "", "%s %s %s depends on it through %s; change or delete %s in the same changeset",
+				fkr.Name, r.From.Name, r.From.ID, kinds.RefAt(fieldName(fkr, r.Field), r.Pos), r.From.Name)
 		}
 	}
 
@@ -608,11 +614,10 @@ func targets(refs []entry.Ref, id ident.ID) bool {
 	return false
 }
 
+// fieldName names a field, or a record's sub-field as "field.sub", for people.
 func fieldName(kr kinds.KindRev, id kinds.FieldID) string {
-	if f, ok := kr.Field(id); ok {
-		return f.Name
-	}
-	return fmt.Sprintf("field %d", id)
+	n, _ := kinds.RefFieldName(kr, id)
+	return n
 }
 
 // kindChange checks a put of a kind object in tenant t. It returns the kind object's insert,

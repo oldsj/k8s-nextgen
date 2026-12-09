@@ -185,6 +185,10 @@ _Avoid_: Component, function
 The fixed set of abilities a gateway has (Built-in, Cloud L4, Managed L7 or Tunnel), implemented by a provider fully or not at all.
 _Avoid_: Ingress class, ingress controller
 
+**Domain**:
+A DNS name a tenant has been granted, declared once as one object. Routes whose hostnames fall under it get their certificate, and their DNS record if the domain asks, from it. Not to be confused with a failure domain, which the documents use only in that compound.
+_Avoid_: Zone, certificate provider, issuer, external DNS
+
 **Route**:
 A declared way to reach a workload from outside the cluster, stating its hostname, who may use it (public, signed-in or members) and where it is reachable from (internet or private). It uses a gateway of its own tenant or one offered to it.
 _Avoid_: Ingress, service, load balancer, endpoint

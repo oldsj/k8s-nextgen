@@ -43,7 +43,7 @@ By the fault plan's own rule the result is "not a no-go, and not yet a go", beca
 
 **What changed in the store because of this.** A member trusts its database at start only after a clean stop it can verify with a marker and a SHA-256. After any other stop it rebuilds the database from the newest log snapshot and the log, in 2.3 to 4.9 s at 18 to 907 MB. SQLite's own integrity check took up to 48 s and passed pages that had reverted to an older copy. A log damaged in the middle is refused.
 
-**What the go does not cover.** Three members. Linux for the sizing numbers. The NAS's write bandwidth, assumed at 100 MiB/s, and whether its flushes reach the drives. A single member cannot detect a log or snapshot that reverts to an older valid copy, or a log cut short after a kill.
+**What the go does not cover.** Three members. Linux for the sizing numbers. The NAS's write bandwidth, assumed at 100 MiB/s, and whether its flushes reach the drives. A single member cannot detect a log or snapshot that reverts to an older valid copy, or a log cut short after a kill, and adding members does not cover that by itself: a member that lost committed entries can vote in a leader without them, so a rule for such a member must be model-checked before a second member exists ([ADR 0009](adr/0009-sqlite-under-raft-in-process.md#open)).
 
 ## Stage 1: built
 

@@ -2,7 +2,7 @@
 # Install the server and the agent on one Linux machine, as systemd units (plans/home-trial.md,
 # slice 8). Run as root on the machine.
 #
-#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--live]
+#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--live]
 #   install.sh remove [--purge]
 #
 # install copies PATH to /usr/local/bin/nextgen and the units to /etc/systemd/system, makes
@@ -38,12 +38,13 @@ cmd=${1:-}
 
 case $cmd in
 install)
-	src="" node=node-1 listen=127.0.0.1:7600 live=0
+	src="" node=node-1 listen=127.0.0.1:7600 live=0 vg=""
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--bin) src=$2; shift 2 ;;
 		--node) node=$2; shift 2 ;;
 		--listen) listen=$2; shift 2 ;;
+		--volume-group) vg=$2; shift 2 ;;
 		--live) live=1; shift ;;
 		*) die "unknown flag $1" ;;
 		esac
@@ -58,6 +59,9 @@ install)
 		(umask 077 && printf 'NEXTGEN_TOKEN=%s\nNEXTGEN_SERVER=http://%s\nNEXTGEN_NODE=%s\n' "$tok" "$listen" "$node" >/etc/nextgen/agent.env)
 		say "made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token"
 	fi
+	# The volume group is set at every install; empty means the node takes no volumes.
+	sed -i '/^NEXTGEN_VOLUME_GROUP=/d' /etc/nextgen/agent.env
+	printf 'NEXTGEN_VOLUME_GROUP=%s\n' "$vg" >>/etc/nextgen/agent.env
 	(umask 077 && printf 'NEXTGEN_LISTEN=%s\n' "$listen" >/etc/nextgen/server.env)
 	for u in $UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
 	systemctl daemon-reload
@@ -88,6 +92,6 @@ remove)
 	say "removed: $UNITS and $BIN"
 	;;
 *)
-	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--live] | remove [--purge]"
+	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--live] | remove [--purge]"
 	;;
 esac

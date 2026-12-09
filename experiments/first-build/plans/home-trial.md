@@ -516,45 +516,16 @@ A new `nextgen-` VM on the Hyper-V host. It starts at 3 GiB and goes to 4 GiB be
 ### 2. The way in: decided
 This project's built-in gateway, at the trial's own names. No route on production's gateway.
 
-### 3. Certificates by default
-- **Decided:** a route's certificate does not come from the cluster's own authority by default.
-- **Recommended:** ACME with DNS-01, configured once per cluster domain. A route no provider covers is refused at plan time.
-- **Recommended:**
-  - the domain is a sub-zone used only by the cluster;
-  - the cluster's authority is available only as an explicit choice.
-- **Overturning:** cheap before household use. After it, the names change.
-
-### 4. One wildcard, or a certificate per host (new)
-- **Options.**
-  - (a) One wildcard per cluster domain.
-  - (b) One certificate per host.
-- **Recommended: (a).**
-  - Hostnames stay out of the public logs.
-  - There is no order per route.
-  - Cost: one key covers every name, and hosts are one label deep.
-- **Overturning:** cheap. Certificates are issued again.
-
-### 5. Where ACME runs, and the credential before secrets (new)
-- **Options.**
-  - (a) In the control plane, with C3's core moved into level 1.
-  - (b) In each gateway.
-  - (c) (a), with a root-only file standing in until secrets exist.
-- **Recommended: (a).** The credential stays on one machine, and nothing is throwaway. Level 1 grows by one slice.
-- **Overturning:** (b) puts the credential on every gateway node.
-
-### 6. How the challenge record is written (new)
-- **Options.**
-  - (a) A short list shipped in the binary: RFC 2136, plus the owner's provider's API.
-  - (b) RFC 2136 only.
-  - (c) An external hook command.
-- **Recommended: (a).**
-  - (b) leaves out hosted DNS without dynamic updates.
-  - (c) is a plugin in all but name.
-- **Overturning:** cheap. It is one method among the list.
-
-### 7. The proxy: Go's standard library first, or Caddy now (new)
-- **Recommended:** the standard library, with `x/crypto/acme`. The costs are set out under the gateway above.
-- **Overturning:** it replaces `internal/agent/gateway` only.
+### 3 to 7. Certificates and the gateway: decided
+The owner settled these after an independent review. ADRs 0025 and 0026 and `docs/research/certificates-for-routes.md` hold the decision and its sources; where the sections above differ, this wins.
+- **Domains.** A cluster has any number of domains, each declared once as one `domain` object with two optional, independent halves: certificates and DNS records. It replaces `certificate_provider`. A route's hostname belongs to the declared domain that covers it, longest match.
+- **A route's certificate is a closed choice:** the domain's shared one (the default: one wildcard per domain, by DNS challenge), one of its own, one its owner supplies, or the cluster's own authority as an explicit choice. The cluster's authority is never a default or a fallback, and no route is served without TLS. A route under no declared domain is refused at plan time with the fixes named.
+- **A route reachable from the internet** can get a certificate of its own with no DNS method. Not built in this plan, which serves private routes only.
+- **Set-up checks itself.** Declaring a domain writes and removes a test record and issues the shared certificate at once. `nextgen domain check` is read-only and says which DNS method serves a domain.
+- **ACME runs in the control plane.** The certificate is a decision in the store, keys are secrets, and the DNS credential stays on the control-plane machine. Renewal follows the issuer's renewal information where offered.
+- **Built from** Go's standard library for the proxy and TLS, `acmez` for ACME, and the libdns interface for DNS with a short fixed list of providers compiled in. Not Caddy, not CertMagic, not `x/crypto/acme`. Cost: no HTTP/3 yet; balancing, health checks and retries are this project's own work.
+- **The cluster writes DNS records for routes** (the records half). For the trial, private routes use one hand-made wildcard record in the LAN resolver; where a private route's record should be written is open.
+- **Overturning:** cheap before household use; after it, names and certificates are issued again.
 
 ### 8. How an outside destination is declared
 - **Options.**
@@ -1072,3 +1043,68 @@ Three small items. Stage 2's step 10 and step 12 show each one.
 - The key is made there, with mode 600, and no key is made beside the store.
 - After a restart, a plan of the same value says unchanged.
 - The default location is not changed; it waits for the owner.
+
+## Build log: C1 (node)
+
+### What was built
+- **`internal/agent/volume`** holds the volume group's LVM commands, the signature check, the format and the mount. **`internal/agent/agent/volumes.go`** keeps the node's volumes.
+- **The flag.** `nextgen agent --volume-group VG`. In the unit it is `NEXTGEN_VOLUME_GROUP`, set by `install.sh install --volume-group VG`. Without it, a volume is missing with the error "this node has no volume group".
+- **The logical volume.**
+  - It is named `ngv-<volume id>`, from the id alone. It is thick (`lvcreate --type linear`), of the declared size rounded up to LVM's extent.
+  - It is made when the Assign lists the volume as active, or when an execution that attaches it starts, whichever comes first. One LVM or mount operation runs at a time.
+  - A logical volume smaller than declared is an error; it is never resized.
+- **Format only a blank device.** `blkid -p` must find no signature of any kind; then `mkfs.ext4 -m 0`.
+  - A device with an ext4 signature is mounted as it is.
+  - Any other signature is an error, and the device is left untouched. That covers another filesystem, LUKS and a partition table.
+- **ext4, mounted `rw,nodev,nosuid,noatime,data=ordered,barrier=1,errors=remount-ro`.**
+  - With data=ordered and barriers, an `fsync` returns after the data and the journal commit have reached the device with a cache flush. That is what the gate needs, on a disk that honours flushes. data=journal would write everything twice for no gain to an application that calls `fsync`.
+  - errors=remount-ro stops writes on a damaged filesystem.
+  - The journal replays at the next mount.
+  - ext4 needs only e2fsprogs, which a stock image has; XFS would need xfsprogs.
+- **The subdirectory: the agent makes it.**
+  - The volume is mounted at `DIR/volumes/<id>`, and the agent passes in only `DIR/volumes/<id>/data`. So the instance sees an empty directory at its path, and never `lost+found`.
+  - Postgres can set `PGDATA` to the mount path itself. This works for every image, and nothing in the instance can touch the filesystem's root.
+- **Into the sandbox.** A bind mount (`rbind,rw`) of that directory at the declared path. At runsc release-20261130.0, `runsc flags` says:
+  - `--overlay2` wraps only `root` (the mount is `root` or `all`; the agent uses `root`), so the bind is not under an overlay;
+  - `--file-access-mounts` defaults to `shared`;
+  - `--directfs` defaults to true, so the sentry opens the host files directly.
+  - Writes go to the host filesystem. `fsync` reached the device: the loop device under the volume group counted 507 flushes in 2 s while the counter below ran. The dm device's own counter stays at 0; it does not count flushes.
+- **Taking back.**
+  - After an agent restart, mounts are left in place and re-used.
+  - After a new boot, the first execution that attaches a volume, or the first Assign, mounts it again before anything starts.
+- **Aside.** An Assign volume in state `aside` is unmounted, its directory removed, and its logical volume renamed `ngv-aside-<id>`. Nothing removes one. A volume set aside is never made again under its id.
+- **Reports.** Every report lists every volume the node holds:
+  - `made`;
+  - `attached` when a running instance has it;
+  - `missing` with the error;
+  - `aside`, read from `lvs` at start, so a restarted agent reports what it holds before its first Assign.
+- **A volume that cannot be made or mounted.** The execution is not started. It reports `failed` with `volume_missing` and `volume_error`, and the log gets the same line.
+- **Protocol version 5.** The hello carries `boot`, the boot ID parsed with `ident.Parse`.
+
+### Shown, in the laptop's VM with `testbed.sh up` (group `ngtestbed`)
+1. A workload with a 1 GiB volume at `/d` wrote a file. The instance saw `.`, `..` and `f`, with no `lost+found`. The view said `attached`.
+2. A new generation read the first generation's line and added its own.
+3. An agent `kill -9` left the volume mounted. The new agent said `took back 1 running`, and the volume was still attached.
+4. **A new boot, with the old sandbox and mount really gone.** The agent first killed the supervisors, deleted the containers, unmounted the volume and changed the boot ID. Then:
+   - it said `dropped 1`;
+   - it mounted the volume again before generation 3 started;
+   - generation 3 read both earlier lines.
+5. **Limits.**
+   - `/` stopped at 512 MiB, as before.
+   - `/d` took 700 MB with `conv=fsync`. Then 257 MB more took it to ENOSPC at the 1 GiB size: `df` showed 973 MB, 100%.
+   - The instance stayed ready.
+6. **Durability under `kill -9`.** A counter in busybox appends `i`, runs `sync -d` (fdatasync), then prints `ack i`. The sandbox was killed with `kill -9` five times, each about 1.5 s into a generation (generations 1 to 5, exit 137).
+   - The file held 2386 lines, 1 to 2386 with no gap.
+   - Every last acknowledged value (602, 843, 1275, 1662, 2061) was in it.
+   - **This does not prove the power-cut gate.** A killed process leaves the page cache in place, so this shows only that nothing in the agent loses or reorders acknowledged writes. The gate needs the hypervisor to cut power to the trial VM.
+7. **Delete.** Deleting the workload and the volume in one changeset gave `ngv-aside-<id>` (1 GiB), unmounted. Mounted read-only by hand, it still held the file.
+8. **A group that does not exist** (`--volume-group nosuchvg`): the view showed `missing: volume group nosuchvg does not exist on this node (the agent's --volume-group): vgs: Volume group "nosuchvg" not found`, then R0112.
+   - With no group at all, the agent gives `this node has no volume group: start the agent with --volume-group NAME`.
+9. **A new boot with protocol 5.** The server logged `kw/0: execution 1 lost: node node-a restarted (session 1.2.3); restart at once as generation 2`, with no failure and no backoff. The instance was ready again 1.8 s after the agent started, with its volume.
+- `scripts/stage4.sh`, all steps: PASS. Then `testbed.sh down` left nothing.
+
+### Not shown
+- The power-cut gate (C1) and C2, on the trial VM.
+- A device that already carries a foreign signature; the code refuses it, but no test made one.
+- A volume set aside while its instance still runs. The unmount fails and is retried at the next Assign. Not exercised.
+- Postgres itself.

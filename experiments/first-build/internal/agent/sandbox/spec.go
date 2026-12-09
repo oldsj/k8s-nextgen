@@ -22,7 +22,13 @@ type SpecOptions struct {
 	// so the agent can rewrite it while the sandbox runs (a bind mount is not under the
 	// rootfs overlay).
 	HostsFile string
+	// Binds are host directories passed in read-write: a volume's data directory. They are
+	// not under the rootfs overlay, so writes and fsync reach the host filesystem.
+	Binds []Bind
 }
+
+// Bind is one host directory at a path inside the sandbox.
+type Bind struct{ Source, Dest string }
 
 // PatchSpec patches bundle/config.json and writes /etc/hosts and an empty
 // /etc/resolv.conf into the rootfs. Files are written before the sandbox
@@ -88,6 +94,12 @@ func PatchSpec(bundle string, o SpecOptions) error {
 		mounts, _ := cfg["mounts"].([]any)
 		cfg["mounts"] = append(mounts, map[string]any{"destination": "/etc/hosts", "type": "bind",
 			"source": o.HostsFile, "options": []string{"rbind", "ro"}})
+	}
+
+	for _, b := range o.Binds {
+		mounts, _ := cfg["mounts"].([]any)
+		cfg["mounts"] = append(mounts, map[string]any{"destination": b.Dest, "type": "bind",
+			"source": b.Source, "options": []string{"rbind", "rw"}})
 	}
 
 	etc := filepath.Join(bundle, "rootfs", "etc")

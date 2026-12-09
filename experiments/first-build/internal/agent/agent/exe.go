@@ -18,6 +18,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/agent/probe"
 	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
 	"github.com/oldsj/k8s-nextgen/internal/agent/state"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 )
 
@@ -66,6 +67,8 @@ type exe struct {
 	adopted    bool
 	hostsMu    sync.Mutex // one hosts writer at a time
 	unclean    bool       // ended at adoption; cleaned up after the welcome
+	volMissing ident.ID   // a volume it attaches could not be made or mounted
+	volErr     string
 
 	after  *exe // the previous generation, gone before this one starts
 	stopc  chan struct{}
@@ -104,7 +107,7 @@ func (x *exe) execution(now int64) nodeproto.Execution {
 		PortsAccepting: []nodeproto.PortResult{}, Listening: []int{}, Output: []string{},
 		MemoryLimit: x.limit, MemoryPeak: x.peak, PullError: x.pullErr, StartError: x.startErr,
 		ImageDigest: x.digest, Address: x.a.Address, EverReady: x.everReady, MaxReadyForMs: x.maxReadyMs,
-		Exit: x.exit}
+		Exit: x.exit, VolumeMissing: x.volMissing, VolumeError: x.volErr}
 	if x.r != nil {
 		e.Address, e.IPv4 = x.r.Address, x.r.IPv4
 	}
@@ -180,7 +183,7 @@ func (x *exe) start() bool {
 	fail := func(f func()) bool {
 		x.cleanup(r)
 		x.set(func() { f(); x.state, x.ended = "failed", true; x.output = lastLines(filepath.Join(x.dir, "log"), 5) })
-		ag.logf("failed %s: %s%s", x.id, x.pullErr, x.startErr)
+		ag.logf("failed %s: %s%s%s", x.id, x.pullErr, x.startErr, x.volErr)
 		return false
 	}
 	if err := ag.d.WriteRecord(r); err != nil {
@@ -195,6 +198,17 @@ func (x *exe) start() bool {
 	}
 	x.set(func() { x.digest = dg })
 	r.Digest = dg
+	// Volumes are made and mounted on the node before anything else of the sandbox exists.
+	var binds []sandbox.Bind
+	for _, v := range a.Volumes {
+		src, err := ag.vols.ready(v.Volume)
+		if err != nil {
+			msg := err.Error()
+			os.WriteFile(filepath.Join(x.dir, "log"), []byte("volume "+v.Volume.String()+": "+msg+"\n"), 0o600)
+			return fail(func() { x.volMissing, x.volErr = v.Volume, msg })
+		}
+		binds = append(binds, sandbox.Bind{Source: src, Dest: v.Path})
+	}
 	step := func() error {
 		if err := sandbox.EnsureParent(); err != nil {
 			return err
@@ -224,7 +238,7 @@ func (x *exe) start() bool {
 		host := hostName(a)
 		return sandbox.PatchSpec(r.Bundle, sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host,
 			NetNS: netns.Path(ns), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts(addr, host, a.Calls),
-			HostsFile: filepath.Join(x.dir, "hosts")})
+			HostsFile: filepath.Join(x.dir, "hosts"), Binds: binds})
 	}
 	if err := step(); err != nil {
 		return fail(func() { x.startErr = err.Error() })

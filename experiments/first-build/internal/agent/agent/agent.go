@@ -51,6 +51,7 @@ type Options struct {
 	Version             string // the hello's agent string
 	RootfsWrites        int64  // bytes an instance may write to its root filesystem (runsc --overlay2 size)
 	BootIDFile          string // test hook: read the boot ID here instead of the kernel's
+	VolumeGroup         string // the LVM volume group for Pinned volumes; "" for none
 	DieAfterReady       string // test hook: exit after the first report showing this workload ready
 	MachineID           string // test hook
 	Out                 io.Writer
@@ -77,6 +78,7 @@ type Agent struct {
 	welcomed bool
 	adopt    *adoption // what adoption found, acted on at the first welcome
 	bootID   string    // this boot's ID
+	vols     *vols     // the node's volumes
 	newBoot  bool      // the state was written in another boot: nothing is taken back
 	changed  chan struct{}
 	runtime  string
@@ -123,6 +125,8 @@ func Run(o Options) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
 		return ExitError
 	}
+	ag.vols = newVols(ag)
+	ag.vols.scan()
 	ag.adoptRead() // reads only: the machine changes after a welcome
 	for {
 		wait, code, done := ag.connect()
@@ -207,6 +211,10 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 		Schema: nodeproto.SchemaHash(), Inventory: ag.inventory(),
 		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: ag.o.Release,
 		Run: ag.run, Classes: []string{"sandbox"}, Runtime: ag.runtime}
+	// The boot (version 5): a new one tells the server the node restarted, so it counts the
+	// missing executions as lost at a restart, with no failure. A boot ID that does not parse
+	// is sent as zero, which the server ignores.
+	hello.Boot, _ = ident.Parse(ag.bootID)
 	if err := nodeproto.Prove(ag.key, c.Nonce(), &hello); err != nil {
 		ag.logf("proof: %v", err)
 		return ag.jitter(), 0, false
@@ -286,6 +294,7 @@ func (ag *Agent) welcome(w *nodeproto.Welcome) error {
 	err := hostSetup(node)
 	if first {
 		go ag.rulesLoop()
+		go ag.vols.loop()
 		ag.afterWelcome()
 	}
 	return err
@@ -328,15 +337,17 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 	}
 	var echo, version, seq uint64
 	last := map[ident.ID]string{}
+	lastVols := ""
 	report := func() bool {
 		defer timed("report", time.Now())
 		inv := ag.inventory()
 		seq++
-		r := nodeproto.Report{Session: sess, Seq: seq, Echo: echo, AssignVersion: version, Executions: inv}
+		vr := ag.volReports()
+		r := nodeproto.Report{Session: sess, Seq: seq, Echo: echo, AssignVersion: version, Executions: inv, Volumes: vr}
 		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
 			return false
 		}
-		last = signatures(inv)
+		last, lastVols = signatures(inv), volSig(vr)
 		ag.sent(inv)
 		return true
 	}
@@ -355,6 +366,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 			switch {
 			case m.Assign != nil:
 				t0 := time.Now()
+				ag.vols.set(m.Assign.Volumes) // before the instances: their starts read it
 				ag.assign(m.Assign.Instances)
 				ag.rulesLater()
 				timed("assign", t0)
@@ -382,7 +394,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 		case <-ag.changed:
 		case <-tick.C:
 			// A change is a change of state, readiness, exit, ports or kills; times are not.
-			if !sameSigs(last, signatures(ag.inventory())) && !report() {
+			if (!sameSigs(last, signatures(ag.inventory())) || volSig(ag.volReports()) != lastVols) && !report() {
 				return 0, false
 			}
 		}
@@ -398,6 +410,26 @@ func signatures(inv []nodeproto.Execution) map[ident.ID]string {
 		out[e.Instance] = string(b)
 	}
 	return out
+}
+
+func volSig(vr []nodeproto.VolumeReport) string {
+	b, _ := json.Marshal(vr)
+	return string(b)
+}
+
+// volReports is every volume the node holds; "attached" when a running instance has it.
+func (ag *Agent) volReports() []nodeproto.VolumeReport {
+	ag.mu.Lock()
+	attached := map[ident.ID]bool{}
+	for _, x := range ag.execs {
+		if x.state == "running" {
+			for _, v := range x.a.Volumes {
+				attached[v.Volume] = true
+			}
+		}
+	}
+	ag.mu.Unlock()
+	return ag.vols.reports(attached)
 }
 
 func sameSigs(a, b map[ident.ID]string) bool {

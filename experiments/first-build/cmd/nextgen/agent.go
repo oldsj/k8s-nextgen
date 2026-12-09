@@ -36,6 +36,7 @@ func runAgent(args []string) int {
 	runscPath := fs.String("runsc", "runsc", "runsc binary")
 	die := fs.String("die-after-ready", "", "test hook: exit with no cleanup after the first report showing WORKLOAD ready")
 	machine := fs.String("machine-id", "", "test hook: the machine ID")
+	vg := fs.String("volume-group", "", "the LVM volume group that holds this node's Pinned volumes")
 	bootFile := fs.String("boot-id-file", "", "test hook: read the boot ID from this file instead of /proc/sys/kernel/random/boot_id")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+agentUsage)
@@ -75,7 +76,7 @@ func runAgent(args []string) int {
 	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Node: *node, Token: *token,
 		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
 		Release: release.Version, RootfsWrites: release.RootfsWrites, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
-		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile})
+		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile, VolumeGroup: *vg})
 }
 
 func agentClean(args []string) int {

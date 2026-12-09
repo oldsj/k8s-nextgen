@@ -799,6 +799,36 @@ Where the code forced a different choice, or the plan was silent:
 - **CONTEXT.md, Kind revision and Finalize:** as the plan says above. Add to Kind revision: "an object reports its kind's current revision when that revision shares its tables".
 - **design.md, "Changing a kind" and "Scale and restarts":** as the plan says above. The route host check's limit can go once a route revision extends its tables; no route revision was made in this slice.
 
+### Verification and fix: slice 1
+
+The verifier attacked slice 1 on the laptop and found one medium defect and two lows. Crashes in the finalize entry's apply, refusals, field identities, defaults, an older binary on a newer store and one real replay all held.
+
+**The finding.** A release that adds a field to the kind that describes kinds was planned as compatible, and then its kind-object inserts failed to apply ("insert lacks field 7"): kind objects were built from `KindRev.Values()`, which fills only the fields it knows.
+With a new kind in the same release, the finalize entry was committed and failed at apply, one more failed entry each start, and restore's dry run said the next start brings the store forward.
+Alone, the finalize applied and then every tenant's kind declaration failed to apply, on a store the older release refuses. Slice 3 makes exactly this change (decision 14).
+
+**What changed.**
+- `kinds.WithDefaults(kr, vals)` fills every field of a kind revision that a row lacks with its default, or absent where it has none, as `Validate` does for an omitted field. A required field with no default stays missing, so the applier still refuses it. `KindRev.ObjectValues(kindKR)` is `Values()` filled that way for the revision of the kind that describes kinds the row is written with. The finalize entry (`admission/release.go`), a tenant's kind declaration (`admission/evaluate.go`) and the bootstrap's kind objects (`kinds/seed.go`) all use it, so a later field of the kind that describes kinds needs no change at any of them. For the bootstrap it changes nothing today: the seed pin holds.
+- A kind object the finalize entry updates is compared with its stored fields filled the same way. A field the kind that describes kinds gains reads its default in the stored row (the column's `DEFAULT`), so a release that adds one does not write an update row for every kind object.
+- `store.CheckEntry(e, known)` (new, `internal/store/check.go`) runs the applier's own checks on an entry without the store: an extending revision is the next of its kind, its table change is one `extendTable` makes (each new column's default included), and every insert sets every field of its kind revision. The applier calls the same functions (`nextRevision`, `insertComplete`), so the two cannot drift. It takes and returns only kinds and entry types; no SQL or SQLite type leaves the package. What needs the store's rows (an identity or a live name taken, the tripwire, a later revision of the kind) is not checked there.
+- `ReadPlan` builds the finalize entry and runs `CheckEntry` on it, rather than `Finalize` building it after the plan is printed. The server's start and restore's dry run both run `ReadPlan`, so one seam covers fix steps 2 and 3. A failed check refuses the store with a plan line `error[P0517] the finalize entry would not apply: <the applier's reason>` and the refusal "its finalize entry would not apply (P0517), and nothing is written; this is a defect of the release". `Finalize` commits the entry that was checked. P0517 is new, in `kinds/release.go`.
+- The log entry's format, the node protocol pin and the seed pin are unchanged. `ReadPlan` builds and checks the entry inside its one read; neither reads the store.
+
+**The command that shows it.** `CASES=2 verify/attack/stage3-slice1.sh` printed `2. DEFEATED`; it now prints `2. HELD`. KKN (the field and a new kind) brings the store forward and serves, and KK's store takes a tenant's kind declaration. Both stores have no failed entries. The inferred class was run once with a scratch copy of the script, not kept: a release whose new field's default holds a NUL is refused at start with P0517 and the applier's reason. The store's entries and database are unchanged, a second start writes nothing, and restore's dry run of a backup refuses with the same line instead of saying "brings it forward".
+
+**Open, from the verifier: two lows, not fixed here.**
+- **A refused start changes the store's files, not its entries or state.** Raft's empty election entry, its applied index in `state.db` and the `CLEAN` marker are written before the plan is read. A P0517 refusal does the same. The cheap fix is to say "writes no store entry" in the plan and the ADR. To write nothing at all, check the cluster version and the plan before the member campaigns: a larger change to the start order, not needed to proceed.
+- **A row under an older revision of a chain loses the added fields in its history row.** Inferred by reading, not run; the verifier found no real path that writes one in a single-member build. A fix refuses such a row with a verdict, or writes the history row with the chain's full column list. Showing it needs a small program that proposes a hand-made entry, about 15 minutes.
+
+**What the verifier did not run:** the checkpoint-mid crash point (about 10 minutes, with a large uncopied WAL); a release that drops a controller, or adds one with no actor (about 5 minutes); the finalize entry's apply time with many kinds and an index build on a large table (about 20 minutes at 100,000 rows); attack 8 by construction (about 15 minutes); P0504 against a seed field no code reads (about 10 minutes of reading). Assertion 10 of step 1 was not re-run by the verifier; it passes in `scripts/stage3.sh`.
+
+**For slice 3.** `Values()` still knows six fields. Until it learns the migration field, kind objects get that field's default. When it learns it, a kind with no migration must render exactly the field's default (for `[]`, the same canonical bytes), or every kind object gets an update row at the finalize. A finalize entry that the applier would fail is now refused at start as P0517; a tenant's changeset is not run through `CheckEntry`.
+
+#### What this means for the ADRs
+
+- **ADR 0020, the start rule:** add "The plan's finalize entry is run through the applier's own checks before it is proposed, at start and in restore's dry run. An entry that would fail is refused (P0517), and nothing is written."
+- **ADR 0001 or ADR 0011, the kind that describes kinds:** add "A kind object is written with every field of the kind that describes kinds; one this release's code does not set takes its default."
+
 ## Critical files for implementation
 
 - `experiments/first-build/internal/store/apply.go`

@@ -34,6 +34,7 @@ const (
 	CodeDiagnosisGone = "P0514" // a diagnosis code removed, or its facts changed
 	CodeKindTaken     = "P0515" // a new seed kind's name is a kind someone else declared
 	CodeNotCompatible = "P0516" // any other change: not on decision 5's list of compatible changes
+	CodeNotApplied    = "P0517" // the finalize entry the plan builds fails the applier's own checks
 )
 
 // StoredKind is one kind the store holds in the root tenant, as the release compiler reads it.

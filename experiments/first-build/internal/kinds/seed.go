@@ -669,7 +669,7 @@ func Seed(gen rev.Gen) SeedSet {
 	}
 	for _, kr := range s.KindRevs {
 		s.Objects = append(s.Objects, SeedObject{
-			KindRev: byName["kind"].ID, ID: kr.Kind, Tenant: s.Root, Name: kr.Name, Fields: kr.Values(),
+			KindRev: byName["kind"].ID, ID: kr.Kind, Tenant: s.Root, Name: kr.Name, Fields: kr.ObjectValues(*byName["kind"]),
 		})
 	}
 	tenant := byName["tenant"]

@@ -44,6 +44,9 @@ type ReleasePlan struct {
 	kindKR   kinds.KindRev           // the kind that describes kinds, as stored
 	actorKR  kinds.KindRev           // the actor kind, as stored
 	kindObjs map[string]store.Object // the root tenant's kind objects, by name
+	final    *entry.Entry            // the finalize entry, built and checked by ReadPlan
+	// unapplied is why the finalize entry would fail the applier's checks, or "".
+	unapplied string
 }
 
 // Changes says whether the store needs a finalize entry.
@@ -69,6 +72,9 @@ func (p *ReleasePlan) Lines() []string {
 	}
 	for _, c := range p.Actors {
 		out = append(out, "  + actor controller:"+c)
+	}
+	if p.unapplied != "" {
+		out = append(out, fmt.Sprintf("  error[%s] the finalize entry would not apply: %s", kinds.CodeNotApplied, p.unapplied))
 	}
 	if p.From != p.To {
 		out = append(out, fmt.Sprintf("  cluster version %d -> %d", p.From, p.To))
@@ -207,6 +213,29 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 		p.Refusal = fmt.Errorf("release %d does not bring this store forward from cluster version %d: %d changes are refused (%s), and nothing is written; start it with the release that made it, or start this release on a new directory",
 			p.To, p.From, len(codes), strings.Join(dedupe(codes), ", "))
 	}
+	if !p.Changes() {
+		return p, nil
+	}
+	// The finalize entry is built here and run through the applier's own checks, so a plan
+	// that is accepted is one that applies: the server's start and restore's dry run both
+	// refuse an entry that would be committed and then fail. Nothing here reads the store.
+	e, err := p.entry()
+	if err == nil {
+		known := []kinds.KindRev{p.kindKR, p.actorKR}
+		for _, st := range p.Kinds.Steps {
+			if st.From != nil {
+				known = append(known, *st.From)
+			}
+		}
+		err = store.CheckEntry(e, known)
+	}
+	if err != nil {
+		p.unapplied = err.Error()
+		p.Refusal = fmt.Errorf("release %d does not bring this store forward from cluster version %d: its finalize entry would not apply (%s), and nothing is written; this is a defect of the release: start the store with the release that made it",
+			p.To, p.From, kinds.CodeNotApplied)
+		return p, nil
+	}
+	p.final = e
 	return p, nil
 }
 
@@ -257,10 +286,7 @@ func (a *Admitter) Finalize(ctx context.Context, out io.Writer) (Finalized, erro
 	for _, l := range p.Lines() {
 		fmt.Fprintln(out, l)
 	}
-	e, err := p.entry()
-	if err != nil {
-		return Finalized{}, err
-	}
+	e := p.final
 	cctx, cancel := context.WithTimeout(ctx, a.o.CommitDeadline)
 	defer cancel()
 	c, err := a.s.Commit(cctx, e)
@@ -296,7 +322,7 @@ func (p *ReleasePlan) entry() (*entry.Entry, error) {
 	}
 	for _, st := range p.Kinds.Steps {
 		to := revs[st.Name]
-		vals := to.Values()
+		vals := to.ObjectValues(kindKR)
 		if st.New() {
 			e.Rows = append(e.Rows, entry.Row{Op: entry.Insert, KindRev: kindKR.ID, ID: to.Kind, Tenant: p.root, Name: st.Name,
 				Rev: rev.Revision{Gen: p.gen, N: 1}, Writer: p.writer, Set: vals})
@@ -306,9 +332,12 @@ func (p *ReleasePlan) entry() (*entry.Entry, error) {
 		if !ok {
 			return nil, fmt.Errorf("admission: the kind %s has no kind object", st.Name)
 		}
+		// A field the kind that describes kinds gains in this entry reads its default in the
+		// stored object (extendTable), so it is compared as that and not written again.
+		stored := kinds.WithDefaults(kindKR, o.Fields)
 		set, old := map[kinds.FieldID]kinds.Value{}, map[kinds.FieldID]kinds.Value{}
 		for id, x := range vals {
-			if prev, ok := o.Fields[id]; !ok || !kinds.Equal(prev, x) {
+			if prev, ok := stored[id]; !ok || !kinds.Equal(prev, x) {
 				set[id], old[id] = x, prev
 			}
 		}

@@ -571,8 +571,9 @@ func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindR
 		}
 	}
 	got.ID, got.Kind, got.Name, got.Tenant = ident.New(), ident.New(), c.Name, t.ID
-	return &pending{change: n, kr: kindKind, vals: got.Values(), row: entry.Row{Op: entry.Insert, KindRev: kindKind.ID,
-		ID: got.Kind, Tenant: t.ID, Name: c.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: writer, Set: got.Values()},
+	vals := got.ObjectValues(kindKind)
+	return &pending{change: n, kr: kindKind, vals: vals, row: entry.Row{Op: entry.Insert, KindRev: kindKind.ID,
+		ID: got.Kind, Tenant: t.ID, Name: c.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: writer, Set: vals},
 		newKR: &got}, nil
 }
 

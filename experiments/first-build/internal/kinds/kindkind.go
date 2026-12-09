@@ -95,6 +95,36 @@ func (kr KindRev) Values() map[FieldID]Value {
 	}
 }
 
+// ObjectValues is the row of kr's kind object under kindKR, the revision of the kind that
+// describes kinds it is written with: Values, and every other field of kindKR filled
+// (WithDefaults). A field the kind that describes kinds gains in a release is written with its
+// default until Values is taught it, so the insert has every field the applier requires.
+func (kr KindRev) ObjectValues(kindKR KindRev) map[FieldID]Value {
+	return WithDefaults(kindKR, kr.Values())
+}
+
+// WithDefaults is vals with every field of kr that vals lacks set as Validate sets an omitted
+// field: its default, or absent where it has none. A required field with no default stays
+// missing, so the applier refuses the insert. vals is not changed.
+func WithDefaults(kr KindRev, vals map[FieldID]Value) map[FieldID]Value {
+	out := make(map[FieldID]Value, len(kr.Fields))
+	for id, v := range vals {
+		out[id] = v
+	}
+	for _, f := range kr.Fields {
+		if _, ok := out[f.ID]; ok {
+			continue
+		}
+		switch {
+		case f.Default != nil:
+			out[f.ID] = *f.Default
+		case !f.Required:
+			out[f.ID] = AbsentValue()
+		}
+	}
+	return out
+}
+
 type kindInput struct {
 	Class       string          `json:"class"`
 	Converges   string          `json:"converges"`

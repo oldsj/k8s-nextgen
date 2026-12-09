@@ -318,8 +318,8 @@ func (a *applier) extension(tx member.Tx, kr kinds.KindRev, get func(ident.ID) (
 	if err != nil {
 		return nil, fmt.Errorf("it extends %s: %w", kr.Extends, err)
 	}
-	if prev.Kind != kr.Kind || prev.Name != kr.Name || prev.Tenant != kr.Tenant || kr.N != prev.N+1 {
-		return nil, fmt.Errorf("it extends %s (%s revision %d), which is not the revision before it of the same kind", prev.ID, prev.Name, prev.N)
+	if err := nextRevision(prev, kr); err != nil {
+		return nil, err
 	}
 	var later int
 	if err := tx.QueryRow(`SELECT count(*) FROM store_kind_revs WHERE kind = ? AND n >= ?`, b(kr.Kind), kr.N).Scan(&later); err != nil {
@@ -362,13 +362,12 @@ func writeRow(tx member.Tx, kr kinds.KindRev, root ident.ID, r entry.Row, gen, i
 				return err
 			}
 		}
+		if err := insertComplete(kr, r); err != nil {
+			return err
+		}
 		args := []any{b(r.ID), b(r.Tenant), r.Name, int64(r.Rev.Gen), int64(r.Rev.N), b(r.Writer), changeset, idx, int(Live), sourceSQL(r.Source)}
 		for _, f := range kr.Fields {
-			v, ok := r.Set[f.ID]
-			if !ok {
-				return fmt.Errorf("insert lacks field %d", f.ID)
-			}
-			args = append(args, toSQL(v))
+			args = append(args, toSQL(r.Set[f.ID]))
 		}
 		marks := strings.TrimSuffix(strings.Repeat("?, ", len(args)), ", ")
 		if err := tx.Exec(fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`, t, cols, marks), args...); err != nil {

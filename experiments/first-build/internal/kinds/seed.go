@@ -135,7 +135,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"agent","type":{"base":"string","max_len":128},"effect":"live"},
 		{"name":"replaced","type":{"base":"list","elem":{"base":"string"}},"default":[],"effect":"live"},
 		{"name":"key","type":{"base":"string","max_len":128},"effect":"live"},
-		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"}]}`},
+		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"},
+		{"name":"boot","type":{"base":"string","max_len":36},"default":"","effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
 		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
@@ -279,7 +280,13 @@ const volumeDiagnoses = `[
 	{"code":"R0305","title":"a volume's class or size does not change",
 	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"field","type":{"base":"string"},"required":true}],
 	 "message":"{volume}: its {field} does not change in this release",
-	 "help":"keep the {field}; growing a volume and changing its class are not built"}]`
+	 "help":"keep the {field}; growing a volume and changing its class are not built"},
+	{"code":"R0306","title":"a workload attaches pinned volumes on two nodes",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"volume","type":{"base":"string"},"required":true},
+	          {"name":"node","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true},
+	          {"name":"other_node","type":{"base":"string"},"required":true}],
+	 "message":"{workload} attaches pinned volume {volume} on node {node} and pinned volume {other} on node {other_node}; it can run on only one node",
+	 "help":"attach volumes that are on one node, or split {workload} in two"}]`
 
 // ACMEDirectory is a certificate provider's default directory: the ACME CA's production one.
 const ACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"

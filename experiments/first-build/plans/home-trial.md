@@ -1043,3 +1043,32 @@ The `volume` kind, `mounts` on a workload, placement on a pinned volume's node, 
 - Shared volumes, which are separate objects and not this slice.
 - Purging an aside volume.
 - A control-plane restart while a volume is attached.
+
+## Build log: small fixes after C1
+
+Three small items. Stage 2's step 10 and step 12 show each one.
+
+**1. A node that restarted: a boot identifier in the Hello (protocol version 5).**
+- **The field.** `Hello.boot` is an `ident.ID`. On Linux, it is the UUID in `/proc/sys/kernel/random/boot_id`. Zero means not known.
+- **What the server keeps.** `node_session` gains `boot`, which records the incarnation's last boot.
+- **What a new boot does.** A Hello from the recorded incarnation with a different boot writes the new boot. The Hello's inventory is then counted as the whole truth about the node, as at a takeover (`LossAll`).
+  - Each missing execution ends with the reason "node restarted". The controller's reason reads `pg/0: execution 1 lost: node fake-g restarted (session …); restart at once as generation 2`.
+  - No failure is counted. The new generation is placed at once, with no backoff.
+  - `last_end.reason` is `restarted`.
+- **A first boot, a zero boot and a reconnect.**
+  - The first boot the server sees for an incarnation is only recorded.
+  - A zero boot changes nothing, so an agent without the field keeps today's behaviour, and keeps being welcomed.
+  - A reconnect within one boot writes nothing.
+- **Why a boot identifier and not a restarted flag.** The kernel gives the identifier, and it is the same for every agent process within one boot. A flag would have to be cleared after the first Hello that carried it. An agent that crashed or lost its connection before the welcome would then send it twice, or never. With a flag, the server could not tell a node that rebooted from an agent that only restarted. With the identifier, it compares the boot with the one it recorded, and the answer does not depend on what the agent remembers.
+- **The fake node.** It keeps a pretend boot in its directory. `fake run --reboot` makes a new boot and drops every execution, keeping the key and the incarnation.
+- **The pin.** Version 5 is pinned as `sha256:5bfed625bf2d1f4e1dd65a3d3626c3146074e8f08e1fa957a7e28fa1a71ed7fb`.
+- **For A.** Set `Hello.Boot` to the agent's boot ID, which it already reads for slice 8 (`ag.bootID`), parsed with `ident.Parse`. Until then the real agent sends zero, and nothing changes for it.
+- **Not shown:** the real agent sending its boot.
+
+**2. Pinned volumes on two nodes.** Plan refuses a workload that attaches two pinned volumes already fixed on different nodes. The refusal is `R0306`, which names both volumes and both nodes, for example: `wb attaches pinned volume b on node fake-h and pinned volume db on node fake-g; it can run on only one node`.
+- Limit: volumes not yet fixed are not checked. The first placement fixes them all on one node.
+
+**3. The secrets key outside the store's directory.** Step 10 now starts a second server, on its own store, with `--secret-key` in another directory.
+- The key is made there, with mode 600, and no key is made beside the store.
+- After a restart, a plan of the same value says unchanged.
+- The default location is not changed; it waits for the owner.

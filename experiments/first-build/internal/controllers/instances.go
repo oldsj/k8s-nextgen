@@ -202,9 +202,14 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			return nil
 		}
 		if end.Lost && !end.Dropped {
-			// A first join or a takeover: the node really restarted, so this is not a failure.
+			// A first join, a takeover or a new boot: the node really restarted, so this is not a
+			// failure.
 			d.Reason = fmt.Sprintf("%s: execution %d lost: missing from node %s's inventory in session %s; restart at once as generation %d",
 				inst.Name, gen, node, end.Session, gen+1)
+			if end.Restarted {
+				d.Reason = fmt.Sprintf("%s: execution %d lost: node %s restarted (session %s); restart at once as generation %d",
+					inst.Name, gen, node, end.Session, gen+1)
+			}
 			d.Rows = restart("lost", 0)
 			d.Rows[0].Fields["last_end"] = raw(lastEnd(end))
 			return c.decide(ctx, v, instancesP, d)
@@ -351,6 +356,8 @@ func describe(e evidence.End) string {
 	switch {
 	case e.Dropped:
 		return fmt.Sprintf("lost: missing from node %s's reports after it acknowledged the set, in session %s", e.Node, e.Session)
+	case e.Restarted:
+		return "lost: node restarted"
 	case e.Lost:
 		return "lost"
 	case x.PullError != "":
@@ -390,6 +397,8 @@ func lastEnd(e evidence.End) map[string]string {
 	x := e.Exec
 	m := map[string]string{"reason": "stopped"}
 	switch {
+	case e.Restarted:
+		m["reason"] = "restarted"
 	case e.Lost:
 		m["reason"] = "lost"
 	case x.PullError != "":

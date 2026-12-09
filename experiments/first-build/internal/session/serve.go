@@ -76,7 +76,7 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 		return
 	}
 
-	c, lossAll, ok := r.open(n, nc, h, refuse)
+	c, lossAll, restarted, ok := r.open(n, nc, h, refuse)
 	if !ok {
 		return
 	}
@@ -95,7 +95,7 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 	}
 	// The Hello's inventory is the session's first report.
 	r.count(n, c, evidence.Input{Node: n.name, Session: c.sess, TickAt: heardAt, TickKnown: true,
-		Executions: h.Inventory, LossAll: lossAll}, c.version)
+		Executions: h.Inventory, LossAll: lossAll, Restarted: restarted}, c.version)
 	r.placeableChanged()
 	go r.writer(n, c)
 	r.reader(n, c)
@@ -106,26 +106,26 @@ type refuseFunc func(n *node, code string, retry time.Duration, stopAll bool, fo
 // open decides the session under the node's mutex: the recorded incarnation, then the write
 // if any, then the new current session. lossAll is true when the Hello's inventory is the
 // whole truth about the node: a first join or a takeover, where the new incarnation cannot
-// hold the old one's executions.
+// hold the old one's executions, or a new boot of the same incarnation (restarted).
 //
 // An incarnation is bound to the key recorded with it: another key is refused S0109
 // (decision 3). A second live process of the recorded incarnation, with another run, is
 // refused S0108 while the first one's connection is open; the open session is kept
 // (decision 4). The same run again replaces its own connection.
-func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse refuseFunc) (*conn, bool, bool) {
+func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse refuseFunc) (*conn, bool, bool, bool) {
 	n.open.Lock()
 	defer n.open.Unlock()
 	ctx := r.ctx
 	v, err := r.o.Store.Read(ctx, r.o.Budget)
 	if err != nil {
 		refuse(n, "S0104", 200*time.Millisecond, false, "the control plane cannot read its store: %v", err)
-		return nil, false, false
+		return nil, false, false, false
 	}
 	ns, recorded, err := view.ReadNodeSession(v, r.k, h.Node)
 	v.Close()
 	if err != nil {
 		refuse(n, "S0104", 200*time.Millisecond, false, "the control plane cannot read its store: %v", err)
-		return nil, false, false
+		return nil, false, false, false
 	}
 	raw := func(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 	agent := h.Agent
@@ -133,14 +133,18 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 		agent = agent[:128]
 	}
 	key := nodeproto.Fingerprint(h.Key)
-	lossAll := false
+	lossAll, restarted := false, false
+	boot := ""
+	if !h.Boot.IsZero() {
+		boot = h.Boot.String()
+	}
 	switch {
 	case !recorded:
 		d := admission.Decision{RequestID: ident.New(), Reason: fmt.Sprintf("node %s joined: first session, agent %s, key %s", h.Node, agent, key),
 			Rows: []admission.DecisionRow{{Op: "insert", Kind: "node_session", Name: h.Node, Fields: map[string]json.RawMessage{
-				"node": raw(h.Node), "incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key)}}}}
+				"node": raw(h.Node), "incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "boot": raw(boot)}}}}
 		if !r.decide(n, d, refuse) {
-			return nil, false, false
+			return nil, false, false, false
 		}
 		lossAll = true
 	case ns.Removed:
@@ -151,15 +155,15 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 		}
 		d := admission.Decision{RequestID: ident.New(), Reason: fmt.Sprintf("node %s joined again after its removal: agent %s, key %s", h.Node, agent, key),
 			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
-				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "state": raw("joined"), "replaced": raw(replaced)}}}}
+				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "state": raw("joined"), "replaced": raw(replaced), "boot": raw(boot)}}}}
 		if !r.decide(n, d, refuse) {
-			return nil, false, false
+			return nil, false, false, false
 		}
 		lossAll = true
 	case ns.Incarnation == h.Incarnation && ns.Key != key:
 		refuse(n, "S0109", 0, false, "incarnation %s of node %s is bound to key %s; this hello proves key %s",
 			h.Incarnation, h.Node, ns.Key, key)
-		return nil, false, false
+		return nil, false, false, false
 	case ns.Incarnation == h.Incarnation:
 		// The same agent again: no write. The same run replaces its open connection, if any; a
 		// second process is refused while the first one's connection is open.
@@ -170,12 +174,27 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 		if open && live.run != h.Run {
 			refuse(n, "S0108", time.Second, false, "node %s has a live connection, session %s, from another process of incarnation %s (run %s); a second process is refused while it is open",
 				h.Node, live.sess, h.Incarnation, live.run)
-			return nil, false, false
+			return nil, false, false, false
+		}
+		// A new boot of the node: the executions it lacks are gone with the old boot. A boot
+		// the server has not seen before (an agent that sent none, then one) is recorded only.
+		if boot != "" && boot != ns.Boot {
+			reason := fmt.Sprintf("node %s: boot %s recorded", h.Node, boot)
+			if ns.Boot != "" {
+				reason = fmt.Sprintf("node %s restarted: boot %s, after boot %s", h.Node, boot, ns.Boot)
+				lossAll, restarted = true, true
+			}
+			d := admission.Decision{RequestID: ident.New(), Reason: reason,
+				Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
+					"boot": raw(boot)}}}}
+			if !r.decide(n, d, refuse) {
+				return nil, false, false, false
+			}
 		}
 	case slices.Contains(ns.Replaced, h.Incarnation.String()):
 		refuse(n, "S0102", 0, true, "this agent (incarnation %s) was replaced on node %s by incarnation %s at %s; stop every instance",
 			h.Incarnation, h.Node, ns.Incarnation, ns.Object.Index)
-		return nil, false, false
+		return nil, false, false, false
 	default:
 		r.mu.Lock()
 		now := r.o.Clock.Now()
@@ -191,7 +210,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 			left := time.Duration(dl - now)
 			refuse(n, "S0101", left, false, "node %s has a live session%s from another agent (incarnation %s); a second agent waits until it expires, %s from now",
 				h.Node, live, ns.Incarnation, secs(left))
-			return nil, false, false
+			return nil, false, false, false
 		}
 		replaced := append(slices.Clone(ns.Replaced), ns.Incarnation.String())
 		if len(replaced) > replacedKept {
@@ -200,9 +219,9 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 		d := admission.Decision{RequestID: ident.New(),
 			Reason: fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s expired", h.Node, h.Incarnation, agent, ns.Incarnation),
 			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
-				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "replaced": raw(replaced)}}}}
+				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "replaced": raw(replaced), "boot": raw(boot)}}}}
 		if !r.decide(n, d, refuse) {
-			return nil, false, false
+			return nil, false, false, false
 		}
 		lossAll = true
 	}
@@ -231,7 +250,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 	if old != nil {
 		old.nc.Close() // its reader ends and sees it is no longer current
 	}
-	return c, lossAll, true
+	return c, lossAll, restarted, true
 }
 
 // Remove ends a node's record (decision 5): a decision marks its node_session removed, and

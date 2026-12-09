@@ -126,6 +126,7 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 	for _, pd := range put {
 		name := pd.row.Name
 		seen := map[string]bool{}
+		first, firstNode := "", "" // the first pinned volume already fixed on a node
 		for i, m := range view.FMounts(pd.kr, pd.object()) {
 			field := fmt.Sprintf("mounts[%d]", i)
 			if p := path.Clean(m.Path); !strings.HasPrefix(m.Path, "/") || p != m.Path || p == "/" {
@@ -155,6 +156,13 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 			if !o.ID.IsZero() {
 				if node, err = view.VolumeNode(v, k, o.ID); err != nil {
 					return nil, err
+				}
+			}
+			if view.FStr(vkr, o, kinds.VolumeClass) == "pinned" && node != "" {
+				if first == "" {
+					first, firstNode = m.Volume, node
+				} else if node != firstNode {
+					refuse(name, field+".volume", "R0306", map[string]string{"workload": name, "volume": first, "node": firstNode, "other": m.Volume, "other_node": node})
 				}
 			}
 			if view.FStr(vkr, o, kinds.VolumeClass) == "pinned" {

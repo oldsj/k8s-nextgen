@@ -22,6 +22,7 @@ import (
 // The state directory's files.
 const (
 	fileIncarnation = "incarnation"
+	fileBoot        = "boot"
 	fileKey         = "key"
 	fileLock        = "lock"
 	fileInstances   = "instances.json"
@@ -40,6 +41,7 @@ type Node struct {
 	Incarnation ident.ID
 	Key         *ecdsa.PrivateKey // made in the directory on first use; it never leaves it
 	Run         ident.ID          // new for each Open: this process's run identity
+	Boot        ident.ID          // the pretend boot: kept in the directory until Reboot
 	times       Times
 	script      Script
 	lock        *os.File
@@ -93,6 +95,10 @@ func Open(dir string, script Script, t Times) (*Node, error) {
 		n.Close()
 		return nil, err
 	}
+	if err := n.boot(); err != nil {
+		n.Close()
+		return nil, err
+	}
 	if b, err := os.ReadFile(filepath.Join(dir, fileInstances)); err == nil {
 		if err := json.Unmarshal(b, &n.st); err != nil {
 			n.Close()
@@ -129,6 +135,35 @@ func (n *Node) incarnation() error {
 	}
 	n.Incarnation = ident.New()
 	return writeFile(p, []byte(n.Incarnation.String()+"\n"))
+}
+
+// boot loads the pretend boot identifier, or makes one on first use.
+func (n *Node) boot() error {
+	p := filepath.Join(n.Dir, fileBoot)
+	b, err := os.ReadFile(p)
+	if err == nil {
+		n.Boot, err = ident.Parse(strings.TrimSpace(string(b)))
+		if err != nil {
+			return fmt.Errorf("%s: %v", p, err)
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	n.Boot = ident.New()
+	return writeFile(p, []byte(n.Boot.String()+"\n"))
+}
+
+// Reboot pretends the node's machine restarted: a new boot identifier, and every execution
+// gone with the old boot. The key and incarnation are kept, as on a real node.
+func (n *Node) Reboot() error {
+	n.Boot = ident.New()
+	if err := writeFile(filepath.Join(n.Dir, fileBoot), []byte(n.Boot.String()+"\n")); err != nil {
+		return err
+	}
+	n.st.Instances, n.adopted = nil, nil
+	return n.save()
 }
 
 // key loads the node's key, or makes it on first use, mode 0600.

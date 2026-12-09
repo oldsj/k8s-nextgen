@@ -42,10 +42,12 @@ type End struct {
 	// Dropped: lost from an agent that had acknowledged a set carrying this generation, not at
 	// a first join or takeover. The node did not restart, so the execution failed.
 	Dropped bool
-	Exec    nodeproto.Execution
-	Node    string
-	Session nodeproto.SessionNo
-	Seq     uint64
+	// Restarted: lost because the node booted again (a new boot in its Hello).
+	Restarted bool
+	Exec      nodeproto.Execution
+	Node      string
+	Session   nodeproto.SessionNo
+	Seq       uint64
 }
 
 // Late is a report kept for explain that counted for nothing, or only toward stopping.

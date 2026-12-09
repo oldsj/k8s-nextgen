@@ -59,6 +59,10 @@ type Hello struct {
 	// version ("runsc release-20261130.0", or "fake").
 	Classes []string `json:"classes"`
 	Runtime string   `json:"runtime"`
+	// Boot identifies the node's operating-system boot (version 5): on Linux, the UUID in
+	// /proc/sys/kernel/random/boot_id. A boot other than the one recorded for the incarnation
+	// says the node restarted, so the executions it lacks are gone, not failed. Zero: not known.
+	Boot ident.ID `json:"boot"`
 }
 
 // Welcome opens the session.

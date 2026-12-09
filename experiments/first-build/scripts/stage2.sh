@@ -958,6 +958,28 @@ if wants 10; then
 	need "value: unchanged, the same as version 1" "a plan of the same value after a restart"
 	say "after a restart the server reads version 1 again: a plan of the same value says unchanged"
 	no_failed
+	# The root key kept outside the store's directory (--secret-key): a second server, on its own
+	# store, makes the key where it is told, mode 600, and none beside the store; after a
+	# restart it reads its secret again.
+	MAIN=$PID
+	D10=$WORK/d10k
+	KEY10=$WORK/keys10/root.key
+	mkdir -p "$WORK/keys10"
+	k10() { OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" "$@" --dir "$D10" 2>&1) || fail "nextgen $* (key outside the store): $OUT"; }
+	serve "$BIN" "$D10" --secret-key "$KEY10"
+	k10 apply -f "$(ex s10k tenant.json)" --tenant root
+	k10 secret set db --tenant s10k < <(printf '%s' "$MARK")
+	need "secret db: version 1" "secret set with the key outside the store"
+	[ -f "$KEY10" ] || fail "no key at $KEY10"
+	[ "$(ls -l "$KEY10" | cut -c1-10)" = "-rw-------" ] || fail "the key's mode: $(ls -l "$KEY10")"
+	[ -e "$D10/secrets.key" ] && fail "a key beside the store as well as at --secret-key"
+	stop
+	serve "$BIN" "$D10" --secret-key "$KEY10"
+	k10 secret set db --tenant s10k --plan < <(printf '%s' "$MARK")
+	need "value: unchanged, the same as version 1" "a plan of the same value after a restart, key outside the store"
+	stop
+	PID=$MAIN
+	say "with --secret-key outside the store's directory: the key is made there, mode 600, none beside the store, and a restart reads the secret again"
 fi
 
 if wants 11; then
@@ -1032,7 +1054,7 @@ if wants 12; then
 	# Volumes (home trial C1): a pinned volume is made and attached on the node that first runs
 	# its workload, and the workload stays there. Plan says so when the volume is chosen, and
 	# refuses a second workload attaching it and a delete while a workload names it.
-	step "12. A pinned volume: made and attached on its node, never moved, and its refusals"
+	step "12. A pinned volume: made and attached on its node, never moved, and its refusals; a node restart"
 	tenant s12
 	printf '{"changes":[{"op":"put","kind":"volume","name":"db","fields":{"class":"pinned","size":"1Gi"}},{"op":"put","kind":"workload","name":"pg","fields":{"image":"docker.io/library/postgres:17","ports":[{"port":5432}],"mounts":[{"volume":"db","path":"/var/lib/postgresql"}]}}]}' >"$WORK/pg12.json"
 	nx 0 plan -f "$WORK/pg12.json" --tenant s12
@@ -1082,6 +1104,18 @@ if wants 12; then
 	done
 	say "deleting volume gone: the fake node prints \"volume s12/gone set aside for a later purge\""
 
+	# The node restarts: a new boot in its Hello. pg's execution went with the old boot, so it
+	# is placed again at once, as generation 2, with no failure counted and no backoff.
+	stopfake "$F12"
+	FAKEFLAGS="--reboot" fake fake-g "$WORK/f12" "pg=listen:5432"
+	F12=$FPID
+	waitfor 20 '^2$' view workload pg --tenant s12 --field instance.generation
+	[ "$(vf s12 pg instance.failures)" = 0 ] || fail "pg counted a failure after the node restarted: $(vf s12 pg instance.failures)"
+	grep -q "pg/0: execution 1 lost: node fake-g restarted" "$D.out" "$D.err" || fail "no \"node fake-g restarted\" reason in the server's log"
+	waitfor 15 'on node fake-g, attached' view workload pg --tenant s12
+	say "fake-g restarts (fake run --reboot, a new boot in its Hello): $(grep -h 'pg/0: execution 1 lost: node fake-g restarted' "$D.out" "$D.err" | head -1 | sed 's/.*instances: //')"
+	say "    failures in a row 0; $(line '  volume' | sed 's/^ *//')"
+
 	# The volume's node is removed: pg waits for it, and is not placed on fake-h with an empty one.
 	stopfake "$F12"
 	"$BIN" token remove --file "$TOK" --node fake-g >/dev/null
@@ -1094,6 +1128,15 @@ if wants 12; then
 	say "$OUT" | grep -E 'R0111' | sed 's/^ */    /'
 	[ "$(vf s12 pg instance.node)" = "" ] || fail "pg was placed on $(vf s12 pg instance.node)"
 	grep -q 'started pg' "$WORK/f12h/log" && fail "fake-h started pg: $(cat "$WORK/f12h/log")"
+	# A workload cannot attach pinned volumes fixed on two nodes: wb's volume b is fixed on
+	# fake-h, and db on fake-g.
+	printf '{"changes":[{"op":"put","kind":"volume","name":"b","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"workload","name":"wb","fields":{"image":"docker.io/library/busybox:1.37","mounts":[{"volume":"b","path":"/b"}]}}]}' >"$WORK/wb12.json"
+	nx 0 apply -f "$WORK/wb12.json" --tenant s12
+	waitfor 15 'on node fake-h' view workload wb --tenant s12
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"pg"},{"op":"put","kind":"workload","name":"wb","fields":{"image":"docker.io/library/busybox:1.37","mounts":[{"volume":"b","path":"/b"},{"volume":"db","path":"/db"}]}}]}' >"$WORK/both12.json"
+	nx 2 plan -f "$WORK/both12.json" --tenant s12
+	need "error[R0306] wb.mounts[1].volume: wb attaches pinned volume b on node fake-h and pinned volume db on node fake-g; it can run on only one node" "pinned volumes on two nodes"
+	say "$(line 'error')"
 	stopfake "$F12H"
 	no_failed
 fi

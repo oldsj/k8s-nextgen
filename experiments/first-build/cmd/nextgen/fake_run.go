@@ -38,6 +38,7 @@ func fakeRun(args []string) int {
 	// Hidden: the protocol versions the Hello offers, MIN-MAX, for testing the handshake.
 	proto := fs.String("protocol", fmt.Sprintf("%d-%d", nodeproto.ProtocolMin, nodeproto.ProtocolMax), "")
 	rel := fs.Int("release", release.Version, "") // hidden: the release the Hello names
+	reboot := fs.Bool("reboot", false, "pretend the node's machine restarted: a new boot, and no executions kept")
 	var pmin, pmax int
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *dir == "" {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
@@ -59,6 +60,13 @@ func fakeRun(args []string) int {
 		return exitError
 	}
 	defer n.Close()
+	if *reboot {
+		if err := n.Reboot(); err != nil {
+			fmt.Fprintln(os.Stderr, "nextgen fake run:", err)
+			return exitError
+		}
+		fmt.Printf("rebooted: boot %s\n", n.Boot)
+	}
 	logf := func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 	a := &agent{n: n, name: *name, logf: logf, silence: t.Silence, base: t.ReconnectBase, cap: t.ReconnectCap, pmin: pmin, pmax: pmax, release: *rel}
 	for {
@@ -107,7 +115,7 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 	hello := nodeproto.Hello{Node: a.name, Incarnation: a.n.Incarnation, Agent: fakeAgent, Capability: 1,
 		Schema: nodeproto.SchemaHash(), Inventory: a.n.Inventory(now),
 		ProtocolMin: a.pmin, ProtocolMax: a.pmax, Release: a.release,
-		Run: a.n.Run, Classes: []string{"sandbox"}, Runtime: "fake"}
+		Run: a.n.Run, Classes: []string{"sandbox"}, Runtime: "fake", Boot: a.n.Boot}
 	if err := nodeproto.Prove(a.n.Key, c.Nonce(), &hello); err != nil {
 		a.logf("proof: %v", err)
 		return a.jitter(), 0, false

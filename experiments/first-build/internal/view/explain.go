@@ -283,6 +283,9 @@ func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens m
 		if end, ok := ev.Ended(inst.ID, g); ok {
 			counted = true
 			what := "lost: missing from the node's inventory"
+			if end.Restarted {
+				what = "lost: node restarted"
+			}
 			if !end.Lost {
 				what = "ended, " + end.Exec.State
 				if x := end.Exec.Exit; x != nil {

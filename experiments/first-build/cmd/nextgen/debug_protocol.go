@@ -87,7 +87,7 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 		return nodeproto.Msg{Hello: &nodeproto.Hello{Node: "fake-a", Incarnation: ident.New(), Agent: "fake/stage2",
 			Capability: nodeproto.Capability, Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{exec},
 			ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: release.Version,
-			Run: ident.New(), Classes: []string{"sandbox"}, Runtime: "fake"}}, true
+			Run: ident.New(), Classes: []string{"sandbox"}, Runtime: "fake", Boot: ident.New()}}, true
 	case "welcome":
 		return nodeproto.Msg{Welcome: &nodeproto.Welcome{Session: sess, PingMs: 5000, SilenceMs: 15000,
 			ReconnectMs: 500, ReconnectCapMs: 30000}}, true

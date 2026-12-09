@@ -49,6 +49,8 @@ type Input struct {
 	// LossAll: every instance placed on the node and missing here is gone, as in the Hello of
 	// an incarnation that takes the node over, which cannot hold the old one's executions.
 	LossAll bool
+	// Restarted: the node booted again since its last session (LossAll is set too).
+	Restarted bool
 }
 
 // Accept applies the counting rules (plans/stage2.md, "Which reports count") to one report
@@ -130,7 +132,7 @@ func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 		if r.end != nil {
 			continue
 		}
-		end := &End{Generation: pl.Generation, Lost: !pl.Retiring, Dropped: !pl.Retiring && !in.LossAll, Node: in.Node, Session: in.Session, Seq: in.Seq,
+		end := &End{Generation: pl.Generation, Lost: !pl.Retiring, Dropped: !pl.Retiring && !in.LossAll, Restarted: in.Restarted, Node: in.Node, Session: in.Session, Seq: in.Seq,
 			Exec: nodeproto.Execution{Instance: pl.Instance, Generation: pl.Generation, State: "stopped"}}
 		r.end = end
 		changed = append(changed, pl.Instance)

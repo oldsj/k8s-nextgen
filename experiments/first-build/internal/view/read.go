@@ -283,11 +283,12 @@ type NodeSession struct {
 	Agent       string
 	Key         string // the fingerprint of the incarnation's node key
 	Removed     bool   // node remove ended it; the next join starts afresh
+	Boot        string // the node's last boot identifier, "" when its agent sent none
 }
 
 func nodeSession(k Kinds, o store.Object) NodeSession {
 	ns := NodeSession{Object: o, Incarnation: ID(k.NodeSession, o, "incarnation"), Agent: Str(k.NodeSession, o, "agent"),
-		Key: Str(k.NodeSession, o, "key"), Removed: Str(k.NodeSession, o, "state") == "removed"}
+		Key: Str(k.NodeSession, o, "key"), Removed: Str(k.NodeSession, o, "state") == "removed", Boot: Str(k.NodeSession, o, "boot")}
 	JSON(k.NodeSession, o, "replaced", &ns.Replaced)
 	return ns
 }

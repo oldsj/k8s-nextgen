@@ -194,7 +194,7 @@ A declared way to reach a workload from outside the cluster, stating its hostnam
 _Avoid_: Ingress, service, load balancer, endpoint
 
 **External destination**:
-A host, address or network outside the cluster that a workload declares it calls. Undeclared destinations are blocked unless the tenant's outbound is open.
+A name, an IPv4 prefix or the public internet, with a port, that a workload declares it calls. Undeclared destinations are blocked unless the tenant's outbound is open.
 _Avoid_: Egress rule, external service, endpoint, allow list
 
 **Attached network**:

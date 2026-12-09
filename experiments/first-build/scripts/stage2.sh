@@ -76,7 +76,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14"}
 SCALE=${STAGE2_SCALE:-10}
 LITERAL=${STAGE2_LITERAL:-0}
 STEP=""
@@ -134,7 +134,7 @@ serve() {
 	shift 2
 	mkdir -p "$dir"
 	rm -f "$dir/nextgen.addr"
-	NEXTGEN_TEST_HOOKS=1 "$bin" server --dir "$dir" --tokens "$TOK" --time-scale "$SCALE" --progress-deadline "$PD" "$@" >>"$dir.out" 2>>"$dir.err" &
+	NEXTGEN_TEST_HOOKS=1 "$bin" server --dir "$dir" --tokens "$TOK" --secret-key "$dir.secrets.key" --time-scale "$SCALE" --progress-deadline "$PD" "$@" >>"$dir.out" 2>>"$dir.err" &
 	PID=$!
 	while [ ! -f "$dir/nextgen.addr" ]; do
 		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
@@ -273,6 +273,7 @@ say "running on $(uname -s) $(uname -m), time scale $SCALE, progress deadline $P
 # Setup: tokens, the server, the tenants.
 TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
 [ -n "$TOKEN_owner" ] || fail "token add printed no token"
+TOKEN_second=$("$BIN" token add --file "$TOK" --person second --role admin | tail -1) # step 14
 for n in a b c d e f g h; do
 	t=$("$BIN" token add --file "$TOK" --node "fake-$n" | tail -1)
 	[ -n "$t" ] || fail "token add --node fake-$n printed no token"
@@ -973,6 +974,7 @@ if wants 10; then
 	[ -f "$KEY10" ] || fail "no key at $KEY10"
 	[ "$(ls -l "$KEY10" | cut -c1-10)" = "-rw-------" ] || fail "the key's mode: $(ls -l "$KEY10")"
 	[ -e "$D10/secrets.key" ] && fail "a key beside the store as well as at --secret-key"
+	[ -e "$D/secrets.key" ] && fail "a key in the main store's directory"
 	stop
 	serve "$BIN" "$D10" --secret-key "$KEY10"
 	k10 secret set db --tenant s10k --plan < <(printf '%s' "$MARK")
@@ -983,7 +985,7 @@ if wants 10; then
 fi
 
 if wants 11; then
-	# The edge (home trial slice 3): the gateway, route and certificate_provider kinds. Plan
+	# The edge (home trial slice 3, and domains): the gateway, route and domain kinds. Plan
 	# refuses a route this release cannot serve as declared, each with a route diagnosis, and
 	# shows every value a default filled. The fake node receives the gateway and its route.
 	step "11. A route: its diagnoses at plan time, its defaults shown, and the gateway on the node"
@@ -993,12 +995,12 @@ if wants 11; then
 	rplan() { sed "$2" "$P" >"$WORK/page11.json"; nx "$1" plan -f "$WORK/page11.json" --tenant s11; }
 	rplan 2 ''
 	need "error[R0206] page.gateway: no gateway serves it in tenant root/s11" "the page before any gateway"
-	need "error[R0201] page.host: no certificate provider covers page.home.example.com" "the page before any provider"
-	need "help: put a certificate_provider for home.example.com" "R0201's fix"
+	need "error[R0201] page.host: no declared domain covers page.home.example.com" "the page before any domain"
+	need "help: in order: declare the domain, a domain object for home.example.com in the root tenant; or set certificate: cluster" "R0201's fixes, in order"
 	printf '%s' "not-a-real-tsig-key" | nx 0 secret set dns --tenant root
 	nx 0 apply -f "$EX/edge.json" --tenant root
 	need "insert gateway home" "the edge's setup"
-	need "insert certificate_provider home" "the edge's setup"
+	need "insert domain home" "the edge's setup"
 	rplan 2 's/"who": "public"/"who": "public", "gateway": "nope"/'
 	need "error[R0206] page.gateway" "a route naming no gateway"
 	need "it names nope, which is not a gateway in the root tenant" "R0206's facts"
@@ -1009,22 +1011,27 @@ if wants 11; then
 	rplan 2 's/"who": "public"/"who": "public", "where": "internet"/'
 	need "error[R0205] page.where: where internet needs" "where internet"
 	rplan 2 's/page.home.example.com/page.example.org/'
-	need "error[R0201] page.host: no certificate provider covers page.example.org" "a host outside every provider"
-	need "the providers cover: home.example.com" "R0201's facts"
+	need "error[R0201] page.host: no declared domain covers page.example.org" "a host outside every domain"
+	need "the declared domains: home.example.com" "R0201's facts"
 	rplan 2 's/page.home.example.com/a.page.home.example.com/'
 	need "error[R0202] page.host: a.page.home.example.com is not one label below home.example.com" "a host too deep"
 	need "such as a-page.home.example.com" "R0202's fix"
 	rplan 2 's/"port": 8080, "who"/"port": 9999, "who"/'
 	need "error[R0204] page.port: page does not declare port 9999" "a port the workload lacks"
 	need "it declares: 8080" "R0204's facts"
-	say "plan refuses R0201, R0202, R0204, R0205 (members, signed-in, internet) and R0206, each with its facts and fix"
+	rplan 2 's/"who": "public"/"who": "public", "certificate": "cluster"/'
+	need "error[R0207] page.certificate: certificate cluster needs the cluster's own authority" "certificate cluster"
+	rplan 2 's/"who": "public"/"who": "public", "certificate": "own"/'
+	need "error[R0207] page.certificate: certificate own needs" "certificate own"
+	say "plan refuses R0201, R0202, R0204, R0205 (members, signed-in, internet), R0206 and R0207 (cluster, own), each with its facts and fix"
 	nx 0 plan -f "$P" --tenant s11
 	need "ports (field 3) = [{\"port\":8080,\"protocol\":\"tcp\"}]    (default protocol)" "the page's plan"
 	need 'isolation (field 5) = "sandbox"    (default)' "the page's plan"
 	need 'stop_grace (field 10) = 10000    (default)' "the page's plan"
 	need 'where (field 6) = "private"    (default)' "the page's plan"
 	need "gateway: home, the tenant's default" "the page's plan"
-	need "certificate: *.home.example.com, from certificate_provider home" "the page's plan"
+	need "certificate: shared, *.home.example.com of domain home, issued by DNS challenge from acme-v02.api.letsencrypt.org" "the page's plan"
+	need "its limits: one key for every route under home.example.com" "the page's plan"
 	say "the five-line page plans with its defaults shown:"
 	say "$OUT" | grep -E 'default|gateway:|certificate:|served:' | sed 's/^/    /'
 	nx 0 apply -f "$P" --tenant s11
@@ -1141,8 +1148,82 @@ if wants 12; then
 	no_failed
 fi
 
+if wants 13; then
+	# Domains (slices 5 and 6): plan refuses a domain this release cannot serve as declared;
+	# a declared domain checks its DNS at once, and a DNS method that cannot write fails the
+	# self-check in seconds with a diagnosis on the domain. The test bed demonstration
+	# (scripts/certs-testbed.sh) shows the rest: a wildcard issued by a test authority.
+	step "13. A domain: its refusals at plan time, and a self-check that fails fast"
+	printf '%s' "bm90LWEtcmVhbC10c2lnLWtleQ==" | nx 0 secret set tsig13 --tenant root
+	dom13() { printf '{"changes":[{"op":"put","kind":"domain","name":"%s","fields":{%s}}]}' "$1" "$2" >"$WORK/dom13.json"; }
+	base='"domain":"d13.example.com","dns":"rfc2136","credential":"tsig13","dns_server":"127.0.0.1:1","dns_key_name":"nextgen-update"'
+	dom13 d13 "$base"',"records":"dns"'
+	nx 2 plan -f "$WORK/dom13.json" --tenant root
+	need "error[R0403] d13.records: records dns needs writing DNS records for routes" "records dns"
+	dom13 d13 '"domain":"d13.example.com","dns":"rfc2136","credential":"tsig13","dns_key_name":"k"'
+	nx 2 plan -f "$WORK/dom13.json" --tenant root
+	need "error[R0405]" "rfc2136 without a server"
+	need "dns_server is empty" "R0405's facts"
+	dom13 d13 '"domain":"d13.example.com","dns":"rfc2136"'
+	nx 2 plan -f "$WORK/dom13.json" --tenant root
+	need "error[R0404]" "no credential"
+	dom13 d13 "$base"
+	say "plan refuses R0403 (records dns, not built), R0405 (rfc2136 without a server) and R0404 (no credential)"
+	from=$(field last)
+	nx 0 apply -f "$WORK/dom13.json" --tenant root
+	id=$(getf root domain d13 id)
+	t0=$(date +%s)
+	waitfor 20 'R0401' decisions --from "$from" --target "$id" --kind diagnosis
+	say "$OUT" | grep -q "the DNS self-check through rfc2136 failed" || fail "R0401's line: $OUT"
+	say "a domain whose DNS server cannot be reached: R0401 on the domain in $(($(date +%s) - t0)) s or less:"
+	say "$OUT" | grep R0401 | head -1 | cut -c1-200 | sed 's/^/    /'
+	dom13 d14 '"domain":"d13.example.com","dns":"rfc2136","credential":"tsig13","dns_server":"127.0.0.1:1","dns_key_name":"k"'
+	nx 2 plan -f "$WORK/dom13.json" --tenant root
+	need "error[R0406]" "a domain declared twice"
+	say "R0406 refuses a second domain object for d13.example.com"
+	no_failed
+fi
+
+
+if wants 14; then
+	# Secrets fixes after the review. A person who may plan but did not write a secret learns
+	# nothing about its value from a plan. A store that names secret versions its provider
+	# lacks, as after a restore without the sealed file, starts with a diagnosis per missing
+	# version, and the secret can be set again.
+	step "14. A plan says nothing of another writer's value; a provider that lost values is diagnosed"
+	tenant s14
+	MARK="nextgen-secret-marker-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+	nx 0 secret set db --tenant s14 < <(printf '%s' "$MARK")
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_second "$BIN" secret set db --tenant s14 --plan --dir "$D" < <(printf '%s' "$MARK") 2>&1)
+	CODE=$?
+	[ "$CODE" = 2 ] || fail "a plan by another writer exited $CODE, want 2: $OUT"
+	need "error[P0401]" "a plan by another writer"
+	has "unchanged" && fail "a rejected plan says whether the value matched: $OUT"
+	has "value:" && fail "a rejected plan shows a value line: $OUT"
+	# The API's own reply, not only the CLI's lines: the right value and a wrong one answer alike.
+	guess() { printf '%s' "$1" | curl -s -H "Authorization: Bearer $TOKEN_second" --data-binary @- "http://$(cat "$D/nextgen.addr")/v1/secret/plan?tenant=root/s14&name=db"; }
+	right=$(guess "$MARK")
+	wrong=$(guess "$MARK.other")
+	case $right in *P0401*) ;; *) fail "the API's reply to another writer's plan: $right" ;; esac
+	[ "$right" = "$wrong" ] || fail "the API answers the right and a wrong value differently: $(diff <(say "$right" | tr ',' '\n') <(say "$wrong" | tr ',' '\n') | grep '^[<>]' | head -4)"
+	say "another writer's plan is refused P0401, and says the same for the right value and a wrong one"
+	stop
+	mkdir -p "$WORK/lost14"
+	mv "$D/secrets.sealed" "$D.secrets.key" "$WORK/lost14/"
+	start
+	waitfor 15 'R0501.*db' decisions --from 1.0 --kind diagnosis --tenant s14
+	say "started with an empty provider; the store's secrets are diagnosed:"
+	say "$OUT" | grep R0501 | head -2 | cut -c1-220 | sed 's/^/    /'
+	nx 0 secret set db --tenant s14 < <(printf '%s' "$MARK.2")
+	need "secret db: version 2" "setting a lost secret again"
+	waitfor 30 'ended' decisions --from 1.0 --kind diagnosis --tenant s14
+	say "set again as version 2; its diagnosis ends"
+	no_failed
+fi
+
 stop
 say ""
+
 if [ -n "$SKIPPED" ]; then
 	say "PASS except $SKIPPED (skipped)"
 else

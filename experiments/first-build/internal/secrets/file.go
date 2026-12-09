@@ -2,8 +2,8 @@
 // slice 4; design.md "Secrets"). The store records that a secret exists, its versions and who
 // set them; the values live here, encrypted, and never in the store, the log or a message.
 //
-// This is the smallest version of the design's provider. The root key is a root-only file
-// beside the store, not sealed to the machine; there are no recovery shares, no rotation of
+// This is the smallest version of the design's provider. The root key is an owner-only file
+// outside the store's directory (DefaultKeyPath), not sealed to the machine; there are no recovery shares, no rotation of
 // the root key and no delivery to workloads.
 package secrets
 
@@ -11,6 +11,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
@@ -28,8 +30,8 @@ import (
 const (
 	// FileName is the provider's file in the store's directory.
 	FileName = "secrets.sealed"
-	// KeyName is the root key's default file, in the store's directory.
-	KeyName = "secrets.key"
+	// RootKeyDir is the root key's default directory when the server runs as root.
+	RootKeyDir = "/etc/nextgen"
 	// MaxValue is the largest value one version holds.
 	MaxValue = 64 << 10
 
@@ -47,16 +49,19 @@ const (
 // so a sealed value moved to another address does not open. Random nonces under one key are
 // safe to about 2^32 seals, far above what a cluster writes.
 type File struct {
-	mu   sync.Mutex
-	path string
-	aead cipher.AEAD
-	data fileData
+	mu    sync.Mutex
+	path  string
+	aead  cipher.AEAD
+	keyID string
+	data  fileData
 }
 
 type fileData struct {
-	Format int               `json:"format"`
+	Format int    `json:"format"`
+	KeyID  string `json:"key_id"` // the key the file was made under; each value names its own
+
 	Check  string            `json:"check"`  // checkPT sealed under the key: a wrong key is found at start
-	Values map[string]string `json:"values"` // address -> base64(nonce | ciphertext)
+	Values map[string]string `json:"values"` // address -> key id ":" base64(nonce | ciphertext)
 }
 
 // Open opens the provider in dir with the root key at keyPath. On a first start, when
@@ -64,7 +69,8 @@ type fileData struct {
 // mismatch is refused with one line, and nothing is changed:
 //   - the key file is missing but the provider file exists;
 //   - the provider file is missing but the key file exists;
-//   - the key file is readable by group or others, or is not 64 hex digits;
+//   - the key file is a symbolic link, is owned by another user, is readable by group or
+//     others, or is not 64 hex digits;
 //   - the key does not open the provider file (a wrong key).
 func Open(dir, keyPath string) (*File, error) {
 	path := filepath.Join(dir, FileName)
@@ -80,9 +86,9 @@ func Open(dir, keyPath string) (*File, error) {
 	case os.IsNotExist(kerr):
 		return nil, fmt.Errorf("secrets: the root key %s is missing, but %s exists; restore the key file (nothing was changed)", keyPath, path)
 	case os.IsNotExist(ferr):
-		return nil, fmt.Errorf("secrets: %s is missing, but the root key %s exists; restore it, or remove the key to start with no secrets (nothing was changed)", path, keyPath)
+		return nil, fmt.Errorf("secrets: %s is missing, but the root key %s exists: restore the sealed file from the same backup as the store; if the key belongs to another store, give this one its own key with --secret-key (nothing was changed)", path, keyPath)
 	}
-	aead, err := loadKey(keyPath)
+	aead, id, err := loadKey(keyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -90,9 +96,12 @@ func Open(dir, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("secrets: %v", err)
 	}
-	f := &File{path: path, aead: aead}
-	if err := json.Unmarshal(b, &f.data); err != nil || f.data.Format != format {
-		return nil, fmt.Errorf("secrets: %s is not a format %d provider file (nothing was changed)", path, format)
+	f := &File{path: path, aead: aead, keyID: id}
+	if err := json.Unmarshal(b, &f.data); err != nil || f.data.Format != format || f.data.KeyID == "" {
+		return nil, fmt.Errorf("secrets: %s is not a format %d provider file with a key id (nothing was changed)", path, format)
+	}
+	if f.data.KeyID != id {
+		return nil, fmt.Errorf("secrets: %s was sealed under key %s, and the root key %s is key %s: a wrong key; if it belongs to another store, give this one its own --secret-key (nothing was changed)", path, f.data.KeyID, keyPath, id)
 	}
 	if pt, err := f.open(f.data.Check, checkAAD); err != nil || string(pt) != checkPT {
 		return nil, fmt.Errorf("secrets: the root key %s does not open %s: a wrong key (nothing was changed)", keyPath, path)
@@ -104,6 +113,9 @@ func Open(dir, keyPath string) (*File, error) {
 }
 
 func create(path, keyPath string) (*File, error) {
+	if err := os.MkdirAll(filepath.Dir(keyPath), 0o700); err != nil {
+		return nil, fmt.Errorf("secrets: the root key's directory: %v", err)
+	}
 	k := make([]byte, keyBytes)
 	if _, err := rand.Read(k); err != nil {
 		return nil, err
@@ -115,7 +127,7 @@ func create(path, keyPath string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &File{path: path, aead: aead, data: fileData{Format: format, Values: map[string]string{}}}
+	f := &File{path: path, aead: aead, keyID: keyID(k), data: fileData{Format: format, KeyID: keyID(k), Values: map[string]string{}}}
 	if f.data.Check, err = f.seal([]byte(checkPT), checkAAD); err != nil {
 		return nil, err
 	}
@@ -125,23 +137,49 @@ func create(path, keyPath string) (*File, error) {
 	return f, nil
 }
 
-func loadKey(keyPath string) (cipher.AEAD, error) {
-	fi, err := os.Stat(keyPath)
+func loadKey(keyPath string) (cipher.AEAD, string, error) {
+	fi, err := os.Lstat(keyPath)
 	if err != nil {
-		return nil, fmt.Errorf("secrets: %v", err)
+		return nil, "", fmt.Errorf("secrets: %v", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, "", fmt.Errorf("secrets: the root key %s is a symbolic link; give --secret-key the file itself (nothing was changed)", keyPath)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, "", fmt.Errorf("secrets: the root key %s is not a regular file (nothing was changed)", keyPath)
+	}
+	if uid, ok := fileOwner(fi); ok && uid != os.Geteuid() {
+		return nil, "", fmt.Errorf("secrets: the root key %s is owned by user %d, not by the server's user %d (chown it) (nothing was changed)", keyPath, uid, os.Geteuid())
 	}
 	if fi.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("secrets: the root key %s has mode %04o; it must be readable by its owner only (chmod 600) (nothing was changed)", keyPath, fi.Mode().Perm())
+		return nil, "", fmt.Errorf("secrets: the root key %s has mode %04o; it must be readable by its owner only (chmod 600) (nothing was changed)", keyPath, fi.Mode().Perm())
 	}
 	b, err := os.ReadFile(keyPath)
 	if err != nil {
-		return nil, fmt.Errorf("secrets: %v", err)
+		return nil, "", fmt.Errorf("secrets: %v", err)
 	}
 	k, err := hex.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil || len(k) != keyBytes {
-		return nil, fmt.Errorf("secrets: the root key %s is not %d hex digits (nothing was changed)", keyPath, 2*keyBytes)
+		return nil, "", fmt.Errorf("secrets: the root key %s is not %d hex digits (nothing was changed)", keyPath, 2*keyBytes)
 	}
-	return newAEAD(k)
+	a, err := newAEAD(k)
+	return a, keyID(k), err
+}
+
+// keyID names a root key without revealing it: 16 hex digits of a SHA-256 of a fixed label and
+// the key. The sealed file and each value in it name the key they were sealed under, so a
+// later rotation can reseal values one at a time, and an old backup says which key it needs.
+func keyID(k []byte) string {
+	h := sha256.Sum256(append([]byte("nextgen secrets key id\x00"), k...))
+	return hex.EncodeToString(h[:8])
+}
+
+func fileOwner(fi os.FileInfo) (int, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(st.Uid), true
 }
 
 func newAEAD(k []byte) (cipher.AEAD, error) {
@@ -162,10 +200,17 @@ func (f *File) seal(pt []byte, aad string) (string, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	return base64.StdEncoding.EncodeToString(f.aead.Seal(nonce, nonce, pt, []byte(aad))), nil
+	return f.keyID + ":" + base64.StdEncoding.EncodeToString(f.aead.Seal(nonce, nonce, pt, []byte(aad))), nil
 }
 
 func (f *File) open(s, aad string) ([]byte, error) {
+	id, s, ok := strings.Cut(s, ":")
+	if !ok {
+		return nil, errors.New("malformed")
+	}
+	if id != f.keyID {
+		return nil, fmt.Errorf("sealed under key %s, not the root key %s", id, f.keyID)
+	}
 	b, err := base64.StdEncoding.DecodeString(s)
 	n := f.aead.NonceSize()
 	if err != nil || len(b) < n {
@@ -261,4 +306,41 @@ func writeSynced(path string, b []byte, excl bool) error {
 	}
 	defer d.Close()
 	return d.Sync()
+}
+
+// DefaultKeyPath is where the root key lives when --secret-key is not given: never in the
+// store's directory, so a copy of the store is never a copy of the key. Its file is named for
+// the store's directory, secrets-<12 hex digits>.key, so two stores on one machine never
+// share a key by accident; a store moved to another directory is refused until it is given
+// its key with --secret-key.
+//   - run as root: in /etc/nextgen, a directory of mode 0700;
+//   - otherwise: in $XDG_CONFIG_HOME/nextgen (default ~/.config/nextgen).
+func DefaultKeyPath(storeDir string) (string, error) {
+	base := ""
+	if os.Geteuid() == 0 {
+		base = RootKeyDir
+	} else if base = os.Getenv("XDG_CONFIG_HOME"); base != "" {
+		base = filepath.Join(base, "nextgen")
+	}
+	if base == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("secrets: no home directory for the root key; give --secret-key: %v", err)
+		}
+		base = filepath.Join(home, ".config", "nextgen")
+	}
+	abs, err := filepath.Abs(storeDir)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(abs))
+	return filepath.Join(base, "secrets-"+hex.EncodeToString(sum[:6])+".key"), nil
+}
+
+// Has says whether the provider holds a value at this version, without opening it.
+func (f *File) Has(tenant ident.ID, name string, version int64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.data.Values[address(tenant, name, version)]
+	return ok
 }

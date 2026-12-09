@@ -93,7 +93,7 @@ start() {
 	shift
 	mkdir -p "$dir"
 	rm -f "$dir/nextgen.addr"
-	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$dir" --tokens "$TOK" "$@" >"$dir.out" 2>>"$dir.err" &
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$dir" --tokens "$TOK" --secret-key "$dir.secrets.key" "$@" >"$dir.out" 2>>"$dir.err" &
 	PID=$!
 	while [ ! -f "$dir/nextgen.addr" ]; do
 		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
@@ -180,15 +180,15 @@ TOKEN_loop=$("$BIN" token add --file "$TOK" --person loop --role admin | tail -1
 start "$D"
 
 # seed_there: the fourteen kinds of the seed (stage 2 added node_session, foundation slice 1 actor and
-# grant, the home trial's slice 4 secret and slice 3 gateway, route and certificate_provider, and C1 volume and volume_node), each once at kind revision 1, and failed_entries 0, in the server at $D.
+# grant, the home trial's slice 4 secret and slice 3 gateway and route, C1 volume and volume_node, and slice 6 domain and certificate), each once at kind revision 1, and failed_entries 0, in the server at $D.
 seed_there() {
 	local k
 	nx 0 owner list kind --tenant root
-	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 16 ] || fail "${1:-}: list kind shows: $OUT"
-	for k in kind tenant actor grant secret gateway route certificate_provider workload volume placement instance outcome diagnosis node_session volume_node; do
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 17 ] || fail "${1:-}: list kind shows: $OUT"
+	for k in kind tenant actor grant secret gateway route domain workload volume placement instance outcome diagnosis node_session volume_node certificate; do
 		[ "$(count "$k")" = 1 ] || fail "${1:-}: kind $k is not there once: $OUT"
 	done
-	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 16 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
+	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 17 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
 	[ "$(field generation)" = 1 ] || fail "${1:-}: generation is not 1"
 	[ "$(field bootstrap_index)" = 3 ] || fail "${1:-}: bootstrap_index is not 3"
 	no_failed
@@ -205,13 +205,13 @@ if wants 1; then
 	for f in " 1 image " " 2 command " " 3 ports " " 4 calls " " 7 memory " "10 stop_grace "; do
 		need "$f" "get kind workload's field identities"
 	done
-	say "seed: 16 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
+	say "seed: 17 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
 
 	# The bootstrap's apply dies; the restart applies the saved entry, once.
 	MAIN_PID=$PID
 	C=$WORK/crashed
 	mkdir -p "$C"
-	NEXTGEN_CRASH=apply-rows@1 NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$C" --tokens "$TOK" >"$C.out" 2>>"$C.err" &
+	NEXTGEN_CRASH=apply-rows@1 NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$C" --tokens "$TOK" --secret-key "$C.secrets.key" >"$C.out" 2>>"$C.err" &
 	PID=$!
 	dead
 	tail -1 "$C.err" | grep -q "^crash point apply-rows\$" || fail "stderr does not name apply-rows: $(tail -2 "$C.err")"
@@ -670,7 +670,7 @@ if wants 11; then
 	printf '\x01\x00\x00\x00' | dd of="$seg" bs=1 seek=8 conv=notrunc 2>/dev/null || fail "dd"
 	[ -f "$O/CLEAN" ] || fail "no clean-stop marker after a clean stop"
 	before=$(cd "$O" && find . -type f | sort | xargs cksum)
-	"$BIN" server --dir "$O" --tokens "$TOK" >"$O.out" 2>"$O.err" && fail "server started on a format 1 segment"
+	"$BIN" server --dir "$O" --tokens "$TOK" --secret-key "$D.secrets.key" >"$O.out" 2>"$O.err" && fail "server started on a format 1 segment"
 	OUT=$(cat "$O.err")
 	say "$OUT"
 	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "the refusal is not one line: $OUT"

@@ -28,12 +28,17 @@
 # initramfs; purging lvm2 at down undoes both.
 #
 # down refuses while a logical volume in the group is mounted.
+#
+# TESTBED_NO_VG=1 brings up the authority and the DNS server only: no lvm2, no loop device
+# and no volume group, for a machine without loop devices such as a container.
 set -euo pipefail
 
 PEBBLE_VER=v2.10.3
 PEBBLE_SHA_arm64=1dc8fa9b1dd68529eb62fe685d3a40d5929cea8a17fefbff0940aed0901a1a47
 PEBBLE_SHA_amd64=7e33cf3e426b67e9e647c44e8cc91683caa8ab331f7a99e5e27fcee291c4c7e2
 PKGS="bind9 bind9-utils bind9-dnsutils lvm2"
+NO_VG=${TESTBED_NO_VG:-0}
+[ "$NO_VG" = 1 ] && PKGS="bind9 bind9-utils bind9-dnsutils"
 
 TB=${TESTBED_DIR:-/var/tmp/ng-testbed}
 ZONE=trial.example.test
@@ -216,7 +221,7 @@ up)
 	api_cert
 	dns_up
 	pebble_up
-	vg_up
+	[ "$NO_VG" = 1 ] || vg_up
 	assignments
 	;;
 status)
@@ -226,20 +231,23 @@ status)
 	check alive "$TB/dns/named.pid"
 	msg="pebble on 127.0.0.1:$ACME_PORT"
 	check alive "$TB/pebble/pebble.pid"
-	msg="volume group $VG on $(loopdev || true)"
-	check vgs "$VG"
+	if [ "$NO_VG" != 1 ]; then
+		msg="volume group $VG on $(loopdev || true)"
+		check vgs "$VG"
+	fi
 	say "packages installed by up: $(tr '\n' ' ' <"$TB/installed-packages" 2>/dev/null || say none)"
 	exit $bad
 	;;
 down)
-	if vgs "$VG" >/dev/null 2>&1; then
+	if command -v vgs >/dev/null && vgs "$VG" >/dev/null 2>&1; then
 		for lv in $(lvs --noheadings -o lv_path "$VG" 2>/dev/null); do
 			findmnt -rn -S "$lv" >/dev/null && die "refusing: $lv is mounted"
 			findmnt -rn -S "$(readlink -f "$lv")" >/dev/null && die "refusing: $lv is mounted"
 		done
 		vgremove -qq -f "$VG" >/dev/null
 	fi
-	dev=$(loopdev || true)
+	dev=""
+	command -v losetup >/dev/null && dev=$(loopdev || true)
 	if [ -n "$dev" ]; then
 		pvremove -qq -f "$dev" >/dev/null 2>&1 || true
 		losetup -d "$dev"

@@ -1,0 +1,493 @@
+package controllers
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mholt/acmez/v3"
+	"github.com/mholt/acmez/v3/acme"
+
+	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/dnswrite"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+// The certificates controller (plans/home-trial.md, "Build log: slice 6"). For each domain
+// whose certificates half is dns-challenge, it keeps one shared certificate, *.<domain>:
+//   - a self-check first: a TXT record written, seen by every authoritative server, removed;
+//   - then an order by DNS challenge through acmez, with the cluster's ACME account;
+//   - the account key and the certificate key are secrets in the root tenant; the certificate
+//     itself, its names, issuer, expiry and next renewal are a certificate decision;
+//   - renewal at the time the issuer's renewal information selects, else at two thirds of the
+//     certificate's life;
+//   - a failure opens R0401 (the self-check) or R0402 (the order) on the domain, with the
+//     cause and the days left, and the domain is tried again after a backoff.
+//
+// It reads the store every pass, which is cheap for the few domains a cluster has. ACME and
+// the DNS credential stay in the control plane; nothing here reaches a node.
+
+var certificatesP = authz.Principal{Controller: admission.Certificates}
+
+// CertOptions are the certificates controller's settings beyond the store.
+type CertOptions struct {
+	// Secrets reads and writes the keys and the DNS credential.
+	Secrets SecretStore
+	// DNSAuthority, when set, is the only authoritative server asked for every domain: a test
+	// hook for a zone that is not delegated in public DNS.
+	DNSAuthority string
+	// Every is the pass interval; default 2 s.
+	Every time.Duration
+	// Backoff is the first wait after a failure, doubling to BackoffCap; defaults 1 min, 1 h.
+	Backoff, BackoffCap time.Duration
+}
+
+// SecretStore is what the controller needs of internal/secrets.
+type SecretStore interface {
+	Read(ctx context.Context, tenant, name string) ([]byte, int64, error)
+	Write(ctx context.Context, p authz.Principal, tenant, name string, value []byte) (int64, error)
+}
+
+type certState struct {
+	rev      string    // the domain's revision at the last attempt
+	next     time.Time // no attempt before
+	failures int
+}
+
+// runCertificates is the controller's loop.
+func (c *Controllers) runCertificates(ctx context.Context) {
+	o := c.o.Certs
+	if o.Secrets == nil {
+		return
+	}
+	if o.Every == 0 {
+		o.Every = 2 * time.Second
+	}
+	if o.Backoff == 0 {
+		o.Backoff = time.Minute
+	}
+	if o.BackoffCap == 0 {
+		o.BackoffCap = time.Hour
+	}
+	st := map[ident.ID]*certState{}
+	for {
+		if err := c.certPass(ctx, o, st); err != nil && ctx.Err() == nil {
+			c.o.Logf("controller:certificates: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(o.Every):
+		}
+	}
+}
+
+type domainWork struct {
+	dom  store.Object
+	cert store.Object
+	has  bool
+	diag store.Object
+	open bool
+}
+
+func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.ID]*certState) error {
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return err
+	}
+	k := c.k
+	doms, err := v.List(k.Root, k.Domain.Kind, "", 0)
+	if err != nil {
+		v.Close()
+		return err
+	}
+	var work []domainWork
+	for _, d := range doms {
+		if d.State != store.Live {
+			continue
+		}
+		dkr, err := v.KindRev(d.KindRev)
+		if err != nil {
+			v.Close()
+			return err
+		}
+		if view.FStr(dkr, d, kinds.DomainCertificates) != "dns-challenge" {
+			continue
+		}
+		w := domainWork{dom: d}
+		if recs, err := v.ByIndex(k.Certificate.Kind, kinds.StrValue(d.ID.String())); err == nil {
+			for _, r := range recs {
+				if r.State == store.Live {
+					w.cert, w.has = r, true
+				}
+			}
+		}
+		if w.diag, w.open, err = view.OpenDiagnosis(v, k, d.ID); err != nil {
+			v.Close()
+			return err
+		}
+		work = append(work, w)
+	}
+	v.Close()
+	now := time.Now()
+	for _, w := range work {
+		s := st[w.dom.ID]
+		if s == nil {
+			s = &certState{}
+			st[w.dom.ID] = s
+		}
+		if s.rev != w.dom.Rev.String() { // the domain changed: try at once
+			s.rev, s.next, s.failures = w.dom.Rev.String(), time.Time{}, 0
+		}
+		if c.certCurrent(w, now) || now.Before(s.next) {
+			continue
+		}
+		if err := c.certAttempt(ctx, o, w); err != nil {
+			s.failures++
+			wait := o.Backoff
+			for i := 1; i < s.failures && wait < o.BackoffCap; i++ {
+				wait *= 2
+			}
+			s.next = now.Add(min(wait, o.BackoffCap))
+			c.o.Logf("controller:certificates: domain %s: %v; next attempt in %s", w.dom.Name, err, min(wait, o.BackoffCap))
+			continue
+		}
+		s.failures, s.next = 0, time.Time{}
+	}
+	return nil
+}
+
+// certCurrent says whether the domain's certificate needs nothing now: it is for the domain's
+// wildcard, from the domain's directory, and its renewal time has not come.
+func (c *Controllers) certCurrent(w domainWork, now time.Time) bool {
+	if !w.has {
+		return false
+	}
+	k := c.k
+	dkr := k.Domain
+	var names []string
+	view.JSON(k.Certificate, w.cert, "names", &names)
+	want := "*." + view.FStr(dkr, w.dom, kinds.DomainName)
+	if !slices.Equal(names, []string{want}) || view.Str(k.Certificate, w.cert, "directory") != view.FStr(dkr, w.dom, kinds.DomainDirectory) {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, view.Str(k.Certificate, w.cert, "renew_at"))
+	return err == nil && now.Before(at)
+}
+
+// daysLeft is the "certificate:" line of a domain diagnosis.
+func (c *Controllers) daysLeft(w domainWork) string {
+	if !w.has {
+		return "none issued yet"
+	}
+	na, err := time.Parse(time.RFC3339, view.Str(c.k.Certificate, w.cert, "not_after"))
+	if err != nil {
+		return "none issued yet"
+	}
+	days := int(time.Until(na).Hours() / 24)
+	if days < 0 {
+		return fmt.Sprintf("the current one expired on %s", na.UTC().Format("2006-01-02"))
+	}
+	return fmt.Sprintf("the current one is valid for %d more days, until %s", days, na.UTC().Format("2006-01-02"))
+}
+
+// method is the DNS method and credential the domain's certificates half uses.
+func (c *Controllers) method(ctx context.Context, o CertOptions, dom store.Object) (dnswrite.Method, string, error) {
+	dkr := c.k.Domain
+	name := view.FStr(dkr, dom, kinds.DomainCertificatesDNS)
+	if name == "" {
+		name = view.FStr(dkr, dom, kinds.DomainDNS)
+	}
+	cred := view.FStr(dkr, dom, kinds.DomainCertificatesCredential) // a secret's name in the root tenant
+	if cred == "" {
+		cred = view.FStr(dkr, dom, kinds.DomainCredential)
+	}
+	m := dnswrite.Method{Name: name, Server: view.FStr(dkr, dom, kinds.DomainServer), KeyName: view.FStr(dkr, dom, kinds.DomainKeyName)}
+	b, _, err := o.Secrets.Read(ctx, "root", cred)
+	if err != nil {
+		return m, name, fmt.Errorf("its credential, secret %s: %w", cred, err)
+	}
+	m.Secret = string(b)
+	return m, name, nil
+}
+
+// certAttempt self-checks the domain's DNS and orders its certificate. A failure opens the
+// diagnosis that says which step failed.
+func (c *Controllers) certAttempt(ctx context.Context, o CertOptions, w domainWork) error {
+	dkr := c.k.Domain
+	domain := view.FStr(dkr, w.dom, kinds.DomainName)
+	m, mname, err := c.method(ctx, o, w.dom)
+	var dw *dnswrite.Writer
+	if err == nil {
+		dw, err = dnswrite.New(m, domain)
+	}
+	if err == nil {
+		dw.Authority = o.DNSAuthority
+		err = selfCheck(ctx, dw, domain)
+	}
+	if err != nil {
+		c.openDomainDiagnosis(ctx, w, "R0401", map[string]string{"domain": domain, "method": mname, "error": err.Error(), "days_left": c.daysLeft(w)})
+		return fmt.Errorf("self-check: %w", err)
+	}
+	c.o.Logf("controller:certificates: domain %s: the DNS self-check through %s passed", w.dom.Name, mname)
+	if err := c.order(ctx, o, w, dw); err != nil {
+		c.openDomainDiagnosis(ctx, w, "R0402", map[string]string{"domain": domain, "directory": view.FStr(dkr, w.dom, kinds.DomainDirectory),
+			"error": err.Error(), "days_left": c.daysLeft(w)})
+		return fmt.Errorf("order: %w", err)
+	}
+	return nil
+}
+
+// selfCheck writes a TXT record at the domain's challenge name, waits until every
+// authoritative server answers it, and removes it.
+func selfCheck(ctx context.Context, dw *dnswrite.Writer, domain string) error {
+	name := dnswrite.ChallengeName(domain)
+	b := make([]byte, 8)
+	rand.Read(b)
+	value := "nextgen-self-check-" + hex.EncodeToString(b)
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := dw.Present(cctx, name, value); err != nil {
+		return err
+	}
+	_, werr := dw.Wait(cctx, name, value, true)
+	cerr := dw.Clear(cctx, name, value)
+	if werr != nil {
+		return werr
+	}
+	return cerr
+}
+
+// solver answers DNS-01 challenges through the domain's writer.
+type solver struct{ dw *dnswrite.Writer }
+
+func (s solver) Present(ctx context.Context, ch acme.Challenge) error {
+	return s.dw.Present(ctx, ch.DNS01TXTRecordName(), ch.DNS01KeyAuthorization())
+}
+
+func (s solver) Wait(ctx context.Context, ch acme.Challenge) error {
+	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	_, err := s.dw.Wait(wctx, ch.DNS01TXTRecordName(), ch.DNS01KeyAuthorization(), true)
+	return err
+}
+
+func (s solver) CleanUp(ctx context.Context, ch acme.Challenge) error {
+	return s.dw.Clear(ctx, ch.DNS01TXTRecordName(), ch.DNS01KeyAuthorization())
+}
+
+// order places the order for *.<domain> and records what it got.
+func (c *Controllers) order(ctx context.Context, o CertOptions, w domainWork, dw *dnswrite.Writer) error {
+	k, dkr := c.k, c.k.Domain
+	domain := view.FStr(dkr, w.dom, kinds.DomainName)
+	directory := view.FStr(dkr, w.dom, kinds.DomainDirectory)
+	hc, err := httpClient(view.FStr(dkr, w.dom, kinds.DomainDirectoryRoot))
+	if err != nil {
+		return err
+	}
+	cl := acmez.Client{Client: &acme.Client{Directory: directory, HTTPClient: hc, UserAgent: "nextgen"},
+		ChallengeSolvers: map[string]acmez.Solver{acme.ChallengeTypeDNS01: solver{dw}}}
+	octx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+
+	accountKey, err := c.key(octx, o, derive.AccountKeySecret, false)
+	if err != nil {
+		return fmt.Errorf("the account key: %w", err)
+	}
+	acct := acme.Account{TermsOfServiceAgreed: true, PrivateKey: accountKey}
+	if ct := view.FStr(dkr, w.dom, kinds.DomainContact); ct != "" {
+		acct.Contact = []string{"mailto:" + ct}
+	}
+	if acct, err = cl.NewAccount(octx, acct); err != nil {
+		return fmt.Errorf("the ACME account: %w", err)
+	}
+	certKey, err := c.key(octx, o, derive.CertificateKeySecret(w.dom.Name), true)
+	if err != nil {
+		return fmt.Errorf("the certificate key: %w", err)
+	}
+	names := []string{"*." + domain}
+	csr, err := acmez.NewCSR(certKey, names)
+	if err != nil {
+		return err
+	}
+	params, err := acmez.OrderParametersFromCSR(acct, csr)
+	if err != nil {
+		return err
+	}
+	var prev *x509.Certificate
+	if w.has {
+		prev, _ = leafOf(view.Str(k.Certificate, w.cert, "chain"))
+		params.Replaces = prev
+	}
+	certs, err := cl.ObtainCertificate(octx, params)
+	if err != nil && prev != nil {
+		// An issuer that refuses the replacement hint still issues without it.
+		params.Replaces = nil
+		certs, err = cl.ObtainCertificate(octx, params)
+	}
+	if err != nil {
+		return err
+	}
+	if len(certs) == 0 {
+		return errors.New("the issuer returned no certificate")
+	}
+	chain := string(certs[0].ChainPEM)
+	leaf, err := leafOf(chain)
+	if err != nil {
+		return err
+	}
+	// The key is kept only once a certificate for it exists; a failed order leaves the last
+	// version as it was.
+	keyVersion, err := o.Secrets.Write(octx, certificatesP, "root", derive.CertificateKeySecret(w.dom.Name), marshalKey(certKey))
+	if err != nil {
+		return fmt.Errorf("keeping the certificate key: %w", err)
+	}
+	renewAt, renewBy := renewal(octx, cl.Client, leaf)
+	fields := map[string]json.RawMessage{
+		"domain": raw(w.dom.ID.String()), "names": raw(leaf.DNSNames), "issuer": raw(leaf.Issuer.String()),
+		"serial": raw(leaf.SerialNumber.Text(16)), "not_before": raw(leaf.NotBefore.UTC().Format(time.RFC3339)),
+		"not_after": raw(leaf.NotAfter.UTC().Format(time.RFC3339)), "renew_at": raw(renewAt.UTC().Format(time.RFC3339)),
+		"renew_by": raw(renewBy), "chain": raw(chain), "key_secret": raw(derive.CertificateKeySecret(w.dom.Name)),
+		"key_version": raw(keyVersion), "directory": raw(directory), "account": raw(acct.Location)}
+	row := admission.DecisionRow{Op: "insert", Kind: "certificate", Name: w.dom.Name, Fields: fields}
+	if w.has {
+		row = admission.DecisionRow{Op: "update", Kind: "certificate", ID: w.cert.ID, Prev: w.cert.Rev, Fields: fields}
+	}
+	d := admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID,
+		Reason: fmt.Sprintf("certificate %s issued by %s, expires %s, renew at %s (%s)", strings.Join(leaf.DNSNames, ","),
+			leaf.Issuer.CommonName, leaf.NotAfter.UTC().Format(time.RFC3339), renewAt.UTC().Format(time.RFC3339), renewBy),
+		Rows: []admission.DecisionRow{row}}
+	if w.open {
+		d.Rows = append(d.Rows, admission.DecisionRow{Op: "update", Kind: "diagnosis", ID: w.diag.ID, Prev: w.diag.Rev,
+			Fields: map[string]json.RawMessage{"state": raw("ended"), "end_reason": raw("ready")}})
+	}
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return err
+	}
+	return c.decide(ctx, v, certificatesP, d)
+}
+
+// renewal is when to renew: the time the issuer's renewal information selects, else two
+// thirds of the way through the certificate's life.
+func renewal(ctx context.Context, cl *acme.Client, leaf *x509.Certificate) (time.Time, string) {
+	if ri, err := cl.GetRenewalInfo(ctx, leaf); err == nil && ri.HasWindow() && !ri.SelectedTime.IsZero() {
+		return ri.SelectedTime, "ari"
+	}
+	life := leaf.NotAfter.Sub(leaf.NotBefore)
+	return leaf.NotBefore.Add(life * 2 / 3), "two-thirds"
+}
+
+// key reads the ECDSA P-256 key kept in secret name, or makes one. A key made for a
+// certificate (fresh) is new for every order and kept by the caller once the order succeeds;
+// the account key is kept at once and reused.
+func (c *Controllers) key(ctx context.Context, o CertOptions, name string, fresh bool) (crypto.Signer, error) {
+	if !fresh {
+		b, _, err := o.Secrets.Read(ctx, "root", name)
+		if err == nil {
+			return parseKey(b)
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	if !fresh {
+		if _, err := o.Secrets.Write(ctx, certificatesP, "root", name, marshalKey(k)); err != nil {
+			return nil, err
+		}
+	}
+	return k, nil
+}
+
+func marshalKey(k crypto.Signer) []byte {
+	der, _ := x509.MarshalPKCS8PrivateKey(k)
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+}
+
+func parseKey(b []byte) (crypto.Signer, error) {
+	blk, _ := pem.Decode(b)
+	if blk == nil {
+		return nil, errors.New("the key is not PEM")
+	}
+	k, err := x509.ParsePKCS8PrivateKey(blk.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	s, ok := k.(crypto.Signer)
+	if !ok {
+		return nil, errors.New("the key cannot sign")
+	}
+	return s, nil
+}
+
+func leafOf(chain string) (*x509.Certificate, error) {
+	blk, _ := pem.Decode([]byte(chain))
+	if blk == nil {
+		return nil, errors.New("the chain is not PEM")
+	}
+	return x509.ParseCertificate(blk.Bytes)
+}
+
+// httpClient trusts the system's roots and, when set, one more: the test authority's.
+func httpClient(extraRoot string) (*http.Client, error) {
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if extraRoot != "" && !pool.AppendCertsFromPEM([]byte(extraRoot)) {
+		return nil, errors.New("directory_root holds no PEM certificate")
+	}
+	return &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}, nil
+}
+
+// openDomainDiagnosis opens code on the domain, replacing an open one with another code. The
+// same code open already writes nothing: the facts of the first failure stand, and the log
+// has each attempt.
+func (c *Controllers) openDomainDiagnosis(ctx context.Context, w domainWork, code string, facts map[string]string) {
+	if w.open && view.Str(c.k.Diagnosis, w.diag, "code") == code {
+		return
+	}
+	newID := ident.New()
+	ins := admission.DecisionRow{Op: "insert", Kind: "diagnosis", ID: newID, Name: w.dom.Name, Fields: map[string]json.RawMessage{
+		"target": raw(w.dom.ID.String()), "target_rev": raw(w.dom.Rev.String()), "code": raw(code), "state": raw("open"), "facts": raw(facts)}}
+	line := code
+	if decl, ok := c.k.Domain.Diagnosis(code); ok {
+		line = diag.Render(decl, facts).Line()
+	}
+	d := admission.Decision{Tenant: w.dom.Tenant, RequestID: ident.New(), Target: w.dom.ID, Reason: "opens " + line,
+		Rows: []admission.DecisionRow{ins}}
+	if w.open {
+		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "diagnosis", ID: w.diag.ID, Prev: w.diag.Rev, Fields: map[string]json.RawMessage{
+			"state": raw("ended"), "end_reason": raw("replaced"), "replaced_by": raw(newID.String())}}, ins}
+	}
+	v, err := c.o.Store.Read(ctx, c.o.Budget)
+	if err != nil {
+		return
+	}
+	if err := c.decide(ctx, v, certificatesP, d); err != nil {
+		c.o.Logf("controller:certificates: domain %s: %v", w.dom.Name, err)
+	}
+}

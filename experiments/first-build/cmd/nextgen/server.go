@@ -58,7 +58,8 @@ func server(args []string) error {
 	dir := fs.String("dir", "", "the member's directory")
 	listen := fs.String("listen", "127.0.0.1:0", "the API's address")
 	tokens := fs.String("tokens", "", "the token file (default DIR/tokens)")
-	secretKey := fs.String("secret-key", "", "the secret provider's root key, a file readable by its owner only (default DIR/"+secrets.KeyName+"); made on the first start")
+	secretKey := fs.String("secret-key", "", "the secret provider's root key, a file readable by its owner only (default "+secrets.RootKeyDir+"/secrets-HASH.key as root, else ~/.config/nextgen/secrets-HASH.key, HASH named for DIR; never in DIR, never in a backup of DIR); made on the first start")
+	dnsAuthority := fs.String("dns-authority", "", "test hook: ask only this host:port as every domain's authoritative DNS server")
 	schemaBudget := fs.Int("schema-budget", 10_000, "schema objects the store may hold")
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
 	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
@@ -100,7 +101,9 @@ func server(args []string) error {
 	// The secret provider opens before the store, so a missing or wrong root key refuses the
 	// start with one line and nothing changed.
 	if *secretKey == "" {
-		*secretKey = filepath.Join(*dir, secrets.KeyName)
+		if *secretKey, err = secrets.DefaultKeyPath(*dir); err != nil {
+			return err
+		}
 	}
 	sp, err := secrets.Open(*dir, *secretKey)
 	if err != nil {
@@ -183,7 +186,8 @@ func server(args []string) error {
 	}
 	ev := evidence.New(t, clock)
 	var ctrls *controllers.Controllers
-	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.DefaultBudget, Logf: logf,
+	secSvc := &secrets.Service{Store: s, Admit: adm, Provider: sp, Budget: store.DefaultBudget}
+	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.DefaultBudget, Logf: logf, Keys: secSvc,
 		OnPlaceable: func() {
 			if ctrls != nil {
 				ctrls.Poke()
@@ -200,7 +204,8 @@ func server(args []string) error {
 		v0.Close()
 	}
 	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.DefaultBudget,
-		Buckets: buckets, Clock: clock, Logf: logf})
+		Buckets: buckets, Clock: clock, Logf: logf,
+		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc})
 	ev.OnChange = ctrls.EvidenceChanged
 	if err := ctrls.Start(ctx); err != nil {
 		return err
@@ -245,7 +250,7 @@ func server(args []string) error {
 	}
 	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{s}}, Budget: store.DefaultBudget,
 		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Running: clock.Cluster, Figures: stage2,
-		Secrets: &secrets.Service{Store: s, Admit: adm, Provider: sp, Budget: store.DefaultBudget},
+		Secrets: secSvc,
 		Enrol: func(ctx context.Context) ([]string, error) {
 			// Enrolment on demand: the token file again, then the actors and grants to match.
 			if err := toks.Reload(); err != nil {

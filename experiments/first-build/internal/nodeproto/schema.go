@@ -94,6 +94,19 @@ type Assign struct {
 	Instances []Assignment `json:"instances"`
 	Gateways  []Gateway    `json:"gateways"`
 	Volumes   []Volume     `json:"volumes"` // version 4
+	// Certificates are the certificates and keys for the node's routes (version 6): one per
+	// declared domain that has a route on one of the node's gateways and an issued certificate.
+	// The key is in KeyPEM: the node holds it in memory only, and never logs or reports it.
+	Certificates []Certificate `json:"certificates"`
+}
+
+// Certificate is one domain's shared certificate, *.<domain>, and its key (version 6).
+type Certificate struct {
+	Domain   string   `json:"domain"`    // "home.example.com": what Route.Domain names
+	Names    []string `json:"names"`     // ["*.home.example.com"]: the names it is valid for
+	NotAfter string   `json:"not_after"` // RFC 3339, UTC
+	ChainPEM string   `json:"chain_pem"` // the leaf first, then the intermediates
+	KeyPEM   string   `json:"key_pem"`   // PKCS #8, "PRIVATE KEY"
 }
 
 // Volume is one volume on the node. State "active": make it if it is not there, and keep it
@@ -171,6 +184,9 @@ type Route struct {
 	Workload string    `json:"workload"`
 	Port     int       `json:"port"`
 	Backends []Backend `json:"backends"`
+	// Domain names the Assign.Certificates entry that serves Host (version 6); "" while no
+	// certificate is issued, and the gateway then serves nothing for Host: never plain HTTP.
+	Domain string `json:"domain"`
 }
 
 // Backend is one instance a route reaches.

@@ -1,4 +1,5 @@
 {"changes": [
   {"op": "put", "kind": "gateway", "name": "home", "fields": {"node": "fake-f", "address": "192.0.2.10"}},
   {"op": "put", "kind": "tenant", "name": "s11", "fields": {"description": "made by scripts/stage2.sh", "gateway": "home"}},
-  {"op": "put", "kind": "certificate_provider", "name": "home", "fields": {"domain": "home.example.com", "dns": "rfc2136", "credential": "dns"}}]}
+  {"op": "put", "kind": "domain", "name": "home", "fields": {"domain": "home.example.com",
+    "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns"}}]}

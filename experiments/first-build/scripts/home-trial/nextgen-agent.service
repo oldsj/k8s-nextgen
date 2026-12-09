@@ -1,5 +1,5 @@
 # The node agent (plans/home-trial.md, slice 8). It follows the server, and retries until the
-# server answers.
+# server answers. It opens the gateway's socket for the user nextgen-gw (slice 7).
 # KillMode=process: stopping or restarting the agent stops the agent only. Each instance's
 # supervisor and sandbox keep running, and the next agent takes them back. A new boot ID ends
 # them instead (the agent's "new boot" line).
@@ -11,7 +11,7 @@ Wants=nextgen-server.service network-online.target
 [Service]
 # NEXTGEN_TOKEN, NEXTGEN_SERVER, NEXTGEN_NODE, NEXTGEN_VOLUME_GROUP (empty: no volumes). The token stays off the command line.
 EnvironmentFile=/etc/nextgen/agent.env
-ExecStart=/usr/local/bin/nextgen agent --server ${NEXTGEN_SERVER} --node ${NEXTGEN_NODE} --dir /var/lib/nextgen/agent --image-cache /var/lib/nextgen/images --volume-group ${NEXTGEN_VOLUME_GROUP}
+ExecStart=/usr/local/bin/nextgen agent --server ${NEXTGEN_SERVER} --node ${NEXTGEN_NODE} --dir /var/lib/nextgen/agent --image-cache /var/lib/nextgen/images --volume-group ${NEXTGEN_VOLUME_GROUP} --gateway-user nextgen-gw
 KillMode=process
 Restart=always
 RestartSec=2

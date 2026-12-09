@@ -52,6 +52,9 @@ type Options struct {
 	RootfsWrites        int64  // bytes an instance may write to its root filesystem (runsc --overlay2 size)
 	BootIDFile          string // test hook: read the boot ID here instead of the kernel's
 	VolumeGroup         string // the LVM volume group for Pinned volumes; "" for none
+	GatewayUser         string // the gateway's user, for its socket and its output rule; "" for no gateway
+	GatewayTestCert     string // test hook: a certificate chain (PEM) the gateway serves
+	GatewayTestKey      string // test hook: its key (PEM)
 	DieAfterReady       string // test hook: exit after the first report showing this workload ready
 	MachineID           string // test hook
 	Out                 io.Writer
@@ -79,6 +82,7 @@ type Agent struct {
 	adopt    *adoption // what adoption found, acted on at the first welcome
 	bootID   string    // this boot's ID
 	vols     *vols     // the node's volumes
+	gw       *gwState  // the gateway's socket; nil with no gateway user
 	newBoot  bool      // the state was written in another boot: nothing is taken back
 	changed  chan struct{}
 	runtime  string
@@ -128,6 +132,10 @@ func Run(o Options) int {
 	ag.vols = newVols(ag)
 	ag.vols.scan()
 	ag.adoptRead() // reads only: the machine changes after a welcome
+	if err := ag.gatewayStart(); err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
+		return ExitError
+	}
 	for {
 		wait, code, done := ag.connect()
 		if done {
@@ -368,6 +376,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 				t0 := time.Now()
 				ag.vols.set(m.Assign.Volumes) // before the instances: their starts read it
 				ag.assign(m.Assign.Instances)
+				ag.gatewaySet(m.Assign)
 				ag.rulesLater()
 				timed("assign", t0)
 				version = m.Assign.Version

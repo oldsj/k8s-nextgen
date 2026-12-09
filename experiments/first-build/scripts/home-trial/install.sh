@@ -1,27 +1,32 @@
 #!/usr/bin/env bash
-# Install the server and the agent on one Linux machine, as systemd units (plans/home-trial.md,
+# Install the server, the agent and the gateway on one Linux machine, as systemd units (plans/home-trial.md,
 # slice 8). Run as root on the machine.
 #
-#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--live]
+#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG]
+#                      [--secret-key FILE] [--server-flags "FLAGS"] [--live]
 #   install.sh remove [--purge]
 #
 # install copies PATH to /usr/local/bin/nextgen and the units to /etc/systemd/system, makes
-# /var/lib/nextgen/{server,agent,images} and /etc/nextgen, enables both units and starts them.
+# /var/lib/nextgen/{server,agent,images} and /etc/nextgen, enables the units and starts them.
 # On the first install it makes the token file with one owner token (saved, readable by root
 # only, in /etc/nextgen/owner.token) and the node's token (in /etc/nextgen/agent.env). Run
-# again, it replaces the binary and the units and restarts both; the agent takes its running
-# instances back. --listen is the server's address, 127.0.0.1:7600 by default. --live writes
-# /etc/nextgen/live; nothing writes it otherwise. The gateway's unit comes with slice 7: it
-# goes in UNITS below.
+# again, it replaces the binary and the units and restarts them; the agent takes its running
+# instances back. --listen is the server's address, 127.0.0.1:7600 by default. --secret-key is
+# the secrets root key, /etc/nextgen/secrets.key by default; the server makes it on its first
+# start. Keep one copy of it in a password manager: a backup of the store is unreadable
+# without it. --server-flags adds flags to the server, such as a test hook. --live writes
+# /etc/nextgen/live; nothing writes it otherwise. install also makes the system user nextgen-gw,
+# with no home and no shell, for the gateway (slice 7).
 #
-# remove stops and disables both units and removes them and the binary, so nothing of
+# remove stops and disables the units and removes them and the binary, so nothing of
 # nextgen starts by itself. Stopping the agent leaves its instances running (KillMode=process);
 # remove then ends them with `nextgen agent clean` before it removes the binary. It keeps
-# /var/lib/nextgen and /etc/nextgen unless --purge. remove refuses on a machine marked live:
+# /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user nextgen-gw. remove refuses on a machine marked live:
 # take the marker away by hand first.
 set -euo pipefail
 
-UNITS="nextgen-server.service nextgen-agent.service" # slice 7 adds nextgen-gateway.service
+UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service"
+GWUSER=nextgen-gw
 LIVE=/etc/nextgen/live
 BIN=/usr/local/bin/nextgen
 here=$(cd "$(dirname "$0")" && pwd)
@@ -38,13 +43,15 @@ cmd=${1:-}
 
 case $cmd in
 install)
-	src="" node=node-1 listen=127.0.0.1:7600 live=0 vg=""
+	src="" node=node-1 listen=127.0.0.1:7600 live=0 vg="" key=/etc/nextgen/secrets.key sflags=""
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--bin) src=$2; shift 2 ;;
 		--node) node=$2; shift 2 ;;
 		--listen) listen=$2; shift 2 ;;
 		--volume-group) vg=$2; shift 2 ;;
+		--secret-key) key=$2; shift 2 ;;
+		--server-flags) sflags=$2; shift 2 ;;
 		--live) live=1; shift ;;
 		*) die "unknown flag $1" ;;
 		esac
@@ -53,6 +60,7 @@ install)
 	install -d -m 700 /etc/nextgen /var/lib/nextgen /var/lib/nextgen/server /var/lib/nextgen/agent
 	install -d -m 755 /var/lib/nextgen/images
 	install -m 755 "$src" "$BIN.new" && mv -f "$BIN.new" "$BIN"
+	id -u "$GWUSER" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$GWUSER"
 	if [ ! -f /etc/nextgen/tokens ]; then
 		(umask 077 && "$BIN" token add --file /etc/nextgen/tokens --person owner --role admin | tail -1 >/etc/nextgen/owner.token)
 		tok=$("$BIN" token add --file /etc/nextgen/tokens --node "$node" | tail -1)
@@ -62,7 +70,7 @@ install)
 	# The volume group is set at every install; empty means the node takes no volumes.
 	sed -i '/^NEXTGEN_VOLUME_GROUP=/d' /etc/nextgen/agent.env
 	printf 'NEXTGEN_VOLUME_GROUP=%s\n' "$vg" >>/etc/nextgen/agent.env
-	(umask 077 && printf 'NEXTGEN_LISTEN=%s\n' "$listen" >/etc/nextgen/server.env)
+	(umask 077 && printf 'NEXTGEN_LISTEN=%s\nNEXTGEN_SECRET_KEY=%s\nNEXTGEN_SERVER_FLAGS=%s\n' "$listen" "$key" "$sflags" >/etc/nextgen/server.env)
 	for u in $UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
 	systemctl daemon-reload
 	systemctl enable $UNITS >/dev/null 2>&1
@@ -84,14 +92,15 @@ remove)
 	systemctl daemon-reload
 	systemctl reset-failed $UNITS >/dev/null 2>&1 || true
 	if [ -x "$BIN" ]; then "$BIN" agent clean | tail -1; fi
-	rm -f "$BIN"
+	rm -f "$BIN" /run/nextgen/gateway.sock
 	if [ "$purge" = 1 ]; then
 		rm -rf /var/lib/nextgen /etc/nextgen
-		say "removed /var/lib/nextgen and /etc/nextgen"
+		if id -u "$GWUSER" >/dev/null 2>&1; then userdel "$GWUSER"; fi
+		say "removed /var/lib/nextgen, /etc/nextgen and the user $GWUSER"
 	fi
 	say "removed: $UNITS and $BIN"
 	;;
 *)
-	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--live] | remove [--purge]"
+	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--secret-key FILE] [--server-flags FLAGS] [--live] | remove [--purge]"
 	;;
 esac

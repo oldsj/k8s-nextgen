@@ -32,6 +32,11 @@ type Options struct {
 	Buckets  *diag.Buckets
 	Clock    *runclock.Clock // the cluster's running clock: deadlines, backoffs and damping read it
 	Logf     func(format string, args ...any)
+	// Certs are the certificates controller's settings; it runs when Certs.Secrets is set.
+	Certs CertOptions
+	// Secrets, when set, runs the secrets controller: a diagnosis per version the store names
+	// that the provider lacks.
+	Secrets MissingSecrets
 }
 
 type Controllers struct {
@@ -47,6 +52,8 @@ type Controllers struct {
 	mu        sync.Mutex
 	workloads map[ident.ID]bool
 	byInst    map[ident.ID]ident.ID // instance -> workload
+
+	secretsSeen map[ident.ID]bool // secrets the secrets controller found missing a version
 }
 
 func New(o Options) *Controllers {
@@ -82,6 +89,10 @@ func (c *Controllers) Start(ctx context.Context) error {
 	c.retirement.run(ctx, c.reconcileRetirement)
 	c.diagnoses.run(ctx, c.reconcileDiagnosis)
 	go c.watch(ctx)
+	go c.runCertificates(ctx)
+	if c.o.Secrets != nil {
+		go c.runSecretsCheck(ctx, c.o.Secrets)
+	}
 	go func() {
 		t := time.NewTicker(max(c.o.Timing.Ping, 100*time.Millisecond))
 		defer t.Stop()

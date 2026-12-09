@@ -34,7 +34,7 @@ serve() {
 	local d=$1
 	shift
 	rm -f "$d/nextgen.addr"
-	"$BIN" server --dir "$d" --tokens "$TOK" --snapshot-every 1000000 "$@" >"$d.out" 2>"$d.err" &
+	"$BIN" server --dir "$d" --tokens "$TOK" --secret-key "$d.secrets.key" --snapshot-every 1000000 "$@" >"$d.out" 2>"$d.err" &
 	PID=$!
 	while [ ! -f "$d/nextgen.addr" ]; do
 		kill -0 $PID 2>/dev/null || { echo "server exited: $(tail -3 "$d.err")"; exit 1; }

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -20,7 +21,7 @@ import (
 type Kinds struct {
 	Root                                                                   ident.ID
 	Tenant, Workload, Instance, Placement, Outcome, NodeSession, Diagnosis kinds.KindRev
-	Gateway, Route, Volume, VolumeNode                                     kinds.KindRev
+	Gateway, Route, Volume, VolumeNode, Domain, Certificate, Secret        kinds.KindRev
 }
 
 func LoadKinds(v store.View) (Kinds, error) {
@@ -31,7 +32,8 @@ func LoadKinds(v store.View) (Kinds, error) {
 	k := Kinds{Root: root.ID}
 	for name, p := range map[string]*kinds.KindRev{"tenant": &k.Tenant, "workload": &k.Workload, "instance": &k.Instance,
 		"placement": &k.Placement, "outcome": &k.Outcome, "node_session": &k.NodeSession, "diagnosis": &k.Diagnosis,
-		"gateway": &k.Gateway, "route": &k.Route, "volume": &k.Volume, "volume_node": &k.VolumeNode} {
+		"gateway": &k.Gateway, "route": &k.Route, "volume": &k.Volume, "volume_node": &k.VolumeNode,
+		"domain": &k.Domain, "certificate": &k.Certificate, "secret": &k.Secret} {
 		kr, err := v.Kind(root.ID, name)
 		if err != nil {
 			return Kinds{}, err
@@ -572,5 +574,74 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 		}
 	}
 	slices.SortFunc(out, func(a, b nodeproto.Volume) int { return strings.Compare(a.Name+a.ID.String(), b.Name+b.ID.String()) })
+	return out, nil
+}
+
+// CertRef is one domain's issued certificate a node's gateways need, without its key: the
+// session reads the key from the secret it names.
+type CertRef struct {
+	Cert       nodeproto.Certificate // KeyPEM empty
+	KeySecret  string                // in the root tenant
+	KeyVersion int64
+}
+
+// NodeCertificates fills each route's Domain in gws and lists the certificates they need: for
+// each route whose certificate is the shared one, the longest declared domain that holds its
+// host, when that domain has a live certificate.
+func NodeCertificates(v store.View, k Kinds, gws []nodeproto.Gateway) ([]CertRef, error) {
+	var hosts int
+	for _, g := range gws {
+		hosts += len(g.Routes)
+	}
+	if hosts == 0 {
+		return nil, nil
+	}
+	doms, err := v.List(k.Root, k.Domain.Kind, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	byName := map[string]store.Object{}
+	var names []string
+	for _, d := range doms {
+		if d.State == store.Live {
+			n := FStr(k.Domain, d, kinds.DomainName)
+			byName[n] = d
+			names = append(names, n)
+		}
+	}
+	certs := map[string]*CertRef{}
+	var out []CertRef
+	for gi := range gws {
+		for ri := range gws[gi].Routes {
+			r := &gws[gi].Routes[ri]
+			dn, covered := derive.CertificateFor(r.Host, names)
+			if !covered {
+				continue
+			}
+			ref, seen := certs[dn]
+			if !seen {
+				certs[dn] = nil
+				recs, err := v.ByIndex(k.Certificate.Kind, kinds.StrValue(byName[dn].ID.String()))
+				if err != nil {
+					return nil, err
+				}
+				for _, c := range recs {
+					if c.State != store.Live {
+						continue
+					}
+					var cn []string
+					JSON(k.Certificate, c, "names", &cn)
+					ref = &CertRef{Cert: nodeproto.Certificate{Domain: dn, Names: cn, NotAfter: Str(k.Certificate, c, "not_after"),
+						ChainPEM: Str(k.Certificate, c, "chain")}, KeySecret: Str(k.Certificate, c, "key_secret"), KeyVersion: Int(k.Certificate, c, "key_version")}
+					certs[dn] = ref
+					out = append(out, *ref)
+				}
+			}
+			if ref != nil {
+				r.Domain = dn
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b CertRef) int { return strings.Compare(a.Cert.Domain, b.Cert.Domain) })
 	return out, nil
 }

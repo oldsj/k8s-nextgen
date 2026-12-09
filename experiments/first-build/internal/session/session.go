@@ -47,6 +47,11 @@ type Options struct {
 	// OnPlaceable is called, outside the registry's lock, when a node's connection opens or
 	// closes, so the controllers can place what waited for a node.
 	OnPlaceable func()
+	// Keys reads a pinned version of a secret: the certificate keys sent to gateway nodes.
+	// Without it, no certificate is sent.
+	Keys interface {
+		ReadVersion(ctx context.Context, tenant, name string, n int64) ([]byte, error)
+	}
 }
 
 // Registry holds every node's session state.

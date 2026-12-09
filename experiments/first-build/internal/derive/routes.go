@@ -2,16 +2,17 @@ package derive
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
 
 // The edge's rules (plans/home-trial.md, "The built-in gateway: the smallest true subset").
 // Each contested choice lives in one function here, so that changing it is one edit:
-//   - CertificateFor: one wildcard per provider domain;
+//   - CertificateFor: one wildcard per declared domain, the longest that holds the host;
 //   - Unserved: which who and where values this release serves;
 //   - RouteLines: what plan says a route gets, including that no route falls back to the
-//     cluster's own authority (CertificateFor finds a provider, or the route is refused).
+//     cluster's own authority (CertificateFor finds a domain, or the route is refused).
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
@@ -30,9 +31,9 @@ func ValidHost(h string) bool {
 	return true
 }
 
-// CertificateFor finds the provider domain that holds host: the longest domain that host is
+// CertificateFor finds the declared domain that holds host: the longest domain that host is
 // below. covered says whether that domain's one certificate, the wildcard *.<domain>, covers
-// host: only a host exactly one label below the domain. domain is "" when no provider's domain
+// host: only a host exactly one label below the domain. domain is "" when no declared domain
 // holds host.
 func CertificateFor(host string, domains []string) (domain string, covered bool) {
 	for _, d := range domains {
@@ -77,8 +78,8 @@ func Unserved(who, where string) (setting, value, ability, fix string) {
 }
 
 // RouteLines are what plan prints under a route: the gateway it gets, where it is served, and
-// its certificate.
-func RouteLines(host, gateway string, tenantDefault bool, address, where, domain, provider string) []string {
+// its certificate with that certificate's limits.
+func RouteLines(host, gateway string, tenantDefault bool, address, where, domain, object, directory string) []string {
 	gw := "gateway: " + gateway
 	if tenantDefault {
 		gw += ", the tenant's default"
@@ -86,9 +87,40 @@ func RouteLines(host, gateway string, tenantDefault bool, address, where, domain
 	return []string{
 		gw,
 		fmt.Sprintf("served: https://%s on %s port 443 (%s); port 80 redirects to it", host, address, where),
-		fmt.Sprintf("certificate: *.%s, from certificate_provider %s", domain, provider),
+		fmt.Sprintf("certificate: shared, *.%s of domain %s, issued by DNS challenge from %s", domain, object, directoryHost(directory)),
+		fmt.Sprintf("  its limits: one key for every route under %s; the name *.%s, not %s, is public in Certificate Transparency logs; renewed when the issuer's renewal information says, else at two thirds of its life", domain, domain, host),
 	}
 }
+
+func directoryHost(dir string) string {
+	if u, err := url.Parse(dir); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return dir
+}
+
+// CertificateUnbuilt names what a route's certificate choice needs that this release does not
+// build, or "" for the one built: the domain's shared certificate.
+func CertificateUnbuilt(choice string) string {
+	switch choice {
+	case "own":
+		return "a certificate ordered for the route's own hostname"
+	case "supplied":
+		return "serving a certificate and key kept in a secret"
+	case "cluster":
+		return "the cluster's own authority"
+	}
+	return ""
+}
+
+// MaxDomainObjectName bounds a domain object's name, so "tls-" and it fit a secret's name.
+const MaxDomainObjectName = 59
+
+// CertificateKeySecret is the secret that holds a domain's shared certificate key, in the root
+// tenant; AccountKeySecret holds the cluster's ACME account key for one directory.
+func CertificateKeySecret(domainObject string) string { return "tls-" + domainObject }
+
+const AccountKeySecret = "acme-account"
 
 // VolumeAbility names what a volume class needs that this release does not build. Pinned
 // is the one class built.

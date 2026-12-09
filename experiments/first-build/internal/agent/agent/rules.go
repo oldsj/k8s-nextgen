@@ -50,6 +50,7 @@ func (ag *Agent) rulesNow() error {
 
 // ruleset is the table for the executions held now.
 func (ag *Agent) ruleset() string {
+	gw := ag.gatewayOut() // before the lock: it takes it
 	ag.mu.Lock()
 	defer ag.mu.Unlock()
 	var insts []netns.Instance
@@ -86,5 +87,5 @@ func (ag *Agent) ruleset() string {
 			}
 		}
 	}
-	return netns.Ruleset(insts, flows)
+	return netns.Ruleset(insts, flows, gw)
 }

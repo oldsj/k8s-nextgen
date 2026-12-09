@@ -467,11 +467,33 @@ func (r *Registry) assign(n *node, c *conn) {
 	if err == nil {
 		vols, err = view.NodeVolumes(v, r.k, n.name)
 	}
+	var refs []view.CertRef
+	if err == nil && r.o.Keys != nil {
+		refs, err = view.NodeCertificates(v, r.k, gws)
+	}
 	v.Close()
 	if err != nil {
 		return
 	}
-	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols})
+	certs := []nodeproto.Certificate{}
+	for _, ref := range refs {
+		key, err := r.o.Keys.ReadVersion(r.ctx, "root", ref.KeySecret, ref.KeyVersion)
+		if err != nil {
+			r.o.Logf("node %s: certificate for %s not sent: its key, secret %s version %d: %v", n.name, ref.Cert.Domain, ref.KeySecret, ref.KeyVersion, err)
+			for gi := range gws {
+				for ri := range gws[gi].Routes {
+					if gws[gi].Routes[ri].Domain == ref.Cert.Domain {
+						gws[gi].Routes[ri].Domain = ""
+					}
+				}
+			}
+			continue
+		}
+		c := ref.Cert
+		c.KeyPEM = string(key)
+		certs = append(certs, c)
+	}
+	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs})
 	r.mu.Lock()
 	if string(b) == c.lastSet || c.closed {
 		r.mu.Unlock()
@@ -485,7 +507,7 @@ func (r *Registry) assign(n *node, c *conn) {
 			c.sentAt[k] = c.version
 		}
 	}
-	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws, Volumes: vols}
+	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws, Volumes: vols, Certificates: certs}
 	r.mu.Unlock()
 	if c.nc.Send(nodeproto.Msg{Assign: &msg}) != nil {
 		r.close(n, c, false)

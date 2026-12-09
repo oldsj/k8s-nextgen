@@ -104,7 +104,10 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 			Volumes: []nodeproto.Volume{{ID: vol, Name: "demo/data", Class: "pinned", SizeBytes: 1 << 30, State: "active"}},
 			Gateways: []nodeproto.Gateway{{Name: "home", Class: "built-in", Address: "192.0.2.10", Reach: "private",
 				Routes: []nodeproto.Route{{Name: "demo/listener", Host: "listener.home.example.com", Who: "public", Where: "private",
-					Workload: "listener", Port: port, Backends: []nodeproto.Backend{{Instance: inst, Address: "fd00:0:0:1::2"}}}}}}}}, true
+					Workload: "listener", Port: port, Backends: []nodeproto.Backend{{Instance: inst, Address: "fd00:0:0:1::2"}},
+					Domain: "home.example.com"}}}},
+			Certificates: []nodeproto.Certificate{{Domain: "home.example.com", Names: []string{"*.home.example.com"},
+				NotAfter: "2026-03-01T00:00:00Z", ChainPEM: "-----BEGIN CERTIFICATE-----\n...", KeyPEM: "(the key; never logged)"}}}}, true
 	case "report":
 		return nodeproto.Msg{Report: &nodeproto.Report{Session: sess, Seq: 18, Echo: 4, AssignVersion: 1,
 			Executions: []nodeproto.Execution{exec}, Volumes: []nodeproto.VolumeReport{{Volume: vol, State: "attached"}}}}, true

@@ -14,7 +14,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
-const debugUsage = "debug seed | debug validate -f FILE | debug fairq | debug dbcheck --db FILE [--check full|quick] | debug decide [--dir D] | " + debugConformanceUsage
+const debugUsage = "debug seed | debug validate -f FILE | debug fairq | debug dbcheck --db FILE [--check full|quick] | debug decide [--dir D] | " + debugDNSTXTUsage + " | " + debugConformanceUsage
 
 func runDebug(args []string) int {
 	if len(args) == 0 {
@@ -38,6 +38,8 @@ func runDebug(args []string) int {
 		return debugClock(args[1:])
 	case "conformance":
 		return debugConformance(args[1:])
+	case "dns-txt":
+		return debugDNSTXT(args[1:])
 	}
 	fmt.Fprintf(os.Stderr, "nextgen debug: no command %q\n", args[0])
 	return exitError

@@ -17,15 +17,15 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
-// CodeRootOnly refuses a gateway or a certificate provider outside the root tenant.
+// CodeRootOnly refuses a gateway or a domain outside the root tenant.
 const CodeRootOnly = "P0209"
 
 // edge is the state the route checks read: the store after the changeset, for the kinds they
-// need. Gateways and certificate providers live in the root tenant.
+// need. Gateways and domains live in the root tenant.
 type edge struct {
 	v        store.View
 	k        view.Kinds
-	gw, cp   kinds.KindRev
+	gw, dom  kinds.KindRev
 	route    kinds.KindRev
 	root     store.Tenant
 	t        store.Tenant
@@ -52,7 +52,7 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 		}
 		e.byName[[2]string{pd.kr.Name, pd.row.Name}] = pd
 		switch pd.kr.Name {
-		case "route", "gateway", "certificate_provider":
+		case "route", "gateway", "domain":
 			edgeObjs++
 		case "workload":
 			workloads++
@@ -68,7 +68,7 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 	if e.root, err = v.TenantByID(e.k.Root); err != nil {
 		return nil, err
 	}
-	for name, p := range map[string]*kinds.KindRev{"gateway": &e.gw, "certificate_provider": &e.cp, "route": &e.route} {
+	for name, p := range map[string]*kinds.KindRev{"gateway": &e.gw, "domain": &e.dom, "route": &e.route} {
 		if *p, err = v.Kind(e.root.ID, name); err != nil {
 			return nil, err
 		}
@@ -78,7 +78,7 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 			continue
 		}
 		switch pd.kr.Name {
-		case "gateway", "certificate_provider":
+		case "gateway", "domain":
 			if t.ID != e.root.ID {
 				add(kinds.Rejection{Code: CodeRootOnly, Object: pd.row.Name,
 					Message: fmt.Sprintf("a %s lives in the root tenant, where every tenant's routes find it", pd.kr.Name)})
@@ -90,9 +90,8 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 					add(kinds.Rejection{Code: kinds.CodeRange, Object: pd.row.Name, Field: "address",
 						Message: fmt.Sprintf("%q is not an IP address", addr)})
 				}
-			} else if d := view.FStr(pd.kr, pd.object(), kinds.CertProviderDomain); !derive.ValidHost(d) {
-				add(kinds.Rejection{Code: kinds.CodeRange, Object: pd.row.Name, Field: "domain",
-					Message: fmt.Sprintf("%q is not a domain of two labels or more", d)})
+			} else if err := e.checkDomain(pd); err != nil {
+				return nil, err
 			}
 		case "route":
 			if err := e.checkRoute(pd); err != nil {
@@ -152,24 +151,32 @@ func (e *edge) checkRoute(pd *pending) error {
 		}
 	}
 
-	// The certificate: one wildcard per provider domain; no fallback to the cluster's authority.
-	providers, err := e.providers()
+	// The certificate: a closed choice. The domain's shared wildcard is the one built; the
+	// cluster's own authority is never a default or a fallback.
+	choice := view.FStr(rk, o, kinds.RouteCertificate)
+	if ability := derive.CertificateUnbuilt(choice); ability != "" {
+		e.refuse(name, "certificate", "R0207", map[string]string{"value": choice, "ability": ability})
+	}
+	doms, err := e.domains()
 	if err != nil {
 		return err
 	}
-	domains := make([]string, 0, len(providers))
-	for _, p := range providers {
-		domains = append(domains, view.FStr(e.cp, p, kinds.CertProviderDomain))
+	names := make([]string, 0, len(doms))
+	for _, d := range doms {
+		names = append(names, view.FStr(e.dom, d, kinds.DomainName))
 	}
-	domain, covered := derive.CertificateFor(host, domains)
-	provider := ""
+	domain, covered := derive.CertificateFor(host, names)
+	var dom store.Object
 	switch {
 	case domain == "":
-		e.refuse(name, "host", "R0201", map[string]string{"host": host, "domain": parentDomain(host), "providers": jsonList(domains)})
-	case !covered:
+		e.refuse(name, "host", "R0201", map[string]string{"host": host, "domain": parentDomain(host), "domains": jsonList(names)})
+	case !covered && choice == "shared":
 		e.refuse(name, "host", "R0202", map[string]string{"host": host, "domain": domain, "instead": derive.Instead(host, domain)})
 	default:
-		provider = providers[slices.Index(domains, domain)].Name
+		dom = doms[slices.Index(names, domain)]
+		if choice == "shared" && view.FStr(e.dom, dom, kinds.DomainCertificates) != "dns-challenge" {
+			e.refuse(name, "certificate", "R0208", map[string]string{"host": host, "domain": domain, "object": dom.Name})
+		}
 	}
 
 	// One route per host, in the whole cluster.
@@ -191,7 +198,7 @@ func (e *edge) checkRoute(pd *pending) error {
 
 	if !e.rejected[name] {
 		e.lines[name] = derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
-			view.FStr(rk, o, kinds.RouteWhere), domain, provider)
+			view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, view.FStr(e.dom, dom, kinds.DomainDirectory))
 	}
 	return nil
 }
@@ -279,9 +286,9 @@ func (e *edge) tenantGateway() (string, error) {
 	return view.FStr(e.k.Tenant, o, kinds.TenantGateway), nil
 }
 
-// providers lists the certificate providers after the changeset.
-func (e *edge) providers() ([]store.Object, error) {
-	live, err := e.v.List(e.root.ID, e.cp.Kind, "", 0)
+// domains lists the declared domains after the changeset.
+func (e *edge) domains() ([]store.Object, error) {
+	live, err := e.v.List(e.root.ID, e.dom.Kind, "", 0)
 	if err != nil {
 		return nil, err
 	}
@@ -290,14 +297,14 @@ func (e *edge) providers() ([]store.Object, error) {
 		if o.State != store.Live {
 			continue
 		}
-		if e.t.ID == e.root.ID && e.byName[[2]string{"certificate_provider", o.Name}] != nil {
+		if e.t.ID == e.root.ID && e.byName[[2]string{"domain", o.Name}] != nil {
 			continue
 		}
 		out = append(out, o)
 	}
 	if e.t.ID == e.root.ID {
 		for k, pd := range e.byName {
-			if k[0] == "certificate_provider" {
+			if k[0] == "domain" {
 				out = append(out, pd.object())
 			}
 		}
@@ -353,4 +360,69 @@ func parentDomain(host string) string {
 func jsonList(xs []string) string {
 	b, _ := json.Marshal(append([]string{}, xs...))
 	return string(b)
+}
+
+// refuseDomain adds one of the domain kind's diagnoses as a refusal of a domain.
+func (e *edge) refuseDomain(object, field, code string, facts map[string]string) {
+	d, _ := e.dom.Diagnosis(code)
+	r := diag.Render(d, facts)
+	msg := r.First
+	for _, m := range r.More {
+		msg += "\n  " + m
+	}
+	e.reject(kinds.Rejection{Code: code, Object: object, Field: field, Message: msg, Help: r.Help, Facts: facts})
+}
+
+// checkDomain checks a domain put: its name, that it is declared once, that each half it
+// turns on has a DNS method and a credential, what RFC 2136 needs, and what is not built.
+func (e *edge) checkDomain(pd *pending) error {
+	o, name, kr := pd.object(), pd.row.Name, pd.kr
+	d := view.FStr(kr, o, kinds.DomainName)
+	if !derive.ValidHost(d) {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "domain",
+			Message: fmt.Sprintf("%q is not a domain of two labels or more", d)})
+		return nil
+	}
+	if len(name) > derive.MaxDomainObjectName {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name,
+			Message: fmt.Sprintf("a domain's name is at most %d bytes, so its certificate key's secret name fits", derive.MaxDomainObjectName)})
+	}
+	doms, err := e.domains()
+	if err != nil {
+		return err
+	}
+	for _, other := range doms {
+		if other.Name != name && view.FStr(e.dom, other, kinds.DomainName) == d {
+			e.refuseDomain(name, "domain", "R0406", map[string]string{"domain": d, "other": other.Name})
+		}
+	}
+	if r := view.FStr(kr, o, kinds.DomainRecords); r != "none" {
+		e.refuseDomain(name, "records", "R0403", map[string]string{"setting": "records", "value": r,
+			"ability": "writing DNS records for routes (the records half)"})
+	}
+	if view.FStr(kr, o, kinds.DomainCertificates) != "dns-challenge" {
+		return nil
+	}
+	method := view.FStr(kr, o, kinds.DomainCertificatesDNS)
+	if method == "" {
+		method = view.FStr(kr, o, kinds.DomainDNS)
+	}
+	cred := view.FStr(kr, o, kinds.DomainCertificatesCredential)
+	if cred == "" {
+		cred = view.FStr(kr, o, kinds.DomainCredential)
+	}
+	switch {
+	case method == "":
+		e.refuseDomain(name, "dns", "R0404", map[string]string{"half": "certificates", "missing": "DNS method"})
+	case cred == "":
+		e.refuseDomain(name, "credential", "R0404", map[string]string{"half": "certificates", "missing": "credential"})
+	}
+	if method == "rfc2136" {
+		for _, f := range []kinds.ReadField{kinds.DomainServer, kinds.DomainKeyName} {
+			if view.FStr(kr, o, f) == "" {
+				e.refuseDomain(name, f.Name, "R0405", map[string]string{"missing": f.Name})
+			}
+		}
+	}
+	return nil
 }

@@ -746,7 +746,7 @@ Secrets, the core: a `secret` seed kind, the default provider, `nextgen secret s
    - The additional data is the version's address (the tenant's identity, the name and the version), so a sealed value moved to another address does not open.
    - The file is rewritten whole on each set: a synced temporary file, a rename, then a synced directory.
    - A value is at most 64 KiB. Every version is kept: nothing refers to versions yet, so nothing frees one.
-7. **The root key.** `secrets.key` in the store's directory by default; `--secret-key FILE` puts it elsewhere. It is 64 hex digits, mode 0600, and is made on the first start, when neither file exists.
+7. **The root key.** Outside the store's directory by default (see "Build log: slice 6" and "Build log: secrets fixes after the review"); `--secret-key FILE` puts it elsewhere. It is 64 hex digits, mode 0600, and is made on the first start, when neither file exists.
    - **This departs from the design,** as this plan says. The key is a root-only file, not sealed to the machine, and there are no recovery shares.
    - In the default place, a copy of the store's directory carries both the key and the values. The design's backup keeps them apart, so a backup should use `--secret-key` outside the directory.
 8. **Start-up refusals.** The provider opens before the store. Each refusal is one line and changes nothing, like the store's other start-up refusals. It refuses when:
@@ -1108,3 +1108,208 @@ Three small items. Stage 2's step 10 and step 12 show each one.
 - A device that already carries a foreign signature; the code refuses it, but no test made one.
 - A volume set aside while its instance still runs. The unmount fails and is retried at the next Assign. Not exercised.
 - Postgres itself.
+
+## Build log: domains and DNS
+
+Slice 5, reshaped by the owner's decision on domains: a cluster declares each domain once, and a route's certificate is one of four stated choices.
+
+### Built
+- **The `domain` kind** replaces `certificate_provider`. It is declared in the root tenant only (P0209), as a gateway is. Its fields:
+  - `domain`, the zone's apex;
+  - `dns`, `credential`, `dns_server` and `dns_key_name`, which both halves share;
+  - `certificates` (`dns-challenge` by default, or `none`), with its own `certificates_dns` and `certificates_credential` when they differ;
+  - `records` (`none` by default, or `dns`), with `records_dns` and `records_credential`;
+  - `directory` (Let's Encrypt by default), `directory_root` (one more trusted root, for a test authority) and `contact`.
+  The halves are flat fields with a prefix, because a record type exists only inside lists.
+- **Plan refuses a domain** it cannot serve as declared:
+  - R0403: `records: dns`, which is not built;
+  - R0404: a half with no DNS method or credential;
+  - R0405: `rfc2136` without `dns_server` or `dns_key_name`;
+  - R0406: a domain already declared by another object.
+- **`route.certificate`** is `shared` (the default), `own`, `supplied` or `cluster`. Only `shared` is built. The other three are refused with R0207, which names what is missing and says a route is never served without TLS.
+  - R0201 now lists the fixes in order: declare a domain; `certificate: cluster`; `certificate: supplied`.
+  - R0208 refuses a shared certificate from a domain with `certificates: none`.
+- **The plan's route line** names the certificate, its domain and its issuer. A second line gives its limits: one key for every route under the domain; the wildcard name is public in Certificate Transparency logs; renewal follows the issuer's renewal information, else two thirds of the certificate's life.
+- **`internal/dnswrite`** puts the libdns interface behind three calls:
+  - `Present` adds one TXT value;
+  - `Clear` removes that value and leaves any others;
+  - `Wait` polls every authoritative server, with recursion off, until each answers with the value (or without it).
+  A write is refused unless its name is `_acme-challenge.<domain>` or one label below it.
+  The authoritative servers are the zone's NS records, each resolved through `/etc/resolv.conf`, on port 53. The server's `--dns-authority HOST:PORT` replaces them, as a test hook, for a zone that is not delegated (the test bed's).
+- **Two methods are compiled in:** `rfc2136` (TSIG, hmac-sha256/384/512) and `cloudflare`.
+  - **Why Cloudflare:** of the hosted providers, its libdns module is the most used and the most recently released, and it covers the most hosted zones.
+  - **Its credential:** one secret holding one token, or two lines: a token with Zone.DNS:Edit on this zone only, then a token with Zone:Read on all zones, which the module uses to find the zone by name.
+  - **Not tested:** the Cloudflare method has not been run against Cloudflare.
+- **`nextgen domain check NAME`** is read-only. It prints:
+  - the domain's name servers;
+  - the shipped method that serves them (Cloudflare, found by `*.ns.cloudflare.com`) and the credential to create;
+  - otherwise the RFC 2136 recipe (a TSIG key granted TXT updates and nothing more), and the `_acme-challenge` CNAME delegation to a zone on a shipped method.
+  It names an existing `_acme-challenge` CNAME when there is one.
+- **`nextgen debug dns-txt set|clear NAME --zone Z --value V --method M ... --secret-file F [--authority A]`** writes or removes one value and waits for every authoritative server. The credential comes from a file, never from the command line.
+- **`testbed.sh`:** `TESTBED_NO_VG=1` brings up Pebble and BIND only, with no lvm2, loop device or volume group. This is the one change to A's file. It ran in the dev pod: root, Debian 12, no loop devices.
+
+### Libraries, read before use
+- **github.com/mholt/acmez/v3 v3.1.7.** I read `client.go`, `solver.go`, `acme/ari.go`, `acme/order.go` and `acme/certificate.go`.
+  - `ObtainCertificate(ctx, OrderParameters)` takes `Replaces` for an ARI replacement.
+  - A solver may implement `Wait`, which runs after `Present` and before the challenge is accepted.
+  - `GetRenewalInfo` returns an error wrapping `ErrUnsupported` when the directory has no `renewalInfo`.
+  - Its go.mod pins Pebble v2.10.1 for its own tests.
+- **github.com/libdns/libdns v1.1.1.** Records are typed (`libdns.TXT{Name, TTL, Text}`), with names relative to the zone. Text is one unquoted string; the provider splits it.
+- **github.com/libdns/rfc2136 v1.0.1**, read in full because the reviewer warned about it.
+  - **Its history:** it now has releases (v1.0.1, tagged 2025-05-02). The provider is 187 lines, with a 503-line test file, built on miekg/dns (v1.1.72 here).
+  - **How it writes:** `AppendRecords` sends one TSIG-signed UPDATE that inserts. `DeleteRecords` with data removes that exact record. Both use TCP only, with a TSIG fudge of 300 s.
+  - **How it fails:** it checks only the Rcode and adds the extended error's text, so a wrong key reads `dns: bad authentication`. That is enough for a diagnosis.
+  - **What it lacks:** it does not find the zone, so the domain must be the zone's apex. `GetRecords` uses AXFR, which dnswrite never calls. It splits TXT strings with Go's `%q`, which is safe for the base64url values of challenges.
+  - **Verdict:** small, plain and tested; I trust it for TXT insert and delete. Running it against the test bed's BIND confirmed the writes, the deletes and the refused key.
+- **github.com/libdns/cloudflare v0.2.2.** I read the provider and the README.
+  - It looks the zone up by exact name.
+  - Its README states the token scopes above.
+  - It carries a TODO for retries and rate limits, so a 429 fails the attempt and the controller's backoff retries it.
+
+### Shown, in the dev pod, with `TESTBED_NO_VG=1 testbed.sh up`
+- **Writes, with `debug dns-txt` against BIND on 127.0.0.1:5353:**
+  - `set` was answered by the authority in under 0.1 s, and `dig` showed the value;
+  - `clear` removed it;
+  - `www.trial.example.test` was refused before anything was sent;
+  - a wrong TSIG secret gave `dns: bad authentication` in 0.01 s.
+- **`domain check`** on public names named Cloudflare and the token scope for a zone it serves, and gave the RFC 2136 recipe and the CNAME delegation for one it does not.
+
+### Choices for the owner
+1. **Domains are root-only.** A tenant cannot declare its own domain in this build.
+2. **The declared name must be the zone's apex.** libdns needs the zone, and finding it from the SOA record is not built. A subdomain is served through a CNAME delegation of `_acme-challenge`.
+3. **The Cloudflare credential:** should the second token (Zone:Read on all zones) be required, so the first can be limited to one zone? Today one token with both permissions on all zones is also accepted.
+4. **`records: dns`** (the design's external DNS) is refused at plan time until it is built.
+
+## Build log: slice 6
+
+### Built
+- **The certificates controller** (`internal/controllers/certificates.go`, actor `controller:certificates`) reads the root tenant's domains every 2 s. For each domain with `certificates: dns-challenge`, it keeps the shared certificate `*.<domain>`:
+  1. **Self-check.** It writes `_acme-challenge.<domain>` = `nextgen-self-check-<random>`, waits until every authoritative server answers it, then removes it. This runs before every order, so a domain checks itself as soon as it is declared.
+  2. **Order.** acmez orders by DNS challenge, through the same writer. The account key is the secret `acme-account` in the root tenant, made once. The certificate key is new for each order and is kept as the secret `tls-<domain object>` only once the order succeeds.
+  3. **Record.** A `certificate` decision targets the domain. It holds the names, issuer, serial, `not_before`, `not_after`, `renew_at`, `renew_by` (`ari` or `two-thirds`), the chain, `key_secret` with its `key_version`, the directory and the account URL. The chain is public, so it is in the store; the keys are not.
+  4. **Renewal.** It renews at the time the issuer's renewal information selects, else at two thirds of the certificate's life. A renewal names the old certificate in `replaces`, and orders again without it if the issuer refuses.
+  5. **Failure.** It opens R0401 (the self-check failed) or R0402 (the order failed) on the domain. Each gives the cause and `certificate: none issued yet`, or the days the current one has left. It retries after 1 min, doubling to 1 h, and at once when the domain object changes. A success ends the open diagnosis.
+  6. **Restart.** Nothing is ordered when the domain has a live certificate for `*.<domain>` from the same directory whose `renew_at` has not come.
+- **The secrets write path for controllers:** `secrets.Service.Write(ctx, principal, tenant, name, value)` returns the version that holds the value. `ReadVersion` reads a pinned version, as a certificate pins its key. A controller's version is recorded under its controller name.
+- **Protocol version 6** (pinned `sha256:e1095558…6766`) sends the certificate and its key to a node only when one of its gateways has a route under the domain. The session reads the key at the pinned version for each Assign; the key never enters the store.
+- **The fake node** prints `certificate D: NAMES, not after T, its key held`, and never the key.
+- **The secrets root key's default moves out of the store's directory:**
+  - the file is `secrets-<12 hex>.key`, named for the store's directory, so two stores on one machine never share a key by accident;
+  - run as root, it is in `/etc/nextgen` (directory 0700, file 0600, made on the first start);
+  - otherwise, in `$XDG_CONFIG_HOME/nextgen` (default `~/.config/nextgen`);
+  - `--secret-key` still overrides it, and the one-line start-up refusals stay (two more after the review: a symbolic link and another owner).
+  - The demonstration scripts (`stage1.sh`, `stage2.sh`, `dbstart.sh` and `certs-testbed.sh`) pass `--secret-key DIR.secrets.key` inside their work directory. stage1's copied store uses the original store's key, as a restore would.
+- **Backups.** A backup of the store copies `secrets.sealed` with the rest of the store's directory, and never the root key: without the key, the sealed file is unreadable. Keep one copy of the key in the owner's password manager, typed or pasted in by hand. No command prints it; read it from the file once, when the cluster is set up.
+
+### Protocol fields for A (version 6)
+- `Assign.Certificates []Certificate`, where `Certificate` is `{Domain, Names []string, NotAfter (RFC 3339), ChainPEM, KeyPEM (PKCS #8)}`.
+- `Route.Domain` names the entry in `Assign.Certificates` that serves `Route.Host`. It is `""` while no certificate is issued, and the gateway then serves nothing for that host.
+- **The one place they plug in:** where the proxy now loads its test certificate from files, build a `tls.Certificate` with `tls.X509KeyPair([]byte(c.ChainPEM), []byte(c.KeyPEM))` for each entry. Then select by `Route.Domain` (or by SNI against `Names`) in `GetCertificate`.
+- **Handling the key:** keep it in memory only, never log it, and replace the set on every Assign.
+
+### Shown, in the dev pod, with `scripts/certs-testbed.sh` (Pebble v2.10.3 and BIND from `testbed.sh`)
+1. **A wrong TSIG secret.** R0401 was open on the domain within 2 s of the apply: `add TXT _acme-challenge.trial.example.test: dns: bad authentication`.
+2. **Issuance.** The self-check passed, and Pebble issued `*.trial.example.test` 7 s after the apply.
+   - `renew_by: ari`: Pebble offers renewal information, and `renew_at` fell inside its window.
+   - The chain verifies with `openssl verify` to Pebble's issuing root.
+3. **Delivery.** A fake node with the route `page.trial.example.test` printed the route as `served with the certificate of trial.example.test`, then the certificate's names and expiry, with `its key held`.
+4. **Restart.** After a restart and 10 s, there was still one certificate decision, and no second self-check or order.
+5. **No leaks.** There was no `PRIVATE KEY` and no TSIG secret in any file under the work directory. That covers both stores, their kept logs and snapshots, `log read`, the servers' logs and the fake node's log. The one exception is the fake node's own identity key.
+- **`stage2.sh` step 13** shows the plan refusals R0403, R0405, R0404 and R0406, and R0401 within 2 s for a DNS server that cannot be reached, with no test bed.
+
+### Not shown, and limits
+- **Renewal itself.** A certificate reaching `renew_at` was not exercised. Pebble's certificates last 90 days here, so it would need a clock hook or a short-lived profile.
+- **R0402,** an order that fails after the self-check passes.
+- **Cloudflare,** against Cloudflare.
+- **Let's Encrypt's own limits.**
+  - A new key is made for each order. The account is registered again (idempotently) for each attempt.
+  - A domain cannot be deleted in this stage (P0504), so its controller keeps retrying, with backoff, until the object is changed.
+  - The self-check runs before every attempt, which means one TXT write and removal for each retry.
+
+## Build log: secrets fixes after the review
+
+An independent review of slice 4 read the code and ran nothing. I confirmed each of the six defects with one command before fixing it. All six were real.
+
+1. **A guess-checking oracle.** Confirmed: a second admin's `POST /v1/secret/plan` was rejected P0401, yet the reply said `"changed":false,"version":1` for the right value and `"changed":true,"version":2` for a wrong one. The CLI hid this; the API did not.
+   - **Fix:** `Set` plans the new version first. A rejected plan returns only the plan, before the value is compared with anything.
+   - **Step 14** checks that the API's replies to a right and a wrong guess are byte for byte the same.
+2. **A restore that silently lacks secrets.** Confirmed by the step itself before the fix: a start with an empty provider opened nothing.
+   - **Fix:** a new controller, `controller:secrets`, compares every version the store names with the provider, at start and every 10 s. For each missing version it opens R0501 on the secret: `secret db in root/s14: the secret provider holds no value for version 1, which the store names`. The fix it gives is to set the secret again, or to restore `secrets.sealed` from the same backup, with its key.
+   - Starting is not refused.
+   - The diagnosis ends when the provider holds that version again, or holds a newer current version. A version replaced that way is not opened again.
+3. **A lost value blocked setting again.** Confirmed: `secret x version 1: the provider holds no such version`, exit 1.
+   - **Fix:** a current version the provider lacks counts as changed, so the new value becomes the next version.
+   - **Step 14** sets it again as version 2 and sees R0501 end.
+4. **Advice that could destroy another store's key.** Confirmed in the text: `restore it, or remove the key to start with no secrets`.
+   - **Fix:** no refusal tells anyone to remove a key file. Instead: restore the sealed file from the same backup as the store; if the key belongs to another store, give this one its own key with `--secret-key`.
+   - **The default path now always carries the store's directory:** `/etc/nextgen/secrets-<12 hex>.key` as root, and the same name under `~/.config/nextgen` otherwise. The hex is the first 12 digits of the SHA-256 of the directory's absolute path.
+   - **The cost:** a store moved to another directory is refused, with the "key is missing" line, until it is given its key with `--secret-key`. Installs should pass `--secret-key` explicitly.
+5. **No key id.** Confirmed: the sealed file had only `format`, `check` and `values`.
+   - **Fix:** the sealed file names its key (`key_id`), and so does each value (`<key id>:<base64>`). The id is 16 hex digits of a SHA-256 of a fixed label and the key, so it reveals nothing of the key.
+   - A wrong key is refused, naming both ids. A rotation can reseal values one at a time.
+   - The format stays 1. A sealed file without a key id is refused, because stores are disposable.
+6. **The key file's owner and symbolic links.** Confirmed: the server started with the key given as a symbolic link.
+   - **Fix:** `Lstat` refuses a symbolic link, anything but a regular file, and a file owned by a user other than the server's.
+   - The stale build log line (item 7 of slice 4) is corrected.
+
+**Pins today, for the owner's decision.**
+- A domain's `credential` (and `certificates_credential`) reads the secret's current version at each attempt.
+- A certificate's `key_secret` pins `key_version`. The session sends that exact version to nodes, so a later key version does not reach a node until a certificate names it.
+
+**Not shown.** A rotation of the root key, and a file owned by another user (that needs two users; the pod runs as root).
+
+## Build log: slice 7
+
+### What was built
+- **`nextgen gateway`** is a mode of the one binary (`cmd/nextgen/gateway.go`, `internal/agent/gateway`). It uses only Go's standard library: `net/http`, `httputil.ReverseProxy` and `crypto/tls`. It refuses to run as root.
+- **Its unit, `nextgen-gateway.service`,** runs it as the system user `nextgen-gw`, which `install.sh install` makes, with no home and no shell. The unit grants one capability, `CAP_NET_BIND_SERVICE`, through `AmbientCapabilities` and `CapabilityBoundingSet`, so it binds 443 and 80 without root. It also sets `NoNewPrivileges`, `ProtectSystem=strict`, `LimitCORE=0` and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`. `install.sh` lists it in `UNITS`; `remove --purge` also removes the user.
+- **The socket.** The agent listens on `/run/nextgen/gateway.sock`, owned by root with group `nextgen-gw`, mode 0660. It also checks the peer's kernel credentials (`SO_PEERCRED`) and accepts only root or the gateway's user.
+  - The agent writes one JSON snapshot per line: the gateways it serves, each route's host and backends (`[v6]:port` and ready or not), and the certificates with their keys. The whole state goes each time, at once on connect and again on any change. Nothing flows back.
+  - The agent sends nothing until its first Assign, so a restarted agent never hands the gateway an empty table.
+  - The gateway keeps serving its last snapshot while the agent is away and redials every second.
+- **The agent** takes `--gateway-user nextgen-gw` (in the agent's unit). It leaves out a gateway whose address no interface holds and logs `gateway NAME: address A is not held by this node; not served`. It rechecks readiness every 0.5 s.
+- **Certificates.** Protocol 6 landed while this slice was built, so they are wired: `Assign.Certificates` replaces the gateway's set on every Assign. A route is served only once its `Route.Domain` names a certificate in that set. Until then its host is not served at all: the handshake fails and port 80 gives 404.
+  - The test hook `--gateway-test-cert` and `--gateway-test-key` (needs `NEXTGEN_TEST_HOOKS=1`) adds a pair from files and serves every route with it.
+  - Certificates join in one place, `gatewayCerts` in `internal/agent/agent/gateway.go`.
+  - Keys are held in memory only. `Cert` prints as its names only. The gateway logs names, a SHA-256 prefix and the expiry date.
+- **Serving.**
+  - 443: the certificate is chosen by server name, the exact name first, then the wildcard one label up. A name nothing covers, or no name, fails the handshake. HTTP/1.1 and HTTP/2. A Host that differs from the server name gets 421.
+  - 80: a 308 to HTTPS for a routed host, and 404 otherwise.
+  - Any unknown host gets the same `404 not found`.
+  - A route with no ready instance gets `503 no instance is ready` with `Retry-After: 1`, at once.
+  - Requests go round robin over ready instances, with the original Host. X-Forwarded-For, -Host and -Proto are set; ones the client sent are dropped.
+  - Upgrades pass through.
+- **Identity headers removed from every request.** The prefix `X-Nextgen-` is reserved for the sign-in slice (`X-Nextgen-User`, `X-Nextgen-Email`, `X-Nextgen-Groups`). These are also removed:
+  - `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`, `X-Forwarded-Access-Token`;
+  - `X-Auth-Request-User`, `-Email`, `-Preferred-Username`, `-Groups`, `-Access-Token`;
+  - `X-Remote-User`, `Remote-User`, `Remote-Email`, `Remote-Groups`, `Remote-Name`, `X-Webauth-User`, `X-Webauth-Email`.
+- **Limits.**
+  - From clients: request headers 64 KiB, 10 s for them to arrive, idle connections 120 s.
+  - No limit on a body or a response, so downloads, uploads and WebSockets live.
+  - To instances: 3 s to connect, 60 s for the response headers, response headers 64 KiB.
+  - A stopping gateway gives requests in flight 5 s.
+- **The output rule.** Table `inet nextgen` gains set `gateway` (IPv6 address and port) and chain `output`. For the gateway's uid it accepts established traffic and new TCP connections to the set, and drops everything else. The set holds every backend of every served route.
+
+### Checks, in the VM, through the real control plane
+- Units were installed with `install.sh`, with a self-made P-256 wildcard pair through the test hook. The domain's directory and DNS server pointed at closed local ports, so nothing left the machine.
+- The page workload was busybox `httpd` on 8080 and `nc` on 8081.
+  - The `nc` script echoed the request's headers, or answered an upgrade with 101 and then echoed bytes.
+  - A WebSocket check sees the upgrade and the bytes pass. It does not check WebSocket framing.
+- Results:
+  - **Address check.** A gateway at an address the node lacks was logged and left out. After the gateway was moved to the node's address, it listened within seconds.
+  - **Requests.** HTTPS returned the page over HTTP/2. Port 80 gave 308 with the path and query kept. An unknown host gave 404. A name no certificate covers failed the handshake. A Host header that differs from the server name gave 421. The WebSocket echo passed.
+  - **Forged headers.** `X-Nextgen-User`, `X-Nextgen-Anything`, `X-Forwarded-User` and `Remote-User` from the client did not reach the app. A client's `X-Forwarded-For` was replaced.
+  - **The gateway's user** reached the routed 8080. It timed out on an unrouted instance's 8080, which root reached, on an unrouted port of the routed instance, and on the API on loopback. The drop counter rose.
+  - **From inside the page instance,** the other instance and the gateway's address were unreachable.
+  - **Listeners.** The node listened on the API on loopback and the gateway's 443 and 80, nothing else.
+  - **Agent `kill -9`** 4 s into a 64 MiB download at 4 MiB/s: the download finished whole (67108864 bytes, curl exit 0). The gateway logged the lost connection and reconnected to the restarted agent.
+  - **Gateway restart:** 14 ms from `stopping` to listening again. One of 300 requests, sent every 10 ms, failed.
+  - **Not ready.** The page's `httpd` was stopped in the instance: 503 within 0.9 to 1.1 s, answered in 5 ms. After it was let back, 200 again within 1.5 to 2.5 s, with no gateway restart.
+  - **No certificate.** With no test pair and no issued certificate, the route was not served: the handshake failed and port 80 gave 404.
+  - `scripts/stage4.sh` passed.
+- **A fix in `stage4.sh`.** Its server now takes `--secret-key` in its work directory. The new default as root, `/etc/nextgen/secrets.key`, was left behind by a stage 4 run, and the next `install.sh` server then refused to start: the key was there and `secrets.sealed` was not.
+
+### Not done, and limits
+- Not run: a certificate issued by Pebble and delivered over protocol 6, end to end. HTTP/2 to instances, and WebSocket over HTTP/2.
+- The gateway listens only once a snapshot names its address. With the agent down at boot, it serves nothing until the agent's first Assign.
+- One gateway process serves every gateway on the node. A route's backends on other nodes count as not ready, because readiness comes from this agent's own executions.

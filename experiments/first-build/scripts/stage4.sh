@@ -235,7 +235,7 @@ serve() {
 	local i=0
 	mkdir -p "$D"
 	rm -f "$D/nextgen.addr"
-	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --time-scale "$SCALE" --progress-deadline 20s $LISTEN >>"$D.out" 2>>"$D.err" &
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" --time-scale "$SCALE" --progress-deadline 20s $LISTEN >>"$D.out" 2>>"$D.err" &
 	PID=$!
 	while [ ! -f "$D/nextgen.addr" ]; do
 		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$D.err")"

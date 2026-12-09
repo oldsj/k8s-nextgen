@@ -37,13 +37,20 @@ func runAgent(args []string) int {
 	die := fs.String("die-after-ready", "", "test hook: exit with no cleanup after the first report showing WORKLOAD ready")
 	machine := fs.String("machine-id", "", "test hook: the machine ID")
 	vg := fs.String("volume-group", "", "the LVM volume group that holds this node's Pinned volumes")
+	gwUser := fs.String("gateway-user", "", "the gateway's user: the agent opens the gateway's socket for it and limits its connections")
+	gwCert := fs.String("gateway-test-cert", "", "test hook: a certificate chain (PEM) for the gateway to serve")
+	gwKey := fs.String("gateway-test-key", "", "test hook: its key (PEM)")
 	bootFile := fs.String("boot-id-file", "", "test hook: read the boot ID from this file instead of /proc/sys/kernel/random/boot_id")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+agentUsage)
 		return exitError
 	}
-	if (*die != "" || *machine != "" || *bootFile != "") && os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
-		fmt.Fprintln(os.Stderr, "nextgen agent: --die-after-ready, --machine-id and --boot-id-file need NEXTGEN_TEST_HOOKS=1")
+	if (*die != "" || *machine != "" || *bootFile != "" || *gwCert != "" || *gwKey != "") && os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --die-after-ready, --machine-id, --boot-id-file and --gateway-test-* need NEXTGEN_TEST_HOOKS=1")
+		return exitError
+	}
+	if (*gwCert == "") != (*gwKey == "") || (*gwCert != "" && *gwUser == "") {
+		fmt.Fprintln(os.Stderr, "nextgen agent: --gateway-test-cert and --gateway-test-key go together, with --gateway-user")
 		return exitError
 	}
 	if *server == "" || *node == "" || *token == "" {
@@ -76,7 +83,8 @@ func runAgent(args []string) int {
 	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Node: *node, Token: *token,
 		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
 		Release: release.Version, RootfsWrites: release.RootfsWrites, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
-		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile, VolumeGroup: *vg})
+		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile, VolumeGroup: *vg,
+		GatewayUser: *gwUser, GatewayTestCert: *gwCert, GatewayTestKey: *gwKey})
 }
 
 func agentClean(args []string) int {

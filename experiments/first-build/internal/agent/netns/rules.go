@@ -35,8 +35,15 @@ type Flow struct {
 	Port       int
 }
 
+// GatewayOut limits the gateway's user: it may open connections only to these instance
+// addresses and ports. Replies on connections made to it pass. Nil: no gateway on the node.
+type GatewayOut struct {
+	UID int
+	To  []netip.AddrPort // IPv6
+}
+
 // Ruleset is the table's text for nft -f: it replaces the table in one transaction.
-func Ruleset(insts []Instance, flows []Flow) string {
+func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut) string {
 	var src6, src4, calls, accepts []string
 	for _, i := range insts {
 		if i.Veth == "" {
@@ -69,6 +76,21 @@ func Ruleset(insts []Instance, flows []Flow) string {
 	b.WriteString(set("src4", "ifname . ipv4_addr", src4))
 	b.WriteString(set("calls", "ifname . ipv6_addr . inet_service", calls))
 	b.WriteString(set("accepts", "ifname . ipv6_addr . inet_service", accepts))
+	if gw != nil {
+		var to []string
+		for _, ap := range gw.To {
+			if ap.Addr().Is6() {
+				to = append(to, fmt.Sprintf("%s . %d", ap.Addr(), ap.Port()))
+			}
+		}
+		b.WriteString(set("gateway", "ipv6_addr . inet_service", to))
+		fmt.Fprintf(&b, `  chain output { type filter hook output priority filter; policy accept;
+    meta skuid %d ct state established,related accept
+    meta skuid %d ct state new ip6 daddr . tcp dport @gateway accept
+    meta skuid %d counter drop
+  }
+`, gw.UID, gw.UID, gw.UID)
+	}
 	b.WriteString(`  chain prerouting { type filter hook prerouting priority raw; policy accept;
     iifname "ngh*" ip6 saddr fe80::/10 accept
     iifname "ngh*" iifname . ip6 saddr != @src6 drop

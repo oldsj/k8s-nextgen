@@ -237,7 +237,7 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 				}
 				version = m.Assign.Version
 				vols = m.Assign.Volumes
-				if g := gatewayLines(m.Assign.Gateways); g != lastGateways {
+				if g := gatewayLines(m.Assign.Gateways, m.Assign.Certificates); g != lastGateways {
 					lastGateways = g
 					fmt.Print(g)
 				}
@@ -356,8 +356,9 @@ func fakeReport(args []string) int {
 }
 
 // gatewayLines is what the fake node prints when the gateways it holds change: one line per
-// gateway and one per route. The fake node serves nothing; it shows what the agent would.
-func gatewayLines(gws []nodeproto.Gateway) string {
+// gateway, one per route, and one per certificate with its names and expiry, never its key.
+// The fake node serves nothing; it shows what the agent would.
+func gatewayLines(gws []nodeproto.Gateway, certs []nodeproto.Certificate) string {
 	if len(gws) == 0 {
 		return "gateways: none\n"
 	}
@@ -367,7 +368,17 @@ func gatewayLines(gws []nodeproto.Gateway) string {
 		for _, r := range g.Routes {
 			fmt.Fprintf(&b, "  route %s %s -> %s port %d, who %s, where %s, %d backends\n",
 				r.Name, r.Host, r.Workload, r.Port, r.Who, r.Where, len(r.Backends))
+			if r.Domain != "" {
+				fmt.Fprintf(&b, "    served with the certificate of %s\n", r.Domain)
+			}
 		}
+	}
+	for _, c := range certs {
+		key := "no key"
+		if strings.Contains(c.KeyPEM, "PRIVATE KEY") {
+			key = "its key held"
+		}
+		fmt.Fprintf(&b, "certificate %s: %s, not after %s, %s\n", c.Domain, strings.Join(c.Names, ","), c.NotAfter, key)
 	}
 	return b.String()
 }

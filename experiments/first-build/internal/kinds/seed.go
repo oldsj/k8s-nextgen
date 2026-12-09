@@ -25,7 +25,7 @@ const ReleaseActor = "release"
 
 // Controllers are the release's controllers, seeded as actors of type controller. Each acts as
 // "controller:<name>".
-var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement"}
+var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement", "certificates", "secrets"}
 
 // Actor types, as the actor kind's type field holds them.
 const (
@@ -83,7 +83,8 @@ var seedKinds = []struct{ name, def string }{
 	{"secret", `{"class":"declared","converges":"commit","fields":[
 		{"name":"version","type":{"base":"int","min":1},"required":true,"effect":"live"},
 		{"name":"versions","type":{"base":"map","elem":{"base":"string"}},"required":true,"effect":"live"},
-		{"name":"provider","type":{"base":"enum","values":["file"]},"default":"file","effect":"live"}]}`},
+		{"name":"provider","type":{"base":"enum","values":["file"]},"default":"file","effect":"live"}],
+		"diagnoses":` + secretDiagnoses + `}`},
 	{"workload", `{"class":"declared","converges":"controller","fields":[
 		{"name":"image","type":{"base":"string","max_len":512},"required":true,"effect":"replace"},
 		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"replace"},
@@ -117,13 +118,28 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true,"effect":"live"},
 		{"name":"gateway","type":{"base":"string","max_len":63},"effect":"live"},
 		{"name":"who","type":{"base":"enum","values":["public","signed-in","members"]},"default":"members","effect":"live"},
-		{"name":"where","type":{"base":"enum","values":["private","internet"]},"default":"private","effect":"live"}],
+		{"name":"where","type":{"base":"enum","values":["private","internet"]},"default":"private","effect":"live"},
+		{"name":"certificate","type":{"base":"enum","values":["shared","own","supplied","cluster"]},"default":"shared","effect":"live"}],
 		"diagnoses":` + routeDiagnoses + `}`},
-	{"certificate_provider", `{"class":"declared","converges":"commit","fields":[
+	// A domain is declared once, with two independent halves: certificates (how the domain's
+	// certificates are obtained) and records (whether the cluster writes DNS records for its
+	// routes). Each half uses the shared dns and credential unless it names its own.
+	{"domain", `{"class":"declared","converges":"commit","fields":[
 		{"name":"domain","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
-		{"name":"dns","type":{"base":"enum","values":["rfc2136"]},"required":true,"effect":"live"},
-		{"name":"credential","type":{"base":"ref","ref":"secret"},"required":true,"effect":"live"},
-		{"name":"directory","type":{"base":"string","max_len":512},"default":"` + ACMEDirectory + `","effect":"live"}]}`},
+		{"name":"dns","type":{"base":"enum","values":["rfc2136","cloudflare"]},"effect":"live"},
+		{"name":"credential","type":{"base":"ref","ref":"secret"},"effect":"live"},
+		{"name":"dns_server","type":{"base":"string","max_len":255},"default":"","effect":"live"},
+		{"name":"dns_key_name","type":{"base":"string","max_len":253},"default":"","effect":"live"},
+		{"name":"certificates","type":{"base":"enum","values":["dns-challenge","none"]},"default":"dns-challenge","effect":"live"},
+		{"name":"certificates_dns","type":{"base":"enum","values":["rfc2136","cloudflare"]},"effect":"live"},
+		{"name":"certificates_credential","type":{"base":"ref","ref":"secret"},"effect":"live"},
+		{"name":"records","type":{"base":"enum","values":["none","dns"]},"default":"none","effect":"live"},
+		{"name":"records_dns","type":{"base":"enum","values":["rfc2136","cloudflare"]},"effect":"live"},
+		{"name":"records_credential","type":{"base":"ref","ref":"secret"},"effect":"live"},
+		{"name":"directory","type":{"base":"string","max_len":512},"default":"` + ACMEDirectory + `","effect":"live"},
+		{"name":"directory_root","type":{"base":"string","max_len":16384},"default":"","effect":"live"},
+		{"name":"contact","type":{"base":"string","max_len":254},"default":"","effect":"live"}],
+		"diagnoses":` + domainDiagnoses + `}`},
 	// The decision kinds (stage 2's fields). Each has its one index, names the facts it copies
 	// (ADR 0003), and refers to the declared object it is about by identity, as text: a name
 	// can be reused while a retiring object still holds it. The belongs-to reference is in
@@ -186,6 +202,22 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"facts","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"live"},
 		{"name":"end_reason","type":{"base":"enum","values":["ready","replaced","retired"]},"effect":"live"},
 		{"name":"replaced_by","type":{"base":"string","max_len":36},"effect":"live"}]}`},
+	// A domain's shared certificate (slice 6): the chain is public and kept here; its key is
+	// the secret key_secret, version key_version, and never in the store.
+	{"certificate", `{"class":"decision","converges":"commit","fields":[
+		{"name":"domain","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
+		{"name":"names","type":{"base":"list","elem":{"base":"string","max_len":253}},"default":[],"effect":"live"},
+		{"name":"issuer","type":{"base":"string","max_len":512},"default":"","effect":"live"},
+		{"name":"serial","type":{"base":"string","max_len":128},"default":"","effect":"live"},
+		{"name":"not_before","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"not_after","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"renew_at","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"renew_by","type":{"base":"enum","values":["ari","two-thirds"]},"default":"two-thirds","effect":"live"},
+		{"name":"chain","type":{"base":"string","max_len":32768},"default":"","effect":"live"},
+		{"name":"key_secret","type":{"base":"string","max_len":63},"default":"","effect":"live"},
+		{"name":"key_version","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"directory","type":{"base":"string","max_len":512},"default":"","effect":"live"},
+		{"name":"account","type":{"base":"string","max_len":512},"default":"","effect":"live"}]}`},
 }
 
 // workloadDiagnoses are the twelve declarations on the workload kind (plans/stage2.md, "The
@@ -257,6 +289,15 @@ const workloadDiagnoses = `[
 	 "help":"the volume's data is not where the node keeps it; check the node's volume group. The instance does not start without it"}]`
 
 // volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
+// secretDiagnoses are the secret kind's. The secrets controller opens R0501 at start for each
+// version the store names that the provider lacks, and ends it once the secret is set again.
+const secretDiagnoses = `[
+	{"code":"R0501","title":"the provider holds no value for a version the store names",
+	 "facts":[{"name":"secret","type":{"base":"string"},"required":true},{"name":"tenant","type":{"base":"string"},"required":true},
+	          {"name":"version","type":{"base":"string"},"required":true}],
+	 "message":"secret {secret} in {tenant}: the secret provider holds no value for version {version}, which the store names",
+	 "help":"set it again: nextgen secret set {secret} --tenant {tenant}; or restore secrets.sealed from the same backup as the store, with its key"}]`
+
 const volumeDiagnoses = `[
 	{"code":"R0301","title":"the volume's class is not built",
 	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"class","type":{"base":"string"},"required":true},
@@ -294,16 +335,16 @@ const ACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"
 // routeDiagnoses are the route's declarations. In this release plan raises each one and refuses
 // the route; none is opened on a live route yet.
 const routeDiagnoses = `[
-	{"code":"R0201","title":"no certificate provider covers the host",
+	{"code":"R0201","title":"no declared domain covers the host",
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
-	          {"name":"providers","type":{"base":"list","elem":{"base":"string"}}}],
-	 "message":"no certificate provider covers {host}\nthe providers cover: {providers}",
-	 "help":"put a certificate_provider for {domain} in the root tenant and set its credential with nextgen secret set; the cluster's own authority does not sign routes"},
-	{"code":"R0202","title":"the host is not one label below the provider's domain",
+	          {"name":"domains","type":{"base":"list","elem":{"base":"string"}}}],
+	 "message":"no declared domain covers {host}\nthe declared domains: {domains}",
+	 "help":"in order: declare the domain, a domain object for {domain} in the root tenant; or set certificate: cluster, the cluster's own authority, trusted only where its root is installed; or set certificate: supplied, with a certificate you keep in a secret"},
+	{"code":"R0202","title":"the host is not one label below its domain",
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
 	          {"name":"instead","type":{"base":"string"}}],
-	 "message":"{host} is not one label below {domain}, so the certificate *.{domain} does not cover it",
-	 "help":"use a host one label below {domain}, such as {instead}"},
+	 "message":"{host} is not one label below {domain}, so the shared certificate *.{domain} does not cover it",
+	 "help":"use a host one label below {domain}, such as {instead}, or declare a domain for the labels above it; certificate: own will cover it once built"},
 	{"code":"R0203","title":"the host is already routed",
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true}],
 	 "message":"{host} is already routed by {other}",
@@ -321,7 +362,47 @@ const routeDiagnoses = `[
 	{"code":"R0206","title":"no gateway serves the route",
 	 "facts":[{"name":"tenant","type":{"base":"string"},"required":true},{"name":"gateway","type":{"base":"string"}}],
 	 "message":"no gateway serves it in tenant {tenant}\nit names {gateway}, which is not a gateway in the root tenant",
-	 "help":"name a gateway in the route's gateway field, or set the tenant's gateway field to give its routes a default"}]`
+	 "help":"name a gateway in the route's gateway field, or set the tenant's gateway field to give its routes a default"},
+	{"code":"R0207","title":"this release cannot give the route the certificate it asks for",
+	 "facts":[{"name":"value","type":{"base":"string"},"required":true},{"name":"ability","type":{"base":"string"},"required":true}],
+	 "message":"certificate {value} needs {ability}, which this release does not have; a route is never served without TLS",
+	 "help":"use certificate: shared, the domain's wildcard"},
+	{"code":"R0208","title":"the route's domain obtains no certificates",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
+	          {"name":"object","type":{"base":"string"},"required":true}],
+	 "message":"{host} is under domain {domain}, which obtains no certificates (domain {object} has certificates: none)",
+	 "help":"set certificates: dns-challenge on domain {object}, with a DNS method and its credential"}]`
+
+// domainDiagnoses are the domain kind's. Plan raises R0403 to R0406 at plan time; the
+// certificates controller opens R0401 and R0402 on the domain.
+const domainDiagnoses = `[
+	{"code":"R0401","title":"the domain's DNS self-check failed",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"method","type":{"base":"string"},"required":true},
+	          {"name":"error","type":{"base":"string"},"required":true},{"name":"days_left","type":{"base":"string"},"required":true}],
+	 "message":"domain {domain}: the DNS self-check through {method} failed: {error}\ncertificate: {days_left}",
+	 "help":"check the domain's dns_server, dns_key_name and credential; nextgen domain check {domain} says what each DNS host needs. The self-check runs again every minute"},
+	{"code":"R0402","title":"the domain's certificate was not issued",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"directory","type":{"base":"string"},"required":true},
+	          {"name":"error","type":{"base":"string"},"required":true},{"name":"days_left","type":{"base":"string"},"required":true}],
+	 "message":"domain {domain}: the order for *.{domain} at {directory} failed: {error}\ncertificate: {days_left}",
+	 "help":"the order is placed again after a backoff; a failed authorization counts against the issuer's rate limits"},
+	{"code":"R0403","title":"this release cannot do what the domain asks",
+	 "facts":[{"name":"setting","type":{"base":"string"},"required":true},{"name":"value","type":{"base":"string"},"required":true},
+	          {"name":"ability","type":{"base":"string"},"required":true}],
+	 "message":"{setting} {value} needs {ability}, which this release does not have",
+	 "help":"set {setting} to none"},
+	{"code":"R0404","title":"a half of the domain has no DNS method or credential",
+	 "facts":[{"name":"half","type":{"base":"string"},"required":true},{"name":"missing","type":{"base":"string"},"required":true}],
+	 "message":"{half} needs a DNS method and a credential, and has no {missing}",
+	 "help":"set dns and credential, which both halves share, or {half}_dns and {half}_credential"},
+	{"code":"R0405","title":"RFC 2136 needs a server and a key name",
+	 "facts":[{"name":"missing","type":{"base":"string"},"required":true}],
+	 "message":"dns rfc2136 needs dns_server (the primary's host:port) and dns_key_name (the TSIG key's name); {missing} is empty",
+	 "help":"set {missing}; the credential holds the TSIG secret, base64, as nextgen secret set reads it"},
+	{"code":"R0406","title":"the domain is already declared",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true}],
+	 "message":"{domain} is already declared by domain {other}",
+	 "help":"a domain is declared once; change domain {other} instead"}]`
 
 // memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of
 // plans/stage4.md). Below it, plan refuses the field.

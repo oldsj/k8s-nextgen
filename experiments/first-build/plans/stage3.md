@@ -1,0 +1,755 @@
+# Stage 3, narrowed: kind changes and history
+
+This stage keeps a store usable when a newer release opens it, makes its history queryable, and carries one migration. A newer build opens a store made by an older one. It brings the store's kinds up to its own seed with one finalize entry when every change is compatible: a new kind, a new optional or defaulted field, or a new index. It refuses any other change with a plan and writes nothing. History can be read as of a log index or a commit time, for one object or a whole list, with each reference shown as it was then. A diff between two indexes works for one object or for one tenant. A kind a tenant declared can change incompatibly through a declared migration. The migration is checked before it is proposed and written in one entry, so a crash leaves the kind either old or new. The first demonstration's steps 5 and 6 run end to end, in both orders. A nested store read now fails at once instead of stalling, and the server's own reads no longer share connections with the API's.
+Left out:
+- by the three cuts: query workers and reads away from the writer's file, chunked migration behind a switch, and subscriptions;
+- also: migrations of the release's own kinds, rolling a tenant back, typed references inside records, and more than one control-plane member.
+
+## Order of the slices, and why
+
+1. **Slice R: one read at a time, enforced.** It comes first. It is the smallest slice. It changes the store interface that slice 2 builds on, because history and as-of move onto the View. Its short connection wait also keeps the later slices' new reads from turning a mistake into a 60 s stall: reads at start, a migration's object scan and a tenant diff's history scan.
+2. **Slice 1: a store survives a newer release.** It comes before history because it decides where a kind revision's rows live. A compatible revision extends its predecessor's tables. History reads must follow that rule, so building them first would mean building them twice. Slice 3 reuses its kind-revision path and its finalize entry.
+3. **Slice 2: history that can be asked.** It needs only slice R. It is tested across slice 1's kind revisions.
+4. **Slice 3: one declared migration.** It needs slice 1, because the migration steps are a new field of the kind that describes kinds, and only a release adds one (decision 14). It also needs slice 1's compatible path.
+5. **Slice 4: the first demonstration's steps 5 and 6, in both orders.** It needs slices 2 and 3.
+
+If a slice stops (see each slice's last line), the next slice that does not depend on it starts:
+- If slice 1 stops, slice 3 falls back to decision 14's option (b).
+- If slice 2 stops, slice 4 shows step 6 only.
+- If slice 3 stops, slice 4 shows step 5 only.
+
+Each stop is written down under "Build log" at the end of this file.
+
+## Decisions for the owner
+
+Each decision is recommended by the planner and taken for the build unless the owner overturns it.
+
+### 1. How a newer release's kind changes reach an older store
+
+- **Options:**
+  - (a) At start, before admission opens, the server writes one **finalize** entry through the log. It carries:
+    - the new kind revisions and the new kinds;
+    - the updated kind objects;
+    - an actor for each new controller;
+    - the new cluster version.
+    This is ADR 0020's open option "in the finalize entry", for one member.
+  - (b) An expansion entry first, and a finalize later, once the owner allows it (ADR 0020's limited-forms option).
+  - (c) The binary rewrites the database on open, outside the log. ADR 0020 already rejects this, and it would make the in-memory fallback unreachable.
+- **Recommended:** (a).
+- **Cost:**
+  - Once the newer release has started on a store, the older release is refused on it. No rollback is built.
+  - The finalize entry is new, with its own crash point.
+  - It holds only for one control-plane member.
+
+### 2. Where a compatible change's objects live
+
+- **Options:**
+  - (a) The new kind revision **extends** its predecessor's tables. The revision records `extends` (its predecessor's identity). The applier adds a column per new field, with the field's default as a constant, to both the kind table and the history table, and creates or drops an index. No row is rewritten.
+  - (b) New tables, with every object rewritten into them in the same entry.
+  - (c) New tables, with objects moving when next written and reads spanning both. This is the lazy migration ADR 0002 rejects.
+- **Recommended:** (a). It is what "a compatible change rewrites nothing" asks for. It also removes design.md's limit that the route host check sees only the current route kind, because every route stays in one table.
+- **Cost:**
+  - "Each kind revision is a table of its own" becomes true only for incompatible changes (CONTEXT.md, ADR 0002, ADR 0009).
+  - Every SQL statement that names a table goes through one lookup: the first revision of the `extends` chain.
+  - Adding a column costs what ADR 0002 measured: 87 ms at 1,000 kinds and 803 ms at 5,000, inside the apply transaction. SQLite's documentation says ADD COLUMN changes no row on disk and older rows read the default. The default must be a plain constant, never an expression.
+  - A new index is a full pass over the kind's rows inside the apply. This was not measured.
+
+### 3. What the release compares
+
+- **Options:**
+  - (a) The stored seed kinds must equal the compiled seed.
+  - (b) One direction: the release's own needs.
+    - Every seed kind and field must be present in a compatible shape, or it is added.
+    - Kinds and fields the store holds beyond the seed stay as they are. ADR 0020 already says a release keeps fields it does not understand.
+    - The release's diagnosis declarations replace the stored ones when they only add codes or change wording.
+- **Recommended:** (b). A root changeset may change a seed kind's fields that the release does not read (ADR 0001). Under (a), the next start would refuse such a store.
+- **Cost:**
+  - Two stores of one release can differ in fields the release does not read.
+  - A release cannot remove a seed field in this build.
+
+### 4. Field identities across releases
+
+- **Options:**
+  - (a) A release's seed kinds are compiled against the stored revision. A field keeps its stored identity by name, and a new field takes the stored `next_field`. `ReleaseReads` is resolved by name against the stored kinds.
+  - (b) The seed states every identity explicitly.
+- **Recommended:** (a). The seed assigns identities in list order (`compile` with no previous revision).
+- **Why it matters (verified in the code):** last night's `remove_records` was inserted as the 12th of the domain kind's 17 fields.
+  - In a store made before that change, the five fields after it hold identities one lower than the compiled seed now gives them.
+  - `kindkind.go:392` compares `ReleaseReads`' compiled identities with stored ones. That check is wrong for such a store. It is harmless today only because such a store is refused at start.
+- **Cost:**
+  - Compiled identities no longer equal stored ones.
+  - Any code that uses a compiled identity against a stored kind is a bug. Only `kindkind.go:392` was found.
+
+### 5. Which changes a finalize entry accepts
+
+- **Accepted as compatible:**
+  - a new kind;
+  - a new field that is optional or has a default;
+  - an index added or dropped;
+  - a diagnosis declaration added or reworded;
+  - a constraint widened: a longer `max_len`, a wider range, or an added enum value;
+  - a new controller's actor.
+- **Refused:**
+  - a field's base type changed;
+  - a field removed;
+  - a required field without a default;
+  - a constraint narrowed;
+  - `class`, `converges` or `copies` changed;
+  - a kind removed;
+  - a diagnosis code removed.
+- **Options:**
+  - (a) Exactly these lists.
+  - (b) Also accept narrowing after checking every current object, which is ADR 0002's second check.
+- **Recommended:** (a).
+- **Cost:** a release that narrows needs a fresh store until release migrations exist.
+
+### 6. What an older release does with a newer store
+
+- **Rules at start, and in restore's check:**
+  - If the store's cluster version is above this release, the store is refused. Nothing is written.
+  - If they are equal and decision 3's comparison finds a difference, the store is refused: "made by another build of release N; raise the release to bring it forward".
+  - If the store's cluster version is lower, it is brought forward when every change is compatible. Otherwise it is refused with a plan.
+- **ADR 0020's rule:** a member refuses a store "more than one release below" it.
+  - (a) Enforce it.
+  - (b) Do not enforce it while only compatible changes are brought forward, because those compose.
+- **Recommended:** (b).
+- **Cost:**
+  - ADR 0020 and CONTEXT.md's "Cluster version" get a first-build limit. The rule returns once contractions exist.
+  - Binaries built before slice 1 have no version check. By inference, they fail when they decode a changed seed kind, because stored kind revisions are decoded strictly (`store.go:335`) and `extends` is unknown to them.
+  - Such a binary still runs on a store whose only change is a new kind. It is disposable, like every store before v0.1.0.
+
+### 7. A pin for the seed
+
+- **Options:**
+  - (a) Pin the seed's hash per release in a table, like the node protocol's pin, and check it with `debug seed --check` in stage 1's script.
+  - (b) No pin. Decision 6 catches a forgotten version bump only when a store is opened.
+- **Recommended:** (a).
+- **Cost:**
+  - One more pin to edit with each seed change.
+  - The pin is checked by the debug command, not at start, so stage 2's release overlay, which builds release N+2 with the same seed, still runs.
+
+### 8. The entry format
+
+- **Options:**
+  - (a) Keep format 2 and add these as optional fields:
+    - the `finalize` type and its release fields;
+    - `extends` on a kind revision;
+    - a `move` row and its source revision;
+    - the migration on a changeset.
+
+    An older binary halts on them through its strict decoding (`entry.go:220`). That is ADR 0020's rule that an entry field is written only after finalize.
+  - (b) Bump to format 3.
+- **Recommended:** (a).
+- **Why:** `Decode` accepts only `V == Format`. A bump alone would make the new binary unable to replay an older store's log, and replay happens at a rebuild, in restore, and when applying entries after a crash.
+- **Cost:** the format number no longer names every field. The first real bump must also accept older formats. That is a v0.1.0 item.
+
+### 9. Past references
+
+- **Options:**
+  - (a) A reference history table, `(src, field, pos, gen, idx) -> target`. The applier writes a row whenever a reference's target changes, from the entry's reference sets and resolves, in the same transaction.
+  - (b) Derive a past target from the name at read time.
+  - (c) Store targets on each history row.
+- **Recommended:** (a).
+  - (b) is wrong when an object is replaced under the same name, because references bind to identity (ADR 0008).
+  - (c) misses resolves, which arrive in later entries without a new revision.
+- **Cost:**
+  - By inference, about 60 bytes per change of a reference's target. For 150,000 objects with two references each, written once, that is about 18 MB. Slice 2 measures it.
+  - The fallback keeps the same history.
+  - A store made before slice 2 has no reference history. An as-of read before that point says the references are not known.
+
+### 10. A read by time
+
+- **Options:** (a) commit time; (b) running time.
+- **Recommended:** (a). A time resolves to the last entry at or before it, through `store_log`, and the answer names the index. A time before the bootstrap is refused.
+- **Cost:** commit time is the leader's clock. The log never lets it go back (`apply.go`), but it can be wrong.
+
+### 11. A tenant diff
+
+- **Options:**
+  - (a) Scan the history tables of the kinds the tenant can see, under `ScanBudget`.
+  - (b) An index on `(tenant, gen, log_index)` on every history table.
+  - (c) A per-entry list of the objects it touched.
+- **Recommended:** (a) now, with one measurement. Put (b) on the v0.1.0 list.
+- **Cost:** a tenant diff reads all history of those kinds, bounded by 60 s and 10,000,000 rows. It was not measured at scale.
+
+### 12. Reader pools and the connection wait
+
+- **Options:**
+  - (a) One connection pool of 8, split by two counters: the server's own readers get 4 and the API gets 4. Waiting for a connection fails after 1.5 s with an error naming the pool. The read budget's time starts after the connection is held.
+  - (b) Two separate pools.
+  - (c) One pool with a shorter wait.
+- **Recommended:** (a).
+- **Cost:**
+  - Four more SQLite connections, each parsing the schema once. That cost grows with the number of kinds.
+  - A busy server returns errors after 1.5 s instead of waiting up to the budget.
+
+### 13. Making a nested read impossible to write
+
+- **Options:**
+  - (a) Remove `History` and `AsOf` from `Store`, so every read goes through one `View`. The nested-read check, which today runs only under test hooks, is always on: an inner `Read` fails at once and names the outer read's caller.
+  - (b) Keep today's test-only check.
+  - (c) Make `Read` take a callback.
+- **Recommended:** (a).
+- **Cost:**
+  - Go cannot make nesting a compile error.
+  - The check finds the goroutine's identity on every read. By inference this costs a few microseconds.
+  - Nesting across goroutines is not caught, but it fails within 1.5 s.
+
+### 14. Where migration steps are written
+
+- **Options:**
+  - (a) A new field, `migration`, on the kind object: field 7 of the kind that describes kinds. A release adds it through slice 1.
+  - (b) A section of the change in the changeset, stored on the kind revision only.
+- **Recommended:** (a). The steps are part of the kind as authored, so `get kind` and its history show them. It also puts slice 1 through a real release change of the hardest kind.
+- **Cost:**
+  - `release.Version` becomes 2.
+  - Stage 2's release overlay changes (`scripts/stage2.sh`, lines 772-799). It uses `sed 's/^const Version = 1$/…'` and asserts "release 1 is below the cluster version 3 minus one".
+  - Slice 3 depends on slice 1.
+  - It answers ADR 0001's open question (below).
+  - If slice 1 stops, slice 3 uses (b).
+
+### 15. Migration steps and their checks
+
+- **Options:**
+  - (a) Four steps:
+    - rename;
+    - set default;
+    - drop;
+    - convert, from a fixed table: string to int, int to string, string to enum, enum to enum by a map, and a value to a list of one.
+
+    Every convert has a fallback of the new type. The leader checks the steps against every live and retiring object before anything is proposed.
+  - (b) Allow expressions.
+- **Recommended:** (a). A migration whose steps rewrite no value, such as renames only, extends the table and writes no rows. Field identities make a rename free.
+- **Cost:** a change the table does not cover takes two kind changes: add a field and copy values by hand, then drop the old field.
+
+### 16. The rewritten rows
+
+- **Options:**
+  - (a) One `move` row per live or retiring object, in one entry with the new revision. Each move row carries all the object's new values. The object's writer is kept and its revision goes up by one.
+    - History stays in the old tables.
+    - Gone objects stay where they are, so `ObjectByID` still finds them.
+    - The rewritten rows get no outcome, which answers ADR 0002's open question.
+    - A migration whose encoded entry is above a measured limit is refused. Until that is measured, the limit is 4 MiB, half the entry cap.
+  - (b) Record an outcome, converged at commit, for each rewritten object.
+- **Recommended:** (a).
+- **Cost:**
+  - A tenant's list of changes does not show the rewrite, so only history and a warning on the next write do (decision 17).
+  - Kinds above the limit cannot change incompatibly until chunks exist. At 3,000 objects, one entry took 182 ms.
+  - (b) would double the entry and halve the limit.
+
+### 17. Other tenants' objects in a migration
+
+- **Options:**
+  - (a) Told. The plan groups the rewrites by tenant. Each other tenant gets a warning in the plan, and a warning on its next write to a rewritten object.
+  - (b) Approve. Every affected tenant approves.
+- **Recommended:** (a).
+- **Cost:** a parent tenant can change the shape of a child tenant's objects without the child's consent.
+
+### 18. Typed references inside records
+
+- **Scope:**
+  - Inside records: a workload's secret (`secrets[].secret`) and volume (`mounts[].volume`).
+  - Plain strings today: a route's gateway and a gateway's node.
+- **Options:**
+  - (a) In this stage.
+  - (b) As this stage's first migration.
+  - (c) After this stage and before v0.1.0, as a seed change on a fresh store.
+- **Recommended:** (c).
+- **Why:**
+  - These are fields the release reads, so a changeset may not change them. A release migration of seed kinds is not built.
+  - A reference inside a record is refused today (`record.go:212`).
+  - `store_refs`' key `(src, field, pos)` cannot name a sub-field, so the key must change. That is a layout choice the v0.1.0 freeze must make anyway.
+  - A gateway's node cannot be a reference until nodes are objects named by their node name. Today a node is an actor whose name is its identity.
+- **Cost:**
+  - By inference, one to two days, plus one fresh trial store.
+  - Until then, deleting a secret or a volume is guarded by bespoke checks, not the general dependency rule.
+
+## The open choices in the ADRs that block a slice
+
+Build-plan stage 3's "Blocked by" list, answered for the narrowed stage, plus the open choices the narrowed slices meet:
+
+1. **Where tenant queries read** (ADR 0009). This is deferred by the first cut and blocks nothing. History reads run on the writer's file, in the API's pool (decision 12).
+2. **A process per query or a pool** (ADR 0022). Deferred by the first cut. Blocks nothing.
+3. **How grants are resolved** (ADR 0022). This blocks slice 2.
+   - Answer: from the live store, as every read does today. An as-of read checks today's grants, not the grants at the read point.
+   - Cost: a person granted access today can read the tenant's past from before the grant. A person whose grant was revoked cannot read that past at all.
+4. **Other tenants and a kind migration** (ADR 0004). Blocks slice 3. Answer: Told (decision 17).
+5. **An outcome for a shape-only rewrite** (ADR 0002). Blocks slice 3. Answer: none (decision 16).
+6. **How an expansion reaches the layout before the point of no return** (ADR 0020). Blocks slice 1. Answer: in the finalize entry, for one member (decision 1).
+7. **What a restore to before a finalize does** (ADR 0020). Blocks slice 1's restore change.
+   - Answer: option A in effect. A restored store at an older cluster version is brought forward at the next start, and restore's plan says so.
+   - Cost: the restored store is not exactly the state that was backed up once the server starts.
+8. **How the kind that describes kinds changes across releases** (ADR 0001). Blocks slice 3.
+   - Answer: it only gains fields, through a finalize entry.
+   - Cost: a field or construct of it is never removed.
+9. **How an absent column is marked through joins** (ADR 0002). Deferred with the query language. Blocks nothing. As-of and diff show each object in its own kind revision.
+
+## The three cuts, and what each defers
+
+- **Query workers, and reads away from the writer's file.** Deferred:
+  - the query grammar and its compiler;
+  - the per-tenant query visibility rule beyond today's grants;
+  - workers under cgroups;
+  - admission and charging of queries;
+  - ADR 0009's choice of where queries read;
+  - the absent marking through joins.
+  - Build-plan stage 3's "done when" steps 5 and 6. Only "another tenant's object gets the same message as a missing one" is kept, for history reads.
+
+  Effect: a long tenant diff runs on the writer's file and holds back WAL checkpoints for up to its 60 s budget. Decision 12's split keeps it off the controllers' connections.
+- **The chunked migration.** Deferred:
+  - staged rows;
+  - the switch entry;
+  - holding writes at the switch;
+  - the 150,000-object crash test (step 4);
+  - ADR 0002's open choice on when subscribers see chunks.
+
+  Effect: a migration is limited to one entry (decision 16).
+- **Subscriptions.** Deferred:
+  - the feed for tenants;
+  - the current-state view with reset;
+  - the watch in the command-line tool;
+  - step 7.
+
+  The internal `Subscribe` the controllers use stays, and must carry the new move rows (slice 3).
+
+## Assumed, for the owner to overturn
+
+- One control-plane member, as in stages 1, 2 and 4.
+- Stores are still disposable until v0.1.0. This stage makes compatible seed changes survive. It does not promise anything else.
+- The home trial stays paused. Its store is not brought forward by this work, though the slice 3 binary would do it.
+- All code stays under `experiments/first-build/`. Paths below are relative to it.
+- One new script, `scripts/stage3.sh`, holds every slice's check as numbered steps. Like `stage1.sh`, it needs bash 3.2 and no jq, runs in a fresh temporary directory, and supports `STEPS=`.
+
+## Slices
+
+### Slice R: one read at a time, enforced
+
+- **Built:**
+  - `History` and `AsOf` leave the `Store` interface and live only on `View`. Every caller reads inside one view.
+  - Two reader counters over one pool of 8: the server's own and the API's, 4 each.
+  - Waiting for a connection fails after 1.5 s with "store: all 4 API readers are in use (waited 1.5 s)", or the same naming the server's readers. The read budget's time starts once the connection is held.
+  - The API server is handed a store handle that draws on the API counter.
+  - The nested-read check is always on. An inner `Read` on a goroutine that holds a view fails at once with an error naming both callers. The test-hook report file stays for the scripts' gate.
+- **Files:**
+  - `internal/store/store.go`, `internal/store/view.go`, `internal/store/readcheck.go`
+  - `internal/store/member/member.go` (pool size)
+  - `internal/api/server.go` (`object()`, `history()`)
+  - `internal/controllers/outcomes.go` (`convergeDelete` reads history in its own view)
+  - `internal/view/explain.go`
+  - `internal/store/conformance/conformance.go` (call sites at lines 241 and 561; new checks `pools` and `nested`)
+  - `cmd/nextgen/server.go`
+  - `scripts/stage1.sh` (add `pools nested` to the conformance list at line 704)
+  - `scripts/stage3.sh` step R
+- **Done when:**
+  1. `go build ./...` passes, and `grep -rn 'Store.History\|Store.AsOf\|\.AsOf(ctx' internal cmd` finds nothing outside `internal/store`.
+  2. Conformance `nested`: with a view open, a second `Read` on the same goroutine returns the nested-read error within 50 ms.
+  3. Conformance `pools`: with all 4 API readers held, a server read opens within 100 ms, and a fifth API read fails in 1.0 to 2.0 s with the text "API readers are in use".
+  4. `stage3.sh` step R: `history --id` and `get --at` on a stage 1 object give the same output as before the slice.
+  5. Stages 1, 2 and 4 pass, and the nested-read report files are empty.
+- **What could go wrong:**
+  - A caller that held a view and called `Store.History` is rewritten to read twice and reopens the old deadlock. The always-on check makes it fail in the scripts.
+  - Explain's `e.History` callback may run inside another view.
+  - The 1.5 s wait may surface as new failures in the stage 4 run on the VM. Those are real held reads to fix, not to retry.
+- **Fallback cost:** none. The interface gets narrower.
+- **Seam:** holds.
+- **Protocol pin:** unchanged.
+- **Implementer:** strong general model.
+- **Verifier:** none beyond the scripts.
+- **If it does not pass after about an hour:** write down which check failed and which caller nests. Slice 1 starts. Slice 2 adds its view methods on whatever exists.
+
+### Slice 1: a store survives a newer release
+
+- **Built:**
+  - `kinds.KindRev` gains `extends`.
+  - A release compiler (`internal/kinds/release.go`) compares the store's seed kinds with the compiled seed under decisions 3, 4 and 5. It returns a plan: each kind, field, index, diagnosis and actor change, marked compatible or refused with a code.
+    - The kind that describes kinds is compared field by field with `kindKind()`, because `compile` refuses it.
+    - `ReleaseReads` resolves by name.
+  - `admission.Finalize(ctx)` replaces `sameSeed`. It runs after `adm.Run` in `cmd/nextgen/server.go`. It applies decision 6's version rules, prints the plan, then refuses and exits, or commits one finalize entry and goes on.
+    - The finalize entry is written by the release's actor and is made only of row-level parts: kind revisions, kind-object updates and inserts, actor inserts, and the version.
+    - Restore runs the same plan as a dry run.
+  - The applier applies an `extends` revision as decision 2 describes. It updates `store_info.cluster_version` and clears the store's cached seed revisions.
+  - Reads find a revision's table through its `extends` chain.
+  - An object read from a shared table reports the kind's current revision, so admission writes rows under it.
+  - New refusal codes go in the P05 series after the last one used.
+- **Files:**
+  - `internal/kinds/types.go`, `internal/kinds/kindkind.go` (`compile` for a release against a stored revision: new identity, `N+1`, `extends`)
+  - `internal/kinds/release.go` (new), `internal/kinds/reads.go`
+  - `internal/admission/release.go` (new)
+  - `internal/entry/entry.go` (`finalize` type, release fields)
+  - `internal/store/apply.go`, `internal/store/schema.go` (table lookup, add-column and index statements, schema objects for an extension)
+  - `internal/store/view.go`, `internal/store/store.go` (cached seed revisions)
+  - `cmd/nextgen/server.go`, `cmd/nextgen/restore.go`, `cmd/nextgen/debug.go` (`debug seed --hash|--check`, decision 7)
+  - `scripts/stage1.sh` (the seed pin)
+  - `scripts/stage3.sh` step 1
+- **The check's binaries:**
+  - Binary A is the slice's tree as it is: release 1.
+  - Binary B is built with `go build -overlay`, the method stage 2 uses:
+    - `release.go` says `const Version = 2`;
+    - one added file in `internal/kinds`, named to sort first so its `init` runs before `reads.go`'s (inference), edits `seedKinds` to make last night's three kinds of change: a new declared kind no code reads, a new defaulted list field inserted mid-list in `domain`, and an index on an unindexed field.
+  - Binary C is like B but with a field's base type changed, a field removed, and a required field added without a default.
+- **Done when (`stage3.sh` step 1):**
+  1. A makes store S. It applies stage 1's examples and one domain, saves every object's `get` output, and records S's last index L0.
+  2. B starts on S. Its first lines are a plan naming exactly: `+ kind <new>`, `~ kind domain revision 1 -> 2` with `+ <field> ... default []`, the indexed field, and `cluster version 1 -> 2`. Then the server serves.
+     - `cluster_version` reads 2, and `failed_entries` reads 0.
+     - The last index is L0 + 1.
+  3. `list kind --tenant root` shows the two changed kinds at kind revision 2, the new kind at revision 1, and every other kind at revision 1.
+  4. Every object A wrote reads the same through B, field by field. The new field reads as `[]`. Each object's identity, revision and history length are unchanged.
+  5. `get kind domain` shows every field that existed in S with S's identity. The new field's identity is S's `next_field`, not the compiled position.
+  6. `schema_objects` grows by exactly the new kind's count plus 1 for the new index.
+  7. A put that sets the new field on an existing domain applies.
+  8. Restarting B adds no entry.
+  9. A copy of S is started under B with the crash point `apply-rows` in the finalize entry's apply, then restarted. Either `cluster_version` is 1 and no revision 2 exists, or the state matches assertions 2 to 6. Never a mix.
+  10. A on the brought-forward store exits non-zero before admission opens, with a line naming cluster version 2 and release 1. Restoring a backup of it with A is refused with the same reason.
+  11. C on a fresh copy of S exits non-zero with a plan naming each refused change and its code. S's last index and cluster version are unchanged.
+  12. `debug seed --check` prints `ok` for the tree, and fails for B's seed under release 1.
+  13. Stages 1, 2 and 4 pass.
+- **How last night's three seed changes would have gone:**
+  1. `dns_record`: a new decision kind (6 schema objects), the `records` controller's actor, and new diagnosis declarations on existing kinds (R0213, R0703, R0410). One finalize entry: the new kind with its own tables, the actor inserted, and the kinds with new declarations at a new revision that extends their tables with no change to their tables.
+     - Without the actor, today's code fails when that controller first resolves itself (`admission/actors.go`).
+  2. `domain.remove_records`: compatible. Domain revision 2 extends revision 1 with one column whose default is the constant `'[]'`, under S's `next_field`. The five later fields keep their stored identities (decision 4).
+  3. `route.host` indexed: compatible. Route revision 2 extends revision 1, and the partial index on live rows is created in the entry. Every route stays in one table, so the host check covers them all.
+  4. The reworded diagnosis texts and R0214 (commit `be1f823`) are compatible re-declarations.
+- **What could go wrong:**
+  - A SQL site still names `k_<revision id>` and reads an empty or missing table. Assertion 4 catches it.
+  - Rows written under the object's old revision fail the field check.
+  - The cached seed revisions go stale after the finalize entry.
+  - A `DEFAULT` value encoded differently from `toSQL`.
+  - Changing the kind that describes kinds breaks every kind read. That happens in slice 3, but this slice's compiler must allow it.
+  - The overlay's `init` order.
+- **Fallback cost:** slightly dearer. The fallback must give an added field its default for objects written before it. The DDL stays SQLite-side, and the entry stays row-level.
+- **Seam:** holds. The DDL is generated in `internal/store` from the kind revision, and the entry carries no SQL.
+- **Protocol pin:** unchanged. `release.Version` stays 1 in this slice. B's 2 is an overlay.
+- **Implementer:** strongest model.
+- **Verifier:** yes (below).
+- **If it does not pass after about an hour:** write down the failing assertion and which of the three changes fails. Slice 2 starts, without its as-of-before-finalize assertion. Slice 3 uses decision 14 (b) and builds the compatible path itself.
+
+### Slice 2: history that can be asked
+
+- **Built:**
+  - On `View`:
+    - `AsOf(at, id)`;
+    - `ListAsOf(at, tenant, kind)`;
+    - `KindRevAt(kind, at)`;
+    - `RefsFromAt(at, id)`;
+    - `IndexAt(time)`;
+    - `Changed(tenant, a, b)` (decision 11).
+
+    A history row's kind revision is the kind's newest revision at or before the row's log index. History spans every table of the kind's revisions.
+  - The reference history table (decision 9). The applier writes a row when a target changes, from the entry's reference sets and resolves.
+  - The API and CLI:
+    - `get KIND NAME --at INDEX|TIME`;
+    - `list KIND --tenant T --at …`;
+    - `diff --from A --to B --id ID`;
+    - `diff --from A --to B --tenant T`.
+
+    Each answer names its read point: "as of index G.I, commit time …".
+  - The diff reuses the plan's object and field diff form.
+  - `Show` takes the kind revision and the references of the read point. This fixes `get --at` showing today's references.
+  - Another tenant's object, and a missing one, get one message.
+- **Files:**
+  - `internal/store/view.go`, `internal/store/apply.go`, `internal/store/schema.go` (the reference history table, made by the member at open when missing, with the index it was made at)
+  - `internal/api/server.go` (`Show`, the routes), `internal/cli/cli.go`
+  - `internal/store/conformance/conformance.go` (check `refhistory`)
+  - `scripts/stage3.sh` step 2, and examples under `examples/stage3/`
+- **Done when (`stage3.sh` step 2):** tenant `demo` with child `demo/sub`, kinds `team` and `ticket` (`ticket.team` is a reference). Person p1 writes team `t1` (identity X) and tickets a and b, both pointing at t1, at index I0, commit time T0.
+  - At I1: ticket a's size changes from "3" to "5", and ticket b points at team t2.
+  - At I2: t1 is deleted.
+  - At I3: a new t1 (identity Y) is created.
+  1. `get ticket b --at I0 --field team.resolved` prints X. At I1 and at I3 it prints t2's identity. The pre-slice code prints t2's identity at I0, which is the defect.
+  2. `get ticket a --at T0` prints "as of index I0" and size 3. A time before the bootstrap is refused.
+  3. `list ticket --tenant demo --at I0` prints exactly a and b, with their values at I0.
+  4. `diff --id a --from I0 --to I3` prints the size change 3 to 5 and nothing else.
+  5. `diff --tenant demo --from I0 --to I3` prints exactly:
+     - ticket a, changed;
+     - ticket b, changed;
+     - team t1 (X), retired;
+     - team t1 (Y), new;
+     - team t2, new.
+
+     It prints nothing from `demo/sub`.
+  6. A person granted only `demo/sub` gets the same message for `get ticket a --at I0 --tenant demo` as for a ticket that does not exist, and the same for `diff --tenant demo`.
+  7. With slice 1's binaries: on a store A made and B brought forward, `get domain D --at <L0>` shows no `remove_records`, and `get domain D` shows it as `[]`.
+  8. The crash point `apply-rows` in an entry with reference sets, then a restart: conformance `refhistory` finds that every newest reference history row equals the current `store_refs` target.
+  9. 10,000 target changes grow the file by under 250 bytes each. The script prints the number.
+  10. Stages 1, 2 and 4 pass.
+- **What could go wrong:**
+  - `store_log` and `store_kind_revs.log_index` carry no recovery generation, so a time, or a kind revision at an index, may resolve wrongly across a generation. This is not verified; see the end of the plan.
+  - The reference history and `store_refs` drift apart.
+  - The tenant diff scan exceeds `ScanBudget` on large stores.
+- **Fallback cost:** none beyond today. The fallback puts history in its SQLite projection, and the reference history is derived from row-level parts of the entry, which the projection applies the same way.
+- **Seam:** holds.
+- **Protocol pin:** unchanged.
+- **Implementer:** strong general model.
+- **Verifier:** recommended (below).
+- **Benchmark (optional, one hour):** how long does `diff --tenant` take over 150,000 history rows on the test VM? Above 2 s, decision 11 (b) moves into the v0.1.0 list as required.
+- **If it does not pass after about an hour:** write down the failing assertion. Slice 3 starts. Slice 4 shows step 6 only.
+
+### Slice 3: one declared migration
+
+- **Built:**
+  - The kind that describes kinds gains field 7, `migration` (decision 14). `release.Version` becomes 2. A store made by slice 2's binary is brought forward by the finalize entry, so the kind that describes kinds gets revision 2, extending revision 1.
+  - The kind-change path for changesets opens for declared kinds. It replaces `P0504 kind changes come in stage 3`.
+    - A compatible change makes an extending revision and rewrites nothing. A narrowing is accepted only if every current object validates.
+    - An incompatible change must carry steps (decision 15).
+  - `internal/kinds/migrate.go` checks the steps' totality and fallback types before anything is proposed. It then applies them to each live and retiring object of the kind, in every tenant that sees it, under `ScanBudget`.
+  - Admission builds one entry: the new revision with its own tables, the kind object update, and one `move` row per object (decision 16). It refuses the entry above the size limit.
+  - The plan:
+    - lists every rewritten object, grouped by tenant, with old and new values;
+    - says "0 objects rewritten" for renames only;
+    - warns each other tenant (decision 17);
+    - prints the entry's size against the limit;
+    - names the code that reads a field the change touches, and refuses that change.
+  - The applier moves each row: an insert into the new tables, a delete from the old kind table, and `store_objects` updated. It checks each row's previous revision, so a concurrent decision fails the whole entry.
+  - A dropped reference field's references go in the same entry.
+  - A warning on the next write to a rewritten object.
+  - Crash point `apply-move`, halfway through the move rows.
+- **Files:**
+  - `internal/kinds/kindkind.go`, `internal/kinds/migrate.go` (new)
+  - `internal/release/release.go`
+  - `internal/admission/evaluate.go` (`kindChange` when a previous revision exists), the admission plan types
+  - `internal/entry/entry.go` (the `move` op, the migration on a changeset)
+  - `internal/store/apply.go`, `internal/store/view.go`
+  - `internal/store/subscribe.go` (moves reach internal watchers)
+  - `cmd/nextgen/debug.go` (`debug store --kind K` prints live counts per revision)
+  - `scripts/stage2.sh` (lines 772-799: the overlay's version and messages for release 2)
+  - `scripts/stage3.sh` step 3
+- **Done when (`stage3.sh` step 3):**
+  1. On a fresh store, `get kind kind` lists `migration` as field 7. A store made by slice 2's binary is brought forward with one finalize entry naming `+ migration`.
+  2. Adding an optional `note` to `ticket` makes revision 2, extending revision 1. The plan says 0 objects are rewritten, and no ticket's revision changes.
+  3. Changing `size` from string to int without steps is refused. The refusal names the field and says the change carries no migration.
+  4. A convert with a fallback of the wrong type is refused before anything is proposed. The refusal names the step, and the last index is unchanged.
+  5. With 500 tickets across `demo` and `demo/sub`, written by two persons, a convert of `size` to int with fallback 0:
+     - the plan lists all 500 by tenant, with a warning for `demo/sub`, and the entry size;
+     - after apply, `debug store --kind ticket` prints revision 3 with 500 live and revisions 1 and 2 with 0;
+     - every ticket's writer is unchanged;
+     - `history --id` of one ticket shows its earlier revisions in their own shapes and the newest at revision 3;
+     - the kind object has one outcome, and the rewritten rows have none.
+  6. A crash at each of three points, each on a fresh copy, then a restart. After each, the live count is 500 in exactly one revision, and that revision is the kind's current one.
+     - `admit-propose`: the kind is still old. Retrying with the same request ID applies it once.
+     - `apply-move`: the kind is new.
+     - `reply-before`: the kind is new, and the retry replies `replayed`.
+  7. Renaming `note` to `remark` rewrites 0 objects and keeps the field's identity.
+     - On the root workload kind, a field added by changeset and then renamed leaves every workload's revision unchanged, and no decision entry names it within 5 s.
+     - Renaming `image` is refused, naming the code that reads it.
+  8. A migration above the size limit is refused, naming both sizes.
+  9. A write to a rewritten ticket in `demo/sub` shows the rewrite warning once.
+  10. Stages 1, 2 and 4 pass, with stage 2's overlay updated.
+- **Benchmark (one hour, one question):** what is the largest encoded migration entry that applies in under 1 s on the test VM? The answer sets the limit, at most 4 MiB.
+- **What could go wrong:**
+  - A move row's previous-revision check fails against the retirement controller's writes to retiring objects. That fails the entry, and the kind stays old, which is correct.
+  - Internal subscribers misread a move.
+  - The migration's canonical diff and its approval hash grow with every object.
+  - Changing the kind that describes kinds through slice 1 breaks kind reads. Assertion 1 catches it first.
+- **Fallback cost:** slightly dearer. The fallback must apply a `move` row. It never runs the steps, because the entry carries their results.
+- **Seam:** holds. The steps run over values in `internal/kinds`, and the moves are applied in `internal/store`.
+- **Protocol pin:** unchanged. The release number is a value in the hello, not part of the pinned schema.
+- **Implementer:** strongest model.
+- **Verifier:** yes (below).
+- **If it does not pass after about an hour:** write down the failing assertion. Slice 4 shows step 5 only.
+
+### Slice 4: the first demonstration's steps 5 and 6, in both orders
+
+- **Built:** a script only, `scripts/stage3.sh` step 4, and examples in `examples/stage3/`. It reuses slice 2's tenants and kinds and two persons. Each order runs on a fresh store.
+- **Order A, step 5 then step 6:**
+  - Step 5: slice 2's assertions 1 to 6.
+  - Step 6: the convert of `size`. The plan lists every affected object by tenant and carries the migration. Each writer is kept.
+  - A changeset changing `route.host` to an int is refused, naming its reader.
+  - Then step 5 again: `get ticket a --at I0` still shows size `"3"`, a string, in kind revision 1, with team X. `diff --id a --from I0 --to now` shows `"3"` (revision 1) against 5 (revision 3).
+- **Order B, step 6 then step 5:** the migration first. Then `get --at`, `list --at` and `diff` at a point before it show the earlier shapes and references, and a time before the migration resolves to an index before it.
+- **Done when:** both orders print every assertion and exit 0. Stages 1, 2 and 4 pass.
+- **Not shown, because of the cuts:**
+  - a watch seeing the migration;
+  - a query language over the past;
+  - the 150,000-object migration.
+- **Fallback cost:** none.
+- **Protocol pin:** unchanged.
+- **Implementer:** strong general model.
+- **Verifier:** none beyond the script.
+- **If it does not pass after about an hour:** write down the failing assertion and the order it failed in.
+
+## Verifiers
+
+Each verifier gets at most 45 minutes. Its findings are fixed or listed here.
+
+- **Slice 1 (required, strongest model).** Attack:
+  - an older binary on a newer store, including a pre-slice-1 build;
+  - identity shifts from mid-list inserts;
+  - diagnosis rewording and removal;
+  - a new controller without its actor;
+  - a crash inside the finalize entry;
+  - restore in both directions;
+  - a narrowed enum;
+  - a root changeset's change to an unread seed field followed by a release.
+
+  One real replay: build the trial binary at commit `5643ef5`, the one before `dns_record`, make a store, start slice 1's binary on it with release 2, and list every refusal, split into kind changes and anything else that changed beside the store.
+- **Slice 3 (required, strongest model).** Attack:
+  - a mixed state after a crash at every crash point;
+  - a concurrent decision on a moving object;
+  - totality, with values that do not convert, a rename onto an existing name, and a drop of a reference field that something depends on;
+  - the size limit;
+  - history and as-of across the migration;
+  - other tenants' objects and writers;
+  - a migration on a kind the release reads.
+- **Slice 2 (recommended, strongest model, 30 minutes).** Attack:
+  - cross-tenant reads through as-of, list and diff;
+  - references across replacement under one name;
+  - time resolution at exact boundaries;
+  - the reference history after a crash.
+
+## Model classes
+
+| Slice | Implementer | Why |
+|---|---|---|
+| R | strong general | small, mechanical, checked by the scripts |
+| 1 | strongest | it changes stored data and the store's layout on open |
+| 2 | strong general, with a strongest-model verifier | read paths, with one authorization rule |
+| 3 | strongest | it rewrites stored objects, and needs crash safety |
+| 4 | strong general | a script |
+| Benchmarks | strong general | one question each |
+
+Until 14 December, BUILD-RULES runs every subagent on Opus, medium to xhigh. "Strongest" then means Opus at xhigh.
+
+## Not in this stage
+
+- Migrations of the release's own kinds, and contractions.
+- More than one control-plane member.
+- Rollback of a tenant.
+- Retention and redaction of history.
+- Typed references inside records (decision 18).
+- An index for tenant diffs (decision 11).
+- Unions, labels and the secret type in kinds.
+
+## What a v0.1.0 store freeze would still need
+
+1. A migration path for the release's own kinds, with expand and contract across releases. Until then every incompatible seed change needs a fresh store.
+2. ADR 0020's finalize for several members, and its restore rule decided for good.
+3. The chunked migration, or a stated size limit promised per release.
+4. `store_refs`' key for references inside records (decision 18), and the typed references themselves.
+5. The tenant-diff index on history tables (decision 11), if the benchmark shows a need.
+6. A recovery generation in `store_log` and `store_kind_revs`, or proof that indexes never restart across generations.
+7. Which entry formats a release reads (decision 8), and the frozen format.
+8. Where tenant queries read (ADR 0009), if the answer is a second database.
+9. How unions appear as tables, and the constructs not yet built.
+10. Whether history rows are ever deleted or changed (retention, redaction). This decides whether the history tables are append-only.
+11. A logical export and import (ADR 0009, Open), so that the freeze covers the logical format and not SQLite's.
+12. More than one indexed field per kind. Today `createTable` indexes only the last one marked.
+
+## For the owner
+
+- Overturn any of decisions 1 to 18. The ones with the widest reach:
+  - 2: compatible revisions extend tables;
+  - 6 (b): no one-release-below rule while changes are only compatible;
+  - 14: migration steps on the kind that describes kinds;
+  - 16: no outcome for rewritten rows;
+  - 17: tenants are told, not asked;
+  - 18: typed references after this stage.
+- Confirm the answers to the open choices listed above. They are recorded as the current choice in each ADR, as for stages 1 and 2.
+- Nothing needs the owner's hands. The checks run on the laptop and the test VM, and stage 4's script needs the test VM as before.
+
+## What this means for the ADRs
+
+The supervisor applies these.
+
+### ADR 0001
+
+- **Open, "How the kind that describes kinds changes across releases":** move to the decision. "It only gains fields, each through a finalize entry. The first build adds `migration` as its field 7."
+- **"Each release declares what its own code reads":** add "matched by name against the stored kinds. A release's seed keeps each stored field identity by name."
+
+### ADR 0002
+
+- **"A compatible change rewrites nothing":** add "Its kind revision extends its predecessor's tables. A new field becomes a column whose default SQLite supplies for older rows, and an index is created or dropped, inside the apply transaction."
+- **"A large migration is built in chunks…":** add the limit "The first build writes a migration in one entry, refuses one above a measured size, and builds no chunks or switch."
+- **Open, "Whether a rewrite that changes only an object's shape has an outcome":** record "none" as the first build's choice.
+
+### ADR 0004
+
+- **Open, "Whether tenants approve a kind migration…":** record "Told" as the first build's choice.
+
+### ADR 0008
+
+- Add: "An as-of read shows each reference's target as it was. The store records every change of a target, at about 60 bytes each by inference (measured in stage 3)."
+
+### ADR 0009
+
+- **Replace** "A store made by an older build is refused at start … none is built" with: "A store made by an older release is brought forward at start by one finalize entry when every change is compatible, and refused with a plan otherwise. A store at a newer cluster version is refused."
+- **"One read at a time" (four readers):** "two counters over one pool: four readers for the server and four for the API. A wait over 1.5 s fails. A nested read fails at once."
+- **The store interface:** history and as-of reads are on the snapshot reader (the View).
+
+### ADR 0012
+
+- Add the limit: "In the first build, the one-message rule covers history reads. The query language is not built."
+
+### ADR 0020
+
+- **Open, "How an expansion reaches the layout…":** record "in the finalize entry" for the first build's one member.
+- **Open, "What a restore to before a finalize does":** record option A in effect.
+- **Consequences, the start rule:** add the first-build limit from decision 6 (b), and the rule that a store at the same version but with a different seed is refused.
+
+### ADR 0028
+
+- If it says every object a changeset writes gets an outcome, add the exception for a migration's rewritten rows. This was not re-read for this plan.
+
+### design.md
+
+- **"State store":**
+  - The as-of limit at line 88 becomes: "As-of reads exist for one object and for a list, at a log index or a commit time resolved to one, with references and the kind revision of that time. A diff between two indexes exists for one object and one tenant. There is no rollback, no query language, and no read away from the writer's file."
+  - Add the one-entry migration limit beside "Large kind migrations replicate in chunks behind one switch".
+- **"Changing a kind":** add the `extends` rule, and the four steps.
+- **"Scale and restarts":** replace the sentence on a store made by an older build with ADR 0009's new sentence. Remove "the host check sees only the route kind's current revision".
+- **Open questions:** answer or remove these:
+  - "Outcomes for shape-only rewrites";
+  - "Tenants and a kind migration";
+  - "How the kind that describes kinds changes across releases";
+  - "A route's host check sees only the current route kind";
+  - "The first demonstration's steps 5 and 6 have never run" (if slice 4 passes).
+- **Build path, steps 5 and 6:** add that stage 3 runs them, as step 7 names stage 2.
+
+### CONTEXT.md
+
+- **Kind revision:** "a compatible change's kind revision extends its predecessor's table; an incompatible change's has a table of its own; history keeps every object in the kind revision it was written in, found by the log index it was written at."
+- **Finalize:** add "With one control-plane member, the finalize entry is written at start and carries the release's compatible changes to its kinds."
+- **Cluster version:** add decision 6's first-build limit.
+- **Migration:** add "Its steps are rename, set default, drop and convert. A migration whose steps rewrite no value writes no rows."
+- **Switch:** add "not built in the first build".
+
+### build-plan.md
+
+- Rewrite stage 3 as narrowed:
+  - **Builds:** this plan's slices.
+  - **Leaves out:** the three cuts, and what each defers.
+  - **Done when:** steps 1 to 3 as narrowed here. Step 4 becomes the one-entry crash test; steps 5 to 7 are deferred, except the one-message rule for history.
+  - **Blocked by:** answered as above.
+  - **Decides:** "how lists and maps appear" stays JSON; unions are deferred.
+
+## Inference, and what I could not verify in the code
+
+- **Inference:**
+  - A binary built before slice 1 fails on a store brought forward when it decodes a changed seed kind, because of strict decoding at `store.go:335`. With only a new kind, it runs.
+  - The reference history costs about 60 bytes per change.
+  - The goroutine check costs a few microseconds per read.
+  - The overlay file's `init` runs first because `go build` orders files by name.
+  - The typed-references estimate.
+- **Not verified:**
+  - Whether log indexes restart in a new recovery generation. `store_log` and `store_kind_revs` have no generation column, and time and kind-revision lookups depend on it.
+  - Whether the crash-point mechanism can target one entry type or the nth hit (`internal/crashpoint` was not read).
+  - Whether a failed entry undoes all its rows when one row's previous-revision check fails. This was read as one transaction in `apply.go`, but move rows do not exist yet.
+  - How `subscribe.go` would carry a move.
+  - Whether controllers cache kind revisions beyond the store's own cache.
+  - Whether stage 1's field-list step lists the fields of the kind that describes kinds, and so changes with field 7.
+  - Whether any workload field goes unread by the release.
+  - Which kinds R0213 and R0703 are declared on (read from their wording only).
+  - The time to create an index on a large table inside an apply.
+  - ADR 0028's exact wording on outcomes.
+- **The search for compiled field identities used against stored kinds** found only `kindkind.go:392`. The search was by grep and is not exhaustive.
+
+## Build log
+
+None yet.
+
+## Critical files for implementation
+
+- `experiments/first-build/internal/store/apply.go`
+- `experiments/first-build/internal/store/view.go`
+- `experiments/first-build/internal/kinds/kindkind.go`
+- `experiments/first-build/internal/admission/evaluate.go`
+- `experiments/first-build/cmd/nextgen/server.go`

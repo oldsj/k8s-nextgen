@@ -145,7 +145,7 @@ Each decision is recommended, not decided. The build proceeds on the recommendat
 - **A supervisor that dies first.** The agent starts `nextgen supervise --wait`, which runs `runsc wait`.
   - It is not known whether `runsc wait` returns the code after the first waiter has died. Slice 1 finds out.
   - If it does not, the end is recorded with `lost_status` set, and with the `oom_kill` count from the cgroup. The agent owns that cgroup and keeps it.
-- **Later.** Under systemd, each supervisor gets its own transient scope, outside the agent's unit (node-edge research, section 3). That is not built here.
+- **Under systemd.** Decided by the owner after this plan was written: on a self-managed node systemd is packaging only. Units start the binary, the agent's unit uses `KillMode=process` so supervisors outlive it, and no supervisor gets a systemd scope. The same code then runs as the only process in the managed image.
 - **Packages,** under `internal/agent`:
   - `agent`: the connection loop and reconcile;
   - `state`: the records;
@@ -563,7 +563,7 @@ The prototype's `experiments/tracer-bullet/internal/runtime/{runtime,cgroup,net}
 - HTTP and command readiness.
 - Diagnosing unsupported system calls.
 - Image garbage collection, private registries, and image digests fixed at plan time.
-- Agent self-upgrade and systemd scopes.
+- Agent self-upgrade.
 - A node reboot. Every execution on it is counted as dropped.
 - A restart by a cut-off node.
 - The decision on the order a chain of diagnoses ends.

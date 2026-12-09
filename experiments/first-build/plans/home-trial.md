@@ -2456,16 +2456,27 @@ Things the control plane had not shown, each shown by one short run. The runs ar
 
    - The store is unchanged by the attempt: the old build opened it again and found its seed and a clean last stop.
    - **For the check-in report:** a trial store does not survive a build that adds a kind or a field. The owner keeps the release that made the store, or starts again. Upgrading a store's kinds is not built.
-8. **Scale with everything on: not run; the time was gone.** Estimate: the 5,000-tenant step of stage 1 takes a few minutes. Adding one domain, 200 routes and their records on the fake node through the test bed is one more script step: about 30 minutes to write and one run of about 10 minutes.
-   - Expected cost, from the code: the records controller reads every route and every `dns_record` row in one view on each 2 s pass. The DNS work is one query per kept record every 2 minutes, so 200 records mean 200 queries every 2 minutes.
-   - The pass time and the memory are not measured.
+8. **Scale with everything on.** `scripts/cp-scale.sh` (its own script, about 5 minutes, run by nothing else) builds this store: 5,000 tenants, one domain on the test bed with both halves, and 200 tenants each with a workload and a route, served by one fake node. One run, in the container (2 CPUs):
+   - **Applying.** 5,000 tenants applied in 1.0 s. The 200 workload-and-route changesets took 246 s, **1.2 s each**. Every record was answered 4.7 s after the last apply, and there were 200 `dns_record` decisions.
+   - **Start-up** of the full store: serving in 0.8 s. **Memory:** 78 MiB resident while the fake node was served (peak 86 MiB); 56 MiB after a restart. **Store size:** 13 MB (state.db 7.0 MB, raft 5.1 MB).
+   - **controller:certificates:** 2 ms a pass when idle, longest 1.8 s while the routes were applied.
+   - **controller:records:**
+     - An idle pass takes **1.4 s**, and passes run every 2 s, so the controller is reading about 40% of the time.
+     - The pass that checks every kept record (the first after a start, then every 2 minutes) took 2.0 s and sent **802 DNS queries, 4 per record**: A and AAAA at the name, and again at a random sibling name to detect a wildcard.
+     - While routes were being applied, passes took 19 s on average and 46 s at the longest.
+     - A pass never overlaps the next: one goroutine runs pass, then wait. A long pass delays everything behind it, so a new route's record waits for the pass in progress to end.
+   - **Findings with numbers:**
+     - **The route apply walks every tenant.** The host-uniqueness check (`routedBy`, `internal/admission/routes.go`) lists the routes of all 5,000 tenants on every route put: 1.2 s an apply here. At 10 times the tenants it would be about 12 s an apply. Filling N tenants with a route each costs N times the tenant count, which is quadratic. An index on the route's host would make it one lookup, but it changes the route kind, so it needs a fresh store or an upgrade path (item 7).
+     - **controller:records reads every tenant every pass,** through `view.Routes`. That is 1.4 s every 2 s at 5,000 tenants, and about 14 s at 50,000, when the pass would never rest. It should read only when something changed, as the certificates controller's passes do (2 ms).
+     - **DNS queries grow with the records, and with a hosted DNS host they cost more.** It is 4 queries per kept record every 2 minutes against the test bed, which is named directly (`--dns-authority`). Without that flag, `Servers` looks up the zone's name servers and their addresses again on every call, so each record costs that lookup on top. At 2,000 records and 30 ms per query, the 2-minute check would run about 4 minutes, longer than its own period.
+     - Nothing hit a read budget.
 
 ### Changed
 
 - `internal/controllers/records.go`: the move is make before break.
 - `internal/controllers/certificates.go` and `internal/secrets/service.go`: nothing is ordered when the certificate's key could not be kept.
 - `cmd/nextgen/server.go`: an older store is refused in one line.
-- `scripts/cp-shown.sh` is new.
+- `scripts/cp-shown.sh` is new, and so is `scripts/cp-scale.sh`, with a test hook (`NEXTGEN_TEST_PASS_TIMES=1` under `NEXTGEN_TEST_HOOKS=1`) that logs every pass's time. Without the hook, a pass over 1 s is logged, and so is a records pass that sent DNS queries.
 
 No protocol change, and no change to the node's files or `docs/`.
 
@@ -2475,4 +2486,151 @@ No protocol change, and no change to the node's files or `docs/`.
 - The move through a crash between its steps.
 - A domain deleted while it holds records.
 - `nextgen restore` of a backup made by an earlier release. Restore starts the store on a copy, not through `nextgen server`, so whether it says the same is not known.
-- The scale step (8).
+
+## Build log: shown after level 2 (node)
+
+Items from the list of what nobody had shown, run on the trial machine (amd64, 4 GiB, `runsc` release-20261130.0). Each was built from the shared tree at the commit named, with other implementers' uncommitted changes in it. The runs are `scripts/home-shown.sh ITEM` unless named otherwise. Each starts from a fresh install by `home3.sh node setup` and ends with `home3.sh node clean`.
+
+### Results
+
+| # | Item | Commit | Result |
+|---|---|---|---|
+| 1 | A new sign-in after a hard power-off (`home-shown.sh signin`) | 879cbe9 | PASS. The test bed and the test provider now run as units. A person with an empty cookie jar signed in with no hand: 200 after 4 redirects, 11 s after ssh came back (70 s after the power-off). The visit count went on from before the power-off (2). |
+| 2a | `scripts/home1.sh` (level 1), on the trial machine with `STAGE4_SSH` | 879cbe9 | PASS. No drift to fix. |
+| 2b | `scripts/secrets-node.sh` | 879cbe9 | PASS. No drift to fix. |
+| 3 | Six power cuts (`home2-powercut.sh`), with the domain's records written and an outbound workload | 879cbe9 | PASS, 6 of 6. No acknowledged store write or counter value lost (591 store writes; the counter reached 977). Back in 6 to 9 s (sysrq) and 67 to 72 s (Hyper-V). IPv4 forwarding after every cut: off, with no marker and no table, before the agent started; then on, with the marker and the table. |
+| 4 | A gateway and an agent restart, 8 s into a WebSocket and a 60 MiB download through a signed-in route | 879cbe9 | See below. |
+| 5 | 200 applies of a changed workload | 879cbe9 | One thing grew without bound: ended executions' directories, fixed. Agent memory grew 9 MiB. See below. |
+| 6 | The log cap and the journal after that | 879cbe9 | PASS. No secret value found (below). |
+| O1 | IPv6 forwarding: guarded like IPv4 (the verifier's finding) | 6fc9271 | Fixed. See below. |
+
+**Item 1, how.**
+- `testbed.sh units` runs named and Pebble as units of their own, `ng-testbed-named` and `ng-testbed-pebble`, enabled, with the same commands and pid files as `up`. `down` removes them.
+- `testbed.sh provider-unit POST -- CMD...` runs the test identity provider as `ng-testbed-oidc`, after the server.
+- **The provider cannot keep its keys.** `nextgen debug oidc-provider` makes a new TLS root and new signing keys at each start, and has no flag to keep them. The workaround is in the unit only. Its `ExecStartPost` waits until the provider answers under its new root. It then declares the identity provider again with that root, and the control plane reads the provider again.
+- Just after such a restart, the first sign-in got 502 at the callback, after 2 redirects; one 4 s later passed. The gateway has the old root until the new read reaches it. A real provider keeps its keys, so this is a property of the test tool.
+- Pebble also makes a new issuing root at each start. The served certificate was issued under the first one, which the test keeps. A renewal after a reboot would be under a new root.
+
+**Item 4: what the client sees.**
+
+| Restart | WebSocket | Download (60 MiB at about 2 MiB/s) | Right after |
+|---|---|---|---|
+| `systemctl restart nextgen-gateway` (took 5.0 s) | Closed by the other end, 13.2 s in: the 5 s the gateway waits at stop, then EOF. 26 echoes before | curl exit 18, "Transferred a partial file": 25,161,728 of 62,914,560 bytes | A new WebSocket with the same cookie: 101, 6 echoes. The cookie survives a gateway restart |
+| `systemctl restart nextgen-agent` (23 ms) | Open for all 25 s, 50 echoes, none lost | Complete: exit 0, 62,914,560 bytes | 101, 6 echoes |
+
+- A gateway restart ends every open connection: an upgraded one when its process exits, and a download when the 5 s shutdown wait runs out.
+- For those 5 s, no new connection is accepted.
+- An agent restart does not touch the data path.
+
+**Items 5 and 6: 200 applies of a changed workload.**
+- Each apply changed the workload's command; the script waited until the new generation was ready. All 200 were ready within 30 s: 445 s in all, generation 201 at the end. The workload printed 40 KiB at each start.
+
+| Measure | Before | After 50 | After 100 | After 150 | After 200 |
+|---|---|---|---|---|---|
+| Server memory (RSS) | 36.6 MiB | 37.2 | 37.8 | 40.0 | 41.4 |
+| Agent memory (RSS) | 21.4 MiB | 22.6 | 25.1 | 27.3 | 29.8 |
+| Gateway memory (RSS) | 19.9 MiB | 18.3 | 17.5 | 17.5 | 17.6 |
+| Store directory | 1.9 MiB | 2.3 | 2.7 | 3.1 | 3.6 |
+| Image cache | 117 MiB | same | same | same | same |
+| Execution directories | 4 | 54 | 104 | 154 | 204 |
+| Bundles, sandboxes, namespaces, cgroups | 4 each | 4 | 4 | 4 | 4 |
+| Logical volumes | 2 | 2 | 2 | 2 | 2 |
+| Lines in the nft table | 123 | 123 | 123 | 123 | 123 |
+| The agent's own log | 4 KiB | 8 | 12 | 20 | 28 |
+
+- **Grew without bound: ended executions' directories,** one per change, for good. Each holds a record, `exit.json` and a log capped at 1 MiB. After 200 changes there were 204 directories and 13.0 MiB of logs. **Fixed** (`internal/agent/agent/exe.go`, `pruneEnded`): when an execution ends, only the newest 3 ended executions of that instance keep their directory. The repeat is under "Fixes, shown".
+- **The agent's memory grew 8.4 MiB over 200 changes,** about 43 KiB a change, and had not come down 15 s later. It is not known whether this is the Go heap not yet returned or something kept; not looked into. The server's 4.8 MiB is the same question; the store grows with history by design.
+- **Bounded:** bundles, sandboxes, namespaces, cgroups, logical volumes, the rule set and the image cache.
+- **The agent's own log** (`/var/lib/nextgen/agent/log`) is appended for good, with no cap: 28 KiB after 200 changes, about 120 bytes a change. Not fixed; a day of such churn is far below any disk.
+- **The log cap held:** the largest execution log was 1,017,416 bytes, under the 1 MiB cap. The nextgen units' journal was 551,238 bytes. The machine's whole journal is 480 MiB, from many runs, and not this run's.
+- **No secret value outside the ramfs:** each delivered value of at least 12 characters (3), and the provider's client secret, was looked for in the whole journal, under `/var/lib/nextgen`, in `/etc/nextgen/*.env` and in the image cache. None was found, and none was printed.
+
+### O1: IPv6 forwarding
+
+- **Before:** `hostSetup` wrote `net.ipv6.conf.all.forwarding = 1` at every welcome, with no marker and no guard. Neither `agent clean` nor a stop of everything (S0110) turned it back. This run found it at 1 on a machine with no installation, left by the runs before.
+- **Is it needed?** Yes. Each instance has its own namespace and veth. A call between two instances on one node comes in on the caller's veth and goes out on the callee's, and the kernel forwards that only with IPv6 forwarding on. The gateway's traffic to an instance leaves the host itself and is not forwarded.
+- **Now (`adopt.go`):** IPv6 is handled exactly as IPv4, through one `family` type.
+  - When it is off: the marker `/run/nextgen/ipv6-forwarding` is written first. Then the rules are loaded, with `meta nfproto ipv6 iifname != "ngh*" oifname != "ngh*" drop` in the forward chain. Only then is the setting turned on.
+  - When it is already on: no marker and no guard, and the agent never turns it off.
+  - `agent clean` and a stop of everything turn it off, if the marker says the agent turned it on, before the table goes.
+  - `accept_ra 2` on the uplink is still set first, as before.
+- The guard is a new argument to `netns.Ruleset`, which has one caller.
+
+### Fixes, shown
+
+One run of `home-shown.sh fixes 200`, built from 6fc9271 with the two fixes. Each line below is the run's own.
+
+| When | IPv6 forwarding, marker, guard | IPv4 forwarding, marker, guard | Table |
+|---|---|---|---|
+| Before the first start | 1, no, no: left on by the runs before the fix | 0, no, no | no |
+| Running (the setting was already on, so not the agent's) | 1, no, no | 1, yes, yes | yes |
+| After a hard power-off, before the agent started (a boot unit ordered before it) | 0, no, no | 0, no, no | no |
+| After the power-off, the agent running | 1, **yes, yes** | 1, yes, yes | yes |
+| After `install.sh remove --purge` (`agent clean`) | **0**, no, no | 0, no, no | no |
+
+- With the IPv6 guard loaded, the app's call to Postgres still worked: after the power-off, a new person signed in and the page, which reads Postgres, answered.
+- **Execution directories after 200 changes: 7** (4 live, 3 ended), against 204 before the fix. The memory and the other numbers were as in the first run: agent 21.8 to 30.4 MiB, server 35.6 to 41.8 MiB, store 1.8 to 3.5 MiB, everything else flat.
+- The "all execution logs" byte counts above include files named `log*` inside the bundles' root filesystems. The largest file, 1,017,416 bytes, is a capped log.
+
+### Changed
+
+- `internal/agent/agent/exe.go`: `pruneEnded`, keeping the newest 3 ended executions of each instance.
+- `internal/agent/agent/adopt.go`, `agent.go`, `rules.go`, `internal/agent/netns/rules.go`: IPv6 forwarding with a marker and a guard, as IPv4. No protocol change.
+- `scripts/home-trial/testbed.sh`: `units` and `provider-unit`, additively; `down` removes the units.
+- `scripts/home2-node.sh` and `home2-powercut.sh`: the domain writes its records; a workload declares outbound; a boot unit records forwarding before the agent starts, and each cut checks it.
+- `scripts/home-shown.sh` is new.
+
+### Not shown
+
+- **Where the agent's 43 KiB a change goes.** It needs a heap profile, about 30 minutes.
+- **A longer churn.** 200 changes took 7.5 minutes. A day of household churn is fewer changes than that.
+- **The verifier's open connection after `outside` shrinks.** It was not run. The cost is as documented: an open connection is not cut.
+- **A gateway restart that keeps open connections.** None does today: the gateway is one process.
+
+## Build log: fixes from the third independent check (DNS records)
+
+The check (`reports/level2-verification.md`, "Third check at 126c8e2", D1 to D5) found that the records half wrote the gateway's address beside the owner's own records in three cases, and called its own record foreign for good after a restore. Its summary: records should only be turned on for a zone with nothing hand-made in it. A home zone is full of hand-made records, so the half now decides from what the zone holds, and proves in the zone what the cluster wrote.
+
+### What changed
+
+- **Ownership is proved in the zone** (D4, and the basis for the rest; `internal/dnswrite/address.go`, `internal/controllers/records.go`).
+  - Beside every address record the controller writes one TXT record at `_nextgen.<host>`. Its value is `nextgen cluster=<id> for=<route t1/app | gateway home sign-in>`.
+  - A name is the cluster's own if and only if that record is there and names this cluster. The two are written in one update where the method allows (rfc2136: one message, so neither is ever there without the other), and removed together.
+  - **The cluster's identifier** is the root tenant's ID. The seed writes it once, the store keeps it, and a restore brings it back. Two stores restored from one backup share it. The value is published in DNS and reveals nothing else.
+  - **The companion name collides with nothing.** Its first label starts with `_`, which no host may (P0104), so it is never a route's host. `_nextgen` is not `_acme-challenge`, so it never meets a challenge record, the wildcard's (`_acme-challenge.<domain>`) included. A wildcard `*.<domain>` in the zone is never read as an explicit record at it, because the listing below holds only records written at their own names.
+  - **After a restore** that forgot a record, the controller finds the ownership record. The address record is then the cluster's own: the row is decided again ("taken back") and the record moves and goes with its route. A name whose ownership record names another cluster, or holds any other TXT, is foreign.
+- **The zone's own records decide, not a resolver's answers** (D1, D2, D3). Each pass that has DNS work lists the zone once:
+  - rfc2136: a zone transfer (AXFR) signed with the same key, so the server must allow the key to transfer the zone (`allow-transfer { key K; };`; the test bed now does).
+  - Cloudflare: its API's record list, every type, paged.
+
+  A listing that fails writes and removes nothing, and the pass is tried again after the backoff. The self-check now also writes an ownership pair at a random name and finds both in the listing, so a key that cannot list fails at set-up with R0410 and says so.
+- **Anything at the name is foreign, of any type** (D2): A, AAAA, CNAME, MX, TXT, NS, SRV, CAA, whatever the listing shows. At the zone's own apex its SOA, NS and keys are left out, and DNSSEC records everywhere. The method lists every type, so no type is unseen. The one case not covered is a server that refuses the transfer, and then nothing is written at all.
+- **An explicit record wins, under a wildcard too** (D1). A listing holds `*.<domain>` under the name `*`, never at the host. An explicit `nas.<domain>` is foreign whatever its value. A host that only the wildcard answered is free, and gets the cluster's record, which then takes precedence for that one name.
+  - The old check could not tell the two apart. A query answer carries nothing that says it came from a wildcard (only DNSSEC's label count would), so it compared with a random sibling, which an explicit record with the wildcard's value defeats.
+  - Cloudflare's API lists a wildcard as its own record named `*.<domain>`, the same distinction.
+- **The two-minute check never writes blind** (D3). Before it touches a kept record it reads the listing.
+  - Anything beside or in place of the cluster's value, at the name or its companion, opens R0213 (R0703 for a sign-in host). The diagnosis names what the name holds and what the cluster would write, and nothing is written.
+  - The owner chooses: delete their record, and the cluster's is written again at the next check and R0213 ends; or delete the route.
+  - A record gone with nothing in its place is written again, as before. A move happens only when the name holds nothing but the cluster's own record.
+- **The apex** (D5). With the records half on, a route whose host is a domain's apex is refused at plan unless it is in the root tenant: new code R0214, "only the root tenant may route a domain's apex". The controller also skips such a route if one exists from before. No example or script uses an apex route, so nothing breaks. The rest of D5, first come first served for every tenant below the apex, is the owner's question and is not changed.
+- **Texts.** The plan's records lines name the ownership record. `nextgen domain check` names `allow-transfer`. R0213's message reads "holds ... in the zone", and its help offers deleting the route.
+- **The test bed** (`scripts/home-trial/testbed.sh`) allows the key to transfer both zones, and to write MX, so the scripts can play the owner adding a mail record. `up` does not restart a named already running, so a changed configuration needs `down` then `up`, or a HUP to named.
+- **The verifier's script** (`verify/attack/level3-dns-foreign-check.sh`): its throwaway DNS server now answers a signed AXFR, the only change, so the controller can list its zone.
+
+### Results
+
+- **`verify/attack/level3-dns-foreign-check.sh bin/nextgen`, on the laptop: HELD, HELD, HELD; HELD.** The explicit record under a wildcard was left alone (`198.51.100.7`), the MX-only name got no address, and the name repointed by hand stayed `198.51.100.9` after a restart.
+- **`scripts/cp-shown.sh 7`, in the container with BIND: PASS**, every line:
+  - D1: under a wildcard with the same value, `nas` was left alone with R0213, and `wild`, which only the wildcard answered, was written.
+  - D2: MX-only and TXT-only names got no address, and R0213 opened on each route.
+  - D3: a name repointed by hand was not written over after a restart; R0213 named both values. Once the owner deleted their record, the cluster's was written again and R0213 ended.
+  - D5: an apex route was refused in t1 (R0214) and written for root.
+  - D4: a store restored from before `late`'s record took it back ("the zone holds this cluster's ownership record for it, so it is the cluster's own and taken back"). The record then followed the gateway to a new address and went with the route, ownership record and all.
+- The full `scripts/cp-shown.sh`, `scripts/certs-testbed.sh`, and stages 1 and 2: see below.
+
+### Cost and limits
+
+- **One zone transfer per pass with DNS work,** in place of four queries per record: 802 queries at 200 records before. A transfer grows with the whole zone, not with the cluster's records. A large zone (thousands of hand-made records) costs a larger transfer every 2 minutes.
+- **The ownership record is public:** it shows that a name is served by a nextgen cluster, and the route's tenant and name.
+- **A key that may write but not list cannot be used.** Some DNS hosts give update rights without transfer rights; the self-check then fails with R0410 and says why.
+- **Not run:** Cloudflare; `home3.sh` on the trial machine with ownership records (the machine is the node implementer's); a crash between a decision and its write; a zone with DNSSEC.

@@ -212,9 +212,11 @@ func Clean(runsc string) int {
 		}
 	}
 	n := removeOrphans(rs, map[string]bool{}, map[string]bool{}, func(s string) { fmt.Println("removed", s) })
-	if unforward4() { // before the table goes: its guard is what keeps other IPv4 from passing
-		n++
-		fmt.Println("turned IPv4 forwarding off, as the agent had turned it on")
+	for _, f := range []family{fam4, fam6} {
+		if f.unforward() { // before the table goes: its guard is what keeps other traffic from passing
+			n++
+			fmt.Printf("turned %s forwarding off, as the agent had turned it on\n", f.name)
+		}
 	}
 	if netns.RemoveTable() {
 		n++
@@ -225,8 +227,9 @@ func Clean(runsc string) int {
 }
 
 // hostSetup is the agent's change to the whole machine at a welcome: the node's address on
-// nextgen0, and IPv6 forwarding on, with accept_ra 2 on the uplink when the kernel takes its
-// router from router advertisements. The nft table is slice 6.
+// nextgen0, and accept_ra 2 on the uplink when the kernel takes its router from router
+// advertisements, so IPv6 forwarding (forward6) does not stop the uplink taking its route.
+// The nft table is slice 6.
 func hostSetup(node netip.Addr) error {
 	if err := netns.NodeSetup(node); err != nil {
 		return err
@@ -239,58 +242,79 @@ func hostSetup(node netip.Addr) error {
 			}
 		}
 	}
-	return os.WriteFile("/proc/sys/net/ipv6/conf/all/forwarding", []byte("1"), 0o644)
+	return nil
 }
 
-// forwardFile marks that the agent turned IPv4 forwarding on: the machine forwarded nothing
-// before, so the rules drop every forwarded IPv4 packet that is not an instance's. It is under
-// /run, so it lasts exactly as long as the setting: both go at a reboot.
-const forwardFile = "/run/nextgen/ipv4-forwarding"
+// A family's forwarding: the setting, and the marker that says the agent turned it on. The
+// machine forwarded nothing of that family before, so the rules drop every forwarded packet of
+// it that is not an instance's (the guard). The marker is under /run, so it lasts exactly as
+// long as the setting: both go at a reboot.
+//
+// IPv4 is for the instances' outbound (C5). IPv6 is for calls between instances on one node:
+// each instance has its own namespace and veth, so a call goes in on the caller's veth and out
+// on the callee's, which the kernel forwards only with IPv6 forwarding on.
+type family struct {
+	name, setting, marker string
+}
 
-const ipForward = "/proc/sys/net/ipv4/ip_forward"
+var (
+	fam4 = family{"IPv4", "/proc/sys/net/ipv4/ip_forward", "/run/nextgen/ipv4-forwarding"}
+	fam6 = family{"IPv6", "/proc/sys/net/ipv6/conf/all/forwarding", "/run/nextgen/ipv6-forwarding"}
+)
 
-func (ag *Agent) forwardOurs() bool {
-	_, err := os.Stat(forwardFile)
+func (f family) ours() bool {
+	_, err := os.Stat(f.marker)
 	return err == nil
 }
 
-// forward4 turns IPv4 forwarding on for the instance pool, at a welcome. When it is off, the
-// agent marks that it turns it on, loads the rules with the guard, and only then turns it on,
-// so the machine never forwards other IPv4 for a moment. When it is already on, the machine
-// was forwarding before the agent: the agent leaves it, and adds no guard.
-func (ag *Agent) forward4() error {
-	b, err := os.ReadFile(ipForward)
+func (ag *Agent) forwardOurs() bool  { return fam4.ours() }
+func (ag *Agent) forward6Ours() bool { return fam6.ours() }
+
+// forward turns a family's forwarding on, at a welcome. When it is off, the agent marks that it
+// turns it on, loads the rules with the guard, and only then turns it on, so the machine never
+// forwards other traffic of that family for a moment. When it is already on, the machine was
+// forwarding before the agent: the agent leaves it, adds no guard, and never turns it off.
+func (ag *Agent) forward(f family) error {
+	b, err := os.ReadFile(f.setting)
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(string(b)) == "1" && !ag.forwardOurs() {
+	if strings.TrimSpace(string(b)) == "1" && !f.ours() {
 		return nil
 	}
-	if !ag.forwardOurs() {
-		if err := os.MkdirAll(filepath.Dir(forwardFile), 0o755); err != nil {
+	if !f.ours() {
+		if err := os.MkdirAll(filepath.Dir(f.marker), 0o755); err != nil {
 			return err
 		}
-		if err := state.WriteFile(forwardFile, []byte("turned on by the agent\n"), 0o600); err != nil {
+		if err := state.WriteFile(f.marker, []byte("turned on by the agent\n"), 0o600); err != nil {
 			return err
 		}
 	}
 	if err := ag.rulesNow(); err != nil {
 		return err
 	}
-	return os.WriteFile(ipForward, []byte("1"), 0o644)
+	return os.WriteFile(f.setting, []byte("1"), 0o644)
 }
 
-// unforward4 turns IPv4 forwarding off again if the agent turned it on: `agent clean`.
-func unforward4() bool {
-	if _, err := os.Stat(forwardFile); err != nil {
+func (ag *Agent) forward4() error { return ag.forward(fam4) }
+func (ag *Agent) forward6() error { return ag.forward(fam6) }
+
+// unforward turns a family's forwarding off again if the agent turned it on: `agent clean` and
+// a stop of everything. It runs before the table goes: the guard is what keeps other traffic
+// from passing while the setting is on.
+func (f family) unforward() bool {
+	if !f.ours() {
 		return false
 	}
-	if os.WriteFile(ipForward, []byte("0"), 0o644) != nil {
+	if os.WriteFile(f.setting, []byte("0"), 0o644) != nil {
 		return false
 	}
-	os.Remove(forwardFile)
+	os.Remove(f.marker)
 	return true
 }
+
+func unforward4() bool { return fam4.unforward() }
+func unforward6() bool { return fam6.unforward() }
 
 // uplink is the interface of the IPv6 default route, or "".
 func uplink() string {

@@ -561,6 +561,35 @@ func cleanup(d *state.Dir, rs sandbox.Runsc, r *state.Record) {
 	os.Remove(filepath.Join(d.ExecDir(r.ID), "log.1"))
 	r.Phase = state.Ended
 	d.WriteRecord(r)
+	pruneEnded(d, r.Instance, keepEnded)
+}
+
+// keepEnded is how many ended executions of one instance keep their directory (record,
+// exit.json and capped log). Without a limit each restart or change left one more, for good:
+// 200 changes of one workload left 200 directories (plans/home-trial.md, "Build log: shown
+// after level 2").
+const keepEnded = 3
+
+// pruneEnded removes the directories of an instance's ended executions past the newest keep.
+// An execution's ID is the instance, then the generation padded to ten digits, so the names
+// sort by generation. Only a directory whose record says ended is removed.
+func pruneEnded(d *state.Dir, instance string, keep int) {
+	if instance == "" {
+		return
+	}
+	names, _ := filepath.Glob(d.ExecDir(instance + "-*"))
+	sort.Strings(names)
+	ended := 0
+	for i := len(names) - 1; i >= 0; i-- {
+		r, err := state.ReadRecord(names[i])
+		if err != nil || r.Phase != state.Ended || r.Instance != instance {
+			continue
+		}
+		ended++
+		if ended > keep {
+			os.RemoveAll(names[i])
+		}
+	}
 }
 
 // stopDirect stops an adopted execution without its goroutine: used only when the process is

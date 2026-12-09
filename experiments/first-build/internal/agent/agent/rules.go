@@ -87,7 +87,7 @@ func (ag *Agent) ruleset() string {
 			}
 		}
 	}
-	return netns.Ruleset(insts, flows, gw, ag.outbound(live))
+	return netns.Ruleset(insts, flows, gw, ag.outbound(live), ag.forward6Ours())
 }
 
 // outbound is the IPv4 outbound block for the executions held now. The caller holds ag.mu.

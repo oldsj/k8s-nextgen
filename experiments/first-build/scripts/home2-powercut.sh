@@ -193,6 +193,12 @@ EOF
 	[ "${rs:-0}" -ge 2 ] && say "the server recorded $rs executions lost because the node restarted, e.g.: $(sed -n 's/^reason //p' "$WORK/facts.$n" | head -1 | sed 's/^[^ ]* //' | cut -c1-140)" ||
 		{ say "the server did not record node restarted for both: $rs"; ok=0; }
 	say "$(sed -n 's/^agent //p' "$WORK/facts.$n")"
+	# Forwarding: off at first boot before the agent starts, and never on without the rules.
+	fb=$(sed -n 's/^firstboot //p' "$WORK/facts.$n")
+	fn=$(sed -n 's/^forwardnow //p' "$WORK/facts.$n")
+	case $fb in "forward 0 marker no table no") say "before the agent started: $fb" ;; *) say "before the agent started: ${fb:-no probe line}: forwarding or rules were left on"; ok=0 ;; esac
+	case $fn in "forward 1 marker yes table yes" | "forward 0 marker no table "*) say "after: $fn" ;; *) say "after: $fn: forwarding without the rules or the marker"; ok=0 ;; esac
+	grep -q '^ready out ready' "$WORK/facts.$n" || { say "the outbound workload is not ready: $(grep '^ready out' "$WORK/facts.$n")"; ok=0; }
 	[ "$ok" = 1 ] || fail "cut $n failed its checks (records in $WORK)"
 	say "cut $n: pass"
 done

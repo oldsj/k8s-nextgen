@@ -62,13 +62,33 @@ print(json.dumps(doc))
 EOF
 	}
 	fill "$RD/examples/home1/edge.json" >"$ST/edge.json"
-	fill "$RD/examples/home1/domain.json" >"$ST/domain.json"
+	# The domain writes its routes' records (records: dns), so the records controller is in play.
+	fill "$RD/examples/home1/domain.json" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["changes"][0]["fields"]["records"]="dns"; print(json.dumps(d))' >"$ST/domain.json"
 	nx apply -f "$ST/edge.json" --tenant root || die "edge: $OUT"
 	NEXTGEN_TOKEN=$(cat /etc/nextgen/owner.token) "$BIN" secret set tsig --tenant root --server http://127.0.0.1:7600 \
 		<"$TESTBED_TSIG_SECRET_FILE" >/dev/null || die "secret set"
 	nx apply -f "$ST/domain.json" --tenant root || die "domain: $OUT"
 	nx apply -f "$RD/examples/home1/page.json" --tenant home || die "page: $OUT"
 	nx apply -f "$RD/examples/home2/counter.json" --tenant home || die "counter: $OUT"
+	# Outbound in play: a workload that declares the internet on 443 and a name, so the node
+	# keeps its outbound rules, its resolver and IPv4 forwarding on through every cut. It sends
+	# nothing.
+	printf '%s' '{"changes":[{"op":"put","kind":"workload","name":"out","fields":{"image":"docker.io/library/busybox:1.37","command":["sh","-c","exec sleep 2147483647"],"outside":[{"destination":"internet","port":443},{"destination":"example.org","port":443}]}}]}' >"$ST/out.json"
+	nx apply -f "$ST/out.json" --tenant home || die "out: $OUT"
+	# At every boot, before the agent starts: is IPv4 forwarding on, is the agent's marker
+	# there, is its nft table there? One line per boot in boot-probe.
+	cat >/etc/systemd/system/ng-boot-probe.service <<UNIT
+[Unit]
+Description=home2 trial: forwarding state before the agent starts
+Before=nextgen-agent.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'printf "%%s forward %%s marker %%s table %%s\\n" "\$\$(cat /proc/sys/kernel/random/boot_id)" "\$\$(cat /proc/sys/net/ipv4/ip_forward)" "\$\$(test -e /run/nextgen/ipv4-forwarding && echo yes || echo no)" "\$\$(nft list table inet nextgen >/dev/null 2>&1 && echo yes || echo no)" >>$ST/boot-probe'
+[Install]
+WantedBy=multi-user.target
+UNIT
+	systemctl daemon-reload && systemctl enable ng-boot-probe.service >/dev/null 2>&1
+	sync
 	for i in $(seq 1 240); do
 		nx decisions --from 1.0 --kind certificate --count
 		c=$OUT
@@ -105,6 +125,11 @@ facts)
 		say "counter none"
 	fi
 	say "mounted $(findmnt -rn -o TARGET | grep -c '/var/lib/nextgen/agent/volumes/')"
+	b=$(cat /proc/sys/kernel/random/boot_id)
+	say "firstboot $(sed -n "s/^$b //p" "$ST/boot-probe" 2>/dev/null | tail -1)"
+	say "forwardnow forward $(cat /proc/sys/net/ipv4/ip_forward) marker $(test -e /run/nextgen/ipv4-forwarding && echo yes || echo no) table $(nft list table inet nextgen >/dev/null 2>&1 && echo yes || echo no)"
+	nx view workload out --tenant home --field ready
+	say "ready out $OUT"
 	say "agent $(journalctl -b -u nextgen-agent --no-pager -o cat | grep -E '^(new boot|took back)' | tail -1)"
 	;;
 applies)
@@ -127,6 +152,9 @@ tenants)
 clean)
 	VG=${2:?volume group}
 	bash "$INSTALL" remove --purge 2>&1 | tail -1
+	systemctl disable ng-boot-probe.service >/dev/null 2>&1
+	rm -f /etc/systemd/system/ng-boot-probe.service
+	systemctl daemon-reload
 	NOVG=1
 	if [ "$VG" = testbed ]; then
 		NOVG=0

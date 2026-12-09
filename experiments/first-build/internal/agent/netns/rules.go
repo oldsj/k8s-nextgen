@@ -150,7 +150,10 @@ func outbound(o *Outbound, set func(name, typ string, els []string) string) (set
 }
 
 // Ruleset is the table's text for nft -f: it replaces the table in one transaction.
-func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound) string {
+//
+// guard6: the agent turned IPv6 forwarding on, so the machine forwarded nothing before. Every
+// forwarded IPv6 packet that is not to or from an instance is then dropped.
+func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound, guard6 bool) string {
 	var src6, src4, calls, accepts []string
 	for _, i := range insts {
 		if i.Veth == "" {
@@ -222,7 +225,7 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound) stri
     iifname "ngh*" iifname . ip saddr != @src4 drop
   }
   chain forward { type filter hook forward priority filter; policy accept;
-` + outFwd + `    iifname != "ngh*" oifname != "ngh*" accept
+` + outFwd + guard6Line(guard6) + `    iifname != "ngh*" oifname != "ngh*" accept
     ct state related meta l4proto icmpv6 accept
     ct direction original iifname . ip6 daddr . tcp dport @calls oifname . ip6 saddr . tcp dport @accepts accept
     ct direction reply oifname . ip6 saddr . tcp sport @calls iifname . ip6 daddr . tcp sport @accepts accept
@@ -237,6 +240,13 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut, out *Outbound) stri
 ` + outNat + `}
 `)
 	return b.String()
+}
+
+func guard6Line(on bool) string {
+	if !on {
+		return ""
+	}
+	return "    meta nfproto ipv6 iifname != \"ngh*\" oifname != \"ngh*\" drop\n"
 }
 
 func dedup(s []string) []string {

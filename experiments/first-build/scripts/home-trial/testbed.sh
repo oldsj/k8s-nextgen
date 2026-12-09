@@ -7,6 +7,11 @@
 #                       stdout, and nothing else there (eval "$(testbed.sh up)")
 #   testbed.sh status   print what runs and what exists; exit 1 if anything is missing
 #   testbed.sh down     stop and remove all of it
+#   testbed.sh units    after up: run named and Pebble as systemd units of their own, enabled,
+#                       so the test bed comes back at boot (ng-testbed-named, ng-testbed-pebble)
+#   testbed.sh provider-unit POST -- CMD...
+#                       a unit for the test identity provider, ng-testbed-oidc: CMD at boot,
+#                       after the server, then the script POST (as ExecStartPost)
 #
 # What it runs, all on loopback, all under $TESTBED_DIR (default /var/tmp/ng-testbed):
 # - Pebble, Let's Encrypt's ACME test authority, pinned below and checked against its
@@ -16,7 +21,8 @@
 #   Its certificates last TESTBED_CERT_VALIDITY seconds, default 7776000 (90 days); a short one,
 #   such as 150, lets a renewal be watched.
 # - BIND's named as the authoritative server for TESTBED_ZONE, taking dynamic updates
-#   (RFC 2136) signed with a TSIG key (hmac-sha256) that this script makes. The secret is never
+#   (RFC 2136) signed with a TSIG key (hmac-sha256) that this script makes, and zone transfers
+#   signed with the same key, by which the records half lists the zone. The secret is never
 #   printed: TESTBED_TSIG_FILE is the key in BIND's format (for nsupdate -k), and
 #   TESTBED_TSIG_SECRET_FILE holds the base64 secret alone.
 # - A volume group, TESTBED_VG, on a loop device over a sparse file of TESTBED_VG_SIZE.
@@ -189,13 +195,15 @@ zone "$ZONE" {
 	type primary;
 	file "$TB/dns/zone.db";
 	journal "$TB/dns/zone.db.jnl";
-	update-policy { grant $KEY_NAME zonesub TXT A AAAA; };
+	update-policy { grant $KEY_NAME zonesub TXT A AAAA MX; };
+	allow-transfer { key $KEY_NAME; };
 };
 zone "$PARENT_ZONE" {
 	type primary;
 	file "$TB/dns/parent.db";
 	journal "$TB/dns/parent.db.jnl";
-	update-policy { grant $KEY_NAME zonesub TXT A AAAA; };
+	update-policy { grant $KEY_NAME zonesub TXT A AAAA MX; };
+	allow-transfer { key $KEY_NAME; };
 };
 EOF
 	alive "$TB/dns/named.pid" && return 0
@@ -244,7 +252,64 @@ vg_up() {
 	vgcreate -qq "$VG" "$dev" >/dev/null
 }
 
+UNITDIR=/etc/systemd/system
+UNITS="ng-testbed-named.service ng-testbed-pebble.service ng-testbed-oidc.service"
+# unit NAME DESCRIPTION AFTER PIDFILE EXEC [ENV]: one long-running test bed process as a unit.
+# Its pid file is the one up and status already read, so both work the same with units.
+unit() {
+	cat >"$UNITDIR/$1" <<UNIT
+# The test bed (scripts/home-trial/testbed.sh units): for trial runs only, never on a live machine.
+[Unit]
+Description=$2
+After=network.target $3
+Wants=$3
+
+[Service]
+${6:+Environment=$6}
+ExecStart=$5
+ExecStartPost=/bin/sh -c 'echo \$MAINPID >$4'
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
 case $cmd in
+units)
+	[ -f "$TB/dns/named.conf" ] && [ -f "$TB/pebble/config.json" ] || die "run up first"
+	for p in "$TB/pebble/pebble.pid" "$TB/dns/named.pid"; do
+		if alive "$p" && ! systemctl is-active -q ng-testbed-named ng-testbed-pebble; then
+			kill "$(cat "$p")"
+			for _ in $(seq 25); do alive "$p" || break; sleep 0.2; done
+		fi
+	done
+	unit ng-testbed-named.service "test bed: named for $ZONE" "" "$TB/dns/named.pid" "$(command -v named) -g -c $TB/dns/named.conf"
+	# Pebble makes a new issuing root at each start. issuing-root.pem keeps the first one: the
+	# certificates in a store were issued under it. A renewal after a restart is under the new
+	# root, which a client must fetch from the management API itself.
+	unit ng-testbed-pebble.service "test bed: Pebble" ng-testbed-named.service "$TB/pebble/pebble.pid" \
+		"$TB/bin/pebble -config $TB/pebble/config.json -dnsserver $DNS_ADDR:$DNS_PORT -strict=false" PEBBLE_VA_NOSLEEP=1
+	systemctl daemon-reload
+	systemctl enable --now ng-testbed-named.service ng-testbed-pebble.service >/dev/null 2>&1
+	for _ in $(seq 50); do dig +short +time=1 +tries=1 -p "$DNS_PORT" @"$DNS_ADDR" "$ZONE" SOA >/dev/null 2>&1 && break; sleep 0.2; done
+	for _ in $(seq 50); do curl -fsS --cacert "$TB/ca/root.pem" -o /dev/null "https://127.0.0.1:$MGMT_PORT/roots/0" 2>/dev/null && break; sleep 0.2; done
+	sync
+	say "units: $(systemctl is-active ng-testbed-named ng-testbed-pebble | tr '\n' ' ')"
+	;;
+provider-unit)
+	post=${2:-}
+	[ "${3:-}" = -- ] && [ $# -gt 3 ] && [ -f "$post" ] || die "usage: testbed.sh provider-unit POST -- CMD..."
+	shift 3
+	unit ng-testbed-oidc.service "test bed: the test identity provider" "nextgen-server.service ng-testbed-named.service" "$TB/oidc.pid" "$*"
+	# The post script runs after each start; the unit is up only once it succeeds.
+	sed -i "s|^ExecStartPost=.*|&\nExecStartPost=/bin/bash $post\nTimeoutStartSec=180|" "$UNITDIR/ng-testbed-oidc.service"
+	systemctl daemon-reload
+	systemctl enable --now ng-testbed-oidc.service >/dev/null 2>&1 || die "ng-testbed-oidc did not start: $(journalctl -u ng-testbed-oidc -n 5 --no-pager -o cat)"
+	sync
+	say "provider unit: $(systemctl is-active ng-testbed-oidc)"
+	;;
 up)
 	mkdir -p "$TB"
 	chmod 755 "$TB"
@@ -284,6 +349,12 @@ down)
 		pvremove -qq -f "$dev" >/dev/null 2>&1 || true
 		losetup -d "$dev"
 	fi
+	for u in $UNITS; do
+		[ -f "$UNITDIR/$u" ] || continue
+		systemctl disable --now "$u" >/dev/null 2>&1 || true
+		rm -f "$UNITDIR/$u"
+	done
+	systemctl daemon-reload
 	for p in "$TB/pebble/pebble.pid" "$TB/dns/named.pid"; do
 		if alive "$p"; then
 			kill "$(cat "$p")"
@@ -305,5 +376,5 @@ down)
 	rm -rf "$TB"
 	say "test bed removed"
 	;;
-*) die "usage: testbed.sh up|status|down" ;;
+*) die "usage: testbed.sh up|status|down|units|provider-unit POST -- CMD..." ;;
 esac

@@ -203,7 +203,8 @@ func (ag *Agent) stopEverything(code string) int {
 	removeOrphans(ag.rs, map[string]bool{}, map[string]bool{}, nil)
 	ag.rulesMu.Lock()
 	ag.rulesOff = true
-	unforward4() // before the table goes: its guard is what keeps other IPv4 from passing
+	unforward4() // before the table goes: its guard is what keeps other traffic from passing
+	unforward6()
 	netns.RemoveTable()
 	ag.rulesMu.Unlock()
 	if code == "S0110" {
@@ -314,6 +315,9 @@ func (ag *Agent) welcome(w *nodeproto.Welcome) error {
 	node := ag.node
 	ag.mu.Unlock()
 	err := hostSetup(node)
+	if err == nil {
+		err = ag.forward6()
+	}
 	if err == nil {
 		err = ag.forward4()
 	}

@@ -1,0 +1,486 @@
+# Typed references inside records
+
+This piece turns five name strings into references that the store checks. The owner approved it ahead of ADR 0030 and ahead of a scheduler that chooses between nodes. The five are:
+- a workload's `secrets[].secret`;
+- a workload's `mounts[].volume`;
+- a route's `gateway`;
+- a tenant's `gateway`;
+- a gateway's `node`.
+
+The first two sit inside records. The fifth needs nodes to be objects, because today a node is only an actor whose name is its identity.
+
+When the piece is done, each reference is stored with its target's identity, beside the name, under ADR 0008's rule:
+- A delete of a secret, volume, gateway or node that a declared object still refers to is refused. The refusal names the referrer and the field, as `delete workload api` is refused today.
+- Each reference shows in `plan`, in `get`, and in `get --at` as it was at that index.
+- Nothing about how a node runs a workload changes. Things are still wired by name (decision 8).
+
+Left out, with the reasons under "Limits left short of the design":
+- references from decision kinds to nodes (placement, instance, volume_node, node_session);
+- wiring by identity;
+- offers, so a reference to a gateway in another tenant still rests on the rule that gateways live in the root;
+- carrying a release-2 store forward.
+
+## Decision 18, checked against the code as it is now
+
+Stage 3's decision 18 gave three reasons to wait. Each is checked here against the tree at commit `1f7aa12`.
+
+1. **"These are fields the release reads, so a changeset may not change them, and a release migration of seed kinds is not built."**
+   - **Still true.** All five are in `internal/kinds/reads.go` (`WorkloadMounts`, `WorkloadSecrets`, `TenantGateway`, `GatewayNode`, `RouteGateway`), so a changeset is refused with P0501, naming the reader.
+   - A newer release that changes them meets the finalize entry's check (`internal/kinds/release.go`):
+     - `gateway` and `node` changing from string to `ref` is a type change, P0508;
+     - a record's sub-field changing type is P0516.
+   - Both are refused, so this is a seed change on a fresh store (decision 12).
+2. **"A reference inside a record is refused."**
+   - **Still true.** `checkRecord` in `internal/kinds/record.go` (about line 212) refuses a `ref` sub-field with P0505, "a reference inside a record is not built yet".
+   - `kinds.Refs` and `kinds.HoldsRefs` (`internal/kinds/refs.go`) see only a top-level `ref`, a list of `ref` and a map of `ref`.
+3. **"The `store_refs` key `(src, field, pos)` cannot name a sub-field."**
+   - **No longer true, because of stage 3 itself.** Since stage 3's decision 4, a record's sub-fields take their identities from the kind's own field counter (`compile` in `internal/kinds/kindkind.go`, about lines 388 to 421). One `used` set covers fields and sub-fields, so no sub-field shares an identity with a field or with another sub-field of the same kind.
+   - A sub-field reference can therefore be stored as `(src, field = the sub-field's identity, pos = the record's index in the list)`. That needs no change to the table, the reference history, the entry format or the as-of reads (decision 1).
+   - The work is in the code that decides which fields hold references, not in the store.
+4. **"A gateway's node needs nodes as objects named by node name."**
+   - **Still true.** A node is an actor (`type: node`) whose object name is its identity as text. Its node name is the actor's `display`.
+   - `node_session`, `placement`, `instance` and `volume_node` hold the node name as a string.
+   - Decision 10 settles this.
+
+**What stage 3 gave this piece, plainly:**
+- **Shared identities for fields and sub-fields (stage 3 decision 4): helps.** It removes obstacle 3. This is the largest help.
+- **Reference history and the as-of reads (slice 2): help.** They are keyed `(src, field, pos)` and work unchanged for a sub-field reference. Only the display of a field name needs to learn sub-fields.
+- **`extends` revisions with a finalize entry: do not help with the five fields.** They accept only compatible changes, and a string becoming a reference is not one.
+  - They would carry the new `node` kind alone (a new kind is compatible), but this piece ships the five fields with it, so they do not apply.
+  - They do give the refusal: a release-3 binary started on a release-2 store prints a plan naming P0508 and P0516 and writes nothing.
+- **The one declared migration: does not help.** It changes a tenant's kind, not a seed kind. It has no step on references, it changes top-level fields only, never a record's sub-fields, and it is bounded at 4 MiB.
+  - It must, though, learn that a record field can hold references. See the drop step in slice 1.
+- **P0519: does not help.** A person may only add a field to a seed kind. That is right, and it stays: the five fields change only with a release.
+- **The seed pin and `release.Version`: help.** They make the seed change a release (3), so a mixed build cannot open the store silently.
+
+## Order of the slices, and why
+
+1. **Slice 1: references inside records, for any kind.** The store, the kinds code and admission learn sub-field references, demonstrated on a kind a person declares. No seed change and no release bump. Everything later rests on it, and it is the one slice that touches the store's invariants.
+2. **Slice 2: a workload's secrets and volumes.** This is the first seed change: release 3, a new pin, a fresh store. It carries most of the value, because a secret and a volume are what a running workload loses if they are deleted under it.
+3. **Slice 3: a route's and a tenant's gateway.** These are top-level fields, so this is mostly the cross-tenant rule (decision 5). It is separate from slice 2 so that a failure in the cross-tenant rule does not hold back secrets and volumes.
+4. **Slice 4: nodes as objects, and a gateway's node.** Last, because it touches enrolment and `node remove`, which stage 4 depends on. It can be cut without harm to slices 1 to 3 (see its fallback).
+
+If a slice stops:
+- If slice 1 stops, nothing else starts. The piece falls back to decision 1's option (b), and a new plan is needed.
+- If slice 3 stops, slice 4 still starts. A gateway's node does not depend on a route's gateway.
+- If slice 4 stops, slices 1 to 3 ship as release 3. A gateway's `node` stays a name string, recorded as a limit.
+
+Slices 2 to 4 are one release, 3 (decision 13). The trial store is rebuilt once, after the last slice that lands.
+
+## Decisions for the owner
+
+Each decision is recommended by the planner and taken for the build unless the owner overturns it.
+
+### 1. How a reference inside a record is stored
+
+- **Scope:** `store_refs`, `store_ref_history`, `entry.RefSet`, `entry.Ref`, `entry.Resolve`, and every read of them.
+- **Options:**
+  - (a) Store it under the sub-field's identity. The `field` column holds the sub-field's identity, and `pos` holds the record's index in the list. The table, the history table, their indexes and the entry format are unchanged.
+  - (b) Add a `sub` column to the primary key, `(src, field, pos, sub)`, and a `sub` to `entry.Ref` and `entry.Resolve`. This changes the store's format, the history table and the entry.
+  - (c) Encode the sub-field into `pos`, for example `index * 1000 + n`. No schema change, but `pos` stops meaning one thing.
+- **Recommended:** (a).
+- **Why:**
+  - It works today: identities are unique across a kind's fields and sub-fields (obstacle 3 above).
+  - Reference history and as-of reads need no change.
+  - A record list with two reference sub-fields gets two independent sets, one per sub-field, each replaced whole when the list changes.
+- **Cost:**
+  - A row alone does not say whether `field` is a field or a sub-field; the reader needs the referring object's kind revision. Every reader already has it.
+  - A record inside a map, or a record inside a record, would need a second position. Neither is built, and either would bring option (b) back.
+  - Changing to (b) later is a store format change: an item on the v0.1.0 freeze list, as decision 18 already said.
+
+### 2. The entry format
+
+- **Scope:** `internal/entry/entry.go`.
+- **Options:**
+  - (a) Keep format 2. `RefSet.Field` and `Resolve.Field` may now name a sub-field.
+  - (b) Bump the format.
+- **Recommended:** (a). The applier never interprets `field`: it replaces a set and writes history.
+- **Cost:** a reader of the log must use the kind revision to tell a field from a sub-field. A bump would also make the new binary unable to replay an older log (stage 3 decision 8), for nothing.
+
+### 3. Which records may hold references
+
+- **Scope:** `checkRecord`; kinds a person declares; the seed.
+- **Options:**
+  - (a) Any record sub-field may be a `ref`, in any kind.
+  - (b) Seed kinds only.
+- **Recommended:** (a). The refusal is lifted for everyone. Slice 1 demonstrates it on a person's kind, which tests the general path before the seed relies on it.
+- **Limits that stay:**
+  - A migration still has no step on references. A `convert` or `default` step on a record field that holds references is refused, as it is for a top-level reference.
+  - A record's sub-fields still cannot change (P0516).
+  - A `drop` step on such a field clears its references in the same entry. Slice 1 fixes `admission/migrate.go` so it clears the sub-field sets, not the field's own.
+- **Cost:** a person's kind can now hold references the release does not read. Those follow ADR 0008's default: an unresolved one waits (decision 4).
+
+### 4. A reference whose target does not exist
+
+- **Scope:** the five fields, and references in a person's kind.
+- **ADR 0008's default:** a reference may be unresolved. The plan flags it, and the object waits. Policy decides where an unresolved reference is refused. Policy is not built.
+- **Options:**
+  - (a) Keep today's refusals for the fields admission must resolve to plan anything:
+    - a workload's secret: the existing secret-reference refusal;
+    - a workload's volume: R0304;
+    - a route's gateway, named or the tenant's default: R0206.
+    
+    These now read the reference's state rather than look up a name of their own. Everything else waits as ADR 0008 says, including a gateway's `node` and every reference in a person's kind.
+  - (b) Let every reference wait, including secrets and volumes.
+  - (c) Refuse every unresolved reference.
+- **Recommended:** (a).
+- **Why:**
+  - A secret's version, a pinned volume's node and a route's address all come from the target, so a plan without it cannot say what it will do.
+  - A gateway's node may enrol after the gateway is declared. Letting it wait shows ADR 0008's "resolves in the entry that creates the target" on a real field (slice 4).
+- **Cost:** these refusals are release rules standing in for policy. When policy is built, they become policy defaults that a tenant could relax. The stored reference does not change.
+
+### 5. In which tenant a reference resolves
+
+- **Scope:** every reference; `entry.Ref.Tenant`.
+- **Today:** every reference resolves in the referring object's tenant. Gateways, domains and identity providers live only in the root (P0209), because offers are not built (ADR 0026).
+- **Options:**
+  - (a) Resolve in the referrer's tenant, except a reference to a kind that lives only in the root: gateway, domain, identity_provider, and the new node. That one resolves in the root. The rule is one list in the release.
+  - (b) Add an attribute to the `ref` type that names where the target lives. That is a change to the kind that describes kinds.
+  - (c) Build offers first.
+- **Recommended:** (a).
+- **Why:**
+  - It is exactly what `routes.go`'s `lookup` and `tenantGateway` do today, moved into the reference.
+  - The stored row already carries the target's tenant, so the store needs nothing new.
+- **Not allowed:** any other reference across tenants. A workload in `root/demo` naming a secret that exists only in `root` is unresolved, and refused under decision 4 with a hint (decision 7).
+- **Cost:** when offers come, the rule becomes "own tenant, then what is offered to it". Stored rows stay valid. The list in the release goes away.
+
+### 6. Deleting an object something refers to
+
+- **Scope:** secrets, volumes, gateways and nodes.
+- **Today:**
+  - a volume in use is refused by R0303, a check written for volumes;
+  - deleting a secret that a workload names is, by my reading of `admission/secrets.go`, not refused at all (not run);
+  - deleting a gateway a route names is not refused either, as far as I read `admission/routes.go`.
+- **Options:**
+  - (a) The one rule ADR 0008 states: P0301, refused while a declared object refers to it, unless the same changeset deletes the referrer or rewrites the field without it. R0303 is retired.
+  - (b) Keep R0303 and add bespoke checks for secrets and gateways.
+- **Recommended:** (a).
+  - The refusal reads, for example: `error[P0301] db: workload pg 0197… depends on it through mounts[0].volume; change or delete pg in the same changeset`.
+  - A referrer in another tenant is named with its tenant.
+  - `scripts/stage2.sh`'s one R0303 line changes to P0301, and the seed's R0303 diagnosis goes.
+- **Cost:**
+  - A reference from a tenant below the root to a root gateway blocks the gateway's delete. ADR 0008 says withdrawing an offer is always possible, and a cross-tenant referrer does not block it. This is short of that, because there is no offer to withdraw. When offers come, such a reference stops blocking.
+  - The refusal names an object in another tenant to the root's admin, who can read that tenant anyway.
+
+### 7. The refusal's hints: wrong kind, wrong tenant
+
+- **Scope:** only the refusal path of decision 4.
+- **Background:** a reference is written as a name, and its kind comes from the field's type, so an author cannot name the wrong kind directly. They can name something that exists as another kind, or in another tenant.
+- **Options:**
+  - (a) On the refusal path only, look up the same name:
+    - in the few kinds the release's references point to (secret, volume, gateway, workload, node) in the same tenant;
+    - as the same kind in the tenants above, up to the root.
+
+    Each match adds one line, for example `db is a volume, not a secret`, or `secret db is in root; a reference does not reach another tenant (offers are not built)`.
+  - (b) No hints: "there is no secret db in root/demo".
+  - (c) Look in every kind the tenant can see.
+- **Recommended:** (a).
+- **Why:** these are the two mistakes a person actually makes, and each costs at most a few indexed reads, paid only when a plan is already refused.
+- **Cost:** a name held by a person's kind is not hinted. The tenant walk is bounded by the tenant depth, inside the plan's read budget.
+
+### 8. Wiring stays by name
+
+- **Scope:** the node's assignment, `view.FMounts`, `view.FSecretRefs`, the secret provider and `secret_versions`.
+- **Options:**
+  - (a) Keep wiring by name. A reference's stored value is still the name, in the same form as a string (`validate.go` treats `ref` as a string), so every reader keeps working unchanged.
+  - (b) Wire by identity: the controllers and the assignment read `store_refs` for the target.
+- **Recommended:** (a).
+- **Why:**
+  - Object rename is not built: admission accepts only `put` and `delete`.
+  - With decision 6, a name a reference holds cannot be deleted and made again while the reference holds. So the name and the identity agree for these five fields, which is the gap design.md's limit names.
+  - A volume on its node is already found by identity (`agent/volume`, `volume_node`).
+- **Cost:**
+  - When rename is built, wiring must read identities first.
+  - A secret's values stay under its name in the provider, and `secret_versions` stays a map by secret name.
+
+### 9. Copied fields in decision kinds
+
+- **Scope:** `placement`, which copies `workload.mounts` and `workload.secrets` and so must have the same type (the seed check in `seed.go`).
+- **Options:**
+  - (a) The copies take the `ref` sub-field type, and a decision writes no reference sets for them. A decision writes only its belongs-to reference, as `decide.go` does today. The copy is a record of what was placed, by name.
+  - (b) Decisions write sets for copied references too, with belongs-to.
+- **Recommended:** (a).
+- **Why:** (b) would retire a placement when a secret it names is deleted. That is a change to placement that belongs with ADR 0030's controllers, not here.
+- **Cost:** a placement's copied names are not in `store_refs`, so `get placement --at` shows them as values, not as references.
+
+### 10. Whether nodes become objects
+
+- **Scope:** a gateway's `node`. Later, the scheduler across nodes.
+- **Options:**
+  - (a) A gateway's `node` becomes a reference to the `actor` kind. Its value would be the node actor's identity as text, since that is the actor's name. No new kind, but a person writes an identity where they wrote a node name today.
+  - (b) A new seed kind `node`:
+    - declared, root only, named by the node name, with one field, `actor`, the node actor's identity as text (as `grant.actor` holds it);
+    - only enrolment writes it, as only enrolment writes actors and grants;
+    - a gateway's `node` becomes `ref node`.
+  - (c) Leave a gateway's `node` a name string until the scheduler piece decides what a node object holds.
+- **Recommended:** (b), as its own slice (slice 4).
+- **Why:**
+  - It is the smallest object a reference can name by the name people already use.
+  - The scheduler piece needs node objects anyway, and it can add fields to this kind compatibly, which a finalize entry carries forward.
+  - It is its own slice because it touches enrolment and `node remove`, which stage 4 rests on.
+- **Cost:** if the scheduler piece wants a different shape (a node as a kind of its own with capacity, or nodes merged into actors), this kind changes with a fresh store again, unless it changes only by added fields.
+
+### 11. A node object's lifecycle
+
+- **Scope:** `admission/actors.go` (`Enrol`), `api/nodes.go` (`nodeRemove`), `session/serve.go` (`Remove`).
+- **Options:**
+  - (a) Enrolment, on finding a node token line:
+    - puts the node object in the same changeset as the node's actor;
+    - updates `actor` if a new token made a new actor;
+    - never retires a node object.
+
+    `node remove` first reads the node object's referrers. While a gateway names the node, it refuses with a new A01 code (A0105, the next free one) and changes nothing. Otherwise it enrols as now, retires the node object in a changeset of the release's actor, and ends the session record as now.
+  - (b) Enrolment retires the node object with the actor when the token line goes.
+- **Recommended:** (a).
+- **Why:** under (b), a gateway naming the node would make enrolment's changeset fail with P0301. Enrolment runs at start, before the API serves, so a server could fail to start because of a gateway. (a) keeps enrolment unable to fail on a reference.
+- **Cost:** a node whose token is gone but which `node remove` refused stays a live node object with a retired actor, until the gateway is changed and `node remove` runs again. `get node` shows that.
+
+### 12. A fresh store, or the trial store brought forward
+
+- **Options:**
+  - (a) A fresh store. A release-3 binary started on a release-2 store refuses it with the finalize plan (P0508 for `route.gateway`, `tenant.gateway` and `gateway.node`; P0516 for the two record sub-fields) and writes nothing. The test machine's trial store is rebuilt.
+  - (b) A release migration of seed kinds: a finalize entry that changes the five types, writes a reference set for every existing referrer, resolved by name, and refuses if any name does not resolve.
+- **Recommended:** (a).
+- **Why:** (b) is the mechanism stage 3 left out: a release migration that rewrites objects and writes references in one entry, with crash and replay checks. It is larger than this piece. The home trial's decision 15 already accepts a rebuild after an incompatible release.
+- **Cost of (a)**, as `plans/home-trial.md` decision 15 states it:
+  - the store's history is lost;
+  - the household app is down for the length of the restore drill;
+  - a pinned volume's data survives only through its dump, because the new store gives the volume a new identity and the node keeps data under the old one;
+  - secret values are entered again unless the provider's files are kept.
+- **Cost of (b):** the release migration mechanism, its crash points and its verification. That is worth building once, before v0.1.0, not for one set of fields.
+
+### 13. Release number and seed pin
+
+- **Options:**
+  - (a) One release, 3, for slices 2 to 4. `SeedPins[3]` is rewritten at each slice and settles when the last slice lands.
+  - (b) A release per slice.
+- **Recommended:** (a).
+- **Why:** each seed change makes older stores refuse to open, so one release means one rebuild.
+- **Cost:** a test store made under one slice's release 3 is refused P0507 by the next slice's build. Test stores are disposable, and the scripts make a fresh store each run.
+
+### 14. Tests
+
+- **Scope:** AGENTS.md's minimal set.
+- **Recommended:**
+  - The store conformance check (`internal/store/conformance`) gains one case: a record list holding references, changed and reordered. After each change, `RefsFromAt` at the newest index equals `RefsFrom`, and an earlier index shows the earlier set.
+  - Everything else is the demonstration scripts.
+- **Cost:** no property tests over random record edits until v0.1.0.
+
+## Slices
+
+### Slice 1: references inside records, for any kind
+
+- **Built:**
+  - `checkRecord` accepts a `ref` sub-field.
+  - `kinds.Refs` returns, for a record list, one `RefUse` per element and per reference sub-field: `Field` is the sub-field's identity, `Pos` the element's index.
+  - `kinds.HoldsRefs` is true for a record list with a reference sub-field.
+  - A new `kinds.RefFieldIDs(f)` gives the identities whose sets a field owns: the field itself, or its reference sub-fields. Every place that today clears or rewrites a field's set uses it:
+    - `admission/evaluate.go`, for a retiring object and for the `byField` and `rewritten` maps;
+    - `admission/migrate.go`, for a dropped field's references;
+    - `kinds/migrate.go`, whose `default` and `convert` refusals now cover a record holding references.
+  - A helper names a reference's field for people: `mounts[0].volume` for a sub-field, `calls[1]` as now for a list.
+    - It is used in `plan`'s references, the P0301 refusal, `get`'s references and `get --at`.
+    - The API's `Ref` keeps `field` and `pos`. `field` reads `mounts.volume` for a sub-field.
+  - The conformance case of decision 14.
+- **Files:**
+  - `internal/kinds/record.go`, `internal/kinds/refs.go`, `internal/kinds/migrate.go`
+  - `internal/admission/evaluate.go`, `internal/admission/migrate.go`
+  - `internal/api/history.go`, `internal/cli` (the references' display)
+  - `internal/store/conformance/conformance.go`
+  - a new example under `examples/typed-refs/`
+  - a new script, `scripts/typed-refs.sh`, step 1
+- **Done when (`typed-refs.sh` step 1).** On a fresh store, in tenant `root/demo`, a person declares kind `backup` with `sources`, a list of records `{volume: ref volume, path: string}`.
+  1. `plan` of a `backup` naming volume `db`, which does not exist yet, shows `sources[0].volume -> volume db: unresolved`. Apply succeeds, because a person's reference waits (decision 4).
+  2. `apply` of volume `db` shows the backup's reference resolving in the same changeset's entry. `get backup nightly` shows `sources[0].volume` with `db`'s identity.
+  3. `delete volume db` is refused: `error[P0301] db: backup nightly <id> depends on it through sources[0].volume; …`. The last index does not move.
+  4. A put of `nightly` with the two sources reordered, then `get backup nightly --at <the index before>`, shows the old order's references and targets. `diff --id` between the two indexes shows the change.
+  5. A changeset that deletes `db` and rewrites `nightly` without it applies.
+  6. A tenant migration that drops `sources`, followed by `delete volume db2` (which `sources` named), applies. No reference set is left behind: `get backup nightly` lists no reference, and the conformance check passes.
+  7. A `convert` step on `sources` is refused P0518, naming references.
+  8. The conformance check passes. Stages 1 to 4 and `stage3.sh` pass unchanged.
+- **What could go wrong:**
+  - A path still uses the field's own identity for a record and clears nothing (step 6 catches it), or clears another field's set.
+  - Elements reordered by a put whose other fields are unchanged write no new set, because `Set` holds only changed fields. Correct, but step 4 must change the order to see history.
+  - The field-name helper is given a sub-field identity and prints `field 23`.
+- **Fallback:** decision 1's option (b). That is a format change and a new plan.
+
+### Slice 2: a workload's secrets and volumes
+
+- **Built:**
+  - The seed:
+    - `workload.mounts[].volume` becomes `ref volume`;
+    - `workload.secrets[].secret` becomes `ref secret`;
+    - `placement`'s copies follow (decision 9);
+    - `release.Version` becomes 3, with a new `SeedPins[3]`;
+    - the seed's R0303 diagnosis goes.
+  - `admission/volumes.go` and `admission/secrets.go` read whether each reference resolved, from the references admission builds, rather than look the name up again for existence. They keep their own checks of the target's content: versions, fields, pinned node, attach once, the control plane's own secrets.
+  - R0304 and the secret-reference refusal fire on an unresolved reference, with decision 7's hints.
+  - The R0303 loop goes. Decision 6's P0301 covers secrets and volumes.
+  - `scripts/stage2.sh`'s R0303 line expects P0301.
+- **Files:**
+  - `internal/kinds/seed.go`, `internal/kinds/release.go` (pin), `internal/release` (version)
+  - `internal/admission/volumes.go`, `internal/admission/secrets.go`, `internal/admission/evaluate.go` (hints)
+  - `scripts/stage2.sh`, `scripts/typed-refs.sh` step 2
+- **Done when (`typed-refs.sh` step 2),** on a fresh store with the fake node:
+  1. A workload `pg` in `root/demo` with `mounts: [{volume: db, path: /data}]` and `secrets: [{secret: pgpass, …}]`, applied with volume `db` and secret `pgpass`. `plan` lists both references as `new`. `get workload pg` shows both with identities. The fake node runs `pg` exactly as before.
+  2. **Missing:** a workload naming volume `nope` is refused R0304 at `mounts[0].volume`. One naming secret `nope` is refused with the secret-reference code at `secrets[0].secret`.
+  3. **Wrong kind:** a workload whose `secrets[0].secret` is `db` is refused, with the line `db is a volume, not a secret`.
+  4. **Across tenants:** secret `rootonly` is set in `root`. A workload in `root/demo` naming it is refused, with the line `secret rootonly is in root; a reference does not reach another tenant (offers are not built)`.
+  5. **Deleting a referred-to secret:** `delete secret pgpass --tenant root/demo` is refused `error[P0301] pgpass: workload pg <id> depends on it through secrets[0].secret; …`. The same for `delete volume db`, through `mounts[0].volume`.
+  6. Deleting `pg` and `db` in one changeset applies.
+  7. `get workload pg --at <index>` from before step 6 shows both references and their targets.
+  8. **An older store:** a store made by the release-2 binary of commit `1f7aa12`, started under this build, is refused before admission opens. Its plan names `workload.mounts`' and `workload.secrets`' sub-field changes (P0516). The store's last index is unchanged.
+  9. `debug seed --check` prints `ok`. Stages 1, 2 (with P0301 in place of R0303), 3 and 4 pass.
+- **What could go wrong:**
+  - A secret check still resolves by name and disagrees with the reference after a same-changeset delete and put.
+  - `placement`'s copy check fails because the copy's type differs.
+  - A home script greps for R0303.
+- **Fallback:** none needed past slice 1. If the hints prove costly, decision 7's option (b).
+
+### Slice 3: a route's and a tenant's gateway
+
+- **Built:**
+  - The seed: `route.gateway` and `tenant.gateway` become `ref gateway`.
+  - Decision 5's root-only list makes a reference to a gateway resolve in the root.
+  - `admission/routes.go`'s `lookup` and `tenantGateway` use the reference's target for existence. R0206 fires on an unresolved reference, or on an empty one with no tenant default.
+  - Deleting a gateway named by a route, or by a tenant object in any tenant, is refused P0301, naming the referrer and its tenant.
+- **Files:**
+  - `internal/kinds/seed.go`, the pin
+  - `internal/admission/evaluate.go` (the resolving tenant), `internal/admission/routes.go`
+  - `scripts/typed-refs.sh` step 3
+- **Done when (`typed-refs.sh` step 3):**
+  1. Gateway `edge` in `root`. Tenant `demo`'s object in `root` names `gateway: edge`. A route `page` in `root/demo` with no gateway applies and serves through `edge`. A route `api` naming `edge` applies.
+     - `get route api` shows the gateway reference with `edge`'s identity and tenant `root`.
+     - `get tenant demo --tenant root` shows the same.
+  2. **Missing:** a route naming gateway `nope` is refused R0206, as in `stage2.sh` today.
+  3. **Wrong kind:** a route whose `gateway` is `db` (a volume in `root`) is refused R0206, with `db is a volume, not a gateway`.
+  4. **Not allowed across tenants:** the hint line of step 4 of slice 2 shows for a secret but never for a gateway, because a gateway reference reaches the root by rule.
+  5. **Delete:**
+     - `delete gateway edge` in `root` is refused P0301, naming `route api in root/demo through gateway` and `tenant demo through gateway`.
+     - A changeset that points `demo` and `api` at gateway `edge2` and deletes `edge` applies.
+  6. A tenant two deep, `root/demo/x`, whose object lives in `root/demo` and names `edge2`, resolves to the root's `edge2`.
+  7. Stages 1 to 4 pass. `stage2.sh`'s R0206 lines hold word for word.
+- **What could go wrong:**
+  - The tenant default is read from the parent's tenant object by name. A changeset that changes both the tenant object and a route sees the pending reference, not the stored one.
+  - A nested tenant's reference resolves in its own parent rather than the root.
+- **Fallback:** keep these two fields as strings and record the limit. Slice 4 does not depend on this slice.
+
+### Slice 4: nodes as objects, and a gateway's node
+
+- **Built:**
+  - A seed kind `node` (decision 10): declared, root only, one field `actor`. It joins evaluate.go's "only the release's enrolment writes it" rule with `actor` and `grant`.
+  - `Enrol` puts it, under decision 11.
+  - `nodeRemove` refuses A0105 while a gateway names the node, then retires the node object after enrolment.
+  - `gateway.node` becomes `ref node`. It may wait (decision 4).
+  - The node's gateways (`view/read.go`) still match by name.
+  - `node_session`, `placement`, `instance` and `volume_node` keep their node names as strings.
+- **Files:**
+  - `internal/kinds/seed.go`, the pin
+  - `internal/admission/actors.go`, `internal/admission/evaluate.go`, `internal/admission/routes.go` (the root-only list)
+  - `internal/api/nodes.go`
+  - `internal/cli` (`node remove`'s refusal)
+  - `scripts/stage4.sh` (one line that reads a node object), `scripts/typed-refs.sh` step 4
+- **Done when (`typed-refs.sh` step 4),** with the fake node `n1` enrolled:
+  1. `get node n1 --tenant root` shows the object with the node actor's identity. `list node` shows one.
+  2. A person's `put node n9` is refused: only enrolment writes nodes.
+  3. **Waiting:** gateway `edge3` naming node `n2`, which has no token yet, applies. `plan` shows `node -> node n2: unresolved`. `token add --node n2` and a restart, or the next enrolment, resolve it in enrolment's own entry. `get gateway edge3` shows `n2`'s identity, and `get gateway edge3 --at <before>` shows it unresolved.
+  4. **Wrong kind:** a gateway whose `node` is `edge` is applied as waiting, and its plan carries the hint `edge is a gateway, not a node`.
+  5. **Delete:** `token remove --node n2`, then `node remove n2`, is refused `error[A0105] node n2 is named by gateway edge3; change it first`. The node's session record is unchanged.
+  6. A restart while the gateway still names `n2` starts cleanly. Enrolment retires `n2`'s actor and grant and leaves the node object.
+  7. After `edge3` names `n1`, `node remove n2` succeeds, and `get node n2` reads retired.
+  8. `stage4.sh` and `node-link.sh` pass: enrolment, sessions ordered by agent incarnation, S0110 on removal.
+- **What could go wrong:**
+  - Enrolment's per-actor changeset now writes a second kind, and a retired node object with a re-added token under the same name is put while still retiring. That is a P0301 or name-reuse case to check.
+  - The resolve in enrolment's entry is skipped, because enrolment's changesets are written by the release's actor.
+  - A0105's check reads referrers in one view and enrols in another, so a gateway put between the two is missed. The enrolment lock (`enrolMu`) does not cover changesets. That is acceptable for one admin, and a verifier should check it.
+- **Fallback:** decision 10's option (c). A gateway's `node` stays a string, recorded as a limit. Slices 1 to 3 ship as release 3.
+
+## What an independent verifier should attack
+
+Give each about an hour, by AGENTS.md. Each attack names the command that shows a defect.
+
+1. **Sets left behind.**
+   - A tenant migration that drops, renames or keeps a record field holding references.
+   - Retiring a referrer.
+   - A put that empties `mounts`.
+
+   After each, the target is deletable exactly when nothing live refers to it. Check with `delete` and with the conformance check.
+2. **Same-changeset cases:**
+   - delete the target and the referrer;
+   - delete the target and rewrite the referrer without it;
+   - delete the target and rewrite the referrer still naming it (must be refused on the referrer, unresolved);
+   - two records naming one secret;
+   - two record sub-fields naming one volume.
+3. **History and as-of.** Reorder, add and remove records across several indexes. `get --at` and `list --at` at each index match what `get` printed then. A read before the store's history began still answers `refs unknown`.
+4. **Crash.** The crash point `apply-rows` inside a changeset that writes a record's references. On restart, rows and references are both there or both absent.
+5. **Across tenants:**
+   - a token scoped to `root/demo` naming a root secret;
+   - a nested tenant's gateway;
+   - the root admin deleting a gateway that a tenant two deep uses;
+   - whether a refusal's hint ever names an object to a token that could not read it. A scoped token sees only its subtree, and the hint walks up. This must be checked, and the hint dropped for scoped tokens if it leaks.
+6. **Hints under load.** A refused plan in a tenant 8 deep with many kinds stays inside the plan's read budget.
+7. **Enrolment cannot fail on a reference.** Restart with a removed token and a gateway still naming that node. Restart with a re-added token for a removed node.
+8. **A0105 race.** A gateway put naming the node between `node remove`'s check and its retire.
+9. **Older store.** Release 2's store under release 3: refused, unchanged, and the plan names every field. A backup of it restored by release 3: refused the same way.
+10. **Decisions write no new sets.** After a placement, `store_refs` holds no row from the placement except its belongs-to.
+11. **Nothing wired changes.** The fake node and the node agent's assignment for `pg`, before and after the slice, are byte for byte the same.
+
+## Limits left short of the design
+
+- **Decision kinds name nodes by string.** `placement`, `instance`, `volume_node` and `node_session` hold a node name. A removed node does not retire its instances by the reference rule, so ADR 0008's belongs-to does not reach nodes yet. That waits for the scheduler piece, which decides what a node object holds.
+- **Wiring is by name.** Discovery and the delete check rest on two facts that agree only while names do (decision 8). With no rename built and decision 6 in force, they agree for these five fields. A secret's values stay under its name, and `secret_versions` stays a map by secret name.
+- **A missing secret, volume or gateway is refused by release rules,** not by policy (decision 4).
+- **Gateways are root only,** in place of offers. A reference from a tenant to a root gateway blocks the gateway's delete, which ADR 0008 does not want for an offer (decision 6).
+- **A reference may sit in a top-level field or a record in a list, nowhere else.** A reference in a record in a map, in a record outside a list, or in a nested record is not built.
+- **Migrations still have no step on references,** and a record's sub-fields still cannot change.
+- **Hints are bounded.** A name held only by a person's kind is not hinted.
+- **Fresh store only.** No release migration of seed kinds is built. The trial store is rebuilt, at the costs of decision 12.
+- **A node object holds one field.** Capacity, labels and attributes come with the scheduler piece.
+
+## Assumed, for the owner to overturn
+
+- Object rename stays unbuilt through this piece. Decision 8 rests on it.
+- The root's admin may see the names of referrers in every tenant below the root in a P0301 refusal.
+- A gateway may be declared before its node enrols.
+- Node names are unique among token lines. I assume `authz` refuses two node lines with one name; I did not check it.
+
+## Document changes this implies
+
+- **`docs/design.md`:**
+  - **Data model, "First-build limit: few links are typed references yet":**
+    - say which links are now references: a workload's calls, secrets and volumes, a route's target and gateway, a tenant's gateway, a gateway's node, and the domain's and identity provider's credentials;
+    - say which stay strings: every decision's node;
+    - say that wiring stays by name, with decision 8's reason;
+    - replace "deleting a volume in use is refused by a check written for that kind" with the one rule;
+    - remove the reference to stage 3's decision 18 being unconfirmed.
+  - **The gateway passage:** a route's and a tenant's gateway are references that resolve in the root, and they block a gateway's delete until offers exist.
+  - **The node link passage:** a node is an object of kind `node`, written by enrolment. `node remove` is refused while a gateway names the node.
+  - **The upgrade paragraph:** release 3 refuses a release-2 store. There is no release migration of seed kinds.
+- **`CONTEXT.md`:**
+  - **Node:** add that a node is an object named by its node name, besides its actor. The entry stays a definition, not a first-build note.
+  - **Reference:** no change. "Stored under a sub-field's identity" is an implementation fact for the ADR, not the glossary.
+- **ADR 0008:**
+  - **Consequences:** rewrite the first-build paragraph to match design.md. Add decision 6's cross-tenant cost: a referrer below the root blocks a root gateway's delete until offers exist, short of "withdrawing an offer is always possible".
+  - **Reference history:** say a reference inside a record is kept under the sub-field's identity and the record's index, with no change to the history.
+- **ADR 0001 (kinds are objects):**
+  - the first-build list of what a type may hold gains references inside records;
+  - field and sub-field identities share one space, which `store_refs` relies on.
+- **ADR 0014 (node lifecycles):** the removal paragraph gains A0105, and a node object that outlives its actor until `node remove` succeeds.
+- **ADR 0020 (expand, finalize, contract):** release 3 is the first release a store cannot be brought forward to. Its finalize plan refuses with P0508 and P0516. Cite decision 12's costs.
+- **ADR 0026 (gateway classes):** "a route or tenant names its gateway as text" becomes a reference resolving in the root.
+- **`docs/build-plan.md`:**
+  - **"What comes after":** mark typed references inside records done, naming what stays a string (every decision's node). Leave ADR 0030's controllers and the scheduler next.
+  - The scheduler entry notes that node objects exist with one field.
+- **`plans/stage3.md`:** decision 18's "Why" and the v0.1.0 freeze list item 4. The `store_refs` key does not need to change for one level of records; it needs to change only for a record inside a map, or nested records.
+
+## Not determined
+
+- Whether deleting a secret that a workload names is refused today by some path I did not read. By my reading of `admission/secrets.go` and `evaluate.go`, it is not. It was not run.
+- The same for deleting a gateway that a route names.
+- What the trial store holds beyond what its files, its token file and its secret provider recreate. I did not look at the machine.
+- Whether any home-trial script depends on R0303's wording beyond `stage2.sh`. I grepped `scripts/` only for the codes.
+- **P0504 and P0505 each have two meanings in the code:**
+  - `kinds.CodeKindChange` and `admission.CodeSecretRef` are both P0504;
+  - `kinds.CodeNotBuilt` and `admission.CodeRecorded` are both P0505.
+
+  This piece's new refusals should not reuse either. The clash predates it and is the owner's to settle.

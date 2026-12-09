@@ -126,7 +126,7 @@ Each decision is recommended, not decided. The build proceeds on the recommendat
   - The node-local IPv4 comes from the agent's `--ipv4-pool`. It is kept per instance on the node.
 - **No outbound traffic.** Instances reach only their declared calls. The agent pulls images, so instances need no route out. There is no SNAT and no resolver: `/etc/hosts` is written when the instance starts.
 - **gVisor limits diagnosed from the start:**
-  - R0108: a child process killed for memory;
+  - R0108: a child process killed for memory. In the Sandbox class it cannot appear: the kernel's OOM killer kills `gvisor_sentry`, which holds every guest process, so the whole instance ends and gives R0106 (measured in slice 4). This is a stated limit of the class. A class with a guest kernel that reports a child's kill can give R0108;
   - R0109: the sandbox did not start;
   - R0110: a port that accepts only on IPv4;
   - the memory floor, refused at plan time.
@@ -368,8 +368,8 @@ The fake node and the agent are both built from `internal/nodeproto`. All the ch
   - `classes` is `sandbox`;
   - `runtime` matches `runsc --version`.
 
-### Step 1. Five diagnoses, and IPv4
-Apply `missing`, `crash`, `listener`, `hog`, `api`, `web` (which calls api) and `v4only`.
+### Step 1. Six diagnoses, and IPv4
+Apply `missing`, `crash`, `listener`, `hog`, `api`, `web` (which calls api), `v4only` and `nocmd`.
 - Each shows its diagnosis's first line. The script holds each line in full, as `stage2.sh` step 1 does.
   - missing: R0101.
   - crash: R0102. Its output shows both a stdout line and a stderr line.
@@ -378,17 +378,17 @@ Apply `missing`, `crash`, `listener`, `hog`, `api`, `web` (which calls api) and 
   - api: R0102, because DB_HOST is missing.
   - web: R0107, naming api.
   - v4only: R0110, with help `listen on [::]:8080`.
-- Fix api. api is ready at generation 2. web becomes ready at generation 1, with no new placement.
+  - nocmd: R0109. Its command is not in the image, so runsc refuses it before any process runs, and the view says `the node said: running container: ...`.
+- Fix api. api becomes ready at a generation after the one it had before the fix. Which generation depends on how far the crash loop got. web becomes ready at generation 1, with no new placement.
 - The script prints the order in which api's and web's diagnoses ended.
 
-### Step 2. A child killed for memory
-`childhog` runs httpd as a child of `sh`, beside a child awk that allocates 200 MiB in 64 MiB.
-- Within 15 s:
-  - `diagnosis.code` is R0108;
-  - `oom_kills` is at least 1;
-  - `ready` is `ready`.
-- `instance.generation` stays 1, with one placement decision.
-- explain has no line matching `restart`.
+### Step 2. A child killed for memory takes the sandbox
+`childhog` runs httpd as a child of `sh`, beside a child awk that allocates 200 MiB within the memory floor.
+- In the Sandbox class the kernel's OOM killer kills `gvisor_sentry`, which holds every guest process. So the whole instance ends with exit 137 and `oom_kill` 1, as `hog` does.
+- Within 30 s:
+  - childhog shows R0106 at its limit of the floor;
+  - `instance.generation` is 2 or more.
+- No decision names R0108. R0108 cannot appear in this class; the fake node checks it in `stage2.sh` step 1.
 
 ### Step 3. Adoption
 **(a) Restart.** Record the containers from `runsc list`, and the supervisors' PIDs. Then `kill -9` the agent and start it again.
@@ -406,8 +406,8 @@ Apply `missing`, `crash`, `listener`, `hog`, `api`, `web` (which calls api) and 
   - the outcome converges, in a session newer than the one before.
 
 **(c) A lost supervisor.** `kill -9` w3b's supervisor, then `runsc kill` its container.
-- Generation 2's end is recorded, with its code or with `lost_status`.
-- Generation 3 converges.
+- Generation 2's end is recorded, with its code or as `(status lost)`.
+- Generation 3 reads `ready`, and its container is in `runsc list`. The outcome alone is not enough: it still says `converged` from generation 2, and (d) must start after generation 3's container exists.
 
 **(d) Clones.** Copy `DIR` to a second directory, and start a second agent on the copy.
 - Its log says `refused S0108` at least twice.
@@ -449,14 +449,14 @@ About 4 to 5 minutes inside the VM, plus about 2 minutes to build on the laptop.
 | An IPv4-only listener: a string field against a bool | step 1 (v4only) |
 | Swap absorbs memory; runsc deletes its own cgroup, losing `oom_kill` | step 1 (hog) |
 | stdout and stderr overwrite each other in the log | step 1 (crash) |
-| A child's kill made explain say "restarted" | step 2 |
+| A child's kill made explain say "restarted" | `stage2.sh` step 1, on the fake node; in the Sandbox class a child's kill ends the instance (step 2) |
 | A container that died while the agent was down converged on a stale report | step 3b |
 | Exit 137 read as running out of memory | step 3b |
 | runsc ID prefixes: `-g1` matches `-g10` | step 3c reaches generation 3; slice 1 tests generations 1 and 10 |
 | A second agent under one name; a cloned incarnation churning sessions | step 3d |
 | `memory_mib` 16 accepted, then killed in one of two runs | step 5 |
 
-**`stage2.sh` keeps passing** after every slice, against the fake node. Its step 8 now uses a version above the newest pin. Its step 1 gains `childhog` (`childoom`) and `v4only` (`listen4`), so R0108 and R0110 are also checked on the laptop.
+**`stage2.sh` keeps passing** after every slice, against the fake node. Its step 8 now uses a version above the newest pin. Its step 1 gains `childhog` (`childoom`), `v4only` (`listen4`) and `nocmd` (`nostart`), so R0108, R0109 and R0110 are also checked on the laptop.
 
 ## Slices
 
@@ -767,8 +767,8 @@ The demonstration script, `scripts/stage4.sh`, and its workloads in `examples/st
 - `runtime` contains the release word from `runsc --version`.
 - `address` and `ipv4` print bare addresses. `oom_kills` and `memory_peak` print plain integers, with the peak in bytes.
 - R0110's line is `v4only has run N s (ready_within 4 s); port 8080 accepts connections on IPv4 only`.
-- A SIGKILL end is shown as `exit 137 (killed)` in the decision's reason. A lost supervisor's end is shown with `lost_status`.
-- Plan prints `sandbox's share: N MiB`.
+- A SIGKILL end is shown as `exit 137 (killed)` in the decision's reason. A lost supervisor's end is shown as `(status lost)`.
+- Plan prints the memory line from "What plan shows": `about NMi of it is the sandbox's own`.
 - Exit 4 names the machine on stderr.
 
 **Departures.**
@@ -829,3 +829,58 @@ Protocol 2 and node identity, on the control plane and the fake node. `scripts/s
 
 - `verify/attack/proto.go` covers T8's two cases. No attack covers `node remove`, or the rejoin after it. Those were checked once by hand in the pod: the fake node exited 3 after S0110 and deleted its key; the instance waited and was placed again as generation 2 with the same address when the node rejoined with a new key.
 - Classes are checked only for `sandbox`. No fake node offers another class.
+
+## Build log: fixes from the real node
+
+What slice 4's run in the VM showed, fixed outside the agent. `scripts/stage1.sh` and `scripts/stage2.sh` pass in the pod, and `sh -n scripts/stage4.sh` is clean. Stage 4 itself was not run here.
+
+### Step 2 follows the class
+In the Sandbox class a child that runs out of memory takes the whole instance (slice 4). Step 2 now expects what a real node does: childhog shows R0106 at its limit of the floor, its generation reaches 2 or more, and no decision names R0108. The step's comment and its line say why: the sentry holds every guest process, so the kernel kills it whole. R0108 stays in the seed and in `stage2.sh` step 1, on the fake node. The demonstration's step 2 and the list of gVisor limits are rewritten to match.
+
+### Script defects
+1. `ex` filled in `FLOOR` before the floor was read, so `set -u` stopped setup. It now fills in only `NAME` until `FLOOR` is set.
+2. Step 3c waited for `converged`, which still holds from generation 2. It now waits for `ready`, which reads only a report about the current generation, and checks that generation 3's container is in `runsc list`. Step 3d's `c0` is taken after that.
+3. Step 1 no longer expects api at generation 2. It checks that api is ready at a generation after the one it had before the fix.
+
+### Control-plane texts
+1. R0110 now says `(ready_within 4 s)`, as the plan and R0105 do. The code changed: `ready_within` is a new fact of R0110.
+2. The view now prints the last output lines the node reported, under `output`, from the last report that has any, else from the last counted end. The code changed. The lines come from any generation, so in a crash loop they may be from the generation before.
+3. An end by a signal now says how: `exit 137 (killed) after ...` for SIGKILL with no OOM kill, `(signal N)` for another signal, `(status lost)` when the supervisor was lost. The code changed to match the plan; the plan's `lost_status` for the decision's text is now `(status lost)`.
+4. Found on the way: step 5 looked for `sandbox's share: N MiB`, but plan prints the line "What plan shows" gives, `about 12Mi of it is the sandbox's own`. The code was right; the script and the plan's contract list now say the plan's line.
+
+### R0109 is checked
+- On a real node, step 1 gains `nocmd`, whose command `does-not-exist` is not in the image. It checks R0109's line and `the node said: running container: `. Step 1 is now "Six diagnoses, and IPv4".
+- On the fake node, a new behaviour `nostart` reports `failed` with a `start_error` beginning `running container: `. `stage2.sh` step 1 gains `nocmd=nostart` and is now "Eight diagnoses". An end with a start error is now described as `the sandbox did not start: ...`, with `reason: start` in `last_end`.
+
+### Not checked
+Stage 4 was not run, so the new checks in steps 1 to 3 and 5 are untested against runsc. In particular, whether the agent reports `start_error` for `does-not-exist` as `running container: ...`, and whether the decision for step 3b carries signal 9.
+
+## Build log: slice 6 (agent)
+
+### What was built
+- `internal/agent/netns/rules.go`: the table `inet nextgen`, replaced in one `nft -f` transaction (`table {}`, `delete table`, `table {...}`). The sets are `src6` and `src4` (veth . address), and `calls` and `accepts` (veth . address . port). The chains:
+  - Prerouting, at raw priority: drops a packet from `ngh*` whose source is not its own instance's. Link-local sources pass, for neighbour discovery.
+  - Forward: accepts established packets; accepts a new TCP connection only when the caller's (veth, callee address, port) is in `calls` and the callee's (veth, caller address, port) is in `accepts`; drops everything else to or from `ngh*`.
+  - Input from `ngh*`: accepts neighbour discovery and established packets, and drops the rest.
+  - Output: untouched, so probes reach instances. nft keywords: chains cannot be named `fwd` or `in`.
+- `internal/agent/agent/rules.go`: the table is built from the held executions and their live `calls`. It is rebuilt at once when an execution's network is made, before its sandbox starts, and soon after every assignment and every end. An identical table is not reloaded. An agent restart leaves the table in place, and the first assignment after the welcome rebuilds it.
+- S0110 arrives on an open session, not only in answer to a hello. On it, or on any refusal with `stop_all`, the agent:
+  - stops every execution;
+  - removes orphans and the table;
+  - after S0110, deletes `key` and `incarnation`;
+  - logs `stopped N instances` and exits 3, the plan's code, the same as for S0102.
+- The `connection lost` line now gives the time since the last frame, the slowest step of the session loop, and the frames queued.
+
+### Results in the VM
+- Steps 0, 1, 3, 4, 5 and end pass on a copy of the script. The copy has slice 4's workarounds and two more, for the control plane:
+  - `plan` prints `about 12Mi of it is the sandbox's own`, not `sandbox's share: N MiB`.
+  - In one run of three, tiny's outcome still read `converged` right after `node remove`.
+- Step 4: good reaches srv by name, and bad does not reach it by address. After `calls: [srv]`, bad's first try got through, at generation 1.
+- End: the agent logged `refused S0110` and `stopped 1 instances` and exited 3. No containers, namespaces or cgroups were left. With a new token, it was welcomed with a new key.
+- `agent clean` afterwards: `removed 0`, with no table left.
+
+### The session loss during OOM kills
+- The agent's session loop makes no runsc or cgroup calls. Those run in each execution's goroutine.
+- The reader has its own goroutine and a 16-frame queue. At two pings a second, the loop would have to stall for 8 s before reading stopped.
+- An `i/o timeout` therefore means no frame arrived within the 1.5 s silence. Either the control plane did not send, or the VM did not run the agent.
+- Two more step 2 runs, with 1 and 3 OOM kills, lost no session. The cause is not found. The new log line will tell next time.

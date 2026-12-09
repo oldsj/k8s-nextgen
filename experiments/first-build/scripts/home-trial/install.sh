@@ -74,11 +74,15 @@ install)
 	for u in $UNITS; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
 	systemctl daemon-reload
 	systemctl enable $UNITS >/dev/null 2>&1
-	systemctl restart $UNITS
 	if [ "$live" = 1 ]; then
 		: >"$LIVE"
 		say "marked live: $LIVE"
 	fi
+	# Put the binary, the unit files, the tokens and the settings on disk before anything
+	# starts. Without this a power cut in the next 30 s or so left each of them empty: the
+	# units then read as masked and nothing started at boot (C2, cut 1).
+	sync
+	systemctl restart $UNITS
 	say "installed and started: $UNITS"
 	;;
 remove)
@@ -93,11 +97,21 @@ remove)
 	systemctl reset-failed $UNITS >/dev/null 2>&1 || true
 	if [ -x "$BIN" ]; then "$BIN" agent clean | tail -1; fi
 	rm -f "$BIN" /run/nextgen/gateway.sock
+	# The node's address device and runsc's state directory, where runsc leaves a bind-mounted
+	# null-netns. Both come back at the agent's next start.
+	ip link del nextgen0 2>/dev/null || true
+	umount /run/nextgen/runsc/null-netns 2>/dev/null || true
+	rm -rf --one-file-system /run/nextgen/runsc
+	rmdir /run/nextgen 2>/dev/null || true
 	if [ "$purge" = 1 ]; then
-		rm -rf /var/lib/nextgen /etc/nextgen
+		# Volumes stay mounted under the agent's directory after it stops: unmount them first,
+		# so the removal never reaches into a volume. The logical volumes themselves are kept.
+		for m in $(findmnt -rn -o TARGET | grep '^/var/lib/nextgen/' | sort -r); do umount "$m" || die "cannot unmount $m"; done
+		rm -rf --one-file-system /var/lib/nextgen /etc/nextgen
 		if id -u "$GWUSER" >/dev/null 2>&1; then userdel "$GWUSER"; fi
 		say "removed /var/lib/nextgen, /etc/nextgen and the user $GWUSER"
 	fi
+	sync
 	say "removed: $UNITS and $BIN"
 	;;
 *)

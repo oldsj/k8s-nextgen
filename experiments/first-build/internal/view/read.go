@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/derive"
@@ -151,6 +153,13 @@ type Port struct {
 type Mount struct {
 	Volume string `json:"volume"`
 	Path   string `json:"path"`
+}
+
+// Outside is one element of a workload's outside field: a destination and a port.
+type Outside struct {
+	Destination string `json:"destination"`
+	Port        int    `json:"port"`
+	Protocol    string `json:"protocol"`
 }
 
 // FMounts reads a workload's mounts; Mounts reads a placement's, by name.
@@ -390,7 +399,55 @@ func assignment(v store.View, k Kinds, w, in, p store.Object) nodeproto.Assignme
 		a.Calls = append(a.Calls, nodeproto.Call{Workload: name, Instance: ci.ID, Address: Str(k.Instance, ci, "address"),
 			Ports: nodePorts(FPorts(k.Workload, callee, kinds.WorkloadPorts))})
 	}
+	// The secrets the placement copied, at the versions recorded for its workload revision.
+	// The values are not in the store: the session reads them from the provider as it sends.
+	a.Secrets = []nodeproto.SecretDelivery{}
+	refs, rec := SecretRefs(k.Placement, p)
+	for _, r := range refs {
+		d := nodeproto.SecretDelivery{Secret: r.Secret, Version: rec[r.Secret], Field: r.Field, Deliver: r.Deliver,
+			Path: r.Path, Variable: r.Variable, User: -1, Values: []nodeproto.SecretValue{}}
+		if d.Deliver == "" {
+			d.Deliver = "file"
+		}
+		if m, err := strconv.ParseInt(r.Mode, 8, 32); err == nil {
+			d.Mode = int(m)
+		} else {
+			d.Mode = 0o400
+		}
+		if r.User != nil {
+			d.User = *r.User
+		}
+		a.Secrets = append(a.Secrets, d)
+	}
+	// outside is live, as plan checked it (admission.OutsideDestination); here each is only
+	// sorted into its kind and canonical form.
+	a.Outside = []nodeproto.Outside{}
+	var outs []Outside
+	FJSON(k.Workload, w, kinds.WorkloadOutside, &outs)
+	for _, o := range outs {
+		kind, dest := OutsideKind(o.Destination)
+		if o.Protocol == "" {
+			o.Protocol = "tcp"
+		}
+		a.Outside = append(a.Outside, nodeproto.Outside{Kind: kind, Destination: dest, Port: o.Port, Protocol: o.Protocol})
+	}
 	return a
+}
+
+// OutsideKind sorts a destination plan accepted: "internet", an IPv4 prefix (canonical, an
+// address as /32), or a name (lower case, no trailing dot).
+func OutsideKind(d string) (kind, canon string) {
+	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
+	if d == "internet" {
+		return "internet", d
+	}
+	if p, err := netip.ParsePrefix(d); err == nil {
+		return "prefix", p.Masked().String()
+	}
+	if a, err := netip.ParseAddr(d); err == nil {
+		return "prefix", netip.PrefixFrom(a, a.BitLen()).String()
+	}
+	return "name", d
 }
 
 func nodePorts(ps []Port) []nodeproto.Port {
@@ -527,6 +584,20 @@ func route(v store.View, k Kinds, t store.Tenant, r store.Object) nodeproto.Rout
 }
 
 // VolumeNode is the node a pinned volume is fixed on, or "" before its first placement.
+// VolumeNodeRecord is a volume's live volume_node decision, if it has one.
+func VolumeNodeRecord(v store.View, k Kinds, volume ident.ID) (store.Object, bool, error) {
+	recs, err := v.ByIndex(k.VolumeNode.Kind, kinds.StrValue(volume.String()))
+	if err != nil {
+		return store.Object{}, false, err
+	}
+	for _, r := range recs {
+		if r.State == store.Live {
+			return r, true, nil
+		}
+	}
+	return store.Object{}, false, nil
+}
+
 func VolumeNode(v store.View, k Kinds, volume ident.ID) (string, error) {
 	recs, err := v.ByIndex(k.VolumeNode.Kind, kinds.StrValue(volume.String()))
 	if err != nil {
@@ -577,6 +648,13 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 	return out, nil
 }
 
+// namesHost says whether a certificate with these names serves host: by name, or by a
+// wildcard one label above it.
+func namesHost(names []string, host string) bool {
+	_, parent, _ := strings.Cut(host, ".")
+	return slices.Contains(names, host) || (parent != "" && slices.Contains(names, "*."+parent))
+}
+
 // CertRef is one domain's issued certificate a node's gateways need, without its key: the
 // session reads the key from the secret it names.
 type CertRef struct {
@@ -586,8 +664,9 @@ type CertRef struct {
 }
 
 // NodeCertificates fills each route's Domain in gws and lists the certificates they need: for
-// each route whose certificate is the shared one, the longest declared domain that holds its
-// host, when that domain has a live certificate.
+// each route, the longest declared domain whose live certificate names its host. A domain
+// declared at or above a served route's host takes the route over only once its certificate
+// exists; until then the route keeps the certificate it had (derive.CertificateFor).
 func NodeCertificates(v store.View, k Kinds, gws []nodeproto.Gateway) ([]CertRef, error) {
 	var hosts int
 	for _, g := range gws {
@@ -609,36 +688,46 @@ func NodeCertificates(v store.View, k Kinds, gws []nodeproto.Gateway) ([]CertRef
 			names = append(names, n)
 		}
 	}
-	certs := map[string]*CertRef{}
+	certs := map[string]*CertRef{} // domain -> its live certificate, nil if none
 	var out []CertRef
+	certOf := func(dn string) (*CertRef, error) {
+		if ref, seen := certs[dn]; seen {
+			return ref, nil
+		}
+		certs[dn] = nil
+		recs, err := v.ByIndex(k.Certificate.Kind, kinds.StrValue(byName[dn].ID.String()))
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range recs {
+			if c.State != store.Live {
+				continue
+			}
+			var cn []string
+			JSON(k.Certificate, c, "names", &cn)
+			certs[dn] = &CertRef{Cert: nodeproto.Certificate{Domain: dn, Names: cn, NotAfter: Str(k.Certificate, c, "not_after"),
+				ChainPEM: Str(k.Certificate, c, "chain")}, KeySecret: Str(k.Certificate, c, "key_secret"), KeyVersion: Int(k.Certificate, c, "key_version")}
+		}
+		return certs[dn], nil
+	}
+	used := map[string]bool{}
 	for gi := range gws {
 		for ri := range gws[gi].Routes {
 			r := &gws[gi].Routes[ri]
-			dn, covered := derive.CertificateFor(r.Host, names)
-			if !covered {
-				continue
-			}
-			ref, seen := certs[dn]
-			if !seen {
-				certs[dn] = nil
-				recs, err := v.ByIndex(k.Certificate.Kind, kinds.StrValue(byName[dn].ID.String()))
+			for _, dn := range derive.Covering(r.Host, names) {
+				ref, err := certOf(dn)
 				if err != nil {
 					return nil, err
 				}
-				for _, c := range recs {
-					if c.State != store.Live {
-						continue
-					}
-					var cn []string
-					JSON(k.Certificate, c, "names", &cn)
-					ref = &CertRef{Cert: nodeproto.Certificate{Domain: dn, Names: cn, NotAfter: Str(k.Certificate, c, "not_after"),
-						ChainPEM: Str(k.Certificate, c, "chain")}, KeySecret: Str(k.Certificate, c, "key_secret"), KeyVersion: Int(k.Certificate, c, "key_version")}
-					certs[dn] = ref
+				if ref == nil || !namesHost(ref.Cert.Names, r.Host) {
+					continue
+				}
+				r.Domain = dn
+				if !used[dn] {
+					used[dn] = true
 					out = append(out, *ref)
 				}
-			}
-			if ref != nil {
-				r.Domain = dn
+				break
 			}
 		}
 	}

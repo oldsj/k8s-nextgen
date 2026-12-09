@@ -1,10 +1,11 @@
 // Package secrets is the default secret provider and the paths that use it (plans/home-trial.md,
-// slice 4; design.md "Secrets"). The store records that a secret exists, its versions and who
-// set them; the values live here, encrypted, and never in the store, the log or a message.
+// slice 4 and "Build log: secrets model"; design.md "Secrets"). The store records that a secret
+// exists, its field names, its versions and who changed them; the values live here, encrypted,
+// and never in the store, the log or a reply other than `secret reveal`'s.
 //
 // This is the smallest version of the design's provider. The root key is an owner-only file
-// outside the store's directory (DefaultKeyPath), not sealed to the machine; there are no recovery shares, no rotation of
-// the root key and no delivery to workloads.
+// outside the store's directory (DefaultKeyPath), not sealed to the machine; there are no
+// recovery shares and no rotation of the root key.
 package secrets
 
 import (
@@ -32,21 +33,29 @@ const (
 	FileName = "secrets.sealed"
 	// RootKeyDir is the root key's default directory when the server runs as root.
 	RootKeyDir = "/etc/nextgen"
-	// MaxValue is the largest value one version holds.
-	MaxValue = 64 << 10
+	// MaxValue is the largest value one field holds; MaxVersion the most one version's
+	// fields hold together; MaxFields the most fields a secret has.
+	MaxValue   = 64 << 10
+	MaxVersion = 256 << 10
+	MaxFields  = 64
 
-	format   = 1
+	// format 2: a version's fields are sealed together under one address. Format 1 held one
+	// unnamed value per version; a format 1 file is refused at start (stores are disposable
+	// until v0.1.0, so nothing converts it).
+	format   = 2
 	keyBytes = 32 // AES-256
 	checkAAD = "nextgen secrets key check"
 	checkPT  = "nextgen secrets"
 )
 
-// File is the default provider: every version's value sealed with AES-256-GCM under one root
-// key, in one JSON file that is rewritten whole, synced, and renamed into place on each write.
+// File is the default provider: every version's fields sealed together with AES-256-GCM under
+// one root key, in one JSON file that is rewritten whole, synced, and renamed into place on
+// each write.
 //
-// Each value is sealed with a fresh random 96-bit nonce from crypto/rand, stored before the
-// ciphertext. The additional data is the version's address (tenant identity, name, version),
-// so a sealed value moved to another address does not open. Random nonces under one key are
+// Each version is sealed with a fresh random 96-bit nonce from crypto/rand, stored before the
+// ciphertext. The plaintext is the version's fields, a JSON object of field name to bytes.
+// The additional data is the version's address (tenant identity, name, version), so a sealed
+// version moved to another address does not open, and no field can be moved between versions. Random nonces under one key are
 // safe to about 2^32 seals, far above what a cluster writes.
 type File struct {
 	mu    sync.Mutex
@@ -97,6 +106,9 @@ func Open(dir, keyPath string) (*File, error) {
 		return nil, fmt.Errorf("secrets: %v", err)
 	}
 	f := &File{path: path, aead: aead, keyID: id}
+	if err := json.Unmarshal(b, &f.data); err == nil && f.data.Format == 1 {
+		return nil, fmt.Errorf("secrets: %s is a format 1 provider file, one unnamed value per version; this release reads format %d, a version's named fields sealed together, and converts nothing: start a fresh store directory and set the secrets again (nothing was changed)", path, format)
+	}
 	if err := json.Unmarshal(b, &f.data); err != nil || f.data.Format != format || f.data.KeyID == "" {
 		return nil, fmt.Errorf("secrets: %s is not a format %d provider file with a key id (nothing was changed)", path, format)
 	}
@@ -222,13 +234,18 @@ func (f *File) open(s, aad string) ([]byte, error) {
 // ErrNoVersion is a version the provider does not hold.
 var ErrNoVersion = errors.New("the provider holds no such version")
 
-// Put keeps value as the given version, replacing what that address held, and syncs the file
+// Put keeps fields as the given version, replacing what that address held, and syncs the file
 // before it returns.
-func (f *File) Put(tenant ident.ID, name string, version int64, value []byte) error {
+func (f *File) Put(tenant ident.ID, name string, version int64, fields map[string][]byte) error {
+	pt, err := json.Marshal(fields) // []byte values are base64 inside the sealed plaintext
+	if err != nil {
+		return err
+	}
+	defer clear(pt)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	a := address(tenant, name, version)
-	s, err := f.seal(value, a)
+	s, err := f.seal(pt, a)
 	if err != nil {
 		return err
 	}
@@ -245,8 +262,8 @@ func (f *File) Put(tenant ident.ID, name string, version int64, value []byte) er
 	return nil
 }
 
-// Get gives one version's value. Its errors never hold the value.
-func (f *File) Get(tenant ident.ID, name string, version int64) ([]byte, error) {
+// Get gives one version's fields. Its errors never hold a value.
+func (f *File) Get(tenant ident.ID, name string, version int64) (map[string][]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	a := address(tenant, name, version)
@@ -258,7 +275,31 @@ func (f *File) Get(tenant ident.ID, name string, version int64) ([]byte, error) 
 	if err != nil {
 		return nil, fmt.Errorf("secret %s version %d does not open under the root key", name, version)
 	}
-	return pt, nil
+	defer clear(pt)
+	var fields map[string][]byte
+	if json.Unmarshal(pt, &fields) != nil {
+		return nil, fmt.Errorf("secret %s version %d opens, but is not a set of fields", name, version)
+	}
+	return fields, nil
+}
+
+// Destroy removes one version's value and syncs the file before it returns. The sealed bytes
+// leave the file; an earlier copy of the file, such as a backup, still holds them. A version
+// the provider does not hold is not an error.
+func (f *File) Destroy(tenant ident.ID, name string, version int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	a := address(tenant, name, version)
+	old, had := f.data.Values[a]
+	if !had {
+		return nil
+	}
+	delete(f.data.Values, a)
+	if err := f.save(); err != nil {
+		f.data.Values[a] = old
+		return err
+	}
+	return nil
 }
 
 func (f *File) save() error {

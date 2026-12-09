@@ -60,7 +60,29 @@ func NodeSetup(node netip.Addr) error {
 	if err := ip("link", "set", Dummy, "up"); err != nil {
 		return err
 	}
-	return ip("addr", "replace", node.String()+"/128", "dev", Dummy, "nodad")
+	if err := ip("addr", "replace", node.String()+"/128", "dev", Dummy, "nodad"); err != nil {
+		return err
+	}
+	// An earlier node on this machine, from another cluster or installation, had another
+	// address here. Remove those, after the new one is in place, so the device holds one.
+	out, err := exec.Command("ip", "-6", "-o", "addr", "show", "dev", Dummy, "scope", "global").Output()
+	if err != nil {
+		return fmt.Errorf("ip addr show dev %s: %v", Dummy, err)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.Fields(line)
+		for i := 0; i+1 < len(f); i++ {
+			if f[i] != "inet6" {
+				continue
+			}
+			if p, err := netip.ParsePrefix(f[i+1]); err == nil && p.Addr() != node {
+				if err := ip("addr", "del", f[i+1], "dev", Dummy); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // Config is one execution's network.

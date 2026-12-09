@@ -1,0 +1,179 @@
+#!/bin/bash
+# backup.sh: copies the control plane to a target directory while the server runs
+# (plans/home-trial.md, C6, "The control plane"). nextgen-backup.timer runs it.
+#
+#   backup.sh --target DIR [--dir /var/lib/nextgen/server] [--tokens /etc/nextgen/tokens]
+#             [--agent-dir /var/lib/nextgen/agent] [--secret-key FILE] [--bin PATH] [--keep N]
+#             [--owner-token /etc/nextgen/owner.token]
+#
+# The owner's token ($NEXTGEN_TOKEN, else --owner-token's file) asks the server for a snapshot.
+#
+# Each run makes TARGET/nextgen-<UTC time>/ holding:
+#   server/snap/<index>.snap, .data   the newest log snapshot: the whole store at that index
+#   server/raft/history/*.seg         the sealed log segments, and raft/retained if present
+#   server/raft/*.seg                 the live log segments, as far as they were written
+#   server/secrets.sealed             the secrets provider's sealed file
+#   tokens                            the token file (hashes of the tokens, not the tokens)
+#   agent/key, agent/incarnation      this machine's node key, if --agent-dir holds one
+#   MANIFEST                          the snapshot's index, the log's last, every file's SHA-256
+#
+# The live segments are copied as well as the sealed ones: the server will not start from a
+# snapshot alone, since the log's hard state (its commit index) is in the live segments. They
+# also carry the changes after the snapshot.
+#
+# It never copies the secrets root key, and refuses a target that would hold it: the key's
+# file inside the target, or the target inside the store's directory. After the copy, no
+# file in the backup may equal the key. The key is kept apart, in the owner's password
+# manager; without it the backup's secrets cannot be read.
+#
+# Consistency. The server first takes a log snapshot (`nextgen snapshot`), if it is running.
+#   - A snapshot's .data is renamed into snap/ complete before its .snap is written, and
+#     neither changes after; the .snap records the .data's size and SHA-256, and the copy is
+#     checked against them.
+#   - A sealed segment is renamed into raft/history/ whole and never written again.
+#   - A live segment is only appended to. Its copy is a prefix: every record carries a CRC,
+#     so a record cut by the copy is a torn tail, which the server cuts at its next start,
+#     exactly as after a power cut. Every whole record chains from the one before.
+#   - `nextgen log verify` checks the copied records and chain, and the copy is kept only if
+#     the log runs without a gap from the snapshot's index on.
+#   So the copy is the store at some index at or after the snapshot: the state a crash at
+#   that moment would leave, which the server recovers from by design.
+#   - secrets.sealed is replaced by rename, so a copy reads one whole version of it. It is
+#     copied after the log, so it holds every secret version the copied log names, unless a
+#     `secret destroy` ran in between (the restored store then shows R0501 for it).
+# The server removes old snapshots (it keeps 2), and, past --log-keep-age, old sealed
+# segments; a snapshot removed during the copy, or a gap, makes the copy start again, up to
+# 3 times.
+#
+# Limits. Changes committed after the copy are not in it; the timer's period bounds what a
+# restore loses. The token file is copied with cp; a `token add` during the copy could tear
+# it (the restore drill reads it). owner.token and agent.env hold tokens themselves and are
+# not copied: after a restore, use the owner's token kept in the password manager.
+set -euo pipefail
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'backup: %s\n' "$*" >&2; exit 1; }
+
+target="" dir=/var/lib/nextgen/server tokens=/etc/nextgen/tokens agentdir=/var/lib/nextgen/agent
+key="" bin=/usr/local/bin/nextgen keep=14 ownertok=/etc/nextgen/owner.token
+while [ $# -gt 0 ]; do
+	case $1 in
+	--target) target=$2; shift 2 ;;
+	--dir) dir=$2; shift 2 ;;
+	--tokens) tokens=$2; shift 2 ;;
+	--agent-dir) agentdir=$2; shift 2 ;;
+	--secret-key) key=$2; shift 2 ;;
+	--bin) bin=$2; shift 2 ;;
+	--keep) keep=$2; shift 2 ;;
+	--owner-token) ownertok=$2; shift 2 ;;
+	*) die "usage: backup.sh --target DIR [--dir D] [--tokens F] [--agent-dir D] [--secret-key F] [--bin PATH] [--keep N] [--owner-token F]" ;;
+	esac
+done
+[ -n "$target" ] || die "--target is required"
+[ -d "$dir/snap" ] || die "$dir is not a store's directory (no snap/)"
+if [ -z "$key" ] && [ -r /etc/nextgen/server.env ]; then
+	key=$(sed -n 's/^NEXTGEN_SECRET_KEY=//p' /etc/nextgen/server.env)
+fi
+[ -n "$key" ] || die "the secrets root key's path is unknown: give --secret-key (it is read only to check the backup does not hold it)"
+
+# The refusals: a target that would hold the root key.
+mkdir -p "$target"
+rt=$(cd "$target" && pwd -P)
+rd=$(cd "$dir" && pwd -P)
+case "$rt/" in "$rd"/*) die "the target $target is inside the store's directory $dir" ;; esac
+if [ -e "$key" ]; then
+	rk=$(cd "$(dirname "$key")" && pwd -P)/$(basename "$key")
+	case "$rk" in "$rt"/*) die "the target $target would hold the secrets root key $key: keep the key apart from the backup" ;; esac
+fi
+
+# The snapshot, if the server runs: the backup is then the store as of now.
+if [ -z "${NEXTGEN_TOKEN:-}" ] && [ -r "$ownertok" ]; then
+	NEXTGEN_TOKEN=$(cat "$ownertok")
+fi
+if [ -s "$dir/nextgen.addr" ] && [ -n "${NEXTGEN_TOKEN:-}" ]; then
+	NEXTGEN_TOKEN=$NEXTGEN_TOKEN "$bin" snapshot --dir "$dir" || die "the server did not take a snapshot"
+else
+	say "no snapshot asked for (the server is not running, or no owner token): copying the newest one on disk"
+fi
+
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+part="$rt/.partial-$stamp"
+rm -rf "$part"
+mkdir -p "$part"
+trap 'rm -rf "$part"' EXIT
+
+# The newest snapshot, then the log: sealed segments, then live ones. A try is kept when the
+# snapshot's data matches the size and SHA-256 its .snap records, and the copied log verifies
+# and runs without a gap from the snapshot's index on.
+snapidx="" segs=0 logline=""
+for try in 1 2 3; do
+	rm -rf "$part/server"
+	mkdir -p "$part/server/snap" "$part/server/raft/history"
+	newest=$(cd "$dir/snap" && ls -- *.snap 2>/dev/null | sort | tail -1 || true)
+	[ -n "$newest" ] || die "$dir/snap holds no snapshot: the server has not taken one yet"
+	name=${newest%.snap}
+	if ! cp -p "$dir/snap/$name.snap" "$dir/snap/$name.data" "$part/server/snap/" 2>/dev/null; then
+		say "snapshot $name removed during the copy (try $try of 3)"
+		continue
+	fi
+	want=$(LC_ALL=C grep -ao '"sha256":"[0-9a-f]*"' "$part/server/snap/$name.snap" | head -1 | cut -d'"' -f4)
+	size=$(LC_ALL=C grep -ao '"size":[0-9]*' "$part/server/snap/$name.snap" | head -1 | cut -d: -f2)
+	got=$(sha256sum "$part/server/snap/$name.data" | cut -d' ' -f1)
+	if [ -z "$want" ] || [ "$want" != "$got" ] || [ "$size" != "$(stat -c %s "$part/server/snap/$name.data")" ]; then
+		say "snapshot $name does not match its record (try $try of 3)"
+		continue
+	fi
+	idx=$((16#$name))
+	for s in $(cd "$dir/raft/history" 2>/dev/null && ls -- *.seg 2>/dev/null); do
+		cp -p "$dir/raft/history/$s" "$part/server/raft/history/" 2>/dev/null || true # removed by retention
+	done
+	if [ -f "$dir/raft/retained" ]; then cp -p "$dir/raft/retained" "$part/server/raft/"; fi
+	for s in $(cd "$dir/raft" && ls -- *.seg 2>/dev/null); do
+		# A live segment sealed during the copy was renamed whole into history/.
+		cp -p "$dir/raft/$s" "$part/server/raft/" 2>/dev/null || cp -p "$dir/raft/history/$s" "$part/server/raft/history/" 2>/dev/null || true
+	done
+	if ! logline=$("$bin" log verify --dir "$part/server" 2>&1); then
+		say "the copied log does not verify (try $try of 3): $logline"
+		continue
+	fi
+	first=$(say "$logline" | sed -n 's/^log ok: indexes \([0-9]*\)\.\.\([0-9]*\) .*/\1/p')
+	last=$(say "$logline" | sed -n 's/^log ok: indexes \([0-9]*\)\.\.\([0-9]*\) .*/\2/p')
+	if [ -z "$first" ] || [ "$first" -gt $((idx + 1)) ] || [ "$last" -lt "$idx" ]; then
+		say "the copied log, indexes $first..$last, does not run on from the snapshot at $idx (try $try of 3)"
+		continue
+	fi
+	snapidx=$idx
+	segs=$(find "$part/server/raft" -name '*.seg' | wc -l)
+	break
+done
+[ -n "$snapidx" ] || die "no consistent copy in 3 tries"
+
+# After the snapshot: the provider's file, the token file and the node key.
+[ -f "$dir/secrets.sealed" ] && cp -p "$dir/secrets.sealed" "$part/server/"
+cp -p "$tokens" "$part/tokens"
+if [ -f "$agentdir/key" ]; then
+	mkdir -p "$part/agent"
+	cp -p "$agentdir/key" "$part/agent/"
+	[ -f "$agentdir/incarnation" ] && cp -p "$agentdir/incarnation" "$part/agent/"
+fi
+
+# No file in the backup may equal the root key.
+if [ -r "$key" ]; then
+	while IFS= read -r -d '' f; do
+		cmp -s "$f" "$key" && die "$f equals the secrets root key; the backup is removed"
+	done < <(find "$part" -type f -print0)
+fi
+
+{
+	say "snapshot_index $snapidx"
+	say "log_last $last"
+	say "made $stamp"
+	(cd "$part" && find . -type f ! -name MANIFEST -print0 | sort -z | xargs -0 sha256sum)
+} >"$part/MANIFEST"
+chmod -R go-rwx "$part"
+mv "$part" "$rt/nextgen-$stamp"
+trap - EXIT
+say "backup $rt/nextgen-$stamp: snapshot at index $snapidx, log indexes $first..$last in $segs segments, $(du -sh "$rt/nextgen-$stamp" | cut -f1)"
+
+# Keep the newest N.
+ls -d "$rt"/nextgen-* 2>/dev/null | sort | head -n -"$keep" | while read -r old; do rm -rf "$old"; done

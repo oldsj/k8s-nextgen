@@ -138,6 +138,9 @@ func (l LVM) Ensure(id string, size int64) (string, error) {
 			return dev, nil
 		}
 		if i == 0 {
+			// After a boot the logical volume may not be active yet, if the agent starts
+			// before LVM's own activation: activate it here. It is a no-op when active.
+			run("lvchange", "-q", "-ay", l.VG+"/"+name)
 			run("udevadm", "settle", "--timeout=5")
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -170,6 +173,9 @@ func signature(dev string) (string, error) {
 }
 
 // mountedAt returns the device number mounted at dir, or "".
+// Mounted reports whether something is mounted at dir.
+func Mounted(dir string) bool { return mountedAt(dir) != "" }
+
 func mountedAt(dir string) string {
 	out, err := exec.Command("findmnt", "-rn", "-o", "MAJ:MIN", "--mountpoint", dir).Output()
 	if err != nil {

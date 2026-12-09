@@ -179,12 +179,15 @@ func isScalar(t reflect.Type) bool {
 // ports as records. Version 3 is the home trial's: Assign carries the node's gateways and
 // their routes. Version 4 is C1's: volumes, the volumes each instance attaches, and the
 // volumes' states in reports. Version 5 adds the boot identifier to the Hello. Version 6
-// adds the certificates and keys for the node's routes, and each route's domain. The binary
-// speaks version 6 only; stores are disposable and every part ships
-// in one binary. Earlier versions stay pinned so their hashes are on record.
+// adds the certificates and keys for the node's routes, and each route's domain. Version 7 is
+// the secrets delivery's (Assignment.secrets). Version 8 is C5's: each instance's outside
+// destinations (Assignment.outside), and the gateways a node serves or refuses
+// (Report.gateways). The binary speaks the newest version only; stores are disposable and
+// every part ships in one binary. Earlier versions stay pinned so their hashes
+// are on record.
 const (
-	ProtocolMin = 6
-	ProtocolMax = 6
+	ProtocolMin = 8
+	ProtocolMax = 8
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -195,6 +198,10 @@ var Pinned = map[int]string{
 	4: "sha256:691a475efbf79edd2ad30411329e1380a64938803e8c9d9bf9ec9b484e44b641",
 	5: "sha256:5bfed625bf2d1f4e1dd65a3d3626c3146074e8f08e1fa957a7e28fa1a71ed7fb",
 	6: "sha256:e1095558076b4f60c74ada6d570ea11fcb88e8734b12db6ee7ca719745dd6766",
+	// 7 is the schema with Assignment.secrets and without Assignment.outside; no binary spoke
+	// it alone, since 8 landed in the tree first. 8 is pinned over both.
+	7: "sha256:13beef37eca89fb92403336de75fb81c2f9909c341da05cf7ce1da67b0862e07",
+	8: "sha256:94bf0187189b4864a2711c510caddb1594780c12ab530cf3364b4f69899f1ad3",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

@@ -47,10 +47,12 @@ type Options struct {
 	// OnPlaceable is called, outside the registry's lock, when a node's connection opens or
 	// closes, so the controllers can place what waited for a node.
 	OnPlaceable func()
-	// Keys reads a pinned version of a secret: the certificate keys sent to gateway nodes.
-	// Without it, no certificate is sent.
+	// Keys reads a recorded version of a secret: the certificate keys sent to gateway nodes,
+	// and every field of each secret an instance on the node runs. Without it, no certificate
+	// is sent, and an instance that names a secret is sent an error in place of its values.
 	Keys interface {
 		ReadVersion(ctx context.Context, tenant, name string, n int64) ([]byte, error)
+		ReadFields(ctx context.Context, tenant, name string, n int64) (map[string][]byte, error)
 	}
 }
 
@@ -84,9 +86,10 @@ type node struct {
 	heardSet bool
 	cur      *conn
 	refusals int
-	hello    helloFacts       // from the current session's Hello
-	inc      ident.ID         // the incarnation the told set is about
-	told     map[instGen]bool // assignments the incarnation acknowledged, across its sessions
+	hello    helloFacts                // from the current session's Hello
+	inc      ident.ID                  // the incarnation the told set is about
+	told     map[instGen]bool          // assignments the incarnation acknowledged, across its sessions
+	gateways []nodeproto.GatewayReport // the last report's, held in memory only
 }
 
 // helloFacts are what the current session's Hello said about the node, for `node` and placement.
@@ -242,6 +245,8 @@ type Info struct {
 	Classes []string `json:"classes"`
 	Runtime string   `json:"runtime"`
 	Address string   `json:"address"`
+	// Gateways is each gateway the node last reported, as "NAME served" or "NAME refused: why".
+	Gateways []string `json:"gateways"`
 }
 
 // Node gives one node's info. ok is false for a node the control plane has never heard of.
@@ -261,7 +266,7 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 	if !rec && n == nil {
 		return Info{}, false, nil
 	}
-	in := Info{Name: name, Replaced: []string{}, Classes: []string{}}
+	in := Info{Name: name, Replaced: []string{}, Classes: []string{}, Gateways: []string{}}
 	if rec {
 		in.Incarnation, in.Agent, in.Replaced, in.Index = ns.Incarnation.String(), ns.Agent, ns.Replaced, ns.Object.Index.String()
 		in.Key, in.Removed = ns.Key, ns.Removed
@@ -271,6 +276,13 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 	}
 	if n != nil {
 		in.Refusals = n.refusals
+		for _, g := range n.gateways {
+			line := g.Name + " " + g.State
+			if g.Error != "" {
+				line += ": " + g.Error
+			}
+			in.Gateways = append(in.Gateways, line)
+		}
 		if !n.hello.run.IsZero() {
 			in.Run, in.Classes, in.Runtime, in.Address = n.hello.run.String(), slices.Clone(n.hello.classes), n.hello.runtime, n.hello.address
 		}

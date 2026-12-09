@@ -224,6 +224,16 @@ func (n *Node) Held() []nodeproto.Assignment {
 func (n *Node) Assign(set []nodeproto.Assignment, now time.Time) error {
 	want := map[ident.ID]nodeproto.Assignment{}
 	for _, a := range set {
+		// The fake node keeps its assignments in a file, so it keeps no secret's value: each
+		// is dropped here, and only its field's name stays.
+		a.Secrets = slices.Clone(a.Secrets)
+		for i := range a.Secrets {
+			vs := make([]nodeproto.SecretValue, len(a.Secrets[i].Values))
+			for j, v := range a.Secrets[i].Values {
+				vs[j] = nodeproto.SecretValue{Field: v.Field}
+			}
+			a.Secrets[i].Values = vs
+		}
 		want[a.Instance] = a
 	}
 	var keep []*record

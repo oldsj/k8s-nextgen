@@ -1367,3 +1367,337 @@ An independent review of slice 4 read the code and ran nothing. I confirmed each
   - **A key left behind breaks the next install.** If a key file exists and `secrets.sealed` does not, the server refuses to start. Before slice 7's fix, a stage 4 run as root left such a key behind.
 - **`--dns-authority` is for the test bed only,** whose zone is not delegated. A real zone is found through its NS records.
 - **Pebble makes a new issuing root at each start,** so a curl trust file from an earlier run fails. The trial's Let's Encrypt chain needs nothing extra.
+
+## Build log: a domain below the apex
+
+The owner's trial domain is a subdomain of a zone hosted at Cloudflare. The rule "the declared name must be the zone's apex" blocked it. A domain now takes an optional `zone`.
+
+### What changed
+- **The `zone` field.** A string on the domain kind, default empty. Empty means the domain is its own zone, as before. Plan refuses a zone that is not the domain or a parent of it: `zone "other.example.com" does not hold domain d13.example.com`. Plan never looks the zone up.
+- **Writing records.** `dnswrite.New` takes the domain and the method's zone. Records are written in the zone, named relative to it: `_acme-challenge.sub` in zone `example.test`. This holds for both shipped methods, in the challenge, the self-check and `debug dns-txt`. The writer still writes only `_acme-challenge.<domain>` or one label below it. A name in the zone but outside the domain is refused.
+- **`debug dns-txt`** takes `--zone`, the zone records go in, and `--domain`, the declared domain, which defaults to the zone.
+- **`domain check`** finds the zone itself and prints the line to add:
+
+  ```text
+  domain www.example.com: in zone example.com, name servers elliott.ns.cloudflare.com, hera.ns.cloudflare.com
+    the domain is below its zone's apex: add to the domain object
+      zone: example.com
+    method: cloudflare
+  ```
+
+### The local resolver that answers names under the domain
+On the owner's network, the LAN resolver answers every name under the trial domain itself, as a redirect zone. A TXT, SOA or NS lookup for a name under the domain through `/etc/resolv.conf` returns that resolver's own answer, not the zone's.
+
+- **`domain check`** follows delegations down from the top-level domain. It asks the resolver only for the top-level domain's NS records and for name servers' addresses. Each level below is asked of the parent zone's own servers, with recursion off. A referral or answer that names the child means the child is a zone. So the redirect zone cannot hide the real zone. The CNAME check on `_acme-challenge.<domain>` also asks the zone's servers directly; it used to ask the resolver.
+- **The wait and the self-check** ask the resolver for two things only: the zone's NS records and the name servers' addresses. The TXT record is asked of each of the zone's servers directly, with recursion off.
+- **Checked by reading every resolver call in `internal/dnswrite` and the certificates controller.** No name under the domain goes to the resolver when `zone` is a parent. Two limits remain:
+  - With no `zone`, the domain is its own zone, so its NS records are asked of the resolver. Under a redirect zone that answer is wrong. `domain check` shows the `zone:` line to add first.
+  - An rfc2136 `dns_server` given as a name under the domain would be resolved through the system. Give an address or a name outside the domain.
+
+### Least privilege for Cloudflare
+I read libdns/cloudflare v0.2.2, the version in `go.mod`.
+- Every call first finds the zone with `GET /zones?name=<zone>` (`client.go`, `getZoneInfo`). It uses `ZoneToken` when set, else `APIToken`, and needs exactly one zone in the reply.
+- Its zone cache is unexported, so a zone ID cannot be handed in. Doing so would mean wrapping its HTTP client.
+- The records calls then use `/zones/{id}/dns_records`, which need Zone.DNS:Edit.
+- The module's README asks for Zone:Read on all zones. That is more than the lookup needs.
+
+So `domain check` now asks for one token, limited to the one zone, with Zone.DNS:Edit. It says that if the self-check fails with `expected 1 zone, got 0`, the owner should add Zone:Read on that same zone, and never on all zones. Whether Zone.DNS:Edit alone lists its zone through `GET /zones?name=` is not verified. That is inference from certbot's Cloudflare plugin, which documents a DNS:Edit token on one zone. The owner's first test settles it. The two-line form, a DNS token and then a zone token, still works.
+
+### Shown on the test bed, in the dev pod
+The bed has a second zone, `example.test`, on the same named, with the same TSIG policy (`scripts/home-trial/testbed.sh`: the zone file, its block in named.conf, and `TESTBED_PARENT_ZONE`). `trial.example.test` stays its own zone, so the domain below the apex is `sub.example.test`. A domain under `trial.example.test` with zone `example.test` would write records that the child zone hides.
+
+`scripts/certs-testbed.sh` step 2b:
+- `debug dns-txt set _acme-challenge.sub.example.test --zone example.test --domain sub.example.test` was answered by the zone's server in 0.0 s and cleared in 0.0 s. `dig` found the record in `example.test`.
+- `_acme-challenge.other.example.test` was refused.
+- The domain `sub` with `zone: example.test` was issued `*.sub.example.test` in 7 s.
+
+The apex case, `trial.example.test`, is unchanged and still passes. Step 4 now counts 2 certificates and 2 self-checks across the restart. `scripts/stage2.sh` step 13 adds the zone refusal and a parent zone that plans.
+
+### Cloudflare: the test to run
+Cloudflare stays untested until the owner supplies a token. On the trial VM, with the token alone in a root-only file:
+
+```sh
+nextgen domain check <trial domain>
+nextgen debug dns-txt set _acme-challenge.<trial domain> --zone <zone> --domain <trial domain> \
+  --value nextgen-test-1 --method cloudflare --secret-file <token file> --wait 60s
+nextgen debug dns-txt clear _acme-challenge.<trial domain> --zone <zone> --domain <trial domain> \
+  --value nextgen-test-1 --method cloudflare --secret-file <token file> --wait 60s
+```
+
+- `<zone>` is the `zone:` line that `domain check` prints.
+- Pass: `set` prints `answered by` for every Cloudflare server, and `clear` prints `gone from` for each.
+- `expected 1 zone, got 0` means the token cannot list its zone. Add Zone:Read on that one zone and run it again.
+- Then the domain object gets `zone: <zone>`.
+
+## Build log: C5 (control plane)
+
+This is B's half of C5, "Outbound and names": the field and the protocol. A builds the rules and the resolver on the node.
+
+### Decision 8, for the owner
+The recommendation is taken: **(a) a new field, `outside`**, not a wider `calls`. The kind system has no union types, so `calls` stays a list of workload references. Overturning it is a seed change, free before the freeze.
+
+### The field
+`outside` is a list of records on the workload, default `[]`, effect `live`:
+- `destination` (required): a DNS name, an IPv4 prefix or address, or `internet`.
+- `port` (required): 1 to 65535.
+- `protocol`: `tcp`, the only value.
+
+```json
+"outside": [{"destination": "api.example.com", "port": 443}, {"destination": "192.0.2.0/24", "port": 5432}]
+```
+
+It is live: a change reaches the node in a new assignment, with no new placement. The node must apply it to a running instance. It is the workload's last field, after the secret references. A field's identity is its position, so a field placed in the middle renumbers the rest, and stage 1 caught that.
+
+### What plan refuses
+Each refusal is on the field `outside`:
+- an IPv6 prefix or address: IPv6 egress is not built;
+- `0.0.0.0/0`, with the fix `write internet`;
+- a prefix that overlaps 0.0.0.0/8, loopback, 169.254.0.0/16 (link-local, where cloud metadata listens), multicast or 240.0.0.0/4;
+- a prefix with host bits set, with the canonical form to write;
+- a wildcard name, and anything that is not a name of two labels or more;
+- the same destination and port twice;
+- more than 32 entries;
+- a protocol other than `tcp` (the kind's enum).
+
+Private prefixes are allowed. Naming one is the owner's explicit choice to reach something on the LAN. `internet` never reaches them.
+
+### The protocol: version 8
+Version 7 is the secrets delivery's (`Assignment.secrets`). This change takes 8. 7 is not pinned here, because it has not landed. Whichever lands second re-pins 8 over both. The binary speaks 8 only.
+
+`Assignment.outside` is a list of `Outside`, one per declared destination, sorted into its kind:
+
+| Field | Values |
+|---|---|
+| `kind` | `name`, `prefix` or `internet` |
+| `destination` | a lower-case name with no trailing dot; a canonical IPv4 prefix (an address is sent as `/32`); or `internet` |
+| `port` | 1 to 65535 |
+| `protocol` | `tcp` |
+
+What the node does with each kind, as the schema's comment states it:
+- **name:** the node's resolver answers it, and only declared names, with A records only. Each answer's addresses join the instance's allow set for the answer's TTL, on that port.
+- **prefix:** the prefix joins the allow set on that port.
+- **internet:** public IPv4 addresses only, on that port. Never private, shared (100.64.0.0/10), loopback, link-local, multicast or reserved ranges, and never the node's own addresses.
+
+An empty list means the instance reaches nothing outside. The fake node prints each instance's destinations, `outside up/0: name api.example.com:443/tcp, prefix 192.0.2.7/32:5432/tcp`.
+
+### Shown
+`scripts/stage2.sh` step 15:
+- plan refuses IPv6, a prefix of 0, link-local, host bits, wildcards, a duplicate and UDP;
+- the fake node receives both destinations;
+- a live change to `internet` reaches the fake node with no new placement.
+
+### Runs
+`scripts/stage1.sh`, `scripts/stage2.sh` (steps 1 to 15) and `scripts/certs-testbed.sh` passed in the dev pod. They ran on HEAD plus this change and the domain change. The shared tree held the secrets rework mid-edit, and its seed did not compile.
+
+### Left for A
+The node half: forwarding and masquerade for the pool, a default IPv4 route in each instance, the allow sets, and the resolver on the pool's first address. The default route and resolver can be set for every instance. With an empty allow set nothing passes, so a live change needs no restart.
+
+## Build log: secrets model
+
+The first build's secrets now follow the model in `docs/design.md` ("Secrets"): a secret is a set of named fields, a version covers all of them, and the version a consumer runs is a recorded decision.
+
+### Built
+
+**The model.**
+- A secret has named fields. A one-value secret has one field, `value`. A field's name matches `[A-Za-z_][A-Za-z0-9_.-]{0,62}`, so it can be a file's name or a variable's.
+- The store holds, per version: its number, who set it (and the agent beside the person, when one acted), when, how (`set`, `generated` or `imported`), the fields' names, and when its value was destroyed or last revealed and by whom. It never holds a value.
+- The sealed provider stores a version's fields together under one address, `tenant/name/version`. It keeps the key id, the random nonce, the address as authenticated data, and every check the review fixes added. Limits: 64 KiB a field, 256 KiB a version, 64 fields.
+- The sealed file's format is now 2. A file of format 1 is refused at start with a line that says to start a fresh store directory. Nothing is converted: the secret kind's fields changed too, so a store from before this change does not open either.
+
+**The command line.** `nextgen secret`:
+
+| Command | What it does |
+|---|---|
+| `set NAME [FIELD \| FIELD=@FILE \| FIELD=- ...]` | Changes the fields named and carries the rest forward. A bare field reads a hidden prompt on a terminal, or stdin when piped. No argument means the field `value`. |
+| `unset NAME FIELD` | A new version without the field. |
+| `generate NAME [FIELD]` | 32 characters from A-Z, a-z and 0-9, about 190 bits. The reply states both. The value is shown to nobody. |
+| `import NAME --env-file F` | One field per `KEY=value` line. Blank lines and `#` lines are skipped, `export ` is dropped, one pair of matching quotes is removed, a repeated key is refused. |
+| `show NAME`, `list` | Fields, versions, who made each and how, what uses each version, and `revealed: never` or when and by whom. Never a value. |
+| `reveal NAME [FIELD] [--version N]` | Prints one value to stdout and a sentence to stderr. Recorded on the version. |
+| `roll NAME` | Moves every consumer that is not held to the latest version. |
+| `destroy NAME --version N` | Removes the value and keeps the record. |
+
+- `FIELD=text` is refused with `S0401`. The refusal names the three ways to give a value and does not repeat the text.
+- One trailing newline is removed, and the reply says so: `field password: set, 49 bytes, 1 trailing newline removed (--exact keeps it)`. `--exact` keeps every byte.
+- `--plan` shows the plan and writes nothing. `--json` gives every reply a structured form.
+- **A set never compares with the value held.** Every set is a new version, also of the same bytes, and the plan says so. See "The guess through plan" below.
+
+**Pins as recorded decisions.**
+- A workload declares `secrets`: each entry names a `secret`, an optional `field`, an optional `version`, and where it lands (`deliver`, `path`, `variable`, `mode`, `user`).
+- Admission records `secret_versions` on the workload, a map from secret name to version. For each secret it is the declared `version` (a hold), else the version already recorded, else the latest. Applying a workload again does not move it. An author who writes `secret_versions` is refused (`P0505`).
+- `secret set` is one changeset: the new version and every consumer that moves. The plan lists each one and what it does to instances: `~ workload api: app 4 -> 5; restarts instance api/0 at a new placement generation`, and `= workload held: held at 4 (declared); latest is 5; does not move`.
+- `--stage` writes the version and moves nobody. `secret roll NAME` moves them later, with a plan.
+- A workload's own plan says `secret app: held at 4 (declared); latest is 6`, or for one left behind by a staged set, `runs version 5 (recorded); latest is 6; nextgen secret roll app moves it`.
+- Plan refuses a secret that does not exist (`P0501`), a field the version lacks (`P0502`), a version that does not exist or whose value is destroyed (`P0503`), and a malformed reference (`P0504`).
+- `destroy` is refused while anything runs the version (`P0506`). The check is in admission's turn, so a workload cannot take the version in the same instant.
+- A domain records the version of its DNS secret the same way, in `secret_versions`. The certificate controller reads the recorded version. A `secret set` in the root tenant moves the domain in the same changeset, and the plan says nothing restarts. The certificate's own private key already was a recorded version (`key_secret`, `key_version`).
+
+**Reveal and agents.** The server refuses `reveal` to a token made for an agent (`token add --person P --agent A`) with `S0403`, at the API and not only in the command. A reveal is a changeset by the person, so it is in the secret's history.
+
+### The guess through plan
+An independent check of level 1 found that whoever may set a secret could confirm guesses of its value. `secret set --plan` answered `unchanged` for the value held and a new version for any other, at about 0.33 ms a guess, and a plan leaves no record. The earlier fix closed this only for a caller who may not set. Agents are refused `reveal`, so this was the one way an owner's agent could learn a value of low entropy.
+
+The fix: the server compares nothing. The reply has no `unchanged` form, and the code path that read the held value to compare it is gone. Before and after, with the owner's agent planning the value held and then a wrong one:
+
+```text
+before   right guess: unchanged: secret root/db is already these values, version 1; nothing would be written and nobody moves
+         wrong guess: secret root/db: would be version 2
+after    right guess: secret root/db: would be version 2
+         wrong guess: secret root/db: would be version 2
+```
+
+`scripts/stage2.sh` step 14 holds it: through the API, with the agent's token, the value held and a wrong value of the same length get the same reply, apart from the second they were asked in.
+
+- **The cost.** Setting the same value again makes a version and moves the workloads that are not held, which restarts their instances. The plan shows the moves first, and `--stage` writes the version without them.
+- **What is left.** A set that carries fields forward is refused when the whole version would pass 256 KiB, so a writer can learn the total size of the fields it did not name, by offering large values. That is a size, not a value.
+- **Not built:** a comparison kept for a person at a terminal, or one that is recorded and rate-limited. Both leave a comparison in the server, and the server cannot tell an agent that holds a person's token from the person.
+
+### Shown
+In the dev pod: `scripts/stage1.sh`, and `scripts/stage2.sh` steps 1 to 16. Step 16 is new and covers every item above against the fake node. Steps 10 and 14 were changed to the new text and the new request body. The hidden prompt was run once by hand through a pseudo-terminal on the laptop: the typed value was not echoed, and reveal returned it.
+
+### Not shown, and limits
+- **An agent with its person's token is a person.** The server tells an agent from a person by the token's type. Nothing stops an agent that holds a person's own token from revealing. The honest claim is: a reveal is always recorded, and a token made for an agent cannot reveal.
+- **Reveal follows the store's writer rule.** Only the secret's writer can reveal it. An owner cannot reveal a secret a controller wrote, such as a certificate's private key.
+- **The node connection is plain HTTP in this build.** Values travel in the clear between the control plane and the node, as certificate keys already do.
+- **`scripts/certs-testbed.sh` ran to the end of step 4 only.** Steps 1 to 4 passed in the dev pod after the certificate controller's change: the self-check, both issuances, the wrong TSIG secret's `R0401`, and the restart. The change is one read, the DNS secret at the domain's recorded version in place of the latest. The script's later steps, which another change was adding at the time, did not run, so its own check that the TSIG secret is in no file was not repeated.
+- **Any writer in a tenant can run a workload that reads any of the tenant's secrets.** Reveal is for the secret's writer; delivery is for the tenant.
+- **A domain declared before its secret exists** records no version. The first `secret set` of that name in the root tenant records it. Until then the controller says to set the secret, as before.
+- **Field names are one comma-joined string** in a version's record, because the type system has no list inside a record.
+- **The versions list grows without bound.** Each `set` and each `destroy` adds or marks a record; nothing trims it.
+- **The provider's address is the secret's name, not its identity.** A secret deleted and made again under the same name starts at version 1 over the old address. This was raised before and is not addressed here.
+
+### Choices for the owner
+- **Every set is a new version**, as above. The other way is a comparison for some callers only.
+- **A clean break** for the sealed format and the store, with a refusal that says what to do, and no converter.
+- **The trailing newline goes by default** for every `set`, the DNS secret included. Before this, every byte was kept and the DNS writer trimmed.
+- **A new reference takes the latest version, staged or not.** Staging holds back the consumers that already run the secret, not ones declared afterwards.
+- **`/v1/secret/set` is gone.** The API is `/v1/secret/plan`, `apply`, `reveal`, `show` and `list`.
+- **Replies name the secret by tenant path**, `secret root/t/db: version 1`. `scripts/home1.sh` checks for the old text `secret tsig: version 1` and needs that one line changed.
+- **The file's mode is one of 0400, 0440 and 0444**, checked by plan. A secret's file is never writable or executable.
+
+## Build log: C3
+
+Delivery of a secret to a workload: the node half of the secrets model above.
+
+### Built
+
+**The declaration.** Each entry of a workload's `secrets` says where the secret lands.
+
+| Field | Meaning |
+|---|---|
+| `deliver` | `file` (the default) or `environment` |
+| `path` | With `field`: a file that holds the field's raw bytes. Without: a directory with one file per field, named as the field |
+| `mode` | `0400` (the default), `0440` or `0444` |
+| `user` | The files' owner. Absent: the user the image's process runs as |
+| `variable` | For `environment` with `field`: the variable's name. Absent: the field's name. A whole secret gives one variable per field |
+
+The plan states it: `secret db field password: version 1, a file at /run/secrets/db-password, mode 0400, owner the user the image's process runs as, read-only, in memory`. Environment delivery is flagged in one line per workload: `environment: 1 secret values are delivered as environment variables (DB_PASSWORD), which leak into logs and crash reports`.
+
+**The protocol.** `Assignment.secrets` is a list of `SecretDelivery`. It was written as version 7. Version 8 landed first with `Assignment.outside`, so 8 is pinned over both and the binary speaks 8 only. 7 is pinned for the record and no binary spoke it alone.
+
+| Field | Values |
+|---|---|
+| `secret`, `version` | The name, and the version the store recorded for the workload |
+| `field` | One field, or empty for the whole secret |
+| `deliver`, `path`, `variable` | As declared |
+| `mode` | The permission bits as a number: 256 is 0400 |
+| `user` | The owner, or -1 for the user the process runs as |
+| `values` | A list of `field` and `value`: raw bytes, base64 in the frame's JSON |
+| `error` | Why the control plane could not read the version. It holds no value. The node does not start the instance and reports this as its start error |
+
+- Values are sent only in the assignment set of the node that runs the instance.
+- The session remembers the last set it sent as a SHA-256 digest, not as a copy.
+- The fake node prints names and sizes, `secret api/0 generation 2: db version 3 (password 12 bytes) as file /run/secrets/db mode 0400`, and drops each value before it writes its state file.
+
+**The node.**
+- The agent mounts one ramfs at `/run/nextgen/secrets`, mode 0700, owned by root. A ramfs lives in the page cache and is never written to swap. The agent refuses to write a value anywhere that is not that ramfs.
+- Each execution with secrets has a directory there, named for the execution. Its files are written with the declared mode and owner.
+- **How a value reaches the sandbox under `runsc`:** each file or directory is a read-only OCI bind mount of the ramfs path. `runsc`'s gofer process serves it to the sandbox's kernel. A write from inside is refused.
+- **For the environment,** the `config.json` that carries the values is written in the execution's ramfs directory, with an absolute path to the root filesystem, and `runsc` is given that directory as its bundle. The bundle's own `config.json` on disk never holds them.
+- The execution's record on disk holds the assignment without values, so adoption after an agent restart still works. The agent zeroes its own copy once the sandbox has started, or has failed to.
+- The directory is removed when the execution is cleaned up. `agent clean` and the orphan sweep remove one whose execution is gone. A reboot empties the ramfs.
+
+### Shown on a real node
+`scripts/secrets-node.sh`, in the laptop's VM under `runsc`, passed twice in a row. Its first run stopped at step 5 on the script's own count, taken while two instances were still restarting; the script now waits for them. The node binary was built from a private copy of the tree, because other changes in the shared tree were mid-edit. Every value held one random marker, and the script searched for it raw and as base64.
+
+1. Four workloads read version 1. Each printed the SHA-256 of what it read, and the script compared. The file was mode 0400, owned by the process's user, and a write was refused. A whole secret was a directory (0550) of two files (0440, user 1000). One workload read a variable.
+2. `secret set --plan` named the two workloads that would restart and the one held. The set restarted them at generation 2 on version 2. The held one stayed at generation 1.
+3. `--stage` moved nobody for 3 s. `secret roll` moved them, with a plan first.
+4. An agent's reveal was refused. A person's was recorded and `show` printed it.
+5. **Where the values were, with four instances running:**
+   - the agent's ramfs: 5 files, as meant;
+   - the store, its kept log, the sealed file, the server's and the agent's output, the agent's records, bundles and kept instance logs: none;
+   - every process's `/proc/PID/cmdline` and `/proc/PID/environ` on the node: none;
+   - `runsc`'s state directory `/run/nextgen/runsc`, a tmpfs: **one file, the saved spec of the instance that takes its secret in the environment.** File delivery leaves nothing there;
+   - the image cache, `/var/log`, `/etc`, `/tmp`, `/var/tmp`, `/var/lib/nextgen` and the boot's journal: none.
+6. After the workloads were deleted, the ramfs was empty and nothing under `/run/nextgen` held the marker.
+
+`scripts/stage4.sh`, all steps, passed in the same VM with the same binary, so the agent's change did not break an instance without secrets, nor adoption of one.
+
+### Not shown, and limits
+- **The connection to the node is plain HTTP.** A value crosses the network in the clear. On one machine that is loopback. Across machines it needs the transport security that the node protocol does not have yet.
+- **Environment delivery puts the value in `runsc`'s saved spec on a tmpfs,** and a tmpfs can be written to swap. The test machine had swap on. This is one more cost of the opt-in.
+- **The agent's own memory is not locked.** Between receiving a value and starting the sandbox, a node with swap could write the agent's pages out. Each sandbox's cgroup has swap off.
+- **Memory was not searched:** not the page cache after a file is removed, not a core dump of the agent or the sandbox.
+- **Delivery uses the node's session, not the workload's identity,** and there is no local socket. The design names both. They need workload identity, which this build does not have.
+- **A running instance keeps its files if the secret's value is later lost.** A version in use cannot be destroyed, so this needs a lost sealed file.
+- **The control plane reads and opens each value again at every assignment check** of a node that runs it. That is a decryption in memory per ping, with no disk read.
+- **Not run:** an agent restart with secrets in place (adoption), a failed start's clean-up, a control plane that cannot read a version (the `error` path), and a node reboot.
+
+### Choices for the owner
+- **ramfs, not tmpfs,** for the node's copy, because a ramfs is never swapped. It has no size limit of its own; the limits on a version bound what an instance can hold there.
+- **The default owner is the user the image's process runs as,** read from the image's configuration.
+- **Three modes only.** Group and world read are allowed, because an image may drop to another user after start.
+- **A secret that cannot be read stops the start** with the reason. The instance is never started without it.
+
+## Build log: deletes, the gateway report, volume replace, backup, and three level 1 defects
+
+### Built
+- **Routes and domains can be deleted.** `nextgen delete route NAME --tenant T` plans "serving stops: HOST is dropped from its gateway at each node's next assignment". `nextgen delete domain NAME --tenant root` plans that renewal and the DNS self-check stop, that the certificate decision stays on record, and that the key's secret `tls-NAME` is left behind, with every version, for `secret destroy`. A deleted domain's retries end, and its open diagnosis ends `retired`.
+- **No change to the domains may leave a served route without a certificate.** One check runs for every changeset that puts or deletes a domain. It compares, for every route, the domain whose certificate serves it before and after. A route left with none refuses the delete (R0407) or the change (R0408), naming the routes. A route that moves is named in the plan.
+- **A domain's certificate names the domain and its wildcard,** `*.D` and `D`. A host is served by the longest domain whose certificate names it. The node keeps a route on the certificate it has until the new domain's certificate exists (`view.NodeCertificates`). Before this, declaring a domain at a served route's host took the route off its gateway, silently. A certificate recorded with the wildcard alone is ordered again once, at the next pass.
+- **Renewal works.** The update row that recorded a renewed certificate carried `domain`, which is set when the certificate is made, so every renewal was refused (P0203). The certificate was thrown away, and each retry left one more key version that nothing names. The update now leaves `domain` out. An issued certificate whose decision is refused is kept in memory and recorded again without a new order, while the domain is unchanged and the certificate unexpired. A restart forgets it, leaving one key version that nothing names. Those versions are for `secret destroy`.
+- **A wrong zone is not reported as a wrong credential.** When a DNS write fails, the controller asks the RFC 2136 server for the zone's SOA. A domain below its zone's apex, declared without `zone`, reads: "nz.example.test is not a zone: it is inside zone example.test, which SERVER serves; set the domain's zone to example.test (… the credential is not known to be at fault)". Bind answers such a write NOTAUTH, which the TSIG client reports as "bad authentication".
+- **The node reports its gateways** (`Report.gateways`: name, `served` or `refused`, and the error), part of node protocol version 8. `nextgen node NAME` prints them. A gateway at an address the node does not hold shows as refused there, not only in the agent's journal.
+- **`nextgen volume replace NAME --empty --tenant T [--plan]`** acknowledges a lost pinned volume. It is refused without `--empty`, refused for a volume that is not pinned and fixed on a node, and refused while the volume's node has a session and reports the volume made or attached. Its plan says the data on the old node is gone and nothing copies or restores it. It also names the workloads that start empty, on the node their next placement chooses, and says the old node is no longer sent the volume. It writes the volume's new field `replacements`, one higher. The instances controller then fixes the volume again on the new node, recording `replacement` on its `volume_node` row.
+- **Backup and restore of the control plane:** `scripts/home-trial/backup.sh` and `restore-drill.sh`. `nextgen-backup.service` and `nextgen-backup.timer` run the backup hourly. `scripts/backup-drill.sh` tests both against a server taking writes.
+
+### How the backup is consistent
+The server first takes a snapshot. Every file is then copied either whole or as a prefix:
+- A snapshot's data is renamed in complete before its `.snap` is written, and the copy is checked against the size and SHA-256 the `.snap` records.
+- A sealed segment is never written again.
+- A live segment is only appended to. Every record has a CRC, so a record cut by the copy is a torn tail. The server cuts that tail at start, as after a power cut.
+- `nextgen log verify` checks the copied chain, and the copy is kept only if the log runs on from the snapshot without a gap.
+
+The copy is therefore the store at one index: the state a crash at that moment would leave.
+
+The live segments must be copied. The server refuses to start from a snapshot alone, because the log's hard state is in them: "the hard state's commit 0 is below the log snapshot". `secrets.sealed` is replaced by rename, and it is copied after the log, so it holds every version the copied log names.
+
+The backup never copies the root key. It refuses a target that would hold the key, or a target inside the store's directory, and it checks that no copied file equals the key.
+
+### Shown
+- **`scripts/stage2.sh` step 17:**
+  - the route delete;
+  - the domain delete refused while the route falls under it, then planned and done;
+  - the diagnosis of a failing domain ends on delete, and no more attempts follow;
+  - a gateway at 192.0.2.99 reported refused by the fake node.
+- **`scripts/stage2.sh` step 18:**
+  - `volume replace` refused without `--empty`, and while the node reports the volume attached;
+  - after the node is removed, the plan, then the workload placed on another fake node with the volume made empty.
+- **`scripts/certs-testbed.sh`:**
+  - **4b:** the domain delete's plan.
+  - **4c:** the zone named instead of the credential, then the wrong domain deleted and its retries ended.
+  - **4d:** a domain declared at a served route's host. The plan names the move, and every assignment keeps the route with a certificate until the new one arrives.
+  - **4e:** a second Pebble issues certificates valid for 150 s. The first, for a route at the domain's own host, had not_after 04:47:46 and renew_at 04:45:54 (ARI). The renewal was recorded as an update, and the fake node received the new certificate, valid to 04:48:24, before the first expired.
+- **`scripts/backup-drill.sh`:**
+  - A writer added a volume and a secret in turn. 31 pairs were written when the backup began, and 82 by the end.
+  - The restore came up at index 73, with volumes v1..v34 and no gap, and all 33 secret versions opened.
+  - Both refusals of a target worked.
+  - A restore whose sealed file was older than its store was reported as not whole: the version did not open, and R0501 was open.
+
+### Not shown, and limits
+- **Running `volume replace` on a live node does not move an instance** still placed there that reports the volume missing. A hand-written change to `replacements` bypasses the API's check of the node's report. What the agent does with data left on a returning node is not decided.
+- **The backup is not encrypted.** It holds the store, which has no secret values, and the sealed file, which is useless without the key. It does hold the node key. `owner.token` and `agent.env` are not copied. The token file is copied with `cp`, so a `token add` during the copy could tear it.
+- **The restore drill opens values with `secret reveal`, after the server already takes changes,** and each reveal is recorded. The check the design asks for, where restore asks for the key and opens every value before taking changes, belongs to the secrets work.
+- **A gateway that the node refuses shows in `nextgen node`, but opens no diagnosis on the gateway object.** That needs gateway diagnoses in the seed, and a controller that opens and ends them from the in-memory report, as R0112 does from volume evidence.
+- **Not run on the real node:** the verifier's two scripts. The test bed cases above reproduce them with the fake node.

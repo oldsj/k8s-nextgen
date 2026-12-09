@@ -2,9 +2,12 @@ package session
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -18,6 +21,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/netaddr"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -375,6 +379,7 @@ func (r *Registry) report(n *node, c *conn, rep *nodeproto.Report) bool {
 		return c.nc.Send(nodeproto.Msg{Ack: &nodeproto.Ack{Session: c.sess, Seq: rep.Seq, Refused: []nodeproto.ItemRefused{}}}) == nil
 	}
 	c.lastSeq = rep.Seq
+	n.gateways = slices.Clone(rep.Gateways)
 	var at time.Time
 	known := false
 	for _, t := range c.ticks {
@@ -471,6 +476,20 @@ func (r *Registry) assign(n *node, c *conn) {
 	if err == nil && r.o.Keys != nil {
 		refs, err = view.NodeCertificates(v, r.k, gws)
 	}
+	// The tenant of each workload that runs a secret, to read its secrets' values.
+	tenants := map[ident.ID]string{}
+	for i := range set {
+		if len(set[i].Secrets) == 0 || err != nil {
+			continue
+		}
+		var w store.Object
+		if w, err = v.ObjectByID(set[i].Workload); err == nil {
+			var t store.Tenant
+			if t, err = v.TenantByID(w.Tenant); err == nil {
+				tenants[set[i].Workload] = t.Path
+			}
+		}
+	}
 	v.Close()
 	if err != nil {
 		return
@@ -493,13 +512,47 @@ func (r *Registry) assign(n *node, c *conn) {
 		c.KeyPEM = string(key)
 		certs = append(certs, c)
 	}
+	// Secret values go to this node only: the set holds the instances placed on it and no
+	// others. A version that cannot be read is sent as an error, which holds no value, and the
+	// node does not start the instance.
+	for i := range set {
+		for j := range set[i].Secrets {
+			d := &set[i].Secrets[j]
+			if r.o.Keys == nil {
+				d.Error = "this control plane holds no secrets"
+				continue
+			}
+			fields, err := r.o.Keys.ReadFields(r.ctx, tenants[set[i].Workload], d.Secret, d.Version)
+			if err == nil && d.Field != "" {
+				if _, ok := fields[d.Field]; !ok {
+					err = fmt.Errorf("secret %s version %d has no field %s", d.Secret, d.Version, d.Field)
+				}
+			}
+			if err != nil {
+				d.Error = err.Error()
+				continue
+			}
+			for _, f := range slices.Sorted(maps.Keys(fields)) {
+				if d.Field == "" || d.Field == f {
+					d.Values = append(d.Values, nodeproto.SecretValue{Field: f, Value: fields[f]})
+				} else {
+					clear(fields[f]) // a field the reference does not name is not sent
+				}
+			}
+		}
+	}
+	// The last set sent is remembered as a digest, so no second copy of a key or a secret's
+	// value is kept for the comparison.
 	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs})
+	sum := sha256.Sum256(b)
+	clear(b)
+	digest := hex.EncodeToString(sum[:])
 	r.mu.Lock()
-	if string(b) == c.lastSet || c.closed {
+	if digest == c.lastSet || c.closed {
 		r.mu.Unlock()
 		return
 	}
-	c.lastSet = string(b)
+	c.lastSet = digest
 	c.version++
 	for _, a := range set {
 		k := instGen{a.Instance, a.Generation}

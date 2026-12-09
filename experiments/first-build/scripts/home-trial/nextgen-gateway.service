@@ -6,8 +6,11 @@
 # open connections only to the instance addresses and ports that routes name.
 [Unit]
 Description=nextgen gateway
+# It follows the agent, which follows the server; starting it alone starts both. Until the
+# agent has handed it routes and certificates it listens on nothing, then serves what it was
+# given; it keeps that while the agent restarts.
 After=nextgen-agent.service network-online.target
-Wants=network-online.target
+Wants=nextgen-agent.service network-online.target
 
 [Service]
 User=nextgen-gw

@@ -198,13 +198,14 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 		}
 	}()
 	var echo, version uint64
-	lastGateways := ""
+	lastGateways, lastOutside, lastSecrets := "", "", ""
 	var vols []nodeproto.Volume
+	var gws []nodeproto.Gateway
 	volState := map[ident.ID]string{} // each volume's last reported state, to print changes
 	report := func(inv []nodeproto.Execution, now time.Time) bool {
 		a.seq++
 		r := nodeproto.Report{Session: sess, Seq: a.seq, Echo: echo, AssignVersion: version, Executions: inv,
-			Volumes: volumeReports(vols, a.n.Held(), inv, volState)}
+			Volumes: volumeReports(vols, a.n.Held(), inv, volState), Gateways: gatewayReports(gws)}
 		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
 			return false
 		}
@@ -237,9 +238,18 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 				}
 				version = m.Assign.Version
 				vols = m.Assign.Volumes
+				gws = m.Assign.Gateways
 				if g := gatewayLines(m.Assign.Gateways, m.Assign.Certificates); g != lastGateways {
 					lastGateways = g
 					fmt.Print(g)
+				}
+				if o := outsideLines(m.Assign.Instances); o != lastOutside {
+					lastOutside = o
+					fmt.Print(o)
+				}
+				if o := secretLines(m.Assign.Instances); o != lastSecrets {
+					lastSecrets = o
+					fmt.Print(o)
 				}
 				inv, _ := a.n.Changed(now)
 				if !report(inv, now) {
@@ -379,6 +389,65 @@ func gatewayLines(gws []nodeproto.Gateway, certs []nodeproto.Certificate) string
 			key = "its key held"
 		}
 		fmt.Fprintf(&b, "certificate %s: %s, not after %s, %s\n", c.Domain, strings.Join(c.Names, ","), c.NotAfter, key)
+	}
+	return b.String()
+}
+
+// gatewayReports is what the fake node says of its gateways: each served, except one at
+// 192.0.2.99, which it treats as an address it does not hold, as the agent would refuse it.
+func gatewayReports(gws []nodeproto.Gateway) []nodeproto.GatewayReport {
+	out := []nodeproto.GatewayReport{}
+	for _, g := range gws {
+		r := nodeproto.GatewayReport{Name: g.Name, State: "served"}
+		if g.Address == "192.0.2.99" {
+			r.State, r.Error = "refused", "address 192.0.2.99 is not held by this node; not served"
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// outsideLines is what the fake node prints when an instance's outside destinations change:
+// one line per instance that has any. It enforces nothing; it shows what the agent would allow.
+func outsideLines(insts []nodeproto.Assignment) string {
+	var b strings.Builder
+	for _, a := range insts {
+		if len(a.Outside) == 0 {
+			continue
+		}
+		var ds []string
+		for _, o := range a.Outside {
+			ds = append(ds, fmt.Sprintf("%s %s:%d/%s", o.Kind, o.Destination, o.Port, o.Protocol))
+		}
+		fmt.Fprintf(&b, "outside %s: %s\n", a.Name, strings.Join(ds, ", "))
+	}
+	return b.String()
+}
+
+// secretLines is what the fake node prints when the secrets its instances are given change:
+// one line per reference, with each field's name and byte count. It never prints a value, and
+// it keeps none: the fake node runs nothing.
+func secretLines(insts []nodeproto.Assignment) string {
+	var b strings.Builder
+	for _, a := range insts {
+		for _, d := range a.Secrets {
+			var fs []string
+			for _, v := range d.Values {
+				fs = append(fs, fmt.Sprintf("%s %d bytes", v.Field, len(v.Value)))
+			}
+			to := fmt.Sprintf("file %s mode %04o", d.Path, d.Mode)
+			if d.Deliver == "environment" {
+				to = "environment"
+				if d.Variable != "" {
+					to += " " + d.Variable
+				}
+			}
+			if d.Error != "" {
+				fmt.Fprintf(&b, "secret %s generation %d: %s version %d: not sent: %s\n", a.Name, a.Generation, d.Secret, d.Version, d.Error)
+				continue
+			}
+			fmt.Fprintf(&b, "secret %s generation %d: %s version %d (%s) as %s\n", a.Name, a.Generation, d.Secret, d.Version, strings.Join(fs, ", "), to)
+		}
 	}
 	return b.String()
 }

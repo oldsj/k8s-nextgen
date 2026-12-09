@@ -243,7 +243,7 @@ say "    the gateway home is declared at the node's address, and tenant home use
 
 step "2. The DNS credential as a secret, and the domain declared once"
 nx 0 secret set tsig --tenant root <"$TESTBED_TSIG_SECRET_FILE"
-need "secret tsig: version 1"
+need "tsig: version 1"
 say "    $(printf '%s\n' "$OUT" | head -1), read from standard input"
 fill "$EX/domain.json" >"$WORK/domain.json"
 t0=$(now_ms)

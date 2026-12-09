@@ -4,12 +4,14 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 )
 
 // The edge's rules (plans/home-trial.md, "The built-in gateway: the smallest true subset").
 // Each contested choice lives in one function here, so that changing it is one edit:
-//   - CertificateFor: one wildcard per declared domain, the longest that holds the host;
+//   - CertificateFor: one certificate per declared domain, naming the domain and its wildcard;
+//     the longest domain whose certificate names the host serves it;
 //   - Unserved: which who and where values this release serves;
 //   - RouteLines: what plan says a route gets, including that no route falls back to the
 //     cluster's own authority (CertificateFor finds a domain, or the route is refused).
@@ -31,21 +33,52 @@ func ValidHost(h string) bool {
 	return true
 }
 
-// CertificateFor finds the declared domain that holds host: the longest domain that host is
-// below. covered says whether that domain's one certificate, the wildcard *.<domain>, covers
-// host: only a host exactly one label below the domain. domain is "" when no declared domain
-// holds host.
+// CertNames are the names a domain's shared certificate carries: the domain itself and its
+// wildcard, so a route at the domain's own host is covered as well as those one label below.
+// The order is sorted ("*" sorts first), as the certificate decision records them.
+func CertNames(domain string) []string { return []string{"*." + domain, domain} }
+
+// Covers says whether domain's shared certificate names host: host is the domain, or exactly
+// one label below it.
+func Covers(domain, host string) bool {
+	if host == domain {
+		return true
+	}
+	prefix, ok := strings.CutSuffix(host, "."+domain)
+	return ok && prefix != "" && !strings.Contains(prefix, ".")
+}
+
+// CertificateFor finds the declared domain whose certificate serves host: the longest domain
+// whose certificate names host (covered). When none names it, domain is the longest domain
+// host is below, with covered false; "" when no declared domain holds host. A domain declared
+// at a served route's host therefore takes the route over, and the node keeps the route on
+// the domain it had until the new domain's certificate exists (view.NodeCertificates).
 func CertificateFor(host string, domains []string) (domain string, covered bool) {
+	var holder string
 	for _, d := range domains {
-		if (host == d || strings.HasSuffix(host, "."+d)) && len(d) > len(domain) {
+		if Covers(d, host) && len(d) > len(domain) {
 			domain = d
 		}
+		if (host == d || strings.HasSuffix(host, "."+d)) && len(d) > len(holder) {
+			holder = d
+		}
 	}
-	if domain == "" {
-		return "", false
+	if domain != "" {
+		return domain, true
 	}
-	prefix := strings.TrimSuffix(strings.TrimSuffix(host, domain), ".")
-	return domain, prefix != "" && !strings.Contains(prefix, ".")
+	return holder, false
+}
+
+// Covering lists the declared domains whose certificate names host, longest first.
+func Covering(host string, domains []string) []string {
+	var out []string
+	for _, d := range domains {
+		if Covers(d, host) {
+			out = append(out, d)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int { return len(b) - len(a) })
+	return out
 }
 
 // Instead suggests a host the wildcard covers, for one it does not: the labels above the
@@ -80,6 +113,10 @@ func Unserved(who, where string) (setting, value, ability, fix string) {
 // RouteLines are what plan prints under a route: the gateway it gets, where it is served, and
 // its certificate with that certificate's limits.
 func RouteLines(host, gateway string, tenantDefault bool, address, where, domain, object, directory string) []string {
+	public := fmt.Sprintf("the names *.%s and %s, not %s, are", domain, domain, host)
+	if host == domain {
+		public = fmt.Sprintf("the names *.%s and %s are", domain, domain)
+	}
 	gw := "gateway: " + gateway
 	if tenantDefault {
 		gw += ", the tenant's default"
@@ -88,7 +125,8 @@ func RouteLines(host, gateway string, tenantDefault bool, address, where, domain
 		gw,
 		fmt.Sprintf("served: https://%s on %s port 443 (%s); port 80 redirects to it", host, address, where),
 		fmt.Sprintf("certificate: shared, *.%s of domain %s, issued by DNS challenge from %s", domain, object, directoryHost(directory)),
-		fmt.Sprintf("  its limits: one key for every route under %s; the name *.%s, not %s, is public in Certificate Transparency logs; renewed when the issuer's renewal information says, else at two thirds of its life", domain, domain, host),
+		fmt.Sprintf("  it names %s itself as well, so a route at the domain's own host is served by it", domain),
+		fmt.Sprintf("  its limits: one key for every route under %s; %s public in Certificate Transparency logs; renewed when the issuer's renewal information says, else at two thirds of its life", domain, public),
 	}
 }
 

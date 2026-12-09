@@ -5,7 +5,10 @@
 # them instead (the agent's "new boot" line).
 [Unit]
 Description=nextgen agent
-After=nextgen-server.service network-online.target
+# After a boot it starts after LVM's own activation where lvm2 is installed (the agent also
+# activates a volume it needs, if LVM has not); it mounts each volume before it starts the
+# instance that attaches it.
+After=nextgen-server.service network-online.target lvm2-monitor.service
 Wants=nextgen-server.service network-online.target
 
 [Service]

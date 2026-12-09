@@ -125,7 +125,11 @@ func (v *vols) ready(id ident.ID) (string, error) {
 	dev, err := v.lvm.Ensure(id.String(), x.SizeBytes)
 	if err == nil {
 		var data string
+		was := volume.Mounted(v.dir(id))
 		if data, err = volume.Mount(dev, v.dir(id)); err == nil {
+			if !was {
+				v.ag.logf("volume %s (%s): mounted", x.Name, id) // after a boot, before its instance starts
+			}
 			v.record(id, volState{state: "made"})
 			return data, nil
 		}

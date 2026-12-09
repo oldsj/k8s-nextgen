@@ -100,7 +100,13 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 			Instance: inst, Name: "listener/0", Workload: wl, WorkloadName: "listener", Generation: 1, Placement: pl,
 			Image: "registry/listener:1", Command: []string{"/listener"}, Ports: []nodeproto.Port{{Port: port, Protocol: "tcp"}}, Memory: 64 << 20,
 			Env: map[string]string{}, Lifecycle: "service", ReadyWithinMs: 1000, StopGraceMs: 10000,
-			Volumes: []nodeproto.Attach{{Volume: vol, Path: "/data"}}}},
+			Volumes: []nodeproto.Attach{{Volume: vol, Path: "/data"}},
+			Outside: []nodeproto.Outside{{Kind: "name", Destination: "api.example.com", Port: 443, Protocol: "tcp"},
+				{Kind: "prefix", Destination: "192.0.2.0/24", Port: 5432, Protocol: "tcp"},
+				{Kind: "internet", Destination: "internet", Port: 443, Protocol: "tcp"}},
+			Secrets: []nodeproto.SecretDelivery{{Secret: "db", Version: 2, Field: "password", Deliver: "file",
+				Path: "/run/secrets/db-password", Mode: 0o400, User: -1,
+				Values: []nodeproto.SecretValue{{Field: "password", Value: []byte("(the value; never logged)")}}}}}},
 			Volumes: []nodeproto.Volume{{ID: vol, Name: "demo/data", Class: "pinned", SizeBytes: 1 << 30, State: "active"}},
 			Gateways: []nodeproto.Gateway{{Name: "home", Class: "built-in", Address: "192.0.2.10", Reach: "private",
 				Routes: []nodeproto.Route{{Name: "demo/listener", Host: "listener.home.example.com", Who: "public", Where: "private",
@@ -110,7 +116,8 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 				NotAfter: "2026-03-01T00:00:00Z", ChainPEM: "-----BEGIN CERTIFICATE-----\n...", KeyPEM: "(the key; never logged)"}}}}, true
 	case "report":
 		return nodeproto.Msg{Report: &nodeproto.Report{Session: sess, Seq: 18, Echo: 4, AssignVersion: 1,
-			Executions: []nodeproto.Execution{exec}, Volumes: []nodeproto.VolumeReport{{Volume: vol, State: "attached"}}}}, true
+			Executions: []nodeproto.Execution{exec}, Volumes: []nodeproto.VolumeReport{{Volume: vol, State: "attached"}},
+			Gateways: []nodeproto.GatewayReport{{Name: "home", State: "refused", Error: "address 192.0.2.10 is not held by this node; not served"}}}}, true
 	case "ack":
 		return nodeproto.Msg{Ack: &nodeproto.Ack{Session: sess, Seq: 18, Refused: []nodeproto.ItemRefused{{
 			Instance: inst, Code: "E0102", Message: "instance " + inst.String() + " is not placed on node fake-b"}}}}, true

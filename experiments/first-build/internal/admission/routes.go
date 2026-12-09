@@ -30,7 +30,8 @@ type edge struct {
 	root     store.Tenant
 	t        store.Tenant
 	byName   map[[2]string]*pending // (kind name, object name) -> a put in this changeset
-	lines    map[string][]string    // route name -> what plan prints under it
+	gone     map[[2]string]*pending // (kind name, object name) -> a delete in this changeset
+	lines    map[string][]string    // route name, or "domain/" and a domain's name -> what plan prints under it
 	reject   func(kinds.Rejection)
 	rejected map[string]bool
 }
@@ -44,9 +45,14 @@ func (pd *pending) object() store.Object {
 // leaves on a port the workload no longer declares. Each refusal is one of the route kind's
 // declared diagnoses. It returns what plan prints under each route.
 func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
-	e := &edge{v: v, t: t, byName: map[[2]string]*pending{}, lines: map[string][]string{}, reject: add, rejected: map[string]bool{}}
+	e := &edge{v: v, t: t, byName: map[[2]string]*pending{}, gone: map[[2]string]*pending{}, lines: map[string][]string{}, reject: add, rejected: map[string]bool{}}
 	edgeObjs, workloads := 0, 0
 	for _, pd := range objs {
+		if pd.row.Op == entry.Retire && pd.newKR == nil && (pd.kr.Name == "route" || pd.kr.Name == "domain") {
+			e.gone[[2]string{pd.kr.Name, pd.row.Name}] = pd
+			edgeObjs++
+			continue
+		}
 		if pd.row.Op == entry.Retire || pd.newKR != nil {
 			continue
 		}
@@ -70,6 +76,11 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 	}
 	for name, p := range map[string]*kinds.KindRev{"gateway": &e.gw, "domain": &e.dom, "route": &e.route} {
 		if *p, err = v.Kind(e.root.ID, name); err != nil {
+			return nil, err
+		}
+	}
+	for _, pd := range e.gone {
+		if err := e.checkDelete(pd); err != nil {
 			return nil, err
 		}
 	}
@@ -102,6 +113,9 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, ad
 				return nil, err
 			}
 		}
+	}
+	if err := e.checkMoves(); err != nil {
+		return nil, err
 	}
 	return e.lines, nil
 }
@@ -297,7 +311,7 @@ func (e *edge) domains() ([]store.Object, error) {
 		if o.State != store.Live {
 			continue
 		}
-		if e.t.ID == e.root.ID && e.byName[[2]string{"domain", o.Name}] != nil {
+		if e.t.ID == e.root.ID && (e.byName[[2]string{"domain", o.Name}] != nil || e.gone[[2]string{"domain", o.Name}] != nil) {
 			continue
 		}
 		out = append(out, o)
@@ -332,7 +346,7 @@ func (e *edge) routedBy(host string, self *pending) (string, error) {
 				return "", err
 			}
 			for _, o := range objs {
-				if o.State != store.Live || (t.ID == e.t.ID && e.byName[[2]string{"route", o.Name}] != nil) {
+				if o.State != store.Live || (t.ID == e.t.ID && (e.byName[[2]string{"route", o.Name}] != nil || e.gone[[2]string{"route", o.Name}] != nil)) {
 					continue
 				}
 				kr, err := e.v.KindRev(o.KindRev)
@@ -386,6 +400,12 @@ func (e *edge) checkDomain(pd *pending) error {
 	if len(name) > derive.MaxDomainObjectName {
 		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name,
 			Message: fmt.Sprintf("a domain's name is at most %d bytes, so its certificate key's secret name fits", derive.MaxDomainObjectName)})
+	}
+	// zone: the DNS zone the domain's records are written in, when the domain is below its
+	// zone's apex. It must be the domain or a parent of it; plan never looks it up.
+	if z := view.FStr(kr, o, kinds.DomainZone); z != "" && (!derive.ValidHost(z) || (z != d && !strings.HasSuffix(d, "."+z))) {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "zone",
+			Message: fmt.Sprintf("zone %q does not hold domain %s: give the zone the domain is in, such as %s, or leave it empty when the domain is its own zone", z, d, d[strings.Index(d, ".")+1:])})
 	}
 	doms, err := e.domains()
 	if err != nil {

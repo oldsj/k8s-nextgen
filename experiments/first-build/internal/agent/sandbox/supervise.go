@@ -95,7 +95,11 @@ func Supervise(execDir string, logLimit int64) error {
 	done := make(chan struct{})
 	go copyOut(out, execDir, logLimit, done)
 	args := append([]string{"--root", r.RunscRoot}, r.RunscArgs...)
-	args = append(args, "run", "--bundle", r.Bundle, r.ID)
+	bundle := r.Bundle
+	if r.Spec != "" {
+		bundle = r.Spec
+	}
+	args = append(args, "run", "--bundle", bundle, r.ID)
 	cmd := exec.Command(r.Runsc, args...)
 	cmd.Stdout, cmd.Stderr = in, in // stdin is /dev/null
 	err = cmd.Run()

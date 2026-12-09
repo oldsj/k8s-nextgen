@@ -76,7 +76,12 @@ if [ "$cmd" = setup ]; then
   if ! runsc --version 2>/dev/null | grep -q "release-$REL"; then
     url="https://storage.googleapis.com/gvisor/releases/release/$REL/$(uname -m)"
     tmp=$(mktemp -d /var/tmp/ng-gvisor.XXXXXX)
-    ( cd "$tmp" && curl -fsSLO "$url/runsc" && curl -fsSLO "$url/runsc.sha512" && sha512sum -c runsc.sha512 \
+    # Older releases publish runsc alone. Newer ones publish only a tarball, whose runsc
+    # needs the sidecars in gvisor-bin/ beside it (it looks for /usr/local/bin/gvisor-bin).
+    ( cd "$tmp" && { { curl -fsSLO "$url/runsc" && curl -fsSLO "$url/runsc.sha512" && sha512sum -c runsc.sha512; } \
+      || { curl -fsSLO "$url/gvisor.tar.bz2" && curl -fsSLO "$url/gvisor.tar.bz2.sha512" \
+           && sha512sum -c gvisor.tar.bz2.sha512 && tar -xjf gvisor.tar.bz2 runsc gvisor-bin \
+           && rm -rf /usr/local/bin/gvisor-bin && cp -a gvisor-bin /usr/local/bin/; }; } \
       && install -m 755 runsc /usr/local/bin/runsc ) || { rm -rf "$tmp"; echo "runsc install failed" >&2; exit 1; }
     rm -rf "$tmp"
   fi

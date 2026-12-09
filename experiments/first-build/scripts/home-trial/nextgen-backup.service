@@ -1,0 +1,17 @@
+# The control plane's backup (plans/home-trial.md, C6): one run of backup.sh, started by
+# nextgen-backup.timer. It copies the newest snapshot, the sealed log segments, the provider's
+# sealed file, the token file and the node key to the target, and never the secrets root key.
+[Unit]
+Description=nextgen control-plane backup
+After=nextgen-server.service
+
+[Service]
+Type=oneshot
+# NEXTGEN_BACKUP_TARGET: the backup directory, not under /etc/nextgen or /var/lib/nextgen,
+# best on another device. NEXTGEN_SECRET_KEY, read from server.env, is used only to refuse a
+# target that would hold the key.
+EnvironmentFile=/etc/nextgen/server.env
+EnvironmentFile=/etc/nextgen/backup.env
+ExecStart=/usr/local/lib/nextgen/backup.sh --target ${NEXTGEN_BACKUP_TARGET} --secret-key ${NEXTGEN_SECRET_KEY}
+Nice=10
+IOSchedulingClass=idle

@@ -174,7 +174,9 @@ func (x *exe) start() bool {
 		addr = netns.Addr(pfx, 1, a.Instance.String())
 	}
 	ns, veth := netns.Names(x.id)
-	raw, _ := json.Marshal(a)
+	// The record is a file on the node's disk, so it holds the assignment without any
+	// secret's value: the names, versions and paths stay, for adoption.
+	raw, _ := json.Marshal(withoutSecretValues(a))
 	r := &state.Record{ID: x.id, Instance: a.Instance.String(), Generation: uint64(a.Generation), Phase: state.Preparing,
 		Image: a.Image, Args: a.Command, Env: envList(a.Env), Memory: a.Memory, Ports: portList(a.Ports),
 		Address: addr.String(), NetNS: ns, Veth: veth, Cgroup: sandbox.CgroupPath(x.id),
@@ -182,7 +184,13 @@ func (x *exe) start() bool {
 		RunscArgs: rootfsArgs(ag.o.RootfsWrites), CreatedBoot: state.BootNanos(), Assignment: raw}
 	fail := func(f func()) bool {
 		x.cleanup(r)
-		x.set(func() { f(); x.state, x.ended = "failed", true; x.output = lastLines(filepath.Join(x.dir, "log"), 5) })
+		clearSecretValues(a)
+		x.set(func() {
+			f()
+			x.state, x.ended = "failed", true
+			x.output = lastLines(filepath.Join(x.dir, "log"), 5)
+			x.a = withoutSecretValues(x.a)
+		})
 		ag.logf("failed %s: %s%s%s", x.id, x.pullErr, x.startErr, x.volErr)
 		return false
 	}
@@ -190,6 +198,14 @@ func (x *exe) start() bool {
 		return fail(func() { x.startErr = err.Error() })
 	}
 	x.set(func() { x.r = r })
+	// A secret the control plane could not read: the instance does not start without it.
+	for _, d := range a.Secrets {
+		if d.Error != "" {
+			msg := fmt.Sprintf("secret %s version %d was not sent: %s", d.Secret, d.Version, d.Error)
+			os.WriteFile(filepath.Join(x.dir, "log"), []byte(msg+"\n"), 0o600)
+			return fail(func() { x.startErr = msg })
+		}
+	}
 	dg, _, err := ag.cache.Pull(a.Image)
 	if err != nil {
 		msg := strings.TrimSpace(err.Error())
@@ -236,9 +252,29 @@ func (x *exe) start() bool {
 			return err
 		}
 		host := hostName(a)
-		return sandbox.PatchSpec(r.Bundle, sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host,
+		o := sandbox.SpecOptions{Args: a.Command, Env: r.Env, Hostname: host,
 			NetNS: netns.Path(ns), Cgroup: r.Cgroup, Memory: r.Memory, Hosts: hosts(addr, host, a.Calls),
-			HostsFile: filepath.Join(x.dir, "hosts"), Binds: binds})
+			HostsFile: filepath.Join(x.dir, "hosts"), Binds: binds}
+		// Secrets: files in the agent's ramfs, bound read-only; values for the environment
+		// go into a config.json in the ramfs. Nothing of them is written under x.dir.
+		if len(a.Secrets) > 0 {
+			files, env := secretDeliveries(a.Secrets)
+			if err := sandbox.EnsureSecretsMount(); err != nil {
+				return err
+			}
+			uid, gid, err := sandbox.SpecUser(r.Bundle)
+			if err != nil {
+				return err
+			}
+			if o.ReadOnly, err = sandbox.WriteSecrets(r.ID, uid, gid, files); err != nil {
+				return err
+			}
+			if len(env) > 0 {
+				o.SecretEnv, o.SpecDir = env, filepath.Join(sandbox.SecretsDir(r.ID), "spec")
+				r.Spec = o.SpecDir
+			}
+		}
+		return sandbox.PatchSpec(r.Bundle, o)
 	}
 	if err := step(); err != nil {
 		return fail(func() { x.startErr = err.Error() })
@@ -262,7 +298,9 @@ func (x *exe) start() bool {
 	ag.mu.Lock()
 	ag.finished[x.id] = true
 	ag.mu.Unlock()
-	x.set(func() { x.state, x.startBoot = "running", r.StartedBoot })
+	// The sandbox has what it needs: the agent clears and drops its own copy of each value.
+	clearSecretValues(a)
+	x.set(func() { x.state, x.startBoot = "running", r.StartedBoot; x.a = withoutSecretValues(x.a) })
 	ag.mu.Lock()
 	x.rewriteHosts() // calls that changed while the execution was prepared
 	ag.mu.Unlock()
@@ -510,6 +548,7 @@ func cleanup(d *state.Dir, rs sandbox.Runsc, r *state.Record) {
 	if r.Bundle != "" {
 		os.RemoveAll(r.Bundle)
 	}
+	sandbox.RemoveSecrets(r.ID) // every value the node held for the execution
 	capLog(filepath.Join(d.ExecDir(r.ID), "log"), 1<<20)
 	os.Remove(filepath.Join(d.ExecDir(r.ID), "log.1"))
 	r.Phase = state.Ended
@@ -671,4 +710,52 @@ func rootfsArgs(limit int64) []string {
 		return nil
 	}
 	return []string{fmt.Sprintf("--overlay2=root:self,size=%d", limit)}
+}
+
+// clearSecretValues zeroes the bytes of every secret value an assignment holds.
+func clearSecretValues(a nodeproto.Assignment) {
+	for _, d := range a.Secrets {
+		for _, v := range d.Values {
+			clear(v.Value)
+		}
+	}
+}
+
+// withoutSecretValues is an assignment with every secret's value dropped: what
+// may be written to the node's disk, or kept once the sandbox has started.
+func withoutSecretValues(a nodeproto.Assignment) nodeproto.Assignment {
+	ds := make([]nodeproto.SecretDelivery, len(a.Secrets))
+	for i, d := range a.Secrets {
+		vs := make([]nodeproto.SecretValue, len(d.Values))
+		for j, v := range d.Values {
+			vs[j] = nodeproto.SecretValue{Field: v.Field}
+		}
+		d.Values = vs
+		ds[i] = d
+	}
+	a.Secrets = ds
+	return a
+}
+
+// secretDeliveries turns an assignment's secrets into the files to write and the
+// environment's KEY=VALUE pairs.
+func secretDeliveries(ds []nodeproto.SecretDelivery) (files []sandbox.SecretFile, env []string) {
+	for _, d := range ds {
+		if d.Deliver == "environment" {
+			for _, v := range d.Values {
+				name := v.Field
+				if d.Field != "" && d.Variable != "" {
+					name = d.Variable
+				}
+				env = append(env, name+"="+string(v.Value))
+			}
+			continue
+		}
+		f := sandbox.SecretFile{Dest: d.Path, Dir: d.Field == "", Mode: os.FileMode(d.Mode) & 0o444, User: d.User}
+		for _, v := range d.Values {
+			f.Fields = append(f.Fields, sandbox.SecretField{Name: v.Field, Value: v.Value})
+		}
+		files = append(files, f)
+	}
+	return files, env
 }

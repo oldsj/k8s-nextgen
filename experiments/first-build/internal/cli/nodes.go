@@ -66,6 +66,9 @@ func Node(args []string) int {
 	if len(in.Replaced) > 0 {
 		fmt.Fprintf(Out, "  replaced     %s\n", strings.Join(in.Replaced, ", "))
 	}
+	for _, g := range in.Gateways {
+		fmt.Fprintf(Out, "  gateway      %s\n", g)
+	}
 	return ExitOK
 }
 

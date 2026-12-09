@@ -41,22 +41,28 @@ func runDomain(args []string) int {
 	name := strings.TrimSuffix(strings.ToLower(pos[0]), ".")
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	ns, err := dnswrite.NameServers(ctx, *resolver, name)
+	zone, ns, err := dnswrite.FindZone(ctx, *resolver, name)
 	if err != nil {
 		fmt.Printf("domain %s: %v\n", name, err)
-		fmt.Println("  declare the zone's apex, the name its DNS host lists as a zone, or delegate _acme-challenge (below)")
 		printDelegation(name)
 		return exitError
 	}
-	fmt.Printf("domain %s: name servers %s\n", name, strings.Join(ns, ", "))
+	fmt.Printf("domain %s: in zone %s, name servers %s\n", name, zone, strings.Join(ns, ", "))
+	zoneLine := ""
+	if zone != name {
+		zoneLine = ", zone " + zone
+		fmt.Printf("  the domain is below its zone's apex: add to the domain object\n    zone: %s\n", zone)
+	}
+	// The challenge name is asked of the zone's own servers, never of the local resolver,
+	// which may answer names under the domain itself.
 	chal := dnswrite.ChallengeName(name)
-	if t, err := dnswrite.CNAME(ctx, *resolver, chal); err == nil && t != "" {
+	if t, err := dnswrite.CNAMEAt(ctx, *resolver, ns, chal); err == nil && t != "" {
 		fmt.Printf("  %s is a CNAME to %s: challenges are answered in that name's zone, and the domain's method and credential must write there\n", chal, t)
 	}
 	m, scope := dnswrite.MethodFor(ns)
 	if m != "" {
 		fmt.Printf("  method: %s\n  credential: %s\n", m, scope)
-		fmt.Printf("  then: nextgen secret set NAME --tenant root < the credential, and a domain object with domain %s, dns %s, credential NAME\n", name, m)
+		fmt.Printf("  then: a secret in the root tenant holding the credential, and a domain object with domain %s%s, dns %s, credential <the secret>\n", name, zoneLine, m)
 		return exitOK
 	}
 	fmt.Println("  no shipped method's API serves these name servers")

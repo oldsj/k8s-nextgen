@@ -84,7 +84,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		}
 		for _, pn := range pins {
 			if pn.node == "" {
-				return c.fixVolume(ctx, v, w, pn.vol, node)
+				return c.fixVolume(ctx, v, w, pn, node)
 			}
 		}
 		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
@@ -163,6 +163,11 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 				return nil // R0111: the diagnoses controller names the volume
 			}
 			node = fixed
+		}
+		for _, pn := range pins {
+			if pn.node == "" {
+				return c.fixVolume(ctx, v, w, pn, node) // after volume replace --empty
+			}
 		}
 		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed", inst.Name, gen+1, node)
 		d.Rows = restart("lost", 0)
@@ -252,6 +257,10 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 type pin struct {
 	vol  store.Object
 	node string
+	// stale is the volume's node record when `volume replace --empty` came after it: the
+	// data there is acknowledged lost, so the next placement fixes the volume again.
+	stale    store.Object
+	hasStale bool
 }
 
 // pins lists the pinned volumes a workload attaches, in its mounts' order.
@@ -268,11 +277,19 @@ func (c *Controllers) pins(v store.View, w store.Object) ([]pin, error) {
 		if view.FStr(c.k.Volume, vol, kinds.VolumeClass) != "pinned" {
 			continue
 		}
-		node, err := view.VolumeNode(v, c.k, vol.ID)
+		rec, ok, err := view.VolumeNodeRecord(v, c.k, vol.ID)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, pin{vol, node})
+		p := pin{vol: vol}
+		if ok {
+			if view.Int(c.k.VolumeNode, rec, "replacement") < view.FInt(c.k.Volume, vol, kinds.VolumeReplacements) {
+				p.stale, p.hasStale = rec, true
+			} else {
+				p.node = view.Str(c.k.VolumeNode, rec, "node")
+			}
+		}
+		out = append(out, p)
 	}
 	return out, nil
 }
@@ -289,11 +306,19 @@ func pinnedNode(pins []pin) string {
 
 // fixVolume records a pinned volume's node, once, before the placement that needs it. The
 // workload is queued again to be placed there.
-func (c *Controllers) fixVolume(ctx context.Context, v store.View, w, vol store.Object, node string) error {
+func (c *Controllers) fixVolume(ctx context.Context, v store.View, w store.Object, pn pin, node string) error {
+	vol := pn.vol
+	n := view.FInt(c.k.Volume, vol, kinds.VolumeReplacements)
 	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID,
 		Reason: fmt.Sprintf("volume %s: fixed on node %s, for the first placement of %s", vol.Name, node, w.Name),
 		Rows: []admission.DecisionRow{{Op: "insert", Kind: "volume_node", Name: vol.Name,
-			Fields: map[string]json.RawMessage{"node": raw(node)}}}}
+			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n)}}}}
+	if pn.hasStale {
+		d.Reason = fmt.Sprintf("volume %s: fixed again, empty, on node %s for %s, after volume replace --empty (its data on %s is lost)",
+			vol.Name, node, w.Name, view.Str(c.k.VolumeNode, pn.stale, "node"))
+		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: pn.stale.ID, Prev: pn.stale.Rev,
+			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n)}}}
+	}
 	if err := c.decide(ctx, v, instancesP, d); err != nil {
 		return err
 	}

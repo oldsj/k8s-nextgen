@@ -11,7 +11,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/dnswrite"
 )
 
-const debugDNSTXTUsage = "debug dns-txt set|clear NAME --zone Z --value V --method rfc2136|cloudflare [--server HOST:PORT --key-name K] --secret-file F [--authority HOST:PORT] [--wait D]"
+const debugDNSTXTUsage = "debug dns-txt set|clear NAME --zone Z [--domain D] --value V --method rfc2136|cloudflare [--server HOST:PORT --key-name K] --secret-file F [--authority HOST:PORT] [--wait D]"
 
 // debugDNSTXT writes or removes one challenge TXT record and waits until every authoritative
 // server answers it: slice 5's test of the DNS methods. The credential is read from a file,
@@ -23,7 +23,8 @@ func debugDNSTXT(args []string) int {
 	}
 	op := args[0]
 	fs := flag.NewFlagSet("debug dns-txt", flag.ContinueOnError)
-	zone := fs.String("zone", "", "the declared domain")
+	zone := fs.String("zone", "", "the DNS zone records are written in")
+	domain := fs.String("domain", "", "the declared domain, when it is below the zone's apex (default: the zone)")
 	value := fs.String("value", "", "the TXT value")
 	method := fs.String("method", "rfc2136", "rfc2136 or cloudflare")
 	server := fs.String("server", "", "rfc2136: the primary's host:port")
@@ -41,7 +42,10 @@ func debugDNSTXT(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen debug dns-txt:", err)
 		return exitError
 	}
-	w, err := dnswrite.New(dnswrite.Method{Name: *method, Server: *server, KeyName: *keyName, Secret: strings.TrimSpace(string(b))}, *zone)
+	if *domain == "" {
+		*domain = *zone
+	}
+	w, err := dnswrite.New(dnswrite.Method{Name: *method, Server: *server, KeyName: *keyName, Secret: strings.TrimSpace(string(b)), Zone: *zone}, *domain)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen debug dns-txt:", err)
 		return exitError

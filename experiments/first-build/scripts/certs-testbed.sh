@@ -12,7 +12,7 @@ set -uo pipefail
 
 cd "$(dirname "$0")/.."
 BIN=${NEXTGEN:-bin/nextgen}
-for v in TESTBED_ACME_DIRECTORY TESTBED_API_ROOT TESTBED_ISSUING_ROOT TESTBED_ZONE TESTBED_DNS TESTBED_DNS_PORT TESTBED_TSIG_NAME TESTBED_TSIG_SECRET_FILE; do
+for v in TESTBED_ACME_DIRECTORY TESTBED_API_ROOT TESTBED_ISSUING_ROOT TESTBED_PARENT_ZONE TESTBED_ZONE TESTBED_DNS TESTBED_DNS_PORT TESTBED_TSIG_NAME TESTBED_TSIG_SECRET_FILE; do
 	[ -n "${!v:-}" ] || { echo "certs-testbed: $v is not set; bring the test bed up and load its variables" >&2; exit 1; }
 done
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/certs-testbed.XXXXXX")
@@ -33,7 +33,7 @@ fail() {
 	exit 1
 }
 trap 'exit 1' TERM
-cleanup() { for p in $FPID $PID; do kill -9 "$p" 2>/dev/null; done; wait 2>/dev/null; }
+cleanup() { for p in $FPID $PID ${P2PID:-}; do kill -9 "$p" 2>/dev/null; done; wait 2>/dev/null; }
 trap cleanup EXIT
 
 # serve DIR: start a server on DIR with its key in the work directory.
@@ -74,13 +74,16 @@ waitfor() {
 		sleep 0.5
 	done
 }
-# domain NAME SECRET: the test bed's zone as a domain, with the test authority.
+# domain NAME SECRET [DOMAIN ZONE [DIRECTORY]]: a domain on the test bed, with the test
+# authority: the bed's zone as its own domain, or DOMAIN below the apex of ZONE.
 domain() {
-	python3 -I - "$1" "$2" "$TESTBED_ZONE" "$AUTH" "$TESTBED_TSIG_NAME" "$TESTBED_ACME_DIRECTORY" "$TESTBED_API_ROOT" <<'EOF' >"$WORK/$1.json"
+	python3 -I - "$1" "$2" "${3:-$TESTBED_ZONE}" "${4:-}" "$AUTH" "$TESTBED_TSIG_NAME" "${5:-$TESTBED_ACME_DIRECTORY}" "$TESTBED_API_ROOT" <<'EOF' >"$WORK/$1.json"
 import json, sys
-name, secret, zone, server, key, directory, root = sys.argv[1:]
-f = {"domain": zone, "dns": "rfc2136", "credential": secret, "dns_server": server, "dns_key_name": key,
+name, secret, domain, zone, server, key, directory, root = sys.argv[1:]
+f = {"domain": domain, "dns": "rfc2136", "credential": secret, "dns_server": server, "dns_key_name": key,
      "directory": directory, "directory_root": open(root).read()}
+if zone:
+    f["zone"] = zone
 print(json.dumps({"changes": [{"op": "put", "kind": "domain", "name": name, "fields": f}]}))
 EOF
 }
@@ -124,6 +127,27 @@ grep -q 'self-check through rfc2136 passed' "$D.out" || fail "no self-check line
 nx 0 decisions --from 1.0 --kind certificate --count
 [ "$OUT" = 1 ] || fail "$OUT certificate decisions, want 1"
 
+step "2b. A domain below its zone's apex: sub.$TESTBED_PARENT_ZONE in zone $TESTBED_PARENT_ZONE"
+SUB=sub.$TESTBED_PARENT_ZONE
+"$BIN" debug dns-txt set "_acme-challenge.$SUB" --zone "$TESTBED_PARENT_ZONE" --domain "$SUB" --value probe --method rfc2136 \
+	--server "$AUTH" --key-name "$TESTBED_TSIG_NAME" --secret-file "$TESTBED_TSIG_SECRET_FILE" --authority "$AUTH" --wait 10s | sed 's/^/    /' || fail "debug dns-txt set below the apex"
+dig +short -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "_acme-challenge.$SUB" TXT | grep -q probe || fail "the record is not in zone $TESTBED_PARENT_ZONE"
+"$BIN" debug dns-txt clear "_acme-challenge.$SUB" --zone "$TESTBED_PARENT_ZONE" --domain "$SUB" --value probe --method rfc2136 \
+	--server "$AUTH" --key-name "$TESTBED_TSIG_NAME" --secret-file "$TESTBED_TSIG_SECRET_FILE" --authority "$AUTH" --wait 10s | sed 's/^/    /' || fail "debug dns-txt clear below the apex"
+"$BIN" debug dns-txt set "_acme-challenge.other.$TESTBED_PARENT_ZONE" --zone "$TESTBED_PARENT_ZONE" --domain "$SUB" --value x --method rfc2136 \
+	--server "$AUTH" --key-name "$TESTBED_TSIG_NAME" --secret-file "$TESTBED_TSIG_SECRET_FILE" --authority "$AUTH" >/dev/null 2>&1 && fail "a name outside the domain was written"
+say "    a name in the zone but outside the domain is refused"
+domain sub tsig "$SUB" "$TESTBED_PARENT_ZONE"
+t0=$(date +%s)
+nx 0 apply -f "$WORK/sub.json" --tenant root
+waitfor 120 "certificate \\*\\.$SUB" decisions --from 1.0 --kind certificate
+say "issued in $(($(date +%s) - t0)) s:"
+say "$OUT" | grep "certificate \*\.$SUB" | sed 's/^/    /'
+nx 0 get certificate sub --tenant root --field names
+need "\"*.$SUB\"" "the subdomain's certificate"
+nx 0 decisions --from 1.0 --kind certificate --count
+[ "$OUT" = 2 ] || fail "$OUT certificate decisions, want 2"
+
 step "3. A fake node with a route under the domain receives the certificate, never shown its key"
 URL="http://$(cat "$D/nextgen.addr")"
 printf '{"changes":[{"op":"put","kind":"gateway","name":"edge","fields":{"node":"fake-t","address":"192.0.2.10"}},{"op":"put","kind":"tenant","name":"t1","fields":{"description":"certs-testbed","gateway":"edge"}}]}' >"$WORK/edge.json"
@@ -134,7 +158,7 @@ mkdir -p "$WORK/fake"
 "$BIN" fake run --server "$URL" --node fake-t --token "$TOKEN_node" --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
 FPID=$!
 i=0
-until grep -q "^certificate $TESTBED_ZONE: \*\.$TESTBED_ZONE, not after .*, its key held" "$WORK/fake/log"; do
+until grep -q "^certificate $TESTBED_ZONE: \*\.$TESTBED_ZONE,$TESTBED_ZONE, not after .*, its key held" "$WORK/fake/log"; do
 	i=$((i + 1))
 	[ $i -gt 300 ] && fail "the fake node did not receive the certificate: $(cat "$WORK/fake/log")"
 	sleep 0.1
@@ -147,11 +171,117 @@ stop
 serve "$D"
 sleep 10
 nx 0 decisions --from 1.0 --kind certificate --count
-[ "$OUT" = 1 ] || fail "$OUT certificate decisions after a restart, want 1"
+[ "$OUT" = 2 ] || fail "$OUT certificate decisions after a restart, want 2"
 n=$(grep -c 'self-check through rfc2136 passed' "$D.out")
-[ "$n" = 1 ] || fail "the self-check ran $n times across the restart, want 1"
-say "after 10 s: 1 certificate decision, the self-check and the order not repeated"
+[ "$n" = 2 ] || fail "the self-check ran $n times across the restart, want 2 (one per domain)"
+say "after 10 s: 2 certificate decisions, the self-checks and the orders not repeated"
 nx 0 snapshot
+
+step "4b. Deleting the domain below the apex: renewal stops, the record and the key stay"
+printf '{"changes":[{"op":"delete","kind":"domain","name":"sub"}]}' >"$WORK/delsub.json"
+nx 0 plan -f "$WORK/delsub.json" --tenant root
+need "its certificate decision stays on record" "the domain delete's plan"
+need "left behind: the certificate key's secret tls-sub" "the domain delete's plan"
+say "$OUT" | grep -E 'renewal|stays on record|left behind' | sed 's/^/    /'
+nx 0 delete domain sub --tenant root
+nx 0 decisions --from 1.0 --kind certificate --count
+say "deleted; certificate decisions on record: $OUT"
+
+# fakeup: the fake node again, serving page, for the steps below.
+fakeup() {
+	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node fake-t --token "$TOKEN_node" --dir "$WORK/fake" --script page=listen:8080 >>"$WORK/fake/log" 2>&1 &
+	FPID=$!
+}
+# fakewait SECS PATTERN: wait until the fake node's log, from line FROM on, matches PATTERN.
+fakewait() {
+	local i=0
+	until tail -n +"$FROM" "$WORK/fake/log" | grep -Eq "$2"; do
+		i=$((i + 1))
+		[ $i -gt $(($1 * 2)) ] && fail "after $1 s the fake node shows no /$2/: $(tail -n +"$FROM" "$WORK/fake/log" | tail -20)"
+		sleep 0.5
+	done
+}
+notafter() { tail -n +"$FROM" "$WORK/fake/log" | grep "^certificate $1:" | tail -1 | sed 's/.*not after \([^,]*\),.*/\1/'; }
+
+step "4c. A domain below its zone's apex declared without its zone: the zone is named, not the credential"
+domain nozone tsig "nz.$TESTBED_PARENT_ZONE"
+nx 0 apply -f "$WORK/nozone.json" --tenant root
+id=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get domain nozone --tenant root --field id --dir "$D")
+waitfor 20 'R0401' decisions --from 1.0 --target "$id" --kind diagnosis
+need "nz.$TESTBED_PARENT_ZONE is not a zone: it is inside zone $TESTBED_PARENT_ZONE" "R0401 of a domain without its zone"
+need "the credential is not known to be at fault" "R0401 of a domain without its zone"
+say "$OUT" | grep R0401 | cut -c1-300 | sed 's/^/    /'
+nx 0 delete domain nozone --tenant root
+n0=$(grep -c 'domain nozone:.*next attempt' "$D.out")
+sleep 4
+[ "$(grep -c 'domain nozone:.*next attempt' "$D.out")" = "$n0" ] || fail "the deleted domain is still tried"
+say "deleted: its retries end"
+
+step "4d. A domain declared at a served route's host: the route keeps its certificate until the new one exists"
+FROM=$(($(wc -l <"$WORK/fake/log") + 1))
+fakeup
+fakewait 30 "served with the certificate of $TESTBED_ZONE"
+domain pg tsig "page.$TESTBED_ZONE" "$TESTBED_ZONE"
+nx 0 plan -f "$WORK/pg.json" --tenant root
+need "route root/t1/page (page.$TESTBED_ZONE) moves to this domain's certificate once it is issued; until then it keeps $TESTBED_ZONE's" "the domain's plan"
+say "$OUT" | grep 'moves to' | sed 's/^/    /'
+FROM=$(($(wc -l <"$WORK/fake/log") + 1))
+nx 0 apply -f "$WORK/pg.json" --tenant root
+fakewait 120 "served with the certificate of page.$TESTBED_ZONE"
+fakewait 5 "^certificate page.$TESTBED_ZONE: \*\.page.$TESTBED_ZONE,page.$TESTBED_ZONE, not after .*, its key held"
+# Every assignment the fake node held since the apply kept the route, with a certificate.
+tail -n +"$FROM" "$WORK/fake/log" | awk '/^  route page / { r = 1; next } r && !/^    served with/ { bad = 1 } { r = 0 } END { exit bad }' ||
+	fail "the route was held without a certificate: $(tail -n +"$FROM" "$WORK/fake/log")"
+tail -n +"$FROM" "$WORK/fake/log" | grep -q '^gateway edge .* 0 routes' && fail "the route left the gateway"
+tail -n +"$FROM" "$WORK/fake/log" | grep -E '^(  route|    served|certificate)' | tail -3 | sed 's/^/    /'
+nx 0 delete domain pg --tenant root
+kill -TERM "$FPID"; wait "$FPID" 2>/dev/null; FPID=""
+
+step "4e. Renewal reaching its time: a second test authority issues certificates valid for 150 s"
+TB=$(dirname "$(dirname "$TESTBED_ISSUING_ROOT")")
+mkdir -p "$WORK/pebble2"
+python3 -I - "$TB/pebble/config.json" >"$WORK/pebble2/config.json" <<'EOF'
+import json, sys
+c = json.load(open(sys.argv[1]))
+p = c["pebble"]
+p["listenAddress"], p["managementListenAddress"] = "127.0.0.1:14100", "127.0.0.1:15100"
+p["httpPort"], p["tlsPort"] = 5012, 5011
+p["profiles"] = {"default": {"description": "short", "validityPeriod": 150}}
+print(json.dumps(c))
+EOF
+PEBBLE_VA_NOSLEEP=1 "$TB/bin/pebble" -config "$WORK/pebble2/config.json" -dnsserver "$TESTBED_DNS:$TESTBED_DNS_PORT" -strict=false >"$WORK/pebble2/log" 2>&1 &
+P2PID=$!
+sleep 2
+kill -0 "$P2PID" || fail "the second authority did not start: $(tail -3 "$WORK/pebble2/log")"
+domain short tsig "short.$TESTBED_ZONE" "$TESTBED_ZONE" "https://127.0.0.1:14100/dir"
+nx 0 apply -f "$WORK/short.json" --tenant root
+printf '{"changes":[{"op":"put","kind":"route","name":"short","fields":{"host":"short.%s","to":"page","port":8080,"who":"public"}}]}' "$TESTBED_ZONE" >"$WORK/short-route.json"
+nx 0 apply -f "$WORK/short-route.json" --tenant t1
+FROM=$(($(wc -l <"$WORK/fake/log") + 1))
+fakeup
+fakewait 120 "^certificate short.$TESTBED_ZONE: .*, not after .*, its key held"
+first=$(notafter "short.$TESTBED_ZONE")
+nx 0 get certificate short --tenant root --field renew_at
+say "    the first certificate, for the route at the domain's own host: not after $first, renew at $OUT"
+id=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get domain short --tenant root --field id --dir "$D")
+waitfor 200 '^2$' decisions --from 1.0 --target "$id" --kind certificate --count
+renewed=$(date -u +%s)
+[ "$renewed" -lt "$(date -u -d "$first" +%s)" ] || fail "renewed only after the first certificate expired"
+i=0
+until [ "$(notafter "short.$TESTBED_ZONE")" != "$first" ]; do
+	i=$((i + 1))
+	[ $i -gt 40 ] && fail "the fake node did not receive the renewed certificate (still not after $first)"
+	sleep 0.5
+done
+second=$(notafter "short.$TESTBED_ZONE")
+nx 0 decisions --from 1.0 --target "$id" --kind certificate
+say "$OUT" | cut -c1-220 | sed 's/^/    /'
+grep -q 'P0203' "$D.out" && fail "a decision was refused with P0203: $(grep P0203 "$D.out" | head -2)"
+say "renewed before the first expired; the fake node received the new certificate (not after $second)"
+kill -TERM "$FPID"; wait "$FPID" 2>/dev/null; FPID=""
+nx 0 delete route short --tenant t1
+nx 0 delete domain short --tenant root
+kill "$P2PID"; wait "$P2PID" 2>/dev/null
 stop
 
 step "5. Neither key nor the TSIG secret is in the store, the kept log or any output"

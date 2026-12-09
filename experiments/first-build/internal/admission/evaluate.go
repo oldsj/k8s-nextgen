@@ -178,8 +178,8 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			continue
 		}
 		if c.Op == "delete" {
-			if kr.Name != "workload" && kr.Name != "volume" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
-				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads and volumes only in this stage, not %s", kr.Name)
+			if kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
+				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes and domains only in this stage, not %s", kr.Name)
 				continue
 			}
 			if !exists {
@@ -232,6 +232,18 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		return nil, err
 	}
 	volumeLines, err := a.checkVolumes(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	if err != nil {
+		return nil, err
+	}
+	checkOutside(objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	replaceLines, err := checkReplace(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	if err != nil {
+		return nil, err
+	}
+
+	// Secrets: the version each workload runs is recorded, and a secret command's roll moves
+	// the workloads that run it. This may add and remove pending objects.
+	secretLines, err := a.checkSecrets(v, t, p, cs, writer, gen, &objs, ev, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
 		return nil, err
 	}
@@ -398,6 +410,13 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		if pd.kr.Name == "route" {
 			od.Derives = append(od.Derives, routeLines[pd.row.Name]...)
 		}
+		if pd.kr.Name == "domain" {
+			od.Derives = append(od.Derives, routeLines["domain/"+pd.row.Name]...)
+		}
+		if pd.kr.Name == "volume" {
+			od.Derives = append(od.Derives, replaceLines[pd.row.Name]...)
+		}
+		od.Derives = append(od.Derives, secretLines[pd.kr.Name+"/"+pd.row.Name]...)
 		ev.plan.Objects = append(ev.plan.Objects, od)
 
 		// The object's earlier progressing outcome, if any, is superseded by this changeset:

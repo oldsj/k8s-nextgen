@@ -45,6 +45,7 @@ var (
 	WorkloadCommand     = reads("workload", "command", "runtime spec compare")
 	WorkloadPorts       = reads("workload", "ports", "the node's address table; R0105")
 	WorkloadCalls       = reads("workload", "calls", "the node's list of peers; R0107")
+	WorkloadOutside     = reads("workload", "outside", "plan's outside checks; the node's allow set and resolver (C5)")
 	WorkloadIsolation   = reads("workload", "isolation", "the runtime class choice")
 	WorkloadLifecycle   = reads("workload", "lifecycle", "the instance derivation")
 	WorkloadMemory      = reads("workload", "memory", "the scheduler's fit check")
@@ -52,14 +53,17 @@ var (
 	WorkloadEnv         = reads("workload", "env", "runtime spec compare")
 	WorkloadStopGrace   = reads("workload", "stop_grace", "the node's assignment")
 	WorkloadMounts      = reads("workload", "mounts", "placement on a pinned volume's node; the node's assignment")
+	WorkloadSecrets     = reads("workload", "secrets", "plan's secret checks; the node's assignment")
+	WorkloadSecretVers  = reads("workload", "secret_versions", "plan's secret checks; the node's assignment")
 	VolumeClass         = reads("volume", "class", "plan's volume checks; the node's volumes")
 	VolumeSize          = reads("volume", "size", "plan's volume checks; the node's volumes")
+	VolumeReplacements  = reads("volume", "replacements", "volume replace; a fixed node that is stale")
 )
 
 // The secret's fields that this release reads.
 var (
 	SecretVersion  = reads("secret", "version", "the secret provider's read path")
-	SecretVersions = reads("secret", "versions", "secret set: who set each version")
+	SecretVersions = reads("secret", "versions", "the secret commands: each version's fields and who changed it")
 )
 
 // The edge's fields that this release reads: plan's route checks and the node's gateways.
@@ -81,12 +85,14 @@ var (
 	DomainCredential             = reads("domain", "credential", "plan's domain checks; the certificates controller")
 	DomainServer                 = reads("domain", "dns_server", "plan's domain checks; the certificates controller")
 	DomainKeyName                = reads("domain", "dns_key_name", "plan's domain checks; the certificates controller")
+	DomainZone                   = reads("domain", "zone", "plan's domain checks; the certificates controller")
 	DomainCertificates           = reads("domain", "certificates", "plan's domain checks; the certificates controller")
 	DomainCertificatesDNS        = reads("domain", "certificates_dns", "plan's domain checks; the certificates controller")
 	DomainCertificatesCredential = reads("domain", "certificates_credential", "plan's domain checks; the certificates controller")
 	DomainRecords                = reads("domain", "records", "plan's domain checks; the certificates controller")
 	DomainDirectory              = reads("domain", "directory", "plan's domain checks; the certificates controller")
 	DomainDirectoryRoot          = reads("domain", "directory_root", "plan's domain checks; the certificates controller")
+	DomainSecretVers             = reads("domain", "secret_versions", "the version of each credential the domain runs, recorded by admission")
 	DomainContact                = reads("domain", "contact", "plan's domain checks; the certificates controller")
 )
 

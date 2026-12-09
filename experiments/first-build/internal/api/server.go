@@ -58,7 +58,7 @@ type Server struct {
 	// Enrol reads the token file again and makes the actors and grants match it (enrolment on
 	// demand, plans/stage4.md decision 5). Nil serves no node remove.
 	Enrol func(ctx context.Context) ([]string, error)
-	// Secrets serves secret set (home trial slice 4). Nil serves no secret routes.
+	// Secrets serves the secret commands. Nil serves no secret routes.
 	Secrets *secrets.Service
 
 	enrolMu   sync.Mutex
@@ -79,12 +79,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/apply", s.auth(authz.Apply, s.apply))
 	mux.HandleFunc("POST /v1/approve", s.auth(authz.Approve, s.approve))
 	mux.HandleFunc("GET /v1/check/outcomes", s.auth(authz.Read, s.checkOutcomes))
-	mux.HandleFunc("POST /v1/secret/plan", s.auth(authz.Plan, s.secretSet(true)))
-	mux.HandleFunc("POST /v1/secret/set", s.auth(authz.Apply, s.secretSet(false)))
+	mux.HandleFunc("POST /v1/secret/plan", s.auth(authz.Plan, s.secretOp(true)))
+	mux.HandleFunc("POST /v1/secret/apply", s.auth(authz.Apply, s.secretOp(false)))
+	mux.HandleFunc("POST /v1/secret/reveal", s.auth(authz.Apply, s.secretReveal))
+	mux.HandleFunc("GET /v1/secret/show", s.auth(authz.Read, s.secretShow))
+	mux.HandleFunc("GET /v1/secret/list", s.auth(authz.Read, s.secretList))
 	if s.Nodes != nil {
 		mux.HandleFunc("GET "+nodeproto.Path, s.connect)
 		mux.HandleFunc("GET /v1/node", s.auth(authz.Read, s.node))
 		mux.HandleFunc("POST /v1/node/remove", s.auth(authz.Admin, s.nodeRemove))
+		mux.HandleFunc("POST /v1/volume/replace", s.auth(authz.Admin, s.volumeReplace))
 		mux.HandleFunc("GET /v1/view", s.auth(authz.Read, s.view))
 		mux.HandleFunc("GET /v1/explain", s.auth(authz.Read, s.explain))
 	}

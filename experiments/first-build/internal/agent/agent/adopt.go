@@ -183,6 +183,12 @@ func removeOrphans(rs sandbox.Runsc, known, live map[string]bool, say func(strin
 			note("cgroup " + c)
 		}
 	}
+	// The secret values of an execution that is gone: its directory in the agent's ramfs.
+	for _, id := range sandbox.SecretDirs() {
+		if !known[id] && sandbox.RemoveSecrets(id) == nil {
+			note("secrets of " + id)
+		}
+	}
 	return n
 }
 

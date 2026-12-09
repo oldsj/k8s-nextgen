@@ -1,0 +1,11 @@
+# Runs nextgen-backup.service hourly. A restore loses at most the changes since the last run.
+[Unit]
+Description=nextgen control-plane backup, hourly
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

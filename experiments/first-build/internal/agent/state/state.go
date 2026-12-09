@@ -144,6 +144,10 @@ type Record struct {
 	Veth    string `json:"veth,omitempty"`
 	Cgroup  string `json:"cgroup,omitempty"` // linux.cgroupsPath
 	Bundle  string `json:"bundle"`
+	// Spec, when set, is the directory runsc is given as its bundle in place of Bundle: a
+	// directory in the agent's ramfs whose config.json carries secret values in its
+	// environment and names Bundle's rootfs by an absolute path.
+	Spec string `json:"spec,omitempty"`
 
 	Runsc     string   `json:"runsc"`
 	RunscRoot string   `json:"runsc_root"`

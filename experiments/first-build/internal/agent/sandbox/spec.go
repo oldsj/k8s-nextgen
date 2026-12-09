@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // SpecOptions are the changes made to umoci's config.json.
@@ -25,6 +26,15 @@ type SpecOptions struct {
 	// Binds are host directories passed in read-write: a volume's data directory. They are
 	// not under the rootfs overlay, so writes and fsync reach the host filesystem.
 	Binds []Bind
+	// ReadOnly are host files and directories passed in read-only: an execution's secret
+	// files, from the agent's ramfs.
+	ReadOnly []Bind
+	// SecretEnv are KEY=VALUE pairs that hold secret values. With any, the patched
+	// config.json is written to SpecDir, a directory in the agent's ramfs, with an absolute
+	// root path, and the bundle's own config.json on disk is left without them. runsc is
+	// then given SpecDir as its bundle.
+	SecretEnv []string
+	SpecDir   string
 }
 
 // Bind is one host directory at a path inside the sandbox.
@@ -102,6 +112,12 @@ func PatchSpec(bundle string, o SpecOptions) error {
 			"source": b.Source, "options": []string{"rbind", "rw"}})
 	}
 
+	for _, b := range o.ReadOnly {
+		mounts, _ := cfg["mounts"].([]any)
+		cfg["mounts"] = append(mounts, map[string]any{"destination": b.Dest, "type": "bind",
+			"source": b.Source, "options": []string{"rbind", "ro"}})
+	}
+
 	etc := filepath.Join(bundle, "rootfs", "etc")
 	if err := os.MkdirAll(etc, 0o755); err != nil {
 		return err
@@ -118,7 +134,40 @@ func PatchSpec(bundle string, o SpecOptions) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(p, out, 0o644)
+	if err := os.WriteFile(p, out, 0o644); err != nil {
+		return err
+	}
+	if len(o.SecretEnv) == 0 {
+		return nil
+	}
+	// The spec that holds secret values goes to the ramfs only.
+	if !strings.HasPrefix(o.SpecDir, SecretsRoot+"/") || mountType(SecretsRoot) != "ramfs" {
+		return errors.New("a secret in the environment needs the agent's ramfs for its config.json; none is written")
+	}
+	for _, e := range o.SecretEnv {
+		env = append(env, e)
+	}
+	proc["env"] = env
+	root, _ := cfg["root"].(map[string]any)
+	if root == nil {
+		root = map[string]any{}
+		cfg["root"] = root
+	}
+	rp, _ := root["path"].(string)
+	if rp == "" {
+		rp = "rootfs"
+	}
+	if !filepath.IsAbs(rp) {
+		root["path"] = filepath.Join(bundle, rp)
+	}
+	out, err = json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(o.SpecDir, 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(o.SpecDir, "config.json"), out, 0o600)
 }
 
 // ensureShm adds a /dev/shm tmpfs when umoci's spec has none (0.4.7 has one).

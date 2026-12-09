@@ -14,6 +14,9 @@ import (
 // Changeset is what a person or agent sends: puts and deletes of named objects.
 type Changeset struct {
 	Changes []Change `json:"changes"`
+	// Roll is set by the secret commands inside the server, never by a client: it is not on
+	// the wire, and admission ignores it without the principal's SecretSet flag.
+	Roll *Roll `json:"-"`
 }
 
 type Change struct {
@@ -58,6 +61,9 @@ type Plan struct {
 	Rejections []kinds.Rejection `json:"rejections"`
 	Canonical  json.RawMessage   `json:"canonical"`
 	DiffHash   string            `json:"diff_hash"`
+	// Secret is set for a secret command's changeset: the objects it moves to the version,
+	// and those that stay.
+	Secret *SecretPlan `json:"secret,omitempty"`
 }
 
 // ObjectDiff is one object's change: op "insert", "update", "retire" or "unchanged".

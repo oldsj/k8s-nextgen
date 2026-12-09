@@ -294,15 +294,20 @@ func (c *Client) NodeRemove(ctx context.Context, name string) (NodeRemoved, erro
 	return o, nil
 }
 
-// SecretSet sends value as a new version of secret name in tenant; with planOnly it only
-// plans. The value goes in the body, raw, and nowhere else.
-func (c *Client) SecretSet(ctx context.Context, tenant, name string, value []byte, planOnly bool) (secrets.Reply, error) {
+// Secret sends one secret command that writes; with planOnly it only plans. Values go in the
+// body and nowhere else.
+func (c *Client) Secret(ctx context.Context, tenant, name string, op SecretOp, planOnly bool) (secrets.Reply, error) {
 	var o secrets.Reply
-	path := "/v1/secret/set"
+	path := "/v1/secret/apply"
 	if planOnly {
 		path = "/v1/secret/plan"
 	}
-	resp, err := c.do(ctx, http.MethodPost, path, url.Values{"tenant": {tenant}, "name": {name}}, bytes.NewReader(value))
+	b, err := json.Marshal(op)
+	if err != nil {
+		return o, err
+	}
+	defer clear(b)
+	resp, err := c.do(ctx, http.MethodPost, path, url.Values{"tenant": {tenant}, "name": {name}}, bytes.NewReader(b))
 	if err != nil {
 		return o, err
 	}
@@ -311,6 +316,40 @@ func (c *Client) SecretSet(ctx context.Context, tenant, name string, value []byt
 		return o, fmt.Errorf("%w: %v", ErrConnection, err)
 	}
 	return o, nil
+}
+
+// SecretReveal asks for one field's value. The server refuses an agent's token.
+func (c *Client) SecretReveal(ctx context.Context, tenant, name, field string, version int64) (secrets.Revealed, error) {
+	var o secrets.Revealed
+	q := url.Values{"tenant": {tenant}, "name": {name}}
+	if field != "" {
+		q.Set("field", field)
+	}
+	if version > 0 {
+		q.Set("version", fmt.Sprint(version))
+	}
+	resp, err := c.do(ctx, http.MethodPost, "/v1/secret/reveal", q, nil)
+	if err != nil {
+		return o, err
+	}
+	defer resp.Body.Close()
+	if err := json.NewDecoder(resp.Body).Decode(&o); err != nil {
+		return o, fmt.Errorf("%w: %v", ErrConnection, err)
+	}
+	return o, nil
+}
+
+// SecretShow describes one secret; SecretList every secret of a tenant. Neither holds a value.
+func (c *Client) SecretShow(ctx context.Context, tenant, name string) (secrets.Info, error) {
+	var o secrets.Info
+	err := c.get(ctx, "/v1/secret/show", url.Values{"tenant": {tenant}, "name": {name}}, &o)
+	return o, err
+}
+
+func (c *Client) SecretList(ctx context.Context, tenant string) ([]secrets.Info, error) {
+	var o []secrets.Info
+	err := c.get(ctx, "/v1/secret/list", url.Values{"tenant": {tenant}}, &o)
+	return o, err
 }
 
 // NodeRemoved is node remove's answer.

@@ -147,6 +147,58 @@ type Assignment struct {
 	Isolation     string            `json:"isolation"` // the isolation class: "sandbox"
 	Calls         []Call            `json:"calls"`     // live: the callees this instance may reach
 	Volumes       []Attach          `json:"volumes"`   // attached before the process starts
+	Outside       []Outside         `json:"outside"`   // live: what the instance may reach outside the cluster (version 8)
+	// Secrets are the secrets the instance is given, values included (version 7). They are sent
+	// only to the node that runs the instance.
+	Secrets []SecretDelivery `json:"secrets"`
+}
+
+// SecretDelivery is one secret reference of an instance and the values it resolves to
+// (version 7): one field, or with Field "" every field of the secret, at the version the
+// store recorded for the instance's workload revision.
+//   - Deliver "file": Path is a file holding the one field's raw bytes, or for a whole secret
+//     a directory with one file per field, named as the field. The files are on a
+//     memory-backed mount, read-only inside the instance, with permission bits Mode and
+//     owner User (-1: the user the instance's process runs as).
+//   - Deliver "environment": the one field is the variable Variable ("": named as the field);
+//     each field of a whole secret is a variable named as the field.
+//
+// The node holds Values in memory only: never in a file on its disk, a log or a report. When
+// the control plane cannot read the version, Values is empty and Error says why, without a
+// value; the node does not start the instance, and reports the error as its start error.
+type SecretDelivery struct {
+	Secret   string        `json:"secret"`
+	Version  int64         `json:"version"`
+	Field    string        `json:"field"`
+	Deliver  string        `json:"deliver"` // "file" | "environment"
+	Path     string        `json:"path"`
+	Variable string        `json:"variable"`
+	Mode     int           `json:"mode"` // 256 is 0400
+	User     int64         `json:"user"`
+	Values   []SecretValue `json:"values"`
+	Error    string        `json:"error"`
+}
+
+// SecretValue is one field's value: raw bytes, base64 in the frame's JSON.
+type SecretValue struct {
+	Field string `json:"field"`
+	Value []byte `json:"value"`
+}
+
+// Outside is one destination outside the cluster an instance may reach (version 8), from the
+// workload's outside field, checked by plan. TCP only, IPv4 only. Kind says how to read
+// Destination:
+//   - "name": a DNS name ("api.example.com"). The node's resolver answers it, and only
+//     declared names, A records only; each answer's addresses join the instance's allow set
+//     for the answer's TTL, on Port.
+//   - "prefix": a canonical IPv4 prefix ("192.0.2.0/24"; an address is sent as /32).
+//   - "internet": public IPv4 addresses only, on Port: never private, shared, loopback,
+//     link-local, multicast or reserved ranges, nor the node's own addresses.
+type Outside struct {
+	Kind        string `json:"kind"`        // "name" | "prefix" | "internet"
+	Destination string `json:"destination"` // the name or prefix; "internet"
+	Port        int    `json:"port"`
+	Protocol    string `json:"protocol"` // "tcp"
 }
 
 // Port is one declared port: a number and a protocol ("tcp").
@@ -203,6 +255,17 @@ type Report struct {
 	AssignVersion uint64         `json:"assign_version"`
 	Executions    []Execution    `json:"executions"`
 	Volumes       []VolumeReport `json:"volumes"` // every volume the node holds
+	// Gateways is each gateway of the last Assign and whether the node serves it (version 8).
+	Gateways []GatewayReport `json:"gateways"`
+}
+
+// GatewayReport is one assigned gateway's state on the node (version 8): "served", or
+// "refused" with the reason, such as an address the node does not hold. An agent that serves
+// no gateways reports none.
+type GatewayReport struct {
+	Name  string `json:"name"`
+	State string `json:"state"` // "served" | "refused"
+	Error string `json:"error"` // why it is refused
 }
 
 // VolumeReport is one volume's state on the node: "made" (it exists, attached to no running

@@ -1,206 +1,619 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
-	"crypto/subtle"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
-	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
-// Service sets secrets and reads them for controllers, inside the server.
+// Service is the secret commands and the read path for controllers, inside the server.
 //
-// A version is pinned by number: version N is the Nth value set, and the store records N and
-// who set it. A content hash is not recorded, because a hash of a short value can be guessed
-// offline by anyone who can read the store.
+// A secret is a set of named fields; a one-value secret has the one field Value. A version
+// covers every field, and version N is the Nth distinct set of fields. The store records each
+// version's number, field names and who changed it, never a value and never a hash of one: a
+// hash of a short value can be guessed offline by anyone who can read the store.
 type Service struct {
 	Store    store.Store
 	Admit    *admission.Admitter
 	Provider *File
 	Budget   store.Budget
 
-	mu sync.Mutex // one set at a time, so two sets cannot take one version number
+	mu sync.Mutex // one secret command at a time, so two sets cannot take one version number
 }
 
-// Reply is what secret set and its plan answer. It never holds the value.
+// Value is the name of a one-value secret's field.
+const Value = "value"
+
+// Generated describes what `secret generate` makes: GeneratedLen characters drawn uniformly
+// from alphabet by crypto/rand, about 190 bits.
+const (
+	GeneratedLen = 32
+	alphabet     = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	Generated    = "32 characters from A-Z, a-z and 0-9"
+)
+
+// fieldName is a field's name: it is a file's name when a whole secret is delivered as a
+// directory, so it holds no '/', and it holds no ',' (the store joins names with commas).
+var fieldName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,62}$`)
+
+// ValidField says whether s can name a field.
+func ValidField(s string) bool { return fieldName.MatchString(s) }
+
+// SetRequest is `secret set`, `secret unset`, `secret generate` and `secret import`: the
+// fields named change, and the rest carry forward into the new version.
+type SetRequest struct {
+	Tenant   string            `json:"tenant"`
+	Name     string            `json:"name"`
+	Set      map[string][]byte `json:"set,omitempty"`      // field -> value, every byte
+	Unset    []string          `json:"unset,omitempty"`    // fields to remove
+	Generate []string          `json:"generate,omitempty"` // fields the server makes a random value for
+	Imported bool              `json:"imported,omitempty"` // from `secret import`
+	// Stage writes the version and moves no workload; `secret roll` moves them later.
+	Stage bool `json:"stage,omitempty"`
+}
+
+// FieldNote says what a command did, or would do, to one field. It never holds a value.
+type FieldNote struct {
+	Field  string `json:"field"`
+	Action string `json:"action"` // set | generated | carried | removed
+	Bytes  int    `json:"bytes,omitempty"`
+}
+
+// Reply is what a secret command that writes answers. It never holds a value. When the plan
+// has rejections, it holds the plan and nothing else.
 type Reply struct {
+	Tenant  string            `json:"tenant"`
+	Secret  string            `json:"secret"`
 	Plan    admission.Plan    `json:"plan"`
 	Changed bool              `json:"changed"`
-	Version int64             `json:"version"` // the version the value is, or would be
+	Version int64             `json:"version"` // the version the fields are, or would be
+	Fields  []FieldNote       `json:"fields"`
+	Staged  bool              `json:"staged,omitempty"`
 	Result  *admission.Result `json:"result,omitempty"`
 }
 
-// The line plan shows for a secret's value. The value itself is never shown.
-const (
-	lineChanged   = "value: changed (the value is never shown)"
-	lineUnchanged = "value: unchanged, the same as version %d"
-)
+// ErrRefused is a secret command the server refuses for what it is, with its code in the text.
+var ErrRefused = errors.New("refused")
 
-// Set plans, and unless planOnly applies, a new version of secret name in tenant (a path),
-// whose value is value. The same value as the current version writes nothing. The value
-// reaches the provider before the store names its version, so the store never names a
-// version the provider lacks; a set whose changeset then fails leaves a version nothing names,
-// which the next set replaces.
-func (s *Service) Set(ctx context.Context, p authz.Principal, tenant, name string, value []byte, planOnly bool) (Reply, error) {
-	if len(value) == 0 {
-		return Reply{}, errors.New("the value is empty")
-	}
-	if len(value) > MaxValue {
-		return Reply{}, fmt.Errorf("the value is %d bytes; a secret holds at most %d", len(value), MaxValue)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tid, cur, versions, err := s.current(ctx, tenant, name)
-	if err != nil {
-		return Reply{}, err
-	}
-	writer := p.WriterID().String()
-	if p.Controller != "" {
-		writer = p.Controller // a controller's actor identity is resolved at apply
-	}
-	sp := p
-	sp.SecretSet = true
-	// The plan of a new version runs first. A rejected plan answers before the value is
-	// compared with anything, so it says nothing about the value: one who may plan but not
-	// set learns nothing by offering guesses.
-	newVersions := map[string]string{}
-	for k, v := range versions {
-		newVersions[k] = v
-	}
-	newVersions["v"+strconv.FormatInt(cur+1, 10)] = writer
-	cs := s.changeset(name, cur+1, newVersions)
-	pl, err := s.Admit.Plan(ctx, sp, admission.PlanRequest{Tenant: tenant, Changeset: cs})
-	if err != nil {
-		return Reply{}, err
-	}
-	if len(pl.Rejections) > 0 {
-		return Reply{Plan: pl}, nil
-	}
-	// A current version the provider lacks, as after a restore without the sealed file, is
-	// replaced: the new value is a new version.
-	changed := true
-	if cur > 0 {
-		old, err := s.Provider.Get(tid, name, cur)
-		switch {
-		case errors.Is(err, ErrNoVersion):
-		case err != nil:
-			return Reply{}, err
-		default:
-			changed = subtle.ConstantTimeCompare(old, value) != 1
-		}
-	}
-	next := cur + 1
-	if !changed {
-		next = cur
-		cs = s.changeset(name, cur, versions)
-		if pl, err = s.Admit.Plan(ctx, sp, admission.PlanRequest{Tenant: tenant, Changeset: cs}); err != nil {
-			return Reply{}, err
-		}
-		if len(pl.Rejections) > 0 {
-			return Reply{Plan: pl}, nil
-		}
-	}
-	for i := range pl.Objects {
-		if pl.Objects[i].Kind == "secret" && pl.Objects[i].Name == name {
-			if changed {
-				pl.Objects[i].Derives = append(pl.Objects[i].Derives, lineChanged)
-			} else {
-				pl.Objects[i].Derives = append(pl.Objects[i].Derives, fmt.Sprintf(lineUnchanged, cur))
-			}
-		}
-	}
-	r := Reply{Plan: pl, Changed: changed, Version: next}
-	if planOnly || len(pl.Rejections) > 0 || !changed {
-		return r, nil
-	}
-	if err := s.Provider.Put(tid, name, next, value); err != nil {
-		return Reply{}, err
-	}
-	res, err := s.Admit.Apply(ctx, sp, admission.ApplyRequest{Tenant: tenant, RequestID: ident.New(), Changeset: &cs})
-	if err != nil {
-		return Reply{}, err
-	}
-	r.Result = &res
-	return r, nil
+func refused(code, format string, a ...any) error {
+	return fmt.Errorf("%w: error[%s] %s", ErrRefused, code, fmt.Sprintf(format, a...))
 }
 
-func (s *Service) changeset(name string, version int64, versions map[string]string) admission.Changeset {
-	v, _ := json.Marshal(version)
+// Refusal codes of the secret commands.
+const (
+	CodeAgentReveal = "S0403" // an agent asked for a value
+	CodeInUse       = "S0404" // a destroy of a version something runs (admission's P0506 says who)
+	CodeGone        = "S0405" // the version has no value: destroyed, or the provider lacks it
+	CodeBadRequest  = "S0406" // the request does not name what it needs
+)
+
+// current is a secret as the store has it.
+type current struct {
+	tenant   store.Tenant
+	exists   bool
+	obj      store.Object
+	latest   int64
+	versions []view.SecretVersion
+}
+
+func (c current) version(n int64) (view.SecretVersion, bool) {
+	for _, x := range c.versions {
+		if x.N == n {
+			return x, true
+		}
+	}
+	return view.SecretVersion{}, false
+}
+
+func (s *Service) current(ctx context.Context, tenant, name string) (current, error) {
+	v, err := s.Store.Read(ctx, s.Budget)
+	if err != nil {
+		return current{}, err
+	}
+	defer v.Close()
+	return readCurrent(v, tenant, name)
+}
+
+func readCurrent(v store.View, tenant, name string) (current, error) {
+	t, err := v.Tenant(tenant)
+	if err != nil {
+		return current{}, fmt.Errorf("tenant %s: %w", tenant, err)
+	}
+	c := current{tenant: t, versions: []view.SecretVersion{}}
+	kr, err := v.Kind(t.ID, "secret")
+	if err != nil {
+		return current{}, err
+	}
+	o, err := v.Object(t.ID, kr.Kind, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return c, nil
+	}
+	if err != nil {
+		return current{}, err
+	}
+	okr, err := v.KindRev(o.KindRev)
+	if err != nil {
+		return current{}, err
+	}
+	c.exists, c.obj = true, o
+	c.latest, c.versions = view.SecretVersions(okr, o)
+	return c, nil
+}
+
+func changeset(name string, latest int64, versions []view.SecretVersion) admission.Changeset {
+	v, _ := json.Marshal(latest)
 	vs, _ := json.Marshal(versions)
 	return admission.Changeset{Changes: []admission.Change{{Op: "put", Kind: "secret", Name: name,
 		Fields: map[string]json.RawMessage{"version": v, "versions": vs}}}}
 }
 
-// current reads the secret's tenant identity, its current version (0 for none) and its
-// versions map.
-func (s *Service) current(ctx context.Context, tenant, name string) (ident.ID, int64, map[string]string, error) {
-	v, err := s.Store.Read(ctx, s.Budget)
-	if err != nil {
-		return ident.ID{}, 0, nil, err
+func who(p authz.Principal) (by, agent string) {
+	by = p.WriterID().String()
+	if p.Controller != "" {
+		by = p.Controller // a controller's actor identity is resolved at apply
 	}
-	defer v.Close()
-	t, err := v.Tenant(tenant)
-	if err != nil {
-		return ident.ID{}, 0, nil, fmt.Errorf("tenant %s: %w", tenant, err)
+	if a := p.AgentID(); !a.IsZero() {
+		agent = a.String()
 	}
-	versions := map[string]string{}
-	kr, err := v.Kind(t.ID, "secret")
-	if err != nil {
-		return ident.ID{}, 0, nil, err
-	}
-	o, err := v.Object(t.ID, kr.Kind, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return t.ID, 0, versions, nil
-	}
-	if err != nil {
-		return ident.ID{}, 0, nil, err
-	}
-	view.FJSON(kr, o, kinds.SecretVersions, &versions)
-	return t.ID, view.FInt(kr, o, kinds.SecretVersion), versions, nil
+	return by, agent
 }
 
-// Read gives the current version of secret name in tenant (a path) and its value: the read
-// path for controllers inside the server. Nothing outside the server calls it.
+func now() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// Set plans, and unless planOnly applies, a new version of a secret: the fields in r change
+// and the rest carry forward. Unless r.Stage, the same changeset moves every workload that
+// runs the secret and holds no version, and the plan says what that does to its instances.
+// Fields that are all as they were write nothing.
+//
+// The new fields reach the provider before the store names their version, so the store never
+// names a version the provider lacks; a set whose changeset then fails leaves a version
+// nothing names, which the next set replaces.
+func (s *Service) Set(ctx context.Context, p authz.Principal, r SetRequest, planOnly bool) (Reply, error) {
+	rep := Reply{Tenant: r.Tenant, Secret: r.Name, Fields: []FieldNote{}}
+	named := map[string]string{}
+	name := func(f, how string) error {
+		if !ValidField(f) {
+			return refused(CodeBadRequest, "%q is not a field's name (letters, digits, '_', '.' and '-', starting with a letter or '_', at most 63)", f)
+		}
+		if other, dup := named[f]; dup {
+			return refused(CodeBadRequest, "field %s is named twice (%s and %s)", f, other, how)
+		}
+		named[f] = how
+		return nil
+	}
+	total := 0
+	for f, b := range r.Set {
+		if err := name(f, "set"); err != nil {
+			return rep, err
+		}
+		if len(b) == 0 {
+			return rep, refused(CodeBadRequest, "the value of field %s is empty; to remove a field: nextgen secret unset %s %s", f, r.Name, f)
+		}
+		if len(b) > MaxValue {
+			return rep, refused(CodeBadRequest, "the value of field %s is %d bytes; a field holds at most %d", f, len(b), MaxValue)
+		}
+		total += len(b)
+	}
+	for _, f := range r.Unset {
+		if err := name(f, "unset"); err != nil {
+			return rep, err
+		}
+	}
+	for _, f := range r.Generate {
+		if err := name(f, "generate"); err != nil {
+			return rep, err
+		}
+	}
+	if len(named) == 0 {
+		return rep, refused(CodeBadRequest, "no field is named")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.current(ctx, r.Tenant, r.Name)
+	if err != nil {
+		return rep, err
+	}
+	had := []string{}
+	if last, ok := cur.version(cur.latest); ok {
+		had = last.FieldNames()
+	}
+	fields := map[string]bool{}
+	for _, f := range had {
+		fields[f] = true
+	}
+	for _, f := range r.Unset {
+		if !fields[f] {
+			return rep, refused(CodeBadRequest, "secret %s has no field %s to unset; its fields: %s", r.Name, f, strings.Join(had, ", "))
+		}
+		delete(fields, f)
+	}
+	for f := range r.Set {
+		fields[f] = true
+	}
+	for _, f := range r.Generate {
+		fields[f] = true
+	}
+	names := make([]string, 0, len(fields))
+	for f := range fields {
+		names = append(names, f)
+	}
+	slices.Sort(names)
+	switch {
+	case len(names) == 0:
+		return rep, refused(CodeBadRequest, "a secret has at least one field; unsetting %s would leave none", strings.Join(r.Unset, ", "))
+	case len(names) > MaxFields:
+		return rep, refused(CodeBadRequest, "%d fields; a secret has at most %d", len(names), MaxFields)
+	}
+	how := "set"
+	switch {
+	case len(r.Generate) > 0:
+		how = "generated"
+	case r.Imported:
+		how = "imported"
+	}
+	by, agent := who(p)
+	next := cur.latest + 1
+	versions := append(slices.Clone(cur.versions), view.SecretVersion{N: next, By: by, Agent: agent, At: now(), How: how, Fields: view.JoinFields(names)})
+	cs := changeset(r.Name, next, versions)
+	if !r.Stage {
+		cs.Roll = &admission.Roll{Secret: r.Name, To: next}
+	}
+	sp := p
+	sp.SecretSet = true
+	// The plan of a new version runs first, and a rejected plan answers before any value is
+	// read. Nothing below compares a value offered with the value held: every set is a new
+	// version, also of the same bytes. A reply that said "unchanged" would let whoever may set
+	// the secret, an agent included, confirm guesses of its value through plan, which leaves
+	// no record.
+	pl, err := s.Admit.Plan(ctx, sp, admission.PlanRequest{Tenant: r.Tenant, Changeset: cs})
+	if err != nil {
+		return rep, err
+	}
+	rep.Plan = pl
+	if len(pl.Rejections) > 0 {
+		return rep, nil
+	}
+	// The latest version's values, to carry forward the fields this set does not name. A
+	// latest version with no value, destroyed or lost with the sealed file, carries nothing.
+	var old map[string][]byte
+	if cur.latest > 0 {
+		old, err = s.Provider.Get(cur.tenant.ID, r.Name, cur.latest)
+		if err != nil && !errors.Is(err, ErrNoVersion) {
+			return rep, err
+		}
+	}
+	defer clearAll(old)
+	merged := map[string][]byte{}
+	var lost []string
+	for _, f := range names {
+		switch b, set := r.Set[f]; {
+		case set:
+			merged[f] = b
+			rep.Fields = append(rep.Fields, FieldNote{Field: f, Action: "set", Bytes: len(b)})
+		case named[f] == "generate":
+			rep.Fields = append(rep.Fields, FieldNote{Field: f, Action: "generated", Bytes: GeneratedLen})
+		default:
+			o, ok := old[f]
+			if !ok {
+				lost = append(lost, f)
+				continue
+			}
+			merged[f] = o
+			total += len(o)
+			rep.Fields = append(rep.Fields, FieldNote{Field: f, Action: "carried"})
+		}
+	}
+	for _, f := range r.Unset {
+		rep.Fields = append(rep.Fields, FieldNote{Field: f, Action: "removed"})
+	}
+	if len(lost) > 0 {
+		return Reply{Tenant: r.Tenant, Secret: r.Name, Fields: []FieldNote{}}, refused(CodeGone,
+			"secret %s version %d has no value (it was destroyed, or the provider lost it), so its fields %s cannot be carried forward: set them too, or unset them",
+			r.Name, cur.latest, strings.Join(lost, ", "))
+	}
+	if total > MaxVersion {
+		return Reply{Tenant: r.Tenant, Secret: r.Name, Fields: []FieldNote{}}, refused(CodeBadRequest,
+			"the fields hold %d bytes together; a version holds at most %d", total, MaxVersion)
+	}
+	rep.Changed, rep.Version, rep.Staged = true, next, r.Stage
+	if planOnly {
+		return rep, nil
+	}
+	for _, f := range r.Generate {
+		g, err := generate()
+		if err != nil {
+			return rep, err
+		}
+		merged[f] = g
+		defer clear(g)
+	}
+	if err := s.Provider.Put(cur.tenant.ID, r.Name, next, merged); err != nil {
+		return rep, err
+	}
+	res, err := s.Admit.Apply(ctx, sp, admission.ApplyRequest{Tenant: r.Tenant, RequestID: ident.New(), Changeset: &cs})
+	if err != nil {
+		return rep, err
+	}
+	rep.Result = &res
+	return rep, nil
+}
+
+// generate makes one random value: GeneratedLen characters, each drawn uniformly from
+// alphabet by rejection, so no character is likelier than another.
+func generate() ([]byte, error) {
+	out := make([]byte, 0, GeneratedLen)
+	buf := make([]byte, 64)
+	limit := byte(256 - 256%len(alphabet))
+	for len(out) < GeneratedLen {
+		if _, err := rand.Read(buf); err != nil {
+			return nil, err
+		}
+		for _, b := range buf {
+			if b < limit && len(out) < GeneratedLen {
+				out = append(out, alphabet[int(b)%len(alphabet)])
+			}
+		}
+	}
+	clear(buf)
+	return out, nil
+}
+
+func clearAll(m map[string][]byte) {
+	for _, b := range m {
+		clear(b)
+	}
+}
+
+// Roll moves every workload that runs the secret, and holds no version, to its latest
+// version: what `secret set --stage` left undone. It writes no value.
+func (s *Service) Roll(ctx context.Context, p authz.Principal, tenant, name string, planOnly bool) (Reply, error) {
+	rep := Reply{Tenant: tenant, Secret: name, Fields: []FieldNote{}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.current(ctx, tenant, name)
+	if err != nil {
+		return rep, err
+	}
+	if !cur.exists {
+		return rep, fmt.Errorf("no secret %s in tenant %s: %w", name, tenant, store.ErrNotFound)
+	}
+	rep.Version = cur.latest
+	sp := p
+	sp.SecretSet = true
+	cs := admission.Changeset{Changes: []admission.Change{}, Roll: &admission.Roll{Secret: name, To: cur.latest}}
+	if rep.Plan, err = s.Admit.Plan(ctx, sp, admission.PlanRequest{Tenant: tenant, Changeset: cs}); err != nil {
+		return rep, err
+	}
+	rep.Changed = rep.Plan.Secret != nil && len(rep.Plan.Secret.Moves) > 0
+	if planOnly || len(rep.Plan.Rejections) > 0 || !rep.Changed {
+		return rep, nil
+	}
+	res, err := s.Admit.Apply(ctx, sp, admission.ApplyRequest{Tenant: tenant, RequestID: ident.New(), Changeset: &cs})
+	if err != nil {
+		return rep, err
+	}
+	rep.Result = &res
+	return rep, nil
+}
+
+// Destroy removes one version's value. The store records when and by whom first, in a
+// changeset that admission refuses while anything runs the version (P0506); then the value
+// leaves the provider. A crash between the two leaves a value the store calls destroyed, and
+// Sweep, which the secrets controller runs at start and every 10 s, removes it.
+func (s *Service) Destroy(ctx context.Context, p authz.Principal, tenant, name string, n int64, planOnly bool) (Reply, error) {
+	rep := Reply{Tenant: tenant, Secret: name, Version: n, Fields: []FieldNote{}}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.current(ctx, tenant, name)
+	if err != nil {
+		return rep, err
+	}
+	ver, ok := cur.version(n)
+	switch {
+	case !cur.exists:
+		return rep, fmt.Errorf("no secret %s in tenant %s: %w", name, tenant, store.ErrNotFound)
+	case !ok:
+		return rep, refused(CodeBadRequest, "secret %s has no version %d; its latest is %d", name, n, cur.latest)
+	case ver.DestroyedAt != "":
+		return rep, refused(CodeGone, "the value of secret %s version %d was already destroyed at %s", name, n, ver.DestroyedAt)
+	}
+	by, _ := who(p)
+	versions := slices.Clone(cur.versions)
+	for i := range versions {
+		if versions[i].N == n {
+			versions[i].DestroyedAt, versions[i].DestroyedBy = now(), by
+		}
+	}
+	sp := p
+	sp.SecretSet = true
+	cs := changeset(name, cur.latest, versions)
+	if rep.Plan, err = s.Admit.Plan(ctx, sp, admission.PlanRequest{Tenant: tenant, Changeset: cs}); err != nil {
+		return rep, err
+	}
+	rep.Changed = len(rep.Plan.Rejections) == 0
+	if planOnly || !rep.Changed {
+		return rep, nil
+	}
+	res, err := s.Admit.Apply(ctx, sp, admission.ApplyRequest{Tenant: tenant, RequestID: ident.New(), Changeset: &cs})
+	if err != nil {
+		return rep, err
+	}
+	rep.Result = &res
+	if err := s.Provider.Destroy(cur.tenant.ID, name, n); err != nil {
+		return rep, fmt.Errorf("secret %s version %d is recorded as destroyed, but its value is still in the provider's file: %v; the server tries again every 10 s", name, n, err)
+	}
+	return rep, nil
+}
+
+// Revealed is `secret reveal`'s answer: the one reply that holds a value.
+type Revealed struct {
+	Tenant  string `json:"tenant"`
+	Secret  string `json:"secret"`
+	Field   string `json:"field"`
+	Version int64  `json:"version"`
+	Value   []byte `json:"value"`
+}
+
+// Reveal gives one field's value to a person. An agent is refused: the server never shows an
+// agent a value (design.md, principle 3's one exception). The reveal is recorded on the
+// version, with who and when, in a changeset, before the value is returned; if it cannot be
+// recorded, no value is returned.
+//
+// What the server can tell: a token enrolled as an agent's is an agent. An agent that holds
+// its person's own token is that person to the server; nothing here detects it.
+func (s *Service) Reveal(ctx context.Context, p authz.Principal, tenant, name, field string, n int64) (Revealed, error) {
+	out := Revealed{Tenant: tenant, Secret: name}
+	if p.Agent != "" {
+		return out, refused(CodeAgentReveal, "agents are not shown secret values (%s). Ask a person to run this, or set a new value with nextgen secret set or nextgen secret generate", p.Actor())
+	}
+	if p.Person == "" {
+		return out, refused(CodeAgentReveal, "only a person is shown a secret's value, not %s", p.Actor())
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.current(ctx, tenant, name)
+	if err != nil {
+		return out, err
+	}
+	if !cur.exists {
+		return out, fmt.Errorf("no secret %s in tenant %s: %w", name, tenant, store.ErrNotFound)
+	}
+	if n == 0 {
+		n = cur.latest
+	}
+	ver, ok := cur.version(n)
+	switch {
+	case !ok:
+		return out, refused(CodeBadRequest, "secret %s has no version %d; its latest is %d", name, n, cur.latest)
+	case ver.DestroyedAt != "":
+		return out, refused(CodeGone, "the value of secret %s version %d was destroyed at %s", name, n, ver.DestroyedAt)
+	}
+	if field == "" {
+		if fs := ver.FieldNames(); len(fs) == 1 {
+			field = fs[0]
+		} else {
+			return out, refused(CodeBadRequest, "secret %s has %d fields; name one: %s", name, len(fs), strings.Join(fs, ", "))
+		}
+	}
+	if !ver.Has(field) {
+		return out, refused(CodeBadRequest, "secret %s version %d has no field %s; its fields: %s", name, n, field, strings.Join(ver.FieldNames(), ", "))
+	}
+	vals, err := s.Provider.Get(cur.tenant.ID, name, n)
+	if errors.Is(err, ErrNoVersion) {
+		return out, refused(CodeGone, "the provider holds no value for secret %s version %d", name, n)
+	}
+	if err != nil {
+		return out, err
+	}
+	val := bytes.Clone(vals[field])
+	clearAll(vals)
+	by, _ := who(p)
+	versions := slices.Clone(cur.versions)
+	for i := range versions {
+		if versions[i].N == n {
+			// To the nanosecond, so each reveal is its own changeset in the log.
+			versions[i].RevealedAt, versions[i].RevealedBy = time.Now().UTC().Format(time.RFC3339Nano), by
+		}
+	}
+	sp := p
+	sp.SecretSet = true
+	cs := changeset(name, cur.latest, versions)
+	res, err := s.Admit.Apply(ctx, sp, admission.ApplyRequest{Tenant: tenant, RequestID: ident.New(), Changeset: &cs})
+	if err != nil {
+		clear(val)
+		return out, fmt.Errorf("the reveal could not be recorded, so no value is shown: %w", err)
+	}
+	// A value is shown only against a committed changeset that records the reveal.
+	if res.Changeset.IsZero() || res.Unchanged {
+		clear(val)
+		return out, errors.New("the reveal was not recorded as a changeset, so no value is shown")
+	}
+	out.Field, out.Version, out.Value = field, n, val
+	return out, nil
+}
+
+// Read gives the latest version of a one-value secret and its value: the read path for
+// controllers inside the server. Nothing outside the server calls it.
 func (s *Service) Read(ctx context.Context, tenant, name string) ([]byte, int64, error) {
-	tid, cur, _, err := s.current(ctx, tenant, name)
+	cur, err := s.current(ctx, tenant, name)
 	if err != nil {
 		return nil, 0, err
 	}
-	if cur == 0 {
+	if cur.latest == 0 {
 		return nil, 0, fmt.Errorf("no secret %s in tenant %s: %w", name, tenant, store.ErrNotFound)
 	}
-	b, err := s.Provider.Get(tid, name, cur)
-	return b, cur, err
+	b, err := s.field(cur, name, cur.latest, Value)
+	return b, cur.latest, err
 }
 
-// ReadVersion gives version n of secret name in tenant (a path): for a reader that pinned a
-// version, such as a certificate that names its key's.
+// ReadVersion gives version n of a one-value secret in tenant (a path): for a reader with a
+// recorded version, such as a certificate that names its key's.
 func (s *Service) ReadVersion(ctx context.Context, tenant, name string, n int64) ([]byte, error) {
-	tid, cur, _, err := s.current(ctx, tenant, name)
+	cur, err := s.current(ctx, tenant, name)
 	if err != nil {
 		return nil, err
 	}
-	if cur == 0 || n < 1 || n > cur {
-		return nil, fmt.Errorf("no version %d of secret %s in tenant %s: %w", n, name, tenant, store.ErrNotFound)
-	}
-	return s.Provider.Get(tid, name, n)
+	return s.field(cur, name, n, Value)
 }
 
-// Write sets secret name in tenant for a controller inside the server, and gives the version
+// ReadFields gives every field of version n: what a node is sent for an instance that runs
+// it. A destroyed version, or one the provider lacks, is an error that names it and holds no
+// value.
+func (s *Service) ReadFields(ctx context.Context, tenant, name string, n int64) (map[string][]byte, error) {
+	cur, err := s.current(ctx, tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	ver, ok := cur.version(n)
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("no version %d of secret %s in tenant %s: %w", n, name, tenant, store.ErrNotFound)
+	case ver.DestroyedAt != "":
+		return nil, fmt.Errorf("the value of secret %s version %d was destroyed at %s", name, n, ver.DestroyedAt)
+	}
+	return s.Provider.Get(cur.tenant.ID, name, n)
+}
+
+func (s *Service) field(cur current, name string, n int64, field string) ([]byte, error) {
+	ver, ok := cur.version(n)
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("no version %d of secret %s: %w", n, name, store.ErrNotFound)
+	case ver.DestroyedAt != "":
+		return nil, fmt.Errorf("the value of secret %s version %d was destroyed at %s", name, n, ver.DestroyedAt)
+	}
+	vals, err := s.Provider.Get(cur.tenant.ID, name, n)
+	if err != nil {
+		return nil, err
+	}
+	b, ok := vals[field]
+	if !ok {
+		clearAll(vals)
+		return nil, fmt.Errorf("secret %s version %d has no field %s; its fields: %s", name, n, field, strings.Join(ver.FieldNames(), ", "))
+	}
+	out := bytes.Clone(b)
+	clearAll(vals)
+	return out, nil
+}
+
+// Write sets a one-value secret for a controller inside the server, and gives the version
 // that holds value: the controllers' write path. An unchanged value keeps its version.
 func (s *Service) Write(ctx context.Context, p authz.Principal, tenant, name string, value []byte) (int64, error) {
-	r, err := s.Set(ctx, p, tenant, name, value, false)
+	r, err := s.Set(ctx, p, SetRequest{Tenant: tenant, Name: name, Set: map[string][]byte{Value: value}}, false)
 	if err != nil {
 		return 0, err
 	}
@@ -216,26 +629,24 @@ type Missing struct {
 	Secret  ident.ID
 	Name    string
 	Version int64
-	Current int64 // the secret's current version
+	Current int64 // the secret's latest version
 }
 
-// Missing lists every version the store names, in every tenant, that the provider lacks: the
-// state after a store is restored without its sealed file, or with an older one.
-func (s *Service) Missing(ctx context.Context) ([]Missing, error) {
+// each calls f for every live secret in every tenant.
+func (s *Service) each(ctx context.Context, f func(t store.Tenant, o store.Object, latest int64, versions []view.SecretVersion)) error {
 	v, err := s.Store.Read(ctx, s.Budget)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer v.Close()
 	k, err := view.LoadKinds(v)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ts, err := view.Tenants(v, k)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out []Missing
 	for _, t := range ts {
 		kr, err := v.Kind(t.ID, "secret")
 		if err != nil {
@@ -245,7 +656,7 @@ func (s *Service) Missing(ctx context.Context) ([]Missing, error) {
 		for {
 			os, err := v.List(t.ID, kr.Kind, after, 0)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			for _, o := range os {
 				if o.State != store.Live {
@@ -253,23 +664,10 @@ func (s *Service) Missing(ctx context.Context) ([]Missing, error) {
 				}
 				okr, err := v.KindRev(o.KindRev)
 				if err != nil {
-					return nil, err
+					return err
 				}
-				versions := map[string]string{}
-				view.FJSON(okr, o, kinds.SecretVersions, &versions)
-				cur := view.FInt(okr, o, kinds.SecretVersion)
-				var ns []int64
-				for key := range versions {
-					if n, err := strconv.ParseInt(strings.TrimPrefix(key, "v"), 10, 64); err == nil {
-						ns = append(ns, n)
-					}
-				}
-				slices.Sort(ns)
-				for _, n := range ns {
-					if !s.Provider.Has(t.ID, o.Name, n) {
-						out = append(out, Missing{Tenant: t.Path, Secret: o.ID, Name: o.Name, Version: n, Current: cur})
-					}
-				}
+				latest, versions := view.SecretVersions(okr, o)
+				f(t, o, latest, versions)
 			}
 			if len(os) < 1000 {
 				break
@@ -277,5 +675,31 @@ func (s *Service) Missing(ctx context.Context) ([]Missing, error) {
 			after = os[len(os)-1].Name
 		}
 	}
-	return out, nil
+	return nil
+}
+
+// Missing lists every version the store names, in every tenant, that the provider lacks: the
+// state after a store is restored without its sealed file, or with an older one. A destroyed
+// version is not missing. It also sweeps: a version the store records as destroyed whose
+// value the provider still holds, as after a crash inside Destroy, is removed.
+func (s *Service) Missing(ctx context.Context) ([]Missing, error) {
+	var out []Missing
+	var sweepErr error
+	err := s.each(ctx, func(t store.Tenant, o store.Object, latest int64, versions []view.SecretVersion) {
+		for _, x := range versions {
+			has := s.Provider.Has(t.ID, o.Name, x.N)
+			switch {
+			case x.DestroyedAt != "" && has:
+				if err := s.Provider.Destroy(t.ID, o.Name, x.N); err != nil {
+					sweepErr = err
+				}
+			case x.DestroyedAt == "" && !has:
+				out = append(out, Missing{Tenant: t.Path, Secret: o.ID, Name: o.Name, Version: x.N, Current: latest})
+			}
+		}
+	})
+	if err == nil {
+		err = sweepErr
+	}
+	return out, err
 }

@@ -76,7 +76,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18"}
 SCALE=${STAGE2_SCALE:-10}
 LITERAL=${STAGE2_LITERAL:-0}
 STEP=""
@@ -274,7 +274,8 @@ say "running on $(uname -s) $(uname -m), time scale $SCALE, progress deadline $P
 TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
 [ -n "$TOKEN_owner" ] || fail "token add printed no token"
 TOKEN_second=$("$BIN" token add --file "$TOK" --person second --role admin | tail -1) # step 14
-for n in a b c d e f g h; do
+TOKEN_agent=$("$BIN" token add --file "$TOK" --person owner --agent helper --role admin | tail -1) # step 16
+for n in a b c d e f g h i; do
 	t=$("$BIN" token add --file "$TOK" --node "fake-$n" | tail -1)
 	[ -n "$t" ] || fail "token add --node fake-$n printed no token"
 	eval "TOKEN_fake_$n=\$t"
@@ -934,18 +935,25 @@ if wants 10; then
 	MARK="nextgen-secret-marker-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK")
 	need "+ secret db (new)" "the first plan"
-	need "value: changed (the value is never shown)" "the first plan"
+	need "secret root/s10/db: would be version 1" "the first plan"
+	need "field value: set, 46 bytes" "the first plan"
 	nx 0 secret set db --tenant s10 < <(printf '%s' "$MARK")
-	need "secret db: version 1" "secret set"
-	nx 0 secret set db --tenant s10 < <(printf '%s' "$MARK")
-	need "unchanged: secret db is already this value, version 1" "the same value again"
+	need "secret root/s10/db: version 1" "secret set"
+	# A set never compares with the value held: the same value again plans, and makes, a new
+	# version, and the plan of it reads as the plan of any other value does.
+	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK")
+	need "secret root/s10/db: would be version 2" "a plan of the same value"
+	need "version (field 1): 1 -> 2" "a plan of the same value"
+	has "unchanged" && fail "a plan says the value offered is the value held: $OUT"
 	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK.2")
-	need "value: changed" "a plan of another value"
+	need "field value: set, 48 bytes" "a plan of another value"
 	need "version (field 1): 1 -> 2" "a plan of another value"
+	nx 0 secret set db --tenant s10 < <(printf '%s' "$MARK")
+	need "secret root/s10/db: version 2" "the same value again"
 	printf '{"changes":[{"op":"put","kind":"secret","name":"db2","fields":{"version":1,"versions":{}}}]}' >"$WORK/secret.json"
 	nx 2 apply -f "$WORK/secret.json" --tenant s10
 	need "error[P0403]" "a secret object put by apply"
-	say "plan shows \"value: changed\" and never the value; a second set of the same value writes nothing; apply of a secret object is refused P0403"
+	say "plan names the field and its size and never the value; a second set of the same value is version 2, as any value would be; apply of a secret object is refused P0403"
 	nx 0 snapshot
 	stop
 	"$BIN" log read --dir "$D" --from 1 >/dev/null 2>&1 || fail "log read failed"
@@ -955,9 +963,10 @@ if wants 10; then
 	[ -z "$hits" ] || fail "the marker is in: $hits"
 	say "the marker is in no file under the work directory (the store, its kept log and snapshots, the server's and the fakes' logs) and not in log read"
 	start
-	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK")
-	need "value: unchanged, the same as version 1" "a plan of the same value after a restart"
-	say "after a restart the server reads version 1 again: a plan of the same value says unchanged"
+	got=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" secret reveal db --tenant s10 --version 1 --dir "$D" 2>/dev/null)
+	[ "$got" = "$MARK" ] || fail "after a restart, reveal did not print version 1's value"
+	got=""
+	say "after a restart the server reads version 1 again: its writer's reveal prints the value set"
 	no_failed
 	# The root key kept outside the store's directory (--secret-key): a second server, on its own
 	# store, makes the key where it is told, mode 600, and none beside the store; after a
@@ -970,15 +979,16 @@ if wants 10; then
 	serve "$BIN" "$D10" --secret-key "$KEY10"
 	k10 apply -f "$(ex s10k tenant.json)" --tenant root
 	k10 secret set db --tenant s10k < <(printf '%s' "$MARK")
-	need "secret db: version 1" "secret set with the key outside the store"
+	need "secret root/s10k/db: version 1" "secret set with the key outside the store"
 	[ -f "$KEY10" ] || fail "no key at $KEY10"
 	[ "$(ls -l "$KEY10" | cut -c1-10)" = "-rw-------" ] || fail "the key's mode: $(ls -l "$KEY10")"
 	[ -e "$D10/secrets.key" ] && fail "a key beside the store as well as at --secret-key"
 	[ -e "$D/secrets.key" ] && fail "a key in the main store's directory"
 	stop
 	serve "$BIN" "$D10" --secret-key "$KEY10"
-	k10 secret set db --tenant s10k --plan < <(printf '%s' "$MARK")
-	need "value: unchanged, the same as version 1" "a plan of the same value after a restart, key outside the store"
+	got=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" secret reveal db --tenant s10k --dir "$D10" 2>/dev/null)
+	[ "$got" = "$MARK" ] || fail "after a restart, key outside the store, reveal did not print the value"
+	got=""
 	stop
 	PID=$MAIN
 	say "with --secret-key outside the store's directory: the key is made there, mode 600, none beside the store, and a restart reads the secret again"
@@ -1168,7 +1178,12 @@ if wants 13; then
 	nx 2 plan -f "$WORK/dom13.json" --tenant root
 	need "error[R0404]" "no credential"
 	dom13 d13 "$base"
-	say "plan refuses R0403 (records dns, not built), R0405 (rfc2136 without a server) and R0404 (no credential)"
+	dom13 d13 "$base"',"zone":"other.example.com"'
+	nx 2 plan -f "$WORK/dom13.json" --tenant root
+	need "zone \"other.example.com\" does not hold domain d13.example.com" "a zone that does not hold the domain"
+	dom13 d13 "$base"',"zone":"example.com"'
+	nx 0 plan -f "$WORK/dom13.json" --tenant root
+	say "plan refuses R0403 (records dns, not built), R0405 (rfc2136 without a server), R0404 (no credential) and a zone that does not hold the domain; a parent zone plans"
 	from=$(field last)
 	nx 0 apply -f "$WORK/dom13.json" --tenant root
 	id=$(getf root domain d13 id)
@@ -1199,14 +1214,23 @@ if wants 14; then
 	[ "$CODE" = 2 ] || fail "a plan by another writer exited $CODE, want 2: $OUT"
 	need "error[P0401]" "a plan by another writer"
 	has "unchanged" && fail "a rejected plan says whether the value matched: $OUT"
-	has "value:" && fail "a rejected plan shows a value line: $OUT"
+	has "field value" && fail "a rejected plan says what the set would do to the field: $OUT"
 	# The API's own reply, not only the CLI's lines: the right value and a wrong one answer alike.
-	guess() { printf '%s' "$1" | curl -s -H "Authorization: Bearer $TOKEN_second" --data-binary @- "http://$(cat "$D/nextgen.addr")/v1/secret/plan?tenant=root/s14&name=db"; }
+	guess() { printf '{"op":"set","set":{"set":{"value":"%s"}}}' "$(printf '%s' "$1" | base64 | tr -d '\n')" | curl -s -H "Authorization: Bearer $TOKEN_second" --data-binary @- "http://$(cat "$D/nextgen.addr")/v1/secret/plan?tenant=root/s14&name=db"; }
 	right=$(guess "$MARK")
 	wrong=$(guess "$MARK.other")
 	case $right in *P0401*) ;; *) fail "the API's reply to another writer's plan: $right" ;; esac
 	[ "$right" = "$wrong" ] || fail "the API answers the right and a wrong value differently: $(diff <(say "$right" | tr ',' '\n') <(say "$wrong" | tr ',' '\n') | grep '^[<>]' | head -4)"
 	say "another writer's plan is refused P0401, and says the same for the right value and a wrong one"
+	# The secret's own writer, here through the owner's agent, may set it, and agents are refused
+	# reveal: plan must not tell that agent whether a guess is the value held. The right value
+	# and a wrong one of the same length answer alike, apart from the second they were asked in.
+	own() { printf '{"op":"set","set":{"set":{"value":"%s"}}}' "$(printf '%s' "$1" | base64 | tr -d '\n')" | curl -s -H "Authorization: Bearer $TOKEN_agent" --data-binary @- "http://$(cat "$D/nextgen.addr")/v1/secret/plan?tenant=root/s14&name=db" | sed 's/"at": *"[^"]*"//g'; }
+	right=$(own "$MARK")
+	wrong=$(own "${MARK%?}#")
+	say "$right" | grep -Eq '"changed": ?true' || fail "the writer's plan of the value held does not plan a new version: $right"
+	[ "$right" = "$wrong" ] || fail "plan answers the writer's right and wrong guesses differently: $(diff <(say "$right" | tr ',' '\n') <(say "$wrong" | tr ',' '\n') | grep '^[<>]' | head -4)"
+	say "the writer's own agent learns nothing from plan either: the value held and a wrong guess both plan version 2, in the same words"
 	stop
 	mkdir -p "$WORK/lost14"
 	mv "$D/secrets.sealed" "$D.secrets.key" "$WORK/lost14/"
@@ -1215,9 +1239,343 @@ if wants 14; then
 	say "started with an empty provider; the store's secrets are diagnosed:"
 	say "$OUT" | grep R0501 | head -2 | cut -c1-220 | sed 's/^/    /'
 	nx 0 secret set db --tenant s14 < <(printf '%s' "$MARK.2")
-	need "secret db: version 2" "setting a lost secret again"
+	need "secret root/s14/db: version 2" "setting a lost secret again"
 	waitfor 30 'ended' decisions --from 1.0 --kind diagnosis --tenant s14
 	say "set again as version 2; its diagnosis ends"
+	no_failed
+fi
+
+if wants 15; then
+	# Outbound (home trial C5, the control-plane half): a workload's outside field. Plan
+	# refuses a destination the node could not or must not allow; the node receives each
+	# destination sorted into its kind, and a change reaches it live.
+	step "15. Outside: destinations checked at plan time, and sent to the node live"
+	tenant s15
+	# oplan WANT OUTSIDE: plan a workload with an outside list; output in $OUT.
+	oplan() {
+		printf '{"changes":[{"op":"put","kind":"workload","name":"up","fields":{"image":"docker.io/library/busybox:1.37","ports":[{"port":8080}],"outside":%s}}]}' "$2" >"$WORK/up15.json"
+		nx "$1" plan -f "$WORK/up15.json" --tenant s15
+	}
+	oplan 2 '[{"destination":"2001:db8::/32","port":443}]'
+	need "IPv6 destinations are not built" "an IPv6 prefix"
+	oplan 2 '[{"destination":"0.0.0.0/0","port":443}]'
+	need "write internet" "a prefix of 0"
+	oplan 2 '[{"destination":"169.254.169.254","port":80}]'
+	need "overlaps 169.254.0.0/16" "the metadata address"
+	oplan 2 '[{"destination":"192.0.2.1/24","port":5432}]'
+	need "write 192.0.2.0/24" "a prefix with host bits"
+	oplan 2 '[{"destination":"*.example.com","port":443}]'
+	need "wildcard names are not built" "a wildcard name"
+	oplan 2 '[{"destination":"internet","port":443},{"destination":"INTERNET","port":443}]'
+	need "internet port 443 is listed twice" "a duplicate"
+	oplan 2 '[{"destination":"api.example.com","port":443,"protocol":"udp"}]'
+	need "error[" "udp"
+	say "plan refuses IPv6, a prefix of 0, link-local, host bits, wildcards, duplicates and UDP"
+	oplan 0 '[{"destination":"api.example.com","port":443},{"destination":"192.0.2.7","port":5432}]'
+	nx 0 apply -f "$WORK/up15.json" --tenant s15
+	fake fake-f "$WORK/f15" up=listen:8080
+	F15=$FPID
+	i=0
+	until grep -q "outside up/0: name api.example.com:443/tcp, prefix 192.0.2.7/32:5432/tcp" "$WORK/f15/log"; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the fake node did not receive the outside destinations: $(cat "$WORK/f15/log")"
+		sleep 0.1
+	done
+	oplan 0 '[{"destination":"internet","port":443}]'
+	need "outside" "the live change's plan"
+	nx 0 apply -f "$WORK/up15.json" --tenant s15
+	i=0
+	until grep -q "outside up/0: internet internet:443/tcp" "$WORK/f15/log"; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the live change did not reach the fake node: $(cat "$WORK/f15/log")"
+		sleep 0.1
+	done
+	nx 0 decisions --from 1.0 --kind placement --tenant s15 --count
+	[ "$OUT" = 1 ] || fail "$OUT placements after a live outside change, want 1"
+	say "the fake node receives, over protocol version $("$BIN" debug protocol --newest), and again after a live change with no new placement:"
+	grep '^outside' "$WORK/f15/log" | sed 's/^/    /'
+	stopfake "$F15"
+	no_failed
+fi
+
+if wants 16; then
+	# The secrets model (plans/home-trial.md, "Build log: secrets model"; design.md "Secrets").
+	# Every value below holds a random marker that the script never prints and never writes
+	# to a file: values reach the commands through pipes. At the end the marker is in no file
+	# under the work directory.
+	step "16. Secrets: named fields, recorded versions, stage and roll, holds, destroy, reveal"
+	tenant s16
+	M="nextgen-secret-marker-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+	s16() { nx "$1" secret "${@:2}" --tenant s16; }
+	# The marker as it could be found: raw, and as base64 at each of the three alignments, since
+	# the node protocol carries a value as base64 in JSON. A newline separates grep's patterns.
+	PATS=$M
+	for o in 0 1 2; do
+		t=${M:$o}
+		PATS="$PATS
+$(printf '%s' "${t:0:$((${#t} / 3 * 3))}" | base64 | tr -d '\n')"
+	done
+	printf 'ab%s' "$M" | base64 | tr -d '\n' | grep -qF -- "$PATS" || fail "the base64 patterns do not find the marker in a made-up frame"
+	printf 'a%s' "$M" | base64 | tr -d '\n' | grep -qF -- "$PATS" || fail "the base64 patterns do not find the marker in a made-up frame"
+	recorded() { getf s16 workload "$1" secret_versions | tr -d ' \n'; }
+
+	# The command line. A literal is refused and not repeated; a value comes from a file or
+	# stdin; one trailing newline goes unless --exact; set changes only the fields named.
+	s16 1 set app "password=lit-$M"
+	need "error[S0401]" "a literal value"
+	need "password=@FILE" "the literal's refusal"
+	has "$M" && fail "the refusal repeats the literal"
+	s16 0 set app username=@<(printf 'u-%s\n' "$M") password=- < <(printf 'p1-%s' "$M")
+	need "secret root/s16/app: version 1" "the first set"
+	need "field username: set, 48 bytes, 1 trailing newline removed (--exact keeps it)" "a file with a trailing newline"
+	need "field password: set, 49 bytes" "a value from stdin"
+	s16 0 set nl --exact < <(printf 'x\n')
+	need "field value: set, 2 bytes" "--exact"
+	has "trailing newline removed" && fail "--exact removed a newline: $OUT"
+	s16 0 set app password=- < <(printf 'p2-%s' "$M")
+	need "secret root/s16/app: version 2" "a set of one field"
+	need "field username: carried forward" "a set of one field"
+	s16 0 generate app token
+	need "field token: generated, 32 characters from A-Z, a-z and 0-9; shown to nobody" "generate"
+	s16 0 unset app token
+	need "secret root/s16/app: version 4" "unset"
+	need "field token: removed" "unset"
+	s16 0 import env --env-file <(printf '# a comment\nexport DATABASE_URL="postgres://%s"\nPORT=8080\n' "$M")
+	need "field DATABASE_URL: set, 57 bytes" "import"
+	need "field PORT: set, 4 bytes" "import"
+	say "a literal is refused S0401 and not repeated; values come from a file or stdin; set carries the other fields forward; generate, unset and import each make a version"
+
+	# References are checked at plan time, and the version a workload runs is recorded.
+	wl() { printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"docker.io/library/busybox:1.37","memory":"%s","secrets":%s}}]}' "$1" "${3:-256Mi}" "$2" >"$WORK/$1.json"; }
+	wl api '[{"secret":"nope","field":"password","path":"/run/secrets/pw"}]'
+	nx 2 plan -f "$WORK/api.json" --tenant s16
+	need "error[P0501]" "a secret that does not exist"
+	wl api '[{"secret":"app","field":"token","path":"/run/secrets/pw"}]'
+	nx 2 plan -f "$WORK/api.json" --tenant s16
+	need "error[P0502]" "a field the version does not have"
+	wl api '[{"secret":"app","field":"password","path":"/run/secrets/pw"},{"secret":"env","deliver":"environment"}]'
+	nx 0 plan -f "$WORK/api.json" --tenant s16
+	need "secret app field password: version 4, a file at /run/secrets/pw, mode 0400, owner the user the image's process runs as, read-only, in memory" "the workload's plan"
+	need "environment: 2 secret values are delivered as environment variables (DATABASE_URL, PORT), which leak into logs and crash reports" "the environment's one line"
+	nx 0 apply -f "$WORK/api.json" --tenant s16
+	[ "$(recorded api)" = '{"app":4,"env":1}' ] || fail "api records $(recorded api), want app 4 and env 1"
+	wl held '[{"secret":"app","field":"password","path":"/run/secrets/pw","version":4}]'
+	nx 0 apply -f "$WORK/held.json" --tenant s16
+	printf '{"changes":[{"op":"put","kind":"workload","name":"api","fields":{"image":"docker.io/library/busybox:1.37","secrets":[{"secret":"app","field":"password","path":"/run/secrets/pw"},{"secret":"env","deliver":"environment"}],"secret_versions":{"app":1,"env":1}}}]}' >"$WORK/typed.json"
+	nx 2 plan -f "$WORK/typed.json" --tenant s16
+	need "error[P0505]" "a version typed by the author"
+	say "plan refuses a missing secret (P0501), a missing field (P0502) and a typed secret_versions (P0505); api records $(recorded api)"
+
+	# The node is sent each field's bytes; the fake node prints names and sizes only.
+	fake fake-i "$WORK/f16" ""
+	F16=$FPID
+	sent() {
+		local i=0
+		until grep -qF "$1" "$WORK/f16/log"; do
+			i=$((i + 1))
+			[ $i -gt 300 ] && fail "the fake node was not sent \"$1\": $(grep '^secret' "$WORK/f16/log")"
+			sleep 0.1
+		done
+	}
+	sent "secret api/0 generation 1: app version 4 (password 49 bytes) as file /run/secrets/pw mode 0400"
+	sent "secret api/0 generation 1: env version 1 (DATABASE_URL 57 bytes, PORT 4 bytes) as environment"
+	sent "secret held/0 generation 1: app version 4 (password 49 bytes)"
+
+	# secret set is one changeset: the version, and every workload that moves. The plan says so first.
+	s16 0 set app --plan password=- < <(printf 'p3-%s' "$M")
+	need "~ workload api: app 4 -> 5; restarts instance api/0 at a new placement generation" "the set's plan"
+	need "= workload held: held at 4 (declared); latest is 5; does not move" "the set's plan"
+	[ "$(recorded api)" = '{"app":4,"env":1}' ] || fail "a plan moved api: $(recorded api)"
+	s16 0 set app password=- < <(printf 'p3-%s' "$M")
+	need "workload api: version 4 -> 5; restarts instance api/0" "the set"
+	[ "$(recorded api)" = '{"app":5,"env":1}' ] || fail "after the set api records $(recorded api)"
+	[ "$(recorded held)" = '{"app":4}' ] || fail "the held workload moved: $(recorded held)"
+	sent "secret api/0 generation 2: app version 5 (password 49 bytes)"
+	say "secret set planned and made one changeset: version 5, api moved to it and restarted as generation 2, held stayed at 4"
+
+	# --stage writes the version and moves nobody; roll moves them later, with a plan.
+	s16 0 set app --stage password=- < <(printf 'p4-%s' "$M")
+	need "secret root/s16/app: version 6" "a staged set"
+	need "staged: no workload moves" "a staged set"
+	[ "$(recorded api)" = '{"app":5,"env":1}' ] || fail "a staged set moved api: $(recorded api)"
+	wl api '[{"secret":"app","field":"password","path":"/run/secrets/pw"},{"secret":"env","deliver":"environment"}]'
+	nx 0 apply -f "$WORK/api.json" --tenant s16
+	[ "$(recorded api)" = '{"app":5,"env":1}' ] || fail "applying the workload again moved it: $(recorded api)"
+	s16 0 roll app --plan
+	need "workload api: version 5 -> 6; restarts instance api/0" "the roll's plan"
+	need "workload held: held at 4 (declared), latest is 6; does not move" "the roll's plan"
+	s16 0 roll app
+	[ "$(recorded api)" = '{"app":6,"env":1}' ] || fail "after the roll api records $(recorded api)"
+	sent "secret api/0 generation 3: app version 6 (password 49 bytes)"
+	s16 0 roll app
+	need "nothing to move" "a second roll"
+	nx 0 decisions --from 1.0 --kind placement --tenant s16 --count
+	[ "$OUT" = 4 ] || fail "$OUT placements in s16, want 4: api's three and held's one"
+	wl held '[{"secret":"app","field":"password","path":"/run/secrets/pw","version":4}]' 300Mi
+	nx 0 plan -f "$WORK/held.json" --tenant s16
+	need "secret app: held at 4 (declared); latest is 6" "the held workload's plan"
+	say "--stage made version 6 and moved nobody, applying the workload again did not move it, roll moved api, and held says: held at 4 (declared); latest is 6"
+
+	# destroy removes a value, and is refused while a workload runs the version.
+	s16 2 destroy app --version 4
+	need "error[P0506]" "destroying a version a workload runs"
+	need "run by workload held" "destroying a version a workload runs"
+	s16 0 destroy app --version 1
+	need "the value of version 1 destroyed" "destroy"
+	wl old '[{"secret":"app","field":"password","path":"/run/secrets/pw","version":1}]'
+	nx 2 plan -f "$WORK/old.json" --tenant s16
+	need "error[P0503]" "a workload naming a destroyed version"
+
+	# reveal: refused to an agent by the server, recorded for a person, and shown by show.
+	s16 0 show app
+	need "revealed: never" "show before any reveal"
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_agent "$BIN" secret reveal app password --tenant s16 --dir "$D" 2>&1)
+	CODE=$?
+	[ "$CODE" = 2 ] || fail "an agent's reveal exited $CODE, want 2"
+	need "error[S0403]" "an agent's reveal"
+	OUT=$(curl -s -X POST -H "Authorization: Bearer $TOKEN_agent" "$URL/v1/secret/reveal?tenant=root/s16&name=app&field=password")
+	need "S0403" "an agent's reveal, straight to the API"
+	has "$M" && fail "the API showed an agent a value"
+	s16 0 show app
+	need "revealed: never" "show after an agent's refused reveal"
+	got=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" secret reveal app password --tenant s16 --dir "$D" 2>/dev/null)
+	[ "$got" = "p4-$M" ] || fail "reveal did not print version 6's password"
+	got=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" secret reveal app username --tenant s16 --version 2 --dir "$D" 2>/dev/null)
+	[ "$got" = "u-$M" ] || fail "reveal did not print version 2's username, carried forward from version 1"
+	got=""
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_agent "$BIN" secret generate bot --tenant s16 --dir "$D" 2>&1) || fail "an agent's generate: $OUT"
+	s16 0 show app
+	needre 'v6 .*used by: workload api .*revealed: 20[0-9T:.-]+Z by owner' "show after a reveal"
+	needre 'v4 .*used by: workload held \(held\) .*revealed: never' "show: the held workload"
+	needre 'v1 .*value destroyed: 20[0-9T:-]+Z by owner' "show: the destroyed version"
+	needre 'v3 .* generated ' "show: how version 3 was made"
+	SHOW=$OUT
+	s16 0 show bot
+	need "owner via helper" "show: the agent beside its person"
+	s16 0 show app --json
+	need '"revealed": "20' "show --json"
+	need '"used_by"' "show --json"
+	s16 0 list
+	need "secret root/s16/nl " "list"
+	need "unused since 20" "list: a secret nothing uses"
+	nx 0 history --id "$(getf s16 secret app id)"
+	need "revealed_at" "the secret's history: the reveal is a changeset"
+	say "an agent's reveal is refused S0403 by the server; a person's is recorded, and show says:"
+	say "$SHOW" | cut -c1-200 | sed 's/^/    /'
+
+	stopfake "$F16"
+	nx 0 snapshot
+	stop
+	n=$("$BIN" log read --dir "$D" --from 1 2>&1 | grep -cF -- "$PATS")
+	[ "$n" = 0 ] || fail "log read shows the marker on $n lines"
+	hits=$(grep -rlF -- "$PATS" "$WORK" 2>/dev/null)
+	[ -z "$hits" ] || fail "the marker is in: $hits"
+	say "the marker, raw or as base64, is in no file under the work directory (the store, its kept log and snapshots, the sealed file, the server's log, the fake node's log and state) and not in log read"
+	start
+	no_failed
+fi
+
+if wants 17; then
+	# Deleting routes and domains. A route's delete stops its host being served at the node's
+	# next assignment. A domain's delete is refused while a route falls under it that no other
+	# declared domain covers; once allowed, its retries end and its open diagnosis ends. A
+	# gateway whose address the node does not hold is shown on the node.
+	step "17. Deleting a route and a domain; a gateway the node refuses"
+	tenant s17
+	printf '%s' "bm90LWEtcmVhbC10c2lnLWtleQ==" | nx 0 secret set tsig17 --tenant root
+	printf '{"changes":[
+		{"op":"put","kind":"gateway","name":"gw17","fields":{"node":"fake-f","address":"192.0.2.99"}},
+		{"op":"put","kind":"domain","name":"d17","fields":{"domain":"d17.example.com","dns":"rfc2136","credential":"tsig17","dns_server":"127.0.0.1:1","dns_key_name":"k"}}]}' >"$WORK/edge17.json"
+	nx 0 apply -f "$WORK/edge17.json" --tenant root
+	did=$(getf root domain d17 id)
+	waitfor 20 'R0401' decisions --from 1.0 --target "$did" --kind diagnosis
+	printf '{"changes":[
+		{"op":"put","kind":"workload","name":"page17","fields":{"image":"docker.io/library/busybox:1.37","ports":[{"port":8080}]}},
+		{"op":"put","kind":"route","name":"page17","fields":{"host":"page.d17.example.com","to":"page17","port":8080,"who":"public","gateway":"gw17"}}]}' >"$WORK/page17.json"
+	nx 0 apply -f "$WORK/page17.json" --tenant s17
+	fake fake-f "$WORK/f17" page17=listen:8080
+	F17=$FPID
+	i=0
+	until grep -q "route s17/page17 page.d17.example.com" "$WORK/f17/log"; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the fake node did not receive the route: $(cat "$WORK/f17/log")"
+		sleep 0.1
+	done
+	waitfor 10 'gateway      gw17 refused' node fake-f
+	need "gw17 refused: address 192.0.2.99 is not held by this node; not served" "the refused gateway on the node"
+	say "a gateway at an address the node does not hold, as \`nextgen node fake-f\` shows it:"
+	say "$OUT" | grep 'gateway ' | sed 's/^/    /'
+	printf '{"changes":[{"op":"delete","kind":"domain","name":"d17"}]}' >"$WORK/deld17.json"
+	nx 2 plan -f "$WORK/deld17.json" --tenant root
+	need "error[R0407] d17: domain d17.example.com cannot be deleted: no other declared domain covers root/s17/page17 (page.d17.example.com)" "a domain with a route under it"
+	nx 2 delete domain d17 --tenant root
+	need "error[R0407]" "delete domain with a route under it"
+	say "R0407 refuses the domain's delete while root/s17/page17 falls under it"
+	printf '{"changes":[{"op":"delete","kind":"route","name":"page17"}]}' >"$WORK/delr17.json"
+	nx 0 plan -f "$WORK/delr17.json" --tenant s17
+	need "serving stops: page.d17.example.com is dropped from its gateway at each node's next assignment" "the route delete's plan"
+	say "the route's delete plans:"
+	say "$OUT" | grep -E 'delete|serving stops' | sed 's/^/    /'
+	nx 0 delete route page17 --tenant s17
+	i=0
+	until grep -q "gateway gw17 built-in at 192.0.2.99 (private), 0 routes" "$WORK/f17/log"; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the fake node still has the route: $(cat "$WORK/f17/log")"
+		sleep 0.1
+	done
+	say "the fake node's gateway has 0 routes after the delete"
+	nx 0 plan -f "$WORK/deld17.json" --tenant root
+	need "renewal stops: no certificate is ordered or renewed for *.d17.example.com" "the domain delete's plan"
+	need "left behind: the certificate key's secret tls-d17 in the root tenant" "the domain delete's plan"
+	say "the domain's delete plans:"
+	say "$OUT" | grep -E 'renewal|left behind|decision stays' | sed 's/^/    /'
+	from=$(field last)
+	nx 0 delete domain d17 --tenant root
+	waitfor 20 'ended' decisions --from "$from" --target "$did" --kind diagnosis
+	need "deleted; R0401 ends" "the domain's diagnosis ends"
+	n1=$(grep -c 'controller:certificates: domain d17' "$D.out")
+	sleep 3
+	n2=$(grep -c 'controller:certificates: domain d17' "$D.out")
+	[ "$n1" = "$n2" ] || fail "the deleted domain was tried again: $n1 then $n2 log lines"
+	say "deleted: R0401 ends as retired, and no attempt follows in 3 s"
+	stopfake "$F17"
+	no_failed
+fi
+
+if wants 18; then
+	# volume replace --empty (home trial C6): a pinned volume whose node is gone is
+	# acknowledged lost, and its workload starts again with the volume empty on another node.
+	# Refused without --empty, and while the node still reports the volume present.
+	step "18. volume replace --empty: a lost pinned volume, acknowledged"
+	tenant s18
+	printf '{"changes":[{"op":"put","kind":"volume","name":"db","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"workload","name":"pg","fields":{"image":"docker.io/library/postgres:17","ports":[{"port":5432}],"mounts":[{"volume":"db","path":"/var/lib/postgresql"}]}}]}' >"$WORK/pg18.json"
+	nx 0 apply -f "$WORK/pg18.json" --tenant s18
+	fake fake-i "$WORK/f18" "pg=listen:5432"
+	F18=$FPID
+	waitfor 20 'on node fake-i, attached' view workload pg --tenant s18
+	nx 2 volume replace db --tenant s18 --plan
+	need "volume replace needs --empty" "replace without --empty"
+	nx 2 volume replace db --empty --tenant s18 --plan
+	need "node fake-i still reports volume db present (attached)" "replace while the node has it"
+	say "refused without --empty, and while fake-i reports db attached"
+	stopfake "$F18"
+	"$BIN" token remove --file "$TOK" --node fake-i >/dev/null
+	nx 0 node remove fake-i
+	fake fake-h "$WORK/f18h" "pg=listen:5432"
+	F18H=$FPID
+	waitfor 20 'R0111' view workload pg --tenant s18
+	nx 0 volume replace db --empty --tenant s18 --plan
+	need "the data of volume db on node fake-i is gone" "the replace plan"
+	need "starts empty for pg, on the node its next placement chooses" "the replace plan"
+	say "the plan of volume replace db --empty:"
+	say "$OUT" | grep -E 'replacements|gone|starts empty|no longer sent' | sed 's/^/    /'
+	nx 0 volume replace db --empty --tenant s18
+	waitfor 20 'on node fake-h, attached' view workload pg --tenant s18
+	grep -q "volume s18/db made" "$WORK/f18h/log" || fail "fake-h did not make the volume: $(cat "$WORK/f18h/log")"
+	nx 0 decisions --from 1.0 --kind volume_node --tenant s18
+	say "pg runs on fake-h with db empty; the volume's node decisions:"
+	say "$OUT" | grep volume_node | sed 's/^/    /' | cut -c1-200
+	stopfake "$F18H"
 	no_failed
 fi
 

@@ -48,6 +48,7 @@ DNS_ADDR=127.0.0.1 DNS_PORT=5353
 ACME_PORT=14000 MGMT_PORT=15000
 KEY_NAME=ng-testbed-update
 VG=ngtestbed VG_SIZE=4G
+BIND_DIR=/var/lib/bind/ng-testbed
 LIVE=/etc/nextgen/live
 
 say() { printf '%s\n' "$*"; }
@@ -133,6 +134,12 @@ api_cert() {
 }
 
 dns_up() {
+	# Ubuntu's AppArmor profile for named lets it read and write only under its own
+	# directories, such as /var/lib/bind, so there the DNS files live in one of them.
+	if [ -d /var/lib/bind ] && [ ! -e "$TB/dns" ]; then
+		mkdir -p "$TB" "$BIND_DIR"
+		ln -s "$BIND_DIR" "$TB/dns"
+	fi
 	mkdir -p "$TB/dns"
 	chmod 755 "$TB" "$TB/dns"
 	if [ ! -f "$TB/dns/tsig.key" ]; then
@@ -275,6 +282,7 @@ down)
 			for _ in $(seq 25); do alive "$p" || break; sleep 0.2; done
 		fi
 	done
+	rm -rf "$BIND_DIR"
 	# LVM keeps copies of each group's metadata in /etc/lvm; they are ours only for our group.
 	rm -f /etc/lvm/backup/"$VG" /etc/lvm/archive/"$VG"_*.vg
 	if [ -s "$TB/installed-packages" ]; then

@@ -1,0 +1,130 @@
+#!/bin/bash
+# restore-drill.sh: restores a backup made by backup.sh into an empty directory, starts a
+# server on it, and shows that it is whole (plans/home-trial.md, C6, "The control plane").
+#
+#   restore-drill.sh --from BACKUP --into EMPTY_DIR --secret-key FILE [--bin PATH]
+#                    [--listen 127.0.0.1:0] [--keep-running]
+#
+# BACKUP is one nextgen-<time>/ directory. FILE is the secrets root key, restored from the
+# owner's password manager; the drill never copies or prints it, and refuses a key inside
+# the backup. NEXTGEN_TOKEN is the owner's token (also from the password manager); without
+# it the drill adds a token for the person "drill" to the restored token file, which
+# enrolment at start writes into the store as one changeset.
+#
+# It shows, in order:
+#   1. every file matches the backup's MANIFEST;
+#   2. the server starts on the copy, and its applied index is at least the snapshot's;
+#   3. the objects: the tenants, and in each the objects of the common kinds, counted;
+#   4. every secret version the store names opens: `secret reveal --version N` for each, its
+#      output to /dev/null (nothing is printed), and no secret has an open R0501, which the
+#      secrets controller opens at start for each version the provider does not hold.
+# Step 4 reads values through reveal, which records the reveal in the store; it runs after
+# the index is shown. The check inside the server, that restore asks for the key and opens
+# every value before taking changes, is not built yet: until it is, a version that does not
+# open is found here, after the server already takes changes.
+#
+# A real restore is the same with --into /var/lib/nextgen/server and /etc/nextgen/tokens put
+# back, then the units started; this drill leaves both alone.
+set -uo pipefail
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'restore-drill: %s\n' "$*" >&2; exit 1; }
+
+from="" into="" key="" bin=/usr/local/bin/nextgen listen=127.0.0.1:0 keeprunning=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	--from) from=$2; shift 2 ;;
+	--into) into=$2; shift 2 ;;
+	--secret-key) key=$2; shift 2 ;;
+	--bin) bin=$2; shift 2 ;;
+	--listen) listen=$2; shift 2 ;;
+	--keep-running) keeprunning=1; shift ;;
+	*) die "usage: restore-drill.sh --from BACKUP --into EMPTY_DIR --secret-key FILE [--bin PATH] [--listen ADDR] [--keep-running]" ;;
+	esac
+done
+[ -f "$from/MANIFEST" ] || die "$from is not a backup (no MANIFEST)"
+[ -f "$key" ] || die "--secret-key: no file $key"
+mkdir -p "$into"
+[ -z "$(ls -A "$into")" ] || die "$into is not empty"
+rf=$(cd "$from" && pwd -P)
+case "$(cd "$(dirname "$key")" && pwd -P)/" in "$rf"/*) die "the key $key is inside the backup: a backup must not hold it" ;; esac
+
+failed=0
+bad() { say "FAIL: $*"; failed=1; }
+
+say "1. the files"
+(cd "$from" && sed -n '/^[0-9a-f]\{64\}  /p' MANIFEST | sha256sum -c --quiet) || die "the backup does not match its MANIFEST"
+snapidx=$(sed -n 's/^snapshot_index //p' "$from/MANIFEST")
+cp -a "$from/server" "$into/server"
+cp -a "$from/tokens" "$into/tokens"
+say "   $(sed -n '/^[0-9a-f]\{64\}  /p' "$from/MANIFEST" | wc -l) files match the MANIFEST; the snapshot is at index $snapidx"
+
+say "2. the server"
+if [ -z "${NEXTGEN_TOKEN:-}" ]; then
+	NEXTGEN_TOKEN=$("$bin" token add --file "$into/tokens" --person drill --role admin | tail -1)
+	say "   no NEXTGEN_TOKEN: added a token for the person drill to the restored token file"
+fi
+export NEXTGEN_TOKEN
+"$bin" server --dir "$into/server" --tokens "$into/tokens" --secret-key "$key" --listen "$listen" >"$into/server.out" 2>"$into/server.err" &
+pid=$!
+stopserver() { [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null && wait "$pid" 2>/dev/null; pid=""; }
+[ "$keeprunning" = 1 ] || trap stopserver EXIT
+i=0
+until [ -s "$into/server/nextgen.addr" ]; do
+	kill -0 "$pid" 2>/dev/null || die "the server exited while starting: $(tail -3 "$into/server.err")"
+	i=$((i + 1))
+	[ $i -gt 600 ] && die "the server did not listen within 60 s"
+	sleep 0.1
+done
+nx() { "$bin" "$@" --dir "$into/server"; }
+applied=$(nx status --field applied)
+say "   started; applied index $applied, snapshot index $snapidx"
+[ "$applied" -ge "$snapidx" ] || bad "applied index $applied is below the snapshot's $snapidx"
+
+say "3. the objects"
+total=0
+tenants() { # the tenant paths under $1, depth first
+	local t
+	for t in $(nx list tenant --tenant "$1" | awk '$NF == "live" {print $1}'); do
+		[ "$t" = "${1##*/}" ] && continue
+		say "$1/$t"
+		tenants "$1/$t"
+	done
+}
+for t in root $(tenants root); do
+	line=""
+	for k in workload volume route domain gateway secret; do
+		n=$(nx list "$k" --tenant "$t" 2>/dev/null | awk '$NF == "live"' | wc -l)
+		[ "$n" -gt 0 ] && line="$line $k $n," && total=$((total + n))
+	done
+	say "   $t:${line%,}"
+done
+say "   $total objects of those kinds"
+
+say "4. the secret versions"
+opened=0
+for t in root $(tenants root); do
+	for s in $(nx secret list --tenant "$t" --json 2>/dev/null | sed -n 's/^    "name": "\(.*\)",$/\1/p'); do
+		for n in $(nx secret show "$s" --tenant "$t" --json | sed -n 's/^ *"n": \([0-9]*\),$/\1/p'); do
+			if nx secret reveal "$s" --tenant "$t" --version "$n" --json >/dev/null 2>"$into/reveal.err"; then
+				opened=$((opened + 1))
+			else
+				bad "secret $s version $n in $t does not open: $(head -1 "$into/reveal.err")"
+			fi
+		done
+		if nx explain secret "$s" --tenant "$t" 2>/dev/null | grep -q 'R0501'; then
+			bad "secret $s in $t has R0501 open: the provider lacks a version the store names"
+		fi
+	done
+done
+say "   $opened secret versions open"
+
+if [ "$failed" = 0 ]; then
+	say "RESTORED: index $applied, $total objects, $opened secret versions open"
+else
+	say "NOT RESTORED WHOLE: see the FAIL lines"
+fi
+if [ "$keeprunning" = 1 ]; then
+	say "the server runs on $into/server (pid $pid)"
+fi
+exit "$failed"

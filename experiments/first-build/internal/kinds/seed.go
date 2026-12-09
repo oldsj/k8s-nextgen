@@ -76,13 +76,27 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"actor","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"tenant","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"role","type":{"base":"enum","values":["admin","node"]},"required":true,"effect":"live"}]}`},
-	// A secret records that a value exists, its versions and who set each (home trial slice
-	// 4). The value is never here: it is in the secret provider (internal/secrets). Only
-	// `secret set` writes these objects. versions maps "v" and a version number (v1, v2) to
-	// its writer's identity.
+	// A secret records that a set of named fields exists, its versions and who changed each. The
+	// values are never here: they are in the secret provider (internal/secrets). Only the
+	// secret commands write these objects. version is the latest version's number. versions
+	// has one record per version, in order: n, who wrote it (by, and agent when an agent acted
+	// for them), when (at, RFC 3339), how (set, generated or imported), and its field names
+	// joined by commas (a record holds no list in this release; a field's name has no comma).
+	// destroyed_at and destroyed_by say when and by whom its value was destroyed; revealed_at
+	// and revealed_by record the last `secret reveal` of it.
 	{"secret", `{"class":"declared","converges":"commit","fields":[
 		{"name":"version","type":{"base":"int","min":1},"required":true,"effect":"live"},
-		{"name":"versions","type":{"base":"map","elem":{"base":"string"}},"required":true,"effect":"live"},
+		{"name":"versions","type":{"base":"list","elem":{"base":"record","fields":[
+			{"name":"n","type":{"base":"int","min":1},"required":true},
+			{"name":"by","type":{"base":"string","max_len":64},"default":""},
+			{"name":"agent","type":{"base":"string","max_len":64},"default":""},
+			{"name":"at","type":{"base":"string","max_len":40},"default":""},
+			{"name":"how","type":{"base":"enum","values":["set","generated","imported"]},"default":"set"},
+			{"name":"fields","type":{"base":"string","max_len":8192},"default":""},
+			{"name":"destroyed_at","type":{"base":"string","max_len":40},"default":""},
+			{"name":"destroyed_by","type":{"base":"string","max_len":64},"default":""},
+			{"name":"revealed_at","type":{"base":"string","max_len":40},"default":""},
+			{"name":"revealed_by","type":{"base":"string","max_len":64},"default":""}]}},"required":true,"effect":"live"},
 		{"name":"provider","type":{"base":"enum","values":["file"]},"default":"file","effect":"live"}],
 		"diagnoses":` + secretDiagnoses + `}`},
 	{"workload", `{"class":"declared","converges":"controller","fields":[
@@ -96,13 +110,17 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"ready_within","type":{"base":"quantity","unit":"duration","min":1000,"max":600000},"default":"10s","effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"restart"},
 		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"},
-		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"default":[],"effect":"replace"}],
+		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"default":[],"effect":"replace"},
+		` + workloadSecretFields + `,
+		{"name":"outside","type":{"base":"list","elem":{"base":"record","fields":[{"name":"destination","type":{"base":"string","max_len":253},"required":true},{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"default":[],"effect":"live"}],
 		"diagnoses":` + workloadDiagnoses + `}`},
 	// A volume (plans/home-trial.md, C1). Pinned is the one class built: a thick LV on one node,
 	// which its volume_node decision fixes at the first placement of a workload that attaches it.
+	// replacements counts `volume replace --empty`: each acknowledges the data lost (C6).
 	{"volume", `{"class":"declared","converges":"commit","fields":[
 		{"name":"class","type":{"base":"enum","values":["portable","pinned","shared"]},"required":true,"effect":"replace"},
-		{"name":"size","type":{"base":"quantity","unit":"bytes","min":67108864,"max":17592186044416},"required":true,"effect":"replace"}],
+		{"name":"size","type":{"base":"quantity","unit":"bytes","min":67108864,"max":17592186044416},"required":true,"effect":"replace"},
+		{"name":"replacements","type":{"base":"int","min":0},"default":0,"effect":"live"}],
 		"diagnoses":` + volumeDiagnoses + `}`},
 	// The edge (plans/home-trial.md, slice 3). Gateways and certificate providers live in the
 	// root tenant, and a route or a tenant names a gateway there by name, as text: a reference
@@ -138,7 +156,9 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"records_credential","type":{"base":"ref","ref":"secret"},"effect":"live"},
 		{"name":"directory","type":{"base":"string","max_len":512},"default":"` + ACMEDirectory + `","effect":"live"},
 		{"name":"directory_root","type":{"base":"string","max_len":16384},"default":"","effect":"live"},
-		{"name":"contact","type":{"base":"string","max_len":254},"default":"","effect":"live"}],
+		{"name":"contact","type":{"base":"string","max_len":254},"default":"","effect":"live"},
+		{"name":"zone","type":{"base":"string","max_len":253},"default":"","effect":"live"},
+		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"default":{},"effect":"live"}],
 		"diagnoses":` + domainDiagnoses + `}`},
 	// The decision kinds (stage 2's fields). Each has its one index, names the facts it copies
 	// (ADR 0003), and refers to the declared object it is about by identity, as text: a name
@@ -154,7 +174,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"},
 		{"name":"boot","type":{"base":"string","max_len":36},"default":"","effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
-		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts"],"fields":[
+		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts","workload.secrets","workload.secret_versions"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -169,11 +189,15 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":` + memoryFloor + `,"max":68719476736},"effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
-		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"effect":"live"}]}`},
+		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"effect":"live"},
+		` + placementSecretFields + `]}`},
 	// volume_node fixes a Pinned volume's node, once, at the first placement that needs it.
+	// replacement is the volume's replacements when it was fixed: `volume replace --empty`
+	// raises the volume's count, and the next placement fixes the volume again, empty.
 	{"volume_node", `{"class":"decision","converges":"commit","fields":[
 		{"name":"volume","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
-		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"}]}`},
+		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"replacement","type":{"base":"int","min":0},"default":0,"effect":"live"}]}`},
 	{"instance", `{"class":"decision","converges":"commit","fields":[
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -219,6 +243,36 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"directory","type":{"base":"string","max_len":512},"default":"","effect":"live"},
 		{"name":"account","type":{"base":"string","max_len":512},"default":"","effect":"live"}]}`},
 }
+
+// A secret reference (design.md, "Secrets"): the secret's name, one field or the whole secret,
+// where it lands, and an optional hold. The same record shape serves any kind that uses a
+// secret; the workload is the one that has it in this release.
+//   - deliver file (the default): path is a file for one field, or a directory with one file
+//     per field for a whole secret; mode is the files' mode, one of 0400, 0440 and 0444
+//     (plan checks it: an enum's values are identifiers), and user their owner (absent: the
+//     user the image's process runs as).
+//   - deliver environment: one field as the variable named by variable (default: the field's
+//     name), or every field of a whole secret as a variable of the field's name.
+//   - version, when given, holds the workload at that version.
+//
+// secret_versions is the recorded decision: for each secret the object names, the version it
+// runs. Admission writes it, never the author: a new reference records the latest version, a
+// re-applied object keeps what is recorded, and `secret set` and `secret roll` move it.
+const secretRefRecord = `{"base":"list","elem":{"base":"record","fields":[
+	{"name":"secret","type":{"base":"string","max_len":63},"required":true},
+	{"name":"field","type":{"base":"string","max_len":63}},
+	{"name":"version","type":{"base":"int","min":1}},
+	{"name":"deliver","type":{"base":"enum","values":["file","environment"]},"default":"file"},
+	{"name":"path","type":{"base":"string","max_len":255}},
+	{"name":"variable","type":{"base":"string","max_len":255}},
+	{"name":"mode","type":{"base":"string","max_len":4},"default":"0400"},
+	{"name":"user","type":{"base":"int","min":0,"max":4294967294}}]}}`
+
+const workloadSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"default":[],"effect":"restart"},
+		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"default":{},"effect":"restart"}`
+
+const placementSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"effect":"live"},
+		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"effect":"live"}`
 
 // workloadDiagnoses are the twelve declarations on the workload kind (plans/stage2.md, "The
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
@@ -343,7 +397,7 @@ const routeDiagnoses = `[
 	{"code":"R0202","title":"the host is not one label below its domain",
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
 	          {"name":"instead","type":{"base":"string"}}],
-	 "message":"{host} is not one label below {domain}, so the shared certificate *.{domain} does not cover it",
+	 "message":"{host} is more than one label below {domain}, so the shared certificate, which names {domain} and *.{domain}, does not cover it",
 	 "help":"use a host one label below {domain}, such as {instead}, or declare a domain for the labels above it; certificate: own will cover it once built"},
 	{"code":"R0203","title":"the host is already routed",
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true}],
@@ -373,7 +427,7 @@ const routeDiagnoses = `[
 	 "message":"{host} is under domain {domain}, which obtains no certificates (domain {object} has certificates: none)",
 	 "help":"set certificates: dns-challenge on domain {object}, with a DNS method and its credential"}]`
 
-// domainDiagnoses are the domain kind's. Plan raises R0403 to R0406 at plan time; the
+// domainDiagnoses are the domain kind's. Plan raises R0403 to R0408 at plan time; the
 // certificates controller opens R0401 and R0402 on the domain.
 const domainDiagnoses = `[
 	{"code":"R0401","title":"the domain's DNS self-check failed",
@@ -402,7 +456,15 @@ const domainDiagnoses = `[
 	{"code":"R0406","title":"the domain is already declared",
 	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true}],
 	 "message":"{domain} is already declared by domain {other}",
-	 "help":"a domain is declared once; change domain {other} instead"}]`
+	 "help":"a domain is declared once; change domain {other} instead"},
+	{"code":"R0407","title":"routes still fall under the domain",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"routes","type":{"base":"string"},"required":true}],
+	 "message":"domain {domain} cannot be deleted: no other declared domain covers {routes}",
+	 "help":"delete those routes first, or declare a domain that covers them, in the same changeset or before"},
+	{"code":"R0408","title":"the change leaves routes with no certificate",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"routes","type":{"base":"string"},"required":true}],
+	 "message":"this change to domain {domain} leaves {routes} with no certificate: no declared domain's certificate names them after it",
+	 "help":"change or delete those routes first, or declare a domain that covers them, in the same changeset or before"}]`
 
 // memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of
 // plans/stage4.md). Below it, plan refuses the field.

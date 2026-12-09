@@ -15,6 +15,8 @@
 
 Kubernetes is a key-value store of loosely typed objects with dozens of independent polling loops around it. Most of its day-2 pain comes from that foundation: half-applied changes, references that are only name strings, no record of why anything happened, and no history.
 
+The prompt and first answer this design grew from are kept word for word in [origin.md](origin.md), as the north star and not as dogma: the decisions are here and in the ADRs.
+
 This design changes the foundations: the state store, the workload unit, the network model, and how nodes and capacity are managed. Node operating system management and every kind of autoscaling are part of the core, not add-ons. The state store is the most valuable change: its parts exist in other systems, but no orchestrator combines them. The first thing built is the core state model with a minimal runtime on one machine. It does not start as a tool beside existing Kubernetes clusters.
 
 ## Principles

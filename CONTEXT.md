@@ -15,7 +15,7 @@ A type of object. A kind is itself an object in the store.
 _Avoid_: Resource type, CRD, schema
 
 **Kind revision**:
-One revision of a kind. Current objects of the kind have the shape of its current kind revision, each kind revision is a table of its own, and history keeps every object in the kind revision it was written in.
+One revision of a kind. Current objects of the kind have the shape of its current kind revision. A compatible change's kind revision extends its predecessor's tables; an incompatible change's has tables of its own. History keeps every object in the kind revision it was written in, found by the log index it was written at.
 _Avoid_: Schema version, API version, kind version
 
 **Declared object**:
@@ -33,6 +33,10 @@ _Avoid_: Status, assignment, binding
 **Reference**:
 A typed link from one object to another. It is unresolved until its target exists, and a new reference to a retiring object stays unresolved. Once resolved, a declared object's reference stops its target being deleted; a decision's or observation's belongs to its target and is retired with it; history refers to an identity at a revision and blocks nothing.
 _Avoid_: Pointer, link, name reference, weak reference
+
+**Reference history**:
+The store's record of every change to a reference's target, so that a read at a past point shows each reference as it was then, not as it is now.
+_Avoid_: Link history, reference log, edge history
 
 **View**:
 The combined reading of a declared object: its declaration, the decisions controllers have made about it, and the current observations.
@@ -245,6 +249,10 @@ _Avoid_: Agent ID, boot ID
 A node's private key, made on the node and never leaving it. The node proves it in every session, and removing the node discards it.
 _Avoid_: Node certificate, join token, bootstrap token
 
+**Cluster authority**:
+The cluster's own certificate authority. Its key is derived from the secrets root key, and it signs the control plane's certificate, which nodes and tools pin.
+_Avoid_: CA, cluster CA, root CA
+
 **Supervisor**:
 The process that runs an instance's sandbox for one placement generation. It outlives the node agent and records how the instance ended.
 _Avoid_: Shim, conmon, container monitor
@@ -374,7 +382,7 @@ A plan's prediction that a change will not work as things stand, which does not 
 _Avoid_: Lint, advisory
 
 **Finalize**:
-The changeset that records a new cluster version once every control-plane member runs the new release, after which rolling back to the previous release is refused. A member halted on an older release blocks it.
+The changeset that records a new cluster version once every control-plane member runs the new release, carrying the release's own changes to its kinds in one log entry, after which rolling back to the previous release is refused. A member halted on an older release blocks it.
 _Avoid_: Commit, activate, complete upgrade
 
 **Release**:
@@ -396,6 +404,10 @@ _Avoid_: Version, generation
 **Commit time**:
 The time the leader gives a log entry: its clock's time, or the previous entry's if that is later, so it never decreases. An as-of time resolves to the last entry at or before it.
 _Avoid_: Timestamp
+
+**Read point**:
+The log index an as-of answer was read at, with that index's commit time. Every as-of answer names its read point.
+_Avoid_: Snapshot time, as-of time, read timestamp
 
 **Running time**:
 Time the control plane has spent running. It stops while the control plane is stopped, suspended or paused. Each log entry carries it, so it continues after a restart.

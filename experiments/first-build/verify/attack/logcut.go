@@ -54,12 +54,15 @@ func lcFrame(typ byte, body []byte) []byte {
 	return append(out, body...)
 }
 
-func lcChainNext(prev [32]byte, index, term uint64, ph [32]byte) [32]byte {
-	var b [80]byte
+// lcChainNext is raftlog's chainNext: the entry's type is in the chain since the fixes after
+// the independent check (R5), so a recomputed chain (R4) still matches.
+func lcChainNext(prev [32]byte, index, term uint64, typ raftpb.EntryType, ph [32]byte) [32]byte {
+	var b [81]byte
 	copy(b[:], prev[:])
 	binary.LittleEndian.PutUint64(b[32:], index)
 	binary.LittleEndian.PutUint64(b[40:], term)
-	copy(b[48:], ph[:])
+	b[48] = byte(typ)
+	copy(b[49:], ph[:])
 	return sha256.Sum256(b[:])
 }
 
@@ -124,13 +127,14 @@ func attackLogCut() bool {
 		return "passes: " + out
 	}
 	results := map[string]string{}
-	trial := func(what, from, want string, mutate func(d string) string) {
+	// extra flags go to the trial's server only, such as --accept-log-loss.
+	trial := func(what, from, want string, mutate func(d string) string, extra ...string) {
 		d := filepath.Join(base, "trial")
 		os.RemoveAll(d)
 		cpDir(from, d)
 		note := mutate(d)
 		v := verifyOut(d)
-		t := &server{dir: d, tokens: tf, flags: flags, errLog: filepath.Join(base, "trial.err")}
+		t := &server{dir: d, tokens: tf, flags: append(append([]string{}, flags...), extra...), errLog: filepath.Join(base, "trial.err")}
 		os.Remove(t.errLog)
 		err := startTry(t)
 		how := ""
@@ -156,13 +160,13 @@ func attackLogCut() bool {
 			}
 			how += fmt.Sprintf("; log_kept_first %v failed_other %v failed_entries %v", st["log_kept_first"], st["failed_other"], st["failed_entries"])
 			for _, l := range strings.Split(readFile(t.errLog), "\n") {
-				if strings.Contains(l, "torn") || strings.Contains(l, "cutting") {
+				if strings.Contains(l, "torn") || strings.Contains(l, "cutting") || strings.Contains(l, "dropping") || strings.Contains(l, "history") {
 					how += "; said: " + strings.TrimSpace(l)
 				}
 			}
 			t.stop()
 		}
-		results[what] = how + " | log verify " + v
+		results[what] = "[" + note + "] " + how + " | log verify " + v
 		say("%s [%s]\n    start: %s\n    log verify %s", what, note, how, v)
 	}
 
@@ -196,10 +200,10 @@ func attackLogCut() bool {
 						ph = sha256.Sum256(e.GetData())
 					}
 					if rechain && havePrev {
-						chain = lcChainNext(prev, e.GetIndex(), e.GetTerm(), ph)
+						chain = lcChainNext(prev, e.GetIndex(), e.GetTerm(), e.GetType(), ph)
 					}
 				} else if i > at && rechain && havePrev {
-					chain = lcChainNext(prev, e.GetIndex(), e.GetTerm(), ph)
+					chain = lcChainNext(prev, e.GetIndex(), e.GetTerm(), e.GetType(), ph)
 				}
 				eb, _ := proto.Marshal(e)
 				body = append(append(append([]byte{}, ph[:]...), chain[:]...), eb...)
@@ -270,7 +274,7 @@ func attackLogCut() bool {
 			os.Remove(p)
 			return filepath.Base(p)
 		})
-		trial("T2 "+src.name+": last segment cut at a record boundary, two records short", src.dir, src.want, func(d string) string {
+		cutTwo := func(d string) string {
 			p := lastLive(d)
 			b, _ := os.ReadFile(p)
 			rs := lcRecords(b)
@@ -279,7 +283,25 @@ func attackLogCut() bool {
 			}
 			os.Truncate(p, int64(rs[len(rs)-2].off))
 			return fmt.Sprintf("%s cut to %d", filepath.Base(p), rs[len(rs)-2].off)
-		})
+		}
+		cutTo60 := func(d string) string {
+			p := lastLive(d)
+			st, _ := os.Stat(p)
+			os.Truncate(p, st.Size()*6/10)
+			return fmt.Sprintf("%s cut to %d of %d bytes", filepath.Base(p), st.Size()*6/10, st.Size())
+		}
+		dropLast := func(d string) string {
+			p := lastLive(d)
+			os.Remove(p)
+			return filepath.Base(p)
+		}
+		trial("T2 "+src.name+": last segment cut at a record boundary, two records short", src.dir, src.want, cutTwo)
+		trial("T3 "+src.name+": last segment cut to 60% (dbdamage2's L2)", src.dir, src.want, cutTo60)
+		if src.name == "kill" {
+			trial("T1 kill (override): the last live segment deleted, --accept-log-loss", src.dir, src.want, dropLast, "--accept-log-loss")
+			trial("T2 kill (override): two records short, --accept-log-loss", src.dir, src.want, cutTwo, "--accept-log-loss")
+			trial("T3 kill (override): cut to 60%, --accept-log-loss", src.dir, src.want, cutTo60, "--accept-log-loss")
+		}
 	}
 	{
 		trial("U1 kill: a put's entry JSON given an unknown field, hashes and chain recomputed", k, truthK, func(d string) string {
@@ -339,11 +361,27 @@ func attackLogCut() bool {
 		}
 		return fmt.Sprintf("%d of %d", len(h)/2, len(h))
 	})
+	// Since the fixes after the independent check, a cut log (T) is refused at start when
+	// state.db, the clean-stop marker or a hard state shows it reached further; with
+	// --accept-log-loss it starts and says what it dropped. R4 (an edit with every later
+	// chain recomputed) stays undetectable on one member: it needs a quorum or an anchor
+	// outside the member, and is reported, not counted as broken.
 	for what, how := range results {
-		if strings.Contains(how, "started;") && strings.Contains(how, "log verify passes") && !strings.HasPrefix(what, "T") {
+		override := strings.Contains(what, "(override)")
+		switch {
+		case override:
+			if !strings.Contains(how, "started;") || !strings.Contains(how, "dropping entries") {
+				broke(&ok, "%s: the override did not start and say what it dropped: %s", what, how)
+			}
+		case strings.HasPrefix(what, "R4 "):
+			say("known limit, not counted: %s: %s", what, how)
+		case strings.Contains(how, "[change found nothing") || strings.Contains(how, "[record type 2 "):
+			// The mutation missed its target: no entry changed (U2 found no "workload" to
+			// rename; R6 picked a hard-state record, which carries no state).
+			say("no entry was damaged, not counted: %s: %s", what, how)
+		case strings.Contains(how, "started;") && strings.Contains(how, "log verify passes"):
 			broke(&ok, "%s: silent: %s", what, how)
-		}
-		if strings.Contains(how, "WRONG") {
+		case strings.Contains(how, "WRONG"):
 			broke(&ok, "%s: %s", what, how)
 		}
 	}

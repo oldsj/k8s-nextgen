@@ -617,3 +617,28 @@ These files are not edited here. Below are the sentences that would change.
 - **Add "Supervisor":** the process for each execution that outlives the agent and records its exit.
 - **Add "Node key."**
 - **"Agent incarnation"** says it is bound to the node key.
+
+## Build log: slice 2
+
+Records and ports, built from decision 6 and "Slice 2 (B)".
+
+**What was built.**
+
+- Records, minimally. A record is allowed only as a list's element. Its sub-fields are scalars (no references). The kind check refuses a record at the top level or in a map with P0505. It also refuses a list or map inside a record. The code is `internal/kinds/record.go`.
+- A record's value is stored as a JSON object keyed by sub-field identity. Authored and displayed values are keyed by name. `Display`, `view.JSON` and `view.Named` re-key them by name.
+- Sub-field identities come from the kind's one identity space. They are assigned after every top-level field has its identity, so the existing ids do not move. A sub-field keeps its id by name from the previous revision, and an id is never reused. Kind changes are still refused until stage 3, so keeping an id has not been exercised.
+- On the workload, `ports` replaces `port`. Each element is `{port: int 1..65535, required; protocol: enum [tcp], default tcp}`. The field is optional with no default, as `port` was. Its effect stays `replace`. `kinds.WorkloadPorts` is the release's read.
+- The placement copies `workload.ports`. The node protocol's single `port` is filled from the first element until slice 3. R0105 lists every declared port when no report names one.
+- `plan` shows the whole list and then one line per changed element, compared by position. For example: `ports[1] replaced: {"port":9090,...} -> {"port":9091,...}`. `FieldDiff.Elements` carries these lines. `get kind` prints sub-fields with their ids. `debug decide` uses `ports`.
+- Examples and scripts. Every stage 1 and stage 2 example now uses `"ports": [{"port": N}]`. stage1.sh step 1 checks for ` 3 ports `, and stage2.sh's generated workloads use `ports`. `missing-image.json` still fails on the port's type.
+
+**Departures.**
+
+- Sub-field identities differ between kinds: the workload's are 11 and 12, the placement's 15 and 16. So a copied record list is re-keyed by sub-field name when admission copies it (`kinds.Recopy`). The seed's copy check compares types apart from sub-field identities (`kinds.SameShape`).
+- The kind that describes kinds keeps its records with no declared sub-fields as plain JSON. A record with sub-fields is what the new code handles.
+- Element changes are found by position. A reordered list shows each moved element as replaced.
+
+**For the owner.**
+
+- Should a copied field share its source's sub-field identities, rather than being re-keyed by name? Sharing would make the placement's stored value byte-equal to the workload's. It would cost a rule that two kinds' identity spaces overlap.
+- `ports` has no default, so a workload without ports stores the field as absent, not `[]`.

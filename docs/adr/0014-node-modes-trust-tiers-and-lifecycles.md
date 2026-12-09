@@ -50,4 +50,4 @@ Laptops, spot machines and self-managed machines whose operators have root all j
 
 ## Open
 
-- **What detects two agents with one recorded incarnation.** Two agents from a cloned machine or a copied state directory carry the same incarnation and token. Both were welcomed and kept replacing each other's session, losing 20 restarts in about 2 s ([REPORT-stage2.md](../../experiments/first-build/verify/REPORT-stage2.md), finding 4). Refusing a second session does not catch it, and admitting a node by its key covers a copied key no better, by inference: detecting a clone needs something the copy cannot carry.
+- **What detects two agents with one recorded incarnation.** Two agents from a cloned machine or a copied state directory carry the same incarnation and token. Both were welcomed and kept replacing each other's session, losing 20 restarts in about 2 s (the stage 2 verification report, finding 4). Refusing a second session does not catch it, and admitting a node by its key covers a copied key no better, by inference: detecting a clone needs something the copy cannot carry.

@@ -1,6 +1,6 @@
 # Foundation pass: entry format 2, the kept log, and the seams
 
-This pass comes before any new stage. It changes the stored formats once, while every store is disposable. It also fixes what the review ([first-build-review.md](../../../docs/first-build-review.md)) and the store study ([store-unconstrained.md](../../../docs/research/store-unconstrained.md)) found cheap to change now and expensive later.
+This pass comes before any new stage. It changes the stored formats once, while every store is disposable. It also fixes what the review (the first build's review) and the store study ([store-unconstrained.md](../../../docs/research/store-unconstrained.md)) found cheap to change now and expensive later.
 
 The two scripts stay the tests. A slice adds a script line only where a new behaviour would otherwise have no check. After every slice, `scripts/stage1.sh` and `scripts/stage2.sh` pass in the dev pod. On the laptop, build only with `nice -n 19 go build -p 2`.
 
@@ -369,7 +369,7 @@ This is a brief for a verifier who built none of this.
 The builder edits none of these. The owner changes them together.
 
 **ADR 0001.** After "Such a change ships in a release, through expand and finalize", add:
-> The release's code reads a declared kind's field only through the list's own declarations, so a read the list lacks cannot be written. The guard is at run time ([first-build-review.md](../first-build-review.md), finding 2).
+> The release's code reads a declared kind's field only through the list's own declarations, so a read the list lacks cannot be written. The guard is at run time (the first build's review, finding 2).
 
 **ADR 0003.** At the end of the "Observed objects" bullet, add:
 > An observed kind is a kind of the observed class: its kind object is in the store and checked like any other, and its objects are never in the log. A member keeps each object's current observation in memory, rebuilt from reports after a restart, with no history.

@@ -17,6 +17,10 @@
 #   8  two control planes from one backup on one zone (the re-check at 887c4e1, N3): neither
 #      removes the other's records; each lists them in R0411; a person's remove_records removes
 #      one, and a wildcard companion (N4) does not stall the domain
+#   9  a restored control plane holds its outward writes (N3 (b)): backed up and restored as
+#      the drill does; while held a new route, a deleted route and a new domain reach neither
+#      the zone nor the test authority; a node's token cannot lift the hold; a person's can,
+#      and then the writes and the order happen with no restart
 #
 # It needs the test bed up (TESTBED_NO_VG=1 scripts/home-trial/testbed.sh up > tb.env, as root
 # on Linux; a container will do), its variables in the environment, and root, because step 4
@@ -29,7 +33,7 @@ BIN=${NEXTGEN:-bin/nextgen}
 for v in TESTBED_ZONE TESTBED_DNS TESTBED_DNS_PORT TESTBED_TSIG_NAME TESTBED_TSIG_FILE TESTBED_TSIG_SECRET_FILE TESTBED_ACME_DIRECTORY TESTBED_API_ROOT; do
 	[ -n "${!v:-}" ] || { echo "cp-shown: $v is not set; bring the test bed up and load its variables" >&2; exit 1; }
 done
-STEPS=${*:-1 2 3 4 5 6 7 8}
+STEPS=${*:-1 2 3 4 5 6 7 8 9}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/cp-shown.XXXXXX")
 TOK=$WORK/tokens
 AUTH="$TESTBED_DNS:$TESTBED_DNS_PORT"
@@ -145,7 +149,7 @@ setup() {
 
 # fresh: each step starts with a new store, so the names an earlier step's store wrote would
 # be foreign to it; they are cleared first.
-fresh() { for n in a b c other nas wild mail note late gone one two three four "*"; do nsup "update delete $n.$Z"; nsup "update delete _nextgen.$n.$Z"; done; nsup "update delete _nextgen.$Z"; nsup "update delete $Z A"; }
+fresh() { for n in a b c other nas wild mail note late gone one two three four nine late9 "*"; do nsup "update delete $n.$Z"; nsup "update delete _nextgen.$n.$Z"; done; nsup "update delete _nextgen.$Z"; nsup "update delete $Z A"; }
 
 for s in $STEPS; do fresh; case $s in
 1)
@@ -488,6 +492,78 @@ PY
 	nsup "update delete _nextgen.*.$Z TXT"
 	for h in one two three four; do nsup "update delete $h.$Z"; nsup "update delete _nextgen.$h.$Z"; done
 	stop
+	;;
+9)
+	step "9. A restored control plane holds its outward writes until a person lifts the hold"
+	setup
+	waitfor 120 "serial" get certificate tb --tenant root
+	NEXTGEN_TOKEN=$TOKEN_owner bash scripts/home-trial/backup.sh --target "$WORK/backups" --dir "$WORK/main" --tokens "$TOK" \
+		--secret-key "$WORK/main.secrets.key" --bin "$BIN" >"$WORK/backup9.out" 2>&1 || fail "backup.sh: $(tail -3 "$WORK/backup9.out")"
+	B9=$(ls -d "$WORK"/backups/nextgen-* | tail -1)
+	# After the backup the live one writes a record the backup does not have (late9), then
+	# stops, as for a drill on the live machine's day.
+	route late9
+	until_dns 30 "late9.$Z" A 192.0.2.10
+	sleep 3
+	stop
+	"$BIN" restore --from "$B9" --secret-key "$WORK/main.secrets.key" --secret-key-to "$WORK/r9.secrets.key" --dir "$WORK/r9" \
+		--tokens "$WORK/tok9" >"$WORK/restore9.out" 2>&1 || fail "restore: $(tail -5 "$WORK/restore9.out")"
+	MAINTOK=$TOK
+	TOK=$WORK/tok9
+	orders() { grep -c -i 'new-order\|order.*created\|POST /order-plz' "$TB/pebble/pebble.log"; }
+	zone() { dig +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" -k "$TESTBED_TSIG_FILE" "$Z" AXFR | grep -v -E '^;|SOA|TSIG|^$' | sort; }
+	o0=$(orders)
+	z0=$(zone)
+	serve "$WORK/r9"
+	nx 0 decisions --from 1.0 --kind diagnosis
+	d0=$(say "$OUT" | grep -c .)
+	# While held: a new route, a deleted route, and a new domain that needs a certificate.
+	route nine
+	nx 0 delete route b --tenant t1
+	printf '{"changes":[{"op":"put","kind":"domain","name":"sub","fields":{"domain":"sub.%s","zone":"%s","dns":"rfc2136","credential":"tsig","dns_server":"%s","dns_key_name":"%s","directory":"%s","directory_root":%s}}]}' \
+		"$Z" "$Z" "$AUTH" "$TESTBED_TSIG_NAME" "$TESTBED_ACME_DIRECTORY" "$(python3 -I -c 'import json,sys; print(json.dumps(open(sys.argv[1]).read()))' "$TESTBED_API_ROOT")" >"$WORK/sub.json"
+	nx 0 apply -f "$WORK/sub.json" --tenant root
+	sleep 7 # three passes of each controller (2 s apart)
+	[ "$(zone)" = "$z0" ] || { diff <(say "$z0") <(zone) | head -6; fail "the zone changed while held"; }
+	say "PASS held: three passes after a new route, a deleted route and a new domain, the zone is record for record as before (listed by a transfer)"
+	[ "$(orders)" = "$o0" ] || fail "the test authority saw an order while held ($o0 -> $(orders))"
+	say "PASS held: the test authority's log shows no new order ($o0 order lines before and after)"
+	nx 0 decisions --from 1.0 --kind diagnosis
+	[ "$(say "$OUT" | grep -c .)" = "$d0" ] || fail "a diagnosis changed while held: $(say "$OUT" | tail -2)"
+	grep -q "next attempt in\|next self-check in" "$WORK/r9.out" && fail "a failure was counted while held: $(grep 'next attempt in' "$WORK/r9.out" | tail -1)"
+	say "PASS held: no diagnosis opened or ended, and no failure counted (no backoff line)"
+	nr=$(grep -c "controller:records: this control plane was restored" "$WORK/r9.out")
+	nc=$(grep -c "controller:certificates: this control plane was restored" "$WORK/r9.out")
+	[ "$nr" = 1 ] && [ "$nc" = 1 ] || fail "the hold was logged $nr times by records and $nc by certificates, not once each"
+	grep "controller:records: this control plane was restored" "$WORK/r9.out" | cut -c1-230 | sed 's/^/    /'
+	nx 0 status
+	need "held" "status while held"
+	say "$OUT" | grep -i held | head -1 | cut -c1-200 | sed 's/^/    status: /'
+	for g in "domain tb" "route nine" "certificate tb"; do
+		nx 0 get $g --tenant "$([ "${g%% *}" = route ] && echo t1 || echo root)"
+		need "held" "get $g while held"
+	done
+	say "PASS held: logged once by each controller; status and get of a domain, a route and a certificate say held"
+	# A node's token may not lift the hold.
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_node "$BIN" restore live --dir "$DIR" 2>&1) && fail "a node's token lifted the hold: $OUT"
+	say "    node: $(say "$OUT" | head -1 | cut -c1-200)"
+	nx 0 status
+	need "held" "status after a node's refused lift"
+	say "PASS a node's token is refused for the lift, and the hold stays"
+	t0=$(date +%s)
+	nx 0 restore live
+	say "    $(say "$OUT" | head -1 | cut -c1-200)"
+	until_dns 30 "nine.$Z" A 192.0.2.10
+	until_dns 30 "b.$Z" A ""
+	waitfor 120 "serial" get certificate sub --tenant root
+	[ "$(orders)" -gt "$o0" ] || fail "no order reached the test authority after the lift"
+	waitfor 30 "R0411.*late9.$Z A 192.0.2.10" decisions --from 1.0 --kind diagnosis
+	[ "$(dq "late9.$Z")" = 192.0.2.10 ] || fail "late9.$Z was removed"
+	nx 0 status
+	case $OUT in *"held: yes"*|*"is held"*) fail "status still says held: $OUT" ;; esac
+	say "PASS lifted by a person, with no restart: within $(($(date +%s) - t0)) s nine.$Z is written, b.$Z (its route deleted in this store) removed, sub's certificate ordered and issued; late9.$Z, written after the backup, is left alone and listed in R0411"
+	stop
+	TOK=$MAINTOK
 	;;
 *) fail "no step $s" ;;
 esac; done

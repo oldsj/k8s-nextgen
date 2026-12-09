@@ -2867,3 +2867,31 @@ Decision: the coordinator's. A token file that is gone, closed to the server's u
 - Giving a node as lost is recorded in the restored store, not only in a token file: the store refuses that node's older tokens whatever file the server reads.
 - The server records which token file it reads, in its store's directory.
 - A token file that does not read: what is open stays, new requests are refused with a message that names the file, and the server says so at once and at every recovery.
+
+### The hold shown (N3 (b)), `scripts/cp-shown.sh 9`
+
+Step 9, in the container test bed, PASS:
+
+1. **Set-up.** A control plane with domain tb (records and its certificate issued) and routes a and b, backed up by `backup.sh`. The live one then writes `late9`, which the backup does not have, and stops. `nextgen restore` puts the backup into a second directory with its own token file and key path, as the drill does, and a server starts on it.
+2. **While held:** route `nine` applied, route `b` deleted, and a new domain `sub.ZONE` declared, which needs a certificate. After 7 s (three passes of each controller):
+   - the zone, listed by a signed transfer, was the same record for record;
+   - the test authority's log showed no new order;
+   - no diagnosis was opened or ended, and no backoff line was logged, so no failure was counted;
+   - each controller logged the hold's sentence exactly once;
+   - `status` and `get` of the domain, a route and the certificate said `held`.
+3. **A node's token is refused** for `nextgen restore live`: "error[A0101] node:fake-t may not admin". The hold stayed.
+4. **The owner's `nextgen restore live` lifted it, with no restart.** Within 6 s:
+   - `nine` was written;
+   - `b`'s record was removed (its route was deleted in this store by a planned delete, so its row is this store's to remove);
+   - `sub`'s certificate was ordered at the test authority and issued;
+   - `late9`, written after the backup, was left alone and listed in R0411, as N3 (a) says.
+
+**Each outward write and whether it is held:**
+- Route records and the sign-in host's record: held. They are the same records pass.
+- The records self-check (R0410), which writes a pair at a random name: held. It runs inside the domain's work, after the hold check.
+- The certificates self-check (R0401) and every order and challenge: held. The hold check comes before both `recheck` and `certAttempt`.
+- `nextgen debug dnstxt`: not held. A person runs it by hand, outside the controllers.
+- No other code writes to a zone or an authority.
+- No call site was missing.
+
+Stage 2 on the laptop, after this change: PASS. `scripts/certs-testbed.sh` in the container passed through step 4d. During step 4e (renewal with 150 s certificates) the laptop's Docker daemon went away, and the run ended there unfinished, not failed. It was not run again.

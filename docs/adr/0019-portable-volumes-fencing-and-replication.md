@@ -37,7 +37,7 @@ The decisions within it:
 - **A fork gets its own identity.** A fork copies everything, including what software uses to name itself: two Postgres forks of one image shared their system identifier, timeline, WAL segment names and replication slots. A forked database gets a new timeline or identity, with the origin's replication slots dropped, before it archives WAL or replicates; otherwise a shared WAL archive or backup store mixes the two silently.
 - **Self-replicating databases default to Pinned.** A named option, **Portable with one copy**, keeps snapshot, fork and scale to zero without replicating twice. It has no replica: its snapshots and clones live in the same thin pool, so they share the node's failure domain, and if the node is lost the volume is unavailable until the node returns or the volume is restored from a backup. The plan says so.
 - **Store backups need an external target**, and the plan warns when none is set. The built-in bucket shares the cluster's failure domain.
-- **No built-in Shared provider at first.** Shared volumes come from external providers: NFS, EFS, CephFS.
+- **No built-in Shared provider.** A Shared volume is storage on another system, such as an NFS export, EFS or CephFS, declared once as an object with its provider, its location and one owner. The cluster attaches it and never creates or deletes it, and every instance writes to it as its owner ([ADR 0006](0006-volume-classes.md)).
 - **Replication is built after the first build.** In the build plan the first build has no volumes, and local volumes arrive with the serverless Postgres demonstration ([build-plan.md](../build-plan.md)).
 
 ## Considered Options

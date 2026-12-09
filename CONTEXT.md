@@ -193,6 +193,14 @@ _Avoid_: Ingress, service, load balancer, endpoint
 A host, address or network outside the cluster that a workload declares it calls. Undeclared destinations are blocked unless the tenant's outbound is open.
 _Avoid_: Egress rule, external service, endpoint, allow list
 
+**Attached network**:
+A network outside the cluster, present on certain nodes, that a workload with a grant joins with an address of its own. Traffic on it is outside the cluster's call rules.
+_Avoid_: Second interface, VLAN attachment, host network
+
+**Exit**:
+A workload that carries the outbound traffic of workloads that declare it.
+_Avoid_: Egress gateway, VPN sidecar, proxy
+
 **Cut-off behavior**:
 When the control plane replaces an instance on a node it cannot reach: Stay, Replace after lease or Replace now. The cut-off instance itself keeps running in every case.
 _Avoid_: Toleration, eviction timeout, partition policy
@@ -254,7 +262,7 @@ _Avoid_: Memory snapshot, VM snapshot
 A volume that is a raw disk on one node and keeps its instance there.
 
 **Shared volume**:
-A volume mounted by many instances at once.
+A volume mounted by many instances at once. It exists on its own: the cluster attaches it and never creates or deletes it.
 _Avoid_: RWX, ReadWriteMany, NFS volume
 
 **Bucket**:

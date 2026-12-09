@@ -6,6 +6,8 @@ status: proposed
 
 Fork, snapshot, live moves and scale to zero only mean something for stateful workloads if volumes can follow their instances, but requiring every volume to snapshot, clone and move would exclude shared file storage, databases on raw local disks, and very large volumes. A volume therefore belongs to one of three classes (portable, pinned, shared), each with fixed abilities that a provider implements fully or not at all. What a workload can do follows from the classes of its volumes and is stated in the plan when it is declared.
 
+**A Shared volume exists on its own.** It is storage on another system, such as an NFS export, declared once as an object: its provider, its location, and one owner, a user ID and a group ID. The cluster attaches it and never creates or deletes it. A workload attaches it whole or at a path inside it, read-only or read-write. Every instance that writes to it writes as the volume's owner, whatever user its image asks for, so no instance writes to it as root. The plan lists every workload that can write to each Shared volume, and at which path. Hard links work between workloads that attach the same path, as a download client and a media server need when one hands files to the other without a copy.
+
 ## Considered Options
 
 - **One class with every ability mandatory.** Rejected: it leaves behind shared storage, raw-disk databases and large volumes.
@@ -15,3 +17,8 @@ Fork, snapshot, live moves and scale to zero only mean something for stateful wo
 
 - The set of classes is closed. A storage system that fits none of them cannot be offered as a volume.
 - Cloud block storage qualifies as portable only with a stop-and-copy move, so each class has to state the cost of its move for the scheduler.
+- Software that insists on running as its own user ID may not run on a Shared volume, because its writes are made as the volume's owner.
+- A change one writer makes to a Shared volume is not announced to a reader. Under the Sandbox class gVisor sets up no notification of changes made outside the sandbox, so software that watches a folder for new files must scan it instead ([research/sandbox-passthrough.md](../research/sandbox-passthrough.md), section 1).
+- Nothing on a Shared volume is snapshotted or forked, so a workload with one cannot be forked, and its memory image, if it sleeps, does not cover the volume.
+- NFS under gVisor has open defects: unlinking one of several hard links leaves a `.nfsXXXX` file, so a recursive delete fails; some write errors at `fsync` and `close` are dropped; and an export that squashes root refuses user 0, which writing as the volume's owner avoids. Whether file locks reach the NFS server is not known ([research/sandbox-passthrough.md](../research/sandbox-passthrough.md), section 1). Hard links over NFS under gVisor are tested before Shared volumes are built ([build-plan.md](../build-plan.md)).
+- Under the MicroVM class a Shared volume needs a filesystem shared into the guest. Cloud Hypervisor offers virtio-fs and Firecracker does not, which bears on the choice of hypervisor ([ADR 0013](0013-isolation-classes.md), Open).

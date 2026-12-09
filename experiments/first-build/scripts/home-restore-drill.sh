@@ -24,8 +24,8 @@
 # of the first life is left. The test bed stays up: it plays the outside world (the DNS
 # provider and the certificate authority), which the loss of one machine does not touch.
 #
-# Second life, from the three things held and nothing else: install; restore the store and the
-# token file from the backup, with the root key put back; the server starts, and the drill shows
+# Second life, from the three things held and nothing else: install; `nextgen restore` puts
+# back the store, the token file and the root key, with the node given as lost; the server starts, and the drill shows
 # what it says; the node enrols with a new identity; each lost volume is replaced empty; the
 # dump is restored; then the checks: the rows, the password, the page and its certificate, and
 # the time from install to a served page and an answering database.
@@ -214,13 +214,19 @@ life2)
 	say "-- 1. Install"
 	owner bash "$SRC/scripts/home-trial/install.sh" install --bin "$BIN" --volume-group nextgen --server-flags "--dns-authority $TESTBED_DNS:$TESTBED_DNS_PORT"
 	say "-- 2. Restore the control plane"
+	# One command puts the control plane back (plans/home-trial.md, "Build log: restore as a
+	# command"). What the owner sees when they run it as they first would: with the server
+	# running, then with it stopped but nothing said about what is there or about the node.
+	RESTORE="nextgen restore --from $B --secret-key $H/secrets.key --secret-key-to /etc/nextgen/secrets.key --dir /var/lib/nextgen/server --tokens /etc/nextgen/tokens"
+	owner $RESTORE
 	owner systemctl stop nextgen-agent nextgen-gateway nextgen-server
-	# The key as the owner copied it belongs to the owner's user; the server refuses a key it
-	# does not own (run 1: "owned by user 501, not by the server's user 0 (chown it)").
-	owner install -o root -g root -m 600 "$H/secrets.key" /etc/nextgen/secrets.key
-	owner bash "$SRC/scripts/home-trial/restore-drill.sh" --from "$B" --into /var/tmp/drill-check --secret-key /etc/nextgen/secrets.key --bin /usr/local/bin/nextgen
+	owner $RESTORE
+	owner $RESTORE --replace
+	# The drill's own look at the backup, into a scratch directory, through the same command.
+	owner bash "$SRC/scripts/home-trial/restore-drill.sh" --from "$B" --into /var/tmp/drill-check --secret-key "$H/secrets.key" --bin /usr/local/bin/nextgen --node-kept node-1
 	rm -rf /var/tmp/drill-check
-	owner sh -c "rm -rf /var/lib/nextgen/server && cp -a '$B/server' /var/lib/nextgen/server && cp '$B/tokens' /etc/nextgen/tokens"
+	owner $RESTORE --replace --node-lost node-1
+	[ -f /var/lib/nextgen/server/restored ] || die "nextgen restore did not put the store in place"
 	say "-- 3. The server starts, before the node: what it believes"
 	owner systemctl start nextgen-server
 	sleep 3
@@ -235,13 +241,12 @@ life2)
 	tok=$(nextgen token add --file /etc/nextgen/tokens --node node-1 | tail -1)
 	say "owner\$ nextgen token add --file /etc/nextgen/tokens --node node-1   # then that token into agent.env's NEXTGEN_TOKEN"
 	sed -i "s|^NEXTGEN_TOKEN=.*|NEXTGEN_TOKEN=$tok|" /etc/nextgen/agent.env
-	# The server reads its token file at start only (run 3: a token added while it ran was refused, A0100).
-	owner systemctl restart nextgen-server
+	# No restart: the running server sees the token file change at its next request.
 	i=0
 	until nx status --field applied && [ -n "$OUT" ] && [ "$OUT" -gt 0 ] 2>/dev/null; do i=$((i + 1)); [ $i -ge 60 ] && die "the server did not start: $OUT"; sleep 1; done
 	say "owner\$ nextgen status"
 	nx status
-	say "$OUT" | grep -E '^(applied|snapshot|rebuilt_from|last_stop|sessions_open) ' | sed 's/^/    /'
+	say "$OUT" | grep -E '^(applied|snapshot|rebuilt_from|last_stop|sessions_open|restored_at|restored_from|restored_index) ' | sed 's/^/    /'
 	onx node node-1
 	onx view workload pg --tenant $T
 	onx list volume --tenant $T
@@ -252,6 +257,7 @@ life2)
 	until nx node node-1 --field incarnation && [ "$OUT" != "$(sed -n 's/^incarnation=//p' "$FACTS")" ] && [ -n "$OUT" ]; do i=$((i + 1)); [ $i -ge 240 ] && die "the node did not enrol: $OUT"; sleep 1; done
 	say "  the new agent's session opened $(($(date +%s) - ta)) s after it started, $(el) after install; what it was told meanwhile:"
 	owner sh -c "journalctl -u nextgen-agent --since '@$ta' --no-pager -o cat | grep -E 'refused|S01' | sort -u | head -3"
+	journalctl -u nextgen-agent --since "@$ta" --no-pager -o cat | grep -q S0101 && die "the new agent was made to wait (S0101) for a node given as lost at the restore"
 	sleep 5
 	onx node node-1
 	onx view workload pg --tenant $T

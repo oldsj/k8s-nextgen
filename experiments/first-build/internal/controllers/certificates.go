@@ -152,7 +152,7 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 	for _, d := range doms {
 		if d.State != store.Live {
 			delete(st, d.ID) // a deleted domain's retries end
-			if dg, open, err := view.OpenDiagnosis(v, k, d.ID); err == nil && open {
+			if dg, open, err := view.OpenDiagnosisOf(v, k, d.ID, "R0401", "R0402"); err == nil && open {
 				ended = append(ended, domainWork{dom: d, diag: dg, open: true})
 			}
 			if recs, err := v.ByIndex(k.Certificate.Kind, kinds.StrValue(d.ID.String())); err == nil {
@@ -187,7 +187,7 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 				w.prior, w.hasPrior = p, true
 			}
 		}
-		if w.diag, w.open, err = view.OpenDiagnosis(v, k, d.ID); err != nil {
+		if w.diag, w.open, err = view.OpenDiagnosisOf(v, k, d.ID, "R0401", "R0402"); err != nil {
 			v.Close()
 			return err
 		}

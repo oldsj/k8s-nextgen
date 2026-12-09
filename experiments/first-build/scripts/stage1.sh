@@ -180,15 +180,15 @@ TOKEN_loop=$("$BIN" token add --file "$TOK" --person loop --role admin | tail -1
 start "$D"
 
 # seed_there: the fourteen kinds of the seed (stage 2 added node_session, foundation slice 1 actor and
-# grant, the home trial's slice 4 secret and slice 3 gateway and route, C1 volume and volume_node, slice 6 domain and certificate, and C4 identity_provider and provider_metadata), each once at kind revision 1, and failed_entries 0, in the server at $D.
+# grant, the home trial's slice 4 secret and slice 3 gateway and route, C1 volume and volume_node, slice 6 domain and certificate, C4 identity_provider and provider_metadata, and the records half's dns_record), each once at kind revision 1, and failed_entries 0, in the server at $D.
 seed_there() {
 	local k
 	nx 0 owner list kind --tenant root
-	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 19 ] || fail "${1:-}: list kind shows: $OUT"
-	for k in kind tenant actor grant secret gateway route domain workload volume placement instance outcome diagnosis node_session volume_node certificate identity_provider provider_metadata; do
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 20 ] || fail "${1:-}: list kind shows: $OUT"
+	for k in kind tenant actor grant secret gateway route domain workload volume placement instance outcome diagnosis node_session volume_node certificate identity_provider provider_metadata dns_record; do
 		[ "$(count "$k")" = 1 ] || fail "${1:-}: kind $k is not there once: $OUT"
 	done
-	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 19 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
+	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 20 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
 	[ "$(field generation)" = 1 ] || fail "${1:-}: generation is not 1"
 	[ "$(field bootstrap_index)" = 3 ] || fail "${1:-}: bootstrap_index is not 3"
 	no_failed
@@ -205,7 +205,7 @@ if wants 1; then
 	for f in " 1 image " " 2 command " " 3 ports " " 4 calls " " 7 memory " "10 stop_grace "; do
 		need "$f" "get kind workload's field identities"
 	done
-	say "seed: 19 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
+	say "seed: 20 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
 
 	# The bootstrap's apply dies; the restart applies the saved entry, once.
 	MAIN_PID=$PID

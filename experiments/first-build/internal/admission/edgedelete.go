@@ -23,6 +23,15 @@ func (e *edge) checkDelete(pd *pending) error {
 	if pd.kr.Name == "route" {
 		host := view.FStr(pd.kr, pd.object(), kinds.RouteHost)
 		e.lines[name] = []string{fmt.Sprintf("serving stops: %s is dropped from its gateway at each node's next assignment; requests for it then get no answer", host)}
+		doms, err := e.domains()
+		if err != nil {
+			return err
+		}
+		for _, d := range doms {
+			for _, r := range e.keptRecords(d.ID, host) {
+				e.lines[name] = append(e.lines[name], fmt.Sprintf("record removed: %s, at the DNS host, by domain %s's records half", r, d.Name))
+			}
+		}
 		return nil
 	}
 	if e.t.ID != e.root.ID {
@@ -37,6 +46,9 @@ func (e *edge) checkDelete(pd *pending) error {
 					view.Str(e.k.Certificate, c, "serial"), view.Str(e.k.Certificate, c, "not_after")))
 			}
 		}
+	}
+	for _, r := range e.keptRecords(pd.row.ID, "") {
+		lines = append(lines, "record removed: "+r+", at the DNS host, by the records half before the domain goes; no other record in the zone is touched")
 	}
 	lines = append(lines, fmt.Sprintf("left behind: the certificate key's secret %s in the root tenant, with every version; nextgen secret destroy %s --version N --tenant root removes each", derive.CertificateKeySecret(name), derive.CertificateKeySecret(name)))
 	e.lines["domain/"+name] = lines

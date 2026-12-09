@@ -21,6 +21,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/netaddr"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/timing"
@@ -50,7 +51,15 @@ type Options struct {
 	// Keys reads a recorded version of a secret: the certificate keys sent to gateway nodes,
 	// and every field of each secret an instance on the node runs. Without it, no certificate
 	// is sent, and an instance that names a secret is sent an error in place of its values.
-	Keys interface {
+	// Restored is when `nextgen restore` put the store in place (zero if it never did),
+	// RestoredIndex the backup's last revision, and NodesLost the nodes the owner gave as lost
+	// with their machines. The session such a node had recorded in the backup is counted as
+	// ended at the restore: no agent is waited for. Only the owner can know a machine is gone,
+	// so no node is taken as lost without being named.
+	Restored      time.Time
+	RestoredIndex rev.Index
+	NodesLost     []string
+	Keys          interface {
 		ReadVersion(ctx context.Context, tenant, name string, n int64) ([]byte, error)
 		ReadFields(ctx context.Context, tenant, name string, n int64) (map[string][]byte, error)
 	}
@@ -70,6 +79,7 @@ type Registry struct {
 	started bool
 	cluster int          // the cluster version, read at Start; the handshake refuses releases below it minus one
 	prefix  netip.Prefix // the cluster's /48, from the root tenant's identity
+	startAt time.Time    // when Start ran, for `node`
 }
 
 type instGen struct {
@@ -84,6 +94,9 @@ type node struct {
 	// Guarded by Registry.mu.
 	heard    runclock.Running
 	heardSet bool
+	// ended is set at Start for a node the owner gave as lost at a restore, while its
+	// recorded session is still the backup's. It holds until a session opens (heardSet).
+	ended    bool
 	cur      *conn
 	refusals int
 	hello    helloFacts                // from the current session's Hello
@@ -168,9 +181,18 @@ func (r *Registry) Start(ctx context.Context) error {
 	r.gen, r.term = uint64(st.Generation), st.Term
 	for _, ns := range recs {
 		if !ns.Removed {
-			r.nodeLocked(ns.Object.Name)
+			n := r.nodeLocked(ns.Object.Name)
+			// Lost at the restore, and the record is still the backup's: a record written
+			// since (a takeover, or the old agent's new boot) is a session after the restore,
+			// and the wait applies to it as to any other.
+			if !r.o.Restored.IsZero() && slices.Contains(r.o.NodesLost, n.name) && ns.Object.Index.Compare(r.o.RestoredIndex) <= 0 {
+				n.ended = true
+				r.logf("node %s: its recorded session (incarnation %s) ended at the restore of %s, where it was given as lost; no agent is waited for",
+					n.name, ns.Incarnation, r.o.Restored.UTC().Format(time.RFC3339))
+			}
 		}
 	}
+	r.startAt = time.Now()
 	r.ctx = ctx
 	r.started = true
 	return nil
@@ -188,6 +210,9 @@ func (r *Registry) nodeLocked(name string) *node {
 // deadlineLocked is when the node's current session expires, on the running clock: the later
 // of last heard plus Expiry and the last resume (or start) plus Grace.
 func (r *Registry) deadlineLocked(n *node) runclock.Running {
+	if n.ended && !n.heardSet {
+		return 0 // ended at the restore: already expired
+	}
 	resume, _ := r.o.Clock.LastResume()
 	d := resume + runclock.Running(r.o.Timing.Grace())
 	if n.heardSet {
@@ -257,6 +282,17 @@ type Info struct {
 	// Withheld is each route the node is not sent, and why: a signed-in route on a node whose
 	// agent does not support sign-in. Such a route is not served there.
 	Withheld []string `json:"withheld"`
+	// SessionNote says what is known of the node's session when none has opened since this
+	// control plane started: nothing observed before the start is shown as if it held now.
+	SessionNote string `json:"session_note"`
+}
+
+// Heard says whether a node has opened a session since this control plane started.
+func (r *Registry) Heard(node string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := r.nodes[node]
+	return n != nil && n.heardSet
 }
 
 // Node gives one node's info. ok is false for a node the control plane has never heard of.
@@ -302,6 +338,19 @@ func (r *Registry) Node(ctx context.Context, name string) (Info, bool, error) {
 		}
 		if left := r.deadlineLocked(n) - r.o.Clock.Now(); left > 0 {
 			in.ExpiresInMs = time.Duration(left).Milliseconds()
+		}
+		switch {
+		case n.heardSet || !rec:
+		case n.ended:
+			in.SessionNote = fmt.Sprintf("ended at the restore of %s, where this node was given as lost; the first agent with the node's token takes the name",
+				r.o.Restored.UTC().Format(time.RFC3339))
+		default:
+			since := "this control plane started at " + r.startAt.UTC().Format(time.RFC3339)
+			if !r.o.Restored.IsZero() && ns.Object.Index.Compare(r.o.RestoredIndex) <= 0 {
+				since = "the restore at " + r.o.Restored.UTC().Format(time.RFC3339)
+			}
+			in.SessionNote = fmt.Sprintf("not known since %s: none has opened since. The recorded agent is waited for; another agent under this name is refused for %s",
+				since, secs(time.Duration(max(0, r.deadlineLocked(n)-r.o.Clock.Now()))))
 		}
 	}
 	return in, true, nil

@@ -8,6 +8,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
@@ -21,6 +22,37 @@ type Live struct {
 	// Running is the cluster's running time; backoffs and damping are measured in it. Nil
 	// leaves out the waits that need it.
 	Running func() runclock.Running
+	// Start is when this control plane started, and the restore before it if the store was
+	// restored. Heard says whether a node has opened a session since. With both, a decision
+	// made before the start about an instance on a node not heard since is shown as not
+	// known: it rests on reports this control plane does not hold.
+	Start *Start
+	Heard func(node string) bool
+}
+
+// Start is when this control plane started, as a time and a log index. Reports from before
+// it are not kept: they lived in the memory of the control plane that counted them.
+type Start struct {
+	At    time.Time
+	Index rev.Index
+	// Restored is when the store was put in place by `nextgen restore`, zero if it never
+	// was, and RestoredIndex the backup's last revision.
+	Restored      time.Time
+	RestoredIndex rev.Index
+}
+
+// notKnown is the note for a decision made at idx about an instance on node: empty once the
+// node has opened a session since the start, or for a decision made after it.
+func (l Live) notKnown(node string, idx rev.Index) string {
+	if l.Start == nil || l.Heard == nil || node == "" || l.Start.Index.IsZero() || idx.Compare(l.Start.Index) > 0 || l.Heard(node) {
+		return ""
+	}
+	if !l.Start.Restored.IsZero() && idx.Compare(l.Start.RestoredIndex) <= 0 {
+		return fmt.Sprintf("not known since the restore at %s: decided before it, and node %s has not connected since",
+			l.Start.Restored.UTC().Format(time.RFC3339), node)
+	}
+	return fmt.Sprintf("not known since this control plane started at %s: decided before it, on reports that are not kept, and node %s has not connected since",
+		l.Start.At.UTC().Format(time.RFC3339), node)
 }
 
 // Workload is a workload's view: its revision, readiness from evidence, its instance and
@@ -81,6 +113,9 @@ type Instance struct {
 	PlacedAt   string            `json:"placed_at"` // the log index of the current placement
 	Address    string            `json:"address"`   // its IPv6 address, kept across generations
 	LastEnd    map[string]string `json:"last_end,omitempty"`
+	// NotKnown is set while the state above was decided before this control plane started
+	// (or before a restore) and the instance's node has not connected since.
+	NotKnown string `json:"not_known,omitempty"`
 }
 
 type Outcome struct {
@@ -91,6 +126,10 @@ type Outcome struct {
 	Reason    string            `json:"reason,omitempty"`
 	Evidence  map[string]string `json:"evidence,omitempty"`
 	DecidedAt string            `json:"decided_at,omitempty"` // the log index of its decision
+	// NotKnown is set while the outcome was decided before this control plane started (or
+	// before a restore) and the instance's node has not connected since. State is then what
+	// was decided then, not what holds now.
+	NotKnown string `json:"not_known,omitempty"`
 }
 
 // Diagnosis is the open diagnosis, rendered. Line, More and Help come from its stored facts
@@ -107,6 +146,8 @@ type Diagnosis struct {
 	Live      []string          `json:"live,omitempty"`
 	Deepest   string            `json:"deepest,omitempty"` // "error[R0102] in api"
 	Damped    string            `json:"damped,omitempty"`
+	// NotKnown is as an outcome's: the diagnosis was opened before the start or the restore.
+	NotKnown string `json:"not_known,omitempty"`
 }
 
 // BuildWorkload reads one workload's view.
@@ -152,6 +193,7 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		if p, err := v.ObjectByID(ID(k.Instance, inst, "placement")); err == nil {
 			in.PlacedAt = p.Index.String()
 		}
+		in.NotKnown = live.notKnown(in.Node, inst.Index)
 		out.Instance = in
 		if live.Evidence != nil {
 			h := live.Evidence.Health(inst.ID, in.Generation)
@@ -179,6 +221,9 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		if oc.State != "progressing" {
 			oc.DecidedAt = o.Index.String()
 		}
+		if in := out.Instance; in != nil {
+			oc.NotKnown = live.notKnown(in.Node, o.Index)
+		}
 		out.Outcome = oc
 	}
 	dg, ok, err := OpenDiagnosis(v, k, w.ID)
@@ -191,6 +236,7 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		d.Line, d.More, d.Help = r.Line(), r.More, r.Help
 	}
 	if in := out.Instance; in != nil {
+		d.NotKnown = live.notKnown(in.Node, dg.Index)
 		if in.Failures > 0 {
 			d.Live = append(d.Live, fmt.Sprintf("failures in a row %d", in.Failures))
 		}

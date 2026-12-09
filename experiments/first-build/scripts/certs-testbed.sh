@@ -347,6 +347,66 @@ nx 0 delete domain short --tenant root
 kill "$P2PID"; wait "$P2PID" 2>/dev/null
 stop
 
+step "4h. The records half: a route's DNS record comes unasked, goes with the route, and a record the cluster did not write is left alone"
+serve "$D"
+digA() { dig +short +norecurse -p "$TESTBED_DNS_PORT" @"$TESTBED_DNS" "$1" A; }
+# untilA SECS NAME VALUE: wait until the test bed answers NAME's A record with VALUE ("" for none).
+untilA() {
+	local i=0
+	until [ "$(digA "$2")" = "$3" ]; do
+		i=$((i + 1))
+		[ $i -gt $(($1 * 2)) ] && fail "after $1 s, $2 A is \"$(digA "$2")\", want \"$3\""
+		sleep 0.5
+	done
+}
+nsup() { printf 'server %s %s\nzone %s\n%s\nsend\n' "$TESTBED_DNS" "$TESTBED_DNS_PORT" "$TESTBED_ZONE" "$1" |
+	nsupdate -k "$TESTBED_TSIG_FILE" || fail "nsupdate $1"; }
+[ -z "$(digA "page.$TESTBED_ZONE")" ] || fail "page.$TESTBED_ZONE already has an A record before the records half"
+python3 -I - "$WORK/tb.json" >"$WORK/tbrec.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["changes"][0]["fields"]["records"] = "dns"
+print(json.dumps(d))
+PY
+nx 0 plan -f "$WORK/tbrec.json" --tenant root
+need "records: dns through rfc2136: controller:records keeps one A or AAAA record, TTL 300 s" "the records half's plan"
+say "$OUT" | grep 'records: dns' | cut -c1-200 | sed 's/^/    /'
+t0=$(date +%s)
+nx 0 apply -f "$WORK/tbrec.json" --tenant root
+untilA 30 "page.$TESTBED_ZONE" 192.0.2.10
+grep -q "domain tb: the records half's DNS self-check through rfc2136 passed" "$D.out" || fail "no records self-check line in the server's log"
+say "the half's self-check passed, and page.$TESTBED_ZONE A 192.0.2.10 (gateway edge's address) is answered $(($(date +%s) - t0)) s after the apply, with nothing set on the route"
+nx 0 decisions --from 1.0 --kind dns_record
+need "A page.$TESTBED_ZONE -> 192.0.2.10, TTL 300 s, in zone $TESTBED_ZONE, for route t1/page" "the record's decision"
+say "$OUT" | grep 'page\.' | cut -c1-200 | sed 's/^/    /'
+printf '{"changes":[{"op":"put","kind":"route","name":"fresh","fields":{"host":"fresh.%s","to":"page","port":8080,"who":"public"}}]}' "$TESTBED_ZONE" >"$WORK/fresh.json"
+nx 0 plan -f "$WORK/fresh.json" --tenant t1
+need "record: A fresh.$TESTBED_ZONE -> 192.0.2.10, TTL 300 s, written in zone $TESTBED_ZONE through rfc2136 by domain tb" "a new route's plan"
+say "    a new route's plan: $(say "$OUT" | grep 'record:' | cut -c1-160)"
+nsup "update add taken.$TESTBED_ZONE 300 A 198.51.100.7"
+printf '{"changes":[{"op":"put","kind":"route","name":"taken","fields":{"host":"taken.%s","to":"page","port":8080,"who":"public"}}]}' "$TESTBED_ZONE" >"$WORK/taken.json"
+nx 0 apply -f "$WORK/taken.json" --tenant t1
+rid=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" get route taken --tenant t1 --field id --dir "$D")
+waitfor 30 'R0213' decisions --from 1.0 --target "$rid" --kind diagnosis
+say "    $(say "$OUT" | grep R0213 | tail -1 | cut -c1-240)"
+sleep 3
+[ "$(digA "taken.$TESTBED_ZONE")" = 198.51.100.7 ] || fail "the foreign record was changed: $(digA "taken.$TESTBED_ZONE")"
+say "a name that already held another record is left alone (198.51.100.7), and R0213 opens on the route"
+printf '{"changes":[{"op":"delete","kind":"route","name":"page"}]}' >"$WORK/delpage.json"
+nx 0 plan -f "$WORK/delpage.json" --tenant t1
+need "record removed: A page.$TESTBED_ZONE -> 192.0.2.10, at the DNS host, by domain tb's records half" "the route delete's plan"
+say "    the delete's plan: $(say "$OUT" | grep 'record removed' | cut -c1-160)"
+t0=$(date +%s)
+nx 0 delete route page --tenant t1
+untilA 30 "page.$TESTBED_ZONE" ""
+say "the route deleted: its record is gone from the zone's server $(($(date +%s) - t0)) s later"
+nx 0 delete route taken --tenant t1
+waitfor 30 'R0213 ends' decisions --from 1.0 --kind diagnosis
+[ "$(digA "taken.$TESTBED_ZONE")" = 198.51.100.7 ] || fail "the foreign record was removed with the route"
+say "the route at the foreign name deleted: R0213 ends, and the foreign record stays"
+nsup "update delete taken.$TESTBED_ZONE A"
+stop
+
 step "5. Neither key nor the TSIG secret is in the store, the kept log or any output"
 "$BIN" log read --dir "$D" --from 1 >"$WORK/logread.txt" 2>&1 || fail "log read"
 "$BIN" log read --dir "$D2" --from 1 >>"$WORK/logread.txt" 2>&1 || fail "log read"

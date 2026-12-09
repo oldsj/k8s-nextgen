@@ -26,6 +26,7 @@ type Kinds struct {
 	Tenant, Workload, Instance, Placement, Outcome, NodeSession, Diagnosis kinds.KindRev
 	Gateway, Route, Volume, VolumeNode, Domain, Certificate, Secret        kinds.KindRev
 	IdentityProvider, ProviderMetadata                                     kinds.KindRev // sign-in at the gateway (C4)
+	DNSRecord                                                              kinds.KindRev // a domain's records half
 }
 
 func LoadKinds(v store.View) (Kinds, error) {
@@ -38,7 +39,7 @@ func LoadKinds(v store.View) (Kinds, error) {
 		"placement": &k.Placement, "outcome": &k.Outcome, "node_session": &k.NodeSession, "diagnosis": &k.Diagnosis,
 		"gateway": &k.Gateway, "route": &k.Route, "volume": &k.Volume, "volume_node": &k.VolumeNode,
 		"domain": &k.Domain, "certificate": &k.Certificate, "secret": &k.Secret,
-		"identity_provider": &k.IdentityProvider, "provider_metadata": &k.ProviderMetadata} {
+		"identity_provider": &k.IdentityProvider, "provider_metadata": &k.ProviderMetadata, "dns_record": &k.DNSRecord} {
 		kr, err := v.Kind(root.ID, name)
 		if err != nil {
 			return Kinds{}, err
@@ -483,6 +484,23 @@ func OpenDiagnosis(v store.View, k Kinds, workload ident.ID) (store.Object, bool
 	}
 	for i := len(ds) - 1; i >= 0; i-- {
 		if Str(k.Diagnosis, ds[i], "state") == "open" {
+			return ds[i], true, nil
+		}
+	}
+	return store.Object{}, false, nil
+}
+
+// OpenDiagnosisOf is the target's latest open diagnosis among codes: for a target on which
+// two controllers each open their own codes, as the two halves of a domain do (the
+// certificates half R0401 and R0402, the records half R0410), so that neither replaces or
+// ends the other's.
+func OpenDiagnosisOf(v store.View, k Kinds, target ident.ID, codes ...string) (store.Object, bool, error) {
+	ds, err := Diagnoses(v, k, target)
+	if err != nil {
+		return store.Object{}, false, err
+	}
+	for i := len(ds) - 1; i >= 0; i-- {
+		if Str(k.Diagnosis, ds[i], "state") == "open" && slices.Contains(codes, Str(k.Diagnosis, ds[i], "code")) {
 			return ds[i], true, nil
 		}
 	}

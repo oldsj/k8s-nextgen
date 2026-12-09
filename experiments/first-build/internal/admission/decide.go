@@ -38,6 +38,7 @@ const (
 	Certificates = "controller:certificates"
 	SecretsCheck = "controller:secrets"
 	SignIn       = "controller:sign-in"
+	Records      = "controller:records"
 )
 
 // Decision is what a controller sends: rows of decision kinds about one declared object, the
@@ -69,7 +70,7 @@ var decisionName = regexp.MustCompile(`^[a-z0-9][a-z0-9./_-]{0,252}$`)
 // targetField names, per decision kind, the field that holds the identity of the declared
 // object its rows belong to. node_session belongs to no declared object.
 var targetField = map[string]string{"placement": "workload", "instance": "workload", "outcome": "target", "diagnosis": "target",
-	"volume_node": "volume", "certificate": "domain", "provider_metadata": "provider"}
+	"volume_node": "volume", "certificate": "domain", "provider_metadata": "provider", "dns_record": "domain"}
 
 // MaxReason bounds a decision's reason, in bytes.
 const MaxReason = 1024

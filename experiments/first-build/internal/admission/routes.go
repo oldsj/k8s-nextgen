@@ -11,7 +11,9 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/dnswrite"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
@@ -237,8 +239,12 @@ func (e *edge) checkRoute(pd *pending) error {
 	}
 
 	if !e.rejected[name] {
-		e.lines[name] = append(derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
-			view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, view.FStr(e.dom, dom, kinds.DomainDirectory)), signInLines...)
+		lines := derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
+			view.FStr(rk, o, kinds.RouteWhere), domain, dom.Name, view.FStr(e.dom, dom, kinds.DomainDirectory))
+		if l := e.recordLine(host, dom, view.FStr(e.gw, gw, kinds.GatewayAddress)); l != "" {
+			lines = append(lines, l)
+		}
+		e.lines[name] = append(lines, signInLines...)
 	}
 	return nil
 }
@@ -442,9 +448,38 @@ func (e *edge) checkDomain(pd *pending) error {
 			e.refuseDomain(name, "domain", "R0406", map[string]string{"domain": d, "other": other.Name})
 		}
 	}
-	if r := view.FStr(kr, o, kinds.DomainRecords); r != "none" {
-		e.refuseDomain(name, "records", "R0403", map[string]string{"setting": "records", "value": r,
-			"ability": "writing DNS records for routes (the records half)"})
+	checkHalf := func(half, method, cred string) {
+		switch {
+		case method == "":
+			e.refuseDomain(name, "dns", "R0404", map[string]string{"half": half, "missing": "DNS method"})
+		case cred == "":
+			e.refuseDomain(name, "credential", "R0404", map[string]string{"half": half, "missing": "credential"})
+		}
+		if method == "rfc2136" {
+			for _, f := range []kinds.ReadField{kinds.DomainServer, kinds.DomainKeyName} {
+				if view.FStr(kr, o, f) == "" {
+					e.refuseDomain(name, f.Name, "R0405", map[string]string{"missing": f.Name})
+				}
+			}
+		}
+	}
+	if view.FStr(kr, o, kinds.DomainRecords) == "dns" {
+		method := view.FStr(kr, o, kinds.DomainRecordsDNS)
+		if method == "" {
+			method = view.FStr(kr, o, kinds.DomainDNS)
+		}
+		cred := view.FStr(kr, o, kinds.DomainRecordsCredential)
+		if cred == "" {
+			cred = view.FStr(kr, o, kinds.DomainCredential)
+		}
+		checkHalf("records", method, cred)
+		e.lines["domain/"+name] = append(e.lines["domain/"+name], fmt.Sprintf("records: dns through %s: controller:records keeps one A or AAAA record, TTL %d s, for each route under %s and each gateway's sign-in host under it, pointing at the gateway's address; it self-checks the credential first, writes only names that hold nothing, and never changes or removes a record it did not write",
+			method, int(dnswrite.RecordTTL.Seconds()), d))
+	}
+	if pd.row.Op == entry.Update && view.FStr(kr, o, kinds.DomainRecords) != "dns" {
+		if gone := e.keptRecords(pd.row.ID, ""); len(gone) > 0 {
+			e.lines["domain/"+name] = append(e.lines["domain/"+name], "records removed at the DNS host, the ones controller:records wrote and no other: "+strings.Join(gone, ", "))
+		}
 	}
 	if view.FStr(kr, o, kinds.DomainCertificates) != "dns-challenge" {
 		return nil
@@ -457,19 +492,7 @@ func (e *edge) checkDomain(pd *pending) error {
 	if cred == "" {
 		cred = view.FStr(kr, o, kinds.DomainCredential)
 	}
-	switch {
-	case method == "":
-		e.refuseDomain(name, "dns", "R0404", map[string]string{"half": "certificates", "missing": "DNS method"})
-	case cred == "":
-		e.refuseDomain(name, "credential", "R0404", map[string]string{"half": "certificates", "missing": "credential"})
-	}
-	if method == "rfc2136" {
-		for _, f := range []kinds.ReadField{kinds.DomainServer, kinds.DomainKeyName} {
-			if view.FStr(kr, o, f) == "" {
-				e.refuseDomain(name, f.Name, "R0405", map[string]string{"missing": f.Name})
-			}
-		}
-	}
+	checkHalf("certificates", method, cred)
 	// A change to the DNS set-up is not checked here, since plan writes no DNS records; the
 	// certificates controller self-checks it at once after the change, and a failure opens
 	// R0401 then, not at the next renewal.
@@ -497,4 +520,44 @@ func (e *edge) checkDomain(pd *pending) error {
 		}
 	}
 	return nil
+}
+
+// keptRecords lists the records controller:records keeps for a domain, as "A host -> value".
+func (e *edge) keptRecords(domain ident.ID, host string) []string {
+	recs, err := e.v.ByIndex(e.k.DNSRecord.Kind, kinds.StrValue(domain.String()))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, r := range recs {
+		if r.State == store.Live && view.Str(e.k.DNSRecord, r, "status") == "kept" && (host == "" || view.Str(e.k.DNSRecord, r, "host") == host) {
+			out = append(out, fmt.Sprintf("%s %s -> %s", view.Str(e.k.DNSRecord, r, "type"), view.Str(e.k.DNSRecord, r, "host"), view.Str(e.k.DNSRecord, r, "value")))
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// recordLine is a route's plan line for its DNS record.
+func (e *edge) recordLine(host string, dom store.Object, address string) string {
+	if dom.ID.IsZero() {
+		return ""
+	}
+	if view.FStr(e.dom, dom, kinds.DomainRecords) != "dns" {
+		return fmt.Sprintf("record: none written; domain %s has no records half, so DNS must already answer %s with %s (a record or a wildcard the owner keeps)", dom.Name, host, address)
+	}
+	method := view.FStr(e.dom, dom, kinds.DomainRecordsDNS)
+	if method == "" {
+		method = view.FStr(e.dom, dom, kinds.DomainDNS)
+	}
+	zone := view.FStr(e.dom, dom, kinds.DomainZone)
+	if zone == "" {
+		zone = view.FStr(e.dom, dom, kinds.DomainName)
+	}
+	t := "A"
+	if strings.Contains(address, ":") {
+		t = "AAAA"
+	}
+	return fmt.Sprintf("record: %s %s -> %s, TTL %d s, written in zone %s through %s by domain %s; removed when the route goes or moves; if the name already holds a record the cluster did not write, that record is left alone and R0213 opens",
+		t, host, address, int(dnswrite.RecordTTL.Seconds()), zone, method, dom.Name)
 }

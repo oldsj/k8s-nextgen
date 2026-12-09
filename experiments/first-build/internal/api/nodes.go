@@ -16,6 +16,7 @@ import (
 // are plain HTTP answers before the upgrade, then hands the connection to the registry. It is
 // not wrapped in a body limit or a timeout: the connection lives as long as the session.
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
+	s.tokensNow(r.Context())
 	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	p, known := s.Tokens.Principal(tok)
 	if ok && !known && s.enrolUnknown(r.Context()) {
@@ -23,7 +24,7 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		p, known = s.Tokens.Principal(tok)
 	}
 	if !ok || !known || p.Node == "" {
-		writeErr(w, http.StatusUnauthorized, "error[A0100] a node session needs a node's bearer token")
+		writeErr(w, http.StatusUnauthorized, "error[A0100] a node session needs a node's bearer token, and the control plane's token file holds no node's line for this one. Check the agent's token is the one `nextgen token add --file TOKENS --node NAME` printed on the control plane's machine, with the token file the server was started with; after a restore, a node token made since the backup is not in the restored file, so add one again")
 		return
 	}
 	if err := s.Authz.Authorize(r.Context(), authz.Request{Principal: p, Op: authz.Node}); err != nil {
@@ -31,6 +32,28 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Nodes.Serve(w, r, p)
+}
+
+// tokensNow makes the tokens in force match the token file when the file has changed since
+// it was read: enrolment on demand, the same for a person's, an agent's and a node's token,
+// so a token added is accepted and a token removed is refused without a restart. Every
+// request that carries a token calls it; it costs one stat. A file that does not read (a
+// line half written) leaves the tokens in force as they were, and is tried again at most once
+// a second.
+func (s *Server) tokensNow(ctx context.Context) {
+	if s.Enrol == nil || !s.Tokens.Changed() {
+		return
+	}
+	s.enrolMu.Lock()
+	defer s.enrolMu.Unlock()
+	if !s.Tokens.Changed() || time.Since(s.lastReload) < time.Second {
+		return
+	}
+	if _, err := s.Enrol(ctx); err != nil {
+		s.lastReload = time.Now() // only a failed try is held back
+		return
+	}
+	s.lastEnrol = time.Now()
 }
 
 // enrolUnknown runs enrolment for an unknown bearer token on the node route, at most once a
@@ -105,6 +128,17 @@ func (s *Server) node(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 	return writeJSON(w, in)
 }
 
+// live is what a view reads besides the store, with when this control plane started and
+// which nodes have connected since: nothing reported before the start counts as evidence.
+func (s *Server) live() view.Live {
+	l := view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow, Running: s.Running}
+	if !s.StartIdx.IsZero() && s.Nodes != nil {
+		l.Start = &view.Start{At: s.Started, Index: s.StartIdx, Restored: s.Restored, RestoredIndex: s.RestoredIdx}
+		l.Heard = s.Nodes.Heard
+	}
+	return l
+}
+
 // view answers GET /v1/view?tenant=&kind=workload&name=: the workload's view.
 func (s *Server) view(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
 	q := r.URL.Query()
@@ -132,7 +166,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 	if err != nil {
 		return err
 	}
-	out, err := view.BuildWorkload(v, k, view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow, Running: s.Running}, o)
+	out, err := view.BuildWorkload(v, k, s.live(), o)
 	if err != nil {
 		return err
 	}
@@ -155,7 +189,7 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 	}
 	e := view.Explainer{
 		History: func(id ident.ID) ([]store.Object, error) { return s.Store.History(r.Context(), id, s.Budget) },
-		Live:    view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow, Running: s.Running},
+		Live:    s.live(),
 		Started: s.Started, StartIndex: s.StartIdx,
 	}
 	id := func(name string) (ident.ID, error) {

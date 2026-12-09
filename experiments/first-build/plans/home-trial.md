@@ -2222,3 +2222,196 @@ Numbers are run 5's unless marked.
 - **The old certificate's expiry.** It was still valid. A restore after its expiry would need a new issue; not tried.
 - **Restoring the node's key** from the backup, so the old incarnation is not replaced. Not tried.
 - **A restore with no test bed:** a real domain's DNS provider and certificate authority are outside the machine and were not touched by the loss here either.
+
+## Build log: a route's DNS record
+
+The design's sixth principle says that once a domain is declared, a route under it needs nothing set: it gets its DNS record and its certificate unasked. Until now only the certificate came. The domain's `records` half was declared in the kind, but plan refused `records: dns` with R0403 ("this release cannot do what the domain asks": writing DNS records for routes). C8 found the gap. This slice builds the half. Plan no longer raises R0403 for it. The code stays declared and unused.
+
+### What runs
+
+- **`controller:records`**, a new controller and actor (`internal/controllers/records.go`). For each domain with `records: dns`, it keeps one address record for:
+  - every live route whose host falls under the domain (the domain whose certificate covers it, longest first);
+  - each gateway's `sign_in_host` under the domain.
+
+  The record points at the address of the gateway that serves the host.
+- **A new decision kind, `dns_record`.** It belongs to the domain and is named for the host. Its fields are `host`, `type`, `value`, `ttl`, `zone`, `for` (`route home/app` or `gateway home sign-in`) and `status`, which is `kept` or `removed`.
+- **It removes exactly its own records.** The order of each step ensures it:
+  - A record is decided (a row with `kept`) before it is written, so every record the controller may have written has a row.
+  - A record is deleted at the DNS host before its row says `removed`. A crash between the two repeats the delete, which removes nothing the second time.
+  - A changed address removes the old value, records the new one, then writes it.
+- **A name that already holds something is left alone.** Before a host's first write, the zone's authoritative servers are asked, without recursion, what the name holds (A, AAAA, CNAME). If it holds anything, nothing is written, and the route gets R0213 or the gateway R0703. The diagnosis says what the name holds and what the cluster would write. It opens only when the object has no other open diagnosis.
+  - The name is asked again every two minutes. The diagnosis ends when the route goes, or when the name is clear and the cluster's record is written.
+  - The zone's wildcard does not count: an answer equal to a random sibling name's answer is the wildcard's.
+- **A record goes when its host goes.** The route is deleted, its host changes, the gateway's sign-in host changes, `records` is set to `none`, or the domain is deleted. In each case the record is removed.
+- **A self-check of the credential** runs once when the half is declared and again whenever its DNS set-up changes, as the certificates half does.
+  - It writes an A record at `nextgen-self-check-<random>.<domain>` with 192.0.2.1 (a documentation address). It waits until every authoritative server answers it, then removes it.
+  - A failure opens R0410 on the domain. Nothing is written or removed until the check passes.
+- **Every kept record is re-checked** at the zone's servers every two minutes and written again if it is gone.
+- **Writes go through `internal/dnswrite`.** New calls: `AddAddress`, `RemoveAddress`, `At`, `WaitAddress` and `SelfCheckAddress`. They write A and AAAA records only, at a plain host name under the domain: never a name with a `_` label, a wildcard, or a name outside the domain.
+- **Plan.**
+  - The domain's plan has a `records: dns through <method>` line.
+  - Plan refuses a records half with no method or credential (R0404, half `records`), and `rfc2136` with no server or key name (R0405).
+  - A route's plan has one line, either:
+    - `record: A app.<zone> -> <address>, TTL 300 s, written in zone <zone> through rfc2136 by domain trial; removed when the route goes or moves; ...`, or
+    - `record: none written; domain X has no records half, so DNS must already answer <host> with <address>`. That is the owner's home set-up today: a wildcard at the router.
+  - A route's delete plan says `record removed: A <host> -> <address>`.
+  - A domain's delete plan, or a change to `records: none`, lists every record that goes, "and no other".
+- **`nextgen domain check`** now says what the records half needs:
+  - BIND: `grant KEY zonesub TXT A AAAA`, or a second key set as `records_credential`;
+  - Cloudflare: the same Zone.DNS:Edit token;
+  - a delegated `_acme-challenge` CNAME does not serve this half;
+  - without the half, the owner's DNS must answer each route's name.
+- **The test bed.** Its key may now write A and AAAA records as well as TXT. `TESTBED_DNS_LOCAL=127.0.0.1` (opt-in; unset, nothing changes) makes named answer on that address's port 53 too. named binds only an address an interface holds, so 127.0.0.2 does not work. A process given a `resolv.conf` naming it then resolves the zone with the system's own resolver.
+
+### Choices for the owner (the design is silent on each)
+
+1. **TTL 300 s.** A moved or deleted route's old address can stay cached for up to five minutes. A shorter TTL means more queries at the DNS host.
+2. **The address is the gateway's `address` field, one value.** In this build a gateway has one node and one address, so a record has one value: A for IPv4, AAAA for IPv6. A gateway on several nodes would need one value per node address in one record set, and a rule for a node that is down. Not built.
+3. **A private address is written as it is, in any zone.** This is the owner's home case: a LAN address in a public zone, or in a local one. Cost in a public zone: the LAN address is published, though only reachable inside. The plan line shows the address before anything is written.
+4. **A record the owner made with the same address still counts as foreign.** It is left alone, R0213 says so, and the cluster never removes it. The other choice, adopting it, would delete the owner's record when the route goes.
+5. **A sign-in host gets a record too,** since a browser must find it as well as the route.
+6. **Records come with a declared route, not a ready workload.** The record exists before the instance is ready. A route whose gateway does not exist gets no record.
+7. **Each half of a domain keeps its own diagnosis.** The certificates half's R0401 and R0402 and the records half's R0410 may both be open at once. Neither replaces or ends the other (`view.OpenDiagnosisOf`; the certificates controller now looks only at its own codes). That breaks "at most one open diagnosis" for domains. A single object per half would keep it.
+8. **The halves share `dns_server`, `dns_key_name` and `zone`.** Only the method and the credential can differ.
+9. **The rows are never tombstoned,** since a controller cannot write a tombstone. A removed record's row stays as history with `removed`.
+
+### Results
+
+- **`scripts/certs-testbed.sh` on the trial machine, step 4h, fake node: PASS** (the whole script passes).
+  - After `records: dns` is applied, the self-check passes and `page.<zone> A 192.0.2.10` (the gateway's address) is answered 2 s later, with nothing set on the route.
+  - The decision reads `A page.<zone> -> 192.0.2.10, TTL 300 s, in zone <zone>, for route t1/page`.
+  - A new route's plan names its record.
+  - A name holding a record the cluster did not write keeps it, and R0213 opens.
+  - A deleted route's record is gone from the zone's server 1 s later.
+  - When the route at the foreign name is deleted, R0213 ends and the foreign record stays.
+  - Neither the TSIG secret nor a key is in any file.
+- **`scripts/home3.sh`** additions:
+  - the app's host and the sign-in host get their A records with nothing asked;
+  - the signed-in page is fetched by name, with the system's resolver pointed at the zone's server, and no `--resolve` or `--connect-to`;
+  - a foreign record is left alone with R0213, and the diagnosis ends when that route goes;
+  - after the power-off, with the test bed started again, the record is still there;
+  - the app route's delete plan names its record, and deleting the route removes it within a minute while the sign-in host's record stays.
+
+  `home3.sh` also sets `NEXTGEN_TEST_HOOKS=1` in the agent's environment, so the gateway may reach the test provider on loopback, as `home-sign-in.sh` does since 0b3ed30. Without it, sign-in fails at the code exchange (502).
+- **`RUNS=1 scripts/home3.sh` from a fresh install: PASS, 32 machine checks passed, 0 failed.** Built from f4df6a5 plus 17 changed files in the tree. The power-off was survived with no hand: the page answered again 79 s after it.
+- **Stages 1 and 2 pass** on the laptop. Stage 1 now counts 20 seed kinds. Stage 2's R0403 check became R0404 for a records half with no credential.
+
+### Not shown
+
+- Cloudflare, AAAA, a gateway whose address changes (the move path), the self-check failing on a real node, and a domain deleted while it still holds records. R0407 normally removes the routes first.
+- An owner's wildcard in the zone, which the controller should not count as foreign.
+- `records: none` turned on a live domain.
+- Laptop clients still use `--resolve`, because the laptop cannot reach the test bed's DNS.
+
+### For the owner
+
+- Turn the half on:
+  - add `"records": "dns"` to the domain object;
+  - give the credential the right to write address records (BIND: `update-policy { grant KEY zonesub TXT A AAAA; };`; Cloudflare: the token's Zone.DNS:Edit already covers it);
+  - run `nextgen apply -f domain.json --tenant root`.
+- The hand-made wildcard lives in the router's resolver, not in the zone, so the controller never sees it and it blocks nothing. While the router answers names under the domain itself, its answer wins for LAN clients. Remove it once each route's record is answered at the zone (`dig @<a zone server> app.<domain>`).
+- `nextgen domain check <domain>` says what each DNS host needs.
+
+## Build log: restore as a command
+
+The restore drill passed only because the script knew things the owner would not. This closes four of those gaps in the control plane. The drill's steps for the volumes and the dump are unchanged.
+
+### 1. `nextgen restore`
+
+```text
+nextgen restore --from BACKUP --secret-key FILE --dir D [--tokens F] [--secret-key-to F]
+                [--replace] [--node-lost NAME]... [--node-kept NAME]...
+```
+
+`--dir`, `--tokens` and `--secret-key` mean what they mean to `nextgen server`. `--secret-key-to` is where the server reads its key, when the owner's copy is somewhere else. The command runs as the user that will run the server, with the server stopped.
+
+Before anything is put in place it:
+
+1. refuses a running server (it tries the store's own lock), a key inside the backup, and a key that would land inside the store's directory;
+2. lists what it would replace and stops unless `--replace` is given: the store's directory (its newest snapshot's index and times), a different token file (whose tokens stop working, by name), a different root key. With `--replace` each is renamed beside the new one as `*.replaced-<time>`. Nothing is removed;
+3. copies the backup twice into a scratch directory beside the store's directory and checks each copied file against the MANIFEST: the copy is what is checked;
+4. reads the token file, verifies the log, and opens the sealed file with the key (a wrong key is refused with the server's own line);
+5. starts the store on the second copy and **opens every secret version the store names**. A version that is missing from the sealed file, or does not open, is named with its tenant, and the restore ends there. The second copy is thrown away, so what is put in place is the backup's bytes;
+6. asks about each node the backup records (see 3 below).
+
+Then the key, the token file, and last the store's directory by one rename. Each file is mode 0600 and each directory 0700, owned by the command's user. The store carries a marker, `restored`, written into the copy before the rename: the time, the backup's name and time, and the backup's last revision. The server prints it at start, shows it in `status` (`restored_at`, `restored_from`, `restored_index`), and says that "last stop: not clean" is expected at the first start, since a backup is a copy of a running store.
+
+It ends by printing what the backup does not hold and the command for each: the tokens (hashes only; one `token add` line per person, agent and node in the restored file), the server's flags, the backup's own settings, each node's session, each volume by tenant and node with `volume replace NAME --empty`, everything observed, and the changes since the backup.
+
+### 2. A started control plane does not assert what it cannot know
+
+**Why the two paths differed.** `explain` was given when the control plane started and said "reports from before this control plane started are not kept". `view workload` was not: it printed the stored outcome as it stood. `ready` came from the evidence in memory, so it read `unknown`, beside an outcome that read "converged ... ready for 11040 ms".
+
+**The rule, after every start, not only a restore.** Reports live in the memory of the control plane that counted them. So a decision made at or before this start's index, about an instance on a node that has not opened a session since, is shown as not known. After a restore the line names the restore's time; after an ordinary restart, the start's.
+
+| View | Reads | After a start, before the node connects |
+|---|---|---|
+| `view workload`: outcome | a stored decision | "not known since the restore at T: decided before it, and node N has not connected since", then "before it: converged at ..." |
+| `view workload`: instance state, open diagnosis | stored decisions | the same note on each |
+| `view workload`: ready, now, output | evidence in memory | already `unknown` and empty |
+| `view workload`: volumes | evidence in memory | already "not reported" |
+| `node`: session | memory, plus the stored record | "not known since ...: none has opened since. The recorded agent is waited for; another agent under this name is refused for N s". Before, "none open; expires in 64.8 s unless heard" |
+| `node`: gateways served, routes not served | the node's last report, in memory | already empty |
+| certificates on nodes | what the control plane sends, from the store | not an observation |
+| `explain` | stored decisions, with the start | already says it |
+
+`--field outcome.state` and the JSON `state` still give the stored state, with `not_known` beside it. A script that reads only the state right after a start reads what was decided before it.
+
+### 3. The old node's session
+
+The suggestion was to end every recorded session at the restore, because no connection survived it. That reason is true of every restart, and the wait is not about connections: it gives an agent that still runs instances the time to reconnect before another agent takes its name. A restore does not show the node's machine is gone. A control plane restored on its own machine, or rolled back in place, has nodes that still run. Only the owner knows.
+
+So the owner says it, once, to the restore: `--node-lost NAME` or `--node-kept NAME` for each recorded node, and the command refuses until each has an answer, saying what each means.
+
+- **Lost:** the recorded session is counted as ended at the restore. The first agent with the node's token takes the name at once, by the same takeover decision, whose reason says so. The cost is stated in the refusal: if the old agent does still run, two agents act under one name until the old one next connects and is told to stop (S0102).
+- **Kept:** nothing changes. The old agent reconnects as itself; another agent waits the full grace.
+
+The mark holds only while the node's record is still the backup's. Any session opened after the restore, the new agent's included, is protected by the unchanged rule.
+
+### 4. Tokens
+
+A node's token added to the file was seen without a restart, on the node route only, when an unknown token arrived. A person's or an agent's was read at start only. A removed token of any kind kept working until a restart or a `node remove`. The stage 4 header was true for nodes alone.
+
+Now every request that carries a token first checks whether the token file changed (one `stat`: another file, size or time) and, if so, reads it and runs enrolment. A token added is accepted, and a token removed is refused, at the next request. A file that does not read keeps the tokens in force and is tried again at most once a second.
+
+A0100 now says what to check: that the token was made for this control plane, that a lost token is made again with `token add` on the control plane's machine, and that after a restore a token made since the backup is not in the file. The node's A0100 says the same for `--node`. The answer names no path.
+
+### The scripts
+
+Changed only where the command replaces a hand step:
+
+- `scripts/home-trial/restore-drill.sh`, step 1: `sha256sum -c` and the two `cp -a` lines are now `nextgen restore` into the scratch directory. New pass-through flags `--node-kept` and `--node-lost`. Header updated.
+- `scripts/home-restore-drill.sh`, second life: the key's `install -o root`, the `rm -rf` and `cp -a` of the store and token file, and the server restart after `token add` are gone. In their place: `nextgen restore` run as the owner first would (refused while the server runs, then for what it would replace, then for the node), then with `--replace --node-lost node-1`. The drill now fails if the new agent is made to wait.
+- `scripts/backup-drill.sh`: one expected line. A sealed file older than the store is now refused by step 1 as "missing from the backup's sealed file".
+
+### Results
+
+One run of each, on the files as they are in the tree.
+
+- **`scripts/home-restore-drill.sh`, second build machine (amd64): PASS.** The page served and the database answering 46 s after the install began (106 s before). The new agent's session opened 1 s after it started (65 s before), with no S0101; the takeover's node record shows the old incarnation replaced. 153 rows restored of 374 acknowledged, the 221 lost being exactly those after the dump. The password's and the certificate's hashes are the first life's.
+- **What the owner typed for the control plane:** `systemctl stop` of the three units; `nextgen restore ... --replace --node-lost node-1`; `systemctl start nextgen-server`; `token add` for the owner and the node; `systemctl start nextgen-agent nextgen-gateway`. No `chown`, no `cp`, no server restart.
+- **What the command told them on the way:** "a server is running on /var/lib/nextgen/server: stop it first", with the units; then the three things it would replace (the fresh install's store, its token file "which holds node node-1, person owner: every token in it stops working", and its different root key); then the question about node-1. Each refusal ends "(nothing was changed)".
+- **Before the node spoke,** `view workload pg` read "outcome not known since the restore at T: decided before it, and node node-1 has not connected since", with the stored line under "before it:", and `node node-1` read "session ended at the restore of T, where this node was given as lost". Once the node connected, `ready` and the volume's "missing" line were its own reports.
+- **A0100,** with the fresh install's tokens: the new text for the person and for the node, the latter in the agent's log.
+- **`scripts/backup-drill.sh`, same machine: PASS.** 34 secret versions opened before the store was put in place; a sealed file older than the store refused as "secret late version 1 in root/bk is missing from the backup's sealed file".
+- **`scripts/stage1.sh` and `scripts/stage2.sh`, on the laptop: PASS.**
+- **A check kept outside the tree,** with a fake node at a tenth of the timings: a person's token added to a running server is accepted at the next request and refused at the next request after `token remove`; six refusals (an existing store, a wrong key, an unanswered node, a version missing, a version that does not open, a file that does not match the MANIFEST) leave no store, token file or scratch directory; a node given as kept makes a new agent wait the full grace; a third agent after the restore is refused S0101; a second restore over the first keeps the first as `*.replaced-<time>`.
+
+Built for darwin, linux/arm64 and linux/amd64. The node protocol is unchanged.
+
+### Not shown, and limits
+
+- **A node given as lost that still runs.** The S0102 path it relies on is stage 2's; the two together were not run.
+- **A restore that fails between the renames.** The message says what is in place and to run again with `--replace`. Not forced.
+- **A backup from an older build.** The command reads the store with this build's kinds and refuses one it cannot read.
+- **The scratch copy.** The check costs two copies of the backup beside the store's directory. The store's own fatal errors end the command with a `member:` line and leave the scratch directory, which holds a copy of the key.
+- **The token file check** relies on the file's size, time or identity changing. `token add` and `token remove` change the size.
+- **`token remove` on a node** is now seen at the next request. Its open session stays until it next connects.
+- **`--field outcome.state`** is unchanged, as above.
+
+### What this means for the ADRs
+
+- Restore is a command with a stated contract: every secret value opens before anything is put in place, and nothing is removed.
+- Evidence does not outlive the control plane that counted it. Every view of a decision made on reports says so after a start.
+- A restore asks the owner whether each node is lost or kept. The session rule has one stated exception, the owner's word at a restore.
+- A token file change takes effect without a restart, for every kind of token, removal included.

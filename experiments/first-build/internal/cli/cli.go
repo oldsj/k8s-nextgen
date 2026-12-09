@@ -546,6 +546,6 @@ func tokenRemove(args []string) int {
 	if n == 0 {
 		return fail(fmt.Errorf("%s holds no token for %s", *file, p.Actor()))
 	}
-	fmt.Fprintf(Out, "removed %d token(s) for %s; the actor is retired at the next start\n", n, p.Actor())
+	fmt.Fprintf(Out, "removed %d token(s) for %s; a running server refuses them from its next request, and retires an actor with no token left\n", n, p.Actor())
 	return ExitOK
 }

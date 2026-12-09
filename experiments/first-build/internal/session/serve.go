@@ -205,6 +205,10 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 		r.mu.Lock()
 		now := r.o.Clock.Now()
 		dl := r.deadlineLocked(n)
+		why := "expired"
+		if n.ended && !n.heardSet {
+			why = "ended at the restore of " + r.o.Restored.UTC().Format(time.RFC3339) + ", where the node was given as lost"
+		}
 		live := ""
 		if n.cur != nil {
 			live = " " + n.cur.sess.String()
@@ -223,7 +227,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, refuse 
 			replaced = replaced[len(replaced)-replacedKept:]
 		}
 		d := admission.Decision{RequestID: ident.New(),
-			Reason: fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s expired", h.Node, h.Incarnation, agent, ns.Incarnation),
+			Reason: fmt.Sprintf("node %s taken over by incarnation %s, agent %s: the session of incarnation %s %s", h.Node, h.Incarnation, agent, ns.Incarnation, why),
 			Rows: []admission.DecisionRow{{Op: "update", Kind: "node_session", ID: ns.Object.ID, Prev: ns.Object.Rev, Fields: map[string]json.RawMessage{
 				"incarnation": raw(h.Incarnation.String()), "agent": raw(agent), "key": raw(key), "replaced": raw(replaced), "boot": raw(boot)}}}}
 		if !r.decide(n, d, refuse) {

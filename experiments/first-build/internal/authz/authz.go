@@ -207,6 +207,21 @@ type Tokens struct {
 	mu     sync.RWMutex
 	byHash map[[32]byte]Principal
 	lines  []Line
+	seen   os.FileInfo // the file as it was when read
+}
+
+// Changed says whether the token file is no longer the file that was read: another file under
+// the name, another size or another modification time. `token add` appends and `token remove`
+// rewrites, so each changes one of them. A file that cannot be read has not changed: the
+// tokens in force stay.
+func (t *Tokens) Changed() bool {
+	fi, err := os.Stat(t.path)
+	if err != nil {
+		return false
+	}
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.seen == nil || !os.SameFile(fi, t.seen) || fi.Size() != t.seen.Size() || !fi.ModTime().Equal(t.seen.ModTime())
 }
 
 // Lines are the file's lines, in order, for enrolment.
@@ -224,7 +239,7 @@ func (t *Tokens) Reload() error {
 		return err
 	}
 	t.mu.Lock()
-	t.byHash, t.lines = n.byHash, n.lines
+	t.byHash, t.lines, t.seen = n.byHash, n.lines, n.seen
 	t.mu.Unlock()
 	return nil
 }
@@ -248,7 +263,7 @@ func LoadTokens(path string) (*Tokens, error) {
 	if err != nil {
 		return nil, err
 	}
-	t := &Tokens{path: path, byHash: map[[32]byte]Principal{}}
+	t := &Tokens{path: path, byHash: map[[32]byte]Principal{}, seen: fi}
 	sc := bufio.NewScanner(bytes.NewReader(b))
 	for n := 1; sc.Scan(); n++ {
 		if len(bytes.TrimSpace(sc.Bytes())) == 0 {

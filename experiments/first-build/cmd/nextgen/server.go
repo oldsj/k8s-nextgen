@@ -26,6 +26,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/restore"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/secrets"
@@ -146,6 +147,26 @@ func server(args []string) error {
 		fmt.Printf("database check (%v): ok in %v ms\n", fig["db_check"], fig["db_check_ms"])
 	}
 	fmt.Printf("last stop: %v\n", fig["last_stop"])
+	// A store put in place by `nextgen restore` carries a marker. Nothing decided at or
+	// before the backup's last revision was decided by this control plane.
+	mark, err := restore.ReadMarker(*dir)
+	if err != nil {
+		return err
+	}
+	var restoredAt time.Time
+	var restoredIdx rev.Index
+	var nodesLost []string
+	if mark != nil {
+		if restoredIdx, err = rev.ParseIndex(mark.Index); err != nil {
+			return fmt.Errorf("%s: its index %q does not read: %v", filepath.Join(*dir, restore.MarkerName), mark.Index, err)
+		}
+		restoredAt, nodesLost = mark.At, mark.NodesLost
+		fmt.Printf("restored: put in place %s from backup %s (made %s), whose last revision is index %s; nothing a node reported before that is known now\n",
+			mark.At.UTC().Format(time.RFC3339), mark.Backup, mark.Made, mark.Index)
+		if !strings.HasPrefix(fmt.Sprint(fig["last_stop"]), "clean") {
+			fmt.Println("if this is the first start since the restore, the last stop reads as not clean because a backup is a copy of a running store: expected")
+		}
+	}
 	if r := fig["rebuilt_from"]; r != uint64(0) {
 		fmt.Printf("rebuilt from snapshot %v, and entries %v..%v\n", r, r.(uint64)+1, fig["last"])
 	}
@@ -189,6 +210,7 @@ func server(args []string) error {
 	var ctrls *controllers.Controllers
 	secSvc := &secrets.Service{Store: s, Admit: adm, Provider: sp, Budget: store.ScanBudget}
 	reg := session.New(session.Options{Timing: t, Clock: clock, Store: s, Admit: adm, Evidence: ev, Budget: store.ScanBudget, Logf: logf, Keys: secSvc,
+		Restored: restoredAt, RestoredIndex: restoredIdx, NodesLost: nodesLost,
 		OnPlaceable: func() {
 			if ctrls != nil {
 				ctrls.Poke()
@@ -249,6 +271,10 @@ func server(args []string) error {
 		for _, f := range t.Fields() {
 			figs = append(figs, store.Figure{Name: f.Name, Value: f.Value})
 		}
+		if mark != nil {
+			figs = append(figs, store.Figure{Name: "restored_at", Value: mark.At.UTC().Format(time.RFC3339)},
+				store.Figure{Name: "restored_from", Value: mark.Backup}, store.Figure{Name: "restored_index", Value: mark.Index})
+		}
 		return figs
 	}
 
@@ -257,7 +283,7 @@ func server(args []string) error {
 		return err
 	}
 	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{s}}, Budget: store.DefaultBudget,
-		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Running: clock.Cluster, Figures: stage2,
+		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Restored: restoredAt, RestoredIdx: restoredIdx, Timing: t, Running: clock.Cluster, Figures: stage2,
 		Secrets: secSvc,
 		Enrol: func(ctx context.Context) ([]string, error) {
 			// Enrolment on demand: the token file again, then the actors and grants to match.

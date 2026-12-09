@@ -1167,9 +1167,10 @@ if wants 13; then
 	printf '%s' "bm90LWEtcmVhbC10c2lnLWtleQ==" | nx 0 secret set tsig13 --tenant root
 	dom13() { printf '{"changes":[{"op":"put","kind":"domain","name":"%s","fields":{%s}}]}' "$1" "$2" >"$WORK/dom13.json"; }
 	base='"domain":"d13.example.com","dns":"rfc2136","credential":"tsig13","dns_server":"127.0.0.1:1","dns_key_name":"nextgen-update"'
-	dom13 d13 "$base"',"records":"dns"'
+	dom13 d13 '"domain":"d13.example.com","certificates":"none","records":"dns","dns":"rfc2136","dns_server":"127.0.0.1:1","dns_key_name":"k"'
 	nx 2 plan -f "$WORK/dom13.json" --tenant root
-	need "error[R0403] d13.records: records dns needs writing DNS records for routes" "records dns"
+	need "error[R0404]" "records dns with no credential"
+	need "records needs a DNS method and a credential, and has no credential" "R0404 for the records half"
 	dom13 d13 '"domain":"d13.example.com","dns":"rfc2136","credential":"tsig13","dns_key_name":"k"'
 	nx 2 plan -f "$WORK/dom13.json" --tenant root
 	need "error[R0405]" "rfc2136 without a server"
@@ -1183,7 +1184,7 @@ if wants 13; then
 	need "zone \"other.example.com\" does not hold domain d13.example.com" "a zone that does not hold the domain"
 	dom13 d13 "$base"',"zone":"example.com"'
 	nx 0 plan -f "$WORK/dom13.json" --tenant root
-	say "plan refuses R0403 (records dns, not built), R0405 (rfc2136 without a server), R0404 (no credential) and a zone that does not hold the domain; a parent zone plans"
+	say "plan refuses R0404 for the records half (records dns with no credential), R0405 (rfc2136 without a server), R0404 (no credential) and a zone that does not hold the domain; a parent zone plans"
 	from=$(field last)
 	nx 0 apply -f "$WORK/dom13.json" --tenant root
 	id=$(getf root domain d13 id)

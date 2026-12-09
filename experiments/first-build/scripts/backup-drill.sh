@@ -93,8 +93,9 @@ cp "$old/server/secrets.sealed" "$WORK/mixed/server/secrets.sealed"
 sum=$(sha256sum "$WORK/mixed/server/secrets.sealed" | cut -d' ' -f1)
 sed -i "s|^[0-9a-f]\{64\}  ./server/secrets.sealed$|$sum  ./server/secrets.sealed|" "$WORK/mixed/MANIFEST"
 "$HT/restore-drill.sh" --from "$WORK/mixed" --into "$WORK/r2" --secret-key "$KEYDIR/secrets.key" --bin "$BIN" >"$WORK/drill2" 2>&1 && fail "the drill passed a sealed file older than the store: $(cat "$WORK/drill2")"
-grep -q "secret late version 1 in root/bk does not open" "$WORK/drill2" || fail "drill 2: $(cat "$WORK/drill2")"
-grep FAIL "$WORK/drill2" | sed 's/^/  /' | cut -c1-200
+# `nextgen restore`, the drill's first step, now names the version before anything is put in place.
+grep -q "secret late version 1 in root/bk is missing from the backup's sealed file" "$WORK/drill2" || fail "drill 2: $(cat "$WORK/drill2")"
+grep "secret late" "$WORK/drill2" | sed 's/^/  /' | cut -c1-200
 say ""
 say "PASS"
 rm -rf "$WORK"

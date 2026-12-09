@@ -47,6 +47,11 @@ ZONE=trial.example.test
 # A second zone, for a domain declared below its zone's apex (sub.example.test in example.test).
 PARENT_ZONE=example.test
 DNS_ADDR=127.0.0.1 DNS_PORT=5353
+# TESTBED_DNS_LOCAL=127.0.0.1 makes named answer on that address's port 53 as well (named binds
+# only addresses an interface has, so not 127.0.0.2),
+# so a process given a resolv.conf naming it resolves the test zone's names with the
+# system's own resolver (scripts/home3.sh). Unset, nothing changes.
+DNS_LOCAL=${TESTBED_DNS_LOCAL:-}
 ACME_PORT=14000 MGMT_PORT=15000
 KEY_NAME=ng-testbed-update
 VG=ngtestbed VG_SIZE=4G
@@ -172,9 +177,10 @@ options {
 	session-keyfile "$TB/dns/session.key";
 	managed-keys-directory "$TB/dns";
 	listen-on port $DNS_PORT { $DNS_ADDR; };
+$( [ -n "$DNS_LOCAL" ] && printf '\tlisten-on port 53 { %s; };' "$DNS_LOCAL" )
 	listen-on-v6 { none; };
 	recursion no;
-	allow-query { 127.0.0.1; };
+	allow-query { 127.0.0.1;$( [ -n "$DNS_LOCAL" ] && [ "$DNS_LOCAL" != 127.0.0.1 ] && printf ' %s;' "$DNS_LOCAL" ) };
 	allow-transfer { none; };
 	dnssec-validation no;
 };
@@ -183,13 +189,13 @@ zone "$ZONE" {
 	type primary;
 	file "$TB/dns/zone.db";
 	journal "$TB/dns/zone.db.jnl";
-	update-policy { grant $KEY_NAME zonesub TXT; };
+	update-policy { grant $KEY_NAME zonesub TXT A AAAA; };
 };
 zone "$PARENT_ZONE" {
 	type primary;
 	file "$TB/dns/parent.db";
 	journal "$TB/dns/parent.db.jnl";
-	update-policy { grant $KEY_NAME zonesub TXT; };
+	update-policy { grant $KEY_NAME zonesub TXT A AAAA; };
 };
 EOF
 	alive "$TB/dns/named.pid" && return 0

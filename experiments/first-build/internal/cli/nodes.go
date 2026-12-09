@@ -52,7 +52,11 @@ func Node(args []string) int {
 	}
 	fmt.Fprintf(Out, "node %s\n", in.Name)
 	fmt.Fprintf(Out, "  incarnation  %s (agent %s, recorded at %s)\n", in.Incarnation, in.Agent, in.Index)
-	fmt.Fprintf(Out, "  session      %s; expires in %.1f s unless heard\n", sess, float64(in.ExpiresInMs)/1000)
+	if in.SessionNote != "" {
+		fmt.Fprintf(Out, "  session      %s\n", in.SessionNote)
+	} else {
+		fmt.Fprintf(Out, "  session      %s; expires in %.1f s unless heard\n", sess, float64(in.ExpiresInMs)/1000)
+	}
 	fmt.Fprintf(Out, "  refusals     %d since the control plane started\n", in.Refusals)
 	if in.Key != "" {
 		fmt.Fprintf(Out, "  key          %s\n", in.Key)
@@ -121,6 +125,9 @@ func View(args []string) int {
 			}
 		}
 		fmt.Fprintln(Out)
+		if in.NotKnown != "" {
+			fmt.Fprintf(Out, "            that state is %s\n", in.NotKnown)
+		}
 	} else {
 		fmt.Fprintln(Out, "  instance  none placed yet")
 	}
@@ -134,6 +141,9 @@ func View(args []string) int {
 			line += fmt.Sprintf(": generation %s on %s, session %s, report %s, ready for %s ms", e["generation"], e["node"], e["session"], e["seq"], e["ready_for_ms"])
 		case o.Reason != "":
 			line += ": " + o.Reason
+		}
+		if o.NotKnown != "" {
+			line = "  outcome   " + o.NotKnown + "\n            before it:" + strings.TrimPrefix(line, "  outcome  ")
 		}
 		fmt.Fprintln(Out, line)
 	}
@@ -163,6 +173,9 @@ func View(args []string) int {
 		fmt.Fprintf(Out, "  %-9s %s\n", label, l)
 	}
 	if d := w.Diagnosis; d != nil {
+		if d.NotKnown != "" {
+			fmt.Fprintf(Out, "  %s; the diagnosis below was open then\n", d.NotKnown)
+		}
 		fmt.Fprintf(Out, "  %s\n", d.Line)
 		for _, l := range d.More {
 			fmt.Fprintf(Out, "    %s\n", l)

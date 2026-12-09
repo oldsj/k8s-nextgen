@@ -51,18 +51,23 @@ type Server struct {
 	Evidence *evidence.Store
 	Buckets  *diag.Buckets
 	Started  time.Time // when this control plane started, for explain
-	StartIdx rev.Index // the log index then
-	Timing   timing.Settings
-	Running  func() runclock.Running // the cluster's running time, for backoff and damping waits
-	Figures  func() []store.Figure
+	// Restored is when the store was put in place by `nextgen restore`, zero if it never
+	// was, and RestoredIdx the backup's last revision.
+	Restored    time.Time
+	RestoredIdx rev.Index
+	StartIdx    rev.Index // the log index then
+	Timing      timing.Settings
+	Running     func() runclock.Running // the cluster's running time, for backoff and damping waits
+	Figures     func() []store.Figure
 	// Enrol reads the token file again and makes the actors and grants match it (enrolment on
 	// demand, plans/stage4.md decision 5). Nil serves no node remove.
 	Enrol func(ctx context.Context) ([]string, error)
 	// Secrets serves the secret commands. Nil serves no secret routes.
 	Secrets *secrets.Service
 
-	enrolMu   sync.Mutex
-	lastEnrol time.Time
+	enrolMu    sync.Mutex
+	lastEnrol  time.Time
+	lastReload time.Time // the last failed try at reading a changed token file (tokensNow)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -103,10 +108,17 @@ type handler func(w http.ResponseWriter, r *http.Request, p authz.Principal) err
 // auth turns the bearer token into a principal (401 without one) and runs the hook (403).
 func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		s.tokensNow(r.Context())
 		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		p, known := s.Tokens.Principal(tok)
-		if !ok || !known {
-			writeErr(w, http.StatusUnauthorized, "error[A0100] a missing or unknown bearer token")
+		if !ok {
+			writeErr(w, http.StatusUnauthorized, "error[A0100] no bearer token was sent\n  help: set NEXTGEN_TOKEN to a token `nextgen token add` printed for this control plane")
+			return
+		}
+		if !known {
+			writeErr(w, http.StatusUnauthorized, "error[A0100] this control plane's token file holds no line for the token that was sent\n"+
+				"  help: check NEXTGEN_TOKEN is a token made for this control plane, and whole. The token file keeps hashes only, so a lost token cannot be read back: make a new one on the control plane's machine with `nextgen token add --file TOKENS --person NAME --role admin`, where TOKENS is the server's --tokens; the running server sees it within a second.\n"+
+				"  After a restore, the token file is the backup's: a token made since that backup, such as a fresh install's, is not in it")
 			return
 		}
 		if err := s.Authz.Authorize(r.Context(), authz.Request{Principal: p, Tenant: r.URL.Query().Get("tenant"), Op: op}); err != nil {

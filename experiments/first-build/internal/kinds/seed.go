@@ -25,7 +25,7 @@ const ReleaseActor = "release"
 
 // Controllers are the release's controllers, seeded as actors of type controller. Each acts as
 // "controller:<name>".
-var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement", "certificates", "secrets", "sign-in"}
+var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement", "certificates", "secrets", "sign-in", "records"}
 
 // Actor types, as the actor kind's type field holds them.
 const (
@@ -282,6 +282,20 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"jwks","type":{"base":"string","max_len":65536},"default":"","effect":"live"},
 		{"name":"jwks_sha256","type":{"base":"string","max_len":64},"default":"","effect":"live"},
 		{"name":"checked_at","type":{"base":"string","max_len":40},"default":"","effect":"live"}]}`},
+	// One DNS record controller:records keeps for a domain's records half (plans/home-trial.md,
+	// "Build log: a route's DNS record"). The row is named for the host and decided before the
+	// record is written, so whatever the controller may have written has a row: status kept
+	// means the record is (or is being) written; removed means it was deleted at the DNS host.
+	// for is what needs it: "route <tenant/route>" or "gateway <name> sign-in".
+	{"dns_record", `{"class":"decision","converges":"commit","fields":[
+		{"name":"domain","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
+		{"name":"host","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"type","type":{"base":"string","max_len":4},"required":true,"effect":"live"},
+		{"name":"value","type":{"base":"string","max_len":45},"required":true,"effect":"live"},
+		{"name":"ttl","type":{"base":"int","min":1,"max":86400},"required":true,"effect":"live"},
+		{"name":"zone","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"for","type":{"base":"string","max_len":512},"default":"","effect":"live"},
+		{"name":"status","type":{"base":"enum","values":["kept","removed"]},"required":true,"effect":"live"}]}`},
 }
 
 // A secret reference (design.md, "Secrets"): the secret's name, one field or the whole secret,
@@ -483,7 +497,12 @@ const routeDiagnoses = `[
 	 "facts":[{"name":"route","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
 	          {"name":"gateway","type":{"base":"string"},"required":true}],
 	 "message":"route {route} is not served: node {node}, which serves gateway {gateway}, does not support sign-in yet, so the route is not sent to it",
-	 "help":"run an agent on node {node} whose gateway enforces sign-in; the route is sent once the node's agent says it does. It is never served as public meanwhile"}]`
+	 "help":"run an agent on node {node} whose gateway enforces sign-in; the route is sent once the node's agent says it does. It is never served as public meanwhile"},
+	{"code":"R0213","title":"the route's DNS name already holds a record the cluster did not write",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"holds","type":{"base":"string"},"required":true},
+	          {"name":"want","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true}],
+	 "message":"{host} already answers {holds} at the zone's servers, a record the cluster did not write; it is left alone, and the route's record ({want}) is not written",
+	 "help":"if {host} should point at the gateway, delete that record at the DNS host; the cluster then writes its own within a minute. Domain {domain} never changes or removes a record it did not write"}]`
 
 // gatewayDiagnoses are the gateway kind's. Plan raises each one and refuses the change.
 const gatewayDiagnoses = `[
@@ -494,7 +513,12 @@ const gatewayDiagnoses = `[
 	{"code":"R0702","title":"the sign-in host is already routed",
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true}],
 	 "message":"{host} is already routed by {other}",
-	 "help":"choose another sign-in host, or change {other}"}]`
+	 "help":"choose another sign-in host, or change {other}"},
+	{"code":"R0703","title":"the sign-in host's DNS name already holds a record the cluster did not write",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"holds","type":{"base":"string"},"required":true},
+	          {"name":"want","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true}],
+	 "message":"{host} already answers {holds} at the zone's servers, a record the cluster did not write; it is left alone, and the sign-in host's record ({want}) is not written",
+	 "help":"if {host} should point at the gateway, delete that record at the DNS host; the cluster then writes its own within a minute. Domain {domain} never changes or removes a record it did not write"}]`
 
 // identityProviderDiagnoses are the identity provider kind's. Plan raises R0605 and refuses
 // the change. controller:sign-in opens R0601 to R0604 on the object when it cannot read the
@@ -533,7 +557,7 @@ const identityProviderDiagnoses = `[
 	 "help":"change {other} instead"}]`
 
 // domainDiagnoses are the domain kind's. Plan raises R0403 to R0409 at plan time; the
-// certificates controller opens R0401 and R0402 on the domain.
+// certificates controller opens R0401 and R0402 on the domain; controller:records opens R0410.
 const domainDiagnoses = `[
 	{"code":"R0401","title":"the domain's DNS self-check failed",
 	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"method","type":{"base":"string"},"required":true},
@@ -574,7 +598,12 @@ const domainDiagnoses = `[
 	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"routes","type":{"base":"string"},"required":true},
 	          {"name":"other","type":{"base":"string"},"required":true}],
 	 "message":"this change to domain {domain} cannot be made yet: {routes} would move to domain {other}'s certificate, which is not issued, and would not be served until it is",
-	 "help":"declare domain {other} first and wait until nextgen get certificate shows its certificate issued; then delete or change domain {domain}"}]`
+	 "help":"declare domain {other} first and wait until nextgen get certificate shows its certificate issued; then delete or change domain {domain}"},
+	{"code":"R0410","title":"the domain's records half failed its DNS self-check",
+	 "facts":[{"name":"domain","type":{"base":"string"},"required":true},{"name":"method","type":{"base":"string"},"required":true},
+	          {"name":"error","type":{"base":"string"},"required":true}],
+	 "message":"domain {domain}: the records half's self-check through {method} failed: {error}; no route record is written or removed until it passes",
+	 "help":"the records half writes A and AAAA records: give its credential that right (BIND: grant KEY zonesub TXT A AAAA); nextgen domain check {domain} says what each DNS host needs. The self-check runs again after a backoff"}]`
 
 // memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of
 // plans/stage4.md). Below it, plan refuses the field.

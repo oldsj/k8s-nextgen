@@ -1,0 +1,4 @@
+{"changes": [
+  {"op": "put", "kind": "team", "name": "t1", "fields": {"lead": "ann"}},
+  {"op": "put", "kind": "ticket", "name": "a", "fields": {"size": "3", "team": "t2"}},
+  {"op": "put", "kind": "ticket", "name": "b", "fields": {"size": "1", "team": "t1"}}]}

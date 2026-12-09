@@ -703,11 +703,12 @@ if wants 12; then
 	# A fresh store of its own, through store.Store and store.View only: the three verdicts,
 	# replay, rebuild after a child exits without Close, gap-free subscription, history and
 	# as-of, times and the chain, the two reader counters (pools), and a nested read refused
-	# at once (nested). The nested check makes one nested read on purpose, so its report goes
-	# to a file of its own, which must hold that one line and no other.
+	# at once (nested), and the reference history through a crash (refhistory). The nested
+	# check makes one nested read on purpose, so its report goes to a file of its own, which
+	# must hold that one line and no other.
 	OUT=$(NEXTGEN_READ_CHECK="$WORK/conf.nested" "$BIN" debug conformance --dir "$WORK/conf" 2>"$WORK/conf.err") || fail "debug conformance: $OUT $(grep -v '^raft' "$WORK/conf.err" | tail -3)"
 	say "$OUT"
-	for c in verdicts replay rebuild subscribe history times pools nested; do
+	for c in verdicts replay rebuild subscribe history times pools nested refhistory; do
 		need "ok $c" "debug conformance"
 	done
 	[ "$(wc -l <"$WORK/conf.nested" | tr -d ' ')" = 1 ] || fail "the conformance run reported other nested reads than its own check's: $(cat "$WORK/conf.nested")"

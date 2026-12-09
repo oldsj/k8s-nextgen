@@ -111,7 +111,7 @@ func Get(args []string) int {
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
 	field := fs.String("field", "", "print this value alone: a field's name, or id, writer, writer_id, source, rev, index, kind_rev, changeset, state")
 	id := fs.String("id", "", "the object's identity")
-	at := fs.String("at", "", "with --id: the object as of this log index (1.42)")
+	at := fs.String("at", "", "the object as of this log index (1.42, or 42 in the current generation) or commit time (RFC 3339)")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil {
@@ -128,9 +128,9 @@ func Get(args []string) int {
 	case *id != "" && len(pos) == 0:
 		o, err = c.ObjectByID(cx, *id, *at)
 	case *id == "" && len(pos) == 2:
-		o, err = c.Object(cx, TenantPath(*tenant), pos[0], pos[1])
+		o, err = c.ObjectAt(cx, TenantPath(*tenant), pos[0], pos[1], *at)
 	default:
-		return usageErr("get", "usage: get KIND NAME --tenant T [--field F] | get --id ID [--at 1.42]")
+		return usageErr("get", "usage: get KIND NAME --tenant T [--at INDEX|TIME] [--field F] | get --id ID [--at INDEX|TIME]")
 	}
 	if err != nil {
 		return fail(err)
@@ -142,6 +142,9 @@ func Get(args []string) int {
 		}
 		fmt.Fprintln(Out, v)
 		return ExitOK
+	}
+	if o.ReadPoint != nil {
+		fmt.Fprintln(Out, o.ReadPoint)
 	}
 	PrintObject(Out, o)
 	return ExitOK
@@ -229,6 +232,9 @@ func PrintObject(w io.Writer, o api.Object) {
 	if o.Describes != nil {
 		fmt.Fprintf(w, "  describes  kind revision %d (%s)\n", o.Describes.N, o.Describes.ID)
 	}
+	if o.RefsUnknown != "" {
+		fmt.Fprintf(w, "  references not known: %s\n", o.RefsUnknown)
+	}
 	if len(o.Refs) > 0 {
 		fmt.Fprintln(w, "  references")
 		for _, r := range o.Refs {
@@ -298,10 +304,11 @@ func printKindFields(w io.Writer, raw json.RawMessage) {
 func List(args []string) int {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path")
+	at := fs.String("at", "", "the objects as of this log index (1.42, or 42 in the current generation) or commit time (RFC 3339), each with its fields")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil || len(pos) != 1 || *tenant == "" {
-		return usageErr("list", "usage: list KIND --tenant T")
+		return usageErr("list", "usage: list KIND --tenant T [--at INDEX|TIME]")
 	}
 	c, err := cf.client()
 	if err != nil {
@@ -309,9 +316,12 @@ func List(args []string) int {
 	}
 	cx, cancel := ctx()
 	defer cancel()
-	objs, err := c.Objects(cx, TenantPath(*tenant), pos[0])
+	objs, err := c.ObjectsAt(cx, TenantPath(*tenant), pos[0], *at)
 	if err != nil {
 		return fail(err)
+	}
+	if *at != "" && len(objs) > 0 {
+		fmt.Fprintln(Out, objs[0].ReadPoint)
 	}
 	for _, o := range objs {
 		extra := ""
@@ -319,6 +329,66 @@ func List(args []string) int {
 			extra = fmt.Sprintf("  kind revision %d", o.Describes.N)
 		}
 		fmt.Fprintf(Out, "%s  %s  rev %s  %s  %s%s\n", o.Name, o.ID, o.Rev, o.Writer, o.State, extra)
+		if *at != "" {
+			for _, f := range o.Fields {
+				fmt.Fprintf(Out, "    %s = %s\n", f.Name, Plain(f.Value))
+			}
+		}
+	}
+	return ExitOK
+}
+
+// Diff prints what changed between two read points, for one object or one tenant's declared
+// objects, in the plan's form: + new, ~ changed with each field, - retired.
+func Diff(args []string) int {
+	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	from := fs.String("from", "", "the first read point: a log index (1.42, or 42) or a commit time (RFC 3339)")
+	to := fs.String("to", "", "the second read point, at or after the first")
+	id := fs.String("id", "", "one object's identity")
+	tenant := fs.String("tenant", "", "a tenant's path: its own declared objects, not its children's")
+	cf := connFlags(fs)
+	pos, err := Parse(fs, args)
+	if err != nil || len(pos) != 0 || *from == "" || *to == "" || (*id == "") == (*tenant == "") {
+		return usageErr("diff", "usage: diff --from A --to B (--id ID | --tenant T)")
+	}
+	c, err := cf.client()
+	if err != nil {
+		return fail(err)
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	t := ""
+	if *tenant != "" {
+		t = TenantPath(*tenant)
+	}
+	d, err := c.Diff(cx, *from, *to, *id, t)
+	if err != nil {
+		return fail(err)
+	}
+	what := "object " + *id
+	if d.Tenant != "" {
+		what = "tenant " + d.Tenant
+	}
+	fmt.Fprintf(Out, "diff of %s from index %s (commit time %s) to index %s (commit time %s)\n", what, d.From.Index, d.From.Time, d.To.Index, d.To.Time)
+	for _, o := range d.Objects {
+		switch o.Op {
+		case "insert":
+			fmt.Fprintf(Out, "+ %s %s %s (new)\n", o.Kind, o.Name, o.ID)
+		case "retire":
+			fmt.Fprintf(Out, "- %s %s %s (retired)\n", o.Kind, o.Name, o.ID)
+		default:
+			fmt.Fprintf(Out, "~ %s %s %s\n", o.Kind, o.Name, o.ID)
+		}
+		for _, f := range o.Fields {
+			if f.Old != nil {
+				fmt.Fprintf(Out, "    %s (field %d): %s -> %s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New))
+			} else {
+				fmt.Fprintf(Out, "    %s (field %d) = %s\n", f.Name, f.ID, Plain(f.New))
+			}
+		}
+	}
+	if len(d.Objects) == 0 {
+		fmt.Fprintln(Out, "no changes")
 	}
 	return ExitOK
 }
@@ -517,6 +587,7 @@ func Token(args []string) int {
 	agent := fs.String("agent", "", "an agent acting for the person")
 	node := fs.String("node", "", "a node agent's token, for this node; its role is node")
 	dir := fs.String("dir", "", "the store's directory, to see whether the node was given as lost at a restore (default: looked for beside the token file and where install.sh puts it)")
+	tenant := fs.String("tenant", "", "a person's roles hold on this tenant (default root); below the root they let the person read that tenant and the ones below it, through get, list, history and diff, and nothing else")
 	var roles []string
 	fs.Func("role", "a role; admin is the only one built (repeatable)", func(s string) error {
 		roles = append(roles, s)
@@ -529,6 +600,9 @@ func Token(args []string) int {
 		roles = []string{"node"}
 	}
 	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles}
+	if *tenant != "" {
+		p.Tenant = TenantPath(*tenant)
+	}
 	if *node != "" {
 		// A node given as lost at a restore: its lines from before the restore are refused by
 		// the server, and a line added beside one would take its actor, which the restore
@@ -561,7 +635,11 @@ func Token(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Fprintf(Out, "token for %s, actor %s, roles %v (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), id, roles, tok)
+	on := ""
+	if p.Tenant != "" && p.Tenant != kinds.RootTenant {
+		on = " on " + p.Tenant
+	}
+	fmt.Fprintf(Out, "token for %s, actor %s, roles %v%s (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), id, roles, on, tok)
 	return ExitOK
 }
 

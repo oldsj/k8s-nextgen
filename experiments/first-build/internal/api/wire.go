@@ -38,6 +38,10 @@ type Object struct {
 	// Held is set on a domain, a certificate, a route and a DNS record while a restored
 	// control plane holds its writes outside the machine: why, and the command that lifts it.
 	Held string `json:"held,omitempty"`
+	// ReadPoint is set on an as-of answer: the index it was read at, and that index's commit
+	// time. RefsUnknown says why Refs is empty when the store kept no reference history then.
+	ReadPoint   *ReadPoint `json:"read_point,omitempty"`
+	RefsUnknown string     `json:"refs_unknown,omitempty"`
 }
 
 // RestoreLive is the answer to POST /v1/restore/live: who lifted the hold, and when.

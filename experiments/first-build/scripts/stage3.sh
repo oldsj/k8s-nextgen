@@ -6,7 +6,7 @@
 #
 #   scripts/stage3.sh
 #   NEXTGEN=/path/to/nextgen scripts/stage3.sh       # a prebuilt binary
-#   STEPS="R 1" scripts/stage3.sh                    # only these steps
+#   STEPS="R 1" scripts/stage3.sh                    # only these steps (default: R 1 2)
 #
 # Step R needs a binary from before slice R to compare with. It builds one from
 # the commit BASE_REF (default: the commit the stage 3 plan was written at, the
@@ -15,12 +15,21 @@
 #
 # Step 1 builds three more binaries from this tree with `go build -overlay`, as
 # stage 2 does, into the work directory: B and C as release 2, B1 as release 1
-# with B's seed. It needs the source tree even when NEXTGEN is given.
+# with B's seed. It needs the source tree even when NEXTGEN is given. Step 2
+# builds B too, unless step 1 left it.
 #
 # What the script relies on from nextgen, beyond stage 1's list (scripts/stage1.sh):
 #   - `history --id ID` prints "rev R at index I by WRITER, STATE" per revision,
 #     then "  FIELD = VALUE" lines.
 #   - `get --id ID --at I` prints the object as of log index I, as `get` does.
+#   - `get KIND NAME --at I|TIME` and `list KIND --at I|TIME` print "as of index
+#     G.I, commit time T" first; `list --at` prints "    FIELD = VALUE" under
+#     each object. `get` prints "  references" then "    FIELD[POS] -> NAME
+#     TARGET|unresolved".
+#   - `diff --from A --to B (--id ID | --tenant T)` prints a header line, then
+#     "+ KIND NAME ID (new)", "~ KIND NAME ID" with "    FIELD (field N): OLD ->
+#     NEW" lines, and "- KIND NAME ID (retired)".
+#   - `apply` prints "committed at index G.I".
 #   - `server` prints a store's plan for this release before "running time
 #     continues": a header line, then lines starting "  + kind", "  ~ kind",
 #     "    + NAME (field ID)", "    + index on", "error[CODE]" for a refused
@@ -37,7 +46,7 @@ TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage3.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 BASE_REF=${BASE_REF:-6efc48e71826728d85a9c11ac8f4f21db9094771}
-STEPS=${STEPS:-"R 1"}
+STEPS=${STEPS:-"R 1 2"}
 STEP=""
 PID=""
 D=$WORK/main
@@ -121,80 +130,19 @@ say "running on $(uname -s) $(uname -m)"
 TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1) || fail "token add owner"
 [ -n "$TOKEN_owner" ] || fail "token add printed no token"
 
-if wants R; then
-	step "R. One read at a time: history and as-of reads through one view"
-	# History and AsOf left the Store interface for the View (plans/stage3.md,
-	# slice R). On one store, a binary from before the slice and this one must
-	# print the same history and the same as-of objects for a stage 1 object.
-	BASE=${NEXTGEN_BASE:-}
-	if [ -z "$BASE" ]; then
-		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel) || fail "not in a git checkout; give NEXTGEN_BASE"
-		mkdir -p "$WORK/base"
-		(cd "$TOP" && git archive "$BASE_REF" experiments/first-build) | tar -x -C "$WORK/base" || fail "git archive $BASE_REF"
-		(cd "$WORK/base/experiments/first-build" && nice -n 19 go build -p 2 -o "$WORK/nextgen-base" ./cmd/nextgen) || fail "go build at $BASE_REF"
-		rm -rf "$WORK/base"
-		BASE=$WORK/nextgen-base
-		say "the binary from before the slice: built at $BASE_REF"
-	fi
-
-	# The stage 1 objects, written by the older binary: a workload that calls
-	# another, at two revisions, and the one it calls.
-	start "$BASE" "$D"
-	sed "s/NAME/demo/" "$EX/tenant.json" >"$WORK/demo.json"
-	nx 0 "$BASE" apply -f "$WORK/demo.json" --tenant root
-	nx 0 "$BASE" apply -f "$EX/front.json" --tenant demo
-	nx 0 "$BASE" get workload front --tenant demo --field id
-	ID=$OUT
-	nx 0 "$BASE" get workload front --tenant demo --field index
-	AT1=$OUT
-	nx 0 "$BASE" apply -f "$EX/back.json" --tenant demo
-	sed 's/busybox:1.37/busybox:1.36/' "$EX/front.json" >"$WORK/front2.json"
-	nx 0 "$BASE" apply -f "$WORK/front2.json" --tenant demo
-	need committed "front at its second revision"
-	nx 0 "$BASE" get workload front --tenant demo --field index
-	AT2=$OUT
-	say "workload front $ID: revision 1 at index $AT1, revision 2 at index $AT2"
-
-	# show BIN FILE: every read this step compares, with its exit code.
-	show() {
-		local bin=$1 f=$2 at
-		: >"$f"
-		nx any "$bin" history --id "$ID"
-		printf '$ history --id ID: exit %s\n%s\n' "$CODE" "$OUT" >>"$f"
-		for at in "$AT1" "$AT2" 1.1; do
-			nx any "$bin" get --id "$ID" --at "$at"
-			printf '$ get --id ID --at %s: exit %s\n%s\n' "$at" "$CODE" "$OUT" >>"$f"
-		done
-		nx any "$bin" get --id "$ID"
-		printf '$ get --id ID: exit %s\n%s\n' "$CODE" "$OUT" >>"$f"
-	}
-	show "$BASE" "$WORK/before.txt"
-	stop
-	start "$BIN" "$D"
-	show "$BIN" "$WORK/after.txt"
-	stop
-	cat "$WORK/after.txt"
-	grep -q 'image = "docker.io/library/busybox:1.37"' "$WORK/after.txt" || fail "the history lacks revision 1's image"
-	grep -q 'image = "docker.io/library/busybox:1.36"' "$WORK/after.txt" || fail "the history lacks revision 2's image"
-	[ "$(grep -c '^rev ' "$WORK/after.txt")" = 2 ] || fail "the history does not hold two revisions"
-	diff "$WORK/before.txt" "$WORK/after.txt" >"$WORK/diff.txt" || fail "the output changed across slice R: $(cat "$WORK/diff.txt")"
-	say "history --id and get --at (at both revisions, and before the object existed): the same output before and after the slice"
-fi
-
-if wants 1; then
-	step "1. A store survives a newer release"
-	# Binary A is this tree: release 1. B is release 2 with three compatible seed
-	# changes: a new declared kind no code reads, a defaulted list field inserted
-	# mid-list in domain, and an index on workload.image. C is B plus three
-	# refused ones: a field's type changed (tenant.description), a field removed
-	# (secret.provider) and a required field without a default (volume.owner).
-	# B1 is B's seed under release 1. Each is an overlay build (plans/stage3.md,
-	# slice 1, "The check's binaries"); the added files sort first in
-	# internal/kinds, so their init runs before reads.go's.
-	A=$BIN
-	OV=$WORK/overlay
-	KD=$ROOT/internal/kinds
-	REL=$ROOT/internal/release/release.go
+# Binary A is this tree: release 1. B is release 2 with three compatible seed
+# changes: a new declared kind no code reads, a defaulted list field inserted
+# mid-list in domain, and an index on workload.image. C is B plus three
+# refused ones: a field's type changed (tenant.description), a field removed
+# (secret.provider) and a required field without a default (volume.owner).
+# B1 is B's seed under release 1. Each is an overlay build (plans/stage3.md,
+# slice 1, "The check's binaries"); the added files sort first in
+# internal/kinds, so their init runs before reads.go's.
+#
+# overlays NAME...: build the named ones of them (b, c, b1) into $WORK/nextgen-NAME,
+# unless built already. Steps 1 and 2 use them.
+overlays() {
+	local OV=$WORK/overlay KD=$ROOT/internal/kinds REL=$ROOT/internal/release/release.go
 	mkdir -p "$OV"
 	sed 's/^const Version = 1$/const Version = 2/' "$REL" >"$OV/release2.go"
 	cmp -s "$REL" "$OV/release2.go" && fail "the release overlay changed nothing: release.go is not as expected"
@@ -292,10 +240,92 @@ EOF
 	printf '{"Replace": {"%s": "%s", "%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release2.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" \
 		"$KD/aab_stage3_c.go" "$OV/seed_c.go" >"$OV/c.json"
 	printf '{"Replace": {"%s": "%s"}}\n' "$KD/aaa_stage3_b.go" "$OV/seed_b.go" >"$OV/b1.json"
-	for x in b c b1; do
+	for x in "$@"; do
+		[ -x "$WORK/nextgen-$x" ] && continue
 		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$OV/$x.json" -o "$WORK/nextgen-$x" ./cmd/nextgen) >"$OV/build-$x.txt" 2>&1 ||
 			fail "the $x build failed: $(cat "$OV/build-$x.txt")"
 	done
+}
+
+if wants R; then
+	step "R. One read at a time: history and as-of reads through one view"
+	# History and AsOf left the Store interface for the View (plans/stage3.md,
+	# slice R). On one store, a binary from before the slice and this one must
+	# print the same history and the same as-of objects for a stage 1 object.
+	BASE=${NEXTGEN_BASE:-}
+	if [ -z "$BASE" ]; then
+		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel) || fail "not in a git checkout; give NEXTGEN_BASE"
+		mkdir -p "$WORK/base"
+		(cd "$TOP" && git archive "$BASE_REF" experiments/first-build) | tar -x -C "$WORK/base" || fail "git archive $BASE_REF"
+		(cd "$WORK/base/experiments/first-build" && nice -n 19 go build -p 2 -o "$WORK/nextgen-base" ./cmd/nextgen) || fail "go build at $BASE_REF"
+		rm -rf "$WORK/base"
+		BASE=$WORK/nextgen-base
+		say "the binary from before the slice: built at $BASE_REF"
+	fi
+
+	# The stage 1 objects, written by the older binary: a workload that calls
+	# another, at two revisions, and the one it calls.
+	start "$BASE" "$D"
+	sed "s/NAME/demo/" "$EX/tenant.json" >"$WORK/demo.json"
+	nx 0 "$BASE" apply -f "$WORK/demo.json" --tenant root
+	nx 0 "$BASE" apply -f "$EX/front.json" --tenant demo
+	nx 0 "$BASE" get workload front --tenant demo --field id
+	ID=$OUT
+	nx 0 "$BASE" get workload front --tenant demo --field index
+	AT1=$OUT
+	nx 0 "$BASE" apply -f "$EX/back.json" --tenant demo
+	sed 's/busybox:1.37/busybox:1.36/' "$EX/front.json" >"$WORK/front2.json"
+	nx 0 "$BASE" apply -f "$WORK/front2.json" --tenant demo
+	need committed "front at its second revision"
+	nx 0 "$BASE" get workload front --tenant demo --field index
+	AT2=$OUT
+	say "workload front $ID: revision 1 at index $AT1, revision 2 at index $AT2"
+
+	# show BIN FILE: every read this step compares, with its exit code. Slice 2
+	# changed three things in an as-of read on purpose: it names its read point,
+	# it shows the references of the read point, not today's, and a missing
+	# object gets the one not-found answer. asof leaves them out; they are
+	# checked after the comparison.
+	asof() { say "$1" | sed -e '/^as of index /d' -e '/^  references/d' -e '/^    [a-z_]*\[[0-9]*\] -> /d' -e 's/^.*not found.*$/(not found)/'; }
+	show() {
+		local bin=$1 f=$2 at
+		: >"$f"
+		nx any "$bin" history --id "$ID"
+		printf '$ history --id ID: exit %s\n%s\n' "$CODE" "$OUT" >>"$f"
+		for at in "$AT1" "$AT2" 1.1; do
+			nx any "$bin" get --id "$ID" --at "$at"
+			printf '$ get --id ID --at %s: exit %s\n%s\n' "$at" "$CODE" "$(asof "$OUT")" >>"$f"
+		done
+		nx any "$bin" get --id "$ID"
+		printf '$ get --id ID: exit %s\n%s\n' "$CODE" "$OUT" >>"$f"
+	}
+	show "$BASE" "$WORK/before.txt"
+	stop
+	start "$BIN" "$D"
+	show "$BIN" "$WORK/after.txt"
+	# The older binary kept no reference history, so an as-of read of what it
+	# wrote says the references are not known, not today's (decision 9).
+	nx 0 "$BIN" get --id "$ID" --at "$AT1"
+	need "as of index $AT1, commit time " "get --id ID --at AT1"
+	need "references not known" "get --id ID --at AT1, on a store an older binary wrote"
+	has "calls[0] ->" && fail "get --id ID --at AT1 shows references the store did not keep: $OUT"
+	REFS=$(say "$OUT" | grep 'references not known')
+	stop
+	cat "$WORK/after.txt"
+	grep -q 'image = "docker.io/library/busybox:1.37"' "$WORK/after.txt" || fail "the history lacks revision 1's image"
+	grep -q 'image = "docker.io/library/busybox:1.36"' "$WORK/after.txt" || fail "the history lacks revision 2's image"
+	[ "$(grep -c '^rev ' "$WORK/after.txt")" = 2 ] || fail "the history does not hold two revisions"
+	diff "$WORK/before.txt" "$WORK/after.txt" >"$WORK/diff.txt" || fail "the output changed across slice R: $(cat "$WORK/diff.txt")"
+	say "history --id and get --at (at both revisions, and before the object existed): the same output before and after the slice, but for slice 2's read point, references and not-found answer"
+	say "get --id ID --at AT1 on what the older binary wrote:$REFS"
+fi
+
+if wants 1; then
+	step "1. A store survives a newer release"
+	# The binaries B, C and B1 (overlays, above).
+	A=$BIN
+	OV=$WORK/overlay
+	overlays b c b1
 	B=$WORK/nextgen-b
 	C=$WORK/nextgen-c
 	B1=$WORK/nextgen-b1
@@ -587,8 +617,231 @@ EOF
 	OUT=$(cat "$WORK/b1-on-s.out" "$WORK/b1-on-s.err")
 	need "P0507" "B1 on S"
 	say "    B1 on a copy of S, at its own release: $(tail -1 "$WORK/b1-on-s.err")"
-	rm -rf "$OV" "$WORK/s0" "$WORK/crash" "$WORK/c" "$WORK/b1" "$WORK/r10" "$WORK/backups" "$B" "$C" "$B1"
+	rm -rf "$OV" "$WORK/s0" "$WORK/crash" "$WORK/c" "$WORK/b1" "$WORK/r10" "$WORK/backups" "$C" "$B1"
+	wants 2 || rm -f "$B" # step 2 uses B
 	say "13. stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
+fi
+
+if wants 2; then
+	step "2. History that can be asked"
+	# Tenant demo with child demo/sub, kinds team and ticket (ticket.team is a
+	# reference) and roster (a list of references), all declared in demo. The
+	# owner writes at I0: team t1 (X), ticket a pointing at t2, which does not
+	# exist yet, and ticket b pointing at t1. At I1: team t2 (a's reference
+	# resolves), a's size 3 -> 5, b points at t2. Then a write in demo/sub. At I2:
+	# t1 is deleted. At I3: a new t1 (Y). The plan has a point at t1 at I0; a
+	# dependency on t1 would refuse its delete at I2 (plans/stage3.md, build log).
+	X3=$ROOT/examples/stage3
+	D=$WORK/h
+	start "$BIN" "$D"
+	sed "s/NAME/demo/" "$X3/tenant.json" >"$WORK/h-demo.json"
+	nx 0 "$BIN" apply -f "$WORK/h-demo.json" --tenant root
+	sed "s/NAME/sub/" "$X3/tenant.json" >"$WORK/h-sub.json"
+	nx 0 "$BIN" apply -f "$WORK/h-sub.json" --tenant demo
+	for k in team ticket roster; do
+		nx 0 "$BIN" apply -f "$X3/kind-$k.json" --tenant demo
+		need committed "kind $k"
+	done
+	sed "s/SIZE/1/" "$X3/sub-ticket.json" >"$WORK/h-s1.json"
+	nx 0 "$BIN" apply -f "$WORK/h-s1.json" --tenant demo/sub
+	need committed "ticket s in demo/sub"
+	# p2 is admin on demo/sub alone; enrolment writes its grant at the next start.
+	TOKEN_p2=$("$BIN" token add --file "$TOK" --person p2 --role admin --tenant demo/sub | tail -1) || fail "token add p2"
+	stop
+	start "$BIN" "$D"
+	# at FILE TENANT: apply FILE as the owner; prints the index it committed at.
+	at() {
+		nx 0 "$BIN" apply -f "$1" --tenant "$2"
+		need committed "$1"
+		say "$OUT" | sed -n 's/^committed at index //p'
+	}
+	I0=$(at "$X3/i0.json" demo)
+	nx 0 "$BIN" get team t1 --tenant demo --field id
+	X=$OUT
+	I1=$(at "$X3/i1.json" demo)
+	sed "s/SIZE/2/" "$X3/sub-ticket.json" >"$WORK/h-s2.json"
+	at "$WORK/h-s2.json" demo/sub >/dev/null
+	I2=$(at "$X3/i2.json" demo)
+	I3=$(at "$X3/i3.json" demo)
+	nx 0 "$BIN" get team t1 --tenant demo --field id
+	Y=$OUT
+	nx 0 "$BIN" get team t2 --tenant demo --field id
+	T2=$OUT
+	nx 0 "$BIN" get ticket a --tenant demo --field id
+	TA=$OUT
+	nx 0 "$BIN" get ticket b --tenant demo --field id
+	TB=$OUT
+	[ -n "$I0" ] && [ -n "$I3" ] && [ "$X" != "$Y" ] || fail "the writes: I0 $I0, I3 $I3, t1 $X then $Y"
+	say "indexes: I0 $I0, I1 $I1, I2 $I2, I3 $I3; team t1 X $X, Y $Y; team t2 $T2"
+
+	# 1. b's team as each index saw it.
+	for p in "$I0 $X" "$I1 $T2" "$I3 $T2"; do
+		set -- $p
+		nx 0 "$BIN" get ticket b --tenant demo --at "$1" --field team.resolved
+		[ "$OUT" = "$2" ] || fail "get ticket b --at $1 --field team.resolved printed $OUT, want $2"
+	done
+	nx 0 "$BIN" get ticket b --tenant demo --at "$I0"
+	need "team[0] -> t1 $X" "get ticket b --at I0"
+	nx 0 "$BIN" get ticket a --tenant demo --at "$I0"
+	need "team[0] -> t2 unresolved" "get ticket a --at I0"
+	say "1. get ticket b --at I0 --field team.resolved: X; at I1 and I3: t2's identity. At I0 ticket a's reference to t2 is unresolved"
+
+	# 2. A read by commit time.
+	nx 0 "$BIN" get ticket a --tenant demo --at "$I0"
+	T0=$(say "$OUT" | sed -n "s/^as of index $I0, commit time \(.*\)\$/\1/p")
+	[ -n "$T0" ] || fail "get ticket a --at I0 does not name its read point: $OUT"
+	nx 0 "$BIN" get ticket a --tenant demo --at "$T0"
+	need "as of index $I0, commit time $T0" "get ticket a --at T0"
+	say "$OUT" | grep -Eq '^ +[0-9]+ size +"3"$' || fail "get ticket a --at T0 does not show size 3: $OUT"
+	nx any "$BIN" get ticket a --tenant demo --at 1970-01-01T00:00:00Z
+	[ "$CODE" != 0 ] || fail "a time before the bootstrap was not refused: $OUT"
+	need "before the store's first entry" "a time before the bootstrap"
+	say "2. get ticket a --at $T0: as of index $I0, size \"3\"; a time before the bootstrap: exit $CODE, $OUT"
+
+	# 3. A list as of I0.
+	nx 0 "$BIN" list ticket --tenant demo --at "$I0"
+	L=$OUT
+	[ "$(say "$L" | head -1)" = "as of index $I0, commit time $T0" ] || fail "list --at I0 does not name its read point first: $L"
+	[ "$(say "$L" | sed 1d | grep -v '^ ' | cut -d' ' -f1 | tr '\n' ' ')" = "a b " ] || fail "list --at I0 shows other tickets: $L"
+	[ "$(say "$L" | grep '^ ' | tr -d ' ' | tr '\n' ' ')" = 'size="3" team="t2" size="1" team="t1" ' ] || fail "list --at I0 shows other values: $L"
+	say "3. list ticket --at I0: exactly a (size 3, team t2) and b (size 1, team t1)"
+
+	# 4. One object's diff.
+	nx 0 "$BIN" diff --id "$TA" --from "$I0" --to "$I3"
+	say "$OUT"
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 3 ] || fail "diff --id a shows more than the size change: $OUT"
+	[ "$(say "$OUT" | sed -n 2p)" = "~ ticket a $TA" ] || fail "diff --id a: $OUT"
+	say "$OUT" | sed -n 3p | grep -Eq '^    size \(field [0-9]+\): "3" -> "5"$' || fail "diff --id a does not show size 3 -> 5: $OUT"
+	say "4. diff --id a --from I0 --to I3: the size change 3 to 5 and nothing else"
+
+	# 5. A tenant's diff.
+	nx 0 "$BIN" diff --tenant demo --from "$I0" --to "$I3"
+	say "$OUT"
+	say "$OUT" | grep '^[-+~] ' | sort >"$WORK/h-diff.got"
+	{
+		say "~ ticket a $TA"
+		say "~ ticket b $TB"
+		say "- team t1 $X (retired)"
+		say "+ team t1 $Y (new)"
+		say "+ team t2 $T2 (new)"
+	} | sort >"$WORK/h-diff.want"
+	diff "$WORK/h-diff.want" "$WORK/h-diff.got" >"$WORK/h-diff.txt" || fail "diff --tenant demo: $(cat "$WORK/h-diff.txt")"
+	has "ticket s" && fail "diff --tenant demo shows demo/sub's ticket s: $OUT"
+	nx 0 "$BIN" diff --tenant demo/sub --from "$I0" --to "$I3"
+	need "~ ticket s" "diff --tenant demo/sub"
+	say "5. diff --tenant demo --from I0 --to I3: exactly a and b changed, t1 (X) retired, t1 (Y) and t2 new; nothing from demo/sub, whose own diff shows ticket s"
+
+	# 6. One message for another tenant's object and a missing one.
+	# as TOKEN WANT ARGS...: nx with another token.
+	as() {
+		local tok=$1 want=$2
+		shift 2
+		OUT=$(NEXTGEN_TOKEN=$tok "$BIN" "$@" --dir "$D" 2>&1)
+		CODE=$?
+		if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
+			fail "nextgen $* exited $CODE, want $want: $OUT"
+		fi
+	}
+	as "$TOKEN_p2" 0 get ticket s --tenant demo/sub --at "$I3"
+	need '"2"' "p2's get ticket s in demo/sub"
+	as "$TOKEN_p2" any get ticket a --tenant demo --at "$I0"
+	M1="$CODE $OUT"
+	as "$TOKEN_p2" any get ticket nope --tenant demo/sub --at "$I0"
+	M2="$CODE $OUT"
+	nx any "$BIN" get ticket nope --tenant demo --at "$I0"
+	M3="$CODE $OUT"
+	[ "${M1%% *}" != 0 ] && [ "$M1" = "$M2" ] && [ "$M1" = "$M3" ] ||
+		fail "another tenant's ticket and a missing one differ: [$M1] [$M2] [$M3]"
+	as "$TOKEN_p2" any get ticket a --tenant demo
+	[ "$CODE $OUT" = "$M1" ] || fail "p2's current read of ticket a differs from a missing one: [$CODE $OUT] [$M1]"
+	as "$TOKEN_p2" any get --id "$TA" --at "$I0"
+	[ "$CODE $OUT" = "$M1" ] || fail "p2's read of ticket a by identity differs from a missing one: [$CODE $OUT] [$M1]"
+	as "$TOKEN_p2" any diff --tenant demo --from "$I0" --to "$I3"
+	D1="$CODE $OUT"
+	as "$TOKEN_p2" any diff --tenant demo/nope --from "$I0" --to "$I3"
+	D2="$CODE $OUT"
+	[ "${D1%% *}" != 0 ] && [ "$D1" = "$D2" ] || fail "p2's diff of demo and of a missing tenant differ: [$D1] [$D2]"
+	as "$TOKEN_p2" 0 diff --tenant demo/sub --from "$I0" --to "$I3"
+	need "~ ticket s" "p2's diff of demo/sub"
+	as "$TOKEN_p2" any status
+	[ "$CODE" != 0 ] || fail "p2, granted only demo/sub, read the status: $OUT"
+	say "6. p2, admin on demo/sub only: ticket a in demo and a missing ticket give the same answer (exit ${M1%% *}: ${M1#* }), and so do diff --tenant demo and a missing tenant; p2 reads demo/sub, and is refused the status"
+
+	# 9. The reference history's cost: 10,000 target changes. A roster holds 100
+	# references; each write points all of them at other teams. The growth of
+	# the stopped store's database counts the roster's own history rows too.
+	sed "s/NAME/bulk/" "$X3/tenant.json" >"$WORK/h-bulk.json"
+	nx 0 "$BIN" apply -f "$WORK/h-bulk.json" --tenant demo
+	{
+		printf '{"changes": ['
+		i=0
+		while [ $i -lt 200 ]; do
+			[ $i -gt 0 ] && printf ','
+			printf '{"op": "put", "kind": "team", "name": "u%d", "fields": {}}' $i
+			i=$((i + 1))
+		done
+		printf ']}\n'
+	} >"$WORK/h-teams.json"
+	nx 0 "$BIN" apply -f "$WORK/h-teams.json" --tenant demo/bulk
+	# roster FROM: the roster pointing at teams uFROM to uFROM+99.
+	roster() {
+		local i=$1
+		printf '{"changes": [{"op": "put", "kind": "roster", "name": "r", "fields": {"teams": ['
+		while [ $i -lt $(($1 + 100)) ]; do
+			[ $i -gt "$1" ] && printf ','
+			printf '"u%d"' $i
+			i=$((i + 1))
+		done
+		printf ']}}]}\n'
+	}
+	roster 0 >"$WORK/h-r0.json"
+	roster 100 >"$WORK/h-r1.json"
+	nx 0 "$BIN" apply -f "$WORK/h-r0.json" --tenant demo/bulk
+	stop
+	B0=$(cat "$D"/state.db* | wc -c | tr -d ' ')
+	start "$BIN" "$D"
+	n=0
+	while [ $n -lt 100 ]; do
+		nx 0 "$BIN" apply -f "$WORK/h-r$(((n + 1) % 2)).json" --tenant demo/bulk
+		n=$((n + 1))
+	done
+	nx 0 "$BIN" get roster r --tenant demo/bulk --field rev
+	[ "$OUT" = 1.101 ] || fail "roster r is at revision $OUT after 100 writes, want 1.101"
+	stop
+	B1=$(cat "$D"/state.db* | wc -c | tr -d ' ')
+	PER=$(((B1 - B0) / 10000))
+	[ "$PER" -lt 250 ] || fail "10,000 reference target changes grew the database by $((B1 - B0)) bytes, $PER per change"
+	say "9. 10,000 reference target changes (100 writes of 100 references) grew the stopped store's database from $B0 to $B1 bytes: $PER bytes per change"
+
+	# 8. The reference history through a crash: the conformance check refhistory.
+	OUT=$(NEXTGEN_READ_CHECK="$WORK/h-conf.nested" "$BIN" debug conformance --dir "$WORK/h-conf" 2>"$WORK/h-conf.err") ||
+		fail "debug conformance: $OUT $(grep -v '^raft' "$WORK/h-conf.err" | tail -3)"
+	need "ok refhistory" "debug conformance"
+	[ "$(wc -l <"$WORK/h-conf.nested" | tr -d ' ')" = 1 ] || fail "the conformance run reported other nested reads than its own check's: $(cat "$WORK/h-conf.nested")"
+	say "8. debug conformance: $(say "$OUT" | grep '^ok ' | tr '\n' ' ')(refhistory: a child killed at apply-rows in an entry with reference sets; after Open every newest reference history row equals the current target)"
+
+	# 7. With slice 1's binary B: an as-of read before B's finalize reads the
+	# kind revision of its own index.
+	overlays b
+	B=$WORK/nextgen-b
+	D=$WORK/h7
+	start "$BIN" "$D"
+	printf '{"changes": [{"op": "put", "kind": "domain", "name": "s", "fields": {"domain": "s.example.test", "certificates": "none"}}]}\n' >"$WORK/h-domain.json"
+	nx 0 "$BIN" apply -f "$WORK/h-domain.json" --tenant root
+	nx 0 "$BIN" get domain s --tenant root --field index
+	L0=$OUT
+	stop
+	start "$B" "$D"
+	nx 0 "$B" get domain s --tenant root --at "$L0"
+	need "as of index $L0" "B's get domain s --at L0"
+	has keep_records && fail "get domain s --at L0 shows keep_records, which did not exist then: $OUT"
+	nx 0 "$B" get domain s --tenant root
+	say "$OUT" | grep -Eq '^ +[0-9]+ keep_records +\[\]$' || fail "get domain s does not show keep_records as []: $OUT"
+	stop
+	D=$WORK/h
+	rm -f "$B"
+	say "7. B on a store A made: get domain s --at $L0 shows no keep_records; get domain s shows keep_records []"
+	say "10. stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
 fi
 
 nested_reads

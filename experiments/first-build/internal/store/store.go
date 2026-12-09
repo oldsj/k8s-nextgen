@@ -187,6 +187,9 @@ type store struct {
 	krs  map[ident.ID]kinds.KindRev // kind revisions are immutable: cached once read
 	seed *seedInfo
 	gen  rev.Gen
+	// refHist is set once the applier has seen the reference history's tables committed
+	// (applier.refHistory). Only the applier touches it.
+	refHist bool
 
 	// The commit and running times (entry format 2). start is when this process opened the
 	// store; base is the running time of the last entry applied before the first stamp.

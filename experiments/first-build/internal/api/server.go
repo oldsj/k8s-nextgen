@@ -86,9 +86,12 @@ func (s *Server) Handler() http.Handler {
 		s.watch.Do(func() { go s.watchTokens() })
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/object", s.auth(authz.Read, s.object))
-	mux.HandleFunc("GET /v1/objects", s.auth(authz.Read, s.objects))
-	mux.HandleFunc("GET /v1/history", s.auth(authz.Read, s.history))
+	// These four check a read's scope: a token whose grants lie below the root reads its
+	// tenants through them, and nothing else (plans/stage3.md, slice 2).
+	mux.HandleFunc("GET /v1/object", s.authAs(authz.Read, true, s.object))
+	mux.HandleFunc("GET /v1/objects", s.authAs(authz.Read, true, s.objects))
+	mux.HandleFunc("GET /v1/history", s.authAs(authz.Read, true, s.history))
+	mux.HandleFunc("GET /v1/diff", s.authAs(authz.Read, true, s.diff))
 	mux.HandleFunc("GET /v1/changesets", s.auth(authz.Read, s.changesets))
 	mux.HandleFunc("GET /v1/decisions", s.auth(authz.Read, s.decisions))
 	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
@@ -121,7 +124,11 @@ func (s *Server) Handler() http.Handler {
 type handler func(w http.ResponseWriter, r *http.Request, p authz.Principal) error
 
 // auth turns the bearer token into a principal (401 without one) and runs the hook (403).
-func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
+func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc { return s.authAs(op, false, h) }
+
+// authAs is auth; with scoped, a token the hook refuses may still read the tenants its grants
+// below the root name, and the handler checks each read against them (scopeOf).
+func (s *Server) authAs(op authz.Op, scoped bool, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.tokensNow(r.Context())
 		if s.tokenRefusal(w) {
@@ -140,8 +147,19 @@ func (s *Server) auth(op authz.Op, h handler) http.HandlerFunc {
 			return
 		}
 		if err := s.Authz.Authorize(r.Context(), authz.Request{Principal: p, Tenant: r.URL.Query().Get("tenant"), Op: op}); err != nil {
-			writeErr(w, http.StatusForbidden, err.Error())
-			return
+			sc := authz.Scope{}
+			if sr, ok := s.Authz.(authz.Scoper); scoped && ok {
+				var serr error
+				if sc, serr = sr.Scope(r.Context(), p); serr != nil {
+					writeErr(w, http.StatusInternalServerError, serr.Error())
+					return
+				}
+			}
+			if len(sc.Tenants) == 0 {
+				writeErr(w, http.StatusForbidden, err.Error())
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), scopeKey{}, &sc))
 		}
 		// The request ends with its token's line: a subscription does not outlive it.
 		rctx, cancel := context.WithCancel(r.Context())
@@ -215,93 +233,68 @@ func kindIn(v store.View, tenant, kind string) (store.Tenant, kinds.KindRev, err
 	return t, kr, err
 }
 
-// Show turns a stored object into the API's form.
-func Show(v store.View, o store.Object) (Object, error) {
-	kr, err := v.KindRev(o.KindRev)
-	if err != nil {
-		return Object{}, err
-	}
-	t, err := v.TenantByID(o.Tenant)
-	if err != nil {
-		return Object{}, err
-	}
-	out := Object{ID: o.ID, Tenant: t.Path, TenantID: o.Tenant, Kind: kr.Name, KindID: kr.Kind, KindRev: kr.ID,
-		Name: o.Name, Rev: o.Rev, Index: o.Index, Writer: v.ActorName(o.Writer), WriterID: o.Writer, Source: sourceText(o.Source), Changeset: o.Changeset, State: o.State.String(),
-		Fields: []Field{}}
-	for _, f := range kr.Fields {
-		val, ok := o.Fields[f.ID]
-		if !ok {
-			continue
-		}
-		out.Fields = append(out.Fields, Field{ID: f.ID, Name: f.Name, Value: Display(f, val)})
-	}
-	if kr.Name == "kind" {
-		if d, err := v.Kind(o.Tenant, o.Name); err == nil {
-			out.Describes = &KindRevRef{ID: d.ID, N: d.N}
-		}
-	}
-	refs, err := v.RefsFrom(o.ID)
-	if err != nil {
-		return Object{}, err
-	}
-	for _, r := range refs {
-		out.Refs = append(out.Refs, Ref{Field: fieldName(kr, r.Field), Pos: r.Pos, Name: r.TargetName, Target: r.Target})
-	}
-	return out, nil
-}
+// Show turns a stored object into the API's form, with today's references (ShowAt).
+func Show(v store.View, o store.Object) (Object, error) { return ShowAt(v, o, nil) }
 
 func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
 	q := r.URL.Query()
+	var oid ident.ID
 	if id := q.Get("id"); id != "" {
-		oid, err := ident.Parse(id)
+		x, err := ident.Parse(id)
 		if err != nil {
 			return bad("%v", err)
 		}
-		var at *rev.Index
-		if a := q.Get("at"); a != "" {
-			x, err := rev.ParseIndex(a)
-			if err != nil {
-				return bad("%v", err)
-			}
-			at = &x
-		}
-		// One view for the as-of read and for showing it: a second read here would be a
-		// second reader for one request.
-		v, err := s.read(r)
-		if err != nil {
-			return err
-		}
-		defer v.Close()
-		var o store.Object
-		if at != nil {
-			o, err = v.AsOf(*at, oid)
-		} else {
-			o, err = v.ObjectByID(oid)
-		}
-		if err != nil {
-			return err
-		}
-		out, err := Show(v, o)
-		if err != nil {
-			return err
-		}
-		out.Held = heldFor(out.Kind)
-		return writeJSON(w, out)
+		oid = x
 	}
+	// One view for the read point, the read and showing it: a second read here would be a
+	// second reader for one request.
 	v, err := s.read(r)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
-	t, kr, err := kindIn(v, q.Get("tenant"), q.Get("kind"))
-	if err != nil {
-		return err
+	var rp *ReadPoint
+	if a := q.Get("at"); a != "" {
+		x, err := readPoint(v, a)
+		if err != nil {
+			return err
+		}
+		rp = &x
 	}
-	o, err := v.Object(t.ID, kr.Kind, q.Get("name"))
-	if err != nil {
-		return fmt.Errorf("%s %s in %s: %w", kr.Name, q.Get("name"), t.Path, err)
+	var o store.Object
+	switch {
+	case !oid.IsZero() && rp != nil:
+		o, err = v.AsOf(rp.Index, oid)
+	case !oid.IsZero():
+		o, err = v.ObjectByID(oid)
+	default:
+		var t store.Tenant
+		var kr kinds.KindRev
+		t, kr, err = kindIn(v, q.Get("tenant"), q.Get("kind"))
+		if err == nil {
+			if ok, merr := mayRead(v, r, t.ID); merr != nil || !ok {
+				return hide(r, true, orElse(merr, store.ErrNotFound))
+			}
+			if rp != nil {
+				o, err = v.ObjectAsOf(rp.Index, t.ID, kr.Kind, q.Get("name"))
+			} else if o, err = v.Object(t.ID, kr.Kind, q.Get("name")); err != nil {
+				err = fmt.Errorf("%s %s in %s: %w", kr.Name, q.Get("name"), t.Path, err)
+			}
+		}
 	}
-	out, err := Show(v, o)
+	if err != nil {
+		return hide(r, rp != nil, err)
+	}
+	if ok, err := mayRead(v, r, o.Tenant); err != nil || !ok {
+		return hide(r, true, orElse(err, store.ErrNotFound))
+	}
+	var out Object
+	if rp != nil {
+		out, err = ShowAt(v, o, &rp.Index)
+		out.ReadPoint = rp
+	} else {
+		out, err = Show(v, o)
+	}
 	if err != nil {
 		return err
 	}
@@ -339,22 +332,45 @@ func (s *Server) restoreLive(w http.ResponseWriter, r *http.Request, p authz.Pri
 }
 
 func (s *Server) objects(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+	q := r.URL.Query()
 	v, err := s.read(r)
 	if err != nil {
 		return err
 	}
 	defer v.Close()
-	t, kr, err := kindIn(v, r.URL.Query().Get("tenant"), r.URL.Query().Get("kind"))
-	if err != nil {
-		return err
+	var rp *ReadPoint
+	if a := q.Get("at"); a != "" {
+		x, err := readPoint(v, a)
+		if err != nil {
+			return err
+		}
+		rp = &x
 	}
-	objs, err := v.List(t.ID, kr.Kind, "", 0)
+	t, kr, err := kindIn(v, q.Get("tenant"), q.Get("kind"))
 	if err != nil {
-		return err
+		return hide(r, rp != nil, err)
+	}
+	if ok, err := mayRead(v, r, t.ID); err != nil || !ok {
+		return hide(r, true, orElse(err, store.ErrNotFound))
+	}
+	var objs []store.Object
+	if rp != nil {
+		objs, err = v.ListAsOf(rp.Index, t.ID, kr.Kind, "", 0)
+	} else {
+		objs, err = v.List(t.ID, kr.Kind, "", 0)
+	}
+	if err != nil {
+		return hide(r, rp != nil, err)
 	}
 	out := []Object{}
 	for _, o := range objs {
-		x, err := Show(v, o)
+		var x Object
+		if rp != nil {
+			x, err = ShowAt(v, o, &rp.Index)
+			x.ReadPoint = rp
+		} else {
+			x, err = Show(v, o)
+		}
 		if err != nil {
 			return err
 		}
@@ -363,6 +379,8 @@ func (s *Server) objects(w http.ResponseWriter, r *http.Request, _ authz.Princip
 	return writeJSON(w, out)
 }
 
+// history shows each revision as it was at its own index: in its kind revision then, with the
+// references it held then (one reference read per revision, within the read's budget).
 func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
 	id, err := ident.Parse(r.URL.Query().Get("id"))
 	if err != nil {
@@ -375,11 +393,16 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Princip
 	defer v.Close()
 	objs, err := v.History(id)
 	if err != nil {
-		return err
+		return hide(r, false, err)
+	}
+	if len(objs) > 0 {
+		if ok, err := mayRead(v, r, objs[0].Tenant); err != nil || !ok {
+			return hide(r, true, orElse(err, store.ErrNotFound))
+		}
 	}
 	out := []Object{}
 	for _, o := range objs {
-		x, err := Show(v, o)
+		x, err := ShowAt(v, o, &o.Index)
 		if err != nil {
 			return err
 		}

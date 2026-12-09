@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,6 +116,9 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 	if err := finalize(tx, e); err != nil {
 		return nil, err
 	}
+	if err := a.refHistory(tx, gen, idx); err != nil {
+		return nil, err
+	}
 	entryKRs := map[ident.ID]kinds.KindRev{}
 	kindRev := func(id ident.ID) (kinds.KindRev, error) {
 		if kr, ok := entryKRs[id]; ok {
@@ -184,26 +188,22 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 	crashpoint.Hit("apply-rows")
 
 	for _, rs := range e.Refs {
-		if err := tx.Exec(`DELETE FROM store_refs WHERE src = ? AND field = ?`, b(rs.From), int64(rs.Field)); err != nil {
+		if err := setRefs(tx, rs, gen, idx); err != nil {
 			return nil, err
-		}
-		for _, r := range rs.Refs {
-			var target any
-			if !r.Target.IsZero() {
-				target = b(r.Target)
-			}
-			if err := tx.Exec(`INSERT INTO store_refs (src, field, pos, kind, tenant, name, target, obligation) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-				b(rs.From), int64(rs.Field), r.Pos, b(r.Kind), b(r.Tenant), r.Name, target, int(r.Obl)); err != nil {
-				return nil, err
-			}
 		}
 	}
 	for _, r := range e.Resolves {
-		var src []byte
-		err := tx.QueryRow(`UPDATE store_refs SET target = ? WHERE src = ? AND field = ? AND pos = ? AND target IS NULL RETURNING src`,
-			b(r.Target), b(r.From), int64(r.Field), r.Pos).Scan(&src)
+		var kind, tenant []byte
+		var name string
+		var obl int
+		err := tx.QueryRow(`UPDATE store_refs SET target = ? WHERE src = ? AND field = ? AND pos = ? AND target IS NULL RETURNING kind, tenant, name, obligation`,
+			b(r.Target), b(r.From), int64(r.Field), r.Pos).Scan(&kind, &tenant, &name, &obl)
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s field %d pos %d: no waiting reference: %w", r.From, r.Field, r.Pos, err)
+		}
+		ref := entry.Ref{Pos: r.Pos, Kind: ident.ID(kind), Tenant: ident.ID(tenant), Name: name, Target: r.Target, Obl: entry.Obligation(obl)}
+		if err := refHistoryRow(tx, r.From, r.Field, &ref, gen, idx); err != nil {
+			return nil, err
 		}
 	}
 	if c := e.Changeset; c != nil {
@@ -253,10 +253,14 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 }
 
 func bootstrap(tx member.Tx, e *entry.Entry, index uint64) error {
-	for _, q := range systemTables {
+	for _, q := range append(append([]string{}, systemTables...), refHistoryTables...) {
 		if err := tx.Exec(q); err != nil {
 			return fmt.Errorf("bootstrap: %w", err)
 		}
+	}
+	// The reference history is complete from the bootstrap on.
+	if err := tx.Exec(`INSERT INTO store_ref_history_from (id, gen, idx) VALUES (1, ?, 0)`, int64(e.Gen)); err != nil {
+		return fmt.Errorf("bootstrap: %w", err)
 	}
 	var root ident.ID
 	for _, r := range e.Rows {
@@ -279,6 +283,125 @@ func bootstrap(tx member.Tx, e *entry.Entry, index uint64) error {
 	}
 	return tx.Exec(`INSERT INTO store_info (id, generation, bootstrap_index, payload_format, root, cluster_version) VALUES (1, ?, ?, ?, ?, ?)`,
 		int64(e.Gen), int64(index), entry.Format, b(root), version)
+}
+
+// refHistory makes the reference history's tables in a store bootstrapped by a release
+// without them, in the transaction of the first entry this release applies to it (index idx):
+// the references as store_refs holds them are copied in at idx - 1, and the history is complete
+// from there. Earlier indexes have no reference history, and an as-of read there says so.
+//
+// The plan had the member make the table at open. The member writes only in an entry's
+// transaction, so a table made at open would make each member's file depend on when it was
+// opened; made here, it is made at the same index on every member that applies the log.
+func (a *applier) refHistory(tx member.Tx, gen, idx int64) error {
+	a.s.mu.Lock()
+	known := a.s.refHist
+	a.s.mu.Unlock()
+	if known {
+		return nil
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_ref_history'`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		// Committed by an earlier entry: from now on it is not looked for. (A table made in
+		// this entry's own transaction is not cached, as a failed entry rolls it back.)
+		a.s.mu.Lock()
+		a.s.refHist = true
+		a.s.mu.Unlock()
+		return nil
+	}
+	for _, q := range refHistoryTables {
+		if err := tx.Exec(q); err != nil {
+			return fmt.Errorf("the reference history: %w", err)
+		}
+	}
+	if err := tx.Exec(`INSERT INTO store_ref_history_from (id, gen, idx) VALUES (1, ?, ?)`, gen, idx-1); err != nil {
+		return err
+	}
+	return tx.Exec(`INSERT INTO store_ref_history (src, field, pos, gen, idx, kind, tenant, name, target, obligation)
+		SELECT src, field, pos, ?, ?, kind, tenant, name, target, obligation FROM store_refs`, gen, idx-1)
+}
+
+// setRefs replaces every reference of (rs.From, rs.Field) with rs.Refs, and writes a reference
+// history row for each one that changed: a new or different reference, or one that is gone.
+// One that stays as it was writes nothing.
+func setRefs(tx member.Tx, rs entry.RefSet, gen, idx int64) error {
+	// The references before, read in one row: the Tx has no multi-row query.
+	type old struct {
+		kind, tenant, target string // hex; target "" while unresolved
+		name                 string
+		obl                  int
+	}
+	var list string
+	if err := tx.QueryRow(`SELECT json_group_array(json_array(pos, hex(kind), hex(tenant), name, CASE WHEN target IS NULL THEN '' ELSE hex(target) END, obligation))
+		FROM store_refs WHERE src = ? AND field = ?`, b(rs.From), int64(rs.Field)).Scan(&list); err != nil {
+		return err
+	}
+	var raw [][]any
+	if err := json.Unmarshal([]byte(list), &raw); err != nil {
+		return fmt.Errorf("the references of %s field %d: %w", rs.From, rs.Field, err)
+	}
+	before := map[int]old{}
+	for _, x := range raw {
+		if len(x) != 6 {
+			return fmt.Errorf("the references of %s field %d: a row of %d values", rs.From, rs.Field, len(x))
+		}
+		pos, _ := x[0].(float64)
+		obl, _ := x[5].(float64)
+		o := old{obl: int(obl)}
+		o.kind, _ = x[1].(string)
+		o.tenant, _ = x[2].(string)
+		o.name, _ = x[3].(string)
+		o.target, _ = x[4].(string)
+		before[int(pos)] = o
+	}
+	if err := tx.Exec(`DELETE FROM store_refs WHERE src = ? AND field = ?`, b(rs.From), int64(rs.Field)); err != nil {
+		return err
+	}
+	for _, r := range rs.Refs {
+		var target any
+		if !r.Target.IsZero() {
+			target = b(r.Target)
+		}
+		if err := tx.Exec(`INSERT INTO store_refs (src, field, pos, kind, tenant, name, target, obligation) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			b(rs.From), int64(rs.Field), r.Pos, b(r.Kind), b(r.Tenant), r.Name, target, int(r.Obl)); err != nil {
+			return err
+		}
+		o, had := before[r.Pos]
+		delete(before, r.Pos)
+		target2 := ""
+		if !r.Target.IsZero() {
+			target2 = hexID(r.Target)
+		}
+		if had && o.kind == hexID(r.Kind) && o.tenant == hexID(r.Tenant) && o.name == r.Name && o.obl == int(r.Obl) && o.target == target2 {
+			continue
+		}
+		if err := refHistoryRow(tx, rs.From, rs.Field, &r, gen, idx); err != nil {
+			return err
+		}
+	}
+	for pos := range before {
+		if err := refHistoryRow(tx, rs.From, rs.Field, &entry.Ref{Pos: pos}, gen, idx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refHistoryRow writes one reference history row; a zero kind writes the row that says the
+// reference is gone. A second change of one reference in one entry replaces the first.
+func refHistoryRow(tx member.Tx, src ident.ID, field kinds.FieldID, r *entry.Ref, gen, idx int64) error {
+	var kind, tenant, name, target, obl any
+	if !r.Kind.IsZero() {
+		kind, tenant, name, obl = b(r.Kind), b(r.Tenant), r.Name, int(r.Obl)
+		if !r.Target.IsZero() {
+			target = b(r.Target)
+		}
+	}
+	return tx.Exec(`INSERT OR REPLACE INTO store_ref_history (src, field, pos, gen, idx, kind, tenant, name, target, obligation)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(src), int64(field), r.Pos, gen, idx, kind, tenant, name, target, obl)
 }
 
 // finalize checks and applies a finalize entry's cluster versions (plans/stage3.md, slice 1):
@@ -424,6 +547,9 @@ func writeRow(tx member.Tx, kr kinds.KindRev, root ident.ID, r entry.Row, gen, i
 }
 
 func b(id ident.ID) []byte { return id[:] }
+
+// hexID is an identity as SQLite's hex() gives it.
+func hexID(id ident.ID) string { return strings.ToUpper(hex.EncodeToString(id[:])) }
 
 // sourceSQL is a row's source position as stored: JSON, or NULL.
 func sourceSQL(s *entry.Source) any {

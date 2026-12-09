@@ -17,6 +17,10 @@
 //  8. nested: a second read on a goroutine that holds a view fails within 50 ms with
 //     store.ErrNestedRead, naming both call sites. It writes one line to the file
 //     NEXTGEN_READ_CHECK names, by design.
+//  9. refhistory: entries with reference sets and resolves, then a child process killed at
+//     the crash point apply-rows inside an entry with reference sets; after Open, each
+//     object's newest reference history (RefsFromAt at the applied index) equals its current
+//     references (RefsFrom), and an earlier index shows the references it had then.
 //
 // The digest is a SHA-256 over every object's identity, kind revision, revision, writer and
 // fields, in identity order.
@@ -76,7 +80,7 @@ type run struct {
 	names  map[ident.ID]string // object names
 }
 
-// Run runs the eight checks on a fresh store in dir, printing "ok NAME" for each. child is the
+// Run runs the nine checks on a fresh store in dir, printing "ok NAME" for each. child is the
 // command line that runs Child on a directory given as its last argument. It returns the
 // first failure.
 func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
@@ -100,7 +104,7 @@ func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
 		name string
 		f    func() error
 	}{{"verdicts", r.verdicts}, {"replay", r.replay}, {"rebuild", r.rebuild}, {"subscribe", r.subscribe},
-		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}} {
+		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}, {"refhistory", r.refhistory}} {
 		if err := c.f(); err != nil {
 			var f *Failure
 			if !errors.As(err, &f) {
@@ -414,10 +418,15 @@ func (r *run) readIDs(path string) error {
 }
 
 // Child is the rebuild check's other process: it opens the store in dir, commits past a
-// snapshot, prints the digest and returns. The caller exits without closing the store.
+// snapshot, prints the digest and returns. The caller exits without closing the store. For
+// the refhistory check (dir.refs exists) it commits one entry with reference sets instead,
+// and the crash point the parent armed kills it inside that entry's apply.
 func Child(ctx context.Context, dir string) (string, error) {
 	r := &run{dir: dir, ctx: ctx, revs: map[ident.ID]uint64{},
 		after: map[uint64]string{}, names: map[ident.ID]string{}}
+	if _, err := os.Stat(dir + ".refs"); err == nil {
+		return refChild(r)
+	}
 	f, err := os.ReadFile(dir + ".ids")
 	if err != nil {
 		return "", err
@@ -705,4 +714,152 @@ func (r *run) nested() error {
 		return fail("nested", "a read after the view closed: %v", err)
 	}
 	return v.Close()
+}
+
+// refsTo is a reference set from src's field to the targets, each by name, resolved.
+func (r *run) refsTo(kind, src ident.ID, targets ...ident.ID) entry.RefSet {
+	rs := entry.RefSet{From: src, Field: field}
+	for i, t := range targets {
+		rs.Refs = append(rs.Refs, entry.Ref{Pos: i, Kind: kind, Tenant: r.root, Name: r.names[t], Target: t, Obl: entry.Dependency})
+	}
+	return rs
+}
+
+// refEntry is an update of src with the reference sets given.
+func (r *run) refEntry(n int64, src ident.ID, sets ...entry.RefSet) *entry.Entry {
+	e := r.update(src, r.revs[src], n)
+	e.Refs = sets
+	return e
+}
+
+// refChild opens the store and commits one entry with reference sets. The parent armed
+// apply-rows, so the process dies after the entry's rows and before its references.
+func refChild(r *run) (string, error) {
+	f, err := os.ReadFile(r.dir + ".refs")
+	if err != nil {
+		return "", err
+	}
+	hdr := strings.Fields(string(f))
+	if len(hdr) != 4 {
+		return "", fmt.Errorf("%s.refs: want kind revision, root, writer and kind", r.dir)
+	}
+	var kind ident.ID
+	for k, dst := range []*ident.ID{&r.kr, &r.root, &r.writer, &kind} {
+		if *dst, err = ident.Parse(hdr[k]); err != nil {
+			return "", err
+		}
+	}
+	if err := r.readIDs(r.dir + ".ids"); err != nil {
+		return "", err
+	}
+	if err := r.open(); err != nil {
+		return "", err
+	}
+	a, b, c := r.ids[0], r.ids[1], r.ids[3]
+	_, err = r.commit(r.refEntry(500, a, r.refsTo(kind, a, c), r.refsTo(kind, b, a)), "")
+	if err != nil {
+		return "", err
+	}
+	return "", errors.New("the crash point apply-rows did not fire")
+}
+
+// 9. refhistory: the reference history agrees with the references, through a crash inside
+// an entry with reference sets.
+func (r *run) refhistory() error {
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return err
+	}
+	kr, err := v.KindRev(r.kr)
+	v.Close()
+	if err != nil {
+		return err
+	}
+	kind := kr.Kind
+	a, b, c, d := r.ids[0], r.ids[1], r.ids[2], r.ids[3]
+	// a refers to b and to a name not yet written; c to d. Then the waiting one resolves to
+	// d, and then a's references are replaced by one to c alone.
+	waiting := entry.RefSet{From: a, Field: field, Refs: []entry.Ref{
+		{Pos: 0, Kind: kind, Tenant: r.root, Name: r.names[b], Target: b, Obl: entry.Dependency},
+		{Pos: 1, Kind: kind, Tenant: r.root, Name: "later", Obl: entry.Dependency}}}
+	if _, err := r.commit(r.refEntry(400, a, waiting, r.refsTo(kind, c, d)), ""); err != nil {
+		return err
+	}
+	e := r.update(d, r.revs[d], 401)
+	e.Resolves = []entry.Resolve{{From: a, Field: field, Pos: 1, Target: d}}
+	resolved, err := r.commit(e, "")
+	if err != nil {
+		return err
+	}
+	if _, err := r.commit(r.refEntry(402, a, r.refsTo(kind, a, c)), ""); err != nil {
+		return err
+	}
+	// The child dies inside the next entry's apply; Open applies it again from the log.
+	if err := r.close(); err != nil {
+		return err
+	}
+	var w strings.Builder
+	fmt.Fprintln(&w, r.kr, r.root, r.writer)
+	for _, id := range r.ids {
+		fmt.Fprintln(&w, id, r.revs[id], r.names[id])
+	}
+	if err := os.WriteFile(r.dir+".ids", []byte(w.String()), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(r.dir+".refs", []byte(fmt.Sprintln(r.kr, r.root, r.writer, kind)), 0o600); err != nil {
+		return err
+	}
+	defer os.Remove(r.dir + ".refs")
+	cmd := exec.CommandContext(r.ctx, r.child[0], append(slices.Clone(r.child[1:]), r.dir)...)
+	cmd.Env = append(os.Environ(), "NEXTGEN_CRASH=apply-rows@1")
+	out, cerr := cmd.CombinedOutput()
+	if cerr == nil {
+		return fail("refhistory", "the child was not killed at apply-rows: %s", strings.TrimSpace(string(out)))
+	}
+	if err := r.open(); err != nil {
+		return err
+	}
+	v, err = r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return err
+	}
+	defer v.Close()
+	show := func(rs []store.Referrer) string {
+		var out []string
+		for _, x := range rs {
+			out = append(out, fmt.Sprintf("%d[%d]->%s %s %s %s %d", x.Field, x.Pos, x.TargetName, x.Target, x.TargetKind, x.TargetTenant, x.Obligation))
+		}
+		return strings.Join(out, "; ")
+	}
+	now := v.Index()
+	for _, id := range r.ids {
+		cur, err := v.RefsFrom(id)
+		if err != nil {
+			return err
+		}
+		hist, err := v.RefsFromAt(now, id)
+		if err != nil {
+			return err
+		}
+		if show(cur) != show(hist) {
+			return fail("refhistory", "object %s: references [%s], newest reference history [%s]", id, show(cur), show(hist))
+		}
+	}
+	// The child's entry was applied by Open: b refers to a.
+	got, err := v.RefsFrom(b)
+	if err != nil {
+		return err
+	}
+	if len(got) != 1 || got[0].Target != a {
+		return fail("refhistory", "after the crash and Open, object %s refers to [%s], want %s", b, show(got), a)
+	}
+	// At the resolve's index, a referred to b and to d.
+	then, err := v.RefsFromAt(resolved.Index, a)
+	if err != nil {
+		return err
+	}
+	if len(then) != 2 || then[0].Target != b || then[1].Target != d {
+		return fail("refhistory", "at index %s object %s referred to [%s], want %s and %s", resolved.Index, a, show(then), b, d)
+	}
+	return nil
 }

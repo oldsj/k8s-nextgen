@@ -36,8 +36,23 @@ type View interface {
 	// holder of a view asks it here and needs no second reader connection (readcheck.go).
 	History(id ident.ID) ([]Object, error)
 	// AsOf is the revision of one object that was current at log index at, read through
-	// this view. ErrNotFound if the object had no revision by then.
+	// this view. ErrNotFound if the object had no revision by then. History and AsOf show each
+	// revision in the kind revision current at its log index (history.go).
 	AsOf(at rev.Index, id ident.ID) (Object, error)
+	// The history that can be asked (plans/stage3.md, slice 2; history.go). KindRevAt is the
+	// kind object's newest revision at or before an index. ListAsOf and ObjectAsOf read a
+	// tenant's objects of a kind as they were then, by the names they had then; ObjectAsOf
+	// takes the live one of a name, or the one written last. RefsFromAt is the references an
+	// object held then, from the reference history: ErrRefsUnknown before the store kept it.
+	// IndexAt is the last entry at or before a commit time in ms (ErrBeforeFirst before the
+	// bootstrap), and CommitTimeAt an index's commit time. Changed is a tenant diff.
+	KindRevAt(kind ident.ID, at rev.Index) (kinds.KindRev, error)
+	ListAsOf(at rev.Index, tenant, kind ident.ID, after string, limit int) ([]Object, error)
+	ObjectAsOf(at rev.Index, tenant, kind ident.ID, name string) (Object, error)
+	RefsFromAt(at rev.Index, id ident.ID) ([]Referrer, error)
+	IndexAt(ms int64) (rev.Index, error)
+	CommitTimeAt(at rev.Index) (int64, error)
+	Changed(tenant ident.ID, a, b rev.Index) ([]ChangedObject, error)
 	Approval(id ident.ID) (ApprovalRecord, error)
 	SchemaObjects() (int, error)
 	// LiveCount counts the live objects of the kind object kind, in every tenant and every
@@ -196,8 +211,9 @@ type view struct {
 	// The kind revisions this read has resolved, at its own index: each kind object's current
 	// revision, and the revision an object stored under a revision reads as (view.effective).
 	cur, eff map[ident.ID]kinds.KindRev
-	held     *heldRead // the nested-read check's record (readcheck.go)
-	free     func()    // gives the reader's place back to its counter, once (readers.go)
+	revs     map[ident.ID][]revAt // every revision of a kind, for history reads (history.go)
+	held     *heldRead            // the nested-read check's record (readcheck.go)
+	free     func()               // gives the reader's place back to its counter, once (readers.go)
 }
 
 // read opens a view with one of p's readers. The nested-read check comes first, so a nested
@@ -811,36 +827,6 @@ func (v *view) SchemaObjects() (int, error) {
 	var n int
 	err := v.row(`SELECT count(*) FROM sqlite_schema`).Scan(&n)
 	return n, err
-}
-
-func (v *view) History(id ident.ID) ([]Object, error) {
-	if err := v.bootstrapped(); err != nil {
-		return nil, err
-	}
-	// Every revision reads as the object's current kind revision: a revision written before an
-	// extending revision added a column shows that column's default (slice 2 shows each
-	// revision in the kind revision it was written under).
-	kr, _, h, err := v.krOf(id)
-	if err != nil {
-		return nil, err
-	}
-	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? ORDER BY gen, rev`, columns(kr), h), b(id))
-}
-
-func (v *view) AsOf(at rev.Index, id ident.ID) (Object, error) {
-	if err := v.bootstrapped(); err != nil {
-		return Object{}, err
-	}
-	kr, _, h, err := v.krOf(id)
-	if err != nil {
-		return Object{}, err
-	}
-	o, err := v.first(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE id = ? AND (gen < ? OR (gen = ? AND log_index <= ?)) ORDER BY gen DESC, rev DESC`,
-		columns(kr), h), b(id), int64(at.Gen), int64(at.Gen), int64(at.I))
-	if err != nil {
-		return Object{}, fmt.Errorf("object %s as of %s: %w", id, at, err)
-	}
-	return o, nil
 }
 
 func (v *view) WithoutOutcomes() (int, int, error) {

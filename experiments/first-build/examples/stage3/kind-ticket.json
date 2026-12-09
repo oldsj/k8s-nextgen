@@ -1,0 +1,4 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "ticket", "fields": {
+  "class": "declared", "fields": [
+    {"name": "size", "type": {"base": "string", "max_len": 16}, "required": true, "effect": "live"},
+    {"name": "team", "type": {"base": "ref", "ref": "team"}, "required": true, "effect": "live"}]}}]}

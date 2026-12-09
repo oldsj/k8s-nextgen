@@ -3,6 +3,7 @@ package admission
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -99,7 +100,13 @@ func (a *Admitter) Enrol(ctx context.Context, lines []authz.Line) ([]string, err
 			// An agent's person is an actor even with no token of their own; they get no role.
 			add(&want{id: l.For, typ: kinds.ActorPerson, name: l.Person})
 		}
-		add(&want{id: l.ID, forID: l.For, typ: l.Type, name: l.Name, roles: slices.Clone(l.Roles)})
+		roles := slices.Clone(l.Roles)
+		if l.Tenant != "" && l.Tenant != kinds.RootTenant {
+			for i := range roles {
+				roles[i] += "@" + l.Tenant
+			}
+		}
+		add(&want{id: l.ID, forID: l.For, typ: l.Type, name: l.Name, roles: roles})
 	}
 	v, err := a.s.Read(ctx, a.o.Budget)
 	if err != nil {
@@ -112,28 +119,88 @@ func (a *Admitter) Enrol(ctx context.Context, lines []authz.Line) ([]string, err
 	}
 	grants, err := v.Grants()
 	root, rerr := v.Tenant(kinds.RootTenant)
-	v.Close()
 	if err != nil {
+		v.Close()
 		return nil, err
 	}
 	if rerr != nil {
+		v.Close()
 		return nil, rerr
 	}
+	// A role is held on a tenant: "admin" on the root, "admin@root/demo" below it (a token
+	// line's tenant, plans/stage3.md slice 2). Below the root, each path is resolved to its
+	// tenant here; a tenant that does not exist yet gets its grant at a later enrolment.
+	var log []string
+	tenantOf := map[string]ident.ID{}
+	for _, id := range order {
+		w := wants[id]
+		kept := w.roles[:0]
+		for _, r := range w.roles {
+			_, path, below := strings.Cut(r, "@")
+			if below {
+				if _, ok := tenantOf[path]; !ok {
+					t, err := v.Tenant(path)
+					if errors.Is(err, store.ErrNotFound) {
+						log = append(log, fmt.Sprintf("enrolment: the grant %s for %s %s waits: there is no tenant %s yet", r, w.typ, w.name, path))
+						continue
+					}
+					if err != nil {
+						v.Close()
+						return nil, err
+					}
+					tenantOf[path] = t.ID
+				}
+			}
+			kept = append(kept, r)
+		}
+		w.roles = kept
+	}
+	rolesOf := map[ident.ID][]string{}
+	for _, g := range grants {
+		r := g.Role
+		if g.Tenant != root.ID {
+			path := g.Tenant.String()
+			if t, err := v.TenantByID(g.Tenant); err == nil {
+				path = t.Path
+				tenantOf[path] = g.Tenant
+			}
+			r += "@" + path
+		}
+		rolesOf[g.Actor] = append(rolesOf[g.Actor], r)
+	}
+	v.Close()
 	have := map[ident.ID]store.Actor{}
 	for _, x := range actors {
 		have[x.ID] = x
 	}
-	rolesOf := map[ident.ID][]string{}
-	grantName := func(role string, actor ident.ID) string { return role + "-" + actor.String() }
-	for _, g := range grants {
-		rolesOf[g.Actor] = append(rolesOf[g.Actor], g.Role)
+	// on is the tenant a role is held on; a grant's name is its role and actor, and below the
+	// root its tenant's identity too.
+	on := func(r string) (string, ident.ID) {
+		role, path, below := strings.Cut(r, "@")
+		if !below {
+			return role, root.ID
+		}
+		if id, ok := tenantOf[path]; ok {
+			return role, id
+		}
+		id, _ := ident.Parse(path) // a grant whose tenant is gone shows its identity
+		return role, id
+	}
+	grantName := func(r string, actor ident.ID) string {
+		role, t := on(r)
+		if t == root.ID {
+			return role + "-" + actor.String()
+		}
+		// A name holds 63 characters: the tenant identity's last 12 digits, its random part.
+		ts := t.String()
+		return role + "-" + actor.String() + "-" + ts[len(ts)-12:]
 	}
 	str := func(s string) json.RawMessage { b, _ := json.Marshal(s); return b }
-	grantPut := func(actor ident.ID, role string) Change {
-		return Change{Op: "put", Kind: "grant", Name: grantName(role, actor), Fields: map[string]json.RawMessage{
-			"actor": str(actor.String()), "tenant": str(root.ID.String()), "role": str(role)}}
+	grantPut := func(actor ident.ID, r string) Change {
+		role, t := on(r)
+		return Change{Op: "put", Kind: "grant", Name: grantName(r, actor), Fields: map[string]json.RawMessage{
+			"actor": str(actor.String()), "tenant": str(t.String()), "role": str(role)}}
 	}
-	var log []string
 	apply := func(what string, cs Changeset) error {
 		res, err := a.Apply(ctx, rel, ApplyRequest{Tenant: kinds.RootTenant, Changeset: &cs})
 		if err != nil {

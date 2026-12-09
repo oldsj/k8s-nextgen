@@ -115,8 +115,28 @@ func (c *Client) ObjectByID(ctx context.Context, id, at string) (Object, error) 
 }
 
 func (c *Client) Objects(ctx context.Context, tenant, kind string) ([]Object, error) {
+	return c.ObjectsAt(ctx, tenant, kind, "")
+}
+
+// ObjectAt is Object as of an index or a commit time; at "" is now.
+func (c *Client) ObjectAt(ctx context.Context, tenant, kind, name, at string) (Object, error) {
+	q := url.Values{"tenant": {tenant}, "kind": {kind}, "name": {name}}
+	if at != "" {
+		q.Set("at", at)
+	}
+	var o Object
+	err := c.get(ctx, "/v1/object", q, &o)
+	return o, err
+}
+
+// ObjectsAt is Objects as of an index or a commit time; at "" is now.
+func (c *Client) ObjectsAt(ctx context.Context, tenant, kind, at string) ([]Object, error) {
+	q := url.Values{"tenant": {tenant}, "kind": {kind}}
+	if at != "" {
+		q.Set("at", at)
+	}
 	var o []Object
-	err := c.get(ctx, "/v1/objects", url.Values{"tenant": {tenant}, "kind": {kind}}, &o)
+	err := c.get(ctx, "/v1/objects", q, &o)
 	return o, err
 }
 

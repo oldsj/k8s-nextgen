@@ -184,8 +184,16 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			continue
 		}
 		if c.Op == "delete" {
-			if kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
-				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes and domains only in this stage, not %s", kr.Name)
+			// A kind a tenant below the root declared, whose objects nothing converges, has
+			// nothing to stop: its delete is a retire (stage 3, slice 2's demonstration).
+			own := false
+			if kr.Class == kinds.Declared && kr.Converges == "commit" {
+				if kt, err := v.TenantByID(kr.Tenant); err == nil && kt.Parent != kt.ID {
+					own = true
+				}
+			}
+			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
+				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
 				continue
 			}
 			if !exists {

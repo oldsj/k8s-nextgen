@@ -1,0 +1,3 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "roster", "fields": {
+  "class": "declared", "fields": [
+    {"name": "teams", "type": {"base": "list", "elem": {"base": "ref", "ref": "team"}}, "default": [], "effect": "live"}]}}]}

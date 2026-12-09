@@ -36,6 +36,10 @@ type Principal struct {
 	// a secret object (internal/secrets). No token carries it.
 	SecretSet bool
 	Roles     []string
+	// Tenant is where a token's roles hold, as a path: "" or "root" for the root tenant. A grant
+	// below the root lets its actor read that tenant and the tenants below it, through the
+	// routes that check a read's scope (Scope); nothing else (plans/stage3.md, slice 2).
+	Tenant string
 
 	ID       ident.ID // the actor: the agent if there is one, else the person, node or controller
 	PersonID ident.ID // an agent's person; zero otherwise
@@ -164,6 +168,35 @@ func (g Grants) Authorize(ctx context.Context, r Request) error {
 	return fmt.Errorf("error[%w] %s may not %s%s: it has no grant of the role admin on the root tenant", ErrDenied, r.Principal.Actor(), r.Op, where)
 }
 
+// Scope is where an actor may read through the routes that check a read's scope (the API's
+// object, objects, history and diff routes): All for admin on the root tenant, else the
+// tenants its admin grants below the root name, each with the tenants below it. A node holds
+// none. Grants below the root give nothing else: every other route needs admin on the root.
+type Scope struct {
+	All     bool
+	Tenants []ident.ID
+}
+
+// Scoper is an Authorizer that also gives a read's scope (Grants is one).
+type Scoper interface {
+	Scope(ctx context.Context, p Principal) (Scope, error)
+}
+
+// Scope reads the actor's live grants.
+func (g Grants) Scope(ctx context.Context, p Principal) (Scope, error) {
+	roles, root, err := g.Store.RolesOf(ctx, p.ID)
+	if err != nil {
+		return Scope{}, err
+	}
+	if p.Node != "" {
+		return Scope{}, nil
+	}
+	if slices.Contains(roles["admin"], root) {
+		return Scope{All: true}, nil
+	}
+	return Scope{Tenants: roles["admin"]}, nil
+}
+
 // Meter is the metering hook: a counter in stage 1, budgets later.
 type Meter interface {
 	Write(tenant ident.ID, rows, bytes int)
@@ -179,6 +212,8 @@ type tokenLine struct {
 	Person string   `json:"person,omitempty"` // an agent's person
 	For    ident.ID `json:"for,omitzero"`     // an agent's person's identity
 	Roles  []string `json:"roles"`
+	// Tenant is where the roles hold, as a path; "" is the root tenant (Principal.Tenant).
+	Tenant string `json:"tenant,omitempty"`
 	// Added is when token add wrote the line, RFC 3339 in UTC with nine digits of a second
 	// (AddedLayout). A line from an older build carries whole seconds, and one from before
 	// the field has none.
@@ -191,12 +226,13 @@ type Line struct {
 	Type, Name string
 	Person     string
 	Roles      []string
+	Tenant     string   // where the roles hold, as a path; "" is the root tenant
 	Added      string   // when the line was added; "" for a line from before that was kept
 	Hash       [32]byte // the token's SHA-256, which is all the file holds of it
 }
 
 func (l tokenLine) principal() Principal {
-	p := Principal{ID: l.ID, Roles: l.Roles}
+	p := Principal{ID: l.ID, Roles: l.Roles, Tenant: l.Tenant}
 	switch l.Type {
 	case "person":
 		p.Person = l.Name
@@ -469,7 +505,7 @@ func LoadTokens(path string) (*Tokens, error) {
 			return nil, fmt.Errorf("%s line %d: an agent's line needs its person's identity", path, n)
 		}
 		t.byHash[h] = p
-		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Added: l.Added, Hash: h})
+		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Hash: h})
 	}
 	return t, sc.Err()
 }
@@ -521,7 +557,10 @@ func AddToken(path string, p Principal) (string, ident.ID, error) {
 	if err != nil {
 		return "", ident.ID{}, err
 	}
-	l := tokenLine{Roles: p.Roles}
+	l := tokenLine{Roles: p.Roles, Tenant: p.Tenant}
+	if l.Tenant == "root" {
+		l.Tenant = ""
+	}
 	switch {
 	case p.Node != "":
 		l.Type, l.Name = "node", p.Node
@@ -668,6 +707,10 @@ func (p Principal) check() error {
 		return errors.New("a token needs a person or a node")
 	case p.Node == "" && slices.Contains(p.Roles, "node"):
 		return errors.New("the role node is for node tokens (--node)")
+	case p.Tenant != "" && p.Tenant != "root" && !strings.HasPrefix(p.Tenant, "root/"):
+		return fmt.Errorf("tenant %q: a path starts at root", p.Tenant)
+	case p.Tenant != "" && p.Tenant != "root" && p.Node != "":
+		return errors.New("a node's token holds on the root tenant only")
 	}
 	return p.ValidName()
 }

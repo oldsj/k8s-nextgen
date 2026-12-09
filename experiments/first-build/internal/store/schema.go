@@ -49,6 +49,21 @@ var systemTables = []string{
 	`CREATE INDEX store_decisions_target ON store_decisions(target, gen, log_index) WHERE target IS NOT NULL`,
 }
 
+// refHistoryTables are the reference history (plans/stage3.md, decision 9). A reference binds
+// to an identity, and a name can be reused, so a past reference's target cannot be found again
+// from its name: the applier writes a row here, in the entry's own transaction, whenever a
+// reference changes, from the entry's reference sets and resolves. A row with no kind says the
+// reference was gone from that index. store_ref_history_from is the index from which the
+// history is complete: 0 for a store whose bootstrap made it, or the index before the first
+// entry a release with the table applied to an older store, whose references then were copied
+// in at that index (refHistory).
+var refHistoryTables = []string{
+	`CREATE TABLE store_ref_history (src BLOB NOT NULL, field INTEGER NOT NULL, pos INTEGER NOT NULL,
+		gen INTEGER NOT NULL, idx INTEGER NOT NULL, kind BLOB, tenant BLOB, name TEXT, target BLOB, obligation INTEGER,
+		PRIMARY KEY (src, field, pos, gen, idx)) STRICT, WITHOUT ROWID`,
+	`CREATE TABLE store_ref_history_from (id INTEGER PRIMARY KEY CHECK (id = 1), gen INTEGER NOT NULL, idx INTEGER NOT NULL) STRICT`,
+}
+
 // SchemaObjectsFor is what one new kind revision adds to the database file: the table and its
 // key index, the name index, the history table and its key index, and for a kind with an
 // indexed field, that field's index.

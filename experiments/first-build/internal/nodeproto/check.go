@@ -177,11 +177,12 @@ func isScalar(t reflect.Type) bool {
 //
 // Version 2 is stage 4's: the node key and proof, run identities, classes, addresses and
 // ports as records. Version 3 is the home trial's: Assign carries the node's gateways and
-// their routes. The binary speaks version 3 only; stores are disposable and every part ships
+// their routes. Version 4 is C1's: volumes, the volumes each instance attaches, and the
+// volumes' states in reports. The binary speaks version 4 only; stores are disposable and every part ships
 // in one binary. Earlier versions stay pinned so their hashes are on record.
 const (
-	ProtocolMin = 3
-	ProtocolMax = 3
+	ProtocolMin = 4
+	ProtocolMax = 4
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -189,6 +190,7 @@ var Pinned = map[int]string{
 	1: "sha256:f9cbf36a48486b989b909c0e69eeadb2e13f1b106aff174a93f9007381d57758",
 	2: "sha256:6bf1b012f2be776d5ca001313120197c5a02ce1be54961973b127f6434cb52d0",
 	3: "sha256:5e7f176f04a7e10ae1d18a732cfea419e199221eeec4855937ac0f31c211bd03",
+	4: "sha256:691a475efbf79edd2ad30411329e1380a64938803e8c9d9bf9ec9b484e44b641",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

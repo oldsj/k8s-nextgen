@@ -65,7 +65,8 @@ var decisionName = regexp.MustCompile(`^[a-z0-9][a-z0-9./_-]{0,252}$`)
 
 // targetField names, per decision kind, the field that holds the identity of the declared
 // object its rows belong to. node_session belongs to no declared object.
-var targetField = map[string]string{"placement": "workload", "instance": "workload", "outcome": "target", "diagnosis": "target"}
+var targetField = map[string]string{"placement": "workload", "instance": "workload", "outcome": "target", "diagnosis": "target",
+	"volume_node": "volume"}
 
 // MaxReason bounds a decision's reason, in bytes.
 const MaxReason = 1024
@@ -633,6 +634,8 @@ func note(dr *decided) string {
 		return join("node", get("node"), "incarnation", get("incarnation"))
 	case "placement":
 		return join("", get("reason"), "node", get("node"), "generation", get("generation"))
+	case "volume_node":
+		return join("node", get("node"), "", "")
 	case "instance":
 		s := join("", get("state"), "generation", get("generation"), "node", get("node"))
 		if f := get("failures"); f != "" && f != "0" {

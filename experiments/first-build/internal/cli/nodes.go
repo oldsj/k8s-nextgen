@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -132,6 +133,21 @@ func View(args []string) int {
 	}
 	if w.Now != "" {
 		fmt.Fprintf(Out, "  now       %s\n", w.Now)
+	}
+	for _, vv := range w.Volumes {
+		node, state := vv.Node, vv.State
+		if node == "" {
+			node = "not fixed yet"
+		} else {
+			node = "on node " + node
+		}
+		if state == "" {
+			state = "not reported"
+		}
+		if vv.Error != "" {
+			state += ": " + vv.Error
+		}
+		fmt.Fprintf(Out, "  volume    %s at %s, %s %s, %s, %s\n", vv.Name, vv.Path, vv.Class, diag.Bytes(vv.Size), node, state)
 	}
 	for i, l := range w.Output {
 		label := ""

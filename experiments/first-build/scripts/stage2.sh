@@ -76,7 +76,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12"}
 SCALE=${STAGE2_SCALE:-10}
 LITERAL=${STAGE2_LITERAL:-0}
 STEP=""
@@ -273,7 +273,7 @@ say "running on $(uname -s) $(uname -m), time scale $SCALE, progress deadline $P
 # Setup: tokens, the server, the tenants.
 TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
 [ -n "$TOKEN_owner" ] || fail "token add printed no token"
-for n in a b c d e f; do
+for n in a b c d e f g h; do
 	t=$("$BIN" token add --file "$TOK" --node "fake-$n" | tail -1)
 	[ -n "$t" ] || fail "token add --node fake-$n printed no token"
 	eval "TOKEN_fake_$n=\$t"
@@ -1025,6 +1025,76 @@ if wants 11; then
 	say "the fake node receives, over protocol version $("$BIN" debug protocol --newest):"
 	grep -E '^(gateway|  route)' "$WORK/f11/log" | tail -2 | sed 's/^/    /'
 	stopfake "$F11"
+	no_failed
+fi
+
+if wants 12; then
+	# Volumes (home trial C1): a pinned volume is made and attached on the node that first runs
+	# its workload, and the workload stays there. Plan says so when the volume is chosen, and
+	# refuses a second workload attaching it and a delete while a workload names it.
+	step "12. A pinned volume: made and attached on its node, never moved, and its refusals"
+	tenant s12
+	printf '{"changes":[{"op":"put","kind":"volume","name":"db","fields":{"class":"pinned","size":"1Gi"}},{"op":"put","kind":"workload","name":"pg","fields":{"image":"docker.io/library/postgres:17","ports":[{"port":5432}],"mounts":[{"volume":"db","path":"/var/lib/postgresql"}]}}]}' >"$WORK/pg12.json"
+	nx 0 plan -f "$WORK/pg12.json" --tenant s12
+	need "volume db is pinned (1Gi): its node is chosen at the first placement and then fixed; the workload runs only there and cannot be moved live" "the plan of a workload with a pinned volume"
+	say "plan, when the volume is chosen:"
+	line "    volume db is pinned" | sed 's/^ */    /'
+	nx 0 apply -f "$WORK/pg12.json" --tenant s12
+	fake fake-g "$WORK/f12" "pg=listen:5432,lost=volmissing"
+	F12=$FPID
+	i=0
+	until grep -q "volume s12/db attached" "$WORK/f12/log"; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the fake node did not attach the volume: $(cat "$WORK/f12/log")"
+		sleep 0.1
+	done
+	say "the fake node, over protocol version $("$BIN" debug protocol --newest):"
+	grep '^volume s12/db' "$WORK/f12/log" | sed 's/^/    /'
+	waitfor 15 'on node fake-g, attached' view workload pg --tenant s12
+	say "view workload pg: $(line '  volume' | sed 's/^ *//')"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"pg2","fields":{"image":"docker.io/library/postgres:17","mounts":[{"volume":"db","path":"/data"}]}}]}' >"$WORK/pg2.json"
+	nx 2 plan -f "$WORK/pg2.json" --tenant s12
+	need "error[R0302] pg2.mounts[0].volume: pg2 attaches volume db, which pg already attaches read-write" "a second workload attaching db"
+	say "$(line 'error')"
+	nx 2 delete volume db --tenant s12
+	need "error[R0303] db: db is attached by pg" "deleting a volume pg names"
+	say "$(line 'error')"
+	printf '{"changes":[{"op":"put","kind":"volume","name":"p","fields":{"class":"portable","size":"1Gi"}}]}' >"$WORK/p12.json"
+	nx 2 plan -f "$WORK/p12.json" --tenant s12
+	need "error[R0301] p.class: class portable needs" "a portable volume"
+	say "$(line 'error')"
+
+	# A volume the node cannot find: the instance is not started, with a diagnosis naming it.
+	printf '{"changes":[{"op":"put","kind":"volume","name":"gone","fields":{"class":"pinned","size":"64Mi"}},{"op":"put","kind":"workload","name":"lost","fields":{"image":"docker.io/library/busybox:1.37","mounts":[{"volume":"gone","path":"/data"}]}}]}' >"$WORK/lost12.json"
+	nx 0 apply -f "$WORK/lost12.json" --tenant s12
+	waitfor 20 'R0112' view workload lost --tenant s12
+	need "lost is not started: node fake-g reports its pinned volume gone missing" "the missing volume's diagnosis"
+	say "view workload lost:"
+	say "$OUT" | grep -E 'volume |R0112|the node said' | sed 's/^ */    /'
+	# Deleting a volume sets its data aside on the node; it is never deleted in this release.
+	printf '{"changes":[{"op":"delete","kind":"workload","name":"lost"},{"op":"delete","kind":"volume","name":"gone"}]}' >"$WORK/del12.json"
+	nx 0 apply -f "$WORK/del12.json" --tenant s12
+	i=0
+	until grep -q "volume s12/gone set aside for a later purge" "$WORK/f12/log"; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the fake node did not set the deleted volume aside: $(cat "$WORK/f12/log")"
+		sleep 0.1
+	done
+	say "deleting volume gone: the fake node prints \"volume s12/gone set aside for a later purge\""
+
+	# The volume's node is removed: pg waits for it, and is not placed on fake-h with an empty one.
+	stopfake "$F12"
+	"$BIN" token remove --file "$TOK" --node fake-g >/dev/null
+	nx 0 node remove fake-g
+	fake fake-h "$WORK/f12h" "pg=listen:5432"
+	F12H=$FPID
+	waitfor 20 'R0111' view workload pg --tenant s12
+	need "pg waits for node fake-g, which holds its pinned volume db; it is not placed on another node with an empty volume" "the waiting workload's diagnosis"
+	say "after node remove fake-g, with fake-h up:"
+	say "$OUT" | grep -E 'R0111' | sed 's/^ */    /'
+	[ "$(vf s12 pg instance.node)" = "" ] || fail "pg was placed on $(vf s12 pg instance.node)"
+	grep -q 'started pg' "$WORK/f12h/log" && fail "fake-h started pg: $(cat "$WORK/f12h/log")"
+	stopfake "$F12H"
 	no_failed
 fi
 

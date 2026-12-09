@@ -191,9 +191,12 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 	}()
 	var echo, version uint64
 	lastGateways := ""
+	var vols []nodeproto.Volume
+	volState := map[ident.ID]string{} // each volume's last reported state, to print changes
 	report := func(inv []nodeproto.Execution, now time.Time) bool {
 		a.seq++
-		r := nodeproto.Report{Session: sess, Seq: a.seq, Echo: echo, AssignVersion: version, Executions: inv}
+		r := nodeproto.Report{Session: sess, Seq: a.seq, Echo: echo, AssignVersion: version, Executions: inv,
+			Volumes: volumeReports(vols, a.n.Held(), inv, volState)}
 		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
 			return false
 		}
@@ -225,6 +228,7 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 					a.logf("assign: %v", err)
 				}
 				version = m.Assign.Version
+				vols = m.Assign.Volumes
 				if g := gatewayLines(m.Assign.Gateways); g != lastGateways {
 					lastGateways = g
 					fmt.Print(g)
@@ -358,4 +362,52 @@ func gatewayLines(gws []nodeproto.Gateway) string {
 		}
 	}
 	return b.String()
+}
+
+// volumeReports is what the fake node says of its volumes: it pretends to make each active
+// one, reports it attached while a running instance has it, missing when an instance's
+// behaviour is volmissing, and set aside once deleted. It prints each change of state.
+func volumeReports(vols []nodeproto.Volume, held []nodeproto.Assignment, inv []nodeproto.Execution, last map[ident.ID]string) []nodeproto.VolumeReport {
+	attached, missing := map[ident.ID]bool{}, map[ident.ID]string{}
+	running := map[ident.ID]bool{}
+	for _, e := range inv {
+		if e.State == "running" {
+			running[e.Instance] = true
+		}
+		if !e.VolumeMissing.IsZero() {
+			missing[e.VolumeMissing] = e.VolumeError
+		}
+	}
+	for _, a := range held {
+		for _, at := range a.Volumes {
+			if running[a.Instance] {
+				attached[at.Volume] = true
+			}
+		}
+	}
+	out := []nodeproto.VolumeReport{}
+	for _, v := range vols {
+		r := nodeproto.VolumeReport{Volume: v.ID, State: "made"}
+		switch {
+		case v.State == "aside":
+			r.State = "aside"
+		case missing[v.ID] != "":
+			r.State, r.Error = "missing", missing[v.ID]
+		case attached[v.ID]:
+			r.State = "attached"
+		}
+		if last[v.ID] != r.State {
+			last[v.ID] = r.State
+			switch r.State {
+			case "made":
+				fmt.Printf("volume %s made: %s, %d bytes\n", v.Name, v.Class, v.SizeBytes)
+			case "aside":
+				fmt.Printf("volume %s set aside for a later purge\n", v.Name)
+			default:
+				fmt.Printf("volume %s %s\n", v.Name, r.State)
+			}
+		}
+		out = append(out, r)
+	}
+	return out
 }

@@ -351,7 +351,7 @@ Classes 1 and 2 run too. Class 2 arrives at C5.
   - the restore drill passes once;
   - the restore test's `memory.peak` stays under 80% of its limit.
 
-**C7. Upgrade without a wipe.** 2 slices. B: 3a's compatible kind change, and finalize at start. A: the agent's state format, and adoption across an upgrade.
+**C7. Upgrade without a wipe: deferred by the owner's decision 15.** The store is not frozen for the trial. A release with an incompatible change is handled by the restore drill: take a dump, wipe the store, apply the declarations again, restore the dump. What follows is kept for when the freeze comes. 2 slices. B: 3a's compatible kind change, and finalize at start. A: the agent's state format, and adoption across an upgrade.
 - Entry format 2, the snapshot format and the agent's state format are frozen.
 - A release may add kinds, fields with defaults, enum values and diagnoses.
 - At start, a newer release writes its seed expansion as one entry and records the cluster version. An incompatible release refuses the store in one line.
@@ -441,7 +441,7 @@ At most, this plan takes classes 1 and 2 and the least critical class 3 apps.
 
 - **Levels 0 and 1** follow stage 4 and need nothing from stage 3. Stores stay disposable. After each release, `home1.sh` applies the setup and the page again, and sets the credential again from its file.
 - **C1 to C6** need nothing from stage 3. They change the seed before the freeze.
-- **C7** needs one part of 3a: the compatible kind change. Pull it forward. The rest of 3a, and all of 3b, can follow.
+- **C7** is deferred (decision 15), so nothing from 3a is pulled forward for the trial. When it comes, it needs one part of 3a: the compatible kind change.
 - **Before the freeze,** land anything in 3a, 3b or stage 5 that changes the entry format, the snapshot format or the seed incompatibly.
 - **O1 and later additions** are compatible changes, and can land after the freeze.
 - **Stage 5 is not needed.** The declarations are files in a repository, applied by a script.
@@ -449,10 +449,10 @@ At most, this plan takes classes 1 and 2 and the least critical class 3 apps.
   1. stage 4;
   2. level 0;
   3. level 1;
-  4. C1 to C6, beside 3a;
-  5. 3a's compatible kind change;
-  6. C7;
-  7. C8.
+  4. C1 to C6;
+  5. C8.
+
+  C7, and the part of 3a it needs, come after the trial (decision 15).
 
 ## Safety beside production
 
@@ -591,9 +591,10 @@ An ordinary service on Pinned.
 ### 14. Backups
 - **Recommended:** nightly dumps and a weekly restore test first, then continuous WAL archiving before any app whose day of writes matters.
 
-### 15. When the store stops being disposable
-- **Recommended:** freeze format 2 for the trial store, as in C7.
-- **Overturning:** expensive once a household app depends on it.
+### 15. When the store stops being disposable: decided
+- **Decided:** not for the trial. The owner accepts doing the move again after an incompatible release ("it's just a home cluster"), so the format is not frozen and C7 is deferred.
+- **Cost:** each such release loses the store's history and takes the app down for the length of the restore drill; the database's data survives only through its dump, because a wiped store does not know the old volume.
+- **Overturning:** build C7 when the downtime or the lost history starts to matter.
 
 ### 16. Scheduled work
 - **Recommended:** looping services, as a stopgap.
@@ -990,3 +991,55 @@ The edge's kinds, `gateway`, `route` and `certificate_provider`, with the route'
 - A DNS-01 order from start to finish. That needs an ACME client, which waits for the owner's choice of library.
 - Pebble actually querying `127.0.0.1:5353` during a validation.
 - Debian, amd64, and a machine with AppArmor confining `named`. A named from a stock Ubuntu profile may not read files under `/var/tmp`; inferred, not checked.
+
+## Build log: C1 (control plane)
+
+The `volume` kind, `mounts` on a workload, placement on a pinned volume's node, and protocol version 4. The node half (LVM, the attach, passing it into the sandbox, taking it back after a restart) is A's, next. Stage 2's new step 12 does five things on the fake node:
+- it plans a workload with a pinned volume and shows plan's line about not moving;
+- it sees the volume made and attached;
+- it raises R0302, R0303 and R0301;
+- it shows R0112 for a volume the node reports missing, and a deleted volume set aside;
+- it removes the volume's node and shows R0111 while the workload waits, unplaced, with another fake node up.
+
+**Choices, for the owner.**
+1. **The `volume` kind.**
+   - `class` is required, with no default, because the class decides whether the workload can move. Its values are `portable`, `pinned` and `shared`; only `pinned` is built. The other two are refused at plan time with `R0301`, which names the missing ability.
+   - `size` is a quantity in bytes, from 64 MiB to 16 TiB.
+   - Neither `class` nor `size` changes after the volume is made (`R0305`). Growing a volume is later work.
+   - The seed has 16 kinds, so stage 1 counts 16.
+2. **A volume's node is a decision, not a field.** The decision kind `volume_node` (`volume`, indexed; `node`) is written once by the instances controller, as its own decision, just before the first placement that needs it. Nothing changes it in this slice. `view workload` shows each volume's path, class, size, node and reported state.
+3. **`mounts` is the workload's field 11:** records of `volume` (a name in the workload's own tenant) and `path`.
+   - It is copied to the placement, and its effect is `replace`, so changing it starts a new instance.
+   - Plan refuses (`P0104`) a path that is not absolute and clean, or is `/`, and a volume attached twice by one workload.
+   - It refuses `R0304` when the volume does not exist in the tenant after the changeset.
+4. **One workload per pinned volume, read-write.** A second workload that attaches it is refused at plan time (`R0302`), naming the workload that has it. There is no read-only attach yet.
+5. **Plan says it when the volume is chosen.** Under the workload it prints `volume db is pinned (1Gi): its node is chosen at the first placement and then fixed; the workload runs only there and cannot be moved live`. Once the node is fixed, the line names it.
+6. **Placement.** A workload with a fixed pinned volume is placed only on that node.
+   - If the node has no session, the instance is not placed. If the node is removed, the instance waits, and `R0111` names the volume and the node. It is never placed elsewhere with an empty volume.
+   - The way out is to bring the node back or delete the workload. `volume replace --empty` is C6.
+   - Limit: a workload that attaches two pinned volumes already fixed on different nodes is not refused. It is placed on the first volume's node, and the second will be reported missing.
+7. **Delete.** A volume that any workload still names is refused (`R0303`). Deleting the workload and the volume in one changeset is allowed.
+   - A deleted volume stays retiring in the store; there is no tombstone in this slice.
+   - Its node is told `aside`: keep the data for a later purge, never delete it.
+   - Not checked: putting a new volume under a deleted one's name.
+8. **The node's report of a volume is evidence, held in memory, not in the store.** After a control-plane restart the state is blank until the node's next report. A missing volume fails the execution before its process runs, and `R0112` names the volume, the node and the node's error. It mirrors R0109.
+
+**Protocol version 4, for A** (`internal/nodeproto/schema.go`, pinned `sha256:691a475e…`):
+- `Assign.volumes []Volume`: every volume fixed on this node.
+  - `id` names the storage.
+  - `name` is the tenant path below root plus the volume, such as `"home/db"`, for logs.
+  - `class` is `"pinned"`, meaning a thick LV.
+  - `size_bytes`.
+  - `state` is `"active"` (make it if absent, keep it) or `"aside"` (deleted: set the data aside for a later purge, never delete it).
+- `Assignment.volumes []Attach{volume, path}`: the volumes an instance attaches read-write, at absolute clean paths, before its process starts. `volume` is the id of one of `Assign.volumes`.
+- `Report.volumes []VolumeReport{volume, state, error}`: every volume the node holds, in every report.
+  - `state` is `"made"`, `"attached"` (a running instance has it), `"missing"` (its data cannot be found; `error` says why), or `"aside"`.
+  - The node keeps reporting an aside volume until it is purged.
+- `Execution.volume_missing` (the volume's id) and `Execution.volume_error`: set when an instance is not started because a volume it attaches is missing. The execution's state is `failed`, with no process. This raises `R0112`.
+- The fake node pretends all of this. Its behaviour `volmissing` reports the instance's first volume missing.
+
+### Not shown
+- The real agent: it builds against version 4 but ignores the volume fields until A's half.
+- Shared volumes, which are separate objects and not this slice.
+- Purging an aside volume.
+- A control-plane restart while a volume is attached.

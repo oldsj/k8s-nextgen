@@ -364,6 +364,7 @@ func (r *Registry) report(n *node, c *conn, rep *nodeproto.Report) bool {
 		}
 	}
 	r.mu.Unlock()
+	r.o.Evidence.SetVolumes(n.name, rep.Volumes)
 	refused := r.count(n, c, evidence.Input{Node: n.name, Session: c.sess, Seq: rep.Seq, TickAt: at, TickKnown: known,
 		Executions: rep.Executions}, rep.AssignVersion)
 	return c.nc.Send(nodeproto.Msg{Ack: &nodeproto.Ack{Session: c.sess, Seq: rep.Seq, Refused: refused}}) == nil
@@ -440,14 +441,18 @@ func (r *Registry) assign(n *node, c *conn) {
 	}
 	set, err := view.Assignments(v, r.k, n.name)
 	var gws []nodeproto.Gateway
+	var vols []nodeproto.Volume
 	if err == nil {
 		gws, err = view.Gateways(v, r.k, n.name)
+	}
+	if err == nil {
+		vols, err = view.NodeVolumes(v, r.k, n.name)
 	}
 	v.Close()
 	if err != nil {
 		return
 	}
-	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws})
+	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols})
 	r.mu.Lock()
 	if string(b) == c.lastSet || c.closed {
 		r.mu.Unlock()
@@ -461,7 +466,7 @@ func (r *Registry) assign(n *node, c *conn) {
 			c.sentAt[k] = c.version
 		}
 	}
-	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws}
+	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws, Volumes: vols}
 	r.mu.Unlock()
 	if c.nc.Send(nodeproto.Msg{Assign: &msg}) != nil {
 		r.close(n, c, false)

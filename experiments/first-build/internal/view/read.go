@@ -20,7 +20,7 @@ import (
 type Kinds struct {
 	Root                                                                   ident.ID
 	Tenant, Workload, Instance, Placement, Outcome, NodeSession, Diagnosis kinds.KindRev
-	Gateway, Route                                                         kinds.KindRev
+	Gateway, Route, Volume, VolumeNode                                     kinds.KindRev
 }
 
 func LoadKinds(v store.View) (Kinds, error) {
@@ -31,7 +31,7 @@ func LoadKinds(v store.View) (Kinds, error) {
 	k := Kinds{Root: root.ID}
 	for name, p := range map[string]*kinds.KindRev{"tenant": &k.Tenant, "workload": &k.Workload, "instance": &k.Instance,
 		"placement": &k.Placement, "outcome": &k.Outcome, "node_session": &k.NodeSession, "diagnosis": &k.Diagnosis,
-		"gateway": &k.Gateway, "route": &k.Route} {
+		"gateway": &k.Gateway, "route": &k.Route, "volume": &k.Volume, "volume_node": &k.VolumeNode} {
 		kr, err := v.Kind(root.ID, name)
 		if err != nil {
 			return Kinds{}, err
@@ -142,6 +142,26 @@ func FJSON(kr kinds.KindRev, o store.Object, r kinds.ReadField, out any) {
 type Port struct {
 	Port     int    `json:"port"`
 	Protocol string `json:"protocol"`
+}
+
+// Mount is one element of a mounts field: a volume, by name in the workload's tenant, and
+// the path it is attached at.
+type Mount struct {
+	Volume string `json:"volume"`
+	Path   string `json:"path"`
+}
+
+// FMounts reads a workload's mounts; Mounts reads a placement's, by name.
+func FMounts(kr kinds.KindRev, o store.Object) []Mount {
+	ms := []Mount{}
+	FJSON(kr, o, kinds.WorkloadMounts, &ms)
+	return ms
+}
+
+func Mounts(kr kinds.KindRev, o store.Object) []Mount {
+	ms := []Mount{}
+	JSON(kr, o, "mounts", &ms)
+	return ms
 }
 
 // Ports reads a ports field by name; FPorts reads a declared kind's.
@@ -344,6 +364,12 @@ func assignment(v store.View, k Kinds, w, in, p store.Object) nodeproto.Assignme
 	JSON(k.Placement, p, "env", &a.Env)
 	a.Ports = nodePorts(Ports(k.Placement, p, "ports"))
 	a.Address, a.Isolation = Str(k.Instance, in, "address"), Str(k.Placement, p, "isolation")
+	a.Volumes = []nodeproto.Attach{}
+	for _, m := range Mounts(k.Placement, p) {
+		if vol, err := v.Object(w.Tenant, k.Volume.Kind, m.Volume); err == nil {
+			a.Volumes = append(a.Volumes, nodeproto.Attach{Volume: vol.ID, Path: m.Path})
+		}
+	}
 	// calls is live: each callee's instance, address and ports, from the workload's calls now.
 	// A callee with no instance yet is left out until it has one.
 	a.Calls = []nodeproto.Call{}
@@ -495,4 +521,55 @@ func route(v store.View, k Kinds, t store.Tenant, r store.Object) nodeproto.Rout
 		}
 	}
 	return out
+}
+
+// VolumeNode is the node a pinned volume is fixed on, or "" before its first placement.
+func VolumeNode(v store.View, k Kinds, volume ident.ID) (string, error) {
+	recs, err := v.ByIndex(k.VolumeNode.Kind, kinds.StrValue(volume.String()))
+	if err != nil {
+		return "", err
+	}
+	for _, r := range recs {
+		if r.State == store.Live {
+			return Str(k.VolumeNode, r, "node"), nil
+		}
+	}
+	return "", nil
+}
+
+// NodeVolumes lists the volumes fixed on node: "active" while the volume is live, "aside"
+// once it is deleted. The node keeps a deleted volume's data until a later purge.
+func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error) {
+	out := []nodeproto.Volume{}
+	ts, err := Tenants(v, k)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range ts {
+		recs, err := v.List(t.ID, k.VolumeNode.Kind, "", 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range recs {
+			if r.State != store.Live || Str(k.VolumeNode, r, "node") != node {
+				continue
+			}
+			vol, err := v.ObjectByID(ID(k.VolumeNode, r, "volume"))
+			if err != nil {
+				continue
+			}
+			vkr, err := v.KindRev(vol.KindRev)
+			if err != nil {
+				return nil, err
+			}
+			state := "active"
+			if vol.State != store.Live {
+				state = "aside"
+			}
+			out = append(out, nodeproto.Volume{ID: vol.ID, Name: strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + vol.Name,
+				Class: FStr(vkr, vol, kinds.VolumeClass), SizeBytes: FInt(vkr, vol, kinds.VolumeSize), State: state})
+		}
+	}
+	slices.SortFunc(out, func(a, b nodeproto.Volume) int { return strings.Compare(a.Name+a.ID.String(), b.Name+b.ID.String()) })
+	return out, nil
 }

@@ -18,7 +18,7 @@ import (
 // Behaviour is what one workload's instances do, from the script.
 type Behaviour struct {
 	Text     string        // as written: "flap:400ms/400ms+die:200ms"
-	Kind     string        // ok | fail | nostart | exit | listen | listen4 | oom | childoom | needenv | waitfor | late | flap | crashready
+	Kind     string        // ok | fail | nostart | volmissing | exit | listen | listen4 | oom | childoom | needenv | waitfor | late | flap | crashready
 	Code     int           // exit:N
 	Port     int           // listen:P, listen4:P
 	MiB      int64         // oom:M
@@ -100,7 +100,7 @@ func ParseBehaviour(text string) (Behaviour, error) {
 	}
 	var err error
 	switch kind {
-	case "ok", "fail", "nostart":
+	case "ok", "fail", "nostart", "volmissing":
 		if hasArg {
 			return b, fmt.Errorf("behaviour %s takes no argument", kind)
 		}
@@ -148,7 +148,7 @@ func ParseBehaviour(text string) (Behaviour, error) {
 			}
 		}
 	default:
-		return b, fmt.Errorf("no behaviour %q (ok, fail, nostart, exit:N, listen:P, listen4:P, oom:M, childoom:M, needenv:V, waitfor:W, late:D, flap:A/B, crashready:D)", kind)
+		return b, fmt.Errorf("no behaviour %q (ok, fail, nostart, volmissing, exit:N, listen:P, listen4:P, oom:M, childoom:M, needenv:V, waitfor:W, late:D, flap:A/B, crashready:D)", kind)
 	}
 	return b, err
 }

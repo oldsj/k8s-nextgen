@@ -83,6 +83,15 @@ func (c evalCtx) eval(r *record, now time.Time) nodeproto.Execution {
 		return ex
 	}
 	ex.ImageDigest = fakeDigest(a.Image)
+	if b.Kind == "volmissing" && len(a.Volumes) > 0 {
+		// The node cannot find the data of a volume the instance attaches, so the instance is
+		// not started.
+		ex.State = "failed"
+		ex.VolumeMissing = a.Volumes[0].Volume
+		ex.VolumeError = "no LV for the volume in the node's volume group"
+		ex.Output = []string{"not started: " + ex.VolumeError}
+		return ex
+	}
 	if b.Kind == "nostart" {
 		// The runtime refuses the instance before its process runs, as runsc does for a
 		// command that is not in the image.

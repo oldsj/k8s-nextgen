@@ -89,3 +89,25 @@ func RouteLines(host, gateway string, tenantDefault bool, address, where, domain
 		fmt.Sprintf("certificate: *.%s, from certificate_provider %s", domain, provider),
 	}
 }
+
+// VolumeAbility names what a volume class needs that this release does not build. Pinned
+// is the one class built.
+func VolumeAbility(class string) string {
+	switch class {
+	case "portable":
+		return "snapshots, clones and moves of a volume"
+	case "shared":
+		return "attaching storage that lives on another system, such as an NFS export"
+	}
+	return "a class this release does not know"
+}
+
+// PinnedLine is plan's line on a workload that attaches a pinned volume (principle 4): the
+// choice says at once that the workload cannot be moved live.
+func PinnedLine(volume string, size int64, node string) string {
+	where := "its node is chosen at the first placement and then fixed"
+	if node != "" {
+		where = "it is on node " + node
+	}
+	return fmt.Sprintf("volume %s is pinned (%s): %s; the workload runs only there and cannot be moved live", volume, mebi(size), where)
+}

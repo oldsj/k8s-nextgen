@@ -89,6 +89,25 @@ type Assign struct {
 	Version   uint64       `json:"version"`
 	Instances []Assignment `json:"instances"`
 	Gateways  []Gateway    `json:"gateways"`
+	Volumes   []Volume     `json:"volumes"` // version 4
+}
+
+// Volume is one volume on the node. State "active": make it if it is not there, and keep it
+// for the instances that attach it. State "aside": the volume was deleted; set its data aside
+// for a later purge, and never delete it. The node keeps reporting the volume until it is
+// purged.
+type Volume struct {
+	ID        ident.ID `json:"id"`         // names the volume's storage on the node
+	Name      string   `json:"name"`       // "home/db": the tenant's path below the root, and the volume, for logs
+	Class     string   `json:"class"`      // "pinned": a thick LV in the node's volume group
+	SizeBytes int64    `json:"size_bytes"` // the LV's size
+	State     string   `json:"state"`      // "active" | "aside"
+}
+
+// Attach is one volume an instance attaches, read-write, at a path inside it.
+type Attach struct {
+	Volume ident.ID `json:"volume"` // one of Assign.Volumes, state active
+	Path   string   `json:"path"`   // absolute and clean, not "/"
 }
 
 // Assignment is one instance at one placement generation.
@@ -110,6 +129,7 @@ type Assignment struct {
 	Address       string            `json:"address"`   // the instance's IPv6 address, kept across generations
 	Isolation     string            `json:"isolation"` // the isolation class: "sandbox"
 	Calls         []Call            `json:"calls"`     // live: the callees this instance may reach
+	Volumes       []Attach          `json:"volumes"`   // attached before the process starts
 }
 
 // Port is one declared port: a number and a protocol ("tcp").
@@ -157,11 +177,22 @@ type Backend struct {
 
 // Report is the agent's full inventory: one entry per execution it holds.
 type Report struct {
-	Session       SessionNo   `json:"session"`
-	Seq           uint64      `json:"seq"`
-	Echo          uint64      `json:"echo"` // the last Ping tick received; 0 is the Welcome
-	AssignVersion uint64      `json:"assign_version"`
-	Executions    []Execution `json:"executions"`
+	Session       SessionNo      `json:"session"`
+	Seq           uint64         `json:"seq"`
+	Echo          uint64         `json:"echo"` // the last Ping tick received; 0 is the Welcome
+	AssignVersion uint64         `json:"assign_version"`
+	Executions    []Execution    `json:"executions"`
+	Volumes       []VolumeReport `json:"volumes"` // every volume the node holds
+}
+
+// VolumeReport is one volume's state on the node: "made" (it exists, attached to no running
+// instance), "attached" (a running instance has it), "missing" (the node cannot find its
+// data, so the instances that attach it are not started), or "aside" (deleted, kept for a
+// later purge).
+type VolumeReport struct {
+	Volume ident.ID `json:"volume"`
+	State  string   `json:"state"`
+	Error  string   `json:"error"` // why it is missing
 }
 
 // Execution is what the agent observes of one execution of an instance.
@@ -187,6 +218,10 @@ type Execution struct {
 	OOMKills       int64        `json:"oom_kills"`    // children killed for memory while the main process runs
 	SinceOOMMs     int64        `json:"since_oom_ms"` // since the last such kill; 0 with none
 	StartError     string       `json:"start_error"`  // the sandbox did not start (R0109)
+	// A volume the instance attaches is missing: the execution failed before its process ran
+	// (R0112).
+	VolumeMissing ident.ID `json:"volume_missing"`
+	VolumeError   string   `json:"volume_error"`
 }
 
 // PortResult is one declared port's check.

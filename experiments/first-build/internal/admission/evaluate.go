@@ -178,8 +178,8 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			continue
 		}
 		if c.Op == "delete" {
-			if kr.Name != "workload" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
-				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads only in this stage, not %s", kr.Name)
+			if kr.Name != "workload" && kr.Name != "volume" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
+				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads and volumes only in this stage, not %s", kr.Name)
 				continue
 			}
 			if !exists {
@@ -228,6 +228,10 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	// The edge: every route the changeset puts or leaves behind is checked against the store
 	// after it, and what plan prints under each route is found.
 	routeLines, err := a.checkRoutes(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	if err != nil {
+		return nil, err
+	}
+	volumeLines, err := a.checkVolumes(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
 		return nil, err
 	}
@@ -389,6 +393,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			if f, ok := pd.kr.FieldByName(kinds.WorkloadMemory.Name); ok && pd.vals[f.ID].Int != nil && pd.row.Op != entry.Retire {
 				od.Derives = append(od.Derives, derive.MemoryLine(*pd.vals[f.ID].Int))
 			}
+			od.Derives = append(od.Derives, volumeLines[pd.row.Name]...)
 		}
 		if pd.kr.Name == "route" {
 			od.Derives = append(od.Derives, routeLines[pd.row.Name]...)

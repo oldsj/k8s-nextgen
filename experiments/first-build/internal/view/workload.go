@@ -7,6 +7,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
@@ -38,6 +39,19 @@ type Workload struct {
 	Diagnosis *Diagnosis `json:"diagnosis,omitempty"`
 	Flips     int        `json:"flips"`
 	Output    []string   `json:"output,omitempty"` // the last lines the node reported, any generation
+	Volumes   []Volume   `json:"volumes,omitempty"`
+}
+
+// Volume is one volume the workload attaches: its node once fixed, and its state as that node
+// last reported it.
+type Volume struct {
+	Name  string `json:"name"`
+	Path  string `json:"path"`
+	Class string `json:"class"`
+	Size  int64  `json:"size"`
+	Node  string `json:"node,omitempty"`
+	State string `json:"state,omitempty"` // made | attached | missing | aside; "" before a report
+	Error string `json:"error,omitempty"`
 }
 
 type Health struct {
@@ -100,6 +114,21 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 	out := Workload{Name: w.Name, ID: w.ID.String(), Rev: w.Rev.String(), State: w.State.String(), Ready: evidence.Unknown}
 	if t, err := v.TenantByID(w.Tenant); err == nil {
 		out.Tenant = t.Path
+	}
+	for _, m := range FMounts(k.Workload, w) {
+		vol, err := v.Object(w.Tenant, k.Volume.Kind, m.Volume)
+		if err != nil {
+			continue
+		}
+		vv := Volume{Name: m.Volume, Path: m.Path, Class: FStr(k.Volume, vol, kinds.VolumeClass), Size: FInt(k.Volume, vol, kinds.VolumeSize)}
+		if vv.Node, err = VolumeNode(v, k, vol.ID); err != nil {
+			return out, err
+		}
+		if vv.Node != "" && live.Evidence != nil {
+			r := live.Evidence.Volume(vv.Node, vol.ID)
+			vv.State, vv.Error = r.State, r.Error
+		}
+		out.Volumes = append(out.Volumes, vv)
 	}
 	inst, has, err := InstanceOf(v, k, w.ID)
 	if err != nil {

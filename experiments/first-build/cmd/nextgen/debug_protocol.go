@@ -75,7 +75,7 @@ func debugProtocol(args []string) int {
 func sampleMsg(name string) (nodeproto.Msg, bool) {
 	sess := nodeproto.SessionNo{Gen: rev.First, Term: 5, N: 3}
 	port := 8080
-	inst, wl, pl := ident.New(), ident.New(), ident.New()
+	inst, wl, pl, vol := ident.New(), ident.New(), ident.New(), ident.New()
 	exec := nodeproto.Execution{
 		Instance: inst, Generation: 1, State: "running", UpMs: 9200, Ready: false,
 		PortsAccepting: []nodeproto.PortResult{{Port: 8080, Accepting: false, Error: "connection refused"}},
@@ -99,13 +99,15 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 		return nodeproto.Msg{Assign: &nodeproto.Assign{Session: sess, Version: 1, Instances: []nodeproto.Assignment{{
 			Instance: inst, Name: "listener/0", Workload: wl, WorkloadName: "listener", Generation: 1, Placement: pl,
 			Image: "registry/listener:1", Command: []string{"/listener"}, Ports: []nodeproto.Port{{Port: port, Protocol: "tcp"}}, Memory: 64 << 20,
-			Env: map[string]string{}, Lifecycle: "service", ReadyWithinMs: 1000, StopGraceMs: 10000}},
+			Env: map[string]string{}, Lifecycle: "service", ReadyWithinMs: 1000, StopGraceMs: 10000,
+			Volumes: []nodeproto.Attach{{Volume: vol, Path: "/data"}}}},
+			Volumes: []nodeproto.Volume{{ID: vol, Name: "demo/data", Class: "pinned", SizeBytes: 1 << 30, State: "active"}},
 			Gateways: []nodeproto.Gateway{{Name: "home", Class: "built-in", Address: "192.0.2.10", Reach: "private",
 				Routes: []nodeproto.Route{{Name: "demo/listener", Host: "listener.home.example.com", Who: "public", Where: "private",
 					Workload: "listener", Port: port, Backends: []nodeproto.Backend{{Instance: inst, Address: "fd00:0:0:1::2"}}}}}}}}, true
 	case "report":
 		return nodeproto.Msg{Report: &nodeproto.Report{Session: sess, Seq: 18, Echo: 4, AssignVersion: 1,
-			Executions: []nodeproto.Execution{exec}}}, true
+			Executions: []nodeproto.Execution{exec}, Volumes: []nodeproto.VolumeReport{{Volume: vol, State: "attached"}}}}, true
 	case "ack":
 		return nodeproto.Msg{Ack: &nodeproto.Ack{Session: sess, Seq: 18, Refused: []nodeproto.ItemRefused{{
 			Instance: inst, Code: "E0102", Message: "instance " + inst.String() + " is not placed on node fake-b"}}}}, true

@@ -51,6 +51,9 @@ var (
 	WorkloadReadyWithin = reads("workload", "ready_within", "R0105 and R0107; the node's assignment")
 	WorkloadEnv         = reads("workload", "env", "runtime spec compare")
 	WorkloadStopGrace   = reads("workload", "stop_grace", "the node's assignment")
+	WorkloadMounts      = reads("workload", "mounts", "placement on a pinned volume's node; the node's assignment")
+	VolumeClass         = reads("volume", "class", "plan's volume checks; the node's volumes")
+	VolumeSize          = reads("volume", "size", "plan's volume checks; the node's volumes")
 )
 
 // The secret's fields that this release reads.

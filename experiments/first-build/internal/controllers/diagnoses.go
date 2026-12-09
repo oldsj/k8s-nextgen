@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -190,6 +191,12 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 		case x.StartError != "":
 			facts["error"] = x.StartError
 			return candidate{code: "R0109", facts: facts}
+		case !x.VolumeMissing.IsZero():
+			facts["volume"], facts["node"], facts["error"] = x.VolumeMissing.String(), end.Node, x.VolumeError
+			if vol, err := v.ObjectByID(x.VolumeMissing); err == nil {
+				facts["volume"] = vol.Name
+			}
+			return candidate{code: "R0112", facts: facts}
 		case x.Exit == nil:
 			return candidate{} // stopped
 		case x.Exit.OOMKilled:
@@ -207,6 +214,22 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 		}
 		facts["code"], facts["ran"] = strconv.Itoa(x.Exit.Code), ms(x.Exit.RanMs)
 		return candidate{code: "R0102", facts: facts}
+	}
+	if view.Str(k.Instance, inst, "state") == "waiting" {
+		// A pinned volume keeps the instance waiting for its node (R0111).
+		pins, err := c.pins(v, w)
+		if err != nil {
+			return candidate{}
+		}
+		if node := pinnedNode(pins); node != "" && !slices.Contains(c.o.Sessions.PlaceableFor(isolation(k, w)), node) {
+			for _, p := range pins {
+				if p.node == node {
+					facts["volume"], facts["node"] = p.vol.Name, node
+					return candidate{code: "R0111", facts: facts}
+				}
+			}
+		}
+		return candidate{}
 	}
 	if view.Str(k.Instance, inst, "state") != "placed" {
 		return candidate{}

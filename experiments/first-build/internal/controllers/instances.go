@@ -3,7 +3,9 @@ package controllers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -70,6 +72,21 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			return nil // queued again when a node opens a session
 		}
 		node := nodes[0]
+		pins, err := c.pins(v, w)
+		if err != nil {
+			return err
+		}
+		if fixed := pinnedNode(pins); fixed != "" {
+			if !slices.Contains(nodes, fixed) {
+				return nil // a pinned volume's node has no session: wait for it, never elsewhere
+			}
+			node = fixed
+		}
+		for _, pn := range pins {
+			if pn.node == "" {
+				return c.fixVolume(ctx, v, w, pn.vol, node)
+			}
+		}
 		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
 		addr, err := c.address(v, instID)
 		if err != nil {
@@ -137,6 +154,16 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			return nil // queued again when a node opens a session
 		}
 		node = nodes[0]
+		pins, err := c.pins(v, w)
+		if err != nil {
+			return err
+		}
+		if fixed := pinnedNode(pins); fixed != "" {
+			if !slices.Contains(nodes, fixed) {
+				return nil // R0111: the diagnoses controller names the volume
+			}
+			node = fixed
+		}
 		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed", inst.Name, gen+1, node)
 		d.Rows = restart("lost", 0)
 		d.Rows[0].Fields["node"] = raw(node)
@@ -215,6 +242,60 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 	return nil
 }
 
+// pin is one pinned volume a workload attaches, with its node: "" until the first placement
+// fixes it.
+type pin struct {
+	vol  store.Object
+	node string
+}
+
+// pins lists the pinned volumes a workload attaches, in its mounts' order.
+func (c *Controllers) pins(v store.View, w store.Object) ([]pin, error) {
+	var out []pin
+	for _, m := range view.FMounts(c.k.Workload, w) {
+		vol, err := v.Object(w.Tenant, c.k.Volume.Kind, m.Volume)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if view.FStr(c.k.Volume, vol, kinds.VolumeClass) != "pinned" {
+			continue
+		}
+		node, err := view.VolumeNode(v, c.k, vol.ID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pin{vol, node})
+	}
+	return out, nil
+}
+
+// pinnedNode is the node a workload's pinned volumes keep it on: the first one fixed.
+func pinnedNode(pins []pin) string {
+	for _, p := range pins {
+		if p.node != "" {
+			return p.node
+		}
+	}
+	return ""
+}
+
+// fixVolume records a pinned volume's node, once, before the placement that needs it. The
+// workload is queued again to be placed there.
+func (c *Controllers) fixVolume(ctx context.Context, v store.View, w, vol store.Object, node string) error {
+	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID,
+		Reason: fmt.Sprintf("volume %s: fixed on node %s, for the first placement of %s", vol.Name, node, w.Name),
+		Rows: []admission.DecisionRow{{Op: "insert", Kind: "volume_node", Name: vol.Name,
+			Fields: map[string]json.RawMessage{"node": raw(node)}}}}
+	if err := c.decide(ctx, v, instancesP, d); err != nil {
+		return err
+	}
+	c.instances.Add(w.ID)
+	return nil
+}
+
 // isolation is the workload's isolation class; a node must list it in its hello.
 func isolation(k view.Kinds, w store.Object) string {
 	if s := view.FStr(k.Workload, w, kinds.WorkloadIsolation); s != "" {
@@ -276,6 +357,8 @@ func describe(e evidence.End) string {
 		return "image pull failed: " + x.PullError
 	case x.StartError != "":
 		return "the sandbox did not start: " + x.StartError
+	case !x.VolumeMissing.IsZero():
+		return "a pinned volume is missing: " + x.VolumeError
 	case x.Exit != nil && x.Exit.OOMKilled:
 		return fmt.Sprintf("out of memory after %s", secs(time.Duration(x.Exit.RanMs)*time.Millisecond))
 	case x.Exit != nil && x.EverReady:
@@ -313,6 +396,8 @@ func lastEnd(e evidence.End) map[string]string {
 		m["reason"], m["error"] = "pull", x.PullError
 	case x.StartError != "":
 		m["reason"], m["error"] = "start", x.StartError
+	case !x.VolumeMissing.IsZero():
+		m["reason"], m["error"] = "volume", x.VolumeError
 	case x.Exit != nil && x.Exit.OOMKilled:
 		m["reason"] = "oom"
 	case x.Exit != nil:

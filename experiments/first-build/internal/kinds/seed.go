@@ -94,8 +94,15 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":` + memoryFloor + `,"max":68719476736},"default":"256Mi","effect":"restart"},
 		{"name":"ready_within","type":{"base":"quantity","unit":"duration","min":1000,"max":600000},"default":"10s","effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"restart"},
-		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"}],
+		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"},
+		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"default":[],"effect":"replace"}],
 		"diagnoses":` + workloadDiagnoses + `}`},
+	// A volume (plans/home-trial.md, C1). Pinned is the one class built: a thick LV on one node,
+	// which its volume_node decision fixes at the first placement of a workload that attaches it.
+	{"volume", `{"class":"declared","converges":"commit","fields":[
+		{"name":"class","type":{"base":"enum","values":["portable","pinned","shared"]},"required":true,"effect":"replace"},
+		{"name":"size","type":{"base":"quantity","unit":"bytes","min":67108864,"max":17592186044416},"required":true,"effect":"replace"}],
+		"diagnoses":` + volumeDiagnoses + `}`},
 	// The edge (plans/home-trial.md, slice 3). Gateways and certificate providers live in the
 	// root tenant, and a route or a tenant names a gateway there by name, as text: a reference
 	// resolves in the referrer's own tenant. A route's gateway, when absent, is its tenant's.
@@ -130,7 +137,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"key","type":{"base":"string","max_len":128},"effect":"live"},
 		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
-		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env"],"fields":[
+		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -144,7 +151,12 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"lifecycle","type":{"base":"enum","values":["service","job"]},"effect":"live"},
 		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":` + memoryFloor + `,"max":68719476736},"effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
-		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"}]}`},
+		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
+		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"effect":"live"}]}`},
+	// volume_node fixes a Pinned volume's node, once, at the first placement that needs it.
+	{"volume_node", `{"class":"decision","converges":"commit","fields":[
+		{"name":"volume","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
+		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"}]}`},
 	{"instance", `{"class":"decision","converges":"commit","fields":[
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -175,7 +187,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"replaced_by","type":{"base":"string","max_len":36},"effect":"live"}]}`},
 }
 
-// workloadDiagnoses are the ten declarations on the workload kind (plans/stage2.md, "The
+// workloadDiagnoses are the twelve declarations on the workload kind (plans/stage2.md, "The
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
@@ -231,7 +243,43 @@ const workloadDiagnoses = `[
 	          {"name":"ready_within","type":{"base":"quantity","unit":"duration"},"required":true},
 	          {"name":"port","type":{"base":"int"},"required":true}],
 	 "message":"{workload} has run {ran} (ready_within {ready_within}); port {port} accepts connections on IPv4 only, and the cluster reaches instances over IPv6",
-	 "help":"listen on [::]:{port}"}]`
+	 "help":"listen on [::]:{port}"},
+	{"code":"R0111","title":"the node of a pinned volume is gone",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"volume","type":{"base":"string"},"required":true},
+	          {"name":"node","type":{"base":"string"},"required":true}],
+	 "message":"{workload} waits for node {node}, which holds its pinned volume {volume}; it is not placed on another node with an empty volume",
+	 "help":"bring node {node} back, or delete {workload}"},
+	{"code":"R0112","title":"the node reports a pinned volume missing",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"volume","type":{"base":"string"},"required":true},
+	          {"name":"node","type":{"base":"string"},"required":true},{"name":"error","type":{"base":"string"}}],
+	 "message":"{workload} is not started: node {node} reports its pinned volume {volume} missing\nthe node said: {error}",
+	 "help":"the volume's data is not where the node keeps it; check the node's volume group. The instance does not start without it"}]`
+
+// volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
+const volumeDiagnoses = `[
+	{"code":"R0301","title":"the volume's class is not built",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"class","type":{"base":"string"},"required":true},
+	          {"name":"ability","type":{"base":"string"},"required":true}],
+	 "message":"class {class} needs {ability}, which this release does not have",
+	 "help":"use class pinned: a thick LV on one node, which keeps the workload on that node"},
+	{"code":"R0302","title":"the volume is attached by another workload",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true},
+	          {"name":"other","type":{"base":"string"},"required":true}],
+	 "message":"{workload} attaches volume {volume}, which {other} already attaches read-write",
+	 "help":"a pinned volume is attached by one workload; give {workload} its own volume"},
+	{"code":"R0303","title":"the volume is attached by a workload",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true}],
+	 "message":"{volume} is attached by {workload}",
+	 "help":"remove {volume} from the mounts of {workload}, or delete {workload}, in the same changeset or first"},
+	{"code":"R0304","title":"there is no such volume",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true},
+	          {"name":"tenant","type":{"base":"string"},"required":true}],
+	 "message":"{workload} attaches volume {volume}, which tenant {tenant} does not have",
+	 "help":"put a volume named {volume} in the same changeset or first"},
+	{"code":"R0305","title":"a volume's class or size does not change",
+	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"field","type":{"base":"string"},"required":true}],
+	 "message":"{volume}: its {field} does not change in this release",
+	 "help":"keep the {field}; growing a volume and changing its class are not built"}]`
 
 // ACMEDirectory is a certificate provider's default directory: the ACME CA's production one.
 const ACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"

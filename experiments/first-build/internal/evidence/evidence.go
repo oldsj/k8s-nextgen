@@ -83,6 +83,8 @@ type Store struct {
 	recs  map[ident.ID]*rec
 	late  map[ident.ID][]Late
 	flips map[ident.ID][]time.Time
+	// vols is each node's last reported volumes, by volume.
+	vols map[string]map[ident.ID]nodeproto.VolumeReport
 	// OnChange is called, outside the lock, with each instance whose evidence changed.
 	OnChange func(instance ident.ID)
 }
@@ -199,4 +201,25 @@ func IPv4Only(x nodeproto.Execution) []int {
 		}
 	}
 	return out
+}
+
+// SetVolumes keeps a node's last reported volumes.
+func (s *Store) SetVolumes(node string, vs []nodeproto.VolumeReport) {
+	m := map[ident.ID]nodeproto.VolumeReport{}
+	for _, v := range vs {
+		m[v.Volume] = v
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vols == nil {
+		s.vols = map[string]map[ident.ID]nodeproto.VolumeReport{}
+	}
+	s.vols[node] = m
+}
+
+// Volume is a volume's state as its node last reported it: "" when it has not.
+func (s *Store) Volume(node string, volume ident.ID) nodeproto.VolumeReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.vols[node][volume]
 }

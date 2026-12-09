@@ -565,3 +565,93 @@ An independent verifier attacked commit `0d9a0cd` for about fifteen minutes of m
 
 **Not run:** stages 2 and 4; crash points outside apply; a read before reference history began; a referrer still retiring when a migration drops its record field.
 
+## Build log: slice 2
+
+### Slice 1's findings, fixed first
+
+Each is shown by `verify/attack/typed-refs-slice1-identity.sh`, which now prints HELD for it.
+
+1. **A record's reference sub-field naming a kind that does not exist** is refused P0202 at declaration, naming the sub-field: `error[P0202] ik6.s.t: refers to the kind "nosuchkind", which tenant root/demo cannot see`. `kindChange` (`internal/admission/evaluate.go`) now checks each reference sub-field's target with the field's own.
+2. **A record inside a record** is refused at declaration: `error[P0505] shnested.fields[0].type.elem.fields[0].type: a record inside a record is not built yet` (`checkRecord`, `internal/kinds/record.go`).
+3. **A sub-field's given identity** is capped as a field's is: `error[P0104] ik7.s.type.elem.fields[0].id: the store's engine allows a field identity at most 1000000` (`compile`, `internal/kinds/kindkind.go`).
+4. **A given identity reused after a drop** is refused, the plan's preferred fix. A given identity below the previous revision's `next_field` must be one that revision holds as the same field, or as a sub-field of the same field. Anything else is refused P0102: "the field identity N is not a field of the kind's previous revision; an identity a field or sub-field has held is never given to another". The rename step gives no identity, and no stage script gives one, so nothing else changed.
+
+The other four attack scripts (`-sets`, `-history`, `-crash`, `-scope`) printed no DEFEATED: 56, 25, 25 and 37 HELD.
+
+### What was built
+
+- **The seed** (`internal/kinds/seed.go`):
+  - `workload.mounts[].volume` is `ref volume`, and `workload.secrets[].secret` (the shared `secretRefRecord`) is `ref secret`, both required;
+  - `placement`'s copies take the same types. A decision writes only its belongs-to reference (`admission/decide.go`), so a copy writes no reference set (decision 9);
+  - the volume kind's R0303 diagnosis is gone;
+  - `release.Version` is 3, with `SeedPins[3]`. Release 2's pin stays.
+- **One resolution, read by every check** (`internal/admission/refs.go`, new). `newRefResolver` is built once per changeset, once the changeset's own objects are known. `of(pending)` resolves every reference the object's values hold, by the rule the reference sets already used: a target created in the changeset is `new`; a live target not deleted in it is `resolved`; anything else is unresolved. The answer is kept, so each name is looked up once. Three readers use it:
+  - the reference sets and `plan`'s reference lines (`evaluate.go`), as before, now through the resolver;
+  - `checkVolumes` (`volumes.go`) reads each mount's resolution by the sub-field's identity and the record's index. An unresolved one is R0304 at `mounts[i].volume`. A resolved one is read by identity (the changeset's own put, or the store's object) for its content checks: its class, its pinned node and its state. R0302 (attached read-write twice) still scans the tenant's workloads by name, as a check of content, not of existence;
+  - `checkSecrets` (`secrets.go`) reads each secret reference's resolution the same way. An unresolved one is P0501 at `secrets[i].secret`. A resolved one is read by identity for its versions and fields, and for the control plane's own secrets (P0507, now at `secrets[i].secret`).
+- **Hints** (decision 7). Under an unresolved secret or volume reference, `hints(kind, name)` adds `NAME is a K, not a KIND` for each live object of that name among secret, volume, gateway, workload and node in the referrer's tenant. Failing that, it walks the tenants above and adds `KIND NAME is in PATH; a reference does not reach another tenant (offers are not built)` for the first one that holds the name. A token scoped below the root cannot plan in this build (A0101), so a hint names nothing the caller could not read.
+- **Deletes.** The R0303 loop is gone. Decision 6's P0301 refuses deleting a volume or a secret that a live workload refers to, naming the workload and the sub-field.
+- **The release plan names the sub-field.** A list of records whose sub-fields keep their identities and names but change type gets one P0508 line per changed sub-field: `~ mounts (field 11): its sub-field volume (field 18) changes type from string to ref to volume`. Before, the line was the field's own, `its type changes from list of record {volume, path} to list of record {volume, path}`, which named no change.
+- **Scripts:**
+  - `scripts/typed-refs.sh` step 2, the nine points below, with `examples/typed-refs/pg.json` and `drop-pg.json`. Its release-2 binary is `NEXTGEN_R2`, or one built from `R2_REF` (default `1f7aa12`) by `git archive`, as `stage3.sh` builds its older binaries.
+  - `scripts/stage2.sh`: the delete of an attached volume expects `error[P0301] db: workload pg <id> depends on it through mounts[0].volume; …` in place of R0303. Its release overlay was release 3 over a tree at 2. It is now release 5 over a tree at 3, since stage 2's release check needs a release two above the tree's; release 7 is the one past it.
+  - `scripts/stage3.sh`: step 1's overlays read the tree's release from `release.go` (RA) and build B and C at RA plus one (RB). Every assertion that said release 2 or 3, or cluster version 2 or 3, reads RA or RB. Steps R and 3 are rebuilt for decision 12 (below).
+  - `scripts/cp-shown.sh` and `scripts/sign-in-cp.sh`: P0507's place is `keythief.secrets[0].secret`, not `keythief.secrets`.
+  - `verify/attack/slice3_release.sh` and `verify/attack/stage3-slice1.sh`: their release overlay is one above the tree's release, read from `release.go`, not 2 to 3.
+
+### Differences from the plan, and why
+
+- **Point 8's code is P0508, not P0516.** The kinds package already classed the change this way: a field whose type is not the same kind is P0508, and a record sub-field going from string to ref makes the field's type differ. P0516 applies only when the types are the same kind and only constraints change. The line now names the sub-field (above). Decision 12 and the ADR 0020 item under "Document changes this implies" should say P0508.
+- **Point 8 also shows P0514.** Removing R0303 from the volume kind is a release change the rules refuse: "a release does not remove a diagnosis code". On a fresh store it does not arise, and a later release that brings a release-3 store forward is not affected, since neither side holds R0303.
+- **Deleting a secret was refused before, not "not refused at all"** (the plan's "Not determined"). A person's delete of a secret was refused P0403, since secret objects are written only by `secret set`, and admission's delete list left secrets out. Now a secret's delete is planned, so P0301 names the workload that refers to it. With nothing referring to it, the delete is still refused P0403: "a secret object is not deleted by apply or delete in this stage: its values would stay in the provider; destroy each version with nextgen secret destroy NAME --version N --tenant T". It keeps the existing P0403; there is no new code, and neither P0504 nor P0505 is used.
+- **An update's references are resolved from its whole value**, unchanged sub-fields too. In any changeset that can be admitted this equals the stored reference, because P0301 refuses deleting the old target without changing the referrer.
+- **`stage3.sh` step R** compared, on one store the older binary wrote, the reads of a binary from before stage 3's slice R with this build's. Release 3 refuses that store (decision 12). So this build now starts on it and must refuse it, with no API opened and no entry written; then it writes the same changesets to a store of its own. The reads of both stores must hold the same facts: two revisions with their images, three as-of reads, and the one not-found answer before the object existed. The line-for-line comparison of the two binaries is gone: it held at slice R and cannot be made on one store again. The check that an as-of read of an older binary's write says "references not known" is gone too, since no release-3 store holds such a write.
+- **`stage3.sh` step 3, point 1** showed slice 3's release 2 bringing a release-1 store forward with one finalize entry. This build now refuses that store and writes nothing; its refused plan still names the kind that describes kinds gaining `migration` (field 7).
+- **`stage2.sh`'s overlay releases** moved from 3 over 2 to 5 over 3, as above. The plan did not name this.
+- **The resolver is a new file**, `internal/admission/refs.go`, so that `volumes.go` and `secrets.go` read one answer with the reference sets.
+
+### Shortcuts
+
+- **Deleting a secret that nothing refers to is not built.** It stays refused (P0403), because the provider would keep its values. `secret destroy` per version remains the way to remove them.
+- **R0302's attach check still scans the tenant's workloads by name.** The reference sets hold the same facts; a scan of `store_refs` by target would replace it.
+- **The hints walk only the tenants above the referrer**, not those below or beside it, and name the first match.
+
+### Pins
+
+- Seed: release 3, `sha256:fc4da98746d3d1caa5bcb2392be925cfe6638c165ded43e80b1abef7fb2f722a`.
+- Protocol: unchanged, `sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`, the same for the release-2 binary and this build. `debug protocol --check` prints ok; newest 10. `internal/nodeproto` was not touched.
+
+### Results
+
+All on the laptop (Darwin arm64) unless named, on 9 December, one run each, with one prebuilt binary:
+
+- `go build ./...`, `go vet ./...` and `go test ./...`: clean.
+- `debug seed --check`: `ok sha256:fc4da987...`.
+- `scripts/typed-refs.sh` (steps 1 and 2): PASS, 7 s. Step 2's lines:
+  1. `plan`: `pg.mounts[0].volume -> db (new in this changeset)` and `pg.secrets[0].secret -> pgpass <id>` (the secret was set first, so it resolves); `get workload pg` shows both with their targets; the fake node prints `volume demo/db made`, `volume demo/db attached` and `secret pg/0 generation 1: pgpass version 1 (value 11 bytes) as file /run/secrets/pgpass mode 0400`, the same lines as under the release-2 binary.
+  2. `error[R0304] w2.mounts[0].volume: w2 attaches volume nope, which tenant root/demo does not have`; `error[P0501] w3.secrets[0].secret: there is no secret nope in tenant root/demo`.
+  3. The same P0501 for `db`, with `  db is a volume, not a secret`.
+  4. The same P0501 for `rootonly`, with `  secret rootonly is in root; a reference does not reach another tenant (offers are not built)`.
+  5. `error[P0301] pgpass: workload pg <id> depends on it through secrets[0].secret; change or delete pg in the same changeset`, and the same for `db` through `mounts[0].volume`; the last index unchanged.
+  6. The delete of `pg` and `db` in one changeset commits; `db` is retiring. A delete of `pgpass` afterwards is refused P0403 (the shortcut above).
+  7. `get workload pg --at <index before 6>` shows `mounts[0].volume -> db <id>` and `secrets[0].secret -> pgpass <id>`.
+  8. On a store the release-2 binary of `1f7aa12` made (the same workload on the same fake node), this build exits 1 before serving, its plan naming the four sub-field changes (P0508) and R0303 (P0514); 10 store entries before and after; the release-2 binary still serves the store.
+  9. `debug seed --check` prints ok.
+- `scripts/stage1.sh`: PASS, 46 s. `scripts/stage2.sh`: PASS, 198 s. `scripts/stage3.sh`: PASS, 46 s.
+- `scripts/stage4.sh` with `STAGE4_REQUIRE=1`, on the laptop's test VM: PASS, 108 s. The VM's `/var/tmp`, processes, network namespaces and links were the same before and after.
+- `verify/attack/typed-refs-slice1-*.sh` on the final binary: identity 19, sets 56, history 25, crash 25 and scope 37 HELD; no DEFEATED.
+- `scripts/sign-in-cp.sh`, for its changed P0507 line: every step passed, 101 s.
+- `verify/attack/slice3_release.sh` and `verify/attack/stage3-slice1.sh`, for their changed overlays: release 4 brings each release-3 store forward; stage3-slice1 prints HELD for its three cases.
+- **Not run:** `scripts/cp-shown.sh` (its P0507 line changed the same way; it needs the root test bed) and every home-only script. No home-only script needed a change: none greps R0303, a secret's or volume's refusal, or a release number.
+- No nested read was reported. (Stage 1's conformance check prints its own `nested` case, a nested read refused on purpose.)
+
+### Document changes this implies
+
+Beyond the list in "Document changes this implies" above:
+
+- **ADR 0020 and decision 12:** release 3's finalize plan refuses a release-2 store with P0508 for each changed record sub-field and P0514 for the removed diagnosis R0303, not P0516.
+- **`docs/design.md`, Data model:** a workload's secrets and volumes are references. Deleting a volume a workload mounts, or a secret it names, is refused by the one rule (P0301), not by a check written for each kind; R0303 is gone. Deleting a secret nothing refers to is still refused, since `secret destroy` removes its values.
+- **ADR 0008, the first-build paragraph:** a workload's calls, secrets and volumes are references. A route's and a tenant's gateway, and a gateway's node, are names until slices 3 and 4.
+- **`plans/home-trial.md` decision 15:** a release-3 binary refuses the trial store, which is at release 2. Moving the trial to release 3 is the rebuild decision 12 accepts, not an upgrade.
+- **`CONTEXT.md`:** no change.
+

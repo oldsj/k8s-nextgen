@@ -141,7 +141,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			reject(CodeNotDeclared, c.Name, "", "%s is a %s kind; only controllers write its objects", kr.Name, kr.Class)
 			continue
 		}
-		if c.Kind == "secret" && !p.SecretSet {
+		if c.Kind == "secret" && !p.SecretSet && c.Op != "delete" {
 			reject(CodeSecretOnly, c.Name, "", "secret objects are written by nextgen secret set only, which keeps the value out of the store")
 			continue
 		}
@@ -226,7 +226,10 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 					own = true
 				}
 			}
-			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
+			// A secret's delete is planned so that a reference to it refuses it by the one rule
+			// (P0301), and is then refused as not built (below, after the dependencies): its
+			// values would stay in the provider under its name.
+			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "secret" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
 				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
 				continue
 			}
@@ -292,7 +295,10 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	if err != nil {
 		return nil, err
 	}
-	volumeLines, err := a.checkVolumes(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	// References are resolved once, here, for the entry and for the checks that read a
+	// reference's target.
+	rr := newRefResolver(v, t, creates, deletes)
+	volumeLines, err := a.checkVolumes(v, t, rr, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
 		return nil, err
 	}
@@ -304,13 +310,14 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 
 	// Secrets: the version each workload runs is recorded, and a secret command's roll moves
 	// the workloads that run it. This may add and remove pending objects.
-	secretLines, err := a.checkSecrets(v, t, p, cs, writer, gen, &objs, ev, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	secretLines, err := a.checkSecrets(v, t, rr, p, cs, writer, gen, &objs, ev, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
 		return nil, err
 	}
 
-	// References. A name this changeset creates resolves to the new object; a name it deletes
-	// resolves to nothing; any other name to the live object of that kind in the tenant.
+	// References, by the resolver's rule (refs.go): a name this changeset creates resolves to
+	// the new object; a name it deletes resolves to nothing; any other name to the live object
+	// of that kind in the tenant.
 	e := &entry.Entry{V: entry.Format, Gen: gen, Type: entry.ChangesetT}
 	rewritten := map[[2]any]bool{} // (from, field) whose refs this entry replaces
 	newRefs := map[ident.ID]map[kinds.FieldID][]entry.Ref{}
@@ -340,24 +347,18 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				}
 			}
 		}
-		for _, u := range kinds.Refs(pd.kr, fields) {
-			tk, err := v.Kind(t.ID, u.Kind)
-			if err != nil {
-				return nil, fmt.Errorf("%s.%d: the referenced kind %s: %w", pd.row.Name, u.Field, u.Kind, err)
+		// The references of the fields written, as the resolver found them: a written field's
+		// identities are byField's keys.
+		resolved, err := rr.of(pd)
+		if err != nil {
+			return nil, err
+		}
+		for _, x := range resolved {
+			if _, ok := byField[x.use.Field]; !ok {
+				continue
 			}
-			ref := entry.Ref{Pos: u.Pos, Kind: tk.Kind, Tenant: t.ID, Name: u.Name, Obl: entry.Dependency}
-			rp := RefPlan{Object: pd.row.Name, Field: fieldName(pd.kr, u.Field), Pos: u.Pos, Key: u.Key, Target: u.Name, State: "unresolved"}
-			if id, ok := creates[nameKey{tk.Kind, u.Name}]; ok {
-				ref.Target, rp.State = id, "new"
-			} else if o, err := v.Object(t.ID, tk.Kind, u.Name); err == nil {
-				if deletes[o.ID] == nil {
-					ref.Target, rp.State, rp.ID = o.ID, "resolved", o.ID
-				}
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return nil, err
-			}
-			byField[u.Field] = append(byField[u.Field], ref)
-			ev.plan.References = append(ev.plan.References, rp)
+			byField[x.use.Field] = append(byField[x.use.Field], x.ref)
+			ev.plan.References = append(ev.plan.References, x.plan)
 		}
 		for _, f := range pd.kr.Fields {
 			for _, id := range kinds.RefFieldIDs(f) {
@@ -377,6 +378,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 
 	// Deletes: refused while a dependency resolves to the object, unless this changeset
 	// retires the referrer or rewrites the field without it.
+	depended := map[ident.ID]bool{}
 	for id, pd := range deletes {
 		refs, err := v.Referrers(id)
 		if err != nil {
@@ -395,6 +397,12 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			}
 			reject(CodeDepended, pd.row.Name, "", "%s %s %s depends on it through %s; change or delete %s in the same changeset",
 				fkr.Name, r.From.Name, r.From.ID, kinds.RefAt(fieldName(fkr, r.Field), r.Pos), r.From.Name)
+			depended[id] = true
+		}
+	}
+	for id, pd := range deletes {
+		if pd.kr.Name == "secret" && !depended[id] {
+			reject(CodeSecretOnly, pd.row.Name, "", "a secret object is not deleted by apply or delete in this stage: its values would stay in the provider; destroy each version with nextgen secret destroy %s --version N --tenant %s", pd.row.Name, t.Path)
 		}
 	}
 
@@ -676,17 +684,30 @@ func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindR
 	if len(rej) > 0 || (prev != nil && ch == nil) {
 		return nil, nil, nil // refused, or identical to the kind as it is
 	}
-	// Reference targets in the kind must exist (ADR 0001), or be the kind itself.
+	// Reference targets in the kind must exist (ADR 0001), or be the kind itself: a field's
+	// own, its element's, and each reference sub-field's of a list of records, named field.sub.
+	type refTarget struct{ field, kind string }
+	var targets []refTarget
 	for _, f := range got.Fields {
 		target := f.Type.Ref
 		if f.Type.Elem != nil {
 			target = f.Type.Elem.Ref
 		}
-		if target == "" || target == c.Name {
+		targets = append(targets, refTarget{f.Name, target})
+		if kinds.IsRecordList(f.Type) {
+			for _, s := range f.Type.Elem.Fields {
+				if s.Type.Base == "ref" {
+					targets = append(targets, refTarget{f.Name + "." + s.Name, s.Type.Ref})
+				}
+			}
+		}
+	}
+	for _, rt := range targets {
+		if rt.kind == "" || rt.kind == c.Name {
 			continue
 		}
-		if _, err := v.Kind(t.ID, target); errors.Is(err, store.ErrNotFound) {
-			reject(CodeNoKind, c.Name, f.Name, "refers to the kind %q, which tenant %s cannot see", target, t.Path)
+		if _, err := v.Kind(t.ID, rt.kind); errors.Is(err, store.ErrNotFound) {
+			reject(CodeNoKind, c.Name, rt.field, "refers to the kind %q, which tenant %s cannot see", rt.kind, t.Path)
 		} else if err != nil {
 			return nil, nil, err
 		}

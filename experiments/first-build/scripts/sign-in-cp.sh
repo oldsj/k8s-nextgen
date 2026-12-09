@@ -236,7 +236,7 @@ ref() { printf '{"changes":[{"op":"put","kind":"workload","name":"keythief","fie
 for sn in sign-in-key tls-d tls-not-made-yet acme-account; do
 	ref "$sn"
 	nx 2 plan -f "$WORK/thief.json" --tenant root
-	need "error[P0507] keythief.secrets: secret $sn is the control plane's own" "a root workload that names $sn"
+	need "error[P0507] keythief.secrets[0].secret: secret $sn is the control plane's own" "a root workload that names $sn"
 done
 say "a workload in the root tenant that names sign-in-key, tls-d, tls-not-made-yet or acme-account:"
 show 'P0507|help'

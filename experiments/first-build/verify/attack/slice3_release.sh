@@ -11,7 +11,10 @@ KD=$ROOT/internal/kinds
 REL=$ROOT/internal/release/release.go
 OV=$W/ov
 mkdir -p "$OV"
-sed 's/^const Version = 2$/const Version = 3/' "$REL" >"$OV/release3.go"
+# The overlay is one release above this tree's (release 2 when written; 3 since typed
+# references, slice 2): "release 2" and "release 3" below mean this tree's and the overlay's.
+RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$REL")
+sed "s/^const Version = $RA\$/const Version = $((RA + 1))/" "$REL" >"$OV/release3.go"
 cat >"$OV/seed_w.go" <<'EOF'
 package kinds
 

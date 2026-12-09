@@ -330,7 +330,7 @@ PY
 	printf '{"changes":[{"op":"put","kind":"workload","name":"keythief","fields":{"image":"docker.io/library/busybox:1.37","secrets":[{"secret":"tls-tb","field":"value","path":"/run/secrets/k"}]}}]}' >"$WORK/thief.json"
 	ax apply -f "$WORK/thief.json" --tenant root
 	[ "$CODE" != 0 ] || fail "the agent's workload naming tls-tb was applied"
-	need "error[P0507] keythief.secrets: secret tls-tb is the control plane's own" "the agent's workload"
+	need "error[P0507] keythief.secrets[0].secret: secret tls-tb is the control plane's own" "the agent's workload"
 	nx 0 secret show sign-in-key --tenant root
 	need "latest: v2" "the sign-in key after the agent's commands"
 	nx 0 secret show tls-tb --tenant root

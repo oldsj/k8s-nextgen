@@ -210,7 +210,13 @@ func checkRecord(raw json.RawMessage, path string, add func(code, field, format 
 			continue
 		}
 		// A ref sub-field needs nothing more here: its references are stored under its own
-		// identity and the record's index (plans/typed-references.md, slice 1).
+		// identity and the record's index (plans/typed-references.md, slice 1). A record inside
+		// a record would need a second position, so it is not built (decision 1).
+		if t.Base == "record" {
+			add(CodeNotBuilt, p+".type", "a record inside a record is not built yet")
+			ok = false
+			continue
+		}
 		s.Type = t
 		if len(in.Default) > 0 && string(in.Default) != "null" {
 			e, code, msg := scalar(t, in.Default)

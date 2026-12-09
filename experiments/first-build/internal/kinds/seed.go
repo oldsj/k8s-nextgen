@@ -110,7 +110,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"ready_within","type":{"base":"quantity","unit":"duration","min":1000,"max":600000},"default":"10s","effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"restart"},
 		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"},
-		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"default":[],"effect":"replace"},
+		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"ref","ref":"volume"},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"default":[],"effect":"replace"},
 		` + workloadSecretFields + `,
 		{"name":"outside","type":{"base":"list","elem":{"base":"record","fields":[{"name":"destination","type":{"base":"string","max_len":253},"required":true},{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"default":[],"effect":"live"},
 		{"name":"user","type":{"base":"string","max_len":21},"effect":"restart"}],
@@ -210,7 +210,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":` + memoryFloor + `,"max":68719476736},"effect":"live"},
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
-		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"string","max_len":63},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"effect":"live"},
+		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"ref","ref":"volume"},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"effect":"live"},
 		` + placementSecretFields + `,
 		{"name":"user","type":{"base":"string","max_len":21},"effect":"live"}]}`},
 	// volume_node fixes a Pinned volume's node, once, at the first placement that needs it.
@@ -301,7 +301,10 @@ var seedKinds = []struct{ name, def string }{
 
 // A secret reference (design.md, "Secrets"): the secret's name, one field or the whole secret,
 // where it lands, and an optional hold. The same record shape serves any kind that uses a
-// secret; the workload is the one that has it in this release.
+// secret; the workload is the one that has it in this release. secret is a typed reference
+// (release 3, plans/typed-references.md slice 2), stored with its target beside the name; a
+// workload's mounts[].volume is one too. A placement copies both as values and writes no
+// reference set for them (decision 9): the copy is a record of what was placed, by name.
 //   - deliver file (the default): path is a file for one field, or a directory with one file
 //     per field for a whole secret; mode is the files' mode, one of 0400, 0440 and 0444
 //     (plan checks it: an enum's values are identifiers), and user their owner (absent: the
@@ -314,7 +317,7 @@ var seedKinds = []struct{ name, def string }{
 // runs. Admission writes it, never the author: a new reference records the latest version, a
 // re-applied object keeps what is recorded, and `secret set` and `secret roll` move it.
 const secretRefRecord = `{"base":"list","elem":{"base":"record","fields":[
-	{"name":"secret","type":{"base":"string","max_len":63},"required":true},
+	{"name":"secret","type":{"base":"ref","ref":"secret"},"required":true},
 	{"name":"field","type":{"base":"string","max_len":63}},
 	{"name":"version","type":{"base":"int","min":1}},
 	{"name":"deliver","type":{"base":"enum","values":["file","environment"]},"default":"file"},
@@ -418,10 +421,6 @@ const volumeDiagnoses = `[
 	          {"name":"other","type":{"base":"string"},"required":true}],
 	 "message":"{workload} attaches volume {volume}, which {other} already attaches read-write",
 	 "help":"a pinned volume is attached by one workload; give {workload} its own volume"},
-	{"code":"R0303","title":"the volume is attached by a workload",
-	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true}],
-	 "message":"{volume} is attached by {workload}",
-	 "help":"remove {volume} from the mounts of {workload}, or delete {workload}, in the same changeset or first"},
 	{"code":"R0304","title":"there is no such volume",
 	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true},
 	          {"name":"tenant","type":{"base":"string"},"required":true}],

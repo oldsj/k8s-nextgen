@@ -11,16 +11,19 @@
 # Step R needs a binary from before slice R to compare with. It builds one from
 # the commit BASE_REF (default: the commit the stage 3 plan was written at, the
 # last before slice R) by exporting experiments/first-build at that commit into
-# the work directory, or takes NEXTGEN_BASE, a prebuilt one.
+# the work directory, or takes NEXTGEN_BASE, a prebuilt one. Since release 3
+# starts only on a fresh store (plans/typed-references.md, decision 12), this
+# build refuses that binary's store, and the reads are compared with those of a
+# store this build writes with the same changesets.
 #
 # Step 1 builds three more binaries from this tree with `go build -overlay`, as
-# stage 2 does, into the work directory: B and C as release 3, B1 as release 2
-# with B's seed. It needs the source tree even when NEXTGEN is given. Step 2
-# builds B too, unless step 1 left it.
+# stage 2 does, into the work directory: B and C as the release one above this
+# tree's, B1 as this tree's release with B's seed. It needs the source tree
+# even when NEXTGEN is given. Step 2 builds B too, unless step 1 left it.
 #
 # Step 3 needs a binary from before slice 3 (release 1). It builds one from
 # SLICE2_REF (default: the tree slice 3 was built on) as step R does, or takes
-# NEXTGEN_SLICE2, a prebuilt one.
+# NEXTGEN_SLICE2, a prebuilt one. This build refuses its store (decision 12).
 #
 # Step 4, the first demonstration's steps 5 and 6 in both orders, reuses step
 # 2's history (h_setup, h_step5) on a fresh store per order, and needs only A.
@@ -63,6 +66,9 @@ BIN=${NEXTGEN:-$WORK/nextgen}
 BASE_REF=${BASE_REF:-6efc48e71826728d85a9c11ac8f4f21db9094771}
 SLICE2_REF=${SLICE2_REF:-0d3860d531d49611aeb69ceb7a96e4a6d97fcafc}
 STEPS=${STEPS:-"R 1 2 3 4"}
+# RA: this tree's release. RB: one above it, for step 1's overlays.
+RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go")
+RB=$((RA + 1))
 STEP=""
 PID=""
 D=$WORK/main
@@ -146,12 +152,13 @@ say "running on $(uname -s) $(uname -m)"
 TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1) || fail "token add owner"
 [ -n "$TOKEN_owner" ] || fail "token add printed no token"
 
-# Binary A is this tree: release 2. B is release 3 with three compatible seed
+# Binary A is this tree: release RA, read from release.go (3 since typed
+# references, slice 2). B is release RB, one above, with three compatible seed
 # changes: a new declared kind no code reads, a defaulted list field inserted
 # mid-list in domain, and an index on workload.image. C is B plus three
 # refused ones: a field's type changed (tenant.description), a field removed
 # (secret.provider) and a required field without a default (volume.owner).
-# B1 is B's seed under release 2. Each is an overlay build (plans/stage3.md,
+# B1 is B's seed under release RA. Each is an overlay build (plans/stage3.md,
 # slice 1, "The check's binaries"); the added files sort first in
 # internal/kinds, so their init runs before reads.go's.
 #
@@ -160,8 +167,8 @@ TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail 
 overlays() {
 	local OV=$WORK/overlay KD=$ROOT/internal/kinds REL=$ROOT/internal/release/release.go
 	mkdir -p "$OV"
-	sed 's/^const Version = 2$/const Version = 3/' "$REL" >"$OV/release3.go"
-	cmp -s "$REL" "$OV/release3.go" && fail "the release overlay changed nothing: release.go is not as expected"
+	sed "s/^const Version = $RA\$/const Version = $RB/" "$REL" >"$OV/release-b.go"
+	cmp -s "$REL" "$OV/release-b.go" && fail "the release overlay changed nothing: release.go is not as expected"
 	cat >"$OV/seed_b.go" <<'EOF'
 package kinds
 
@@ -252,8 +259,8 @@ func init() {
 	})
 }
 EOF
-	printf '{"Replace": {"%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release3.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" >"$OV/b.json"
-	printf '{"Replace": {"%s": "%s", "%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release3.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" \
+	printf '{"Replace": {"%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release-b.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" >"$OV/b.json"
+	printf '{"Replace": {"%s": "%s", "%s": "%s", "%s": "%s"}}\n' "$REL" "$OV/release-b.go" "$KD/aaa_stage3_b.go" "$OV/seed_b.go" \
 		"$KD/aab_stage3_c.go" "$OV/seed_c.go" >"$OV/c.json"
 	printf '{"Replace": {"%s": "%s"}}\n' "$KD/aaa_stage3_b.go" "$OV/seed_b.go" >"$OV/b1.json"
 	for x in "$@"; do
@@ -472,23 +479,53 @@ if wants R; then
 	}
 	show "$BASE" "$WORK/before.txt"
 	stop
+	# Release 3 (plans/typed-references.md, slice 2) starts only on a fresh
+	# store (decision 12): this build refuses the older binary's store before it
+	# serves, and writes nothing. So the reads are no longer compared on one
+	# store. This build writes the same changesets to a store of its own, and
+	# its reads must hold what the older binary's did: two revisions with their
+	# images, each as-of read at its revision, and the one not-found answer
+	# before the object existed.
+	nentries() { "$BIN" log read --dir "$1" --from 1 | grep -c '"entry":'; }
+	E0=$(nentries "$D")
+	rm -f "$D/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >"$WORK/r-refused.out" 2>"$WORK/r-refused.err" &&
+		fail "this build served the older binary's store"
+	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on the older binary's store"
+	grep -q "release $RA does not bring this store forward from cluster version" "$WORK/r-refused.err" ||
+		fail "this build's refusal of the older store: $(tail -3 "$WORK/r-refused.err")"
+	[ "$(nentries "$D")" = "$E0" ] || fail "the refused start changed the store's entries from $E0 to $(nentries "$D")"
+	REFUSAL=$(grep 'does not bring this store forward' "$WORK/r-refused.err" | tail -1)
+	D=$WORK/r-own
 	start "$BIN" "$D"
+	nx 0 "$BIN" apply -f "$WORK/demo.json" --tenant root
+	nx 0 "$BIN" apply -f "$EX/front.json" --tenant demo
+	nx 0 "$BIN" get workload front --tenant demo --field id
+	ID=$OUT
+	nx 0 "$BIN" get workload front --tenant demo --field index
+	AT1=$OUT
+	nx 0 "$BIN" apply -f "$EX/back.json" --tenant demo
+	nx 0 "$BIN" apply -f "$WORK/front2.json" --tenant demo
+	nx 0 "$BIN" get workload front --tenant demo --field index
+	AT2=$OUT
 	show "$BIN" "$WORK/after.txt"
-	# The older binary kept no reference history, so an as-of read of what it
-	# wrote says the references are not known, not today's (decision 9).
 	nx 0 "$BIN" get --id "$ID" --at "$AT1"
 	need "as of index $AT1, commit time " "get --id ID --at AT1"
-	need "references not known" "get --id ID --at AT1, on a store an older binary wrote"
-	has "calls[0] ->" && fail "get --id ID --at AT1 shows references the store did not keep: $OUT"
-	REFS=$(say "$OUT" | grep 'references not known')
+	need "calls[0] -> back" "get --id ID --at AT1, on this build's own store"
+	REFS=$(say "$OUT" | grep 'calls\[0\] ->')
 	stop
+	D=$WORK/main
 	cat "$WORK/after.txt"
-	grep -q 'image = "docker.io/library/busybox:1.37"' "$WORK/after.txt" || fail "the history lacks revision 1's image"
-	grep -q 'image = "docker.io/library/busybox:1.36"' "$WORK/after.txt" || fail "the history lacks revision 2's image"
-	[ "$(grep -c '^rev ' "$WORK/after.txt")" = 2 ] || fail "the history does not hold two revisions"
-	diff "$WORK/before.txt" "$WORK/after.txt" >"$WORK/diff.txt" || fail "the output changed across slice R: $(cat "$WORK/diff.txt")"
-	say "history --id and get --at (at both revisions, and before the object existed): the same output before and after the slice, but for slice 2's read point, references and not-found answer"
-	say "get --id ID --at AT1 on what the older binary wrote:$REFS"
+	for f in "$WORK/before.txt" "$WORK/after.txt"; do
+		grep -q 'image = "docker.io/library/busybox:1.37"' "$f" || fail "$f: the history lacks revision 1's image"
+		grep -q 'image = "docker.io/library/busybox:1.36"' "$f" || fail "$f: the history lacks revision 2's image"
+		[ "$(grep -c '^rev ' "$f")" = 2 ] || fail "$f: the history does not hold two revisions"
+		[ "$(grep -c '^\$ get --id ID --at ' "$f")" = 3 ] || fail "$f: not three as-of reads"
+		grep -q '^(not found)$' "$f" || fail "$f: the read before the object existed is not the not-found answer"
+	done
+	say "this build on the older binary's store: ${REFUSAL#nextgen server: }; its $E0 store entries unchanged"
+	say "history --id and get --at (at both revisions, and before the object existed) hold the same on this build's own store as on the older binary's"
+	say "get --id ID --at AT1 on this build's own store:$REFS"
 fi
 
 if wants 1; then
@@ -500,7 +537,7 @@ if wants 1; then
 	B=$WORK/nextgen-b
 	C=$WORK/nextgen-c
 	B1=$WORK/nextgen-b1
-	say "built B and C (release 3) and B1 (B's seed at release 2) with go build -overlay"
+	say "built B and C (release $RB) and B1 (B's seed at release $RA) with go build -overlay"
 
 	# entries DIR: the store entries in DIR's log (raft's own empty entries, one
 	# per election, are not counted). finalizes DIR: the finalize entries.
@@ -558,7 +595,7 @@ EOF
 	# they did there instead of as A wrote them.
 	state() {
 		local bin=$1 name=$2 want=${3:-}
-		[ "$(field cluster_version "$bin")" = 3 ] || fail "$name: cluster_version is $(field cluster_version "$bin")"
+		[ "$(field cluster_version "$bin")" = "$RB" ] || fail "$name: cluster_version is $(field cluster_version "$bin")"
 		[ "$(field failed_entries "$bin")" = 0 ] || fail "$name: failed_entries is $(field failed_entries "$bin")"
 		# 3. The two changed kinds at revision 2, the new kind and every other at 1.
 		nx 0 "$bin" list kind --tenant root
@@ -629,13 +666,13 @@ EOF
 	start "$B" "$D"
 	tail -n +$((n0 + 1)) "$D.out" >"$WORK/b.out"
 	OUT=$(cat "$WORK/b.out")
-	need "release 3 brings this store forward from cluster version 2, in one finalize entry" "B's start"
+	need "release $RB brings this store forward from cluster version $RA, in one finalize entry" "B's start"
 	need "  + kind release_note: declared, 1 fields" "B's plan"
 	need "  ~ kind domain revision 1 -> 2" "B's plan"
 	need "    + keep_records (field $NEXT): list of string, default []" "B's plan"
 	need "  ~ kind workload revision 1 -> 2" "B's plan"
 	need "    + index on image (field 1)" "B's plan"
-	need "  cluster version 2 -> 3" "B's plan"
+	need "  cluster version $RA -> $RB" "B's plan"
 	need "finalize written at index" "B's start"
 	p=$(grep -n 'brings this store forward' "$WORK/b.out" | cut -d: -f1)
 	r=$(grep -n '^running time continues' "$WORK/b.out" | cut -d: -f1)
@@ -646,9 +683,9 @@ EOF
 	[ "$(grep -c '^    ' "$WORK/b.plan")" = 2 ] || fail "B's plan names other changes: $OUT"
 	[ "$(wc -l <"$WORK/b.plan" | tr -d ' ')" = 8 ] || fail "B's plan has other lines: $OUT"
 	grep -q 'error\[' "$WORK/b.plan" && fail "B's plan refuses a change: $OUT"
-	[ "$(field cluster_version "$B")" = 3 ] || fail "cluster_version is $(field cluster_version "$B")"
+	[ "$(field cluster_version "$B")" = "$RB" ] || fail "cluster_version is $(field cluster_version "$B")"
 	[ "$(field failed_entries "$B")" = 0 ] || fail "failed_entries is $(field failed_entries "$B")"
-	say "2. B printed the plan and wrote one finalize entry before serving; cluster_version 3, failed_entries 0"
+	say "2. B printed the plan and wrote one finalize entry before serving; cluster_version $RB, failed_entries 0"
 
 	# 3 to 6.
 	state "$B" b
@@ -725,37 +762,37 @@ EOF
 	n0=$(wc -l <"$CR.out")
 	D=$CR
 	start "$B" "$D"
-	if [ "$(field cluster_version "$B")" = 2 ]; then
+	if [ "$(field cluster_version "$B")" = "$RA" ]; then
 		nx 0 "$B" list kind --tenant root
-		has "kind revision 2" && fail "cluster_version 2 with a kind at revision 2: $OUT"
-		fail "the store is still at cluster version 2 after B's restart"
+		has "kind revision 2" && fail "cluster_version $RA with a kind at revision 2: $OUT"
+		fail "the store is still at cluster version $RA after B's restart"
 	fi
 	state "$B" crash
 	stop
 	[ "$(finalizes "$D")" = 1 ] || fail "after the crash the log holds $(finalizes "$D") finalize entries"
 	if tail -n +$((n0 + 1)) "$CR.out" | grep -q 'brings this store forward'; then
-		how="the restart found the store at cluster version 2 and planned again"
+		how="the restart found the store at cluster version $RA and planned again"
 	else
 		how="the restart applied the logged finalize entry whole"
 	fi
-	say "9. a crash in the finalize entry's apply, then a restart ($how): cluster_version 3, failed_entries 0, the state of 3 to 6, and one finalize entry in the log"
+	say "9. a crash in the finalize entry's apply, then a restart ($how): cluster_version $RB, failed_entries 0, the state of 3 to 6, and one finalize entry in the log"
 	D=$WORK/s
 
 	# 10. A refuses the brought-forward store, and its backup.
 	refused "$A" "$D" a-on-b
 	OUT=$(cat "$WORK/a-on-b.out" "$WORK/a-on-b.err")
-	need "cluster version 3" "A on the brought-forward store"
-	need "release 2" "A on the brought-forward store"
+	need "cluster version $RB" "A on the brought-forward store"
+	need "release $RA" "A on the brought-forward store"
 	need "P0506" "A on the brought-forward store"
 	has "running time continues" && fail "A went on to serve: $OUT"
 	say "10. A on the store: exit $CODE: $(tail -1 "$WORK/a-on-b.err")"
 	"$A" restore --from "$BK" --secret-key "$D.secrets.key" --secret-key-to "$WORK/r10.secrets.key" --dir "$WORK/r10" \
 		--tokens "$WORK/r10.tokens" >"$WORK/r10.out" 2>&1 && fail "A restored the brought-forward store's backup: $(tail -5 "$WORK/r10.out")"
 	OUT=$(cat "$WORK/r10.out")
-	need "cluster version 3" "A's restore"
-	need "release 2" "A's restore"
+	need "cluster version $RB" "A's restore"
+	need "release $RA" "A's restore"
 	need "P0506" "A's restore"
-	say "    A's restore of its backup: $(grep 'cluster version 3' "$WORK/r10.out" | tail -1)"
+	say "    A's restore of its backup: $(grep "cluster version $RB" "$WORK/r10.out" | tail -1)"
 
 	# 11. C refuses a fresh copy of S, naming each refused change, and writes nothing.
 	CC=$(copy c)
@@ -772,17 +809,17 @@ EOF
 	[ "$(finalizes "$CC")" = 0 ] || fail "C wrote a finalize entry"
 	D=$CC
 	start "$A" "$D"
-	[ "$(field cluster_version)" = 2 ] || fail "C's copy is at cluster version $(field cluster_version)"
+	[ "$(field cluster_version)" = "$RA" ] || fail "C's copy is at cluster version $(field cluster_version)"
 	stop
 	D=$WORK/s
-	say "11. C refused the store with P0508, P0509 and P0510 and wrote nothing: $L store entries, cluster_version 2, and A opens it"
+	say "11. C refused the store with P0508, P0509 and P0510 and wrote nothing: $L store entries, cluster_version $RA, and A opens it"
 
 	# 12. The seed's pin.
 	OUT=$("$A" debug seed --check 2>&1) || fail "debug seed --check on the tree: $OUT"
 	need "ok sha256:" "debug seed --check"
-	OUT=$("$B1" debug seed --check 2>&1) && fail "debug seed --check passed B's seed under release 2: $OUT"
-	need "release 2's pin is" "B1's debug seed --check"
-	say "12. debug seed --check: the tree $(say "$("$A" debug seed --check)"); B's seed under release 2 fails: $OUT"
+	OUT=$("$B1" debug seed --check 2>&1) && fail "debug seed --check passed B's seed under release $RA: $OUT"
+	need "release $RA's pin is" "B1's debug seed --check"
+	say "12. debug seed --check: the tree $(say "$("$A" debug seed --check)"); B's seed under release $RA fails: $OUT"
 	B1D=$(copy b1)
 	refused "$B1" "$B1D" b1-on-s
 	OUT=$(cat "$WORK/b1-on-s.out" "$WORK/b1-on-s.err")
@@ -951,21 +988,23 @@ if wants 3; then
 	nx 0 "$S2" get kind kind --tenant root
 	has " migration " && fail "slice 2's binary already has migration: $OUT"
 	stop
-	n0=$(wc -l <"$D.out")
-	start "$BIN" "$D"
-	tail -n +$((n0 + 1)) "$D.out" >"$WORK/m1.start"
-	OUT=$(cat "$WORK/m1.start")
-	need "release 2 brings this store forward from cluster version 1, in one finalize entry" "the start on slice 2's store"
-	need "  ~ kind kind revision 1 -> 2" "the finalize plan"
-	need "    + migration (field 7)" "the finalize plan"
-	need "finalize written at index" "the start on slice 2's store"
-	[ "$(field cluster_version)" = 2 ] || fail "cluster_version is $(field cluster_version)"
-	nx 0 "$BIN" get kind kind --tenant root
-	say "$OUT" | grep -Eq '^ +7 migration +list of record' || fail "get kind kind on the brought-forward store: $OUT"
-	need "describes  kind revision 2 (" "get kind kind on the brought-forward store"
-	stop
-	[ "$("$BIN" log read --dir "$D" --from 1 | grep -c '"type":"finalize"')" = 1 ] || fail "the brought-forward store's log does not hold one finalize entry"
-	say "1. get kind kind lists migration as field 7; slice 2's store is brought forward by one finalize entry: $(grep '+ migration' "$WORK/m1.start")"
+	# Slice 3's release 2 brought such a store forward with one finalize entry
+	# that added migration. Release 3 (plans/typed-references.md, slice 2)
+	# starts only on a fresh store (decision 12): it refuses this one before it
+	# serves, writes nothing, and its plan still names the kind that describes
+	# kinds gaining migration.
+	E0=$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')
+	rm -f "$D/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >"$WORK/m1.start" 2>"$WORK/m1.err" &&
+		fail "this build served slice 2's store"
+	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on slice 2's store"
+	OUT=$(cat "$WORK/m1.start" "$WORK/m1.err")
+	need "release $RA refuses this store at cluster version 1, and writes nothing" "the start on slice 2's store"
+	need "  ~ kind kind revision 1 -> 2" "the refused plan"
+	need "    + migration (field 7)" "the refused plan"
+	need "release $RA does not bring this store forward from cluster version 1" "the start on slice 2's store"
+	[ "$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')" = "$E0" ] || fail "the refused start changed slice 2's store"
+	say "1. get kind kind lists migration as field 7; slice 2's store is refused by release $RA (a fresh store only), its plan naming $(grep '+ migration' "$WORK/m1.start" | sed 's/^ *//'), and its $E0 store entries unchanged"
 	rm -f "$WORK/nextgen-s2"
 
 	# The tickets.

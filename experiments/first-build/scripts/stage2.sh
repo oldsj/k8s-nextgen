@@ -783,43 +783,43 @@ if wants 8; then
 		case $l in *"the agent speaks $ABOVE-$ABOVE, the control plane "*"-$NEWEST"*) ;; *) fail "S0106 does not name both ranges: $l" ;; esac
 		say "a fake offering $ABOVE-$ABOVE: $l"
 		stopfake "$F8V"
-		# Releases: a control plane built as release 4 bootstraps a store at cluster version 4.
+		# Releases: a control plane built as release 5 bootstraps a store at cluster version 5.
 		REL=$ROOT/internal/release/release.go
-		sed 's/^const Version = 2$/const Version = 4/' "$REL" >"$WORK/release4.go"
-		cmp -s "$REL" "$WORK/release4.go" && fail "the release overlay changed nothing: release.go is not as expected"
-		printf '{"Replace": {"%s": "%s"}}\n' "$REL" "$WORK/release4.go" >"$WORK/overlay-r4.json"
-		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-r4.json" -o "$WORK/nextgen-r4" ./cmd/nextgen) >"$WORK/build-r4.txt" 2>&1 ||
-			fail "the release 4 build failed: $(cat "$WORK/build-r4.txt")"
+		sed 's/^const Version = 3$/const Version = 5/' "$REL" >"$WORK/release5.go"
+		cmp -s "$REL" "$WORK/release5.go" && fail "the release overlay changed nothing: release.go is not as expected"
+		printf '{"Replace": {"%s": "%s"}}\n' "$REL" "$WORK/release5.go" >"$WORK/overlay-r5.json"
+		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-r5.json" -o "$WORK/nextgen-r5" ./cmd/nextgen) >"$WORK/build-r5.txt" 2>&1 ||
+			fail "the release 5 build failed: $(cat "$WORK/build-r5.txt")"
 		stop
 		D8R=$WORK/s8r
-		serve "$WORK/nextgen-r4" "$D8R"
+		serve "$WORK/nextgen-r5" "$D8R"
 		P8R=$PID
 		URL8R="http://$(cat "$D8R/nextgen.addr")"
-		# Release 2, this tree, is below cluster version 4 minus one: refused S0107.
+		# Release 3, this tree, is below cluster version 5 minus one: refused S0107.
 		fake fake-b "$WORK/fake8r" good=ok "$BIN" "$URL8R"
 		F8R=$FPID
 		i=0
 		until grep -q '^refused S0107' "$WORK/fake8r/log"; do
 			i=$((i + 1))
-			[ $i -gt 100 ] && fail "a release 2 agent was not refused S0107 by a cluster at version 4: $(cat "$WORK/fake8r/log")"
+			[ $i -gt 100 ] && fail "a release 3 agent was not refused S0107 by a cluster at version 5: $(cat "$WORK/fake8r/log")"
 			sleep 0.1
 		done
 		l=$(grep '^refused S0107' "$WORK/fake8r/log" | head -1)
 		need_in() { case $1 in *"$2"*) ;; *) fail "$3: $1" ;; esac; }
-		need_in "$l" "release 2 is below the cluster version 4 minus one" "S0107 does not name both"
-		say "a release 2 fake at cluster version 4: $l"
+		need_in "$l" "release 3 is below the cluster version 5 minus one" "S0107 does not name both"
+		say "a release 3 fake at cluster version 5: $l"
 		stopfake "$F8R"
-		# Release 6 is above cluster version 4 plus one: welcomed, and takes no work.
-		FAKEFLAGS="--release 6" fake fake-b "$WORK/fake8s" good=ok "$BIN" "$URL8R"
+		# Release 7 is above cluster version 5 plus one: welcomed, and takes no work.
+		FAKEFLAGS="--release 7" fake fake-b "$WORK/fake8s" good=ok "$BIN" "$URL8R"
 		F8S=$FPID
 		i=0
 		until grep -q '^takes no work' "$WORK/fake8s/log"; do
 			i=$((i + 1))
-			[ $i -gt 100 ] && fail "a release 6 agent took work at cluster version 4: $(cat "$WORK/fake8s/log")"
+			[ $i -gt 100 ] && fail "a release 7 agent took work at cluster version 5: $(cat "$WORK/fake8s/log")"
 			sleep 0.1
 		done
-		grep -q '^welcomed' "$WORK/fake8s/log" && fail "a release 6 agent opened a session: $(cat "$WORK/fake8s/log")"
-		say "a release 6 fake at cluster version 4: $(grep '^takes no work' "$WORK/fake8s/log" | head -1)"
+		grep -q '^welcomed' "$WORK/fake8s/log" && fail "a release 7 agent opened a session: $(cat "$WORK/fake8s/log")"
+		say "a release 7 fake at cluster version 5: $(grep '^takes no work' "$WORK/fake8s/log" | head -1)"
 		stopfake "$F8S"
 		kill -TERM "$P8R"
 		wait "$P8R"
@@ -1127,7 +1127,7 @@ if wants 12; then
 	need "error[R0302] pg2.mounts[0].volume: pg2 attaches volume db, which pg already attaches read-write" "a second workload attaching db"
 	say "$(line 'error')"
 	nx 2 delete volume db --tenant s12
-	need "error[R0303] db: db is attached by pg" "deleting a volume pg names"
+	needre "error\[P0301\] db: workload pg [0-9a-f-]+ depends on it through mounts\[0\]\.volume; change or delete pg in the same changeset" "deleting a volume pg names"
 	say "$(line 'error')"
 	printf '{"changes":[{"op":"put","kind":"volume","name":"p","fields":{"class":"portable","size":"1Gi"}}]}' >"$WORK/p12.json"
 	nx 2 plan -f "$WORK/p12.json" --tenant s12

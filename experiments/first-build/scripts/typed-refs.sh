@@ -6,11 +6,17 @@
 #
 #   scripts/typed-refs.sh
 #   NEXTGEN=/path/to/nextgen scripts/typed-refs.sh   # a prebuilt binary
-#   STEPS="1" scripts/typed-refs.sh                  # only these steps (default: 1)
+#   STEPS="1" scripts/typed-refs.sh                  # only these steps (default: 1 2)
 #
 # Step 1 (slice 1): references inside records, for any kind. In tenant
 # root/demo a person declares kind backup with sources, a list of records
 # {volume: ref volume, path: string} (examples/typed-refs). It needs no node.
+#
+# Step 2 (slice 2): a workload's secrets and volumes are references (release
+# 3). It runs a fake node, and needs a release 2 binary for its older store:
+# NEXTGEN_R2, a prebuilt one, or one built from R2_REF (default: commit
+# 1f7aa12, the tree the plan was written at) by exporting experiments/first-build
+# at that commit into the work directory.
 #
 # What the script relies on from nextgen, beyond stage 1's and stage 3's lists
 # (scripts/stage1.sh, scripts/stage3.sh):
@@ -31,7 +37,9 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/typed-refs.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1"}
+STEPS=${STEPS:-"1 2"}
+R2_REF=${R2_REF:-1f7aa12}
+FPID=""
 STEP=""
 PID=""
 D=$WORK/main
@@ -61,6 +69,10 @@ nested_reads() {
 }
 wants() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
 cleanup() {
+	if [ -n "$FPID" ]; then
+		kill -9 "$FPID" 2>/dev/null
+		wait "$FPID" 2>/dev/null
+	fi
 	if [ -n "$PID" ]; then
 		kill -9 "$PID" 2>/dev/null
 		wait "$PID" 2>/dev/null
@@ -68,12 +80,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# start DIR: start a server with the test hooks on, and wait until it is ready.
+# start DIR [BINARY]: start a server with the test hooks on, and wait until it is ready.
 start() {
-	local dir=$1 i=0
+	local dir=$1 bin=${2:-$BIN} i=0
 	mkdir -p "$dir"
 	rm -f "$dir/nextgen.addr"
-	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$dir" --tokens "$TOK" --secret-key "$dir.secrets.key" >>"$dir.out" 2>>"$dir.err" &
+	NEXTGEN_TEST_HOOKS=1 "$bin" server --dir "$dir" --tokens "$TOK" --secret-key "$dir.secrets.key" >>"$dir.out" 2>>"$dir.err" &
 	PID=$!
 	while [ ! -f "$dir/nextgen.addr" ]; do
 		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
@@ -95,7 +107,7 @@ CODE=0
 nx() {
 	local want=$1
 	shift
-	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" "$@" --dir "$D" 2>&1)
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "${NXBIN:-$BIN}" "$@" --dir "$D" 2>&1)
 	CODE=$?
 	if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
 		fail "nextgen $* exited $CODE, want $want: $OUT"
@@ -231,6 +243,197 @@ if wants 1; then
 	[ "$(wc -l <"$WORK/conf.nested" | tr -d ' ')" = 1 ] || fail "the conformance run reported other nested reads than its own check's: $(cat "$WORK/conf.nested")"
 	say "8. debug conformance: $(say "$OUT" | grep '^ok ' | tr '\n' ' ')"
 	say "   stages 1 to 4 and stage3.sh: run on their own"
+fi
+
+# fake DIR SERVER-DIR: run the fake node n1 against the server in SERVER-DIR, its
+# workload pg running; its output is DIR/log.
+fake() {
+	mkdir -p "$1"
+	"$BIN" fake run --server "http://$(cat "$2/nextgen.addr")" --node n1 --token "$TOKEN_n1" --dir "$1" --script "pg=ok" >>"$1/log" 2>&1 &
+	FPID=$!
+}
+stopfake() {
+	kill -TERM "$FPID" 2>/dev/null
+	wait "$FPID" 2>/dev/null
+	FPID=""
+}
+# waitlog FILE PATTERN: wait up to 30 s for a line matching PATTERN in FILE.
+waitlog() {
+	local i=0
+	until grep -Eq "$2" "$1" 2>/dev/null; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "no line /$2/ in $1 within 30 s: $(tail -5 "$1" 2>/dev/null)"
+		sleep 0.1
+	done
+}
+# what the fake node is given for pg: its volume and its secret, as it prints them.
+given() { grep -E '^(volume demo/db |secret pg/0 )' "$1" | sort -u; }
+# pgsetup: tenant demo, secret pgpass, volume db and workload pg, run on the fake node.
+pgsetup() {
+	at "$WORK/demo.json" root >/dev/null
+	nx 0 secret set pgpass --tenant demo < <(printf '%s' "pg-password")
+	need "secret root/demo/pgpass: version 1" "secret set pgpass"
+}
+
+if wants 2; then
+	step "2. A workload's secrets and volumes"
+	TOKEN_n1=$("$BIN" token add --file "$TOK" --node n1 | tail -1)
+	[ -n "$TOKEN_n1" ] || fail "token add --node n1 printed no token"
+	sed "s/NAME/demo/" "$ROOT/examples/stage3/tenant.json" >"$WORK/demo.json"
+	D=$WORK/s2
+	start "$D"
+	pgsetup
+
+	# 1. Workload pg with volume db and secret pgpass: plan lists both references,
+	# the volume new in the changeset and the secret resolved; get shows both with
+	# their targets; the fake node runs pg.
+	nx 0 get secret pgpass --tenant demo --field id
+	SP=$OUT
+	nx 0 plan -f "$X/pg.json" --tenant demo
+	need "pg.mounts[0].volume -> db (new in this changeset)" "plan of pg"
+	need "pg.secrets[0].secret -> pgpass $SP" "plan of pg"
+	P1=$(say "$OUT" | grep -E 'pg\.(mounts|secrets)\[0\]' | sed 's/^ *//' | tr '\n' ';')
+	at "$X/pg.json" demo >/dev/null
+	nx 0 get volume db --tenant demo --field id
+	DB=$OUT
+	nx 0 get workload pg --tenant demo --field id
+	PG=$OUT
+	nx 0 get workload pg --tenant demo
+	need "mounts[0].volume -> db $DB" "get workload pg"
+	need "secrets[0].secret -> pgpass $SP" "get workload pg"
+	fake "$WORK/f2" "$D"
+	waitlog "$WORK/f2/log" '^volume demo/db attached$'
+	waitlog "$WORK/f2/log" '^secret pg/0 generation 1: pgpass version 1 '
+	stopfake
+	given "$WORK/f2/log" >"$WORK/given3"
+	say "1. plan: $P1 get workload pg: mounts[0].volume -> db $DB, secrets[0].secret -> pgpass $SP; the fake node:"
+	sed 's/^/     /' "$WORK/given3"
+
+	# 2. Missing: a volume nope is refused R0304 at mounts[0].volume, a secret
+	# nope with the secret-reference refusal (P0501) at secrets[0].secret.
+	wl() { printf '{"changes": [{"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", %s}}]}\n' "$1" "$2" >"$WORK/wl-$1.json"; }
+	wl w2 '"mounts": [{"volume": "nope", "path": "/data"}]'
+	nx 2 plan -f "$WORK/wl-w2.json" --tenant demo
+	need "error[R0304] w2.mounts[0].volume: w2 attaches volume nope, which tenant root/demo does not have" "a volume that does not exist"
+	R2a=$(say "$OUT" | grep 'error\[R0304\]')
+	wl w3 '"secrets": [{"secret": "nope", "field": "value", "path": "/run/secrets/x"}]'
+	nx 2 plan -f "$WORK/wl-w3.json" --tenant demo
+	need "error[P0501] w3.secrets[0].secret: there is no secret nope in tenant root/demo" "a secret that does not exist"
+	R2b=$(say "$OUT" | grep 'error\[P0501\]')
+	say "2. $R2a"
+	say "   $R2b"
+
+	# 3. Wrong kind: a secret reference naming volume db.
+	wl w4 '"secrets": [{"secret": "db", "field": "value", "path": "/run/secrets/x"}]'
+	nx 2 plan -f "$WORK/wl-w4.json" --tenant demo
+	need "error[P0501] w4.secrets[0].secret: there is no secret db in tenant root/demo" "a secret reference naming a volume"
+	need "  db is a volume, not a secret" "a secret reference naming a volume"
+	say "3. $(say "$OUT" | grep -A1 'error\[P0501\]' | tr '\n' '|')"
+
+	# 4. Across tenants: secret rootonly is in root; a workload in root/demo
+	# naming it is refused, with the tenant it is in.
+	nx 0 secret set rootonly --tenant root < <(printf '%s' "root-only")
+	need "secret root/rootonly: version 1" "secret set rootonly"
+	wl w5 '"secrets": [{"secret": "rootonly", "field": "value", "path": "/run/secrets/x"}]'
+	nx 2 plan -f "$WORK/wl-w5.json" --tenant demo
+	need "error[P0501] w5.secrets[0].secret: there is no secret rootonly in tenant root/demo" "a secret in another tenant"
+	need "  secret rootonly is in root; a reference does not reach another tenant (offers are not built)" "a secret in another tenant"
+	say "4. $(say "$OUT" | grep -A1 'error\[P0501\]' | tr '\n' '|')"
+
+	# 5. Deleting what pg refers to is refused by the one rule, naming pg and the
+	# sub-field; the last index does not move.
+	L=$(last)
+	nx 2 delete secret pgpass --tenant demo
+	need "error[P0301] pgpass: workload pg $PG depends on it through secrets[0].secret; change or delete pg in the same changeset" "delete secret pgpass"
+	R5a=$(say "$OUT" | grep 'error\[P0301\]')
+	nx 2 delete volume db --tenant demo
+	need "error[P0301] db: workload pg $PG depends on it through mounts[0].volume; change or delete pg in the same changeset" "delete volume db"
+	R5b=$(say "$OUT" | grep 'error\[P0301\]')
+	[ "$(last)" = "$L" ] || fail "a refused delete moved the last index from $L to $(last)"
+	say "5. $R5a"
+	say "   $R5b (last index still $L)"
+
+	# 6. One changeset deletes pg and db.
+	I6=$(at "$X/drop-pg.json" demo)
+	nx 0 get --id "$DB" --field state
+	S6=$OUT
+	# With nothing referring to it, a secret's delete is still refused: its
+	# values would stay in the provider (a shortcut of this slice).
+	nx 2 delete secret pgpass --tenant demo
+	need "error[P0403] pgpass: a secret object is not deleted by apply or delete in this stage" "delete secret pgpass once pg is gone"
+	say "6. delete workload pg and volume db in one changeset: committed at $I6; db is $S6"
+	say "   then $(say "$OUT" | grep 'error\[P0403\]' | cut -c1-110)..."
+
+	# 7. As of the index before, pg's references and their targets.
+	nx 0 get workload pg --tenant demo --at "$L"
+	say "$OUT" | grep -Eq "^as of index ([0-9]+\.)?$L," || fail "get workload pg --at $L is not as of index $L: $(say "$OUT" | head -1)"
+	need "mounts[0].volume -> db $DB" "get workload pg --at $L"
+	need "secrets[0].secret -> pgpass $SP" "get workload pg --at $L"
+	say "7. get workload pg --at $L: $(say "$OUT" | grep -E '(mounts|secrets)\[0\]' | sed 's/^ *//' | tr '\n' ';')"
+	stop
+	nested_reads
+
+	# 8. An older store: one made by the release 2 binary, with the same workload
+	# run on the same fake node, is refused at start by this build, before
+	# admission opens, and its store entries are unchanged. What the fake node was
+	# given under release 2 is what it was given under this build (point 1).
+	R2=${NEXTGEN_R2:-}
+	if [ -z "$R2" ]; then
+		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel) || fail "not in a git checkout; give NEXTGEN_R2"
+		mkdir -p "$WORK/r2src"
+		(cd "$TOP" && git archive "$R2_REF" experiments/first-build) | tar -x -C "$WORK/r2src" || fail "git archive $R2_REF"
+		(cd "$WORK/r2src/experiments/first-build" && nice -n 19 go build -p 2 -o "$WORK/nextgen-r2" ./cmd/nextgen) || fail "go build at $R2_REF"
+		rm -rf "$WORK/r2src"
+		R2=$WORK/nextgen-r2
+	fi
+	"$R2" debug seed --check | grep -q '^ok ' || fail "the release 2 binary's seed check: $("$R2" debug seed --check 2>&1)"
+	D=$WORK/r2
+	NXBIN=$R2
+	start "$D" "$R2"
+	pgsetup
+	at "$X/pg.json" demo >/dev/null
+	fake "$WORK/f2r" "$D"
+	waitlog "$WORK/f2r/log" '^volume demo/db attached$'
+	waitlog "$WORK/f2r/log" '^secret pg/0 generation 1: pgpass version 1 '
+	stopfake
+	nx 0 status --field cluster_version
+	[ "$OUT" = 2 ] || fail "the release 2 binary's store is at cluster version $OUT"
+	stop
+	NXBIN=""
+	given "$WORK/f2r/log" >"$WORK/given2"
+	diff "$WORK/given2" "$WORK/given3" >"$WORK/given.diff" || fail "the fake node was given pg differently under release 2: $(cat "$WORK/given.diff")"
+	entries() { "$BIN" log read --dir "$1" --from 1 | grep -c '"entry":'; }
+	E0=$(entries "$D")
+	n0=$(wc -l <"$D.out")
+	rm -f "$D/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >>"$D.out" 2>>"$D.err"
+	C8=$?
+	[ "$C8" != 0 ] || fail "this build served the release 2 store"
+	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on the release 2 store"
+	OUT=$(tail -n +$((n0 + 1)) "$D.out")
+	need "release 3 refuses this store at cluster version 2, and writes nothing. The plan:" "the start on the release 2 store"
+	need "error[P0508] ~ mounts (field 11): its sub-field volume (field 18) changes type from string to ref to volume" "the start on the release 2 store"
+	need "error[P0508] ~ secrets (field 12): its sub-field secret (field 20) changes type from string to ref to secret" "the start on the release 2 store"
+	need "error[P0514] - diagnosis R0303" "the start on the release 2 store"
+	ERR=$(grep 'does not bring this store forward' "$D.err" | tail -1)
+	[ -n "$ERR" ] || fail "the refusal's reason is not in the server's errors: $(tail -3 "$D.err")"
+	E1=$(entries "$D")
+	[ "$E1" = "$E0" ] || fail "the refused start changed the store's entries from $E0 to $E1"
+	NXBIN=$R2
+	start "$D" "$R2"
+	nx 0 get workload pg --tenant demo --field image
+	[ "$OUT" = "docker.io/library/postgres:17" ] || fail "the release 2 binary no longer reads its store: $OUT"
+	stop
+	NXBIN=""
+	say "8. the fake node was given the same volume and secret lines under release 2; this build on the release 2 store exits $C8 before serving:"
+	say "$(tail -n +$((n0 + 1)) "$D.out" | grep -E 'refuses|error\[')" | sed 's/^/     /'
+	say "   ${ERR#nextgen server: }"
+	say "   store entries $E0 before and $E1 after; the release 2 binary still serves it"
+
+	# 9. The seed's pin.
+	OUT=$("$BIN" debug seed --check 2>&1) || fail "debug seed --check: $OUT"
+	need "ok sha256:" "debug seed --check"
+	say "9. debug seed --check: $OUT; stages 1 to 4: run on their own"
 fi
 
 say ""

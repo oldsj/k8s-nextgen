@@ -326,6 +326,14 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 			add(CodeRange, path+".id", "a field identity starts at 1")
 		case fi.ID != nil:
 			f.ID = *fi.ID
+			// An identity below prev's next one is prev's: a field may be given only one prev
+			// holds as a field, so an identity a dropped field or sub-field held is never
+			// given again (plans/typed-references.md, slice 1's check, finding 4).
+			if prev != nil && f.ID < prev.NextField {
+				if _, ok := prev.Field(f.ID); !ok {
+					add(CodeType, path+".id", "the field identity %d is not a field of the kind's previous revision; an identity a field or sub-field has held is never given to another", f.ID)
+				}
+			}
 		case prev != nil:
 			// A field a rename step names keeps the identity of the field it renames.
 			from := fi.Name
@@ -401,6 +409,24 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 		subs := append([]SubField(nil), f.Type.Elem.Fields...)
 		for j := range subs {
 			s := &subs[j]
+			at := fmt.Sprintf("%s.type.elem.fields[%d].id", f.Name, j)
+			if s.ID > EngineMaxFieldID {
+				add(CodeRange, at, "the store's engine allows a field identity at most %d", EngineMaxFieldID)
+				continue
+			}
+			// A given identity below prev's next one must be the same field's sub-field in
+			// prev, as for a field above.
+			if s.ID != 0 && prev != nil && s.ID < prev.NextField {
+				held := false
+				if pt != nil {
+					for _, ps := range pt.Fields {
+						held = held || ps.ID == s.ID
+					}
+				}
+				if !held {
+					add(CodeType, at, "the field identity %d is not a sub-field of %s in the kind's previous revision; an identity a field or sub-field has held is never given to another", s.ID, f.Name)
+				}
+			}
 			if s.ID == 0 && pt != nil {
 				if ps, ok := pt.SubFieldByName(s.Name); ok {
 					s.ID = ps.ID

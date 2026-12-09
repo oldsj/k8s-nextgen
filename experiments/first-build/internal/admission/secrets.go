@@ -99,7 +99,7 @@ func skipOwnCheck() bool {
 // changeset's roll, and refuses what cannot run. It may change objs: a workload whose only
 // difference was the recorded field leaves it, and a rolled workload joins it. It returns
 // what plan prints under each object, keyed "kind/name".
-func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal, cs Changeset, writer ident.ID, gen rev.Gen,
+func (a *Admitter) checkSecrets(v store.View, t store.Tenant, rr *refResolver, p authz.Principal, cs Changeset, writer ident.ID, gen rev.Gen,
 	objs *[]*pending, ev *evaluation, add func(kinds.Rejection)) (map[string][]string, error) {
 	var wls, doms []*pending
 	var idps []*pending // identity providers: the client secret's reference (plans/c4-sign-in.md)
@@ -133,6 +133,16 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 	if err != nil {
 		return nil, err
 	}
+	versionsOf := func(o store.Object, kr kinds.KindRev) *secretNow {
+		s := &secretNow{versions: map[int64]view.SecretVersion{}}
+		var vs []view.SecretVersion
+		s.latest, vs = view.SecretVersions(kr, o)
+		for _, x := range vs {
+			s.versions[x.N] = x
+		}
+		return s
+	}
+	// secret is a secret by name, for a domain's and an identity provider's credential.
 	cache := map[string]*secretNow{}
 	secret := func(name string) (*secretNow, error) {
 		if s, ok := cache[name]; ok {
@@ -156,14 +166,33 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 				return nil, err
 			}
 		}
-		s := &secretNow{versions: map[int64]view.SecretVersion{}}
-		var vs []view.SecretVersion
-		s.latest, vs = view.SecretVersions(kr, o)
-		for _, x := range vs {
-			s.versions[x.N] = x
+		cache[name] = versionsOf(o, kr)
+		return cache[name], nil
+	}
+	// secretAt is the secret a workload's resolved reference names, as it is after the
+	// changeset: a workload's secrets[].secret is a reference (plans/typed-references.md,
+	// slice 2), so its secret is never looked up again by name. stored is the object before
+	// the changeset, nil for a secret the changeset makes.
+	putByID := map[ident.ID]*pending{}
+	for _, pd := range putSecret {
+		putByID[pd.row.ID] = pd
+	}
+	secretAt := func(target ident.ID) (s *secretNow, stored *store.Object, err error) {
+		if pd := putByID[target]; pd != nil && pd.row.Op == entry.Insert {
+			return versionsOf(pd.object(), pd.kr), nil, nil
 		}
-		cache[name] = s
-		return s, nil
+		o, err := v.ObjectByID(target)
+		if err != nil {
+			return nil, nil, err
+		}
+		if pd := putByID[target]; pd != nil {
+			return versionsOf(pd.object(), pd.kr), &o, nil
+		}
+		kr, err := v.KindRev(o.KindRev)
+		if err != nil {
+			return nil, nil, err
+		}
+		return versionsOf(o, kr), &o, nil
 	}
 	lines := map[string][]string{}
 	refuse := func(code, object, field, help, format string, args ...any) {
@@ -395,6 +424,9 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		good := true
 		paths, vars := map[string]bool{}, map[string]bool{}
 		var envVars []string
+		sub := subFieldID(pd.kr, kinds.WorkloadSecrets.Name, "secret")
+		firstAt := map[string]int{}          // secret -> the first reference's index
+		resolved := map[string]resolvedRef{} // secret -> its first reference, resolved
 		for i, r := range refs {
 			at := fmt.Sprintf("secrets[%d]", i)
 			if !kinds.ValidName(r.Secret) {
@@ -403,6 +435,11 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 				continue
 			}
 			if _, seen := holds[r.Secret]; !seen {
+				x, _, err := rr.at(pd, sub, i)
+				if err != nil {
+					return nil, err
+				}
+				firstAt[r.Secret], resolved[r.Secret] = i, x
 				holds[r.Secret] = r.Version
 				order = append(order, r.Secret)
 			} else if holds[r.Secret] != r.Version {
@@ -447,21 +484,31 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		rec := map[string]int64{}
 		var deliveries []nodeproto.SecretDelivery
 		for _, sn := range order {
-			if !skipOwnCheck() {
-				if own, err := named(name, "secrets", sn); err != nil {
+			at := fmt.Sprintf("secrets[%d].secret", firstAt[sn])
+			var s *secretNow
+			var stored *store.Object
+			if target := resolved[sn].ref.Target; !target.IsZero() {
+				var err error
+				if s, stored, err = secretAt(target); err != nil {
 					return nil, err
-				} else if own {
+				}
+			}
+			// The control plane's own secrets: one a controller made, or a reserved name in the
+			// root, whether the reference resolved or not.
+			if !skipOwnCheck() {
+				if owner := view.Own(v, root, sn, stored); owner != "" {
+					refuse(CodeOwnSecret, name, at, ownHelp, "secret %s is the control plane's own, of %s: nothing may be given it, and no object may name it", sn, owner)
 					good = false
 					continue
 				}
 			}
-			s, err := secret(sn)
-			if err != nil {
-				return nil, err
-			}
 			if s == nil {
-				refuse(CodeNoSecret, name, "secrets", fmt.Sprintf("set it first: nextgen secret set %s --tenant %s", sn, t.Path),
-					"there is no secret %s in tenant %s", sn, t.Path)
+				hints, err := rr.hints("secret", sn)
+				if err != nil {
+					return nil, err
+				}
+				refuse(CodeNoSecret, name, at, fmt.Sprintf("set it first: nextgen secret set %s --tenant %s", sn, t.Path),
+					"%s", withHints(fmt.Sprintf("there is no secret %s in tenant %s", sn, t.Path), hints))
 				good = false
 				continue
 			}

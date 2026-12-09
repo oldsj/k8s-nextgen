@@ -1,7 +1,6 @@
 package admission
 
 import (
-	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -19,7 +19,12 @@ import (
 // the tenant after the changeset (plans/home-trial.md, C1). Each refusal is one of the volume
 // kind's declared diagnoses. It returns what plan prints under each workload that attaches a
 // pinned volume.
-func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
+//
+// A workload's mounts[].volume is a reference (plans/typed-references.md, slice 2): whether a
+// volume exists, and which one, is the reference as rr resolves it, never a second lookup of
+// the name. A volume a workload still attaches is not deleted by the one rule, P0301
+// (evaluate.go), which reads the stored references.
+func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
 	var vols, wls []*pending
 	for _, pd := range objs {
 		if pd.newKR != nil {
@@ -43,24 +48,20 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 	if err != nil {
 		return nil, err
 	}
-	refuse := func(object, field, code string, facts map[string]string) {
+	refuse := func(object, field, code string, facts map[string]string, hints ...string) {
 		d, _ := volKR.Diagnosis(code)
 		r := diag.Render(d, facts)
-		msg := r.First
-		for _, m := range r.More {
-			msg += "\n  " + m
-		}
+		msg := withHints(withHints(r.First, r.More), hints)
 		add(kinds.Rejection{Code: code, Object: object, Field: field, Message: msg, Help: r.Help, Facts: facts})
 	}
 
-	// The volumes after the changeset, by name, and the ones it deletes.
-	putVol, delVol := map[string]*pending{}, map[string]bool{}
+	// The volumes the changeset puts, by identity: a reference to one resolves to it.
+	putVol := map[ident.ID]*pending{}
 	for _, pd := range vols {
 		if pd.row.Op == entry.Retire {
-			delVol[pd.row.Name] = true
 			continue
 		}
-		putVol[pd.row.Name] = pd
+		putVol[pd.row.ID] = pd
 		o := pd.object()
 		if class := view.FStr(pd.kr, o, kinds.VolumeClass); class != "pinned" {
 			refuse(pd.row.Name, "class", "R0301", map[string]string{"volume": pd.row.Name, "class": class, "ability": derive.VolumeAbility(class)})
@@ -74,18 +75,17 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 			}
 		}
 	}
-	volume := func(name string) (store.Object, kinds.KindRev, bool, error) {
-		if pd := putVol[name]; pd != nil {
-			return pd.object(), pd.kr, true, nil
+	// volume is the volume a resolved reference names, as it is after the changeset.
+	volume := func(target ident.ID) (store.Object, kinds.KindRev, error) {
+		if pd := putVol[target]; pd != nil {
+			return pd.object(), pd.kr, nil
 		}
-		if delVol[name] {
-			return store.Object{}, volKR, false, nil
+		o, err := v.ObjectByID(target)
+		if err != nil {
+			return store.Object{}, kinds.KindRev{}, err
 		}
-		o, err := v.Object(t.ID, volKR.Kind, name)
-		if errors.Is(err, store.ErrNotFound) {
-			return store.Object{}, volKR, false, nil
-		}
-		return o, volKR, err == nil, err
+		kr, err := v.KindRev(o.KindRev)
+		return o, kr, err
 	}
 
 	// Every workload's mounts after the changeset: the changeset's puts, and the tenant's other
@@ -144,6 +144,7 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 		}
 		seen := map[string]bool{}
 		first, firstNode := "", "" // the first pinned volume already fixed on a node
+		sub := subFieldID(pd.kr, kinds.WorkloadMounts.Name, "volume")
 		for i, m := range view.FMounts(pd.kr, pd.object()) {
 			field := fmt.Sprintf("mounts[%d]", i)
 			if p := path.Clean(m.Path); !strings.HasPrefix(m.Path, "/") || p != m.Path || p == "/" {
@@ -156,13 +157,21 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 				continue
 			}
 			seen[m.Volume] = true
-			o, vkr, ok, err := volume(m.Volume)
+			ref, _, err := rr.at(pd, sub, i)
 			if err != nil {
 				return nil, err
 			}
-			if !ok {
-				refuse(name, field+".volume", "R0304", map[string]string{"volume": m.Volume, "workload": name, "tenant": t.Path})
+			if ref.ref.Target.IsZero() {
+				hints, err := rr.hints("volume", m.Volume)
+				if err != nil {
+					return nil, err
+				}
+				refuse(name, field+".volume", "R0304", map[string]string{"volume": m.Volume, "workload": name, "tenant": t.Path}, hints...)
 				continue
+			}
+			o, vkr, err := volume(ref.ref.Target)
+			if err != nil {
+				return nil, err
 			}
 			if other := attach[m.Volume]; other != "" && other != name {
 				refuse(name, field+".volume", "R0302", map[string]string{"volume": m.Volume, "workload": name, "other": other})
@@ -190,13 +199,6 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 					"it is not changed for you. Change the owner of its files on node %s yourself, or the new user may not read them",
 					userText(oldUser), userText(user), m.Volume, userText(oldUser), node))
 			}
-		}
-	}
-
-	// A volume a workload still attaches is not deleted.
-	for name := range delVol {
-		if w := attach[name]; w != "" {
-			refuse(name, "", "R0303", map[string]string{"volume": name, "workload": w})
 		}
 	}
 	return lines, nil

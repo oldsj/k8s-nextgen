@@ -36,7 +36,11 @@ wants() { case " $CASES " in *" $1 "*) return 0 ;; esac; return 1; }
 # Overlays, as scripts/stage3.sh step 1 builds its binaries.
 OV=$W/ov
 mkdir -p "$OV" "$W/bin"
-sed 's/^const Version = 2$/const Version = 3/' "$REL" >"$OV/release3.go"
+# The overlay is one release above this tree's (release 2 when written; 3 since typed
+# references, slice 2).
+RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$REL")
+RB=$((RA + 1))
+sed "s/^const Version = $RA\$/const Version = $RB/" "$REL" >"$OV/release3.go"
 cat >"$OV/helpers.go" <<'EOF'
 package kinds
 
@@ -245,7 +249,7 @@ if wants 1; then
 	objs "$W/bin/bx" "$d" >"$W/base.objs"
 	stop
 	dump "$d" >"$W/base.dump"
-	grep -q 'cluster_version 3' "$W/base.dump" || fail "BX did not bring S forward"
+	grep -q "cluster_version $RB" "$W/base.dump" || fail "BX did not bring S forward"
 	bad=0
 	for cp in log-synced@1 log-synced@2 apply-before@1 apply-before@2 apply-mid@1 apply-mid@2 apply-rows@1 apply-after@1 apply-after@2 snapshot-copied@1 snapshot-copied@2 snapshot-published@1 snapshot-published@2; do
 		for how in off rebuild; do

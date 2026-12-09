@@ -261,6 +261,9 @@ func fieldChanges(f, t Field) []PlanLine {
 		return nil
 	}
 	if !sameKind(f.Type, t.Type) {
+		if subs := subFieldTypeChanges(name, f.Type, t.Type); len(subs) > 0 {
+			return subs
+		}
 		return []PlanLine{{Code: CodeFieldType, Text: fmt.Sprintf("~ %s: its type changes from %s to %s", name, shortType(f.Type), shortType(t.Type))}}
 	}
 	if IsRecordList(f.Type) && !sameJSON(f.Type.Elem.Fields, t.Type.Elem.Fields) {
@@ -291,6 +294,27 @@ func fieldChanges(f, t Field) []PlanLine {
 	}
 	if len(out) == 0 {
 		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: changes in a way this build does not bring forward", name)})
+	}
+	return out
+}
+
+// subFieldTypeChanges names, for two lists of records whose sub-fields keep their identities
+// and names, each sub-field whose type changes (release 3's references inside records, for
+// one). Any other change to the records gives none, and the field's own line stands.
+func subFieldTypeChanges(name string, f, t Type) []PlanLine {
+	if !IsRecordList(f) || !IsRecordList(t) || len(f.Elem.Fields) != len(t.Elem.Fields) {
+		return nil
+	}
+	var out []PlanLine
+	for i := range f.Elem.Fields {
+		x, y := f.Elem.Fields[i], t.Elem.Fields[i]
+		if x.ID != y.ID || x.Name != y.Name {
+			return nil
+		}
+		if !sameKind(x.Type, y.Type) {
+			out = append(out, PlanLine{Code: CodeFieldType, Text: fmt.Sprintf("~ %s: its sub-field %s (field %d) changes type from %s to %s",
+				name, x.Name, x.ID, shortType(x.Type), shortType(y.Type))})
+		}
 	}
 	return out
 }
@@ -412,6 +436,10 @@ func sameJSON(a, b any) bool {
 var SeedPins = map[int]string{
 	1: "sha256:83ed4516b3d4e55cbb449144eccb37dd0bd6480a6d4462165ea2e7e65443ceba",
 	2: "sha256:3f99d6e00ec7158866c0bfdd02e39d7925e6b4415e6abbd36ea598747d5f7d5c", // the kind that describes kinds gains migration (slice 3)
+	// A workload's mounts[].volume and secrets[].secret become references, placement's copies
+	// follow, and R0303 goes (plans/typed-references.md, slice 2). Slices 3 and 4 rewrite
+	// this pin (decision 13).
+	3: "sha256:fc4da98746d3d1caa5bcb2392be925cfe6638c165ded43e80b1abef7fb2f722a",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

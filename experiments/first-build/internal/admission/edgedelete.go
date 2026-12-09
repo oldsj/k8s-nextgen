@@ -92,9 +92,9 @@ func (e *edge) allRoutes() ([]routeHost, error) {
 		return nil, err
 	}
 	for _, t := range ts {
-		after := ""
+		var after store.Position
 		for {
-			objs, err := e.v.List(t.ID, e.route.Kind, after, 0)
+			objs, nextPos, err := e.v.List(t.ID, e.route.Kind, after, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -108,10 +108,10 @@ func (e *edge) allRoutes() ([]routeHost, error) {
 				}
 				out = append(out, routeHost{t.Path + "/" + o.Name, view.FStr(kr, o, kinds.RouteHost)})
 			}
-			if len(objs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = objs[len(objs)-1].Name
+			after = nextPos
 		}
 	}
 	slices.SortFunc(out, func(a, b routeHost) int { return strings.Compare(a.path, b.path) })
@@ -139,7 +139,7 @@ func (e *edge) checkMoves() error {
 	if !touched {
 		return nil
 	}
-	live, err := e.v.List(e.root.ID, e.dom.Kind, "", 0)
+	live, err := store.ListAll(e.v, e.root.ID, e.dom.Kind)
 	if err != nil {
 		return err
 	}

@@ -839,9 +839,9 @@ func (f *restoredFacts) read(v store.View) error {
 		if err != nil {
 			continue
 		}
-		after := ""
+		var after store.Position
 		for {
-			objs, err := v.List(t.ID, kr.Kind, after, 0)
+			objs, nextPos, err := v.List(t.ID, kr.Kind, after, 0)
 			if err != nil {
 				return err
 			}
@@ -857,10 +857,10 @@ func (f *restoredFacts) read(v store.View) error {
 				}
 				f.volumes = append(f.volumes, fmt.Sprintf("volume %s in %s, %s", o.Name, t.Path, node))
 			}
-			if len(objs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = objs[len(objs)-1].Name
+			after = nextPos
 		}
 	}
 	return nil

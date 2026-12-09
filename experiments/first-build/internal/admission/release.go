@@ -160,8 +160,8 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 	}
 	// The root tenant's kinds, each at its current revision, and who last wrote its kind object.
 	stored := map[string]kinds.StoredKind{}
-	for after := ""; ; {
-		objs, err := v.List(root.ID, p.kindKR.Kind, after, 1000)
+	for after := (store.Position{}); ; {
+		objs, nextPos, err := v.List(root.ID, p.kindKR.Kind, after, 1000)
 		if err != nil {
 			return nil, err
 		}
@@ -185,10 +185,10 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 			stored[o.Name] = sk
 			p.kindObjs[o.Name] = o
 		}
-		if len(objs) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = objs[len(objs)-1].Name
+		after = nextPos
 	}
 	// A new seed kind's name held by a tenant below the root.
 	taken := map[string][]string{}

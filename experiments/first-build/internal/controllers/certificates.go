@@ -148,7 +148,7 @@ func (c *Controllers) certPass(ctx context.Context, o CertOptions, st map[ident.
 		return err
 	}
 	k := c.k
-	doms, err := v.List(k.Root, k.Domain.Kind, "", 0)
+	doms, err := store.ListAll(v, k.Root, k.Domain.Kind)
 	if err != nil {
 		v.Close()
 		return err

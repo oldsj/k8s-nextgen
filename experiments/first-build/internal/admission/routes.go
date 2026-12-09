@@ -339,7 +339,7 @@ func (e *edge) tenantGateway() (string, error) {
 
 // domains lists the declared domains after the changeset.
 func (e *edge) domains() ([]store.Object, error) {
-	live, err := e.v.List(e.root.ID, e.dom.Kind, "", 0)
+	live, err := store.ListAll(e.v, e.root.ID, e.dom.Kind)
 	if err != nil {
 		return nil, err
 	}

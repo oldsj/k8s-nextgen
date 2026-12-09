@@ -131,7 +131,7 @@ func (c *Controllers) runRecords(ctx context.Context) {
 
 func (c *Controllers) recordsWork(v store.View) ([]recordsWork, error) {
 	k := c.k
-	doms, err := v.List(k.Root, k.Domain.Kind, "", 0)
+	doms, err := store.ListAll(v, k.Root, k.Domain.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +141,7 @@ func (c *Controllers) recordsWork(v store.View) ([]recordsWork, error) {
 			live = append(live, view.FStr(k.Domain, d, kinds.DomainName))
 		}
 	}
-	gws, err := v.List(k.Root, k.Gateway.Kind, "", 0)
+	gws, err := store.ListAll(v, k.Root, k.Gateway.Kind)
 	if err != nil {
 		return nil, err
 	}

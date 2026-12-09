@@ -53,7 +53,7 @@ func checkReplace(v store.View, t store.Tenant, objs []*pending, add func(kinds.
 		}
 		node := view.Str(k.VolumeNode, rec, "node")
 		var users []string
-		ws, err := v.List(t.ID, k.Workload.Kind, "", 0)
+		ws, err := store.ListAll(v, t.ID, k.Workload.Kind)
 		if err != nil {
 			return nil, err
 		}

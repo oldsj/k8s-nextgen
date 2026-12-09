@@ -204,6 +204,12 @@ func ShowAt(v store.View, o store.Object, at *rev.Index) (Object, error) {
 	if at == nil {
 		refs, err = v.RefsFrom(o.ID)
 	} else {
+		// The first build shows a row read as of an index in the revision it was written
+		// under. When the kind was at another revision then, the answer says so, rather than
+		// show the kind's shape at the read point as ADR 0002 asks (slice 3's verification).
+		if now, err := v.KindRevAt(kr.Kind, *at); err == nil && now.ID != kr.ID {
+			out.KindRevN, out.KindRevNow = kr.N, now.N
+		}
 		refs, err = v.RefsFromAt(*at, o.ID)
 		if errors.Is(err, store.ErrRefsUnknown) {
 			out.RefsUnknown, err = err.Error(), nil
@@ -359,6 +365,9 @@ func objectDiff(v store.View, c store.ChangedObject) (admission.ObjectDiff, bool
 		return d, false, err
 	}
 	d.Op, d.Kind, d.Name = "update", ak.Name, c.After.Name
+	if bk.ID != ak.ID {
+		d.FromRev, d.ToRev = bk.N, ak.N
+	}
 	var ids []kinds.FieldID
 	for _, f := range append(slices.Clone(bk.Fields), ak.Fields...) {
 		if !slices.Contains(ids, f.ID) {
@@ -383,13 +392,20 @@ func objectDiff(v store.View, c store.ChangedObject) (admission.ObjectDiff, bool
 		if bytes.Equal(old, nw) {
 			continue
 		}
-		if old == nil {
-			old = []byte("null")
+		fd := admission.FieldDiff{ID: id, Name: name, Old: old, New: nw}
+		if _, ok := bk.Field(id); !ok {
+			fd.OldAbsent = true
 		}
-		if nw == nil {
-			nw = []byte("null")
+		if _, ok := ak.Field(id); !ok {
+			fd.NewAbsent = true
 		}
-		d.Fields = append(d.Fields, admission.FieldDiff{ID: id, Name: name, Old: old, New: nw})
+		if fd.Old == nil {
+			fd.Old = []byte("null")
+		}
+		if fd.New == nil {
+			fd.New = []byte("null")
+		}
+		d.Fields = append(d.Fields, fd)
 	}
 	if len(d.Fields) == 0 && c.Before.Name == c.After.Name {
 		return d, false, nil

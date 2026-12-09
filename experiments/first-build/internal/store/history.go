@@ -254,8 +254,8 @@ func (v *view) KindRevAt(kind ident.ID, at rev.Index) (kinds.KindRev, error) {
 }
 
 // listAt is each object of kind in tenant as it was at at, by name: with name set, those of
-// that name only; else those after the name after, up to limit.
-func (v *view) listAt(at rev.Index, tenant, kind ident.ID, name *string, after string, limit int) ([]Object, error) {
+// that name only; else those after the position after, up to limit.
+func (v *view) listAt(at rev.Index, tenant, kind ident.ID, name *string, after Position, limit int) ([]Object, error) {
 	if err := v.bootstrapped(); err != nil {
 		return nil, err
 	}
@@ -283,8 +283,9 @@ func (v *view) listAt(at rev.Index, tenant, kind ident.ID, name *string, after s
 				q += ` WHERE name = ?`
 				qa = append(qa, *name)
 			} else {
-				q += ` WHERE name > ? ORDER BY name, id LIMIT ?`
-				qa = append(qa, after, limit)
+				cond, args := afterSQL(after)
+				q += ` WHERE ` + cond + ` ORDER BY name, id LIMIT ?`
+				qa = append(append(qa, args...), limit)
 			}
 		}
 		objs, err := v.all(r.kr, q, qa...)
@@ -304,7 +305,7 @@ func (v *view) listAt(at rev.Index, tenant, kind ident.ID, name *string, after s
 	out := make([]Object, 0, len(order))
 	for _, id := range order {
 		o := byID[id]
-		if !one && ((name != nil && o.Name != *name) || (name == nil && o.Name <= after)) {
+		if !one && ((name != nil && o.Name != *name) || (name == nil && after.passed(o))) {
 			continue
 		}
 		out = append(out, o)
@@ -320,14 +321,24 @@ func (v *view) listAt(at rev.Index, tenant, kind ident.ID, name *string, after s
 	return out, nil
 }
 
-func (v *view) ListAsOf(at rev.Index, tenant, kind ident.ID, after string, limit int) ([]Object, error) {
-	return v.listAt(at, tenant, kind, nil, after, limit)
+func (v *view) ListAsOf(at rev.Index, tenant, kind ident.ID, from Position, limit int) ([]Object, Position, error) {
+	if from.done {
+		return nil, from, nil
+	}
+	if limit <= 0 {
+		limit = 1000
+	}
+	objs, err := v.listAt(at, tenant, kind, nil, from, limit)
+	if err != nil {
+		return nil, Position{}, err
+	}
+	return objs, nextPosition(objs, limit), nil
 }
 
 // ObjectAsOf is the object that had the name then: the live one, or if none was live, the one
 // written last.
 func (v *view) ObjectAsOf(at rev.Index, tenant, kind ident.ID, name string) (Object, error) {
-	objs, err := v.listAt(at, tenant, kind, &name, "", 0)
+	objs, err := v.listAt(at, tenant, kind, &name, Position{}, 0)
 	if err != nil {
 		return Object{}, err
 	}

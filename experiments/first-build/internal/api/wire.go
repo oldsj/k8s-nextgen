@@ -42,6 +42,23 @@ type Object struct {
 	// time. RefsUnknown says why Refs is empty when the store kept no reference history then.
 	ReadPoint   *ReadPoint `json:"read_point,omitempty"`
 	RefsUnknown string     `json:"refs_unknown,omitempty"`
+	// Migration is set on a revision of history that a kind's migration wrote: the kind
+	// change's changeset and the actor who applied it. Writer stays the object's own.
+	Migration *MigrationRef `json:"migration,omitempty"`
+	// KindRevN is the number of the kind revision the object is shown in, and KindRevNow, on
+	// an as-of answer, the kind's revision current at the read point when that differs: an
+	// as-of read shows a row in the revision it was written under (ADR 0002's shortfall).
+	KindRevN   int `json:"kind_rev_n,omitempty"`
+	KindRevNow int `json:"kind_rev_now,omitempty"`
+}
+
+// MigrationRef names the migration that wrote a revision: the changeset that changed the
+// kind, the actor who applied it, and the kind revision it moved the object to.
+type MigrationRef struct {
+	Changeset ident.ID `json:"changeset"`
+	By        string   `json:"by"`
+	Kind      string   `json:"kind"`
+	To        int      `json:"to"`
 }
 
 // RestoreLive is the answer to POST /v1/restore/live: who lifted the hold, and when.

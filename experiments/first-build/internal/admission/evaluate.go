@@ -161,6 +161,23 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			}
 		}
 		if c.Kind == "kind" {
+			// The writer rule holds for a kind as for any object (ADR 0004, "kinds included"),
+			// before anything about the change is read: a person changes only a kind they
+			// wrote, and so never runs a migration of someone else's kind. A kind the release
+			// declared is the one exception: a person may add fields to it (P0519 refuses the
+			// rest), and becomes its kind object's writer (found by slice 3's verification).
+			if ko, err := v.Object(t.ID, kindKind.Kind, c.Name); err == nil {
+				rel, err := a.resolve(v, authz.Principal{Release: true})
+				if err != nil {
+					return nil, err
+				}
+				if ko.Writer != writer && ko.Writer != rel.ID {
+					reject(CodeWriter, c.Name, "", "its writer is %s", v.ActorName(ko.Writer))
+					continue
+				}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				return nil, err
+			}
 			pd, mig, err := a.kindChange(v, t, kindKind, c, n, gen, writer, reject)
 			if err != nil {
 				return nil, err
@@ -641,6 +658,9 @@ func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindR
 		got, rej = kinds.CheckKind(in, nil)
 	} else if ch, rej = kinds.CheckKindChange(in, *prev); ch != nil {
 		got = ch.To
+		if t.ID == t.Parent { // a kind of the root: the seed's fields are the release's
+			rej = append(rej, kinds.CheckSeedChange(*prev, ch)...)
+		}
 	}
 	for _, r := range rej {
 		if r.Object == "" {

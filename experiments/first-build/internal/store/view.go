@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,7 +26,10 @@ type View interface {
 	Object(tenant, kind ident.ID, name string) (Object, error) // the live object; skips retiring ones
 	ObjectByID(id ident.ID) (Object, error)
 	Owner(id ident.ID) (tenant ident.ID, kr kinds.KindRev, err error) // two small indexed rows (history.go)
-	List(tenant, kind ident.ID, after string, limit int) ([]Object, error)
+	// List is one page of a tenant's objects of a kind, live, retiring and gone, from a
+	// Position: the zero Position for the first page, then the one the last call returned,
+	// until it is Done. A limit of 0 is 1,000.
+	List(tenant, kind ident.ID, from Position, limit int) ([]Object, Position, error)
 	Referrers(target ident.ID) ([]Referrer, error)                  // dependency refs that resolve to target
 	Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) // unresolved refs to that name
 	RefsFrom(id ident.ID) ([]Referrer, error)                       // the refs an object holds
@@ -48,7 +52,7 @@ type View interface {
 	// IndexAt is the last entry at or before a commit time in ms (ErrBeforeFirst before the
 	// bootstrap), and CommitTimeAt an index's commit time. Changed is a tenant diff.
 	KindRevAt(kind ident.ID, at rev.Index) (kinds.KindRev, error)
-	ListAsOf(at rev.Index, tenant, kind ident.ID, after string, limit int) ([]Object, error)
+	ListAsOf(at rev.Index, tenant, kind ident.ID, from Position, limit int) ([]Object, Position, error)
 	ObjectAsOf(at rev.Index, tenant, kind ident.ID, name string) (Object, error)
 	RefsFromAt(at rev.Index, id ident.ID) ([]Referrer, error)
 	IndexAt(ms int64) (rev.Index, error)
@@ -59,6 +63,10 @@ type View interface {
 	// LiveCount counts the live objects of the kind object kind, in every tenant and every
 	// revision of the kind, as one row of the read's budget.
 	LiveCount(kind ident.ID) (int, error)
+	// Holding counts the live and retiring objects of the kind object kind in one tenant, in
+	// every revision's tables, as one row of the read's budget per table: what a scan of the
+	// kind in that tenant must read (admission's migration check).
+	Holding(tenant, kind ident.ID) (int, error)
 	// KindTenants lists the tenants that hold a kind of this name.
 	KindTenants(name string) ([]ident.ID, error)
 	// OutcomeCount counts a changeset's outcome rows in one row of the read's budget.
@@ -617,20 +625,78 @@ func (v *view) ObjectByID(id ident.ID) (Object, error) {
 	return o, nil
 }
 
-func (v *view) List(tenant, kind ident.ID, after string, limit int) ([]Object, error) {
+// Position is where a paged List or ListAsOf goes on from. The zero Position is the first
+// page. Each call returns the Position after the last object it gave, Done when there is no
+// more. A caller hands back the Position it was given and builds none: the order, by name and
+// then identity, is the store's. Retired objects can share a name with a live one, so a page
+// that went on from a name alone would skip the rest of that name's objects at a boundary
+// (found by slice 3's verification).
+type Position struct {
+	name string
+	id   ident.ID
+	done bool
+}
+
+// Done says the last page has been read.
+func (p Position) Done() bool { return p.done }
+
+// ListAll is every object of a kind in a tenant, live, retiring and gone, read page by page
+// through v: for a caller that needs all of them, not the first page.
+func ListAll(v View, tenant, kind ident.ID) ([]Object, error) {
+	var out []Object
+	for at := (Position{}); !at.Done(); {
+		objs, next, err := v.List(tenant, kind, at, 0)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, objs...)
+		at = next
+	}
+	return out, nil
+}
+
+// passed says o is at or before p in the store's order.
+func (p Position) passed(o Object) bool {
+	return cmp.Or(cmp.Compare(o.Name, p.name), slices.Compare(o.ID[:], p.id[:])) <= 0
+}
+
+// nextPosition is the Position after a page of objs read with limit.
+func nextPosition(objs []Object, limit int) Position {
+	if len(objs) < limit {
+		return Position{done: true}
+	}
+	last := objs[len(objs)-1]
+	return Position{name: last.Name, id: last.ID}
+}
+
+// afterSQL is the condition, on the columns name and id, for the rows after p, and its
+// arguments. The first term keeps the (tenant, name) index's range.
+func afterSQL(p Position) (string, []any) {
+	return `name >= ? AND (name > ? OR id > ?)`, []any{p.name, p.name, b(p.id)}
+}
+
+func (v *view) List(tenant, kind ident.ID, from Position, limit int) ([]Object, Position, error) {
+	if from.done {
+		return nil, from, nil
+	}
 	kr, err := v.currentRev(kind)
 	if err != nil {
-		return nil, err
+		return nil, Position{}, err
 	}
 	if limit <= 0 {
 		limit = 1000
 	}
 	t, _, err := v.tables(kr)
 	if err != nil {
-		return nil, err
+		return nil, Position{}, err
 	}
-	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND name > ? ORDER BY name, id LIMIT ?`, columns(kr), t),
-		b(tenant), after, limit)
+	cond, args := afterSQL(from)
+	objs, err := v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE tenant = ? AND %s ORDER BY name, id LIMIT ?`, columns(kr), t, cond),
+		append(append([]any{b(tenant)}, args...), limit)...)
+	if err != nil {
+		return nil, Position{}, err
+	}
+	return objs, nextPosition(objs, limit), nil
 }
 
 func (v *view) refs(withFrom bool, q string, args ...any) ([]Referrer, error) {
@@ -788,6 +854,15 @@ func (v *view) Approval(id ident.ID) (ApprovalRecord, error) {
 }
 
 func (v *view) LiveCount(kind ident.ID) (int, error) {
+	return v.countKind(kind, fmt.Sprintf(`state = %d`, Live))
+}
+
+func (v *view) Holding(tenant, kind ident.ID) (int, error) {
+	return v.countKind(kind, fmt.Sprintf(`tenant = ? AND state IN (%d, %d)`, Live, Retiring), b(tenant))
+}
+
+// countKind counts the rows of every table of the kind object kind that meet cond.
+func (v *view) countKind(kind ident.ID, cond string, args ...any) (int, error) {
 	var revs [][]byte
 	if err := v.each(func(scan func(...any) error) error {
 		var id []byte
@@ -816,7 +891,7 @@ func (v *view) LiveCount(kind ident.ID) (int, error) {
 		}
 		counted[t] = true
 		var n int
-		if err := v.row(fmt.Sprintf(`SELECT count(*) FROM %s WHERE state = %d`, t, Live)).Scan(&n); err != nil {
+		if err := v.row(fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, t, cond), args...).Scan(&n); err != nil {
 			return 0, err
 		}
 		total += n

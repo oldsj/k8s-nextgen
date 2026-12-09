@@ -946,6 +946,107 @@ Where the code forced a different choice, or the plan was silent:
 - **ADR 0009:** the entry's `move` row, with `from` and `retiring`, and the rule that a migration's entry is checked whole before it is proposed.
 - **design.md, "Changing a kind":** as the plan says above, and the reference limit.
 
+### Verification and fix: slice 3
+
+The verifier attacked slice 3 on the laptop and found two highs, one medium and five lows. Every crash point held and the log rebuilt the same database; the scan's paging, a person's change to a seed kind and the writer rule for kinds did not. All three are fixed here, with lows 2 and 3. The two build-log bullets above that name the page boundary and a rename of a seed field as limits no longer hold: both are now refused at admission.
+
+Each finding was run first with its command on the unfixed tree, and the same command shows the fix. The attack scripts are in `verify/attack/slice3_*.sh`. Each takes `NEXTGEN` (a built binary) and `W` (a scratch directory).
+
+**High 1. The scan paged by name alone, so an object behind a namesake at a page boundary was skipped.**
+`View.List` took the last name of a page and read `name > ?` next. A retiring object shares its name with the live one that replaced it. When a page of 1,000 ended inside such a group, the rest of the group was never read. The scan then checked 1,000 objects of 1,001, so a narrowing committed with a live ticket that broke the kind. A convert's entry failed at apply on the tripwire and counted in `failed_entries`. The API's `list` read the first page only: it showed 1,000 rows, the retiring b among them and the live b not.
+- **Changed:**
+  - `View.List` and `View.ListAsOf` page on (name, id). They take and return a `store.Position`, which is opaque outside `internal/store`: `List(tenant, kind, from Position, limit) ([]Object, Position, error)`. `Position.Done()` says the last page has been read. `store.ListAll(v, tenant, kind)` reads every page. No caller builds SQL or knows the order.
+  - `View.Holding(tenant, kind)` counts a kind's live and retiring objects in one tenant, across every revision's tables. Before a kind change is proposed, admission compares the number of objects the scan checked with the sum of `Holding` over the tenants it scanned, in the same view. When they differ, the change is refused with P0520 (`internal/admission/migrate.go`), which names it a defect of the build. P0520 has not fired: showing it would need a broken scan.
+- **Callers:** every caller of the store's `List` and `ListAsOf` was read.
+  - Paging loops now carry the position: `cmd/nextgen/restore.go`, `internal/secrets/service.go`, `internal/secrets/show.go`, `internal/admission/signin.go`, `release.go`, `edgedelete.go`, `volumes.go`, `migrate.go` (the scan and its walk of the tenants below), four loops in `internal/admission/secrets.go`, one in `internal/view/signin.go`, and four in `internal/view/read.go`.
+  - These callers read only the first page, at most 1,000 rows, and now read every page through `ListAll`: `internal/admission/signin.go`, `edgedelete.go`, `volreplace.go`, `routes.go`, one in `secrets.go`, two in `internal/view/signin.go`, four in `internal/view/read.go`, two in `internal/controllers/records.go`, and one in `controllers/certificates.go`.
+  - The API's objects route (`list`, `list --at`) reads every page.
+  - Cleared: `ObjectAsOf` reads one name. The other `List` methods in the tree belong to the runtime, LVM, the DNS writer and the secrets service, not the store.
+- **Shown by:** `bash verify/attack/slice3_paging.sh`. The script now prints HELD or BROKE; its first version is kept in the BROKE branch.
+  - Before: the narrowing's plan read `1000 objects checked against revision 2` and its apply committed. The convert's plan rewrote 1,000 objects, and its apply printed `tripwire: 1 live or retiring objects of ticket are left in revision 1's tables`, with `failed_entries 1`.
+  - After: `HELD: (a) the narrowing to max_len 2 is refused, naming the live ticket b` (`error[P0104] b.size: … must be at most 2 bytes long, got 11`, at plan and at apply). `HELD: (b) the convert moves all 1,001 live and retiring tickets, b included; no failed entry` (1,001 checked and rewritten, revision 1 holds 0 live and revision 2 holds 1,000, `failed_entries 0`).
+
+**High 2. A person's rename or drop of a seed kind's field committed, and then the same binary refused the store.**
+At start, the release compares the root's seed kinds with its seed. A store at the same release whose seed kinds differ is refused (P0507). `releaseWrote` keeps the fields a person added, but a renamed or dropped seed field still differs. The other side was checked too, on the unfixed tree. Four more changes were each accepted and each stopped the same binary from starting with P0507: widening `secret.provider`'s enum, indexing it, changing its effect and removing its default. Dropping the kind's diagnoses did the same. Changes to class, converges and copies, and added or reworded diagnoses, were already refused. Added fields, optional or by a default step, on `secret` and `workload`, started fine.
+- **Changed:** admission's `kindChange` runs `kinds.CheckSeedChange` for a kind in the root tenant that has a seed kind's name. P0519 refuses two kinds of change:
+  - to a field the seed has: a rename, a drop, a convert, any step, or a change to its type, constraints, default, requiredness, effect or index;
+  - to the kind itself: its class, converges, copies or diagnoses.
+
+  The message names the seed kind: `error[P0519] secret.provider (field 3): this change renames it to prov, and it is a field of the seed kind secret: the release owns the shapes of its seed kinds' fields, so a person may only add fields to a seed kind`. A field a person added is theirs to change as on any kind. An added field, required with a default step or optional, is still allowed.
+- **Shown by:**
+  - `bash verify/attack/slice3_seed2.sh`, which now prints HELD or BROKE. Before: `sr apply: exit 0`, then the restart: `did not start: … its seed differs from this build's (P0507)`. The drop (sd) did the same. After: `HELD: sr: refused, P0519, naming the seed field`, `HELD: sr: the same binary starts on the store`, and the same two lines for sd.
+  - `bash verify/attack/slice3_seedside.sh` (new) makes 17 changes to `secret`, and one to `workload`, each on its own copy of a fresh store. All 17 print HELD. Twelve changes are refused: eight of them with P0519 (widen, index, effect, no default, rename, convert, drop, and dropping the diagnoses), the rest by the checks that were already there. Three adds are accepted, and after each one the same binary starts and `debug seed --check` prints ok.
+
+**Medium 3. Another person's change to a kind took the kind's writer.**
+The writer check (P0401) ran on objects, and a put of a kind went to `kindChange` before it. Before: p3's added field to owner's kind `ticket` committed, and p3 became the kind's writer. p3's well-formed convert of `ticket` also committed, and rewrote 51 of owner's and p3's tickets.
+- **Changed:** in `internal/admission/evaluate.go`, a put of an existing kind is checked against the kind object's writer before `kindChange`. Another writer's change is refused: `error[P0401] ticket: its writer is owner`. The kind's own writer may still migrate objects that other writers wrote, and those keep their writers.
+- **Assumed, for the owner to overturn:** a kind the release wrote (a seed kind) is exempt from the writer rule. Any admin may add fields to `workload`, as stage 3's assertion 7 does. After that add, the person is the kind's writer, and another person's add is refused with P0401.
+- **Shown by:** `bash verify/attack/slice3_writer.sh`. The script now prints HELD or BROKE and runs the inferred case on a fresh copy. After:
+  - `HELD: p3's added field is refused, P0401`
+  - `HELD: the kind's writer is still owner`
+  - `HELD: p3's convert is refused, P0401`
+  - `HELD: p3's well-formed convert is refused at plan and apply, P0401, and the log does not move`
+  - `HELD: owner's convert rewrites p3's tickets in demo/sub, and s3 keeps writer p3`
+
+  In `slice3_misc.sh`, p3's apply of owner's kind is now refused with P0401, and the kind's writer stays owner.
+
+**The lows.**
+- **L2, a diff across kind revisions: done.**
+  - A diff marks a field that one side's kind revision lacks as `(absent)`, not `null`. An update across kind revisions names them: `~ ticket a ID (kind revision 1 -> 3)`, then `note (field 3): (absent) -> ""`.
+  - An as-of read of a row whose kind revision is not the kind's revision at the read point prints `shape      kind revision 1, as it was written; the kind was at revision 2 at this read point`.
+  - The wire gains `from_rev` and `to_rev`, `old_absent` and `new_absent` (all omitted when zero, so a plan's or approval's diff hashes as before), and `kind_rev_n` and `kind_rev_now` on an as-of object.
+  - Not built: reading a row in the kind's shape at the read point (with note, defaulted). The read says the shape differs instead. Shown by `bash verify/attack/slice3_asof.sh` and step 4 of `scripts/stage3.sh`.
+- **L3, a quoted number as an int's fallback: done.** A convert's fallback, or a default step's value, written as a JSON string for an int field is refused with P0518: `the fallback "0" is not of the new type int: it is a string; write the number without quotes`. `bash verify/attack/slice3_totality.sh` prints this refusal where it printed an accept. The script prints, and the reader judges, so it was not changed.
+- **L1, L4 and L5: open, as recorded.**
+  - L1: a drop of a reference field and a delete of its target in one changeset are refused (P0301). This fails closed; two changesets work.
+  - L4: an approval's description pairs a retiring and a live namesake by name. The hash and the moves are right.
+  - L5: the plan's entry size and the logged entry differ by about 120 bytes. The limit is half the entry maximum.
+
+**New codes.** P0519 (a person's change to a seed kind's shape; `internal/kinds/migrate.go`) and P0520 (the scan's count differs from the store's; internal; `internal/admission/migrate.go`). Already there and not changed: `internal/admission/secrets.go` uses P0501 to P0507 for secret refusals, the same numbers as `kinds`' P0501 to P0507. One code then has two meanings, for example P0507: "the secret is the control plane's own" and "the store's seed kinds differ".
+
+**Run after the fix**, on the final tree, on the laptop:
+- every `slice3_*.sh` once. paging, seed2, writer and seedside print HELD and no BROKE. crash holds at all 8 points: 32 HELD, in 18 s where the report gives about 4 minutes. approval (P0702, P0704), asof, edges, misc, race (3 rounds, `failed_entries 0`), refs (drift 0, the rebuild matches), release (release 3 starts on the store and keeps label), seed (P0501, P0502), size (90 blobs in one 4,078,104-byte entry in 0.32 s; 94 refused with P0603) and totality give the report's results, apart from L3 and the fixed findings;
+- `go build`, `go vet ./cmd/... ./internal/...` and `gofmt -l cmd internal` are clean;
+- `debug protocol --check` prints `ok sha256:7fa0c5f3…ae28`, and `debug seed --check` prints `ok sha256:3f99d6e0…5d7c5c`, both unchanged;
+- stages 1, 2, 3 and 4: see the last bullet of slice 4's check below.
+
+**Not run, from the verifier's list, and still not run:**
+- live instances on a node during a workload's move (about 20 minutes on a test machine);
+- a three-member cluster: a follower rebuilding from the log, and a leader change during the apply (about 20 minutes);
+- the retirement controller's tombstone racing a migration, read and not run (about 10 minutes);
+- the read budget at scale (about 15 minutes on a quiet machine);
+- two kinds rewritten in one changeset, whose step (c) is refused for its own fault (about 2 minutes);
+- a test like `slice3_paging.sh` for the other paged callers, such as workloads under a secret or volume check. They were changed by reading. About 15 minutes;
+- the benchmark.
+
+#### Slice 4's check
+
+The verifier's report on slice 4 found three mediums against step 4 of `scripts/stage3.sh`. They are handled here, because the L2 fix changes the lines they name.
+- **M1, check 5.9.** At LM the kind is revision 2, with note. The script asserted the row in revision 1 without note, and its line claimed more than that. Now 5.9 asserts `get kind ticket --at LM` describes revision 2, and that `get ticket c --at TLM` prints the `shape` line above. Its line says the row reads in the revision it was written under. A new "not shown, short of ADR 0002" block names the missing read in the kind's shape at the read point.
+- **M2, reads by time between entries.** 5.12 is new:
+  - `get ticket c --at TM` resolves to M, size 0. TM is the convert's commit time, taken from the header of `diff --from LM --to M`.
+  - `--at` one millisecond before TM resolves to LM, size `"XL"`. When LM and M share a commit millisecond, the script says so and skips this read; that has not happened.
+  - 6.3 now asserts that LM is the entry just before M (slice 4's L4).
+- **M3, the migration in each object's history.** Each object's history now names the migration at its entry. The API's history answer gains `migration` (changeset, applied by, kind, revision). A revision is marked as the migration's when it shares the kind object's changeset and index, read from the kind's history once per request. The CLI prints:
+
+  `rev 1.2 at index 1.22 by the migration of kind ticket to revision 3 (changeset …, applied by owner), writer p3 kept, live`
+
+  6.5 is new. It asserts this line for ticket a (owner's) and ticket c (p3's), each with its own writer kept. Still open against ADR 0002 and design.md ("recorded as its own actor"): the migration is named in the entry, not given an actor of its own.
+- **The rewrite in demo/sub.** 5.11 is new: `diff --tenant demo/sub --from LM --to M` shows exactly tickets q `"4" -> 4` and s `"2" -> 2`. Slice 4's L5 asked for this.
+- **Changed by L2:** 5.8 now wants `~ ticket a ID (kind revision 1 -> 3)` and `note (field 3): (absent) -> ""`, where it wanted `null` (slice 4's L1). The diff lines in 5.10 gain the same header suffix. The check there compares the first three words, so it is unchanged.
+- **Not done:** slice 4's L2 (6.4 checks the plan's refusal), L3 (6.1 checks that no ticket got a new revision) and L6 (order A's second pass labelled apart).
+- **The stages, after all the changes above, on the final tree:** stage 1 passed in 50 s, stage 2 in 200 s and stage 3 (every step) in 47 s on the laptop, and stage 4 passed in 117 s in the test VM. No stage reported a nested read.
+
+#### What this means for the ADRs
+
+- **ADR 0004:** kinds obey the single-writer rule, as the ADR says ("kinds included"). A put of an existing kind by anyone but its writer is refused (P0401). This holds for a migration step as for an added field. A kind's writer may migrate objects that other writers wrote, and those keep their writers. In the first build, a kind the release wrote is open to any admin's added field, and the person becomes its writer. That exemption is an assumption for the owner to overturn.
+- **ADR 0001 and ADR 0020:** a person may only add fields to a kind the release seeds, optional or by a default step. The release owns the rest of the kind's shape. A rename, drop, convert or step on a seed field, any change to a seed field's type, constraints, default, requiredness, effect or index, and any change to the kind's class, converges, copies or diagnoses are refused (P0519). Without that refusal, the same release refuses the store at its next start (P0507). Replace slice 3's sentence "A rename of a seeded field is not carried across releases" with this rule.
+- **ADR 0009:** a list is paged by an opaque position on (name, id), never by name alone. Retired and retiring objects share names with live ones, so a page can end inside a group of namesakes. A migration's scan is checked against the store's count of the kind's live and retiring objects, in the same read, before it is proposed (P0520, a defect of the build).
+- **ADR 0002:**
+  - A migration appears in each object's history as its own entry. The entry names the kind change's changeset and the actor who applied it, and the object's writer is kept. Giving the migration an actor of its own is not built.
+  - A diff marks a field that one side's kind revision lacks as absent, not null, and names the kind revisions when they differ.
+  - An as-of read shows a row in the kind revision it was written under. When the kind was at another revision at the read point, the read says so. Reading in the shape at the read point is not built.
+
 ### Build log: slice 4
 
 Built on tree `6f9a6127` (slices R, 1, 2 and 3 with their fixes, and the other track's node link) as the slice says: a script step and its examples, with no change to product code. `scripts/stage3.sh` step 4 runs the first demonstration's steps 5 and 6 in both orders, each on a fresh store. Step 2's history and its assertions 1 to 6 moved into two functions, `h_setup` and `h_step5`, which step 2 and step 4 both call; step 2's output is unchanged. New examples in `examples/stage3/`: `kind-ticket-note.json` (ticket revision 2, an optional `note`), `kind-ticket-int.json` (`size` from string to int, a convert with fallback 0), `p3-tickets.json` and `p3-sub-tickets.json` (tickets c and q, written by a second person).

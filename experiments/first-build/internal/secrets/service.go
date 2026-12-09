@@ -682,9 +682,9 @@ func (s *Service) each(ctx context.Context, f func(t store.Tenant, o store.Objec
 		if err != nil {
 			continue
 		}
-		after := ""
+		var after store.Position
 		for {
-			os, err := v.List(t.ID, kr.Kind, after, 0)
+			os, nextPos, err := v.List(t.ID, kr.Kind, after, 0)
 			if err != nil {
 				return err
 			}
@@ -699,10 +699,10 @@ func (s *Service) each(ctx context.Context, f func(t store.Tenant, o store.Objec
 				latest, versions := view.SecretVersions(okr, o)
 				f(t, o, latest, versions)
 			}
-			if len(os) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = os[len(os)-1].Name
+			after = nextPos
 		}
 	}
 	return nil

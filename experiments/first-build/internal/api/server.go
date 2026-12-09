@@ -358,14 +358,20 @@ func (s *Server) objects(w http.ResponseWriter, r *http.Request, _ authz.Princip
 	if ok, err := mayRead(v, r, t.ID); err != nil || !ok || !mayReadKind(r, kr.Name) {
 		return hide(r, true, orElse(err, store.ErrNotFound))
 	}
+	// Every page, within the request's read budget: one page would show a retiring object and
+	// not its live namesake on the next (slice 3's verification).
 	var objs []store.Object
-	if rp != nil {
-		objs, err = v.ListAsOf(rp.Index, t.ID, kr.Kind, "", 0)
-	} else {
-		objs, err = v.List(t.ID, kr.Kind, "", 0)
-	}
-	if err != nil {
-		return hide(r, rp != nil, err)
+	for at := (store.Position{}); !at.Done(); {
+		var page []store.Object
+		if rp != nil {
+			page, at, err = v.ListAsOf(rp.Index, t.ID, kr.Kind, at, 0)
+		} else {
+			page, at, err = v.List(t.ID, kr.Kind, at, 0)
+		}
+		if err != nil {
+			return hide(r, rp != nil, err)
+		}
+		objs = append(objs, page...)
 	}
 	out := []Object{}
 	for _, o := range objs {
@@ -411,14 +417,49 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Princip
 		}
 	}
 	out := []Object{}
+	kindHist := map[ident.ID][]store.Object{}
 	for _, o := range objs {
 		x, err := ShowAt(v, o, &o.Index)
 		if err != nil {
 			return err
 		}
+		if x.Migration, err = migrationOf(v, o, x.KindID, kindHist); err != nil {
+			return err
+		}
 		out = append(out, x)
 	}
 	return writeJSON(w, out)
+}
+
+// migrationOf names the migration that wrote revision o of an object of the kind object kind,
+// or nil. A changeset that changes a kind writes no object of it (P0518), so an object's
+// revision that shares its changeset and log index with a revision of the kind object is a
+// move row of that change's migration (ADR 0002: the migration appears in each object's
+// history as its own entry). The kind object's history is read once per request.
+func migrationOf(v store.View, o store.Object, kind ident.ID, cache map[ident.ID][]store.Object) (*MigrationRef, error) {
+	if o.Changeset.IsZero() {
+		return nil, nil
+	}
+	hist, ok := cache[kind]
+	if !ok {
+		h, err := v.History(kind)
+		if err != nil {
+			return nil, err
+		}
+		hist = h
+		cache[kind] = hist
+	}
+	for _, ko := range hist {
+		if ko.Changeset != o.Changeset || ko.Index != o.Index {
+			continue
+		}
+		kr, err := v.KindRev(o.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		return &MigrationRef{Changeset: o.Changeset, By: v.ActorName(ko.Writer), Kind: kr.Name, To: kr.N}, nil
+	}
+	return nil, nil
 }
 
 // changesetPage is the most changesets one GET /v1/changesets returns. Each costs two rows of

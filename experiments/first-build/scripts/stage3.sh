@@ -1354,6 +1354,9 @@ if wants 4; then
 		need committed "the convert"
 		need "5 objects rewritten into the kind's new revision, with no outcome each" "the convert"
 		M=$(say "$OUT" | sed -n 's/^committed at index //p')
+		CSM=$(say "$OUT" | sed -n 's/^changeset \([^,]*\), .*/\1/p')
+		[ -n "$CSM" ] || fail "the convert's apply names no changeset: $OUT"
+		[ "${LM%.*}" = "${M%.*}" ] && [ "${LM#*.}" -eq $((${M#*.} - 1)) ] || fail "LM $LM is not the entry just before the convert's $M"
 		[ "$(fig failed_entries)" = 0 ] || fail "failed_entries is $(fig failed_entries)"
 		nx 0 "$BIN" get kind ticket --tenant demo
 		need "describes  kind revision 3 (" "kind ticket after the convert"
@@ -1373,6 +1376,15 @@ if wants 4; then
 		need "error[P0501] route.host (field 1): read by this release (plan's route checks; the node's gateways)" "route.host to an int"
 		[ "$(fig last)" = "$c" ] || fail "the refused change moved the log from $c to $(fig last)"
 		say "${o}6.4. route.host to an int, with a convert step: refused, the log unchanged: $(say "$OUT" | grep P0501)"
+		# The migration is its own entry in each object's history: the kind change's
+		# changeset and the actor who applied it, the writer kept (ADR 0002).
+		for c in a:owner c:p3; do
+			nx 0 "$BIN" get ticket "${c%%:*}" --tenant demo --field id
+			nx 0 "$BIN" history --id "$OUT"
+			say "$OUT" | grep -q "^rev [0-9.]* at index $M by the migration of kind ticket to revision 3 (changeset $CSM, applied by owner), writer ${c#*:} kept, live\$" ||
+				fail "ticket ${c%%:*}'s history does not show the migration at $M as its own entry, applied by owner, writer ${c#*:} kept: $OUT"
+		done
+		say "${o}6.5. history of ticket a (owner's) and c (p3's): the entry at $M reads \"by the migration of kind ticket to revision 3 (changeset ${CSM%%-*}..., applied by owner)\", with each writer kept"
 	}
 
 	# s4_past ORDER: step 5 across the migration, read after it: the shapes,
@@ -1403,10 +1415,10 @@ if wants 4; then
 		nx 0 "$BIN" diff --id "$TA" --from "$I0" --to "$NOW"
 		say "$OUT"
 		[ "$(say "$OUT" | wc -l | tr -d ' ')" = 4 ] || fail "diff --id a --from I0 --to now: $OUT"
-		[ "$(say "$OUT" | sed -n 2p)" = "~ ticket a $TA" ] || fail "diff --id a --from I0 --to now: $OUT"
+		[ "$(say "$OUT" | sed -n 2p)" = "~ ticket a $TA (kind revision 1 -> 3)" ] || fail "diff --id a --from I0 --to now does not name both kind revisions: $OUT"
 		say "$OUT" | grep -q '^    size (field 1): "3" -> 5$' || fail "diff --id a --from I0 --to now does not show \"3\" -> 5: $OUT"
-		say "$OUT" | grep -q '^    note (field 3): null -> ""$' || fail "diff --id a --from I0 --to now does not show note as new: $OUT"
-		say "${o}5.8. diff --id a --from I0 --to $NOW: size \"3\" (kind revision 1) -> 5 (kind revision 3), and note, which revision 1 lacked"
+		say "$OUT" | grep -q '^    note (field 3): (absent) -> ""$' || fail "diff --id a --from I0 --to now does not mark note absent at I0: $OUT"
+		say "${o}5.8. diff --id a --from I0 --to $NOW: kind revision 1 -> 3, size \"3\" -> 5, and note (absent) -> \"\", absent in revision 1, not null"
 		# Just before the convert, by index and by time.
 		nx 0 "$BIN" list ticket --tenant demo --at "$LM"
 		say "$OUT"
@@ -1414,18 +1426,60 @@ if wants 4; then
 		[ -n "$TLM" ] || fail "list ticket --at LM does not name its read point: $OUT"
 		[ "$(say "$OUT" | grep '^ ' | tr -d ' ' | tr '\n' ' ')" = 'size="5" team="t2" size="1" team="t2" size="XL" team="t2" ' ] ||
 			fail "list ticket --at LM does not show the sizes as strings: $OUT"
+		nx 0 "$BIN" get kind ticket --tenant demo --at "$LM"
+		need "describes  kind revision 2 (" "get kind ticket --at LM"
 		nx 0 "$BIN" get ticket c --tenant demo --at "$TLM"
 		need "as of index $LM, commit time $TLM" "get ticket c --at TLM"
 		need "(kind revision $KR1)" "get ticket c --at TLM"
+		# ADR 0002 asks for the kind's shape at the read point, revision 2 with note; the
+		# first build shows the row in the revision it was written under, and says so.
+		need "  shape      kind revision 1, as it was written; the kind was at revision 2 at this read point" "get ticket c --at TLM"
 		say "$OUT" | grep -Eq '^ +1 size +"XL"$' || fail "get ticket c --at TLM does not show size \"XL\": $OUT"
-		say "${o}5.9. list ticket --at $LM, the last index before the convert at $M: a \"5\", b \"1\", c \"XL\", all strings; its commit time $TLM resolves to index $LM, and ticket c then reads \"XL\" in kind revision 1"
+		say "${o}5.9. list ticket --at $LM, the last index before the convert at $M: a \"5\", b \"1\", c \"XL\", all strings; its commit time $TLM resolves to index $LM; the kind was at revision 2 then, and ticket c reads \"XL\" in revision 1, the revision it was written under, with a line saying the kind was at revision 2 (ADR 0002's shape at the read point is not built: see \"not shown\")"
 		nx 0 "$BIN" diff --tenant demo --from "$LM" --to "$M"
 		say "$OUT"
+		TM=$(say "$OUT" | sed -n "s/^diff of tenant root\/demo from index $LM (commit time $TLM) to index $M (commit time \(.*\))\$/\1/p")
+		[ -n "$TM" ] || fail "diff --tenant demo across the convert does not name M's commit time: $OUT"
 		[ "$(say "$OUT" | grep '^[-+~] ' | cut -d' ' -f1-3 | tr '\n' ';')" = '~ kind ticket;~ ticket a;~ ticket b;~ ticket c;' ] ||
 			fail "diff --tenant demo across the convert does not show exactly kind ticket and tickets a, b and c changed: $OUT"
 		say "$OUT" | grep -q '^    migration (field 7): \[\] -> \[{"fallback":0,"field":"size","step":"convert"}\]$' || fail "diff --tenant demo across the convert does not show the kind's migration: $OUT"
 		say "$OUT" | grep -q '^    size (field 1): "XL" -> 0$' || fail "diff --tenant demo across the convert does not show c's fallback: $OUT"
 		say "${o}5.10. diff --tenant demo --from $LM --to $M: kind ticket changed, with its migration step, and tickets a, b and c, \"XL\" -> 0 among them; nothing from demo/sub"
+		# demo/sub's history of the rewrite: q and s, each converted.
+		nx 0 "$BIN" diff --tenant demo/sub --from "$LM" --to "$M"
+		say "$OUT"
+		[ "$(say "$OUT" | grep '^[-+~] ' | cut -d' ' -f1-3 | tr '\n' ';')" = '~ ticket q;~ ticket s;' ] ||
+			fail "diff --tenant demo/sub across the convert does not show exactly tickets q and s: $OUT"
+		[ "$(say "$OUT" | grep '^    size ' | tr '\n' ';')" = '    size (field 1): "4" -> 4;    size (field 1): "2" -> 2;' ] ||
+			fail "diff --tenant demo/sub across the convert does not show q's and s's sizes converted: $OUT"
+		say "${o}5.11. diff --tenant demo/sub --from $LM --to $M: tickets q \"4\" -> 4 and s \"2\" -> 2, rewritten by demo's change"
+		# A read by time between the two entries, not only at a commit time: 1 ms before
+		# the convert's commit time is LM, and the convert's commit time itself is M.
+		nx 0 "$BIN" get ticket c --tenant demo --at "$TM"
+		need "as of index $M, commit time $TM" "get ticket c --at TM"
+		say "$OUT" | grep -Eq '^ +1 size +0$' || fail "get ticket c --at TM does not show size 0: $OUT"
+		if [ "$TLM" = "$TM" ]; then
+			say "${o}5.12. get ticket c --at $TM: index $M, size 0; LM and M share a commit millisecond, so 1 ms before is not between them, and is not read"
+		else
+			TB=$(ms_before "$TM")
+			nx 0 "$BIN" get ticket c --tenant demo --at "$TB"
+			need "as of index $LM, commit time $TLM" "get ticket c --at TM minus 1 ms"
+			say "$OUT" | grep -Eq '^ +1 size +"XL"$' || fail "get ticket c --at TM minus 1 ms does not show size \"XL\": $OUT"
+			say "${o}5.12. get ticket c --at $TM, the convert's commit time: index $M, size 0; at $TB, 1 ms before: index $LM, size \"XL\""
+		fi
+	}
+
+	# ms_before T: the RFC 3339 time 1 ms before T, a time as the API prints it
+	# (YYYY-MM-DDTHH:MM:SS.mmmZ).
+	ms_before() {
+		local s=${1%.*} ms=${1##*.} e
+		ms=${ms%Z}
+		if [ "$((10#$ms))" -gt 0 ]; then
+			printf '%s.%03dZ\n' "$s" $((10#$ms - 1))
+			return
+		fi
+		e=$(date -j -u -f '%Y-%m-%dT%H:%M:%S' "$s" +%s 2>/dev/null || date -u -d "${s}Z" +%s) || fail "ms_before $1"
+		printf '%s.999Z\n' "$(date -j -u -r $((e - 1)) +%Y-%m-%dT%H:%M:%S 2>/dev/null || date -u -d "@$((e - 1))" +%Y-%m-%dT%H:%M:%S)"
 	}
 
 	say "-- order A: step 5, then step 6, then step 5 again"
@@ -1454,6 +1508,8 @@ if wants 4; then
 	say "  a watch seeing the migration: subscriptions are cut, so there is no feed for tenants and no watch in the command-line tool; the internal Subscribe carries the move rows, and no controller watches a declared kind"
 	say "  a query language over the past: query workers are cut; the past is read by get --at, list --at and diff, not by a query"
 	say "  the 150,000-object migration: the chunked migration is cut; a migration is one log entry of at most 4 MiB, about 13,000 tickets at slice 3's 320 bytes an object"
+	say "not shown, short of ADR 0002:"
+	say "  an as-of read in the kind's shape at the read point: the first build shows each row in the kind revision it was written under, and names the revision the kind was at then (5.9: at LM the kind was revision 2, with note; ticket c reads in revision 1, without it)"
 	say "stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
 fi
 

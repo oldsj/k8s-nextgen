@@ -206,9 +206,9 @@ func Tenants(v store.View, k Kinds) ([]store.Tenant, error) {
 	}
 	out := []store.Tenant{root}
 	for i := 0; i < len(out); i++ {
-		after := ""
+		var after store.Position
 		for {
-			objs, err := v.List(out[i].ID, k.Tenant.Kind, after, 0)
+			objs, nextPos, err := v.List(out[i].ID, k.Tenant.Kind, after, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -222,10 +222,10 @@ func Tenants(v store.View, k Kinds) ([]store.Tenant, error) {
 				}
 				out = append(out, t)
 			}
-			if len(objs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = objs[len(objs)-1].Name
+			after = nextPos
 		}
 	}
 	return out, nil
@@ -239,9 +239,9 @@ func Workloads(v store.View, k Kinds) ([]store.Object, error) {
 	}
 	var out []store.Object
 	for _, t := range ts {
-		after := ""
+		var after store.Position
 		for {
-			objs, err := v.List(t.ID, k.Workload.Kind, after, 0)
+			objs, nextPos, err := v.List(t.ID, k.Workload.Kind, after, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -250,10 +250,10 @@ func Workloads(v store.View, k Kinds) ([]store.Object, error) {
 					out = append(out, o)
 				}
 			}
-			if len(objs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = objs[len(objs)-1].Name
+			after = nextPos
 		}
 	}
 	return out, nil
@@ -322,9 +322,9 @@ func ReadNodeSession(v store.View, k Kinds, node string) (NodeSession, bool, err
 // NodeSessions lists every node's recorded session.
 func NodeSessions(v store.View, k Kinds) ([]NodeSession, error) {
 	var out []NodeSession
-	after := ""
+	var after store.Position
 	for {
-		objs, err := v.List(k.Root, k.NodeSession.Kind, after, 0)
+		objs, nextPos, err := v.List(k.Root, k.NodeSession.Kind, after, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -334,10 +334,10 @@ func NodeSessions(v store.View, k Kinds) ([]NodeSession, error) {
 			}
 			out = append(out, nodeSession(k, o))
 		}
-		if len(objs) < 1000 {
+		if nextPos.Done() {
 			return out, nil
 		}
-		after = objs[len(objs)-1].Name
+		after = nextPos
 	}
 }
 
@@ -530,7 +530,7 @@ func Named(kr kinds.KindRev, o store.Object) map[string]kinds.Value {
 // serve, so each one here is served as declared. A route's backends are the workload's
 // instances that have an address.
 func Gateways(v store.View, k Kinds, node string) ([]nodeproto.Gateway, error) {
-	gws, err := v.List(k.Root, k.Gateway.Kind, "", 0)
+	gws, err := store.ListAll(v, k.Root, k.Gateway.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -556,9 +556,9 @@ func Gateways(v store.View, k Kinds, node string) ([]nodeproto.Gateway, error) {
 		if to, err := v.Object(t.Parent, k.Tenant.Kind, t.Path[strings.LastIndex(t.Path, "/")+1:]); err == nil {
 			def = FStr(k.Tenant, to, kinds.TenantGateway)
 		}
-		after := ""
+		var after store.Position
 		for {
-			rs, err := v.List(t.ID, k.Route.Kind, after, 0)
+			rs, nextPos, err := v.List(t.ID, k.Route.Kind, after, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -576,10 +576,10 @@ func Gateways(v store.View, k Kinds, node string) ([]nodeproto.Gateway, error) {
 				}
 				out[i].Routes = append(out[i].Routes, route(v, k, t, r))
 			}
-			if len(rs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = rs[len(rs)-1].Name
+			after = nextPos
 		}
 	}
 	for i := range out {
@@ -642,7 +642,7 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 		return nil, err
 	}
 	for _, t := range ts {
-		recs, err := v.List(t.ID, k.VolumeNode.Kind, "", 0)
+		recs, err := store.ListAll(v, t.ID, k.VolumeNode.Kind)
 		if err != nil {
 			return nil, err
 		}
@@ -684,7 +684,7 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 
 // volumeOwners maps each volume name a tenant's live workloads mount to the workload's user.
 func volumeOwners(v store.View, k Kinds, t ident.ID) (map[string]string, error) {
-	ws, err := v.List(t, k.Workload.Kind, "", 0)
+	ws, err := store.ListAll(v, t, k.Workload.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -740,7 +740,7 @@ func NodeCertificates(v store.View, k Kinds, gws []nodeproto.Gateway, now time.T
 	if hosts == 0 {
 		return nil, nil
 	}
-	doms, err := v.List(k.Root, k.Domain.Kind, "", 0)
+	doms, err := store.ListAll(v, k.Root, k.Domain.Kind)
 	if err != nil {
 		return nil, err
 	}

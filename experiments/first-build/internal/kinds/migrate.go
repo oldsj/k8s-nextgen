@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,81 @@ import (
 // CodeStep refuses a migration step that cannot apply: an unknown step, a field it names that
 // is not there, a conversion outside the table, or a fallback or value of the wrong type.
 const CodeStep = "P0518"
+
+// quotedInt says raw is a JSON string given for an int: a write's value decodes "0" as 0, but a
+// step's fallback or value is checked as written, so a string is not an int (slice 3's
+// verification, L3).
+func quotedInt(t Type, raw json.RawMessage) bool {
+	return t.Base == "int" && bytes.HasPrefix(bytes.TrimSpace(raw), []byte(`"`))
+}
+
+// CodeSeedField refuses a person's change to a field of a kind the release seeds.
+const CodeSeedField = "P0519"
+
+// CheckSeedChange refuses, in a person's change ch to prev, a kind of the root tenant whose
+// name the release's seed holds, any change to a field the seed gives it, matched by name:
+// a rename, a drop, a convert or other step, or a change to its type, constraints, default,
+// requiredness, effect or index, whether this release's code reads the field or not. The
+// release owns those fields' shapes. Its next start compares them with its seed, and a store
+// whose seed fields differ is one the same release refuses (P0507; found by slice 3's
+// verification). A person may add fields to a seed kind, and change the fields they added.
+func CheckSeedChange(prev KindRev, ch *Change) []Rejection {
+	var seed *KindRev
+	for _, kr := range seedDefs() {
+		if kr.Name == prev.Name {
+			seed = &kr
+			break
+		}
+	}
+	if seed == nil || ch == nil {
+		return nil
+	}
+	var rej []Rejection
+	// The kind's own shape: the release compares these at every start, so a change to one
+	// makes the same binary refuse the store (P0507; found by slice 3's verification).
+	to := ch.To
+	for _, d := range []struct {
+		name string
+		same bool
+	}{
+		{"class", prev.Class == to.Class},
+		{"converges", prev.Converges == to.Converges},
+		{"copies", slices.Equal(prev.Copies, to.Copies)},
+		{"diagnoses", len(prev.Diagnoses)+len(to.Diagnoses) == 0 || sameJSON(prev.Diagnoses, to.Diagnoses)},
+	} {
+		if !d.same {
+			rej = append(rej, Rejection{Code: CodeSeedField, Object: prev.Name, Field: d.name,
+				Message: fmt.Sprintf("this change changes the %s of the seed kind %s: the release owns its seed kinds' shapes, so a person may only add fields to a seed kind",
+					d.name, prev.Name)})
+		}
+	}
+	for _, sf := range seed.Fields {
+		pf, ok := prev.FieldByName(sf.Name)
+		if !ok {
+			continue
+		}
+		nf, kept := ch.To.Field(pf.ID)
+		what := ""
+		switch s := ch.steps[pf.ID]; {
+		case !kept:
+			what = "drops it"
+		case nf.Name != pf.Name:
+			what = "renames it to " + nf.Name
+		case s.Step == "convert":
+			what = "converts it"
+		case s.Step != "":
+			what = "gives it a " + s.Step + " step"
+		case !sameJSON(pf, nf):
+			what = "changes its type, constraints, default, requiredness, effect or index"
+		}
+		if what != "" {
+			rej = append(rej, Rejection{Code: CodeSeedField, Object: prev.Name, Field: fmt.Sprintf("%s (field %d)", pf.Name, pf.ID),
+				Message: fmt.Sprintf("this change %s, and it is a field of the seed kind %s: the release owns the shapes of its seed kinds' fields, so a person may only add fields to a seed kind",
+					what, prev.Name)})
+		}
+	}
+	return rej
+}
 
 // MigrationStep is one declared step, as authored in the kind object's migration field.
 //   - rename: field is the older revision's name, to the newer's. The field keeps its
@@ -197,6 +273,10 @@ func CheckKindChange(in json.RawMessage, prev KindRev) (*Change, []Rejection) {
 				bad("the value %s is not of the field's type: it %s", s.Value, msg)
 				continue
 			}
+			if quotedInt(nf.Type, s.Value) {
+				bad("the value %s is not of the field's type %s: it is a string; write the number without quotes", s.Value, shortType(nf.Type))
+				continue
+			}
 			id = nf.ID
 		case "convert":
 			nf, ok := kr.FieldByName(s.Field)
@@ -219,6 +299,10 @@ func CheckKindChange(in json.RawMessage, prev KindRev) (*Change, []Rejection) {
 			}
 			if _, code, msg := convert(nf.Type, s.Fallback); code != "" {
 				bad("the fallback %s is not of the new type %s: it %s", s.Fallback, shortType(nf.Type), msg)
+				continue
+			}
+			if quotedInt(nf.Type, s.Fallback) {
+				bad("the fallback %s is not of the new type %s: it is a string; write the number without quotes", s.Fallback, shortType(nf.Type))
 				continue
 			}
 			id = nf.ID

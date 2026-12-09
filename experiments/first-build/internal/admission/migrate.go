@@ -22,6 +22,11 @@ import (
 // half the entry cap (decision 16).
 const MigrationMaxBytes = entry.MaxBytes / 2
 
+// CodeScanCount refuses a kind change whose scan checked a different number of objects than
+// the store holds of the kind in the tenants scanned: a defect of the build, never of the
+// change (found by slice 3's verification).
+const CodeScanCount = "P0520"
+
 // warnRewrite is not a refusal: the code of the warning a tenant's next write to an object another
 // tenant's migration rewrote carries (decision 17).
 const warnRewrite = "W0801"
@@ -56,8 +61,8 @@ func (a *Admitter) scan(v store.View, t store.Tenant, m *migration, gen rev.Gen,
 	byTenant := map[string]*TenantRewrite{}
 	var order []string
 	for _, u := range tenants {
-		for after := ""; ; {
-			objs, err := v.List(u.ID, ch.From.Kind, after, 1000)
+		for after := (store.Position{}); ; {
+			objs, nextPos, err := v.List(u.ID, ch.From.Kind, after, 1000)
 			if err != nil {
 				return err
 			}
@@ -98,11 +103,26 @@ func (a *Admitter) scan(v store.View, t store.Tenant, m *migration, gen rev.Gen,
 				tr.Objects = append(tr.Objects, RewrittenObject{Name: o.Name, ID: o.ID, Writer: v.ActorName(o.Writer),
 					Retiring: o.State == store.Retiring, Changes: ch.Diff(o.Fields, nw)})
 			}
-			if len(objs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = objs[len(objs)-1].Name
+			after = nextPos
 		}
+	}
+	// A second check, in the same read: the scan read every live and retiring object the
+	// store holds of the kind in these tenants, in any revision's tables. A scan that missed
+	// one would accept a change that object breaks, or propose an entry that fails at apply.
+	held := 0
+	for _, u := range tenants {
+		n, err := v.Holding(u.ID, ch.From.Kind)
+		if err != nil {
+			return err
+		}
+		held += n
+	}
+	if held != m.plan.Checked {
+		reject(CodeScanCount, ch.From.Name, "", "the scan checked %d objects of kind %s, and the store holds %d live or retiring in tenant %s and below; nothing is proposed: this is a defect of the build",
+			m.plan.Checked, ch.From.Name, held, t.Path)
 	}
 	if refused > 20 {
 		reject(kinds.CodeStep, ch.From.Name, "", "and %d more objects the steps do not carry", refused-20)
@@ -132,8 +152,8 @@ func subtree(v store.View, t store.Tenant) ([]store.Tenant, error) {
 	out := []store.Tenant{t}
 	for i := 0; i < len(out); i++ {
 		u := out[i]
-		for after := ""; ; {
-			objs, err := v.List(u.ID, tk.Kind, after, 1000)
+		for after := (store.Position{}); ; {
+			objs, nextPos, err := v.List(u.ID, tk.Kind, after, 1000)
 			if err != nil {
 				return nil, err
 			}
@@ -143,10 +163,10 @@ func subtree(v store.View, t store.Tenant) ([]store.Tenant, error) {
 				}
 				out = append(out, store.Tenant{ID: o.ID, Parent: u.ID, Path: u.Path + "/" + o.Name})
 			}
-			if len(objs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = objs[len(objs)-1].Name
+			after = nextPos
 		}
 	}
 	return out, nil

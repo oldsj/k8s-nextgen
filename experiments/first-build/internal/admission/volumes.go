@@ -99,9 +99,9 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 			put = append(put, pd)
 		}
 	}
-	after := ""
+	var after store.Position
 	for {
-		ws, err := v.List(t.ID, k.Workload.Kind, after, 0)
+		ws, nextPos, err := v.List(t.ID, k.Workload.Kind, after, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -117,10 +117,10 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, objs []*pending, a
 				attach[m.Volume] = w.Name
 			}
 		}
-		if len(ws) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = ws[len(ws)-1].Name
+		after = nextPos
 	}
 
 	lines := map[string][]string{}

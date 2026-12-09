@@ -633,9 +633,9 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		lines["secret/"+roll.Secret] = append(lines["secret/"+roll.Secret],
 			fmt.Sprintf("~ %s %s: %s %d -> %d; %s", okr.Name, o.Name, roll.Secret, from, roll.To, effect))
 	}
-	after := ""
+	var after store.Position
 	for {
-		ws, err := v.List(t.ID, wkr.Kind, after, 0)
+		ws, nextPos, err := v.List(t.ID, wkr.Kind, after, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -673,16 +673,16 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 			move(w, okr, kinds.WorkloadSecretVers.Name, rec,
 				"restarts instance "+derive.Instances(w.Name, "")[0].Name+" at a new placement generation")
 		}
-		if len(ws) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = ws[len(ws)-1].Name
+		after = nextPos
 	}
 	// The identity provider, which lives in the root tenant: when the secret holds its client
 	// secret, it moves too, and each gateway node that serves a signed-in route is sent the new
 	// value at its next assignment. Nothing restarts and nobody is signed out.
 	if ikr, err := v.Kind(t.ID, "identity_provider"); err == nil && t.ID == t.Parent {
-		ps, err := v.List(t.ID, ikr.Kind, "", 0)
+		ps, err := store.ListAll(v, t.ID, ikr.Kind)
 		if err != nil {
 			return nil, err
 		}
@@ -715,9 +715,9 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 	if err != nil || t.ID != t.Parent {
 		return lines, nil
 	}
-	after = ""
+	after = store.Position{}
 	for {
-		ds, err := v.List(t.ID, dkr.Kind, after, 0)
+		ds, nextPos, err := v.List(t.ID, dkr.Kind, after, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -742,10 +742,10 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 			}
 			move(d, okr, kinds.DomainSecretVers.Name, rec, "the domain's controller uses it from its next attempt; nothing restarts")
 		}
-		if len(ds) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = ds[len(ds)-1].Name
+		after = nextPos
 	}
 	return lines, nil
 }
@@ -828,9 +828,9 @@ func (a *Admitter) checkDestroyed(v store.View, t store.Tenant, putSecret map[st
 			}
 		}
 	}
-	after := ""
+	var after store.Position
 	for {
-		ws, err := v.List(t.ID, k.Workload.Kind, after, 0)
+		ws, nextPos, err := v.List(t.ID, k.Workload.Kind, after, 0)
 		if err != nil {
 			return err
 		}
@@ -849,17 +849,17 @@ func (a *Admitter) checkDestroyed(v store.View, t store.Tenant, putSecret map[st
 				}
 			}
 		}
-		if len(ws) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = ws[len(ws)-1].Name
+		after = nextPos
 	}
 	if t.ID != k.Root {
 		return nil
 	}
-	after = ""
+	after = store.Position{}
 	for {
-		cs, err := v.List(t.ID, k.Certificate.Kind, after, 0)
+		cs, nextPos, err := v.List(t.ID, k.Certificate.Kind, after, 0)
 		if err != nil {
 			return err
 		}
@@ -871,10 +871,10 @@ func (a *Admitter) checkDestroyed(v store.View, t store.Tenant, putSecret map[st
 				refuse(sn, n, "certificate "+c.Name)
 			}
 		}
-		if len(cs) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = cs[len(cs)-1].Name
+		after = nextPos
 	}
 	// The identity provider's client secret, at the version recorded for it.
 	ps, err := view.Providers(v, k)

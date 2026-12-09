@@ -40,7 +40,7 @@ func (e *edge) refuseOn(kr kinds.KindRev, object, field, code string, facts map[
 
 // rootObjects lists the root tenant's live objects of kr after the changeset, by name.
 func (e *edge) rootObjects(kr kinds.KindRev) ([]store.Object, error) {
-	live, err := e.v.List(e.root.ID, kr.Kind, "", 0)
+	live, err := store.ListAll(e.v, e.root.ID, kr.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -336,9 +336,9 @@ func (e *edge) callers(workload string) ([]string, error) {
 			calls(pd.kr, pd.object())
 		}
 	}
-	after := ""
+	var after store.Position
 	for {
-		ws, err := e.v.List(e.t.ID, e.k.Workload.Kind, after, 0)
+		ws, nextPos, err := e.v.List(e.t.ID, e.k.Workload.Kind, after, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -352,10 +352,10 @@ func (e *edge) callers(workload string) ([]string, error) {
 			}
 			calls(kr, w)
 		}
-		if len(ws) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = ws[len(ws)-1].Name
+		after = nextPos
 	}
 	slices.Sort(out)
 	return out, nil

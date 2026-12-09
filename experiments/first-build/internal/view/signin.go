@@ -43,7 +43,7 @@ func ReadProvider(kr kinds.KindRev, o store.Object) Provider {
 
 // Providers lists the live identity providers, by name. Plan allows one.
 func Providers(v store.View, k Kinds) ([]Provider, error) {
-	objs, err := v.List(k.Root, k.IdentityProvider.Kind, "", 0)
+	objs, err := store.ListAll(v, k.Root, k.IdentityProvider.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,7 @@ type RouteAt struct {
 // Routes lists every route in every tenant, deleted ones included: what the sign-in
 // controller checks against each node's support for sign-in.
 func Routes(v store.View, k Kinds) ([]RouteAt, error) {
-	gws, err := v.List(k.Root, k.Gateway.Kind, "", 0)
+	gws, err := store.ListAll(v, k.Root, k.Gateway.Kind)
 	if err != nil {
 		return nil, err
 	}
@@ -190,9 +190,9 @@ func Routes(v store.View, k Kinds) ([]RouteAt, error) {
 		if to, err := v.Object(t.Parent, k.Tenant.Kind, t.Path[strings.LastIndex(t.Path, "/")+1:]); err == nil {
 			def = FStr(k.Tenant, to, kinds.TenantGateway)
 		}
-		after := ""
+		var after store.Position
 		for {
-			rs, err := v.List(t.ID, k.Route.Kind, after, 0)
+			rs, nextPos, err := v.List(t.ID, k.Route.Kind, after, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -204,10 +204,10 @@ func Routes(v store.View, k Kinds) ([]RouteAt, error) {
 				out = append(out, RouteAt{Route: r, Path: strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + r.Name,
 					Who: FStr(k.Route, r, kinds.RouteWho), Gateway: gw, Node: node[gw]})
 			}
-			if len(rs) < 1000 {
+			if nextPos.Done() {
 				break
 			}
-			after = rs[len(rs)-1].Name
+			after = nextPos
 		}
 	}
 	return out, nil

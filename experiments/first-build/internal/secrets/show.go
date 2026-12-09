@@ -226,9 +226,9 @@ func mustID(s string) ident.ID {
 
 // list calls f for every object of a kind in a tenant, by name.
 func list(v store.View, tenant, kind ident.ID, f func(store.Object) error) error {
-	after := ""
+	var after store.Position
 	for {
-		os, err := v.List(tenant, kind, after, 0)
+		os, nextPos, err := v.List(tenant, kind, after, 0)
 		if err != nil {
 			return err
 		}
@@ -237,10 +237,10 @@ func list(v store.View, tenant, kind ident.ID, f func(store.Object) error) error
 				return err
 			}
 		}
-		if len(os) < 1000 {
+		if nextPos.Done() {
 			break
 		}
-		after = os[len(os)-1].Name
+		after = nextPos
 	}
 	return nil
 }

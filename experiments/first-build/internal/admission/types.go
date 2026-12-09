@@ -113,6 +113,10 @@ type ObjectDiff struct {
 	// Derives says what the object derives, for a kind a controller converges: the instance
 	// a new workload makes, or what its retirement stops (internal/derive).
 	Derives []string `json:"derives,omitempty"`
+	// FromRev and ToRev are set by a diff whose two sides are in different revisions of the
+	// object's kind: their numbers.
+	FromRev int `json:"from_rev,omitempty"`
+	ToRev   int `json:"to_rev,omitempty"`
 }
 
 type FieldDiff struct {
@@ -120,6 +124,10 @@ type FieldDiff struct {
 	Name string          `json:"name"`
 	Old  json.RawMessage `json:"old,omitempty"` // absent for a new object
 	New  json.RawMessage `json:"new"`
+	// OldAbsent and NewAbsent mark a side whose kind revision lacks the field (a diff
+	// across a kind change; ADR 0002): absent, not null.
+	OldAbsent bool `json:"old_absent,omitempty"`
+	NewAbsent bool `json:"new_absent,omitempty"`
 	// Effect is a changed field's effect on what runs, for a kind a controller converges:
 	// "replace: a new placement generation", "restart: ..." or "live: ...".
 	Effect string `json:"effect,omitempty"`

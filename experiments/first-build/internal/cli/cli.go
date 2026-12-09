@@ -257,6 +257,9 @@ func PrintObject(w io.Writer, o api.Object) {
 	fmt.Fprintf(w, "%s %s in %s\n", o.Kind, o.Name, o.Tenant)
 	fmt.Fprintf(w, "  id         %s\n", o.ID)
 	fmt.Fprintf(w, "  kind       %s (kind revision %s)\n", o.KindID, o.KindRev)
+	if o.KindRevNow != 0 {
+		fmt.Fprintf(w, "  shape      kind revision %d, as it was written; the kind was at revision %d at this read point\n", o.KindRevN, o.KindRevNow)
+	}
 	fmt.Fprintf(w, "  rev        %s at index %s\n", o.Rev, o.Index)
 	cs := "none"
 	if !o.Changeset.IsZero() {
@@ -414,12 +417,25 @@ func Diff(args []string) int {
 			fmt.Fprintf(Out, "+ %s %s %s (new)\n", o.Kind, o.Name, o.ID)
 		case "retire":
 			fmt.Fprintf(Out, "- %s %s %s (retired)\n", o.Kind, o.Name, o.ID)
+		case "update":
+			if o.FromRev != 0 {
+				fmt.Fprintf(Out, "~ %s %s %s (kind revision %d -> %d)\n", o.Kind, o.Name, o.ID, o.FromRev, o.ToRev)
+			} else {
+				fmt.Fprintf(Out, "~ %s %s %s\n", o.Kind, o.Name, o.ID)
+			}
 		default:
 			fmt.Fprintf(Out, "~ %s %s %s\n", o.Kind, o.Name, o.ID)
 		}
 		for _, f := range o.Fields {
 			if f.Old != nil {
-				fmt.Fprintf(Out, "    %s (field %d): %s -> %s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New))
+				old, nw := Plain(f.Old), Plain(f.New)
+				if f.OldAbsent {
+					old = "(absent)"
+				}
+				if f.NewAbsent {
+					nw = "(absent)"
+				}
+				fmt.Fprintf(Out, "    %s (field %d): %s -> %s\n", f.Name, f.ID, old, nw)
 			} else {
 				fmt.Fprintf(Out, "    %s (field %d) = %s\n", f.Name, f.ID, Plain(f.New))
 			}
@@ -450,7 +466,14 @@ func History(args []string) int {
 		return fail(err)
 	}
 	for _, o := range objs {
-		fmt.Fprintf(Out, "rev %s at index %s by %s, %s\n", o.Rev, o.Index, o.Writer, o.State)
+		if m := o.Migration; m != nil {
+			// A migration's move: its own entry, applied by the kind change's actor, with the
+			// object's writer kept.
+			fmt.Fprintf(Out, "rev %s at index %s by the migration of kind %s to revision %d (changeset %s, applied by %s), writer %s kept, %s\n",
+				o.Rev, o.Index, m.Kind, m.To, m.Changeset, m.By, o.Writer, o.State)
+		} else {
+			fmt.Fprintf(Out, "rev %s at index %s by %s, %s\n", o.Rev, o.Index, o.Writer, o.State)
+		}
 		for _, f := range o.Fields {
 			fmt.Fprintf(Out, "  %s = %s\n", f.Name, Plain(f.Value))
 		}

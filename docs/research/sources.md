@@ -1232,11 +1232,11 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 - [GC guide](https://go.dev/doc/gc-guide#Memory_limit). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [Go 1.20 notes](https://go.dev/doc/go1.20). Cited in [tenant-code-and-secrets.md](tenant-code-and-secrets.md).
 - [Go 1.24 notes](https://go.dev/doc/go1.24). Cited in [evidence-audit.md](evidence-audit.md).
+- [Go 1.26 notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 - [Go 1.27 notes](https://go.dev/doc/go1.27). Cited in [evidence-audit.md](evidence-audit.md).
 - [Go blog](https://go.dev/blog/testing-time). Cited in [store-unconstrained.md](store-unconstrained.md).
 - [go.dev/ref/mod](https://go.dev/ref/mod). Cited in [config-language-bakeoff-go.md](config-language-bakeoff-go.md).
 - [release history](https://go.dev/doc/devel/release). Cited in [evidence-audit.md](evidence-audit.md).
-- [release notes](https://go.dev/doc/go1.26). Cited in [crypto-baseline.md](crypto-baseline.md), [evidence-audit.md](evidence-audit.md).
 
 ## docs.github.com
 
@@ -1758,7 +1758,7 @@ A local copy of Brian Grant's [The Technical History of Kubernetes](https://itne
 
 ## docs.dolthub.com
 
-- [querying history](https://docs.dolthub.com/sql-reference/version-control/querying-history). Cited in [state-model-prior-art.md](state-model-prior-art.md), [store-options.md](store-options.md), [design.md](../design.md).
+- [Querying history](https://docs.dolthub.com/sql-reference/version-control/querying-history). Cited in [state-model-prior-art.md](state-model-prior-art.md), [store-options.md](store-options.md), [design.md](../design.md).
 - [system tables](https://docs.dolthub.com/sql-reference/version-control/dolt-system-tables). Cited in [state-model-prior-art.md](state-model-prior-art.md).
 
 ## docs.gitlab.com

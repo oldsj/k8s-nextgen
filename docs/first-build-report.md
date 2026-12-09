@@ -74,10 +74,10 @@ Before stage 3, a pass changed the stored formats once, while stores are disposa
 - **A kept, chained log.** Segments below a snapshot are sealed, not deleted, and kept for 7 days or 8 GB by default; each record is chained by hash, and `nextgen log verify` checks the chain. Entries took 1.3 to 1.4 KB each ([ADR 0009](adr/0009-sqlite-under-raft-in-process.md)).
 - **Deadlines and backoff on running time,** so a wall-clock step does not move them, and a pause found by the wall clock running ahead of the monotonic clock ([ADR 0028](adr/0028-evidence-outcomes-and-watches.md)).
 - **A protocol version range** in the node handshake, with the agent's release and the cluster version ([ADR 0020](adr/0020-upgrades-expand-finalize-contract.md)).
-- **Four verdicts for a failed entry,** counted in status. Whether the fourth, other, should halt the member is open ([ADR 0009](adr/0009-sqlite-under-raft-in-process.md#open)).
+- **Four verdicts for a failed entry,** counted in status, the first three decided from data the applier reads, not from the engine's error text. Whether the fourth, other, should halt the member is open ([ADR 0009](adr/0009-sqlite-under-raft-in-process.md#open)).
 - **The review's small fixes.** Declared-kind fields are read only through the release's list; the two weak checks in `stage2.sh` now check the exact result; explain says once which reports came before the control plane started.
 
-Still running: the store's conformance checks, and one independent verification pass. The laptop sleep test, which shows whether a real suspend is seen, is the owner's.
+All five slices are built and pushed, with conformance checks on the store's interface (`nextgen debug conformance`). What remains is one independent verification pass, which is running, and the owner's laptop sleep test, which shows whether a real suspend is seen.
 
 ## Open findings
 

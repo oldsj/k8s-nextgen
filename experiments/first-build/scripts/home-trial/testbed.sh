@@ -13,6 +13,8 @@
 #   sha256. Its API serves a certificate from a root made here (TESTBED_API_ROOT). It queries
 #   only the DNS server below (-dnsserver) and issues from a root it makes at each start
 #   (TESTBED_ISSUING_ROOT, fetched from its management API). PEBBLE_VA_NOSLEEP=1, -strict false.
+#   Its certificates last TESTBED_CERT_VALIDITY seconds, default 7776000 (90 days); a short one,
+#   such as 150, lets a renewal be watched.
 # - BIND's named as the authoritative server for TESTBED_ZONE, taking dynamic updates
 #   (RFC 2136) signed with a TSIG key (hmac-sha256) that this script makes. The secret is never
 #   printed: TESTBED_TSIG_FILE is the key in BIND's format (for nsupdate -k), and
@@ -211,7 +213,7 @@ pebble_up() {
   "externalAccountBindingRequired": false,
   "retryAfter": {"authz": 3, "order": 5},
   "keyAlgorithm": "ecdsa",
-  "profiles": {"default": {"description": "test bed", "validityPeriod": 7776000}}
+  "profiles": {"default": {"description": "test bed", "validityPeriod": ${TESTBED_CERT_VALIDITY:-7776000}}}
 }}
 EOF
 	if ! alive "$TB/pebble/pebble.pid"; then

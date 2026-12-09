@@ -22,6 +22,7 @@ import (
 	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/subtle"
@@ -76,6 +77,14 @@ var oidcFaults = map[string]string{
 	"error":            "the authorization endpoint sends the person back with an error",
 	"reuse-code":       "a code is redeemed as often as it is sent",
 	"no-pkce":          "the code verifier is not checked",
+	// Lies about the provider's own description and its key set, for the control plane.
+	"desc-issuer":         "the description names another issuer",
+	"desc-big":            "the description is over 1 MiB",
+	"desc-hs-only":        "the description offers only HS256 and none",
+	"desc-mixed":          "the description also lists RS256, HS256 and none, and the key carries an x5u member (accepted: ES384 and RS256 are kept, the member is dropped)",
+	"desc-redirect":       "the description's address answers with a redirect to another host",
+	"desc-keys-elsewhere": "the description puts the key set on another host",
+	"keys-weak":           "the key set holds only keys that must never be used: a symmetric key, an RSA key of 1024 bits, a key with its private part, and a key for HS256",
 }
 
 type oidcPerson struct {
@@ -216,9 +225,36 @@ func oidcListenerCert(name, ip string) (tls.Certificate, []byte, error) {
 		pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}), nil
 }
 
+// lie is the fault set now.
+func (p *oidcProvider) lie() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fault
+}
+
 func (p *oidcProvider) discovery(w http.ResponseWriter, r *http.Request) {
+	doc := p.description()
+	switch p.lie() {
+	case "desc-issuer":
+		doc["issuer"] = "https://accounts.elsewhere.example"
+	case "desc-big":
+		doc["padding"] = strings.Repeat("x", 1<<20)
+	case "desc-hs-only":
+		doc["id_token_signing_alg_values_supported"] = []string{"HS256", "none"}
+	case "desc-mixed":
+		doc["id_token_signing_alg_values_supported"] = []string{"ES384", "RS256", "HS256", "none"}
+	case "desc-keys-elsewhere":
+		doc["jwks_uri"] = "https://keys.elsewhere.example/keys"
+	case "desc-redirect":
+		http.Redirect(w, r, "https://elsewhere.example/.well-known/openid-configuration", http.StatusFound)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{
+	_ = json.NewEncoder(w).Encode(doc)
+}
+
+func (p *oidcProvider) description() map[string]any {
+	return (map[string]any{
 		"issuer":                                p.issuer,
 		"authorization_endpoint":                p.issuer + "/authorize",
 		"token_endpoint":                        p.issuer + "/token",
@@ -238,10 +274,27 @@ func (p *oidcProvider) keys(w http.ResponseWriter, r *http.Request) {
 	x, y := make([]byte, 48), make([]byte, 48)
 	pub.X.FillBytes(x)
 	pub.Y.FillBytes(y)
+	b64 := base64.RawURLEncoding.EncodeToString
+	good := map[string]string{"kty": "EC", "crv": "P-384", "use": "sig", "alg": "ES384", "kid": p.kid, "x": b64(x), "y": b64(y)}
+	keys := []map[string]string{good}
+	switch p.lie() {
+	case "desc-mixed":
+		good["x5u"] = "https://elsewhere.example/chain.pem" // a member the control plane must not pass on
+	case "keys-weak":
+		weak, err := rsa.GenerateKey(rand.Reader, 1024)
+		if err != nil {
+			http.Error(w, "no key", http.StatusInternalServerError)
+			return
+		}
+		keys = []map[string]string{
+			{"kty": "oct", "kid": "symmetric", "k": b64([]byte("a symmetric key a provider must never publish"))},
+			{"kty": "RSA", "kid": "rsa-1024", "use": "sig", "n": b64(weak.N.Bytes()), "e": "AQAB"},
+			{"kty": "EC", "crv": "P-384", "kid": "with-private-part", "x": b64(x), "y": b64(y), "d": b64(p.otherKey.D.FillBytes(make([]byte, 48)))},
+			{"kty": "EC", "crv": "P-384", "kid": "for-hs256", "alg": "HS256", "x": b64(x), "y": b64(y)},
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
-		"kty": "EC", "crv": "P-384", "use": "sig", "alg": "ES384", "kid": p.kid,
-		"x": base64.RawURLEncoding.EncodeToString(x), "y": base64.RawURLEncoding.EncodeToString(y)}}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"keys": keys})
 }
 
 func (p *oidcProvider) setPerson(w http.ResponseWriter, r *http.Request) {

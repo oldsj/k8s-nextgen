@@ -4,7 +4,10 @@ import json, os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE = "docker.io/library/postgres:17.12-alpine3.25"
-SECRET = [{"secret": "pg", "field": "password", "path": "/run/secrets/pg-password", "user": 70}]  # 70: postgres in the alpine image
+# Owned by root, mode 0400. A sandbox's root has no CAP_DAC_OVERRIDE, so a file owned by
+# postgres (70) cannot be read by the image's entrypoint, which reads it as root before it
+# drops to postgres. The entrypoint passes the password on to Postgres in its environment.
+SECRET = [{"secret": "pg", "field": "password", "path": "/run/secrets/pg-password"}]
 
 
 def sh(name):

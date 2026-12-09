@@ -216,7 +216,7 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 		return ag.jitter(), 0, false
 	}
 	defer c.Close()
-	hello := nodeproto.Hello{Node: ag.o.Node, Incarnation: ag.inc, Agent: ag.o.Version, Capability: nodeproto.Capability,
+	hello := nodeproto.Hello{Node: ag.o.Node, Incarnation: ag.inc, Agent: ag.o.Version, Capability: nodeproto.CapabilitySignIn,
 		Schema: nodeproto.SchemaHash(), Inventory: ag.inventory(),
 		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: ag.o.Release,
 		Run: ag.run, Classes: []string{"sandbox"}, Runtime: ag.runtime}

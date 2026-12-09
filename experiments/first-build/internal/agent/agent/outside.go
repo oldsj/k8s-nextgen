@@ -12,10 +12,13 @@ package agent
 //   - internet: the port, to public IPv4 addresses only (netns.Public).
 //   - name: each address the resolver gave this instance for the name, on the port, until
 //     the answer's TTL runs out (at least 30 s, at most 1 h).
-// A name's answer keeps only public addresses. A declared public name whose owner points
-// it at 192.168.1.1 would otherwise open the home network (DNS rebinding); the address is
-// dropped from the reply and never joins the allow list. Naming a private prefix is the
-// only way to reach one.
+// A name's answer keeps an address on a port when it is public, or when it falls inside a
+// prefix the same workload declares on that port. A declared public name whose owner points
+// it at 192.168.1.1 would otherwise open the home network (DNS rebinding); rebinding into a
+// declared prefix is no escalation, as the owner chose that prefix. Any other address is
+// dropped from the reply, logged, and never joins the allow list. Never kept, declared or
+// not: the node's own addresses (even inside a declared prefix), the pool, "this network",
+// loopback, link-local, multicast and the reserved block (keepable).
 //
 // The resolver listens on the pool's first address, port 53, UDP and TCP. It answers only
 // A queries for names the asking instance declares, by forwarding them to the machine's own
@@ -103,6 +106,59 @@ func upstreams(path string) []string {
 	return out
 }
 
+// never are the ranges a name's answer never adds, whatever the workload declares.
+var never = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+}
+
+// keepable reports whether a name's answer address a may join an allow list on a port, given
+// the prefixes the same workload declares on that port. The reason is for the log.
+func keepable(a netip.Addr, port int, declared map[int][]netip.Prefix, own []netip.Addr, pool netip.Prefix) (bool, string) {
+	if !a.Is4() {
+		return false, "not IPv4"
+	}
+	for _, o := range own {
+		if o == a {
+			return false, "the node's own address"
+		}
+	}
+	if pool.Contains(a) {
+		return false, "in the node's instance pool"
+	}
+	for _, p := range never {
+		if p.Contains(a) {
+			return false, "in " + p.String() + ", never reachable"
+		}
+	}
+	if netns.Public(a, own) {
+		return true, ""
+	}
+	for _, p := range declared[port] {
+		if p.Contains(a) {
+			return true, ""
+		}
+	}
+	return false, "not a public address, and in no prefix declared on this port"
+}
+
+// declaredPrefixes is a workload's declared IPv4 prefixes, by port.
+func declaredPrefixes(x *exe) map[int][]netip.Prefix {
+	m := map[int][]netip.Prefix{}
+	for _, o := range x.a.Outside {
+		if o.Kind != "prefix" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(o.Destination); err == nil && p.Addr().Is4() {
+			m[o.Port] = append(m[o.Port], p.Masked())
+		}
+	}
+	return m
+}
+
 // outsideAllowed is every live instance's allow list, for the rules. The caller holds ag.mu.
 // Expired answers, and answers for a name or port no longer declared, are dropped here.
 func (ag *Agent) outsideAllowed(live func(*exe) bool) ([]outAllow, []outInternet) {
@@ -128,10 +184,16 @@ func (ag *Agent) outsideAllowed(live func(*exe) bool) ([]outAllow, []outInternet
 	}
 	o := ag.out
 	now := time.Now()
+	own := netns.OwnIPv4()
 	o.mu.Lock()
 	for k, until := range o.answers {
 		x := ag.execs[k.inst]
 		if !now.Before(until) || x == nil || !live(x) || !declared[answerKey{inst: k.inst, name: k.name, port: k.port}] {
+			delete(o.answers, k)
+			continue
+		}
+		// A private address stays only while its prefix is still declared on the port.
+		if ok, _ := keepable(k.addr, k.port, declaredPrefixes(x), own, ag.o.IPv4Pool); !ok {
 			delete(o.answers, k)
 			continue
 		}
@@ -211,12 +273,14 @@ func (ag *Agent) resolve(w dns.ResponseWriter, q *dns.Msg) {
 	ag.mu.Lock()
 	var inst ident.ID
 	var ports []int
+	var prefixes map[int][]netip.Prefix
 	found := false
 	for id, x := range ag.execs {
 		if x.r == nil || x.ended || x.r.IPv4 != src.String() {
 			continue
 		}
 		inst, found = id, true
+		prefixes = declaredPrefixes(x)
 		for _, o := range x.a.Outside {
 			if o.Kind == "name" && o.Destination == name {
 				ports = append(ports, o.Port)
@@ -244,17 +308,31 @@ func (ag *Agent) resolve(w dns.ResponseWriter, q *dns.Msg) {
 	}
 	m.Rcode = r.Rcode
 	own := netns.OwnIPv4()
-	var addrs []netip.Addr
+	type kept struct {
+		a    netip.Addr
+		port int
+	}
+	var keep []kept
 	ttl := answerMax
 	for _, rr := range r.Answer {
 		switch rr := rr.(type) {
 		case *dns.A:
 			a, ok := netip.AddrFromSlice(rr.A.To4())
-			if !ok || !netns.Public(a, own) {
-				ag.logf("resolver: %s for instance %s: dropped %s, not a public address", name, inst, rr.A)
+			if !ok {
 				continue
 			}
-			addrs = append(addrs, a)
+			kept1, why := false, ""
+			for _, p := range ports {
+				if k, w := keepable(a, p, prefixes, own, ag.o.IPv4Pool); k {
+					keep, kept1 = append(keep, kept{a, p}), true
+				} else {
+					why = w
+				}
+			}
+			if !kept1 {
+				ag.logf("resolver: %s for instance %s: dropped %s: %s", name, inst, a, why)
+				continue
+			}
 		case *dns.CNAME:
 		default:
 			continue
@@ -267,18 +345,16 @@ func (ag *Agent) resolve(w dns.ResponseWriter, q *dns.Msg) {
 	if ttl < answerMin {
 		ttl = answerMin
 	}
-	if len(addrs) == 0 {
+	if len(keep) == 0 {
 		return
 	}
 	until := time.Now().Add(ttl)
 	o := ag.out
 	o.mu.Lock()
-	for _, a := range addrs {
-		for _, p := range ports {
-			k := answerKey{inst: inst, name: name, addr: a, port: p}
-			if until.After(o.answers[k]) {
-				o.answers[k] = until
-			}
+	for _, kp := range keep {
+		k := answerKey{inst: inst, name: name, addr: kp.a, port: kp.port}
+		if until.After(o.answers[k]) {
+			o.answers[k] = until
 		}
 	}
 	o.mu.Unlock()

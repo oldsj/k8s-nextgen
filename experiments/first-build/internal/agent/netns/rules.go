@@ -40,6 +40,10 @@ type Flow struct {
 type GatewayOut struct {
 	UID int
 	To  []netip.AddrPort // IPv6
+	// Provider is sign-in's one outside destination (plans/c4-sign-in.md, D8): the identity
+	// provider's token endpoint, as the agent resolved it. Nothing wider: one port, on those
+	// addresses.
+	Provider []netip.AddrPort
 }
 
 // Ruleset is the table's text for nft -f: it replaces the table in one transaction.
@@ -84,12 +88,28 @@ func Ruleset(insts []Instance, flows []Flow, gw *GatewayOut) string {
 			}
 		}
 		b.WriteString(set("gateway", "ipv6_addr . inet_service", to))
+		// Sign-in's block: the gateway's user may also open a connection to the identity
+		// provider's token endpoint, by address and port. It is kept apart from every other
+		// outbound rule.
+		var p4, p6 []string
+		for _, ap := range gw.Provider {
+			a := ap.Addr().Unmap()
+			if a.Is4() {
+				p4 = append(p4, fmt.Sprintf("%s . %d", a, ap.Port()))
+			} else if a.Is6() {
+				p6 = append(p6, fmt.Sprintf("%s . %d", a.WithZone(""), ap.Port()))
+			}
+		}
+		b.WriteString(set("provider4", "ipv4_addr . inet_service", p4))
+		b.WriteString(set("provider6", "ipv6_addr . inet_service", p6))
 		fmt.Fprintf(&b, `  chain output { type filter hook output priority filter; policy accept;
     meta skuid %d ct state established,related accept
     meta skuid %d ct state new ip6 daddr . tcp dport @gateway accept
+    meta skuid %d ct state new ip daddr . tcp dport @provider4 accept
+    meta skuid %d ct state new ip6 daddr . tcp dport @provider6 accept
     meta skuid %d counter drop
   }
-`, gw.UID, gw.UID, gw.UID)
+`, gw.UID, gw.UID, gw.UID, gw.UID, gw.UID)
 	}
 	b.WriteString(`  chain prerouting { type filter hook prerouting priority raw; policy accept;
     iifname "ngh*" ip6 saddr fe80::/10 accept

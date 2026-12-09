@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/gateway"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 )
 
 const gatewayUsage = "gateway [--socket PATH]   (the built-in gateway: 443 and 80 on the gateway's address; run by its unit, not as root; with NEXTGEN_TEST_HOOKS=1: --test-snapshot FILE --test-https PORT --test-http PORT)"
@@ -39,5 +41,27 @@ func runGateway(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen gateway: refusing to run as root; the node's rules limit the gateway's own user")
 		return exitError
 	}
+	if got := gateway.SignInAlgs(); !slices.Equal(got, slices.Sorted(slices.Values(derive.SignInAlgs))) {
+		fmt.Fprintln(os.Stderr, "nextgen gateway: the gateway's ID token algorithms differ from the control plane's list; this binary is not built right")
+		return exitError
+	}
 	return gateway.Run(gateway.Options{Socket: *sock, TestSnapshot: *snap, TestHTTPS: *https, TestHTTP: *plain})
 }
+
+// The names and limits the control plane prints and checks (internal/derive) are the ones the
+// gateway serves and enforces. The agent's packages may not import internal/derive, so the
+// two copies meet here: a map literal with the key false twice does not compile, and that is
+// what each line below becomes when its two values differ.
+var (
+	_ = map[bool]int{false: 0, gateway.SignInPrefix == derive.SignInPrefix: 1}
+	_ = map[bool]int{false: 0, gateway.SignInCallbackPath == derive.SignInCallbackPath: 1}
+	_ = map[bool]int{false: 0, gateway.SignInDonePath == derive.SignInDonePath: 1}
+	_ = map[bool]int{false: 0, gateway.SignOutPath == derive.SignOutPath: 1}
+	_ = map[bool]int{false: 0, gateway.HeaderUser == derive.HeaderUser: 1}
+	_ = map[bool]int{false: 0, gateway.HeaderSubject == derive.HeaderSubject: 1}
+	_ = map[bool]int{false: 0, gateway.HeaderIssuer == derive.HeaderIssuer: 1}
+	_ = map[bool]int{false: 0, gateway.HeaderEmail == derive.HeaderEmail: 1}
+	_ = map[bool]int{false: 0, gateway.HeaderGroups == derive.HeaderGroups: 1}
+	_ = map[bool]int{false: 0, gateway.SignInRSAMinBits == derive.SignInRSAMinBits: 1}
+	_ = map[bool]int{false: 0, gateway.SignInRSAMaxBits == derive.SignInRSAMaxBits: 1}
+)

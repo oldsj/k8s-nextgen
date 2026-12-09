@@ -1919,3 +1919,23 @@ The change is in `internal/agent/gateway/proxy.go`, three places:
 Nothing else in the sign-in files changed.
 
 Shown on the trial VM: a WebSocket-style upgraded connection (101, then a line a second) to a Python backend through the gateway. `delete route ws` committed while the connection was open, and the connection ended 2.4 s after the commit.
+
+## Build log: a declared name's private answer, inside a declared prefix
+
+The resolver's rule for a declared name's addresses changed. An address is kept on a port when it is public, or when it falls inside a prefix the same workload declares on that port. A home network's names of interest often answer with private addresses: an identity provider, a NAS, anything behind split DNS. The owner who declared that network can now reach them by name. Rebinding into a declared prefix is no escalation. Rebinding anywhere else is dropped from the reply and logged with the reason.
+
+Never kept, declared or not:
+- the node's own IPv4 addresses, every interface's, the pool's first address among them. A declared prefix that covers one of them still excludes that address, and that address only;
+- the instance pool, because instances reach each other through `calls`, not around it;
+- 0/8, loopback, link-local, multicast and 240/4.
+
+A private address stays in the allow list only while its prefix is still declared on that port. A live change that removes the prefix drops it at the next rebuild.
+
+Shown on the trial VM. Two workloads declared the same four names on port 5432. `withprefix` also declared `10.0.0.0/8` on 5432; `noprefix` did not. The names are nip.io names, which answer with the address written in them, so no home address left the machine.
+
+| Name answers | withprefix | noprefix |
+|---|---|---|
+| 10.20.30.40 | answered 10.20.30.40 | empty: "not a public address, and in no prefix declared on this port" |
+| 10.89.0.1, the pool's first address, on the node | empty: "the node's own address" | empty |
+| 10.89.0.77, in the pool | empty: "in the node's instance pool" | empty |
+| 127.0.0.2 | empty: "in 127.0.0.0/8, never reachable" | empty |

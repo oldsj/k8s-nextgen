@@ -31,6 +31,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -47,19 +49,23 @@ var allowedAlgs = map[string]jose.SignatureAlgorithm{
 }
 
 const (
-	tokenTimeout  = 10 * time.Second
-	tokenBody     = 1 << 20
-	tokenCalls    = 16 // at most this many code exchanges at once, over every gateway
-	clockSkew     = 60 * time.Second
-	iatMaxAge     = 10 * time.Minute
-	maxValue      = 255 // bytes in sub, the name and the email
-	maxGroups     = 64
-	maxGroup      = 128 // bytes in one group
-	maxSignedIn   = 30 * 24 * time.Hour
-	maxKeys       = 8
-	minRSABits    = 2048
-	maxCodeBytes  = 4096
-	maxStateBytes = sealMax
+	tokenTimeout = 10 * time.Second
+	tokenBody    = 1 << 20
+	tokenCalls   = 16 // at most this many code exchanges at once, over every gateway
+	clockSkew    = 60 * time.Second
+	iatMaxAge    = 10 * time.Minute
+	maxValue     = 255 // bytes in sub, the name and the email
+	maxGroups    = 64
+	maxGroup     = 128 // bytes in one group
+	maxSignedIn  = 30 * 24 * time.Hour
+	maxKeys      = 8
+	// The limits of a provider's RSA key. internal/derive holds the same numbers for the
+	// control plane (SignInRSAMinBits, SignInRSAMaxBits); cmd/nextgen does not compile if the
+	// two differ. The agent's import rule keeps this package from importing that one.
+	SignInRSAMinBits = 2048
+	SignInRSAMaxBits = 4096
+	maxCodeBytes     = 4096
+	maxStateBytes    = sealMax
 )
 
 // signIn is one gateway's settings, checked and ready to use. Its secret values are never
@@ -112,19 +118,32 @@ func newSignIn(s SignIn) (*signIn, error) {
 	if si.tokenAuth != "basic" && si.tokenAuth != "post" {
 		return nil, errors.New("token_auth is neither basic nor post")
 	}
+	// Every endpoint is on the issuer's own origin, as the control plane records them: the
+	// browser is sent to, and the client secret goes to, the one host the owner declared.
+	iu, err := httpsURL(s.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("issuer: %v", err)
+	}
 	au, err := httpsURL(s.AuthorizationEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("authorization_endpoint: %v", err)
+	}
+	if origin(au) != origin(iu) {
+		return nil, errors.New("authorization_endpoint is not on the issuer's origin")
 	}
 	si.authURL = au
 	tu, err := httpsURL(s.TokenEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("token_endpoint: %v", err)
 	}
+	if origin(tu) != origin(iu) {
+		return nil, errors.New("token_endpoint is not on the issuer's origin")
+	}
 	si.tokenURL = tu.String()
 	if s.EndSessionEndpoint != "" {
-		if eu, err := httpsURL(s.EndSessionEndpoint); err == nil {
-			si.endSession = eu.String() // shown as text on the sign-out page; one that is not https is left out
+		// Shown as text on the sign-out page. One that is not https, or is elsewhere, is left out.
+		if eu, err := httpsURL(s.EndSessionEndpoint); err == nil && origin(eu) == origin(iu) {
+			si.endSession = eu.String()
 		}
 	}
 	openid := false
@@ -146,7 +165,7 @@ func newSignIn(s SignIn) (*signIn, error) {
 	if len(si.algs) == 0 {
 		return nil, errors.New("algs names no algorithm the gateway accepts")
 	}
-	if si.provKeys, err = publicKeys(s.JWKS); err != nil {
+	if si.provKeys, err = publicKeys(s.JWKS, si.algs); err != nil {
 		return nil, fmt.Errorf("jwks: %v", err)
 	}
 	switch si.nameClaim {
@@ -238,6 +257,26 @@ func httpsURL(s string) (*url.URL, error) {
 	return u, nil
 }
 
+// origin is a URL's scheme, lower-case host and port, with 443 written out for https.
+func origin(u *url.URL) string {
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
+// SignInAlgs lists the ID token algorithms the gateway accepts, sorted, for cmd/nextgen's
+// check that the control plane's list is the same.
+func SignInAlgs() []string {
+	var out []string
+	for a := range allowedAlgs {
+		out = append(out, a)
+	}
+	sort.Strings(out)
+	return out
+}
+
 // validHost says whether s is a lower-case DNS host name.
 func validHost(s string) bool {
 	if s == "" || len(s) > 253 {
@@ -259,7 +298,7 @@ func validHost(s string) bool {
 // publicKeys reads a JWK Set and keeps its public signing keys: RSA of 2048 bits or more,
 // ECDSA and Ed25519, with "use" absent or "sig". A key of another kind, a symmetric key and a
 // private key are left out one by one, so one odd key does not cost the set.
-func publicKeys(text string) ([]jose.JSONWebKey, error) {
+func publicKeys(text string, algs []jose.SignatureAlgorithm) ([]jose.JSONWebKey, error) {
 	var set struct {
 		Keys []json.RawMessage `json:"keys"`
 	}
@@ -272,9 +311,13 @@ func publicKeys(text string) ([]jose.JSONWebKey, error) {
 		if k.UnmarshalJSON(raw) != nil || !k.Valid() || (k.Use != "" && k.Use != "sig") {
 			continue
 		}
+		// A key that names its algorithm is for that one, and it must be one this entry allows.
+		if k.Algorithm != "" && !slices.Contains(algs, jose.SignatureAlgorithm(k.Algorithm)) {
+			continue
+		}
 		switch pk := k.Key.(type) {
 		case *rsa.PublicKey:
-			if pk.N.BitLen() < minRSABits {
+			if pk.N.BitLen() < SignInRSAMinBits || pk.N.BitLen() > SignInRSAMaxBits {
 				continue
 			}
 		case *ecdsa.PublicKey, ed25519.PublicKey:

@@ -34,8 +34,9 @@ import (
 	"time"
 )
 
-// The reserved path and the names the app sees. internal/derive/signin.go is to hold the same
-// values for the plan's lines; until it does, these are the only copy.
+// The reserved path and the names the app sees. internal/derive/signin.go holds the same
+// values for the plan's lines. The agent's import rule keeps this package from importing that
+// one, so cmd/nextgen/gateway.go compares the two and does not compile if they differ.
 const (
 	SignInPrefix       = "/.nextgen/"
 	SignInCallbackPath = "/.nextgen/sign-in/callback"

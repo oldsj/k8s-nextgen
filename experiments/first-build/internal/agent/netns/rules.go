@@ -75,8 +75,10 @@ func Ruleset(insts []Instance, flows []Flow) string {
     iifname "ngh*" iifname . ip saddr != @src4 drop
   }
   chain forward { type filter hook forward priority filter; policy accept;
-    ct state established,related accept
-    iifname "ngh*" ct state new iifname . ip6 daddr . tcp dport @calls oifname . ip6 saddr . tcp dport @accepts accept
+    iifname != "ngh*" oifname != "ngh*" accept
+    ct state related meta l4proto icmpv6 accept
+    ct direction original iifname . ip6 daddr . tcp dport @calls oifname . ip6 saddr . tcp dport @accepts accept
+    ct direction reply oifname . ip6 saddr . tcp sport @calls iifname . ip6 daddr . tcp sport @accepts accept
     iifname "ngh*" drop
     oifname "ngh*" drop
   }

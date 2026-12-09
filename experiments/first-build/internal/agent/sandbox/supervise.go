@@ -164,3 +164,36 @@ func StartError(log string) string {
 	}
 	return ""
 }
+
+// FindSupervisor finds a live supervisor of an execution by its command line, for an agent
+// that died before it recorded the supervisor's PID.
+func FindSupervisor(execDir string) (pid int, start uint64, ok bool) {
+	ents, _ := os.ReadDir("/proc")
+	for _, e := range ents {
+		n, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil {
+			continue
+		}
+		args := strings.Split(strings.TrimRight(string(b), "\x00"), "\x00")
+		if len(args) < 3 || args[len(args)-1] != execDir {
+			continue
+		}
+		sup := false
+		for _, a := range args[1 : len(args)-1] {
+			if a == "supervise" {
+				sup = true
+			}
+		}
+		if !sup {
+			continue
+		}
+		if st, alive := ProcStart(n); alive {
+			return n, st, true
+		}
+	}
+	return 0, 0, false
+}

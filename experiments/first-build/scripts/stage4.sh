@@ -615,6 +615,9 @@ if wants 6; then
 	kill -CONT "$APID"
 	waitfor 40 '^converged$' view workload web --tenant s7 --field outcome.state
 	[ "$(vf s7 web instance.node)" = "$NODE" ] || fail "the new web is not on $NODE"
+	# W1 retires once its execution has stopped: httpd as PID 1 ignores TERM, so that can take
+	# the whole 10 s stop_grace, after W2 has converged.
+	waitfor 20 '^retired$' get --id "$W1" --field state
 	nx 0 explain --changeset "$C1"
 	say "$OUT"
 	needre "^ *workload web $W1: retired" "explain"

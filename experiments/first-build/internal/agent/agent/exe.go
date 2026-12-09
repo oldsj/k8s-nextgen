@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
@@ -63,7 +64,8 @@ type exe struct {
 	ended      bool // ended and cleaned up
 	endSent    bool // a sent report showed it ended
 	adopted    bool
-	unclean    bool // ended at adoption; cleaned up after the welcome
+	hostsMu    sync.Mutex // one hosts writer at a time
+	unclean    bool       // ended at adoption; cleaned up after the welcome
 
 	after  *exe // the previous generation, gone before this one starts
 	stopc  chan struct{}
@@ -227,11 +229,21 @@ func (x *exe) start() bool {
 	if err := step(); err != nil {
 		return fail(func() { x.startErr = err.Error() })
 	}
+	// The record says started before the supervisor exists, so an agent killed in between
+	// never starts this execution again: adoption finds the supervisor by its command line,
+	// or, with none, counts the execution as dropped.
+	r.Phase, r.StartedBoot = state.Started, state.BootNanos()
+	if err := ag.d.WriteRecord(r); err != nil {
+		return fail(func() { x.startErr = err.Error() })
+	}
+	ag.mu.Lock()
+	ag.finished[x.id] = true
+	ag.mu.Unlock()
 	pid, start, err := sandbox.StartSupervisor(x.dir, false)
 	if err != nil {
 		return fail(func() { x.startErr = err.Error() })
 	}
-	r.Phase, r.SupervisorPID, r.SupervisorStart, r.StartedBoot = state.Started, pid, start, state.BootNanos()
+	r.SupervisorPID, r.SupervisorStart = pid, start
 	ag.d.WriteRecord(r)
 	ag.mu.Lock()
 	ag.finished[x.id] = true
@@ -612,10 +624,22 @@ func (x *exe) rewriteHosts() {
 	if x.r == nil || x.ended {
 		return
 	}
-	addr, err := netip.ParseAddr(x.r.Address)
-	if err != nil {
+	go x.writeHosts()
+}
+
+// writeHosts writes the hosts file from the live calls as they are when it holds the
+// execution's hosts lock. Writers run one at a time and each reads the state afresh, so the
+// last write carries the last change, whatever order the goroutines run in.
+func (x *exe) writeHosts() {
+	x.hostsMu.Lock()
+	defer x.hostsMu.Unlock()
+	x.ag.mu.Lock()
+	if x.r == nil || x.ended {
+		x.ag.mu.Unlock()
 		return
 	}
-	text, p := hosts(addr, hostName(x.a), x.a.Calls), filepath.Join(x.dir, "hosts")
-	go sandbox.WriteHosts(p, text)
+	addr, _ := netip.ParseAddr(x.r.Address)
+	text := hosts(addr, hostName(x.a), append([]nodeproto.Call(nil), x.a.Calls...))
+	x.ag.mu.Unlock()
+	sandbox.WriteHosts(filepath.Join(x.dir, "hosts"), text)
 }

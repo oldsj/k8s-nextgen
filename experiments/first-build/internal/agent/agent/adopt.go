@@ -58,7 +58,7 @@ func (ag *Agent) adoptRead() {
 		case e != nil && r.Phase == state.Started:
 			ad.exited++
 			x.end(e, false, false)
-		case r.Phase == state.Started && st == "running":
+		case r.Phase == state.Started && (st == "running" || supervised(r, dir)):
 			ad.running++
 			x.state = "running"
 			m := sandbox.ReadMem(r.ID)
@@ -69,7 +69,7 @@ func (ag *Agent) adoptRead() {
 				x.oomBoot = state.BootNanos()
 			}
 			x.probe()
-			if !sandbox.SupervisorAlive(r) {
+			if !supervised(r, dir) {
 				ad.waits = append(ad.waits, x)
 			}
 		case r.Phase == state.Preparing:
@@ -221,4 +221,18 @@ func uplink() string {
 		}
 	}
 	return ""
+}
+
+// supervised says whether the execution's supervisor lives. A record without the supervisor's
+// PID (the agent died just after starting it) is matched by command line; the PID found is
+// kept in memory, and written to the record after the welcome.
+func supervised(r *state.Record, dir string) bool {
+	if sandbox.SupervisorAlive(r) {
+		return true
+	}
+	if pid, start, ok := sandbox.FindSupervisor(dir); ok {
+		r.SupervisorPID, r.SupervisorStart = pid, start
+		return true
+	}
+	return false
 }

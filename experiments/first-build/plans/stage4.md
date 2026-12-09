@@ -917,3 +917,23 @@ The unmodified `scripts/stage4.sh`, all steps, in the VM. Two runs in a row pass
 - Step 6 passed.
 - End: `refused S0110` and `stopped 1 instances`, exit 3, nothing left on the machine. With a new token, the agent was welcomed with a new key.
 - No session was lost in these runs. A passing run deletes the agent's log, so a loss would not have been seen unless it failed a step.
+
+## Build log: fixes after the independent check
+
+1. **An execution started twice.** The agent started the supervisor before the record said `started`. A `kill -9` in between left a `preparing` record, and the restarted agent started the same ID again beside the running sandbox.
+   - Now the record is written `started` before the supervisor is started, and adoption finds a supervisor whose PID was never recorded by its command line (`nextgen supervise DIR/exec/ID`).
+   - An agent killed after the write and before the exec leaves a started record with no supervisor and no container. That counts as dropped: a failure with backoff, never a second start.
+   - A `preparing` record now always means no supervisor was started, so it is still cleaned up and started again.
+   - Adoption also takes back a started execution whose supervisor lives while its container is not yet running.
+   - Check: `killwin.sh`, two runs. The caught execution was adopted with its own supervisor, `started <ID>` appeared once, and there were 3 containers, 3 cgroups and 3 namespaces for 3 workloads.
+2. **Open connections outlived a removed call.** The forward chain no longer accepts established traffic as such.
+   - Every packet to or from an `ngh*` veth must match the live sets. The original direction is checked on its destination port. The reply direction is checked on its source port (`ct direction reply oifname . ip6 saddr . tcp sport @calls ...`).
+   - Related ICMPv6 passes, and traffic not touching `ngh*` is untouched.
+   - Cost: two set lookups per forwarded packet instead of one conntrack match. No new tool is needed; the VM has no `conntrack` binary.
+   - Check: `estab.sh`. The echo count stayed at 4 after `calls: []`. An allowed connection kept counting (4, then 10 over 6 s) across a table rebuild caused by a new generation of another workload.
+3. **Hosts writes were unordered.** Each change still starts a goroutine, but writers take a per-execution lock and read the live calls when they hold it. The last write carries the last state.
+4. **Script (B's file), step 6:** before `explain --changeset C1`, the script now waits up to 20 s for W1 to read `retired`.
+   - httpd as PID 1 ignores TERM, so W1's stop takes the whole 10 s `stop_grace`. The explain ran while W1 was still `retiring`.
+   - This was a timing assumption in the script, not a regression.
+
+The unmodified script then passed once, all steps. `agent clean` printed `removed 0`.

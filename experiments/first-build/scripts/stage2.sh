@@ -1024,7 +1024,7 @@ if wants 11; then
 	need "error[R0201] page.host: no declared domain covers page.example.org" "a host outside every domain"
 	need "the declared domains: home.example.com" "R0201's facts"
 	rplan 2 's/page.home.example.com/a.page.home.example.com/'
-	need "error[R0202] page.host: a.page.home.example.com is not one label below home.example.com" "a host too deep"
+	need "error[R0202] page.host: a.page.home.example.com is more than one label below home.example.com" "a host too deep"
 	need "such as a-page.home.example.com" "R0202's fix"
 	rplan 2 's/"port": 8080, "who"/"port": 9999, "who"/'
 	need "error[R0204] page.port: page does not declare port 9999" "a port the workload lacks"
@@ -1525,7 +1525,7 @@ if wants 17; then
 	done
 	say "the fake node's gateway has 0 routes after the delete"
 	nx 0 plan -f "$WORK/deld17.json" --tenant root
-	need "renewal stops: no certificate is ordered or renewed for *.d17.example.com" "the domain delete's plan"
+	need "renewal stops: no certificate is ordered or renewed for d17.example.com and *.d17.example.com" "the domain delete's plan"
 	need "left behind: the certificate key's secret tls-d17 in the root tenant" "the domain delete's plan"
 	say "the domain's delete plans:"
 	say "$OUT" | grep -E 'renewal|left behind|decision stays' | sed 's/^/    /'

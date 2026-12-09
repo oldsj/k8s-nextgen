@@ -385,6 +385,10 @@ _Avoid_: Uptime, monotonic time
 A number each store restore starts, carried in every revision, cursor, placement, session and credential from the first entry, so nothing issued before the restore sorts after it.
 _Avoid_: Generation, epoch, restore count
 
+**Held control plane**:
+A control plane restored from a backup that writes nothing outside its machine, no DNS record, certificate order or backup, until a person with the admin role says it is the live one. Reads, serving and sign-in continue. A copy from a backup cannot be told from the original outside the machine, so only that person can decide.
+_Avoid_: Standby, passive, read-only mode, fenced
+
 **Source**:
 A Git repository and ref that the cluster evaluates into changesets.
 _Avoid_: Application, repo, GitOps app

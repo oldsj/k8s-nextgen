@@ -40,6 +40,8 @@ A secret a controller makes, such as the sign-in key, a certificate's key or the
 - In the first build the list of a secret's versions grows without bound until old versions are destroyed, and the default provider addresses a secret by name, not identity, so a store restored to an earlier point can use a version number again for a different value.
 - A restore opens every secret version on a copy before anything is put in place, so a backup whose sealed file lacks a version is refused, not restored with a gap. The check costs two copies of the backup beside the store's directory. The root key is held only in memory during a restore, and no copy outlives it.
 - A backup's manifest is authenticated under a key derived from the root key, so losing the root key also loses the means to verify a backup.
+- The token in the cluster's DNS ownership records is keyed under another key derived from the root key, so a credential that can write TXT records cannot make the cluster take a name as its own. Cost: a store whose root key is lost no longer recognises its own records, which read as foreign until they are deleted at the DNS host and written again.
+- A control plane restored from a backup has the same root key and cluster identifier as the one the backup came from, so nothing outside can tell the two apart. A restored control plane is therefore held: it writes nothing outside its machine until a person with the admin role says it is the live one.
 
 ## Open
 

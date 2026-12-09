@@ -1,0 +1,49 @@
+run=p4-1k-1000-ram size=1k rate=1000 secs=180 RAFT_SYNC=full SQLITE_FULLFSYNC=1 pagesize=4096 IDFMT=seq DMIX=update IDX=one HIST=idrev SPLIT=0 MAXBATCH=2000 LINGER_US=0 CK_STEP=1048576 CK_RESTART=16777216 CK_CAP=67108864 args=--ckpt inc
+start 2026-12-08 19:52:42 load averages: 5.33 5.00 4.48
+DBDIR=/Volumes/sizingram drive writes before: 5746301972480 0 0 6534180864 
+end   2026-12-08 19:55:53 load averages: 4.87 4.97 4.57
+drive writes after: 5751496482816 0 0 22692110336 
+max WAL sampled: 16 MB; max RSS sampled: 997 MB; files at end:   0B
+2026/12/08 19:52:42.625495 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 19:52:43.388293 prepared /Volumes/sizingram/p4-1k-1000-ram/store.db: indexes=[node] split=false
+2026/12/08 19:52:43.412195 writer pragmas: synchronous=1 fullfsync=1 checkpoint_fullfsync=1
+2026/12/08 19:52:43.412215 sizing: page_size=4096 idfmt=seq dmix=update idx=one hist=idrev split=false ckpt=inc step=1048576 restart=16777216 cap=67108864 maxbatch=2000 linger=0s
+2026/12/08 19:52:43.442120 warmed cache in 29.642375ms
+19:53:02 files_kb=16388 wal=17139232 rss_kb=950976 cpu= 47.6 5.22 4.98 4.48
+19:53:32 files_kb=50180 wal=17192792 rss_kb=1021888 cpu= 57.8 6.04 5.18 4.57
+19:54:03 files_kb=85100 wal=17205152 rss_kb=659168 cpu= 46.6 4.66 4.94 4.50
+19:54:33 files_kb=118892 wal=17205152 rss_kb=694496 cpu= 45.6 4.88 4.96 4.52
+19:55:03 files_kb=152792 wal=17205152 rss_kb=751312 cpu= 51.0 4.93 4.96 4.54
+19:55:33 files_kb=186584 wal=17205152 rss_kb=830336 cpu= 40.8 5.36 5.06 4.59
+phase r1000  offered 180000 applied 180000 (1000.0/s over 180 s) p50 7.7 p99 24.3 p99.9 35.4 max 48.1 ms
+raft log sync per Ready: {'max_ms': 31.295, 'n': 42078, 'p50_ms': 4.013025951482295, 'p90_ms': 4.701899502259774, 'p999_ms': 15.427077030714315, 'p99_ms': 9.978835635640635}
+why=end decisions=180000 cores=0.43 peak_resident=998 MB footprint=1183 MB
+bytes/decision: disk 89775  WAL 29258  raft 1154  bg-ckpt pages 17493  stored 931
+db start 170 MB end 330 MB final ckpt 1.601 ms
+[main] WAL peak 16.4 MB (file 16.4 MB) restarts 918 | bg ckpt n 4682 p50 4.4 p99 8.9 max 16.6 ms, frames 1258783 distinct 768744 (p50 166/ckpt) | restart ckpt n 204 p50 3.0 max 8.1 | backstop ckpt n 0 p50 0.0 p99 0.0 max 0.0 ms
+   pages by b-tree: k_instance_r1_node 35%, k_instance_r1 23%, sqlite_autoindex_h_instance_r1_p0003_1 6%, sqlite_autoindex_h_instance_r1_p0002_1 6%, sqlite_autoindex_h_instance_r1_p0001_1 6%, sqlite_autoindex_h_instance_r1_p0004_1 3%, h_instance_r1_p0003_tenant_rev 2%, h_instance_r1_p0001_tenant_rev 2%
+
+/Users/Shared/k8s-nextgen/experiments/.verify/store-sizing/w/res/p4-1k-1000-ram-trace.csv: 175000 decisions after skipping 5s
+applied latency  p50     7.6  p99    24.2  p99.9    35.3  max    48.1 ms
+raft-commit lat. p50     6.7  p99    21.5  p99.9    31.9  max    45.3 ms   (intended send -> committed in raft, before apply)
+
+segment     p50     p99     max   mean | mean in slowest 1% (>= 24 ms)  share
+gen         0.46     2.1    22.8   0.50 |      0.9 ms    3.0%
+enc         0.01     0.1     4.4   0.01 |      0.0 ms    0.1%
+toraft      2.22     8.7    30.6   2.14 |     10.5 ms   36.2%
+fsync       4.06    12.5    31.3   4.44 |     14.1 ms   48.9%
+repl        0.02     0.1     5.2   0.02 |      0.0 ms    0.2%
+topush      0.00     0.0     0.3   0.00 |      0.0 ms    0.0%
+applyq      0.01     1.1    16.9   0.06 |      0.1 ms    0.3%
+exec        0.37     1.9     9.1   0.49 |      1.6 ms    5.5%
+commit      0.36     2.8    21.1   0.51 |      1.7 ms    5.9%
+ckpt        0.00     0.0     8.2   0.02 |      0.0 ms    0.0%
+post        0.00     0.0     0.1   0.00 |      0.0 ms    0.0%
+
+entries per raft fsync (per Ready): n=40884 p50 4 p90 5 p99 10 max 31
+entries per SQLite apply tx      : n=40863 p50 4 p90 5 p99 10 max 31
+per apply tx: exec p50 0.4 p99 1.6 max 9.1; COMMIT p50 0.36 p99 2.6 max 21.1; JSON decode p99 0.52 max 5.89 ms
+explicit checkpoints: 200 (0.5% of tx), p50 3.0 p99 5.7 max 8.2 ms
+raft fsync per Ready: p50 4.06 p99 10.0 max 31.3 ms
+
+stalls (decisions over 50 ms, overlapping intervals merged): 0 episodes, 0 slow decisions (0.00%) over 175 s

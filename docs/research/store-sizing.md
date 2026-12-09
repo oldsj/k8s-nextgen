@@ -316,3 +316,21 @@ python3 tab.py mine-5k-300
 ```
 
 `run.sh` seeds on first use and keeps seeds in `$W/seed`; it copies the seed for each run and deletes the copy after. `p1a.sh` to `p3.sh` are the chains behind each table. `RAFT_SYNC=barrier|fsync SQLITE_FULLFSYNC=0` gives the cheaper sync rows.
+
+## Part 4: the database on a RAM disk
+
+The question: how much of the latency and the drive writes comes from the SQLite database file, and how much from the Raft log's own sync? The database and its write-ahead log were put on a 4 GiB RAM disk (`hdiutil attach -nomount ram://8388608`, APFS); the Raft log stayed on the internal drive with full flushes, as in the grid. Same binary and `best.env`. `run.sh` takes `DBDIR` for this and reads every block device's cumulative "Bytes (Write)" from `ioreg` before and after each run. The counters confirm where the writes went: the RAM disk took 6 to 39 GB per run, all the database's checkpoints and syncs; the database directory on the drive held only the Raft log. Every row is **one 180-second run** (`results/p4-*-ram.txt`); the on-drive figures are from the grid (single 180-second runs) with the ten-minute repeats in brackets.
+
+| Objects, rate | p99 after 5 s, RAM disk | on the drive | p50 / max, RAM disk | Raft log sync p50 / p99, RAM disk (drive) | Process writes per decision, RAM disk run |
+|---|---|---|---|---|---|
+| 200,000, 300/s | **23.5** | 32.7 | 8.0 / 60 | 4.0 / 8.9 (4.1 / 9.8) | 117 KB |
+| 200,000, 1,000/s | **24.2** | 41.2 (51, 58) | 7.7 / 48 | 4.0 / 10.0 (4.1 / 10.0) | 90 KB |
+| 200,000, 2,000/s | **14.1** | 78.6 | 8.3 / 65 | 4.0 / 6.2 (4.2 / 11.7) | 80 KB |
+| 1,000,000, 300/s | **24.5** | 30.4 (35, 37, 51) | 7.6 / 61 | 4.1 / 9.6 (4.1 / 9.2) | 135 KB |
+| 1,000,000, 1,000/s | **17.0** | 63.4 (50, 92) | 7.4 / 47 | 4.1 / 7.7 (4.1 / 10.8) | 111 KB |
+| 1,000,000, 2,000/s | **43.6** | 70.9 (71, 90, 632) | 8.0 / 1,362 | 4.1 / 8.7 (4.3 / 13.2) | 102 KB |
+
+- **The case: the database file is the cost of the tail.** With the database in memory, 1,000 a second on 200,000 objects passes at 24 ms against 51 and 58 ms on the drive, and every row passes, 14 to 44 ms. The Raft log's own sync is unchanged by the move (p50 about 4 ms, p99 6 to 10 ms) and is not the limit at these rates. Keeping state in memory and only the log on the drive would fix the tail on this drive.
+- **The 2,000-a-second row on 1,000,000 objects had one stall** of 1.36 s (the Raft log's sync max was 1.0 s in that run), so even the log alone on this drive is not free of stalls; one run cannot say how often.
+- **Drive writes per decision could not be isolated cleanly.** The process counter counts writes to any device, so it still shows 80 to 135 KB, now landing on the RAM disk. The internal drive's own counter grew by 4.9 to 7.4 GB per run whatever the rate, because other work on the laptop wrote to the same drive throughout. Its growth with the rate, from 300 to 2,000 a second, is 2.5 KB a decision on 200,000 objects and 4.9 KB on 1,000,000. Inference: the Raft log alone costs a few KB of drive writes a decision (1.15 KB appended, plus a page and metadata on each of about 230 syncs a second), under the 10 KB line and against about 100 KB with the database on the drive.
+- **Not run:** repeats of any row; the emulated slow-disk run (the NAS's sync distribution), because the harness has no flag to inject a sync distribution and adding one is new code; a clean measure of the drive's bytes with nothing else writing.

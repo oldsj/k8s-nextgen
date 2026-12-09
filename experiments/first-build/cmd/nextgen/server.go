@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -105,6 +107,20 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Every token line refused because its node was given as lost at a restore is said once,
+	// with the reason: at start, and when a reload brings a new one.
+	var saidMu sync.Mutex
+	said := map[[32]byte]bool{}
+	sayRefused := func() {
+		saidMu.Lock()
+		defer saidMu.Unlock()
+		for _, l := range toks.Refused() {
+			if !said[l.Hash] {
+				said[l.Hash] = true
+				fmt.Printf("tokens: the line for node %s added %s is refused: %s\n", l.Name, cmp.Or(l.Added, "at a time the file does not record"), toks.WhyRefused(l.Hash))
+			}
+		}
+	}
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
 		return err
 	}
@@ -171,9 +187,7 @@ func server(args []string) error {
 		restoredAt, nodesLost = mark.At, mark.NodesLost
 		// A node given as lost stays out whatever token file this server reads.
 		toks.RefuseNodes(mark.NodesLost, mark.At)
-		for _, l := range toks.Refused() {
-			fmt.Printf("restored: node %s was given as lost: its token line in %s, added before the restore, is refused. Remove it with `nextgen token remove --file %s --node %s`\n", l.Name, *tokens, *tokens, l.Name)
-		}
+		sayRefused()
 		at, _ := filepath.Abs(*tokens)
 		mine, err1 := os.Stat(at)
 		theirs, err2 := os.Stat(mark.Tokens)
@@ -334,6 +348,7 @@ func server(args []string) error {
 			if err := toks.Reload(); err != nil {
 				return nil, err
 			}
+			sayRefused()
 			lines, err := adm.Enrol(ctx, toks.Lines())
 			for _, l := range lines {
 				logf("%s", l)

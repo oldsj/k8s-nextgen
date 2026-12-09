@@ -8,7 +8,8 @@
 # v1..vK with no gap, K is at least the count before the backup began, every secret version
 # opens, and no file in the backup equals the root key. Then: the refusals of a target that
 # would hold the key, and a restore whose sealed file is older than its store, which the
-# drill must report (a version that does not open, and R0501).
+# drill must report (a version that does not open, and R0501). Last: a node given as lost at
+# a restore, whose server reads a token file that still holds its old line, enrolled again.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 BIN=${NEXTGEN:-$PWD/bin/nextgen}
@@ -21,6 +22,7 @@ cleanup() {
 	[ -n "$WPID" ] && kill "$WPID" 2>/dev/null
 	[ -n "$PID" ] && kill -TERM "$PID" 2>/dev/null && wait "$PID" 2>/dev/null
 	pkill -f "server --dir $WORK/" 2>/dev/null
+	pkill -f "fake run .*--dir $WORK/" 2>/dev/null
 }
 trap cleanup EXIT
 
@@ -103,6 +105,53 @@ sed -i '/^key_id /d; /^mac /d' "$WORK/mixed/MANIFEST"
 # `nextgen restore`, the drill's first step, now names the version before anything is put in place.
 grep -q "secret late version 1 in root/bk is missing from the backup's sealed file" "$WORK/drill2" || fail "drill 2: $(cat "$WORK/drill2")"
 grep "secret late" "$WORK/drill2" | sed 's/^/  /' | cut -c1-200
+
+say "== a lost node enrolled again while its old line is still in the token file"
+# The case: the server reads a token file the restore did not write, so the lost node's old
+# line is still there. The old agent must stay out; `token add --node` beside the old line
+# must not fail without a word; and with the store named it must simply work.
+addr() { a=$(cat "$1/nextgen.addr"); case $a in http*) say "$a" ;; *) say "http://$a" ;; esac; }
+fakes=""
+fake() { "$BIN" fake run --server "$1" --node n1 --token "$2" --dir "$3" >>"$3.log" 2>&1 & fakes="$fakes $!"; }
+opened() { grep -c "session .* opened for" "$1" || true; }
+OLDTOK=$("$BIN" token add --file "$WORK/tokens" --node n1 | tail -1)
+fake "$(addr "$D")" "$OLDTOK" "$WORK/fake-old"
+i=0; until nx node n1 2>/dev/null | grep -q session; do i=$((i + 1)); [ $i -gt 100 ] && fail "the node did not open a session before the backup"; sleep 0.1; done
+nx snapshot >/dev/null
+"$HT/backup.sh" --target "$WORK/backups" --dir "$D" --tokens "$WORK/tokens" --agent-dir "$WORK/agent" --secret-key "$KEYDIR/secrets.key" --bin "$BIN" >/dev/null || fail "backup 4"
+kill $fakes 2>/dev/null; fakes=""
+B4=$(ls -d "$WORK"/backups/nextgen-* | tail -1)
+"$BIN" restore --from "$B4" --secret-key "$KEYDIR/secrets.key" --dir "$WORK/r3/server" --tokens "$WORK/r3/written-by-restore" --node-lost n1 >"$WORK/restore3" 2>&1 || fail "restore 3: $(tail -2 "$WORK/restore3")"
+mkdir -p "$WORK/elsewhere"
+cp -p "$WORK/tokens" "$WORK/elsewhere/tokens" # the file the server reads: it still holds n1's old line
+"$BIN" server --dir "$WORK/r3/server" --listen 127.0.0.1:0 --tokens "$WORK/elsewhere/tokens" --secret-key "$KEYDIR/secrets.key" >"$WORK/r3.log" 2>&1 &
+R3=$!
+until [ -s "$WORK/r3/server/nextgen.addr" ]; do kill -0 "$R3" 2>/dev/null || fail "server 3: $(tail -3 "$WORK/r3.log")"; sleep 0.1; done
+U3=$(addr "$WORK/r3/server")
+fake "$U3" "$OLDTOK" "$WORK/fake-old"
+sleep 3
+[ "$(opened "$WORK/r3.log")" = 0 ] || fail "the lost node's old agent opened a session"
+grep -q "^tokens: the line for node n1 .* is refused: it was added before the restore" "$WORK/r3.log" || fail "the server did not say it refuses the old line: $(grep '^tokens:' "$WORK/r3.log")"
+say "  the old agent: no session. $(grep -c '^tokens: the line for node n1' "$WORK/r3.log") line in the server's log for its refused line"
+# Added beside the old line, with nothing to tell token add about the restore: refused, and said once.
+sleep 1
+T2=$("$BIN" token add --file "$WORK/elsewhere/tokens" --node n1 | tail -1)
+fake "$U3" "$T2" "$WORK/fake-beside"
+sleep 5
+[ "$(opened "$WORK/r3.log")" = 0 ] || fail "a line carrying the lost node's actor opened a session"
+n=$(grep -c "^tokens: the line for node n1 .* is refused: it was added beside" "$WORK/r3.log")
+[ "$n" = 1 ] || fail "the server said $n times, not once, why the line added beside the old one is refused: $(grep '^tokens:' "$WORK/r3.log")"
+say "  added beside the old line: no session, and the server says why, once:"
+grep "^tokens: the line for node n1 .* added beside" "$WORK/r3.log" | cut -c1-330 | sed 's/^/    /'
+kill $fakes 2>/dev/null; fakes=""
+# With the store named, token add removes the refused lines first, and the new node is welcomed.
+out=$("$BIN" token add --file "$WORK/elsewhere/tokens" --node n1 --dir "$WORK/r3/server") || fail "token add --dir: $out"
+say "$out" | grep "^removed" | cut -c1-260 | sed 's/^/  token add --dir: /'
+say "$out" | grep -q "^removed 2 line(s) of node n1 first" || fail "token add did not remove the lost node's two lines: $out"
+fake "$U3" "$(say "$out" | tail -1)" "$WORK/fake-new"
+i=0; until [ "$(opened "$WORK/r3.log")" = 1 ]; do i=$((i + 1)); [ $i -gt 100 ] && fail "the new node opened no session: $(tail -3 "$WORK/r3.log")"; sleep 0.1; done
+say "  after it: $(grep 'session .* opened for' "$WORK/r3.log" | tail -1 | cut -c1-160)"
+kill $fakes "$R3" 2>/dev/null
 say ""
 say "PASS"
 rm -rf "$WORK"

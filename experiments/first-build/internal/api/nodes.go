@@ -27,6 +27,10 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		// A token added since the last enrolment: a node enrolled again after its removal.
 		p, known = s.Tokens.Principal(tok)
 	}
+	if why := s.Tokens.WhyRefused(hash); ok && !known && why != "" {
+		writeErr(w, http.StatusUnauthorized, "error[A0100] this token's line is in the control plane's token file and is refused: "+why)
+		return
+	}
 	if !ok || !known || p.Node == "" {
 		writeErr(w, http.StatusUnauthorized, "error[A0100] a node session needs a node's bearer token, and the control plane's token file holds no node's line for this one. Check the agent's token is the one `nextgen token add --file TOKENS --node NAME` printed on the control plane's machine, with the token file the server was started with; after a restore, a node token made since the backup is not in the restored file, so add one again")
 		return
@@ -55,9 +59,12 @@ func (s *Server) tokensNow(ctx context.Context) {
 	}
 	if _, err := s.Enrol(ctx); err != nil {
 		s.lastReload = time.Now() // only a failed try is held back
-		// Said of the file only when the file is what failed, not enrolment after it.
+		// Said of the file only when the file is what failed, not enrolment after it. A
+		// failed enrolment is said too: the tokens were read, but the actors do not match them.
 		if _, ferr := authz.LoadTokens(s.Tokens.Path()); ferr != nil {
 			s.tokenFailed(ferr)
+		} else {
+			fmt.Printf("tokens: %s was read again, but enrolment after it failed, so a token added since may not work: %v\n", s.Tokens.Path(), err)
 		}
 		return
 	}

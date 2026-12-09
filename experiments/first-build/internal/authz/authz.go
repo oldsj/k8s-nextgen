@@ -219,6 +219,7 @@ type Tokens struct {
 	// refused are the lines that do not, as of the last read.
 	lost    map[string]time.Time
 	refused map[[32]byte]bool
+	why     map[[32]byte]string // for each refused line, the reason in a sentence
 }
 
 // Path is the token file's path.
@@ -244,16 +245,56 @@ func (t *Tokens) RefuseNodes(names []string, at time.Time) {
 
 // markRefused works out the refused lines again; the caller holds the lock.
 func (t *Tokens) markRefused() {
-	t.refused = map[[32]byte]bool{}
+	t.refused, t.why = map[[32]byte]bool{}, map[[32]byte]string{}
+	// The lines from before the restore; then the lines added since that carry the same actor.
+	// token add gives a node's new line the identity of a line already there for the node, and
+	// the restore retired that actor, so such a line cannot enrol: it is refused here, with the
+	// reason, instead of failing enrolment for the whole file.
+	dead := map[ident.ID]bool{}
 	for _, l := range t.lines {
 		at, ok := t.lost[l.Name]
 		if !ok || l.Type != "node" {
 			continue
 		}
 		if added, err := time.Parse(time.RFC3339, l.Added); err != nil || added.Before(at) {
-			t.refused[l.Hash] = true
+			t.refused[l.Hash], dead[l.ID] = true, true
+			t.why[l.Hash] = fmt.Sprintf("it was added before the restore of %s, where node %s was given as lost. Remove it: nextgen token remove --file %s --node %s", at.Format(time.RFC3339), l.Name, t.path, l.Name)
 		}
 	}
+	for _, l := range t.lines {
+		if _, ok := t.lost[l.Name]; ok && l.Type == "node" && !t.refused[l.Hash] && dead[l.ID] {
+			t.refused[l.Hash] = true
+			t.why[l.Hash] = fmt.Sprintf("it was added beside node %s's line from before the restore, so it carries that line's actor, which ended when the node was given as lost. Run nextgen token remove --file %s --node %s, then nextgen token add --file %s --node %s, and give the agent the new token", l.Name, t.path, l.Name, t.path, l.Name)
+		}
+	}
+}
+
+// WhyRefused is why RefuseNodes keeps the line with this SHA-256 out, or "" if it does not.
+func (t *Tokens) WhyRefused(h [32]byte) string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.why[h]
+}
+
+// LostNodeLines counts the lines the token file at path holds for the node that were added
+// before at (or carry no time): the lines a server restored with the node given as lost
+// refuses, and beside which a new line would carry a retired actor.
+func LostNodeLines(path, node string, at time.Time) (int, error) {
+	lines, err := readLines(path)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	at = at.UTC().Truncate(time.Second)
+	for _, x := range lines {
+		if x.Type != "node" || x.Name != node {
+			continue
+		}
+		if added, err := time.Parse(time.RFC3339, x.Added); err != nil || added.Before(at) {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // Refused are the node lines the file holds that RefuseNodes keeps out.

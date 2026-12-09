@@ -2859,6 +2859,24 @@ Decision: the coordinator's. A token file that is gone, closed to the server's u
 - The unit's `ExecStart` as the source of the token file: the drill gives `--tokens`.
 - `list` and `explain` do not carry the `held` line; `get` and `status` do.
 - A node's reconnect while the token file does not read. A person's long-lived stream.
+- **A copy made any way other than `nextgen restore` is not held.** A cloned disk or a copied store directory carries no marker, or the original's, so its server writes outward at once. The hold covers the copies restore makes.
+
+### After the last pass at cae9dec: a lost node enrolled again beside its old line
+
+The last pass found that `token add --node N` succeeds while N's refused old line is still in the token file, and the new agent then gets no session and nothing is logged.
+
+**The cause, read and then shown.** `token add` gives a new line the actor of a line already in the file for the same node. The old line's actor ended at the restore. Enrolment refused the whole reload with "names actor ..., which is retired", and that error went to no log: the reload ran on a request, and nothing printed it. The new token was in the file, so the agent's connection passed the token check and failed at the actor.
+
+**What changed.**
+
+- The server refuses such a line by rule, with its own reason: added beside the node's line from before the restore, so it carries that line's actor. Enrolment no longer sees it, so it cannot stop the other lines from enrolling.
+- Every refused line of a lost node is logged once per line, at the start or at the reload that brings it, with the reason and the commands. The agent's refusal (A0100) carries the same reason.
+- An enrolment that fails after a reload is now printed. It was silent for any cause, not only this one.
+- `token add --node N` removes N's refused lines first when it can tell N was given as lost, prints that it did, and the new line is then a new node's and the only one. It can tell when the store is named with the new `--dir`, when the token file is the store's `DIR/tokens`, or when the server of a store beside the file or at install.sh's place recorded that it reads this file. When it cannot tell, the add goes on as before, and the server's log line says what to run.
+
+**Run:** `scripts/backup-drill.sh` on the build machine, with the case added at its end: PASS. The old agent: no session, one log line. A line added beside the old one: no session, the reason logged once. `token add --dir`: "removed 2 line(s) of node n1 first", and the new node's session opened. Stage 2 on the laptop: PASS. Built for darwin, linux/arm64 and linux/amd64; the protocol pin is unchanged.
+
+**Not run:** `token add` finding the store with no `--dir` (install.sh's layout); a real agent.
 
 ### What this means for the ADRs
 

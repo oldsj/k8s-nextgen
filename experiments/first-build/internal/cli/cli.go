@@ -11,13 +11,17 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/api"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/restore"
 )
 
 const (
@@ -512,6 +516,7 @@ func Token(args []string) int {
 	person := fs.String("person", "", "the person the token stands for")
 	agent := fs.String("agent", "", "an agent acting for the person")
 	node := fs.String("node", "", "a node agent's token, for this node; its role is node")
+	dir := fs.String("dir", "", "the store's directory, to see whether the node was given as lost at a restore (default: looked for beside the token file and where install.sh puts it)")
 	var roles []string
 	fs.Func("role", "a role; admin is the only one built (repeatable)", func(s string) error {
 		roles = append(roles, s)
@@ -524,12 +529,57 @@ func Token(args []string) int {
 		roles = []string{"node"}
 	}
 	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles}
+	if *node != "" {
+		// A node given as lost at a restore: its lines from before the restore are refused by
+		// the server, and a line added beside one would take its actor, which the restore
+		// ended. They are removed first, so the new line is a new node's and the only one.
+		if at, where := lostAt(*file, *dir, *node); !at.IsZero() {
+			if n, err := authz.LostNodeLines(*file, *node, at); err != nil {
+				return fail(err)
+			} else if n > 0 {
+				k, err := authz.RemoveTokens(*file, authz.Principal{Node: *node})
+				if err != nil {
+					return fail(err)
+				}
+				fmt.Fprintf(Out, "removed %d line(s) of node %s first: the store at %s was restored at %s with %s given as lost, and its server refuses them. The token below enrols %s as a new node\n",
+					k, *node, where, at.UTC().Format(time.RFC3339), *node, *node)
+			}
+		}
+	}
 	tok, id, err := authz.AddToken(*file, p)
 	if err != nil {
 		return fail(err)
 	}
 	fmt.Fprintf(Out, "token for %s, actor %s, roles %v (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), id, roles, tok)
 	return ExitOK
+}
+
+// lostAt looks for a restored store whose server reads the token file and whose marker gives
+// the node as lost, and returns the restore's time and the store's directory. It looks in dir
+// if given, else beside the token file (DIR/tokens is the server's default), in a directory
+// named server beside it, and where install.sh puts the store. A store counts when it is dir,
+// when the token file is its DIR/tokens, or when its server recorded that it reads this file.
+// The zero time means none was found: the add goes on as ever, and a server that refuses the
+// new line says why in its log.
+func lostAt(file, dir, node string) (time.Time, string) {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return time.Time{}, ""
+	}
+	cands := []string{dir}
+	if dir == "" {
+		cands = []string{filepath.Dir(abs), filepath.Join(filepath.Dir(abs), "server"), "/var/lib/nextgen/server"}
+	}
+	for _, d := range cands {
+		m, err := restore.ReadMarker(d)
+		if err != nil || m == nil || !slices.Contains(m.NodesLost, node) {
+			continue
+		}
+		if dir != "" || abs == filepath.Join(d, "tokens") || restore.RecordedTokens(d) == abs {
+			return m.At, d
+		}
+	}
+	return time.Time{}, ""
 }
 
 func tokenRemove(args []string) int {

@@ -230,7 +230,7 @@ The process that runs an instance's sandbox for one placement generation. It out
 _Avoid_: Shim, conmon, container monitor
 
 **Protocol version**:
-A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have.
+A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have. Within a version, a node also declares its capabilities, and is sent only rules it can enforce.
 _Avoid_: Schema hash
 
 **Placement generation**:

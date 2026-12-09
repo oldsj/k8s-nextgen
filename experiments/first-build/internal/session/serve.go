@@ -49,12 +49,8 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 		refuse(nil, "S0103", 0, false, "the token is for node %s; the agent says it is node %s", p.Node, h.Node)
 		return
 	}
-	if h.Schema != nodeproto.SchemaHash() {
-		refuse(nil, "S0105", 0, false, "the agent speaks protocol schema %s, the control plane %s", h.Schema, nodeproto.SchemaHash())
-		return
-	}
 	r.mu.Lock()
-	started := r.started
+	started, cluster := r.started, r.cluster
 	var n *node
 	if started {
 		n = r.nodeLocked(h.Node)
@@ -62,6 +58,11 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 	r.mu.Unlock()
 	if !started {
 		refuse(nil, "S0104", 200*time.Millisecond, false, "the control plane is starting; retry in 0.2 s")
+		return
+	}
+	protocol, code, msg := nodeproto.Negotiate(h, cluster)
+	if code != "" {
+		refuse(nil, code, 0, false, "%s", msg)
 		return
 	}
 
@@ -72,7 +73,8 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 	r.logf("node %s: session %s opened for incarnation %s", n.name, c.sess, h.Incarnation)
 	if err := nc.Send(nodeproto.Msg{Welcome: &nodeproto.Welcome{Session: c.sess,
 		PingMs: r.o.Timing.Ping.Milliseconds(), SilenceMs: r.o.Timing.Silence.Milliseconds(),
-		ReconnectMs: r.o.Timing.ReconnectBase.Milliseconds(), ReconnectCapMs: r.o.Timing.ReconnectCap.Milliseconds()}}); err != nil {
+		ReconnectMs: r.o.Timing.ReconnectBase.Milliseconds(), ReconnectCapMs: r.o.Timing.ReconnectCap.Milliseconds(),
+		Protocol: protocol, ClusterVersion: cluster}}); err != nil {
 		r.close(n, c, false)
 		return
 	}

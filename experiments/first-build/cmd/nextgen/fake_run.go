@@ -11,6 +11,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/fakenode"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
@@ -33,8 +34,16 @@ func fakeRun(args []string) int {
 	dir := fs.String("dir", "", "the fake node's state directory")
 	script := fs.String("script", "", "workload=behaviour,...")
 	scale := fs.Int("time-scale", 1, "divide the built-in times by N")
+	// Hidden: the protocol versions the Hello offers, MIN-MAX, for testing the handshake.
+	proto := fs.String("protocol", fmt.Sprintf("%d-%d", nodeproto.ProtocolMin, nodeproto.ProtocolMax), "")
+	rel := fs.Int("release", release.Version, "") // hidden: the release the Hello names
+	var pmin, pmax int
 	if fs.Parse(args) != nil || fs.NArg() > 0 || *server == "" || *name == "" || *token == "" || *dir == "" {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+fakeUsage)
+		return exitError
+	}
+	if n, err := fmt.Sscanf(*proto, "%d-%d", &pmin, &pmax); n != 2 || err != nil || pmin < 1 || pmax < pmin {
+		fmt.Fprintln(os.Stderr, "nextgen fake run: --protocol is MIN-MAX, such as 1-1")
 		return exitError
 	}
 	sc, err := fakenode.ParseScript(*script)
@@ -50,7 +59,7 @@ func fakeRun(args []string) int {
 	}
 	defer n.Close()
 	logf := func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
-	a := &agent{n: n, name: *name, logf: logf, silence: t.Silence, base: t.ReconnectBase, cap: t.ReconnectCap}
+	a := &agent{n: n, name: *name, logf: logf, silence: t.Silence, base: t.ReconnectBase, cap: t.ReconnectCap, pmin: pmin, pmax: pmax, release: *rel}
 	for {
 		wait, code, done := a.connect(*server, *token)
 		if done {
@@ -68,6 +77,9 @@ type agent struct {
 	base, cap time.Duration
 	attempt   int
 	seq       uint64
+	pmin      int // the protocol versions the Hello offers
+	pmax      int
+	release   int // the release the Hello names
 }
 
 // jitter is the next reconnect wait: full jitter over base doubling to cap.
@@ -92,7 +104,8 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 	defer c.Close()
 	now := time.Now()
 	hello := nodeproto.Hello{Node: a.name, Incarnation: a.n.Incarnation, Agent: fakeAgent, Capability: 1,
-		Schema: nodeproto.SchemaHash(), Inventory: a.n.Inventory(now)}
+		Schema: nodeproto.SchemaHash(), Inventory: a.n.Inventory(now),
+		ProtocolMin: a.pmin, ProtocolMax: a.pmax, Release: a.release}
 	if err := c.Send(nodeproto.Msg{Hello: &hello}); err != nil {
 		return a.jitter(), 0, false
 	}
@@ -121,6 +134,11 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 		return a.jitter(), 0, false
 	}
 	w := m.Welcome
+	if a.release > w.ClusterVersion+1 {
+		// Above the cluster version plus one: take no work, and ask again later.
+		a.logf("takes no work: release %d is above the cluster version %d plus one", a.release, w.ClusterVersion)
+		return a.cap, 0, false
+	}
 	a.logf("welcomed %s", w.Session)
 	a.attempt = 0
 	if w.SilenceMs > 0 {
@@ -230,7 +248,8 @@ func fakeReport(args []string) int {
 	}
 	defer c.Close()
 	hello := nodeproto.Hello{Node: *name, Incarnation: ident.New(), Agent: fakeAgent + " report", Capability: 1,
-		Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{}}
+		Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{},
+		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: release.Version}
 	if err := c.Send(nodeproto.Msg{Hello: &hello}); err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen fake report:", err)
 		return exitError

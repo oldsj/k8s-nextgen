@@ -78,13 +78,18 @@ func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error 
 			return c.decide(ctx, v, outcomesP, d)
 		}
 	}
-	// The progress deadline (assumed choice 8): the later of the outcome's creation plus
-	// ProgressDeadline and the last resume or start plus Grace (rule 3 of the long pause).
-	deadline := out.ID.Time().Add(c.o.Timing.ProgressDeadline)
-	if g := c.lastResume().Add(c.o.Timing.Grace()); g.After(deadline) {
+	// The progress deadline (assumed choice 8), in the cluster's running time: the later of
+	// the running time of the entry that made the outcome (its changeset's) plus
+	// ProgressDeadline, and the last resume or start plus Grace (rule 3 of the long pause).
+	made, err := v.RunningAt(out.Index)
+	if err != nil {
+		return err
+	}
+	deadline := time.Duration(made)*time.Millisecond + c.o.Timing.ProgressDeadline
+	if g := time.Duration(c.lastResume()) + c.o.Timing.Grace(); g > deadline {
 		deadline = g
 	}
-	if wait := time.Until(deadline); wait > 0 {
+	if wait := deadline - time.Duration(c.running()); wait > 0 {
 		c.outcomes.AddAfter(wid, wait+10*time.Millisecond)
 		return nil
 	}

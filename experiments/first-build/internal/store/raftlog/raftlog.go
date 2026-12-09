@@ -246,6 +246,17 @@ func (l *Log) KeptFirst() uint64 {
 	return l.keptFirst
 }
 
+// ChainAt is chain(i) in hex, if the log holds it: from its newest snapshot to its last entry.
+func (l *Log) ChainAt(i uint64) (string, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c, ok := l.chainOfLocked(i)
+	if !ok {
+		return "", false
+	}
+	return hex.EncodeToString(c[:]), true
+}
+
 func (l *Log) updateKeptFirst() error {
 	hist, err := listSegments(l.historyDir())
 	if err != nil {

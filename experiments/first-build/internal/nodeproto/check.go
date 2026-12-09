@@ -169,3 +169,54 @@ func isScalar(t reflect.Type) bool {
 	}
 	return false
 }
+
+// The protocol versions this release speaks. A version is a schema: Pinned holds each
+// version's schema hash, and the newest version's pin must be SchemaHash, which
+// `debug protocol --check` enforces. A change to the schema is a new version: add it to
+// Pinned and raise ProtocolMax, keeping the older versions the release still serves.
+const (
+	ProtocolMin = 1
+	ProtocolMax = 1
+)
+
+// Pinned maps each protocol version to its schema hash.
+var Pinned = map[int]string{
+	1: "sha256:f9cbf36a48486b989b909c0e69eeadb2e13f1b106aff174a93f9007381d57758",
+}
+
+// CheckPin says whether the schema is the newest version's pin.
+func CheckPin() error {
+	if got, pin := SchemaHash(), Pinned[ProtocolMax]; got != pin {
+		return fmt.Errorf("the schema's hash %s is not the pin for protocol version %d, %s: a schema change is a new version; add version %d to nodeproto.Pinned with this hash and raise ProtocolMax",
+			got, ProtocolMax, pin, ProtocolMax+1)
+	}
+	return nil
+}
+
+// Negotiate picks the session's protocol version for a Hello: the highest version both
+// ranges contain. It refuses with S0106 when there is none, S0105 when the agent's schema
+// hash is not the one the chosen version is pinned to (for the newest version, this
+// binary's own schema), and S0107 when the agent's release is below the cluster version
+// minus one. code is "" when the session may open.
+func Negotiate(h *Hello, clusterVersion int) (version int, code, message string) {
+	lo, hi := h.ProtocolMin, h.ProtocolMax
+	rel := h.Release
+	if lo == 0 && hi == 0 && rel == 0 {
+		lo, hi, rel = 1, 1, 1 // an agent from before version ranges: version 1 of release 1
+	}
+	version = min(hi, ProtocolMax)
+	if version < max(lo, ProtocolMin) {
+		return 0, "S0106", fmt.Sprintf("no protocol version in common: the agent speaks %d-%d, the control plane %d-%d", lo, hi, ProtocolMin, ProtocolMax)
+	}
+	want := Pinned[version]
+	if version == ProtocolMax {
+		want = SchemaHash()
+	}
+	if h.Schema != want {
+		return 0, "S0105", fmt.Sprintf("the agent speaks protocol schema %s, the control plane %s", h.Schema, want)
+	}
+	if rel < clusterVersion-1 {
+		return 0, "S0107", fmt.Sprintf("the agent's release %d is below the cluster version %d minus one", rel, clusterVersion)
+	}
+	return version, "", ""
+}

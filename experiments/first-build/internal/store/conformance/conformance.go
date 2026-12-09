@@ -1,0 +1,589 @@
+// Package conformance checks a store against the contract the rest of the system relies on,
+// through store.Store and store.View only, on a fresh store. Each check comes from an
+// invariant the stage scripts already show; a second engine has to pass the same checks.
+//
+//  1. verdicts: three crafted commits each fail with their own verdict and change nothing else.
+//  2. replay: the digest after Close and Open equals the digest before.
+//  3. rebuild: a child process commits past a snapshot and exits without Close; Open
+//     rebuilds to the same digest.
+//  4. subscribe: from revision R each later commit arrives once, in order; below the first
+//     index after a compaction, Subscribe returns ErrCompacted, never a gap.
+//  5. history: AsOf at index i gives the digest taken after commit i; History lists each
+//     revision once, in order.
+//  6. times: the commit and running times never decrease, and the chain at the last index
+//     survives a restart and a compaction.
+//
+// The digest is a SHA-256 over every object's identity, kind revision, revision, writer and
+// fields, in identity order.
+package conformance
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+)
+
+const field kinds.FieldID = 1
+
+// Failure is the first difference a check found.
+type Failure struct {
+	Check string
+	What  string
+}
+
+func (f *Failure) Error() string { return f.Check + ": " + f.What }
+
+func fail(check, format string, a ...any) error {
+	return &Failure{check, fmt.Sprintf(format, a...)}
+}
+
+// run is one conformance run's state.
+type run struct {
+	dir    string
+	child  []string // the command that runs Child
+	out    io.Writer
+	ctx    context.Context
+	s      store.Store
+	root   ident.ID
+	writer ident.ID
+	kr     ident.ID
+	ids    []ident.ID          // every object written, in creation order
+	revs   map[ident.ID]uint64 // the parent's view of each object's revision
+	after  map[uint64]string   // the digest after each commit, by log index
+	times  [][2]int64          // (time, running) after each commit, in order
+	names  map[ident.ID]string // object names
+}
+
+// Run runs the six checks on a fresh store in dir, printing "ok NAME" for each. child is the
+// command line that runs Child on a directory given as its last argument. It returns the
+// first failure.
+func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
+	if ents, err := os.ReadDir(dir); err == nil && len(ents) > 0 {
+		return fmt.Errorf("conformance runs on a fresh store; %s is not empty", dir)
+	}
+	r := &run{dir: dir, child: child, out: out, ctx: ctx, revs: map[ident.ID]uint64{},
+		after: map[uint64]string{}, names: map[ident.ID]string{}}
+	if err := r.open(); err != nil {
+		return err
+	}
+	defer func() {
+		if r.s != nil {
+			r.s.Close()
+		}
+	}()
+	if err := r.setup(); err != nil {
+		return err
+	}
+	for _, c := range []struct {
+		name string
+		f    func() error
+	}{{"verdicts", r.verdicts}, {"replay", r.replay}, {"rebuild", r.rebuild}, {"subscribe", r.subscribe},
+		{"history", r.history}, {"times", r.timesAndChain}} {
+		if err := c.f(); err != nil {
+			var f *Failure
+			if !errors.As(err, &f) {
+				err = &Failure{c.name, err.Error()}
+			}
+			return err
+		}
+		fmt.Fprintln(out, "ok", c.name)
+	}
+	return nil
+}
+
+func (r *run) open() error {
+	s, err := store.Open(r.dir, store.Options{})
+	if err != nil {
+		return err
+	}
+	r.s = s
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		st := s.Status()
+		if st.Applied.I >= st.Last {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the store applied %d of %d entries within 30 s", st.Applied.I, st.Last)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func (r *run) close() error {
+	err := r.s.Close()
+	r.s = nil
+	return err
+}
+
+// setup bootstraps the store with the seed, adds one kind of its own, and writes four objects.
+func (r *run) setup() error {
+	seed := kinds.Seed(rev.First)
+	r.root, r.writer = seed.Root, seed.Writer
+	c, err := r.s.Commit(r.ctx, entry.FromSeed(seed))
+	if err != nil || c.Failed != "" {
+		return fmt.Errorf("the seed: %v %s", err, c.Failed)
+	}
+	kr := kinds.KindRev{ID: ident.New(), Kind: ident.New(), Name: "conformance", Tenant: r.root, N: 1,
+		Class: kinds.Declared, Converges: "commit", NextField: 2,
+		Fields: []kinds.Field{{ID: field, Name: "n", Type: kinds.Type{Base: "int"}, Effect: "live"}}}
+	r.kr = kr.ID
+	e := r.changeset()
+	e.KindRevs = []kinds.KindRev{kr}
+	if _, err := r.commit(e, ""); err != nil {
+		return err
+	}
+	for i := range 4 {
+		if _, err := r.commit(r.insert(ident.New(), fmt.Sprintf("obj-%d", i), int64(i)), ""); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *run) changeset() *entry.Entry {
+	return &entry.Entry{V: entry.Format, Gen: rev.First, Type: entry.ChangesetT,
+		Changeset: &entry.Changeset{ID: ident.New(), Tenant: r.root, Writer: r.writer, Changes: 1}}
+}
+
+func (r *run) insert(id ident.ID, name string, n int64) *entry.Entry {
+	e := r.changeset()
+	e.Rows = []entry.Row{{Op: entry.Insert, KindRev: r.kr, ID: id, Tenant: r.root, Name: name,
+		Rev: rev.Revision{Gen: rev.First, N: 1}, Writer: r.writer, Set: map[kinds.FieldID]kinds.Value{field: kinds.IntValue(n)}}}
+	return e
+}
+
+func (r *run) update(id ident.ID, prev uint64, n int64) *entry.Entry {
+	e := r.changeset()
+	e.Rows = []entry.Row{{Op: entry.Update, KindRev: r.kr, ID: id, Tenant: r.root, Name: r.names[id],
+		Rev: rev.Revision{Gen: rev.First, N: prev + 1}, Prev: rev.Revision{Gen: rev.First, N: prev}, Writer: r.writer,
+		Set: map[kinds.FieldID]kinds.Value{field: kinds.IntValue(n)}}}
+	return e
+}
+
+// commit commits e. want is the verdict it must fail with, or "" for success. It records
+// the digest and the times after the commit, and the objects' revisions.
+func (r *run) commit(e *entry.Entry, want string) (store.Committed, error) {
+	c, err := r.s.Commit(r.ctx, e)
+	if err != nil {
+		return c, err
+	}
+	switch {
+	case want == "" && c.Failed != "":
+		return c, fmt.Errorf("entry %d failed: %s", c.Index.I, c.Failed)
+	case want != "" && !strings.HasPrefix(c.Failed, want+": "):
+		return c, fmt.Errorf("entry %d: want verdict %s, got %q", c.Index.I, want, c.Failed)
+	}
+	if c.Failed == "" {
+		for _, row := range e.Rows {
+			if row.Op == entry.Insert {
+				r.ids = append(r.ids, row.ID)
+				r.names[row.ID] = row.Name
+			}
+			r.revs[row.ID] = row.Rev.N
+		}
+	}
+	d, err := r.digest(nil)
+	if err != nil {
+		return c, err
+	}
+	r.after[c.Index.I] = d
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return c, err
+	}
+	t, run, err := v.Times()
+	v.Close()
+	if err != nil {
+		return c, err
+	}
+	r.times = append(r.times, [2]int64{t, run})
+	return c, nil
+}
+
+// digest is the SHA-256 over the objects in r.ids, in identity order: as they are now, or as
+// of an index. An object that did not exist at that index is left out.
+func (r *run) digest(at *rev.Index) (string, error) {
+	ids := slices.Clone(r.ids)
+	slices.SortFunc(ids, func(a, b ident.ID) int { return bytes.Compare(a[:], b[:]) })
+	h := sha256.New()
+	var v store.View
+	if at == nil {
+		var err error
+		if v, err = r.s.Read(r.ctx, store.DefaultBudget); err != nil {
+			return "", err
+		}
+		defer v.Close()
+	}
+	for _, id := range ids {
+		var o store.Object
+		var err error
+		if at == nil {
+			o, err = v.ObjectByID(id)
+		} else {
+			o, err = r.s.AsOf(r.ctx, *at, id, store.DefaultBudget)
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+		}
+		if err != nil {
+			return "", fmt.Errorf("object %s: %w", id, err)
+		}
+		fmt.Fprintf(h, "%s %s %d.%d %s", o.ID, o.KindRev, o.Rev.Gen, o.Rev.N, o.Writer)
+		fids := make([]kinds.FieldID, 0, len(o.Fields))
+		for f := range o.Fields {
+			fids = append(fids, f)
+		}
+		slices.Sort(fids)
+		for _, f := range fids {
+			b, _ := json.Marshal(o.Fields[f])
+			fmt.Fprintf(h, " %d=%s", f, b)
+		}
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func figure(st store.Status, name string) string {
+	for _, f := range st.Figures {
+		if f.Name == name {
+			return fmt.Sprint(f.Value)
+		}
+	}
+	return ""
+}
+
+// 1. Each crafted commit fails with its own verdict, and the digest does not move.
+func (r *run) verdicts() error {
+	before, err := r.digest(nil)
+	if err != nil {
+		return err
+	}
+	st0 := r.s.Status()
+	a, b := r.ids[0], r.ids[1]
+	if _, err := r.commit(r.update(a, r.revs[a]+5, 99), store.VerdictPrev); err != nil {
+		return err
+	}
+	if _, err := r.commit(r.insert(a, "fresh-name", 99), store.VerdictIdentity); err != nil {
+		return err
+	}
+	if _, err := r.commit(r.insert(ident.New(), r.names[b], 99), store.VerdictName); err != nil {
+		return err
+	}
+	after, err := r.digest(nil)
+	if err != nil {
+		return err
+	}
+	if after != before {
+		return fail("verdicts", "the digest moved from %s to %s", before, after)
+	}
+	st := r.s.Status()
+	for _, v := range []string{store.VerdictPrev, store.VerdictIdentity, store.VerdictName} {
+		if st.FailedBy[v] != st0.FailedBy[v]+1 {
+			return fail("verdicts", "failed_%s is %d, want %d", v, st.FailedBy[v], st0.FailedBy[v]+1)
+		}
+	}
+	if st.FailedBy[store.VerdictOther] != st0.FailedBy[store.VerdictOther] {
+		return fail("verdicts", "failed_other moved to %d", st.FailedBy[store.VerdictOther])
+	}
+	return nil
+}
+
+// 2. Close and Open give the same digest and the same chain at the last index.
+func (r *run) replay() error {
+	if _, err := r.commit(r.update(r.ids[0], r.revs[r.ids[0]], 10), ""); err != nil {
+		return err
+	}
+	before, err := r.digest(nil)
+	if err != nil {
+		return err
+	}
+	last := r.s.Status().Applied
+	chain, err := r.s.Chain(last)
+	if err != nil {
+		return err
+	}
+	if err := r.close(); err != nil {
+		return err
+	}
+	if err := r.open(); err != nil {
+		return err
+	}
+	after, err := r.digest(nil)
+	if err != nil {
+		return err
+	}
+	if after != before {
+		return fail("replay", "the digest was %s before Close, %s after Open", before, after)
+	}
+	if got, err := r.s.Chain(last); err != nil || got != chain {
+		return fail("times", "the chain at index %d was %s before the restart, %s (%v) after", last.I, chain, got, err)
+	}
+	return nil
+}
+
+// 3. A child commits past a snapshot and exits without Close. Open rebuilds to its digest.
+func (r *run) rebuild() error {
+	if err := r.close(); err != nil {
+		return err
+	}
+	idsFile := r.dir + ".ids"
+	var w strings.Builder
+	fmt.Fprintln(&w, r.kr, r.root, r.writer)
+	for _, id := range r.ids {
+		fmt.Fprintln(&w, id, r.revs[id], r.names[id])
+	}
+	if err := os.WriteFile(idsFile, []byte(w.String()), 0o600); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(r.ctx, r.child[0], append(slices.Clone(r.child[1:]), r.dir)...)
+	cmd.Stderr = os.Stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("the child: %v", err)
+	}
+	want := strings.TrimSpace(string(out))
+	if err := r.readIDs(idsFile); err != nil {
+		return err
+	}
+	if err := r.open(); err != nil {
+		return err
+	}
+	got, err := r.digest(nil)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fail("rebuild", "the child's digest was %s, the rebuilt store's %s", want, got)
+	}
+	if rb := figure(r.s.Status(), "rebuilt_from"); rb == "" || rb == "0" {
+		return fail("rebuild", "the store did not rebuild (rebuilt_from %q)", rb)
+	}
+	return nil
+}
+
+func (r *run) readIDs(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Scan()
+	r.ids = r.ids[:0]
+	for sc.Scan() {
+		f := strings.Fields(sc.Text())
+		if len(f) != 3 {
+			return fmt.Errorf("%s: %q: want identity, revision and name", path, sc.Text())
+		}
+		id, err := ident.Parse(f[0])
+		if err != nil {
+			return err
+		}
+		var n uint64
+		if _, err := fmt.Sscan(f[1], &n); err != nil {
+			return err
+		}
+		name := f[2]
+		if _, ok := r.names[id]; !ok {
+			r.names[id] = name
+		}
+		r.ids = append(r.ids, id)
+		r.revs[id] = n
+	}
+	return sc.Err()
+}
+
+// Child is the rebuild check's other process: it opens the store in dir, commits past a
+// snapshot, prints the digest and returns. The caller exits without closing the store.
+func Child(ctx context.Context, dir string) (string, error) {
+	r := &run{dir: dir, ctx: ctx, revs: map[ident.ID]uint64{},
+		after: map[uint64]string{}, names: map[ident.ID]string{}}
+	f, err := os.ReadFile(dir + ".ids")
+	if err != nil {
+		return "", err
+	}
+	first, _, _ := strings.Cut(string(f), "\n")
+	hdr := strings.Fields(first)
+	if len(hdr) != 3 {
+		return "", fmt.Errorf("%s.ids: the first line is %q", dir, first)
+	}
+	for k, dst := range []*ident.ID{&r.kr, &r.root, &r.writer} {
+		if *dst, err = ident.Parse(hdr[k]); err != nil {
+			return "", err
+		}
+	}
+	if err := r.readIDs(dir + ".ids"); err != nil {
+		return "", err
+	}
+	if err := r.open(); err != nil {
+		return "", err
+	}
+	for i := range 3 {
+		id := r.ids[i]
+		if _, err := r.commit(r.update(id, r.revs[id], int64(100+i)), ""); err != nil {
+			return "", err
+		}
+	}
+	if _, err := r.s.Snapshot(ctx); err != nil {
+		return "", err
+	}
+	for i := range 3 {
+		if _, err := r.commit(r.insert(ident.New(), fmt.Sprintf("child-%d", i), int64(200+i)), ""); err != nil {
+			return "", err
+		}
+	}
+	id := r.ids[1]
+	if _, err := r.commit(r.update(id, r.revs[id], 300), ""); err != nil {
+		return "", err
+	}
+	var w strings.Builder
+	fmt.Fprintln(&w, r.kr, r.root, r.writer)
+	for _, id := range r.ids {
+		fmt.Fprintln(&w, id, r.revs[id], r.names[id])
+	}
+	if err := os.WriteFile(dir+".ids", []byte(w.String()), 0o600); err != nil {
+		return "", err
+	}
+	return r.digest(nil)
+}
+
+// 4. From R, each later commit arrives once, in order. Below the first index after a
+// compaction, Subscribe returns ErrCompacted.
+func (r *run) subscribe() error {
+	from := r.s.Status().Applied
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+	ch, err := r.s.Subscribe(ctx, from, store.Filter{})
+	if err != nil {
+		return err
+	}
+	var want []uint64
+	for i := range 6 {
+		id := r.ids[i%len(r.ids)]
+		c, err := r.commit(r.update(id, r.revs[id], int64(400+i)), "")
+		if err != nil {
+			return err
+		}
+		want = append(want, c.Index.I)
+	}
+	// A failed entry is not a change: it must not arrive.
+	id := r.ids[0]
+	if _, err := r.commit(r.update(id, r.revs[id]+7, 0), store.VerdictPrev); err != nil {
+		return err
+	}
+	c, err := r.commit(r.update(id, r.revs[id], 500), "")
+	if err != nil {
+		return err
+	}
+	want = append(want, c.Index.I)
+	var got []uint64
+	timeout := time.After(10 * time.Second)
+	for len(got) < len(want) {
+		select {
+		case c, ok := <-ch:
+			if !ok {
+				return fail("subscribe", "the stream closed after %v, want %v", got, want)
+			}
+			if c.Object.KindRev != r.kr {
+				continue
+			}
+			got = append(got, c.Index.I)
+		case <-timeout:
+			return fail("subscribe", "within 10 s got %v, want %v", got, want)
+		}
+	}
+	if !slices.Equal(got, want) {
+		return fail("subscribe", "got indexes %v, want %v", got, want)
+	}
+	// Compaction.
+	last := r.s.Status().Applied
+	chainBefore, err := r.s.Chain(last)
+	if err != nil {
+		return err
+	}
+	if _, err := r.s.Snapshot(r.ctx); err != nil {
+		return err
+	}
+	st := r.s.Status()
+	if got, err := r.s.Chain(last); err != nil || got != chainBefore {
+		return fail("times", "the chain at index %d was %s before the compaction, %s (%v) after", last.I, chainBefore, got, err)
+	}
+	var first uint64
+	fmt.Sscan(figure(st, "first"), &first)
+	if first < 3 {
+		return fail("subscribe", "the snapshot did not compact the log: first is %d", first)
+	}
+	if _, err := r.s.Subscribe(ctx, rev.Index{Gen: from.Gen, I: first - 2}, store.Filter{}); !errors.Is(err, store.ErrCompacted) {
+		return fail("subscribe", "Subscribe from %d, below the first index %d, returned %v, want ErrCompacted", first-2, first, err)
+	}
+	if _, err := r.s.Subscribe(ctx, rev.Index{Gen: from.Gen, I: first - 1}, store.Filter{}); err != nil {
+		return fail("subscribe", "Subscribe from %d, at the first index %d, returned %v", first-1, first, err)
+	}
+	return nil
+}
+
+// 5. AsOf at each recorded index gives that index's digest; History lists each revision
+// once, in order.
+func (r *run) history() error {
+	idx := make([]uint64, 0, len(r.after))
+	for i := range r.after {
+		idx = append(idx, i)
+	}
+	slices.Sort(idx)
+	for _, i := range idx {
+		got, err := r.digest(&rev.Index{Gen: rev.First, I: i})
+		if err != nil {
+			return err
+		}
+		if got != r.after[i] {
+			return fail("history", "AsOf %d gives digest %s; after commit %d it was %s", i, got, i, r.after[i])
+		}
+	}
+	for _, id := range r.ids {
+		h, err := r.s.History(r.ctx, id, store.DefaultBudget)
+		if err != nil {
+			return err
+		}
+		for k := 1; k < len(h); k++ {
+			if h[k].Rev.N != h[k-1].Rev.N+1 || h[k].Index.I <= h[k-1].Index.I {
+				return fail("history", "object %s: revision %d at %d follows %d at %d", id, h[k].Rev.N, h[k].Index.I, h[k-1].Rev.N, h[k-1].Index.I)
+			}
+		}
+		if len(h) == 0 || h[len(h)-1].Rev.N != r.revs[id] || uint64(len(h)) != r.revs[id] {
+			return fail("history", "object %s: %d revisions in its history, want %d", id, len(h), r.revs[id])
+		}
+	}
+	return nil
+}
+
+// 6. The times never decreased over the run; the chain checks ran in replay and subscribe.
+func (r *run) timesAndChain() error {
+	for k := 1; k < len(r.times); k++ {
+		if r.times[k][0] < r.times[k-1][0] || r.times[k][1] < r.times[k-1][1] {
+			return fail("times", "commit %d: time %d and running %d go back from %d and %d",
+				k, r.times[k][0], r.times[k][1], r.times[k-1][0], r.times[k-1][1])
+		}
+	}
+	if len(r.times) < 10 {
+		return fail("times", "only %d commits were timed", len(r.times))
+	}
+	return nil
+}

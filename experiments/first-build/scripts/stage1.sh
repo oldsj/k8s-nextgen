@@ -57,7 +57,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 EX=$ROOT/examples/stage1
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage1.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11 12"}
 STEP=""
 PID=""
 D=$WORK/main
@@ -667,6 +667,19 @@ if wants 11; then
 	[ "$before" = "$after" ] || fail "the refused start changed the directory"
 	say "a format 1 segment: refused in one line, the directory unchanged"
 	start "$D"
+fi
+
+if wants 12; then
+	step "12. The store's conformance checks"
+	# A fresh store of its own, through store.Store and store.View only: the three verdicts,
+	# replay, rebuild after a child exits without Close, gap-free subscription, history and
+	# as-of, and times and the chain.
+	OUT=$("$BIN" debug conformance --dir "$WORK/conf" 2>"$WORK/conf.err") || fail "debug conformance: $OUT $(grep -v '^raft' "$WORK/conf.err" | tail -3)"
+	say "$OUT"
+	for c in verdicts replay rebuild subscribe history times; do
+		need "ok $c" "debug conformance"
+	done
+	grep -q 'rebuilding .*the last stop was not clean' "$WORK/conf.err" || fail "the rebuild check did not rebuild: $(grep -v '^raft' "$WORK/conf.err" | tail -3)"
 fi
 
 stop

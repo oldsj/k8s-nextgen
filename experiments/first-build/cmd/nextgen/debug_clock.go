@@ -12,7 +12,8 @@ import (
 
 // debugClock runs the running clock for --for of monotonic time, printing
 // running time each second and each pause as it is detected. Stop it with
-// kill -STOP and continue it with kill -CONT to see a pause.
+// kill -STOP and continue it with kill -CONT to see a pause (cause monotonic), or sleep the
+// machine (cause wall, when the monotonic clock stopped during the sleep).
 func debugClock(args []string) int {
 	fs := flag.NewFlagSet("debug clock", flag.ContinueOnError)
 	dur := fs.Duration("for", 10*time.Second, "how long to run, in monotonic time")
@@ -38,7 +39,12 @@ func debugClock(args []string) int {
 				continue
 			}
 			p := ps[i]
-			fmt.Printf("pause %s (counted %s, the gap less one tick; resumed %s)\n", s(p.Gap), s(p.Length), p.Start.Add(p.Length).Format("15:04:05.000"))
+			if p.Cause == runclock.CauseWall {
+				fmt.Printf("pause %s, cause wall (the wall clock moved %s ahead of the monotonic clock, which moved %s; resumed %s)\n",
+					s(p.Length), s(p.Length), s(p.Gap), p.Start.Add(p.Length).Format("15:04:05.000"))
+				continue
+			}
+			fmt.Printf("pause %s, cause monotonic (counted %s, the gap less one tick; resumed %s)\n", s(p.Gap), s(p.Length), p.Start.Add(p.Length).Format("15:04:05.000"))
 		}
 		seen = count
 		if mono >= nextPrint {

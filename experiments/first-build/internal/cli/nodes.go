@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -97,7 +96,7 @@ func View(args []string) int {
 		if in.BackoffMs > 0 {
 			fmt.Fprintf(Out, ", backoff %.1f s", float64(in.BackoffMs)/1000)
 			if in.State == "backoff" {
-				fmt.Fprintf(Out, ", next retry %s", time.UnixMilli(in.BackoffUntil).Format("15:04:05.000"))
+				fmt.Fprintf(Out, ", next retry in %.1f s", float64(in.RetryInMs)/1000)
 			}
 		}
 		fmt.Fprintln(Out)

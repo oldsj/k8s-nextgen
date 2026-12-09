@@ -40,6 +40,11 @@ type Hello struct {
 	Capability  int         `json:"capability"`
 	Schema      string      `json:"schema"` // "sha256:..."
 	Inventory   []Execution `json:"inventory"`
+	// The protocol versions the agent speaks, and its release. An agent from before
+	// version ranges sends none of the three; zeros read as version 1 of release 1 (Negotiate).
+	ProtocolMin int `json:"protocol_min"`
+	ProtocolMax int `json:"protocol_max"`
+	Release     int `json:"release"`
 }
 
 // Welcome opens the session.
@@ -49,11 +54,13 @@ type Welcome struct {
 	SilenceMs      int64     `json:"silence_ms"`   // the agent reconnects after this long without a frame
 	ReconnectMs    int64     `json:"reconnect_ms"` // backoff base, doubling, full jitter
 	ReconnectCapMs int64     `json:"reconnect_cap_ms"`
+	Protocol       int       `json:"protocol"`        // the version chosen for this session
+	ClusterVersion int       `json:"cluster_version"` // the agent takes no work if its release is above this plus one
 }
 
 // Refused refuses a session; the control plane closes the connection after it.
 type Refused struct {
-	Code         string `json:"code"` // S0101 to S0105
+	Code         string `json:"code"` // S0101 to S0107
 	Message      string `json:"message"`
 	RetryAfterMs int64  `json:"retry_after_ms"`
 	StopAll      bool   `json:"stop_all"` // S0102: stop every instance, then exit

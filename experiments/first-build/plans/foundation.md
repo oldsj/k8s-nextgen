@@ -581,3 +581,106 @@ Built in a scratch copy of HEAD (b089314) and run in the dev pod at `/work/found
 - **Self-approval** is allowed in the first build, as asked.
 
 **Runs, in the dev pod under `/work/found-1`.** `scripts/stage1.sh` passed, all 11 steps. `scripts/stage2.sh` passed at its default scale. `STEPS="6 7" scripts/stage1.sh` passed and printed both new refusals: `P0401 by-second: its writer is second (retired)`, and `P0704 approval ... is for second`, once for loop and once for owner. By hand, an old token line and a `store_meta` of format 1 were each refused in one line, and the store's files were unchanged.
+
+## Build log: slice 3
+
+Built on HEAD 1b88850.
+
+**Built.**
+- **The cluster's running time.** `runclock.Clock` gains `SetBase`, `Cluster` and `LastResumeCluster`. The server starts the clock before it opens the store. Once the log is applied, it sets the base from the last applied entry's `Running`, and prints "running time continues from N s". The store stamps each entry's `Running` from `Cluster()`, never below the last entry's. This replaces slice 1's process time (`store.Options.Clock`).
+- **Progress deadline.** It is the running time of the entry that made the outcome (`out.Index`, its changeset's entry), plus `ProgressDeadline`, or the last resume plus `Grace` if that is later. Both are in running time. `out.ID.Time()` is gone.
+- **Backoff.** `backoff_until` is gone from the instance kind. A backoff ends at the running time of the entry that wrote it (`inst.Index`), plus `backoff_ms`. `view` shows `retry_in_ms` from the same sum, and `view workload` prints "next retry in N s".
+- **Damping.** A rebuilt bucket reads the running times of its transitions' entries, not `ID.Time()`. The buckets keep their `time.Time` API: running times are placed on a line by `runclock.At`, and every `now` the controllers and the view pass comes from the same line.
+- **`View.RunningAt(index)`** reads an entry's running time from `store_log`. Controllers and the view read no wall time.
+- **Suspend.** Each reading compares the wall clock's movement, read with `Round(0)`, with the monotonic clock's. When the wall clock is ahead by more than the threshold, that is a pause with cause `wall`. It counts as a resume, so the grace restarts. `debug clock` prints the cause of each pause.
+
+**Departures.**
+- **A wall pause is not subtracted from running time.** The monotonic clock never counted the sleep, so running time already leaves it out. Subtracting it again would move running time back. So `running_lag_ms` counts only monotonic gaps.
+- **`store.go` holds a small hunk:** the `Clock` option and two lines in `stamp`. It is a file B also edits for slice 5.
+
+**Steps 5 and 7.** Neither waits on a deadline: both wait for convergence or a generation. A deadline that leaves out downtime does not change them. Both passed unchanged.
+
+**The laptop sleep test (the owner's).** Run natively on the laptop:
+`bin/nextgen debug clock --for 5m`, then sleep the machine for at least 60 s and wake it.
+A pass, with this build, prints one line like
+`pause 63.2 s, cause wall (the wall clock moved 63.2 s ahead of the monotonic clock, which moved 0.1 s; resumed 14:02:11.480)`,
+and the end line counts 1 pause. If the monotonic clock kept running through the sleep, the line says `cause monotonic` instead. Either way the pause is found; the cause settles finding 9. With a build from before this slice, a sleep that stops the monotonic clock prints no pause.
+
+## Build log: slice 4
+
+Built on 1b88850. The handshake now carries a version range, as the plan's slice 4 writes it.
+
+**What changed:**
+- **The hello** carries `protocol_min`, `protocol_max` and `release`. **The welcome** carries `protocol` and `cluster_version`. A hello that sends none of the three reads as version 1 of release 1, so an agent from before ranges still negotiates.
+- **`nodeproto.Pinned`** holds version 1's schema hash. `debug protocol --check` fails when the schema's hash is not the pin of `ProtocolMax`, and says to add the next version.
+- **`nodeproto.Negotiate`** picks the highest version both ranges hold. Then it refuses in this order:
+  - S0106 when there is no version in common, naming both ranges;
+  - S0105 when the schema hash is not the chosen version's;
+  - S0107 when the agent's release is below the cluster version minus one.
+- **The session registry** reads the cluster version from the store at start. A hello is now negotiated after the "starting" check (S0104), because the cluster version is not known before it.
+- **The fake** has two hidden flags, `--protocol MIN-MAX` and `--release N`. A fake whose release is above the cluster version plus one logs `takes no work` after the welcome, closes, and asks again after the reconnect cap. It reports nothing.
+
+**Step 8 adds four checks.**
+1. (c)'s own `--check` names the pin.
+2. A fake offering 2-2 is refused S0106.
+3. Step 8 builds a control plane as release 3, with a build overlay on `internal/release`, on a store of its own. A release 1 fake is refused S0107: "the agent's release 1 is below the cluster version 3 minus one".
+4. Against the same release 3 control plane, a `--release 5` fake takes no work.
+
+The step needs one more build, and it does not use the main server's store.
+
+**Results, in the pod:** `STEPS=8 scripts/stage2.sh` and the whole `scripts/stage2.sh` both pass, with no step skipped.
+
+**Limits:**
+- Only version 1 exists, so the step never chooses a version below the newest. It does not show a version older than the newest one still being served under its pin.
+- The cluster version is read once, at start. A finalize that raises it while the server runs would need the registry to read it again. Finalize is not built.
+
+**Runs, in the dev pod under `/work/found-3`.** `scripts/stage2.sh` passed at its default scale, steps 1 to 9. `scripts/stage1.sh` passed, all 11 steps. The tree copied to the pod held B's slice 4 work in progress as well. By hand on the laptop, `debug clock` with a SIGSTOP of 2 s printed `pause 2.0 s, cause monotonic`.
+
+## Build log: slice 5
+
+Built on 1b88850, in the main tree, beside slice 3. Under the coordinator's verdict rule, not the plan's "anything else halts".
+
+**Verdicts, decided from data.**
+- The applier decides all three verdicts from rows it reads in the entry's own transaction:
+  - **prev**: the update matched no row at the previous revision. This was already from data.
+  - **identity**: an insert's identity is in `store_objects`. The applier reads this before inserting.
+  - **name**: an insert's live name is taken in its kind's table. The applier reads this before inserting. Decision kinds are skipped, because their names are not unique.
+- `verdict` now reads a typed error. SQLite's error text decides nothing, so another driver or engine gives the same verdicts.
+- Any other data error is `other`: rolled back, recorded as failed, counted as `failed_other`, and the member keeps running. That includes a unique-index error the applier did not check first, so a missing check shows up in status.
+- A panic in the applier is now `other: panic: ...`. Before, it was recorded with no verdict, and no `failed_*` counter included it.
+- Environment errors are unchanged. The member's transaction marks I/O, disk-full and the like as a fault, and the process exits before recording anything (`member/apply.go` needed no change).
+- **Cost:** two indexed lookups per inserted row.
+
+**SQLite's parts, marked.**
+- A block at the top of `store.go` lists what is SQLite's own:
+  - Status's engine figures;
+  - `View.SchemaObjects` and `SchemaObjectsFor`;
+  - `CheckFile`;
+  - the checkpoint policy;
+  - `Options.Member`;
+  - the field caps.
+- `Status.Engine` holds the schema-object count, the write-ahead log and checkpoint figures, the database syncs and the pragmas. The `status --field` names have not changed.
+- The caps are now `kinds.EngineMaxFields` and `kinds.EngineMaxFieldID`. Their refusals say "the store's engine allows ...".
+
+**`nextgen debug conformance --dir D`** (`internal/store/conformance`) uses `store.Store` and `store.View` only, on a fresh store. It adds one kind of its own and writes objects, then runs these checks:
+1. **verdicts:** three crafted commits fail as `prev`, `identity` and `name`. The digest does not move, each counter rises by one, and `failed_other` stays at 0.
+2. **replay:** the digest after Close and Open equals the one before.
+3. **rebuild:** a child process (`--child`, hidden) commits 3 updates, takes a snapshot, commits 4 more, prints its digest and exits without Close. Open rebuilds (no clean-stop marker) to the same digest.
+4. **subscribe:** from the applied revision, 7 successful commits arrive once each, in order. A failed commit between them does not arrive. After a snapshot, Subscribe from below the first index returns ErrCompacted, and from the first index it succeeds.
+5. **history:** AsOf at every index the run recorded gives the digest taken after that commit. Each object's History has one revision per write, consecutive and in log order.
+6. **times:** the commit and running times never decrease over the run, and the chain at an index is unchanged after a restart and after a compaction.
+
+For check 6 the store gained `Store.Chain(i)`, the log's chain at index i, with ErrCompacted below the newest snapshot. The chain at the last index is no good for this: a restart appends an entry for the new term, so the last index moves.
+
+The run takes about 1 s in the pod. Check 1 has been shown to catch a fault: a build where `verdict` always returns `other` fails with `FAIL verdicts: entry 9: want verdict prev, got "other: ..."`. The other five checks have not been tried against a broken store.
+
+**Step 12** of `scripts/stage1.sh` runs the command, needs the six `ok` lines, and checks that the rebuild really rebuilt.
+
+**Results, in the pod:**
+- `STEPS=12 scripts/stage1.sh` passes, and so does the whole `scripts/stage1.sh`, steps 1 to 12. The whole `scripts/stage2.sh` passes too.
+- The first full run failed at stage 1 step 6 and stage 2 step 1, because the name check also applied to outcomes, a decision kind. The fix was to skip decision kinds.
+
+**Not done:**
+- The digest covers the objects the run wrote, read by identity. The View has no "every object" read, so the digest is not over the whole database.
+- Check 4 does not show delivery across a restart.
+- The halt rule waits for the owner.

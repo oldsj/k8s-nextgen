@@ -14,6 +14,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
@@ -23,7 +24,7 @@ const debugProtocolUsage = "debug protocol [--check] [--hash] [--sample MSG] [--
 // runs one session's first four frames through a real upgrade on 127.0.0.1.
 func debugProtocol(args []string) int {
 	fs := flag.NewFlagSet("debug protocol", flag.ContinueOnError)
-	check := fs.Bool("check", false, "check the schema's four rules; print ok and the hash")
+	check := fs.Bool("check", false, "check the schema's four rules and that its hash is the newest protocol version's pin; print ok and the hash")
 	hash := fs.Bool("hash", false, "print the schema hash")
 	sample := fs.String("sample", "", "print a sample message: hello, welcome, refused, assign, report, ack or ping")
 	loop := fs.Bool("loopback", false, "run Hello, Welcome, Report and Ack through an upgrade on 127.0.0.1")
@@ -38,6 +39,10 @@ func debugProtocol(args []string) int {
 			for _, s := range v {
 				fmt.Println(s)
 			}
+			return exitRejected
+		}
+		if err := nodeproto.CheckPin(); err != nil {
+			fmt.Println(err)
 			return exitRejected
 		}
 		fmt.Println("ok", nodeproto.SchemaHash())
@@ -76,7 +81,8 @@ func sampleMsg(name string) (nodeproto.Msg, bool) {
 	switch name {
 	case "hello":
 		return nodeproto.Msg{Hello: &nodeproto.Hello{Node: "fake-a", Incarnation: ident.New(), Agent: "fake/stage2",
-			Capability: nodeproto.Capability, Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{exec}}}, true
+			Capability: nodeproto.Capability, Schema: nodeproto.SchemaHash(), Inventory: []nodeproto.Execution{exec},
+			ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: release.Version}}, true
 	case "welcome":
 		return nodeproto.Msg{Welcome: &nodeproto.Welcome{Session: sess, PingMs: 5000, SilenceMs: 15000,
 			ReconnectMs: 500, ReconnectCapMs: 30000}}, true
@@ -183,13 +189,13 @@ func serveLoopback(c *nodeproto.Conn) error {
 		return fmt.Errorf("want a hello, got %q: %v", h.Kind(), err)
 	}
 	printFrame("server", h)
-	if h.Hello.Schema != nodeproto.SchemaHash() {
-		return c.Send(nodeproto.Msg{Refused: &nodeproto.Refused{Code: "S0105",
-			Message: fmt.Sprintf("the agent speaks protocol schema %s, the control plane %s", h.Hello.Schema, nodeproto.SchemaHash())}})
+	v, code, msg := nodeproto.Negotiate(h.Hello, release.Version)
+	if code != "" {
+		return c.Send(nodeproto.Msg{Refused: &nodeproto.Refused{Code: code, Message: msg}})
 	}
 	sess := nodeproto.SessionNo{Gen: rev.First, Term: 1, N: 1}
 	if err := c.Send(nodeproto.Msg{Welcome: &nodeproto.Welcome{Session: sess, PingMs: 5000, SilenceMs: 15000,
-		ReconnectMs: 500, ReconnectCapMs: 30000}}); err != nil {
+		ReconnectMs: 500, ReconnectCapMs: 30000, Protocol: v, ClusterVersion: release.Version}}); err != nil {
 		return err
 	}
 	r, err := c.Recv()

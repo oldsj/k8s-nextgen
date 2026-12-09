@@ -1,10 +1,13 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store/member"
 )
 
 // Actors and grants are objects of two seed kinds in the root tenant (foundation slice 1).
@@ -132,4 +135,13 @@ func (v *view) ClusterVersion() (int, error) {
 	var n int
 	err := v.row(`SELECT cluster_version FROM store_info WHERE id = 1`).Scan(&n)
 	return n, err
+}
+
+func (v *view) RunningAt(i rev.Index) (int64, error) {
+	var r int64
+	err := v.row(`SELECT running FROM store_log WHERE idx = ?`, i.I).Scan(&r)
+	if errors.Is(err, ErrNotFound) || errors.Is(err, member.ErrNoRows) {
+		return 0, fmt.Errorf("no entry at index %s: %w", i, ErrNotFound)
+	}
+	return r, err
 }

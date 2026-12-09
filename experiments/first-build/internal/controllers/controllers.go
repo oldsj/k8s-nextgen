@@ -30,7 +30,7 @@ type Options struct {
 	Sessions *session.Registry
 	Budget   store.Budget
 	Buckets  *diag.Buckets
-	Clock    *runclock.Clock // the running clock: its last resume pushes wall-time deadlines
+	Clock    *runclock.Clock // the cluster's running clock: deadlines, backoffs and damping read it
 	Logf     func(format string, args ...any)
 }
 
@@ -242,15 +242,21 @@ func (v *onceView) Close() error {
 	return err
 }
 
-// lastResume is the wall time of the control plane's last resume or start (rule 3 of the long
-// pause). It folds in a pause that has just ended, even before the clock's ticker sees it.
-func (c *Controllers) lastResume() time.Time {
+// lastResume is the cluster's running time at the control plane's last resume or start (rule
+// 3 of the long pause). It folds in a pause that has just ended, even before the clock's
+// ticker sees it.
+func (c *Controllers) lastResume() runclock.Running {
 	if c.o.Clock == nil {
-		return c.started
+		return 0
 	}
-	_, wall := c.o.Clock.LastResume()
-	if wall.Before(c.started) {
-		return c.started
+	return c.o.Clock.LastResumeCluster()
+}
+
+// running is the cluster's running time: the last entry's at the start, plus the running
+// clock. Deadlines, backoffs and the damping window read only this.
+func (c *Controllers) running() runclock.Running {
+	if c.o.Clock == nil {
+		return runclock.Running(time.Since(c.started))
 	}
-	return wall
+	return c.o.Clock.Cluster()
 }

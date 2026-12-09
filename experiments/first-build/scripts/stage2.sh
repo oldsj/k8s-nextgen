@@ -84,6 +84,7 @@ TOK=$WORK/tokens
 LISTEN=""
 URL=""
 FAKES=""
+FAKEFLAGS=""
 SKIPPED=""
 
 say() { printf '%s\n' "$*"; }
@@ -225,7 +226,7 @@ fake() {
 	local name=$1 dir=$2 script=$3 bin=${4:-$BIN} url=${5:-$URL} tok
 	mkdir -p "$dir"
 	tok=$(eval "printf '%s' \"\$TOKEN_$(say "$name" | tr - _)\"")
-	"$bin" fake run --server "$url" --node "$name" --token "$tok" --dir "$dir" --script "$script" --time-scale "$SCALE" >>"$dir/log" 2>&1 &
+	"$bin" fake run --server "$url" --node "$name" --token "$tok" --dir "$dir" --script "$script" --time-scale "$SCALE" $FAKEFLAGS >>"$dir/log" 2>&1 &
 	FPID=$!
 	FAKES="$FAKES $FPID"
 }
@@ -680,6 +681,10 @@ if wants 8; then
 		"$WORK/nextgen-c" debug protocol --sample report | grep -q '"open_ports"' || fail "(c)'s sample report has no open_ports"
 		H1=$("$WORK/nextgen-c" debug protocol --hash)
 		[ "$H0" != "$H1" ] || fail "(c) has the same schema hash"
+		# (c) changed the schema without a new protocol version: its own check names the pin.
+		OUT=$("$WORK/nextgen-c" debug protocol --check 2>&1) && fail "(c)'s debug protocol --check passed: $OUT"
+		need "is not the pin for protocol version 1, $H0" "(c)'s debug protocol --check"
+		say "(c) debug protocol --check: $OUT"
 		# (c)'s own server and fake node, on a store of their own.
 		stop
 		D8=$WORK/s8
@@ -716,6 +721,61 @@ if wants 8; then
 		stopfake "$F8B"
 		kill -TERM "$P8"
 		wait "$P8"
+		PID=""
+		start
+		# An agent offering only protocol version 2: no version in common.
+		FAKEFLAGS="--protocol 2-2" fake fake-b "$WORK/fake8v" good=ok
+		F8V=$FPID
+		i=0
+		until grep -q '^refused S0106' "$WORK/fake8v/log"; do
+			i=$((i + 1))
+			[ $i -gt 100 ] && fail "an agent offering 2-2 was not refused S0106: $(cat "$WORK/fake8v/log")"
+			sleep 0.1
+		done
+		l=$(grep '^refused S0106' "$WORK/fake8v/log" | head -1)
+		case $l in *"the agent speaks 2-2, the control plane 1-1"*) ;; *) fail "S0106 does not name both ranges: $l" ;; esac
+		say "a fake offering 2-2: $l"
+		stopfake "$F8V"
+		# Releases: a control plane built as release 3 bootstraps a store at cluster version 3.
+		REL=$ROOT/internal/release/release.go
+		sed 's/^const Version = 1$/const Version = 3/' "$REL" >"$WORK/release3.go"
+		cmp -s "$REL" "$WORK/release3.go" && fail "the release overlay changed nothing: release.go is not as expected"
+		printf '{"Replace": {"%s": "%s"}}\n' "$REL" "$WORK/release3.go" >"$WORK/overlay-r3.json"
+		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-r3.json" -o "$WORK/nextgen-r3" ./cmd/nextgen) >"$WORK/build-r3.txt" 2>&1 ||
+			fail "the release 3 build failed: $(cat "$WORK/build-r3.txt")"
+		stop
+		D8R=$WORK/s8r
+		serve "$WORK/nextgen-r3" "$D8R"
+		P8R=$PID
+		URL8R="http://$(cat "$D8R/nextgen.addr")"
+		# Release 1 is below cluster version 3 minus one: refused S0107.
+		fake fake-b "$WORK/fake8r" good=ok "$BIN" "$URL8R"
+		F8R=$FPID
+		i=0
+		until grep -q '^refused S0107' "$WORK/fake8r/log"; do
+			i=$((i + 1))
+			[ $i -gt 100 ] && fail "a release 1 agent was not refused S0107 by a cluster at version 3: $(cat "$WORK/fake8r/log")"
+			sleep 0.1
+		done
+		l=$(grep '^refused S0107' "$WORK/fake8r/log" | head -1)
+		need_in() { case $1 in *"$2"*) ;; *) fail "$3: $1" ;; esac; }
+		need_in "$l" "release 1 is below the cluster version 3 minus one" "S0107 does not name both"
+		say "a release 1 fake at cluster version 3: $l"
+		stopfake "$F8R"
+		# Release 5 is above cluster version 3 plus one: welcomed, and takes no work.
+		FAKEFLAGS="--release 5" fake fake-b "$WORK/fake8s" good=ok "$BIN" "$URL8R"
+		F8S=$FPID
+		i=0
+		until grep -q '^takes no work' "$WORK/fake8s/log"; do
+			i=$((i + 1))
+			[ $i -gt 100 ] && fail "a release 5 agent took work at cluster version 3: $(cat "$WORK/fake8s/log")"
+			sleep 0.1
+		done
+		grep -q '^welcomed' "$WORK/fake8s/log" && fail "a release 5 agent opened a session: $(cat "$WORK/fake8s/log")"
+		say "a release 5 fake at cluster version 3: $(grep '^takes no work' "$WORK/fake8s/log" | head -1)"
+		stopfake "$F8S"
+		kill -TERM "$P8R"
+		wait "$P8R"
 		PID=""
 		start
 	fi

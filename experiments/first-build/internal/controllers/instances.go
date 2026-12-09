@@ -27,7 +27,7 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 //   - a counted end of the current execution is one decision: a lost execution records its
 //     end and its restart together, with no backoff and no failure; any other end records the
 //     failures in a row and the backoff;
-//   - once wall time passes backoff_until, the restart is one decision: a new placement
+//   - once the cluster's running time passes the backoff entry's plus backoff_ms, the restart is one decision: a new placement
 //     generation on the same node;
 //   - a revision that needs a new generation restarts the instance at once on the same node,
 //     with reason revision, and resets its failures in a row;
@@ -156,22 +156,25 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			backoff *= 2
 		}
 		backoff = min(backoff, c.o.Timing.BackoffCap)
-		until := time.Now().Add(backoff)
 		d.Reason = fmt.Sprintf("%s: execution %d ended (%s); failures %d, backoff %s", inst.Name, gen, describe(end), failures, secs(backoff))
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("backoff"), "failures": raw(failures),
-			"backoff_ms": raw(backoff.Milliseconds()), "backoff_until": raw(until.UnixMilli()), "last_end": raw(lastEnd(end))})}
+			"backoff_ms": raw(backoff.Milliseconds()), "last_end": raw(lastEnd(end))})}
 		if err := c.decide(ctx, v, instancesP, d); err != nil {
 			return err
 		}
 		c.instances.AddAfter(wid, backoff)
 		return nil
 	case "backoff":
-		until := time.UnixMilli(view.Int(k.Instance, inst, "backoff_until"))
-		if wait := time.Until(until); wait > 0 {
+		// The backoff ends at the running time of the entry that started it, plus backoff_ms.
+		b := view.Int(k.Instance, inst, "backoff_ms")
+		began, err := v.RunningAt(inst.Index)
+		if err != nil {
+			return err
+		}
+		if wait := time.Duration(began+b)*time.Millisecond - time.Duration(c.running()); wait > 0 {
 			c.instances.AddAfter(wid, wait)
 			return nil
 		}
-		b := view.Int(k.Instance, inst, "backoff_ms")
 		d.Reason = fmt.Sprintf("%s: restart after backoff %s (failures %d) as generation %d on %s", inst.Name,
 			secs(time.Duration(b)*time.Millisecond), failures, gen+1, node)
 		d.Rows = restart("failure", b)

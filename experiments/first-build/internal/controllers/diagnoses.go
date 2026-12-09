@@ -14,6 +14,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -53,7 +54,7 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 	if err != nil {
 		return err
 	}
-	now := time.Now()
+	now := runclock.At(c.running()) // the damping window is in the cluster's running time
 	if err := c.loadBucket(v, w, now); err != nil {
 		return err
 	}
@@ -161,7 +162,11 @@ func (c *Controllers) loadBucket(v store.View, w store.Object, now time.Time) er
 		}
 		var past []diag.Transition
 		for _, r := range recs {
-			past = append(past, diag.Transition{At: r.ID.Time(), Cost: len(r.Rows)})
+			at, err := v.RunningAt(r.Index)
+			if err != nil {
+				return err
+			}
+			past = append(past, diag.Transition{At: runclock.At(runclock.Running(time.Duration(at) * time.Millisecond)), Cost: len(r.Rows)})
 		}
 		b.Load(w.ID, w.Rev.String(), past, now)
 	}

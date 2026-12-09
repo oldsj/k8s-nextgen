@@ -42,14 +42,16 @@ var notBuilt = map[string]string{
 
 // kindKind describes the kind objects themselves. It is never checked by CheckKind: it is the
 // code that does the checking, and it changes only with a release (ADR 0001).
-// The engine's limits on a kind, checked here so that a kind admission accepts always gets
-// its tables (ADR 0009: a committed entry always applies).
+// The store's engine's limits on a kind, named as the engine's, and checked here so that a
+// kind admission accepts always gets its tables (ADR 0009: a committed entry always applies).
+// Another engine brings its own values; nothing else in the kind rules depends on SQLite.
 const (
-	// MaxFields keeps a kind's table (9 system columns and one per field) and its statements
-	// well under SQLite's 2,000 columns (SQLITE_MAX_COLUMN), with room for system columns later.
-	MaxFields = 1000
-	// MaxFieldID keeps the next identity from wrapping, and column names (f<id>) short.
-	MaxFieldID FieldID = 1_000_000
+	// EngineMaxFields keeps a kind's table (9 system columns and one per field) and its
+	// statements well under SQLite's 2,000 columns (SQLITE_MAX_COLUMN), with room for
+	// system columns later.
+	EngineMaxFields = 1000
+	// EngineMaxFieldID keeps the next identity from wrapping, and column names (f<id>) short.
+	EngineMaxFieldID FieldID = 1_000_000
 )
 
 func kindKind() KindRev {
@@ -237,13 +239,13 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 		next = prev.NextField
 	}
 	used := map[FieldID]bool{}
-	if len(fis) > MaxFields {
-		add(CodeRange, "fields", "a kind has at most %d fields, got %d", MaxFields, len(fis))
+	if len(fis) > EngineMaxFields {
+		add(CodeRange, "fields", "the store's engine allows a kind at most %d fields, got %d", EngineMaxFields, len(fis))
 		fis = nil
 	}
 	for i, fi := range fis {
-		if fi.ID != nil && *fi.ID > MaxFieldID {
-			add(CodeRange, fmt.Sprintf("fields[%d].id", i), "a field identity is at most %d", MaxFieldID)
+		if fi.ID != nil && *fi.ID > EngineMaxFieldID {
+			add(CodeRange, fmt.Sprintf("fields[%d].id", i), "the store's engine allows a field identity at most %d", EngineMaxFieldID)
 			continue
 		}
 		if fi.ID != nil && *fi.ID >= next {
@@ -266,8 +268,8 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 			}
 		}
 		if f.ID == 0 {
-			if next > MaxFieldID {
-				add(CodeRange, path+".id", "the kind has used every field identity up to %d", MaxFieldID)
+			if next > EngineMaxFieldID {
+				add(CodeRange, path+".id", "the kind has used every field identity the store's engine allows, up to %d", EngineMaxFieldID)
 				continue
 			}
 			f.ID = next

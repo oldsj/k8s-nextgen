@@ -72,7 +72,7 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 	if err != nil {
 		return err
 	}
-	out, err := view.BuildWorkload(v, k, view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow}, o)
+	out, err := view.BuildWorkload(v, k, view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow, Running: s.Running}, o)
 	if err != nil {
 		return err
 	}
@@ -95,7 +95,7 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 	}
 	e := view.Explainer{
 		History: func(id ident.ID) ([]store.Object, error) { return s.Store.History(r.Context(), id, s.Budget) },
-		Live:    view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow},
+		Live:    view.Live{Evidence: s.Evidence, Buckets: s.Buckets, FlipWindow: s.Timing.FlipWindow, Running: s.Running},
 		Started: s.Started, StartIndex: s.StartIdx,
 	}
 	id := func(name string) (ident.ID, error) {

@@ -23,6 +23,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/timing"
@@ -50,6 +51,7 @@ type Server struct {
 	Started  time.Time // when this control plane started, for explain
 	StartIdx rev.Index // the log index then
 	Timing   timing.Settings
+	Running  func() runclock.Running // the cluster's running time, for backoff and damping waits
 	Figures  func() []store.Figure
 }
 

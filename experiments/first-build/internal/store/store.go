@@ -2,6 +2,20 @@
 // budget, subscriptions, history and as-of reads. It holds the applier, the generated SQL and
 // the bootstrap's tables. No SQLite type, SQL string or member type crosses its interface, and
 // it is the only importer of member and of the SQLite package (except cmd/kvmember).
+//
+// What is SQLite's own. The interface is meant to outlive the engine; these parts do not,
+// and a second engine replaces or drops them:
+//   - Status.Engine: the write-ahead log and checkpoint figures, the database syncs, the
+//     pragmas, and the count of schema objects.
+//   - View.SchemaObjects and SchemaObjectsFor: the schema-object count admission caps.
+//   - CheckFile: the start-up page check.
+//   - Checkpoints and DefaultCheckpoints: the checkpoint policy.
+//   - Options.Member: the member's settings, which hold the policy and the database checks.
+//   - The field caps, kinds.EngineMaxFields and kinds.EngineMaxFieldID.
+//
+// Everything else is the engine-free contract that `nextgen debug conformance` checks: the
+// three verdicts, decided from data read in the entry's transaction; replay and rebuild to
+// the same digest; gap-free subscription; history and as-of; and times that never decrease.
 package store
 
 import (
@@ -17,6 +31,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store/member"
 )
 
@@ -33,6 +48,9 @@ type Store interface {
 	History(ctx context.Context, id ident.ID, b Budget) ([]Object, error) // every revision, oldest first
 	AsOf(ctx context.Context, at rev.Index, id ident.ID, b Budget) (Object, error)
 	Snapshot(ctx context.Context) (rev.Index, error) // a log snapshot, as stage 1a's
+	// Chain is the log's hash chain at index i, in hex (entry format 2). ErrCompacted if the
+	// log no longer holds it: below its newest snapshot.
+	Chain(i rev.Index) (string, error)
 	Status() Status
 	Close() error
 }
@@ -40,6 +58,15 @@ type Store interface {
 type Options struct {
 	Member  member.Options
 	Readers int // default 4
+	// Clock gives entries their running time: the cluster's running time, which leaves out
+	// pauses and continues from the last entry. Without one, the process's own time is used.
+	Clock Clock
+}
+
+// Clock is the running clock as the store uses it (runclock.Clock).
+type Clock interface {
+	Cluster() runclock.Running
+	SetBase(last runclock.Running)
 }
 
 type Committed struct {
@@ -111,13 +138,23 @@ type Status struct {
 	BootstrapIndex uint64
 	Applied        rev.Index
 	Last           uint64
-	SchemaObjects  int
 	FailedEntries  int
 	FailedBy       map[string]int // failed entries by verdict
 	ClusterVersion int
 	Term           uint64 // the Raft term the member leads in, from its saved state
 	Decisions      int
+	Engine         EngineStatus // SQLite's own figures
 	Figures        []Figure
+}
+
+// EngineStatus is the figures that belong to SQLite, not to the store's contract.
+type EngineStatus struct {
+	SchemaObjects                   int
+	WALFrames, WALPeak, WALRestarts int64
+	CheckpointsBackground, CheckpointsApplyLoop,
+	CheckpointsRestart, CheckpointsBackstop int64
+	DBSyncs int64
+	Pragmas string
 }
 
 type Figure struct {
@@ -140,6 +177,7 @@ type store struct {
 	// store; base is the running time of the last entry applied before the first stamp.
 	start                   time.Time
 	stamped                 bool
+	clock                   Clock // Options.Clock
 	base                    int64
 	lastTime, lastRunning   int64 // the last stamped or applied entry's
 	appliedTime, appliedRun int64 // the last applied entry's, as the applier saw it
@@ -156,7 +194,7 @@ type seedInfo struct {
 // Open opens the member in dir with the store's applier. It returns once the member leads; the
 // caller (admission) waits for the log to be applied and writes the seed.
 func Open(dir string, o Options) (Store, error) {
-	s := &store{krs: map[ident.ID]kinds.KindRev{}, start: time.Now()}
+	s := &store{krs: map[ident.ID]kinds.KindRev{}, start: time.Now(), clock: o.Clock}
 	mo := o.Member
 	if o.Readers > 0 {
 		mo.Readers = o.Readers
@@ -184,9 +222,8 @@ func (s *store) Commit(ctx context.Context, e *entry.Entry) (Committed, error) {
 
 // stamp gives e its commit time and running time, in log order (it runs under the member's
 // propose lock). The commit time is the wall clock in ms, never below the last entry's. The
-// running time is the last entry's at this process's first stamp, plus the time this process
-// has run, never below the last entry's. Slice 3 replaces the process's time with the
-// running clock, which leaves out pauses.
+// running time is the cluster's running clock (Options.Clock), based at this process's first
+// stamp on the last entry's, and never below the last entry's.
 func (s *store) stamp(e *entry.Entry) {
 	s.mu.Lock()
 	first := !s.stamped
@@ -206,9 +243,16 @@ func (s *store) stamp(e *entry.Entry) {
 		}
 		s.base = r - time.Since(s.start).Milliseconds()
 		s.lastTime, s.lastRunning = max(s.lastTime, t), max(s.lastRunning, r)
+		if s.clock != nil {
+			s.clock.SetBase(runclock.Running(time.Duration(r) * time.Millisecond))
+		}
 	}
 	e.Time = max(time.Now().UnixMilli(), s.lastTime)
-	e.Running = max(s.base+time.Since(s.start).Milliseconds(), s.lastRunning)
+	run := s.base + time.Since(s.start).Milliseconds()
+	if s.clock != nil {
+		run = time.Duration(s.clock.Cluster()).Milliseconds()
+	}
+	e.Running = max(run, s.lastRunning)
 	s.lastTime, s.lastRunning = e.Time, e.Running
 }
 
@@ -242,6 +286,14 @@ func (s *store) lastLogged() (t, r int64, err error) {
 func (s *store) Snapshot(ctx context.Context) (rev.Index, error) {
 	i, err := s.m.Snapshot()
 	return rev.Index{Gen: s.generation(), I: i}, err
+}
+
+func (s *store) Chain(i rev.Index) (string, error) {
+	c, err := s.m.Chain(i.I)
+	if errors.Is(err, member.ErrCompacted) {
+		return "", ErrCompacted
+	}
+	return c, err
 }
 
 func (s *store) generation() rev.Gen {
@@ -330,7 +382,7 @@ func (s *store) Status() Status {
 			st.Generation = si.gen
 			r.QueryRow(`SELECT bootstrap_index FROM store_info WHERE id = 1`).Scan(&st.BootstrapIndex)
 		}
-		r.QueryRow(`SELECT count(*) FROM sqlite_schema`).Scan(&st.SchemaObjects)
+		r.QueryRow(`SELECT count(*) FROM sqlite_schema`).Scan(&st.Engine.SchemaObjects)
 		r.QueryRow(`SELECT count(*) FROM store_failed_entries`).Scan(&st.FailedEntries)
 		st.FailedBy = map[string]int{}
 		for _, v := range Verdicts {
@@ -367,7 +419,12 @@ func (s *store) Status() Status {
 	}
 	add("bootstrap_index", st.BootstrapIndex)
 	add("payload_format", entry.Format)
-	add("schema_objects", st.SchemaObjects)
+	e := &st.Engine
+	e.WALFrames, e.WALPeak, e.WALRestarts = ms.WALFrames, ms.WALPeak, ms.WALRestarts
+	e.CheckpointsBackground, e.CheckpointsApplyLoop = ms.CheckpointsBackground, ms.CheckpointsApplyLoop
+	e.CheckpointsRestart, e.CheckpointsBackstop = ms.CheckpointsRestart, ms.CheckpointsBackstop
+	e.DBSyncs, e.Pragmas = ms.DBSyncs, ms.Pragmas
+	add("schema_objects", e.SchemaObjects)
 	add("failed_entries", st.FailedEntries)
 	for _, v := range Verdicts {
 		add("failed_"+v, st.FailedBy[v])
@@ -378,16 +435,16 @@ func (s *store) Status() Status {
 	s.mu.Unlock()
 	add("commit_lead_ms", max(lead, 0))
 	add("decisions", st.Decisions)
-	add("wal_frames", ms.WALFrames)
-	add("wal_peak", ms.WALPeak)
-	add("wal_restarts", ms.WALRestarts)
-	add("checkpoints_background", ms.CheckpointsBackground)
-	add("checkpoints_apply_loop", ms.CheckpointsApplyLoop)
-	add("checkpoints_restart", ms.CheckpointsRestart)
-	add("checkpoints_backstop", ms.CheckpointsBackstop)
-	add("db_syncs", ms.DBSyncs)
+	add("wal_frames", e.WALFrames)
+	add("wal_peak", e.WALPeak)
+	add("wal_restarts", e.WALRestarts)
+	add("checkpoints_background", e.CheckpointsBackground)
+	add("checkpoints_apply_loop", e.CheckpointsApplyLoop)
+	add("checkpoints_restart", e.CheckpointsRestart)
+	add("checkpoints_backstop", e.CheckpointsBackstop)
+	add("db_syncs", e.DBSyncs)
 	add("log_sync", ms.LogSync)
-	add("pragmas", ms.Pragmas)
+	add("pragmas", e.Pragmas)
 	return st
 }
 

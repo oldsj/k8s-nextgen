@@ -104,6 +104,15 @@ func server(args []string) error {
 	o.Member.SnapshotEvery = *every
 	o.Member.DBCheck = *dbCheck
 	o.Member.Log = raftlog.Retention{SegmentBytes: *logSeg, KeepAge: *logAge, KeepBytes: *logBytes}
+	// The running clock runs from before the store opens: entries take their running time
+	// from it, and it continues from the last entry once the log is applied.
+	t := timing.Real().Scaled(*scale)
+	if *progress > 0 {
+		t.ProgressDeadline = *progress
+	}
+	clock := runclock.StartWith(t.PauseTick, t.PauseThreshold)
+	defer clock.Stop()
+	o.Clock = clock
 	s, err := store.Open(*dir, o)
 	if err != nil {
 		return err
@@ -132,6 +141,14 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
+	// The cluster's running time continues from the last applied entry's.
+	if v0, err := s.Read(ctx, store.DefaultBudget); err == nil {
+		if _, run, err := v0.Times(); err == nil {
+			clock.SetBase(runclock.Running(time.Duration(run) * time.Millisecond))
+		}
+		v0.Close()
+	}
+	fmt.Printf("running time continues from %.1f s\n", clock.Cluster().Seconds())
 	// Enrolment: the actors and grants match the token file before anything is admitted.
 	enrolled, err := adm.Enrol(ctx, toks.Lines())
 	for _, l := range enrolled {
@@ -142,18 +159,12 @@ func server(args []string) error {
 	}
 	st = s.Status()
 	if seeded.Written {
-		fmt.Printf("seed written at index %s: generation %d, %d schema objects\n", seeded.Index, st.Generation, st.SchemaObjects)
+		fmt.Printf("seed written at index %s: generation %d, %d schema objects\n", seeded.Index, st.Generation, st.Engine.SchemaObjects)
 	} else {
-		fmt.Printf("seed found at index %s: generation %d, %d schema objects\n", seeded.Index, st.Generation, st.SchemaObjects)
+		fmt.Printf("seed found at index %s: generation %d, %d schema objects\n", seeded.Index, st.Generation, st.Engine.SchemaObjects)
 	}
 
 	// Stage 2: the running clock, evidence, sessions and controllers.
-	t := timing.Real().Scaled(*scale)
-	if *progress > 0 {
-		t.ProgressDeadline = *progress
-	}
-	clock := runclock.StartWith(t.PauseTick, t.PauseThreshold)
-	defer clock.Stop()
 	logf := func(format string, args ...any) {
 		fmt.Printf("%s %s\n", time.Now().Format("15:04:05.000"), fmt.Sprintf(format, args...))
 	}
@@ -220,7 +231,7 @@ func server(args []string) error {
 		return err
 	}
 	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{s}}, Budget: store.DefaultBudget,
-		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Figures: stage2}).Handler()}
+		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Running: clock.Cluster, Figures: stage2}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"

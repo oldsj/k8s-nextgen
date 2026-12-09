@@ -53,6 +53,15 @@ type Applier interface {
 	Apply(tx Tx, index uint64, payload []byte) (result []byte, err error)
 }
 
+// Chain is the log's chain at index i, in hex: ErrCompacted below the newest snapshot.
+func (m *Member) Chain(i uint64) (string, error) {
+	c, ok := m.log.ChainAt(i)
+	if !ok {
+		return "", ErrCompacted
+	}
+	return c, nil
+}
+
 // Options are a member's settings. Zero values take the defaults.
 type Options struct {
 	Checkpoints   CheckpointPolicy // DefaultCheckpoints()

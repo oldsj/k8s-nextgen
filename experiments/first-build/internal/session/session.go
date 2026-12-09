@@ -58,6 +58,7 @@ type Registry struct {
 	nodes   map[string]*node
 	counter uint64
 	started bool
+	cluster int // the cluster version, read at Start; the handshake refuses releases below it minus one
 }
 
 type instGen struct {
@@ -121,8 +122,13 @@ func (r *Registry) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	cluster, err := v.ClusterVersion()
+	if err != nil {
+		return err
+	}
 	st := r.o.Store.Status()
 	r.mu.Lock()
+	r.cluster = cluster
 	defer r.mu.Unlock()
 	r.gen, r.term = uint64(st.Generation), st.Term
 	for _, ns := range recs {

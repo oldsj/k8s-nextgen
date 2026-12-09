@@ -120,7 +120,6 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"state","type":{"base":"enum","values":["placed","backoff","stopped","done"]},"required":true,"effect":"live"},
 		{"name":"failures","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
-		{"name":"backoff_until","type":{"base":"int","min":0},"effect":"live"},
 		{"name":"last_end","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"}]}`},
 	{"outcome", `{"class":"decision","converges":"commit","fields":[

@@ -58,6 +58,9 @@ type View interface {
 	Grants() ([]Grant, error)
 	// Times are the last applied entry's commit time and running time, in ms.
 	Times() (time, running int64, err error)
+	// RunningAt is the running time, in ms, of the entry at index i. Deadlines and backoffs
+	// are measured from it.
+	RunningAt(i rev.Index) (int64, error)
 	// ClusterVersion is the version recorded at bootstrap.
 	ClusterVersion() (int, error)
 	Close() error

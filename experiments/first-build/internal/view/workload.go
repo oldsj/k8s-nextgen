@@ -7,6 +7,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
 
@@ -16,6 +17,9 @@ type Live struct {
 	Evidence   *evidence.Store
 	Buckets    *diag.Buckets
 	FlipWindow time.Duration
+	// Running is the cluster's running time; backoffs and damping are measured in it. Nil
+	// leaves out the waits that need it.
+	Running func() runclock.Running
 }
 
 // Workload is a workload's view: its revision, readiness from evidence, its instance and
@@ -46,17 +50,17 @@ type Health struct {
 }
 
 type Instance struct {
-	ID           string            `json:"id"`
-	Name         string            `json:"name"`
-	Node         string            `json:"node"`
-	Generation   int64             `json:"generation"`
-	State        string            `json:"state"`
-	Failures     int64             `json:"failures"`
-	BackoffMs    int64             `json:"backoff_ms"`
-	BackoffUntil int64             `json:"backoff_until,omitempty"` // unix milliseconds
-	Placement    string            `json:"placement"`
-	PlacedAt     string            `json:"placed_at"` // the log index of the current placement
-	LastEnd      map[string]string `json:"last_end,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Node       string            `json:"node"`
+	Generation int64             `json:"generation"`
+	State      string            `json:"state"`
+	Failures   int64             `json:"failures"`
+	BackoffMs  int64             `json:"backoff_ms"`
+	RetryInMs  int64             `json:"retry_in_ms,omitempty"` // in backoff: running time until the restart
+	Placement  string            `json:"placement"`
+	PlacedAt   string            `json:"placed_at"` // the log index of the current placement
+	LastEnd    map[string]string `json:"last_end,omitempty"`
 }
 
 type Outcome struct {
@@ -99,7 +103,12 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		in := &Instance{ID: inst.ID.String(), Name: inst.Name, Node: Str(k.Instance, inst, "node"),
 			Generation: Int(k.Instance, inst, "generation"), State: Str(k.Instance, inst, "state"),
 			Failures: Int(k.Instance, inst, "failures"), BackoffMs: Int(k.Instance, inst, "backoff_ms"),
-			BackoffUntil: Int(k.Instance, inst, "backoff_until"), Placement: Str(k.Instance, inst, "placement")}
+			Placement: Str(k.Instance, inst, "placement")}
+		if in.State == "backoff" && live.Running != nil {
+			if began, err := v.RunningAt(inst.Index); err == nil {
+				in.RetryInMs = max(1, began+in.BackoffMs-time.Duration(live.Running()).Milliseconds())
+			}
+		}
 		JSON(k.Instance, inst, "last_end", &in.LastEnd)
 		if p, err := v.ObjectByID(ID(k.Instance, inst, "placement")); err == nil {
 			in.PlacedAt = p.Index.String()
@@ -142,9 +151,8 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		if in.Failures > 0 {
 			d.Live = append(d.Live, fmt.Sprintf("failures in a row %d", in.Failures))
 		}
-		if in.State == "backoff" && in.BackoffUntil > 0 {
-			wait := max(0, time.Until(time.UnixMilli(in.BackoffUntil)).Milliseconds())
-			d.Live = append(d.Live, fmt.Sprintf("next retry in %s (backoff %s)", diag.Seconds(wait), diag.Seconds(in.BackoffMs)))
+		if in.State == "backoff" && in.RetryInMs > 0 {
+			d.Live = append(d.Live, fmt.Sprintf("next retry in %s (backoff %s)", diag.Seconds(in.RetryInMs), diag.Seconds(in.BackoffMs)))
 		}
 	}
 	if d.Code == "R0107" {
@@ -155,13 +163,15 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 			d.Live = append(d.Live, "deepest known cause: "+deepest)
 		}
 	}
-	if live.Buckets != nil {
+	if live.Buckets != nil && live.Running != nil {
+		// The buckets' times are running times placed on a line by runclock.At.
+		now := runclock.At(live.Running())
 		if dm := live.Buckets.Damping(w.ID); dm != nil && dm.Code != "" && dm.Code != d.Code {
 			d.Damped = fmt.Sprintf("damped: now %s; it replaces %s when the bucket refills, in %s",
-				dm.Line, d.Code, diag.Seconds(max(0, time.Until(dm.EndsAt).Milliseconds())))
+				dm.Line, d.Code, diag.Seconds(max(0, dm.EndsAt.Sub(now).Milliseconds())))
 		} else if dm != nil && dm.Code == "" && out.Ready == evidence.Ready {
 			d.Damped = fmt.Sprintf("damped: ready now for %s; ends when the bucket refills, in %s",
-				diag.Seconds(time.Since(dm.ReadySince).Milliseconds()), diag.Seconds(max(0, time.Until(dm.EndsAt).Milliseconds())))
+				diag.Seconds(now.Sub(dm.ReadySince).Milliseconds()), diag.Seconds(max(0, dm.EndsAt.Sub(now).Milliseconds())))
 		}
 	}
 	out.Diagnosis = d

@@ -35,23 +35,39 @@ const (
 // Verdicts in the order status lists them.
 var Verdicts = []string{VerdictPrev, VerdictIdentity, VerdictName, VerdictOther}
 
-// verdict names the verdict for a data error.
+// verdictError is a failure the applier decided from the data it read in the entry's own
+// transaction: the row at the previous revision, the identity lookup, the live-name lookup.
+// The engine's error text decides nothing, so another engine gives the same verdicts.
+type verdictError struct {
+	verdict string
+	msg     string
+}
+
+func (e *verdictError) Error() string { return e.msg }
+
+func failWith(v, format string, a ...any) error {
+	return &verdictError{v, fmt.Sprintf(format, a...)}
+}
+
+// verdict names the verdict for a data error: one of the three when the applier decided it,
+// otherwise other. A constraint the engine enforces that the applier did not check first,
+// a unique index say, lands under other, so status shows the check is missing.
 func verdict(err error) string {
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "tripwire:"):
-		return VerdictPrev
-	case strings.Contains(msg, "UNIQUE constraint failed") && strings.HasSuffix(msg, ".name"):
-		return VerdictName
-	case strings.Contains(msg, "UNIQUE constraint failed") && strings.Contains(msg, ".id"):
-		return VerdictIdentity
+	if ve, ok := errors.AsType[*verdictError](err); ok {
+		return ve.verdict
 	}
 	return VerdictOther
 }
 
-// Apply applies one entry. A failed entry's reason starts with its verdict: "name: ...".
-func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, error) {
-	out, err := a.apply(tx, index, payload)
+// Apply applies one entry. A failed entry's reason starts with its verdict: "name: ...". A
+// panic in the applier is a data error too, recorded under other.
+func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) (out []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			out, err = nil, fmt.Errorf("%s: panic: %v", VerdictOther, r)
+		}
+	}()
+	out, err = a.apply(tx, index, payload)
 	if err != nil && !errors.Is(err, member.ErrHalt) {
 		return nil, fmt.Errorf("%s: %w", verdict(err), err)
 	}
@@ -251,6 +267,24 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 	cols := columns(kr)
 	switch r.Op {
 	case entry.Insert:
+		// The identity and the live name are read first, in this transaction, so the verdict
+		// comes from the data and not from which index the engine reports.
+		var one int
+		err := tx.QueryRow(`SELECT 1 FROM store_objects WHERE id = ?`, b(r.ID)).Scan(&one)
+		if err == nil {
+			return failWith(VerdictIdentity, "identity %s exists", r.ID)
+		} else if !errors.Is(err, member.ErrNoRows) {
+			return err
+		}
+		// A decision kind's names are not unique: many decisions share one (createTable).
+		if kr.Class != kinds.Decision {
+			err = tx.QueryRow(fmt.Sprintf(`SELECT 1 FROM %s WHERE tenant = ? AND name = ? AND state = %d`, t, Live), b(r.Tenant), r.Name).Scan(&one)
+			if err == nil {
+				return failWith(VerdictName, "the live name %s is taken", r.Name)
+			} else if !errors.Is(err, member.ErrNoRows) {
+				return err
+			}
+		}
 		args := []any{b(r.ID), b(r.Tenant), r.Name, int64(r.Rev.Gen), int64(r.Rev.N), b(r.Writer), changeset, idx, int(Live), sourceSQL(r.Source)}
 		for _, f := range kr.Fields {
 			v, ok := r.Set[f.ID]
@@ -303,7 +337,7 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 		q := fmt.Sprintf(`UPDATE %s SET %s WHERE %s RETURNING %s`, t, strings.Join(set, ", "), where, cols)
 		if err := tx.QueryRow(q, args...).Scan(ptrs...); err != nil {
 			if errors.Is(err, member.ErrNoRows) {
-				return fmt.Errorf("tripwire: no row %s at revision %s", r.ID, r.Prev)
+				return failWith(VerdictPrev, "tripwire: no row %s at revision %s", r.ID, r.Prev)
 			}
 			return err
 		}

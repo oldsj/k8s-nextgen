@@ -3,6 +3,7 @@ package view
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -82,6 +83,9 @@ type Explainer struct {
 	History func(id ident.ID) ([]store.Object, error)
 	Live    Live
 	Started time.Time
+	// StartIndex is the log index when this control plane started. A generation placed at or
+	// before it may have had reports this run never saw.
+	StartIndex rev.Index
 }
 
 // ByChangeset explains a changeset: one story per outcome's target.
@@ -183,6 +187,7 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 			break
 		}
 	}
+	var outEv map[string]string // the outcome decision's evidence: the report that converged it
 	if out != nil {
 		switch state := Str(k.Outcome, *out, "state"); state {
 		case "superseded":
@@ -197,6 +202,7 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 			ev := map[string]string{}
 			JSON(k.Outcome, *out, "evidence", &ev)
 			if ev["generation"] != "" {
+				outEv = ev
 				st.Outcome += fmt.Sprintf(": generation %s on %s, session %s, report %s, ready for %s ms",
 					ev["generation"], ev["node"], ev["session"], ev["seq"], ev["ready_for_ms"])
 			}
@@ -206,7 +212,7 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 	if err != nil {
 		return st, err
 	}
-	gens := map[int64]string{} // the generations placed in range, with their nodes
+	gens := map[int64]placed{} // the generations placed in range
 	for _, r := range recs {
 		if !until.IsZero() && r.Index.Compare(until) >= 0 {
 			break
@@ -214,7 +220,7 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 		st.Decisions = append(st.Decisions, DecisionFact{Index: r.Index.String(), Controller: r.Controller, Reason: r.Reason, Rows: r.Rows})
 	}
 	if kr.Name == "workload" {
-		e.ran(v, k, target, &st, gens, from, until)
+		e.ran(v, k, target, &st, gens, from, until, outEv)
 		ds, err := Diagnoses(v, k, target)
 		if err != nil {
 			return st, err
@@ -235,14 +241,14 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 			st.Diagnosis = append(st.Diagnosis, fmt.Sprintf("%s (%s, at %s)", line, state, d.Index))
 		}
 	}
-	st.Missing = append(st.Missing, fmt.Sprintf("reports from before this control plane started (at %s) are not kept",
-		e.Started.Format("15:04:05.000")))
 	return st, nil
 }
 
 // ran tells, per generation placed for the target, what the counted evidence and the late
-// reports say. The evidence is in memory: it covers this control plane's run only.
-func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens map[int64]string, from, until rev.Index) {
+// reports say. The evidence is in memory: it covers this control plane's run only. Where the
+// outcome's decision recorded the report that converged it, that record stands in for the
+// report, so the story never calls a report missing that a decision names.
+func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens map[int64]placed, from, until rev.Index, outEv map[string]string) {
 	inst, has, err := InstanceOf(v, k, target)
 	if err != nil || !has {
 		st.Missing = append(st.Missing, "no instance was placed")
@@ -254,7 +260,7 @@ func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens m
 		if !from.IsZero() && p.Index.Compare(from) < 0 || !until.IsZero() && p.Index.Compare(until) >= 0 {
 			continue
 		}
-		gens[Int(k.Placement, p, "generation")] = Str(k.Placement, p, "node")
+		gens[Int(k.Placement, p, "generation")] = placed{Str(k.Placement, p, "node"), p.Index}
 	}
 	ev := e.Live.Evidence
 	if ev == nil {
@@ -266,8 +272,9 @@ func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens m
 	}
 	slices.Sort(keys)
 	late := ev.Late(inst.ID)
+	var earlier []string
 	for _, g := range keys {
-		node := gens[g]
+		node := gens[g].node
 		counted := false
 		if end, ok := ev.Ended(inst.ID, g); ok {
 			counted = true
@@ -291,10 +298,30 @@ func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens m
 			st.Ran = append(st.Ran, fmt.Sprintf("generation %d on %s: late report (session %s, report %d, %s, at %s) counted for nothing (%s: %s)",
 				g, l.Node, l.Session, l.Seq, l.State, l.At.Format("15:04:05.000"), l.Code, lateWhy(l.Code)))
 		}
-		if !counted {
+		if !counted && outEv["generation"] == strconv.FormatInt(g, 10) {
+			counted = true
+			st.Ran = append(st.Ran, fmt.Sprintf("generation %d on %s: ready for %s ms (session %s, report %s), as the outcome's decision records it",
+				g, outEv["node"], outEv["ready_for_ms"], outEv["session"], outEv["seq"]))
+		}
+		before := !e.StartIndex.IsZero() && gens[g].at.Compare(e.StartIndex) <= 0
+		switch {
+		case before && counted:
+			earlier = append(earlier, fmt.Sprintf("generation %d on %s", g, node))
+		case before:
+			earlier = append(earlier, fmt.Sprintf("generation %d on %s (none counted since)", g, node))
+		case !counted:
 			st.Missing = append(st.Missing, fmt.Sprintf("no counted report about generation %d on %s", g, node))
 		}
 	}
+	if len(earlier) > 0 {
+		st.Missing = append(st.Missing, fmt.Sprintf("reports from before this control plane started at %s (index %s) are not kept: %s",
+			e.Started.Format("15:04:05.000"), e.StartIndex, strings.Join(earlier, ", ")))
+	}
+}
+
+type placed struct {
+	node string
+	at   rev.Index
 }
 
 func lateWhy(code string) string {

@@ -1655,3 +1655,39 @@ The fair queue is unchanged.
 **Evidence.** `fairtree`, case R3: with the missing-tenant writer running, the 8 honest tenants took 100 % of turns (1,441 in 6 s), against 50 % before. All 70,210 of the writer's requests were refused, and none took a turn. R1 and R2 held as before.
 
 **The whole script after the three fixes:** `scripts/stage2.sh` PASS once, with the same counts as before.
+
+## After the review
+
+An independent review of the first build (`docs/first-build-review.md`, finding 2) and the stage 2 verifier (`verify/REPORT-stage2.md`, "Weak checks" and finding 8) found three faults this section fixes.
+
+### The release's reads list was wrong, and could drift
+
+**What was wrong.** `kinds.ReleaseReads` listed workload fields 1 to 7 and 9. The server also read `ready_within` (field 8) and `stop_grace` (field 10) by name, in `internal/view/read.go` and `internal/controllers/diagnoses.go`. Only the temporary refusal, "kind changes come in stage 3", stopped a tenant renaming them.
+
+**What changed.**
+- **One declaration.** `internal/kinds/reads.go` declares each declared-kind field the release reads as a `kinds.ReadField` (`kinds.WorkloadReadyWithin` and so on). Each declaration adds itself to the list, and `init` takes its field identity from the seed. All ten workload fields are now declared, each with its reader.
+- **The only way to read one.** The view's by-name helpers (`Str`, `Int`, `Has`, `JSON`) panic on a declared kind. A workload field is read with `view.FInt`, `FHas` or `FJSON`, which take a `ReadField`. So a read the list lacks cannot be written. `derive.Copies` and admission's `lifecycle` read use the same declarations.
+- **Copies.** `init` panics if a decision kind copies a field that is not declared.
+
+**Evidence.** In a scratch copy with the stage 3 refusal lifted, renaming `ready_within` was refused `P0501 workload.ready_within (field 8): read by this release (R0105 and R0107; the node's assignment)`, and renaming `stop_grace` was refused `P0501 workload.stop_grace (field 10)`. The same scratch build of the previous commit accepted both.
+
+**Limit.** The guard is at run time: a by-name read of a declared kind panics on first use, not at build. Code that calls `KindRev.FieldByName` directly bypasses it; admission does so only for decision kinds and the declared `lifecycle`.
+
+### Two checks in `scripts/stage2.sh` passed on a wrong result
+
+- **Step 7's `missing:` check** matched any `missing:` line, and explain printed one in every story. It now requires the line the scenario produces, `reports from before this control plane started at T (index I) are not kept: generation 1 on fake-e`, and that explain says it once.
+- **Step 2 had no caller.** `flapcall` now calls `flappy` and listens on the wrong port, so its diagnosis swings between R0107 and R0105, the case behind the verifier's finding 1. The step checks it had R0107, its transitions against the bound, its decisions as transitions plus placement plus outcome, and at most the table's 14 in the watch. It adds no time: both run in the same watch.
+
+### Explain contradicted itself after a restart (finding 8)
+
+**What was wrong.** After a restart, explain printed `converged ... session S, report N` from the outcome's decision and also `missing: no counted report about generation 1`, because counted reports live in memory.
+
+**What changed** (`internal/view/explain.go`).
+- **A recorded report stands in.** When no report about a generation has been counted this run and the outcome's decision names the report that converged it, `ran:` says so, `ready for N ms (session S, report N), as the outcome's decision records it`. That generation is not called missing.
+- **Once, and precisely.** The server records the log index when it started (`internal/api/server.go`, `cmd/nextgen/server.go`). Explain says once which generations were placed before then: `reports from before this control plane started at T (index I) are not kept: generation 1 on fake-e`, adding `(none counted since)` where that is so. The line is gone from stories with nothing placed before the start. `no counted report about generation G` now appears only for a generation placed since the start.
+- **Step 7 checks it.** After W2 converges, fake-e is stopped and the control plane restarted, and explain for W2's changeset must show the converged outcome, the recorded `ran:` line and the one `missing:` line, and no `no counted report`.
+
+**Departure.** The start index needed a field in `internal/api/server.go` and one read in `cmd/nextgen/server.go`, outside the files named for this fix.
+
+**Evidence.**
+`scripts/stage1.sh` PASS once and `scripts/stage2.sh` PASS once, at scale 10 in the dev pod under `/work/found-a`. In step 2, `flapcall` wrote 6 diagnosis transitions and 8 decisions in the 60 s watch (table: 14); `flappy` wrote 11 and 13.

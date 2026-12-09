@@ -47,6 +47,7 @@ type Server struct {
 	Evidence *evidence.Store
 	Buckets  *diag.Buckets
 	Started  time.Time // when this control plane started, for explain
+	StartIdx rev.Index // the log index then
 	Timing   timing.Settings
 	Figures  func() []store.Figure
 }

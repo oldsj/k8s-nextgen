@@ -23,6 +23,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -144,6 +145,11 @@ func server(args []string) error {
 	}
 	buckets := diag.NewBuckets(t.Bucket, t.Refill)
 	started := time.Now()
+	var startIdx rev.Index
+	if v0, err := s.Read(ctx, store.DefaultBudget); err == nil {
+		startIdx = v0.Index()
+		v0.Close()
+	}
 	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.DefaultBudget,
 		Buckets: buckets, Clock: clock, Logf: logf})
 	ev.OnChange = ctrls.EvidenceChanged
@@ -189,7 +195,7 @@ func server(args []string) error {
 		return err
 	}
 	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget,
-		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, Timing: t, Figures: stage2}).Handler()}
+		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Figures: stage2}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
 	tmp := addrFile + ".tmp"

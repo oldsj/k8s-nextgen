@@ -280,7 +280,7 @@ say "server at $URL"
 FA=$WORK/fake-a # fake-a keeps one directory, so one incarnation, through steps 1 to 4
 FLAP=400ms
 [ "$LITERAL" = 1 ] && FLAP=4s # the write-rate table's workloads: ready 4 s, not ready 4 s; a crash 4 s after each ready
-SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:$FLAP/$FLAP,crashy=crashready:$FLAP,w4a=ok,w4b=ok+die:200ms"
+SCRIPT_A="missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,api=needenv:DB_HOST,web=waitfor:api,flappy=flap:$FLAP/$FLAP,flapcall=listen:9090,crashy=crashready:$FLAP,w4a=ok,w4b=ok+die:200ms"
 
 if wants 1; then
 	step "1. Five diagnoses"
@@ -388,6 +388,19 @@ if wants 2 || wants 3; then
 		case $o in *failed*"error[R0105]"*) ;; *) fail "flappy's outcome: $o" ;; esac
 		say "flappy: $flips flips, $tr diagnosis transitions (bound $bound; the prototype wrote 150 per ten minutes), $all decisions in all"
 		windows s2 flappy 14 6
+		# flapcall calls flappy and listens on the wrong port, so its diagnosis swings between
+		# R0107 (flappy not ready) and R0105 (its own port). One bucket damps both codes.
+		ctr=$(dec_count "$from" --tenant s2 --workload flapcall --kind diagnosis)
+		call=$(dec_count "$from" --tenant s2 --workload flapcall)
+		nx 0 decisions --from "$from" --tenant s2 --workload flapcall --kind diagnosis
+		say "$OUT" | grep -q R0107 || fail "flapcall never had R0107: $OUT"
+		[ "$ctr" -ge 2 ] && [ "$ctr" -le "$bound" ] || fail "flapcall's diagnosis transitions are $ctr, want 2 to $bound"
+		[ "$call" = $((ctr + 2)) ] || fail "flapcall has $call decisions, want its $ctr transitions plus 1 placement and 1 outcome"
+		if [ -z "$mid" ]; then
+			[ "$call" -le 14 ] || fail "flapcall wrote $call decisions in $(secs "$elapsed") s, over the table's 14 per ten minutes"
+		fi
+		say "flapcall (calls flappy): $ctr diagnosis transitions, $call decisions in all (table: 14)"
+		windows s2 flapcall 14 6
 	fi
 	if wants 3; then
 		inst=$(vf s3 crashy instance.id)
@@ -414,7 +427,7 @@ if wants 2 || wants 3; then
 		windows s3 crashy 27 10
 	fi
 	no_failed
-	wants 2 && retire s2 flappy
+	wants 2 && retire s2 flapcall flappy
 	wants 3 && retire s3 crashy
 	stopfake "$PA"
 fi
@@ -591,6 +604,7 @@ if wants 7; then
 	nx 0 delete workload web --tenant s7
 	C2=$(uuid "$(line 'changeset ')")
 	nx 0 apply -f "$EX/web7b.json" --tenant s7
+	C3=$(uuid "$(line 'changeset ')")
 	W2=$(getf s7 workload web id)
 	[ "$W1" != "$W2" ] || fail "the new web has the old identity"
 	cont=$(field last)
@@ -605,7 +619,8 @@ if wants 7; then
 	needre "^ *outcome: superseded by $C2" "explain"
 	needre '^ *decision.*controller:instances.*generation 1.*fake-e' "explain"
 	needre '^ *ran: generation 1 on fake-e: late report .*counted for nothing \(E0105' "explain"
-	needre '^ *missing:' "explain"
+	needre '^ *missing: reports from before this control plane started at [0-9:.]+ \(index [0-9.]+\) are not kept: generation 1 on fake-e$' "explain"
+	[ "$(say "$OUT" | grep -c 'not kept')" = 1 ] || fail "explain says more than once what a restart lost"
 	say "$OUT" | grep '^ *outcome:' | grep -q converged && fail "W1's outcome converged"
 	nx 0 decisions --from "$cont" --target "$W1"
 	# W1's retirement finishes after the reconnect: its instance stopped, then the tombstone,
@@ -615,7 +630,18 @@ if wants 7; then
 		grep -v 'controller:outcomes .*\[update outcome [^ ]* converged\]' | grep -q . &&
 		fail "decisions for W1 after the reconnect: $OUT"
 	[ "$(say "$OUT" | grep -c 'controller:instances')" -le 1 ] || fail "more than one instance decision for W1 after the reconnect: $OUT"
-	say "explain names W1 retired, its name now W2, superseded by $C2, a late report counted for nothing; W2 converged on fake-e"
+	# After a restart, with fake-e stopped so nothing new is counted, explain still tells W2's
+	# convergence from its outcome's decision and does not call the converging report missing.
+	kill -STOP "$E"
+	kill9
+	start
+	nx 0 explain --changeset "$C3"
+	needre '^ *outcome: converged at .*: generation 1 on fake-e, session [0-9.]+, report [0-9]+' "explain after a restart"
+	needre "^ *ran: generation 1 on fake-e: ready for [0-9]+ ms \\(session [0-9.]+, report [0-9]+\\), as the outcome's decision records it" "explain after a restart"
+	needre '^ *missing: reports from before this control plane started .* are not kept: generation 1 on fake-e$' "explain after a restart"
+	say "$OUT" | grep -q 'no counted report' && fail "explain calls W2's converging report missing: $OUT"
+	kill -CONT "$E"
+	say "explain names W1 retired, its name now W2, superseded by $C2, a late report counted for nothing; W2 converged on fake-e, told from its decision after a restart"
 	no_failed
 	retire s7 web
 	stopfake "$E"

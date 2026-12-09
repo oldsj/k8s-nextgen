@@ -12,6 +12,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
@@ -205,13 +206,13 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 	case h.State != evidence.NotReady || h.Exec.State != "running":
 		return candidate{}
 	}
-	within := view.Int(k.Workload, w, "ready_within")
+	within := view.FInt(k.Workload, w, kinds.WorkloadReadyWithin)
 	if h.Exec.UpMs < within {
 		return candidate{}
 	}
 	facts["ran"] = ms(h.Exec.UpMs)
 	var calls []string
-	view.JSON(k.Workload, w, "calls", &calls)
+	view.FJSON(k.Workload, w, kinds.WorkloadCalls, &calls)
 	for _, name := range calls {
 		callee, err := v.Object(w.Tenant, k.Workload.Kind, name)
 		if err != nil {
@@ -231,8 +232,8 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 	for _, p := range evidence.NotAccepting(h.Exec) {
 		ports = append(ports, strconv.Itoa(p))
 	}
-	if len(ports) == 0 && view.Has(k.Workload, w, "port") {
-		ports = append(ports, ms(view.Int(k.Workload, w, "port")))
+	if len(ports) == 0 && view.FHas(k.Workload, w, kinds.WorkloadPort) {
+		ports = append(ports, ms(view.FInt(k.Workload, w, kinds.WorkloadPort)))
 	}
 	b, _ := json.Marshal(ports)
 	facts["ports"] = string(b)

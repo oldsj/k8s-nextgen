@@ -1,6 +1,9 @@
 package kinds
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // Read is one kind and field the release's own code reads, with the code that reads it. Field
 // 0 means the kind as a whole: any change to it.
@@ -12,23 +15,41 @@ type Read struct {
 }
 
 // ReleaseReads lists what this release's code reads (ADR 0001). The leader refuses a changeset
-// that changes any of them, naming the reader. The workload's readers are the code stages 2
-// and 4 add; stage 1 refuses the change already, so the list does not move when they land.
-// init fills it: the named reads below, then every field of every decision kind and of the
-// kind that describes kinds.
+// that changes any of them, naming the reader. init fills it: the declared-kind fields below,
+// then every field of every decision kind and of the kind that describes kinds.
+//
+// The list cannot drift from the code. The release reads a declared kind's field only through
+// a Field declared here (view.F*), never by a name in a string: the view's by-name helpers
+// panic on a declared kind. A decision kind's copied facts must be declared here too, and init
+// checks it. So a field the code reads and this list lacks cannot be written.
 var ReleaseReads []Read
 
 var namedReads = []Read{
-	{"workload", 1, "image", "runtime spec compare"},
-	{"workload", 2, "command", "runtime spec compare"},
-	{"workload", 3, "port", "the node's address table"},
-	{"workload", 4, "calls", "the node's list of peers"},
-	{"workload", 5, "isolation", "the runtime class choice"},
-	{"workload", 6, "lifecycle", "the instance derivation"},
-	{"workload", 7, "memory", "the scheduler's fit check"},
-	{"workload", 9, "env", "runtime spec compare"},
 	{"tenant", 0, "", "tenant tree resolution"},
 }
+
+// ReadField is a declared kind's field that this release reads: the only way its code may read one.
+type ReadField struct{ Kind, Name string }
+
+// reads declares a Field and adds it to the list.
+func reads(kind, name, reader string) ReadField {
+	namedReads = append(namedReads, Read{Kind: kind, FieldName: name, Reader: reader})
+	return ReadField{kind, name}
+}
+
+// The workload's fields that this release reads.
+var (
+	WorkloadImage       = reads("workload", "image", "runtime spec compare")
+	WorkloadCommand     = reads("workload", "command", "runtime spec compare")
+	WorkloadPort        = reads("workload", "port", "the node's address table; R0105")
+	WorkloadCalls       = reads("workload", "calls", "the node's list of peers; R0107")
+	WorkloadIsolation   = reads("workload", "isolation", "the runtime class choice")
+	WorkloadLifecycle   = reads("workload", "lifecycle", "the instance derivation")
+	WorkloadMemory      = reads("workload", "memory", "the scheduler's fit check")
+	WorkloadReadyWithin = reads("workload", "ready_within", "R0105 and R0107; the node's assignment")
+	WorkloadEnv         = reads("workload", "env", "runtime spec compare")
+	WorkloadStopGrace   = reads("workload", "stop_grace", "the node's assignment")
+)
 
 // decisionReads lists every field of every decision kind, and the kind that describes kinds,
 // from the seed itself.
@@ -51,24 +72,36 @@ func decisionReads() []Read {
 	return out
 }
 
-// init checks the list against the seed, so a field identity in it cannot drift from the
-// seed's.
+// init fills each declared read's field identity from the seed, so the list cannot drift
+// from the seed either, and checks that every fact a decision kind copies is declared.
 func init() {
-	ReleaseReads = append(append([]Read{}, namedReads...), decisionReads()...)
 	defs := map[string]KindRev{}
 	for _, kr := range seedDefs() {
 		defs[kr.Name] = kr
 	}
-	for _, r := range ReleaseReads {
+	declared := map[ReadField]bool{}
+	for i, r := range namedReads {
 		kr, ok := defs[r.Kind]
 		if !ok {
 			panic(fmt.Sprintf("ReleaseReads names %s, which the seed lacks", r.Kind))
 		}
-		if r.Field == 0 {
+		if r.FieldName == "" {
 			continue
 		}
-		if f, ok := kr.Field(r.Field); !ok || f.Name != r.FieldName {
-			panic(fmt.Sprintf("ReleaseReads: %s field %d is not %q in the seed", r.Kind, r.Field, r.FieldName))
+		f, ok := kr.FieldByName(r.FieldName)
+		if !ok {
+			panic(fmt.Sprintf("ReleaseReads: %s has no field %q in the seed", r.Kind, r.FieldName))
+		}
+		namedReads[i].Field = f.ID
+		declared[ReadField{r.Kind, r.FieldName}] = true
+	}
+	for _, kr := range defs {
+		for _, c := range kr.Copies {
+			src, field, _ := strings.Cut(c, ".")
+			if !declared[ReadField{src, field}] {
+				panic(fmt.Sprintf("ReleaseReads: %s copies %s, which is not declared as read", kr.Name, c))
+			}
 		}
 	}
+	ReleaseReads = append(append([]Read{}, namedReads...), decisionReads()...)
 }

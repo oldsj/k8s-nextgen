@@ -6,6 +6,7 @@ package view
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -38,33 +39,42 @@ func LoadKinds(v store.View) (Kinds, error) {
 	return k, nil
 }
 
-// Str is a string, enum or reference field's value, or "".
-func Str(kr kinds.KindRev, o store.Object, name string) string {
-	f, ok := kr.FieldByName(name)
-	if !ok {
-		return ""
+// The by-name helpers below read decision kinds' fields. A declared kind's field (a workload's,
+// a tenant's) is read only through a kinds.ReadField, with the F helpers, so every such read is in
+// kinds.ReleaseReads and a kind change that touches it is refused.
+func byName(kr kinds.KindRev, name string) (kinds.Field, bool) {
+	if kr.Class == kinds.Declared {
+		panic(fmt.Sprintf("view: %s.%s read by name; a declared kind's fields are read through kinds.ReadField", kr.Name, name))
 	}
-	if v := o.Fields[f.ID]; v.Str != nil {
-		return *v.Str
+	return kr.FieldByName(name)
+}
+
+func declared(kr kinds.KindRev, f kinds.ReadField) (kinds.Field, bool) {
+	if kr.Name != f.Kind {
+		panic(fmt.Sprintf("view: %s.%s read from kind %s", f.Kind, f.Name, kr.Name))
+	}
+	return kr.FieldByName(f.Name)
+}
+
+func str(o store.Object, f kinds.Field, ok bool) string {
+	if ok {
+		if v := o.Fields[f.ID]; v.Str != nil {
+			return *v.Str
+		}
 	}
 	return ""
 }
 
-// Int is an int or quantity field's value, or 0.
-func Int(kr kinds.KindRev, o store.Object, name string) int64 {
-	f, ok := kr.FieldByName(name)
-	if !ok {
-		return 0
-	}
-	if v := o.Fields[f.ID]; v.Int != nil {
-		return *v.Int
+func integer(o store.Object, f kinds.Field, ok bool) int64 {
+	if ok {
+		if v := o.Fields[f.ID]; v.Int != nil {
+			return *v.Int
+		}
 	}
 	return 0
 }
 
-// Has says whether a field holds a value.
-func Has(kr kinds.KindRev, o store.Object, name string) bool {
-	f, ok := kr.FieldByName(name)
+func has(o store.Object, f kinds.Field, ok bool) bool {
 	if !ok {
 		return false
 	}
@@ -72,15 +82,52 @@ func Has(kr kinds.KindRev, o store.Object, name string) bool {
 	return ok && !v.Absent && (v.Int != nil || v.Str != nil || v.JSON != nil)
 }
 
+func decode(o store.Object, f kinds.Field, ok bool, out any) {
+	if ok {
+		if v := o.Fields[f.ID]; v.JSON != nil {
+			json.Unmarshal(v.JSON, out)
+		}
+	}
+}
+
+// Str is a string, enum or reference field's value, or "".
+func Str(kr kinds.KindRev, o store.Object, name string) string {
+	f, ok := byName(kr, name)
+	return str(o, f, ok)
+}
+
+// Int is an int or quantity field's value, or 0.
+func Int(kr kinds.KindRev, o store.Object, name string) int64 {
+	f, ok := byName(kr, name)
+	return integer(o, f, ok)
+}
+
+// Has says whether a field holds a value.
+func Has(kr kinds.KindRev, o store.Object, name string) bool {
+	f, ok := byName(kr, name)
+	return has(o, f, ok)
+}
+
 // JSON decodes a list or map field into out.
 func JSON(kr kinds.KindRev, o store.Object, name string, out any) {
-	f, ok := kr.FieldByName(name)
-	if !ok {
-		return
-	}
-	if v := o.Fields[f.ID]; v.JSON != nil {
-		json.Unmarshal(v.JSON, out)
-	}
+	f, ok := byName(kr, name)
+	decode(o, f, ok, out)
+}
+
+// FInt, FHas and FJSON read a declared kind's field that kinds.ReleaseReads lists.
+func FInt(kr kinds.KindRev, o store.Object, r kinds.ReadField) int64 {
+	f, ok := declared(kr, r)
+	return integer(o, f, ok)
+}
+
+func FHas(kr kinds.KindRev, o store.Object, r kinds.ReadField) bool {
+	f, ok := declared(kr, r)
+	return has(o, f, ok)
+}
+
+func FJSON(kr kinds.KindRev, o store.Object, r kinds.ReadField, out any) {
+	f, ok := declared(kr, r)
+	decode(o, f, ok, out)
 }
 
 // ID is a field holding an identity as text.
@@ -259,7 +306,7 @@ func assignment(k Kinds, w, in, p store.Object) nodeproto.Assignment {
 		Generation: Int(k.Instance, in, "generation"), Placement: p.ID,
 		Image: Str(k.Placement, p, "image"), Memory: Int(k.Placement, p, "memory"),
 		Lifecycle: Str(k.Placement, p, "lifecycle"), Env: map[string]string{}, Command: []string{},
-		ReadyWithinMs: Int(k.Workload, w, "ready_within"), StopGraceMs: Int(k.Workload, w, "stop_grace"),
+		ReadyWithinMs: FInt(k.Workload, w, kinds.WorkloadReadyWithin), StopGraceMs: FInt(k.Workload, w, kinds.WorkloadStopGrace),
 	}
 	JSON(k.Placement, p, "command", &a.Command)
 	JSON(k.Placement, p, "env", &a.Env)

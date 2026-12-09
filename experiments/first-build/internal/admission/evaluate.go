@@ -348,7 +348,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 		if pd.kr.Name == "workload" {
 			lc := ""
-			if f, ok := pd.kr.FieldByName("lifecycle"); ok && pd.vals[f.ID].Str != nil {
+			if f, ok := pd.kr.FieldByName(kinds.WorkloadLifecycle.Name); ok && pd.vals[f.ID].Str != nil {
 				lc = *pd.vals[f.ID].Str
 			}
 			od.Derives = derive.Lines(string(pd.row.Op), pd.row.Name, lc)

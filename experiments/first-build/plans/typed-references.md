@@ -408,7 +408,7 @@ Give each about an hour, by AGENTS.md. Each attack names the command that shows 
 2. **Same-changeset cases:**
    - delete the target and the referrer;
    - delete the target and rewrite the referrer without it;
-   - delete the target and rewrite the referrer still naming it (must be refused on the referrer, unresolved);
+   - delete the target and rewrite the referrer still naming it (for a workload's secret or volume, slice 2, this must be refused on the referrer; for a person's kind the reference waits, unresolved, by decision 4);
    - two records naming one secret;
    - two record sub-fields naming one volume.
 3. **History and as-of.** Reorder, add and remove records across several indexes. `get --at` and `list --at` at each index match what `get` printed then. A read before the store's history began still answers `refs unknown`.
@@ -549,3 +549,19 @@ All on the laptop (Darwin arm64, Go 1.26.5), on 9 December, one run each:
 - **`plans/stage3.md`:** decision 18's reason 3 and the "A reference inside a record is refused today (`record.go:212`)" line (about line 260) are no longer true. The v0.1.0 freeze list's `store_refs` key item: the key need change only for a record inside a map or a nested record.
 - **`plans/stage4.md`** (about line 627): "Its sub-fields are scalars (no references)" becomes "scalars, a reference among them (plans/typed-references.md, slice 1)".
 - **`CONTEXT.md`:** no change.
+
+## Verification: slice 1
+
+An independent verifier attacked commit `0d9a0cd` for about fifteen minutes of machine time, on the laptop. Its scripts are `verify/attack/typed-refs-slice1-*.sh`, each run as `NEXTGEN=<binary> W=<empty directory> bash <script>`.
+
+**Held:** reference sets after a drop, a rename, a retire, an emptied list, a record removed from the middle and a cleared sub-field (56 cases); the same-changeset cases; history and as-of reads across reorders (25); kills inside apply for a mixed changeset and for a migration that drops a record field, with the store checked as left and rebuilt (25); a token scoped below the root learns nothing outside its scope (37).
+
+**Found,** all in what a kind declaration accepts, and fixed at the start of slice 2:
+
+1. **Medium.** A record's reference sub-field may name a kind that does not exist; the same reference as a top-level field is refused P0202. Every plan of an object with a value there then fails with an error, not a refusal. The check of reference targets in `kindChange` (`internal/admission/evaluate.go`) reads only a field's own and its element's reference.
+2. **Low.** A list of records whose sub-field is itself a record is accepted at declaration, and every put with a value is then refused P0102. It should be refused at declaration as not built (P0505).
+3. **Low.** A sub-field's given identity is not capped; a field's is capped at 1,000,000 (P0104). A sub-field given 4,000,000,000 was accepted and its reference stored.
+4. **Low, the claim only.** A given identity can be reused after a migration drops the field that held it. No harm followed: the drop clears that identity's set in the same entry, and history names each reference by its own kind revision. "Never reused" holds for identities the server gives, not for given ones.
+
+**Not run:** stages 2 and 4; crash points outside apply; a read before reference history began; a referrer still retiring when a migration drops its record field.
+

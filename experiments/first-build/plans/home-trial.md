@@ -1313,3 +1313,57 @@ An independent review of slice 4 read the code and ran nothing. I confirmed each
 - Not run: a certificate issued by Pebble and delivered over protocol 6, end to end. HTTP/2 to instances, and WebSocket over HTTP/2.
 - The gateway listens only once a snapshot names its address. With the agent down at boot, it serves nothing until the agent's first Assign.
 - One gateway process serves every gateway on the node. A route's backends on other nodes count as not ready, because readiness comes from this agent's own executions.
+
+## Build log: slice 9
+
+### What was built
+- **`scripts/home1.sh`** is level 1 end to end on one Linux machine. It runs as `stage4.sh` does: on the laptop it builds, then runs inside `STAGE4_VM`, or on `STAGE4_SSH` over ssh, or in place as root on Linux.
+  - It refuses a machine marked live, and a machine with an installation: a unit file, `/usr/local/bin/nextgen`, `/etc/nextgen` or `/var/lib/nextgen`.
+  - It removes what it installed with `install.sh remove --purge`, pass or fail. It takes the test bed down if it brought it up. It removes its work directory on a pass.
+  - Its last line is `PASS`, `PASS, with step N not shown`, or `FAIL in step ...`.
+- **The test bed** is `scripts/home-trial/testbed.sh` with `TESTBED_NO_VG=1`: Pebble and BIND on loopback. This slice needs no volume group. `certs-testbed.sh` was not used: it drives a fake node, and this script needs the real one.
+- **`examples/home1/`** holds:
+  - `edge.json`: the gateway and the tenant `home`;
+  - `domain.json` and `wrong.json`: domains, with the test bed's values filled in by the script;
+  - `page.json`: the page, 4 lines and 7 fields: image, command and ports; host, to, port and who;
+  - `outside.json`: a route under no domain.
+- **`install.sh`** gains `--secret-key FILE` (default `/etc/nextgen/secrets.key`) and `--server-flags "FLAGS"`. The server's unit passes `--secret-key ${NEXTGEN_SECRET_KEY} $NEXTGEN_SERVER_FLAGS` from `server.env`. The script passes a key inside its work directory, and `--dns-authority` for the test bed's zone, which is not delegated.
+
+### The second of two passes in a row, from a clean VM
+1. **Install.**
+   - Three units are active.
+   - The gateway runs as `nextgen-gw` with `cap_net_bind_service` only.
+   - The secrets key is the file given, mode 0600.
+2. **The domain.**
+   - The TSIG secret is set from standard input.
+   - After `apply`, the self-check passed. Pebble issued `*.trial.example.test` 7 s later, with an expiry, its issuer and `renew_by: ari`.
+3. **The page.** Plan shows `certificate (field 7) = "shared"    (default)` and `certificate: shared, *.trial.example.test of domain trial, issued by DNS challenge from 127.0.0.1:14000`, with its limits.
+4. **HTTPS.**
+   - The first 200 came 2 to 5 s after the apply.
+   - curl verified the certificate against the authority's root, with no `-k`, and got the page.
+   - The gateway served `*.trial.example.test` with the issued expiry.
+   - Port 80 gave `308 https://page.trial.example.test/a?b=1`.
+5. **No domain.** Plan refuses `page.example.org` with R0201, the declared domains, and the three fixes in order.
+6. **Agent `kill -9`.** 99 requests, sent every 50 ms, all answered. The new agent took back 1 running instance.
+   - **Gateway restart.** 42 requests, 0 failed. The first run had 1 failure in 43. The page answers again with the same certificate fingerprint.
+7. **Server restart.**
+   - 144 requests, 0 failed.
+   - After 10 s there was still 1 certificate decision, and no second self-check or order.
+   - The page still answered with the same certificate.
+8. **A wrong credential.** A second domain, `wrong.trial.example.test`, had a wrong TSIG secret. R0401 was open in 2 s: `add TXT _acme-challenge.wrong.trial.example.test: dns: bad authentication`.
+9. **Not shown: removing the route.**
+   - `nextgen delete route page --tenant home` exits 2 with `error[P0504] page: delete exists for workloads and volumes only in this stage, not route`.
+   - `delete domain trial` is refused the same way, `not domain`.
+   - Deleting routes is B's area. The script records this and carries on.
+10. **No secrets leaked.** No `PRIVATE KEY` and no TSIG secret appeared in the commands' outputs, the three units' journals or the store, except the agent's own identity key.
+
+`scripts/stage4.sh` passed once after the two runs. The VM was left clean: no units, no user `nextgen-gw`, no `/etc/nextgen`, the test bed's packages purged, and only `table ip tb_nat`. `/run/nextgen/runsc/null-netns` remains.
+
+### What a first-time owner would trip on
+- **The route must say `who: public`.** The default, `members`, is refused (R0205) until sign-in is built. So the smallest page has 7 fields, not 6.
+- **No deletes.** Neither a route nor a domain can be deleted yet (P0504). A wrong domain stays, retrying with backoff, until it is changed.
+- **A refused gateway address shows only in the agent's journal.** When the gateway's address is not one the node holds, the line is `gateway home: address A is not held by this node; not served`. Nothing in the API shows it.
+- **Keep a copy of the secrets root key.** It is `/etc/nextgen/secrets.key` by default. Without it a backup's secrets cannot be read.
+  - **A key left behind breaks the next install.** If a key file exists and `secrets.sealed` does not, the server refuses to start. Before slice 7's fix, a stage 4 run as root left such a key behind.
+- **`--dns-authority` is for the test bed only,** whose zone is not delegated. A real zone is found through its NS records.
+- **Pebble makes a new issuing root at each start,** so a curl trust file from an earlier run fails. The trial's Let's Encrypt chain needs nothing extra.

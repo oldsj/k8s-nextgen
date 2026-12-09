@@ -42,6 +42,8 @@ NO_VG=${TESTBED_NO_VG:-0}
 
 TB=${TESTBED_DIR:-/var/tmp/ng-testbed}
 ZONE=trial.example.test
+# A second zone, for a domain declared below its zone's apex (sub.example.test in example.test).
+PARENT_ZONE=example.test
 DNS_ADDR=127.0.0.1 DNS_PORT=5353
 ACME_PORT=14000 MGMT_PORT=15000
 KEY_NAME=ng-testbed-update
@@ -67,6 +69,7 @@ TESTBED_ACME_DIRECTORY=https://127.0.0.1:$ACME_PORT/dir
 TESTBED_API_ROOT=$TB/ca/root.pem
 TESTBED_ISSUING_ROOT=$TB/pebble/issuing-root.pem
 TESTBED_ZONE=$ZONE
+TESTBED_PARENT_ZONE=$PARENT_ZONE
 TESTBED_DNS=$DNS_ADDR
 TESTBED_DNS_PORT=$DNS_PORT
 TESTBED_TSIG_NAME=$KEY_NAME
@@ -144,6 +147,14 @@ dns_up() {
 ns  IN A   127.0.0.1
 EOF
 	fi
+	if [ ! -f "$TB/dns/parent.db" ]; then
+		cat >"$TB/dns/parent.db" <<EOF
+\$TTL 60
+@   IN SOA ns.$PARENT_ZONE. hostmaster.$PARENT_ZONE. 1 60 60 600 60
+@   IN NS  ns.$PARENT_ZONE.
+ns  IN A   127.0.0.1
+EOF
+	fi
 	cat >"$TB/dns/named.conf" <<EOF
 include "$TB/dns/tsig.key";
 options {
@@ -163,6 +174,12 @@ zone "$ZONE" {
 	type primary;
 	file "$TB/dns/zone.db";
 	journal "$TB/dns/zone.db.jnl";
+	update-policy { grant $KEY_NAME zonesub TXT; };
+};
+zone "$PARENT_ZONE" {
+	type primary;
+	file "$TB/dns/parent.db";
+	journal "$TB/dns/parent.db.jnl";
 	update-policy { grant $KEY_NAME zonesub TXT; };
 };
 EOF

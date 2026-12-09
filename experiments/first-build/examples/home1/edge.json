@@ -1,0 +1,3 @@
+{"changes": [
+  {"op": "put", "kind": "gateway", "name": "home", "fields": {"node": "NODE", "address": "ADDRESS"}},
+  {"op": "put", "kind": "tenant", "name": "home", "fields": {"description": "the home trial", "gateway": "home"}}]}

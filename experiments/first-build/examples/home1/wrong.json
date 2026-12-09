@@ -1,0 +1,4 @@
+{"changes": [
+  {"op": "put", "kind": "domain", "name": "wrong", "fields": {"domain": "WRONG_ZONE",
+    "dns": "rfc2136", "dns_server": "DNS_SERVER", "dns_key_name": "KEY_NAME", "credential": "tsig-wrong",
+    "directory": "DIRECTORY", "directory_root": "ROOT_PEM"}}]}

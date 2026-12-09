@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/mistakes/m2_replicas_500
+mistakes/m2_replicas_500/m.go:20:11: Workload "api": field "replicas": 500 is more than the maximum 100 [rule: max]
+[exit 1]

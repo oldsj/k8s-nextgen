@@ -1,0 +1,2 @@
+$ go vet ./mistakes/m5a_conflict_layer
+[exit 0]

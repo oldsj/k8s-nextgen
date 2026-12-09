@@ -1,0 +1,4 @@
+$ go vet ./explore/e6_mutual_references
+# cfg/explore/e6_mutual_references
+vet: explore/e6_mutual_references/e.go:6:5: initialization cycle for A
+[exit 1]

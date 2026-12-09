@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/mistakes/m5b_conflict_same_object
+1:21: import "cfg/mistakes/m5b_conflict_same_object" error: mistakes/m5b_conflict_same_object/m.go:24:2: duplicate field name Replicas in struct literal
+[exit 1]

@@ -1,0 +1,29 @@
+== base
+type check (go/types) 2.998ms, read and rewrite 2.2ms, run (yaegi) 1.673ms, validate (Go) 40µs, total 6.911ms
+            13385728  maximum resident set size
+type check (go/types) 2.91ms, read and rewrite 2.151ms, run (yaegi) 1.584ms, validate (Go) 37µs, total 6.682ms
+            13369344  maximum resident set size
+type check (go/types) 2.641ms, read and rewrite 2.175ms, run (yaegi) 1.686ms, validate (Go) 36µs, total 6.539ms
+            13385728  maximum resident set size
+== prod
+type check (go/types) 2.802ms, read and rewrite 2.232ms, run (yaegi) 1.748ms, validate (Go) 40µs, total 6.822ms
+            13385728  maximum resident set size
+type check (go/types) 2.646ms, read and rewrite 2.174ms, run (yaegi) 1.734ms, validate (Go) 43µs, total 6.597ms
+            13565952  maximum resident set size
+type check (go/types) 2.766ms, read and rewrite 2.142ms, run (yaegi) 1.726ms, validate (Go) 61µs, total 6.694ms
+            13615104  maximum resident set size
+== w1000
+type check (go/types) 14.291ms, read and rewrite 6.471ms, run (yaegi) 84.402ms, validate (Go) 6.929ms, total 112.094ms
+            67551232  maximum resident set size
+type check (go/types) 14.331ms, read and rewrite 6.574ms, run (yaegi) 81.699ms, validate (Go) 6.908ms, total 109.512ms
+            68517888  maximum resident set size
+type check (go/types) 13.777ms, read and rewrite 6.394ms, run (yaegi) 83.009ms, validate (Go) 6.88ms, total 110.059ms
+            67239936  maximum resident set size
+== w10000
+type check (go/types) 127.411ms, read and rewrite 57.856ms, run (yaegi) 839.371ms, validate (Go) 73.643ms, total 1.098281s
+           576798720  maximum resident set size
+type check (go/types) 127.943ms, read and rewrite 57.289ms, run (yaegi) 823.286ms, validate (Go) 71.776ms, total 1.080294s
+           589217792  maximum resident set size
+type check (go/types) 124.745ms, read and rewrite 58.431ms, run (yaegi) 810.02ms, validate (Go) 71.848ms, total 1.065043s
+           580206592  maximum resident set size
+1,000 workloads: identical to typescript

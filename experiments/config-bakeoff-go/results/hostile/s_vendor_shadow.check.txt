@@ -1,0 +1,3 @@
+$ goconf check configs/hostile/s_vendor_shadow
+hostile/s_vendor_shadow/h.go:4:8: could not import os ("os" is not available to a configuration: only packages under cfg/ can be imported)
+[exit 1]

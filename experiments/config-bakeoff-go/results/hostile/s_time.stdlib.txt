@@ -1,0 +1,4 @@
+$ goconf -stdlib -no-typecheck eval configs/hostile/s_time
+gopath/src/cfg/hostile/s_time/h.go:5:38: panic: cfg/hostile/s_time.init(...)
+the time is 8:09PM
+[exit 1]

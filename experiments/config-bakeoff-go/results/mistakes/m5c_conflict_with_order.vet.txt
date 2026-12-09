@@ -1,0 +1,2 @@
+$ go vet ./mistakes/m5c_conflict_with_order
+[exit 0]

@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/mistakes/m3_unpinned_image
+mistakes/m3_unpinned_image/m.go:20:11: Workload "api": field "image": "registry.example/api:1.4.2" does not contain "@sha256:" [rule: contains]
+[exit 1]

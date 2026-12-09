@@ -1,0 +1,2 @@
+$ goconf check configs/mistakes/m3_unpinned_image
+[exit 0]

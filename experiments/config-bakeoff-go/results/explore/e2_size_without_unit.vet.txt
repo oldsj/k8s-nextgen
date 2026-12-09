@@ -1,0 +1,2 @@
+$ go vet ./explore/e2_size_without_unit
+[exit 0]

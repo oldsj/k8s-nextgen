@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/mistakes/m4b_missing_reference_by_name
+mistakes/m4b_missing_reference_by_name/m.go:20:11: Workload "api": field "calls[1]": there is no Workload "paymnts" in this configuration [rule: unresolved-ref]
+[exit 1]

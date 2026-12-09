@@ -1,0 +1,4 @@
+$ go vet ./mistakes/m1_misspelled_field
+# cfg/mistakes/m1_misspelled_field
+vet: mistakes/m1_misspelled_field/m.go:21:2: unknown field Imge in struct literal of type kinds.WorkloadFields
+[exit 1]

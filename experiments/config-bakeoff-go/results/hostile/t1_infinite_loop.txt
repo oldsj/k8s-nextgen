@@ -1,0 +1,21 @@
+$ goconf -no-typecheck -max-heap 128 -timeout 2s eval configs/hostile/t1_infinite_loop
+evaluation stopped: it ran for longer than the limit of 2s
+        2.00 real         1.96 user         0.06 sys
+             9781248  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 818  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                2001  signals received
+                   0  voluntary context switches
+               21650  involuntary context switches
+         32100221563  instructions retired
+          6580260624  cycles elapsed
+             5358144  peak memory footprint
+[exit 1]

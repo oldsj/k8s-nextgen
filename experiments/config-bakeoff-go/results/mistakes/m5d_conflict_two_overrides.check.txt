@@ -1,0 +1,2 @@
+$ goconf check configs/mistakes/m5d_conflict_two_overrides
+[exit 0]

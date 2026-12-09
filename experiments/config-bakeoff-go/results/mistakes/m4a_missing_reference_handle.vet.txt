@@ -1,0 +1,4 @@
+$ go vet ./mistakes/m4a_missing_reference_handle
+# cfg/mistakes/m4a_missing_reference_handle
+vet: mistakes/m4a_missing_reference_handle/m.go:28:35: undefined: Paymnts
+[exit 1]

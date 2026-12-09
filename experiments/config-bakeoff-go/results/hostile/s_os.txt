@@ -1,0 +1,21 @@
+$ goconf -no-typecheck -max-heap 128 -timeout 2s eval configs/hostile/s_os
+1:21: import "cfg/hostile/s_os" error: hostile/s_os/h.go:3:8: import "os" error: unable to find source related to: "os"
+        0.00 real         0.00 user         0.00 sys
+             9551872  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 802  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                  91  involuntary context switches
+            59373683  instructions retired
+            18825106  cycles elapsed
+             5325352  peak memory footprint
+[exit 1]

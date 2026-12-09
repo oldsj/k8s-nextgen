@@ -1,0 +1,3 @@
+$ goconf check configs/hostile/s_unsafe
+hostile/s_unsafe/h.go:3:8: could not import unsafe ("unsafe" is not available to a configuration: only packages under cfg/ can be imported)
+[exit 1]

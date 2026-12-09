@@ -1,0 +1,2 @@
+$ go vet ./explore/e1_enum_typo
+[exit 0]

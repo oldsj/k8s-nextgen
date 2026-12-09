@@ -1,0 +1,3 @@
+$ goconf check configs/explore/e1b_enum_typo_constant
+explore/e1b_enum_typo_constant/e.go:6:92: undefined: kinds.PriorityCritcal
+[exit 1]

@@ -1,0 +1,4 @@
+$ goconf -no-typecheck eval configs/mistakes/m5a_conflict_layer
+mistakes/m5a_conflict_layer/m.go:9:11: Workload "api": declared twice: at plain/base/base.go:20:11 and at mistakes/m5a_conflict_layer/m.go:9:11; the two disagree on "replicas" (3 and 5) [rule: duplicate]
+  fix: keep one declaration, or change the first one from a layer with .Override()
+[exit 1]

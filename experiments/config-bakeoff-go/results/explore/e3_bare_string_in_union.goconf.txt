@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/explore/e3_bare_string_in_union
+explore/e3_bare_string_in_union/e.go:6:9: Workload "a": field "env": entry "LOG_LEVEL": expected a string or a reference to a key of a Secret, got nothing [rule: type]
+[exit 1]

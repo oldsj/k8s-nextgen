@@ -1,0 +1,33 @@
+builtin max (Go 1.21)                            ERROR 2:5: constant definition loop
+builtin min (Go 1.21)                            ERROR 2:5: constant definition loop
+builtin clear (Go 1.21)                          ERROR 3:16: undefined: clear
+range over int (Go 1.22)                         ok    3
+2026/12/08 20:03:27 nil type
+range over func (Go 1.23)                        ERROR nil type
+type switch on struct in interface               ok    S a, K b
+type switch through map of interface             ok    none, none
+type switch on I (not any)                       ok    S a, K b
+2026/12/08 20:03:27 nil reflect type
+generic function                                 ERROR nil reflect type
+generic type Opt[T]                              ok    0
+generic type Opt[T], read through a variable     ok    3
+generic type Opt[T], literal without a function  ok    3
+2026/12/08 20:03:27 nil reflect type
+generic function, any constraint                 ERROR nil reflect type
+generic function, cmp.Ordered-like constraint    ok    3
+type switch on any holding a string type         ok    string
+generic with constraint interface and method     ok    a
+struct embedding with promoted fields            ok    standard
+embedding with promoted method                   ok    7
+method value and closure                         ok    2
+package var init order (dependency, not text)    ok    3
+2:16: panic: main.f(...)
+1:28: panic: main(...)
+panic message                                    ERROR boom
+import os with no symbols exposed                ERROR 2:8: import "os" error: unable to find source related to: "os". Either the GOPATH environment variable, or the Interpreter.Options.GoPath needs to be set
+import unsafe with no symbols exposed            ERROR 2:8: import "unsafe" error: unable to find source related to: "unsafe". Either the GOPATH environment variable, or the Interpreter.Options.GoPath needs to be set
+import reflect with no symbols exposed           ERROR 2:8: import "reflect" error: unable to find source related to: "reflect". Either the GOPATH environment variable, or the Interpreter.Options.GoPath needs to be set
+2:21: panic: main.f(...)
+1:28: panic: main(...)
+goroutine and channel, no imports                ERROR reflect: reflect.Value.Set using unaddressable value
+goroutine that outlives the evaluation           ok    1

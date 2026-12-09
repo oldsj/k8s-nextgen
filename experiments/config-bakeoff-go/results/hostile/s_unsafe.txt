@@ -1,0 +1,21 @@
+$ goconf -no-typecheck -max-heap 128 -timeout 2s eval configs/hostile/s_unsafe
+1:21: import "cfg/hostile/s_unsafe" error: hostile/s_unsafe/h.go:3:8: import "unsafe" error: unable to find source related to: "unsafe"
+        0.00 real         0.00 user         0.00 sys
+             9404416  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                 793  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   1  signals received
+                   0  voluntary context switches
+                  90  involuntary context switches
+            59120461  instructions retired
+            18500645  cycles elapsed
+             5145080  peak memory footprint
+[exit 1]

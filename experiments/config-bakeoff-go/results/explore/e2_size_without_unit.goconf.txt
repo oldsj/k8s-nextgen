@@ -1,0 +1,4 @@
+$ goconf -no-typecheck eval configs/explore/e2_size_without_unit
+explore/e2_size_without_unit/e.go:6:9: Workload "a": field "memory": "512B" is not a size; write a whole number and a unit, such as 512Mi or 1Gi [rule: type]
+explore/e2_size_without_unit/e.go:7:9: Workload "c": field "memory": 32Mi is less than the minimum 64Mi [rule: min]
+[exit 1]

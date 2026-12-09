@@ -1,0 +1,2 @@
+$ go vet ./mistakes/m4b_missing_reference_by_name
+[exit 0]

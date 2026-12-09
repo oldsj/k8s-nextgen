@@ -1,0 +1,2 @@
+$ go vet ./mistakes/m3_unpinned_image
+[exit 0]

@@ -1,0 +1,2 @@
+$ goconf check configs/mistakes/m5c_conflict_with_order
+[exit 0]

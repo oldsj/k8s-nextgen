@@ -1,0 +1,2 @@
+$ goconf check configs/mistakes/m5a_conflict_layer
+[exit 0]

@@ -1,0 +1,4 @@
+$ go vet ./explore/e3_bare_string_in_union
+# cfg/explore/e3_bare_string_in_union
+vet: explore/e3_bare_string_in_union/e.go:8:56: cannot use "info" (constant of type string) as kinds.WorkloadEnvValue value in map literal: string does not implement kinds.WorkloadEnvValue (missing method isWorkloadEnvValue)
+[exit 1]

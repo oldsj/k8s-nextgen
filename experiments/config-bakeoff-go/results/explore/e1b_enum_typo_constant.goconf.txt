@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/explore/e1b_enum_typo_constant
+1:21: import "cfg/explore/e1b_enum_typo_constant" error: explore/e1b_enum_typo_constant/e.go:6:131: undefined selector: cfg/kinds.PriorityCritcal
+[exit 1]

@@ -1,0 +1,4 @@
+$ go vet ./explore/e5_wrong_kind_of_reference
+# cfg/explore/e5_wrong_kind_of_reference
+vet: explore/e5_wrong_kind_of_reference/e.go:8:101: cannot use S (variable of type *kinds.Secret) as *kinds.Workload value in array or slice literal
+[exit 1]

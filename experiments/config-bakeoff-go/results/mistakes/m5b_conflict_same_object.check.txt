@@ -1,0 +1,3 @@
+$ goconf check configs/mistakes/m5b_conflict_same_object
+mistakes/m5b_conflict_same_object/m.go:24:2: duplicate field name Replicas in struct literal
+[exit 1]

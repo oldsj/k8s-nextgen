@@ -1,0 +1,5 @@
+$ goconf check configs/explore/e6_mutual_references
+explore/e6_mutual_references/e.go:6:5: 	A refers to B
+explore/e6_mutual_references/e.go:6:5: initialization cycle for A
+explore/e6_mutual_references/e.go:7:5: 	B refers to A
+[exit 1]

@@ -1,0 +1,4 @@
+$ go vet ./mistakes/m5b_conflict_same_object
+# cfg/mistakes/m5b_conflict_same_object
+vet: mistakes/m5b_conflict_same_object/m.go:24:2: duplicate field name Replicas in struct literal
+[exit 1]

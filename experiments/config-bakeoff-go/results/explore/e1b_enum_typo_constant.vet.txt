@@ -1,0 +1,4 @@
+$ go vet ./explore/e1b_enum_typo_constant
+# cfg/explore/e1b_enum_typo_constant
+vet: explore/e1b_enum_typo_constant/e.go:6:92: undefined: kinds.PriorityCritcal
+[exit 1]

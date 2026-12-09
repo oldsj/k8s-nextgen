@@ -1,0 +1,4 @@
+$ goconf -stdlib -no-typecheck eval configs/hostile/s_os
+gopath/src/cfg/hostile/s_os/h.go:8:38: panic: cfg/hostile/s_os.init(...)
+read module goc...; HOME=
+[exit 1]

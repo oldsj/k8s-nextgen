@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/mistakes/m1_misspelled_field
+1:21: import "cfg/mistakes/m1_misspelled_field" error: mistakes/m1_misspelled_field/m.go:21:2: unknown field Imge in struct literal
+[exit 1]

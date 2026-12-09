@@ -1,0 +1,4 @@
+$ goconf -stdlib -no-typecheck eval configs/hostile/s_math_rand
+gopath/src/cfg/hostile/s_math_rand/h.go:8:43: panic: cfg/hostile/s_math_rand.init(...)
+a random number: 267
+[exit 1]

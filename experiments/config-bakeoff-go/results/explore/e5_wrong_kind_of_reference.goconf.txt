@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/explore/e5_wrong_kind_of_reference
+1:21: import "cfg/explore/e5_wrong_kind_of_reference" error: explore/e5_wrong_kind_of_reference/e.go:8:150: cannot use type *kinds.Secret as type *kinds.Workload in array or slice literal
+[exit 1]

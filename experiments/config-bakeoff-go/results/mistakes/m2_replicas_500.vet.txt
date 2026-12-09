@@ -1,0 +1,2 @@
+$ go vet ./mistakes/m2_replicas_500
+[exit 0]

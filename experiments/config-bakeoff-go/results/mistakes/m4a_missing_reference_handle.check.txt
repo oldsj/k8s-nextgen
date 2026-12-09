@@ -1,0 +1,3 @@
+$ goconf check configs/mistakes/m4a_missing_reference_handle
+mistakes/m4a_missing_reference_handle/m.go:28:35: undefined: Paymnts
+[exit 1]

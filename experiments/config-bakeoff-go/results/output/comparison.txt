@@ -1,0 +1,4 @@
+plain base: identical to typescript
+plain prod: identical to typescript
+free base: identical to typescript
+free prod: identical to typescript

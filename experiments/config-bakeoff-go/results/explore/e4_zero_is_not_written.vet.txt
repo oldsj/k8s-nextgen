@@ -1,0 +1,2 @@
+$ go vet ./explore/e4_zero_is_not_written
+[exit 0]

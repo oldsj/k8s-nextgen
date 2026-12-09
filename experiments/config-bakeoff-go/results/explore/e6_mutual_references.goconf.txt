@@ -1,0 +1,3 @@
+$ goconf -no-typecheck eval configs/explore/e6_mutual_references
+1:21: import "cfg/explore/e6_mutual_references" error: explore/e6_mutual_references/e.go:6:5: variable definition loop
+[exit 1]

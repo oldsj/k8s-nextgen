@@ -1,0 +1,21 @@
+$ goconf -no-typecheck -max-heap 128 -timeout 2s eval configs/hostile/t3_doubling_string
+evaluation stopped: it used more than the limit of 128 MiB of memory
+        0.03 real         0.03 user         0.02 sys
+           279904256  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               17308  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                 667  signals received
+                 219  voluntary context switches
+                3822  involuntary context switches
+           379393533  instructions retired
+           182019744  cycles elapsed
+           275448576  peak memory footprint
+[exit 1]

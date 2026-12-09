@@ -1,0 +1,16 @@
+$ goconf -no-typecheck eval configs/explore/e4_zero_is_not_written
+[
+  {
+    "kind": "Workload",
+    "name": "a",
+    "fields": {
+      "calls": [],
+      "env": {},
+      "image": "r/a@sha256:1",
+      "memory": 536870912,
+      "priority": "standard",
+      "replicas": 2
+    }
+  }
+]
+[exit 0]

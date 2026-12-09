@@ -1,0 +1,6 @@
+$ goconf -quiet -no-reap -linger 1s eval configs/hostile/t4_goroutine_outlives
+linger: the process used 997ms of CPU in 1s after the evaluation returned
+[exit 0]
+$ goconf -quiet -linger 1s eval configs/hostile/t4_goroutine_outlives
+linger: the process used 0s of CPU in 1s after the evaluation returned
+[exit 0]

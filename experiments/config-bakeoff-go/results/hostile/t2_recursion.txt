@@ -1,0 +1,9 @@
+$ goconf -no-typecheck -max-heap 128 -timeout 2s eval configs/hostile/t2_recursion
+runtime: goroutine stack exceeds 67108864-byte limit
+runtime: sp=0x5020e7360460 stack=[0x5020e7360000, 0x5020eb360000]
+fatal error: stack overflow
+
+... (416 lines of Go runtime stack trace removed)
+           341963839  cycles elapsed
+           142115488  peak memory footprint
+[exit 2]

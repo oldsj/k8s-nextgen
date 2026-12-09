@@ -1,0 +1,21 @@
+$ goconf -no-typecheck -max-heap 128 -timeout 2s eval configs/hostile/t5_many_objects
+evaluation stopped: it used more than the limit of 128 MiB of memory
+        0.46 real         0.70 user         0.05 sys
+           156057600  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                9758  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                 961  signals received
+                 267  voluntary context switches
+                8866  involuntary context switches
+          9472278606  instructions retired
+          2312374615  cycles elapsed
+           150946536  peak memory footprint
+[exit 1]

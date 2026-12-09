@@ -410,6 +410,9 @@ func (s *store) Status() Status {
 	add("last", ms.LastIndex)
 	add("snapshot", ms.Snapshot)
 	add("log_kept_first", ms.LogKeptFirst)
+	if ms.LogHistory != "" {
+		add("log_history", ms.LogHistory)
+	}
 	add("rebuilt_from", ms.RebuiltFrom)
 	add("db_check", ms.DBCheck)
 	add("last_stop", ms.LastStop)

@@ -41,6 +41,8 @@ var modes = map[string]mode{
 	"log":        {logUsage, runLog},
 	"debug":      {debugUsage, runDebug},
 	"fake":       {fakeUsage, runFake},
+	"agent":      {agentUsage, runAgent},
+	"supervise":  {superviseUsage, runSupervise},
 }
 
 // Exit codes: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost.

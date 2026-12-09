@@ -11,8 +11,10 @@
 //	snap/<index:016x>.data       the database copy the descriptor names
 //
 // Format 2. Each entry record carries its payload's SHA-256 and the chain,
-// chain(i) = SHA-256(chain(i-1) || index || term || payload hash), with
-// chain(0) all zeros and index and term as 8 bytes little-endian. A snapshot's
+// chain(i) = SHA-256(chain(i-1) || index || term || type || payload hash), with
+// chain(0) all zeros, index and term as 8 bytes little-endian and the entry's
+// type as one byte. (The type joined the chain after format 2 was first built;
+// stores are disposable, so the format number stayed 2.) A snapshot's
 // descriptor records the chain at its index. A record whose checksum is good
 // but whose payload hash or chain is wrong is damage, never a torn tail.
 package raftlog
@@ -79,7 +81,13 @@ type Log struct {
 	keepAge   time.Duration // sealed segments older than this are removed; 0 keeps any age
 	keepBytes int64         // sealed segments past this many bytes are removed, oldest first; 0 keeps any size
 	keptFirst uint64        // the first index still on disk, sealed or live
+	history   string        // what is wrong with the kept history at open, "" if nothing
+	maxCommit uint64        // the highest commit index a hard-state record held at open
 }
+
+// HistoryProblem is what was wrong with the kept history when the log opened: history
+// missing below what retention removed, or not chaining from it. "" if nothing.
+func (l *Log) HistoryProblem() string { return l.history }
 
 type segment struct{ seq, first uint64 }
 
@@ -110,7 +118,15 @@ type descriptor struct {
 // Open loads the newest log snapshot and every segment under dir. It cuts
 // a torn record off the end of the last segment and refuses any other
 // damage.
-func Open(dir string) (*Log, error) { return OpenSynced(dir, 0, DefaultRetention()) }
+func Open(dir string) (*Log, error) { return OpenSynced(dir, Evidence{}, DefaultRetention()) }
+
+// Evidence is what a caller knows, from outside the log, about how far the log reached.
+// The log itself adds the highest commit index its hard-state records hold.
+type Evidence struct {
+	Clean      uint64 // a clean-stop marker's applied index: the log held every entry to it
+	DBApplied  uint64 // state.db's applied index, read before anything was opened
+	AcceptLoss bool   // start even if the log ends below the evidence, saying what was dropped
+}
 
 // OpenSynced is Open for a caller with its own proof that the log held every
 // entry up to synced, such as a clean-stop marker. A torn tail is only the
@@ -126,7 +142,14 @@ func Open(dir string) (*Log, error) { return OpenSynced(dir, 0, DefaultRetention
 // naming segment, offset and index, wherever it is. What it still cannot see
 // is the same as before: a log cut short after a kill, with nothing after
 // the cut, which on one member looks exactly like a torn tail.
-func OpenSynced(dir string, synced uint64, r Retention) (*Log, error) {
+//
+// After a kill, two more facts reach past a cut: state.db's applied index (an entry is
+// applied only after it is in the log) and the highest commit index a hard-state record
+// holds. A log that ends below any of the three is refused in one line naming them, before
+// anything is cut, unless ev.AcceptLoss. What none of them can see: a cut that also took
+// state.db's newer pages (a power loss with the relaxed sync), and a cut within entries
+// that were written but never committed or applied.
+func OpenSynced(dir string, ev Evidence, r Retention) (*Log, error) {
 	if err := CheckFormat(dir); err != nil {
 		return nil, err
 	}
@@ -182,12 +205,33 @@ func OpenSynced(dir string, synced uint64, r Retention) (*Log, error) {
 	if len(ents) > 0 {
 		l.last = ents[len(ents)-1].GetIndex()
 	}
-	if l.last < synced {
+	var why []string
+	need := l.last
+	for _, f := range []struct {
+		i    uint64
+		what string
+	}{{ev.Clean, "the clean-stop marker records index %d"}, {ev.DBApplied, "state.db has applied index %d"},
+		{l.maxCommit, "the log's hard state recorded commit %d"}} {
+		if f.i > l.last {
+			why = append(why, fmt.Sprintf(f.what, f.i))
+			need = max(need, f.i)
+		}
+	}
+	if len(why) > 0 {
 		at := ""
 		if torn != nil {
-			at = fmt.Sprintf(" after a damaged record in %s at offset %d", torn.path, torn.off)
+			at = fmt.Sprintf(" (a damaged record in %s at offset %d)", torn.path, torn.off)
 		}
-		return nil, fmt.Errorf("raft log: the log ends at index %d%s, but index %d is known to have been synced: refusing to cut it", l.last, at, synced)
+		if !ev.AcceptLoss {
+			return nil, fmt.Errorf("raft log: the log ends at index %d%s, but %s: acknowledged entries are missing; refusing to start (--accept-log-loss starts anyway, dropping entries %d to %d)",
+				l.last, at, strings.Join(why, ", and "), l.last+1, need)
+		}
+		fmt.Fprintf(os.Stderr, "raft log: --accept-log-loss: the log ends at index %d%s, but %s: dropping entries %d to %d\n",
+			l.last, at, strings.Join(why, ", and "), l.last+1, need)
+		if l.hs.GetCommit() > l.last {
+			c := l.last
+			l.hs.Commit = &c
+		}
 	}
 	if torn != nil {
 		fmt.Fprintf(os.Stderr, "raft log: %s: cutting a torn record at offset %d (%d bytes)\n", torn.path, torn.off, torn.size-torn.off)
@@ -234,6 +278,11 @@ func OpenSynced(dir string, synced uint64, r Retention) (*Log, error) {
 	if err := l.updateKeptFirst(); err != nil {
 		return nil, err
 	}
+	// Sealed history is not read at start, so missing history does not stop it; it is
+	// reported, in status and by log verify.
+	if l.history = historyProblem(dir); l.history != "" {
+		fmt.Fprintf(os.Stderr, "raft log: %s\n", l.history)
+	}
 	return l, nil
 }
 
@@ -273,13 +322,17 @@ func (l *Log) updateKeptFirst() error {
 	return nil
 }
 
-// chainNext is chain(i) from chain(i-1).
-func chainNext(prev [hashSize]byte, index, term uint64, payload [hashSize]byte) [hashSize]byte {
-	var b [hashSize + 16 + hashSize]byte
+// chainNext is chain(i) from chain(i-1): SHA-256 over chain(i-1), the index and term as 8
+// bytes little-endian, the entry's type as one byte, and the payload hash. The type is in the
+// chain because it is not in the payload: a normal entry turned into a voter change would
+// otherwise chain as before.
+func chainNext(prev [hashSize]byte, index, term uint64, typ raftpb.EntryType, payload [hashSize]byte) [hashSize]byte {
+	var b [hashSize + 17 + hashSize]byte
 	copy(b[:], prev[:])
 	binary.LittleEndian.PutUint64(b[hashSize:], index)
 	binary.LittleEndian.PutUint64(b[hashSize+8:], term)
-	copy(b[hashSize+16:], payload[:])
+	b[hashSize+16] = byte(typ)
+	copy(b[hashSize+17:], payload[:])
 	return sha256.Sum256(b[:])
 }
 
@@ -362,7 +415,7 @@ func (l *Log) Save(hs *raftpb.HardState, ents []*raftpb.Entry, sync bool) error 
 		if !ok {
 			return fmt.Errorf("raft log: no chain at %d to follow with entry %d", i-1, i)
 		}
-		c := chainNext(prev, i, e.GetTerm(), sha256.Sum256(e.GetData()))
+		c := chainNext(prev, i, e.GetTerm(), e.GetType(), sha256.Sum256(e.GetData()))
 		chains = append(chains, c)
 		b, err := entryRecord(e, c)
 		if err != nil {
@@ -679,7 +732,7 @@ func (l *Log) loadSegments(snapIndex uint64, anchor [hashSize]byte) ([]*raftpb.E
 				if err != nil {
 					return nil, nil, nil, fmt.Errorf("%s: offset %d: damaged record with a good checksum: %w", path, off, err)
 				}
-				if err := cv.add(e.GetIndex(), e.GetTerm(), ph, chain); err != nil {
+				if err := cv.add(e.GetIndex(), e.GetTerm(), e.GetType(), ph, chain); err != nil {
 					return nil, nil, nil, fmt.Errorf("%s: offset %d: %w", path, off, err)
 				}
 				if ents, err = place(ents, e); err != nil {
@@ -691,6 +744,7 @@ func (l *Log) loadSegments(snapIndex uint64, anchor [hashSize]byte) ([]*raftpb.E
 					return nil, nil, nil, fmt.Errorf("%s: offset %d: %w", path, off, err)
 				}
 				l.hs = hs
+				l.maxCommit = max(l.maxCommit, hs.GetCommit())
 			default:
 				return nil, nil, nil, fmt.Errorf("%s: offset %d: unknown record type %d", path, off, typ)
 			}
@@ -717,12 +771,12 @@ func newChainVerifier(snapIndex uint64, anchor [hashSize]byte, hasSnap bool) *ch
 	return &chainVerifier{snapIndex: snapIndex, anchor: anchor, hasSnap: hasSnap, chains: map[uint64][hashSize]byte{}}
 }
 
-func (v *chainVerifier) add(i, term uint64, ph, chain [hashSize]byte) error {
+func (v *chainVerifier) add(i, term uint64, typ raftpb.EntryType, ph, chain [hashSize]byte) error {
 	prev, ok := v.chains[i-1]
 	if !ok && (i-1 == v.snapIndex) {
 		prev, ok = v.anchor, true
 	}
-	if ok && chainNext(prev, i, term, ph) != chain {
+	if ok && chainNext(prev, i, term, typ, ph) != chain {
 		return fmt.Errorf("index %d: the chain does not follow from index %d: damage, not a torn tail", i, i-1)
 	}
 	if v.hasSnap && i == v.snapIndex && chain != v.anchor {
@@ -791,20 +845,37 @@ func (l *Log) retainLocked() (bool, error) {
 	for _, h := range hist {
 		total += h.size
 	}
-	gone := false
+	n := 0
 	for _, h := range hist {
 		old := l.keepAge > 0 && time.Since(h.mod) > l.keepAge
 		big := l.keepBytes > 0 && total > l.keepBytes
 		if !old && !big {
 			break
 		}
-		if err := os.Remove(h.path); err != nil {
-			return gone, err
-		}
 		total -= h.size
-		gone = true
+		n++
 	}
-	return gone, nil
+	if n == 0 {
+		return false, nil
+	}
+	// Record what is removed before removing it, so a missing segment is never mistaken
+	// for retention.
+	first := l.last + 1
+	switch {
+	case n < len(hist):
+		first = hist[n].first
+	case len(l.segs) > 0:
+		first = l.segs[0].first
+	}
+	if err := writeRetained(l.raftDir, first, hist[:n]); err != nil {
+		return false, err
+	}
+	for _, h := range hist[:n] {
+		if err := os.Remove(h.path); err != nil {
+			return true, err
+		}
+	}
+	return true, nil
 }
 
 // FormatError is a store in a format this release does not read. Its text is

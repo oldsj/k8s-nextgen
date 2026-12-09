@@ -78,6 +78,10 @@ type Options struct {
 	// raft/history) and the size at which a live segment is sealed. Zero fields take
 	// raftlog.DefaultRetention(): 64 MiB segments, kept 7 days or 8 GB.
 	Log raftlog.Retention
+	// AcceptLogLoss starts even when the log ends below what state.db, the clean-stop
+	// marker or the log's own hard state show it reached, dropping the missing entries and
+	// saying so. Without it such a start is refused and nothing is changed.
+	AcceptLogLoss bool
 }
 
 // Status is a member's state for display.
@@ -88,6 +92,7 @@ type Status struct {
 	Snapshot                               uint64        // the newest log snapshot's index, 0 if none
 	RebuiltFrom                            uint64        // the snapshot the database was rebuilt from at open, 0 if none
 	LogKeptFirst                           uint64        // the first index the log still has on disk, sealed or live
+	LogHistory                             string        // missing or replaced history found at open, "" if none
 	DBCheck                                string        // the start's check: "full", "quick", "off" or "rebuild"
 	LastStop                               string        // "clean", or why the files do not show a clean stop
 	DBCheckTime                            time.Duration // how long it took
@@ -246,7 +251,10 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	var err error
 	// A clean stop's marker proves the log held every entry up to the index it
 	// records, so the log may not be cut below it.
-	if m.log, err = raftlog.OpenSynced(dir, peekCleanIndex(dir), o.Log); err != nil {
+	// state.db's applied index, read before the database is opened or rebuilt, is evidence
+	// too: an entry is applied only after it is in the log.
+	ev := raftlog.Evidence{Clean: peekCleanIndex(dir), DBApplied: peekDBApplied(dir), AcceptLoss: o.AcceptLogLoss}
+	if m.log, err = raftlog.OpenSynced(dir, ev, o.Log); err != nil {
 		return nil, err
 	}
 	if err := m.openDatabase(); err != nil {
@@ -586,6 +594,25 @@ func checkMetaFormat(dir string) error {
 	return nil
 }
 
+// peekDBApplied is state.db's applied index, read through a read-only connection; 0 when
+// the file is missing or cannot be read, which is no evidence either way.
+func peekDBApplied(dir string) uint64 {
+	path := filepath.Join(dir, "state.db")
+	if _, err := os.Stat(path); err != nil {
+		return 0
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return 0
+	}
+	defer db.Close()
+	var i uint64
+	if err := db.QueryRow(`SELECT applied_index FROM store_meta WHERE id = 1`).Scan(&i); err != nil {
+		return 0
+	}
+	return i
+}
+
 // readPragmas reads the settings back from both connections.
 func readPragmas(db, bg *sql.DB) (string, error) {
 	names := []string{"journal_mode", "synchronous", "wal_autocheckpoint", "journal_size_limit", "busy_timeout", "cache_size"}
@@ -696,7 +723,7 @@ func (m *Member) Status() Status {
 	return Status{
 		ID: memberID, Leader: rs.Lead, Term: rs.HardState.GetTerm(), Voters: voters,
 		Applied: m.applied.Load(), Commit: rs.HardState.GetCommit(), FirstIndex: first, LastIndex: last,
-		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom, LogKeptFirst: m.log.KeptFirst(),
+		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom, LogKeptFirst: m.log.KeptFirst(), LogHistory: m.log.HistoryProblem(),
 		DBCheck: m.opts.DBCheck, DBCheckTime: m.dbCheckTime, DBDamage: m.dbDamage, LastStop: m.lastStopText(),
 		WALFrames: m.walFrames.Load(), WALPeak: m.walPeak.Load(),
 		WALRestarts:           m.walRestarts.Load(),

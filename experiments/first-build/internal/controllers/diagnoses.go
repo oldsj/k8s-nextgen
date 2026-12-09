@@ -241,8 +241,11 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 	for _, p := range evidence.NotAccepting(h.Exec) {
 		ports = append(ports, strconv.Itoa(p))
 	}
-	if len(ports) == 0 && view.FHas(k.Workload, w, kinds.WorkloadPort) {
-		ports = append(ports, ms(view.FInt(k.Workload, w, kinds.WorkloadPort)))
+	if len(ports) == 0 {
+		// No report names a port: every declared port is not known to accept.
+		for _, p := range view.FPorts(k.Workload, w, kinds.WorkloadPorts) {
+			ports = append(ports, strconv.Itoa(p.Port))
+		}
 	}
 	b, _ := json.Marshal(ports)
 	facts["ports"] = string(b)

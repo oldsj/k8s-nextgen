@@ -34,7 +34,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
-const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--log-segment-bytes B] [--log-keep-age D] [--log-keep-bytes B] [--db-check rebuild|full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--log-segment-bytes B] [--log-keep-age D] [--log-keep-bytes B] [--db-check rebuild|full|quick|off] [--accept-log-loss] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
 
 func runServer(args []string) int {
 	if err := server(args); err != nil {
@@ -65,6 +65,7 @@ func server(args []string) error {
 	logSeg := fs.Int64("log-segment-bytes", logDef.SegmentBytes, "a live log segment this large is closed; at the next log snapshot the segments below it are sealed into raft/history")
 	logAge := fs.Duration("log-keep-age", logDef.KeepAge, "sealed log segments older than this are removed; 0 keeps any age")
 	logBytes := fs.Int64("log-keep-bytes", logDef.KeepBytes, "sealed log segments past this many bytes are removed, oldest first; 0 keeps any size")
+	acceptLoss := fs.Bool("accept-log-loss", false, "start even if the log ends below what state.db, the clean-stop marker or the log's hard state show it reached; the missing entries are dropped, and the server says which")
 	dbCheck := fs.String("db-check", "rebuild", "how the database is checked at start: rebuild (trust it only after a clean stop whose SHA-256 it still has; otherwise rebuild it from the log snapshot and the log without reading it), or full (integrity_check), quick (quick_check) or off, which rebuild only on damage they find and serve pages that reverted to an older copy")
 	def := store.DefaultCheckpoints()
 	ckEvery := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
@@ -103,6 +104,7 @@ func server(args []string) error {
 	o.Member.Checkpoints = cp
 	o.Member.SnapshotEvery = *every
 	o.Member.DBCheck = *dbCheck
+	o.Member.AcceptLogLoss = *acceptLoss
 	o.Member.Log = raftlog.Retention{SegmentBytes: *logSeg, KeepAge: *logAge, KeepBytes: *logBytes}
 	// The running clock runs from before the store opens: entries take their running time
 	// from it, and it continues from the last entry once the log is applied.

@@ -867,7 +867,7 @@ if wants 9L; then
 		printf '{"changes": [' >"$cs"
 		sep=""
 		for w in "$1" "$2" "$3" "$4"; do
-			printf '%s\n  {"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sleep", "3600"], "ready_within": "1s", "port": 8080}}' "$sep" "$w" >>"$cs"
+			printf '%s\n  {"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sleep", "3600"], "ready_within": "1s", "ports": [{"port": 8080}]}}' "$sep" "$w" >>"$cs"
 			sep=","
 		done
 		printf ']}\n' >>"$cs"

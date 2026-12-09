@@ -260,6 +260,13 @@ func printKindFields(w io.Writer, raw json.RawMessage) {
 			if f.Type.Elem.Ref != "" {
 				t += " " + f.Type.Elem.Ref
 			}
+			if subs := f.Type.Elem.Fields; len(subs) > 0 {
+				var ss []string
+				for _, s := range subs {
+					ss = append(ss, fmt.Sprintf("%d %s %s", s.ID, s.Name, s.Type.Base))
+				}
+				t += " {" + strings.Join(ss, ", ") + "}"
+			}
 		}
 		if f.Type.Ref != "" {
 			t += " " + f.Type.Ref

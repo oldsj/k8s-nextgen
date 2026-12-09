@@ -87,17 +87,18 @@ func Equal(a, b Value) bool {
 	return bytes.Equal(a.JSON, b.JSON)
 }
 
-// Type is one field's type. Records, tagged unions, labels and secrets are named by the kind
-// that describes kinds and refused with P0505 until they are built.
+// Type is one field's type. Tagged unions, labels and secrets are named by the kind that
+// describes kinds and refused with P0505 until they are built. Records are built inside a list.
 type Type struct {
-	Base   string   `json:"base"`             // "string" | "int" | "bool" | "enum" | "quantity" | "ref" | "list" | "map"
-	Unit   string   `json:"unit,omitempty"`   // quantity: "bytes" | "duration" (milliseconds)
-	Values []string `json:"values,omitempty"` // enum
-	Min    *int64   `json:"min,omitempty"`    // int, quantity
-	Max    *int64   `json:"max,omitempty"`
-	MaxLen int      `json:"max_len,omitempty"` // string
-	Ref    string   `json:"ref,omitempty"`     // ref: the target kind's name, in the same tenant tree
-	Elem   *Type    `json:"elem,omitempty"`    // list and map elements: a scalar or a ref; maps are keyed by name
+	Base   string     `json:"base"`             // "string" | "int" | "bool" | "enum" | "quantity" | "ref" | "list" | "map" | "record"
+	Unit   string     `json:"unit,omitempty"`   // quantity: "bytes" | "duration" (milliseconds)
+	Values []string   `json:"values,omitempty"` // enum
+	Min    *int64     `json:"min,omitempty"`    // int, quantity
+	Max    *int64     `json:"max,omitempty"`
+	MaxLen int        `json:"max_len,omitempty"` // string
+	Ref    string     `json:"ref,omitempty"`     // ref: the target kind's name, in the same tenant tree
+	Elem   *Type      `json:"elem,omitempty"`    // list and map elements: a scalar or a ref, or a record in a list; maps are keyed by name
+	Fields []SubField `json:"fields,omitempty"`  // record: its sub-fields (record.go)
 }
 
 type Field struct {
@@ -238,7 +239,7 @@ func Display(f Field, v Value) json.RawMessage {
 		b, _ := json.Marshal(*v.Str)
 		return b
 	case v.JSON != nil:
-		return v.JSON
+		return RecordsByName(f.Type, v).JSON
 	}
 	return json.RawMessage("null")
 }

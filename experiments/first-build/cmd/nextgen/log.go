@@ -37,8 +37,11 @@ func runLog(args []string) int {
 			return logFail(err)
 		}
 		from := "from the first record kept"
-		if r.Anchored {
+		switch {
+		case r.Anchored && r.First == 1:
 			from = "from chain(0)"
+		case r.Anchored:
+			from = fmt.Sprintf("from the chain retention recorded before index %d", r.First)
 		}
 		fmt.Printf("log ok: indexes %d..%d in %d segments, %d bytes; chain checked %s; chain(%d) %s\n",
 			r.First, r.Last, r.Segments, r.Bytes, from, r.Last, r.Chain)

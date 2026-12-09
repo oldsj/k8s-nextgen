@@ -85,7 +85,7 @@ func has(o store.Object, f kinds.Field, ok bool) bool {
 func decode(o store.Object, f kinds.Field, ok bool, out any) {
 	if ok {
 		if v := o.Fields[f.ID]; v.JSON != nil {
-			json.Unmarshal(v.JSON, out)
+			json.Unmarshal(kinds.RecordsByName(f.Type, v).JSON, out) // records by sub-field name
 		}
 	}
 }
@@ -128,6 +128,25 @@ func FHas(kr kinds.KindRev, o store.Object, r kinds.ReadField) bool {
 func FJSON(kr kinds.KindRev, o store.Object, r kinds.ReadField, out any) {
 	f, ok := declared(kr, r)
 	decode(o, f, ok, out)
+}
+
+// Port is one element of a ports field (a list of records), by sub-field name.
+type Port struct {
+	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
+}
+
+// Ports reads a ports field by name; FPorts reads a declared kind's.
+func Ports(kr kinds.KindRev, o store.Object, name string) []Port {
+	var ps []Port
+	JSON(kr, o, name, &ps)
+	return ps
+}
+
+func FPorts(kr kinds.KindRev, o store.Object, r kinds.ReadField) []Port {
+	var ps []Port
+	FJSON(kr, o, r, &ps)
+	return ps
 }
 
 // ID is a field holding an identity as text.
@@ -310,8 +329,9 @@ func assignment(k Kinds, w, in, p store.Object) nodeproto.Assignment {
 	}
 	JSON(k.Placement, p, "command", &a.Command)
 	JSON(k.Placement, p, "env", &a.Env)
-	if Has(k.Placement, p, "port") {
-		port := int(Int(k.Placement, p, "port"))
+	// The node protocol's schema has one port until stage 4's slice 3 changes it: the first.
+	if ps := Ports(k.Placement, p, "ports"); len(ps) > 0 {
+		port := ps[0].Port
 		a.Port = &port
 	}
 	return a
@@ -353,7 +373,7 @@ func Named(kr kinds.KindRev, o store.Object) map[string]kinds.Value {
 	m := map[string]kinds.Value{}
 	for _, f := range kr.Fields {
 		if v, ok := o.Fields[f.ID]; ok {
-			m[f.Name] = v
+			m[f.Name] = kinds.RecordsByName(f.Type, v) // so values compare across kinds
 		}
 	}
 	return m

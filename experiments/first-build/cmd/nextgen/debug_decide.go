@@ -66,7 +66,7 @@ func runDecide(dir string) error {
 		return fmt.Errorf("tenant demo: %w", err)
 	}
 	wr, err := apply(kinds.RootTenant+"/demo", `{"changes":[{"op":"put","kind":"workload","name":"api","fields":
-		{"image":"docker.io/library/busybox:1.37","command":["sleep","3600"],"port":8080,"env":{"DB_HOST":"db.internal"}}}]}`)
+		{"image":"docker.io/library/busybox:1.37","command":["sleep","3600"],"ports":[{"port":8080}],"env":{"DB_HOST":"db.internal"}}}]}`)
 	if err != nil {
 		return fmt.Errorf("workload api: %w", err)
 	}
@@ -261,7 +261,7 @@ func showPlacement(s store.Store, id ident.ID) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{"image", "port", "workload_rev"} {
+	for _, name := range []string{"image", "ports", "workload_rev"} {
 		f, _ := kr.FieldByName(name)
 		fmt.Printf("  placement %s %s = %s\n", o.Name, name, kinds.Display(f, o.Fields[f.ID]))
 	}

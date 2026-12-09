@@ -80,6 +80,9 @@ type FieldDiff struct {
 	// Effect is a changed field's effect on what runs, for a kind a controller converges:
 	// "replace: a new placement generation", "restart: ..." or "live: ...".
 	Effect string `json:"effect,omitempty"`
+	// Elements says, for a list of records, which elements changed: each is added, removed or
+	// replaced whole, never edited in place.
+	Elements []string `json:"elements,omitempty"`
 }
 
 // RefPlan is one reference after the changeset: state "resolved", "unresolved" or "new" (an

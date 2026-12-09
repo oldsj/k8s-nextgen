@@ -1,2 +1,2 @@
 {"changes": [{"op": "put", "kind": "workload", "name": "broken", "fields": {
-  "command": ["true"], "port": "eighty", "replicas": 3}}]}
+  "command": ["true"], "ports": [{"port": "eighty"}], "replicas": 3}}]}

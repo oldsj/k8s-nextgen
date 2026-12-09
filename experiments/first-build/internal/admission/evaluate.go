@@ -359,6 +359,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			fd := FieldDiff{ID: f.ID, Name: f.Name, New: kinds.Display(f, nv)}
 			if ov, ok := pd.row.Old[f.ID]; ok {
 				fd.Old = kinds.Display(f, ov)
+				fd.Elements = kinds.ElementChanges(f, ov, nv)
 				if pd.kr.Converges == "controller" {
 					fd.Effect = derive.Effect(f)
 				}

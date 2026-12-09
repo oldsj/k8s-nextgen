@@ -3,7 +3,6 @@ package kinds
 import (
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -78,7 +77,7 @@ var seedKinds = []struct{ name, def string }{
 	{"workload", `{"class":"declared","converges":"controller","fields":[
 		{"name":"image","type":{"base":"string","max_len":512},"required":true,"effect":"replace"},
 		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"replace"},
-		{"name":"port","type":{"base":"int","min":1,"max":65535},"effect":"replace"},
+		{"name":"ports","type":{"base":"list","elem":{"base":"record","fields":[{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"effect":"replace"},
 		{"name":"calls","type":{"base":"list","elem":{"base":"ref","ref":"workload"}},"default":[],"effect":"live"},
 		{"name":"isolation","type":{"base":"enum","values":["sandbox"]},"default":"sandbox","effect":"replace"},
 		{"name":"lifecycle","type":{"base":"enum","values":["service","job"]},"default":"service","effect":"replace"},
@@ -98,7 +97,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"agent","type":{"base":"string","max_len":128},"effect":"live"},
 		{"name":"replaced","type":{"base":"list","elem":{"base":"string"}},"default":[],"effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
-		"copies":["workload.image","workload.command","workload.port","workload.isolation","workload.lifecycle","workload.memory","workload.env"],"fields":[
+		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -107,7 +106,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"image","type":{"base":"string","max_len":512},"effect":"live"},
 		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"live"},
-		{"name":"port","type":{"base":"int","min":1,"max":65535},"effect":"live"},
+		{"name":"ports","type":{"base":"list","elem":{"base":"record","fields":[{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"effect":"live"},
 		{"name":"isolation","type":{"base":"enum","values":["sandbox"]},"effect":"live"},
 		{"name":"lifecycle","type":{"base":"enum","values":["service","job"]},"effect":"live"},
 		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":16777216,"max":68719476736},"effect":"live"},
@@ -207,7 +206,7 @@ func seedDefs() []KindRev {
 			src, field, _ := strings.Cut(c, ".")
 			sf, ok1 := byName[src].FieldByName(field)
 			df, ok2 := kr.FieldByName(field)
-			if !ok1 || !ok2 || !reflect.DeepEqual(sf.Type, df.Type) || df.Required {
+			if !ok1 || !ok2 || !SameShape(sf.Type, df.Type) || df.Required {
 				panic(fmt.Sprintf("the seed's kind %s copies %s, but has no optional field of the same name and type", kr.Name, c))
 			}
 		}

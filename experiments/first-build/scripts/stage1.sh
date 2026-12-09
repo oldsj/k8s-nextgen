@@ -200,7 +200,7 @@ if wants 1; then
 	nx 0 owner get kind workload --tenant root
 	say "$OUT"
 	need "describes  kind revision 1" "get kind workload"
-	for f in " 1 image " " 2 command " " 3 port " " 4 calls " " 7 memory " "10 stop_grace "; do
+	for f in " 1 image " " 2 command " " 3 ports " " 4 calls " " 7 memory " "10 stop_grace "; do
 		need "$f" "get kind workload's field identities"
 	done
 	say "seed: 10 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
@@ -650,6 +650,16 @@ if wants 11; then
 	kept2=$(field log_kept_first)
 	[ "$kept2" -gt "$kept" ] || fail "log_kept_first went from $kept to $kept2"
 	say "with --log-keep-bytes 1: raft/history empty, log_kept_first $kept -> $kept2"
+	# Retention recorded what it removed: the kept log still verifies, chained from that record,
+	# and status names no missing history. (One more apply, so the kept log holds an entry.)
+	sed "s/NAME/w201/" "$EX11" >"$WORK/w.json"
+	nx 0 owner apply -f "$WORK/w.json" --tenant logt
+	OUT=$("$BIN" log verify --dir "$D" 2>&1) || fail "log verify after retention: $OUT"
+	need "log ok: indexes $kept2.." "log verify after retention"
+	need "chain checked from the chain retention recorded before index $kept2" "log verify after retention"
+	say "after retention: $OUT"
+	nx 0 owner status
+	has log_history && fail "status names missing history after retention: $OUT"
 	# A live segment set to format 1: the server refuses with one line and leaves the directory as it was.
 	stop
 	O=$WORK/old

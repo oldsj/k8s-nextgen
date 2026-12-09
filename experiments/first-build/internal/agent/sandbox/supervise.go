@@ -1,0 +1,143 @@
+//go:build linux
+
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/agent/state"
+)
+
+// StartSupervisor starts `nextgen supervise [--wait] EXECDIR`, detached in
+// its own session, and returns its PID and its start time from /proc. The
+// caller reaps it if it is still the parent; once the caller dies, init is.
+func StartSupervisor(execDir string, wait bool) (pid int, start uint64, err error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return 0, 0, err
+	}
+	args := []string{"supervise"}
+	if wait {
+		args = append(args, "--wait")
+	}
+	args = append(args, execDir)
+	errf, err := os.OpenFile(filepath.Join(execDir, "supervise.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer errf.Close()
+	cmd := exec.Command(exe, args...)
+	cmd.Stdout, cmd.Stderr = errf, errf
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return 0, 0, err
+	}
+	pid = cmd.Process.Pid
+	go cmd.Wait()
+	start, _ = ProcStart(pid)
+	return pid, start, nil
+}
+
+// ProcStart reads a process's start time (field 22 of /proc/PID/stat, in
+// clock ticks since boot). alive is false for a missing or zombie process.
+func ProcStart(pid int) (start uint64, alive bool) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, false
+	}
+	s := string(b)
+	i := strings.LastIndexByte(s, ')')
+	if i < 0 {
+		return 0, false
+	}
+	f := strings.Fields(s[i+1:]) // f[0] is field 3, the state
+	if len(f) < 20 {
+		return 0, false
+	}
+	start, _ = strconv.ParseUint(f[19], 10, 64)
+	return start, f[0] != "Z" && f[0] != "X"
+}
+
+// SupervisorAlive reports whether the record's supervisor still runs: the
+// same PID with the same start time.
+func SupervisorAlive(r *state.Record) bool {
+	if r.SupervisorPID == 0 {
+		return false
+	}
+	st, alive := ProcStart(r.SupervisorPID)
+	return alive && st == r.SupervisorStart
+}
+
+// Supervise runs `runsc run` in the foreground as its child, with the log
+// opened O_APPEND (without it, stdout and stderr overwrite each other). When
+// runsc exits, it reads the cgroup and writes exit.json. It does nothing else.
+//
+// It sets no parent-death signal on runsc: killing `runsc run` takes the
+// sandbox down with it (measured in slice 1), while an orphaned `runsc run`
+// keeps the sandbox and the exit status for `supervise --wait`.
+func Supervise(execDir string) error {
+	r, err := state.ReadRecord(execDir)
+	if err != nil {
+		return err
+	}
+	log, err := os.OpenFile(filepath.Join(execDir, "log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer log.Close()
+	args := append([]string{"--root", r.RunscRoot}, r.RunscArgs...)
+	args = append(args, "run", "--bundle", r.Bundle, r.ID)
+	cmd := exec.Command(r.Runsc, args...)
+	cmd.Stdout, cmd.Stderr = log, log // stdin is /dev/null
+	err = cmd.Run()
+	e := &state.Exit{EndBoot: state.BootNanos(), EndWall: time.Now()}
+	var xe *exec.ExitError
+	switch {
+	case err == nil:
+	case errors.As(err, &xe):
+		ws, _ := xe.Sys().(syscall.WaitStatus)
+		if ws.Signaled() {
+			// runsc itself was killed: the sandbox went with it.
+			e.Code, e.LostStatus = -1, true
+			e.Error = "runsc run killed by " + ws.Signal().String()
+		} else {
+			e.Code = ws.ExitStatus()
+		}
+	default:
+		e.Code, e.LostStatus, e.Error = -1, true, err.Error()
+	}
+	finish(r, e)
+	return state.WriteExit(execDir, e)
+}
+
+// SuperviseWait stands in for a supervisor that died: it runs `runsc wait`.
+// If runsc no longer has the status, the end is recorded with lost_status.
+func SuperviseWait(execDir string) error {
+	r, err := state.ReadRecord(execDir)
+	if err != nil {
+		return err
+	}
+	code, err := Runsc{Path: r.Runsc, Root: r.RunscRoot}.Wait(r.ID)
+	e := &state.Exit{Code: code, EndBoot: state.BootNanos(), EndWall: time.Now()}
+	if err != nil {
+		e.Code, e.LostStatus, e.Error = -1, true, err.Error()
+	}
+	finish(r, e)
+	return state.WriteExit(execDir, e)
+}
+
+func finish(r *state.Record, e *state.Exit) {
+	if e.Code > 128 && e.Code <= 128+64 {
+		e.Signal = e.Code - 128
+	}
+	m := ReadMem(r.ID)
+	e.OOMKill, e.Peak = m.OOMKill, m.Peak
+}

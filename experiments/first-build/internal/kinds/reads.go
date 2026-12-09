@@ -43,7 +43,7 @@ func reads(kind, name, reader string) ReadField {
 var (
 	WorkloadImage       = reads("workload", "image", "runtime spec compare")
 	WorkloadCommand     = reads("workload", "command", "runtime spec compare")
-	WorkloadPort        = reads("workload", "port", "the node's address table; R0105")
+	WorkloadPorts       = reads("workload", "ports", "the node's address table; R0105")
 	WorkloadCalls       = reads("workload", "calls", "the node's list of peers; R0107")
 	WorkloadIsolation   = reads("workload", "isolation", "the runtime class choice")
 	WorkloadLifecycle   = reads("workload", "lifecycle", "the instance derivation")

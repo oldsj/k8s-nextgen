@@ -172,6 +172,9 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 			} else {
 				fmt.Fprintf(w, "    %s (field %d) = %s\n", f.Name, f.ID, Plain(f.New))
 			}
+			for _, e := range f.Elements {
+				fmt.Fprintf(w, "      %s\n", e)
+			}
 		}
 	}
 	if len(pl.References) > 0 {

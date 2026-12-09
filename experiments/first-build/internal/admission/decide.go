@@ -336,7 +336,7 @@ func (a *Admitter) decideInsert(v store.View, p authz.Principal, root store.Tena
 			}
 			sf, _ := targetKR.FieldByName(name)
 			df, _ := kr.FieldByName(name)
-			vals[df.ID] = target.Fields[sf.ID]
+			vals[df.ID] = kinds.Recopy(sf.Type, df.Type, target.Fields[sf.ID]) // records re-keyed by name
 		}
 		if f, ok := kr.FieldByName("workload_rev"); ok {
 			vals[f.ID] = kinds.StrValue(target.Rev.String())

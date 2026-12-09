@@ -684,3 +684,44 @@ The run takes about 1 s in the pod. Check 1 has been shown to catch a fault: a b
 - The digest covers the objects the run wrote, read by identity. The View has no "every object" read, so the digest is not over the whole database.
 - Check 4 does not show delivery across a restart.
 - The halt rule waits for the owner.
+
+## Build log: fixes after the independent check
+
+Built on 6d237e1. Three fixes in the kept log, each checked by the attack that showed it: `verify/attack/logcut.go` and `dbdamage2`, run from this working tree in the pod.
+
+**1. A log cut short after a kill is refused (T1, T2, L2).**
+- Before the log is opened, the member reads `state.db`'s applied index through a read-only connection. A file it cannot read gives 0, which is no evidence. The log adds the highest commit index any of its hard-state records holds.
+- A log that ends below the clean-stop marker, state.db's applied index or that commit index is refused before anything is cut, in one line naming each one it fell short of. For example: "raft log: the log ends at index 222, but state.db has applied index 226: acknowledged entries are missing; refusing to start (--accept-log-loss starts anyway, dropping entries 223 to 226)".
+- `server --accept-log-loss` starts anyway. It logs the entries it drops, and lowers the hard state's commit to the log's end.
+- **In logcut,** T1 (the last live segment deleted), T2 (two records short) and T3 (cut to 60 %, dbdamage2's L2) are refused after a kill and after a clean stop. With the override, all three start and say what they dropped. dbdamage2's L2 after a kill is refused too.
+- **What this still cannot see:**
+  - A cut that also took state.db's newer pages with it, as after a power loss with the relaxed sync: state.db's applied index then falls with the log.
+  - A cut within entries that were written but never committed or applied.
+  - Any cut when state.db is missing or unreadable and the cut also removed the hard-state records past the new end.
+- On one member these look like a torn tail. Only a second member's log can show them.
+
+**2. Missing history is named, not taken for retention (H4, H5).**
+- Before retention removes any sealed segment, it writes `raft/retained` and syncs it. The file records the first index it keeps and chain(first − 1), read from the segments it is about to remove. Without the file, nothing was ever removed, and the kept log must begin at index 1 after chain(0).
+- At start, a kept log that begins above the recorded index, or whose first record does not chain from the recorded value, is named on stderr and in status as `log_history`. Start does not refuse: sealed history is not read at start.
+- `log verify` fails and names it. When retention has run, it checks the chain "from the chain retention recorded before index N".
+- **In logcut:**
+  - H4 (history deleted) gives "history missing: the kept log begins at index 146, but retention has removed nothing".
+  - H5 (oldest half deleted) gives the same at index 71.
+  - H1 to H3 are still named.
+- Step 11 now checks that the kept log still verifies after retention, chained from the record, with no `log_history` in status.
+
+**3. The entry's type is in the chain (R5).**
+- `chain(i) = SHA-256(chain(i-1) ‖ index ‖ term ‖ type ‖ payload hash)`, with the type as one byte.
+- Stores are disposable until v0.1.0, so the segment format stays 2. A store written before this change fails its chain check at the first entry.
+- R5 (a put turned into a voter change, checksum recomputed) is now refused at start and named by `log verify`.
+
+**Not fixed, by design: R4.** An edit with every later chain recomputed passes on one member, after a kill or a clean stop. The chain shows that a log is consistent with itself, not that it is the log that was committed. Telling them apart needs a quorum, or an anchor kept outside the member. ADR-facing text must not claim that the chain detects a rewritten log.
+
+**The attack's expectations** (`verify/attack/logcut.go`):
+- T cases now count as broken unless refused, and there are three override cases.
+- R4 is reported as a known limit and not counted.
+- Two cases whose mutation missed its target are reported and not counted. U2 found no `"workload"` to rename. R6 removed a hard-state record, which holds no state.
+- `lcChainNext` takes the type, so R4 still recomputes a valid chain.
+- With these changes, logcut and dbdamage2 both report "the claim held".
+
+**Results, in the pod:** `STEPS="1 11 12" scripts/stage1.sh` passes.

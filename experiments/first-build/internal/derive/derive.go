@@ -58,7 +58,7 @@ func Lines(op, workload, lifecycle string) []string {
 
 // Copies are the workload facts a placement copies: every field whose change needs a new
 // generation. Live fields (calls, ready_within, stop_grace) are read from the workload when used.
-var Copies = []kinds.ReadField{kinds.WorkloadImage, kinds.WorkloadCommand, kinds.WorkloadPort, kinds.WorkloadIsolation,
+var Copies = []kinds.ReadField{kinds.WorkloadImage, kinds.WorkloadCommand, kinds.WorkloadPorts, kinds.WorkloadIsolation,
 	kinds.WorkloadLifecycle, kinds.WorkloadMemory, kinds.WorkloadEnv}
 
 // Runs says whether a placement runs a workload revision: its copied facts equal the

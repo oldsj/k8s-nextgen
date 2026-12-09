@@ -85,6 +85,14 @@ func convert(t Type, raw json.RawMessage) (Value, string, string) {
 		}
 		out := make([]any, 0, len(xs))
 		for i, x := range xs {
+			if IsRecordList(t) {
+				r, code, msg := record(*t.Elem, x)
+				if code != "" {
+					return Value{}, code, fmt.Sprintf("[%d]%s", i, msg)
+				}
+				out = append(out, r)
+				continue
+			}
 			e, code, msg := scalar(*t.Elem, x)
 			if code != "" {
 				return Value{}, code, fmt.Sprintf("[%d] %s", i, msg)
@@ -242,6 +250,8 @@ func describe(t Type) string {
 		return "a list of " + describe(*t.Elem)
 	case "map":
 		return "a map of " + describe(*t.Elem) + " by name"
+	case "record":
+		return "records {" + recordShape(t) + "}"
 	}
 	return t.Base
 }

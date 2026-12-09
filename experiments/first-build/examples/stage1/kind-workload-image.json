@@ -2,7 +2,7 @@
   "class": "declared", "converges": "controller", "fields": [
     {"id": 1, "name": "img", "type": {"base": "string", "max_len": 512}, "required": true, "effect": "replace"},
     {"name": "command", "type": {"base": "list", "elem": {"base": "string"}}, "effect": "replace"},
-    {"name": "port", "type": {"base": "int", "min": 1, "max": 65535}, "effect": "replace"},
+    {"name": "ports", "type": {"base": "list", "elem": {"base": "record", "fields": [{"name": "port", "type": {"base": "int", "min": 1, "max": 65535}, "required": true}, {"name": "protocol", "type": {"base": "enum", "values": ["tcp"]}, "default": "tcp"}]}}, "effect": "replace"},
     {"name": "calls", "type": {"base": "list", "elem": {"base": "ref", "ref": "workload"}}, "default": [], "effect": "live"},
     {"name": "isolation", "type": {"base": "enum", "values": ["sandbox"]}, "default": "sandbox", "effect": "replace"},
     {"name": "lifecycle", "type": {"base": "enum", "values": ["service", "job"]}, "default": "service", "effect": "replace"},

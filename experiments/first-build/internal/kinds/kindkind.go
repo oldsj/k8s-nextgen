@@ -37,7 +37,7 @@ var systemColumns = []string{"id", "tenant", "name", "gen", "rev", "writer", "ch
 
 // notBuilt are the constructs ADR 0011 names that stage 1 refuses.
 var notBuilt = map[string]string{
-	"record": "records", "union": "tagged unions", "label": "labels", "secret": "secrets",
+	"union": "tagged unions", "label": "labels", "secret": "secrets",
 }
 
 // kindKind describes the kind objects themselves. It is never checked by CheckKind: it is the
@@ -251,7 +251,13 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 		if fi.ID != nil && *fi.ID >= next {
 			next = *fi.ID + 1
 		}
+		for _, id := range givenSubIDs(fi.Type) {
+			if id >= next && id <= EngineMaxFieldID {
+				next = id + 1
+			}
+		}
 	}
+	var defaults []json.RawMessage // each kept field's authored default, converted once sub-fields have identities
 	names := map[string]bool{}
 	indexed := 0
 	for i, fi := range fis {
@@ -312,16 +318,59 @@ func compile(in json.RawMessage, prev *KindRev, release bool) (KindRev, []Reject
 			continue
 		}
 		f.Type = t
-		if len(fi.Default) > 0 && string(fi.Default) != "null" {
-			if f.Required {
-				add(CodeType, path+".default", "a required field takes no default")
-			} else if v, code, msg := convert(t, fi.Default); code != "" {
-				add(code, path+".default", "the default %s", msg)
+		if len(fi.Default) > 0 && string(fi.Default) != "null" && f.Required {
+			add(CodeType, path+".default", "a required field takes no default")
+		}
+		kr.Fields = append(kr.Fields, f)
+		defaults = append(defaults, fi.Default)
+	}
+	// Sub-field identities, after every top-level field has its own, so adding a record field
+	// moves no other field's identity: given, kept by name from prev's same field, or new.
+	for i := range kr.Fields {
+		f := &kr.Fields[i]
+		if !IsRecordList(f.Type) {
+			continue
+		}
+		var pt *Type
+		if prev != nil {
+			if pf, ok := prev.Field(f.ID); ok && IsRecordList(pf.Type) {
+				pt = pf.Type.Elem
+			}
+		}
+		subs := append([]SubField(nil), f.Type.Elem.Fields...)
+		for j := range subs {
+			s := &subs[j]
+			if s.ID == 0 && pt != nil {
+				if ps, ok := pt.SubFieldByName(s.Name); ok {
+					s.ID = ps.ID
+				}
+			}
+			if s.ID == 0 {
+				if next > EngineMaxFieldID {
+					add(CodeRange, fmt.Sprintf("fields[%d].type.elem.fields[%d].id", i, j), "the kind has used every field identity the store's engine allows")
+					continue
+				}
+				s.ID = next
+				next++
+			}
+			if used[s.ID] {
+				add(CodeType, fmt.Sprintf("%s.type.elem.fields[%d].id", f.Name, j), "the field identity %d is used twice", s.ID)
+			}
+			used[s.ID] = true
+		}
+		elem := *f.Type.Elem
+		elem.Fields = subs
+		f.Type.Elem = &elem
+	}
+	for i := range kr.Fields {
+		f := &kr.Fields[i]
+		if d := defaults[i]; len(d) > 0 && string(d) != "null" && !f.Required {
+			if v, code, msg := convert(f.Type, d); code != "" {
+				add(code, f.Name+".default", "the default %s", msg)
 			} else {
 				f.Default = &v
 			}
 		}
-		kr.Fields = append(kr.Fields, f)
 	}
 	kr.NextField = next
 	if len(rej) > 0 {
@@ -400,7 +449,7 @@ func checkType(raw json.RawMessage, path string, elem bool, add func(code, field
 		return Type{}, false
 	}
 	t := ti.Type
-	t.Elem = nil
+	t.Elem, t.Fields = nil, nil
 	if name, ok := notBuilt[t.Base]; ok {
 		add(CodeNotBuilt, path, "%s are not built yet", name)
 		return Type{}, false
@@ -432,9 +481,19 @@ func checkType(raw json.RawMessage, path string, elem bool, add func(code, field
 		if !fieldName.MatchString(t.Ref) && !ValidName(t.Ref) {
 			bad("a reference names the kind it refers to, got %q", t.Ref)
 		}
+	case "record":
+		if !elem {
+			add(CodeNotBuilt, path, "a record outside a list is not built yet")
+			return Type{}, false
+		}
+		subs, sok := checkRecord(ti.Fields, path, add)
+		if !sok {
+			return Type{}, false
+		}
+		t.Fields = subs
 	case "list", "map":
 		if elem {
-			add(CodeNotBuilt, path, "a %s inside a list or a map is not built yet", t.Base)
+			add(CodeNotBuilt, path, "a %s inside a list, a map or a record is not built yet", t.Base)
 			return Type{}, false
 		}
 		if ti.Elem == nil {
@@ -446,9 +505,13 @@ func checkType(raw json.RawMessage, path string, elem bool, add func(code, field
 		if !eok {
 			return Type{}, false
 		}
+		if e.Base == "record" && t.Base == "map" {
+			add(CodeNotBuilt, path+".elem", "a record inside a map is not built yet")
+			return Type{}, false
+		}
 		t.Elem = &e
 	default:
-		bad("%q is not a type (string, int, bool, enum, quantity, ref, list, map)", t.Base)
+		bad("%q is not a type (string, int, bool, enum, quantity, ref, list, map, record)", t.Base)
 	}
 	if t.Unit != "" && t.Base != "quantity" {
 		bad("only a quantity has a unit")

@@ -19,7 +19,7 @@ const verifyWindow = 1 << 20
 type Range struct {
 	First, Last uint64 // the first and last index on disk, sealed or live
 	Chain       string // chain(Last), hex
-	Anchored    bool   // the chain was checked from chain(0); otherwise from the first record kept
+	Anchored    bool   // the chain was checked from chain(0), or from the chain retention recorded
 	Segments    int
 	Bytes       int64
 	TornTail    string // where the last segment ends in a torn record, if it does
@@ -71,6 +71,10 @@ func walk(dir string, fn func(e *raftpb.Entry)) (Range, error) {
 	}
 	chains := map[uint64][hashSize]byte{}
 	var max uint64
+	keptFrom, before, beforeKnown, err := readRetained(filepath.Join(dir, "raft"))
+	if err != nil {
+		return r, err
+	}
 	for k, sg := range segs {
 		b, err := os.ReadFile(sg.path)
 		if err != nil {
@@ -102,18 +106,25 @@ func walk(dir string, fn func(e *raftpb.Entry)) (Range, error) {
 				}
 				i := e.GetIndex()
 				prev, known := chains[i-1]
-				if i == 1 {
-					prev, known = [hashSize]byte{}, true
+				if len(chains) == 0 {
+					// The first record kept begins where retention says it kept the log
+					// from (index 1 if it never removed any), after the chain it recorded.
+					if i > keptFrom {
+						return r, &BadRecord{Path: sg.path, Offset: off, Index: i, Why: historyMissing(i, keptFrom)}
+					}
+					if i == keptFrom && beforeKnown {
+						prev, known = before, true
+					}
 				}
 				switch {
-				case known && chainNext(prev, i, e.GetTerm(), ph) != chain:
+				case known && chainNext(prev, i, e.GetTerm(), e.GetType(), ph) != chain:
 					return r, &BadRecord{Path: sg.path, Offset: off, Index: i, Why: fmt.Sprintf("the chain does not follow from index %d", i-1)}
 				case !known && len(chains) > 0:
 					return r, &BadRecord{Path: sg.path, Offset: off, Index: i, Why: fmt.Sprintf("no record at index %d before it: a gap", i-1)}
 				}
 				if r.First == 0 || i < r.First {
 					r.First = i
-					r.Anchored = i == 1
+					r.Anchored = i == keptFrom && beforeKnown
 				}
 				for j := i + 1; j <= max; j++ {
 					delete(chains, j)

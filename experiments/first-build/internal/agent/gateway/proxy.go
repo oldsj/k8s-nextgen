@@ -11,18 +11,25 @@ package gateway
 // - A route with no ready instance gets 503 at once.
 // - Requests go by host to an instance's IPv6 address and port, round robin over the ready
 //   ones. X-Forwarded-For, -Host and -Proto are set; any the client sent are dropped first.
-//   Identity headers the client sent are removed (IdentityHeaders). WebSocket and other
-//   upgrades pass through.
+//   Identity headers the client sent are removed, in every spelling a backend might fold
+//   into one of them (strip). WebSocket and other upgrades pass through.
+// - A route that requires sign-in is served by signin.go: the app is reached only with a
+//   valid sign-in cookie, and then with the identity headers the gateway sets.
+// - A certificate pair that does not load is skipped and logged; the certificate held for its
+//   names before stays in use, and every other certificate and route is served as given.
 // - Limits: request headers 64 KiB and 10 s to arrive; idle client connections 120 s; no
 //   limit on a body or a whole response, so long downloads, uploads and WebSockets live.
 //   To an instance: 3 s to connect, 60 s for the response headers, response headers 64 KiB.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log"
@@ -34,6 +41,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,9 +49,10 @@ import (
 	"time"
 )
 
-// IdentityHeaders are removed from every request before it is proxied. The X-Nextgen- prefix
-// is reserved for the sign-in slice, which will set X-Nextgen-User, X-Nextgen-Email and
-// X-Nextgen-Groups; the others are names that common apps trust from a proxy.
+// IdentityHeaders are removed from every request before it is proxied, with every header
+// under IdentityPrefixes. They are names that common apps trust from a proxy in front of them.
+// No list of these can be complete: an app behind the gateway should be set to trust the
+// X-Nextgen- headers and no others.
 var IdentityHeaders = []string{
 	"X-Forwarded-User", "X-Forwarded-Email", "X-Forwarded-Preferred-Username", "X-Forwarded-Groups",
 	"X-Forwarded-Access-Token", "X-Auth-Request-User", "X-Auth-Request-Email",
@@ -52,8 +61,13 @@ var IdentityHeaders = []string{
 	"X-Webauth-User", "X-Webauth-Email",
 }
 
-// IdentityPrefix is the reserved prefix; every header that starts with it is removed.
+// IdentityPrefix is the gateway's own prefix: it sets the headers under it on a signed-in
+// route (signin.go), and removes every one a client sent, on every route.
 const IdentityPrefix = "X-Nextgen-"
+
+// IdentityPrefixes are removed whole: the gateway's own prefix, and the three families of
+// IdentityHeaders that have more members than any list would hold.
+var IdentityPrefixes = []string{IdentityPrefix, "X-Auth-Request-", "X-Remote-", "X-Webauth-"}
 
 const (
 	headerBytes   = 64 << 10
@@ -64,8 +78,19 @@ const (
 	redial        = time.Second
 )
 
+const (
+	routePublic     = iota // anyone may reach it
+	routeSignedIn          // a person must sign in first
+	routeSignInHost        // the gateway's sign-in host: the callback and nothing else
+)
+
 type route struct {
 	name  string
+	kind  int
+	host  string
+	id    string      // a signed-in route's identity
+	si    *signIn     // its gateway's sign-in settings; nil: not ready, and it answers 503
+	seals *routeSeals // nil with si, or when the route has no usable identity
 	ready []string
 	rr    atomic.Uint64
 }
@@ -78,18 +103,32 @@ func (r *route) pick() string {
 }
 
 type table struct {
-	byAddr map[string]map[string]*route // address, then host
-	certs  map[string]*tls.Certificate  // name, exact or "*.<domain>"
+	byAddr  map[string]map[string]*route // address, then host
+	certs   map[string]*tls.Certificate  // name, exact or "*.<domain>"
+	signIns []*signIn
 }
 
 type server struct {
 	https, http *http.Server
 }
 
+// Options are Run's settings.
+type Options struct {
+	Socket string // the agent's socket
+	// The test hooks. cmd/nextgen refuses them without NEXTGEN_TEST_HOOKS=1.
+	TestSnapshot string // serve this file's snapshot, read again whenever it changes, and never dial the socket
+	TestHTTPS    int    // listen here in place of 443
+	TestHTTP     int    // listen here in place of 80
+}
+
 type gw struct {
 	logf  func(string, ...any)
+	ports [2]string // https, http
 	t     atomic.Pointer[table]
 	proxy *httputil.ReverseProxy
+
+	used     usedStates    // the sign-in states the callback has accepted
+	tokenSem chan struct{} // bounds the code exchanges in flight
 
 	mu      sync.Mutex
 	servers map[string]*server // by address
@@ -98,10 +137,25 @@ type gw struct {
 
 type ctxKey struct{}
 
+// fwd is what the proxy needs to know of one request: the instance it goes to, and on a
+// signed-in route who the person is.
+type fwd struct {
+	backend string
+	issuer  string
+	who     *person
+}
+
 // Run is `nextgen gateway`: it serves what the agent's socket says until SIGTERM.
-func Run(socket string) int {
+func Run(o Options) int {
 	lg := log.New(os.Stderr, "gateway: ", 0)
-	g := &gw{logf: lg.Printf, servers: map[string]*server{}, retry: map[string]bool{}}
+	g := &gw{logf: lg.Printf, servers: map[string]*server{}, retry: map[string]bool{}, ports: [2]string{"443", "80"},
+		tokenSem: make(chan struct{}, tokenCalls)}
+	if o.TestHTTPS > 0 {
+		g.ports[0] = strconv.Itoa(o.TestHTTPS)
+	}
+	if o.TestHTTP > 0 {
+		g.ports[1] = strconv.Itoa(o.TestHTTP)
+	}
 	g.t.Store(&table{byAddr: map[string]map[string]*route{}, certs: map[string]*tls.Certificate{}})
 	tr := &http.Transport{
 		DialContext:            (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
@@ -115,11 +169,20 @@ func Run(socket string) int {
 	g.proxy = &httputil.ReverseProxy{
 		Transport: tr,
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			b, _ := pr.In.Context().Value(ctxKey{}).(string)
-			pr.SetURL(&url.URL{Scheme: "http", Host: b})
+			f, _ := pr.In.Context().Value(ctxKey{}).(fwd)
+			pr.SetURL(&url.URL{Scheme: "http", Host: f.backend})
 			pr.Out.Host = pr.In.Host
 			pr.SetXForwarded()
 			strip(pr.Out.Header)
+			strip(pr.Out.Trailer)
+			stripCookies(pr.Out.Header)
+			if f.who != nil { // after strip: what the app receives here is the gateway's, once
+				setIdentity(pr.Out.Header, f.issuer, f.who)
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			stripSetCookies(resp.Header)
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if !errors.Is(err, context.Canceled) {
@@ -131,7 +194,12 @@ func Run(socket string) int {
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
-	go g.follow(socket)
+	if o.TestSnapshot != "" {
+		g.logf("TEST HOOK: serving the snapshot in %s on ports %s and %s; the agent's socket is not used", o.TestSnapshot, g.ports[0], g.ports[1])
+		go g.followFile(o.TestSnapshot)
+	} else {
+		go g.follow(o.Socket)
+	}
 	go func() {
 		for range time.Tick(5 * time.Second) {
 			g.mu.Lock()
@@ -184,19 +252,53 @@ func (g *gw) follow(socket string) {
 	}
 }
 
-// load replaces the table and makes the listeners match it.
-func (g *gw) load(s *Snapshot) {
-	t := &table{byAddr: map[string]map[string]*route{}, certs: map[string]*tls.Certificate{}}
-	var certNotes []string
-	for _, c := range s.Certs {
-		kp, err := tls.X509KeyPair([]byte(c.CertPEM), []byte(c.KeyPEM))
-		if err != nil {
-			g.logf("certificate %v: %v", c.Names, err) // the parse error names no key material
+// followFile is the test hook: it loads the snapshot in a file, and again whenever the file
+// changes. A file that does not parse is logged and the last snapshot stays.
+func (g *gw) followFile(path string) {
+	var last []byte
+	for ; ; time.Sleep(200 * time.Millisecond) {
+		b, err := os.ReadFile(path)
+		if err != nil || bytes.Equal(b, last) {
 			continue
 		}
-		leaf, err := x509.ParseCertificate(kp.Certificate[0])
+		last = b
+		var s Snapshot
+		if err := json.Unmarshal(b, &s); err != nil {
+			g.logf("TEST HOOK: %s does not parse as a snapshot; serving the last one", path)
+			continue
+		}
+		g.load(&s)
+	}
+}
+
+// load replaces the table and makes the listeners match it.
+func (g *gw) load(s *Snapshot) {
+	old := g.t.Load()
+	t := &table{byAddr: map[string]map[string]*route{}, certs: map[string]*tls.Certificate{}}
+	var certNotes []string
+	var skipped []string // the names of pairs that did not load
+	note := func(names []string, leaf *x509.Certificate, kept bool) {
+		fp := sha256.Sum256(leaf.Raw)
+		n := fmt.Sprintf("%s (sha256 %s, until %s)", strings.Join(names, ","), hex.EncodeToString(fp[:6]), leaf.NotAfter.UTC().Format("2006-01-02"))
+		if kept {
+			n += " kept from before"
+		}
+		certNotes = append(certNotes, n)
+	}
+	for _, c := range s.Certs {
+		kp, err := tls.X509KeyPair([]byte(c.CertPEM), []byte(c.KeyPEM))
+		var leaf *x509.Certificate
+		if err == nil {
+			leaf, err = x509.ParseCertificate(kp.Certificate[0])
+		}
 		if err != nil {
-			g.logf("certificate %v: %v", c.Names, err)
+			// One bad pair costs only itself. The parse error names no key material.
+			names := c.Names
+			if len(names) == 0 {
+				names = pemNames(c.CertPEM)
+			}
+			g.logf("certificate %v: %v; skipped", names, err)
+			skipped = append(skipped, names...)
 			continue
 		}
 		kp.Leaf = leaf
@@ -207,9 +309,39 @@ func (g *gw) load(s *Snapshot) {
 		for _, n := range names {
 			t.certs[strings.ToLower(n)] = &kp
 		}
-		fp := sha256.Sum256(leaf.Raw)
-		certNotes = append(certNotes, fmt.Sprintf("%s (sha256 %s, until %s)", strings.Join(names, ","),
-			hex.EncodeToString(fp[:6]), leaf.NotAfter.UTC().Format("2006-01-02")))
+		note(names, leaf, false)
+	}
+	// A name whose new pair did not load keeps the certificate it was served with before.
+	for _, n := range skipped {
+		n = strings.ToLower(n)
+		if t.certs[n] != nil {
+			continue // a good pair for the same name came in this snapshot
+		}
+		if was := old.certs[n]; was != nil {
+			t.certs[n] = was
+			note([]string{n}, was.Leaf, true)
+		} else {
+			g.logf("certificate %s: none is held from before; the name is not served", n)
+		}
+	}
+	// Sign-in: one entry per gateway. An entry that does not pass its checks leaves the
+	// gateway with none, and its signed-in routes answer 503.
+	signIns := map[string]*signIn{}
+	sHosts := map[string]string{} // gateway, then the sign-in host to reserve even when the entry is bad
+	for _, e := range s.SignIns {
+		if _, twice := signIns[e.Gateway]; twice {
+			g.logf("sign-in for gateway %s: two entries; its signed-in routes answer 503", e.Gateway)
+			signIns[e.Gateway] = nil
+			continue
+		}
+		if h := strings.ToLower(e.Host); validHost(h) {
+			sHosts[e.Gateway] = h
+		}
+		si, err := newSignIn(e)
+		if err != nil { // the error names a field and never a value
+			g.logf("sign-in for gateway %s: %v; its signed-in routes answer 503", e.Gateway, err)
+		}
+		signIns[e.Gateway] = si
 	}
 	var notes []string
 	for _, gwy := range s.Gateways {
@@ -225,8 +357,8 @@ func (g *gw) load(s *Snapshot) {
 			t.byAddr[addr] = hosts
 		}
 		ready := 0
-		for _, r := range gwy.Routes {
-			rt := &route{name: r.Name}
+		add := func(r Route, kind int) *route {
+			rt := &route{name: r.Name, kind: kind, host: strings.ToLower(r.Host)}
 			for _, b := range r.Backends {
 				if b.Ready {
 					rt.ready = append(rt.ready, b.Addr)
@@ -235,11 +367,57 @@ func (g *gw) load(s *Snapshot) {
 			if len(rt.ready) > 0 {
 				ready++
 			}
-			hosts[strings.ToLower(r.Host)] = rt
+			hosts[rt.host] = rt
+			return rt
 		}
-		notes = append(notes, fmt.Sprintf("%s on %s: %d routes, %d with a ready instance", gwy.Name, addr, len(gwy.Routes), ready))
+		for _, r := range gwy.Routes {
+			if r.Who != "" && r.Who != "public" { // never serve to anyone what asked for less
+				g.logf("gateway %s: route %s says who %q among the public routes; not served", gwy.Name, r.Name, r.Who)
+				continue
+			}
+			add(r, routePublic)
+		}
+		si := signIns[gwy.Name]
+		for _, r := range gwy.SignedInRoutes {
+			if r.Who != "signed-in" {
+				g.logf("gateway %s: route %s says who %q among the signed-in routes; not served", gwy.Name, r.Name, r.Who)
+				continue
+			}
+			if was := hosts[strings.ToLower(r.Host)]; was != nil && was.kind == routePublic {
+				g.logf("gateway %s: host %s is both public (route %s) and signed-in (route %s); served as signed-in", gwy.Name, r.Host, was.name, r.Name)
+			}
+			rt := add(r, routeSignedIn)
+			rt.id, rt.si = r.ID, si
+			if si == nil {
+				continue
+			}
+			if !validRouteID(r.ID) {
+				g.logf("gateway %s: route %s has no usable identity; it answers 503", gwy.Name, r.Name)
+				continue
+			}
+			if rt.seals, err = newRouteSeals(si.keys, r.ID); err != nil {
+				g.logf("gateway %s: route %s: %v; it answers 503", gwy.Name, r.Name, err)
+			}
+		}
+		// The sign-in host is its own entry. It takes its host from any route: no route's
+		// app is ever served where the provider sends codes.
+		if h := sHosts[gwy.Name]; h != "" {
+			if was := hosts[h]; was != nil {
+				g.logf("gateway %s: route %s is at the sign-in host %s; the route is not served", gwy.Name, was.name, h)
+			}
+			hosts[h] = &route{name: "sign-in host of " + gwy.Name, kind: routeSignInHost, host: h, si: si}
+		}
+		if si != nil {
+			t.signIns = append(t.signIns, si)
+			notes = append(notes, si.String())
+		}
+		notes = append(notes, fmt.Sprintf("%s on %s: %d routes, %d of them signed-in, %d with a ready instance", gwy.Name, addr,
+			len(gwy.Routes)+len(gwy.SignedInRoutes), len(gwy.SignedInRoutes), ready))
 	}
 	g.t.Store(t)
+	for _, si := range old.signIns { // the settings were rebuilt: let the old ones' idle connections go
+		si.tr.CloseIdleConnections()
+	}
 	sort.Strings(notes)
 	g.logf("loaded: %s; certificates: %s", orNone(notes), orNone(certNotes))
 	g.listen()
@@ -292,11 +470,11 @@ func (g *gw) listen() {
 }
 
 func (g *gw) open(addr string) (*server, error) {
-	l443, err := net.Listen("tcp", net.JoinHostPort(addr, "443"))
+	l443, err := net.Listen("tcp", net.JoinHostPort(addr, g.ports[0]))
 	if err != nil {
 		return nil, err
 	}
-	l80, err := net.Listen("tcp", net.JoinHostPort(addr, "80"))
+	l80, err := net.Listen("tcp", net.JoinHostPort(addr, g.ports[1]))
 	if err != nil {
 		l443.Close()
 		return nil, err
@@ -311,7 +489,7 @@ func (g *gw) open(addr string) (*server, error) {
 	}
 	go func() { _ = s.https.ServeTLS(l443, "", "") }()
 	go func() { _ = s.http.Serve(l80) }()
-	g.logf("listening on %s 443 and 80", addr)
+	g.logf("listening on %s %s and %s", addr, g.ports[0], g.ports[1])
 	return s, nil
 }
 
@@ -339,19 +517,65 @@ func (g *gw) secure(addr string) http.Handler {
 			refuse(w, http.StatusMisdirectedRequest, "misdirected request")
 			return
 		}
-		rt := g.t.Load().byAddr[addr][host]
+		hosts := g.t.Load().byAddr[addr] // one table for the whole request
+		rt := hosts[host]
 		if rt == nil {
 			refuse(w, http.StatusNotFound, "not found")
 			return
 		}
-		b := rt.pick()
-		if b == "" {
-			w.Header().Set("Retry-After", "1")
-			refuse(w, http.StatusServiceUnavailable, "no instance is ready")
-			return
+		switch rt.kind {
+		case routePublic:
+			g.forward(w, r, rt, nil)
+		case routeSignedIn:
+			g.serveSignedIn(w, r, rt)
+		case routeSignInHost:
+			g.serveSignInHost(w, r, rt, hosts)
+		default:
+			refuse(w, http.StatusNotFound, "not found")
 		}
-		g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, b)))
 	})
+}
+
+// forward proxies a request to one of the route's ready instances. who is the person on a
+// signed-in route and nil on a public one; only signin.go passes one.
+func (g *gw) forward(w http.ResponseWriter, r *http.Request, rt *route, who *person) {
+	b := rt.pick()
+	if b == "" {
+		w.Header().Set("Retry-After", "1")
+		refuse(w, http.StatusServiceUnavailable, "no instance is ready")
+		return
+	}
+	f := fwd{backend: b, who: who}
+	if who != nil {
+		f.issuer = rt.si.issuer
+	}
+	g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, f)))
+}
+
+// validRouteID says whether s can be a route's identity: 1 to 64 of 0-9, a-f and "-".
+func validRouteID(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !(s[i] >= '0' && s[i] <= '9' || s[i] >= 'a' && s[i] <= 'f' || s[i] == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// pemNames is the DNS names of the first certificate in a PEM text, for a log line.
+func pemNames(text string) []string {
+	blk, _ := pem.Decode([]byte(text))
+	if blk == nil {
+		return nil
+	}
+	c, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		return nil
+	}
+	return c.DNSNames
 }
 
 func (g *gw) plain(addr string) http.Handler {
@@ -379,13 +603,55 @@ func hostOnly(h string) string {
 	return strings.ToLower(strings.TrimSuffix(h, "."))
 }
 
+// strip removes every header a client sent under a reserved name. A name is compared as a
+// backend might fold it: without regard to case, with "_" read as "-" (a CGI-style server
+// turns both X-Nextgen-User and X_Nextgen_User into HTTP_X_NEXTGEN_USER), and without spaces
+// around it. Go's server has already merged repeats of one spelling into one entry, and
+// refused a name with a space inside it, so every value of every spelling goes.
 func strip(h http.Header) {
-	for _, n := range IdentityHeaders {
-		h.Del(n)
-	}
 	for k := range h {
-		if strings.HasPrefix(k, IdentityPrefix) {
+		if reserved(k) {
 			delete(h, k)
 		}
 	}
+}
+
+// foldName is a header's name as the most forgiving backend would read it.
+func foldName(k string) string {
+	b := []byte(strings.Trim(k, " \t"))
+	for i, c := range b {
+		switch {
+		case c >= 'A' && c <= 'Z':
+			b[i] = c + 'a' - 'A'
+		case c == '_':
+			b[i] = '-'
+		}
+	}
+	return string(b)
+}
+
+var reservedNames, reservedPrefixes = func() (map[string]bool, []string) {
+	m := map[string]bool{}
+	for _, n := range IdentityHeaders {
+		m[foldName(n)] = true
+	}
+	var p []string
+	for _, n := range IdentityPrefixes {
+		p = append(p, foldName(n))
+	}
+	return m, p
+}()
+
+// reserved says whether a header's name, in any spelling, is one the gateway removes.
+func reserved(name string) bool {
+	n := foldName(name)
+	if reservedNames[n] {
+		return true
+	}
+	for _, p := range reservedPrefixes {
+		if strings.HasPrefix(n, p) {
+			return true
+		}
+	}
+	return false
 }

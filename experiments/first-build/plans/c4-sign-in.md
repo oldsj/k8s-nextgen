@@ -630,3 +630,120 @@ For the supervisor to apply, if the owner keeps the recommendations.
 - **The secrets work's final shape.** I read it mid-change. The four calls I rely on existed late on 8 December.
 - **go-jose's behaviour when `Verify` is given a single `JSONWebKey` whose own `alg` or `use` disagrees with the token.** I read the key-set path only.
 - **Nothing in this plan was run.**
+
+## Build log: C4 (gateway)
+
+The gateway's half, built on 8 and 9 December. The control-plane half, the agent's join and the node's rules are other slices. Everything below ran in a Linux pod, on loopback, with no agent and no control plane; nothing ran on a node, and nothing ran in a browser.
+
+### What was built
+
+- **Two defects in the gateway as slice 7 left it, fixed first** (`internal/agent/gateway/proxy.go`).
+  - **Forged identity headers.** One request with 14 forged headers: 9 reached the app (`X_Nextgen_User`, `X-Nextgen_User`, `X_nextgen_groups`, `Remote_User`, `Remote_Name`, `X_Forwarded_User`, `X_Forwarded_Preferred_Username`, `X_Auth_Request_Email`, `X_Webauth_User`). `strip` now compares every header's name as a forgiving backend would fold it: any case, `_` read as `-`, no spaces around it. After the fix none of the 14 reaches the app. Go's server already merges repeats of one spelling, refuses a name with a space before the colon (400), and folds a line that starts with a space into the header before it; all three are checked.
+  - **The reserved list** is slice 7's 17 names, with three of its families widened to whole prefixes: `X-Nextgen-`, `X-Auth-Request-`, `X-Remote-`, `X-Webauth-`. The exact names stay for `X-Forwarded-User`, `-Email`, `-Preferred-Username`, `-Groups`, `-Access-Token` and `Remote-User`, `-Email`, `-Groups`, `-Name`, because `X-Forwarded-For`, `-Host` and `-Proto` are legitimate. No list of names other proxies use can be complete, so the comment says what an app must do: trust `X-Nextgen-*` and nothing else. Request trailers are stripped the same way.
+  - **One bad certificate dropped a good one.** A snapshot whose pair for a name did not load (a key that does not match) left that name with no certificate, and the handshake failed. Now the pair is skipped with a log line, the certificate held for its names before stays in use (`kept from before` in the load line), and every other certificate and route loads as given. Limits: the kept certificate lives in the gateway's memory only, so a gateway that starts on a bad pair, or restarts while one is being sent, has nothing to keep and logs `none is held from before; the name is not served`. To reach the control plane later it needs a `Certificates` list in `nodeproto.Report` beside version 8's `Gateways` (domain, `served`, `kept` or `refused`, and the error). The socket is one-way, so the agent would make the same check on `Assign.Certificates` before it feeds the gateway.
+- **The test provider,** `nextgen debug oidc-provider` (`cmd/nextgen/debug_oidc.go`), as D10 says: loopback only (it refuses another address), TLS under a root it makes and writes out, one fixed person, no page. It checks the redirect URI, PKCE and code reuse as a correct provider does. `POST /test/fault?name=…` makes it tell one of 27 lies; `POST /test/person` changes who signs in; `GET /test/count` counts token requests. It signs with the standard library's ECDSA (ES384) and shares no code with the gateway.
+- **The app,** `nextgen debug oidc-echo` (`cmd/nextgen/debug_oidc_echo.go`): it reads the socket itself and answers with the request's head byte for byte, so no spelling of a header is folded before the script sees it. It answers an upgrade with 101 and echoes; `/set-cookie` tries to plant the gateway's cookie names.
+- **The flow** (`signin.go`, `seal.go`, `oidc.go` beside `proxy.go`), as D3 to D7 say: the start cookie and sealed state; the callback on the sign-in host only; the used-state list; the code exchange with PKCE; D5's seven checks; the 60-second ticket bound to the start cookie's `rid`; the host-only `__Host-` cookie; the five headers; sign-out; 401 for anything that is not a page load; an upgraded connection closed at the cookie's expiry.
+- **The snapshot** (`snapshot.go`): `sign_ins`, `signed_in_routes`, and `who` and `id` on a route. Fields are under "The fields" below.
+- **The test hooks** on `nextgen gateway`, refused without `NEXTGEN_TEST_HOOKS=1`: `--test-snapshot FILE` (the snapshot from a file, read again when it changes, and the socket never dialled), `--test-https PORT`, `--test-http PORT`. Addresses the gateway builds are never given a port, so the script maps hosts to the test ports with curl's `--connect-to`.
+- **`scripts/home-sign-in.sh`**: `MODE=hook` is built. `MODE=node` prints SKIP; the checks use only `setup`, `reconf`, `gwlog`, `gwrestart` and the curl helpers, which are what a node mode replaces.
+
+### Read before use
+
+- **`github.com/go-jose/go-jose/v4` v4.1.9**, the newest the module proxy lists; release notes read from v4.1.4 to v4.1.9 (v4.1.5 checks the algorithm against the key's curve; v4.1.6 caps RSA keys in a JWK at 4096 bits; v4.1.7 is five security fixes). Source read: `jws.go` (`ParseSignedCompact`, `sanitized`), `signing.go` (`Verify`, `DetachedVerify`, `newVerifier`), `jwk.go` (`tryJWKS`, `unmarshalJSON`, `Valid`, `IsPublic`), `asymmetric.go` (the three `verifyPayload`).
+  - `ParseSignedCompact` refuses an algorithm outside the list at parse time. True, as the plan says.
+  - **The plan is wrong about `Verify` with a key set:** it tries only the first key that has the token's `kid`. Given one `JSONWebKey` it ignores that key's `alg` and `use` (this answers the plan's "Not verified" item). Given a `[]byte` it verifies an HMAC.
+  - So the gateway never hands `Verify` a key set. It keeps only RSA (2048 bits or more), ECDSA and Ed25519 public keys with `use` absent or `sig`, parses the set key by key so one unknown key does not cost the rest, tries every key with the token's `kid`, refuses a key whose own `alg` differs from the token's, and passes `Verify` the bare public key.
+- **Go 1.26.5's standard library:** `crypto/hkdf.Key` (generic over the hash; SHA-384 here), `Request.CookiesNamed`, `textproto`'s handling of a space in a header name, the server's `invalid header name` check, and `ReverseProxy`: it removes hop-by-hop headers before `Rewrite` runs, so a client's `Connection: X-Nextgen-User` cannot remove the gateway's header (checked), and it closes an upgraded connection when the request's context ends.
+
+### Shown: `scripts/home-sign-in.sh`, 147 PASS, 0 FAIL, twice in a row, 25 s a run
+
+`NEXTGEN=… OLD_NEXTGEN=… scripts/home-sign-in.sh`, as root in the pod, the gateway as `nobody` on ports 18443 and 18080. One line per check. By section:
+
+1. **No sign-in (10).** 401 and no redirect for a plain request, a POST, a `cors` fetch and an upgrade; 302 to the provider for a page load, with exactly the parameters of D4; the start cookie's exact attributes.
+2. **A sign-in (11).** Each hop's status and address; the sign-in cookie's exact attributes; the return to `/some/path?q=1`; the five headers with the test person's values; no gateway cookie reaches the app; the app's own cookies pass; HTTP/2 and HTTP/1.1. **The address the app saw the request come from was `127.0.0.1`**, which says nothing about a node.
+3. **Forged headers (7).** 27 forged headers in every spelling, on a signed-in route and a public one, over both protocols.
+4. **A second host (7).** The first host's cookie is not sent to the second; the second gets its own cookie through the hand-over with one more code redeemed (the test provider never prompts, so "no second prompt" is the provider's property, not shown here); each route's cookie is refused on the other; an app's `Set-Cookie` under the gateway's names is removed in three spellings.
+5. **Replays (16).** A callback address twice (400, no call to the provider); a state respelt, random, missing, changed in one character, sealed under another key; a ticket in a browser that did not start it, in one with its own start cookie, on another route, with a character added; after a real gateway restart the old callback is refused by the provider (502, one call) and old cookies still open.
+6. **Steering (2).** Threat 4, with PKCE checked by the provider (502) and not (403, reason `nonce`).
+7. **Open redirects (11).** Five hostile start paths; forwarding headers; redirect parameters on the callback, done and sign-out paths; a hand-edited `redirect_uri`; and no `Location` in the whole run names any host but the routes', the sign-in host's and the provider's.
+8. **Plain HTTP (4).** 308 with no cookie and nothing processed; settings with an `http://` endpoint are refused whole (503).
+9. **A lying provider (38).** Each lie: no ticket, no cookie, nothing to the app, the expected reason logged once: wrong issuer, audience, `azp` (two forms), nonce (two), expired, `iat` ahead and too old, `alg: none`, HS256 under the client secret, an unknown key under the right `kid` and under its own, a payload changed after signing, a subject with a line feed and an empty one, 65 groups, a comma in a group, groups as a string, no ID token, a redirect and a 500 from the token endpoint, an error from the authorization endpoint (its code shown, its description never), a code redeemed twice. Also: a wrong client secret, a token endpoint certificate under the wrong root, no address for the token endpoint, the three `name_claim` values, an unverified email, a token with no `kid`, `token_auth: post`, two people in two browsers.
+10. **Cookies and keys (20).** Six tamperings, each 401; one rotation keeps a cookie and a second ends it; a new route identity refuses the old cookie; `signed-in` to `public` and back keeps it; another client ID ends every sign-in; with `signed_in_for` 4 s an upgraded connection is closed at 4 s (and held open under 12 h), the expired cookie gets 401, and a page load signs in again and returns to the same path.
+11. **Sign-out (5).** 403 for `cross-site` and `same-site`; the cookie cleared with the same attributes; other hosts untouched.
+12. **Fail closed (11).** 404 on every path of the sign-in host but the callback; a route at the sign-in host is not served; a route whose `who` does not fit its list is not served; a signed-in route with no identity, or with no sign-in settings, answers 503 with or without a cookie; the reserved path, `/%2enextgen/` included, never reaches the app; a bad certificate pair is skipped and the old one kept; **a gateway built from the code before this slice, given this snapshot, answers 404 for both signed-in routes and serves the public one.**
+13. **Cookies and logs (5).** All 78 distinct `Set-Cookie` lines of the run have the full attribute set; the gateway's and the apps' logs hold no client secret, key, code, state, ticket, cookie value, token or provider error text; every refusal logged a reason from the list.
+
+### Not shown
+
+- **Everything that needs a real browser:** that a browser enforces `__Host-` and refuses a `Domain=` cookie of the same name planted by a sibling host (threat 3, second part); that `SameSite=Lax` sends the new cookie on the last hop of the chain and withholds it from a cross-site POST or fetch (D4, "Cross-site requests"); the service-worker premise behind D3 and so threat 4 as a browser would meet it; the two-tabs case as tabs; that a script cannot replace an `HttpOnly` cookie.
+- **Everything that needs a node:** threat 11 whole (an instance with no declared call, outside the node, the gateway's user and the token endpoint); the address an app sees a request come from; threat 12 beyond the gateway's own log (the store, the agent's state directory, `log read`); restarts of the agent and the server (script steps 13 and 14 used the hook's file for keys).
+- **Everything in the control plane:** the plan-time refusals, the plan's lines, the controller and its diagnoses, the key derivation per gateway (script steps 0 to 3, 17, 18, 20).
+- **The old gateway through the socket.** The 404 was shown with the committed gateway code plus the three test flags, reading the same file. A real old binary takes only the socket.
+- **A state or a ticket past its own expiry.** There is no clock hook. Expiry is one check in `sealer.open`, shared by all four sealed values, and it was shown on the cookie.
+- **Limits that were built and never reached:** 16 exchanges at once; 65,536 used states; the 10 s and 1 MiB bounds on the token answer; a sealed value over 3,800 bytes.
+- **A provider this project did not write,** and one that puts claims only at UserInfo or sends no `groups`. A provider that changes its signing key. WebSocket over HTTP/2. Two gateways, or one gateway on two nodes.
+- **`gofmt`, `go vet` and the build are clean for the gateway and `cmd/nextgen` on linux/amd64, linux/arm64 and darwin.** No unit tests were written.
+
+### The fields
+
+**The snapshot** (`internal/agent/gateway/snapshot.go`), which the agent's join must fill:
+
+- `gateways[].routes[]`: the `public` routes only, with `who` `"public"` or absent.
+- `gateways[].signed_in_routes[]`: the `signed-in` routes, each with `who: "signed-in"` and `id`, the route object's identity in its text form. The gateway serves 404 for a route whose `who` does not fit its list, and 503 for a signed-in route with no usable `id`.
+- `sign_ins[]`, at most one per gateway: `gateway`, `host`, `provider`, `issuer`, `client_id`, `client_secret`, `token_auth`, `authorization_endpoint`, `token_endpoint`, `end_session_endpoint`, `scopes`, `algs`, `jwks`, `ca_pem`, `name_claim`, `signed_in_for_ms`, `keys[]{id,key}`, and `token_addrs`, the token endpoint's addresses as the agent resolved them. That is the protocol's `SignIn` without `domain`, plus `token_addrs`.
+
+**The protocol, version 9: what this half expects** is the plan's `SignIn` and `SignInKey` as written, `Route.ID`, and `Route.Who`. The gateway refuses a whole entry, and answers 503 on that gateway's signed-in routes for people already signed in too, unless:
+
+- `host` is a lower-case host name; `issuer`, `client_id` and `client_secret` are not empty; `token_auth` is `basic` or `post`;
+- `authorization_endpoint` and `token_endpoint` are `https` with a host, no user and no fragment (an `end_session_endpoint` that is not is left out, not refused);
+- `scopes` holds `openid` and only scope tokens;
+- `algs` holds at least one of D5's ten;
+- `jwks` holds at least one key the gateway keeps: RSA of 2048 to 4096 bits, ECDSA, or Ed25519, public, with `use` absent or `sig`;
+- `name_claim` is one of the three; `signed_in_for_ms` is 1,000 to 2,592,000,000;
+- `keys` holds 1 to 8 keys, each `id` 1 to 16 letters and digits and not repeated, each `key` exactly 32 bytes in standard base64;
+- `ca_pem` is empty or holds a certificate; every `token_addrs` entry is an IP address. An empty `token_addrs` is accepted: sign-ins already made keep opening and new ones fail at the exchange.
+
+**Where the plan's protocol section needs to change.**
+
+1. **The server sends a `signed-in` route, and any `SignIn`, only to a node whose Hello has `capability >= 2`** (`nodeproto.CapabilitySignIn`), because today's agent serves every route it is sent and ignores `Route.Who`. This came from the control-plane half. The capability is raised in `internal/agent/agent/agent.go` by whoever builds the join, in the same change, never before it. The gateway's own guard stays: the two cover different gaps.
+2. **R0604 must use the gateway's rule for a usable key,** not "public, `use` absent or `sig`" alone. Otherwise a provider whose only key is RSA of 1024 or 8192 bits passes the controller's check and every sign-in fails at the gateway with reason `signature`.
+3. **`algs` is the intersection** of the discovery document's list and D5's. An entry with none is refused whole.
+4. **"When the client secret or the cookie key cannot be read, the gateway gets no `SignIn` entry"** has a cost the plan does not state: people already signed in get 503 too, since the keys that open their cookies came in that entry.
+5. **`Domain` is the agent's concern only.** The join should pass the entry on whether or not the sign-in host's certificate has come: without the certificate the handshake at the sign-in host fails by itself, and routes under other domains keep opening cookies.
+6. **`SignInKey.ID`** is letters and digits. The plan's "version number, as text" fits.
+
+### Changes needed in files this slice does not own
+
+- **`internal/agent/netns/rules.go`:** `GatewayOut` gains `Provider []netip.AddrPort`. `Ruleset` gains two sets, `provider4` (`ipv4_addr . inet_service`) and `provider6` (`ipv6_addr . inet_service`), and two lines in chain `output` before the drop: `meta skuid UID ct state new ip daddr . tcp dport @provider4 accept` and `meta skuid UID ct state new ip6 daddr . tcp dport @provider6 accept`.
+- **`internal/agent/agent/gateway.go`:** keep `Assign.SignIns` in memory, never logged; resolve each token endpoint's host at each Assign and every 30 seconds, keeping the last addresses on failure; fill `token_addrs`; put them in `gatewayOut`; write `signed-in` routes under `signed_in_routes` with `who` and `id`, `public` ones under `routes`, and leave out any other `who` with a log line. `gatewayOut` must still include the backends of signed-in routes.
+- **`internal/agent/agent/agent.go`:** the capability, as above.
+- **`cmd/nextgen/debug.go`:** nothing is required. The two debug commands join the `debug` mode from an `init` in `debug_oidc_echo.go`, so this slice changed no other file's switch. Two `case` lines in `runDebug` would be plainer, and then that `init` goes.
+- **`internal/derive/signin.go`** (the plan's shared names): it does not exist yet. The constants are exported from `internal/agent/gateway/signin.go` (`SignInPrefix`, `SignInCallbackPath`, `SignInDonePath`, `SignOutPath`, the five `Header…` names). One of the two files should import the other.
+- **`internal/agent/image/image.go`** does not build for darwin as of this log (`unix.Syncfs` is undefined there). It is not this slice's file and was left alone. The rest of the tree builds for darwin, and all of it for linux/amd64 and linux/arm64.
+
+### Where the plan was wrong, unsafe or unbuildable, and what was done
+
+1. **Unsafe: the used-state list keyed on the SHA-256 of the state's text.** Go's base64 decoder skips CR and LF, and unless strict accepts stray trailing bits, so one state can be written many ways and a used one would pass again. The list is keyed on what the state holds (route, verifier, nonce), and sealed values are decoded strictly and refused if they hold CR or LF. Checked: "the used state respelt with a line feed".
+2. **Wrong: go-jose's `Verify` with a key set** (above).
+3. **Not said: a full used-state list.** It refuses new callbacks with 503 until entries expire. Forgetting the oldest would let a state be used again. Cost: 65,536 callbacks with valid states inside 10 minutes stop new sign-ins. Sign-ins already made are not affected.
+4. **Not said: values a server would change.** `sub`, the name, the email and a group are also refused with a space at either end or invalid UTF-8. A `groups` claim that is not a list of strings is refused, not dropped.
+5. **Not said: `email_verified` must be the JSON value `true`.** The text `"true"` does not count.
+6. **The reason list** gains `provider` (the provider sent an error) and `busy` (the 16-call cap or a full list). `exchange` and `time` carry a fixed note, such as `status 400`, `certificate`, `connect`, `iat`.
+7. **Statuses the plan did not give:** 403 for a refused ID token and for a provider's error; 502 for a failed exchange; 405 for a method the callback, done or sign-out path does not take.
+8. **The additional data** is a JSON array of the format's version, the key id, the use and the plan's parts, so no two lists of parts read the same. This is inside the gateway only.
+9. **Sign-out clears the sign-in cookie only,** as the plan says. A first draft cleared the start cookie too; curl 7.88.1 keeps a cookie that a response clears when a second expired cookie follows it (reproduced against a plain Python server), so the jar check failed. Browsers are not known to share this.
+10. **The plan's `strip` addition covered `_` for the reserved names.** The independent check of level 1 found the same hole in the names apps trust by habit, so the rule is applied to the whole reserved set.
+
+### Choices for the owner
+
+- **The reserved header list** (above): wider breaks an app that uses one of those names for itself; narrower trusts apps to ignore them.
+- **Sign-out by `GET` with no `Sec-Fetch-Site`** is allowed, as the plan says. A browser too old to send the header can be signed out by a link on another site.
+- **A ticket is not single-use by a list.** It is tied to the start cookie, which the hand-over clears, and lasts 60 seconds.
+- **The gateway accepts `signed_in_for` down to 1 second,** so the script can show expiry in seconds. Admission holds the 1-minute floor.
+- **`email_verified` as text is refused** (5 above). The owner's check against the home provider shows whether that matters.
+- **The script's old-gateway check takes `OLD_NEXTGEN`,** a binary built from the code before this slice with the three test flags added. Without it the line reads NOT SHOWN.
+
+### Left in place
+
+The pod `c4-dev` in the spike namespace, with `/work/c4` (two binaries, the two scripts, their run logs). Nothing else in the cluster was touched.

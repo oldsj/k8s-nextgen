@@ -655,3 +655,19 @@ Beyond the list in "Document changes this implies" above:
 - **`plans/home-trial.md` decision 15:** a release-3 binary refuses the trial store, which is at release 2. Moving the trial to release 3 is the rebuild decision 12 accepts, not an upgrade.
 - **`CONTEXT.md`:** no change.
 
+## Verification: slice 2
+
+An independent verifier attacked commit `3d95307` on the laptop. Its scripts are `verify/attack/typed-refs-slice2-*.sh`, run as the slice 1 scripts are.
+
+**Held:** the resolver and the stored reference agree for every admitted workload across the same-changeset cases (21), a delete and recreate under one name, a kill at every apply crash point and a rebuild from the log (16), as-of reads and reference history (10), the identity rules of slice 1's fixes (11, and slice 1's own 19), decisions writing no reference sets, and the fake node being given the same lines as under release 2.
+
+**Found,** to be fixed at the start of slice 3:
+
+1. **Medium: a hint's cost in a deep tenant.** Each missing name in a tenant 64 deep costs about 300 ms, and the cost grows faster than the depth, because each level's lookup walks to the root again for each hinted kind. A plan naming 40 missing secrets took 11.9 s there, against 104 ms at depth 8. An apply naming 200 ran 60 s, failed with R0101 (the read passed its budget) naming none of them, and a one-volume apply in another tenant waited 57 s behind it. Only the root's admin can plan or apply.
+2. **Medium: a volume's delete while its workload is retiring commits.** With the workload deleted and its instance still placed (its node away), `delete volume` commits; release 2 refused it with R0303. A retiring object's reference sets are cleared when the retirement starts, so the one rule no longer covers a volume a retiring instance may still have mounted. The node sets such a volume aside and does not purge it.
+3. **Low:** R0302, the attach-once check, matches by name and counts a retiring workload's old volume against a new volume of the same name. Release 2 did the same.
+4. **Low:** a refused start prints "writes nothing", but the log elects a leader first, so the term, the log and the clean-stop marker change. No store entry changes. Release 2 did the same.
+5. **Low, wording:** R0304 says the tenant "does not have" a volume that the same changeset deletes.
+
+**Not run:** stage 4; the real node agent; a newer release extending a seed kind against the identity rule; hint cost between depths 8 and 64; a crash during a seed-kind migration.
+

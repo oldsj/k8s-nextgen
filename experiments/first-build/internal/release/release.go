@@ -16,3 +16,8 @@ const (
 	MemoryFloor  = 32 << 20 // bytes: the smallest memory a workload may declare
 	SandboxShare = 12 << 20 // bytes: about how much of a declared size the sandbox itself uses
 )
+
+// RootfsWrites is how much an instance may write to its own root filesystem, in bytes. runsc
+// keeps the writes in a file on the node's disk; past this a write fails with ENOSPC inside
+// the instance (plans/stage4.md, "Build log: a limit on root filesystem writes").
+const RootfsWrites = 512 << 20

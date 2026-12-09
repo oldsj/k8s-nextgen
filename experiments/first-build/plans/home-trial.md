@@ -798,3 +798,32 @@ Secrets, the core: a `secret` seed kind, the default provider, `nextgen secret s
 **How "no script log" was checked.** The script never prints the marker. The step greps every file under the work directory. After the run, the pod's captured stage 1 and stage 2 output was searched for the marker's fixed prefix, `nextgen-secret-marker-`, and the prefix was not found.
 
 **Not done.** Delivery to workloads, rotation of the root key, deleting a secret or a version, sealing to the machine, and a test of a crash between the provider write and the changeset.
+
+## Build log: slice 1
+
+### What was built
+- **`scripts/stage4-vm.sh install`** sets up any Debian or Ubuntu VM as root. `setup` remains as the same command.
+  - It installs skopeo, umoci, nftables, iproute2, bzip2, curl and ca-certificates with apt.
+  - It installs runsc at the pinned gVisor release, checked against its sha512, and fills the image cache.
+  - On another distribution, `check` still runs and names what is missing, and `install` says to install the packages by hand.
+- **Which machine it sets up,** in this order:
+  - on Linux run as root, the machine it runs on;
+  - `STAGE4_SSH` over ssh, as root or as a user with passwordless sudo;
+  - `STAGE4_VM` with OrbStack, as before.
+- **`scripts/stage4.sh` with `STAGE4_SSH` set:**
+  - It reads the host's architecture with `uname -m` and builds `bin/nextgen-linux-{arm64,amd64}` for it.
+  - It runs `go vet` and the import checks.
+  - It copies the script, `examples/stage4` and the binary to `/var/tmp/nextgen-stage4` on the host, replacing an earlier copy.
+  - It runs the same steps there as root, directly or with `sudo -n`.
+- **Names.** Neither script prints or contains a host name; the name stays in `local.env` or the environment. The `STAGE4_VM` path is unchanged.
+
+### Shown
+- `STAGE4_SSH` pointed at the laptop's OrbStack VM through OrbStack's own ssh, with no change to the machine. The login was a user with passwordless sudo.
+- `stage4-vm.sh check` and `install` over ssh: every requirement met, nothing installed.
+- `stage4.sh` over ssh, all steps: PASS, on arm64.
+- The amd64 binary cross-builds (`ELF 64-bit x86-64`). It has not run anywhere: no amd64 VM was at hand.
+
+### Not shown
+- A stock VM installed from nothing. The VM used already had every package.
+- apt on a fresh Debian or Ubuntu image.
+- A login as root without sudo.

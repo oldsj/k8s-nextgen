@@ -937,3 +937,33 @@ The unmodified `scripts/stage4.sh`, all steps, in the VM. Two runs in a row pass
    - This was a timing assumption in the script, not a regression.
 
 The unmodified script then passed once, all steps. `agent clean` printed `removed 0`.
+
+## Build log: a limit on root filesystem writes
+
+**The limit.** The agent runs every instance with `runsc --overlay2=root:self,size=N`.
+- `N` is `release.RootfsWrites`, 512 MiB. `cmd/nextgen/agent.go` passes it to the agent as `Options.RootfsWrites`; 0 leaves runsc's default.
+- **The flag at the pinned release.** `runsc flags` at release-20261130.0 documents `--overlay2` as `{mount}:{medium}[,size={size}]`, where `size` "overrides default overlay upper layer size". The medium stays `self`: the writes stay in `bundle/rootfs/.gvisor.filestore.<ID>` on the node's disk, now capped.
+- **The other media, not chosen:**
+  - `root:memory` counts writes against the instance's memory, so a big write is a memory kill.
+  - `dir=` on a size-limited filesystem per execution needs a mount per execution and does no more than `size`.
+  - A quota needs a filesystem with project quotas, which a stock VM does not have.
+- No seed or protocol change. A declared size can come later as a workload field; the agent would pass it in the assignment.
+
+**What the instance sees.** Inside the instance, `/` is `overlay (rw,size=524288k)`. A write past the cap fails with ENOSPC (`No space left on device`). The instance keeps running and stays ready. Nothing is killed and nothing is reported.
+
+**Shown,** with the verifier's `dd` from `misc.sh` against `bad` (memory 256 MiB):
+- **400 MB:** written in 0.32 s. The exec directory held 405 MB.
+- **1500 MB:** stopped at 512 MB after 0.86 s with ENOSPC. The exec directory peaked at 517 MB, and a further `echo` also failed with ENOSPC.
+- **After `rm`:**
+  - The directory fell back to 5 MB within 5 s.
+  - Writes of 300 MB, then 450 MB, after deleting each, fit within the cap.
+- `memory.current` was 254 of 256 MiB during the writes, from the filestore's page cache, with no kill.
+- `scripts/stage4.sh`, all steps: PASS.
+
+**What it costs.** No start time, memory, kernel or filesystem requirement beyond today's. The page cache still counts against the instance's memory, as before. The node's disk now holds up to 512 MiB per running instance, plus the unpacked image.
+
+**What remains unlimited or limited elsewhere:**
+- **`/tmp`** is a tmpfs in the sandbox's memory. A 400 MB write there in `bad` gave a memory kill: `code 137 signal 9 oom_killed`, R0106 as decided for gVisor, then a restart.
+- **`/dev/shm`** is a 64 MiB tmpfs, in memory.
+- **The log** (the instance's stdout and stderr, in `exec/ID/log`) is capped at 1 MiB only when the execution ends. While it runs, nothing limits it. That is the remaining way to fill the node's disk.
+- **The unpacked image** is not limited; its size is the image's.

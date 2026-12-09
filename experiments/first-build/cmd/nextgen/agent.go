@@ -73,7 +73,7 @@ func runAgent(args []string) int {
 	}
 	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Node: *node, Token: *token,
 		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
-		Release: release.Version, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
+		Release: release.Version, RootfsWrites: release.RootfsWrites, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
 		DieAfterReady: *die, MachineID: *machine})
 }
 

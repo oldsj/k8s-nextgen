@@ -49,6 +49,7 @@ type Options struct {
 	Prefix              netip.Prefix // used only when the welcome names none
 	Release             int
 	Version             string // the hello's agent string
+	RootfsWrites        int64  // bytes an instance may write to its root filesystem (runsc --overlay2 size)
 	DieAfterReady       string // test hook: exit after the first report showing this workload ready
 	MachineID           string // test hook
 	Out                 io.Writer

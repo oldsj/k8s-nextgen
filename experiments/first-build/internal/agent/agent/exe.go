@@ -176,7 +176,7 @@ func (x *exe) start() bool {
 		Image: a.Image, Args: a.Command, Env: envList(a.Env), Memory: a.Memory, Ports: portList(a.Ports),
 		Address: addr.String(), NetNS: ns, Veth: veth, Cgroup: sandbox.CgroupPath(x.id),
 		Bundle: filepath.Join(x.dir, "bundle"), Runsc: ag.rs.Path, RunscRoot: ag.rs.Root,
-		CreatedBoot: state.BootNanos(), Assignment: raw}
+		RunscArgs: rootfsArgs(ag.o.RootfsWrites), CreatedBoot: state.BootNanos(), Assignment: raw}
 	fail := func(f func()) bool {
 		x.cleanup(r)
 		x.set(func() { f(); x.state, x.ended = "failed", true; x.output = lastLines(filepath.Join(x.dir, "log"), 5) })
@@ -642,4 +642,14 @@ func (x *exe) writeHosts() {
 	text := hosts(addr, hostName(x.a), append([]nodeproto.Call(nil), x.a.Calls...))
 	x.ag.mu.Unlock()
 	sandbox.WriteHosts(filepath.Join(x.dir, "hosts"), text)
+}
+
+// rootfsArgs limits what an instance writes to its root filesystem. runsc keeps those writes
+// in a file beside the bundle (the default medium, self); size caps that file, and a write
+// past it fails inside the instance with ENOSPC. 0 leaves runsc's default.
+func rootfsArgs(limit int64) []string {
+	if limit <= 0 {
+		return nil
+	}
+	return []string{fmt.Sprintf("--overlay2=root:self,size=%d", limit)}
 }

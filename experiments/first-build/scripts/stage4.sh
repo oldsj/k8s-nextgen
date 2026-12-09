@@ -5,13 +5,17 @@
 #   . ../local.env; scripts/stage4.sh       # on the laptop: build, then run inside STAGE4_VM
 #   STEPS="0 1 2 3" scripts/stage4.sh       # only these steps (setup always runs)
 #   STAGE4_REQUIRE=1 scripts/stage4.sh      # a missing machine is a failure, not a SKIP
+#   STAGE4_SSH=HOST scripts/stage4.sh       # any Linux VM over ssh (scripts/stage4-vm.sh install)
 #
 # On the laptop it builds the Linux binary for the machine's architecture and runs the import
 # checks, then runs itself inside the OrbStack machine named by STAGE4_VM, as root, with
 # TMPDIR=/var/tmp. On a Linux machine with runsc, run as root, it runs in place. With no
 # `orb`, no STAGE4_VM, or a missing or stopped machine, it prints `SKIP stage 4: <reason>` and
 # exits 0 (1 with STAGE4_REQUIRE=1). It never creates, starts or stops a machine; that is
-# scripts/stage4-vm.sh. It sources nothing: export STAGE4_VM yourself.
+# scripts/stage4-vm.sh. With STAGE4_SSH set, it runs on that host instead, over ssh: it builds
+# for the host's architecture, copies the script, the examples and the binary to
+# /var/tmp/nextgen-stage4 there, and runs as root (directly or with `sudo -n`). It sources
+# nothing: export STAGE4_VM or STAGE4_SSH yourself.
 #
 # What the script assumes, beyond stage 2's contract (scripts/stage2.sh's header). Slice 3 (B)
 # and slices 4 and 6 (A) are held to this list; change it and the script together.
@@ -101,7 +105,44 @@ importcheck() {
 }
 
 # Where to run: in place, or inside the machine.
+# build ARCH: go vet, the Linux binary for ARCH in $BINL, and the import checks.
+build() {
+	BINL=$ROOT/bin/nextgen-linux-$1
+	say "building $BINL"
+	(cd "$ROOT" && nice -n 19 go vet ./cmd/... ./internal/... &&
+		GOOS=linux GOARCH=$1 nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen) || {
+		say "FAIL: go vet or go build" >&2
+		exit 1
+	}
+	importcheck || {
+		say "FAIL: import rule" >&2
+		exit 1
+	}
+}
 if [ "${STAGE4_INSIDE:-0}" != 1 ] && ! { [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && command -v runsc >/dev/null 2>&1; }; then
+	if [ -n "${STAGE4_SSH:-}" ]; then
+		# Any Linux VM over ssh, as root or with passwordless sudo, set up by
+		# `scripts/stage4-vm.sh install`. The script, the examples and the binary are copied to
+		# $RD on the host, replacing an earlier copy; the host's name is never printed.
+		H=$STAGE4_SSH
+		RD=/var/tmp/nextgen-stage4
+		case $(ssh -o BatchMode=yes -o ConnectTimeout=10 "$H" uname -m 2>/dev/null) in
+		aarch64 | arm64) ARCH=arm64 ;;
+		x86_64 | amd64) ARCH=amd64 ;;
+		"") skip "the host named by STAGE4_SSH does not answer ssh" ;;
+		*) skip "the host named by STAGE4_SSH is neither arm64 nor amd64" ;;
+		esac
+		build "$ARCH"
+		{ tar -C "$ROOT" -cf - scripts/stage4.sh examples/stage4 |
+			ssh -o BatchMode=yes "$H" "rm -rf $RD && mkdir -p $RD/bin && tar -C $RD -xf -" &&
+			ssh -o BatchMode=yes "$H" "cat > $RD/bin/nextgen && chmod 755 $RD/bin/nextgen" <"$BINL"; } || {
+			say "FAIL: copying to the host named by STAGE4_SSH" >&2
+			exit 1
+		}
+		say "import checks pass; running on the host named by STAGE4_SSH ($ARCH)"
+		exec ssh -o BatchMode=yes "$H" "S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n'; \$S env STAGE4_INSIDE=1 \
+NEXTGEN=$RD/bin/nextgen STEPS='$STEPS' TMPDIR=/var/tmp STAGE4_IMAGE_CACHE=$CACHE bash $RD/scripts/stage4.sh"
+	fi
 	command -v orb >/dev/null 2>&1 || skip "no orb, and this is not a Linux machine with runsc run as root"
 	VM=${STAGE4_VM:-}
 	[ -n "$VM" ] || skip "STAGE4_VM is not set (export it from experiments/local.env)"
@@ -118,17 +159,7 @@ if [ "${STAGE4_INSIDE:-0}" != 1 ] && ! { [ "$(uname -s)" = Linux ] && [ "$(id -u
 	x86_64 | amd64) ARCH=amd64 ;;
 	*) skip "the machine $VM is neither arm64 nor amd64" ;;
 	esac
-	BINL=$ROOT/bin/nextgen-linux-$ARCH
-	say "building $BINL"
-	(cd "$ROOT" && nice -n 19 go vet ./cmd/... ./internal/... &&
-		GOOS=linux GOARCH=$ARCH nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen) || {
-		say "FAIL: go vet or go build" >&2
-		exit 1
-	}
-	importcheck || {
-		say "FAIL: import rule" >&2
-		exit 1
-	}
+	build "$ARCH"
 	say "import checks pass; running inside $VM"
 	# OrbStack shows the laptop's /Users at the same path inside the machine.
 	exec orb -m "$VM" -u root env STAGE4_INSIDE=1 NEXTGEN="$BINL" STEPS="$STEPS" TMPDIR=/var/tmp \

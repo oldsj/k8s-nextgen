@@ -6,7 +6,7 @@
 #
 #   scripts/stage3.sh
 #   NEXTGEN=/path/to/nextgen scripts/stage3.sh       # a prebuilt binary
-#   STEPS="R 1" scripts/stage3.sh                    # only these steps (default: R 1 2 3)
+#   STEPS="R 1" scripts/stage3.sh                    # only these steps (default: R 1 2 3 4)
 #
 # Step R needs a binary from before slice R to compare with. It builds one from
 # the commit BASE_REF (default: the commit the stage 3 plan was written at, the
@@ -21,6 +21,9 @@
 # Step 3 needs a binary from before slice 3 (release 1). It builds one from
 # SLICE2_REF (default: the tree slice 3 was built on) as step R does, or takes
 # NEXTGEN_SLICE2, a prebuilt one.
+#
+# Step 4, the first demonstration's steps 5 and 6 in both orders, reuses step
+# 2's history (h_setup, h_step5) on a fresh store per order, and needs only A.
 #
 # What the script relies on from nextgen, beyond stage 1's list (scripts/stage1.sh):
 #   - `history --id ID` prints "rev R at index I by WRITER, STATE" per revision,
@@ -59,7 +62,7 @@ WORK=$(mktemp -d "$TMPROOT/stage3.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 BASE_REF=${BASE_REF:-6efc48e71826728d85a9c11ac8f4f21db9094771}
 SLICE2_REF=${SLICE2_REF:-0d3860d531d49611aeb69ceb7a96e4a6d97fcafc}
-STEPS=${STEPS:-"R 1 2 3"}
+STEPS=${STEPS:-"R 1 2 3 4"}
 STEP=""
 PID=""
 D=$WORK/main
@@ -258,6 +261,161 @@ EOF
 		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$OV/$x.json" -o "$WORK/nextgen-$x" ./cmd/nextgen) >"$OV/build-$x.txt" 2>&1 ||
 			fail "the $x build failed: $(cat "$OV/build-$x.txt")"
 	done
+}
+
+# The history of step 2 (plans/stage3.md, slice 2), which step 4 runs again.
+# Tenant demo with child demo/sub, kinds team and ticket (ticket.team is a
+# reference) and roster (a list of references), all declared in demo. The
+# owner writes at I0: team t1 (X), ticket a pointing at t2, which does not
+# exist yet, and ticket b pointing at t1. At I1: team t2 (a's reference
+# resolves), a's size 3 -> 5, b points at t2. Then a write in demo/sub. At I2:
+# t1 is deleted. At I3: a new t1 (Y). The plan has a point at t1 at I0; a
+# dependency on t1 would refuse its delete at I2 (plans/stage3.md, build log).
+#
+# h_setup DIR: start a server on a fresh store in DIR and write that history.
+# It sets D, X3, I0 to I3, X, Y, T2 (team identities), TA and TB (tickets a
+# and b) and TOKEN_p2, and leaves the server running.
+h_setup() {
+	X3=$ROOT/examples/stage3
+	D=$1
+	start "$BIN" "$D"
+	sed "s/NAME/demo/" "$X3/tenant.json" >"$D-demo.json"
+	nx 0 "$BIN" apply -f "$D-demo.json" --tenant root
+	sed "s/NAME/sub/" "$X3/tenant.json" >"$D-sub.json"
+	nx 0 "$BIN" apply -f "$D-sub.json" --tenant demo
+	for k in team ticket roster; do
+		nx 0 "$BIN" apply -f "$X3/kind-$k.json" --tenant demo
+		need committed "kind $k"
+	done
+	sed "s/SIZE/1/" "$X3/sub-ticket.json" >"$D-s1.json"
+	nx 0 "$BIN" apply -f "$D-s1.json" --tenant demo/sub
+	need committed "ticket s in demo/sub"
+	# p2 is admin on demo/sub alone; enrolment writes its grant at the next start.
+	TOKEN_p2=$("$BIN" token add --file "$TOK" --person p2 --role admin --tenant demo/sub | tail -1) || fail "token add p2"
+	stop
+	start "$BIN" "$D"
+	# at FILE TENANT: apply FILE as the owner; prints the index it committed at.
+	at() {
+		nx 0 "$BIN" apply -f "$1" --tenant "$2"
+		need committed "$1"
+		say "$OUT" | sed -n 's/^committed at index //p'
+	}
+	I0=$(at "$X3/i0.json" demo)
+	nx 0 "$BIN" get team t1 --tenant demo --field id
+	X=$OUT
+	I1=$(at "$X3/i1.json" demo)
+	sed "s/SIZE/2/" "$X3/sub-ticket.json" >"$D-s2.json"
+	at "$D-s2.json" demo/sub >/dev/null
+	I2=$(at "$X3/i2.json" demo)
+	I3=$(at "$X3/i3.json" demo)
+	nx 0 "$BIN" get team t1 --tenant demo --field id
+	Y=$OUT
+	nx 0 "$BIN" get team t2 --tenant demo --field id
+	T2=$OUT
+	nx 0 "$BIN" get ticket a --tenant demo --field id
+	TA=$OUT
+	nx 0 "$BIN" get ticket b --tenant demo --field id
+	TB=$OUT
+	[ -n "$I0" ] && [ -n "$I3" ] && [ "$X" != "$Y" ] || fail "the writes: I0 $I0, I3 $I3, t1 $X then $Y"
+	say "indexes: I0 $I0, I1 $I1, I2 $I2, I3 $I3; team t1 X $X, Y $Y; team t2 $T2"
+}
+
+# h_step5 PREFIX: slice 2's assertions 1 to 6 on h_setup's history: the first
+# demonstration's step 5. Each assertion's line starts with PREFIX.
+h_step5() {
+	H5=$1
+	# 1. b's team as each index saw it.
+	for p in "$I0 $X" "$I1 $T2" "$I3 $T2"; do
+		set -- $p
+		nx 0 "$BIN" get ticket b --tenant demo --at "$1" --field team.resolved
+		[ "$OUT" = "$2" ] || fail "get ticket b --at $1 --field team.resolved printed $OUT, want $2"
+	done
+	nx 0 "$BIN" get ticket b --tenant demo --at "$I0"
+	need "team[0] -> t1 $X" "get ticket b --at I0"
+	nx 0 "$BIN" get ticket a --tenant demo --at "$I0"
+	need "team[0] -> t2 unresolved" "get ticket a --at I0"
+	say "${H5}1. get ticket b --at I0 --field team.resolved: X; at I1 and I3: t2's identity. At I0 ticket a's reference to t2 is unresolved"
+
+	# 2. A read by commit time.
+	nx 0 "$BIN" get ticket a --tenant demo --at "$I0"
+	T0=$(say "$OUT" | sed -n "s/^as of index $I0, commit time \(.*\)\$/\1/p")
+	[ -n "$T0" ] || fail "get ticket a --at I0 does not name its read point: $OUT"
+	nx 0 "$BIN" get ticket a --tenant demo --at "$T0"
+	need "as of index $I0, commit time $T0" "get ticket a --at T0"
+	say "$OUT" | grep -Eq '^ +[0-9]+ size +"3"$' || fail "get ticket a --at T0 does not show size 3: $OUT"
+	nx any "$BIN" get ticket a --tenant demo --at 1970-01-01T00:00:00Z
+	[ "$CODE" != 0 ] || fail "a time before the bootstrap was not refused: $OUT"
+	need "before the store's first entry" "a time before the bootstrap"
+	say "${H5}2. get ticket a --at $T0: as of index $I0, size \"3\"; a time before the bootstrap: exit $CODE, $OUT"
+
+	# 3. A list as of I0.
+	nx 0 "$BIN" list ticket --tenant demo --at "$I0"
+	L=$OUT
+	[ "$(say "$L" | head -1)" = "as of index $I0, commit time $T0" ] || fail "list --at I0 does not name its read point first: $L"
+	[ "$(say "$L" | sed 1d | grep -v '^ ' | cut -d' ' -f1 | tr '\n' ' ')" = "a b " ] || fail "list --at I0 shows other tickets: $L"
+	[ "$(say "$L" | grep '^ ' | tr -d ' ' | tr '\n' ' ')" = 'size="3" team="t2" size="1" team="t1" ' ] || fail "list --at I0 shows other values: $L"
+	say "${H5}3. list ticket --at I0: exactly a (size 3, team t2) and b (size 1, team t1)"
+
+	# 4. One object's diff.
+	nx 0 "$BIN" diff --id "$TA" --from "$I0" --to "$I3"
+	say "$OUT"
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 3 ] || fail "diff --id a shows more than the size change: $OUT"
+	[ "$(say "$OUT" | sed -n 2p)" = "~ ticket a $TA" ] || fail "diff --id a: $OUT"
+	say "$OUT" | sed -n 3p | grep -Eq '^    size \(field [0-9]+\): "3" -> "5"$' || fail "diff --id a does not show size 3 -> 5: $OUT"
+	say "${H5}4. diff --id a --from I0 --to I3: the size change 3 to 5 and nothing else"
+
+	# 5. A tenant's diff.
+	nx 0 "$BIN" diff --tenant demo --from "$I0" --to "$I3"
+	say "$OUT"
+	say "$OUT" | grep '^[-+~] ' | sort >"$D-diff.got"
+	{
+		say "~ ticket a $TA"
+		say "~ ticket b $TB"
+		say "- team t1 $X (retired)"
+		say "+ team t1 $Y (new)"
+		say "+ team t2 $T2 (new)"
+	} | sort >"$D-diff.want"
+	diff "$D-diff.want" "$D-diff.got" >"$D-diff.txt" || fail "diff --tenant demo: $(cat "$D-diff.txt")"
+	has "ticket s" && fail "diff --tenant demo shows demo/sub's ticket s: $OUT"
+	nx 0 "$BIN" diff --tenant demo/sub --from "$I0" --to "$I3"
+	need "~ ticket s" "diff --tenant demo/sub"
+	say "${H5}5. diff --tenant demo --from I0 --to I3: exactly a and b changed, t1 (X) retired, t1 (Y) and t2 new; nothing from demo/sub, whose own diff shows ticket s"
+
+	# 6. One message for another tenant's object and a missing one.
+	# as TOKEN WANT ARGS...: nx with another token.
+	as() {
+		local tok=$1 want=$2
+		shift 2
+		OUT=$(NEXTGEN_TOKEN=$tok "$BIN" "$@" --dir "$D" 2>&1)
+		CODE=$?
+		if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
+			fail "nextgen $* exited $CODE, want $want: $OUT"
+		fi
+	}
+	as "$TOKEN_p2" 0 get ticket s --tenant demo/sub --at "$I3"
+	need '"2"' "p2's get ticket s in demo/sub"
+	as "$TOKEN_p2" any get ticket a --tenant demo --at "$I0"
+	M1="$CODE $OUT"
+	as "$TOKEN_p2" any get ticket nope --tenant demo/sub --at "$I0"
+	M2="$CODE $OUT"
+	nx any "$BIN" get ticket nope --tenant demo --at "$I0"
+	M3="$CODE $OUT"
+	[ "${M1%% *}" != 0 ] && [ "$M1" = "$M2" ] && [ "$M1" = "$M3" ] ||
+		fail "another tenant's ticket and a missing one differ: [$M1] [$M2] [$M3]"
+	as "$TOKEN_p2" any get ticket a --tenant demo
+	[ "$CODE $OUT" = "$M1" ] || fail "p2's current read of ticket a differs from a missing one: [$CODE $OUT] [$M1]"
+	as "$TOKEN_p2" any get --id "$TA" --at "$I0"
+	[ "$CODE $OUT" = "$M1" ] || fail "p2's read of ticket a by identity differs from a missing one: [$CODE $OUT] [$M1]"
+	as "$TOKEN_p2" any diff --tenant demo --from "$I0" --to "$I3"
+	D1="$CODE $OUT"
+	as "$TOKEN_p2" any diff --tenant demo/nope --from "$I0" --to "$I3"
+	D2="$CODE $OUT"
+	[ "${D1%% *}" != 0 ] && [ "$D1" = "$D2" ] || fail "p2's diff of demo and of a missing tenant differ: [$D1] [$D2]"
+	as "$TOKEN_p2" 0 diff --tenant demo/sub --from "$I0" --to "$I3"
+	need "~ ticket s" "p2's diff of demo/sub"
+	as "$TOKEN_p2" any status
+	[ "$CODE" != 0 ] || fail "p2, granted only demo/sub, read the status: $OUT"
+	say "${H5}6. p2, admin on demo/sub only: ticket a in demo and a missing ticket give the same answer (exit ${M1%% *}: ${M1#* }), and so do diff --tenant demo and a missing tenant; p2 reads demo/sub, and is refused the status"
 }
 
 if wants R; then
@@ -637,148 +795,9 @@ fi
 
 if wants 2; then
 	step "2. History that can be asked"
-	# Tenant demo with child demo/sub, kinds team and ticket (ticket.team is a
-	# reference) and roster (a list of references), all declared in demo. The
-	# owner writes at I0: team t1 (X), ticket a pointing at t2, which does not
-	# exist yet, and ticket b pointing at t1. At I1: team t2 (a's reference
-	# resolves), a's size 3 -> 5, b points at t2. Then a write in demo/sub. At I2:
-	# t1 is deleted. At I3: a new t1 (Y). The plan has a point at t1 at I0; a
-	# dependency on t1 would refuse its delete at I2 (plans/stage3.md, build log).
-	X3=$ROOT/examples/stage3
-	D=$WORK/h
-	start "$BIN" "$D"
-	sed "s/NAME/demo/" "$X3/tenant.json" >"$WORK/h-demo.json"
-	nx 0 "$BIN" apply -f "$WORK/h-demo.json" --tenant root
-	sed "s/NAME/sub/" "$X3/tenant.json" >"$WORK/h-sub.json"
-	nx 0 "$BIN" apply -f "$WORK/h-sub.json" --tenant demo
-	for k in team ticket roster; do
-		nx 0 "$BIN" apply -f "$X3/kind-$k.json" --tenant demo
-		need committed "kind $k"
-	done
-	sed "s/SIZE/1/" "$X3/sub-ticket.json" >"$WORK/h-s1.json"
-	nx 0 "$BIN" apply -f "$WORK/h-s1.json" --tenant demo/sub
-	need committed "ticket s in demo/sub"
-	# p2 is admin on demo/sub alone; enrolment writes its grant at the next start.
-	TOKEN_p2=$("$BIN" token add --file "$TOK" --person p2 --role admin --tenant demo/sub | tail -1) || fail "token add p2"
-	stop
-	start "$BIN" "$D"
-	# at FILE TENANT: apply FILE as the owner; prints the index it committed at.
-	at() {
-		nx 0 "$BIN" apply -f "$1" --tenant "$2"
-		need committed "$1"
-		say "$OUT" | sed -n 's/^committed at index //p'
-	}
-	I0=$(at "$X3/i0.json" demo)
-	nx 0 "$BIN" get team t1 --tenant demo --field id
-	X=$OUT
-	I1=$(at "$X3/i1.json" demo)
-	sed "s/SIZE/2/" "$X3/sub-ticket.json" >"$WORK/h-s2.json"
-	at "$WORK/h-s2.json" demo/sub >/dev/null
-	I2=$(at "$X3/i2.json" demo)
-	I3=$(at "$X3/i3.json" demo)
-	nx 0 "$BIN" get team t1 --tenant demo --field id
-	Y=$OUT
-	nx 0 "$BIN" get team t2 --tenant demo --field id
-	T2=$OUT
-	nx 0 "$BIN" get ticket a --tenant demo --field id
-	TA=$OUT
-	nx 0 "$BIN" get ticket b --tenant demo --field id
-	TB=$OUT
-	[ -n "$I0" ] && [ -n "$I3" ] && [ "$X" != "$Y" ] || fail "the writes: I0 $I0, I3 $I3, t1 $X then $Y"
-	say "indexes: I0 $I0, I1 $I1, I2 $I2, I3 $I3; team t1 X $X, Y $Y; team t2 $T2"
-
-	# 1. b's team as each index saw it.
-	for p in "$I0 $X" "$I1 $T2" "$I3 $T2"; do
-		set -- $p
-		nx 0 "$BIN" get ticket b --tenant demo --at "$1" --field team.resolved
-		[ "$OUT" = "$2" ] || fail "get ticket b --at $1 --field team.resolved printed $OUT, want $2"
-	done
-	nx 0 "$BIN" get ticket b --tenant demo --at "$I0"
-	need "team[0] -> t1 $X" "get ticket b --at I0"
-	nx 0 "$BIN" get ticket a --tenant demo --at "$I0"
-	need "team[0] -> t2 unresolved" "get ticket a --at I0"
-	say "1. get ticket b --at I0 --field team.resolved: X; at I1 and I3: t2's identity. At I0 ticket a's reference to t2 is unresolved"
-
-	# 2. A read by commit time.
-	nx 0 "$BIN" get ticket a --tenant demo --at "$I0"
-	T0=$(say "$OUT" | sed -n "s/^as of index $I0, commit time \(.*\)\$/\1/p")
-	[ -n "$T0" ] || fail "get ticket a --at I0 does not name its read point: $OUT"
-	nx 0 "$BIN" get ticket a --tenant demo --at "$T0"
-	need "as of index $I0, commit time $T0" "get ticket a --at T0"
-	say "$OUT" | grep -Eq '^ +[0-9]+ size +"3"$' || fail "get ticket a --at T0 does not show size 3: $OUT"
-	nx any "$BIN" get ticket a --tenant demo --at 1970-01-01T00:00:00Z
-	[ "$CODE" != 0 ] || fail "a time before the bootstrap was not refused: $OUT"
-	need "before the store's first entry" "a time before the bootstrap"
-	say "2. get ticket a --at $T0: as of index $I0, size \"3\"; a time before the bootstrap: exit $CODE, $OUT"
-
-	# 3. A list as of I0.
-	nx 0 "$BIN" list ticket --tenant demo --at "$I0"
-	L=$OUT
-	[ "$(say "$L" | head -1)" = "as of index $I0, commit time $T0" ] || fail "list --at I0 does not name its read point first: $L"
-	[ "$(say "$L" | sed 1d | grep -v '^ ' | cut -d' ' -f1 | tr '\n' ' ')" = "a b " ] || fail "list --at I0 shows other tickets: $L"
-	[ "$(say "$L" | grep '^ ' | tr -d ' ' | tr '\n' ' ')" = 'size="3" team="t2" size="1" team="t1" ' ] || fail "list --at I0 shows other values: $L"
-	say "3. list ticket --at I0: exactly a (size 3, team t2) and b (size 1, team t1)"
-
-	# 4. One object's diff.
-	nx 0 "$BIN" diff --id "$TA" --from "$I0" --to "$I3"
-	say "$OUT"
-	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 3 ] || fail "diff --id a shows more than the size change: $OUT"
-	[ "$(say "$OUT" | sed -n 2p)" = "~ ticket a $TA" ] || fail "diff --id a: $OUT"
-	say "$OUT" | sed -n 3p | grep -Eq '^    size \(field [0-9]+\): "3" -> "5"$' || fail "diff --id a does not show size 3 -> 5: $OUT"
-	say "4. diff --id a --from I0 --to I3: the size change 3 to 5 and nothing else"
-
-	# 5. A tenant's diff.
-	nx 0 "$BIN" diff --tenant demo --from "$I0" --to "$I3"
-	say "$OUT"
-	say "$OUT" | grep '^[-+~] ' | sort >"$WORK/h-diff.got"
-	{
-		say "~ ticket a $TA"
-		say "~ ticket b $TB"
-		say "- team t1 $X (retired)"
-		say "+ team t1 $Y (new)"
-		say "+ team t2 $T2 (new)"
-	} | sort >"$WORK/h-diff.want"
-	diff "$WORK/h-diff.want" "$WORK/h-diff.got" >"$WORK/h-diff.txt" || fail "diff --tenant demo: $(cat "$WORK/h-diff.txt")"
-	has "ticket s" && fail "diff --tenant demo shows demo/sub's ticket s: $OUT"
-	nx 0 "$BIN" diff --tenant demo/sub --from "$I0" --to "$I3"
-	need "~ ticket s" "diff --tenant demo/sub"
-	say "5. diff --tenant demo --from I0 --to I3: exactly a and b changed, t1 (X) retired, t1 (Y) and t2 new; nothing from demo/sub, whose own diff shows ticket s"
-
-	# 6. One message for another tenant's object and a missing one.
-	# as TOKEN WANT ARGS...: nx with another token.
-	as() {
-		local tok=$1 want=$2
-		shift 2
-		OUT=$(NEXTGEN_TOKEN=$tok "$BIN" "$@" --dir "$D" 2>&1)
-		CODE=$?
-		if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
-			fail "nextgen $* exited $CODE, want $want: $OUT"
-		fi
-	}
-	as "$TOKEN_p2" 0 get ticket s --tenant demo/sub --at "$I3"
-	need '"2"' "p2's get ticket s in demo/sub"
-	as "$TOKEN_p2" any get ticket a --tenant demo --at "$I0"
-	M1="$CODE $OUT"
-	as "$TOKEN_p2" any get ticket nope --tenant demo/sub --at "$I0"
-	M2="$CODE $OUT"
-	nx any "$BIN" get ticket nope --tenant demo --at "$I0"
-	M3="$CODE $OUT"
-	[ "${M1%% *}" != 0 ] && [ "$M1" = "$M2" ] && [ "$M1" = "$M3" ] ||
-		fail "another tenant's ticket and a missing one differ: [$M1] [$M2] [$M3]"
-	as "$TOKEN_p2" any get ticket a --tenant demo
-	[ "$CODE $OUT" = "$M1" ] || fail "p2's current read of ticket a differs from a missing one: [$CODE $OUT] [$M1]"
-	as "$TOKEN_p2" any get --id "$TA" --at "$I0"
-	[ "$CODE $OUT" = "$M1" ] || fail "p2's read of ticket a by identity differs from a missing one: [$CODE $OUT] [$M1]"
-	as "$TOKEN_p2" any diff --tenant demo --from "$I0" --to "$I3"
-	D1="$CODE $OUT"
-	as "$TOKEN_p2" any diff --tenant demo/nope --from "$I0" --to "$I3"
-	D2="$CODE $OUT"
-	[ "${D1%% *}" != 0 ] && [ "$D1" = "$D2" ] || fail "p2's diff of demo and of a missing tenant differ: [$D1] [$D2]"
-	as "$TOKEN_p2" 0 diff --tenant demo/sub --from "$I0" --to "$I3"
-	need "~ ticket s" "p2's diff of demo/sub"
-	as "$TOKEN_p2" any status
-	[ "$CODE" != 0 ] || fail "p2, granted only demo/sub, read the status: $OUT"
-	say "6. p2, admin on demo/sub only: ticket a in demo and a missing ticket give the same answer (exit ${M1%% *}: ${M1#* }), and so do diff --tenant demo and a missing tenant; p2 reads demo/sub, and is refused the status"
+	# The history: see h_setup.
+	h_setup "$WORK/h"
+	h_step5 ""
 
 	# 9. The reference history's cost: 10,000 target changes. A roster holds 100
 	# references; each write points all of them at other teams. The growth of
@@ -1230,6 +1249,212 @@ EOF
 	[ "$(field failed_entries)" = 0 ] || fail "failed_entries is $(field failed_entries)"
 	stop
 	say "10. stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
+fi
+
+if wants 4; then
+	step "4. The first demonstration's steps 5 and 6, in both orders"
+	# docs/design.md, "Build path": 5. Query the state as it was before. 6.
+	# Change incompatibly a kind whose fields the release's own code does not
+	# read, such as a kind the tenant declared, and see the plan list every
+	# affected object and carry the migration. A change to a field the release
+	# reads is refused instead. Steps 5 and 6 also run in the other order.
+	#
+	# Each order runs on a fresh store with step 2's history (h_setup), then two
+	# tickets by p3, a second person, admin at the root: c in demo, size "XL",
+	# and q in demo/sub, size "4". Step 5 is step 2's assertions 1 to 6
+	# (h_step5). Step 6 adds an optional note to ticket (kind revision 2,
+	# extending 1, nothing rewritten), then converts size from string to int
+	# with fallback 0 (revision 3, tables of its own), and tries route.host as
+	# an int. Order A runs step 5, step 6, then step 5 again; order B runs step
+	# 6, then step 5.
+	X3=$ROOT/examples/stage3
+	# as TOKEN WANT ARGS...: nx with another token.
+	as() {
+		local tok=$1 want=$2
+		shift 2
+		OUT=$(NEXTGEN_TOKEN=$tok "$BIN" "$@" --dir "$D" 2>&1)
+		CODE=$?
+		if [ "$want" != any ] && [ "$CODE" != "$want" ]; then
+			fail "nextgen $* exited $CODE, want $want: $OUT"
+		fi
+	}
+	fig() { nx 0 "$BIN" status --field "$1"; say "$OUT"; }
+	# tickets FILE: name, identity and writer of every ticket in demo and demo/sub.
+	tickets() {
+		nx 0 "$BIN" list ticket --tenant demo
+		say "$OUT" >"$1"
+		nx 0 "$BIN" list ticket --tenant demo/sub
+		say "$OUT" >>"$1"
+		awk '{print $1, $2, $5}' "$1" | sort >"$1.writers"
+	}
+	# kindput KIND SED TAIL: a put of KIND as it reads now, its fields passed
+	# through SED and TAIL added after them.
+	kindput() {
+		local cl cv cp dg fs
+		nx 0 "$BIN" get kind "$1" --tenant root --field class
+		cl=$OUT
+		nx 0 "$BIN" get kind "$1" --tenant root --field converges
+		cv=$OUT
+		nx 0 "$BIN" get kind "$1" --tenant root --field copies
+		cp=$OUT
+		nx 0 "$BIN" get kind "$1" --tenant root --field diagnoses
+		dg=$OUT
+		nx 0 "$BIN" get kind "$1" --tenant root --field fields
+		fs=$(say "$OUT" | sed "$2")
+		printf '{"changes": [{"op": "put", "kind": "kind", "name": "%s", "fields": {"class": "%s", "converges": "%s", "copies": %s, "diagnoses": %s, "fields": %s%s}}]}\n' \
+			"$1" "$cl" "$cv" "$cp" "$dg" "$fs" "$3"
+	}
+
+	# s4_store ORDER: a fresh store with step 2's history and p3's two tickets.
+	s4_store() {
+		TOK=$WORK/tokens4$1
+		TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1) || fail "token add owner"
+		TOKEN_p3=$("$BIN" token add --file "$TOK" --person p3 --role admin | tail -1) || fail "token add p3"
+		h_setup "$WORK/s4$1"
+		as "$TOKEN_p3" 0 apply -f "$X3/p3-tickets.json" --tenant demo
+		need committed "p3's ticket c"
+		as "$TOKEN_p3" 0 apply -f "$X3/p3-sub-tickets.json" --tenant demo/sub
+		need committed "p3's ticket q"
+		nx 0 "$BIN" get ticket c --tenant demo --field writer
+		[ "$OUT" = p3 ] || fail "ticket c's writer is $OUT, want p3"
+	}
+
+	# s4_step6 ORDER: the first demonstration's step 6. Sets N (the note's
+	# index), LM (the last index before the convert) and M (the convert's).
+	s4_step6() {
+		local o=$1 c
+		tickets "$D-w0"
+		[ "$(wc -l <"$D-w0.writers" | tr -d ' ')" = 5 ] || fail "not 5 tickets: $(cat "$D-w0")"
+		# A compatible change first: it rewrites nothing.
+		nx 0 "$BIN" plan -f "$X3/kind-ticket-note.json" --tenant demo
+		need "migration of kind ticket: revision 1 -> 2, extends revision 1's tables" "the plan of note"
+		need "  0 objects rewritten" "the plan of note"
+		nx 0 "$BIN" apply -f "$X3/kind-ticket-note.json" --tenant demo
+		need committed "the apply of note"
+		N=$(say "$OUT" | sed -n 's/^committed at index //p')
+		say "${o}6.1. note added to ticket at index $N: kind revision 2, extending revision 1's tables; the plan says 0 objects rewritten"
+		# The incompatible change: size from string to int, fallback 0.
+		nx 0 "$BIN" plan -f "$X3/kind-ticket-int.json" --tenant demo
+		say "$OUT" >"$D-plan"
+		say "$OUT"
+		need "migration of kind ticket: revision 2 -> 3, tables of its own" "the convert's plan"
+		need "    ~ size (field 1): converted from string to int, fallback 0" "the convert's plan"
+		need "  tenant root/demo: 3 objects rewritten" "the convert's plan"
+		need "  tenant root/demo/sub: 2 objects rewritten" "the convert's plan"
+		need "warning[W0801]: tenant root/demo/sub: 2 of its ticket objects are rewritten by tenant root/demo's change to kind ticket" "the convert's plan"
+		need "  5 objects rewritten" "the convert's plan"
+		# Every affected object, under its tenant, with its writer and its change.
+		c=$(awk '/^  tenant /{t=$2} /^    ticket /{print t, $2, $4, $5, $6, $7, $8, $9}' "$D-plan" | LC_ALL=C sort | tr '\n' ';')
+		[ "$c" = 'root/demo/sub: q (writer p3): size: "4" -> 4;root/demo/sub: s (writer owner): size: "2" -> 2;root/demo: a (writer owner): size: "5" -> 5;root/demo: b (writer owner): size: "1" -> 1;root/demo: c (writer p3): size: "XL" -> 0;' ] ||
+			fail "the plan does not list the five tickets by tenant, each with its writer and change: $c"
+		grep -q '^  entry size [0-9]* bytes, of a migration limit of 4194304$' "$D-plan" || fail "the plan does not give the entry's size against the limit"
+		say "${o}6.2. the plan of size to int: every affected object by tenant (demo: a, b, c; demo/sub: q, s), c's \"XL\" taken by the fallback 0, a warning for demo/sub, and $(sed -n 's/^  entry size \([0-9]*\) bytes.*/an entry of \1 bytes/p' "$D-plan") of 4194304"
+		LM=$(fig generation).$(fig last)
+		nx 0 "$BIN" apply -f "$X3/kind-ticket-int.json" --tenant demo
+		need committed "the convert"
+		need "5 objects rewritten into the kind's new revision, with no outcome each" "the convert"
+		M=$(say "$OUT" | sed -n 's/^committed at index //p')
+		[ "$(fig failed_entries)" = 0 ] || fail "failed_entries is $(fig failed_entries)"
+		nx 0 "$BIN" get kind ticket --tenant demo
+		need "describes  kind revision 3 (" "kind ticket after the convert"
+		say "$OUT" | grep -q '^     7 migration    \[{.*"step":"convert".*}\]$' || fail "kind ticket does not carry the convert step: $OUT"
+		c=$("$BIN" debug store --dir "$D" --kind ticket 2>&1) || fail "debug store: $c"
+		say "$c" | grep -q '^ticket revision 3: 5 live ' || fail "debug store: $c"
+		[ "$(say "$c" | grep -c ': 0 live ')" = 2 ] || fail "debug store: $c"
+		tickets "$D-w1"
+		diff "$D-w0.writers" "$D-w1.writers" >/dev/null || fail "a ticket's writer changed: $(diff "$D-w0.writers" "$D-w1.writers")"
+		say "${o}6.3. applied at index $M: kind ticket at revision 3, carrying the convert step; debug store: $(say "$c" | sed 's/ (.*//' | tr '\n' ';' | sed 's/;$//; s/;/, /g'); every writer kept (a, b, s by owner; c, q by p3)"
+		# A field the release reads: route.host to an int, even with a convert step.
+		kindput route 's/"name":"host","required":true,"type":{"base":"string","max_len":253}/"name":"host","required":true,"type":{"base":"int"}/' \
+			', "migration": [{"step": "convert", "field": "host", "fallback": 0}]' >"$D-route.json"
+		grep -q '"name":"host","required":true,"type":{"base":"int"}' "$D-route.json" || fail "the route kind's host field did not read as expected: $(cat "$D-route.json")"
+		c=$(fig last)
+		nx 2 "$BIN" apply -f "$D-route.json" --tenant root
+		need "error[P0501] route.host (field 1): read by this release (plan's route checks; the node's gateways)" "route.host to an int"
+		[ "$(fig last)" = "$c" ] || fail "the refused change moved the log from $c to $(fig last)"
+		say "${o}6.4. route.host to an int, with a convert step: refused, the log unchanged: $(say "$OUT" | grep P0501)"
+	}
+
+	# s4_past ORDER: step 5 across the migration, read after it: the shapes,
+	# revisions and references as they were.
+	s4_past() {
+		local o=$1 KR1 KR3 NOW
+		nx 0 "$BIN" get kind ticket --tenant demo --at "$I0"
+		KR1=$(say "$OUT" | sed -n 's/^  describes  kind revision 1 (\(.*\))$/\1/p')
+		[ -n "$KR1" ] || fail "get kind ticket --at I0 does not describe revision 1: $OUT"
+		nx 0 "$BIN" get kind ticket --tenant demo
+		KR3=$(say "$OUT" | sed -n 's/^  describes  kind revision 3 (\(.*\))$/\1/p')
+		[ -n "$KR3" ] || fail "kind ticket is not at revision 3: $OUT"
+		nx 0 "$BIN" get ticket a --tenant demo --at "$I0"
+		say "$OUT"
+		need "as of index $I0, commit time " "get ticket a --at I0"
+		need "(kind revision $KR1)" "get ticket a --at I0"
+		say "$OUT" | grep -Eq '^ +1 size +"3"$' || fail "get ticket a --at I0 does not show size \"3\", a string: $OUT"
+		has " note " && fail "get ticket a --at I0 shows note, which did not exist then: $OUT"
+		need "team[0] -> t2 unresolved" "get ticket a --at I0"
+		nx 0 "$BIN" get ticket b --tenant demo --at "$I0"
+		need "(kind revision $KR1)" "get ticket b --at I0"
+		need "team[0] -> t1 $X" "get ticket b --at I0"
+		nx 0 "$BIN" get ticket a --tenant demo
+		need "(kind revision $KR3)" "get ticket a"
+		say "$OUT" | grep -Eq '^ +1 size +5$' || fail "get ticket a does not show size 5, an int: $OUT"
+		say "${o}5.7. get ticket a --at I0: size \"3\", a string, in kind revision 1 ($KR1), its team t2 not yet resolved; ticket b's team then was t1 X ($X); today ticket a is size 5 in kind revision 3 ($KR3)"
+		NOW=$(fig generation).$(fig applied)
+		nx 0 "$BIN" diff --id "$TA" --from "$I0" --to "$NOW"
+		say "$OUT"
+		[ "$(say "$OUT" | wc -l | tr -d ' ')" = 4 ] || fail "diff --id a --from I0 --to now: $OUT"
+		[ "$(say "$OUT" | sed -n 2p)" = "~ ticket a $TA" ] || fail "diff --id a --from I0 --to now: $OUT"
+		say "$OUT" | grep -q '^    size (field 1): "3" -> 5$' || fail "diff --id a --from I0 --to now does not show \"3\" -> 5: $OUT"
+		say "$OUT" | grep -q '^    note (field 3): null -> ""$' || fail "diff --id a --from I0 --to now does not show note as new: $OUT"
+		say "${o}5.8. diff --id a --from I0 --to $NOW: size \"3\" (kind revision 1) -> 5 (kind revision 3), and note, which revision 1 lacked"
+		# Just before the convert, by index and by time.
+		nx 0 "$BIN" list ticket --tenant demo --at "$LM"
+		say "$OUT"
+		TLM=$(say "$OUT" | sed -n "s/^as of index $LM, commit time \(.*\)\$/\1/p")
+		[ -n "$TLM" ] || fail "list ticket --at LM does not name its read point: $OUT"
+		[ "$(say "$OUT" | grep '^ ' | tr -d ' ' | tr '\n' ' ')" = 'size="5" team="t2" size="1" team="t2" size="XL" team="t2" ' ] ||
+			fail "list ticket --at LM does not show the sizes as strings: $OUT"
+		nx 0 "$BIN" get ticket c --tenant demo --at "$TLM"
+		need "as of index $LM, commit time $TLM" "get ticket c --at TLM"
+		need "(kind revision $KR1)" "get ticket c --at TLM"
+		say "$OUT" | grep -Eq '^ +1 size +"XL"$' || fail "get ticket c --at TLM does not show size \"XL\": $OUT"
+		say "${o}5.9. list ticket --at $LM, the last index before the convert at $M: a \"5\", b \"1\", c \"XL\", all strings; its commit time $TLM resolves to index $LM, and ticket c then reads \"XL\" in kind revision 1"
+		nx 0 "$BIN" diff --tenant demo --from "$LM" --to "$M"
+		say "$OUT"
+		[ "$(say "$OUT" | grep '^[-+~] ' | cut -d' ' -f1-3 | tr '\n' ';')" = '~ kind ticket;~ ticket a;~ ticket b;~ ticket c;' ] ||
+			fail "diff --tenant demo across the convert does not show exactly kind ticket and tickets a, b and c changed: $OUT"
+		say "$OUT" | grep -q '^    migration (field 7): \[\] -> \[{"fallback":0,"field":"size","step":"convert"}\]$' || fail "diff --tenant demo across the convert does not show the kind's migration: $OUT"
+		say "$OUT" | grep -q '^    size (field 1): "XL" -> 0$' || fail "diff --tenant demo across the convert does not show c's fallback: $OUT"
+		say "${o}5.10. diff --tenant demo --from $LM --to $M: kind ticket changed, with its migration step, and tickets a, b and c, \"XL\" -> 0 among them; nothing from demo/sub"
+	}
+
+	say "-- order A: step 5, then step 6, then step 5 again"
+	s4_store a
+	say "A. step 5, before any migration:"
+	h_step5 "A5."
+	say "A. step 6:"
+	s4_step6 A
+	say "A. step 5 again, after the migration:"
+	h_step5 "A5."
+	s4_past A
+	stop
+
+	say ""
+	say "-- order B: step 6, then step 5"
+	s4_store b
+	say "B. step 6, before any as-of read:"
+	s4_step6 B
+	say "B. step 5, at points before the migration:"
+	h_step5 "B5."
+	s4_past B
+	stop
+
+	say ""
+	say "not shown, because of the stage's three cuts (plans/stage3.md, \"The three cuts\"):"
+	say "  a watch seeing the migration: subscriptions are cut, so there is no feed for tenants and no watch in the command-line tool; the internal Subscribe carries the move rows, and no controller watches a declared kind"
+	say "  a query language over the past: query workers are cut; the past is read by get --at, list --at and diff, not by a query"
+	say "  the 150,000-object migration: the chunked migration is cut; a migration is one log entry of at most 4 MiB, about 13,000 tickets at slice 3's 320 bytes an object"
+	say "stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
 fi
 
 nested_reads

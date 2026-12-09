@@ -946,6 +946,56 @@ Where the code forced a different choice, or the plan was silent:
 - **ADR 0009:** the entry's `move` row, with `from` and `retiring`, and the rule that a migration's entry is checked whole before it is proposed.
 - **design.md, "Changing a kind":** as the plan says above, and the reference limit.
 
+### Build log: slice 4
+
+Built on tree `6f9a6127` (slices R, 1, 2 and 3 with their fixes, and the other track's node link) as the slice says: a script step and its examples, with no change to product code. `scripts/stage3.sh` step 4 runs the first demonstration's steps 5 and 6 in both orders, each on a fresh store. Step 2's history and its assertions 1 to 6 moved into two functions, `h_setup` and `h_step5`, which step 2 and step 4 both call; step 2's output is unchanged. New examples in `examples/stage3/`: `kind-ticket-note.json` (ticket revision 2, an optional `note`), `kind-ticket-int.json` (`size` from string to int, a convert with fallback 0), `p3-tickets.json` and `p3-sub-tickets.json` (tickets c and q, written by a second person).
+
+**The store, in both orders.** Step 2's history: tenant `demo` with child `demo/sub`, kinds `team`, `ticket` and `roster` declared in `demo`, and indexes I0 to I3 as slice 2's build log gives them. Then p3, a second person and admin on the root, writes ticket c in `demo` with size `"XL"` and ticket q in `demo/sub` with size `"4"`. So five tickets of the migrated kind, written by two persons: a, b and s by the owner, c and q by p3. Step 6 is two changes: `note` added (revision 2, extending revision 1's tables, nothing rewritten), then `size` converted from string to int with fallback 0 (revision 3, tables of its own).
+**Order A: step 5, step 6, then step 5 again.**
+- Step 5, before any migration: slice 2's assertions 1 to 6 hold as in step 2 (A5.1 to A5.6).
+- Step 6:
+  - The plan of `note` says `0 objects rewritten`, revision 1 to 2, extending revision 1's tables.
+  - The plan of the convert says `migration of kind ticket: revision 2 -> 3, tables of its own` and `~ size (field 1): converted from string to int, fallback 0`. It lists every affected ticket under its tenant, with its writer and its change: in `root/demo` a `"5" -> 5`, b `"1" -> 1` and c `"XL" -> 0` (the fallback); in `root/demo/sub` q `"4" -> 4` and s `"2" -> 2`. It warns `demo/sub` (W0801) and gives the entry's size, 3,726 bytes of 4,194,304.
+  - After apply, `get kind ticket` describes revision 3 and carries the convert step in `migration`, `debug store --kind ticket` gives revision 3 five live and revisions 1 and 2 none, and every ticket's writer is unchanged.
+  - A changeset putting the root `route` kind with `host` as an int, with a convert step for it, is refused, and the log does not move: `error[P0501] route.host (field 1): read by this release (plan's route checks; the node's gateways)`.
+- Step 5 again, after the migration:
+  - Assertions 1 to 6 hold unchanged.
+  - `get ticket a --at I0` shows size `"3"`, a string, in kind revision 1 (the identity `get kind ticket --at I0` describes as revision 1), and no `note`. Today ticket a is size 5 in kind revision 3.
+  - `diff --id a --from I0 --to <applied index>` shows `size (field 1): "3" -> 5` and `note (field 3): null -> ""`.
+  - `list ticket --at LM`, LM the last index before the convert, shows a `"5"`, b `"1"` and c `"XL"`, all strings. LM's commit time resolves to LM, and ticket c read at that time is `"XL"` in revision 1.
+  - `diff --tenant demo --from LM --to M`, M the convert's index, shows exactly kind ticket (its fields and `migration (field 7): [] -> [{"fallback":0,"field":"size","step":"convert"}]`) and tickets a, b and c with their size changes, c's `"XL" -> 0` among them. Nothing from `demo/sub`.
+
+**Order B: step 6, then step 5.** The same store and the same step 6, with no as-of read before it. Then every step 5 assertion of order A's second pass holds, reading only points before the migration: slice 2's assertions 1 to 6 (as-of by index and by time, the list at I0, the object diff, the tenant diff, and one answer for another tenant's object and a missing one), the earlier shapes and references (`get ticket a --at I0`: `"3"` in revision 1, its team t2 not yet resolved; `get ticket b --at I0`: team t1, identity X), the time just before the migration resolving to LM, below M, and the two diffs across it.
+
+**Departures, where the plan or the brief was more than the build or the scenario allows.**
+- **"with team X".** In slice 2's scenario ticket a points at t2 at I0, unresolved until I1, because a reference is a dependency and t1 is deleted at I2 (slice 2's build log). So the script checks a's reference at I0 as `t2 unresolved`, and ticket b's as t1 with identity X.
+- **"5 (revision 3)".** The convert makes revision 3 because a compatible change, `note`, comes first, as in slice 3. Without it the convert would make revision 2.
+- **"--to now".** `diff` takes an index or a commit time, not `now`. The script passes the applied index from `status`.
+- **The diff does not name kind revisions.** `diff --id a` across the migration prints `"3" -> 5`: the quotes show the type, but no line says revision 1 or 3. The script shows the revisions with `get --at` on each side. To print them, the diff would carry both sides' kind revision numbers: about 15 lines in `internal/api/history.go` and `internal/cli/cli.go`. Not done, since nothing is wrong in what it prints.
+- **Two persons.** Slice 2's p2 holds a read-only token below the root and cannot write. p3, admin on the root as in slice 3, writes c and q, so "each writer is kept" covers two writers, as build-plan stage 3's "done when" asks.
+- **The route change carries a convert step**, so that the reader is the only reason for the refusal. Without one, P0508 would be named beside P0501.
+
+**What the build shows short of the design, beside its sentences.**
+- ADR 0002: "A query over a span uses the union of the columns of the kind revisions in it … a column a row's kind revision lacks is marked absent in the answer, not filled in." A diff across a kind change shows a field the earlier revision lacked as `null` (`note (field 3): null -> ""`), not marked absent. Queries are cut, so the mark exists nowhere yet. Cost of a mark in the diff: a flag on each side of a field's change and its words in the CLI, about 15 lines.
+- ADR 0002: "An as-of query uses the schema of its time … as of the migration's log entry the new shape applies, and one entry earlier the old one." At LM, after `note` and before the convert, the kind was at revision 2. `get ticket c --at LM` and `list --at LM` show each row in revision 1, the revision it was written under, with no `note` and no mark that the kind had one then. The answer names the row's revision, not the one current at the read point. By inference from slice 2's rule (a row is read in the revision current at its own index), not checked against a read made at LM: a current read then would have shown `note` as `""`.
+- design.md, Build path, step 5: "Query the state as it was before." Shown by `get --at`, `list --at` and `diff`, not by a query: query workers are the first cut.
+
+**Not shown, because of the three cuts** (the script prints these three lines):
+- a watch seeing the migration: subscriptions are cut, so there is no feed for tenants and no watch in the command-line tool. The internal `Subscribe` carries the move rows, and no controller watches a declared kind.
+- a query language over the past: query workers are cut.
+- the 150,000-object migration: the chunked migration is cut. A migration is one log entry of at most 4 MiB, about 13,000 tickets at slice 3's 320 bytes an object.
+
+**Defects found:** none. No assertion failed on product code.
+
+**Runs**, one each, on the laptop unless named: `STEPS=4 scripts/stage3.sh` passed. The whole `scripts/stage3.sh` (steps R, 1, 2, 3 and 4, its binaries built and vetted first) passed in 46 s. `scripts/stage1.sh` passed in 48 s, `scripts/stage2.sh` in 200 s, and `scripts/stage4.sh` inside the laptop's test VM in 115 s, each with no nested read reported. `go build` and `go vet` are clean, and `debug protocol --check` and `debug seed --check` print `ok` with the pins unchanged. No timing check failed, so none was run a second time.
+
+#### What this means for the ADRs
+
+- **design.md, "Build path":** after step 6, a line as the first build shows it: "Steps 5 and 6 ran in both orders in stage 3 of the first build, on a kind a tenant declared, five objects in two tenants written by two persons: the plan listed each object by tenant with its writer and change and carried the migration, `route.host` was refused naming its reader, and after the migration `get --at`, `list --at` and `diff` gave the earlier shapes, kind revisions and references. Not shown: a watch seeing the migration, a query language over the past, and a migration of 150,000 objects, which the stage's cuts leave out."
+- **design.md, limits:** remove "The first demonstration's steps 5 and 6 have never run."
+- **ADR 0002:** beside "marked absent in the answer, not filled in", add: "In the first build there is no query; a diff across a kind change shows a field the earlier revision lacked as null, not marked absent." Beside "An as-of query uses the schema of its time", add: "In the first build an as-of read shows each row in the kind revision it was written under, which the answer names, not in the revision current at the read point."
+- **build-plan.md, stage 3, "Done when" 1:** shown by `scripts/stage3.sh` step 4, with two persons writing objects of the migrated kind.
+
 ## Critical files for implementation
 
 - `experiments/first-build/internal/store/apply.go`

@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -49,9 +51,104 @@ const (
 type providerFault struct {
 	code  string
 	facts map[string]string
+	// detail goes to the control plane's log only: what a connection attempt returned says
+	// what listens where on the control plane's network, and a diagnosis is read more widely.
+	detail string
 }
 
+// unreached is a request that got no answer from the provider: the name did not resolve, the
+// address is refused, nothing listened, or TLS did not verify. The diagnosis says only that;
+// detail has the rest, for the log.
+type unreached struct{ detail string }
+
+func (u *unreached) Error() string {
+	return "the provider could not be reached over verified TLS; the control plane's log says why"
+}
+
+// refusedAddr says why the control plane does not connect to ip, or "". Private addresses
+// are allowed: a home's identity provider lives on one. Refused: loopback (the control
+// plane's own machine), link-local (which holds cloud metadata services), multicast,
+// unspecified, and the reserved and documentation ranges.
+func refusedAddr(ip netip.Addr, loopback bool) string {
+	ip = ip.Unmap()
+	switch {
+	case ip.IsLoopback():
+		if loopback {
+			return ""
+		}
+		return "loopback"
+	case ip.IsUnspecified():
+		return "unspecified"
+	case ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsInterfaceLocalMulticast():
+		return "link-local"
+	case ip.IsMulticast():
+		return "multicast"
+	}
+	for _, r := range reservedNets {
+		if r.Contains(ip) {
+			return "reserved"
+		}
+	}
+	return ""
+}
+
+var reservedNets = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range []string{"0.0.0.0/8", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"2001:db8::/32", "100::/64", "2001:2::/48"} {
+		out = append(out, netip.MustParsePrefix(s))
+	}
+	return out
+}()
+
+// providerDial resolves the host once, checks every address it resolved to, and connects to
+// a checked address: the address dialled is the address checked, so a second lookup cannot
+// give another. An address in a refused range is never dialled.
+func providerDial(loopback bool) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return nil, err
+		}
+		var last error
+		var refused []string
+		d := net.Dialer{Timeout: providerTimeout}
+		for _, ip := range ips {
+			if why := refusedAddr(ip, loopback); why != "" {
+				refused = append(refused, why)
+				continue
+			}
+			conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip.Unmap().String(), port))
+			if err == nil {
+				return conn, nil
+			}
+			last = err
+		}
+		if last == nil {
+			return nil, &answered{say: fmt.Sprintf("the issuer's host resolves only to addresses the control plane does not connect to (%s); a private address is allowed, loopback, link-local, multicast, unspecified and reserved ones are not",
+				strings.Join(refused, ", "))}
+		}
+		return nil, last
+	}
+}
+
+// answered is an answer that is not a provider's, with a detail for the log only.
+type answered struct{ say, detail string }
+
+func (a *answered) Error() string { return a.say }
+
 func (f *providerFault) Error() string {
+	if f.detail != "" {
+		return f.say() + " (" + f.detail + ")"
+	}
+	return f.say()
+}
+
+func (f *providerFault) say() string {
 	for _, k := range []string{"error", "missing", "found"} {
 		if v := f.facts[k]; v != "" {
 			return f.code + ": " + v
@@ -79,7 +176,7 @@ func shown(s string) string {
 
 // providerClient is the HTTP client for one provider: no proxy, no redirects, no connection
 // kept, the system's roots and the object's ca.
-func providerClient(caPEM string) (*http.Client, error) {
+func providerClient(caPEM string, loopback bool) (*http.Client, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
 		pool = x509.NewCertPool()
@@ -89,7 +186,7 @@ func providerClient(caPEM string) (*http.Client, error) {
 	}
 	return &http.Client{
 		Timeout: providerTimeout,
-		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, MaxResponseHeaderBytes: providerHeaderMax,
+		Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true, MaxResponseHeaderBytes: providerHeaderMax, DialContext: providerDial(loopback),
 			TLSHandshakeTimeout: providerTimeout, ResponseHeaderTimeout: providerTimeout,
 			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -109,7 +206,11 @@ func providerGet(ctx context.Context, cl *http.Client, u string) ([]byte, error)
 		if errors.As(err, &ue) { // the URL is already in the diagnosis
 			err = ue.Err
 		}
-		return nil, errors.New(strings.Trim(shown(err.Error()), `"`))
+		var a *answered
+		if errors.As(err, &a) {
+			return nil, a
+		}
+		return nil, &unreached{detail: strings.Trim(shown(err.Error()), `"`)}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
@@ -117,14 +218,14 @@ func providerGet(ctx context.Context, cl *http.Client, u string) ([]byte, error)
 		if l, err := url.Parse(resp.Header.Get("Location")); err == nil && l.Host != "" {
 			to = shown(l.Scheme + "://" + l.Host)
 		}
-		return nil, fmt.Errorf("it answered %d, a redirect to %s; no redirect is followed", resp.StatusCode, to)
+		return nil, &answered{say: fmt.Sprintf("it answered %d, a redirect; no redirect is followed", resp.StatusCode), detail: "the redirect is to " + to}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("it answered %d", resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, providerBodyMax+1))
 	if err != nil {
-		return nil, errors.New(strings.Trim(shown(err.Error()), `"`))
+		return nil, &answered{say: "its answer could not be read in full", detail: strings.Trim(shown(err.Error()), `"`)}
 	}
 	if len(b) > providerBodyMax {
 		return nil, fmt.Errorf("its answer is over the limit of %d bytes", providerBodyMax)
@@ -152,15 +253,26 @@ func endpoint(u, issuerOrigin string) string {
 }
 
 // readProvider reads and checks the provider at issuer.
-func readProvider(ctx context.Context, issuer, caPEM string) (*providerRead, *providerFault) {
+func readProvider(ctx context.Context, issuer, caPEM string, loopback bool) (*providerRead, *providerFault) {
 	docURL := strings.TrimSuffix(issuer, "/") + "/.well-known/openid-configuration"
+	detail := func(err error) string {
+		var u *unreached
+		var a *answered
+		switch {
+		case errors.As(err, &u):
+			return u.detail
+		case errors.As(err, &a):
+			return a.detail
+		}
+		return ""
+	}
 	unreadable := func(err error) *providerFault {
-		return &providerFault{"R0601", map[string]string{"url": docURL, "error": err.Error()}}
+		return &providerFault{code: "R0601", facts: map[string]string{"url": docURL, "error": err.Error()}, detail: detail(err)}
 	}
 	if why := derive.ValidIssuer(issuer); why != "" {
 		return nil, unreadable(errors.New("the issuer is not usable: " + why))
 	}
-	cl, err := providerClient(caPEM)
+	cl, err := providerClient(caPEM, loopback)
 	if err != nil {
 		return nil, unreadable(err)
 	}
@@ -184,11 +296,11 @@ func readProvider(ctx context.Context, issuer, caPEM string) (*providerRead, *pr
 		return nil, unreadable(errors.New("its answer is not the JSON document OpenID Connect Discovery describes"))
 	}
 	if doc.Issuer != issuer {
-		return nil, &providerFault{"R0602", map[string]string{"found": strings.Trim(shown(doc.Issuer), `"`), "declared": issuer}}
+		return nil, &providerFault{code: "R0602", facts: map[string]string{"found": strings.Trim(shown(doc.Issuer), `"`), "declared": issuer}}
 	}
 	origin := derive.Origin(issuer)
 	lacks := func(format string, a ...any) *providerFault {
-		return &providerFault{"R0603", map[string]string{"missing": fmt.Sprintf(format, a...)}}
+		return &providerFault{code: "R0603", facts: map[string]string{"missing": fmt.Sprintf(format, a...)}}
 	}
 	out := &providerRead{Issuer: issuer, AuthorizationEndpoint: doc.AuthorizationEndpoint, TokenEndpoint: doc.TokenEndpoint,
 		JWKSURI: doc.JWKSURI, Algs: []string{}, PKCE: "s256", TokenAuth: "basic"}
@@ -229,7 +341,7 @@ func readProvider(ctx context.Context, issuer, caPEM string) (*providerRead, *pr
 	out.Scopes = derive.SignInScopes(doc.Scopes)
 
 	nokeys := func(err error) *providerFault {
-		return &providerFault{"R0604", map[string]string{"url": doc.JWKSURI, "error": err.Error()}}
+		return &providerFault{code: "R0604", facts: map[string]string{"url": doc.JWKSURI, "error": err.Error()}, detail: detail(err)}
 	}
 	body, err = providerGet(ctx, cl, doc.JWKSURI)
 	if err != nil {

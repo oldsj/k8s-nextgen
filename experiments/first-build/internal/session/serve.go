@@ -508,10 +508,11 @@ func (r *Registry) assign(n *node, c *conn) {
 			}
 			slices.SortFunc(refs, func(a, b view.CertRef) int { return strings.Compare(a.Cert.Domain, b.Cert.Domain) })
 		}
-		signKey, _ = view.ReadSignInKey(v, r.k, derive.SignInKeySecret)
+		signKey = view.ReadSignInKey(v, r.k, derive.SignInKeySecret)
 	}
 	// The tenant of each workload that runs a secret, to read its secrets' values.
 	tenants := map[ident.ID]string{}
+	own := map[string]string{} // "tenant path/secret" -> the controller a secret belongs to
 	for i := range set {
 		if len(set[i].Secrets) == 0 || err != nil {
 			continue
@@ -521,6 +522,7 @@ func (r *Registry) assign(n *node, c *conn) {
 			var t store.Tenant
 			if t, err = v.TenantByID(w.Tenant); err == nil {
 				tenants[set[i].Workload] = t.Path
+				r.ownSecrets(v, t, set[i].Secrets, own)
 			}
 		}
 	}
@@ -559,6 +561,13 @@ func (r *Registry) assign(n *node, c *conn) {
 			d := &set[i].Secrets[j]
 			if r.o.Keys == nil {
 				d.Error = "this control plane holds no secrets"
+				continue
+			}
+			// The control plane's own secrets are given to no workload, whatever the store
+			// holds: plan refuses the reference (P0507), and this is the same rule at the last
+			// step, for a store written before plan refused it. The value is not read.
+			if owner := own[tenants[set[i].Workload]+"/"+d.Secret]; owner != "" {
+				d.Error = fmt.Sprintf("secret %s is the control plane's own, of %s, and is given to no workload; remove it from the workload's secrets", d.Secret, owner)
 				continue
 			}
 			fields, err := r.o.Keys.ReadFields(r.ctx, tenants[set[i].Workload], d.Secret, d.Version)

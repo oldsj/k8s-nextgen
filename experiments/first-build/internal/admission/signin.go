@@ -140,6 +140,12 @@ func (e *edge) checkProvider(pd *pending) error {
 			bad("key_rotations", "key_rotations counts rotations of the sign-in key and only rises; it is %d", was.KeyRotations)
 		}
 	}
+	// One rotation a change: each rotation is one new version of the sign-in key, so the count
+	// starts at 0 and rises by one. A larger step would have the controller write a key every
+	// pass, and would end every sign-in at once with nothing in the plan a person would read as that.
+	if p.KeyRotations > was.KeyRotations+1 {
+		bad("key_rotations", "key_rotations is %d and rises by one a change, to %d: each rotation makes one new sign-in key", was.KeyRotations, was.KeyRotations+1)
+	}
 
 	// What plan says declaring it does.
 	trusted := "the system's roots"
@@ -173,8 +179,16 @@ func (e *edge) checkProvider(pd *pending) error {
 		case n == 1:
 			lines = append(lines, fmt.Sprintf("the sign-in key is rotated once: sign-ins made before it keep working, since the previous key is sent for %s more; a second rotation within that time ends them",
 				derive.Lifetime(p.SignedInForMs)))
-		case n > 1:
-			lines = append(lines, fmt.Sprintf("the sign-in key is rotated %d times: every sign-in made before this change ends, since no key sent afterwards opens it", n))
+		}
+		// The lifetime is sealed into each cookie when it is made, so a change reaches new
+		// sign-ins only. The previous key is sent for one lifetime as it is now declared.
+		if was.SignedInForMs != p.SignedInForMs && was.SignedInForMs != 0 {
+			lines = append(lines, fmt.Sprintf("signed_in_for changes from %s to %s for sign-ins made from now on; a sign-in already made keeps its %s",
+				derive.Lifetime(was.SignedInForMs), derive.Lifetime(p.SignedInForMs), derive.Lifetime(was.SignedInForMs)))
+			if p.SignedInForMs < was.SignedInForMs {
+				lines = append(lines, fmt.Sprintf("  after a rotation of the sign-in key the previous key is sent for %s, the new lifetime, so a rotation ends older sign-ins up to %s early; to end every sign-in now, rotate twice",
+					derive.Lifetime(p.SignedInForMs), derive.Lifetime(was.SignedInForMs-p.SignedInForMs)))
+			}
 		}
 	}
 	e.lines["identity_provider/"+name] = lines

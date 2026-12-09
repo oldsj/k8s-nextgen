@@ -923,3 +923,66 @@ Each needs the home provider and two signed-in routes, `a.<domain>` and `b.<doma
 ### Left in place
 
 On the test VM: one work directory of a failed first run, `/var/tmp/home-sign-in.jX9NA3`, with a test client secret and logs. A safety check refused its removal by the agent, so a person removes it. `/run/nextgen/secrets`, an empty directory from before this work, was left. The pod `c4-dev` is as before, with the newer binary, script and run logs.
+
+## Build log: fixes from the second independent check (control plane)
+
+Defects 1, 2, 3, 7 and 8 of `reports/level2-verification.md`, and the owner's decisions on its design questions, built on 9 December. Each fix has a step in `scripts/sign-in-cp.sh`.
+
+### A. The control plane's own secrets are a class of their own (defects 1, 2, 3)
+
+- **The class** (`internal/view/ownsecrets.go`). A secret is the control plane's own when a controller made it: the secret's writer is that controller, which its record already says, and no one else can become its writer. In the root tenant the names `sign-in-key`, `tls-*`, `acme-account` and `acme-account-*` are reserved for their controller whether or not the secret exists yet (`derive.ReservedSecret`). No field was added to the secret kind: a new value for a version's `how` is refused by the kind's own enum, and the writer already carries the fact, also in stores written before this fix.
+- **Nothing names one** (`internal/admission/secrets.go`, P0507). A workload, a domain's credential and an identity provider's client secret that name one are refused at plan time: "secret sign-in-key is the control plane's own, of controller:sign-in: nothing may be given it, and no object may name it".
+- **Nobody else writes or reads one.** `set`, `--stage`, `generate`, `roll`, `destroy` and `reveal` by a person or an agent are refused with P0507, on a secret a controller made and on a reserved name that holds nothing yet.
+- **The node send path** (`internal/session/serve.go`, `signin.go`). Before a workload's secret is read for a node, the session checks the class again from the store. One of the control plane's own is not read; the delivery carries an error, and the node does not start the instance. On a real node the agent turns that error into the instance's start failure, which is the workload's diagnosis. No new workload diagnosis was built: `internal/controllers/instances.go` is another implementer's.
+- **A controller does not adopt a secret it did not make.** `secrets.Service` refuses to read a secret under a reserved name whose writer is not that controller, for every caller: the sign-in controller, the certificates controller and the session. `controller:sign-in` opens R0606 on the identity provider, which names the writer and the versions and gives the command: `nextgen secret destroy sign-in-key --version N --tenant root`. That one command is allowed to the secret's own writer. Once every version in it is destroyed, the controller becomes the secret's writer (`admission.adopts`) and writes its own key in the next version.
+- **Rotation cannot wait on a reference.** A new version of one of the control plane's own secrets moves no object: the code that moved, or refused for, a workload that runs it is skipped for the class.
+- **`secret show` and `list`** print `made by controller:sign-in: the control plane's own…`, or `not made by controller:sign-in, which this name is reserved for: it is not used`.
+
+### B. The sign-in host is reserved
+
+Already built in the first half, and unchanged: a route in any tenant at a gateway's `sign_in_host` is R0209, and a `sign_in_host` that a route in any tenant holds is R0702. Step 4 shows both across tenants. Which tenant may claim which host under a domain was not built.
+
+### C. Where the control plane connects (defect 7)
+
+- `providerDial` (`internal/controllers/signin_fetch.go`) resolves the issuer's host once, checks every address, and connects to a checked address, so a second lookup cannot give another. Refused: loopback, link-local, multicast, unspecified, and the reserved and documentation ranges (`0.0.0.0/8`, `192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `240.0.0.0/4`, `2001:db8::/32`, `100::/64`, `2001:2::/48`). Private addresses and `100.64.0.0/10` are allowed.
+- `NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1`, honoured only with `NEXTGEN_TEST_HOOKS=1`, allows loopback for the test provider.
+- The diagnosis is coarse. Anything before an answer reads "the provider could not be reached over verified TLS; the control plane's log says why". A redirect's target is no longer in it. The detail is in the control plane's log only. A refused address is said as such, with the class and never a port's state.
+- Not done: plan does not refuse an issuer written as a refused address; the controller's diagnosis does, seconds later.
+
+### D. Where a secret is delivered (defect 8)
+
+Admission calls the one rule in `internal/nodeproto/secretrule.go`, which the node applies again: `CheckSecretPath`, `CheckSecretVariable`, and `CheckSecretDeliveries` on the set as the node will be sent it. Files land below `/run/secrets/` only; no exception was needed, since every example and script delivers there. Admission's own copy of the variable rule is gone.
+
+### E. Small
+
+- `key_rotations` starts at 0 and rises by one a change (P0104 otherwise), so the controller writes one key for each change a person makes.
+- The plan of a change to `signed_in_for` says that sign-ins already made keep their lifetime, and that after lowering it a rotation ends older sign-ins early, by how much.
+
+### Shown: `scripts/sign-in-cp.sh`
+
+- Step 3: nine commands on `sign-in-key`, `tls-anything`, `tls-d` and `acme-account` as the owner, each P0507, and the key still at v1; a root workload naming `sign-in-key`, `tls-d`, `tls-not-made-yet` or `acme-account`, a domain credential and a client secret naming the key, each P0507.
+- Step 6: `/etc/passwd`, a whole secret at `/etc`, one path inside another, `LD_PRELOAD` and `PATH`, each P0504; `/run/secrets/appkey` and `APP_KEY` accepted.
+- Step 7: `key_rotations` 1 to 500 refused; the plan of `signed_in_for` 12h to 1h.
+- Step 8: the diagnosis of a provider that is down holds no connection result.
+- Step 9, a second control plane, with a test hook (`NEXTGEN_TEST_SKIP_OWN_SECRET_CHECK=1`, only with `NEXTGEN_TEST_HOOKS=1`) that lets plan accept what a store from before these rules may hold. The owner's own `sign-in-key`: R0606, not used, a new version of it refused, its version destroyed, then the control plane's own key at v2. A root workload naming the key: its node logs `not sent: secret sign-in-key is the control plane's own`, and no value. With that workload still declared, a rotation reaches v3. Without the loopback hook, the issuer on loopback is never connected to.
+- Step 10: the key the owner chose is searched for with the rest. None is found.
+
+### Not shown
+
+- The certificates controller meeting a `tls-*` secret it did not make: the read is refused by the same code, and what diagnosis it then opens on the domain was not run. A person's `tls-*` or `acme-account` being taken over.
+- A real node: the start failure and the workload's diagnosis for a delivery that carries the error.
+- Link-local, multicast and reserved addresses: one function, run only for loopback. A name that resolves to several addresses.
+- R0606 ending: it ends with the next passed check of the provider, up to 10 minutes later.
+- An agent's commands on the class (only the owner's were run).
+
+### Choices and limits
+
+- **The class is told by the writer's actor name starting `controller:`.** A person so named would have their secrets treated as the control plane's own, which fails closed.
+- **A person's secret under a reserved name can still be revealed by its writer,** until they destroy it: it is their own value.
+- **Two test hooks were added,** both behind `NEXTGEN_TEST_HOOKS=1`. One relaxes plan's check; neither relaxes the session's or the controllers'.
+- **A fresh cluster declares `key_rotations: 0`.** A file carried over from another cluster with a higher count is refused, and says so.
+
+### What this means for the ADRs
+
+- The secrets ADR needs the class: who makes such a secret, that its names are reserved in the root tenant, that nothing may name it, and how a name taken earlier is cleared.
+- The node protocol ADR can say that the session re-checks a delivery's class at send time, and the node re-checks its path and variable.

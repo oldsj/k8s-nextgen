@@ -113,6 +113,7 @@ TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail 
 TOKEN_fake_a=$("$BIN" token add --file "$TOK" --node fake-a | tail -1)
 TOKEN_fake_b=$("$BIN" token add --file "$TOK" --node fake-b | tail -1)
 TOKEN_fake_c=$("$BIN" token add --file "$TOK" --node fake-c | tail -1)
+TOKEN_fake_d=$("$BIN" token add --file "$TOK" --node fake-d | tail -1)
 [ -n "$TOKEN_owner" ] && [ -n "$TOKEN_fake_c" ] || fail "token add printed no token"
 SECRET1="first-client-secret-$RANDOM$RANDOM$RANDOM"
 SECRET2="second-and-longer-client-secret-$RANDOM$RANDOM$RANDOM"
@@ -121,7 +122,7 @@ printf '%s' "$SECRET1" >"$PRIV/client-secret"
 # The control plane, with the sign-in controller's refresh and first retry at 3 s (10 min and
 # 1 min otherwise).
 mkdir -p "$D"
-NEXTGEN_TEST_HOOKS=1 NEXTGEN_SIGNIN_REFRESH=3s "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >>"$D.out" 2>>"$D.err" &
+NEXTGEN_TEST_HOOKS=1 NEXTGEN_SIGNIN_REFRESH=3s NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" >>"$D.out" 2>>"$D.err" &
 SPID=$!
 PIDS="$PIDS $SPID"
 i=0
@@ -217,15 +218,40 @@ show 'R0605'
 step "3. The sign-in key: made by the control plane, shown to nobody"
 waitfor 20 'sign-in-key' secret show sign-in-key --tenant root
 say "$OUT" | sed 's/^/    /'
-need "controller:sign-in" "the sign-in key's writer"
-nx any secret reveal sign-in-key --tenant root
-[ "$CODE" != 0 ] || fail "the owner revealed the sign-in key"
-say "secret reveal sign-in-key, as the owner, is refused:"
-show 'error'
-printf 'x' >"$PRIV/in"; nx any secret set sign-in-key --tenant root <"$PRIV/in"
-[ "$CODE" != 0 ] || fail "the owner set the sign-in key"
-say "secret set sign-in-key, as the owner, is refused:"
-show 'error'
+need "made by controller:sign-in: the control plane's own" "who made the sign-in key"
+# The control plane's own secrets: nobody else writes or reads one, nothing names one, and
+# their names are reserved whether or not the secret exists yet.
+printf 'x' >"$PRIV/in"
+for cmd in "secret reveal sign-in-key" "secret set sign-in-key" "secret set sign-in-key --stage" "secret roll sign-in-key" "secret destroy sign-in-key --version 1" \
+	"secret generate sign-in-key" "secret set tls-anything" "secret set tls-d" "secret generate acme-account"; do
+	nx any $cmd --tenant root <"$PRIV/in"
+	[ "$CODE" != 0 ] || fail "the owner's $cmd was not refused"
+	need "error[P0507]" "the owner's $cmd"
+	say "$cmd, as the owner:"
+	show 'P0507' | head -1 | cut -c1-260
+done
+nx 0 secret show sign-in-key --tenant root
+need "latest: v1" "the sign-in key after the refused commands"
+ref() { printf '{"changes":[{"op":"put","kind":"workload","name":"keythief","fields":{"image":"docker.io/library/busybox:1.37","secrets":[{"secret":"%s","field":"value","path":"/run/secrets/k"}]}}]}' "$1" >"$WORK/thief.json"; }
+for sn in sign-in-key tls-d tls-not-made-yet acme-account; do
+	ref "$sn"
+	nx 2 plan -f "$WORK/thief.json" --tenant root
+	need "error[P0507] keythief.secrets: secret $sn is the control plane's own" "a root workload that names $sn"
+done
+say "a workload in the root tenant that names sign-in-key, tls-d, tls-not-made-yet or acme-account:"
+show 'P0507|help'
+nx any apply -f "$WORK/thief.json" --tenant root
+[ "$CODE" != 0 ] || fail "a workload that names a control plane secret was applied"
+put credthief domain d2 '{"domain":"d2.example.com","dns":"rfc2136","credential":"sign-in-key","dns_server":"127.0.0.1:1","dns_key_name":"k"}'
+nx 2 plan -f "$WORK/credthief.json" --tenant root
+need "error[P0507] d2.credential" "a domain whose credential is the sign-in key"
+python3 -I - "$WORK/idp.json" >"$WORK/idpthief.json" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1])); c["changes"][0]["fields"]["client_secret"] = "sign-in-key"; print(json.dumps(c))
+PY
+nx 2 plan -f "$WORK/idpthief.json" --tenant root
+need "error[P0507] home.client_secret" "an identity provider whose client secret is the sign-in key"
+say "a domain's credential and the provider's client secret that name it are refused the same way (P0507)"
 grep -q "the sign-in key, secret sign-in-key, is at version 1 of 1" "$D.out" "$D.err" || fail "the server's log has no line for the key"
 
 step "4. A gateway's sign-in host, and a signed-in route: refusals, then the plan"
@@ -327,6 +353,28 @@ nx 0 secret show oidc --tenant root
 need "identity_provider home" "secret show names who runs the version"
 show 'identity_provider'
 
+# Where a secret may be delivered: files below /run/secrets/ only, none inside another's
+# directory, and no variable the loader or the shell acts on (nodeproto/secretrule.go, which
+# the node applies again).
+printf '%s' "an-ordinary-value" >"$PRIV/in"; nx 0 secret set appkey --tenant app <"$PRIV/in"
+deliver() { printf '{"changes":[{"op":"put","kind":"workload","name":"reader","fields":{"image":"docker.io/library/busybox:1.37","secrets":%s}}]}' "$1" >"$WORK/reader.json"; nx "$2" plan -f "$WORK/reader.json" --tenant app; }
+deliver '[{"secret":"appkey","field":"value","path":"/etc/passwd"}]' 2
+need "error[P0504] reader.secrets[0].path" "a secret file at /etc/passwd"
+need "is not below /run/secrets/" "a secret file at /etc/passwd"
+show 'P0504'
+deliver '[{"secret":"appkey","path":"/etc"}]' 2
+need "is not below /run/secrets/" "a whole secret as a directory at /etc"
+deliver '[{"secret":"appkey","path":"/run/secrets/a"},{"secret":"appkey","field":"value","path":"/run/secrets/a/b"}]' 2
+need "error[P0504] reader.secrets" "a secret file inside another delivery's directory"
+show 'P0504'
+deliver '[{"secret":"appkey","field":"value","deliver":"environment","variable":"LD_PRELOAD"}]' 2
+need "error[P0504] reader.secrets" "a secret in LD_PRELOAD"
+show 'P0504'
+deliver '[{"secret":"appkey","field":"value","deliver":"environment","variable":"PATH"}]' 2
+need "error[P0504] reader.secrets" "a secret in PATH"
+deliver '[{"secret":"appkey","field":"value","path":"/run/secrets/appkey"},{"secret":"appkey","field":"value","deliver":"environment","variable":"APP_KEY"}]' 0
+say "a file below /run/secrets/ and a variable named APP_KEY are accepted"
+
 step "7. Rotating the sign-in key: key_rotations rises by one"
 KEY1=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["keys"][0]["key"])' "$PRIV/fake-a.json")
 idp rot "$ISS" "$WORK/provider-root.pem" 1
@@ -346,6 +394,16 @@ idp down "$ISS" "$WORK/provider-root.pem" 0
 nx 2 plan -f "$WORK/down.json" --tenant root
 need "error[P0104] home.key_rotations" "key_rotations lowered"
 show 'P0104'
+idp jump "$ISS" "$WORK/provider-root.pem" 500
+nx 2 plan -f "$WORK/jump.json" --tenant root
+need "error[P0104] home.key_rotations: key_rotations is 1 and rises by one a change, to 2" "key_rotations raised by 499"
+show 'P0104'
+sed 's/"key_rotations": 1/"key_rotations": 1, "signed_in_for": "1h"/' "$WORK/rot.json" >"$WORK/shorter.json"
+nx 0 plan -f "$WORK/shorter.json" --tenant root
+need "signed_in_for changes from 12h to 1h for sign-ins made from now on; a sign-in already made keeps its 12h" "the plan of a shorter lifetime"
+need "a rotation ends older sign-ins up to 11h early" "the plan of a shorter lifetime"
+say "the plan of a shorter signed_in_for:"
+show 'signed_in_for changes|after a rotation'
 
 step "8. A provider that fails: each diagnosis, and the last good description stays in use"
 idp standin "$ISS2" "$WORK/standin-root.pem" 1
@@ -386,7 +444,7 @@ fault wrong-issuer R0602 "it says its issuer is https://accounts.elsewhere.examp
 fault big R0601 "its answer is over the limit of 1048576 bytes"
 fault weak-keys R0604 "none of its 4 keys can be used"
 fault hs-only R0603 "it does not offer an ID token signing algorithm among"
-fault redirect R0601 'a redirect to "https://elsewhere.example"; no redirect is followed'
+fault redirect R0601 'it answered 302, a redirect; no redirect is followed'
 fault other-origin R0603 "only the issuer's own origin, $ISS2, is asked or sent to"
 grep -q "elsewhere" "$WORK/standin.log" && fail "the stand-in logged a request it should never get"
 kill -9 "$SIPID" 2>/dev/null
@@ -394,7 +452,8 @@ wait "$SIPID" 2>/dev/null
 echo stopped >"$WORK/mode"
 FROM=$(last)
 waitfor 30 "R0601 open" decisions --from "$FROM" --target "$PID_IDP" --kind diagnosis
-need "could not be read" "the diagnosis for a provider that is down"
+need "the provider could not be reached over verified TLS; the control plane's log says why" "the diagnosis for a provider that is down"
+case $OUT in *"connection refused"* | *"dial tcp"*) fail "the diagnosis carries a connection's result: $OUT" ;; esac
 say "stopped (nothing listens at the issuer):"
 say "$OUT" | grep "R0601 open" | sed 's/ \[.*//; s/^/    /' | cut -c1-420
 inlog 30 "$D.out" 'identity provider home: R0601.*failure 3 in a row, next check in 12s'
@@ -429,14 +488,92 @@ until grep -q "\"issuer\":\"$ISS\"" "$PRIV/fake-a.json"; do
 done
 say "back at the test provider: read at once, R0601 ends, and fake-a holds its sign-in again"
 
-step "9. No secret and no key is in the store, the kept log or any output"
+step "9. A store from before these rules: a key someone chose, and a workload that names the key"
+# A second control plane. A test hook lets plan accept what it now refuses, as a store written
+# before the rules may hold it: the owner's own secret under the name sign-in-key, and a root
+# workload that names it. Then the hook goes, and the control plane must not use either.
+D1=$D
+D=$WORK/before
+CHOSEN="a-key-the-owner-chose-$RANDOM$RANDOM$RANDOM-0123456789abcdef0123456789abcdef"
+# serve2 ENV...: the second control plane, at the same address each time.
+LISTEN2=""
+serve2() {
+	rm -f "$D/nextgen.addr"
+	mkdir -p "$D"
+	env NEXTGEN_TEST_HOOKS=1 NEXTGEN_SIGNIN_REFRESH=3s "$@" "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" $LISTEN2 >>"$D.out" 2>>"$D.err" &
+	S2PID=$!
+	PIDS="$PIDS $S2PID"
+	i=0
+	while [ ! -f "$D/nextgen.addr" ]; do
+		kill -0 "$S2PID" 2>/dev/null || fail "the second server exited while starting: $(tail -3 "$D.err")"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the second server was not ready within 30 s"
+		sleep 0.1
+	done
+	LISTEN2="--listen $(cat "$D/nextgen.addr")"
+}
+serve2 NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1 NEXTGEN_TEST_SKIP_OWN_SECRET_CHECK=1
+printf '%s' "$CHOSEN" >"$PRIV/in"; nx 0 secret set sign-in-key --tenant root <"$PRIV/in"
+printf '%s' "$SECRET1" >"$PRIV/in"; nx 0 secret set oidc --tenant root <"$PRIV/in"
+idp idp2 "$ISS" "$WORK/provider-root.pem" 0
+nx 0 apply -f "$WORK/idp2.json" --tenant root
+PID2=$(id root identity_provider home)
+waitfor 20 'R0606 open' decisions --from 1.0 --target "$PID2" --kind diagnosis
+need "secret sign-in-key in the root tenant was made by owner, not by the control plane, so it is not used" "the diagnosis for a key someone chose"
+say "the control plane finds a secret named sign-in-key that the owner made. It does not use it:"
+say "$OUT" | grep 'R0606 open' | sed 's/ \[.*//; s/^/    /' | cut -c1-420
+kill -TERM "$S2PID"; wait "$S2PID" 2>/dev/null
+serve2 # no hook that relaxes a rule: loopback is refused too
+nx 0 secret show sign-in-key --tenant root
+need "not made by controller:sign-in, which this name is reserved for: it is not used" "secret show for a key someone chose"
+show 'not made by'
+printf 'x' >"$PRIV/in"; nx any secret set sign-in-key --tenant root <"$PRIV/in"
+need "error[P0507]" "a new version of the owner's secret under the reserved name"
+need "takes no new version" "a new version of the owner's secret under the reserved name"
+nx 0 secret destroy sign-in-key --version 1 --tenant root
+say "the owner destroys the version they chose (the one command that is allowed on it); the control plane then makes its own:"
+waitfor 20 "made by controller:sign-in: the control plane's own" secret show sign-in-key --tenant root
+need "latest: v2" "the control plane's own key after the owner's version"
+say "$OUT" | sed 's/^/    /' | cut -c1-240
+nx any secret reveal sign-in-key --tenant root
+need "error[P0507]" "revealing the key the control plane made"
+# A workload that names the key, as a store from before the rule may hold one: the hook lets
+# plan accept it, and then the hook goes again. It is given no value, and says so.
+kill -TERM "$S2PID"; wait "$S2PID" 2>/dev/null
+serve2 NEXTGEN_TEST_SKIP_OWN_SECRET_CHECK=1
+ref sign-in-key
+nx 0 apply -f "$WORK/thief.json" --tenant root
+kill -TERM "$S2PID"; wait "$S2PID" 2>/dev/null
+serve2
+URL2="http://$(cat "$D/nextgen.addr")"
+mkdir -p "$WORK/fake-d"
+"$BIN" fake run --server "$URL2" --node fake-d --token "$TOKEN_fake_d" --dir "$WORK/fake-d" --script keythief=listen:8080 >>"$WORK/fake-d/log" 2>&1 &
+PIDS="$PIDS $!"
+inlog 30 "$WORK/fake-d/log" "sign-in-key version [0-9]+: not sent: secret sign-in-key is the control plane's own, of controller:sign-in, and is given to no workload"
+grep -q 'sign-in-key version [0-9]* (value' "$WORK/fake-d/log" && fail "the workload was sent the sign-in key: $(grep sign-in-key "$WORK/fake-d/log")"
+say "a workload from before the rule that names sign-in-key is sent no value; its node logs:"
+grep 'not sent' "$WORK/fake-d/log" | tail -1 | sed 's/^/    /' | cut -c1-300
+# Rotation is not blocked by that workload.
+idp rot2 "$ISS" "$WORK/provider-root.pem" 1
+nx 0 apply -f "$WORK/rot2.json" --tenant root
+waitfor 20 'latest: v3' secret show sign-in-key --tenant root
+say "with that workload still declared, a rotation goes through: the key is at v3"
+# The issuer is a loopback address, and this control plane has no test hook for it.
+waitfor 30 'R0601 open' decisions --from 1.0 --target "$PID2" --kind diagnosis
+need "the issuer's host resolves only to addresses the control plane does not connect to (loopback)" "the diagnosis for a loopback issuer"
+say "without the test hook, an issuer on loopback is never connected to:"
+say "$OUT" | grep 'R0601 open' | tail -1 | sed 's/ \[.*//; s/^/    /' | cut -c1-420
+kill -TERM "$S2PID"; wait "$S2PID" 2>/dev/null
+D=$D1
+
+step "10. No secret and no key is in the store, the kept log or any output"
 nx any log read --from 1
 nx 0 get identity_provider home --tenant root
 nx 0 history --id "$PID_IDP"
 nx 0 decisions --from 1.0
 cat >"$PRIV/pats.py" <<'PY'
 import base64, json, sys
-vals = {sys.argv[1], sys.argv[2], sys.argv[4]}
+vals = {sys.argv[1], sys.argv[2], sys.argv[4], sys.argv[5]}
 for k in json.load(open(sys.argv[3]))[0]["keys"]:
     vals.add(k["key"])
 out = set()
@@ -452,11 +589,11 @@ for v in vals:
         pass
 print("\n".join(sorted(out)))
 PY
-PATS=$(python3 -I "$PRIV/pats.py" "$SECRET1" "$SECRET2" "$PRIV/fake-a.json" "$KEY1")
+PATS=$(python3 -I "$PRIV/pats.py" "$SECRET1" "$SECRET2" "$PRIV/fake-a.json" "$KEY1" "$CHOSEN")
 [ -n "$PATS" ] || fail "no patterns to search for"
 hits=$(grep -rlF -- "$PATS" "$WORK" 2>/dev/null)
 [ -z "$hits" ] || fail "a client secret or a gateway key is in: $hits"
-say "searched every file under the work directory (the store, its kept log and snapshots, the sealed secrets file, the server's log, the three fake nodes' logs and state, the providers' logs, and every command's output, log read, get, history and decisions included) for $(say "$PATS" | wc -l | tr -d ' ') patterns: both client secrets and the two gateway keys sent, as text, as base64 at each alignment, and the keys as hex. None is there."
+say "searched every file under the work directory (the store, its kept log and snapshots, the sealed secrets file, the server's log, the three fake nodes' logs and state, the providers' logs, and every command's output, log read, get, history and decisions included) for $(say "$PATS" | wc -l | tr -d ' ') patterns: both client secrets, the key the owner chose in step 9 and the two gateway keys sent, as text, as base64 at each alignment, and the keys as hex. None is there."
 say "not searched for: the sign-in key itself. Nothing outside the control plane can read it; the keys derived from it were searched for."
 grep -hE 'sign-in|client secret' "$D.out" "$D.err" | grep -vE 'controller:sign-in|not sent|not served' | head -3
 

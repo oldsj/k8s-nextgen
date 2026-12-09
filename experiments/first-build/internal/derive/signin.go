@@ -164,3 +164,17 @@ func issuerHost(issuer string) string {
 	}
 	return issuer
 }
+
+// ReservedSecret says which controller a secret's name belongs to in the root tenant, or "":
+// the sign-in key to controller:sign-in, a certificate key and the ACME account key to
+// controller:certificates. No person or agent may make a secret under such a name, and no
+// workload, domain or identity provider may name one (admission, P0507).
+func ReservedSecret(name string) string {
+	switch {
+	case name == SignInKeySecret:
+		return "controller:sign-in"
+	case strings.HasPrefix(name, "tls-"), name == AccountKeySecret, strings.HasPrefix(name, AccountKeySecret+"-"):
+		return "controller:certificates"
+	}
+	return ""
+}

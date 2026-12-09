@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +47,9 @@ type SignInOptions struct {
 	Refresh time.Duration
 	// Backoff is the first wait after a failed check, doubling to BackoffCap; defaults 1 min, 1 h.
 	Backoff, BackoffCap time.Duration
+	// AllowLoopback lets the issuer be a loopback address: a test hook, for a test provider on
+	// the control plane's own machine. Without it a loopback address is never connected to.
+	AllowLoopback bool
 }
 
 var signInP = authz.Principal{Controller: admission.SignIn}
@@ -126,7 +130,7 @@ func (c *Controllers) signInPass(ctx context.Context, o SignInOptions, st map[id
 		}
 		work = append(work, w)
 	}
-	key, _ := view.ReadSignInKey(v, k, derive.SignInKeySecret)
+	key := view.ReadSignInKey(v, k, derive.SignInKeySecret)
 	routes, err := c.withheldRoutes(v)
 	v.Close()
 	if err != nil {
@@ -135,8 +139,26 @@ func (c *Controllers) signInPass(ctx context.Context, o SignInOptions, st map[id
 
 	now := time.Now()
 	for _, w := range work {
-		// 1. The sign-in key: one new version a pass until it is at 1 + key_rotations.
-		if want := 1 + w.p.KeyRotations; key.Latest < want {
+		// 1. The sign-in key. A secret of its name that the controller did not make is never
+		// used and never written to while a version someone chose still has a value: R0606
+		// says how to clear it. Once every such version is destroyed the controller takes the
+		// name over (admission, adopts) and writes its own versions after them.
+		if key.Exists && key.Foreign && len(key.ForeignLive) > 0 {
+			if !w.open || view.Str(c.k.Diagnosis, w.diag, "code") != "R0606" {
+				vs := make([]string, len(key.ForeignLive))
+				for i, n := range key.ForeignLive {
+					vs[i] = strconv.FormatInt(n, 10)
+				}
+				c.openOn(ctx, c.k.IdentityProvider, w.p.Object, w.diag, w.open, "R0606", map[string]string{"provider": w.p.Object.Name,
+					"secret": derive.SignInKeySecret, "writer": key.Writer, "versions": strings.Join(vs, ", "),
+					"state": "signed-in routes answer 503 until the control plane has a key of its own"})
+			}
+			continue
+		}
+		// One new version a pass until the latest is the controller's own and at
+		// base + 1 + key_rotations, where base is the last version it did not write. Plan lets
+		// key_rotations rise by one a change, so this is one write for each change.
+		if want := key.Base + 1 + w.p.KeyRotations; key.Latest < want {
 			b := make([]byte, derive.SignInKeyBytes)
 			if _, err := rand.Read(b); err != nil {
 				return err
@@ -166,7 +188,7 @@ func (c *Controllers) signInPass(ctx context.Context, o SignInOptions, st map[id
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, 3*providerTimeout)
-		read, fault := readProvider(cctx, w.p.Issuer, w.p.CA)
+		read, fault := readProvider(cctx, w.p.Issuer, w.p.CA, o.AllowLoopback)
 		cancel()
 		if ctx.Err() != nil {
 			return nil

@@ -13,6 +13,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
 // Rejection codes admission adds to the type system's.
@@ -174,7 +175,11 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return nil, err
 		}
-		if exists && cur.Writer != writer {
+		if exists && cur.Writer != writer && !adopts(v, t, kr, cur, p) {
+			if made, _ := view.OwnSecret(v, t.ID == t.Parent, cur.Name, &cur); kr.Name == "secret" && made != "" {
+				reject(CodeOwnSecret, c.Name, "", "secret %s is the control plane's own, made by %s: nobody else sets, stages, rolls, reveals or destroys it", c.Name, made)
+				continue
+			}
 			reject(CodeWriter, c.Name, "", "its writer is %s", v.ActorName(cur.Writer))
 			continue
 		}
@@ -648,4 +653,25 @@ func (a *Admitter) supersede(v store.View, target, csID ident.ID, gen rev.Gen, o
 			Rev: o.Rev.Next(gen), Prev: o.Rev, Writer: outcomes, Set: set, Old: old})
 	}
 	return rows, nil
+}
+
+// adopts says whether controller p may become the writer of cur, a secret someone else made:
+// only in the root tenant, only under the name reserved for that controller, and only once
+// every version in it has been destroyed, so no value anyone chose remains. It is how a name
+// taken before names were reserved comes back to the control plane (view/ownsecrets.go).
+func adopts(v store.View, t store.Tenant, kr kinds.KindRev, cur store.Object, p authz.Principal) bool {
+	if kr.Name != "secret" || t.ID != t.Parent || p.Controller == "" || derive.ReservedSecret(cur.Name) != p.Controller {
+		return false
+	}
+	okr, err := v.KindRev(cur.KindRev)
+	if err != nil {
+		return false
+	}
+	_, versions := view.SecretVersions(okr, cur)
+	for _, x := range versions {
+		if x.DestroyedAt == "" {
+			return false
+		}
+	}
+	return true
 }

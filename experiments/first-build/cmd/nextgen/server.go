@@ -210,6 +210,7 @@ func server(args []string) error {
 	if d, err := time.ParseDuration(os.Getenv("NEXTGEN_SIGNIN_REFRESH")); err == nil && d > 0 && os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
 		signIn.Refresh, signIn.Backoff = d, d
 	}
+	signIn.AllowLoopback = os.Getenv("NEXTGEN_TEST_HOOKS") == "1" && os.Getenv("NEXTGEN_SIGNIN_ALLOW_LOOPBACK") == "1"
 	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.ScanBudget,
 		Buckets: buckets, Clock: clock, Logf: logf,
 		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc, SignIn: signIn})

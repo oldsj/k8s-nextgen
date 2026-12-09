@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -212,34 +213,56 @@ func Routes(v store.View, k Kinds) ([]RouteAt, error) {
 	return out, nil
 }
 
-// SignInKey is the cluster's sign-in key as the store records it: its latest version, when
-// that version was written, and whether the version before it still has a value. No value is
-// here.
+// SignInKey is the cluster's sign-in key as the store records it. No value is here.
+//
+// The key is used only when controller:sign-in made the secret (Foreign false). A secret of
+// that name that someone else made is never used: its value is one somebody chose. The
+// controller takes the name over once every version in it has been destroyed, and then
+// writes its own versions after them: Base is the last version it did not write.
 type SignInKey struct {
-	Latest   int64
-	LatestAt string // RFC 3339, UTC
-	Previous bool   // version Latest-1 exists and its value was not destroyed
+	Exists      bool
+	Foreign     bool    // the secret's writer is not controller:sign-in
+	Writer      string  // who its writer is, as ActorName shows it
+	ForeignLive []int64 // versions someone else wrote whose value is not destroyed
+	Base        int64   // the highest version the controller did not write; 0 when it wrote all
+	Latest      int64
+	LatestAt    string // RFC 3339, UTC
+	Previous    bool   // version Latest-1 is the controller's and its value was not destroyed
 }
 
-// ReadSignInKey reads the sign-in key's record; ok is false while the secret does not exist.
-func ReadSignInKey(v store.View, k Kinds, name string) (SignInKey, bool) {
+// Usable says whether the key may be read for a gateway: the controller made the secret and
+// its latest version is one the controller wrote.
+func (k SignInKey) Usable() bool { return k.Exists && !k.Foreign && k.Latest > k.Base }
+
+// ReadSignInKey reads the sign-in key's record.
+func ReadSignInKey(v store.View, k Kinds, name string) SignInKey {
 	o, err := v.Object(k.Root, k.Secret.Kind, name)
 	if err != nil || o.State != store.Live {
-		return SignInKey{}, false
+		return SignInKey{}
 	}
 	kr, err := v.KindRev(o.KindRev)
 	if err != nil {
-		return SignInKey{}, false
+		return SignInKey{}
 	}
+	owner := derive.ReservedSecret(name)
+	out := SignInKey{Exists: true, Writer: strings.TrimSuffix(v.ActorName(o.Writer), " (retired)")}
+	out.Foreign = out.Writer != owner
 	latest, versions := SecretVersions(kr, o)
-	out := SignInKey{Latest: latest}
+	out.Latest = latest
 	for _, x := range versions {
+		mine := versionBy(v, x.By) == owner
+		if !mine {
+			out.Base = max(out.Base, x.N)
+			if x.DestroyedAt == "" {
+				out.ForeignLive = append(out.ForeignLive, x.N)
+			}
+		}
 		switch x.N {
 		case latest:
 			out.LatestAt = x.At
 		case latest - 1:
-			out.Previous = x.DestroyedAt == ""
+			out.Previous = mine && x.DestroyedAt == ""
 		}
 	}
-	return out, latest > 0
+	return out
 }

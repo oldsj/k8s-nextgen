@@ -283,6 +283,12 @@ func printSecret(w io.Writer, in secrets.Info, versions bool) {
 	}
 	fmt.Fprintf(w, "secret %s/%s   fields: %s   latest: v%d   writer: %s   %s   revealed: %s\n",
 		in.Tenant, in.Name, strings.Join(in.Fields, ", "), in.Latest, in.Writer, use, in.Revealed)
+	switch {
+	case in.Own != "":
+		fmt.Fprintf(w, "  made by %s: the control plane's own. No workload is given it, and nobody else sets, rolls, reveals or destroys it\n", in.Own)
+	case in.Reserved != "":
+		fmt.Fprintf(w, "  not made by %s, which this name is reserved for: it is not used. Destroy its versions and %s makes its own\n", in.Reserved, in.Reserved)
+	}
 	if !versions {
 		return
 	}

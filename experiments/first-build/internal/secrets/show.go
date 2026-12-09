@@ -22,6 +22,8 @@ type Info struct {
 	Tenant   string        `json:"tenant"`
 	Name     string        `json:"name"`
 	Writer   string        `json:"writer"`
+	Own      string        `json:"own,omitempty"`      // the controller that made it, for one of the control plane's own
+	Reserved string        `json:"reserved,omitempty"` // the controller its name is reserved for, when someone else made it
 	Provider string        `json:"provider"`
 	Limit    string        `json:"provider_limit"`
 	Latest   int64         `json:"latest"`
@@ -164,6 +166,11 @@ func (s *Service) infos(ctx context.Context, tenant, only string) ([]Info, error
 		latest, vs := view.SecretVersions(okr, o)
 		in := Info{Tenant: t.Path, Name: o.Name, Writer: v.ActorName(o.Writer), Provider: "file", Limit: ProviderLimit,
 			Latest: latest, Fields: []string{}, Versions: []VersionInfo{}, Unused: true, Revealed: "never"}
+		if made, reserved := view.OwnSecret(v, t.ID == t.Parent, o.Name, &o); made != "" {
+			in.Own = made
+		} else {
+			in.Reserved = reserved
+		}
 		for i := len(vs) - 1; i >= 0; i-- {
 			x := vs[i]
 			vi := VersionInfo{N: x.N, At: x.At, By: actor(x.By), How: x.How, Fields: x.FieldNames(), UsedBy: users[use{o.Name, x.N}]}

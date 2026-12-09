@@ -9,6 +9,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -75,8 +76,12 @@ func (r *Registry) signIns(n *node, sis []view.SignInRef, key view.SignInKey, wi
 			notes = append(notes, fmt.Sprintf("sign-in for gateway %s not sent: its client secret, secret %s version %d: %v", si.Gateway, ref.Secret, ref.Version, err))
 			continue
 		}
-		if key.Latest == 0 {
-			notes = append(notes, fmt.Sprintf("sign-in for gateway %s not sent: the sign-in key, secret %s, does not exist yet", si.Gateway, derive.SignInKeySecret))
+		if !key.Usable() {
+			why := "does not exist yet"
+			if key.Exists && key.Foreign {
+				why = "was not made by the control plane (its writer is " + key.Writer + "), and a key someone else chose is never used"
+			}
+			notes = append(notes, fmt.Sprintf("sign-in for gateway %s not sent: the sign-in key, secret %s, %s", si.Gateway, derive.SignInKeySecret, why))
 			continue
 		}
 		versions := []int64{key.Latest}
@@ -120,4 +125,23 @@ func (r *Registry) signIns(n *node, sis []view.SignInRef, key view.SignInKey, wi
 		}
 	}
 	return out
+}
+
+// ownSecrets notes, for each secret the deliveries name in tenant t, the controller it belongs
+// to, if it is one of the control plane's own (view/ownsecrets.go). A secret that cannot be
+// read is left out: the read of its value fails by itself.
+func (r *Registry) ownSecrets(v store.View, t store.Tenant, ds []nodeproto.SecretDelivery, own map[string]string) {
+	kr, err := v.Kind(t.ID, "secret")
+	if err != nil {
+		return
+	}
+	for _, d := range ds {
+		var obj *store.Object
+		if o, err := v.Object(t.ID, kr.Kind, d.Secret); err == nil {
+			obj = &o
+		}
+		if owner := view.Own(v, t.ID == t.Parent, d.Secret, obj); owner != "" {
+			own[t.Path+"/"+d.Secret] = owner
+		}
+	}
 }

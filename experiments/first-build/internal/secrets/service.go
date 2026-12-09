@@ -15,6 +15,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
@@ -106,6 +107,8 @@ type current struct {
 	tenant   store.Tenant
 	exists   bool
 	obj      store.Object
+	writer   string // the secret's writer, as ActorName shows it
+	own      string // the controller it belongs to, by who made it or by its name; "" for an ordinary secret
 	latest   int64
 	versions []view.SecretVersion
 }
@@ -150,6 +153,8 @@ func readCurrent(v store.View, tenant, name string) (current, error) {
 		return current{}, err
 	}
 	c.exists, c.obj = true, o
+	c.writer = strings.TrimSuffix(v.ActorName(o.Writer), " (retired)")
+	c.own = view.Own(v, t.ID == t.Parent, name, &o)
 	c.latest, c.versions = view.SecretVersions(okr, o)
 	return c, nil
 }
@@ -492,6 +497,9 @@ func (s *Service) Reveal(ctx context.Context, p authz.Principal, tenant, name, f
 	if !cur.exists {
 		return out, fmt.Errorf("no secret %s in tenant %s: %w", name, tenant, store.ErrNotFound)
 	}
+	if cur.own != "" && cur.writer == cur.own {
+		return out, refused(admission.CodeOwnSecret, "secret %s is the control plane's own, made by %s: its value is shown to nobody", name, cur.own)
+	}
 	if n == 0 {
 		n = cur.latest
 	}
@@ -589,6 +597,12 @@ func (s *Service) ReadFields(ctx context.Context, tenant, name string, n int64) 
 }
 
 func (s *Service) field(cur current, name string, n int64, field string) ([]byte, error) {
+	// A secret under a controller's reserved name is read only when that controller made it:
+	// the control plane never uses a key someone else chose.
+	if reserved := derive.ReservedSecret(name); reserved != "" && cur.tenant.ID == cur.tenant.Parent && cur.exists && cur.writer != reserved {
+		return nil, fmt.Errorf("secret %s in the root tenant was not made by %s (its writer is %s), so it is not used; destroy its versions, each with nextgen secret destroy %s --version N --tenant root, and %s makes its own",
+			name, reserved, cur.writer, name, reserved)
+	}
 	ver, ok := cur.version(n)
 	switch {
 	case !ok:

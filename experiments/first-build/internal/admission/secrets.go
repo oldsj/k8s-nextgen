@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path"
-	"regexp"
+	"os"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
@@ -15,6 +15,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
@@ -40,6 +41,7 @@ const (
 	CodeSecretRef     = "P0504" // the reference is not well formed
 	CodeRecorded      = "P0505" // secret_versions is recorded by the store, not written
 	CodeSecretInUse   = "P0506" // a version's value is destroyed while something runs it
+	CodeOwnSecret     = "P0507" // the secret is the control plane's own: nothing names it, and nobody else writes it
 )
 
 // Roll asks that the objects running a secret move to version To. Only the secret commands
@@ -76,12 +78,21 @@ type SecretStay struct {
 	Held    bool   `json:"held"`
 }
 
-var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-
 // secretNow is a secret as it is after the changeset.
 type secretNow struct {
 	latest   int64
 	versions map[int64]view.SecretVersion
+}
+
+// ownHelp is what to do in place of naming one of the control plane's own secrets.
+const ownHelp = "the control plane makes and keeps this secret for itself; a workload that needs a key of its own gets one with nextgen secret generate NAME --tenant T"
+
+// skipOwnCheck is a test hook: with it, plan accepts a workload that names one of the control
+// plane's own secrets, and a person's secret under a reserved name, as a store written before
+// those checks may hold them. The session still gives such a workload no value
+// (session/serve.go), and no controller uses such a secret (secrets.Service, field).
+func skipOwnCheck() bool {
+	return os.Getenv("NEXTGEN_TEST_HOOKS") == "1" && os.Getenv("NEXTGEN_TEST_SKIP_OWN_SECRET_CHECK") == "1"
 }
 
 // checkSecrets records the version each workload the changeset puts runs, performs the
@@ -115,7 +126,7 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 	if err := a.checkDestroyed(v, t, putSecret, wls, add); err != nil {
 		return nil, err
 	}
-	if len(wls) == 0 && len(doms) == 0 && len(idps) == 0 && roll == nil {
+	if len(wls) == 0 && len(doms) == 0 && len(idps) == 0 && roll == nil && len(putSecret) == 0 {
 		return nil, nil
 	}
 	secKR, err := v.Kind(t.ID, "secret")
@@ -157,6 +168,63 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 	lines := map[string][]string{}
 	refuse := func(code, object, field, help, format string, args ...any) {
 		add(kinds.Rejection{Code: code, Object: object, Field: field, Message: fmt.Sprintf(format, args...), Help: help})
+	}
+	// The control plane's own secrets (view/ownsecrets.go): one made by a controller, or, in
+	// the root tenant, one under a controller's reserved name, made or not.
+	root := t.ID == t.Parent
+	stored := func(name string) (*store.Object, error) {
+		o, err := v.Object(t.ID, secKR.Kind, name)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &o, nil
+	}
+	// named refuses a reference to one of the control plane's own secrets.
+	named := func(object, field, name string) (bool, error) {
+		o, err := stored(name)
+		if err != nil {
+			return false, err
+		}
+		owner := view.Own(v, root, name, o)
+		if owner == "" {
+			return false, nil
+		}
+		refuse(CodeOwnSecret, object, field, ownHelp, "secret %s is the control plane's own, of %s: nothing may be given it, and no object may name it", name, owner)
+		return true, nil
+	}
+	// A secret the changeset writes. Only its controller writes one of the control plane's own.
+	// One exception lets a person clear a secret of their own that sits under a reserved name
+	// from before names were reserved: destroying a version's value, which writes no new version.
+	for name, pd := range putSecret {
+		o, err := stored(name)
+		if err != nil {
+			return nil, err
+		}
+		made, reserved := view.OwnSecret(v, root, name, o)
+		owner := made
+		if owner == "" {
+			owner = reserved
+		}
+		if owner == "" || p.Controller == owner || (made == "" && skipOwnCheck()) {
+			continue
+		}
+		fVer, _ := pd.kr.FieldByName(kinds.SecretVersion.Name)
+		_, newVersion := pd.row.Set[fVer.ID]
+		if made == "" && o != nil && pd.row.Op == entry.Update && !newVersion {
+			continue // a person's own secret under a reserved name: destroy only
+		}
+		switch {
+		case made != "":
+			refuse(CodeOwnSecret, name, "", ownHelp, "secret %s is the control plane's own, made by %s: nobody else sets, stages, rolls, reveals or destroys it", name, made)
+		case o == nil:
+			refuse(CodeOwnSecret, name, "", "choose another name", "the name %s is reserved in the root tenant for %s, which makes that secret itself", name, reserved)
+		default:
+			refuse(CodeOwnSecret, name, "", fmt.Sprintf("destroy its versions, each with nextgen secret destroy %s --version N --tenant root; %s then makes its own", name, reserved),
+				"the name %s is reserved in the root tenant for %s; this secret was made by %s before the name was reserved, and takes no new version", name, reserved, v.ActorName(o.Writer))
+		}
 	}
 	// usable checks that version n of a secret can be run with the fields refs need.
 	usable := func(object, field, name string, s *secretNow, n int64, refs []view.SecretRef) bool {
@@ -241,6 +309,12 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		before, prior := recordedBefore(pd, fRec)
 		rec, good := map[string]int64{}, true
 		for _, sn := range domainCredentials(pd.kr, pd.object()) {
+			if own, err := named(pd.row.Name, "credential", sn); err != nil {
+				return nil, err
+			} else if own {
+				good = false
+				continue
+			}
 			s, err := secret(sn)
 			if err != nil {
 				return nil, err
@@ -279,6 +353,11 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		name := pd.row.Name
 		before, prior := recordedBefore(pd, fRec)
 		p := view.ReadProvider(pd.kr, pd.object())
+		if own, err := named(name, "client_secret", p.Secret); err != nil {
+			return nil, err
+		} else if own {
+			continue
+		}
 		s, err := secret(p.Secret)
 		if err != nil {
 			return nil, err
@@ -352,9 +431,11 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 						"mode %q is not one of 0400, 0440 and 0444: a secret's file is never writable or executable", r.Mode)
 					good = false
 				}
-				if c := path.Clean(r.Path); !strings.HasPrefix(r.Path, "/") || c != r.Path || c == "/" {
-					refuse(CodeSecretRef, name, at+".path", "give the file's path for one field, or a directory's for a whole secret, such as /run/secrets/"+r.Secret,
-						"%q is not a clean absolute path below /", r.Path)
+				// Where a secret's file may land is one rule, which the node applies again
+				// (nodeproto/secretrule.go): below /run/secrets/ only.
+				if err := nodeproto.CheckSecretPath(r.Path); err != nil {
+					refuse(CodeSecretRef, name, at+".path", "give the file's path for one field, or a directory's for a whole secret, such as "+nodeproto.SecretPlace+r.Secret,
+						"%v", err)
 					good = false
 				} else if paths[r.Path] {
 					refuse(CodeSecretRef, name, at+".path", "", "the path %s is used twice", r.Path)
@@ -364,7 +445,16 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 			}
 		}
 		rec := map[string]int64{}
+		var deliveries []nodeproto.SecretDelivery
 		for _, sn := range order {
+			if !skipOwnCheck() {
+				if own, err := named(name, "secrets", sn); err != nil {
+					return nil, err
+				} else if own {
+					good = false
+					continue
+				}
+			}
 			s, err := secret(sn)
 			if err != nil {
 				return nil, err
@@ -402,6 +492,20 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 					fields = ver.FieldNames()
 					what = fmt.Sprintf("secret %s (%s)", sn, strings.Join(fields, ", "))
 				}
+				// The delivery as the node will be sent it, for the rule on the set as a whole.
+				d := nodeproto.SecretDelivery{Secret: sn, Version: n, Field: r.Field, Deliver: "file", Path: r.Path, Variable: r.Variable, User: -1}
+				if r.Deliver == "environment" {
+					d.Deliver = "environment"
+				} else if m, err := strconv.ParseInt(r.Mode, 8, 32); err == nil {
+					d.Mode = int(m)
+				}
+				if r.User != nil {
+					d.User = *r.User
+				}
+				for _, f := range fields {
+					d.Values = append(d.Values, nodeproto.SecretValue{Field: f})
+				}
+				deliveries = append(deliveries, d)
 				l := fmt.Sprintf("%s: version %d", what, n)
 				if r.Deliver == "environment" {
 					for _, f := range fields {
@@ -409,10 +513,11 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 						if r.Field != "" && r.Variable != "" {
 							vn = r.Variable
 						}
+						err := nodeproto.CheckSecretVariable(vn) // the same rule the node applies
 						switch {
-						case !envName.MatchString(vn):
-							refuse(CodeSecretRef, name, "secrets", "name the field alone and give it a variable, or deliver the secret as files",
-								"field %s of secret %s cannot be the environment variable %q: a variable's name is letters, digits and '_'", f, sn, vn)
+						case err != nil:
+							refuse(CodeSecretRef, name, "secrets", "name the field alone and give it another variable, or deliver the secret as files",
+								"field %s of secret %s cannot be the environment variable %q: %v", f, sn, vn, err)
 							good = false
 						case vars[vn]:
 							refuse(CodeSecretRef, name, "secrets", "", "the environment variable %s is set twice", vn)
@@ -463,6 +568,12 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 		if !good {
 			continue
 		}
+		// The whole set: no file inside another delivery's directory, and whatever else the
+		// node would refuse before it makes the instance.
+		if err := nodeproto.CheckSecretDeliveries(deliveries); err != nil {
+			refuse(CodeSecretRef, name, "secrets", "give each secret its own path below "+nodeproto.SecretPlace, "%v", err)
+			continue
+		}
 		record(pd, fRec, before, rec)
 	}
 
@@ -479,6 +590,19 @@ func (a *Admitter) checkSecrets(v store.View, t store.Tenant, p authz.Principal,
 	}
 	sp := &SecretPlan{Secret: roll.Secret, To: roll.To, Moves: []SecretMove{}, Stays: []SecretStay{}}
 	ev.plan.Secret = sp
+	// One of the control plane's own secrets moves nothing: no object may name it, so a new
+	// version of it never waits on, restarts or is refused for an object that does. A workload
+	// that names one in a store from before that rule is left as it is, and is given no value.
+	if o, err := stored(roll.Secret); err != nil {
+		return nil, err
+	} else if made, _ := view.OwnSecret(v, root, roll.Secret, o); made == "" && skipOwnCheck() {
+		// the test hook: a person's secret under a reserved name is an ordinary secret
+	} else if owner := view.Own(v, root, roll.Secret, o); owner != "" {
+		if p.Controller != owner {
+			refuse(CodeOwnSecret, roll.Secret, "", ownHelp, "secret %s is the control plane's own, of %s: nobody else rolls it", roll.Secret, owner)
+		}
+		return lines, nil
+	}
 	wkr, err := v.Kind(t.ID, "workload")
 	if err != nil {
 		return nil, err

@@ -15,8 +15,11 @@ import (
 var (
 	objectName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 	fieldName  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
-	mapKey     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,252}$`)
-	byteQty    = regexp.MustCompile(`^([0-9]+)(Ki|Mi|Gi|Ti|k|M|G|T)?$`)
+	// enumValue is a field name that may also hold inner hyphens, as "signed-in" and
+	// "built-in" do in the design's words.
+	enumValue = regexp.MustCompile(`^[a-z]([a-z0-9_-]{0,61}[a-z0-9_])?$`)
+	mapKey    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,252}$`)
+	byteQty   = regexp.MustCompile(`^([0-9]+)(Ki|Mi|Gi|Ti|k|M|G|T)?$`)
 )
 
 // ValidName reports whether s can name an object: lower-case letters, digits and hyphens, at
@@ -304,4 +307,33 @@ func ValidateSome(kr KindRev, fields map[string]json.RawMessage) (map[FieldID]Va
 		out[f.ID] = v
 	}
 	return out, rej
+}
+
+// Defaulted says which values a field's default filled, for plan to show (principle 6):
+// whole is true when the field was not given and its default was used; sub names the
+// sub-fields of a list of records that some element left to their defaults.
+func Defaulted(f Field, fields map[string]json.RawMessage) (whole bool, sub []string) {
+	raw, ok := fields[f.Name]
+	if !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return f.Default != nil, nil
+	}
+	if f.Type.Base != "list" || f.Type.Elem == nil || f.Type.Elem.Base != "record" {
+		return false, nil
+	}
+	var elems []map[string]json.RawMessage
+	if json.Unmarshal(raw, &elems) != nil {
+		return false, nil
+	}
+	for _, sf := range f.Type.Elem.Fields {
+		if sf.Default == nil {
+			continue
+		}
+		for _, el := range elems {
+			if v, ok := el[sf.Name]; !ok || bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+				sub = append(sub, sf.Name)
+				break
+			}
+		}
+	}
+	return false, sub
 }

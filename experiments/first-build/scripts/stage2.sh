@@ -76,7 +76,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage2.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11"}
 SCALE=${STAGE2_SCALE:-10}
 LITERAL=${STAGE2_LITERAL:-0}
 STEP=""
@@ -957,6 +957,74 @@ if wants 10; then
 	nx 0 secret set db --tenant s10 --plan < <(printf '%s' "$MARK")
 	need "value: unchanged, the same as version 1" "a plan of the same value after a restart"
 	say "after a restart the server reads version 1 again: a plan of the same value says unchanged"
+	no_failed
+fi
+
+if wants 11; then
+	# The edge (home trial slice 3): the gateway, route and certificate_provider kinds. Plan
+	# refuses a route this release cannot serve as declared, each with a route diagnosis, and
+	# shows every value a default filled. The fake node receives the gateway and its route.
+	step "11. A route: its diagnoses at plan time, its defaults shown, and the gateway on the node"
+	tenant s11
+	P=$EX/page.json
+	# rplan WANT SED: plan the page with an edit; output in $OUT.
+	rplan() { sed "$2" "$P" >"$WORK/page11.json"; nx "$1" plan -f "$WORK/page11.json" --tenant s11; }
+	rplan 2 ''
+	need "error[R0206] page.gateway: no gateway serves it in tenant root/s11" "the page before any gateway"
+	need "error[R0201] page.host: no certificate provider covers page.home.example.com" "the page before any provider"
+	need "help: put a certificate_provider for home.example.com" "R0201's fix"
+	printf '%s' "not-a-real-tsig-key" | nx 0 secret set dns --tenant root
+	nx 0 apply -f "$EX/edge.json" --tenant root
+	need "insert gateway home" "the edge's setup"
+	need "insert certificate_provider home" "the edge's setup"
+	rplan 2 's/"who": "public"/"who": "public", "gateway": "nope"/'
+	need "error[R0206] page.gateway" "a route naming no gateway"
+	need "it names nope, which is not a gateway in the root tenant" "R0206's facts"
+	rplan 2 's/, "who": "public"//'
+	need "error[R0205] page.who: who members needs sign-in at the gateway" "who left to its default"
+	rplan 2 's/"who": "public"/"who": "signed-in"/'
+	need "error[R0205] page.who: who signed-in needs" "who signed-in"
+	rplan 2 's/"who": "public"/"who": "public", "where": "internet"/'
+	need "error[R0205] page.where: where internet needs" "where internet"
+	rplan 2 's/page.home.example.com/page.example.org/'
+	need "error[R0201] page.host: no certificate provider covers page.example.org" "a host outside every provider"
+	need "the providers cover: home.example.com" "R0201's facts"
+	rplan 2 's/page.home.example.com/a.page.home.example.com/'
+	need "error[R0202] page.host: a.page.home.example.com is not one label below home.example.com" "a host too deep"
+	need "such as a-page.home.example.com" "R0202's fix"
+	rplan 2 's/"port": 8080, "who"/"port": 9999, "who"/'
+	need "error[R0204] page.port: page does not declare port 9999" "a port the workload lacks"
+	need "it declares: 8080" "R0204's facts"
+	say "plan refuses R0201, R0202, R0204, R0205 (members, signed-in, internet) and R0206, each with its facts and fix"
+	nx 0 plan -f "$P" --tenant s11
+	need "ports (field 3) = [{\"port\":8080,\"protocol\":\"tcp\"}]    (default protocol)" "the page's plan"
+	need 'isolation (field 5) = "sandbox"    (default)' "the page's plan"
+	need 'stop_grace (field 10) = 10000    (default)' "the page's plan"
+	need 'where (field 6) = "private"    (default)' "the page's plan"
+	need "gateway: home, the tenant's default" "the page's plan"
+	need "certificate: *.home.example.com, from certificate_provider home" "the page's plan"
+	say "the five-line page plans with its defaults shown:"
+	say "$OUT" | grep -E 'default|gateway:|certificate:|served:' | sed 's/^/    /'
+	nx 0 apply -f "$P" --tenant s11
+	printf '{"changes":[{"op":"put","kind":"route","name":"page2","fields":{"host":"page.home.example.com","to":"page","port":8080,"who":"public"}}]}' >"$WORK/page2.json"
+	nx 2 plan -f "$WORK/page2.json" --tenant s11
+	need "error[R0203] page2.host: page.home.example.com is already routed by root/s11/page" "a second route for the host"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"page","fields":{"image":"docker.io/library/busybox:1.37","ports":[{"port":8081}]}}]}' >"$WORK/page-port.json"
+	nx 2 plan -f "$WORK/page-port.json" --tenant s11
+	need "error[R0204] page.port: page does not declare port 8080" "a workload change that leaves the route's port"
+	say "R0203 refuses a second route for the host; R0204 refuses a workload change that drops the route's port"
+	fake fake-f "$WORK/f11" page=listen:8080
+	F11=$FPID
+	i=0
+	until grep -q "route s11/page page.home.example.com -> page port 8080, who public, where private, 1 backends" "$WORK/f11/log"; do
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "the fake node did not receive the route with its backend: $(cat "$WORK/f11/log")"
+		sleep 0.1
+	done
+	grep -q "gateway home built-in at 192.0.2.10 (private), 1 routes" "$WORK/f11/log" || fail "the fake node's gateway line: $(cat "$WORK/f11/log")"
+	say "the fake node receives, over protocol version $("$BIN" debug protocol --newest):"
+	grep -E '^(gateway|  route)' "$WORK/f11/log" | tail -2 | sed 's/^/    /'
+	stopfake "$F11"
 	no_failed
 fi
 

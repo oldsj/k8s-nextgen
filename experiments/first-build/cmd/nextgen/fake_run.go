@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/fakenode"
@@ -189,6 +190,7 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 		}
 	}()
 	var echo, version uint64
+	lastGateways := ""
 	report := func(inv []nodeproto.Execution, now time.Time) bool {
 		a.seq++
 		r := nodeproto.Report{Session: sess, Seq: a.seq, Echo: echo, AssignVersion: version, Executions: inv}
@@ -223,6 +225,10 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 					a.logf("assign: %v", err)
 				}
 				version = m.Assign.Version
+				if g := gatewayLines(m.Assign.Gateways); g != lastGateways {
+					lastGateways = g
+					fmt.Print(g)
+				}
 				inv, _ := a.n.Changed(now)
 				if !report(inv, now) {
 					return
@@ -335,4 +341,21 @@ func fakeReport(args []string) int {
 		}
 		return 2
 	}
+}
+
+// gatewayLines is what the fake node prints when the gateways it holds change: one line per
+// gateway and one per route. The fake node serves nothing; it shows what the agent would.
+func gatewayLines(gws []nodeproto.Gateway) string {
+	if len(gws) == 0 {
+		return "gateways: none\n"
+	}
+	var b strings.Builder
+	for _, g := range gws {
+		fmt.Fprintf(&b, "gateway %s %s at %s (%s), %d routes\n", g.Name, g.Class, g.Address, g.Reach, len(g.Routes))
+		for _, r := range g.Routes {
+			fmt.Fprintf(&b, "  route %s %s -> %s port %d, who %s, where %s, %d backends\n",
+				r.Name, r.Host, r.Workload, r.Port, r.Who, r.Where, len(r.Backends))
+		}
+	}
+	return b.String()
 }

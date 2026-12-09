@@ -167,10 +167,16 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 			if f.Effect != "" {
 				effect = "    " + f.Effect
 			}
+			switch {
+			case f.Default:
+				effect += "    (default)"
+			case len(f.DefaultIn) > 0:
+				effect += "    (default " + strings.Join(f.DefaultIn, ", ") + ")"
+			}
 			if f.Old != nil {
 				fmt.Fprintf(w, "    %s (field %d): %s -> %s%s\n", f.Name, f.ID, Plain(f.Old), Plain(f.New), effect)
 			} else {
-				fmt.Fprintf(w, "    %s (field %d) = %s\n", f.Name, f.ID, Plain(f.New))
+				fmt.Fprintf(w, "    %s (field %d) = %s%s\n", f.Name, f.ID, Plain(f.New), effect)
 			}
 			for _, e := range f.Elements {
 				fmt.Fprintf(w, "      %s\n", e)

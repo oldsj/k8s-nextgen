@@ -225,6 +225,13 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			Tenant: t.ID, Name: c.Name, Rev: cur.Rev.Next(gen), Prev: cur.Rev, Writer: writer, Source: c.Source, Set: set, Old: old}})
 	}
 
+	// The edge: every route the changeset puts or leaves behind is checked against the store
+	// after it, and what plan prints under each route is found.
+	routeLines, err := a.checkRoutes(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	if err != nil {
+		return nil, err
+	}
+
 	// References. A name this changeset creates resolves to the new object; a name it deletes
 	// resolves to nothing; any other name to the live object of that kind in the tenant.
 	e := &entry.Entry{V: entry.Format, Gen: gen, Type: entry.ChangesetT}
@@ -361,6 +368,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				continue
 			}
 			fd := FieldDiff{ID: f.ID, Name: f.Name, New: kinds.Display(f, nv)}
+			if pd.newKR == nil && pd.change > 0 && pd.row.Op != entry.Retire {
+				fd.Default, fd.DefaultIn = kinds.Defaulted(f, cs.Changes[pd.change-1].Fields)
+			}
 			if ov, ok := pd.row.Old[f.ID]; ok {
 				fd.Old = kinds.Display(f, ov)
 				fd.Elements = kinds.ElementChanges(f, ov, nv)
@@ -379,6 +389,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			if f, ok := pd.kr.FieldByName(kinds.WorkloadMemory.Name); ok && pd.vals[f.ID].Int != nil && pd.row.Op != entry.Retire {
 				od.Derives = append(od.Derives, derive.MemoryLine(*pd.vals[f.ID].Int))
 			}
+		}
+		if pd.kr.Name == "route" {
+			od.Derives = append(od.Derives, routeLines[pd.row.Name]...)
 		}
 		ev.plan.Objects = append(ev.plan.Objects, od)
 

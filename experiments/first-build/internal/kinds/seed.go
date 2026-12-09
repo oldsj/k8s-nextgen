@@ -62,7 +62,8 @@ type SeedSet struct {
 // would author them. Field identities are assigned in order from 1.
 var seedKinds = []struct{ name, def string }{
 	{"tenant", `{"class":"declared","converges":"commit","fields":[
-		{"name":"description","type":{"base":"string","max_len":1024},"effect":"live"}]}`},
+		{"name":"description","type":{"base":"string","max_len":1024},"effect":"live"},
+		{"name":"gateway","type":{"base":"string","max_len":63},"effect":"live"}]}`},
 	// Actors and grants (foundation slice 1). An actor object's name is its identity as text,
 	// so a person, an agent and a node may share a display name, and an agent's name is
 	// unique only under its person. "for" and a grant's "actor" and "tenant" hold identities
@@ -95,6 +96,27 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"env","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"restart"},
 		{"name":"stop_grace","type":{"base":"quantity","unit":"duration","max":300000},"default":"10s","effect":"live"}],
 		"diagnoses":` + workloadDiagnoses + `}`},
+	// The edge (plans/home-trial.md, slice 3). Gateways and certificate providers live in the
+	// root tenant, and a route or a tenant names a gateway there by name, as text: a reference
+	// resolves in the referrer's own tenant. A route's gateway, when absent, is its tenant's.
+	{"gateway", `{"class":"declared","converges":"commit","fields":[
+		{"name":"class","type":{"base":"enum","values":["built-in"]},"default":"built-in","effect":"live"},
+		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"address","type":{"base":"string","max_len":45},"required":true,"effect":"live"},
+		{"name":"reach","type":{"base":"enum","values":["private"]},"default":"private","effect":"live"}]}`},
+	{"route", `{"class":"declared","converges":"commit","fields":[
+		{"name":"host","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"to","type":{"base":"ref","ref":"workload"},"required":true,"effect":"live"},
+		{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true,"effect":"live"},
+		{"name":"gateway","type":{"base":"string","max_len":63},"effect":"live"},
+		{"name":"who","type":{"base":"enum","values":["public","signed-in","members"]},"default":"members","effect":"live"},
+		{"name":"where","type":{"base":"enum","values":["private","internet"]},"default":"private","effect":"live"}],
+		"diagnoses":` + routeDiagnoses + `}`},
+	{"certificate_provider", `{"class":"declared","converges":"commit","fields":[
+		{"name":"domain","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"dns","type":{"base":"enum","values":["rfc2136"]},"required":true,"effect":"live"},
+		{"name":"credential","type":{"base":"ref","ref":"secret"},"required":true,"effect":"live"},
+		{"name":"directory","type":{"base":"string","max_len":512},"default":"` + ACMEDirectory + `","effect":"live"}]}`},
 	// The decision kinds (stage 2's fields). Each has its one index, names the facts it copies
 	// (ADR 0003), and refers to the declared object it is about by identity, as text: a name
 	// can be reused while a retiring object still holds it. The belongs-to reference is in
@@ -210,6 +232,41 @@ const workloadDiagnoses = `[
 	          {"name":"port","type":{"base":"int"},"required":true}],
 	 "message":"{workload} has run {ran} (ready_within {ready_within}); port {port} accepts connections on IPv4 only, and the cluster reaches instances over IPv6",
 	 "help":"listen on [::]:{port}"}]`
+
+// ACMEDirectory is a certificate provider's default directory: the ACME CA's production one.
+const ACMEDirectory = "https://acme-v02.api.letsencrypt.org/directory"
+
+// routeDiagnoses are the route's declarations. In this release plan raises each one and refuses
+// the route; none is opened on a live route yet.
+const routeDiagnoses = `[
+	{"code":"R0201","title":"no certificate provider covers the host",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
+	          {"name":"providers","type":{"base":"list","elem":{"base":"string"}}}],
+	 "message":"no certificate provider covers {host}\nthe providers cover: {providers}",
+	 "help":"put a certificate_provider for {domain} in the root tenant and set its credential with nextgen secret set; the cluster's own authority does not sign routes"},
+	{"code":"R0202","title":"the host is not one label below the provider's domain",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"domain","type":{"base":"string"},"required":true},
+	          {"name":"instead","type":{"base":"string"}}],
+	 "message":"{host} is not one label below {domain}, so the certificate *.{domain} does not cover it",
+	 "help":"use a host one label below {domain}, such as {instead}"},
+	{"code":"R0203","title":"the host is already routed",
+	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"other","type":{"base":"string"},"required":true}],
+	 "message":"{host} is already routed by {other}",
+	 "help":"a host has one route in the cluster; give this route another host, or change {other}"},
+	{"code":"R0204","title":"the workload does not declare the port",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"port","type":{"base":"int"},"required":true},
+	          {"name":"ports","type":{"base":"list","elem":{"base":"string"}}}],
+	 "message":"{workload} does not declare port {port}\nit declares: {ports}",
+	 "help":"add port {port} to the workload's ports, or route to a port it declares"},
+	{"code":"R0205","title":"this release cannot serve the route's who or where",
+	 "facts":[{"name":"setting","type":{"base":"string"},"required":true},{"name":"value","type":{"base":"string"},"required":true},
+	          {"name":"ability","type":{"base":"string"},"required":true},{"name":"fix","type":{"base":"string"}}],
+	 "message":"{setting} {value} needs {ability}, which this release does not have; nothing is served with less than the route declares",
+	 "help":"{fix}"},
+	{"code":"R0206","title":"no gateway serves the route",
+	 "facts":[{"name":"tenant","type":{"base":"string"},"required":true},{"name":"gateway","type":{"base":"string"}}],
+	 "message":"no gateway serves it in tenant {tenant}\nit names {gateway}, which is not a gateway in the root tenant",
+	 "help":"name a gateway in the route's gateway field, or set the tenant's gateway field to give its routes a default"}]`
 
 // memoryFloor is the seed's memory minimum: the release's measured floor (decision 1 of
 // plans/stage4.md). Below it, plan refuses the field.

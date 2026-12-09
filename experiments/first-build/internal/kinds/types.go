@@ -194,9 +194,13 @@ type Rejection struct {
 	Object  string `json:"object"`
 	Field   string `json:"field,omitempty"`
 	Message string `json:"message"`
+	// A refusal that a kind declares as a diagnosis (an R code) carries its facts and its fix.
+	Facts map[string]string `json:"facts,omitempty"`
+	Help  string            `json:"help,omitempty"`
 }
 
-// String prints as "error[P0101] broken.image: the field "image" is required".
+// String prints as "error[P0101] broken.image: the field "image" is required", with a help
+// line when the refusal has one.
 func (r Rejection) String() string {
 	at := r.Object
 	if r.Field != "" {
@@ -205,10 +209,14 @@ func (r Rejection) String() string {
 		}
 		at += r.Field
 	}
+	out := fmt.Sprintf("error[%s] %s: %s", r.Code, at, r.Message)
 	if at == "" {
-		return fmt.Sprintf("error[%s] %s", r.Code, r.Message)
+		out = fmt.Sprintf("error[%s] %s", r.Code, r.Message)
 	}
-	return fmt.Sprintf("error[%s] %s: %s", r.Code, at, r.Message)
+	if r.Help != "" {
+		out += "\n  help: " + r.Help
+	}
+	return out
 }
 
 // Canonical re-encodes JSON with sorted keys and no spaces, keeping numbers exact.

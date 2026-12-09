@@ -82,11 +82,13 @@ type Refused struct {
 	StopAll      bool   `json:"stop_all"` // S0102 and S0110: stop every instance, then exit
 }
 
-// Assign is every instance the node should run.
+// Assign is every instance the node should run, and every gateway it should serve
+// (version 3).
 type Assign struct {
 	Session   SessionNo    `json:"session"`
 	Version   uint64       `json:"version"`
 	Instances []Assignment `json:"instances"`
+	Gateways  []Gateway    `json:"gateways"`
 }
 
 // Assignment is one instance at one placement generation.
@@ -123,6 +125,34 @@ type Call struct {
 	Instance ident.ID `json:"instance"`
 	Address  string   `json:"address"`
 	Ports    []Port   `json:"ports"`
+}
+
+// Gateway is one gateway on the node: the address it listens on (443, and 80 to redirect)
+// and its routes. An agent that serves no gateways ignores it.
+type Gateway struct {
+	Name    string  `json:"name"`
+	Class   string  `json:"class"`   // "built-in"
+	Address string  `json:"address"` // an address the node holds; the agent refuses one it does not
+	Reach   string  `json:"reach"`   // "private"
+	Routes  []Route `json:"routes"`
+}
+
+// Route is one host the gateway serves, and where it sends requests: the port on each of the
+// workload's instances that has an address.
+type Route struct {
+	Name     string    `json:"name"`  // "home/page": the tenant's path below the root, and the route
+	Host     string    `json:"host"`  // "page.example.com"
+	Who      string    `json:"who"`   // "public"
+	Where    string    `json:"where"` // "private"
+	Workload string    `json:"workload"`
+	Port     int       `json:"port"`
+	Backends []Backend `json:"backends"`
+}
+
+// Backend is one instance a route reaches.
+type Backend struct {
+	Instance ident.ID `json:"instance"`
+	Address  string   `json:"address"`
 }
 
 // Report is the agent's full inventory: one entry per execution it holds.

@@ -20,6 +20,7 @@ import (
 type Kinds struct {
 	Root                                                                   ident.ID
 	Tenant, Workload, Instance, Placement, Outcome, NodeSession, Diagnosis kinds.KindRev
+	Gateway, Route                                                         kinds.KindRev
 }
 
 func LoadKinds(v store.View) (Kinds, error) {
@@ -29,7 +30,8 @@ func LoadKinds(v store.View) (Kinds, error) {
 	}
 	k := Kinds{Root: root.ID}
 	for name, p := range map[string]*kinds.KindRev{"tenant": &k.Tenant, "workload": &k.Workload, "instance": &k.Instance,
-		"placement": &k.Placement, "outcome": &k.Outcome, "node_session": &k.NodeSession, "diagnosis": &k.Diagnosis} {
+		"placement": &k.Placement, "outcome": &k.Outcome, "node_session": &k.NodeSession, "diagnosis": &k.Diagnosis,
+		"gateway": &k.Gateway, "route": &k.Route} {
 		kr, err := v.Kind(root.ID, name)
 		if err != nil {
 			return Kinds{}, err
@@ -413,4 +415,84 @@ func Named(kr kinds.KindRev, o store.Object) map[string]kinds.Value {
 		}
 	}
 	return m
+}
+
+// Gateways lists the gateways on node, each with its routes, by name. A route whose gateway
+// field is empty is its tenant's default's. Plan refused every route this release cannot
+// serve, so each one here is served as declared. A route's backends are the workload's
+// instances that have an address.
+func Gateways(v store.View, k Kinds, node string) ([]nodeproto.Gateway, error) {
+	gws, err := v.List(k.Root, k.Gateway.Kind, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	out := []nodeproto.Gateway{}
+	at := map[string]int{}
+	for _, g := range gws {
+		if g.State != store.Live || FStr(k.Gateway, g, kinds.GatewayNode) != node {
+			continue
+		}
+		at[g.Name] = len(out)
+		out = append(out, nodeproto.Gateway{Name: g.Name, Class: FStr(k.Gateway, g, kinds.GatewayClass),
+			Address: FStr(k.Gateway, g, kinds.GatewayAddress), Reach: FStr(k.Gateway, g, kinds.GatewayReach), Routes: []nodeproto.Route{}})
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	ts, err := Tenants(v, k)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range ts {
+		def := "" // the tenant's default gateway, from its tenant object in its parent
+		if to, err := v.Object(t.Parent, k.Tenant.Kind, t.Path[strings.LastIndex(t.Path, "/")+1:]); err == nil {
+			def = FStr(k.Tenant, to, kinds.TenantGateway)
+		}
+		after := ""
+		for {
+			rs, err := v.List(t.ID, k.Route.Kind, after, 0)
+			if err != nil {
+				return nil, err
+			}
+			for _, r := range rs {
+				if r.State != store.Live {
+					continue
+				}
+				gw := FStr(k.Route, r, kinds.RouteGateway)
+				if gw == "" {
+					gw = def
+				}
+				i, ok := at[gw]
+				if !ok {
+					continue
+				}
+				out[i].Routes = append(out[i].Routes, route(v, k, t, r))
+			}
+			if len(rs) < 1000 {
+				break
+			}
+			after = rs[len(rs)-1].Name
+		}
+	}
+	for i := range out {
+		slices.SortFunc(out[i].Routes, func(a, b nodeproto.Route) int { return strings.Compare(a.Host, b.Host) })
+	}
+	return out, nil
+}
+
+func route(v store.View, k Kinds, t store.Tenant, r store.Object) nodeproto.Route {
+	to := FStr(k.Route, r, kinds.RouteTo)
+	out := nodeproto.Route{Name: strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + r.Name, Host: FStr(k.Route, r, kinds.RouteHost),
+		Who: FStr(k.Route, r, kinds.RouteWho), Where: FStr(k.Route, r, kinds.RouteWhere), Workload: to,
+		Port: int(FInt(k.Route, r, kinds.RoutePort)), Backends: []nodeproto.Backend{}}
+	w, err := v.Object(t.ID, k.Workload.Kind, to)
+	if err != nil {
+		return out
+	}
+	if in, ok, err := InstanceOf(v, k, w.ID); err == nil && ok {
+		if addr := Str(k.Instance, in, "address"); addr != "" {
+			out.Backends = append(out.Backends, nodeproto.Backend{Instance: in.ID, Address: addr})
+		}
+	}
+	return out
 }

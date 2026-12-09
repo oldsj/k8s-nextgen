@@ -83,6 +83,10 @@ type FieldDiff struct {
 	// Elements says, for a list of records, which elements changed: each is added, removed or
 	// replaced whole, never edited in place.
 	Elements []string `json:"elements,omitempty"`
+	// Default is true when the kind's default filled the value; DefaultIn names the
+	// sub-fields of a list of records that defaults filled (principle 6: plan shows them).
+	Default   bool     `json:"default,omitempty"`
+	DefaultIn []string `json:"default_in,omitempty"`
 }
 
 // RefPlan is one reference after the changeset: state "resolved", "unresolved" or "new" (an

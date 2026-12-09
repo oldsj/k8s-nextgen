@@ -468,8 +468,8 @@ func checkType(raw json.RawMessage, path string, elem bool, add func(code, field
 		}
 		seen := map[string]bool{}
 		for _, v := range t.Values {
-			if !fieldName.MatchString(v) || seen[v] {
-				bad("the enum value %q is not a lower-case identifier or is repeated", v)
+			if !enumValue.MatchString(v) || seen[v] {
+				bad("the enum value %q is not a lower-case identifier (inner hyphens allowed) or is repeated", v)
 			}
 			seen[v] = true
 		}

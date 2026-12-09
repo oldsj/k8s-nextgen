@@ -439,11 +439,15 @@ func (r *Registry) assign(n *node, c *conn) {
 		return
 	}
 	set, err := view.Assignments(v, r.k, n.name)
+	var gws []nodeproto.Gateway
+	if err == nil {
+		gws, err = view.Gateways(v, r.k, n.name)
+	}
 	v.Close()
 	if err != nil {
 		return
 	}
-	b, _ := json.Marshal(set)
+	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws})
 	r.mu.Lock()
 	if string(b) == c.lastSet || c.closed {
 		r.mu.Unlock()
@@ -457,7 +461,7 @@ func (r *Registry) assign(n *node, c *conn) {
 			c.sentAt[k] = c.version
 		}
 	}
-	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set}
+	msg := nodeproto.Assign{Session: c.sess, Version: c.version, Instances: set, Gateways: gws}
 	r.mu.Unlock()
 	if c.nc.Send(nodeproto.Msg{Assign: &msg}) != nil {
 		r.close(n, c, false)

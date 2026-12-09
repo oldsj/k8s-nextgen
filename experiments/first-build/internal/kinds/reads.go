@@ -59,6 +59,22 @@ var (
 	SecretVersions = reads("secret", "versions", "secret set: who set each version")
 )
 
+// The edge's fields that this release reads: plan's route checks and the node's gateways.
+var (
+	TenantGateway      = reads("tenant", "gateway", "a route's default gateway")
+	GatewayClass       = reads("gateway", "class", "the node's gateways")
+	GatewayNode        = reads("gateway", "node", "the node's gateways")
+	GatewayAddress     = reads("gateway", "address", "the node's gateways")
+	GatewayReach       = reads("gateway", "reach", "the node's gateways")
+	RouteHost          = reads("route", "host", "plan's route checks; the node's gateways")
+	RouteTo            = reads("route", "to", "plan's route checks; the node's gateways")
+	RoutePort          = reads("route", "port", "plan's route checks; the node's gateways")
+	RouteGateway       = reads("route", "gateway", "plan's route checks; the node's gateways")
+	RouteWho           = reads("route", "who", "plan's route checks; the node's gateways")
+	RouteWhere         = reads("route", "where", "plan's route checks; the node's gateways")
+	CertProviderDomain = reads("certificate_provider", "domain", "plan's route checks")
+)
+
 // decisionReads lists every field of every decision kind, and the kind that describes kinds,
 // from the seed itself.
 func decisionReads() []Read {

@@ -1,0 +1,356 @@
+package admission
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/oldsj/k8s-nextgen/internal/derive"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+// CodeRootOnly refuses a gateway or a certificate provider outside the root tenant.
+const CodeRootOnly = "P0209"
+
+// edge is the state the route checks read: the store after the changeset, for the kinds they
+// need. Gateways and certificate providers live in the root tenant.
+type edge struct {
+	v        store.View
+	k        view.Kinds
+	gw, cp   kinds.KindRev
+	route    kinds.KindRev
+	root     store.Tenant
+	t        store.Tenant
+	byName   map[[2]string]*pending // (kind name, object name) -> a put in this changeset
+	lines    map[string][]string    // route name -> what plan prints under it
+	reject   func(kinds.Rejection)
+	rejected map[string]bool
+}
+
+// object is a pending put as an object, so the view's field helpers read it.
+func (pd *pending) object() store.Object {
+	return store.Object{ID: pd.row.ID, Name: pd.row.Name, Tenant: pd.row.Tenant, Fields: pd.vals, State: store.Live}
+}
+
+// checkRoutes checks every route the changeset puts, and every route a workload change
+// leaves on a port the workload no longer declares. Each refusal is one of the route kind's
+// declared diagnoses. It returns what plan prints under each route.
+func (a *Admitter) checkRoutes(v store.View, t store.Tenant, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
+	e := &edge{v: v, t: t, byName: map[[2]string]*pending{}, lines: map[string][]string{}, reject: add, rejected: map[string]bool{}}
+	edgeObjs, workloads := 0, 0
+	for _, pd := range objs {
+		if pd.row.Op == entry.Retire || pd.newKR != nil {
+			continue
+		}
+		e.byName[[2]string{pd.kr.Name, pd.row.Name}] = pd
+		switch pd.kr.Name {
+		case "route", "gateway", "certificate_provider":
+			edgeObjs++
+		case "workload":
+			workloads++
+		}
+	}
+	if edgeObjs == 0 && workloads == 0 {
+		return nil, nil
+	}
+	var err error
+	if e.k, err = view.LoadKinds(v); err != nil {
+		return nil, err
+	}
+	if e.root, err = v.TenantByID(e.k.Root); err != nil {
+		return nil, err
+	}
+	for name, p := range map[string]*kinds.KindRev{"gateway": &e.gw, "certificate_provider": &e.cp, "route": &e.route} {
+		if *p, err = v.Kind(e.root.ID, name); err != nil {
+			return nil, err
+		}
+	}
+	for _, pd := range objs {
+		if pd.row.Op == entry.Retire || pd.newKR != nil {
+			continue
+		}
+		switch pd.kr.Name {
+		case "gateway", "certificate_provider":
+			if t.ID != e.root.ID {
+				add(kinds.Rejection{Code: CodeRootOnly, Object: pd.row.Name,
+					Message: fmt.Sprintf("a %s lives in the root tenant, where every tenant's routes find it", pd.kr.Name)})
+				continue
+			}
+			if pd.kr.Name == "gateway" {
+				addr := view.FStr(pd.kr, pd.object(), kinds.GatewayAddress)
+				if ip, err := netip.ParseAddr(addr); err != nil || ip.Zone() != "" {
+					add(kinds.Rejection{Code: kinds.CodeRange, Object: pd.row.Name, Field: "address",
+						Message: fmt.Sprintf("%q is not an IP address", addr)})
+				}
+			} else if d := view.FStr(pd.kr, pd.object(), kinds.CertProviderDomain); !derive.ValidHost(d) {
+				add(kinds.Rejection{Code: kinds.CodeRange, Object: pd.row.Name, Field: "domain",
+					Message: fmt.Sprintf("%q is not a domain of two labels or more", d)})
+			}
+		case "route":
+			if err := e.checkRoute(pd); err != nil {
+				return nil, err
+			}
+		case "workload":
+			if err := e.checkWorkloadPorts(pd); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return e.lines, nil
+}
+
+// refuse adds one of the route kind's diagnoses as a refusal of the route.
+func (e *edge) refuse(route, field, code string, facts map[string]string) {
+	d, _ := e.route.Diagnosis(code)
+	r := diag.Render(d, facts)
+	msg := r.First
+	for _, m := range r.More {
+		msg += "\n  " + m
+	}
+	e.rejected[route] = true
+	e.reject(kinds.Rejection{Code: code, Object: route, Field: field, Message: msg, Help: r.Help, Facts: facts})
+}
+
+func (e *edge) checkRoute(pd *pending) error {
+	o, name, rk := pd.object(), pd.row.Name, pd.kr
+	host := view.FStr(rk, o, kinds.RouteHost)
+	if !derive.ValidHost(host) {
+		e.reject(kinds.Rejection{Code: kinds.CodeRange, Object: name, Field: "host",
+			Message: fmt.Sprintf("%q is not a host: lower-case DNS labels, two or more", host)})
+		return nil
+	}
+
+	// Who and where: nothing is served with less than the route declares.
+	if setting, value, ability, fix := derive.Unserved(view.FStr(rk, o, kinds.RouteWho), view.FStr(rk, o, kinds.RouteWhere)); setting != "" {
+		e.refuse(name, setting, "R0205", map[string]string{"setting": setting, "value": value, "ability": ability, "fix": fix})
+	}
+
+	// The gateway: named, or the tenant's default.
+	gwName, tenantDefault := view.FStr(rk, o, kinds.RouteGateway), false
+	if gwName == "" {
+		tenantDefault = true
+		if gwName, _ = e.tenantGateway(); gwName == "" {
+			e.refuse(name, "gateway", "R0206", map[string]string{"tenant": e.t.Path})
+		}
+	}
+	var gw store.Object
+	if gwName != "" {
+		var ok bool
+		var err error
+		if gw, ok, err = e.lookup(e.gw, gwName); err != nil {
+			return err
+		} else if !ok {
+			e.refuse(name, "gateway", "R0206", map[string]string{"tenant": e.t.Path, "gateway": gwName})
+		}
+	}
+
+	// The certificate: one wildcard per provider domain; no fallback to the cluster's authority.
+	providers, err := e.providers()
+	if err != nil {
+		return err
+	}
+	domains := make([]string, 0, len(providers))
+	for _, p := range providers {
+		domains = append(domains, view.FStr(e.cp, p, kinds.CertProviderDomain))
+	}
+	domain, covered := derive.CertificateFor(host, domains)
+	provider := ""
+	switch {
+	case domain == "":
+		e.refuse(name, "host", "R0201", map[string]string{"host": host, "domain": parentDomain(host), "providers": jsonList(domains)})
+	case !covered:
+		e.refuse(name, "host", "R0202", map[string]string{"host": host, "domain": domain, "instead": derive.Instead(host, domain)})
+	default:
+		provider = providers[slices.Index(domains, domain)].Name
+	}
+
+	// One route per host, in the whole cluster.
+	other, err := e.routedBy(host, pd)
+	if err != nil {
+		return err
+	}
+	if other != "" {
+		e.refuse(name, "host", "R0203", map[string]string{"host": host, "other": other})
+	}
+
+	// The port: one the workload declares, when the workload exists.
+	to, port := view.FStr(rk, o, kinds.RouteTo), view.FInt(rk, o, kinds.RoutePort)
+	if w, ok, err := e.workload(to); err != nil {
+		return err
+	} else if ok {
+		e.checkPort(name, to, port, view.FPorts(e.k.Workload, w, kinds.WorkloadPorts))
+	}
+
+	if !e.rejected[name] {
+		e.lines[name] = derive.RouteLines(host, gwName, tenantDefault, view.FStr(e.gw, gw, kinds.GatewayAddress),
+			view.FStr(rk, o, kinds.RouteWhere), domain, provider)
+	}
+	return nil
+}
+
+func (e *edge) checkPort(route, workload string, port int64, ports []view.Port) {
+	var have []string
+	for _, p := range ports {
+		if int64(p.Port) == port {
+			return
+		}
+		have = append(have, strconv.Itoa(p.Port))
+	}
+	e.refuse(route, "port", "R0204", map[string]string{"workload": workload, "port": strconv.FormatInt(port, 10), "ports": jsonList(have)})
+}
+
+// checkWorkloadPorts refuses a workload change that leaves a live route, which this changeset
+// does not also change, on a port the workload no longer declares.
+func (e *edge) checkWorkloadPorts(pd *pending) error {
+	if pd.row.Op != entry.Update {
+		return nil
+	}
+	refs, err := e.v.Referrers(pd.row.ID)
+	if err != nil {
+		return err
+	}
+	ports := view.FPorts(e.k.Workload, pd.object(), kinds.WorkloadPorts)
+	for _, r := range refs {
+		if r.From.State != store.Live || e.byName[[2]string{"route", r.From.Name}] != nil {
+			continue
+		}
+		kr, err := e.v.KindRev(r.From.KindRev)
+		if err != nil {
+			return err
+		}
+		if kr.Kind != e.route.Kind {
+			continue
+		}
+		e.checkPort(r.From.Name, pd.row.Name, view.FInt(kr, r.From, kinds.RoutePort), ports)
+	}
+	return nil
+}
+
+// lookup finds a root-tenant object of kr after the changeset.
+func (e *edge) lookup(kr kinds.KindRev, name string) (store.Object, bool, error) {
+	if e.t.ID == e.root.ID {
+		if pd := e.byName[[2]string{kr.Name, name}]; pd != nil {
+			return pd.object(), true, nil
+		}
+	}
+	o, err := e.v.Object(e.root.ID, kr.Kind, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Object{}, false, nil
+	}
+	return o, err == nil, err
+}
+
+// workload finds the route's workload in its tenant after the changeset.
+func (e *edge) workload(name string) (store.Object, bool, error) {
+	if pd := e.byName[[2]string{"workload", name}]; pd != nil {
+		return pd.object(), true, nil
+	}
+	o, err := e.v.Object(e.t.ID, e.k.Workload.Kind, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return store.Object{}, false, nil
+	}
+	return o, err == nil, err
+}
+
+// tenantGateway is the route's tenant's default gateway: its own tenant object's gateway
+// field, not inherited from the tenants above it.
+func (e *edge) tenantGateway() (string, error) {
+	tn := e.t.Path[strings.LastIndex(e.t.Path, "/")+1:]
+	if e.t.ID == e.root.ID { // only the root's tenant object is in the changeset's own tenant
+		if pd := e.byName[[2]string{"tenant", tn}]; pd != nil {
+			return view.FStr(e.k.Tenant, pd.object(), kinds.TenantGateway), nil
+		}
+	}
+	o, err := e.v.Object(e.t.Parent, e.k.Tenant.Kind, tn)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return view.FStr(e.k.Tenant, o, kinds.TenantGateway), nil
+}
+
+// providers lists the certificate providers after the changeset.
+func (e *edge) providers() ([]store.Object, error) {
+	live, err := e.v.List(e.root.ID, e.cp.Kind, "", 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []store.Object
+	for _, o := range live {
+		if o.State != store.Live {
+			continue
+		}
+		if e.t.ID == e.root.ID && e.byName[[2]string{"certificate_provider", o.Name}] != nil {
+			continue
+		}
+		out = append(out, o)
+	}
+	if e.t.ID == e.root.ID {
+		for k, pd := range e.byName {
+			if k[0] == "certificate_provider" {
+				out = append(out, pd.object())
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b store.Object) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// routedBy names the other route that holds host after the changeset, as "tenant/name", or "".
+func (e *edge) routedBy(host string, self *pending) (string, error) {
+	for k, pd := range e.byName {
+		if k[0] == "route" && pd != self && view.FStr(e.route, pd.object(), kinds.RouteHost) == host {
+			return e.t.Path + "/" + k[1], nil
+		}
+	}
+	ts, err := view.Tenants(e.v, e.k)
+	if err != nil {
+		return "", err
+	}
+	for _, t := range ts {
+		after := ""
+		for {
+			objs, err := e.v.List(t.ID, e.route.Kind, after, 0)
+			if err != nil {
+				return "", err
+			}
+			for _, o := range objs {
+				if o.State != store.Live || (t.ID == e.t.ID && e.byName[[2]string{"route", o.Name}] != nil) {
+					continue
+				}
+				kr, err := e.v.KindRev(o.KindRev)
+				if err != nil {
+					return "", err
+				}
+				if view.FStr(kr, o, kinds.RouteHost) == host {
+					return t.Path + "/" + o.Name, nil
+				}
+			}
+			if len(objs) < 1000 {
+				break
+			}
+			after = objs[len(objs)-1].Name
+		}
+	}
+	return "", nil
+}
+
+func parentDomain(host string) string {
+	_, rest, _ := strings.Cut(host, ".")
+	return rest
+}
+
+func jsonList(xs []string) string {
+	b, _ := json.Marshal(append([]string{}, xs...))
+	return string(b)
+}

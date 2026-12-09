@@ -36,7 +36,7 @@ Ranked by how soon a real household service hits it.
 |---|---|---|---|---|---|---|
 | 1 | A way in from the LAN, with TLS and a name | 1 | Routes are objects. The built-in class is a Go proxy. Public certificates come from ACME (ADRs 0025, 0026) | The built-in gateway on the node's address, with HTTP routes by host. One ACME wildcard for the cluster's domain, by DNS-01. One wildcard record in the LAN resolver | Sign-in, raw TCP and UDP, wake, `where: internet`, HTTP/3, other gateway classes | No |
 | 2 | Secrets, the core | 1 | The store never holds a value. A default provider ships. The root key is sealed to each machine | A `secret` kind, an encrypted file provider and `secret set`. The control plane reads values for the DNS credential and keys | Delivery to workloads (level 2), sealing, rotation | The key file |
-| 3 | Restart after a reboot | 1 | Agent self-upgrade and systemd scopes come before the first release | Units with `KillMode=process`. A new boot ID drops every execution and places new ones | Transient scopes | Yes, `KillMode` |
+| 3 | Restart after a reboot | 1 | On a self-managed node systemd is packaging only: units start the binary, and the agent asks nothing else of it | Units with `KillMode=process`, so stopping the agent leaves supervisors running. A new boot ID drops every execution and places new ones | Nothing | No |
 | 4 | Logs | 1 | Collection without agents, a recent window, export | The supervisor rotates the log at a cap. Root reads it on the node | Reading through the API, and export | Yes |
 | 5 | IPv4-only listeners | 1 | ADR 0023 option A: refused, with a diagnosis | Choose images that listen on `::` | Software that cannot | No: it is the ADR |
 | 6 | Data on the node | 2 | Three classes. Pinned is a thick LV (ADR 0006) | A `volume` kind with `pinned` only: a thick LV, mounted on the node and passed into the sandbox | Portable, Shared, snapshots | No |
@@ -617,7 +617,7 @@ None of these is hidden in a slice.
 1. **The design's secrets.** The root key is a file, not sealed to each machine.
 2. **ADR 0020.** With one member, finalize happens at start, inside the release.
 3. **The build plan.** The trial's store stops being disposable before v0.1.0.
-4. **Stage 4's "Not in this stage".** `KillMode=process` stands in for scopes, and looping services stand in for scheduled jobs.
+4. **Stage 4's "Not in this stage".** Looping services stand in for scheduled jobs. (`KillMode=process` is no longer a stand-in: the owner decided that systemd is packaging only on a self-managed node, and supervisors stay this project's own processes.)
 5. **design.md's Gateway.** If decision 7 holds, it uses Go's standard library and `x/crypto/acme`, not embedded Caddy, until HTTP/3.
 
 There are no departures from ADRs 0025 or 0026. The new text for them, and for design.md, is:
@@ -827,3 +827,70 @@ Secrets, the core: a `secret` seed kind, the default provider, `nextgen secret s
 - A stock VM installed from nothing. The VM used already had every package.
 - apt on a fresh Debian or Ubuntu image.
 - A login as root without sudo.
+
+## Build log: slice 3
+
+The edge's kinds, `gateway`, `route` and `certificate_provider`, with the route's diagnoses and protocol version 3. Plan refuses every route this release cannot serve as declared, and the plan shows each value a default filled. Nothing is served yet: the agent's gateway is slice 7, and certificates are slice 6. Stage 2's new step 11 plans the page from level 1 with its defaults shown. It raises each route diagnosis, applies the page, and sees the fake node receive the gateway and the route with its one backend.
+
+**Choices, for the owner.** The certificate questions are still open, so each contested rule sits in one function in `internal/derive/routes.go`:
+- `CertificateFor` holds the wildcard rule.
+- `Unserved` holds the `who` and `where` this release serves.
+- `RouteLines` holds what plan says a route gets.
+1. **The kinds,** as this plan lists them.
+   - `gateway`: `class` [`built-in`], `node`, `address`, and `reach` [`private`]. `class` and `reach` have defaults.
+   - `route`: `host`, `to` (a reference to a workload), `port`, `gateway`, `who` (default `members`) and `where` (default `private`). Every field's effect is live.
+   - `certificate_provider`:
+     - `domain`;
+     - `dns` [`rfc2136`]; slice 5 adds the owner's provider's API when it is built;
+     - `credential`, a reference to a `secret`;
+     - `directory`, which defaults to Let's Encrypt's production directory.
+   - The tenant gains `gateway`.
+   - The seed has 14 kinds, so stage 1's seed check counts 14.
+2. **Enum values may hold inner hyphens.** The kind language allowed only `a-z`, digits and `_`. So `built-in` and `signed-in` would have had to be spelled differently from the ADRs. The rule is relaxed for enum values only: a hyphen may appear inside a value, but not at its start or end. Field names are unchanged.
+3. **Gateways and providers live in the root tenant.** A put of either in another tenant is refused `P0209`.
+   - A route or a tenant names its gateway by name, as text. A reference resolves only in the referrer's own tenant, and a route's tenant is not the root.
+   - So a gateway has no dependency obligation to its routes. Delete exists for workloads only, so a gateway cannot be deleted from under a route yet.
+4. **A route's default gateway is its own tenant's `gateway` field.** It is not inherited from the tenants above. Plan shows `gateway: home, the tenant's default`.
+5. **The route's checks are plan-time refusals,** each a diagnosis the route kind declares:
+   - each has a code, facts, a message and a help line;
+   - it is rendered by the same code that renders workload diagnoses;
+   - it is printed as `error[R02xx] route.field: ...` with a `help:` line.
+
+   A refusal now carries `facts` and `help` in its JSON. The six diagnoses:
+   - `R0201`: no provider covers the host. It names the providers' domains and the fix: put a `certificate_provider` for the host's parent domain and set its credential. The cluster's own authority is never a fallback.
+   - `R0202`: the host is not exactly one label below the provider's domain, either deeper or the domain itself. One wildcard per provider domain. The fix suggests a covered host, such as `a-page.<domain>` for `a.page.<domain>`.
+   - `R0203`: another route in the cluster already has the host. Plan reads every tenant's routes to check, which costs one list per tenant.
+   - `R0204`: the workload does not declare the port. A workload change that drops a port that a live route uses is refused the same way.
+   - `R0205`: a `who` or `where` this release cannot serve: `members`, `signed-in` or `internet`. The diagnosis names the missing ability. So the default `who: members` is refused, and the page must write `who: public`, as this plan says.
+   - `R0206`: no gateway. The route names none and its tenant has no default, or it names one the root tenant lacks.
+   - Plan also refuses a host that is not lower-case DNS labels, a gateway address that is not an IP address, and a provider domain of one label. These use `P0104`.
+   - None is opened on a live route yet. A route waiting on a workload that does not exist yet is not port-checked until the workload exists.
+6. **Plan shows defaults.** Plan already printed every field of a new object, but nothing marked which values the kind's default had filled.
+   - Each field line now ends `(default)` when the kind's default filled it.
+   - It ends `(default protocol)` when elements of a list of records left that sub-field to its default.
+   - The JSON plan carries `default` and `default_in`.
+   - A route's plan adds three lines: the gateway (and whether it is the tenant's default), where it is served, and its certificate (`*.<domain>, from certificate_provider <name>`).
+   - It is one mechanism for every kind, so the workload's isolation, lifecycle, memory, readiness timeout, stop grace and the port's protocol show as defaults too.
+7. **Protocol version 3.** `Assign` gains `gateways`: each gateway's name, class, address, reach and routes.
+   - A route carries its name (`tenant/route`), host, `who`, `where`, workload and port, and its backends: each instance of the workload that has an address.
+   - Certificates are left out until slice 6.
+   - The binary speaks version 3 only, as version 2 did before it. Versions 1 and 2 stay pinned.
+   - The session sends the set again when the gateways change, as it does for instances.
+8. **The real agent needs no change.** It builds from the same `nodeproto` constants and ignores `gateways`.
+   - An agent binary built before this change is refused `S0106` by a server built after it.
+   - The server and the agent must therefore be rebuilt together, which the stage 4 script already does.
+9. **The fake node prints its gateways** whenever they change: one `gateway` line, and one `route` line per route with its backend count.
+10. **Files outside the plan's list:**
+    - `internal/admission/routes.go`, `evaluate.go` and `types.go`: the checks and the default marks;
+    - `internal/kinds/reads.go`, `types.go`, `validate.go` and `kindkind.go`: the reads, the refusal's facts and help, `Defaulted`, and the enum rule;
+    - `internal/view/read.go` and `internal/session/serve.go`: the node's gateways;
+    - `internal/cli/write.go`: the marks;
+    - `cmd/nextgen/fake_run.go` and `debug_protocol.go`;
+    - `scripts/stage1.sh`;
+    - `examples/stage2/page.json` and `edge.json`.
+
+**Not done.**
+- Opening a route diagnosis on a live route, for example when its workload's instance has no address.
+- A tenant policy that forbids values.
+- Port ranges and raw TCP or UDP routes.
+- Certificates, which are slice 6, and serving, which is slice 7.

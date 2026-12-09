@@ -50,9 +50,16 @@ var systemTables = []string{
 }
 
 // SchemaObjectsFor is what one new kind revision adds to the database file: the table and its
-// key index, the name index (or a decision kind's one index), and the history table and its
-// key index.
-func SchemaObjectsFor(kr kinds.KindRev) int { return 5 }
+// key index, the name index, the history table and its key index, and for a decision kind
+// with an indexed field, that field's index.
+func SchemaObjectsFor(kr kinds.KindRev) int {
+	for _, f := range kr.Fields {
+		if f.Indexed && kr.Class == kinds.Decision {
+			return 6
+		}
+	}
+	return 5
+}
 
 func table(kr ident.ID) string    { return "k_" + hex.EncodeToString(kr[:]) }
 func history(kr ident.ID) string  { return "h_" + hex.EncodeToString(kr[:]) }
@@ -82,7 +89,8 @@ func colType(t kinds.Type) string {
 	return "TEXT" // string, enum, ref; list and map as canonical JSON (assumed choice 4)
 }
 
-// createTable gives the statements that make one kind revision's tables: five schema objects.
+// createTable gives the statements that make one kind revision's tables: SchemaObjectsFor's
+// count of schema objects.
 //
 // Assumed choice 6 lives here, in one place: keys lead with the identity, never the tenant.
 // New time-ordered identities append at the right edge of the key and history indexes. The
@@ -107,14 +115,20 @@ func createTable(kr kinds.KindRev) []string {
 			indexed = f.ID
 		}
 	}
+	// Every kind's name index covers every row, live or not, so a list of one tenant's objects
+	// (View.List) reads that tenant's rows only. A partial index on live rows cannot serve that
+	// query, and a walk over every tenant then read the whole table once per tenant: 22 s to
+	// start a server with 19,000 tenants.
 	switch {
-	case kr.Class == kinds.Decision && indexed != 0:
-		out = append(out, fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s)`, t, col(indexed), t, col(indexed)))
 	case kr.Class == kinds.Decision:
 		out = append(out, fmt.Sprintf(`CREATE INDEX %s_name ON %s(tenant, name)`, t, t))
+		if indexed != 0 {
+			out = append(out, fmt.Sprintf(`CREATE INDEX %s_%s ON %s(%s)`, t, col(indexed), t, col(indexed)))
+		}
 	default:
-		// Names are unique among live objects (stage 2's assumed choice 10, applied now).
-		out = append(out, fmt.Sprintf(`CREATE UNIQUE INDEX %s_name ON %s(tenant, name) WHERE state = 0`, t, t))
+		// Names are unique among live objects (stage 2's assumed choice 10, applied now): every
+		// live row's third key is 0, and every other row's is its own identity.
+		out = append(out, fmt.Sprintf(`CREATE UNIQUE INDEX %s_name ON %s(tenant, name, (CASE WHEN state = 0 THEN 0 ELSE id END))`, t, t))
 	}
 	return out
 }

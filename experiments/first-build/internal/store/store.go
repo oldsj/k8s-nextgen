@@ -83,6 +83,15 @@ type Budget struct {
 
 var DefaultBudget = Budget{Rows: 10000, Time: 2 * time.Second}
 
+// ScanBudget is for the server's own reads that walk the whole store: start-up, the
+// controllers, the session's assignment build, the secrets service's checks and admission.
+// DefaultBudget protects the server from a person's ordinary read; held to it, a walk over
+// every tenant fails once the store holds about 3,000 tenants, and a server that fails a
+// walk at start never starts again. Its rows are far above what the tenant budget
+// (admission's TenantBudget, 20,000 by default) lets a store hold, so a walk is bounded by
+// that, and its time catches a walk that has gone wrong.
+var ScanBudget = Budget{Rows: 10_000_000, Time: 60 * time.Second}
+
 var (
 	ErrBudget    = errors.New("store: the read passed its budget")
 	ErrCompacted = errors.New("store: the index is before the log's first entry")

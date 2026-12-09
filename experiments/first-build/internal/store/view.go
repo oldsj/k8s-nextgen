@@ -34,6 +34,9 @@ type View interface {
 	Outcomes(changeset ident.ID) ([]Object, error)
 	Approval(id ident.ID) (ApprovalRecord, error)
 	SchemaObjects() (int, error)
+	// LiveCount counts the live objects of the kind object kind, in every tenant and every
+	// revision of the kind, as one row of the read's budget.
+	LiveCount(kind ident.ID) (int, error)
 	// KindTenants lists the tenants that hold a kind of this name.
 	KindTenants(name string) ([]ident.ID, error)
 	// OutcomeCount counts a changeset's outcome rows in one row of the read's budget.
@@ -623,6 +626,29 @@ func (v *view) Approval(id ident.ID) (ApprovalRecord, error) {
 	copy(a.DiffHash[:], hash)
 	a.Index = rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}
 	return a, json.Unmarshal([]byte(pol), &a.Policies)
+}
+
+func (v *view) LiveCount(kind ident.ID) (int, error) {
+	var revs [][]byte
+	if err := v.each(func(scan func(...any) error) error {
+		var id []byte
+		if err := scan(&id); err != nil {
+			return err
+		}
+		revs = append(revs, id)
+		return nil
+	}, `SELECT id FROM store_kind_revs WHERE kind = ?`, b(kind)); err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, id := range revs {
+		var n int
+		if err := v.row(fmt.Sprintf(`SELECT count(*) FROM %s WHERE state = %d`, table(ident.ID(id)), Live)).Scan(&n); err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
 }
 
 func (v *view) SchemaObjects() (int, error) {

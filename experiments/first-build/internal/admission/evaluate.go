@@ -96,7 +96,14 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		return nil, err
 	}
 	gen := v.Index().Gen
-	writer := p.Writer()
+	if p, err = a.resolve(v, p); err != nil {
+		return nil, err
+	}
+	writer := p.WriterID()
+	outcomesP, err := a.resolve(v, authz.Principal{Controller: Outcomes})
+	if err != nil {
+		return nil, err
+	}
 
 	var objs []*pending
 	seen := map[string]int{} // kind/name -> change number
@@ -129,6 +136,14 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			reject(CodeNotDeclared, c.Name, "", "%s is a %s kind; only controllers write its objects", kr.Name, kr.Class)
 			continue
 		}
+		if (c.Kind == "actor" || c.Kind == "grant") && !p.Release {
+			reject(CodeEnrolOnly, c.Name, "", "%s objects are written by enrolment only, from the token file at start", c.Kind)
+			continue
+		}
+		if !c.ID.IsZero() && !(p.Release && c.Kind == "actor") {
+			reject(CodeOp, c.Name, "", "change %d: only enrolment gives an object its identity", n)
+			continue
+		}
 		if c.Kind == "tenant" && c.Op == "put" {
 			if d := strings.Count(t.Path, "/") + 1; d > store.MaxTenantDepth {
 				reject(CodeTooDeep, c.Name, "", "tenant %s/%s would be %d deep below the root; tenants nest at most %d deep",
@@ -155,11 +170,11 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			return nil, err
 		}
 		if exists && cur.Writer != writer {
-			reject(CodeWriter, c.Name, "", "its writer is %s", cur.Writer)
+			reject(CodeWriter, c.Name, "", "its writer is %s", v.ActorName(cur.Writer))
 			continue
 		}
 		if c.Op == "delete" {
-			if kr.Name != "workload" {
+			if kr.Name != "workload" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
 				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads only in this stage, not %s", kr.Name)
 				continue
 			}
@@ -182,8 +197,12 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			continue
 		}
 		if !exists {
-			pd := &pending{change: n, kr: kr, vals: vals, row: entry.Row{Op: entry.Insert, KindRev: kr.ID, ID: ident.New(),
-				Tenant: t.ID, Name: c.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: writer, Set: vals}}
+			id := c.ID
+			if id.IsZero() {
+				id = ident.New()
+			}
+			pd := &pending{change: n, kr: kr, vals: vals, row: entry.Row{Op: entry.Insert, KindRev: kr.ID, ID: id,
+				Tenant: t.ID, Name: c.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: writer, Source: c.Source, Set: vals}}
 			objs = append(objs, pd)
 			creates[nameKey{kr.Kind, c.Name}] = pd.row.ID
 			continue
@@ -199,7 +218,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			continue
 		}
 		objs = append(objs, &pending{change: n, kr: kr, vals: vals, row: entry.Row{Op: entry.Update, KindRev: cur.KindRev, ID: cur.ID,
-			Tenant: t.ID, Name: c.Name, Rev: cur.Rev.Next(gen), Prev: cur.Rev, Writer: writer, Set: set, Old: old}})
+			Tenant: t.ID, Name: c.Name, Rev: cur.Rev.Next(gen), Prev: cur.Rev, Writer: writer, Source: c.Source, Set: set, Old: old}})
 	}
 
 	// References. A name this changeset creates resolves to the new object; a name it deletes
@@ -358,7 +377,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		// The object's earlier progressing outcome, if any, is superseded by this changeset:
 		// only the current revision's changeset can hold one.
 		if pd.row.Op != entry.Insert && pd.kr.Converges == "controller" {
-			rows, err := a.supersede(v, pd.row.ID, csID, gen)
+			rows, err := a.supersede(v, pd.row.ID, csID, gen, outcomesP.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -383,7 +402,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		set("target_rev", pd.row.Rev.String())
 		vals[stateF.ID] = kinds.StrValue(state)
 		e.Rows = append(e.Rows, entry.Row{Op: entry.Insert, KindRev: outcomeKR.ID, ID: ident.New(), Tenant: t.ID,
-			Name: pd.row.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: entry.OutcomeWrite, Set: vals})
+			Name: pd.row.Name, Rev: rev.Revision{Gen: gen, N: 1}, Writer: outcomesP.ID, Set: vals})
 		ev.outcomes++
 	}
 	e.KindRevs = ev.newKindRevs
@@ -396,7 +415,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	if len(objs) == 0 {
 		return ev, nil
 	}
-	e.Changeset = &entry.Changeset{ID: csID, Tenant: t.ID, Writer: writer, Agent: p.Agent, Approval: approval,
+	e.Changeset = &entry.Changeset{ID: csID, Tenant: t.ID, Writer: writer, Agent: p.AgentID(), Approval: approval,
 		DiffHash: hash, Changes: len(objs)}
 	ev.entry = e
 	return ev, nil
@@ -421,7 +440,7 @@ func fieldName(kr kinds.KindRev, id kinds.FieldID) string {
 // kindChange checks a put of a kind object in tenant t. It returns the new kind's object, or
 // nil if the kind is unchanged or refused.
 func (a *Admitter) kindChange(v store.View, t store.Tenant, kindKind kinds.KindRev, c Change, n int, gen rev.Gen,
-	writer string, reject func(code, object, field, format string, args ...any)) (*pending, error) {
+	writer ident.ID, reject func(code, object, field, format string, args ...any)) (*pending, error) {
 	if c.Op == "delete" {
 		reject(kinds.CodeKindChange, c.Name, "", "deleting a kind comes in stage 3")
 		return nil, nil
@@ -525,7 +544,7 @@ func (a *Admitter) kindBelow(v store.View, t store.Tenant, name string) (string,
 
 // supersede writes the updates that mark target's progressing outcomes superseded by the
 // changeset csID. It reads the outcomes of the changeset that wrote target's current revision.
-func (a *Admitter) supersede(v store.View, target, csID ident.ID, gen rev.Gen) ([]entry.Row, error) {
+func (a *Admitter) supersede(v store.View, target, csID ident.ID, gen rev.Gen, outcomes ident.ID) ([]entry.Row, error) {
 	cur, err := v.ObjectByID(target)
 	if err != nil {
 		return nil, err
@@ -558,7 +577,7 @@ func (a *Admitter) supersede(v store.View, target, csID ident.ID, gen rev.Gen) (
 		set := map[kinds.FieldID]kinds.Value{stateF.ID: kinds.StrValue("superseded"), byF.ID: kinds.StrValue(csID.String())}
 		old := map[kinds.FieldID]kinds.Value{stateF.ID: o.Fields[stateF.ID], byF.ID: o.Fields[byF.ID]}
 		rows = append(rows, entry.Row{Op: entry.Update, KindRev: o.KindRev, ID: o.ID, Tenant: o.Tenant, Name: o.Name,
-			Rev: o.Rev.Next(gen), Prev: o.Rev, Writer: entry.OutcomeWrite, Set: set, Old: old})
+			Rev: o.Rev.Next(gen), Prev: o.Rev, Writer: outcomes, Set: set, Old: old})
 	}
 	return rows, nil
 }

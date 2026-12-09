@@ -79,3 +79,19 @@ func (id *ID) UnmarshalText(b []byte) (err error) {
 	*id, err = Parse(string(b))
 	return err
 }
+
+// Scan reads an identity from a database column: 16 bytes, or NULL for the zero identity.
+func (id *ID) Scan(src any) error {
+	switch b := src.(type) {
+	case nil:
+		*id = ID{}
+		return nil
+	case []byte:
+		if len(b) != len(id) {
+			return fmt.Errorf("ident: %d bytes, not %d", len(b), len(id))
+		}
+		copy(id[:], b)
+		return nil
+	}
+	return fmt.Errorf("ident: cannot scan %T", src)
+}

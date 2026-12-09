@@ -26,6 +26,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/timing"
+	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
 // CrashPoints are the crash points this package declares.
@@ -171,7 +172,7 @@ func Show(v store.View, o store.Object) (Object, error) {
 		return Object{}, err
 	}
 	out := Object{ID: o.ID, Tenant: t.Path, TenantID: o.Tenant, Kind: kr.Name, KindID: kr.Kind, KindRev: kr.ID,
-		Name: o.Name, Rev: o.Rev, Index: o.Index, Writer: o.Writer, Changeset: o.Changeset, State: o.State.String(),
+		Name: o.Name, Rev: o.Rev, Index: o.Index, Writer: v.ActorName(o.Writer), WriterID: o.Writer, Source: sourceText(o.Source), Changeset: o.Changeset, State: o.State.String(),
 		Fields: []Field{}}
 	for _, f := range kr.Fields {
 		val, ok := o.Fields[f.ID]
@@ -341,8 +342,11 @@ func (s *Server) changesets(w http.ResponseWriter, r *http.Request, _ authz.Prin
 		if err != nil {
 			return err
 		}
-		p := authz.Principal{Person: c.Writer, Agent: c.Agent}
-		out = append(out, Changeset{ID: c.ID, Writer: c.Writer, Agent: c.Agent, Actor: p.Actor(), RequestID: c.RequestID,
+		actor := v.ActorName(c.Writer)
+		if !c.Agent.IsZero() {
+			actor = v.ActorName(c.Agent)
+		}
+		out = append(out, Changeset{ID: c.ID, Writer: v.ActorName(c.Writer), WriterID: c.Writer, Agent: view.AgentName(v, c.Agent), Actor: actor, RequestID: c.RequestID,
 			Approval: c.Approval, DiffHash: c.DiffHash.String(), Changes: c.Changes, Outcomes: n, Index: c.Index})
 	}
 	return writeJSON(w, out)
@@ -386,7 +390,14 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 		limit = min(n, decisionPage)
 	}
 	var f store.DecisionFilter
-	f.Kind, f.Controller = q.Get("kind"), q.Get("controller")
+	f.Kind = q.Get("kind")
+	if c := q.Get("controller"); c != "" {
+		id, err := s.Admit.ControllerID(v, c)
+		if err != nil {
+			return bad("controller %q: %v", c, err)
+		}
+		f.Controller = id
+	}
 	if t := q.Get("tenant"); t != "" {
 		tn, err := v.Tenant(t)
 		if err != nil {
@@ -428,7 +439,7 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 	}
 	out := []Decision{}
 	for _, d := range recs {
-		x := Decision{ID: d.ID, Index: d.Index, Controller: d.Controller, Target: d.Target, RequestID: d.RequestID,
+		x := Decision{ID: d.ID, Index: d.Index, Controller: v.ActorName(d.Controller), ControllerID: d.Controller, Target: d.Target, RequestID: d.RequestID,
 			Reason: d.Reason, Rows: d.Rows}
 		if t, err := v.TenantByID(d.Tenant); err == nil {
 			x.Tenant = t.Path
@@ -491,7 +502,7 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, _ authz.Princ
 	for c := range ch {
 		out := Change{Index: c.Index, Op: string(c.Op), Object: Object{ID: c.Object.ID, TenantID: c.Object.Tenant,
 			KindID: c.Object.Kind, KindRev: c.Object.KindRev, Name: c.Object.Name, Rev: c.Object.Rev, Index: c.Object.Index,
-			Writer: c.Object.Writer, Changeset: c.Object.Changeset, State: c.Object.State.String(), Fields: []Field{}}}
+			WriterID: c.Object.Writer, Changeset: c.Object.Changeset, State: c.Object.State.String(), Fields: []Field{}}}
 		if v, err := s.read(r); err == nil {
 			if full, err := Show(v, c.Object); err == nil {
 				out.Object = full
@@ -626,4 +637,12 @@ func (s *Server) testCrash(w http.ResponseWriter, r *http.Request, _ authz.Princ
 	}
 	crashpoint.Arm(req.Point, req.N)
 	return writeJSON(w, req)
+}
+
+// sourceText shows a source position as "path:line".
+func sourceText(s *entry.Source) string {
+	if s == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s:%d", s.Path, s.Line)
 }

@@ -19,8 +19,22 @@ import (
 //
 // Until v0.1.0, a seed change needs a fresh store. There is no upgrade path.
 
-// ReleaseWriter is the writer of everything the seed writes.
-const ReleaseWriter = "release"
+// ReleaseActor is the name of the release's actor, the writer of everything the seed and
+// enrolment write.
+const ReleaseActor = "release"
+
+// Controllers are the release's controllers, seeded as actors of type controller. Each acts as
+// "controller:<name>".
+var Controllers = []string{"sessions", "instances", "outcomes", "diagnoses", "retirement"}
+
+// Actor types, as the actor kind's type field holds them.
+const (
+	ActorPerson     = "person"
+	ActorAgent      = "agent"
+	ActorNode       = "node"
+	ActorController = "controller"
+	ActorRelease    = "release"
+)
 
 // RootTenant is the root tenant's name, and its path.
 const RootTenant = "root"
@@ -38,7 +52,7 @@ type SeedObject struct {
 // creates, and the objects. The root tenant's tenant is itself.
 type SeedSet struct {
 	Gen      rev.Gen
-	Writer   string
+	Writer   ident.ID // the release's actor
 	Root     ident.ID
 	KindRevs []KindRev
 	Objects  []SeedObject
@@ -49,6 +63,18 @@ type SeedSet struct {
 var seedKinds = []struct{ name, def string }{
 	{"tenant", `{"class":"declared","converges":"commit","fields":[
 		{"name":"description","type":{"base":"string","max_len":1024},"effect":"live"}]}`},
+	// Actors and grants (foundation slice 1). An actor object's name is its identity as text,
+	// so a person, an agent and a node may share a display name, and an agent's name is
+	// unique only under its person. "for" and a grant's "actor" and "tenant" hold identities
+	// as text, as the decision kinds do. Only enrolment writes them.
+	{"actor", `{"class":"declared","converges":"commit","fields":[
+		{"name":"display","type":{"base":"string","max_len":63},"required":true,"effect":"live"},
+		{"name":"type","type":{"base":"enum","values":["person","agent","node","controller","release"]},"required":true,"effect":"live"},
+		{"name":"for","type":{"base":"string","max_len":36},"effect":"live"}]}`},
+	{"grant", `{"class":"declared","converges":"commit","fields":[
+		{"name":"actor","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
+		{"name":"tenant","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
+		{"name":"role","type":{"base":"enum","values":["admin","node"]},"required":true,"effect":"live"}]}`},
 	{"workload", `{"class":"declared","converges":"controller","fields":[
 		{"name":"image","type":{"base":"string","max_len":512},"required":true,"effect":"replace"},
 		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"replace"},
@@ -190,10 +216,11 @@ func seedDefs() []KindRev {
 	return out
 }
 
-// Seed builds what the bootstrap entry writes: eight kind objects in the root tenant, each
-// with kind revision 1, and the root tenant object. Its writer is the release.
+// Seed builds what the bootstrap entry writes: ten kind objects in the root tenant, each with
+// kind revision 1, the root tenant object, and an actor for the release and for each
+// controller. Its writer is the release's actor.
 func Seed(gen rev.Gen) SeedSet {
-	s := SeedSet{Gen: gen, Writer: ReleaseWriter, Root: ident.New()}
+	s := SeedSet{Gen: gen, Writer: ident.New(), Root: ident.New()}
 	byName := map[string]*KindRev{}
 	for _, kr := range seedDefs() {
 		kr.ID, kr.Kind, kr.Tenant = ident.New(), ident.New(), s.Root
@@ -213,6 +240,18 @@ func Seed(gen rev.Gen) SeedSet {
 		panic(fmt.Sprintf("the root tenant does not check: %v", rej))
 	}
 	s.Objects = append(s.Objects, SeedObject{KindRev: tenant.ID, ID: s.Root, Tenant: s.Root, Name: RootTenant, Fields: root})
+	actor := byName["actor"]
+	add := func(id ident.ID, display, typ string) {
+		vals, rej := Validate(*actor, map[string]json.RawMessage{"display": jsonString(display), "type": jsonString(typ)})
+		if len(rej) > 0 {
+			panic(fmt.Sprintf("the seed's actor %s does not check: %v", display, rej))
+		}
+		s.Objects = append(s.Objects, SeedObject{KindRev: actor.ID, ID: id, Tenant: s.Root, Name: id.String(), Fields: vals})
+	}
+	add(s.Writer, ReleaseActor, ActorRelease)
+	for _, c := range Controllers {
+		add(ident.New(), c, ActorController)
+	}
 	return s
 }
 
@@ -234,4 +273,9 @@ func (s SeedSet) KindRevByID(id ident.ID) (KindRev, bool) {
 		}
 	}
 	return KindRev{}, false
+}
+
+func jsonString(v string) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
 }

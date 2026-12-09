@@ -105,7 +105,7 @@ func ctx() (context.Context, context.CancelFunc) {
 func Get(args []string) int {
 	fs := flag.NewFlagSet("get", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
-	field := fs.String("field", "", "print this value alone: a field's name, or id, writer, rev, index, kind_rev, changeset, state")
+	field := fs.String("field", "", "print this value alone: a field's name, or id, writer, writer_id, source, rev, index, kind_rev, changeset, state")
 	id := fs.String("id", "", "the object's identity")
 	at := fs.String("at", "", "with --id: the object as of this log index (1.42)")
 	cf := connFlags(fs)
@@ -158,6 +158,13 @@ func Value(o api.Object, name string) (string, bool) {
 		return o.ID.String(), true
 	case "writer":
 		return o.Writer, true
+	case "writer_id":
+		return o.WriterID.String(), true
+	case "source":
+		if o.Source == "" {
+			return "none", true
+		}
+		return o.Source, true
 	case "rev":
 		return o.Rev.String(), true
 	case "index":
@@ -481,10 +488,14 @@ func ID(args []string) int {
 	return ExitOK
 }
 
-// Token adds a token to a token file and prints it, alone, as its last line.
+// Token adds a token to a token file and prints it, alone, as its last line; or removes an
+// actor's lines. Enrolment at the next start makes the store's actors and grants match.
 func Token(args []string) int {
+	if len(args) > 0 && args[0] == "remove" {
+		return tokenRemove(args[1:])
+	}
 	if len(args) == 0 || args[0] != "add" {
-		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME)")
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role admin | --node NAME) | token remove --file F (--person P [--agent A] | --node NAME)")
 	}
 	fs := flag.NewFlagSet("token add", flag.ContinueOnError)
 	file := fs.String("file", "", "the token file (0600)")
@@ -503,10 +514,31 @@ func Token(args []string) int {
 		roles = []string{"node"}
 	}
 	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles}
-	tok, err := authz.AddToken(*file, p)
+	tok, id, err := authz.AddToken(*file, p)
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Fprintf(Out, "token for %s, roles %v (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), roles, tok)
+	fmt.Fprintf(Out, "token for %s, actor %s, roles %v (shown once; the file keeps its SHA-256):\n%s\n", p.Actor(), id, roles, tok)
+	return ExitOK
+}
+
+func tokenRemove(args []string) int {
+	fs := flag.NewFlagSet("token remove", flag.ContinueOnError)
+	file := fs.String("file", "", "the token file")
+	person := fs.String("person", "", "remove the person's own tokens, or with --agent their agent's")
+	agent := fs.String("agent", "", "an agent acting for the person")
+	node := fs.String("node", "", "remove a node agent's tokens")
+	if _, err := Parse(fs, args); err != nil || *file == "" || (*person == "") == (*node == "") || (*agent != "" && *person == "") {
+		return usageErr("token", "usage: token remove --file F (--person P [--agent A] | --node NAME)")
+	}
+	p := authz.Principal{Person: *person, Agent: *agent, Node: *node}
+	n, err := authz.RemoveTokens(*file, p)
+	if err != nil {
+		return fail(err)
+	}
+	if n == 0 {
+		return fail(fmt.Errorf("%s holds no token for %s", *file, p.Actor()))
+	}
+	fmt.Fprintf(Out, "removed %d token(s) for %s; the actor is retired at the next start\n", n, p.Actor())
 	return ExitOK
 }

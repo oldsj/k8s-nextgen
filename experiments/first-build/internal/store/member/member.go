@@ -65,6 +65,10 @@ type Options struct {
 	// integrity_check), "quick" (quick_check) and "off" check the pages instead and rebuild
 	// only on damage they find; they serve pages that reverted to an older valid copy.
 	DBCheck string
+	// Log is what the Raft log keeps below its newest snapshot (sealed segments in
+	// raft/history) and the size at which a live segment is sealed. Zero fields take
+	// raftlog.DefaultRetention(): 64 MiB segments, kept 7 days or 8 GB.
+	Log raftlog.Retention
 }
 
 // Status is a member's state for display.
@@ -74,6 +78,7 @@ type Status struct {
 	Applied, Commit, FirstIndex, LastIndex uint64
 	Snapshot                               uint64        // the newest log snapshot's index, 0 if none
 	RebuiltFrom                            uint64        // the snapshot the database was rebuilt from at open, 0 if none
+	LogKeptFirst                           uint64        // the first index the log still has on disk, sealed or live
 	DBCheck                                string        // the start's check: "full", "quick", "off" or "rebuild"
 	LastStop                               string        // "clean", or why the files do not show a clean stop
 	DBCheckTime                            time.Duration // how long it took
@@ -121,8 +126,10 @@ type Member struct {
 	node    raft.Node
 	db, bg  *sql.DB // the apply loop's connection, and the background one
 	readers *sql.DB // the reader pool, for Read
-	applier Applier
-	opts    Options
+	// proposeMu orders payload building with raft's intake (ProposeFunc).
+	proposeMu sync.Mutex
+	applier   Applier
+	opts      Options
 
 	applyq    chan *group
 	stop      chan struct{} // closed to stop the Raft loop
@@ -192,6 +199,16 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	default:
 		return nil, fmt.Errorf("member: the database check is full, quick, off or rebuild, not %q", o.DBCheck)
 	}
+	// The format checks read only, before the clean-stop marker is taken or anything
+	// is opened for writing, so a refused store is left exactly as it was.
+	// Slice 2 (B): the segment and snapshot headers.
+	if err := raftlog.CheckFormat(dir); err != nil {
+		return nil, err
+	}
+	// Slice 1 (A): store_meta's format, read through a read-only connection.
+	if err := checkMetaFormat(dir); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -220,7 +237,7 @@ func Open(dir string, a Applier, o Options) (*Member, error) {
 	var err error
 	// A clean stop's marker proves the log held every entry up to the index it
 	// records, so the log may not be cut below it.
-	if m.log, err = raftlog.OpenSynced(dir, peekCleanIndex(dir)); err != nil {
+	if m.log, err = raftlog.OpenSynced(dir, peekCleanIndex(dir), o.Log); err != nil {
 		return nil, err
 	}
 	if err := m.openDatabase(); err != nil {
@@ -451,7 +468,7 @@ func createStoreTables(db *sql.DB) error {
 			applied_term INTEGER NOT NULL,
 			conf_state BLOB)`,
 		`CREATE TABLE IF NOT EXISTS store_failed_entries (idx INTEGER PRIMARY KEY, reason TEXT NOT NULL)`,
-		`INSERT OR IGNORE INTO store_meta VALUES (1, 1, 0, 0, NULL)`,
+		fmt.Sprintf(`INSERT OR IGNORE INTO store_meta VALUES (1, %d, 0, 0, NULL)`, Format),
 	} {
 		if _, err := tx.Exec(q); err != nil {
 			return err
@@ -521,10 +538,43 @@ func readApplied(db *sql.DB) (index, term uint64, err error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, nil
 	}
-	if err == nil && format > 1 {
-		err = fmt.Errorf("member: store_meta format %d is newer than this release's 1", format)
+	if err == nil && format != Format {
+		err = fmt.Errorf("member: store_meta format %d is not this release's %d", format, Format)
 	}
 	return index, term, err
+}
+
+// Format is the store's format: entry format 2, with the database's tables to match. A
+// store in another format is refused at start, not migrated (foundation slice 1).
+const Format = 2
+
+// checkMetaFormat refuses a state.db whose store_meta holds another format. It opens the file
+// read-only and changes nothing, so a refused store is left as it was. A missing file, or one
+// without store_meta, is a new store.
+func checkMetaFormat(dir string) error {
+	path := filepath.Join(dir, "state.db")
+	if _, err := os.Stat(path); err != nil {
+		return nil
+	}
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var n, format int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_meta'`).Scan(&n); err != nil || n == 0 {
+		return nil // Open reports a file it cannot read
+	}
+	if err := db.QueryRow(`SELECT format FROM store_meta WHERE id = 1`).Scan(&format); err != nil {
+		return nil
+	}
+	switch {
+	case format < Format:
+		return &raftlog.FormatError{Msg: fmt.Sprintf("%s holds a store in format %d (store_meta in state.db); this release reads format %d only. Stores are disposable until v0.1.0: remove %s and start again.", dir, format, Format, dir)}
+	case format > Format:
+		return &raftlog.FormatError{Msg: fmt.Sprintf("%s holds a store in format %d (store_meta in state.db), newer than this release's %d.", dir, format, Format)}
+	}
+	return nil
 }
 
 // readPragmas reads the settings back from both connections.
@@ -555,6 +605,13 @@ func readPragmas(db, bg *sql.DB) (string, error) {
 // failed. An error leaves it unknown whether the entry will apply, except
 // ErrDropped and ErrClosed before the proposal was made.
 func (m *Member) Propose(ctx context.Context, payload []byte) (Reply, error) {
+	return m.ProposeFunc(ctx, func() ([]byte, error) { return payload, nil })
+}
+
+// ProposeFunc is Propose with the payload built by build, under a lock held until raft has
+// taken the proposal. So payloads are built in log order, and build may stamp a value that
+// must never decrease along the log (foundation slice 1: the commit and running times).
+func (m *Member) ProposeFunc(ctx context.Context, build func() ([]byte, error)) (Reply, error) {
 	var id [16]byte
 	copy(id[:8], m.idPrefix[:])
 	binary.LittleEndian.PutUint64(id[8:], m.idNext.Add(1))
@@ -567,11 +624,20 @@ func (m *Member) Propose(ctx context.Context, payload []byte) (Reply, error) {
 	m.waiters[id] = ch
 	m.mu.Unlock()
 
+	m.proposeMu.Lock()
+	payload, err := build()
+	if err != nil {
+		m.proposeMu.Unlock()
+		m.forget(id)
+		return Reply{}, err
+	}
 	data := make([]byte, 0, envelopeSize+len(payload))
 	data = append(data, envelopeVersion)
 	data = append(data, id[:]...)
 	data = append(data, payload...)
-	if err := m.node.Propose(ctx, data); err != nil {
+	err = m.node.Propose(ctx, data)
+	m.proposeMu.Unlock()
+	if err != nil {
 		m.forget(id)
 		if errors.Is(err, raft.ErrProposalDropped) {
 			return Reply{}, ErrDropped
@@ -621,7 +687,7 @@ func (m *Member) Status() Status {
 	return Status{
 		ID: memberID, Leader: rs.Lead, Term: rs.HardState.GetTerm(), Voters: voters,
 		Applied: m.applied.Load(), Commit: rs.HardState.GetCommit(), FirstIndex: first, LastIndex: last,
-		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom,
+		Snapshot: m.lastSnap.Load(), RebuiltFrom: m.rebuiltFrom, LogKeptFirst: m.log.KeptFirst(),
 		DBCheck: m.opts.DBCheck, DBCheckTime: m.dbCheckTime, DBDamage: m.dbDamage, LastStop: m.lastStopText(),
 		WALFrames: m.walFrames.Load(), WALPeak: m.walPeak.Load(),
 		WALRestarts:           m.walRestarts.Load(),

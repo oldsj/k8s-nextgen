@@ -28,7 +28,7 @@ type View interface {
 	Referrers(target ident.ID) ([]Referrer, error)                  // dependency refs that resolve to target
 	Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) // unresolved refs to that name
 	RefsFrom(id ident.ID) ([]Referrer, error)                       // the refs an object holds
-	Request(actor string, id ident.ID) (StoredRequest, bool, error)
+	Request(actor ident.ID, id ident.ID) (StoredRequest, bool, error)
 	Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error)
 	Changeset(id ident.ID) (ChangesetRecord, bool, error)
 	Outcomes(changeset ident.ID) ([]Object, error)
@@ -48,6 +48,18 @@ type View interface {
 	ByIndex(kind ident.ID, v kinds.Value) ([]Object, error)
 	// Decisions lists up to limit decision records after the log index after, in log order.
 	Decisions(after rev.Index, f DecisionFilter, limit int) ([]DecisionRecord, error)
+	// Actors lists every actor object, retired ones included, oldest first.
+	Actors() ([]Actor, error)
+	// ActorName shows an actor as the scripts and people read it: "owner", "owner via
+	// agent-a", "controller:instances", "node:fake-a" or "release", with " (retired)" once
+	// its token is gone. An identity with no actor shows as itself.
+	ActorName(id ident.ID) string
+	// Grants lists the live grants.
+	Grants() ([]Grant, error)
+	// Times are the last applied entry's commit time and running time, in ms.
+	Times() (time, running int64, err error)
+	// ClusterVersion is the version recorded at bootstrap.
+	ClusterVersion() (int, error)
 	Close() error
 }
 
@@ -68,8 +80,23 @@ type Referrer struct {
 	TargetName               string
 }
 
+// Actor is one actor object.
+type Actor struct {
+	ID      ident.ID
+	Display string // the name its token gives
+	Type    string // person, agent, node, controller or release
+	For     ident.ID
+	State   State
+}
+
+// Grant is one grant object: a role for an actor on a tenant.
+type Grant struct {
+	ID, Actor, Tenant ident.ID
+	Role              string
+}
+
 type StoredRequest struct {
-	Actor               string
+	Actor               ident.ID
 	ID                  ident.ID
 	Content             entry.Hash
 	Changeset, Approval ident.ID
@@ -79,7 +106,7 @@ type StoredRequest struct {
 
 type ChangesetRecord struct {
 	ID, Tenant          ident.ID
-	Writer, Agent       string
+	Writer, Agent       ident.ID
 	RequestID, Approval ident.ID
 	DiffHash            entry.Hash
 	Changes             int
@@ -91,13 +118,13 @@ type ChangesetRecord struct {
 type DecisionFilter struct {
 	Tenant, Target ident.ID
 	Kind           string
-	Controller     string
+	Controller     ident.ID
 }
 
 // DecisionRecord is one decision as store_decisions keeps it.
 type DecisionRecord struct {
 	ID, Tenant, Target ident.ID
-	Controller         string
+	Controller         ident.ID
 	RequestID          ident.ID
 	Reason             string
 	Rows               []DecisionRow
@@ -116,7 +143,8 @@ type DecisionRow struct {
 
 type ApprovalRecord struct {
 	ID, Tenant    ident.ID
-	Writer, Agent string
+	Writer, Agent ident.ID // the approver
+	For           ident.ID // the proposer, who alone applies it
 	Input, Diff   json.RawMessage
 	DiffHash      entry.Hash
 	Policies      []string
@@ -151,6 +179,7 @@ type view struct {
 	rows   int
 	seed   *seedInfo
 	index  rev.Index
+	names  map[ident.ID]string // ActorName's answers, for this read
 }
 
 func (s *store) Read(ctx context.Context, b Budget) (View, error) {
@@ -343,9 +372,10 @@ func scanObject(kr kinds.KindRev, scan func(...any) error) (Object, error) {
 	var id, tenant, cs []byte
 	var gen, rv, idx int64
 	var state int
+	var source *string
 	o := Object{Kind: kr.Kind, KindRev: kr.ID, Fields: map[kinds.FieldID]kinds.Value{}}
 	vals := make([]any, len(kr.Fields))
-	dest := []any{&id, &tenant, &o.Name, &gen, &rv, &o.Writer, &cs, &idx, &state}
+	dest := []any{&id, &tenant, &o.Name, &gen, &rv, &o.Writer, &cs, &idx, &state, &source}
 	for i := range vals {
 		dest = append(dest, &vals[i])
 	}
@@ -356,6 +386,12 @@ func scanObject(kr kinds.KindRev, scan func(...any) error) (Object, error) {
 	o.Rev = rev.Revision{Gen: rev.Gen(gen), N: uint64(rv)}
 	o.Index = rev.Index{Gen: rev.Gen(gen), I: uint64(idx)}
 	o.State = State(state)
+	if source != nil {
+		o.Source = &entry.Source{}
+		if err := json.Unmarshal([]byte(*source), o.Source); err != nil {
+			return Object{}, fmt.Errorf("object %s: its source: %w", o.ID, err)
+		}
+	}
 	for i, f := range kr.Fields {
 		val, err := fromSQL(f, vals[i])
 		if err != nil {
@@ -490,11 +526,11 @@ func (v *view) RefsFrom(id ident.ID) ([]Referrer, error) {
 	return v.refs(false, `SELECT `+refCols+` FROM store_refs WHERE src = ? ORDER BY field, pos`, b(id))
 }
 
-func (v *view) Request(actor string, id ident.ID) (StoredRequest, bool, error) {
+func (v *view) Request(actor ident.ID, id ident.ID) (StoredRequest, bool, error) {
 	var content, cs, ap []byte
 	var reply string
 	var gen, idx int64
-	err := v.row(`SELECT content, changeset, approval, reply, gen, log_index FROM store_requests WHERE actor = ? AND id = ?`, actor, b(id)).
+	err := v.row(`SELECT content, changeset, approval, reply, gen, log_index FROM store_requests WHERE actor = ? AND id = ?`, b(actor), b(id)).
 		Scan(&content, &cs, &ap, &reply, &gen, &idx)
 	if errors.Is(err, ErrNotFound) {
 		return StoredRequest{}, false, nil
@@ -574,8 +610,8 @@ func (v *view) Approval(id ident.ID) (ApprovalRecord, error) {
 	var input, diff, pol string
 	var gen, idx int64
 	a := ApprovalRecord{ID: id}
-	err := v.row(`SELECT tenant, writer, agent, input, diff, diff_hash, policies, gen, log_index FROM store_approvals WHERE id = ?`, b(id)).
-		Scan(&t, &a.Writer, &a.Agent, &input, &diff, &hash, &pol, &gen, &idx)
+	err := v.row(`SELECT tenant, writer, agent, for_actor, input, diff, diff_hash, policies, gen, log_index FROM store_approvals WHERE id = ?`, b(id)).
+		Scan(&t, &a.Writer, &a.Agent, &a.For, &input, &diff, &hash, &pol, &gen, &idx)
 	if err != nil {
 		return ApprovalRecord{}, fmt.Errorf("approval %s: %w", id, err)
 	}
@@ -755,9 +791,9 @@ func (v *view) Decisions(after rev.Index, f DecisionFilter, limit int) ([]Decisi
 			q += ` AND tenant = ?`
 			args = append(args, b(f.Tenant))
 		}
-		if f.Controller != "" {
+		if !f.Controller.IsZero() {
 			q += ` AND controller = ?`
-			args = append(args, f.Controller)
+			args = append(args, b(f.Controller))
 		}
 		q += ` ORDER BY gen, log_index LIMIT ?`
 		args = append(args, decisionBatch)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,9 +88,10 @@ type Object struct {
 	ID, Tenant, Kind, KindRev ident.ID
 	Name                      string
 	Rev                       rev.Revision
-	Index                     rev.Index // log index that wrote this revision
-	Writer                    string
-	Changeset                 ident.ID // zero for the bootstrap
+	Index                     rev.Index     // log index that wrote this revision
+	Writer                    ident.ID      // the writer's actor identity; View.ActorName shows it
+	Source                    *entry.Source // where the declaration was read from, if the client said
+	Changeset                 ident.ID      // zero for the bootstrap
 	State                     State
 	Fields                    map[kinds.FieldID]kinds.Value
 }
@@ -111,6 +113,8 @@ type Status struct {
 	Last           uint64
 	SchemaObjects  int
 	FailedEntries  int
+	FailedBy       map[string]int // failed entries by verdict
+	ClusterVersion int
 	Term           uint64 // the Raft term the member leads in, from its saved state
 	Decisions      int
 	Figures        []Figure
@@ -131,19 +135,28 @@ type store struct {
 	krs  map[ident.ID]kinds.KindRev // kind revisions are immutable: cached once read
 	seed *seedInfo
 	gen  rev.Gen
+
+	// The commit and running times (entry format 2). start is when this process opened the
+	// store; base is the running time of the last entry applied before the first stamp.
+	start                   time.Time
+	stamped                 bool
+	base                    int64
+	lastTime, lastRunning   int64 // the last stamped or applied entry's
+	appliedTime, appliedRun int64 // the last applied entry's, as the applier saw it
 }
 
 // seedInfo is what every read needs from the seed: the root tenant and three kind revisions.
 type seedInfo struct {
 	root                        ident.ID
 	kindKR, tenantKR, outcomeKR ident.ID
+	actorKR, grantKR            ident.ID
 	gen                         rev.Gen
 }
 
 // Open opens the member in dir with the store's applier. It returns once the member leads; the
 // caller (admission) waits for the log to be applied and writes the seed.
 func Open(dir string, o Options) (Store, error) {
-	s := &store{krs: map[ident.ID]kinds.KindRev{}}
+	s := &store{krs: map[ident.ID]kinds.KindRev{}, start: time.Now()}
 	mo := o.Member
 	if o.Readers > 0 {
 		mo.Readers = o.Readers
@@ -159,15 +172,71 @@ func Open(dir string, o Options) (Store, error) {
 func (s *store) Close() error { return s.m.Close() }
 
 func (s *store) Commit(ctx context.Context, e *entry.Entry) (Committed, error) {
-	b, err := entry.Encode(e)
-	if err != nil {
-		return Committed{}, err
-	}
-	r, err := s.m.Propose(ctx, b)
+	r, err := s.m.ProposeFunc(ctx, func() ([]byte, error) {
+		s.stamp(e)
+		return entry.Encode(e)
+	})
 	if err != nil {
 		return Committed{}, err
 	}
 	return Committed{Index: rev.Index{Gen: e.Gen, I: r.Index}, Result: r.Result, Failed: r.Failed}, nil
+}
+
+// stamp gives e its commit time and running time, in log order (it runs under the member's
+// propose lock). The commit time is the wall clock in ms, never below the last entry's. The
+// running time is the last entry's at this process's first stamp, plus the time this process
+// has run, never below the last entry's. Slice 3 replaces the process's time with the
+// running clock, which leaves out pauses.
+func (s *store) stamp(e *entry.Entry) {
+	s.mu.Lock()
+	first := !s.stamped
+	s.mu.Unlock()
+	var lt, lr int64
+	var lerr error
+	if first {
+		lt, lr, lerr = s.lastLogged() // outside s.mu: the applier takes it
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if first && !s.stamped {
+		s.stamped = true
+		t, r := s.appliedTime, s.appliedRun
+		if lerr == nil && lr >= r {
+			t, r = lt, lr
+		}
+		s.base = r - time.Since(s.start).Milliseconds()
+		s.lastTime, s.lastRunning = max(s.lastTime, t), max(s.lastRunning, r)
+	}
+	e.Time = max(time.Now().UnixMilli(), s.lastTime)
+	e.Running = max(s.base+time.Since(s.start).Milliseconds(), s.lastRunning)
+	s.lastTime, s.lastRunning = e.Time, e.Running
+}
+
+// noteApplied records the times of an entry the applier wrote.
+func (s *store) noteApplied(t, r int64) {
+	s.mu.Lock()
+	s.appliedTime, s.appliedRun = max(s.appliedTime, t), max(s.appliedRun, r)
+	s.mu.Unlock()
+}
+
+// lastLogged reads the last applied entry's times from store_log; zeros before the bootstrap.
+func (s *store) lastLogged() (t, r int64, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rd, err := s.m.Read(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rd.Close()
+	var n int
+	if err := rd.QueryRow(`SELECT count(*) FROM sqlite_schema WHERE name = 'store_log'`).Scan(&n); err != nil || n == 0 {
+		return 0, 0, err
+	}
+	err = rd.QueryRow(`SELECT time, running FROM store_log ORDER BY idx DESC LIMIT 1`).Scan(&t, &r)
+	if errors.Is(err, member.ErrNoRows) {
+		err = nil
+	}
+	return t, r, err
 }
 
 func (s *store) Snapshot(ctx context.Context) (rev.Index, error) {
@@ -199,7 +268,10 @@ func (s *store) kindRev(q querier, id ident.ID) (kinds.KindRev, error) {
 		}
 		return kinds.KindRev{}, err
 	}
-	if err := json.Unmarshal([]byte(def), &kr); err != nil {
+	// Strict: a stored definition with a field this release does not know is an error.
+	d := json.NewDecoder(strings.NewReader(def))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&kr); err != nil {
 		return kinds.KindRev{}, fmt.Errorf("kind revision %s: %w", id, err)
 	}
 	s.mu.Lock()
@@ -233,7 +305,8 @@ func (s *store) seedInfo(q querier) (*seedInfo, error) {
 	}
 	si.gen = rev.Gen(gen)
 	copy(si.root[:], root)
-	for name, dst := range map[string]*ident.ID{"kind": &si.kindKR, "tenant": &si.tenantKR, "outcome": &si.outcomeKR} {
+	for name, dst := range map[string]*ident.ID{"kind": &si.kindKR, "tenant": &si.tenantKR, "outcome": &si.outcomeKR,
+		"actor": &si.actorKR, "grant": &si.grantKR} {
 		var id []byte
 		if err := q.QueryRow(`SELECT id FROM store_kind_revs WHERE tenant = ? AND name = ? ORDER BY n DESC LIMIT 1`, root, name).Scan(&id); err != nil {
 			return nil, fmt.Errorf("the seed's kind %s: %w", name, err)
@@ -259,6 +332,15 @@ func (s *store) Status() Status {
 		}
 		r.QueryRow(`SELECT count(*) FROM sqlite_schema`).Scan(&st.SchemaObjects)
 		r.QueryRow(`SELECT count(*) FROM store_failed_entries`).Scan(&st.FailedEntries)
+		st.FailedBy = map[string]int{}
+		for _, v := range Verdicts {
+			var n int
+			r.QueryRow(`SELECT count(*) FROM store_failed_entries WHERE reason LIKE ?`, v+":%").Scan(&n)
+			st.FailedBy[v] = n
+		}
+		if st.Generation != 0 {
+			r.QueryRow(`SELECT cluster_version FROM store_info WHERE id = 1`).Scan(&st.ClusterVersion)
+		}
 		if st.Generation != 0 {
 			r.QueryRow(`SELECT count(*) FROM store_decisions`).Scan(&st.Decisions)
 		}
@@ -275,6 +357,7 @@ func (s *store) Status() Status {
 	add("first", ms.FirstIndex)
 	add("last", ms.LastIndex)
 	add("snapshot", ms.Snapshot)
+	add("log_kept_first", ms.LogKeptFirst)
 	add("rebuilt_from", ms.RebuiltFrom)
 	add("db_check", ms.DBCheck)
 	add("last_stop", ms.LastStop)
@@ -286,6 +369,14 @@ func (s *store) Status() Status {
 	add("payload_format", entry.Format)
 	add("schema_objects", st.SchemaObjects)
 	add("failed_entries", st.FailedEntries)
+	for _, v := range Verdicts {
+		add("failed_"+v, st.FailedBy[v])
+	}
+	add("cluster_version", st.ClusterVersion)
+	s.mu.Lock()
+	lead := s.lastTime - time.Now().UnixMilli()
+	s.mu.Unlock()
+	add("commit_lead_ms", max(lead, 0))
 	add("decisions", st.Decisions)
 	add("wal_frames", ms.WALFrames)
 	add("wal_peak", ms.WALPeak)

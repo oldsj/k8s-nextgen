@@ -46,6 +46,10 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 		return Result{}, &Rejected{[]kinds.Rejection{{Code: CodeOp, Message: "give a changeset or an approval, not both or neither"}}}
 	}
 	return a.turn(ctx, p, r.Tenant, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+		p, err := a.resolve(v, p)
+		if err != nil {
+			return nil, Result{}, err
+		}
 		content := contentHash("apply", r.Tenant, r.Changeset, r.Approval)
 		if res, done, err := a.replay(v, p, r.RequestID, content); done || err != nil {
 			return nil, res, err
@@ -63,6 +67,12 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 			t, err := v.Tenant(r.Tenant)
 			if err != nil || t.ID != ap.Tenant {
 				return nil, Result{}, reject(CodeNoApproval, "", "approval %s is for another tenant", r.Approval)
+			}
+			// An approval is for a named proposer: only they, directly or through their agent,
+			// apply it, and they are the writer of what it creates.
+			if ap.For != p.WriterID() {
+				return nil, Result{}, reject(CodeNotFor, "", "approval %s is for %s; only %s, or an agent acting for them, may apply it",
+					r.Approval, v.ActorName(ap.For), v.ActorName(ap.For))
 			}
 			cs = &Changeset{}
 			if err := json.Unmarshal(ap.Input, cs); err != nil {
@@ -102,11 +112,26 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 // canonical diff and the diff's hash.
 func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequest) (Result, error) {
 	return a.turn(ctx, p, r.Tenant, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+		p, err := a.resolve(v, p)
+		if err != nil {
+			return nil, Result{}, err
+		}
 		content := contentHash("approve", r.Tenant, &r.Changeset, ident.ID{})
+		if r.For != "" {
+			content = contentHash("approve for "+r.For, r.Tenant, &r.Changeset, ident.ID{})
+		}
 		if res, done, err := a.replay(v, p, r.RequestID, content); done || err != nil {
 			return nil, res, err
 		}
-		ev, err := a.evaluate(v, p, r.Tenant, r.Changeset, ident.ID{})
+		// The diff is evaluated as the proposer will apply it: they are the writer.
+		forID, as := p.WriterID(), p
+		if r.For != "" {
+			if forID, err = proposer(v, r.For); err != nil {
+				return nil, Result{}, err
+			}
+			as = authz.Principal{Person: r.For, ID: forID}
+		}
+		ev, err := a.evaluate(v, as, r.Tenant, r.Changeset, ident.ID{})
 		if err != nil {
 			return nil, Result{}, err
 		}
@@ -117,7 +142,7 @@ func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequ
 		if err != nil {
 			return nil, Result{}, err
 		}
-		ap := &entry.Approval{ID: ident.New(), Tenant: ev.tenant.ID, Writer: p.Writer(), Agent: p.Agent,
+		ap := &entry.Approval{ID: ident.New(), Tenant: ev.tenant.ID, Writer: p.WriterID(), Agent: p.AgentID(), For: forID,
 			Input: input, Diff: ev.diff, DiffHash: ev.hash, Policies: []string{}}
 		e := &entry.Entry{V: entry.Format, Gen: v.Index().Gen, Type: entry.ApprovalT, Approval: ap}
 		res := Result{Approval: ap.ID, Objects: ev.objects}
@@ -249,7 +274,7 @@ func (a *Admitter) replay(v store.View, p authz.Principal, id ident.ID, content 
 	if id.IsZero() {
 		return Result{}, false, nil
 	}
-	sr, ok, err := v.Request(p.Actor(), id)
+	sr, ok, err := v.Request(p.ID, id)
 	if err != nil || !ok {
 		return Result{}, false, err
 	}
@@ -274,7 +299,7 @@ func (a *Admitter) request(e *entry.Entry, p authz.Principal, id ident.ID, conte
 	if err != nil {
 		return err
 	}
-	e.Request = &entry.Request{Actor: p.Actor(), ID: id, Content: content, Reply: reply}
+	e.Request = &entry.Request{Actor: p.ID, ID: id, Content: content, Reply: reply}
 	return nil
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
@@ -20,6 +21,12 @@ type Change struct {
 	Kind   string                     `json:"kind"`
 	Name   string                     `json:"name"`
 	Fields map[string]json.RawMessage `json:"fields,omitempty"`
+	// Source is where the client read the change, kept on the row it writes. The request's
+	// content hash covers it; the canonical diff does not, and a change of source alone
+	// writes nothing.
+	Source *entry.Source `json:"source,omitempty"`
+	// ID is the identity of a new actor, which `token add` chose. Only enrolment gives one.
+	ID ident.ID `json:"id,omitzero"`
 }
 
 type PlanRequest struct {
@@ -38,6 +45,9 @@ type ApproveRequest struct {
 	Tenant    string    `json:"tenant"`
 	RequestID ident.ID  `json:"request_id,omitzero"`
 	Changeset Changeset `json:"changeset"`
+	// For names the proposer the approval is for, by the name their token gives (a person);
+	// "" is the approver themself. Only the proposer, or their agent, applies it.
+	For string `json:"for,omitempty"`
 }
 
 // Plan is what a changeset would do. Rejections are data: a plan with any is not applied.

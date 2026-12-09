@@ -97,8 +97,8 @@ func (e Explainer) ByChangeset(v store.View, k Kinds, cs ident.ID) (Explanation,
 	if !ok {
 		return Explanation{}, fmt.Errorf("changeset %s: %w", cs, store.ErrNotFound)
 	}
-	ex := Explanation{Subject: "changeset " + cs.String(), Changeset: &ChangesetFacts{ID: cs.String(), Writer: rec.Writer,
-		Agent: rec.Agent, Changes: rec.Changes, Index: rec.Index.String()}}
+	ex := Explanation{Subject: "changeset " + cs.String(), Changeset: &ChangesetFacts{ID: cs.String(), Writer: v.ActorName(rec.Writer),
+		Agent: AgentName(v, rec.Agent), Changes: rec.Changes, Index: rec.Index.String()}}
 	if t, err := v.TenantByID(rec.Tenant); err == nil {
 		ex.Changeset.Tenant = t.Path
 	}
@@ -124,7 +124,11 @@ func (e Explainer) ByChangeset(v store.View, k Kinds, cs ident.ID) (Explanation,
 
 // ByRequest explains the changeset a request committed.
 func (e Explainer) ByRequest(v store.View, k Kinds, actor string, req ident.ID) (Explanation, error) {
-	r, ok, err := v.Request(actor, req)
+	id, err := ActorByName(v, actor)
+	if err != nil {
+		return Explanation{}, err
+	}
+	r, ok, err := v.Request(id, req)
 	if err != nil {
 		return Explanation{}, err
 	}
@@ -217,7 +221,7 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 		if !until.IsZero() && r.Index.Compare(until) >= 0 {
 			break
 		}
-		st.Decisions = append(st.Decisions, DecisionFact{Index: r.Index.String(), Controller: r.Controller, Reason: r.Reason, Rows: r.Rows})
+		st.Decisions = append(st.Decisions, DecisionFact{Index: r.Index.String(), Controller: v.ActorName(r.Controller), Reason: r.Reason, Rows: r.Rows})
 	}
 	if kr.Name == "workload" {
 		e.ran(v, k, target, &st, gens, from, until, outEv)

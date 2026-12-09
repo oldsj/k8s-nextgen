@@ -24,7 +24,9 @@ type Object struct {
 	Name      string       `json:"name"`
 	Rev       rev.Revision `json:"rev"`
 	Index     rev.Index    `json:"index"`
-	Writer    string       `json:"writer"`
+	Writer    string       `json:"writer"`             // the writer, shown by name
+	WriterID  ident.ID     `json:"writer_id"`          // the writer's actor identity
+	Source    string       `json:"source,omitempty"`   // "path:line", where the declaration was read
 	Changeset ident.ID     `json:"changeset,omitzero"` // none for the seed
 	State     string       `json:"state"`
 	Fields    []Field      `json:"fields"`
@@ -56,6 +58,7 @@ type KindRevRef struct {
 type Changeset struct {
 	ID        ident.ID  `json:"id"`
 	Writer    string    `json:"writer"`
+	WriterID  ident.ID  `json:"writer_id"`
 	Agent     string    `json:"agent,omitempty"`
 	Actor     string    `json:"actor"`
 	RequestID ident.ID  `json:"request_id,omitzero"`
@@ -68,16 +71,17 @@ type Changeset struct {
 
 // Decision is one controller decision, as `decisions` lists it.
 type Decision struct {
-	ID         ident.ID            `json:"id"`
-	Index      rev.Index           `json:"index"`
-	Controller string              `json:"controller"`
-	Tenant     string              `json:"tenant"`
-	Target     ident.ID            `json:"target,omitzero"`
-	TargetKind string              `json:"target_kind,omitempty"`
-	TargetName string              `json:"target_name,omitempty"`
-	RequestID  ident.ID            `json:"request_id,omitzero"`
-	Reason     string              `json:"reason"`
-	Rows       []store.DecisionRow `json:"rows"`
+	ID           ident.ID            `json:"id"`
+	Index        rev.Index           `json:"index"`
+	Controller   string              `json:"controller"`
+	ControllerID ident.ID            `json:"controller_id"`
+	Tenant       string              `json:"tenant"`
+	Target       ident.ID            `json:"target,omitzero"`
+	TargetKind   string              `json:"target_kind,omitempty"`
+	TargetName   string              `json:"target_name,omitempty"`
+	RequestID    ident.ID            `json:"request_id,omitzero"`
+	Reason       string              `json:"reason"`
+	Rows         []store.DecisionRow `json:"rows"`
 }
 
 // String is the decision's line: "<index> <controller> <target>: <reason> [<row>, ...]".

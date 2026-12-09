@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
 
@@ -45,6 +46,63 @@ func readChangeset(path string) (admission.Changeset, error) {
 		return cs, fmt.Errorf("%s is not a changeset: %v", path, err)
 	}
 	return cs, nil
+}
+
+// readSourced reads a changeset and marks each change with the file and the line it starts
+// on, which the row keeps as its source.
+func readSourced(path string) (admission.Changeset, error) {
+	cs, err := readChangeset(path)
+	if err != nil {
+		return cs, err
+	}
+	b, _ := os.ReadFile(path)
+	lines := changeLines(b)
+	for i := range cs.Changes {
+		if i < len(lines) {
+			cs.Changes[i].Source = &entry.Source{Path: path, Line: lines[i]}
+		}
+	}
+	return cs, nil
+}
+
+// changeLines finds the line each element of the top-level "changes" array starts on.
+func changeLines(b []byte) []int {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	lineAt := func(off int64) int {
+		for off < int64(len(b)) && strings.ContainsRune(" \t\r\n,:", rune(b[off])) {
+			off++
+		}
+		return bytes.Count(b[:off], []byte("\n")) + 1
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil
+	}
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		if k != "changes" {
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return nil
+			}
+			continue
+		}
+		if t, err := dec.Token(); err != nil || t != json.Delim('[') {
+			return nil
+		}
+		var out []int
+		for dec.More() {
+			out = append(out, lineAt(dec.InputOffset()))
+			var skip json.RawMessage
+			if dec.Decode(&skip) != nil {
+				return out
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 func parseID(s, what string) (ident.ID, error) {
@@ -146,7 +204,7 @@ func Apply(args []string) int {
 		return usageErr("apply", err.Error())
 	}
 	if *wf.file != "" {
-		cs, err := readChangeset(*wf.file)
+		cs, err := readSourced(*wf.file)
 		if err != nil {
 			return fail(err)
 		}
@@ -175,14 +233,15 @@ func Delete(args []string) int {
 func Approve(args []string) int {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
+	forP := fs.String("for", "", "the person the approval is for, who alone applies it (default: the approver)")
 	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
-		return usageErr("approve", "usage: approve -f FILE --tenant T [--request-id ID]")
+		return usageErr("approve", "usage: approve -f FILE --tenant T [--for PERSON] [--request-id ID]")
 	}
 	cs, err := readChangeset(*wf.file)
 	if err != nil {
 		return fail(err)
 	}
-	req := admission.ApproveRequest{Tenant: TenantPath(*wf.tenant), Changeset: cs}
+	req := admission.ApproveRequest{Tenant: TenantPath(*wf.tenant), Changeset: cs, For: *forP}
 	if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
 		return usageErr("approve", err.Error())
 	}

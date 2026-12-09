@@ -16,21 +16,25 @@ import (
 // facts in a table of its own.
 var systemTables = []string{
 	`CREATE TABLE store_info (id INTEGER PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL,
-		bootstrap_index INTEGER NOT NULL, payload_format INTEGER NOT NULL, root BLOB NOT NULL) STRICT`,
+		bootstrap_index INTEGER NOT NULL, payload_format INTEGER NOT NULL, root BLOB NOT NULL,
+		cluster_version INTEGER NOT NULL) STRICT`,
+	// One row per applied entry: its commit time and the cluster's running time, both in ms.
+	// About 25 bytes an entry. As-of resolves a time to the last entry at or before it.
+	`CREATE TABLE store_log (idx INTEGER PRIMARY KEY, time INTEGER NOT NULL, running INTEGER NOT NULL) STRICT`,
 	`CREATE TABLE store_kind_revs (id BLOB PRIMARY KEY, kind BLOB NOT NULL, tenant BLOB NOT NULL,
 		name TEXT NOT NULL, n INTEGER NOT NULL, def TEXT NOT NULL, log_index INTEGER NOT NULL) STRICT`,
 	`CREATE INDEX store_kind_revs_name ON store_kind_revs(tenant, name)`,
 	`CREATE INDEX store_kind_revs_kind ON store_kind_revs(kind)`,
 	`CREATE TABLE store_objects (id BLOB PRIMARY KEY, kind_rev BLOB NOT NULL) STRICT, WITHOUT ROWID`,
-	`CREATE TABLE store_changesets (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer TEXT NOT NULL,
-		agent TEXT NOT NULL, request_id BLOB, approval BLOB, diff_hash BLOB NOT NULL, changes INTEGER NOT NULL,
+	`CREATE TABLE store_changesets (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer BLOB NOT NULL,
+		agent BLOB, request_id BLOB, approval BLOB, diff_hash BLOB NOT NULL, changes INTEGER NOT NULL,
 		gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT`,
 	`CREATE INDEX store_changesets_tenant ON store_changesets(tenant)`,
-	`CREATE TABLE store_requests (actor TEXT NOT NULL, id BLOB NOT NULL, content BLOB NOT NULL,
+	`CREATE TABLE store_requests (actor BLOB NOT NULL, id BLOB NOT NULL, content BLOB NOT NULL,
 		changeset BLOB, approval BLOB, reply TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL,
 		PRIMARY KEY (actor, id)) STRICT, WITHOUT ROWID`,
-	`CREATE TABLE store_approvals (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer TEXT NOT NULL,
-		agent TEXT NOT NULL, input TEXT NOT NULL, diff TEXT NOT NULL, diff_hash BLOB NOT NULL,
+	`CREATE TABLE store_approvals (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, writer BLOB NOT NULL,
+		agent BLOB, for_actor BLOB NOT NULL, input TEXT NOT NULL, diff TEXT NOT NULL, diff_hash BLOB NOT NULL,
 		policies TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT`,
 	`CREATE TABLE store_refs (src BLOB NOT NULL, field INTEGER NOT NULL, pos INTEGER NOT NULL,
 		kind BLOB NOT NULL, tenant BLOB NOT NULL, name TEXT NOT NULL, target BLOB, obligation INTEGER NOT NULL,
@@ -39,7 +43,7 @@ var systemTables = []string{
 	`CREATE INDEX store_refs_waiting ON store_refs(tenant, kind, name) WHERE target IS NULL`,
 	// One row per decision entry (stage 2): who decided what about which declared object, and
 	// why. rows lists the objects it wrote as JSON, for display and the kind filter.
-	`CREATE TABLE store_decisions (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, target BLOB, controller TEXT NOT NULL,
+	`CREATE TABLE store_decisions (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, target BLOB, controller BLOB NOT NULL,
 		request_id BLOB, reason TEXT NOT NULL, rows TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT`,
 	`CREATE INDEX store_decisions_index ON store_decisions(gen, log_index)`,
 	`CREATE INDEX store_decisions_target ON store_decisions(target, gen, log_index) WHERE target IS NOT NULL`,
@@ -55,7 +59,10 @@ func history(kr ident.ID) string  { return "h_" + hex.EncodeToString(kr[:]) }
 func col(id kinds.FieldID) string { return fmt.Sprintf("f%d", id) }
 
 // systemColumns are the columns of every kind revision's table, in order.
-const systemColumns = "id, tenant, name, gen, rev, writer, changeset, log_index, state"
+const systemColumns = "id, tenant, name, gen, rev, writer, changeset, log_index, state, source"
+
+// nSystem is the number of system columns.
+const nSystem = 10
 
 // columns lists the system columns, then one column per field identity.
 func columns(kr kinds.KindRev) string {
@@ -88,7 +95,7 @@ func createTable(kr kinds.KindRev) []string {
 		fmt.Fprintf(&fields, ", %s %s", col(f.ID), colType(f.Type))
 	}
 	sys := `tenant BLOB NOT NULL, name TEXT NOT NULL, gen INTEGER NOT NULL, rev INTEGER NOT NULL,
-		writer TEXT NOT NULL, changeset BLOB NOT NULL, log_index INTEGER NOT NULL, state INTEGER NOT NULL`
+		writer BLOB NOT NULL, changeset BLOB NOT NULL, log_index INTEGER NOT NULL, state INTEGER NOT NULL, source TEXT`
 	t, h := table(kr.ID), history(kr.ID)
 	out := []string{
 		fmt.Sprintf(`CREATE TABLE %s (id BLOB PRIMARY KEY, %s%s) STRICT`, t, sys, fields.String()),

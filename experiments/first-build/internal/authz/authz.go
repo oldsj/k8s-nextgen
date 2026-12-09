@@ -1,5 +1,5 @@
-// Package authz holds principals, bearer tokens, the authorization hook and its one role,
-// admin (ADR 0022).
+// Package authz holds principals, bearer tokens and the authorization hook, which reads grant
+// objects from the store: an actor, a tenant and a role, admin or node (ADR 0022).
 package authz
 
 import (
@@ -22,12 +22,18 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 )
 
+// Principal is who sent a request. The names are for display and messages; the identities are
+// actor objects in the store, and only they are stored (foundation slice 1).
 type Principal struct {
 	Person     string // the writer of what the person or their agent writes
 	Agent      string // an agent acting for Person; recorded as the actor
 	Controller string // stage 2: a controller acting for itself, "controller:instances"
 	Node       string // stage 2: a node agent; its token names the node, not the agent
+	Release    bool   // the release's own actor: the seed and enrolment
 	Roles      []string
+
+	ID       ident.ID // the actor: the agent if there is one, else the person, node or controller
+	PersonID ident.ID // an agent's person; zero otherwise
 }
 
 // Writer is assumed choice 3, in one place: when an agent acts for a person, the person is the
@@ -36,7 +42,26 @@ func (p Principal) Writer() string {
 	if p.Controller != "" {
 		return p.Controller
 	}
+	if p.Release {
+		return "release"
+	}
 	return p.Person
+}
+
+// WriterID is the writer's identity, by the same rule as Writer.
+func (p Principal) WriterID() ident.ID {
+	if p.Agent != "" && !p.PersonID.IsZero() {
+		return p.PersonID
+	}
+	return p.ID
+}
+
+// AgentID is the agent's identity when an agent acts for a person, else zero.
+func (p Principal) AgentID() ident.ID {
+	if p.Agent != "" {
+		return p.ID
+	}
+	return ident.ID{}
 }
 
 // Actor names who sent the request: "owner", "owner via agent-a", "controller:instances" or
@@ -45,6 +70,8 @@ func (p Principal) Writer() string {
 // node principals carry a colon, each with its own prefix.
 func (p Principal) Actor() string {
 	switch {
+	case p.Release:
+		return "release"
 	case p.Controller != "":
 		// Every controller's scope starts "controller:", whatever name it was built with, so it
 		// cannot equal a person's or an agent's scope: their names cannot hold a colon.
@@ -91,7 +118,7 @@ type Request struct {
 	Op        Op
 }
 
-// Authorizer is the authorization hook. Policy comes later; AdminOnly is all there is now.
+// Authorizer is the authorization hook. Policy comes later; Grants is all there is now.
 type Authorizer interface {
 	Authorize(ctx context.Context, r Request) error
 }
@@ -99,24 +126,37 @@ type Authorizer interface {
 // ErrDenied is the hook's refusal, code A0101.
 var ErrDenied = errors.New("A0101")
 
-// AdminOnly lets the role admin do everything and refuses everyone else.
-type AdminOnly struct{}
+// GrantReader reads the live grants: (role, tenant) pairs for an actor. The store's view
+// satisfies it through an adapter in the server, so authz imports no store.
+type GrantReader interface {
+	RolesOf(ctx context.Context, actor ident.ID) (roles map[string][]ident.ID, root ident.ID, err error)
+}
 
-func (AdminOnly) Authorize(_ context.Context, r Request) error {
+// Grants reads grant objects from the live store at each request. Admin on the root tenant
+// may do everything but open a node's session; node may open its own node's session (the
+// session checks the Hello names the token's node). Grants below the root are not built.
+type Grants struct{ Store GrantReader }
+
+func (g Grants) Authorize(ctx context.Context, r Request) error {
+	roles, root, err := g.Store.RolesOf(ctx, r.Principal.ID)
+	if err != nil {
+		return err
+	}
+	on := func(role string) bool { return slices.Contains(roles[role], root) }
 	if r.Op == Node {
-		if r.Principal.Node != "" && slices.Contains(r.Principal.Roles, "node") {
+		if r.Principal.Node != "" && on("node") {
 			return nil
 		}
-		return fmt.Errorf("error[%w] %s may not open a node's session: only a node token may", ErrDenied, r.Principal.Actor())
+		return fmt.Errorf("error[%w] %s may not open a node's session: it has no grant of the role node", ErrDenied, r.Principal.Actor())
 	}
-	if r.Principal.Node == "" && slices.Contains(r.Principal.Roles, "admin") {
+	if r.Principal.Node == "" && on("admin") {
 		return nil
 	}
 	where := ""
 	if r.Tenant != "" {
 		where = " in tenant " + r.Tenant
 	}
-	return fmt.Errorf("error[%w] %s may not %s%s: only the admin role is built", ErrDenied, r.Principal.Actor(), r.Op, where)
+	return fmt.Errorf("error[%w] %s may not %s%s: it has no grant of the role admin on the root tenant", ErrDenied, r.Principal.Actor(), r.Op, where)
 }
 
 // Meter is the metering hook: a counter in stage 1, budgets later.
@@ -124,20 +164,55 @@ type Meter interface {
 	Write(tenant ident.ID, rows, bytes int)
 }
 
+// tokenLine is one line of the token file: the token's SHA-256, its actor's identity, type
+// and name, an agent's person by name and identity, and the roles enrolment grants it.
 type tokenLine struct {
 	SHA256 string   `json:"sha256"`
-	Person string   `json:"person"`
-	Agent  string   `json:"agent,omitempty"`
-	Node   string   `json:"node,omitempty"`
+	ID     ident.ID `json:"id"`
+	Type   string   `json:"type"` // person, agent or node
+	Name   string   `json:"name"`
+	Person string   `json:"person,omitempty"` // an agent's person
+	For    ident.ID `json:"for,omitzero"`     // an agent's person's identity
 	Roles  []string `json:"roles"`
 }
 
-// Tokens maps the SHA-256 of each bearer token to its principal. The file never holds a token.
-type Tokens struct{ byHash map[[32]byte]Principal }
+// Line is one token line as enrolment reads it.
+type Line struct {
+	ID, For    ident.ID
+	Type, Name string
+	Person     string
+	Roles      []string
+}
 
-// LoadTokens reads a token file: JSON lines of {"sha256","person","agent","node","roles"}. A
-// line has a person or a node, not both; a node's role is node. The file
-// must not be readable or writable by group or others.
+func (l tokenLine) principal() Principal {
+	p := Principal{ID: l.ID, Roles: l.Roles}
+	switch l.Type {
+	case "person":
+		p.Person = l.Name
+	case "agent":
+		p.Person, p.Agent, p.PersonID = l.Person, l.Name, l.For
+	case "node":
+		p.Node = l.Name
+	}
+	return p
+}
+
+// Tokens maps the SHA-256 of each bearer token to its principal. The file never holds a token.
+type Tokens struct {
+	byHash map[[32]byte]Principal
+	lines  []Line
+}
+
+// Lines are the file's lines, in order, for enrolment.
+func (t *Tokens) Lines() []Line { return t.lines }
+
+// ErrOldFormat means the token file is from a release before entry format 2: a line has no
+// actor identity.
+var ErrOldFormat = errors.New("token file format")
+
+// LoadTokens reads a token file: JSON lines of {"sha256","id","type","name","person","for",
+// "roles"}. The file must not be readable or writable by group or others. A line with no actor
+// identity is from an earlier release: it is refused with ErrOldFormat, naming the line.
 func LoadTokens(path string) (*Tokens, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -160,17 +235,24 @@ func LoadTokens(path string) (*Tokens, error) {
 		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
 			return nil, fmt.Errorf("%s line %d: %v", path, n, err)
 		}
+		if l.ID.IsZero() {
+			return nil, fmt.Errorf("%s line %d has no actor identity: a token file from before format 2; make the tokens again with token add: %w", path, n, ErrOldFormat)
+		}
 		var h [32]byte
 		if x, err := hex.DecodeString(l.SHA256); err != nil || len(x) != 32 {
 			return nil, fmt.Errorf("%s line %d: sha256 is not 64 hex digits", path, n)
 		} else {
 			copy(h[:], x)
 		}
-		p := Principal{Person: l.Person, Agent: l.Agent, Node: l.Node, Roles: l.Roles}
+		p := l.principal()
 		if err := p.check(); err != nil {
 			return nil, fmt.Errorf("%s line %d: %v", path, n, err)
 		}
+		if l.Type == "agent" && l.For.IsZero() {
+			return nil, fmt.Errorf("%s line %d: an agent's line needs its person's identity", path, n)
+		}
 		t.byHash[h] = p
+		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles})
 	}
 	return t, sc.Err()
 }
@@ -186,37 +268,151 @@ func (t *Tokens) Principal(bearer string) (Principal, bool) {
 	return Principal{}, false
 }
 
-// AddToken makes a new token for p, appends its hash to the file (created 0600), and returns
-// the token. It is shown once and never stored.
-func AddToken(path string, p Principal) (string, error) {
+// AddToken makes a new token for p, appends its line to the file (created 0600), and returns
+// the token and the actor's identity. The token is shown once and never stored.
+//
+// It chooses the actor's identity, the only identity chosen outside admission: the identity
+// of a line already in the file for the same actor (type and name, and an agent's person),
+// or a new one. So a second token for one person is the same actor, and a person removed and
+// added again is a new actor. An agent's person takes the identity of the person's line, or a
+// new one if the file has none.
+func AddToken(path string, p Principal) (string, ident.ID, error) {
 	if err := p.check(); err != nil {
-		return "", err
+		return "", ident.ID{}, err
+	}
+	lines, err := readLines(path)
+	if err != nil {
+		return "", ident.ID{}, err
+	}
+	l := tokenLine{Roles: p.Roles}
+	switch {
+	case p.Node != "":
+		l.Type, l.Name = "node", p.Node
+	case p.Agent != "":
+		l.Type, l.Name, l.Person = "agent", p.Agent, p.Person
+	default:
+		l.Type, l.Name = "person", p.Person
+	}
+	for _, x := range lines {
+		switch {
+		case x.Type == l.Type && x.Name == l.Name && x.Person == l.Person:
+			l.ID = x.ID
+		case l.Type == "agent" && x.Type == "person" && x.Name == p.Person:
+			l.For = x.ID
+		case l.Type == "agent" && x.Type == "agent" && x.Person == p.Person && l.For.IsZero():
+			l.For = x.For
+		}
+	}
+	if l.ID.IsZero() {
+		l.ID = ident.New()
+	}
+	if l.Type == "agent" && l.For.IsZero() {
+		l.For = ident.New()
 	}
 	var raw [32]byte
 	rand.Read(raw[:])
 	token := base64.RawURLEncoding.EncodeToString(raw[:])
 	h := sha256.Sum256([]byte(token))
-	line, err := json.Marshal(tokenLine{SHA256: hex.EncodeToString(h[:]), Person: p.Person, Agent: p.Agent, Node: p.Node, Roles: p.Roles})
+	l.SHA256 = hex.EncodeToString(h[:])
+	line, err := json.Marshal(l)
 	if err != nil {
-		return "", err
+		return "", ident.ID{}, err
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
-		return "", err
+		return "", ident.ID{}, err
 	}
 	if fi, err := f.Stat(); err == nil && fi.Mode().Perm()&0o077 != 0 {
 		f.Close()
-		return "", fmt.Errorf("token file %s has mode %v; it must be 0600", path, fi.Mode().Perm())
+		return "", ident.ID{}, fmt.Errorf("token file %s has mode %v; it must be 0600", path, fi.Mode().Perm())
 	}
 	if _, err := f.Write(append(line, '\n')); err != nil {
 		f.Close()
-		return "", err
+		return "", ident.ID{}, err
 	}
 	if err := f.Sync(); err != nil {
 		f.Close()
-		return "", err
+		return "", ident.ID{}, err
 	}
-	return token, f.Close()
+	return token, l.ID, f.Close()
+}
+
+// readLines reads a token file's lines; a missing file has none.
+func readLines(path string) ([]tokenLine, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []tokenLine
+	for n, raw := range bytes.Split(b, []byte("\n")) {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			continue
+		}
+		var l tokenLine
+		if err := json.Unmarshal(raw, &l); err != nil {
+			return nil, fmt.Errorf("%s line %d: %v", path, n+1, err)
+		}
+		if l.ID.IsZero() {
+			return nil, fmt.Errorf("%s line %d has no actor identity, so it is from an earlier release: %w", path, n+1, ErrOldFormat)
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// RemoveTokens removes every line for one actor: a person (and their agents' lines with it
+// when agent is ""), an agent of a person, or a node. It rewrites the file through a
+// temporary file and a rename, and returns how many lines it removed. Enrolment retires the
+// actors whose lines are gone at the next start.
+func RemoveTokens(path string, p Principal) (int, error) {
+	lines, err := readLines(path)
+	if err != nil {
+		return 0, err
+	}
+	var keep [][]byte
+	n := 0
+	for _, l := range lines {
+		gone := false
+		switch {
+		case p.Node != "":
+			gone = l.Type == "node" && l.Name == p.Node
+		case p.Agent != "":
+			gone = l.Type == "agent" && l.Name == p.Agent && l.Person == p.Person
+		default:
+			gone = l.Type == "person" && l.Name == p.Person || l.Type == "agent" && l.Person == p.Person
+		}
+		if gone {
+			n++
+			continue
+		}
+		b, err := json.Marshal(l)
+		if err != nil {
+			return 0, err
+		}
+		keep = append(keep, b)
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	for _, b := range keep {
+		if _, err := f.Write(append(b, '\n')); err != nil {
+			f.Close()
+			return 0, err
+		}
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return 0, err
+	}
+	if err := f.Close(); err != nil {
+		return 0, err
+	}
+	return n, os.Rename(tmp, path)
 }
 
 // check is what a token's principal must be: a person (with an agent or not) and any roles but

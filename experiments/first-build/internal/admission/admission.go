@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -32,6 +34,9 @@ type Admitter struct {
 	s store.Store
 	q *fairq.Queue // slice 6 wires it in; slice 4 uses a mutex
 	o Options
+
+	mu     sync.Mutex
+	seeded map[string]ident.ID // the seed's actors by "type/name": controllers and the release
 }
 
 func New(s store.Store, q *fairq.Queue, o Options) *Admitter {
@@ -53,7 +58,7 @@ func New(s store.Store, q *fairq.Queue, o Options) *Admitter {
 			os.Exit(1)
 		}
 	}
-	return &Admitter{s: s, q: q, o: o}
+	return &Admitter{s: s, q: q, o: o, seeded: map[string]ident.ID{}}
 }
 
 // Seeded says what Run found: the bootstrap's log index, and whether Run wrote it.

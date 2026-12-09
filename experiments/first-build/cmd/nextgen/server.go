@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,17 +24,28 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/store/raftlog"
 	"github.com/oldsj/k8s-nextgen/internal/timing"
 )
 
-const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--db-check rebuild|full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
+const serverUsage = "server --dir D [--listen A] [--tokens F] [--schema-budget N] [--fair-waiting N] [--commit-deadline D] [--snapshot-every N] [--log-segment-bytes B] [--log-keep-age D] [--log-keep-bytes B] [--db-check rebuild|full|quick|off] [--checkpoint-every D] [--checkpoint-step B] [--checkpoint-restart B] [--checkpoint-cap B] [--checkpoint-sync=true] [--time-scale N] [--progress-deadline D]"
 
 func runServer(args []string) int {
 	if err := server(args); err != nil {
+		if fe := (*raftlog.FormatError)(nil); errors.As(err, &fe) {
+			fmt.Fprintln(os.Stderr, "nextgen:", fe.Msg) // the one line "Refusing an old store" gives
+			return exitError
+		}
+		if errors.Is(err, authz.ErrOldFormat) {
+			fmt.Fprintln(os.Stderr, "nextgen:", strings.TrimSuffix(err.Error(), ": "+authz.ErrOldFormat.Error()))
+			return exitError
+		}
 		fmt.Fprintln(os.Stderr, "nextgen server:", err)
 		return exitError
 	}
@@ -49,6 +61,10 @@ func server(args []string) error {
 	fairWaiting := fs.Int("fair-waiting", 4, "turns one actor may have waiting")
 	commitDeadline := fs.Duration("commit-deadline", 30*time.Second, "how long admission waits for a proposal to apply; past it the entry's fate is unknown and the server exits")
 	every := fs.Uint64("snapshot-every", 0, "entries between log snapshots (default 10,000)")
+	logDef := raftlog.DefaultRetention()
+	logSeg := fs.Int64("log-segment-bytes", logDef.SegmentBytes, "a live log segment this large is closed; at the next log snapshot the segments below it are sealed into raft/history")
+	logAge := fs.Duration("log-keep-age", logDef.KeepAge, "sealed log segments older than this are removed; 0 keeps any age")
+	logBytes := fs.Int64("log-keep-bytes", logDef.KeepBytes, "sealed log segments past this many bytes are removed, oldest first; 0 keeps any size")
 	dbCheck := fs.String("db-check", "rebuild", "how the database is checked at start: rebuild (trust it only after a clean stop whose SHA-256 it still has; otherwise rebuild it from the log snapshot and the log without reading it), or full (integrity_check), quick (quick_check) or off, which rebuild only on damage they find and serve pages that reverted to an older copy")
 	def := store.DefaultCheckpoints()
 	ckEvery := fs.Duration("checkpoint-every", def.Every, "a background step runs at least this often while the log has uncopied frames; 0 turns the floor off")
@@ -87,6 +103,7 @@ func server(args []string) error {
 	o.Member.Checkpoints = cp
 	o.Member.SnapshotEvery = *every
 	o.Member.DBCheck = *dbCheck
+	o.Member.Log = raftlog.Retention{SegmentBytes: *logSeg, KeepAge: *logAge, KeepBytes: *logBytes}
 	s, err := store.Open(*dir, o)
 	if err != nil {
 		return err
@@ -112,6 +129,14 @@ func server(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	seeded, err := adm.Run(ctx)
+	if err != nil {
+		return err
+	}
+	// Enrolment: the actors and grants match the token file before anything is admitted.
+	enrolled, err := adm.Enrol(ctx, toks.Lines())
+	for _, l := range enrolled {
+		fmt.Println(l)
+	}
 	if err != nil {
 		return err
 	}
@@ -194,7 +219,7 @@ func server(args []string) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.AdminOnly{}, Budget: store.DefaultBudget,
+	srv := &http.Server{Handler: (&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: s, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{s}}, Budget: store.DefaultBudget,
 		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Timing: t, Figures: stage2}).Handler()}
 	errc := make(chan error, 1)
 	go func() { errc <- srv.Serve(ln) }()
@@ -226,4 +251,30 @@ func figures(st store.Status) map[string]any {
 		m[f.Name] = f.Value
 	}
 	return m
+}
+
+// grantReader reads an actor's live grants for authz.Grants, from a fresh view.
+type grantReader struct{ s store.Store }
+
+func (g grantReader) RolesOf(ctx context.Context, actor ident.ID) (map[string][]ident.ID, ident.ID, error) {
+	v, err := g.s.Read(ctx, store.DefaultBudget)
+	if err != nil {
+		return nil, ident.ID{}, err
+	}
+	defer v.Close()
+	root, err := v.Tenant(kinds.RootTenant)
+	if err != nil {
+		return nil, ident.ID{}, err
+	}
+	gs, err := v.Grants()
+	if err != nil {
+		return nil, ident.ID{}, err
+	}
+	out := map[string][]ident.ID{}
+	for _, x := range gs {
+		if x.Actor == actor {
+			out[x.Role] = append(out[x.Role], x.Tenant)
+		}
+	}
+	return out, root.ID, nil
 }

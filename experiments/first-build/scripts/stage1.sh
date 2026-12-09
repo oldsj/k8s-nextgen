@@ -57,10 +57,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 EX=$ROOT/examples/stage1
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/stage1.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10"}
+STEPS=${STEPS:-"1 2 3 4 5 6 7 8 9 10 11"}
 STEP=""
 PID=""
 D=$WORK/main
+EX11=$WORK/w-template.json
 TOK=$WORK/tokens
 SERVER_FLAGS=""
 
@@ -176,16 +177,16 @@ TOKEN_loop=$("$BIN" token add --file "$TOK" --person loop --role admin | tail -1
 [ -n "$TOKEN_owner" ] && [ -n "$TOKEN_second" ] && [ -n "$TOKEN_agent" ] && [ -n "$TOKEN_loop" ] || fail "token add printed no token"
 start "$D"
 
-# seed_there: the eight kinds of the seed (stage 2 added node_session), each once at kind revision 1, and
-# failed_entries 0, in the server at $D.
+# seed_there: the ten kinds of the seed (stage 2 added node_session, foundation slice 1 actor and
+# grant), each once at kind revision 1, and failed_entries 0, in the server at $D.
 seed_there() {
 	local k
 	nx 0 owner list kind --tenant root
-	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 8 ] || fail "${1:-}: list kind shows: $OUT"
-	for k in kind tenant workload placement instance outcome diagnosis node_session; do
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 10 ] || fail "${1:-}: list kind shows: $OUT"
+	for k in kind tenant actor grant workload placement instance outcome diagnosis node_session; do
 		[ "$(count "$k")" = 1 ] || fail "${1:-}: kind $k is not there once: $OUT"
 	done
-	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 8 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
+	[ "$(say "$OUT" | grep -c 'kind revision 1$')" = 10 ] || fail "${1:-}: not every kind is at kind revision 1: $OUT"
 	[ "$(field generation)" = 1 ] || fail "${1:-}: generation is not 1"
 	[ "$(field bootstrap_index)" = 3 ] || fail "${1:-}: bootstrap_index is not 3"
 	no_failed
@@ -202,7 +203,7 @@ if wants 1; then
 	for f in " 1 image " " 2 command " " 3 port " " 4 calls " " 7 memory " "10 stop_grace "; do
 		need "$f" "get kind workload's field identities"
 	done
-	say "seed: 8 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
+	say "seed: 10 kinds at kind revision 1, generation $(field generation), bootstrap_index $(field bootstrap_index), schema objects $(field schema_objects)"
 
 	# The bootstrap's apply dies; the restart applies the saved entry, once.
 	MAIN_PID=$PID
@@ -283,6 +284,8 @@ if wants 2; then
 	api=$(getf demo workload api id)
 	web=$(getf demo workload web id)
 	[ "$(getf demo workload web calls.resolved)" = "$api" ] || fail "web.calls does not resolve to api's identity $api"
+	[ "$(getf demo workload web source)" = "$EX/two-workloads.json:6" ] || fail "web's source is $(getf demo workload web source), want $EX/two-workloads.json:6"
+	say "web's source is $(getf demo workload web source)"
 	last=$(field last)
 	nx 2 owner delete workload api --tenant demo
 	say "$OUT"
@@ -395,6 +398,29 @@ if wants 6; then
 	nx 0 owner changesets --tenant demo
 	need "owner via agent-a" "changesets"
 	say "the agent's put committed with writer owner and actor owner via agent-a"
+
+	# A writer is an actor's identity, not a name. second writes an object; second's token is
+	# removed and made again, so the person named second is a new actor; the old one is retired
+	# at the next start and still owns what it wrote.
+	nx any owner get workload by-second --tenant demo --field id
+	if [ "$CODE" != 0 ]; then
+		nx 0 second apply -f "$(ex by-second d.json)" --tenant demo
+		[ "$(getf demo workload by-second writer)" = second ] || fail "by-second's writer is $(getf demo workload by-second writer)"
+		"$BIN" token remove --file "$TOK" --person second || fail "token remove second"
+		TOKEN_second=$("$BIN" token add --file "$TOK" --person second --role admin | tail -1) || fail "token add second again"
+		stop
+		start "$D" $SERVER_FLAGS
+		grep "^enrolled: " "$D.out" || fail "the restart enrolled nothing: $(cat "$D.out")"
+		grep -q "^enrolled: retired person second" "$D.out" || fail "the old second was not retired: $(grep '^enrolled' "$D.out")"
+	fi
+	[ "$(getf demo workload by-second writer)" = "second (retired)" ] || fail "by-second's writer is $(getf demo workload by-second writer)"
+	last=$(field last)
+	nx 2 second apply -f "$WORK/by-second.json" --tenant demo
+	say "$OUT"
+	need "error[P0401]" "the new second's put"
+	need "its writer is second (retired)" "the new second's put"
+	[ "$(field last)" = "$last" ] || fail "the refusal moved last from $last"
+	say "second made again is a new actor: its put of by-second is refused, naming second (retired)"
 	no_failed
 fi
 
@@ -437,6 +463,27 @@ if wants 7; then
 	need "error[P0702]" "A3"
 	[ "$(field last)" = "$last" ] || fail "the refusal moved last from $last"
 	say "A2 and A3 refused: their diffs changed"
+
+	# An approval is for a named proposer: only they apply it, and they are its writer.
+	nx 0 owner approve -f "$(ex for-second d.json)" --tenant appr --for second
+	A4=$(uuid "$(line 'approval ')")
+	[ -n "$A4" ] || fail "approve printed no approval: $OUT"
+	nx 0 second apply --approval "$A4" --tenant appr
+	need committed "A4 applied by second"
+	[ "$(getf appr workload for-second writer)" = second ] || fail "for-second's writer is $(getf appr workload for-second writer), want second"
+	say "A4, approved by owner for second, applied by second; its writer is second"
+	nx 0 owner approve -f "$(ex for-second-2 d.json)" --tenant appr --for second
+	A5=$(uuid "$(line 'approval ')")
+	[ -n "$A5" ] || fail "approve printed no approval: $OUT"
+	last=$(field last)
+	for who in loop owner; do
+		nx 2 $who apply --approval "$A5" --tenant appr
+		say "$OUT"
+		need "error[P0704]" "A5 applied by $who"
+		need "is for second" "A5 applied by $who"
+	done
+	[ "$(field last)" = "$last" ] || fail "the refusals moved last from $last"
+	say "A5, approved for second, refused to loop and to owner, naming second"
 	no_failed
 fi
 
@@ -541,6 +588,85 @@ if wants 10; then
 		say "($k) load of $conc in $lt: the second's apply took $worst_ms ms (the longest of $tries); bound 2 x $maxms + 50 = $bound ms (500 at most); first-in, first-out estimate $conc x $p50ms ms"
 	done
 	no_failed
+fi
+
+if wants 11; then
+	step "11. The kept log: sealed segments, the chain, retention, an old format refused"
+	# A fresh member with 4 KiB segments, so 200 applies seal several.
+	stop
+	D=$WORK/kept
+	start "$D" --log-segment-bytes 4096
+	tenant logt >/dev/null
+	printf '%s\n' '{"changes": [{"op": "put", "kind": "workload", "name": "NAME", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sleep", "3600"], "calls": ["queue"]}}]}' >"$EX11"
+	i=1
+	while [ $i -lt 200 ]; do
+		sed "s/NAME/w$i/" "$EX11" >"$WORK/w.json"
+		nx 0 owner apply -f "$WORK/w.json" --tenant logt
+		i=$((i + 1))
+	done
+	nx 0 owner snapshot
+	S11=$(say "$OUT" | awk '{print $NF}' | tail -1)
+	n=$(ls "$D"/raft/history/*.seg 2>/dev/null | wc -l | tr -d ' ')
+	[ "$n" -ge 2 ] || fail "after 200 applies and a snapshot at $S11, raft/history holds $n segments"
+	OUT=$("$BIN" log verify --dir "$D" 2>&1) || fail "log verify: $OUT"
+	say "$OUT"
+	need "log ok: indexes 1.." "log verify"
+	need "chain checked from chain(0)" "log verify"
+	bytes=$(say "$OUT" | sed -n 's/.* segments, \([0-9]*\) bytes.*/\1/p')
+	last=$(say "$OUT" | sed -n 's/.*indexes 1\.\.\([0-9]*\) .*/\1/p')
+	say "$n sealed segments; the kept log holds $last entries in $bytes bytes, $((bytes / last)) bytes an entry"
+	# Without the first segment (the bootstrap's kind revisions): the script's own applies.
+	seg1=$(ls "$D"/raft/history/*.seg | head -1)
+	seg2=$(ls "$D"/raft/history/*.seg | sed -n 2p)
+	f2=$(od -An -t u8 -j 12 -N 8 "$seg2" | tr -d ' ')
+	rest=$((bytes - $(wc -c <"$seg1")))
+	OUT=$("$BIN" log read --dir "$D" --from $((last - 5)) --to $((last - 5)) 2>&1)
+	say "entries $f2..$last: $rest bytes, $((rest / (last - f2 + 1))) bytes an entry on disk; one workload put's payload is $(say "$OUT" | sed 's/.*"entry"://' | wc -c | tr -d ' ') bytes of JSON"
+	OUT=$("$BIN" log read --dir "$D" --from 3 --to 3 2>&1) || fail "log read: $OUT"
+	say "$OUT" | cut -c1-200
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 1 ] && need '"index":3,' "log read" && need '"krs"' "log read (the bootstrap's kind revisions)"
+	# A byte flipped inside a sealed record: log verify names it.
+	F=$WORK/flipped
+	cp -R "$D" "$F"
+	seg=$(ls "$F"/raft/history/*.seg | head -1)
+	at=$(($(wc -c <"$seg") / 2))
+	printf '\x5a' | dd of="$seg" bs=1 seek=$at conv=notrunc 2>/dev/null || fail "dd"
+	OUT=$("$BIN" log verify --dir "$F" 2>&1) && fail "log verify passed a flipped byte at $at in $seg: $OUT"
+	say "$OUT"
+	need "log bad: $seg: offset " "log verify on the flipped copy"
+	off=$(say "$OUT" | sed -n 's/.*: offset \([0-9]*\):.*/\1/p')
+	[ -n "$off" ] && [ "$off" -le "$at" ] || fail "log verify named offset $off for a byte flipped at $at"
+	say "byte $at flipped in a sealed segment: log verify names the record at offset $off"
+	rm -rf "$F"
+	# Retention: a restart keeping 1 byte of sealed log, one more apply and a snapshot empty raft/history.
+	kept=$(field log_kept_first)
+	stop
+	start "$D" --log-segment-bytes 4096 --log-keep-bytes 1
+	sed "s/NAME/w200/" "$EX11" >"$WORK/w.json"
+	nx 0 owner apply -f "$WORK/w.json" --tenant logt
+	nx 0 owner snapshot
+	n=$(ls "$D"/raft/history/*.seg 2>/dev/null | wc -l | tr -d ' ')
+	[ "$n" = 0 ] || fail "with --log-keep-bytes 1, raft/history still holds $n segments"
+	kept2=$(field log_kept_first)
+	[ "$kept2" -gt "$kept" ] || fail "log_kept_first went from $kept to $kept2"
+	say "with --log-keep-bytes 1: raft/history empty, log_kept_first $kept -> $kept2"
+	# A live segment set to format 1: the server refuses with one line and leaves the directory as it was.
+	stop
+	O=$WORK/old
+	cp -R "$D" "$O"
+	seg=$(ls "$O"/raft/*.seg | head -1)
+	printf '\x01\x00\x00\x00' | dd of="$seg" bs=1 seek=8 conv=notrunc 2>/dev/null || fail "dd"
+	[ -f "$O/CLEAN" ] || fail "no clean-stop marker after a clean stop"
+	before=$(cd "$O" && find . -type f | sort | xargs cksum)
+	"$BIN" server --dir "$O" --tokens "$TOK" >"$O.out" 2>"$O.err" && fail "server started on a format 1 segment"
+	OUT=$(cat "$O.err")
+	say "$OUT"
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "the refusal is not one line: $OUT"
+	need "nextgen: $O holds a store in format 1 (log segment raft/$(basename "$seg")); this release reads format 2 only. Stores are disposable until v0.1.0: remove $O and start again." "the refusal"
+	after=$(cd "$O" && find . -type f | sort | xargs cksum)
+	[ "$before" = "$after" ] || fail "the refused start changed the directory"
+	say "a format 1 segment: refused in one line, the directory unchanged"
+	start "$D"
 fi
 
 stop

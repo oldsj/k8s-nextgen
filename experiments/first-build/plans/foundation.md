@@ -16,7 +16,9 @@ The owner's decisions come first. Each one is recommended, not decided. The slic
 - **Recommended: (a).** Stage 3 filters queries by grants at the query's time, so grants must be in the store (design.md, "Roles").
   - Only enrolment writes actors and grants. At start, the server makes them match the token file, through changesets written by the release's actor.
   - `token add` chooses the actor's identity. This is the only identity chosen outside admission.
-- **Who applies an approval, under (a).** Only its approver, directly or through an agent acting for them. The approver is the writer of the result. Anyone else is refused, and the refusal names the approver. This settles ADR 0027's open item, listed under the review's "Settle before more is built".
+- **Who applies an approval, under (a).** **An approval is for a named proposer.** An approval records its approver and the actor it is for. Only that actor applies it, directly or through an agent acting for them, and is the writer of what it creates. Any other actor is refused, naming the proposer. Cost: an approval cannot be handed to a third person, who needs an approval of their own. This settles ADR 0027's open item, listed under the review's "Settle before more is built".
+  - Approver-only was considered: it gives no review by a second person.
+  - Letting anyone apply, with the approver as writer, was considered: the proposer never owns what was approved.
 - **Overturning.**
   - (b) saves two kinds and enrolment, but stage 3 then adds grants to the store anyway.
   - (c) costs nothing now, and a rewrite of every stored row later.
@@ -72,7 +74,7 @@ The owner's decisions come first. Each one is recommended, not decided. The slic
 - **Recommended: (b), by default 7 days and 8 GB, whichever comes first.**
   - The oldest sealed segment goes first, and status shows the first index kept.
   - Disk at about 1 KB an entry (the study): 43 MB a day at 0.5 entries a second, 173 MB at 2, 0.86 GB at 10, 1.0 GB at the home cluster's 12, and 26 GB at 300.
-  - So 8 GB holds a week at the home cluster, and about 7 hours at 300 entries a second.
+  - So 8 GB holds a week at the home cluster, and about 7 hours at 300 entries a second. Measured in slice 2, the stage 1 script's entries take 1.3 to 1.4 KB each, so 8 GB holds about five and a half days at 12 entries a second, and about 5.5 hours at 300. The defaults stay.
   - Format 2 adds 64 bytes a record, about 6% at 1 KB.
   - SQLite's history tables do not change and still keep everything, so history is on disk twice.
 - **What waits, with its cost.**
@@ -217,7 +219,7 @@ Its "Evidence" is not written yet.
   - Step 1: the message counts 10 kinds.
   - Step 2: one `get --field source` check.
   - Step 6: second applies `second.json`. Second's token is removed and added again. After a restart, second's put of the same object is refused P0401, naming `second (retired)`.
-  - Step 7: second applies a fresh approval made by owner, and is refused with a new P07 code that names owner.
+  - Step 7: owner approves a change for second, and second applies it and is its writer. Owner approves another change for second; loop and owner each try to apply it, and are refused with a new P07 code that names second.
 - **Done when:** `scripts/stage1.sh && scripts/stage2.sh` pass on format 2, and `STEPS="6 7" scripts/stage1.sh` prints both refusals.
 
 ### Slice 2 (B): the kept log
@@ -422,7 +424,7 @@ The builder edits none of these. The owner changes them together.
 > an authorization hook that reads grant objects from the store (an actor, a tenant and a role, admin or node)
 
 **ADR 0027.** Move the Open item "Who may apply an approval, and who is then the writer." into the decision, as:
-> **Only the approver applies an approval.** An approval records its approver's identity. Apply re-plans the approved input as that person, directly or through an agent acting for them, and the person is the writer of what it creates. Any other actor is refused, naming the approver. Cost: an approval cannot be handed to a colleague, who must approve again.
+> **An approval is for a named proposer.** An approval records its approver and the actor it is for. Only that actor applies it, directly or through an agent acting for them, and is the writer of what it creates. Any other actor is refused, naming the proposer. Cost: an approval cannot be handed to a third person, who needs an approval of their own.
 
 **ADR 0028.**
 - After "...whether it was stopped, suspended, starved of CPU or restarted.", add:
@@ -474,3 +476,108 @@ The builder edits none of these. The owner changes them together.
   - failing snapshots, and a damaged newest snapshot;
   - the forged marker;
   - CPU steal, and a runaway writer.
+
+## Build log: slice 2
+
+Built in a scratch copy of HEAD (b089314) and run in the dev pod at `/work/found-2`. `STEPS="1 11" scripts/stage1.sh` and `scripts/stage1a.sh` pass. Then I ported the slice into the main tree, which does not build yet while slice 1 is under way.
+
+**Segment format 2 and the chain** (`internal/store/raftlog/raftlog.go`).
+- **Segments.** The segment header carries version 2, and so do the snapshot file and its descriptor.
+- **Entry records.** Each one is the payload's SHA-256, then the chain, then the entry. That is 64 bytes more per record.
+- **The chain.** `chain(i) = SHA-256(chain(i-1) ‖ index ‖ term ‖ payload hash)`, with index and term as 8 bytes little-endian and `chain(0)` all zeros. The payload is the Raft entry's data, so the chain does not depend on the entry format.
+  - `Save` computes it from `chain(i-1)`. A re-written index replaces the chain from there on.
+  - The snapshot descriptor records the chain at its index.
+- **At open.** The member checks every live record's payload hash and chain, starting from the newest snapshot's chain. The record at the snapshot's index must carry that chain.
+  - A record with a good checksum but a wrong payload hash or chain is refused, naming the segment, offset and index. That holds wherever the record is, so it is never taken for a torn tail.
+  - A record below the snapshot whose predecessor is not in the live segments is taken as the starting point.
+
+**What the member can detect now, and what it cannot.**
+- **The earlier rules still hold.** A torn tail is only the last, incomplete record of the last segment. A complete record after a bad one, or a cut below the clean-stop marker's index, is refused.
+- **New: re-chained or edited records.** A record that was replaced, edited and re-checksummed, or moved is refused, wherever it is.
+- **Still undetectable: the whole log cut short after a kill.** With nothing after the cut and no clean-stop marker, a cut at a record boundary or inside the last record looks exactly like a torn tail on one member. The quorum covers it once there are three members.
+
+**Sealing and retention.**
+- **Sealing.** `Compact` moves the segments wholly below the snapshot into `raft/history/` and syncs that directory. Sealed files are never written again.
+- **Retention.** Retention then removes the oldest sealed segments while they are older than `--log-keep-age` or together pass `--log-keep-bytes`.
+- **Defaults.** 7 days and 8 GB, with `--log-segment-bytes` at 64 MiB. They are settings: `member.Options.Log`, which is a `raftlog.Retention`, and three server flags.
+- **Status** shows `log_kept_first`.
+
+**`nextgen log verify --dir D` and `log read --dir D --from I [--to J]`** (`cmd/nextgen/log.go`, `internal/store/raftlog/verify.go`).
+- **What they read.** Files only, sealed then live segments in sequence order.
+- **`verify`** checks every record's checksum, payload hash and chain. It prints the range, the segments and bytes, whether the chain was checked from `chain(0)`, and the last chain value. Otherwise it prints the first bad segment and offset, with the index, or "the record after index N" when the checksum is bad.
+- **`read`** unwraps the member's envelope: version 1, then a 16-byte proposal ID. It prints the entry's JSON.
+
+**Refusing format 1.**
+- **The check.** `raftlog.CheckFormat` reads every segment header, live and sealed, and every `snap/*.snap`, before anything else. `member.Open` calls it first, before the directory lock, the clean-stop marker or any file opened for writing.
+- **The message.** The server prints the plan's one line, with `nextgen:` in front.
+- **Step 11 checks it.** It sets a live segment's version to 1 after a clean stop. The refusal is one line, and every file, `CLEAN` included, is byte for byte unchanged.
+
+**Step 11** (appended to `scripts/stage1.sh`) is as the plan lists, on a fresh member with 4 KiB segments.
+- **Order.** It stops the main server and starts the fresh member. At the end it restarts the fresh member, so the final `stop` works.
+- **What the run showed:**
+  - 51 sealed segments;
+  - `log verify` from `chain(0)` over indexes 1 to 203;
+  - `log read --from 3 --to 3` prints the bootstrap;
+  - a flipped byte named by `log verify` at its record's offset;
+  - `--log-keep-bytes 1` empties `raft/history` and moves `log_kept_first` from 1 to 206;
+  - the format 1 refusal.
+
+**The kept log's size per entry,** measured in step 11:
+- **All entries.** 203 entries took 291,332 bytes, 1,435 bytes an entry.
+- **The script's own applies,** without the first segment and its bootstrap: 1,335 bytes an entry on disk.
+- **The payload.** One workload put's entry is about 1.3 KB of JSON. So these entries are about 30 % above the plan's assumed 1 KB. At that size, 8 GB holds about five and a half days at the home cluster's 12 entries a second, not a week, and about 5.5 hours at 300. The defaults stay as they are.
+- **The format's own cost** is 64 bytes a record of hashes, plus the existing 9 bytes of record header, the 17-byte envelope and the hard-state record each save writes.
+- **Not measured:** larger segments. The 4 KiB segments add a header and a hard-state record every three or so entries.
+
+**Ported into the main tree:**
+- **Whole files:**
+  - `internal/store/raftlog/raftlog.go`, rewritten;
+  - `internal/store/raftlog/verify.go`, new;
+  - `cmd/nextgen/log.go`, new.
+  - `internal/store/member/snapshot.go` needed no change.
+- **Hunks in `internal/store/member/member.go`:**
+  - `Options.Log raftlog.Retention`, after `DBCheck`;
+  - `raftlog.CheckFormat(dir)` at the top of `Open`, before `os.MkdirAll`. A's marked call was not there yet; A's `store_meta` check can follow it.
+  - `OpenSynced(dir, peekCleanIndex(dir), o.Log)`;
+  - `Status.LogKeptFirst`, and its value in `Status()`.
+- **Other hunks:**
+  - `internal/store/store.go`: one line, `add("log_kept_first", ms.LogKeptFirst)`, after `add("snapshot", ...)`.
+  - `cmd/nextgen/main.go`: one line, the `"log"` mode.
+  - `cmd/nextgen/server.go`: the `raftlog` import; three flags in the usage line; the three flag definitions before `--db-check`; `o.Member.Log = ...` after `o.Member.DBCheck`; and the `FormatError` line in `runServer`.
+  - `scripts/stage1.sh`: `STEPS` defaults to include 11; `EX11=$WORK/w-template.json` after `D=$WORK/main`; step 11 before the final `stop`.
+
+**Checked in the main tree:** `go vet ./internal/store/raftlog ./internal/store/member` passes. `./cmd/nextgen` does not build yet, because of slice 1's `internal/view` errors, which are not in this slice.
+
+## Build log: slice 1
+
+**Built.**
+- **Entry format 2.** `entry.Format = 2`. Each entry carries `time` (commit time, Unix ms) and `running` (running time, ms). Writer, agent, actor and controller are identities everywhere: rows, history rows, changesets, approvals, request keys and decisions. `Row.Source` (`path:line`) is kept on the object and is not in the canonical diff. Decoding refuses unknown fields, which halts the member.
+- **Stamping.** `store.Commit` stamps both times inside a new `member.ProposeFunc`, under a lock held until raft takes the proposal, so log order is stamp order. The applier halts the member if either time goes back, and writes `store_log`.
+- **Actors and grants.** Two seed kinds, so the seed has 10. The seed makes actors for the release and the five controllers. At each start, after the seed and before the API serves, enrolment makes the actors and grants match the token file. It writes one changeset per new or changed actor and one retiring the actors whose lines are gone, grants first. Only the release's actor writes actor and grant objects; anyone else is refused `P0402`. `authz.Grants` reads live grants at each request: admin on the root allows everything but a node session; node allows a node session.
+- **Tokens.** Each line holds the actor's identity, type, name, an agent's person and roles. `token add` prints the identity and reuses it for a second token of the same actor. `token remove --file F (--person P [--agent A] | --node N)` removes lines; the actor is retired at the next start, and a person added again is a new actor.
+- **An approval is for a named proposer.** `approve --for PERSON` defaults to the approver. The approval entry and its row carry the proposer (`for_actor`). The approval's diff is evaluated as the proposer. Apply by any actor whose writer is not the proposer is refused `P0704`, naming the proposer. The approver gains no ownership. Self-approval is allowed in the first build.
+- **Verdicts.** A failed entry's reason starts with its verdict: `prev` (the tripwire), `identity` (a primary key), `name` (the live-name index) or `other` (any other data error). An `other` entry is still rolled back and recorded as failed, and the member keeps running. Status shows `failed_prev`, `failed_identity`, `failed_name` and `failed_other`.
+- **Environment errors are not verdicts.** Today the member's transaction records an I/O or disk-full error as `txn.fault`; `applyOne` treats it as fatal, so the process exits before anything is recorded, and the restart replays the batch.
+- **Refusing an old store.** The token file is read before the store is opened. Then come B's segment and snapshot header checks (`raftlog.CheckFormat`, which covers `snap/*.snap`), then a new read-only check of `store_meta`. A store refused at `store_meta` was left byte-for-byte unchanged in a hand check. `createStoreTables` writes format 2, and `readApplied` refuses any other.
+- **Status** gains `cluster_version` (the release's, 1) and `commit_lead_ms`. The API adds `writer_id` and `source` to objects, and `get --field source|writer_id`. `apply -f` fills in each change's file and line.
+
+**Departures.**
+- **Stamping is in the store's commit, not admission's propose path.** The seed and enrolment commit without admission's queue, and only a lock around the proposal itself keeps log order equal to stamp order. This adds `ProposeFunc` and `proposeMu` to `member.go`, a file shared with B.
+- **An actor object's name is its identity,** with the display name in a `display` field. Object names allow only `[a-z0-9-]`, and a person, an agent and a node may share a name. A grant is named `<role>-<actor identity>`.
+- **`for`, `actor` and `tenant` hold identities as text, not references.** A reference resolves by name, and actor names are not unique.
+- **An agent's person is created if the token file has no line of their own,** with no role.
+- **Controllers' and the release's identities** are found by display name among the seed's actors, and cached.
+- **Step 6 uses `by-second`, made from `d.json`, not a new `second.json`.** `examples/stage1/second.json` already exists: step 10 has owner write a workload named `second`, which a second-owned object would block. No example file was added.
+- **`approve --for` names a person.** An agent or a node cannot be named as a proposer.
+
+**Wrong in the plan.**
+- "Stamp in admission's propose path" would leave the seed and enrolment unstamped, and does not hold log order to stamp order.
+- `examples/stage1/second.json` is not new (above).
+
+**For the owner.**
+- **The fourth verdict.** The plan's "any other error halts the member" is not built; it reverses an earlier finding. `other` is recorded and counted instead. Deciding to halt on it is one line in `store/apply.go`.
+- **Verdicts are read from SQLite's error text** (`UNIQUE constraint failed: ...name` or `...id`). A driver that words them differently would put every conflict under `other`.
+- **A retired actor named again in the token file stops the start.** It cannot happen through `token add`, which makes a new identity once the old line is gone, but a hand-edited file can do it.
+- **Self-approval** is allowed in the first build, as asked.
+
+**Runs, in the dev pod under `/work/found-1`.** `scripts/stage1.sh` passed, all 11 steps. `scripts/stage2.sh` passed at its default scale. `STEPS="6 7" scripts/stage1.sh` passed and printed both new refusals: `P0401 by-second: its writer is second (retired)`, and `P0704 approval ... is for second`, once for loop and once for owner. By hand, an old token line and a `store_meta` of format 1 were each refused in one line, and the store's files were unchanged.

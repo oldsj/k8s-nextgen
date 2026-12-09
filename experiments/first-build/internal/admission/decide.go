@@ -32,7 +32,7 @@ const (
 const (
 	Sessions   = "controller:sessions"
 	Instances  = "controller:instances"
-	Outcomes   = entry.OutcomeWrite // "controller:outcomes"
+	Outcomes   = "controller:outcomes"
 	Diagnoses  = "controller:diagnoses"
 	Retirement = "controller:retirement"
 )
@@ -86,6 +86,10 @@ func (a *Admitter) Decide(ctx context.Context, p authz.Principal, d Decision) (R
 		}
 	}
 	return a.run(ctx, key, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+		p, err := a.resolve(v, p)
+		if err != nil {
+			return nil, Result{}, err
+		}
 		content := decideHash(d)
 		if res, done, err := a.replay(v, p, d.RequestID, content); done || err != nil {
 			return nil, res, err
@@ -232,7 +236,7 @@ func (a *Admitter) decide(v store.View, p authz.Principal, d Decision) (*entry.E
 	}
 
 	// The entry: the rows, each new row's belongs-to reference, and the decision record.
-	dec := &entry.Decision{ID: ident.New(), Tenant: tenant, Target: d.Target, Controller: p.Controller,
+	dec := &entry.Decision{ID: ident.New(), Tenant: tenant, Target: d.Target, Controller: p.ID,
 		RequestID: d.RequestID, Reason: d.Reason}
 	e := &entry.Entry{V: entry.Format, Gen: gen, Type: entry.DecisionT, Decision: dec}
 	res := Result{Decision: dec.ID, Objects: []ObjectResult{}}
@@ -339,7 +343,7 @@ func (a *Admitter) decideInsert(v store.View, p authz.Principal, root store.Tena
 		}
 	}
 	row := entry.Row{Op: entry.Insert, KindRev: kr.ID, ID: id, Tenant: tenant, Name: r.Name,
-		Rev: rev.Revision{Gen: gen, N: 1}, Writer: p.Controller, Set: vals}
+		Rev: rev.Revision{Gen: gen, N: 1}, Writer: p.ID, Set: vals}
 	return &decided{kr: kr, row: row, vals: vals}, true, nil
 }
 
@@ -360,8 +364,8 @@ func (a *Admitter) decideUpdate(v store.View, p authz.Principal, root store.Tena
 	if r.Name == "" {
 		at = strings.Replace(at, " )", " "+cur.Name+")", 1)
 	}
-	if cur.Writer != p.Controller {
-		bad(CodeDecWriter, cur.Name, "%s: its writer is %s, not %s", at, cur.Writer, p.Controller)
+	if cur.Writer != p.ID {
+		bad(CodeDecWriter, cur.Name, "%s: its writer is %s, not %s", at, v.ActorName(cur.Writer), p.Controller)
 		return nil, false, nil
 	}
 	if cur.Rev != r.Prev {
@@ -420,7 +424,7 @@ func (a *Admitter) decideUpdate(v store.View, p authz.Principal, root store.Tena
 		}
 	}
 	row := entry.Row{Op: entry.Update, KindRev: cur.KindRev, ID: cur.ID, Tenant: cur.Tenant, Name: cur.Name,
-		Rev: cur.Rev.Next(gen), Prev: cur.Rev, Writer: p.Controller, Set: set, Old: old}
+		Rev: cur.Rev.Next(gen), Prev: cur.Rev, Writer: p.ID, Set: set, Old: old}
 	return &decided{kr: ckr, row: row, vals: after}, true, nil
 }
 

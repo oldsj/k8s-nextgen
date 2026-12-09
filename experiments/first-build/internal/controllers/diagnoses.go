@@ -151,7 +151,11 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 func (c *Controllers) loadBucket(v store.View, w store.Object, now time.Time) error {
 	b := c.o.Buckets
 	if !b.Known(w.ID) {
-		recs, err := v.Decisions(rev.Index{}, store.DecisionFilter{Target: w.ID, Kind: "diagnosis", Controller: admission.Diagnoses}, 0)
+		dc, err := c.o.Admit.ControllerID(v, admission.Diagnoses)
+		if err != nil {
+			return err
+		}
+		recs, err := v.Decisions(rev.Index{}, store.DecisionFilter{Target: w.ID, Kind: "diagnosis", Controller: dc}, 0)
 		if err != nil {
 			return err
 		}

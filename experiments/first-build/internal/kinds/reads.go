@@ -26,6 +26,8 @@ var ReleaseReads []Read
 
 var namedReads = []Read{
 	{"tenant", 0, "", "tenant tree resolution"},
+	{"actor", 0, "", "writers' identities, enrolment and display"},
+	{"grant", 0, "", "authorization (authz.Grants)"},
 }
 
 // ReadField is a declared kind's field that this release reads: the only way its code may read one.

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store/member"
 )
@@ -18,7 +20,45 @@ import (
 // cannot decode halts the member instead.
 type applier struct{ s *store }
 
+// Verdicts. A data error fails the entry: its writes roll back, it is recorded as failed
+// under one verdict, and the member keeps running. Three verdicts are the ones the design
+// names; any other data error is recorded under the fourth, so status shows it apart. An
+// environment error (I/O, a full disk) is not a verdict: the member's transaction records it
+// as a fault, and the process exits before anything is recorded; the restart replays.
+const (
+	VerdictPrev     = "prev"     // the previous revision does not match (the tripwire)
+	VerdictIdentity = "identity" // the identity exists
+	VerdictName     = "name"     // the live name is taken
+	VerdictOther    = "other"    // any other data error
+)
+
+// Verdicts in the order status lists them.
+var Verdicts = []string{VerdictPrev, VerdictIdentity, VerdictName, VerdictOther}
+
+// verdict names the verdict for a data error.
+func verdict(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "tripwire:"):
+		return VerdictPrev
+	case strings.Contains(msg, "UNIQUE constraint failed") && strings.HasSuffix(msg, ".name"):
+		return VerdictName
+	case strings.Contains(msg, "UNIQUE constraint failed") && strings.Contains(msg, ".id"):
+		return VerdictIdentity
+	}
+	return VerdictOther
+}
+
+// Apply applies one entry. A failed entry's reason starts with its verdict: "name: ...".
 func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, error) {
+	out, err := a.apply(tx, index, payload)
+	if err != nil && !errors.Is(err, member.ErrHalt) {
+		return nil, fmt.Errorf("%s: %w", verdict(err), err)
+	}
+	return out, err
+}
+
+func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, error) {
 	e, err := entry.Decode(payload)
 	if err != nil {
 		if errors.Is(err, entry.ErrFormat) {
@@ -40,6 +80,20 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 	} else if n == 0 {
 		return nil, fmt.Errorf("%s entry before the bootstrap", e.Type)
 	}
+	// The commit time and the running time never decrease. Either one going back means a
+	// leader bug, not a bad changeset, so the member halts at this entry.
+	var lastTime, lastRunning int64
+	if err := tx.QueryRow(`SELECT time, running FROM store_log ORDER BY idx DESC LIMIT 1`).Scan(&lastTime, &lastRunning); err != nil && !errors.Is(err, member.ErrNoRows) {
+		return nil, err
+	}
+	if e.Time < lastTime || e.Running < lastRunning {
+		return nil, fmt.Errorf("%w: entry %d: commit time %d and running time %d go back from %d and %d",
+			member.ErrHalt, index, e.Time, e.Running, lastTime, lastRunning)
+	}
+	if err := tx.Exec(`INSERT INTO store_log (idx, time, running) VALUES (?, ?, ?)`, int64(index), e.Time, e.Running); err != nil {
+		return nil, err
+	}
+	a.s.noteApplied(e.Time, e.Running)
 
 	idx := int64(index)
 	gen := int64(e.Gen)
@@ -126,7 +180,7 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 	}
 	if c := e.Changeset; c != nil {
 		if err := tx.Exec(`INSERT INTO store_changesets (id, tenant, writer, agent, request_id, approval, diff_hash, changes, gen, log_index)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(c.ID), b(c.Tenant), c.Writer, c.Agent, nullID(c.RequestID), nullID(c.Approval),
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(c.ID), b(c.Tenant), b(c.Writer), nullID(c.Agent), nullID(c.RequestID), nullID(c.Approval),
 			c.DiffHash[:], c.Changes, gen, idx); err != nil {
 			return nil, err
 		}
@@ -136,8 +190,8 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		if err != nil {
 			return nil, err
 		}
-		if err := tx.Exec(`INSERT INTO store_approvals (id, tenant, writer, agent, input, diff, diff_hash, policies, gen, log_index)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(ap.ID), b(ap.Tenant), ap.Writer, ap.Agent, string(ap.Input), string(ap.Diff),
+		if err := tx.Exec(`INSERT INTO store_approvals (id, tenant, writer, agent, for_actor, input, diff, diff_hash, policies, gen, log_index)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(ap.ID), b(ap.Tenant), b(ap.Writer), nullID(ap.Agent), b(ap.For), string(ap.Input), string(ap.Diff),
 			ap.DiffHash[:], pol, gen, idx); err != nil {
 			return nil, err
 		}
@@ -148,7 +202,7 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 			return nil, err
 		}
 		if err := tx.Exec(`INSERT INTO store_decisions (id, tenant, target, controller, request_id, reason, rows, gen, log_index)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(d.ID), b(d.Tenant), nullID(d.Target), d.Controller, nullID(d.RequestID),
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(d.ID), b(d.Tenant), nullID(d.Target), b(d.Controller), nullID(d.RequestID),
 			d.Reason, rows, gen, idx); err != nil {
 			return nil, err
 		}
@@ -162,7 +216,7 @@ func (a *applier) Apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 			ap = b(e.Approval.ID)
 		}
 		if err := tx.Exec(`INSERT INTO store_requests (actor, id, content, changeset, approval, reply, gen, log_index)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, rq.Actor, b(rq.ID), rq.Content[:], cs, ap, string(rq.Reply), gen, idx); err != nil {
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, b(rq.Actor), b(rq.ID), rq.Content[:], cs, ap, string(rq.Reply), gen, idx); err != nil {
 			return nil, err
 		}
 		return rq.Reply, nil
@@ -185,8 +239,8 @@ func bootstrap(tx member.Tx, e *entry.Entry, index uint64) error {
 	if root.IsZero() {
 		return errors.New("bootstrap: no root tenant (an object that is its own tenant)")
 	}
-	return tx.Exec(`INSERT INTO store_info (id, generation, bootstrap_index, payload_format, root) VALUES (1, ?, ?, ?, ?)`,
-		int64(e.Gen), int64(index), entry.Format, b(root))
+	return tx.Exec(`INSERT INTO store_info (id, generation, bootstrap_index, payload_format, root, cluster_version) VALUES (1, ?, ?, ?, ?, ?)`,
+		int64(e.Gen), int64(index), entry.Format, b(root), release.Version)
 }
 
 // writeRow inserts, updates or retires one object, and adds the new revision to its history.
@@ -197,7 +251,7 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 	cols := columns(kr)
 	switch r.Op {
 	case entry.Insert:
-		args := []any{b(r.ID), b(r.Tenant), r.Name, int64(r.Rev.Gen), int64(r.Rev.N), r.Writer, changeset, idx, int(Live)}
+		args := []any{b(r.ID), b(r.Tenant), r.Name, int64(r.Rev.Gen), int64(r.Rev.N), b(r.Writer), changeset, idx, int(Live), sourceSQL(r.Source)}
 		for _, f := range kr.Fields {
 			v, ok := r.Set[f.ID]
 			if !ok {
@@ -215,7 +269,11 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 		return tx.Exec(fmt.Sprintf(`INSERT INTO %s (%s) VALUES (%s)`, h, cols, marks), args...)
 	case entry.Update, entry.Retire, entry.Tombstone:
 		set := []string{"gen = ?", "rev = ?", "writer = ?", "changeset = ?", "log_index = ?"}
-		args := []any{int64(r.Rev.Gen), int64(r.Rev.N), r.Writer, changeset, idx}
+		args := []any{int64(r.Rev.Gen), int64(r.Rev.N), b(r.Writer), changeset, idx}
+		if r.Source != nil {
+			set = append(set, "source = ?")
+			args = append(args, sourceSQL(r.Source))
+		}
 		switch r.Op {
 		case entry.Retire:
 			set = append(set, "state = ?")
@@ -232,7 +290,7 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 			}
 		}
 		args = append(args, b(r.ID), int64(r.Prev.Gen), int64(r.Prev.N))
-		n := 9 + len(kr.Fields)
+		n := nSystem + len(kr.Fields)
 		vals := make([]any, n)
 		ptrs := make([]any, n)
 		for i := range vals {
@@ -256,6 +314,15 @@ func writeRow(tx member.Tx, kr kinds.KindRev, r entry.Row, gen, idx int64, chang
 }
 
 func b(id ident.ID) []byte { return id[:] }
+
+// sourceSQL is a row's source position as stored: JSON, or NULL.
+func sourceSQL(s *entry.Source) any {
+	if s == nil {
+		return nil
+	}
+	j, _ := json.Marshal(s)
+	return string(j)
+}
 
 func nullID(id ident.ID) any {
 	if id.IsZero() {

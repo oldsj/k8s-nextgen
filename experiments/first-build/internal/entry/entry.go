@@ -8,6 +8,7 @@
 package entry
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,7 +22,7 @@ import (
 )
 
 // Format is the payload format this release reads and writes.
-const Format = 1
+const Format = 2
 
 // MaxBytes caps one encoded entry. Admission refuses a changeset whose entry would pass it.
 const MaxBytes = 8 << 20
@@ -29,11 +30,10 @@ const MaxBytes = 8 << 20
 type Type string // "bootstrap" | "changeset" | "approval" | "decision"
 
 const (
-	Bootstrap    Type = "bootstrap"
-	ChangesetT   Type = "changeset"
-	ApprovalT    Type = "approval"
-	DecisionT    Type = "decision"
-	OutcomeWrite      = "controller:outcomes" // the writer of outcome rows, ADR 0004's exempt path
+	Bootstrap  Type = "bootstrap"
+	ChangesetT Type = "changeset"
+	ApprovalT  Type = "approval"
+	DecisionT  Type = "decision"
 )
 
 type Op string // "insert" | "update" | "retire" | "tombstone"
@@ -48,8 +48,14 @@ const (
 )
 
 type Entry struct {
-	V         int             `json:"v"`   // payload format, 1
-	Gen       rev.Gen         `json:"gen"` // the generation the leader admitted under
+	V   int     `json:"v"`   // payload format, 2
+	Gen rev.Gen `json:"gen"` // the generation the leader admitted under
+	// Time is the commit time, the leader's wall clock in Unix ms, never below the previous
+	// entry's. Running is the cluster's running time in ms, which continues from the last
+	// entry after a restart. The store stamps both as it proposes; the applier halts if either
+	// decreases.
+	Time      int64           `json:"time"`
+	Running   int64           `json:"running"`
 	Type      Type            `json:"type"`
 	Changeset *Changeset      `json:"cs,omitempty"`
 	Approval  *Approval       `json:"ap,omitempty"`
@@ -69,7 +75,8 @@ type Row struct {
 	Name    string                        `json:"n"`
 	Rev     rev.Revision                  `json:"rev"`
 	Prev    rev.Revision                  `json:"prev,omitzero"` // zero for insert; the apply loop's tripwire
-	Writer  string                        `json:"w"`
+	Writer  ident.ID                      `json:"w"`             // the writer's actor identity
+	Source  *Source                       `json:"src,omitempty"`
 	Set     map[kinds.FieldID]kinds.Value `json:"set,omitempty"` // insert: every field; update: changed fields
 	Old     map[kinds.FieldID]kinds.Value `json:"old,omitempty"` // update: those fields' values before
 }
@@ -108,11 +115,18 @@ type Resolve struct {
 	Target ident.ID      `json:"to"`
 }
 
+// Source is where a declared row was read from, as the client read it. It is not in the
+// canonical diff, so reformatting a file does not void an approval.
+type Source struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+}
+
 type Changeset struct {
 	ID        ident.ID `json:"id"`
 	Tenant    ident.ID `json:"t"`
-	Writer    string   `json:"w"`
-	Agent     string   `json:"agent,omitempty"`
+	Writer    ident.ID `json:"w"`
+	Agent     ident.ID `json:"agent,omitzero"`
 	RequestID ident.ID `json:"req,omitzero"`
 	Approval  ident.ID `json:"ap,omitzero"`
 	DiffHash  Hash     `json:"diff"`
@@ -125,7 +139,7 @@ type Decision struct {
 	ID         ident.ID `json:"id"`
 	Tenant     ident.ID `json:"t"`
 	Target     ident.ID `json:"target,omitzero"` // zero for a node_session decision
-	Controller string   `json:"c"`
+	Controller ident.ID `json:"c"`               // the controller's actor identity
 	RequestID  ident.ID `json:"req,omitzero"`
 	Reason     string   `json:"reason"`
 	// Notes are one short line per row, in row order, for the decision's display: "R0104
@@ -134,7 +148,7 @@ type Decision struct {
 }
 
 type Request struct {
-	Actor   string          `json:"actor"`
+	Actor   ident.ID        `json:"actor"` // request IDs are scoped to the actor's identity
 	ID      ident.ID        `json:"id"`
 	Content Hash            `json:"content"`
 	Reply   json.RawMessage `json:"reply"` // built by the leader; the log index is read from the row, never patched in
@@ -143,8 +157,9 @@ type Request struct {
 type Approval struct {
 	ID       ident.ID        `json:"id"`
 	Tenant   ident.ID        `json:"t"`
-	Writer   string          `json:"w"`
-	Agent    string          `json:"agent,omitempty"`
+	Writer   ident.ID        `json:"w"`
+	Agent    ident.ID        `json:"agent,omitzero"`
+	For      ident.ID        `json:"for"` // the proposer: only they, or their agent, apply it
 	Input    json.RawMessage `json:"input"`
 	Diff     json.RawMessage `json:"diff"`
 	DiffHash Hash            `json:"diff_hash"`
@@ -198,15 +213,22 @@ func Decode(b []byte) (*Entry, error) {
 	if v.V != Format {
 		return nil, fmt.Errorf("decode: format %d: %w", v.V, ErrFormat)
 	}
+	// A field this release does not know means a binary that should not be running: a new
+	// entry field is written only after finalize (ADR 0020). It halts the member.
 	var e Entry
-	if err := json.Unmarshal(b, &e); err != nil {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&e); err != nil {
+		if strings.Contains(err.Error(), "unknown field") {
+			return nil, fmt.Errorf("decode: %v: %w", err, ErrFormat)
+		}
 		return nil, fmt.Errorf("decode: %w", err)
 	}
 	return &e, nil
 }
 
 // FromSeed builds the bootstrap entry from the seed: its kind revisions and one insert per
-// object, at revision 1 of the seed's generation.
+// object, at revision 1 of the seed's generation. The store stamps its times as it proposes.
 func FromSeed(s kinds.SeedSet) *Entry {
 	e := &Entry{V: Format, Gen: s.Gen, Type: Bootstrap, KindRevs: s.KindRevs}
 	for _, o := range s.Objects {

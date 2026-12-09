@@ -214,8 +214,16 @@ One period of contact between a node's agent and the control plane. The control 
 _Avoid_: Registration, agent connection
 
 **Agent incarnation**:
-The identity a node agent makes once and keeps across its own restarts. The log records which incarnation holds each node.
+The identity a node agent makes once and keeps across its own restarts. It is bound to the node key, and the log records which incarnation holds each node.
 _Avoid_: Agent ID, boot ID
+
+**Node key**:
+A node's private key, made on the node and never leaving it. The node proves it in every session, and removing the node discards it.
+_Avoid_: Node certificate, join token, bootstrap token
+
+**Supervisor**:
+The process that runs an instance's sandbox for one placement generation. It outlives the node agent and records how the instance ended.
+_Avoid_: Shim, conmon, container monitor
 
 **Protocol version**:
 A numbered shape of the node protocol, with a pinned schema. A node and the control plane speak the highest version both have.

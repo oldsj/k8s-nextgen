@@ -102,7 +102,7 @@ Narrowed by three cuts (below) to kind changes and history, and built: its four 
 - **Leaves out:**
   - By the three cuts: query workers and reads away from the writer's file, which defers the query grammar and its compiler, the visibility rule beyond today's grants, workers under cgroups, query admission and charging, where queries read, and the absent marking of a span; the chunked migration, which defers staged rows, the switch and its crash test, so a migration is one entry; and subscriptions for tenants, which defers the feed, the current-state view with reset and the watch. The internal subscription the controllers use stays. Cost: a long tenant diff runs on the writer's file and holds back checkpoints for up to its 60 s budget, and a kind too large for one entry cannot change incompatibly.
   - Also: migrations of the release's own kinds, rolling a tenant back, and more than one control-plane member; offers between tenants; retention, the cold history tier and redaction; more than about 1,000 tenant kinds. All come after the first build.
-  - Typed references inside records: a workload's secrets and volumes, a route's and a tenant's gateway, and a gateway's node stay name strings, short of the design. Stage 3's plan puts them after this stage and before v0.1.0, as a seed change on a fresh store ([plans/stage3.md](../experiments/first-build/plans/stage3.md), decision 18). That is a choice the owner has not confirmed; the origin counts references checked by the store among its first promises ([ADR 0008](adr/0008-identity-references-and-deletion.md)).
+  - Typed references inside records: a workload's secrets and volumes, a route's and a tenant's gateway, and a gateway's node stay name strings, short of the design. Stage 3's plan puts them after this stage and before v0.1.0, as a seed change on a fresh store ([plans/stage3.md](../experiments/first-build/plans/stage3.md), decision 18). It is the first piece of work after this stage (What comes after); the origin counts references checked by the store among its first promises ([ADR 0008](adr/0008-identity-references-and-deletion.md)).
 - **Done when:** this script runs.
   1. Steps 5 and 6 of the first demonstration in both orders, on a kind the tenant declared, with two actors writing objects of the migrated kind. Shown by step 4, with two persons writing objects of the migrated kind and every writer kept.
   2. Propose a migration whose fallback has the wrong type: refused before anything is proposed, naming it. Shown by step 3.
@@ -173,7 +173,13 @@ Work done after stage 4 and outside the five stages, to run a household's apps o
 
 ## What comes after
 
-In this order, each ending in a demonstration as the stages do. No stage yet names a scheduler that chooses between nodes: the first build runs on one node, and when a second has joined it puts each new instance on the placeable node with the smallest name, weighing nothing. Where such a scheduler goes in this order is the owner's to decide.
+In this order, each ending in a demonstration as the stages do. Three pieces come first, because each later one would be rebuilt without the one before it:
+
+- **Typed references inside records.** A workload's secrets and volumes, a route's and a tenant's gateway, and a gateway's node become references the store checks, as a seed change on a fresh store ([ADR 0008](adr/0008-identity-references-and-deletion.md)). A gateway's node needs nodes to be objects first.
+- **Controllers that run on declared reads and due times** ([ADR 0030](adr/0030-controllers-run-on-declared-reads-and-due-times.md)), in place of the first build's timers. Blocked by that ADR's open choices.
+- **A scheduler that chooses between nodes.** Nodes carry capacity, an instance goes where it fits, and a lost node's instances are placed again. It is built as a controller on ADR 0030's model. Until then the first build puts each new instance on the placeable node with the smallest name, weighing nothing. Its demonstration includes a measured rate of nodes joining and of placements.
+
+Then:
 
 1. **Serverless Postgres on the Sandbox class**: compute that sleeps and wakes on a connection, on a Portable volume with one copy, with a copy-on-write branch per pull request. It needs first:
    - Memory image identity. Each memory image is stored with a volume snapshot taken in the same pause, and a restore onto any other volume state is refused; the epoch cannot serve, because writes do not move it; a fork gets its own identity, and a forked Postgres a new timeline before it archives WAL ([ADR 0019](adr/0019-portable-volumes-fencing-and-replication.md)). Leaving this out of the first build is safe because it takes no memory images and has no volumes.

@@ -38,6 +38,10 @@ _Avoid_: Pointer, link, name reference, weak reference
 The store's record of every change to a reference's target, so that a read at a past point shows each reference as it was then, not as it is now.
 _Avoid_: Link history, reference log, edge history
 
+**Referrer**:
+An object that holds a reference to another. A live referrer's dependency refuses a delete of its target; a retiring referrer keeps its reference until its own retirement completes, and a delete of the target waits for it.
+_Avoid_: Back reference, inbound link, owner
+
 **View**:
 The combined reading of a declared object: its declaration, the decisions controllers have made about it, and the current observations.
 _Avoid_: Status, summary, state

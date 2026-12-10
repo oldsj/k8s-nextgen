@@ -849,3 +849,21 @@ All on the laptop (Darwin arm64) unless named, on 9 December, one run each:
 - **`docs/design.md`, the node link passage:** a node is an object of kind `node` that enrolment writes, and `node remove` is refused while a gateway names the node. Data model: a tenant's default change that leaves a route unserved is refused R0206.
 - **`CONTEXT.md`, Node:** a node is an object named by its node name, besides its actor, as the plan's document changes already say.
 - **`docs/build-plan.md`:** the scheduler entry notes that node objects exist with one field, as the plan's document changes already say.
+
+## Verification: slice 4
+
+An independent verifier attacked commit `d6d735e` on the laptop. Its scripts are `verify/attack/typed-refs-slice4-*.sh`.
+
+**Held:** enrolment against a removed token with a gateway still referring to the node, a re-added token, a new key for a known node, a name that is not an object name, and a few hundred nodes, each followed by a second restart that writes nothing (51 of 52); `node remove` and A0105, early and late, including 30 races between a gateway put and the remove, each ending right (20 of 21); a person's put, delete and field change on a node object and on the node kind's `actor` field; a gateway's waiting reference across enrol, remove and re-enrol (13); the three slice 3 fixes (15); the withheld identity on every read a scoped token has (25); every earlier slice's attack, but for the known case of a refused start that still elects a leader.
+
+**Found:**
+
+1. **High, fixed.** A person at the root could add a required field with a default step to the seed kind `node`; P0519 allows an added field, and only the kind's `actor` field was the release's. After that, enrolment of any new node, or of a new actor for a known node, failed (P0101, the field is required): a token added afterwards did not work, and a server start exited. The kinds `actor` and `grant` were already the release's as a whole. The kind `node` is now too (`internal/kinds/reads.go`), so the change is refused P0501. `typed-refs-slice4-writers.sh` prints 14 HELD and no DEFEATED on the fixed build.
+2. **Low, fixed (wording).** A store made by an earlier build of the same release, with changes no release brings forward, was told to "raise the release to bring it forward". The refusal now says no release brings it forward and names the codes.
+3. **Low.** A token added again inside `node remove`'s window (reached only with a binary widened by a sleep) leaves the node with a token, a live actor and a working session but a retired node object, until the next restart.
+4. **Low.** A token file edited by hand to hold two lines for one node name, with two actor identities, makes every restart write an update that moves the node's actor between them. `token add` cannot make such a file.
+5. **Low.** A route through a gateway whose node never enrolled plans as served, with no line saying the node has not enrolled. It applies, and nothing serves it.
+6. **Note.** A node name was already at most 63 characters at `token add`, so narrowing a gateway's `node` to an object name refuses nothing a node could have been called.
+
+**Not run by the verifier:** stage 4 and `node-link.sh` (the supervisor ran both: stage 4 on the test VM, and `node-link.sh` steps 0 to 5 on the trial machine, each passing); sign-in; a store whose history starts after a workload began retiring; finding 3 without the widened binary.
+

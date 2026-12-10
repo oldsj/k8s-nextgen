@@ -215,6 +215,9 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 		codes = append(codes, l.Code)
 	}
 	switch {
+	case p.From == p.To && differs && len(codes) > 0:
+		p.Refusal = fmt.Errorf("this store was made by another build of release %d: its seed differs from this build's (%s), and no release brings it forward: %d changes are refused (%s); start it with the build that made it, or start this build on a new directory",
+			p.To, kinds.CodeSameRelease, len(codes), strings.Join(dedupe(codes), ", "))
 	case p.From == p.To && differs:
 		p.Refusal = fmt.Errorf("this store was made by another build of release %d: its seed differs from this build's (%s); raise the release to bring it forward",
 			p.To, kinds.CodeSameRelease)

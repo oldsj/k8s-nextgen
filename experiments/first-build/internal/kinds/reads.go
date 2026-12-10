@@ -30,6 +30,10 @@ var namedReads = []Read{
 	{"tenant", 0, "", "tenant tree resolution"},
 	{"actor", 0, "", "writers' identities, enrolment and display"},
 	{"grant", 0, "", "authorization (authz.Grants)"},
+	// Enrolment writes node objects with the fields this release knows. A person's added
+	// required field would make every later enrolment fail, and a start with it, so the kind
+	// is the release's as a whole, as actor and grant are.
+	{"node", 0, "", "enrolment, which writes node objects"},
 }
 
 // ReadField is a declared kind's field that this release reads: the only way its code may read one.

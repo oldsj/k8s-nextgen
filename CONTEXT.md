@@ -51,15 +51,15 @@ A part of the system that observes current state and acts on it over time, writi
 _Avoid_: Operator, reconciler, workflow
 
 **Controller declaration**:
-What a controller states it reads, writes and waits for: the kinds and fields it reads, each with the path from a changed row to the object it acts on; the decision kinds it writes; the fields that hold its due times; and the outside systems it checks, each with a period. Its view and admission enforce it, and the order between controllers follows from it.
+What a controller states it acts on, reads, observes, writes and waits for: the kinds it acts on; the kinds and fields it reads, each with the path from a changed row to the object it acts on; the observations it reads; the decision kinds it writes; the fields that hold its due times, each with its form; and the outside systems it checks, each with a period. Its view and admission enforce it, and the order between controllers follows from it.
 _Avoid_: Watch, informer, dependencies, permissions
 
 **Trigger**:
-What invoked a controller for one object: a change to a declared read at a log index, a due time that passed, the start of the control plane, a reset of its change feed, or the audit scan. Every decision records its trigger.
+What invoked a controller for one object: a change to a declared read at a log index, a report that changed an observation it read, a due time that passed, the start of the control plane, a reset of its change feed, or the audit scan. Every decision of a controller on the runtime records its trigger.
 _Avoid_: Event, edge, resync, evaluation
 
 **Due time**:
-A time recorded in the store at which a controller looks at an object again, such as the end of a restart's backoff, a progress deadline or a certificate's renewal. It is a field of a decision, or the running time of the entry that began the wait plus a declared duration.
+A time at which a controller looks at an object again, such as the end of a restart's backoff, a progress deadline or a certificate's renewal. It takes one of four forms: a field of a decision, an entry's running time plus a declared duration, a record's last entry plus whole periods, or a time computed from a report. The first three are recorded in the store; the last is computed again from the next report or at a start.
 _Avoid_: Timer, requeue, resync period, timeout
 
 **Step record**:
@@ -67,7 +67,7 @@ A decision that holds what a job with steps outside the store wants and what is 
 _Avoid_: Workflow, saga, journal, checkpoint
 
 **Audit scan**:
-A pass every hour, and at the end of every test run, that invokes every controller for every object it acts on. A decision it makes is a trigger that was missed, and is counted.
+A pass every hour, on `nextgen audit` and at the end of every test run, that invokes every controller for every object it acts on. It starts once the controllers are at rest, so on a cluster that is never at rest it does not run. A decision it makes is a trigger that was missed, and is counted.
 _Avoid_: Resync, relist, periodic reconcile
 
 **Secret**:

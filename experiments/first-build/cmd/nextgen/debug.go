@@ -15,7 +15,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 )
 
-const debugUsage = "debug seed [--hash|--check] | " + debugStoreUsage + " | debug validate -f FILE | debug fairq | debug dbcheck --db FILE [--check full|quick] | debug decide [--dir D] | " + debugDNSTXTUsage + " | " + debugConformanceUsage
+const debugUsage = "debug seed [--hash|--check] | " + debugStoreUsage + " | debug validate -f FILE | debug fairq | debug dbcheck --db FILE [--check full|quick] | debug decide [--dir D] | " + debugDNSTXTUsage + " | " + debugConformanceUsage + " | " + debugBudgetsUsage
 
 func runDebug(args []string) int {
 	if len(args) == 0 {
@@ -25,6 +25,8 @@ func runDebug(args []string) int {
 	switch args[0] {
 	case "seed":
 		return debugSeed(args[1:])
+	case "budgets":
+		return debugBudgets(args[1:])
 	case "validate":
 		return debugValidate(args[1:])
 	case "fairq":

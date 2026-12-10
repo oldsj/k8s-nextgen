@@ -42,6 +42,19 @@ type TenantUsage struct {
 	ID     ident.ID     `json:"id"`
 	State  string       `json:"state"` // live, retiring or retired
 	Shares []ShareUsage `json:"shares"`
+	// Budgets are the tenant's write budgets, if it has any (plans/write-budgets.md, slice 2).
+	Budgets []BudgetUsage `json:"budgets,omitempty"`
+}
+
+// BudgetUsage is one write budget's level, refilled to the running time of the reply.
+type BudgetUsage struct {
+	Share    string `json:"share"`    // changes: people's and agents' writes
+	Rate     int64  `json:"rate"`     // bytes a minute
+	Capacity int64  `json:"capacity"` // bytes: ten minutes of the rate
+	Level    int64  `json:"level"`    // bytes, now; at or below zero refuses (Q0102)
+	// AboveInMS is how many ms of running time the level takes to be above zero; 0 if it is.
+	AboveInMS int64 `json:"above_in_ms"`
+	Running   int64 `json:"running"` // the running time in ms the level is read at
 }
 
 // ShareUsage is one share of one tenant: changes or decisions.
@@ -121,8 +134,18 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ authz.Principal
 			return tooBig(t.Path, len(seen), err)
 		}
 		out.From = u.From
-		if len(u.Rows) > 0 || n.id == t.ID {
-			out.Tenants = append(out.Tenants, tenantUsage(v, n.id, n.path, n.state, u.Rows))
+		bg, err := v.Budgets(n.id)
+		if err != nil {
+			return tooBig(t.Path, len(seen), err)
+		}
+		if len(u.Rows) > 0 || len(bg.Levels) > 0 || n.id == t.ID {
+			tu := tenantUsage(v, n.id, n.path, n.state, u.Rows)
+			for _, l := range bg.Levels {
+				run := s.Store.RunningNow()
+				tu.Budgets = append(tu.Budgets, BudgetUsage{Share: store.ShareChanges, Rate: l.Rate,
+					Capacity: store.Bytes(l.Capacity()), Level: store.Bytes(l.At(run)), AboveInMS: l.AboveIn(run), Running: run})
+			}
+			out.Tenants = append(out.Tenants, tu)
 		}
 		if n.depth >= store.MaxTenantDepth {
 			continue

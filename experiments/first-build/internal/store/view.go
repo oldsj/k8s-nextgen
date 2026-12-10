@@ -115,6 +115,8 @@ type View interface {
 	// Usage is what one tenant has been charged, by share and actor, and the index usage
 	// counts from (usage.go).
 	Usage(tenant ident.ID) (Usage, error)
+	// Budgets is one tenant's write budget levels, and the release's actor (budget.go).
+	Budgets(tenant ident.ID) (Budgets, error)
 	Close() error
 }
 
@@ -255,6 +257,7 @@ type view struct {
 	revs     map[ident.ID][]revAt // every revision of a kind, for history reads (history.go)
 	held     *heldRead            // the nested-read check's record (readcheck.go)
 	free     func()               // gives the reader's place back to its counter, once (readers.go)
+	bfrom    *Budgets             // whether levels are kept, and the release's actor, read once (budget.go)
 }
 
 // read opens a view with one of p's readers. The nested-read check comes first, so a nested

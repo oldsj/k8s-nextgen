@@ -31,6 +31,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/release"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/store/member"
@@ -55,6 +56,9 @@ type Store interface {
 	// log no longer holds it: below its newest snapshot.
 	Chain(i rev.Index) (string, error)
 	Status() Status
+	// RunningNow is a running time, in ms, that the next entry's stamp is not below
+	// (budget.go): admission refills a write budget's level to it.
+	RunningNow() int64
 	Close() error
 }
 
@@ -114,6 +118,14 @@ const (
 
 // CheckFile is the member's start-up page check, for measuring it (nextgen debug dbcheck).
 var CheckFile = member.CheckFile
+
+// ReadFile opens a member's database read-only, for an offline check that never writes
+// (nextgen debug budgets). Only this package imports member (plans/stage1b.md, "Package
+// layout"), so a command reaches it through here.
+var ReadFile = member.ReadFile
+
+// FileReader is what ReadFile returns.
+type FileReader = member.FileReader
 
 func (s State) String() string {
 	switch s {
@@ -192,6 +204,8 @@ type store struct {
 	refHist bool
 	// usage is set once the applier has seen the usage tables committed (applier.charge).
 	usage bool
+	// budgets is set once the applier has seen the budget tables committed (applier.levels).
+	budgets bool
 
 	// The commit and running times (entry format 2). start is when this process opened the
 	// store; base is the running time of the last entry applied before the first stamp.
@@ -222,6 +236,14 @@ func Open(dir string, o Options) (Store, error) {
 		server: newReaders("server", sr), api: newReaders("API", ar)}
 	mo := o.Member
 	mo.Readers = sr + ar
+	cv, err := refuseNewer(dir)
+	if err != nil {
+		return nil, err
+	}
+	if cv == 0 || cv >= FirstStamped {
+		mo.Stamp = cmp.Or(mo.Stamp, int64(release.Version))
+		mo.SameRelease = cv == 0 || cv == release.Version
+	}
 	m, err := member.Open(dir, &applier{s: s}, mo)
 	if err != nil {
 		return nil, err

@@ -3,7 +3,7 @@
 package release
 
 // Version is this release's version. A store records the cluster version at bootstrap.
-const Version = 4
+const Version = 5
 
 // The sandbox's memory (plans/stage4.md, decision 1). A declared memory size includes the
 // sandbox's own memory, so the seed's memory minimum is the floor, and plan shows the share.

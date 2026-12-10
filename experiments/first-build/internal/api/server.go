@@ -182,6 +182,7 @@ func (s *Server) authAs(op authz.Op, scoped bool, h handler) http.HandlerFunc {
 			code := http.StatusInternalServerError
 			var rej *admission.Rejected
 			var over *fairq.OverShare
+			var spent *admission.Spent
 			switch {
 			case errors.As(err, &rej):
 				w.Header().Set("Content-Type", "application/json")
@@ -192,6 +193,11 @@ func (s *Server) authAs(op authz.Op, scoped bool, h handler) http.HandlerFunc {
 				w.Header().Set("Retry-After", fmt.Sprint(int(over.RetryAfter.Seconds()+0.999)))
 				writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("error[Q0101] actor %s in tenant %s has %d writes waiting, its share; retry after %d ms",
 					over.Key.Actor, s.Admit.TenantPath(r.Context(), over.Key.Tenant), over.Waiting, over.RetryAfter.Milliseconds()))
+				return
+			case errors.As(err, &spent):
+				// The level is in running time, which passes at the rate of wall time.
+				w.Header().Set("Retry-After", fmt.Sprint(int(spent.Retry.Seconds()+0.999)))
+				writeErr(w, http.StatusTooManyRequests, spent.Error())
 				return
 			case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
 				return // the client left while waiting; nothing was proposed

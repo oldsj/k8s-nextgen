@@ -454,6 +454,12 @@ var SeedPins = map[int]string{
 	// and the outcomes controller's reads a diagnosis's target_rev, so that an outcome copies
 	// an open diagnosis only when it names the outcome's revision.
 	4: "sha256:d627fb5f9f869821ec2bdcb421984aedf3a4f54ecd2eb8737928aadec8a550de",
+	// Write budgets (plans/write-budgets.md, slice 2): the tenant kind gains write_budget and
+	// decision_budget. Release 5 starts on a fresh store: a store at cluster version 4 is
+	// refused at start (P0521), since a release 4 build from before usage was counted may
+	// have written it without charging. The pin covers the controller declarations as slice 4
+	// of the controller model left them at release 4.
+	5: "sha256:c5ae1e052ec90f2652ef7769c3fec53cce37da010bfad3efc2abb8927c5eaec3",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

@@ -2,14 +2,17 @@
 # Per-tenant write budgets (plans/write-budgets.md), shown end to end on a fresh
 # store with a fake node. Step 1 is slice 1: every entry the store applies is
 # charged to one tenant, its size in the log plus 1 KiB, and a tenant reads what
-# it was charged. Nothing refuses yet. It needs bash 3.2 and no jq or curl,
+# it was charged. Step 2 is slice 2: a write budget on a tenant's people's and
+# agents' writes, refused at admission with Q0102 while its level is at or below
+# zero, and checked from the log by debug budgets. It needs bash 3.2 and no jq or curl,
 # works in a fresh temporary directory, prints each step's result, and on any
 # failure prints the step and exits 1.
 #
 #   scripts/write-budgets.sh
 #   NEXTGEN=/path/to/nextgen scripts/write-budgets.sh   # a prebuilt binary
-#   STEPS="1" scripts/write-budgets.sh                  # only these steps (default: 1)
+#   STEPS="1" scripts/write-budgets.sh                  # only these steps (default: 1 2)
 #   NEXTGEN_WB_BASE=/path/to/older scripts/write-budgets.sh # sub-step 1.8's older binary
+#   NEXTGEN_WB_R4=/path/to/release4 scripts/write-budgets.sh # sub-step 2.8's release 4 binary
 #
 # Sub-step 1.8 needs a binary from before usage was counted: NEXTGEN_WB_BASE, or
 # one built from commit d448e69 with git archive (BASE_REF to choose another).
@@ -43,6 +46,25 @@
 #     bootstrap's or finalize's first row has "w".
 #   - a server of this build refuses a store made before usage was counted, at
 #     start, before serving, with "(P0521)" in its error.
+#   - `usage` prints, for a tenant with a write budget, "  write budget
+#     (changes): R bytes a minute, C at most; level now L bytes"; with --json,
+#     the budget's "rate", "level", "above_in_ms" and "running" at ten spaces,
+#     after its tenant's "tenant" at six.
+#   - a refused write prints "error[Q0102] tenant PATH has spent its write
+#     budget: its level is L bytes, refilling at R bytes a minute", then
+#     "this changeset would be charged about N bytes" when refused in its turn,
+#     and "retry after N ms"; `load` prints "first refusal Q0102: ..." when it
+#     met more than one code.
+#   - `debug budgets --dir D` prints "budgets ok: no violation", and per tenant
+#     "tenant NAME (ID): rate R bytes a minute; level L bytes at running T ms,
+#     as the store holds it", "  charged to its level: N refusable entries, B
+#     bytes, from running T0 to T1 ms; ..." and "  the largest burst ...: the
+#     largest refusable entry E: ...".
+#   - a release 4 server refuses a release 5 store at start with "(P0506)".
+#
+# Step 2 runs the server at the same time scale, 10. The scale divides the
+# stage 2 timings only; the running clock a budget refills on passes at the
+# rate of wall time whatever the scale, so the budget's figures are real time.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -52,10 +74,12 @@ WORK=$(mktemp -d "$TMPROOT/write-budgets.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 BASE=${NEXTGEN_WB_BASE:-}
 BASE_REF=${BASE_REF:-d448e69}
+# Sub-step 2.8's release 4 binary: NEXTGEN_WB_R4, or one built from R4_REF.
+R4_REF=${R4_REF:-8a4ac8f}
 # The main store's log: a segment closed at 64 KiB, a log snapshot every 200
 # entries, so segments are sealed and snapshots taken within the run.
 LOGFLAGS="--log-segment-bytes 65536 --snapshot-every 200"
-STEPS=${STEPS:-"1"}
+STEPS=${STEPS:-"1 2"}
 SCALE=10
 NODE=fake-a
 FPID=""
@@ -195,6 +219,7 @@ settle() {
 }
 fig() { nx 0 status --field "$1"; say "$OUT"; }
 number() { case $1 in '' | *[!0-9]*) fail "$2 is not a number: \"$1\"" ;; esac; }
+integer() { case ${1#-} in '' | *[!0-9]*) fail "$2 is not an integer: \"$1\"" ;; esac; }
 sizes() {
 	local f v line=""
 	for f in db_bytes wal_bytes log_live_bytes log_sealed_bytes snapshot_bytes; do
@@ -510,6 +535,463 @@ if wants 1; then
 	say "PASS 1.8"
 	nested_reads
 	say "PASS 1"
+fi
+
+if wants 2; then
+	step "2. A write budget on people's and agents' writes, refused at admission"
+	[ -n "$FPID" ] || fake
+	nx 0 get tenant loop --tenant root --field id
+	LOOP=$OUT
+	# budget TENANT FIELD: from a usage reply in $OUT made with --json, a figure
+	# of the tenant's write budget: rate, capacity, level, above_in_ms, running.
+	budget() {
+		say "$OUT" | awk -v t="$1" -v f="\"$2\":" '
+			/^      "tenant": / { cur = $2; gsub(/[",]/, "", cur) }
+			cur == t && $1 == f { v = $2; gsub(/,/, "", v); print v; exit }'
+	}
+	# setbudget TENANT VALUE: a root administrator's changeset in root that sets
+	# the tenant's write_budget and nothing else; its output in $OUT.
+	setbudget() {
+		printf '{"changes": [{"op": "put", "kind": "tenant", "name": "%s", "fields": {"description": "made by scripts/write-budgets.sh", "write_budget": %s}}]}\n' "$1" "$2" >"$WORK/budget.json"
+		nx any apply -f "$WORK/budget.json" --tenant root
+	}
+	# The churn's workloads, put before any budget.
+	# shellcheck disable=SC2086
+	wl b-0 b-1 b-2 b-3 b-4 b-5 >"$WORK/b.json"
+	at "$WORK/b.json" loop
+	# loop's child, made before any budget.
+	printf '{"changes": [{"op": "put", "kind": "tenant", "name": "sub", "fields": {"description": "made by scripts/write-budgets.sh"}}]}\n' >"$WORK/sub0.json"
+	at "$WORK/sub0.json" loop
+
+	setbudget loop 61440
+	need committed "setting loop's write_budget"
+	nx 0 usage --tenant loop
+	say "$OUT"
+	need "  write budget (changes): 61440 bytes a minute, 614400 at most; level now 614400 bytes" "usage --tenant loop"
+	say "1. a root administrator set loop's write_budget to 61440 bytes a minute with a changeset in root; usage shows the level full, at 614400 bytes (C = 10 R)"
+	say "PASS 2.1"
+
+	nx 0 status --field last
+	I0=$OUT
+	NEXTGEN_TOKEN=$TOKEN_owner "$BIN" probe --tenant quiet --duration 90s --prefix p --dir "$D" >"$WORK/probe.out" 2>&1 &
+	PPID2=$!
+	NEXTGEN_TOKEN=$TOKEN_owner "$BIN" load --tenant loop --churn 6 --every 0.5s --duration 90s --prefix b --dir "$D" >"$WORK/churn2.out" 2>&1 || fail "load --churn: $(tail -5 "$WORK/churn2.out")"
+	wait "$PPID2" || fail "probe: $(tail -5 "$WORK/probe.out")"
+	nx 0 status --field last
+	I1=$OUT
+	cat "$WORK/churn2.out"
+	cat "$WORK/probe.out"
+	REFUSED=$(sed -n 's/^churn refusals .*Q0102: \([0-9]*\).*/\1/p' "$WORK/churn2.out")
+	[ -n "$REFUSED" ] && [ "$REFUSED" -gt 0 ] || fail "load --churn in loop met no Q0102: $(cat "$WORK/churn2.out")"
+	grep -q '^other errors 0$' "$WORK/churn2.out" || fail "load --churn met errors other than refusals: $(cat "$WORK/churn2.out")"
+	# The first refusal, and when Q0101 came too, the first of each code.
+	FIRST=$(sed -n 's/^first refusal Q0102: //p' "$WORK/churn2.out" | head -1)
+	[ -n "$FIRST" ] || FIRST=$(sed -n 's/^first refusal: //p' "$WORK/churn2.out" | head -1)
+	case $FIRST in *"error[Q0102] tenant root/loop has spent its write budget: its level is "*" bytes, refilling at 61440 bytes a minute"*"retry after "*" ms"*) ;; *) fail "the first refusal does not name loop, its level, its rate and a retry time: $FIRST" ;; esac
+	grep -q '^apply refusals: none$' "$WORK/probe.out" || fail "quiet's probe was refused: $(cat "$WORK/probe.out")"
+	grep -q '^apply: count [0-9]*, .*errors 0$' "$WORK/probe.out" || fail "quiet's probe met errors: $(cat "$WORK/probe.out")"
+	DELS2=$(sed -n 's/^deletes \([0-9]*\), puts \([0-9]*\),.*/\1/p' "$WORK/churn2.out")
+	PUTS2=$(sed -n 's/^deletes \([0-9]*\), puts \([0-9]*\),.*/\2/p' "$WORK/churn2.out")
+	say "2. load --churn 6 --every 0.5s --duration 90s in loop met Q0102 $REFUSED times; quiet's probe over the same 90 s had no refusal and no error. The first refusal:"
+	say "   $FIRST"
+	say "PASS 2.2"
+
+	# The bound, read from the log while only the churn has been charged to
+	# loop's level.
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets1.out" 2>&1 || fail "debug budgets after the churn: $(cat "$WORK/budgets1.out")"
+
+	# loop at a rate of 600 bytes a minute (C = 6000 bytes): a few puts spend it,
+	# and the debt lasts minutes, so the steps below run while loop is refused.
+	setbudget loop 600
+	need committed "lowering loop's write_budget"
+	i=0
+	while :; do
+		wl "l$i" >"$WORK/l.json"
+		nx any apply -f "$WORK/l.json" --tenant loop
+		has "error[Q0102]" && break
+		need committed "a put in loop"
+		i=$((i + 1))
+		[ $i -gt 20 ] && fail "loop at 600 bytes a minute is still not refused after 20 puts"
+	done
+	REFUSED3=$OUT
+	nx 0 delete workload b-0 --tenant loop
+	need committed "delete workload b-0 in loop"
+	DELOUT=$OUT
+	wl l9 >"$WORK/l9.json"
+	nx any apply -f "$WORK/l9.json" --tenant loop
+	need "error[Q0102] tenant root/loop" "a put in loop after the delete"
+	# A changeset of a shape that skips the check before the queue is refused in
+	# its turn, and the refusal names the charge.
+	printf '{"changes": [{"op": "put", "kind": "tenant", "name": "sub", "fields": {"description": "changed by scripts/write-budgets.sh"}}]}\n' >"$WORK/sub.json"
+	nx any apply -f "$WORK/sub.json" --tenant loop
+	need "this changeset would be charged about " "a child tenant put in loop"
+	INTURN=$OUT
+	say "3. at 600 bytes a minute, loop's put of l$i is refused:"
+	say "   $REFUSED3"
+	say "   delete workload b-0 --tenant loop is admitted: $DELOUT"
+	say "   the next put is refused again; a refusal in the turn names the charge:"
+	say "   $INTURN"
+	say "PASS 2.3"
+
+	cat "$WORK/budgets1.out"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets1.out" || fail "debug budgets after the churn: $(cat "$WORK/budgets1.out")"
+	BURST=$(grep -A4 "^tenant loop (" "$WORK/budgets1.out" | grep 'the largest burst')
+	[ -n "$BURST" ] || fail "debug budgets names no burst for loop: $(cat "$WORK/budgets1.out")"
+	CH=$(grep -A2 "^tenant loop (" "$WORK/budgets1.out" | sed -n 's/^  charged to its level: \([0-9]*\) refusable entries, \([0-9]*\) bytes, from running \([0-9]*\) to \([0-9]*\) ms;.*/\2 \3 \4/p')
+	[ -n "$CH" ] || fail "debug budgets prints no charges for loop: $(cat "$WORK/budgets1.out")"
+	# shellcheck disable=SC2086
+	set -- $CH
+	RB=$1
+	SPAN=$(($3 - $2))
+	MAXE=$(say "$BURST" | sed -n 's/.*the largest refusable entry \([0-9]*\):.*/\1/p')
+	LIMIT=$((614400 + 61440 * SPAN / 60000 + MAXE))
+	[ "$RB" -le "$LIMIT" ] || fail "loop's refusable charges, $RB bytes over $SPAN ms, pass 614400 + 61440 a minute + one entry ($MAXE) = $LIMIT"
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets2.out" 2>&1 || fail "debug budgets after step 3: $(cat "$WORK/budgets2.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets2.out" || fail "debug budgets after step 3: $(cat "$WORK/budgets2.out")"
+	say "4. debug budgets, after the churn and again after step 3, finds no refusable entry committed at or below zero and the store's levels equal to the rule's. The refusable writes charged to loop at 61440 bytes a minute: $RB bytes over $SPAN ms of running time, against 614400 + 61440 x $SPAN / 60000 + one entry of $MAXE = $LIMIT bytes"
+	say "PASS 2.4"
+
+	# kill -9 with loop below zero, 30 s down, start: the level is as it was,
+	# refilled only by the running time the server ran.
+	stopfake
+	nx 0 usage --tenant loop --json
+	L0=$(budget root/loop level)
+	R0=$(budget root/loop running)
+	integer "$L0" "loop's level"
+	number "$R0" "loop's running time"
+	[ "$L0" -lt 0 ] || fail "loop's level is not below zero before the kill: $L0"
+	kill -9 "$PID"
+	wait "$PID" 2>/dev/null
+	PID=""
+	sleep 30
+	# shellcheck disable=SC2086
+	start "$D" $LOGFLAGS
+	nx 0 usage --tenant loop --json
+	L1=$(budget root/loop level)
+	R1=$(budget root/loop running)
+	RATE=$(budget root/loop rate)
+	integer "$L1" "loop's level after the start"
+	number "$R1" "loop's running time after the start"
+	number "$RATE" "loop's rate"
+	# The running clock starts again from the last entry's running time, so a
+	# read after the start may be a little behind one before the kill.
+	DT=$((R1 - R0))
+	[ "$DT" -gt -15000 ] && [ "$DT" -lt 15000 ] || fail "the running time moved by $DT ms across a kill and 30 s down"
+	WANT=$((L0 + RATE * DT / 60000))
+	[ $((L1 - WANT)) -le 1 ] && [ $((WANT - L1)) -le 1 ] || fail "loop's level after the start is $L1 bytes; before the kill $L0, refilled at $RATE a minute for the $DT ms of running time between the reads, $WANT"
+	[ "$L1" -lt 0 ] || fail "loop's level after the start is not below zero: $L1"
+	wl l8 >"$WORK/l8.json"
+	nx any apply -f "$WORK/l8.json" --tenant loop
+	need "error[Q0102] tenant root/loop" "the first put in loop after the start"
+	AFTER=$OUT
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets3.out" 2>&1 || fail "debug budgets after the start: $(cat "$WORK/budgets3.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets3.out" || fail "debug budgets after the start: $(cat "$WORK/budgets3.out")"
+	ROW=$(grep "^tenant loop (" "$WORK/budgets3.out" | sed -n 's/.*; level \(-*[0-9]*\) bytes at running \([0-9]*\) ms, as the store holds it$/\1 \2/p')
+	[ -n "$ROW" ] || fail "debug budgets prints no level for loop: $(cat "$WORK/budgets3.out")"
+	nx 0 usage --tenant loop --json
+	L2=$(budget root/loop level)
+	R2=$(budget root/loop running)
+	integer "$L2" "loop's level"
+	# shellcheck disable=SC2086
+	set -- $ROW
+	WANT2=$(($1 + RATE * (R2 - $2) / 60000))
+	[ $((L2 - WANT2)) -le 1 ] && [ $((WANT2 - L2)) -le 1 ] || fail "debug budgets' row for loop ($1 bytes at running $2) refilled to usage's running $R2 is $WANT2; usage prints $L2"
+	DBROW="$1 bytes at running $2 ms"
+	# The first entry stamped after the start, a delete, which a spent budget
+	# never refuses: its running time follows usage's read before it, not the
+	# 30 s down, and the level after it is the rule's: the level read before,
+	# refilled to the entry's running time, charged down to no lower than -C,
+	# then refilled to the next read.
+	DW=""
+	for n in b-1 b-2 b-3 b-4 b-5; do
+		nx any get workload "$n" --tenant loop --field id
+		[ "$CODE" = 0 ] && DW=$n && break
+	done
+	[ -n "$DW" ] || fail "loop holds none of the churn's workloads b-1 to b-5"
+	nx 0 status --field last
+	X5=$OUT
+	number "$X5" "the last index"
+	nx 0 delete workload "$DW" --tenant loop
+	need committed "delete workload $DW in loop after the start"
+	"$BIN" log read --dir "$D" --from $((X5 + 1)) >"$WORK/l25.json" 2>&1 || fail "log read: $(cat "$WORK/l25.json")"
+	EL=$(grep '"cs":{"id":"[^"]*","t":"'"$LOOP"'"' "$WORK/l25.json")
+	[ "$(say "$EL" | grep -c .)" = 1 ] || fail "after index $X5 the log holds other than one changeset of loop's: $(cat "$WORK/l25.json")"
+	RE=$(say "$EL" | sed -n 's/.*"running":\([0-9]*\),.*/\1/p')
+	EB=$(say "$EL" | sed -n 's/.*"bytes":\([0-9]*\),.*/\1/p')
+	number "$RE" "the delete's running time"
+	number "$EB" "the delete's bytes"
+	nx 0 usage --tenant loop --json
+	L3=$(budget root/loop level)
+	R3=$(budget root/loop running)
+	integer "$L3" "loop's level after the delete"
+	number "$R3" "loop's running time after the delete"
+	[ $((RE - R2)) -ge 0 ] && [ $((RE - R2)) -lt 15000 ] || fail "the first entry after the start is stamped at running $RE ms, $((RE - R2)) ms after usage's read at $R2 ms"
+	LB=$((L2 + RATE * (RE - R2) / 60000))
+	LA=$((LB - EB - 1024))
+	FLOOR=$((-10 * RATE))
+	[ "$LB" -lt "$FLOOR" ] && FLOOR=$LB
+	[ "$LA" -lt "$FLOOR" ] && LA=$FLOOR
+	WANT3=$((LA + RATE * (R3 - RE) / 60000))
+	[ $((L3 - WANT3)) -le 2 ] && [ $((WANT3 - L3)) -le 2 ] || fail "loop's level after the first entry since the start, $DW's delete of $((EB + 1024)) bytes at running $RE ms, is $L3 at running $R3; from $L2 at running $R2 by the rule, $WANT3"
+	say "5. loop at $L0 bytes at running $R0 ms; kill -9, 30 s down, start: $L1 bytes at running $R1 ms, the level moved by the $DT ms of running time between the reads (the clock starts again from the last entry's), not by the 30 s the server was down; the next put is refused:"
+	say "   $AFTER"
+	say "   debug budgets reads loop's row as $DBROW, which refilled to $R2 ms is usage's $L2 bytes"
+	say "   the first entry after the start, delete workload $DW ($((EB + 1024)) bytes charged), is stamped at running $RE ms, $((RE - R2)) ms after that read; loop's level after it is $L3 bytes at running $R3 ms, the rule's $WANT3"
+	nx 0 usage --tenant loop
+	need "spent: above zero in"
+	say "   usage --tenant loop, in debt:"
+	say "$OUT" | sed -n '/^tenant root\/loop /,/^tenant /p' | grep -v '^tenant root/loop/' | sed 's/^/   /'
+	say "PASS 2.5"
+
+	# loop below zero changes its child's budget: admitted. A change to the
+	# child's description is refused. Then a root administrator sets loop's
+	# write_budget to 0, and loop's next apply is admitted. The root tenant's
+	# own object is the release's, so no person sets a budget on the root: the
+	# parent in debt here is loop.
+	nx 0 usage --tenant loop --json
+	LV=$(budget root/loop level)
+	integer "$LV" "loop's level"
+	[ "$LV" -lt 0 ] || fail "loop is no longer below zero for step 6: $LV"
+	printf '{"changes": [{"op": "put", "kind": "tenant", "name": "sub", "fields": {"description": "made by scripts/write-budgets.sh", "write_budget": 600}}]}\n' >"$WORK/subb.json"
+	nx 0 apply -f "$WORK/subb.json" --tenant loop
+	need committed "loop's change of its child's budget, with loop at $LV bytes"
+	CHILD=$OUT
+	nx any apply -f "$WORK/sub.json" --tenant loop
+	need "error[Q0102] tenant root/loop" "a change to the child's description in loop"
+	setbudget loop 0
+	need committed "setting loop's write_budget to 0 while loop is below zero"
+	ZERO=$OUT
+	wl l7 >"$WORK/l7.json"
+	nx 0 apply -f "$WORK/l7.json" --tenant loop
+	need committed "loop's next apply, with no budget"
+	nx 0 usage --tenant loop
+	say "$OUT"
+	need "tenant root/loop/sub (live)" "usage --tenant loop"
+	need "  write budget (changes): 600 bytes a minute, 6000 at most; level now 6000 bytes" "usage --tenant loop"
+	has "tenant root/loop (live)
+  write budget" && fail "loop still has a budget: $OUT"
+	say "6. with loop at $LV bytes, loop's change of its child sub's write_budget alone is admitted: $CHILD"
+	say "   a change to sub's description in loop is refused; setting loop's write_budget to 0 is admitted: $ZERO"
+	say "   loop's next apply is admitted"
+	say "PASS 2.6"
+
+	# The last index across the refusals: in step 2, only the admitted
+	# changesets of loop's, as load counted them; 100 refusals move nothing.
+	"$BIN" log read --dir "$D" --from $((I0 + 1)) --to "$I1" >"$WORK/churn.log" 2>"$WORK/log.err" || fail "log read: $(tail -3 "$WORK/log.err")"
+	LC=$(grep -c "\"cs\":{\"id\":\"[0-9a-f-]*\",\"t\":\"$LOOP\"" "$WORK/churn.log")
+	[ "$LC" = $((DELS2 + PUTS2)) ] || fail "the log holds $LC changesets of loop's between $I0 and $I1; load admitted $DELS2 deletes and $PUTS2 puts"
+	setbudget loop 600
+	need committed "loop at 600 bytes a minute again"
+	i=0
+	while :; do
+		wl "m$i" >"$WORK/m.json"
+		nx any apply -f "$WORK/m.json" --tenant loop
+		has "error[Q0102]" && break
+		i=$((i + 1))
+		[ $i -gt 20 ] && fail "loop is not refused after 20 puts"
+	done
+	n=0
+	prev=""
+	while :; do
+		nx 0 status --field last
+		[ "$OUT" = "$prev" ] && break
+		prev=$OUT
+		n=$((n + 1))
+		[ $n -gt 40 ] && fail "the log still grows 2 min after the fake stopped"
+		sleep 3
+	done
+	LA=$prev
+	k=0
+	while [ $k -lt 100 ]; do
+		nx any apply -f "$WORK/m.json" --tenant loop
+		need "error[Q0102] tenant root/loop" "refusal $k of 100"
+		k=$((k + 1))
+	done
+	nx 0 status --field last
+	LB=$OUT
+	[ "$LB" = "$LA" ] || fail "the last index moved from $LA to $LB across 100 refusals"
+	setbudget loop 0
+	need committed "loop's budget to 0"
+	say "7. between indexes $I0 and $I1, across the churn's $REFUSED refusals, the log holds $LC changesets of loop's: load's $DELS2 deletes and $PUTS2 puts, each admitted; then 100 refused applies in loop leave the last index at $LA"
+	say "PASS 2.7"
+
+	# Release 4 (commit 8a4ac8f) refuses this build's store at start.
+	R4=${NEXTGEN_WB_R4:-}
+	if [ -z "$R4" ]; then
+		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel 2>/dev/null) || fail "not in a git checkout; give NEXTGEN_WB_R4"
+		mkdir -p "$WORK/r4src"
+		(cd "$TOP" && git archive "$R4_REF" experiments/first-build) | tar -x -C "$WORK/r4src" || fail "git archive $R4_REF"
+		(cd "$WORK/r4src/experiments/first-build" && nice -n 19 go build -p 4 -o "$WORK/nextgen-r4" ./cmd/nextgen) || fail "go build at $R4_REF"
+		rm -rf "$WORK/r4src"
+		R4=$WORK/nextgen-r4
+	fi
+	N5=$WORK/r5
+	MAINPID=$PID
+	start "$N5"
+	DMAIN=$D
+	D=$N5
+	at "$WORK/tenants.json" root
+	setbudget loop 61440
+	need committed "a budget on the release 5 store"
+	D=$DMAIN
+	stop
+	E0=$("$BIN" log read --dir "$N5" | grep -c '"entry":')
+	T0=$("$BIN" log read --dir "$N5" | wc -l | tr -d ' ')
+	X0=$("$BIN" log read --dir "$N5" | tail -1 | sed -n 's/.*"index":\([0-9]*\),.*/\1/p')
+	number "$X0" "the release 5 store's last log index"
+	n0=$(wc -l <"$N5.err")
+	rm -f "$N5/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$R4" server --dir "$N5" --tokens "$TOK" --secret-key "$N5.secrets.key" --time-scale "$SCALE" >>"$N5.out" 2>>"$N5.err" &
+	PID=$!
+	i=0
+	while kill -0 "$PID" 2>/dev/null; do
+		[ -f "$N5/nextgen.addr" ] && fail "release 4 opened the API on a release 5 store"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "release 4 neither served nor exited within 30 s on a release 5 store"
+		sleep 0.1
+	done
+	wait "$PID"
+	C9=$?
+	PID=""
+	[ "$C9" != 0 ] || fail "release 4 exited 0 on a release 5 store"
+	REF4=$(tail -n +$((n0 + 1)) "$N5.err" | grep '(P0506)')
+	[ -n "$REF4" ] || fail "release 4's refusal does not name P0506: $(tail -n +$((n0 + 1)) "$N5.err")"
+	E1=$("$BIN" log read --dir "$N5" | grep -c '"entry":')
+	T1=$("$BIN" log read --dir "$N5" | wc -l | tr -d ' ')
+	[ "$E1" = "$E0" ] || fail "release 4's refused start changed the store's entries from $E0 to $E1"
+	"$BIN" log read --dir "$N5" --from $((X0 + 1)) >"$WORK/r4.log" 2>&1 || fail "log read: $(cat "$WORK/r4.log")"
+	grep -q '"bytes":' "$WORK/r4.log" && fail "release 4 wrote entries with a payload to a release 5 store: $(cat "$WORK/r4.log")"
+	[ "$(wc -l <"$WORK/r4.log" | tr -d ' ')" = $((T1 - T0)) ] || fail "the log's records after index $X0 are not the $((T1 - T0)) added"
+	"$BIN" debug budgets --dir "$N5" >"$WORK/budgets4.out" 2>&1 || fail "debug budgets on the release 5 store: $(cat "$WORK/budgets4.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets4.out" || fail "debug budgets on the release 5 store: $(cat "$WORK/budgets4.out")"
+	# The killed-store form: this build, with loop in debt, killed with kill -9.
+	# Release 4 started once rebuilds the database with its own applier, then
+	# refuses. This build does not trust a database whose last entry another
+	# release's applier applied: it rebuilds it from the log, and serves the
+	# same usage and level rows.
+	start "$N5"
+	D=$N5
+	setbudget loop 600
+	need committed "loop's budget to 600 on the release 5 store"
+	i=0
+	while :; do
+		wl "k$i" >"$WORK/k.json"
+		nx any apply -f "$WORK/k.json" --tenant loop
+		has "error[Q0102]" && break
+		need committed "a put in loop on the release 5 store"
+		i=$((i + 1))
+		[ $i -gt 20 ] && fail "loop at 600 bytes a minute on the release 5 store is still not refused after 20 puts"
+	done
+	nx 0 usage --tenant root
+	U0=$(body | sed 's/; level now .*//' | grep -v 'above zero in')
+	kill -9 "$PID"
+	wait "$PID" 2>/dev/null
+	PID=""
+	"$BIN" debug budgets --dir "$N5" >"$WORK/budgets5.out" 2>&1 || fail "debug budgets on the killed release 5 store: $(cat "$WORK/budgets5.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets5.out" || fail "debug budgets on the killed release 5 store: $(cat "$WORK/budgets5.out")"
+	LROW=$(grep "^tenant loop (" "$WORK/budgets5.out" | sed -n 's/.*; level \(-[0-9]*\) bytes at running \([0-9]*\) ms, as the store holds it$/\1 bytes at running \2 ms/p')
+	[ -n "$LROW" ] || fail "loop is not in debt on the killed release 5 store: $(cat "$WORK/budgets5.out")"
+	n0=$(wc -l <"$N5.err")
+	rm -f "$N5/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$R4" server --dir "$N5" --tokens "$TOK" --secret-key "$N5.secrets.key" --time-scale "$SCALE" >>"$N5.out" 2>>"$N5.err" &
+	PID=$!
+	i=0
+	while kill -0 "$PID" 2>/dev/null; do
+		[ -f "$N5/nextgen.addr" ] && fail "release 4 opened the API on a killed release 5 store"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "release 4 neither served nor exited within 30 s on a killed release 5 store"
+		sleep 0.1
+	done
+	wait "$PID"
+	C10=$?
+	PID=""
+	[ "$C10" != 0 ] || fail "release 4 exited 0 on a killed release 5 store"
+	REF5=$(tail -n +$((n0 + 1)) "$N5.err" | grep '(P0506)')
+	[ -n "$REF5" ] || fail "release 4's refusal of the killed store does not name P0506: $(tail -n +$((n0 + 1)) "$N5.err")"
+	n0=$(wc -l <"$N5.err")
+	start "$N5"
+	WHY=$(tail -n +$((n0 + 1)) "$N5.err" | grep 'rebuilding .*stamp' | head -1)
+	[ -n "$WHY" ] || fail "this build did not say why it rebuilt the database after release 4: $(tail -n +$((n0 + 1)) "$N5.err")"
+	nx 0 usage --tenant root
+	U1=$(body | sed 's/; level now .*//' | grep -v 'above zero in')
+	[ "$U1" = "$U0" ] || fail "usage --tenant root before the kill: $U0; after release 4's start and this build's: $U1"
+	"$BIN" debug budgets --dir "$N5" >"$WORK/budgets6.out" 2>&1 || fail "debug budgets after release 4's start: $(cat "$WORK/budgets6.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets6.out" || fail "debug budgets after release 4's start: $(cat "$WORK/budgets6.out")"
+	grep '^tenant \|as the store holds it' "$WORK/budgets5.out" >"$WORK/rows5"
+	grep '^tenant \|as the store holds it' "$WORK/budgets6.out" >"$WORK/rows6"
+	cmp -s "$WORK/rows5" "$WORK/rows6" || fail "the level rows before release 4's start and after: $(diff "$WORK/rows5" "$WORK/rows6")"
+	stop
+	D=$DMAIN
+	PID=$MAINPID
+	MAINPID=""
+	say "8. release 4 ($R4_REF) refuses a release 5 store at start, exit $C9, before serving; its $E0 store entries are unchanged; the $((T1 - T0)) log records after index $X0 that its election added carry no payload; debug budgets on the store prints budgets ok; the refusal:"
+	say "   $REF4"
+	say "   the same store, loop in debt at $LROW, killed with kill -9: release 4 started once exits $C10 with P0506; this build then rebuilds the database and serves it:"
+	say "   $WHY"
+	say "   usage --tenant root (without the level now) and debug budgets' rows equal what they were before release 4's start; debug budgets prints budgets ok"
+	say "PASS 2.8"
+
+	# Refusals both before the turn and in it, counted since the start in 2.5.
+	nx 0 status --field admit_budget_refused_before
+	RB9=$OUT
+	nx 0 status --field admit_budget_refused_in_turn
+	RT9=$OUT
+	number "$RB9" "admit_budget_refused_before"
+	number "$RT9" "admit_budget_refused_in_turn"
+	[ "$RB9" -gt 0 ] || fail "no refusal was made before its turn since the start in 2.5"
+	[ "$RT9" -gt 0 ] || fail "no refusal was made in its turn since the start in 2.5"
+	case $AFTER in *"; refused before its turn; nothing was written;"*) ;; *) fail "2.5's refusal was not made before its turn: $AFTER" ;; esac
+	case $INTURN in *"; this changeset would be charged about "*) ;; *) fail "2.3's refusal was not made in its turn: $INTURN" ;; esac
+	say "9. since the start in 2.5, status counts $RB9 refusals before the turn (admit_budget_refused_before) and $RT9 in it (admit_budget_refused_in_turn); 2.5's refusal says \"refused before its turn\", 2.3's names the charge"
+	say "PASS 2.9"
+
+	# A committed request's replay while its tenant is in debt answers its
+	# stored reply; a new request is refused.
+	setbudget loop 600
+	need committed "loop's budget to 600 again"
+	"$BIN" id >"$WORK/rid" || fail "nextgen id"
+	RID=$(cat "$WORK/rid")
+	wl r0 >"$WORK/r0.json"
+	nx 0 apply -f "$WORK/r0.json" --tenant loop --request-id "$RID"
+	need committed "a put in loop with a request ID"
+	i=1
+	while :; do
+		wl "r$i" >"$WORK/r.json"
+		nx any apply -f "$WORK/r.json" --tenant loop
+		has "error[Q0102]" && break
+		need committed "a put in loop"
+		i=$((i + 1))
+		[ $i -gt 20 ] && fail "loop at 600 bytes a minute is still not refused after 20 puts"
+	done
+	nx 0 apply -f "$WORK/r0.json" --tenant loop --request-id "$RID"
+	need "replayed: the stored reply of index " "the replay of a committed put in debt"
+	REPLAY=$(say "$OUT" | grep '^replayed: ')
+	"$BIN" id >"$WORK/rid2" || fail "nextgen id"
+	nx any apply -f "$WORK/r0.json" --tenant loop --request-id "$(cat "$WORK/rid2")"
+	need "error[Q0102] tenant root/loop" "the same put with a new request ID in debt"
+	NEWREQ=$OUT
+	setbudget loop 0
+	need committed "loop's budget to 0 again"
+	say "10. with loop in debt, the replay of its committed put r0 with the same request ID answers $REPLAY; the same put with a new request ID is refused:"
+	say "   $NEWREQ"
+	say "PASS 2.10"
+
+	# A debt far below -C is not forgiven by time: debug conformance commits one
+	# entry of more than 21 C at a full level in its own store, reads the level
+	# again 20 minutes and 1 s of running time later, and stamps a delete there.
+	NEXTGEN_READ_CHECK=$WORK/conformance2.nested "$BIN" debug conformance --dir "$WORK/conformance2" >"$WORK/conformance2.out" 2>"$WORK/conformance2.err" || fail "debug conformance: $(tail -5 "$WORK/conformance2.out") $(tail -5 "$WORK/conformance2.err")"
+	grep -qx "ok usage" "$WORK/conformance2.out" || fail "debug conformance does not print ok usage: $(cat "$WORK/conformance2.out")"
+	"$BIN" debug budgets --dir "$WORK/conformance2.debt" >"$WORK/budgets7.out" 2>&1 || fail "debug budgets on the conformance check's debt store: $(cat "$WORK/budgets7.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets7.out" || fail "debug budgets on the conformance check's debt store: $(cat "$WORK/budgets7.out")"
+	DROW=$(grep "^tenant debt-" "$WORK/budgets7.out" | sed -n 's/.*: rate \([0-9]*\) bytes a minute; level \(-[0-9]*\) bytes at running \([0-9]*\) ms, as the store holds it$/\1 \2 \3/p')
+	[ -n "$DROW" ] || fail "the debt store's tenant is not in debt: $(cat "$WORK/budgets7.out")"
+	# shellcheck disable=SC2086
+	set -- $DROW
+	[ "$3" -ge 1200000 ] || fail "the debt store's level was last stamped at running $3 ms, before 20 minutes"
+	say "11. debug conformance prints ok usage; in its debt store, a tenant at $1 bytes a minute (C = $((10 * $1)) bytes) is still at $2 bytes at running $3 ms, past 20 minutes after its large entry; debug budgets prints budgets ok"
+	say "PASS 2.11"
+	nested_reads
+	say "PASS 2"
 fi
 
 nested_reads

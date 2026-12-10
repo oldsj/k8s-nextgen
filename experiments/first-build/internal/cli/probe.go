@@ -27,9 +27,10 @@ var refusalCode = regexp.MustCompile(`error\[(Q\d{4})\]`)
 
 // refusals counts 429 refusals by their code.
 type refusals struct {
-	mu    sync.Mutex
-	by    map[string]int
-	first string
+	mu      sync.Mutex
+	by      map[string]int
+	first   string
+	firstBy map[string]string // the first refusal of each code
 }
 
 // note counts a 429 and returns how long it says to wait.
@@ -41,10 +42,14 @@ func (r *refusals) note(msg string) time.Duration {
 	r.mu.Lock()
 	if r.by == nil {
 		r.by = map[string]int{}
+		r.firstBy = map[string]string{}
 	}
 	r.by[code]++
 	if r.first == "" {
 		r.first = msg
+	}
+	if _, ok := r.firstBy[code]; !ok {
+		r.firstBy[code] = msg
 	}
 	r.mu.Unlock()
 	wait := 10 * time.Millisecond
@@ -71,6 +76,11 @@ func (r *refusals) print(label string) {
 		fmt.Fprintf(Out, "%s refusals %s: %d\n", label, c, r.by[c])
 	}
 	fmt.Fprintf(Out, "first refusal: %s\n", r.first)
+	if len(codes) > 1 {
+		for _, c := range codes {
+			fmt.Fprintf(Out, "first refusal %s: %s\n", c, r.firstBy[c])
+		}
+	}
 }
 
 func too(err error) (*api.StatusError, bool) {

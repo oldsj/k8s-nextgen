@@ -61,9 +61,14 @@ type SeedSet struct {
 // seedKinds are the kinds the seed holds after the kind that describes kinds, as a person
 // would author them. Field identities are assigned in order from 1.
 var seedKinds = []struct{ name, def string }{
+	// A tenant's write budgets (plans/write-budgets.md, slice 2): bytes of log a minute, for
+	// its people's and agents' changes and for its controllers' decisions; 0 is none of its
+	// own. Only write_budget is enforced yet (store/budget.go, admission/budget.go).
 	{"tenant", `{"class":"declared","converges":"commit","fields":[
 		{"name":"description","type":{"base":"string","max_len":1024},"effect":"live"},
-		{"name":"gateway","type":{"base":"ref","ref":"gateway"},"effect":"live"}]}`},
+		{"name":"gateway","type":{"base":"ref","ref":"gateway"},"effect":"live"},
+		{"name":"write_budget","type":{"base":"int","min":0,"max":1099511627776},"default":0,"effect":"live"},
+		{"name":"decision_budget","type":{"base":"int","min":0,"max":1099511627776},"default":0,"effect":"live"}]}`},
 	// Actors and grants (foundation slice 1). An actor object's name is its identity as text,
 	// so a person, an agent and a node may share a display name, and an agent's name is
 	// unique only under its person. "for" and a grant's "actor" and "tenant" hold identities

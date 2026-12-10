@@ -213,6 +213,12 @@ func (m *Member) applyBatch(ents []*raftpb.Entry) {
 		tx.Rollback()
 		fatal("entry %d: writing the applied index: %v", last.GetIndex(), err)
 	}
+	if m.opts.Stamp != 0 {
+		if _, err := tx.Exec(`UPDATE store_stamp SET release = ?, idx = ? WHERE id = 1`, m.opts.Stamp, last.GetIndex()); err != nil {
+			tx.Rollback()
+			fatal("entry %d: writing the stamp: %v", last.GetIndex(), err)
+		}
+	}
 	// Automatic checkpoints are off, so none runs inside this commit.
 	if err := tx.Commit(); err != nil {
 		fatal("entries %d..%d: commit: %v", ents[0].GetIndex(), last.GetIndex(), err)

@@ -604,3 +604,277 @@ Not fixed, each for slice 2's brief:
 - **The root's rows mix three writers.** The release's entries (the bootstrap and each finalize), `controller:sessions`' decisions, which name no tenant, and the root administrator's changesets are all charged to the root. Slice 2 should leave the first two out of the root's budget by actor, or the root's budget would refuse its own administrator for the system's writes.
 - **A failed entry's bytes are charged to no one.** They are in the log. Whether a tenant can cause a failed entry at will, and so write to the log without a charge, was not tried.
 - **An actor past the three heaviest in a share is not named.** The reply sums the rest; a tenant's own token cannot see which of its many actors wrote them.
+
+## Build log: slice 2
+
+### What was built
+
+- **Two fields on the tenant kind** (`internal/kinds/seed.go`): `write_budget` (field 3) and `decision_budget` (field 4), integers in bytes a minute, from 0 to 1 TiB, default 0, 0 meaning none. Only `write_budget` is enforced, and only on the tenant itself. A tenant object lives in its parent, so a budget is set by a changeset in the parent.
+- **The level** (`internal/store/budget.go`, new; one call at the end of `applier.charge` in `internal/store/usage.go`). The bootstrap entry makes `store_budget (tenant, share, rate, level, running)` and `store_budget_from (idx, release)`, the latter holding the release's actor, the writer of the bootstrap's first row. For each entry, in the entry's transaction, after its usage charge, one function, `store.StepLevels`, moves the levels:
+  - A changeset or an approval whose writer is not the release's actor, in a tenant with a level, refills the level at R per minute of running time to the entry's own running time, never above C = 10 R, and takes the charge, `len(payload) + 1024` bytes. A refusable entry takes its whole charge. An entry admission never refuses takes the level no lower than −C, and never raises it.
+  - Then each row of this entry that inserts a tenant object with a `write_budget`, or updates one's `write_budget`, sets that tenant's level: a budget made new starts full; a change of rate refills at the old rate to the entry's running time, then clamps to the new [−C, C]; 0 removes the level.
+  - Decisions, the bootstrap and finalize entries move no level. A failed entry is rolled back with its usage and its level.
+  - The level is kept in units of 1/60,000 byte, so a rate of R bytes a minute refills exactly R units a millisecond, with no rounding. A level refills only at its rate, however far below −C a large refusable entry took it: it is full once the running time since its row passes (C − level) / R, found by division, so no product leaves an int64 at the field's maximum (`Level.At`, shared by the applier, admission, `usage` and `debug budgets`).
+- **The stamp** (`internal/store/member/stamp.go`, new; `internal/store/stamp.go`, new; lines in `member.go`, `apply.go` and `store.go`, listed below). This build trusts a database only if this release's applier applied its last entry:
+  - `state.db` holds one row, `store_stamp (release, idx)`. Each apply transaction writes this release and the transaction's last index, beside `store_meta`'s applied index. A log snapshot is a copy of `state.db`, so it carries the stamp.
+  - At start, two tests (`stampProblem`). **The index test**: the stamp is there and its index is the database's applied index. It applies to every store from release 5 up, whatever its cluster version. An older release's applier moves the applied index and not the stamp, or makes a database with no stamp table, so this is the test that catches its writes. **The release test**: on a store at this release's cluster version, or a new one, the stamp names this release. On a store from release 5 up that this release has not yet finalized, an earlier release's stamp is accepted, and a later one's is not. The release test cannot be stricter there: the release that brings a store forward opens it at the cluster version below its own, after the earlier release's applier wrote every entry, so its own stamp cannot be there yet (stage 3 starts the next release on this release's store).
+  - A database that fails either test is not trusted. It is rebuilt as a damaged one is: from the newest log snapshot, or from the log's start when there is none. A snapshot used for that must pass the same tests; if it does not, the start is refused, since rebuilding from the log below a snapshot is not built (Limits). A snapshot of a store above this release is let through to the release plan's refusal (P0506).
+  - Which stores: one from release 5 up, or a new one, is stamped and checked as above. One below release 5 is neither: it is refused once applied (P0521), and its database is left for its own release.
+  - Cost: one row update per apply transaction (a batch of entries), and at start one read of one row. A rebuild costs what a rebuild costs today; it happens only when another release's applier wrote the database.
+  - Before the member opens the store, `store.Open` reads `state.db`'s cluster version and refuses a store above this release with P0506, the release plan's text, before any rebuild, clean-stop marker or applied entry. After a clean stop it reads the file as immutable; with a write-ahead log left, read-only through it. So this build leaves a later release's store as it was, except that a refused start makes a `state.db-shm` when a `-wal` is there and the `-shm` is not (a killed store has both).
+- **What is never refused** (`store.AlwaysAdmitted`, the same function for the applier, admission and `debug budgets`): every entry that is not a changeset or an approval; every entry by the release's actor; a changeset whose rows are all retirements, tombstones, rows of the root's outcome kind, or updates of a tenant object other than the changeset's own tenant that change `write_budget` or `decision_budget` and nothing else. A changeset that declares a kind, sets or resolves a reference, or has no rows is refusable. An approval is refusable.
+- **Admission** (`internal/admission/budget.go`, new; two calls in `admit.go`). In `turn`, before the request joins the fair queue, a person's or an agent's request reads its tenant's level and is refused with Q0102 if, refilled to the store's running time now, it is at or below zero. A request whose changeset is all deletes or all puts of tenants skips this check, since it may be one that is never refused; so does an apply of an approval whose approved changeset has that shape, read before the queue. A request whose ID its actor has already used skips it too: one more row read, only while the level is spent. So a tenant in debt can send a used ID to the queue as often as one not in debt can; its turn writes nothing. Its turn returns the stored reply of the committed request, or P0701 for other content (ADR 0027). In `run`, after the entry is encoded and before it is proposed, the same check is made against the turn's view, unless `AlwaysAdmitted` says the entry is never refused. Only this second check decides. The turn's view is now closed after the check, not before the encoding.
+- **The running time admission reads** (`Store.RunningNow`, `internal/store/budget.go`; one line in the interface in `store.go`). It is the larger of the running clock's reading and the last entry stamped or applied. The store's stamp, made later under its propose lock, takes the larger of the same clock's reading and the last entry stamped, and the clock never goes back, so an entry's running time is never below the reading admission refilled to. The level only rises with running time, so the level the applier computes before the charge is never below the level admission saw.
+- **Q0102** (`internal/api/server.go`, one case). HTTP 429 with `Retry-After` in whole seconds, rounded up. The message: "error[Q0102] tenant root/loop has spent its write budget: its level is −2263 bytes, refilling at 600 bytes a minute; refused before its turn; nothing was written; retry after 226206 ms". Refused in its turn, "refused before its turn" is replaced by "this changeset would be charged about N bytes". `load` reads the retry time as it did. `status` gains `admit_budget_refused_before` and `admit_budget_refused_in_turn`, counted since the process started.
+- **`usage`** (`internal/api/usage.go`, `internal/cli/usage.go`): for each tenant with a budget, its rate, its capacity, its level refilled to the running time of the reply and, when at or below zero, the running time until it is above. In JSON the same, with the running time read at.
+- **`nextgen debug budgets --dir D`** (`cmd/nextgen/debug_budgets.go`, new; one case in `debug.go`). It reads the database file read-only and the kept log from the bootstrap to the last entry the database applied, skips the entries the applier recorded as failed, and runs `StepLevels` on each entry with its own running time. It fails on: a refusable entry committed while its level, at its running time, was at or below zero; an entry whose running time is not the one the store logged for its index; an entry the store neither logged nor recorded as failed; a level that differs from the store's row; a burst over the bound below. It prints, for each tenant that had a budget, its level as the store holds it, the refusable and never-refused entries and bytes charged to it, the lowest level a refusable entry was admitted at, and the largest burst: the largest amount by which the refusable charges over any span of running time at one rate passed the rate times the span, found in one pass, against the capacity plus the largest refusable entry.
+- **A store from release 4 or older is refused** (`internal/admission/usage.go`). After slice 1's checks, `usageRefusal` refuses a store whose cluster version is below 5, or whose database has no budget tables, with P0521: "this store is at cluster version 4, below 5: a build of release 4 from before usage was counted may have written it without charging, and this build counts usage and keeps write budgets from the bootstrap only (P0521); start this build on a new directory, or start the store with the build that made it".
+- **`load`** prints the first refusal of each code, "first refusal Q0102: ...", when it met more than one (`internal/cli/probe.go`). The line "first refusal: ..." is unchanged.
+- **The conformance check `usage`** (`internal/store/conformance/budget.go`, new; a call and the levels in the compared text in `usage.go`). After slice 1's steps, a writer that is not the release's actor gives the tenant below the root a budget of 600 bytes a minute, by inserting its tenant object in the root. After each entry the check compares the level row with the plan's rule written apart from the store's: refusable changesets until the level is below −C/2; a changeset by the release's actor, a decision and a failed entry, which move nothing; deletes until one is held at −C; a change of rate; a budget of 0, which removes the row; and a budget given again, which starts full. The level rows are part of the text compared after Close and Open and after the child's rebuild from a snapshot, whose entries in the tenant below are now by that writer, so the rebuild moves a level.
+- **The script**, `scripts/write-budgets.sh` step 2, sub-steps 2.1 to 2.11. `STEPS` defaults to "1 2".
+
+### Lines changed in files this slice did not create
+
+| File | Lines (added, removed) | What |
+|---|---|---|
+| `internal/release/release.go` | 1, 1 | `Version = 5` |
+| `internal/kinds/seed.go` | 6, 1 | the tenant kind's two fields, and a comment |
+| `internal/kinds/release.go` | 5, 0 | the release 5 seed pin |
+| `internal/store/usage.go` | 5, 2 | `charge` calls `levels` after the usage upsert |
+| `internal/store/store.go` | 14, 0 | `RunningNow` in the interface; a `budgets` flag; the refusal of a newer store and the stamp's options in `Open` |
+| `internal/store/view.go` | 3, 0 | `Budgets` in the `View` interface; a field that holds, for one read, whether levels are kept and the release's actor |
+| `internal/store/member/member.go` | 37, 0 | the stamp's two options; its check in `openDatabase`; the check of a snapshot's copy after a rebuild; the table made at open |
+| `internal/store/member/apply.go` | 6, 0 | the stamp written in `applyBatch` |
+| `internal/admission/admit.go` | 30, 7 | the check before the queue in `turn`, with the request ID; an approval's shape; the check in the turn in `run`; two status figures |
+| `internal/admission/admission.go` | 1, 0 | the refusal counters |
+| `internal/admission/usage.go` | 23, 0 | the refusal of a store below release 5 |
+| `internal/api/server.go` | 6, 0 | Q0102 to 429 |
+| `internal/api/usage.go` | 25, 2 | budgets in the reply |
+| `internal/cli/usage.go` | 7, 0 | budgets printed |
+| `internal/cli/probe.go` | 13, 3 | the first refusal of each code |
+| `cmd/nextgen/debug.go` | 3, 1 | `debug budgets` |
+| `internal/store/conformance/usage.go` | 20, 8 | the levels in the compared text; the call; the child's second writer |
+| `scripts/write-budgets.sh` | 485, 3 | step 2; header lines; `STEPS` default; `R4_REF`; an `integer` helper |
+| `scripts/typed-refs.sh` | 2, 2 | the release number, below |
+
+### What the release raise touched
+
+- `internal/release/release.go`: `Version` 4 to 5.
+- `internal/kinds/release.go`: `SeedPins[5]`. Release 4's pin is unchanged.
+- `internal/admission/usage.go`: the refusal above, with P0521, the existing code for an older store, through the existing path (the release plan's refusal, before the server serves).
+- `scripts/typed-refs.sh` line 438: `need "release 4 refuses this store at cluster version 2, ...` became `need "release 5 refuses ...`. The server prints `release.Version` in that line. The check is as strong as before: the same words, with this tree's number. Line 418, a comment, says this tree is release 5.
+- No other script names this tree's release. `stage2.sh` step 8 reads `release.go` and builds a release two above it; `stage3.sh` reads it into `RA`; both follow the raise. `stage1.sh` counts 22 kinds, unchanged.
+
+**The raise closes the older-store gap.** Slice 1's check found that a binary from before usage was counted, at the same release, opens a store made by a build that counts, writes uncharged entries, and leaves a store this build serves (`old-mixed`). Now this build is release 5 and the older binaries are release 4: they refuse a release 5 store (P0506), and this build refuses every store at release 4 or below (P0521). A release 4 binary still writes the database of a release 5 store that was not stopped cleanly: it rebuilds it with its own applier, without the budget tables, before it refuses, and marks it cleanly stopped. So this build does not trust a database another release's applier wrote (the stamp, above): it rebuilds it from the log, and the figures it serves are this build's applier's, from the bootstrap. Sub-step 2.8 shows both the clean and the killed store, and sub-step 1.8 the refusal of an older store. The independent check's `old-mixed` case no longer reaches a verdict: its second start, of the older binary (`d448e69`, release 4) on a store this build made, exits with "this store is at cluster version 5, above release 4: a release does not open a store that a newer release brought forward (P0506); start it with release 5 or later", and the script stops there (exit 2), as it expects that start to succeed. The older binary writes no entry to the log; it does write the database of a killed store, which this build then rebuilds. Its `old-rebuilt` case, which slice 1 accepted (an older store with its database deleted, rebuilt from its log's start, served and counted from the bootstrap), is now refused too: "this store is at cluster version 4, below 5 ... (P0521)".
+
+### Differences from the plan, and why
+
+1. **A refusable entry takes its whole charge; only a never-refused entry stops at −C.** The plan says each charge is clamped to [−C, C]. Clamping a refusable entry would let one large entry admitted at a level just above zero cost at most C + level, and so break the bound the plan states (C + R × T + one entry) for an entry larger than C. The clamp for a never-refused entry is `max(level − charge, min(level, −C))`: it takes the level no lower than −C and never raises one that is already lower.
+2. **The root's budget cannot be set by a person.** The root tenant's object is the release's: a root administrator's put of it is refused P0401 ("its writer is release"). So sub-step 2.6 shows a parent in debt changing a child's budget with `loop` as the parent and `loop/sub` as the child, the changeset in `loop` by a root administrator. The rule leaves the release's entries out of every level by actor, and `controller:sessions`' decisions out because decisions move no level in this slice.
+3. **A request may skip the check before the queue by its shape, or by its request ID.** A changeset whose changes are all deletes, or all puts of tenants, goes to its turn without the first check, since it may be one that is never refused, and the check in its turn decides; so does an apply of an approval whose approved changeset has that shape. Without this, a delete would be refused before the queue while the level is below zero. A request whose ID its actor has already used goes to its turn too, which returns a committed request's stored reply. The cost: a tenant in debt can still spend turns on puts of tenants that are then refused, within its share of the queue.
+4. **The first refusal names no charge when it is made before the queue.** The request has not been evaluated, so its entry's size is not known. A refusal in the turn names it ("this changeset would be charged about N bytes"; about, since the store's stamp changes the entry's length by a few bytes). Once a tenant is in debt nearly every refusal is made before the queue, so sub-step 2.3 shows a refusal in the turn with a put of a tenant.
+5. **Sub-step 2.3 deletes `b-0`, not `l0`.** The tenant was still in debt from the churn when the script lowered its budget, so the put of `l0` was refused and `l0` never existed.
+6. **Sub-steps 2.3 to 2.7 run at 600 bytes a minute.** After the churn the level refills at 1 KiB a second, so it is above zero within seconds. At 600 bytes a minute (C = 6,000 bytes) a few puts spend it and the debt lasts minutes, long enough for the restart, the 30 s down and the 100 refusals.
+7. **Time scale 10, not 1.** `--time-scale` divides only the stage 2 timings (the fake node's and the controllers'). The running clock passes at the rate of wall time whatever the scale; the scale only sets how often the clock checks for a pause. So a budget's figures are in real time at any scale, and the script keeps the scale of its step 1. Step 2 takes about 3 min 20 s of wall time: the churn's 90 s (105 s with the last retries), the 30 s down, the rest under a minute.
+8. **Sub-step 2.5 compares the levels by running time, not by "unchanged".** The running clock starts again from the last entry's running time, so the first read after the start is behind the last read before the kill by the running time since the last entry (−14 ms in one run, where the kill came just after an entry; without limit in general, Limits). The script checks that the level moved by exactly the rate times the running time between the two reads (within 1 byte of rounding), and that this running time is within 15 s, where 30 s of wall time would have refilled 300 bytes.
+9. **`debug budgets` reads kind revisions from the database** as well as from the log's entries, and the store's root from `store_info`; the levels, the verdicts and the bound come from the log alone.
+10. **The usage reply reads two more rows per tenant** (the budget tables), and `status` names its figures `admit_budget_refused_before` and `admit_budget_refused_in_turn`, not `budget_refusals`.
+
+### Shortcuts
+
+- No Go test: the conformance check is the one the plan names.
+- `debug budgets` reads the whole kept log into memory, as `log read` does. It needs the log to reach back to the bootstrap and says so when it does not. It can run beside a server while no budgeted tenant writes; its reads of the database are not one transaction.
+- `RunningNow` assumes one member proposes. With several, a new leader's first stamp could fall below a reading another member's admission took; the first build runs one member.
+- The check before the queue reads the store once more per person's or agent's request: one read of up to three rows.
+- Refusals are counted in memory, as the plan says.
+
+### Found wrong
+
+- **In code older than this slice:** nothing. Two facts read while building it:
+  - **A failed entry costs nothing, and a tenant cannot cause one at will.** The applier's verdicts (prev, identity, name, held, a missing or retired row) are each checked by admission in the turn, against a view that holds every earlier entry, and one turn runs at a time. So a failed entry means admission and the applier disagree, which is a defect, and it is recorded in `store_failed_entries` and counted in `status`. If a tenant found one, each such entry would still need its level above zero to be admitted, and would take a turn of its share of the queue; it would cost no level, so the bound would not hold for it. `debug budgets` counts them and the script asserts none in step 1.
+  - **The root's object is the release's** (difference 2).
+- **In this slice, found by the independent check's script:** `cost-tenants`, which held in slice 1 when run alone, broke: `usage --tenant root` over 2,000 tenants stopped after 2,001 with R0101. Each tenant's budget read cost two more rows of the read's 10,000 (whether the tables exist, and the release's actor). Those two are now read once per read (a field on the view, one line in `view.go`), so a tenant with no budget costs no row more than in slice 1; `cost-tenants` holds again, 2,000 tenants listed, median 179 ms. `cost-children` is broken as in slice 1.
+- **In this slice, found by its own runs:** sub-step 2.8 read `debug budgets`' output before writing it (two lines in the wrong order); one full run failed there and the order is fixed. the first conformance run committed a tenant object that set only `write_budget`; the store refuses an insert that does not set every field. The script's first runs met: the quiet tenant's token cannot write, so the probe runs with the owner's; the first refusal `load` printed was a Q0101 when the queue refused first, hence the per-code line; the put of `l0` refused at once (difference 5); the running clock behind after the start (difference 8). `debug budgets` run on the conformance store, which commits without admission, reports the refusable entries committed below zero and a burst over the bound, as it should.
+
+### Pins
+
+- Seed: release 4 `sha256:ad373730d399aedd49bfbf63cf84f8a65a42cdd52e223dd54c0af438746ab5b8` (kept), release 5 `sha256:16ceb0df9f1922cf41a9e434ed1a191c065f464c37f396e3e8038df753e6bcf2`. `debug seed --check` prints `ok` with the second.
+- Sub-step 2.8's release 4 binary: commit `8a4ac8f` (`R4_REF`, or `NEXTGEN_WB_R4`). Sub-step 1.8's: `d448e69`, as before.
+
+### Results
+
+All on the laptop (Darwin arm64), with other agents' builds and scripts running, from `experiments/first-build`:
+
+- `go build ./...`, `go vet ./...`, `go test ./...`: clean. `gofmt -l` on the files this slice touched: nothing.
+- `debug seed --check`: `ok sha256:16ceb0df9f1922cf41a9e434ed1a191c065f464c37f396e3e8038df753e6bcf2`.
+- `debug conformance`: every check ok, `ok usage` last, with the levels.
+- `scripts/write-budgets.sh`, steps 1 and 2: PASS, sub-steps 1.1 to 1.8 and 2.1 to 2.8, with a `TMPDIR` ending in `/` and the binaries built by the script (about 4 min), and with one not ending in `/` and prebuilt binaries (about 3 min 45 s).
+- `scripts/stage1.sh`, `stage2.sh`, `stage3.sh`, `typed-refs.sh` (with a prebuilt release 2 binary), `controllers.sh`, `stage5.sh`, `referrers.sh`: PASS.
+- The independent check's script for slice 1, with a binary built from `d448e69` as the older one: every case that held in slice 1 holds, from `log-rejected` to `old-snapshot`; `cost-tenants` holds after the fix above (2,000 tenants, median 179 ms); `cost-children` is broken as in slice 1; `old-mixed` stops at the older binary's refusal (above).
+- Not run: `stage4.sh`, `cp-shown.sh`, `certs-testbed.sh`, `sign-in-cp.sh`.
+
+**The refusals**, from the run with a `TMPDIR` ending in `/` (the figures below are from it too, unless a range is given):
+
+```text
+error[Q0102] tenant root/loop has spent its write budget: its level is -1902 bytes, refilling at 61440 bytes a minute; refused before its turn; nothing was written; retry after 1857 ms
+error[Q0102] tenant root/loop has spent its write budget: its level is -4207 bytes, refilling at 600 bytes a minute; this changeset would be charged about 2164 bytes; nothing was written; retry after 420684 ms
+```
+
+**The churn at 61,440 bytes a minute** (sub-step 2.2): 90 s of six workloads deleted and put again every 0.5 s, 153 cycles; `load` met Q0102 186 to 191 times and Q0101 16 to 250 times across runs, and took about 105 s with its retries. The quiet tenant's probe over the same 90 s: 180 applies, median 12 to 15 ms, 99th percentile 33 to 86 ms, no refusal and no error.
+
+**The bound** (sub-step 2.4): the refusable writes charged to `loop` were 370,893 bytes over 105,559 ms of running time, against the limit 614,400 + 61,440 × 105,559 / 60,000 + one entry of 2,424 = 724,916 bytes. `debug budgets` found the largest burst over the rate, over any span, 308,619 bytes against its bound of 616,824; the lowest level a refusable entry was admitted at, 3 bytes.
+
+**`debug budgets`** after the churn, in sub-step 2.4:
+
+```text
+log indexes 3..1841: 1838 entries applied and checked, 0 failed and skipped (rolled back, no charge)
+tenant loop (01a25ffa-4110-7649-bde8-4e801266d206): rate 61440 bytes a minute; level -2422 bytes at running 187999 ms, as the store holds it
+  charged to its level: 153 refusable entries, 370893 bytes, from running 82440 to 187999 ms; 153 never refused, 354057 bytes
+  the lowest level a refusable entry was admitted at: 3 bytes (each must be above zero)
+  the largest burst of refusable charges over the rate times its span: 308619 bytes; the bound, the capacity 614400 plus the largest refusable entry 2424: 616824 bytes
+budgets ok: no violation
+```
+
+**`usage` in debt** (sub-step 2.5, another run):
+
+```text
+tenant root/loop (live)
+  write budget (changes): 600 bytes a minute, 6000 at most; level now -4509 bytes, spent: above zero in 450885 ms of running time
+  changes: 454 entries, 1062258 bytes
+```
+
+**A restart** (sub-step 2.5): −4,206 bytes at running 188,361 ms before `kill -9`; after 30 s down and a start, −4,206 bytes at 188,398 ms. In these runs the kill came within a second of the last entry, and the running time between the two reads was −32 to +37 ms. That is not a bound: the clock goes back by the time since the last entry (Limits).
+
+**A refusal writes nothing** (sub-step 2.7): between indexes 541 and 1,841, across the churn's refusals, the log holds 306 changesets of `loop`'s, `load`'s 153 deletes and 153 puts; then 100 refused applies leave the last index at 1,854.
+
+**Apply cost.** `scripts/stage1.sh` step 10 alone (`STEPS=10`), niced, three runs each way, alternating, a binary built from the base commit `8a4ac8f` and one from this tree. Load average (1 minute) 3.7 to 5.8 during the runs, 6.8 to 7.7 over 5 minutes. Changesets committed in 6 s:
+
+| Case | Before: runs 1, 2, 3 | After: runs 1, 2, 3 | Median before, after |
+|---|---|---|---|
+| (a) 32 writers in loop | 456, 666, 541 | 669, 526, 593 | 541, 593 |
+| (b) 32 writers in demo | 423, 653, 537 | 670, 528, 489 | 537, 528 |
+| (c) 2 writers in loop, 2 ms pause | 390, 406, 427 | 491, 427, 441 | 406, 441 |
+| (d) 2 writers in demo, 2 ms pause | 494, 408, 436 | 489, 430, 440 | 436, 440 |
+
+All twelve runs passed. The spread between runs of one binary (up to 46 %) is larger than any difference between the binaries; no cost of the level is visible at this load. The applier adds, per entry, one read of the release's actor (cached after the first) and, for a tenant with a budget, one read and one upsert of its row; a person's or agent's request adds one read of up to three rows before the queue and one in its turn.
+
+### Limits
+
+- **Only the tenant's own budget is enforced.** A tenant in debt can write through a child it made with no budget; the tree (charging the nearest budgeted tenant, P0605) is slice 3's.
+- **Decisions are charged to usage, not to a level.** `decision_budget` is stored and not read. Slice 4.
+- **Entries that are never refused have no bound of their own.** A changeset that only changes child tenants' budgets, or only deletes, is charged and admitted at any level, and takes the level no lower than −C. The independent check sent 200 changesets that each change a child's budget, from a tenant in debt: 200 of 200 were admitted in 4.3 s, 429,951 bytes charged, about 6 MB a minute, while the level stayed at −C. Today only a root administrator can send such a changeset, since a token below the root writes nothing in this build. Slice 3 must settle it (below).
+- **The running clock goes back at a restart by the time since the last entry.** It starts again from the last entry's running time, not from its last reading: the independent check saw 12 s and 51 s, and on a store where nothing writes, each restart takes that refill back. No debt is forgotten and no burst granted, since the level only falls when the clock goes back. A `Retry-After` given before the restart is too short by that idle time: a tenant is still in debt for the same running time or longer.
+- **A refused `secret generate` grows the secrets provider's file.** The value is sealed before admission, which then refuses it (Q0102) and writes nothing to the store; nothing sweeps the sealed value. The order is older than this slice; this slice makes the refusal common for a tenant in debt.
+- **`usage` of the root fails at about 3,000 budgeted tenants** (R0101): each budget is one more row of the read's 10,000. Slice 1's limit, met sooner; paging is slice 3's.
+- **A store can be left that no build opens.** It is reached only by starting an older release's binary on this build's store when that start makes a log snapshot due: the older binary rebuilds the database with its own applier, takes an unstamped snapshot of it, and refuses (P0506). Shown with `--snapshot-every 20` on a killed store; at the default interval, a store killed one entry short of a multiple of 10,000 past its last snapshot. This build then refuses its own store: "the log snapshot at N was not written by this release's applier ... this build does not rebuild from the log below a snapshot", with `--db-check rebuild` and with `state.db` deleted too. No way out is built: with the snapshot and the database moved aside the start fails ("raft log: entries begin at N+1, but the snapshot ends at 0"), and the older binary refuses the store. Nothing is lost: the entries are intact in the log's segment files, and `log read` prints all of them; the member keeps the files and moves its first index past the snapshot. A way out needs a rebuild from the kept log below a snapshot, or a command that drops an unstamped snapshot and resets the log's start; neither is built.
+- **The stamp is per database, not per entry.** It says who applied the last entry, not every one: a database another release wrote is rebuilt whole. A store from release 4 or below carries none, and is refused (P0521).
+- **A refusal before the queue names no charge** (difference 4).
+- **The rule is not versioned.** `debug budgets` applies this build's rule to every entry; release 5 is the first with levels, so every store it serves was written under this rule.
+- **A failed entry costs no level** (Found wrong).
+- **The root's budget cannot be set by a person** (difference 2).
+- **A tenant deleted with a budget keeps its level row.** A retirement does not touch it; nothing reads it.
+- **The refusal counters are in memory** and zeroed by a restart.
+- **One member.** `RunningNow`'s bound holds for one proposer (Shortcuts).
+- **Measured once, on the laptop, with other agents' builds running.**
+
+### Assumed, for the owner to overturn
+
+1. **A refusable entry's charge is not clamped** (difference 1). To overturn: one `max` in `StepLevels`; the bound then holds only for entries up to C.
+2. **The check before the queue is skipped by a request's shape** (difference 3). To overturn: evaluate the changeset before the queue, which costs a read of the tenant's objects outside the turn, or refuse deletes before the queue while in debt.
+3. **A store at release 4 or below is refused, not brought forward.** To overturn: a finalize entry that starts the levels, and a way to tell which of a store's entries were charged; slice 1's check showed a release 4 store cannot say.
+4. **`decision_budget` is a field now, unread.** It is in the seed so slice 4 needs no seed change for it.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for the supervisor.
+
+**[ADR 0022](../../../docs/adr/0022-control-plane-quota-and-authorization.md)**
+
+- **Consequences, the paragraph slice 1 changed** ("It meters one resource, the control plane's log. ..."). After "Real budgets and weights come later, set on the tenant tree." replace that sentence with:
+  > A tenant may have a write budget, a rate in bytes of log a minute with ten minutes of it in hand, set on its tenant object by its parent. The applier keeps its level on the running clock, in the entry's transaction, so a restart neither forgets a debt nor grants a burst, and a rebuild reaches the same level. Admission refuses a person's or agent's changeset or approval while the level is at or below zero (Q0102, HTTP 429, with a time to retry); nothing is written. A changeset of deletes, or one that only changes a child's budget, is charged and never refused, and takes the level no lower than minus ten minutes' worth. No tenant has a budget by default. The first build enforces a tenant's own budget only, and charges decisions to usage and not to a budget. Weights in the fair queue come later.
+- **Consequences, a new item:**
+  > No refusable entry is committed while its budget's level, at the entry's own running time, is at or below zero. The store stamps each entry with a running time no earlier than the one admission refilled the level to, so this can be checked from the kept log alone (`nextgen debug budgets`).
+
+**[ADR 0027](../../../docs/adr/0027-admission-and-idempotent-requests.md)**, Consequences, a new sentence:
+
+> A refusal for a spent write budget is a rejection like any other: nothing is stored and the request ID stays unused. A retry of a request that committed gets its stored reply while its tenant's budget is spent.
+
+**`docs/design.md`**
+
+- **Tenancy, "Control-plane resources are quota":** add
+  > First build: a write budget per tenant on its people's and agents' writes to the log, in bytes a minute, refused at admission when spent; deletes are never refused ([ADR 0022](adr/0022-control-plane-quota-and-authorization.md)).
+- **Build path, "Hooks":** "Only writes to the log are metered, as a usage figure per tenant;" becomes "Only writes to the log are metered, as a usage figure per tenant, and budgeted, by a write budget a parent sets on a tenant;".
+
+**`docs/build-plan.md`**, **Write budgets per tenant:** "(slice 1, usage, built; …)" becomes "(slices 1, usage, and 2, a budget on people's and agents' writes, built; …)".
+
+**`CONTEXT.md`**, a new term under Tenancy, after **Usage**:
+
+> **Write budget**:
+> A tenant's rate of writing to the control plane's log, in bytes a minute, with ten minutes of it in hand, set by its parent. Admission refuses a person's or agent's write while the budget is spent, and never refuses a delete.
+> _Avoid_: Rate limit, throttle, token bucket
+
+### The invariants step 2 proves
+
+1. **No refusable entry was committed while its level was at or below zero**, read from the log by a rule written once and applied again offline (2.4, after the churn and again after 2.3; 2.5 after the restart; 2.8 on another store; the conformance check after each entry). `debug budgets` exits 1 on the conformance store, which commits without admission, so the check can fail.
+2. **Over any span of running time at one rate, the refusable writes charged to one budget total at most its capacity, the rate times the span and one entry** (2.4).
+3. **A refusal writes nothing**: across the churn's refusals the log holds exactly the changesets `load` counted as admitted, and 100 refusals leave the last index where it was (2.7).
+4. **A delete, and a parent's change to a child's budget, are never refused** while the tenant's level is below zero (2.3, 2.6).
+5. **A tenant's spent budget refuses nothing of another tenant's**: the quiet tenant's probe over the same 90 s has no refusal and no error (2.2).
+6. **A restart neither forgets a debt nor grants a burst**: the level after `kill -9`, 30 s down and a start is the level before, moved only by the running time the server ran (2.5).
+7. **The levels are a function of the log**: after each entry, after Close and Open, and after a rebuild from a snapshot (the conformance check), and `debug budgets`' levels equal the store's rows (2.4, 2.5).
+8. **A release 4 binary does not open a release 5 store**, and writes no entry to it; when it has rebuilt a killed store's database before refusing, this build rebuilds it again and serves the same usage and level rows (2.8). This build does not open a store from release 4 or older (1.8).
+9. **Refusals are made both before the turn and in it** (2.9).
+10. **A committed request's replay is answered while its tenant is in debt**, and a new request is refused (2.10).
+11. **No debt is forgiven by time alone**: a level far below −C is still below zero 20 minutes of running time later (the conformance check, 2.11).
+
+### The feature-table sentence
+
+"A tenant below another has its own view, a quota it cannot exceed at admission, and a usage figure charged to it." Step 2 now shows **a quota it cannot exceed at admission**, for one resource, the control plane's log, and for one tenant's own people's and agents' writes: over any span its admitted writes stay within its capacity plus its rate times the span plus one entry, checked from the log. It does not show the quota across the tree (a tenant can still write through an unbudgeted child) or on decisions; slices 3 and 4.
+
+### After the independent check
+
+The check found two high findings, two medium and four low, and two mutations step 2 did not catch. Each is fixed or listed:
+
+1. **Any debt was forgiven after 20 minutes of running time** (high). `Level.At` returned a full level once the running time since the row passed 20 minutes, whatever the level. It now refills only at the rate: full once the time passes (C − level) / R, by division, in steps when the gap itself passes an int64. The conformance check gains a store of its own beside its directory (`DIR.debt`), with a running clock it holds: a tenant at 60 bytes a minute (C = 600 bytes) is charged one entry of more than 21 C at a full level, read 20 minutes and 1 s later (still below zero, above zero later by `AboveIn`), and a delete is stamped there. `debug budgets` on that store finds no violation (sub-step 2.11). `debug budgets` runs `StepLevels` and so `At`; it needs no case of its own.
+2. **A release 4 binary started once on a killed store rebuilt its database and marked it clean** (high). The stamp, above. The check's `rel-r5-snapshot` holds. Its `rel-r5-killed` still reports broken, because it compares the database right after release 4's start with the one before, and release 4's own code rebuilds it: this build cannot stop that. What the case was after holds: this build then serves its own store, rebuilt from the log, with no person deleting `state.db`; sub-step 2.8's killed-store form shows usage and the level rows equal to those before release 4's start. This build's own start now reads the store's cluster version and refuses a newer store before it rebuilds or applies anything.
+3. **Entries that are never refused have no bound of their own** (medium, design). Not fixed; listed under Limits, with the check's figure, and below.
+4. **A committed request's replay was refused in debt** (medium). The request is looked up before the check before the queue; a replay of a committed put in debt answers its stored reply, and a new request is refused as before (sub-step 2.10).
+5. **An approved delete was refused in debt** (low). An apply of an approval reads the approved changeset before the queue and skips the first check if its shape may pass; the check in the turn decides by rows, as for a changeset sent plainly.
+6. **The running clock goes back at a restart by the time since the last entry** (low). Not changed; the build log's figure is corrected and the cost listed under Limits.
+7. **Step 2 missed two mutations** (low). Sub-step 2.9 requires refusals both before the turn and in it, by `status` and by the refusals' words. Sub-step 2.5 reads the level again after the first entry stamped after the start, a delete: the entry's running time must follow the read before it by less than 15 s, and the level after it must be the rule's from the read before, within 2 bytes.
+8. **`usage` at 3,000 budgeted tenants; a refused `secret generate`** (low). Listed under Limits.
+
+**What slice 3 must not build on.**
+
+- **A refusal at start as recoverable.** "Not written by this release's applier" on a log snapshot has no way out today (Limits: a store no build opens). Slice 3 adds rows that depend on other rows: build the rebuild from the kept log below a snapshot, or a command that drops an unstamped snapshot and resets the log's start, before more depends on the database.
+- **The stamp as more than an index check across a raise.** The next release accepts release 5's stamp on a store it has not finalized; what it checks there is that the stamp's index is the applied index.
+- **A debt as lasting.** A parent's change of rate clamps the level to the new [−C, C], so it cuts any debt to ten minutes of the new rate, and 0 then a rate fills it. Slice 3 has a parent's budget move its children's: decide whether that path clamps too.
+- **A used request ID as rare.** A request whose ID its actor has used reaches the queue from a tenant in debt; the check found about 5,900 a second from 8 connections, each answered P0701 or the stored reply in its turn, writing nothing, another tenant's applies beside it unchanged. A slice that does work in the turn before the request lookup would give that work away.
+
+**What slice 3 must settle.** A bound on entries that are never refused: a tenant in debt that changes its children's budgets, or deletes, writes to the log without limit (200 changesets in 4.3 s, 429,951 bytes, about 6 MB a minute in the check). Today only a root administrator can send them. Once a token below the root writes, a cap is needed: a rate of its own for such entries, or a charge to the parent's level. With it, paging for `usage` across many tenants.
+
+**Changes in `internal/store`, line by line** (another track's slice touches `view.go` and `conformance/conformance.go`; this round touches neither):
+
+- `internal/store/budget.go` (this slice's): `Level.At` rewritten, 14 lines for 6; one sentence in `StepLevels`' comment; the `math` import.
+- `internal/store/stamp.go` (new, 59 lines): `refuseNewer`, the read of the cluster version and the P0506 refusal; `FirstStamped`. After a clean stop, with no write-ahead log left, it opens `state.db` as immutable, so a refused start makes no `-wal` or `-shm` file (stage 1 step 11 checks the directory is unchanged); with one, read-only through it.
+- `internal/store/store.go`: the `release` import, and 8 lines in `Open` before `member.Open`: the refusal, then the stamp's two options.
+- `internal/store/member/stamp.go` (new, 56 lines): the table; `stampProblem`, with its two tests; `newerStore`, which lets a snapshot of a later release's store through to the release plan's refusal.
+- `internal/store/member/member.go`: 7 lines in `Options` (`Stamp`, `SameRelease`); 3 in `openDatabase` that ask `stampProblem` once the pages pass; 20 after a rebuild from a snapshot that check its copy's stamp; 7 that make the table and its row after `createStoreTables`.
+- `internal/store/member/apply.go`: 6 lines in `applyBatch`, after the applied index, that write the stamp.
+- `internal/store/conformance/budget.go` (this slice's): the 20-minute shortcut removed from the plan's rule; `usageDebt`, its held clock and `DebtDir`.
+- `internal/store/view.go`: unchanged in this round (3 lines from the slice, above).
+
+**New sub-steps**: 2.5 gains its second read; 2.8 gains the killed-store form; 2.9, 2.10 and 2.11 are new. No other step changed.
+
+**Found by the reruns.** Stage 1 step 11 failed once: the first read of the cluster version opened `state.db` read-only, which made `-wal` and `-shm` files beside it, and a refused start must leave the directory as it was. It is now opened as immutable when no write-ahead log is left. In admission, the refusal before the queue named the tenant by its identity for a run, because it opened a second read while holding the first; it now reads the path in the same view.
+
+**After the confirmation.** The independent check confirmed the round and found that the stamp was checked only at this release's cluster version: this tree built as release 6 trusted a release 5 database an older binary had rewritten, served its level rows and stamped them as its own. The stamp's two tests are now split as above: the index test on every store from release 5 up, the release test as before. Its `rel-next` case now sees release 6 rebuild that database ("state.db is at applied index 55, but its stamp says release 5 applied through index 52") and serve the level rows of before, `debug budgets` ok. The case still prints BROKEN, because it compares the whole row dump and the next release's own new term and finalize entry move the last index (54 to 57); no level row differs. It also corrected the Limits line on a snapshot without this release's stamp (above).
+
+Stage 3 step 10 failed once: the release 5 binary's restore of a release 6 backup opens a copy with no database, so the cluster version could not be read first, and the member refused the snapshot's copy for its release 6 stamp before the release plan could name the cluster version. A snapshot copy whose store is above this release now passes the stamp check, and the release plan refuses it with P0506, as before.
+
+### At the merge
+
+- **The seed pin.** This slice was built beside slice 4 of the controller model, which changed two controller declarations at release 4 (pin `sha256:d627fb5f9f869821ec2bdcb421984aedf3a4f54ecd2eb8737928aadec8a550de`). Merged over it, release 5's seed carries both changes, and its pin is `sha256:c5ae1e052ec90f2652ef7769c3fec53cce37da010bfad3efc2abb8927c5eaec3`. The pins given above are this slice's own tree before the merge.
+- **Two files renamed.** Both slices added `internal/store/budget.go` and `internal/store/conformance/budget.go`. This slice's are `levels.go` in both folders; the controller model's keep the name.
+- **A limit found by the independent check's last pass, for the next release raise.** A release killed after it brought a store forward, while the newest log snapshot is still the previous release's, refuses its next start once: "the log snapshot was not written by this release's applier". The start after that serves with the right rows, because the refused start has already replaced the database with the snapshot's copy. It holds from a raise until the new release's first log snapshot. Nothing shows at release 5, which starts on a fresh store. To settle before the next raise: take a log snapshot at finalize, or accept the previous release's stamp on a snapshot from before the finalize.
+

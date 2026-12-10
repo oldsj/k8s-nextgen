@@ -45,7 +45,11 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 	if (r.Changeset == nil) == r.Approval.IsZero() {
 		return Result{}, &Rejected{[]kinds.Rejection{{Code: CodeOp, Message: "give a changeset or an approval, not both or neither"}}}
 	}
-	return a.turn(ctx, p, r.Tenant, a.budget(r.Changeset, !r.Approval.IsZero()), func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+	pass := mayPass(r.Changeset)
+	if !r.Approval.IsZero() {
+		pass = a.approvalMayPass(ctx, r.Approval)
+	}
+	return a.turn(ctx, p, r.Tenant, a.budget(r.Changeset, !r.Approval.IsZero()), pass, r.RequestID, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
 		p, err := a.resolve(v, p)
 		if err != nil {
 			return nil, Result{}, err
@@ -111,7 +115,7 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 // Approve evaluates a changeset in a turn and commits an approval entry holding its input, its
 // canonical diff and the diff's hash.
 func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequest) (Result, error) {
-	return a.turn(ctx, p, r.Tenant, a.budget(&r.Changeset, false), func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
+	return a.turn(ctx, p, r.Tenant, a.budget(&r.Changeset, false), false, r.RequestID, func(ctx context.Context, v store.View) (*entry.Entry, Result, error) {
 		p, err := a.resolve(v, p)
 		if err != nil {
 			return nil, Result{}, err
@@ -176,11 +180,19 @@ func (a *Admitter) budget(cs *Changeset, approval bool) store.Budget {
 }
 
 // turn waits for the actor's turn in the tenant, runs f on a fresh view, and proposes what f
-// returns. Once the turn starts it runs to its reply whatever the client does.
-func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, b store.Budget, f turnFunc) (Result, error) {
+// returns. Once the turn starts it runs to its reply whatever the client does. A person's or
+// agent's request is refused before it queues while its tenant's write budget is spent,
+// unless pass says its changeset may be one a spent budget never refuses, or its request ID
+// has a stored reply, which its turn returns (budget.go).
+func (a *Admitter) turn(ctx context.Context, p authz.Principal, tenant string, b store.Budget, pass bool, id ident.ID, f turnFunc) (Result, error) {
 	key, err := a.key(ctx, p, tenant)
 	if err != nil {
 		return Result{}, err
+	}
+	if !pass {
+		if err := a.budgetBefore(ctx, key, p, id); err != nil {
+			return Result{}, err
+		}
 	}
 	return a.run(ctx, key, b, f)
 }
@@ -229,14 +241,16 @@ func (a *Admitter) run(ctx context.Context, key fairq.Key, b store.Budget, f tur
 		return Result{}, err
 	}
 	e, res, err := f(ctx, v)
-	v.Close()
 	if err != nil || e == nil {
+		v.Close()
 		return res, err
 	}
-	if b, err := entry.Encode(e); errors.Is(err, entry.ErrTooBig) || err == nil && len(b) > entry.MaxBytes {
+	enc, err := entry.Encode(e)
+	if errors.Is(err, entry.ErrTooBig) || err == nil && len(enc) > entry.MaxBytes {
 		// An update carries each changed field's old value as well as its new one, so the
 		// limit is on old and new together: an object over about half the cap can be updated
 		// only by shrinking it a lot, or deleted.
+		v.Close()
 		why := ""
 		for _, r := range e.Rows {
 			if len(r.Old) > 0 {
@@ -244,8 +258,15 @@ func (a *Admitter) run(ctx context.Context, key fairq.Key, b store.Budget, f tur
 				break
 			}
 		}
-		return Result{}, reject(CodeTooBig, "", "the entry is %d bytes, over the limit of %d%s", len(b), entry.MaxBytes, why)
+		return Result{}, reject(CodeTooBig, "", "the entry is %d bytes, over the limit of %d%s", len(enc), entry.MaxBytes, why)
 	} else if err != nil {
+		v.Close()
+		return Result{}, err
+	}
+	// The write budget, against the turn's view: the one check that decides (budget.go).
+	err = a.budgetInTurn(v, e, len(enc))
+	v.Close()
+	if err != nil {
 		return Result{}, err
 	}
 	crashpoint.Hit("admit-propose")
@@ -357,6 +378,8 @@ func (a *Admitter) Figures() []store.Figure {
 		{Name: "admit_recent_turns", Value: st.RecentTurns},
 		{Name: "admit_recent_p50_ms", Value: ms(st.RecentP50)},
 		{Name: "admit_recent_max_ms", Value: ms(st.RecentMax)},
+		{Name: "admit_budget_refused_before", Value: a.bf.before.Load()},
+		{Name: "admit_budget_refused_in_turn", Value: a.bf.inTurn.Load()},
 	}
 }
 

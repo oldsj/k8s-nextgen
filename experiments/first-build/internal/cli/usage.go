@@ -57,6 +57,13 @@ func PrintUsage(rep api.UsageReply) {
 		if len(t.Shares) == 0 {
 			fmt.Fprintln(Out, "  nothing charged")
 		}
+		for _, b := range t.Budgets {
+			fmt.Fprintf(Out, "  write budget (%s): %d bytes a minute, %d at most; level now %d bytes", b.Share, b.Rate, b.Capacity, b.Level)
+			if b.AboveInMS > 0 {
+				fmt.Fprintf(Out, ", spent: above zero in %d ms of running time", b.AboveInMS)
+			}
+			fmt.Fprintln(Out)
+		}
 		for _, s := range t.Shares {
 			fmt.Fprintf(Out, "  %s: %d entries, %d bytes\n", s.Share, s.Entries, s.Bytes)
 			for _, a := range s.Heaviest {

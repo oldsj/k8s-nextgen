@@ -51,6 +51,11 @@ func (r *run) usageRows(tenants []ident.ID) (string, map[usageKey]store.UsageRow
 			fmt.Fprintf(&w, " %s %s %s %d %d;", x.Tenant, x.Share, x.Actor, x.Entries, x.Bytes)
 		}
 	}
+	lv, err := levelText(v, tenants) // budget.go
+	if err != nil {
+		return "", nil, first, err
+	}
+	w.WriteString(lv)
 	return w.String(), rows, first, nil
 }
 
@@ -160,6 +165,12 @@ func (r *run) usage() error {
 	if err := step("a decision that names no tenant", e, "", usageKey{r.root, store.ShareDecisions, r.writer}); err != nil {
 		return err
 	}
+	// The write budget's level, after each entry (budget.go), by a writer that is not the
+	// release's actor.
+	w2 := ident.New()
+	if err := r.usageLevels(kid, w2); err != nil {
+		return err
+	}
 	text, _, _, err := r.usageRows(tenants)
 	if err != nil {
 		return err
@@ -180,7 +191,7 @@ func (r *run) usage() error {
 	if err := r.close(); err != nil {
 		return err
 	}
-	if err := os.WriteFile(r.dir+".usage", []byte(fmt.Sprintln(r.kr, r.root, r.writer, kid)), 0o600); err != nil {
+	if err := os.WriteFile(r.dir+".usage", []byte(fmt.Sprintln(r.kr, r.root, r.writer, kid, w2)), 0o600); err != nil {
 		return err
 	}
 	defer os.Remove(r.dir + ".usage")
@@ -209,19 +220,20 @@ func (r *run) usage() error {
 }
 
 // usageChild opens the store, commits two entries, takes a snapshot, commits two more, half
-// of them in the tenant below the root, and prints the usage rows. The caller exits without
-// Close, so the parent's Open rebuilds from the snapshot and the log after it.
+// of them in the tenant below the root by a writer its level is charged for, and prints the
+// usage rows and the levels. The caller exits without Close, so the parent's Open rebuilds
+// from the snapshot and the log after it.
 func usageChild(r *run) (string, error) {
 	f, err := os.ReadFile(r.dir + ".usage")
 	if err != nil {
 		return "", err
 	}
 	hdr := strings.Fields(string(f))
-	if len(hdr) != 4 {
-		return "", fmt.Errorf("%s.usage: want kind revision, root, writer and a tenant", r.dir)
+	if len(hdr) != 5 {
+		return "", fmt.Errorf("%s.usage: want kind revision, root, writer, a tenant and a second writer", r.dir)
 	}
-	var kid ident.ID
-	for k, dst := range []*ident.ID{&r.kr, &r.root, &r.writer, &kid} {
+	var kid, w2 ident.ID
+	for k, dst := range []*ident.ID{&r.kr, &r.root, &r.writer, &kid, &w2} {
 		if *dst, err = ident.Parse(hdr[k]); err != nil {
 			return "", err
 		}
@@ -237,7 +249,7 @@ func usageChild(r *run) (string, error) {
 		}
 		e := r.insert(ident.New(), fmt.Sprintf("usage-child-%d", i), int64(i))
 		if i%2 == 1 {
-			e.Changeset.Tenant = kid
+			e.Changeset.Tenant, e.Changeset.Writer, e.Rows[0].Writer = kid, w2, w2
 		}
 		if _, err := r.commit(e, ""); err != nil {
 			return "", err

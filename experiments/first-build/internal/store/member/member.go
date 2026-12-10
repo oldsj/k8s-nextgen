@@ -82,6 +82,13 @@ type Options struct {
 	// marker or the log's own hard state show it reached, dropping the missing entries and
 	// saying so. Without it such a start is refused and nothing is changed.
 	AcceptLogLoss bool
+	// Stamp is this release. Each apply transaction writes it with the applied index in
+	// store_stamp, and a database whose stamp fails stampProblem's tests is rebuilt at start,
+	// as a damaged one is: another release's applier may have written it
+	// (plans/write-budgets.md, slice 2). 0 writes and checks no stamp. SameRelease asks the
+	// stamp to name this release, for a store at this release's cluster version.
+	Stamp       int64
+	SameRelease bool
 }
 
 // Status is a member's state for display.
@@ -372,6 +379,9 @@ func (m *Member) openDatabase() error {
 		if err != nil {
 			m.dbDamage = err.Error()
 		}
+		if err == nil {
+			problem = m.stampProblem(db, applied)
+		}
 		db.Close()
 		if err != nil {
 			problem = err.Error()
@@ -386,6 +396,26 @@ func (m *Member) openDatabase() error {
 		}
 		if err := m.rebuild(path, snapIndex, problem); err != nil {
 			return err
+		}
+		if snapIndex > 0 && m.opts.Stamp != 0 {
+			// The snapshot's copy must carry this release's stamp too. Rebuilding from the
+			// log's start below a snapshot is not built: refuse, changing nothing more.
+			db, err := sqlite.Open(path, false)
+			if err != nil {
+				return err
+			}
+			applied, _, err := readApplied(db)
+			why := m.stampProblem(db, applied)
+			if m.newerStore(db) {
+				why = "" // the release plan refuses it
+			}
+			db.Close()
+			if err == nil && why != "" {
+				err = errors.New(why)
+			}
+			if err != nil {
+				return fmt.Errorf("member: refusing to start: the log snapshot at %d was not written by this release's applier (%v); this build does not rebuild from the log below a snapshot", snapIndex, err)
+			}
 		}
 		if m.dbDamage != "" && snapIndex > 0 && m.opts.DBCheck != "rebuild" {
 			// The snapshot's copy must not be damaged too. (With rebuild, its SHA-256 was
@@ -407,6 +437,13 @@ func (m *Member) openDatabase() error {
 	}
 	if err := createStoreTables(m.db); err != nil {
 		return err
+	}
+	if m.opts.Stamp != 0 {
+		for _, q := range []string{stampTable, `INSERT OR IGNORE INTO store_stamp VALUES (1, 0, 0)`} {
+			if _, err := m.db.Exec(q); err != nil {
+				return err
+			}
+		}
 	}
 	if applied, term, err = readApplied(m.db); err != nil {
 		return err

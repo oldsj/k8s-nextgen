@@ -120,9 +120,12 @@ func (a *applier) charge(tx member.Tx, e *entry.Entry, gen, idx int64, size int)
 		return fmt.Errorf("the usage charge: the root tenant: %w", err)
 	}
 	tenant, actor, share := Charge(e, ident.ID(root))
-	return tx.Exec(`INSERT INTO store_usage (tenant, share, actor, entries, bytes) VALUES (?, ?, ?, 1, ?)
+	if err := tx.Exec(`INSERT INTO store_usage (tenant, share, actor, entries, bytes) VALUES (?, ?, ?, 1, ?)
 		ON CONFLICT (tenant, share, actor) DO UPDATE SET entries = entries + 1, bytes = bytes + excluded.bytes`,
-		b(tenant), share, b(actor), ChargeBytes(size))
+		b(tenant), share, b(actor), ChargeBytes(size)); err != nil {
+		return err
+	}
+	return a.levels(tx, e, idx, size, ident.ID(root)) // budget.go
 }
 
 // sizeFigures are the member's file sizes, in bytes, as status figures.

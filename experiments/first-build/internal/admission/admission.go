@@ -40,6 +40,7 @@ type Admitter struct {
 
 	mu     sync.Mutex
 	seeded map[string]ident.ID // the seed's actors by "type/name": controllers and the release
+	bf     budgetFigures       // Q0102 refusals (budget.go)
 }
 
 func New(s store.Store, q *fairq.Queue, o Options) *Admitter {

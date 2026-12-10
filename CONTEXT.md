@@ -55,7 +55,7 @@ A part of the system that observes current state and acts on it over time, writi
 _Avoid_: Operator, reconciler, workflow
 
 **Controller declaration**:
-What a controller states it acts on, reads, observes, writes and waits for: the kinds it acts on; the kinds and fields it reads, each with the path from a changed row to the object it acts on; the observations it reads; the decision kinds it writes; the fields that hold its due times, each with its form; and the outside systems it checks, each with a period. Its view and admission enforce it, and the order between controllers follows from it.
+What a controller states it acts on, reads, observes, writes and waits for: the kinds it acts on; the kinds and fields it reads, each with the path from a changed row to the object it acts on; the observations it reads; the decision kinds it writes; the fields that hold its due times, each with its form; the outside systems it checks, each with a period; and its decision budget. Its view and admission enforce it, and the order between controllers follows from it.
 _Avoid_: Watch, informer, dependencies, permissions
 
 **Trigger**:
@@ -65,6 +65,10 @@ _Avoid_: Event, edge, resync, evaluation
 **Due time**:
 A time at which a controller looks at an object again, such as the end of a restart's backoff, a progress deadline or a certificate's renewal. It takes one of four forms: a field of a decision, an entry's running time plus a declared duration, a record's last entry plus whole periods, or a time computed from a report. The first three are recorded in the store; the last is computed again from the next report or at a start.
 _Avoid_: Timer, requeue, resync period, timeout
+
+**Decision budget**:
+How many decisions one controller may write about one object: a number in hand, and one more after each stated length of running time, 20 and 30 s in the first build. A decision past it is held by the budget: not proposed, nothing written, and decided again from current state at the hold's end. The count is read from the store. A decision that records an observation the node will not repeat is never held. "Held" also names a retiring object held by what refers to it and a Held control plane, so a line about a budget says "held by its decision budget".
+_Avoid_: Rate limit, throttle, backoff, requeue
 
 **Step record**:
 A decision that holds what a job with steps outside the store wants and what is known about it. Its controller takes one next step from current state on each invocation. It keeps only what cannot be observed afterwards: an operation ID sent with a step, a handle an outside system returned, the last error and the next due time. It lists no steps ahead and has no failed state.

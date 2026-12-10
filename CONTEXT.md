@@ -31,7 +31,7 @@ An object a controller writes to record a choice it made about a declared object
 _Avoid_: Status, assignment, binding
 
 **Reference**:
-A typed link from one object to another. It is unresolved until its target exists, and a new reference to a retiring object stays unresolved. Once resolved, a declared object's reference stops its target being deleted; a decision's or observation's belongs to its target and is retired with it; history refers to an identity at a revision and blocks nothing.
+A typed link from one object to another. It is unresolved until its target exists, and a new reference to a retiring object stays unresolved. Once resolved, a declared object's reference stops its target being deleted, until the object that holds it has finished retiring; a decision's or observation's belongs to its target and is retired with it; history refers to an identity at a revision and blocks nothing.
 _Avoid_: Pointer, link, name reference, weak reference
 
 **Reference history**:
@@ -67,7 +67,7 @@ A decision that records how far a job with steps outside the store has got. Each
 _Avoid_: Workflow, saga, journal, checkpoint
 
 **Audit scan**:
-A pass at a long period that invokes every controller for every object it acts on. A decision it makes is a trigger that was missed, and is counted.
+A pass every hour, and at the end of every test run, that invokes every controller for every object it acts on. A decision it makes is a trigger that was missed, and is counted.
 _Avoid_: Resync, relist, periodic reconcile
 
 **Secret**:
@@ -99,7 +99,7 @@ The store-assigned identifier of an object, which never changes. A new object un
 _Avoid_: UID, name, key
 
 **Retirement**:
-What deleting a declared object starts: no new decisions, no new reference resolves to it, its controllers tear down what they made, and its outcome reports anything still held.
+What deleting a declared object starts: no new decisions, no new reference resolves to it, its controllers tear down what they made, and its outcome reports anything still held. Its own references hold until it completes.
 _Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:

@@ -1,0 +1,6 @@
+{"changes": [
+  {"op": "put", "kind": "gateway", "name": "edge", "fields": {"node": "fake-a", "address": "192.0.2.10"}},
+  {"op": "put", "kind": "gateway", "name": "spare", "fields": {"node": "fake-a", "address": "192.0.2.11"}},
+  {"op": "put", "kind": "domain", "name": "home", "fields": {"domain": "home.example.com",
+    "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns",
+    "directory": "https://127.0.0.1:1/directory"}}]}

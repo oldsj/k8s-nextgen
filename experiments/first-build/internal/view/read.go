@@ -633,8 +633,11 @@ func VolumeNode(v store.View, k Kinds, volume ident.ID) (string, error) {
 	return "", nil
 }
 
-// NodeVolumes lists the volumes fixed on node: "active" while the volume is live, "aside"
-// once it is deleted. The node keeps a deleted volume's data until a later purge.
+// NodeVolumes lists the volumes fixed on node: "active" while the volume is live or a
+// retiring object still refers to it, "aside" after. A deleted volume waits for its retiring
+// workload (plans/controllers.md, slice 1): the node is told to set it aside only once no
+// dependency reference resolves to it, so an instance that may still have it mounted is
+// stopped first. The node keeps a deleted volume's data until a later purge.
 func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error) {
 	out := []nodeproto.Volume{}
 	ts, err := Tenants(v, k)
@@ -669,6 +672,15 @@ func NodeVolumes(v store.View, k Kinds, node string) ([]nodeproto.Volume, error)
 			state := "active"
 			if vol.State != store.Live {
 				state = "aside"
+			}
+			if vol.State == store.Retiring {
+				refs, err := v.Referrers(vol.ID)
+				if err != nil {
+					return nil, err
+				}
+				if len(refs) > 0 {
+					state = "active"
+				}
 			}
 			// The data exists once this node reported the volume made or attached, unless
 			// volume replace --empty came after: then the record is stale until fixed again.

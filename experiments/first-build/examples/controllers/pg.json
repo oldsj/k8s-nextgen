@@ -1,0 +1,5 @@
+{"changes": [
+  {"op": "put", "kind": "volume", "name": "db", "fields": {"class": "pinned", "size": "64Mi"}},
+  {"op": "put", "kind": "workload", "name": "pg", "fields": {
+    "image": "docker.io/library/postgres:17",
+    "mounts": [{"volume": "db", "path": "/data"}]}}]}

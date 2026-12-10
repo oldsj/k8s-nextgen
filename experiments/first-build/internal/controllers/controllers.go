@@ -1,8 +1,9 @@
 // Package controllers holds the release's controllers: instances (placement, ends,
 // restarts and resets), diagnoses (with the damping bucket), outcomes (convergence and the
-// progress deadline) and retirement (the tombstone). Each is an actor of its
-// own, runs a work queue of workload identities with four workers, decides from the store and
-// the evidence, and writes only through Admitter.Decide.
+// progress deadline) and retirement (the tombstone, for every kind). Each is an actor of its
+// own, runs a work queue of object identities with four workers, decides from the store and
+// the evidence, and writes only through Admitter.Decide. The queues hold every workload, and
+// every retiring object of another kind (plans/controllers.md, slice 1).
 package controllers
 
 import (
@@ -14,6 +15,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
@@ -54,7 +56,11 @@ type Controllers struct {
 
 	mu        sync.Mutex
 	workloads map[ident.ID]bool
-	byInst    map[ident.ID]ident.ID // instance -> workload
+	// retiring are the retiring objects of every other kind: retirement writes each one's
+	// tombstone once nothing holds it, outcomes converges or fails its delete, and instances
+	// records what a node reports of a deleted volume.
+	retiring map[ident.ID]bool
+	byInst   map[ident.ID]ident.ID // instance -> workload
 
 	secretsSeen map[ident.ID]bool // secrets the secrets controller found missing a version
 
@@ -73,7 +79,7 @@ func New(o Options) *Controllers {
 		o.Buckets = diag.NewBuckets(o.Timing.Bucket, o.Timing.Refill)
 	}
 	return &Controllers{o: o, instances: newQueue(), outcomes: newQueue(), retirement: newQueue(), diagnoses: newQueue(),
-		workloads: map[ident.ID]bool{}, byInst: map[ident.ID]ident.ID{}}
+		workloads: map[ident.ID]bool{}, retiring: map[ident.ID]bool{}, byInst: map[ident.ID]ident.ID{}}
 }
 
 // Start reads every workload, starts the queues, and follows the store's changes. A resync
@@ -130,15 +136,25 @@ func (c *Controllers) scan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	rs, err := v.Retiring()
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	for _, w := range ws {
 		c.workloads[w.ID] = true
+	}
+	for _, o := range rs {
+		if o.Kind != c.k.Workload.Kind {
+			c.retiring[o.ID] = true
+		}
 	}
 	c.mu.Unlock()
 	return nil
 }
 
-// Poke queues every workload with every controller.
+// Poke queues every workload with every controller, and every other retiring object with
+// the three that act on one.
 func (c *Controllers) Poke() {
 	c.mu.Lock()
 	ids := make([]ident.ID, 0, len(c.workloads))
@@ -149,6 +165,27 @@ func (c *Controllers) Poke() {
 	for _, id := range ids {
 		c.enqueue(id)
 	}
+	c.pokeRetiring()
+}
+
+// pokeRetiring queues every retiring object that is not a workload.
+func (c *Controllers) pokeRetiring() {
+	c.mu.Lock()
+	others := make([]ident.ID, 0, len(c.retiring))
+	for id := range c.retiring {
+		others = append(others, id)
+	}
+	c.mu.Unlock()
+	for _, id := range others {
+		c.enqueueRetiring(id)
+	}
+}
+
+// enqueueRetiring queues a retiring object that is not a workload.
+func (c *Controllers) enqueueRetiring(id ident.ID) {
+	c.instances.Add(id)
+	c.outcomes.Add(id)
+	c.retirement.Add(id)
 }
 
 func (c *Controllers) enqueue(w ident.ID) {
@@ -171,6 +208,7 @@ func (c *Controllers) EvidenceChanged(inst ident.ID) {
 func (c *Controllers) forget(w ident.ID) {
 	c.mu.Lock()
 	delete(c.workloads, w)
+	delete(c.retiring, w)
 	for i, x := range c.byInst {
 		if x == w {
 			delete(c.byInst, i)
@@ -203,6 +241,33 @@ func (c *Controllers) watch(ctx context.Context) {
 			switch o.Kind {
 			case c.k.Route.Kind, c.k.Gateway.Kind, c.k.Domain.Kind, c.k.DNSRecord.Kind, c.k.Diagnosis.Kind, c.k.Tenant.Kind:
 				c.recordsChanges.Add(1)
+			}
+			// A retirement, of any kind. One that begins is followed until its tombstone. A
+			// tombstone may be what another retiring object waited for (dependents first),
+			// and changes what the nodes are told of a deleted volume.
+			switch ch2.Op {
+			case entry.Retire:
+				if o.Kind != c.k.Workload.Kind {
+					c.mu.Lock()
+					c.retiring[o.ID] = true
+					c.mu.Unlock()
+					c.enqueueRetiring(o.ID)
+				}
+			case entry.Tombstone:
+				c.outcomes.Add(o.ID)
+				c.pokeRetiring()
+				c.o.Sessions.Kick()
+			}
+			// A decision that may have stopped holding its declared object.
+			switch o.Kind {
+			case c.k.VolumeNode.Kind:
+				c.retirement.Add(view.ID(c.k.VolumeNode, o, "volume"))
+			case c.k.Certificate.Kind:
+				c.retirement.Add(view.ID(c.k.Certificate, o, "domain"))
+			case c.k.DNSRecord.Kind:
+				c.retirement.Add(view.ID(c.k.DNSRecord, o, "domain"))
+			case c.k.Diagnosis.Kind:
+				c.retirement.Add(view.ID(c.k.Diagnosis, o, "target"))
 			}
 			switch o.Kind {
 			case c.k.Workload.Kind:

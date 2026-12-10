@@ -785,7 +785,7 @@ if wants 8; then
 		stopfake "$F8V"
 		# Releases: a control plane built as release 5 bootstraps a store at cluster version 5.
 		REL=$ROOT/internal/release/release.go
-		sed 's/^const Version = 3$/const Version = 5/' "$REL" >"$WORK/release5.go"
+		sed 's/^const Version = 4$/const Version = 5/' "$REL" >"$WORK/release5.go"
 		cmp -s "$REL" "$WORK/release5.go" && fail "the release overlay changed nothing: release.go is not as expected"
 		printf '{"Replace": {"%s": "%s"}}\n' "$REL" "$WORK/release5.go" >"$WORK/overlay-r5.json"
 		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-r5.json" -o "$WORK/nextgen-r5" ./cmd/nextgen) >"$WORK/build-r5.txt" 2>&1 ||
@@ -795,8 +795,9 @@ if wants 8; then
 		serve "$WORK/nextgen-r5" "$D8R"
 		P8R=$PID
 		URL8R="http://$(cat "$D8R/nextgen.addr")"
-		# Release 3, this tree, is below cluster version 5 minus one: refused S0107.
-		fake fake-b "$WORK/fake8r" good=ok "$BIN" "$URL8R"
+		# Release 3 is below cluster version 5 minus one: refused S0107. This tree is release 4,
+		# which cluster version 5 takes, so its fake node says release 3.
+		FAKEFLAGS="--release 3" fake fake-b "$WORK/fake8r" good=ok "$BIN" "$URL8R"
 		F8R=$FPID
 		i=0
 		until grep -q '^refused S0107' "$WORK/fake8r/log"; do

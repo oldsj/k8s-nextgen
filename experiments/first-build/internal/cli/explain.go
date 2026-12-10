@@ -105,6 +105,9 @@ func printExplanation(ex view.Explanation) {
 			line += "; the name is now " + t.NameNow
 		}
 		fmt.Fprintln(Out, line)
+		for _, h := range t.HeldBy {
+			fmt.Fprintf(Out, "    held by: %s\n", h)
+		}
 		if t.Applied != "" {
 			fmt.Fprintf(Out, "    applied: %s\n", t.Applied)
 		}

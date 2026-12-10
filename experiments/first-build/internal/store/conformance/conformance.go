@@ -25,6 +25,13 @@
 //     and emptied, its sets made as admission makes them (plans/typed-references.md,
 //     decision 14); after each write RefsFromAt at the newest index equals RefsFrom, and each
 //     earlier index shows that write's set, by sub-field identity and record index.
+//  11. retirement: a retiring object's references are counted until its tombstone, and a
+//     tombstone is written only when no dependency reference resolves to the object
+//     (plans/controllers.md, slice 1). A retire entry leaves the object's references as they
+//     were; a tombstone of an object still referred to fails with the verdict held and
+//     changes nothing; a tombstone empties the object's references, the newest reference
+//     history equals them and the index before shows them; one entry that retires and
+//     tombstones an object applies, and replays to the same digest.
 //
 // The digest is a SHA-256 over every object's identity, kind revision, revision, writer and
 // fields, in identity order.
@@ -109,7 +116,7 @@ func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
 		f    func() error
 	}{{"verdicts", r.verdicts}, {"replay", r.replay}, {"rebuild", r.rebuild}, {"subscribe", r.subscribe},
 		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}, {"refhistory", r.refhistory},
-		{"records", r.records}} {
+		{"records", r.records}, {"retirement", r.retirement}} {
 		if err := c.f(); err != nil {
 			var f *Failure
 			if !errors.As(err, &f) {
@@ -1020,6 +1027,211 @@ func (r *run) records() error {
 		if show(got) != p.want {
 			return fail("records", "at index %s (write %d) the references were [%s], want [%s]", p.at, i, show(got), p.want)
 		}
+	}
+	return nil
+}
+
+// retire is an entry that begins id's retirement, and tombstone one that ends it.
+func (r *run) retire(id ident.ID) *entry.Entry {
+	e := r.changeset()
+	e.Rows = []entry.Row{{Op: entry.Retire, KindRev: r.kr, ID: id, Tenant: r.root, Name: r.names[id],
+		Rev: rev.Revision{Gen: rev.First, N: r.revs[id] + 1}, Prev: rev.Revision{Gen: rev.First, N: r.revs[id]}, Writer: r.writer}}
+	return e
+}
+
+func (r *run) tombstone(id ident.ID) *entry.Entry {
+	e := r.retire(id)
+	e.Rows[0].Op = entry.Tombstone
+	return e
+}
+
+// 11. retirement: a retiring object keeps its references until its tombstone, and an object
+// a dependency reference resolves to is not tombstoned.
+func (r *run) retirement() error {
+	v, err := r.s.Read(r.ctx, store.DefaultBudget)
+	if err != nil {
+		return err
+	}
+	kr, err := v.KindRev(r.kr)
+	v.Close()
+	if err != nil {
+		return err
+	}
+	kind := kr.Kind
+	// from refers to to; both are new, so no earlier check's references touch them.
+	from, to, both := ident.New(), ident.New(), ident.New()
+	for i, id := range []ident.ID{from, to, both} {
+		if _, err := r.commit(r.insert(id, fmt.Sprintf("retire-%d", i), int64(i)), ""); err != nil {
+			return err
+		}
+	}
+	if _, err := r.commit(r.refEntry(600, from, r.refsTo(kind, from, to)), ""); err != nil {
+		return err
+	}
+	if _, err := r.commit(r.refEntry(601, both, r.refsTo(kind, both, to)), ""); err != nil {
+		return err
+	}
+	state := func(id ident.ID, want store.State) error {
+		v, err := r.s.Read(r.ctx, store.DefaultBudget)
+		if err != nil {
+			return err
+		}
+		defer v.Close()
+		o, err := v.ObjectByID(id)
+		if err != nil {
+			return err
+		}
+		if o.State != want {
+			return fail("retirement", "object %s is %s, want %s", r.names[id], o.State, want)
+		}
+		return nil
+	}
+	// refs reads what src refers to now, what it referred to at an index, and who refers to to.
+	refs := func(src ident.ID, at *rev.Index) (held, referrers []ident.ID, err error) {
+		v, err := r.s.Read(r.ctx, store.DefaultBudget)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer v.Close()
+		var rs []store.Referrer
+		if at == nil {
+			rs, err = v.RefsFrom(src)
+		} else {
+			rs, err = v.RefsFromAt(*at, src)
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, x := range rs {
+			held = append(held, x.Target)
+		}
+		back, err := v.Referrers(to)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, x := range back {
+			referrers = append(referrers, x.From.ID)
+		}
+		return held, referrers, nil
+	}
+
+	// A retire entry writes no reference set: the object's references are as they were, and
+	// its target still counts it.
+	if _, err := r.commit(r.retire(from), ""); err != nil {
+		return err
+	}
+	if err := state(from, store.Retiring); err != nil {
+		return err
+	}
+	held, back, err := refs(from, nil)
+	if err != nil {
+		return err
+	}
+	if len(held) != 1 || held[0] != to || !slices.Contains(back, from) {
+		return fail("retirement", "after its retire entry, %s refers to %v and %s is referred to by %v; want the reference kept",
+			r.names[from], held, r.names[to], back)
+	}
+	// A tombstone of an object a dependency reference resolves to fails with its own verdict
+	// and changes nothing.
+	if _, err := r.commit(r.retire(to), ""); err != nil {
+		return err
+	}
+	before, err := r.digest(nil)
+	if err != nil {
+		return err
+	}
+	st0 := r.s.Status()
+	if _, err := r.commit(r.tombstone(to), store.VerdictHeld); err != nil {
+		return err
+	}
+	after, err := r.digest(nil)
+	if err != nil {
+		return err
+	}
+	if after != before {
+		return fail("retirement", "a failed tombstone moved the digest from %s to %s", before, after)
+	}
+	if got, want := r.s.Status().FailedBy[store.VerdictHeld], st0.FailedBy[store.VerdictHeld]+1; got != want {
+		return fail("retirement", "failed_%s is %d, want %d", store.VerdictHeld, got, want)
+	}
+	if err := state(to, store.Retiring); err != nil {
+		return err
+	}
+	if held, back, err = refs(from, nil); err != nil {
+		return err
+	} else if len(held) != 1 || !slices.Contains(back, from) {
+		return fail("retirement", "a failed tombstone changed the references: %s refers to %v, %s is referred to by %v",
+			r.names[from], held, r.names[to], back)
+	}
+	// The tombstone empties the object's references. The newest reference history says so,
+	// and the index before still shows them.
+	prior := r.s.Status().Applied
+	if _, err := r.commit(r.tombstone(from), ""); err != nil {
+		return err
+	}
+	if err := state(from, store.Retired); err != nil {
+		return err
+	}
+	now := r.s.Status().Applied
+	if held, back, err = refs(from, nil); err != nil {
+		return err
+	} else if len(held) != 0 || slices.Contains(back, from) {
+		return fail("retirement", "after its tombstone, %s refers to %v and %s is referred to by %v", r.names[from], held, r.names[to], back)
+	}
+	if held, _, err = refs(from, &now); err != nil {
+		return err
+	} else if len(held) != 0 {
+		return fail("retirement", "the newest reference history of %s holds %v after its tombstone", r.names[from], held)
+	}
+	if held, _, err = refs(from, &prior); err != nil {
+		return err
+	} else if len(held) != 1 || held[0] != to {
+		return fail("retirement", "at index %s, before its tombstone, %s referred to %v, want %s", prior, r.names[from], held, to)
+	}
+	// One entry that retires and tombstones an object: both rows apply, its references go,
+	// and then nothing refers to the target, whose own tombstone applies.
+	e := r.retire(both)
+	t := r.tombstone(both).Rows[0]
+	t.Rev.N, t.Prev.N = e.Rows[0].Rev.N+1, e.Rows[0].Rev.N
+	e.Rows = append(e.Rows, t)
+	if _, err := r.commit(e, ""); err != nil {
+		return err
+	}
+	if err := state(both, store.Retired); err != nil {
+		return err
+	}
+	if held, back, err = refs(both, nil); err != nil {
+		return err
+	} else if len(held) != 0 || len(back) != 0 {
+		return fail("retirement", "after one entry retired and tombstoned it, %s refers to %v and %s is referred to by %v",
+			r.names[both], held, r.names[to], back)
+	}
+	if _, err := r.commit(r.tombstone(to), ""); err != nil {
+		return err
+	}
+	if err := state(to, store.Retired); err != nil {
+		return err
+	}
+	before, err = r.digest(nil)
+	if err != nil {
+		return err
+	}
+	if err := r.close(); err != nil {
+		return err
+	}
+	if err := r.open(); err != nil {
+		return err
+	}
+	if after, err = r.digest(nil); err != nil {
+		return err
+	}
+	if after != before {
+		return fail("retirement", "the digest was %s before Close, %s after Open", before, after)
+	}
+	if held, back, err = refs(both, nil); err != nil {
+		return err
+	} else if len(held) != 0 || len(back) != 0 {
+		return fail("retirement", "after Open, %s refers to %v and %s is referred to by %v", r.names[both], held, r.names[to], back)
 	}
 	return nil
 }

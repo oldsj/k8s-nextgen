@@ -368,6 +368,7 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 	e := view.Explainer{
 		Live:    s.live(),
 		Started: s.Started, StartIndex: s.StartIdx,
+		Holds: holdLines,
 	}
 	id := func(name string) (ident.ID, error) {
 		x, err := ident.Parse(q.Get(name))

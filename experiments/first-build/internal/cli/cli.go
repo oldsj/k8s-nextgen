@@ -272,6 +272,9 @@ func PrintObject(w io.Writer, o api.Object) {
 	if o.Held != "" {
 		fmt.Fprintf(w, "  held       %s\n", o.Held)
 	}
+	for _, h := range o.HeldBy {
+		fmt.Fprintf(w, "  held by    %s\n", h)
+	}
 	if o.Describes != nil {
 		fmt.Fprintf(w, "  describes  kind revision %d (%s)\n", o.Describes.N, o.Describes.ID)
 	}

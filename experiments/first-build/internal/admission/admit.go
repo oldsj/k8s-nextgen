@@ -91,7 +91,7 @@ func (a *Admitter) Apply(ctx context.Context, p authz.Principal, r ApplyRequest)
 			return nil, Result{}, reject(CodeApprovalDiff, "", "the diff is not the one approved in %s\n%s", r.Approval,
 				describeDiff(v, approved.Diff, ev.diff))
 		}
-		res := Result{Objects: ev.objects, Outcomes: ev.outcomes, Rewritten: ev.rewritten, Warnings: ev.plan.Warnings}
+		res := ev.result()
 		if res.Objects == nil {
 			res.Objects = []ObjectResult{}
 		}

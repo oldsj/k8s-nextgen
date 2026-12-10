@@ -77,6 +77,9 @@ type View interface {
 	// Belonging lists the objects of the decision kind kind (the kind object's identity) that
 	// belong to target, through their belongs-to references.
 	Belonging(target, kind ident.ID) ([]Object, error)
+	// Retiring lists every retiring object, of every declared kind in every tenant: what a
+	// retirement has still to complete. It reads one table per kind.
+	Retiring() ([]Object, error)
 	// ByIndex lists the objects of the kind kind (the kind object's identity) whose one indexed
 	// field is v. For a declared kind these are the live objects only.
 	ByIndex(kind ident.ID, v kinds.Value) ([]Object, error)
@@ -998,6 +1001,39 @@ func (v *view) Belonging(target, kind ident.ID) ([]Object, error) {
 			return nil, err
 		}
 		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (v *view) Retiring() ([]Object, error) {
+	if err := v.bootstrapped(); err != nil {
+		return nil, err
+	}
+	var kindIDs []ident.ID
+	if err := v.each(func(scan func(...any) error) error {
+		var k []byte
+		err := scan(&k)
+		kindIDs = append(kindIDs, ident.ID(k))
+		return err
+	}, `SELECT DISTINCT kind FROM store_kind_revs ORDER BY kind`); err != nil {
+		return nil, err
+	}
+	var out []Object
+	for _, k := range kindIDs {
+		rs, err := v.revsOf(k)
+		if err != nil {
+			return nil, err
+		}
+		if rs[len(rs)-1].kr.Class != kinds.Declared {
+			continue
+		}
+		for _, r := range roots(rs) {
+			objs, err := v.all(r.kr, fmt.Sprintf(`SELECT %s FROM %s WHERE state = %d ORDER BY id`, columns(r.kr), table(r.root), Retiring))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, objs...) // read as a current read does: in the table's newest revision
+		}
 	}
 	return out, nil
 }

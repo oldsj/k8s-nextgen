@@ -51,6 +51,21 @@ type evaluation struct {
 	newKindRevs []kinds.KindRev
 	migrations  []*migration // changes to existing kinds (migrate.go)
 	rewritten   int
+	// retired are the deletes this entry also retires, with the tombstone's revision.
+	retired map[ident.ID]rev.Revision
+}
+
+// result is what an applied changeset answers: its objects, each delete this entry retired
+// shown as "retired" at its tombstone's revision, and what the others wait for.
+func (ev *evaluation) result() Result {
+	res := Result{Objects: []ObjectResult{}, Outcomes: ev.outcomes, Rewritten: ev.rewritten, Warnings: ev.plan.Warnings, Waits: ev.plan.Waits}
+	for _, o := range ev.objects {
+		if r, ok := ev.retired[o.ID]; ok && o.Op == string(entry.Retire) {
+			o.Op, o.Rev = "retired", r
+		}
+		res.Objects = append(res.Objects, o)
+	}
+	return res
 }
 
 // pending is one object the changeset writes.
@@ -327,17 +342,12 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		if pd.kr.ID == kindKind.ID {
 			continue
 		}
+		// A delete's row writes no reference set: a retiring object keeps the references it
+		// has until the entry that writes its tombstone, where the applier removes them
+		// (plans/controllers.md, slice 1).
 		var fields map[kinds.FieldID]kinds.Value
-		switch pd.row.Op {
-		case entry.Insert, entry.Update:
+		if pd.row.Op == entry.Insert || pd.row.Op == entry.Update {
 			fields = pd.row.Set
-		case entry.Retire:
-			fields = map[kinds.FieldID]kinds.Value{}
-			for _, f := range pd.kr.Fields {
-				if kinds.HoldsRefs(f) {
-					fields[f.ID] = kinds.AbsentValue() // a retiring object's references go
-				}
-			}
 		}
 		// One set per identity a written field owns: the field's own, or each reference
 		// sub-field's for a list of records (plans/typed-references.md, decision 1).
@@ -378,19 +388,47 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 	}
 
-	// Deletes: refused while a dependency resolves to the object, unless this changeset
-	// retires the referrer or rewrites the field without it.
+	// Deletes (plans/controllers.md, slice 1, decisions 1 and 2). A live referrer refuses the
+	// delete (P0301), unless this changeset deletes it too or rewrites the field without the
+	// target. A retiring referrer does not refuse it: the delete is accepted and waits, and
+	// the plan says for what. An object is held while a dependency reference resolves to it
+	// from an object this entry does not retire, or while a decision that belongs to it still
+	// holds something (holds.go). A delete of an object nothing holds retires it in this
+	// entry: a tombstone row follows its retire row. Dependents first: a referrer deleted in
+	// the same changeset holds its target exactly when it is held itself.
 	depended := map[ident.ID]bool{}
-	for id, pd := range deletes {
+	held := map[ident.ID]bool{}
+	type sameSet struct {
+		from ident.ID
+		line string
+	}
+	inSet := map[ident.ID][]sameSet{}
+	for _, pd := range objs {
+		if pd.row.Op != entry.Retire {
+			continue
+		}
+		id := pd.row.ID
 		refs, err := v.Referrers(id)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range refs {
-			if deletes[r.From.ID] != nil {
+			if rewritten[[2]any{r.From.ID, r.Field}] && !targets(newRefs[r.From.ID][r.Field], id) {
 				continue
 			}
-			if rewritten[[2]any{r.From.ID, r.Field}] && !targets(newRefs[r.From.ID][r.Field], id) {
+			if deletes[r.From.ID] != nil || r.From.State != store.Live {
+				h, err := referrerHold(v, t.ID, r)
+				if err != nil {
+					return nil, err
+				}
+				h.State = store.Retiring.String() // as it is once this entry applies
+				line := fmt.Sprintf("%s waits for %s", pd.row.Name, h)
+				if deletes[r.From.ID] != nil {
+					inSet[id] = append(inSet[id], sameSet{r.From.ID, line})
+				} else {
+					held[id] = true
+					ev.plan.Waits = append(ev.plan.Waits, line)
+				}
 				continue
 			}
 			fkr, err := v.KindRev(r.From.KindRev)
@@ -413,6 +451,37 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			}
 			depended[id] = true
 		}
+		ds, err := decisionHolds(v, id)
+		if err != nil {
+			return nil, err
+		}
+		if len(ds) > 0 {
+			held[id] = true
+		}
+	}
+	for again := true; again; {
+		again = false
+		for id := range deletes {
+			if held[id] {
+				continue
+			}
+			for _, s := range inSet[id] {
+				if held[s.from] {
+					held[id], again = true, true
+					break
+				}
+			}
+		}
+	}
+	for _, pd := range objs {
+		if pd.row.Op != entry.Retire {
+			continue
+		}
+		for _, s := range inSet[pd.row.ID] {
+			if held[s.from] {
+				ev.plan.Waits = append(ev.plan.Waits, s.line)
+			}
+		}
 	}
 	for id, pd := range deletes {
 		if pd.kr.Name == "secret" && !depended[id] {
@@ -431,6 +500,11 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 		for _, w := range waiting {
 			if rewritten[[2]any{w.From.ID, w.Field}] {
+				continue
+			}
+			// A retiring object keeps the references it has and gains none: its waiting
+			// reference stays unresolved, so a new object is not held by one on its way out.
+			if w.From.State != store.Live {
 				continue
 			}
 			e.Resolves = append(e.Resolves, entry.Resolve{From: w.From.ID, Field: w.Field, Pos: w.Pos, Target: pd.row.ID})
@@ -487,6 +561,19 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	for _, pd := range objs {
 		e.Rows = append(e.Rows, pd.row)
 		ev.objects = append(ev.objects, ObjectResult{Op: string(pd.row.Op), Kind: pd.kr.Name, Name: pd.row.Name, ID: pd.row.ID, Rev: pd.row.Rev})
+		// A delete of an object nothing holds retires it here: the tombstone row follows the
+		// retire row, so every retired object has a retiring revision. Its writer stays the
+		// one who deleted it. The applier removes the object's references with it.
+		retired := pd.row.Op == entry.Retire && !held[pd.row.ID]
+		if retired {
+			tomb := entry.Row{Op: entry.Tombstone, KindRev: pd.row.KindRev, ID: pd.row.ID, Tenant: pd.row.Tenant, Name: pd.row.Name,
+				Rev: pd.row.Rev.Next(gen), Prev: pd.row.Rev, Writer: pd.row.Writer}
+			e.Rows = append(e.Rows, tomb)
+			if ev.retired == nil {
+				ev.retired = map[ident.ID]rev.Revision{}
+			}
+			ev.retired[pd.row.ID] = tomb.Rev
+		}
 		od := ObjectDiff{Op: string(pd.row.Op), Kind: pd.kr.Name, Name: pd.row.Name, Fields: []FieldDiff{}}
 		if pd.row.Op != entry.Insert {
 			od.ID = pd.row.ID
@@ -546,9 +633,18 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			e.Rows = append(e.Rows, rows...)
 		}
 
+		// A put's outcome converges at commit for a kind nothing converges. A delete's
+		// converges when the object is retired, for every kind (decision 4): here, when this
+		// entry retires it; else by controller:outcomes, once its tombstone is written.
 		state := "progressing"
 		if pd.kr.Converges == "commit" {
 			state = "converged"
+		}
+		if pd.row.Op == entry.Retire {
+			state = "progressing"
+			if retired {
+				state = "converged"
+			}
 		}
 		vals := map[kinds.FieldID]kinds.Value{}
 		for _, f := range outcomeKR.Fields {

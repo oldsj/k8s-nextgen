@@ -307,7 +307,19 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principa
 		return err
 	}
 	out.Held = heldFor(out.Kind)
+	if rp == nil && o.State == store.Retiring {
+		if out.HeldBy, err = holdLines(v, o.ID); err != nil {
+			return err
+		}
+	}
 	return writeJSON(w, out)
+}
+
+// holdLines says what holds a retiring object, for a read and for explain: its referrers
+// and the decisions that belong to it (plans/controllers.md, slice 1).
+func holdLines(v store.View, id ident.ID) ([]string, error) {
+	hs, err := admission.Holds(v, id)
+	return admission.HoldLines(hs, 16), err
 }
 
 // heldKinds are the kinds whose work is written outside the machine: a restored control

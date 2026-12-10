@@ -1,7 +1,6 @@
 package admission
 
 import (
-	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
-	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -25,9 +23,9 @@ import (
 // A workload's mounts[].volume is a reference (plans/typed-references.md, slice 2): whether a
 // volume exists, and which one, is the reference as rr resolves it, never a second lookup of
 // the name. A volume a live workload attaches is not deleted by the one rule, P0301
-// (evaluate.go), which reads the stored references. A volume a retiring workload may still
-// have mounted is not deleted either: R0303, here, since a retiring workload holds no
-// reference.
+// (evaluate.go), which reads the stored references. A retiring workload keeps its references
+// (plans/controllers.md, slice 1): a delete of its volume is accepted and waits for it, and
+// R0303 is gone.
 func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
 	var vols, wls []*pending
 	for _, pd := range objs {
@@ -96,16 +94,12 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 	// workloads that are not retired and that it does not delete.
 	//   - A live workload's mount is matched by the volume's name: its reference holds the live
 	//     volume of that name (decision 8 of plans/typed-references.md).
-	//   - A retiring workload holds no reference: its sets are cleared when its retirement
-	//     begins. Its instance may still run with its volumes mounted until its node reports
-	//     it stopped, so its mounts are the references it held at the index before its
-	//     retirement began, matched by the volume's identity. That index is found in its own
-	//     history (retiringSince), not from its current revision: a migration of its kind
-	//     writes a retiring object again. On a store that kept no history of references then,
-	//     by name, as release 2 did.
-	attach := map[string]attacher{}         // volume name -> a live workload that attaches it
-	retiring := map[ident.ID]attacher{}     // volume identity -> a retiring workload that attached it
-	retiringByName := map[string]attacher{} // the same, where its references are not known
+	//   - A retiring workload keeps the references it had until its tombstone: its instance
+	//     may still run with its volumes mounted until its node reports it stopped. Its
+	//     mounts are those references, matched by the volume's identity, since the name may
+	//     belong to a new volume by now.
+	attach := map[string]attacher{}     // volume name -> a live workload that attaches it
+	retiring := map[ident.ID]attacher{} // volume identity -> a retiring workload that attaches it
 	changed := map[ident.ID]bool{}
 	var put []*pending
 	for _, pd := range wls {
@@ -135,17 +129,7 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 				}
 				continue
 			}
-			began, err := retiringSince(v, w)
-			if err != nil {
-				return nil, err
-			}
-			refs, err := v.RefsFromAt(rev.Index{Gen: began.Gen, I: began.I - 1}, w.ID)
-			if errors.Is(err, store.ErrRefsUnknown) || began.I == 0 {
-				for _, m := range view.FMounts(wkr, w) {
-					retiringByName[m.Volume] = who
-				}
-				continue
-			}
+			refs, err := v.RefsFrom(w.ID)
 			if err != nil {
 				return nil, err
 			}
@@ -162,21 +146,6 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 		after = nextPos
 	}
 
-	// A volume a retiring workload may still have mounted is not deleted (R0303). The one
-	// rule (P0301) covers a live workload's mounts only, since a retiring one holds no
-	// reference; deleting the workload and the volume in one changeset is not refused.
-	for _, pd := range vols {
-		if pd.row.Op != entry.Retire {
-			continue
-		}
-		who, ok := retiring[pd.row.ID]
-		if !ok {
-			who, ok = retiringByName[pd.row.Name]
-		}
-		if ok {
-			refuse(pd.row.Name, "", "R0303", map[string]string{"volume": pd.row.Name, "workload": who.name})
-		}
-	}
 	deleted := map[string]bool{}
 	for _, pd := range vols {
 		if pd.row.Op == entry.Retire {
@@ -242,9 +211,6 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 			if !ok {
 				other, ok = retiring[ref.ref.Target]
 			}
-			if !ok {
-				other, ok = retiringByName[m.Volume]
-			}
 			if ok && other.id != pd.row.ID {
 				refuse(name, field+".volume", "R0302", map[string]string{"volume": m.Volume, "workload": name, "other": other.name})
 				continue
@@ -274,30 +240,6 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 		}
 	}
 	return lines, nil
-}
-
-// retiringSince is the log index of the revision at which a retiring object's retirement
-// began: the first retiring revision after its last live one. The object's current revision
-// is not it once anything writes the retiring object again, as a migration of its kind does
-// (it rewrites every live and retiring object one revision up). The zero index if its history
-// holds no such revision.
-func retiringSince(v store.View, o store.Object) (rev.Index, error) {
-	hist, err := v.History(o.ID)
-	if err != nil {
-		return rev.Index{}, err
-	}
-	var began rev.Index
-	for _, h := range hist {
-		switch h.State {
-		case store.Live:
-			began = rev.Index{}
-		case store.Retiring:
-			if began.I == 0 {
-				began = h.Index
-			}
-		}
-	}
-	return began, nil
 }
 
 // attacher is a workload that attaches a volume, by identity and name.

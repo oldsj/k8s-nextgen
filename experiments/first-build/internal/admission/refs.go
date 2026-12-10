@@ -98,8 +98,9 @@ func (r *refResolver) resolve(tk kinds.KindRev, name string) (ident.ID, string, 
 	return o.ID, "resolved", nil
 }
 
-// of is every reference pd's values hold after the change, resolved. A retiring object holds
-// none. The answer is kept, so each reference is looked up once in an evaluation.
+// of is every reference pd's values hold after the change, resolved. A delete resolves none:
+// its object keeps the references it has, as they are, until its tombstone. The answer is
+// kept, so each reference is looked up once in an evaluation.
 func (r *refResolver) of(pd *pending) ([]resolvedRef, error) {
 	if got, ok := r.done[pd]; ok {
 		return got, nil

@@ -47,6 +47,10 @@ type Story struct {
 	Late      []string       `json:"late,omitempty"`
 	Missing   []string       `json:"missing"`
 	Diagnosis []string       `json:"diagnosis,omitempty"`
+	// HeldBy says, for a retiring object, what holds it now: each referrer, by identity and
+	// state, and each decision that belongs to it and still holds something. Empty once
+	// nothing holds it: its tombstone is next.
+	HeldBy []string `json:"held_by,omitempty"`
 }
 
 type ObjectFacts struct {
@@ -86,6 +90,9 @@ type Explainer struct {
 	// StartIndex is the log index when this control plane started. A generation placed at or
 	// before it may have had reports this run never saw.
 	StartIndex rev.Index
+	// Holds lists what holds a retiring object, as lines (admission.Holds: the rule is
+	// admission's, and this package does not import it).
+	Holds func(v store.View, id ident.ID) ([]string, error)
 }
 
 // ByChangeset explains a changeset: one story per outcome's target.
@@ -165,6 +172,11 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 	if o.State != store.Live {
 		if now, err := v.Object(o.Tenant, o.Kind, o.Name); err == nil && now.ID != o.ID {
 			st.NameNow = now.ID.String()
+		}
+	}
+	if o.State == store.Retiring && e.Holds != nil {
+		if st.HeldBy, err = e.Holds(v, o.ID); err != nil {
+			return st, err
 		}
 	}
 	// The range of the log this story covers.

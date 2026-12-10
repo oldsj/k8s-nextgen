@@ -46,8 +46,9 @@ func (m MapNames) KindName(kind ident.ID) (string, bool) {
 // the entry resolves, the policies in force ([] in stage 1) and the checks ("passed": the
 // entry would not exist otherwise).
 //
-// It leaves out revisions, log indexes, timestamps, new identities and rows of decision kinds
-// (outcomes the leader opens), so unrelated writes do not change it.
+// It leaves out revisions, log indexes, timestamps, new identities, rows of decision kinds
+// (outcomes the leader opens) and tombstone rows (the leader's, for a delete nothing holds),
+// so unrelated writes do not change it.
 func Canonical(e *Entry, names Names) (json.RawMessage, Hash, error) {
 	newIDs := map[ident.ID]string{} // identities this entry creates, with their names
 	krs := map[ident.ID]kinds.KindRev{}
@@ -116,7 +117,10 @@ func Canonical(e *Entry, names Names) (json.RawMessage, Hash, error) {
 		if err != nil {
 			return nil, Hash{}, err
 		}
-		if kr.Class == kinds.Decision {
+		// A tombstone in a changeset's entry is the leader's, as an outcome is: whether a
+		// delete also retires its object depends on what holds it at commit, so an approved
+		// delete is the same diff either way.
+		if kr.Class == kinds.Decision || r.Op == Tombstone {
 			continue
 		}
 		tp, err := tenantPath(r.Tenant)

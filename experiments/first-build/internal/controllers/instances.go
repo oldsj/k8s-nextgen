@@ -53,6 +53,12 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		return nil // the outcomes controller forgets it once its delete's outcome converged
 	}
 	k := c.k
+	if w.Kind != k.Workload.Kind {
+		if w.Kind == k.Volume.Kind {
+			return c.reconcileVolume(ctx, v, w)
+		}
+		return nil
+	}
 	inst, has, err := view.InstanceOf(v, k, wid)
 	if err != nil {
 		return err
@@ -130,7 +136,17 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		case "placed":
 			end, ok := c.o.Evidence.Ended(inst.ID, gen)
 			if !ok {
-				return nil // the node is told to stop it; wait for its report
+				// A removed node reports nothing more: its instance is stopped by decision,
+				// so the retirement completes (plans/controllers.md, slice 1).
+				ns, rec, err := view.ReadNodeSession(v, k, node)
+				if err != nil {
+					return err
+				}
+				if !rec || !ns.Removed {
+					return nil // the node is told to stop it; wait for its report
+				}
+				d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and node %s was removed, so execution %d is not waited for", inst.Name, node, gen)
+				break
 			}
 			d.Reason = fmt.Sprintf("%s: stopped; execution %d %s on %s", inst.Name, gen, describe(end), node)
 		default:
@@ -327,6 +343,48 @@ func (c *Controllers) fixVolume(ctx context.Context, v store.View, w store.Objec
 	}
 	c.instances.Add(w.ID)
 	return nil
+}
+
+// reconcileVolume is controller:instances for a retiring volume (plans/controllers.md, slice 1,
+// decision 3). What holds a deleted volume is its volume_node while its state is fixed: the
+// node may still hold the data in use. A retirement reads only the store, so the node's
+// report becomes a decision here:
+//   - aside, once no reference resolves to the volume any more (so the node has been told to
+//     set it aside) and the node reports it set aside;
+//   - lost, once the node was removed: its report is not waited for.
+func (c *Controllers) reconcileVolume(ctx context.Context, v store.View, vol store.Object) error {
+	if vol.State != store.Retiring {
+		return nil
+	}
+	rec, ok, err := view.VolumeNodeRecord(v, c.k, vol.ID)
+	if err != nil || !ok {
+		return err
+	}
+	if st := view.Str(c.k.VolumeNode, rec, "state"); st != "" && st != "fixed" {
+		return nil
+	}
+	node := view.Str(c.k.VolumeNode, rec, "node")
+	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID}
+	set := func(state string) error {
+		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: rec.ID, Prev: rec.Rev,
+			Fields: map[string]json.RawMessage{"state": raw(state)}}}
+		return c.decide(ctx, v, instancesP, d)
+	}
+	if ns, has, err := view.ReadNodeSession(v, c.k, node); err != nil {
+		return err
+	} else if has && ns.Removed {
+		d.Reason = fmt.Sprintf("volume %s: node %s was removed; its data there is lost to the cluster, and its report is not waited for", vol.Name, node)
+		return set("lost")
+	}
+	refs, err := v.Referrers(vol.ID)
+	if err != nil || len(refs) > 0 || c.o.Evidence == nil {
+		return err // a retiring workload still refers to it: the node is not yet told to set it aside
+	}
+	if c.o.Evidence.Volume(node, vol.ID).State != "aside" {
+		return nil
+	}
+	d.Reason = fmt.Sprintf("volume %s: node %s reports it set aside for a later purge", vol.Name, node)
+	return set("aside")
 }
 
 // volumeContents records what is known of a pinned volume's data, one decision at a time:

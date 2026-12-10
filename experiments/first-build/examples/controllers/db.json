@@ -1,0 +1,1 @@
+{"changes": [{"op": "put", "kind": "volume", "name": "db", "fields": {"class": "pinned", "size": "64Mi"}}]}

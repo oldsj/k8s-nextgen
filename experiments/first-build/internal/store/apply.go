@@ -22,18 +22,24 @@ type applier struct{ s *store }
 
 // Verdicts. A data error fails the entry: its writes roll back, it is recorded as failed
 // under one verdict, and the member keeps running. Three verdicts are the ones the design
-// names; any other data error is recorded under the fourth, so status shows it apart. An
+// names, and a fourth is the tombstone's own; any other data error is recorded under other,
+// so status shows it apart. An
 // environment error (I/O, a full disk) is not a verdict: the member's transaction records it
 // as a fault, and the process exits before anything is recorded; the restart replays.
 const (
 	VerdictPrev     = "prev"     // the previous revision does not match (the tripwire)
 	VerdictIdentity = "identity" // the identity exists
 	VerdictName     = "name"     // the live name is taken
-	VerdictOther    = "other"    // any other data error
+	// VerdictHeld: the entry writes a tombstone of an object that a dependency reference still
+	// resolves to once the entry's rows and references are applied (plans/controllers.md,
+	// slice 1). A retiring object keeps its references until its own tombstone, so nothing it
+	// refers to is retired before it.
+	VerdictHeld  = "held"
+	VerdictOther = "other" // any other data error
 )
 
 // Verdicts in the order status lists them.
-var Verdicts = []string{VerdictPrev, VerdictIdentity, VerdictName, VerdictOther}
+var Verdicts = []string{VerdictPrev, VerdictIdentity, VerdictName, VerdictHeld, VerdictOther}
 
 // verdictError is a failure the applier decided from the data it read in the entry's own
 // transaction: the row at the previous revision, the identity lookup, the live-name lookup.
@@ -172,9 +178,13 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		changeset = b(ident.ID{}) // the bootstrap, and approvals, belong to no changeset
 	}
 	moves, moved := 0, 0
+	var tombstoned []entry.Row
 	for _, r := range e.Rows {
 		if r.Op == entry.Move {
 			moves++
+		}
+		if r.Op == entry.Tombstone {
+			tombstoned = append(tombstoned, r)
 		}
 	}
 	for i, r := range e.Rows {
@@ -236,6 +246,27 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		}
 		ref := entry.Ref{Pos: r.Pos, Kind: ident.ID(kind), Tenant: ident.ID(tenant), Name: name, Target: r.Target, Obl: entry.Obligation(obl)}
 		if err := refHistoryRow(tx, r.From, r.Field, &ref, gen, idx); err != nil {
+			return nil, err
+		}
+	}
+	// Tombstones, after every row, reference set and resolve of the entry. The references a
+	// retired object held go, with a reference history row each, so the history shows them
+	// up to the index before. Then no dependency reference may still resolve to it. Both come
+	// at the entry's end, so an entry that retires a referrer and its target applies in either
+	// row order, and a reference set the entry wrote for a tombstoned object does not stay.
+	for _, r := range tombstoned {
+		if err := clearRefs(tx, r.ID, gen, idx); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range tombstoned {
+		var src []byte
+		err := tx.QueryRow(`SELECT src FROM store_refs WHERE target = ? AND obligation = ? ORDER BY src, field, pos LIMIT 1`,
+			b(r.ID), int(entry.Dependency)).Scan(&src)
+		if err == nil {
+			return nil, failWith(VerdictHeld, "tombstone of %s (%s): object %s still refers to it; a retiring object keeps its references until its own tombstone",
+				r.ID, r.Name, ident.ID(src))
+		} else if !errors.Is(err, member.ErrNoRows) {
 			return nil, err
 		}
 	}
@@ -417,6 +448,31 @@ func setRefs(tx member.Tx, rs entry.RefSet, gen, idx int64) error {
 	}
 	for pos := range before {
 		if err := refHistoryRow(tx, rs.From, rs.Field, &entry.Ref{Pos: pos}, gen, idx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearRefs removes every reference src holds, in every field, and writes the reference
+// history row that says each is gone from this index. A tombstone's entry calls it.
+func clearRefs(tx member.Tx, src ident.ID, gen, idx int64) error {
+	var list string
+	if err := tx.QueryRow(`SELECT json_group_array(json_array(field, pos)) FROM store_refs WHERE src = ?`, b(src)).Scan(&list); err != nil {
+		return err
+	}
+	var held [][2]int64
+	if err := json.Unmarshal([]byte(list), &held); err != nil {
+		return fmt.Errorf("the references of %s: %w", src, err)
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	if err := tx.Exec(`DELETE FROM store_refs WHERE src = ?`, b(src)); err != nil {
+		return err
+	}
+	for _, x := range held {
+		if err := refHistoryRow(tx, src, kinds.FieldID(x[0]), &entry.Ref{Pos: int(x[1])}, gen, idx); err != nil {
 			return err
 		}
 	}

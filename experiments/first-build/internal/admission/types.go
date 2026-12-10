@@ -69,6 +69,11 @@ type Plan struct {
 	// Warnings are for the writer: a write to an object another tenant's migration rewrote
 	// (decision 17).
 	Warnings []string `json:"warnings,omitempty"`
+	// Waits says, for each delete that is accepted and does not retire its object at once,
+	// each referrer it waits for: "db waits for workload pg <identity> (retiring), through
+	// mounts[0].volume" (plans/controllers.md, slice 1). The referrer is named by identity,
+	// since its name may already belong to a new object.
+	Waits []string `json:"waits,omitempty"`
 }
 
 // MigrationPlan is one kind change: the kind's changes, then every object it rewrites,
@@ -180,6 +185,9 @@ type Result struct {
 	// outcome (decision 16). Warnings are the plan's, for the writer (decision 17).
 	Rewritten int      `json:"rewritten,omitempty"`
 	Warnings  []string `json:"warnings,omitempty"`
+	// Waits are the plan's: what each delete that did not retire its object waits for. An
+	// object's op is "retired" when the delete's own entry retired it, "retire" otherwise.
+	Waits []string `json:"waits,omitempty"`
 }
 
 type ObjectResult struct {

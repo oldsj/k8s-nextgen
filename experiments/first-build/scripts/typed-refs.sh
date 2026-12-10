@@ -42,8 +42,9 @@
 #   - `node remove NAME` prints enrolment's lines, among them "retired node
 #     object NAME (...)", then "removed NAME"; refused while an object names the
 #     node: "error[A0105] node NAME is named by KIND OBJ; change it first".
-#   - `get --id ID --field state` reads "retiring" for a deleted object and for an
-#     actor enrolment retired.
+#   - `get --id ID --field state` reads "retired" for a deleted object nothing
+#     holds, and for an actor enrolment retired (release 4, plans/controllers.md
+#     slice 1: the delete's own entry retires it); "retiring" while something does.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -261,10 +262,10 @@ if wants 1; then
 fi
 
 # fake DIR SERVER-DIR: run the fake node n1 against the server in SERVER-DIR, its
-# workload pg running; its output is DIR/log.
+# workload pg running; its output is DIR/log. FAKEFLAGS adds flags.
 fake() {
 	mkdir -p "$1"
-	"$BIN" fake run --server "http://$(cat "$2/nextgen.addr")" --node n1 --token "$TOKEN_n1" --dir "$1" --script "pg=ok" >>"$1/log" 2>&1 &
+	"$BIN" fake run --server "http://$(cat "$2/nextgen.addr")" --node n1 --token "$TOKEN_n1" --dir "$1" --script "pg=ok" ${FAKEFLAGS:-} >>"$1/log" 2>&1 &
 	FPID=$!
 }
 stopfake() {
@@ -407,7 +408,9 @@ if wants 2; then
 	start "$D" "$R2"
 	pgsetup
 	at "$X/pg.json" demo >/dev/null
-	fake "$WORK/f2r" "$D"
+	# A cluster at version 2 gives no work to an agent above release 3, and this
+	# tree is release 4: the same fake node says release 3.
+	FAKEFLAGS="--release 3" fake "$WORK/f2r" "$D"
 	waitlog "$WORK/f2r/log" '^volume demo/db attached$'
 	waitlog "$WORK/f2r/log" '^secret pg/0 generation 1: pgpass version 1 '
 	stopfake
@@ -426,7 +429,7 @@ if wants 2; then
 	[ "$C8" != 0 ] || fail "this build served the release 2 store"
 	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on the release 2 store"
 	OUT=$(tail -n +$((n0 + 1)) "$D.out")
-	need "release 3 refuses this store at cluster version 2, and writes no store entry. The plan:" "the start on the release 2 store"
+	need "release 4 refuses this store at cluster version 2, and writes no store entry. The plan:" "the start on the release 2 store"
 	need "error[P0508] ~ mounts (field 11): its sub-field volume (field 18) changes type from string to ref to volume" "the start on the release 2 store"
 	need "error[P0508] ~ secrets (field 12): its sub-field secret (field 20) changes type from string to ref to secret" "the start on the release 2 store"
 	ERR=$(grep 'does not bring this store forward' "$D.err" | tail -1)
@@ -730,14 +733,14 @@ if wants 4; then
 	stop
 	start "$D"
 	nx 0 get --id "$A2" --field state
-	[ "$OUT" = retiring ] || fail "n2's actor is $OUT after the restart"
+	[ "$OUT" = retired ] || fail "n2's actor is $OUT after the restart"
 	nx any get grant "node-$A2" --tenant root
 	[ "$CODE" != 0 ] || fail "n2's grant node-$A2 is still live after the restart: $OUT"
 	nx 0 get node n2 --tenant root --field state
 	[ "$OUT" = live ] || fail "node n2's object is $OUT after the restart"
 	nx 0 get node n2 --tenant root --field actor
 	[ "$OUT" = "$A2" ] || fail "node n2's actor field is $OUT after the restart"
-	say "6. restarted cleanly with edge3 naming n2: n2's actor $A2 is retiring, its grant node-$A2 is gone, node n2 is live, its actor field unchanged"
+	say "6. restarted cleanly with edge3 naming n2: n2's actor $A2 is retired, its grant node-$A2 is gone, node n2 is live, its actor field unchanged"
 
 	# 7. edge3 names n1; then node remove n2 succeeds and the node object retires.
 	g4 edge3 n1 192.0.2.13
@@ -746,13 +749,13 @@ if wants 4; then
 	need "removed n2" "node remove n2"
 	need "retired node object n2" "node remove n2"
 	nx 0 get --id "$N2" --field state
-	[ "$OUT" = retiring ] || fail "node n2's object is $OUT after node remove"
+	[ "$OUT" = retired ] || fail "node n2's object is $OUT after node remove"
 	nx any get node n2 --tenant root
 	[ "$CODE" != 0 ] || fail "get node n2 found a live node n2 after node remove: $OUT"
-	say "7. after edge3 names n1, node remove n2 prints \"retired node object n2\" and \"removed n2\"; node n2's object ($N2) is retiring; get node n2 by name: not found"
+	say "7. after edge3 names n1, node remove n2 prints \"retired node object n2\" and \"removed n2\"; node n2's object ($N2) is retired; get node n2 by name: not found"
 
 	# The traps of "What could go wrong": a removed node's token added again, while
-	# its old node object is retiring: enrolment puts a new one under the same name,
+	# its old node object is retired: enrolment puts a new one under the same name,
 	# with a new identity and the new actor, and a restart starts.
 	TOKEN_n2=$("$BIN" token add --file "$TOK" --node n2 | tail -1)
 	A2b=$(actorof n2)
@@ -767,7 +770,7 @@ if wants 4; then
 	[ "$OUT" = "$N2b" ] || fail "after the restart node n2 is $OUT, not $N2b"
 	stop
 	nested_reads
-	say "   a token for n2 added again: node n2 is made again ($N2b, actor $A2b) beside the retiring $N2; a restart starts"
+	say "   a token for n2 added again: node n2 is made again ($N2b, actor $A2b) beside the retired $N2; a restart starts"
 fi
 
 say ""

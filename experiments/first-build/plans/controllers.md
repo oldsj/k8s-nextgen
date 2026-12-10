@@ -644,3 +644,127 @@ Each is a choice the documents do not decide. Each has what it costs to overturn
 18. **`kinds.ReleaseReads` stays as written.** To overturn: the list is derived from the declarations, and the reader named in a P0501 refusal changes, with the script lines that expect it.
 19. **A new code family, C, and one test hook with four faults.** To overturn: numbers in E, and four hooks.
 20. **The four workload controllers move in one slice, in a fixed order, and the ticker goes with the last.** To overturn: two slices, with the ticker kept between them for the controllers not yet moved.
+
+## Build log: slice 1
+
+### What was built
+
+- **The store** (`internal/store/apply.go`, `view.go`):
+  - A `retire` row writes no reference set. The object's references stay as they were.
+  - At the end of an entry, for each `tombstone` row, the applier removes every reference the object held and writes a reference history row for each. Then it fails the entry if a dependency reference still resolves to the object. The failure has a verdict of its own, `held`, which `status` lists as `failed_held`.
+  - Both steps come after every row, reference set and resolve of the entry. So one entry may retire a referrer and its target in either row order.
+  - `View.Retiring()` lists every retiring object of every declared kind.
+- **The entry** (`internal/entry`): a changeset's entry may carry a `tombstone` row after an object's `retire` row. `Canonical` leaves tombstone rows out, as it leaves outcomes out.
+- **Admission** (`internal/admission`):
+  - `holds.go`: the holds table of decision 3 and `Holds(v, id)`, which lists the referrers and the decisions that hold an object, each as a line for a person.
+  - `evaluate.go`: a retiring referrer no longer refuses a delete. The plan and the result carry one line per referrer the delete waits for (`Plan.Waits`, `Result.Waits`). A delete of an object nothing holds gets a tombstone row in its own entry and prints as `retired`. Its outcome is opened `converged`; a held delete's is opened `progressing`, for every kind. A referrer deleted in the same changeset holds its target exactly when it is held itself. A retiring object's unresolved reference is not resolved by a later create.
+  - `decide.go`: a tombstone is refused D0107 while anything holds its object, naming what does. A `volume_node` row's note shows its state.
+  - `volumes.go`: R0303 and the lookup of a retiring workload's past references are gone. R0302 reads a retiring workload's kept references.
+  - `migrate.go`: a migration that drops a reference field clears it on a retiring object too.
+- **The seed** (`internal/kinds`): the volume kind loses R0303. `volume_node` gains `state`, an enum of `fixed`, `aside` and `lost`, default `fixed`. `release.Version` is 4, with a new pin.
+- **The controllers** (`internal/controllers`):
+  - `controller:retirement` writes the tombstone of any retiring object once `Holds` is empty.
+  - `controller:outcomes` converges a delete's outcome at the tombstone for every kind, and fails it at the progress deadline with what holds the object.
+  - `controller:instances` writes a deleted volume's `volume_node` state: `aside` once no reference resolves to the volume and its node reports it set aside, `lost` once its node was removed. It also stops, by decision, the instance of a retiring workload whose node was removed.
+  - The queues hold every retiring object of a kind other than workload, read at start and from the store's changes. A tombstone queues them again and tells the sessions to resend their sets.
+- **The node's set** (`internal/view/read.go`, `NodeVolumes`): a retiring volume is `active` while a dependency reference resolves to it, and `aside` after. Before, it was `aside` from the delete.
+- **Reads** (`internal/view/explain.go`, `internal/api`, `internal/cli`): `explain` and `get --id` print a `held by` line for each thing that holds a retiring object. `plan`, `apply` and `delete` print the waits lines.
+- **The conformance check** gains an eleventh case, `retirement`.
+- `scripts/controllers.sh` step 1 and `examples/controllers/`.
+
+### Differences from the plan, and why
+
+1. **The applier removes a tombstoned object's references and checks its referrers.** The plan has admission write the empty sets in the tombstone's entry. In the applier, every writer of a tombstone gets it right, and the invariant can be checked through the store alone.
+2. **`Canonical` leaves tombstone rows out** (`internal/entry/canonical.go`, a file the plan does not list). Whether a delete also retires its object depends on what holds it when it commits. An approval of a delete would otherwise go stale whenever that changed.
+3. **Files.** Changed beyond the plan's list: `admission/admit.go` (one line), `admission/refs.go` (a comment), `admission/migrate.go`, `entry/canonical.go`, `api/nodes.go` (the explain handler is there) and `api/wire.go`. Listed and not changed: `store/store.go` (the view's interface is in `view.go`), `api/history.go` (it already lists a retiring object's references) and `view/workload.go`.
+4. **A certificate holds its domain while its chain or its names are not empty**, not its chain alone. That is what the certificates loop ends for a deleted domain. With the chain alone, a domain deleted during an order would retire while the loop still had a write to make.
+5. **`stage2.sh`, step 8.** The plan's change cannot pass: release 4 is not below cluster version 5 minus one, so a release 4 agent is not refused S0107. The overlay now matches `const Version = 4`, and the fake node names release 3 with its `--release` flag. The three lines that expect "release 3" are unchanged.
+6. **`typed-refs.sh`, step 2, sub-step 8,** a change the plan does not list. A cluster at version 2 gives no work to an agent above release 3. The fake node, run against the release 2 server, names release 3 with the same flag.
+7. **Sub-step 3, "the fake node was last given `db` as `active`".** A process stopped with SIGSTOP receives nothing, so its log cannot show what it was given. The script checks that no decision and no line of the log sets `db` aside while `pg` is retiring. After the node continues, it checks that the log reads attached, made, set aside, in that order, with one set aside.
+8. **Sub-step 1's route** needs a domain that obtains certificates (R0208 otherwise). The example's domain names a DNS server and a certificate directory at loopback addresses nothing listens on.
+9. **Sub-step 8** removes the node's token before `node remove`, which A0102 requires.
+10. **`get --id` prints the `held by` lines too**, not only `explain`.
+
+### Shortcuts
+
+- **The holds table is the release's code,** as decision 3 says. An extension's decision kind cannot hold an object.
+- **The queues still poll.** Every retiring object of any kind is queued with three controllers at every keepalive. Slice 2 replaces this.
+- **A failed delete's reason lists at most four holders** and at most 700 bytes of them.
+- **`Retiring()` reads one table per kind,** with no index on state. It runs at start and when the feed is opened again.
+- **The plan prints nothing for a delete that will retire at once.** Only the result says `retired`.
+
+### Found wrong
+
+- **Plan.** Two checks that follow the release number could not pass as the plan lists them (differences 5 and 6).
+- **Code, not fixed.** If the control plane restarts between an object's tombstone and the decision that converges its delete's outcome, the outcome stays `progressing`. At start the controllers read workloads that are not retired and retiring objects, and a retired object is in neither list. This was true of workloads before the slice and is now true of every kind.
+- **Code, not fixed.** The real agent sets a volume aside only when it has a volume group. On a node without one, a deleted pinned volume stays retiring until `node remove`. No script in this slice's gate deletes a volume on a real node.
+- **Design, for the owner.** A deleted volume whose node is away has no bound on its retirement. Its outcome fails at the progress deadline, and `node remove` completes it. Nothing asks whether a volume the node reports missing still needs setting aside.
+- **Design, for the owner.** A `held by` line names a referrer by identity to any token that can read the held object. In the first build a reference crosses tenants only into the root, so the reader of a root object sees the identity of an object in a child tenant, as a P0301 refusal already shows it.
+
+### Pins
+
+- Release 4's seed pin: `sha256:6cb99cbff9fe8ebff1f5e56a42ce2c1db3186245e1b4ff2aa8437b4b0c01fcd1`. The supervisor computes it again after the merge.
+- The node protocol and its pin are unchanged.
+
+### Results
+
+All on the laptop (Darwin arm64, Go 1.26.5), one run each unless said:
+
+- `go build ./...`, `go vet ./...` and `go test ./...`: clean.
+- `debug seed --check`: `ok sha256:6cb99cbf...`.
+- `scripts/controllers.sh`: PASS on its last two runs, one with a prebuilt binary and one with its own build. It prints `PASS 1.1` to `PASS 1.9`. The decisions of sub-step 6, in order: instance `pg/0` stopped, tombstone of `pg`, `volume_node db` aside, tombstone of `db`.
+- `scripts/stage1.sh`, `scripts/stage2.sh` and `scripts/stage3.sh`: PASS.
+- `scripts/typed-refs.sh`, with a prebuilt release 2 binary: PASS on the second run. The first run failed at step 2, sub-step 8, for the reason in difference 6.
+- A store made by a binary built from the base commit (release 3), then started with this build: it exits 1 before serving and writes no entry. It prints "release 4 refuses this store at cluster version 3" and one refused change, `error[P0514] - diagnosis R0303: a release does not remove a diagnosis code`.
+- No nested read was reported by any script.
+- Not run: `stage4.sh`, `cp-shown.sh`, `sign-in-cp.sh`, and every script that reaches another machine or a container.
+
+### What this means for the ADRs
+
+**[ADR 0008](../../../docs/adr/0008-identity-references-and-deletion.md)**
+
+- **Considered options, "Clearing a retiring object's references when its retirement begins, as the first build does."** Change "as the first build does" to "as the first build did before release 4".
+- **Consequences, "First-build limits of the reference rule."** Replace the sentences from "Only a workload finishes retiring" to "that complete every kind's retirement (ADR 0030)." with:
+  > Every kind finishes retiring. A delete of an object that nothing holds writes its tombstone in the delete's own entry; otherwise `controller:retirement` writes it once nothing holds the object. A retiring object keeps its references until the entry that writes its tombstone, and that entry removes them. The store fails a tombstone of an object that a dependency reference still resolves to. What holds a retiring object is a dependency reference from any object, live or retiring, and a decision that belongs to it and is in a holding state. The holding states are a table in the release's code, so a decision kind an extension declares cannot hold an object yet.
+- **Open, "What a delete sees while its target's only referrers are retiring."** Move it to the decision, as:
+  > A delete whose target's only referrers are retiring is accepted. It commits a retirement that completes after theirs. Its plan and its result name each retiring referrer by identity and state, with the field: `db waits for workload pg <identity> (retiring), through mounts[0].volume`. A live referrer still refuses the delete.
+- **Decision, "Deletion is a retirement with an outcome."** Add:
+  > The outcome converges when the tombstone is written. It fails at the progress deadline, copying what still holds the object. The retirement is not given up: the object retires when nothing holds it, and the failed outcome stays failed. Cost: a delete of an object whose node is away fails, and the object stays retiring until the node returns or is removed.
+- **Consequences, a new limit:**
+  > A retiring object's unresolved reference never resolves: a later object under the name it waits for is not held by an object on its way out.
+- **"An as-of read shows each reference as it was."** Add:
+  > A tombstone's entry writes a reference history row for each reference it removes, so an as-of read at any index before the tombstone shows the references the retiring object kept.
+
+**[ADR 0030](../../../docs/adr/0030-controllers-run-on-declared-reads-and-due-times.md)**
+
+- **Context, "Four controllers (instances, outcomes, retirement, diagnoses) are work queues of workloads".** Add: "and, since release 4, of every retiring object of another kind".
+- **Path from the first build, item 1, "Retirement leaves the ticker."** Replace "reads a workload's state and its instances' states" with:
+  > reads a retiring object's state, the dependency references that resolve to it, and the states of the decisions that belong to it
+- **A new consequence:**
+  > A node's report takes part in a retirement only once a controller has written it as a decision. A volume's node record carries a state (fixed, aside, lost) that `controller:instances` writes from the node's report, or from the node's removal, so that `controller:retirement` reads the store alone.
+
+**`docs/design.md`**
+
+- **Identity and references.** Replace "First-build limit: they are cleared when the retirement begins, and a check written for volumes stands in." with:
+  > First-build limit: what a decision holds for its object is a table in the release's code, not data the decision's kind declares.
+- **The first-build limit "the controllers poll".** After "are work queues of workloads" add "and of every retiring object".
+
+**`CONTEXT.md`**
+
+- **Retirement.** After "Its own references hold until it completes." add:
+  > It completes when nothing holds the object: no dependency reference resolves to it, and no decision that belongs to it still holds something. The tombstone is then written, and the object's references go with it.
+
+### The invariants slice 1's steps prove
+
+Each is a sentence about the system, not about this code.
+
+1. A delete of a declared object that nothing holds retires it at once. No controller takes part, and the delete's outcome is converged when it commits.
+2. A retiring object keeps every reference it held when its delete committed, to the same targets, until the entry that retires it.
+3. No object is retired while a dependency reference resolves to it, whether the referrer is live or retiring.
+4. Only a live referrer outside the changeset refuses a delete. A retiring referrer makes the delete wait, and the answer names that referrer by identity and state.
+5. A retiring object takes no new referrer, and its name is free. A new object under the name has another identity, and every answer tells the two apart.
+6. A node is told to set a volume aside only after every instance that could have it mounted is recorded stopped. This holds whether the workload and the volume are deleted apart or in one changeset, and in either order within it.
+7. Why a retirement has not completed can be read from the store alone: each referrer and each decision that holds the object.
+8. A delete's outcome converges when the object retires. It fails at the progress deadline, naming what holds the object. A failed outcome never changes, and the retirement still completes.
+9. At any index before an object's tombstone, its references read as they were.
+10. An entry whose tombstone would leave a dependency reference resolving to a retired object fails as a whole and changes nothing.

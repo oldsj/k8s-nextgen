@@ -216,6 +216,10 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 	for _, x := range pl.Warnings {
 		fmt.Fprintln(w, x)
 	}
+	// A delete that is accepted and waits: what for (plans/controllers.md, slice 1).
+	for _, x := range pl.Waits {
+		fmt.Fprintln(w, x)
+	}
 	if len(pl.References) > 0 {
 		fmt.Fprintln(w, "references")
 		for _, r := range pl.References {
@@ -341,6 +345,9 @@ func PrintResult(w io.Writer, r admission.Result) {
 		fmt.Fprintf(w, "%d objects rewritten into the kind's new revision, with no outcome each\n", r.Rewritten)
 	}
 	for _, x := range r.Warnings {
+		fmt.Fprintln(w, x)
+	}
+	for _, x := range r.Waits {
 		fmt.Fprintln(w, x)
 	}
 }

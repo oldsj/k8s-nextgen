@@ -1,0 +1,1 @@
+{"changes": [{"op": "put", "kind": "note", "name": "first", "fields": {"text": "an object of a kind the tenant declared"}}]}

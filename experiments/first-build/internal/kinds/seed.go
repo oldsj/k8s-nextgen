@@ -227,11 +227,16 @@ var seedKinds = []struct{ name, def string }{
 	// volume_node fixes a Pinned volume's node, once, at the first placement that needs it.
 	// replacement is the volume's replacements when it was fixed: `volume replace --empty`
 	// raises the volume's count, and the next placement fixes the volume again, empty.
+	// state is what holds a deleted volume (release 4, plans/controllers.md slice 1): fixed
+	// while the node may hold its data in use; aside once the node reported the volume set
+	// aside; lost once the node was removed. A retirement reads only the store, so the node's
+	// report becomes this field, written by controller:instances.
 	{"volume_node", `{"class":"decision","converges":"commit","fields":[
 		{"name":"volume","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"replacement","type":{"base":"int","min":0},"default":0,"effect":"live"},
-		{"name":"contents","type":{"base":"enum","values":["new","existing"]},"default":"new","effect":"live"}]}`},
+		{"name":"contents","type":{"base":"enum","values":["new","existing"]},"default":"new","effect":"live"},
+		{"name":"state","type":{"base":"enum","values":["fixed","aside","lost"]},"default":"fixed","effect":"live"}]}`},
 	{"instance", `{"class":"decision","converges":"commit","fields":[
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -432,10 +437,6 @@ const volumeDiagnoses = `[
 	          {"name":"other","type":{"base":"string"},"required":true}],
 	 "message":"{workload} attaches volume {volume}, which {other} already attaches read-write",
 	 "help":"a pinned volume is attached by one workload; give {workload} its own volume"},
-	{"code":"R0303","title":"the volume is attached by a workload",
-	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true}],
-	 "message":"{volume} is attached by {workload}, which is retiring and may still have it mounted",
-	 "help":"delete {volume} once {workload} has retired: its node stops it and reports it stopped"},
 	{"code":"R0304","title":"there is no such volume",
 	 "facts":[{"name":"volume","type":{"base":"string"},"required":true},{"name":"workload","type":{"base":"string"},"required":true},
 	          {"name":"tenant","type":{"base":"string"},"required":true}],

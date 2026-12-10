@@ -38,6 +38,8 @@ type Object struct {
 	// Held is set on a domain, a certificate, a route and a DNS record while a restored
 	// control plane holds its writes outside the machine: why, and the command that lifts it.
 	Held string `json:"held,omitempty"`
+	// HeldBy is set on a retiring object: what holds it, so its retirement has not completed.
+	HeldBy []string `json:"held_by,omitempty"`
 	// ReadPoint is set on an as-of answer: the index it was read at, and that index's commit
 	// time. RefsUnknown says why Refs is empty when the store kept no reference history then.
 	ReadPoint   *ReadPoint `json:"read_point,omitempty"`

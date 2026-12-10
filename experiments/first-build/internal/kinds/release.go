@@ -442,6 +442,11 @@ var SeedPins = map[int]string{
 	// tenant's gateway become references (slice 3); a seed kind node, written by enrolment, and
 	// a gateway's node a reference to it (slice 4, the last rewrite of this pin, decision 13).
 	3: "sha256:6d3591c4d151c7540139674ec968893065561d0b6e7eb0bbc231608aba0d8ea0",
+	// The controller model (plans/controllers.md), rewritten at each of its slices. Slice 1:
+	// the volume kind loses R0303, since a retiring workload keeps its references, and
+	// volume_node gains state (fixed, aside, lost). Release 4 starts on a fresh store: the
+	// removed diagnosis refuses a release 3 store at start (P0514).
+	4: "sha256:6cb99cbff9fe8ebff1f5e56a42ce2c1db3186245e1b4ff2aa8437b4b0c01fcd1",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

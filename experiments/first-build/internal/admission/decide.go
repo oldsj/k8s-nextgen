@@ -26,6 +26,7 @@ const (
 	CodeFacts      = "D0104" // a diagnosis's code or facts do not match its declaration
 	CodeGeneration = "D0105" // a placement's generation is not the instance's plus one
 	CodeNoSession  = "D0106" // a placement names a node with no session record
+	CodeHeld       = "D0107" // a tombstone of an object something still holds
 )
 
 // The release's controllers. Each is an actor of its own in the fair queue and for request IDs.
@@ -434,7 +435,8 @@ func (a *Admitter) decideUpdate(v store.View, p authz.Principal, root store.Tena
 }
 
 // decideTombstone ends the target's retirement. Only controller:retirement writes one, for
-// the decision's own target, once it is retiring. The writer stays the person's.
+// the decision's own target, of any declared kind, once it is retiring and nothing holds it
+// (holds.go). The writer stays the person's.
 func (a *Admitter) decideTombstone(v store.View, p authz.Principal, gen rev.Gen, r DecisionRow, at string, targetID ident.ID,
 	bad func(code, object, format string, args ...any)) (*decided, bool, error) {
 	if p.Controller != Retirement {
@@ -459,6 +461,17 @@ func (a *Admitter) decideTombstone(v store.View, p authz.Principal, gen rev.Gen,
 	}
 	if cur.Rev != r.Prev {
 		bad(CodeStale, cur.Name, "stale: %s %s is at rev %s, decided from %s", kr.Name, cur.Name, cur.Rev, r.Prev)
+		return nil, false, nil
+	}
+	// Nothing holds it (D0107): no dependency reference resolves to it, and no decision that
+	// belongs to it still holds something. Read here, in commit order, so a reference or a
+	// decision written since the controller looked refuses the tombstone.
+	hs, err := Holds(v, cur.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(hs) > 0 {
+		bad(CodeHeld, cur.Name, "%s: %s %s is held by %s", at, kr.Name, cur.Name, strings.Join(HoldLines(hs, 4), "; "))
 		return nil, false, nil
 	}
 	row := entry.Row{Op: entry.Tombstone, KindRev: cur.KindRev, ID: cur.ID, Tenant: cur.Tenant, Name: cur.Name,
@@ -639,7 +652,7 @@ func note(dr *decided) string {
 	case "placement":
 		return join("", get("reason"), "node", get("node"), "generation", get("generation"))
 	case "volume_node":
-		return join("node", get("node"), "", "")
+		return join("node", get("node"), "", get("state"))
 	case "certificate":
 		return join("not_after", get("not_after"), "renew_at", get("renew_at"))
 	case "provider_metadata":

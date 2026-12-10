@@ -59,8 +59,12 @@ const (
 	Insert Op = "insert"
 	Update Op = "update"
 	Retire Op = "retire"
-	// Tombstone ends a retiring declared object's retirement: its state becomes retired and its
-	// writer stays. Only a decision by controller:retirement writes one.
+	// Tombstone ends a retiring declared object's retirement: its state becomes retired, its
+	// writer stays, and the references it held go (the applier removes them, and fails the
+	// entry if a dependency reference still resolves to the object). A decision by
+	// controller:retirement writes one, for any kind, once nothing holds the object. A
+	// changeset's entry carries one too, after the object's retire row, when nothing holds the
+	// object at the delete (plans/controllers.md, slice 1, decision 2).
 	Tombstone Op = "tombstone"
 	// Move rewrites one live or retiring object into its kind's new revision, which has tables
 	// of its own (plans/stage3.md, slice 3, decision 16): the row leaves From's table, and the

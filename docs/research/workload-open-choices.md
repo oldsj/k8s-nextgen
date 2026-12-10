@@ -129,6 +129,8 @@ Recommendation: the agent sizes metadata when it creates a pool, by the kernel's
 
 ## 5. Which hypervisor runs the MicroVM class
 
+Since this section was written the spike has run ([spike-memory-image-identity.md](spike-memory-image-identity.md)) and [ADR 0013](../adr/0013-isolation-classes.md) decides Cloud Hypervisor. The section is kept as it was read on the day.
+
 **The choice, as [ADR 0013](../adr/0013-isolation-classes.md) words it.** "Forced: only Cloud Hypervisor migrates live or changes vCPUs; Firecracker restores faster, and its default drive mode ignores guest flushes, so its drives need `Writeback`." Option A: Cloud Hypervisor, at the cost of slower restores, a failed migration that "resumes the source and reports success", and a handover on DRBD volumes that needs a dual-primary window or a patch. Option B: Firecracker, at the cost of no live moves, no vCPU resize, and a fork that must present its clone at the original path "until a release ships its `drive_overrides`". Option C: both, chosen per workload.
 
 **The recommendation waits for a spike.** The build is about to run one hypervisor driven as the node agent would drive it, with a memory image taken in the same pause as a volume snapshot. What follows is a reading of the sources. It is not a recommendation to build on until that spike hands back.

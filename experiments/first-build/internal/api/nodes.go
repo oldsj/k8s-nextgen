@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
@@ -239,17 +241,48 @@ func (s *Server) nodeRemove(w http.ResponseWriter, r *http.Request, p authz.Prin
 			return nil
 		}
 	}
+	// The node object (plans/typed-references.md, decision 11): while an object refers to it,
+	// nothing is done, not even enrolment, and the session record stays.
+	if s.Admit != nil {
+		refs, err := s.Admit.NodeReferrers(r.Context(), name)
+		if err != nil {
+			return err
+		}
+		if len(refs) > 0 {
+			writeErr(w, http.StatusConflict, "error[A0105] node "+name+" is named by "+strings.Join(refs, ", ")+"; change it first")
+			return nil
+		}
+	}
 	enrolled, err := s.Enrol(r.Context())
 	if err != nil {
 		return err
 	}
 	s.lastEnrol = time.Now()
+	// Then the node object is retired, by the release's actor through admission: a gateway put
+	// naming the node since the check above refuses it by the one rule (P0301), and the
+	// session record is left as it is.
+	retired := false
+	if s.Admit != nil {
+		var line string
+		retired, line, err = s.Admit.RetireNode(r.Context(), name)
+		var rj *admission.Rejected
+		if errors.As(err, &rj) {
+			writeErr(w, http.StatusConflict, "error[A0105] node "+name+" is named by an object made since node remove looked; change it first, and run node remove again. Its actor was retired; its node object and session record are as they were:\n"+err.Error())
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if line != "" {
+			enrolled = append(enrolled, line)
+		}
+	}
 	found, err := s.Nodes.Remove(r.Context(), name, p.Actor())
 	if err != nil {
 		return err
 	}
-	if !found {
-		writeErr(w, http.StatusNotFound, "no node "+name+" has a session record to remove")
+	if !found && !retired {
+		writeErr(w, http.StatusNotFound, "no node "+name+" has a session record or a node object to remove")
 		return nil
 	}
 	return writeJSON(w, map[string]any{"removed": name, "enrolled": enrolled})

@@ -769,3 +769,83 @@ An independent verifier attacked commit `029e125` on the laptop. Its scripts are
 
 **Not run:** stage 4; sign-in and certificates together with a gateway delete; P0301 with 5,000 referrers; the real node agent; a crash during finding 1's migration.
 
+## Build log: slice 4
+
+### Slice 3's findings, fixed first
+
+1. **R0303 and R0302 after a migration of the workload kind.** A retiring workload's mounts are now read from the reference history at the index just before its retirement began, not before its current revision. `retiringSince` (`internal/admission/volumes.go`) walks the object's own history: the first revision of its last run of `retiring` revisions is where the retirement began, so a migration that rewrites the retiring workload one revision up, or any later write, does not move it. Nothing is added to the store's tables. Where the store kept no reference history at that index (`ErrRefsUnknown`), the mounts are matched by name, as before. Cost: one read of the workload's history for each retiring workload the check meets, a check that already read its references. `verify/attack/typed-refs-slice3-retiring.sh`: 6 HELD, no DEFEATED (T2 and T2b, the migration cases, hold).
+2. **A tenant's default changed under its routes.** A change to a tenant object's `gateway` that leaves the default with no live gateway (cleared, unresolved, or naming a gateway the same changeset deletes) is refused R0206 for each live route of that tenant that names no gateway: `error[R0206] page.gateway: no gateway serves it in tenant root/demo`, with `route page in root/demo names no gateway and relies on tenant demo's default; this changeset sets it to nope, which is not a gateway in the root tenant` (`checkTenantDefault`, `internal/admission/routes.go`). The first 8 routes are named; the 8th adds `and N more routes in PATH rely on that default; the first 8 are named`. A change that leaves the default on a live gateway reads nothing more. Otherwise it lists that one tenant's routes, a page at a time, through the plan's view and so under its read budget. A tenant with no route on its default may still name a gateway not made yet, and wait (slice 3's point 6).
+   - **Cost with 200 routes,** laptop, one run each of `plan` in the root, 200 routes in `root/demo` relying on the default: a move to a live gateway, which lists nothing, 35 to 38 ms; a move to `nope` or a clear, which lists the 200 and is refused with 8 R0206 lines and the count of 192 more, 36 to 37 ms. The listing is within the noise of one plan.
+   - `verify/attack/typed-refs-slice3-gwdelete.sh` now expects case G2's changeset to be refused, R0206 naming route `page`, with the last index unchanged; then `page` names `edge2` and the root changeset applies, and the later cases follow as before. 19 HELD, no DEFEATED.
+3. **A scoped token saw a root gateway's identity.** For a token scoped below the root, a reference whose target is in a tenant the token may not read is shown by name and tenant, without the identity, on every read path that shows references: `get`, `list` and `history` (`scopeRefs`, `internal/api/history.go`, called from `server.go`). The wire's reference gains `withheld`. The command line prints `gateway[0] -> edge resolved (its identity is outside this token's scope) in root`, and `--field gateway.resolved` prints `withheld`. `diff` shows no references, and `plan` is refused to such a token (A0101), so neither needed a change. A reference to a target the token may read is shown as before. `verify/attack/typed-refs-slice3-scope.sh` cases S3e, S3f and S5b now expect this: 30 HELD, no DEFEATED.
+4. **The route check's cost in a tenant 64 deep** (about 2.8 s for 200 routes) is not new and is left, as asked. It stays listed.
+
+### What was built
+
+- **The seed kind `node`** (`internal/kinds/seed.go`): declared, converges at commit, one field `actor` (the node actor's identity as text, at most 36 characters). It is root only: `rootOnly` in `internal/admission/refs.go`, so a reference to a node resolves in the root. Only the release's enrolment writes or deletes one: P0402 in `evaluate.go` now covers `node` with `actor` and `grant` (`error[P0402] n9: node objects are written by enrolment only, from the token file at start`).
+- **`gateway.node` is `ref node`.** It may wait, unresolved, until the node enrols; the plan says so under the gateway: `node n2 has not enrolled: the gateway waits, and its reference resolves when a token for node n2 enrols it`, with the wrong-kind hints of decision 7 (`edge is a gateway, not a node`). The waiting reference resolves in enrolment's own entry, as any waiting reference resolves in the entry that inserts its target. The view and the node's assignment still read a gateway's node by name (`view/read.go`), as decision 8 allows.
+- **Enrolment** (`Enrol`, `internal/admission/actors.go`) puts node `NAME` in the same changeset as the node's actor, and updates its `actor` when a new token made a new actor. It never retires a node object. A node name that is not an object name (a principal's node name may hold `.` and `_`, and up to 253 characters) gets no node object, and enrolment logs `enrolment: node X gets no node object: its name is not an object name ..., so no gateway can refer to it`, so enrolment cannot fail on a name.
+- **`node remove NAME`** (`internal/api/nodes.go`):
+  - First it reads the node object's live referrers. While any refers to it, it answers 409 `error[A0105] node n2 is named by gateway edge3; change it first`, and does nothing else: no enrolment, no retire, no change to the session record.
+  - Otherwise it enrols as before, then retires the node object in a changeset of the release's actor, through admission (`RetireNode`), and ends the session record as before. Its output gains `retired node object NAME (changeset C at index I)`.
+  - The third trap (a gateway put between the check and the retire) is closed rather than left: the retire goes through the one reference rule, so a gateway made in between refuses it with P0301, and `node remove` answers `error[A0105] node NAME is named by an object made since node remove looked; change it first, and run node remove again. Its actor was retired; its node object and session record are as they were:` followed by the P0301 line. The actor is retired by then, as a token removal retires it anyway.
+  - It answers 404 only when there was neither a session record nor a node object: `no node NAME has a session record or a node object to remove`.
+- **Unchanged:** `node_session`, `placement`, `instance` and `volume_node` keep node names as strings. The node's view of its gateways still matches by name. The protocol pin did not change; `internal/nodeproto` was not touched.
+- **Scripts:** `scripts/typed-refs.sh` step 4 (the default steps are now 1 2 3 4); `scripts/stage4.sh` reads the node object after the agent is welcomed and checks `node remove`'s `retired node object` line; the slice 3 attack scripts above.
+
+### Differences from the plan, and why
+
+- **Point 7: a removed node's object reads `retiring`, not `retired`.** Nothing tombstones a declared kind that converges at commit; an actor and a deleted gateway read `retiring` the same way. `get node n2` by name finds nothing, and `get --id` reads `retiring`.
+- **Point 3's plan line** reads `edge3.node[0] -> n2 (unresolved)`, the form every reference takes, not `node -> node n2: unresolved`.
+- **A gateway's node must now be an object name** (63 characters, lower case, digits and `-`). It was a string of up to 253 characters. Every node name in the scripts is an object name; the trial machine's node name is in a git-ignored file and was not checked.
+- **The A0105 race is closed by P0301,** not left for one admin (above).
+- **`internal/cli` needed no change for `node remove`:** the refusal is the server's error, printed as it comes. The CLI change in this slice is finding 3's.
+- **The plan's file list** puts the root-only list in `routes.go`; it is in `refs.go`. It missed `internal/kinds/reads.go` (`NodeActor`) and, for the fixes, `internal/api/wire.go`, `history.go`, `server.go` and `internal/cli/cli.go`.
+- **The plan's assumption that node names are unique among token lines** was checked as far as enrolment needs it: a second `token add --node n1` while a line for `n1` remains reuses that line's actor, so one node name has one actor and enrolment does not move the node object between two.
+- **A node lost at a restore** (`restore --node-lost NAME`) keeps its node object: the restore ends its token and session record, not the object, and a later token for the name updates the object's `actor`, keeping its identity, so gateways naming it stay resolved. Only `node remove` retires a node object, and a token added after it makes a new one under the name with a new identity.
+
+### Shortcuts
+
+- **`node remove`'s first check and the retire read different views.** The retire's P0301 makes the result right; the cost is that the node's actor is already retired when the late refusal comes, which a token removal does anyway.
+- **The tenant default check lists all of a tenant's routes** when the default is lost, bounded by the plan's read budget, not by a count of its own. A tenant with more routes than a person's read budget allows gets the budget's refusal for that change.
+- **Step 4 cannot reach the third trap's window** from a script: the build has no hook that pauses `node remove` between its check and its retire. The late refusal was checked by reading the code, not run. It is the one reference rule (P0301) that slice 3's step shows refusing a gateway's delete.
+- **A store made by a slice 1 to 3 build** carries release 3 with the earlier seed pin. This build rewrites `SeedPins[3]` rather than raising the release, as asked, so what it does with such a store was not run. Only fresh stores were used.
+
+### Pins
+
+- Seed: release 3, `sha256:6d3591c4d151c7540139674ec968893065561d0b6e7eb0bbc231608aba0d8ea0`.
+- Protocol: unchanged, `sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`.
+
+### Results
+
+All on the laptop (Darwin arm64) unless named, on 9 December, one run each:
+
+- `go build ./...`, `go vet ./...` and `go test ./...`: clean. `debug seed --check`: `ok sha256:6d3591c4...`. `debug protocol --check`: ok, unchanged.
+- `scripts/typed-refs.sh` (steps 1 to 4): PASS, 19 s. Step 4's lines:
+  1. `get node n1 --tenant root`: the actor is `n1`'s identity from the token file, written by the release; `list node` shows `n1 <id> rev 1.1 release live`, once.
+  2. `error[P0402] n9: node objects are written by enrolment only, from the token file at start`; a person's delete of node `n1` the same.
+  3. Gateway `edge3` naming `n2` before any token for `n2`: the plan shows `edge3.node[0] -> n2 (unresolved)` and `node n2 has not enrolled: the gateway waits, and its reference resolves when a token for node n2 enrols it`. It applies at 1.7. `token add --node n2`, seen by the running server's file watch, makes node `n2` at 1.8. `get gateway edge3` shows `node[0] -> n2 <id>`; `--at 1.7`, the index before enrolment's, shows it unresolved; `--at 1.8` resolved, in enrolment's own entry. Enrolment's grant for `n2` is live.
+  4. Gateway `wk` naming node `edge` applies, waiting; its plan carries `edge is a gateway, not a node`.
+  5. With `n2` having run (a fake node, so it has a session record), `token remove --node n2`, then `node remove n2`: `error[A0105] node n2 is named by gateway edge3; change it first`. The last index, the node object and the session record (`incarnation ... recorded at 1.10`, `session none open`) are unchanged.
+  6. A restart while `edge3` names `n2` starts cleanly: `n2`'s actor reads `retiring`, its grant is gone, and node `n2` is live with its `actor` field unchanged.
+  7. After `edge3` names `n1`, `node remove n2` prints `retired node object n2 (...)` and `removed n2`; node `n2`'s object reads `retiring` by identity, and `get node n2` finds nothing.
+  - The first trap: a token for `n2` added again makes node `n2` anew, a new identity with the new actor, beside the retiring one, and a restart starts. The second trap is point 3: the waiting reference resolves in enrolment's own entry, written by the release. The third is under Shortcuts.
+- `scripts/stage1.sh`: PASS, 48 s, `seed: 21 kinds at kind revision 1`. `scripts/stage2.sh`: PASS, 196 s. `scripts/stage3.sh`: PASS, 47 s.
+- `scripts/stage4.sh` with `STAGE4_REQUIRE=1`, on the laptop's test VM: PASS, 114 s, with `node object node-a in root, actor <id>` after the welcome and `retired node object node-a` in the removal. The VM's `/var/tmp`, processes, network namespaces, links, nft tables and `/run/nextgen` were the same before and after.
+- `scripts/sign-in-cp.sh` (three gateways on three fake nodes): every step passed, 101 s.
+- `verify/attack/typed-refs-slice1-*.sh`: crash 25, history 25, identity 19, scope 37, sets 56 HELD; no DEFEATED.
+- `verify/attack/typed-refs-slice2-*.sh`: crash 16, delete 8, hints 15, history 10, identity 11, same 21 HELD, no DEFEATED; older 10 HELD and 2 DEFEATED, O3 and N2, the known case of a refused start that elects a leader (its case B needs GNU `stat`, given through its `SHIM`).
+- `verify/attack/typed-refs-slice3-*.sh`: crash 20, gwdelete 19, hints 8, retiring 6, scope 30, xtenant 26 HELD; no DEFEATED.
+- Only the conformance check's own nested read was reported.
+- **Stale lines fixed:** `stage1.sh` and `stage3.sh` count the seed's kinds (21, and 22 with `release_note`), and `stage1.sh` lists `node` among them. `typed-refs.sh` step 2 point 8 and `typed-refs-slice2-older.sh` needed no change: the refused start now prints 7 P0508 lines, one more for `gateway.node`, and neither counts them.
+- **Read, not run:** `scripts/node-link.sh`, `home-*.sh` and `scripts/home-trial/`. None needed a change. `node-link.sh` names no gateway; its `node remove` steps (2.5 and 5.5) check only the exit code and the agent's S0110, and now print one more line, `retired node object NAME (...)`, before `removed NAME`; step 2.7's restore with `--node-lost` keeps the node object, and the new token updates its actor; step 2.8 matches any protocol pin. `home-restore-drill.sh` names node `node-1` from gateway `side`, which waits until `node-1` enrols and resolves then; it removes no node. `scripts/home-trial/restore-drill.sh` counts a fixed list of kinds that does not include `node`.
+- **Not run:** `node-link.sh` and every home script (as asked); `scripts/cp-shown.sh`, `cp-scale.sh`, `sign-in-cp.sh` and `certs-testbed.sh`; the third trap's window; this build on a store made by a slice 1 to 3 build.
+
+### Document changes this implies
+
+- **ADR 0014 (node lifecycles), the removal paragraph:** `node remove` is refused A0105 while a gateway names the node, and changes nothing then. A node object outlives its actor from the token's removal until `node remove` succeeds. A node removed and given a token again is a new node object under the same name; a node lost at a restore keeps its object.
+- **ADR 0008, the first-build paragraph:** a gateway's node is a reference (slice 3's text said a name until slice 4). Every decision's node stays a string.
+- **ADR 0022 (authorization):** actors, grants and nodes are objects of three seed kinds that only enrolment writes. A token below the root sees a reference to an object outside its scope by name and tenant, not by identity.
+- **`docs/design.md`, the node link passage:** a node is an object of kind `node` that enrolment writes, and `node remove` is refused while a gateway names the node. Data model: a tenant's default change that leaves a route unserved is refused R0206.
+- **`CONTEXT.md`, Node:** a node is an object named by its node name, besides its actor, as the plan's document changes already say.
+- **`docs/build-plan.md`:** the scheduler entry notes that node objects exist with one field, as the plan's document changes already say.

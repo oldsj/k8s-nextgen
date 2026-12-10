@@ -92,6 +92,32 @@ func mayRead(v store.View, r *http.Request, t ident.ID) (bool, error) {
 	return false, nil
 }
 
+// scopeRefs leaves out, for a token scoped below the root, the identity of each reference's
+// target in a tenant the token may not read: a reference from its tenant to a root gateway,
+// domain or identity provider (plans/typed-references.md, decision 5). The name and the tenant
+// stay, since the referring object holds the name and the kind says where it resolves. Every
+// read route that shows an object's references calls it (object, objects, history; diff
+// shows no references).
+func scopeRefs(v store.View, r *http.Request, o *Object) error {
+	if sc := scopeOf(r); sc == nil || sc.All {
+		return nil
+	}
+	for i := range o.Refs {
+		ref := &o.Refs[i]
+		if ref.Target.IsZero() || ref.targetTenant.IsZero() || ref.targetTenant == o.TenantID {
+			continue
+		}
+		ok, err := mayRead(v, r, ref.targetTenant)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			ref.Target, ref.Withheld = ident.ID{}, true
+		}
+	}
+	return nil
+}
+
 // secretKind is the seed kind a scoped token never reads through these routes, not even an
 // object's metadata (its versions, who set and revealed them): the secret routes refuse such
 // a token too. A tenant cannot declare a kind of this name (P0207).
@@ -219,7 +245,7 @@ func ShowAt(v store.View, o store.Object, at *rev.Index) (Object, error) {
 		return Object{}, err
 	}
 	for _, r := range refs {
-		ref := Ref{Field: fieldName(kr, r.Field), Pos: r.Pos, Name: r.TargetName, Target: r.Target}
+		ref := Ref{Field: fieldName(kr, r.Field), Pos: r.Pos, Name: r.TargetName, Target: r.Target, targetTenant: r.TargetTenant}
 		// A reference that resolves in another tenant: to a kind that lives only in the root
 		// (plans/typed-references.md, decision 5).
 		if !r.TargetTenant.IsZero() && r.TargetTenant != o.Tenant {

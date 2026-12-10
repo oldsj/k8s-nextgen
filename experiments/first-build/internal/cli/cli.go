@@ -234,7 +234,9 @@ func Value(o api.Object, name string) (string, bool) {
 			if r.Field != field {
 				continue
 			}
-			if r.Target.IsZero() {
+			if r.Withheld {
+				out = append(out, "withheld")
+			} else if r.Target.IsZero() {
 				out = append(out, "unresolved")
 			} else {
 				out = append(out, r.Target.String())
@@ -280,8 +282,11 @@ func PrintObject(w io.Writer, o api.Object) {
 		fmt.Fprintln(w, "  references")
 		for _, r := range o.Refs {
 			to := "unresolved"
-			if !r.Target.IsZero() {
+			switch {
+			case !r.Target.IsZero():
 				to = r.Target.String()
+			case r.Withheld:
+				to = "resolved (its identity is outside this token's scope)"
 			}
 			in := ""
 			if r.Tenant != "" {

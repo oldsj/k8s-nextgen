@@ -58,8 +58,12 @@ func (pd *pending) object() store.Object {
 func (a *Admitter) checkRoutes(v store.View, t store.Tenant, rr *refResolver, objs []*pending, add func(kinds.Rejection)) (map[string][]string, error) {
 	e := &edge{v: v, t: t, rr: rr, byName: map[[2]string]*pending{}, gone: map[[2]string]*pending{}, lines: map[string][]string{}, reject: add, rejected: map[string]bool{}}
 	edgeObjs, workloads := 0, 0
+	var tenantObjs []*pending
 	e.retiring = map[string]bool{}
 	for _, pd := range objs {
+		if pd.row.Op == entry.Update && pd.newKR == nil && pd.kr.Name == "tenant" {
+			tenantObjs = append(tenantObjs, pd)
+		}
 		if pd.row.Op == entry.Retire && pd.kr.Name == "workload" {
 			e.retiring[pd.row.Name] = true
 		}
@@ -79,7 +83,7 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, rr *refResolver, ob
 			workloads++
 		}
 	}
-	if edgeObjs == 0 && workloads == 0 {
+	if edgeObjs == 0 && workloads == 0 && len(tenantObjs) == 0 {
 		return nil, nil
 	}
 	var err error
@@ -96,6 +100,11 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, rr *refResolver, ob
 	}
 	for _, pd := range e.gone {
 		if err := e.checkDelete(pd); err != nil {
+			return nil, err
+		}
+	}
+	for _, pd := range tenantObjs {
+		if err := e.checkTenantDefault(pd); err != nil {
 			return nil, err
 		}
 	}
@@ -126,6 +135,9 @@ func (a *Admitter) checkRoutes(v store.View, t store.Tenant, rr *refResolver, ob
 						Message: fmt.Sprintf("%q is not an IP address", addr)})
 				}
 				if err := e.checkGatewaySignIn(pd); err != nil {
+					return nil, err
+				}
+				if err := e.gatewayNode(pd); err != nil {
 					return nil, err
 				}
 			} else if err := e.checkDomain(pd); err != nil {
@@ -311,6 +323,123 @@ func (e *edge) checkWorkloadPorts(pd *pending) error {
 			continue
 		}
 		e.checkPort(r.From.Name, pd.row.Name, view.FInt(kr, r.From, kinds.RoutePort), ports)
+	}
+	return nil
+}
+
+// gatewayNode adds a plan line under a gateway whose node reference does not resolve: the
+// gateway waits until the node enrols (plans/typed-references.md, decisions 4 and 10), with
+// the refusal's hints where the name is held by another kind. A waiting gateway is not
+// refused: its reference resolves in the entry that enrols the node. The node is given its
+// gateways by name (decision 8), so a node of that name that enrols is given it either way.
+func (e *edge) gatewayNode(pd *pending) error {
+	f, ok := pd.kr.FieldByName(kinds.GatewayNode.Name)
+	if !ok || f.Type.Base != "ref" {
+		return nil
+	}
+	x, found, err := e.rr.at(pd, f.ID, 0)
+	if err != nil || !found || !x.ref.Target.IsZero() {
+		return err
+	}
+	hints, err := e.rr.hints("node", x.ref.Name)
+	if err != nil {
+		return err
+	}
+	key := "gateway/" + pd.row.Name
+	e.lines[key] = append(e.lines[key], fmt.Sprintf("node %s has not enrolled: the gateway waits, and its reference resolves when a token for node %s enrols it", x.ref.Name, x.ref.Name))
+	e.lines[key] = append(e.lines[key], hints...)
+	return nil
+}
+
+// MaxUnserved is how many routes a refusal of a tenant's default gateway names; the rest are
+// counted.
+const MaxUnserved = 8
+
+// checkTenantDefault refuses a change to a tenant object's gateway that leaves a live route,
+// one that names no gateway and so relies on the tenant's default, with no live gateway to
+// serve it: R0206, as a new route on that default is refused (plans/typed-references.md,
+// slice 4, the fix of slice 3's finding 2). The default is the tenant object's reference as
+// the changeset leaves it: unresolved, empty, or naming a gateway the changeset deletes. A
+// tenant with no route relying on its default may still name a gateway not made yet, and wait.
+//
+// It reads only when the change leaves the default without a live gateway, and then only the
+// routes of that one tenant, a page at a time, under the plan's read budget. The first
+// MaxUnserved routes are named, and the rest counted.
+func (e *edge) checkTenantDefault(pd *pending) error {
+	f, ok := pd.kr.FieldByName(kinds.TenantGateway.Name)
+	if !ok {
+		return nil
+	}
+	_, inSet := pd.row.Set[f.ID]
+	_, inOld := pd.row.Old[f.ID]
+	if !inSet && !inOld {
+		return nil
+	}
+	name := view.FStr(pd.kr, pd.object(), kinds.TenantGateway)
+	if name != "" {
+		x, _, err := e.rr.at(pd, f.ID, 0)
+		if err != nil {
+			return err
+		}
+		if !x.ref.Target.IsZero() {
+			return nil
+		}
+	}
+	child, err := e.v.Tenant(e.t.Path + "/" + pd.row.Name)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	krs := map[ident.ID]kinds.KindRev{e.route.ID: e.route}
+	var unserved []string
+	var after store.Position
+	for {
+		rs, next, err := e.v.List(child.ID, e.route.Kind, after, 0)
+		if err != nil {
+			return err
+		}
+		for _, r := range rs {
+			if r.State != store.Live {
+				continue
+			}
+			if child.ID == e.t.ID && (e.byName[[2]string{"route", r.Name}] != nil || e.gone[[2]string{"route", r.Name}] != nil) {
+				continue // a route in the changeset is checked as it is put (checkRoute)
+			}
+			kr, ok := krs[r.KindRev]
+			if !ok {
+				if kr, err = e.v.KindRev(r.KindRev); err != nil {
+					return err
+				}
+				krs[r.KindRev] = kr
+			}
+			if view.FStr(kr, r, kinds.RouteGateway) == "" {
+				unserved = append(unserved, r.Name)
+			}
+		}
+		if next.Done() {
+			break
+		}
+		after = next
+	}
+	why := "clears it"
+	switch {
+	case name == "":
+	case e.gone[[2]string{"gateway", name}] != nil:
+		why = fmt.Sprintf("sets it to %s, which this changeset deletes", name)
+	default:
+		why = fmt.Sprintf("sets it to %s, which is not a gateway in the root tenant", name)
+	}
+	for i, r := range unserved {
+		if i == MaxUnserved {
+			break
+		}
+		hints := []string{fmt.Sprintf("route %s in %s names no gateway and relies on tenant %s's default; this changeset %s", r, child.Path, pd.row.Name, why)}
+		if i == MaxUnserved-1 && len(unserved) > MaxUnserved {
+			hints = append(hints, fmt.Sprintf("and %d more routes in %s rely on that default; the first %d are named", len(unserved)-MaxUnserved, child.Path, MaxUnserved))
+		}
+		e.refuse(r, "gateway", "R0206", map[string]string{"tenant": child.Path}, hints...)
 	}
 	return nil
 }

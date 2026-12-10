@@ -145,7 +145,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			reject(CodeSecretOnly, c.Name, "", "secret objects are written by nextgen secret set only, which keeps the value out of the store")
 			continue
 		}
-		if (c.Kind == "actor" || c.Kind == "grant") && !p.Release {
+		if (c.Kind == "actor" || c.Kind == "grant" || c.Kind == "node") && !p.Release {
 			reject(CodeEnrolOnly, c.Name, "", "%s objects are written by enrolment only, from the token file at start", c.Kind)
 			continue
 		}
@@ -231,7 +231,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			// values would stay in the provider under its name.
 			// A gateway's delete is planned so that the routes and tenants that name it refuse
 			// it by the one rule (plans/typed-references.md, slice 3).
-			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant")) {
+			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant" || kr.Name == "node")) {
 				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains, gateways and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
 				continue
 			}

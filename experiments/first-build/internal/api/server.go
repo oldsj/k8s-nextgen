@@ -303,6 +303,9 @@ func (s *Server) object(w http.ResponseWriter, r *http.Request, _ authz.Principa
 	if err != nil {
 		return err
 	}
+	if err := scopeRefs(v, r, &out); err != nil {
+		return err
+	}
 	out.Held = heldFor(out.Kind)
 	return writeJSON(w, out)
 }
@@ -385,6 +388,9 @@ func (s *Server) objects(w http.ResponseWriter, r *http.Request, _ authz.Princip
 		if err != nil {
 			return err
 		}
+		if err := scopeRefs(v, r, &x); err != nil {
+			return err
+		}
 		out = append(out, x)
 	}
 	return writeJSON(w, out)
@@ -421,6 +427,9 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, _ authz.Princip
 	for _, o := range objs {
 		x, err := ShowAt(v, o, &o.Index)
 		if err != nil {
+			return err
+		}
+		if err := scopeRefs(v, r, &x); err != nil {
 			return err
 		}
 		if x.Migration, err = migrationOf(v, o, x.KindID, kindHist); err != nil {

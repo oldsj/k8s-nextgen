@@ -14,8 +14,8 @@ import (
 // (ADR 0026): a reference to one resolves in the root, from any tenant. Every other reference
 // resolves in the referrer's own tenant (plans/typed-references.md, decision 5). When offers
 // are built this list goes, and a reference resolves in its own tenant or in what is offered
-// to it.
-var rootOnly = map[string]bool{"gateway": true, "domain": true, "identity_provider": true}
+// to it. A node object lives in the root too, written only by enrolment (slice 4).
+var rootOnly = map[string]bool{"gateway": true, "domain": true, "identity_provider": true, "node": true}
 
 // refResolver resolves the references a changeset's objects hold, once each, by one rule: a
 // name this changeset creates resolves to the new object; a name it deletes resolves to

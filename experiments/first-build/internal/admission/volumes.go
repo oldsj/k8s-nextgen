@@ -99,8 +99,10 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 	//   - A retiring workload holds no reference: its sets are cleared when its retirement
 	//     begins. Its instance may still run with its volumes mounted until its node reports
 	//     it stopped, so its mounts are the references it held at the index before its
-	//     retirement began, matched by the volume's identity. On a store that kept no history
-	//     of references then, by name, as release 2 did.
+	//     retirement began, matched by the volume's identity. That index is found in its own
+	//     history (retiringSince), not from its current revision: a migration of its kind
+	//     writes a retiring object again. On a store that kept no history of references then,
+	//     by name, as release 2 did.
 	attach := map[string]attacher{}         // volume name -> a live workload that attaches it
 	retiring := map[ident.ID]attacher{}     // volume identity -> a retiring workload that attached it
 	retiringByName := map[string]attacher{} // the same, where its references are not known
@@ -133,9 +135,12 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 				}
 				continue
 			}
-			before := rev.Index{Gen: w.Index.Gen, I: w.Index.I - 1}
-			refs, err := v.RefsFromAt(before, w.ID)
-			if errors.Is(err, store.ErrRefsUnknown) || w.Index.I == 0 {
+			began, err := retiringSince(v, w)
+			if err != nil {
+				return nil, err
+			}
+			refs, err := v.RefsFromAt(rev.Index{Gen: began.Gen, I: began.I - 1}, w.ID)
+			if errors.Is(err, store.ErrRefsUnknown) || began.I == 0 {
 				for _, m := range view.FMounts(wkr, w) {
 					retiringByName[m.Volume] = who
 				}
@@ -269,6 +274,30 @@ func (a *Admitter) checkVolumes(v store.View, t store.Tenant, rr *refResolver, o
 		}
 	}
 	return lines, nil
+}
+
+// retiringSince is the log index of the revision at which a retiring object's retirement
+// began: the first retiring revision after its last live one. The object's current revision
+// is not it once anything writes the retiring object again, as a migration of its kind does
+// (it rewrites every live and retiring object one revision up). The zero index if its history
+// holds no such revision.
+func retiringSince(v store.View, o store.Object) (rev.Index, error) {
+	hist, err := v.History(o.ID)
+	if err != nil {
+		return rev.Index{}, err
+	}
+	var began rev.Index
+	for _, h := range hist {
+		switch h.State {
+		case store.Live:
+			began = rev.Index{}
+		case store.Retiring:
+			if began.I == 0 {
+				began = h.Index
+			}
+		}
+	}
+	return began, nil
 }
 
 // attacher is a workload that attaches a volume, by identity and name.

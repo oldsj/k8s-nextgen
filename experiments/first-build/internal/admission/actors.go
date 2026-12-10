@@ -12,6 +12,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
 // Actors and grants (foundation slice 1). Every writer, agent, actor and controller in an
@@ -22,6 +23,7 @@ const (
 	CodeEnrolOnly  = "P0402" // actors and grants are written by enrolment only
 	CodeNotFor     = "P0704" // an approval applied by an actor it is not for
 	CodeSecretOnly = "P0403" // secret objects are written by secret set only
+	CodeNodeNamed  = "A0105" // node remove, while an object refers to the node
 )
 
 // resolve gives p its actor identity if it has none: a controller's or the release's, from
@@ -74,6 +76,14 @@ func (a *Admitter) ControllerID(v store.View, name string) (ident.ID, error) {
 // actor with its grants, one per actor whose roles changed, and one retiring the actors whose
 // lines are gone, grants first. The release's actor writes them all. It runs after the seed
 // and before the API serves. It returns one line per changeset, for the server's log.
+//
+// A node's line also puts its node object (plans/typed-references.md, decision 11): named by
+// the node name, in the root, with actor its actor's identity, in the actor's own changeset.
+// It is put when there is no live one of that name, or when its actor differs (a new token
+// made a new actor). Enrolment never retires a node object, so no reference to one can make
+// enrolment fail, and so no gateway can keep a server from starting; `node remove` retires it
+// (RetireNode). A node name that is not an object name (it holds '.' or '_') gets no node
+// object, and enrolment says so in its log.
 func (a *Admitter) Enrol(ctx context.Context, lines []authz.Line) ([]string, error) {
 	rel := authz.Principal{Release: true}
 	type want struct {
@@ -126,6 +136,11 @@ func (a *Admitter) Enrol(ctx context.Context, lines []authz.Line) ([]string, err
 	if rerr != nil {
 		v.Close()
 		return nil, rerr
+	}
+	nodeObj, err := liveNodes(v, root)
+	if err != nil {
+		v.Close()
+		return nil, err
 	}
 	// A role is held on a tenant: "admin" on the root, "admin@root/demo" below it (a token
 	// line's tenant, plans/stage3.md slice 2). Below the root, each path is resolved to its
@@ -233,6 +248,14 @@ func (a *Admitter) Enrol(ctx context.Context, lines []authz.Line) ([]string, err
 				cs.Changes = append(cs.Changes, Change{Op: "delete", Kind: "grant", Name: grantName(r, id)})
 			}
 		}
+		if w.typ == kinds.ActorNode && nodeObj != nil {
+			switch {
+			case !kinds.ValidName(w.name):
+				log = append(log, fmt.Sprintf("enrolment: node %s gets no node object: its name is not an object name (lower-case letters, digits and inner hyphens, at most 63), so no gateway can refer to it", w.name))
+			case nodeObj[w.name] != id.String():
+				cs.Changes = append(cs.Changes, Change{Op: "put", Kind: "node", Name: w.name, Fields: map[string]json.RawMessage{"actor": str(id.String())}})
+			}
+		}
 		if len(cs.Changes) == 0 {
 			continue
 		}
@@ -267,6 +290,112 @@ func (a *Admitter) Enrol(ctx context.Context, lines []authz.Line) ([]string, err
 		}
 	}
 	return log, nil
+}
+
+// liveNodes is each live node object in the root by name, with its actor; nil if this
+// release has no node kind.
+func liveNodes(v store.View, root store.Tenant) (map[string]string, error) {
+	kr, err := v.Kind(root.ID, "node")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	objs, err := store.ListAll(v, root.ID, kr.Kind)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, o := range objs {
+		if o.State == store.Live {
+			out[o.Name] = view.FStr(kr, o, kinds.NodeActor)
+		}
+	}
+	return out, nil
+}
+
+// NodeReferrers names each live object that refers to the live node object name, as "KIND
+// NAME" with " in TENANT" below the root, for `node remove`'s refusal (A0105). None if there is
+// no such node object.
+func (a *Admitter) NodeReferrers(ctx context.Context, name string) ([]string, error) {
+	v, err := a.s.Read(ctx, a.o.Budget)
+	if err != nil {
+		return nil, err
+	}
+	defer v.Close()
+	root, err := v.Tenant(kinds.RootTenant)
+	if err != nil {
+		return nil, err
+	}
+	kr, err := v.Kind(root.ID, "node")
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	o, err := v.Object(root.ID, kr.Kind, name)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	refs, err := v.Referrers(o.ID)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, r := range refs {
+		if r.From.State != store.Live {
+			continue
+		}
+		fkr, err := v.KindRev(r.From.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		s := fkr.Name + " " + r.From.Name
+		if r.From.Tenant != root.ID {
+			if t, err := v.TenantByID(r.From.Tenant); err == nil {
+				s += " in " + t.Path
+			}
+		}
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
+// RetireNode retires the live node object name, in a changeset of the release's actor: the
+// last step of `node remove` but one, after enrolment has retired its actor. The changeset
+// goes through admission, so a reference made since NodeReferrers read refuses it by the one
+// rule (P0301, a *Rejected), and nothing is retired. It says whether there was a live node
+// object, and gives a line for the server's log.
+func (a *Admitter) RetireNode(ctx context.Context, name string) (bool, string, error) {
+	v, err := a.s.Read(ctx, a.o.Budget)
+	if err != nil {
+		return false, "", err
+	}
+	root, err := v.Tenant(kinds.RootTenant)
+	var live map[string]string
+	if err == nil {
+		live, err = liveNodes(v, root)
+	}
+	v.Close()
+	if err != nil {
+		return false, "", err
+	}
+	if _, ok := live[name]; !ok {
+		return false, "", nil
+	}
+	cs := Changeset{Changes: []Change{{Op: "delete", Kind: "node", Name: name}}}
+	res, err := a.Apply(ctx, authz.Principal{Release: true}, ApplyRequest{Tenant: kinds.RootTenant, Changeset: &cs})
+	if err != nil {
+		return false, "", err
+	}
+	return true, fmt.Sprintf("retired node object %s (changeset %s at index %s)", name, res.Changeset, res.Index), nil
 }
 
 // proposer finds the person an approval is for, by the name their token gives. It is

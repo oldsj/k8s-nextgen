@@ -77,6 +77,11 @@ type Ref struct {
 	Name   string   `json:"name"`
 	Target ident.ID `json:"target,omitzero"`  // zero while unresolved
 	Tenant string   `json:"tenant,omitempty"` // where it resolves, when not the object's own tenant
+	// Withheld: it resolves, in a tenant the token may not read, so its target's identity is
+	// left out (a token scoped below the root and a root gateway; scopeRefs).
+	Withheld bool `json:"withheld,omitempty"`
+
+	targetTenant ident.ID // where it resolves, for scopeRefs; not sent
 }
 
 type Field struct {

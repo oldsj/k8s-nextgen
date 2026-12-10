@@ -76,6 +76,14 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"actor","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"tenant","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"role","type":{"base":"enum","values":["admin","node"]},"required":true,"effect":"live"}]}`},
+	// A node (plans/typed-references.md, slice 4): an object in the root tenant named by its
+	// node name, so a gateway can refer to it. actor holds the node actor's identity as text,
+	// as a grant's actor does. Only enrolment writes it: it puts one for each node token line
+	// and never retires one; `node remove` retires it, refused (A0105) while a gateway refers to
+	// it. The decisions that name a node (node_session, placement, volume_node, instance) still
+	// hold its name as a string.
+	{"node", `{"class":"declared","converges":"commit","fields":[
+		{"name":"actor","type":{"base":"string","max_len":36},"required":true,"effect":"live"}]}`},
 	// A secret records that a set of named fields exists, its versions and who changed each. The
 	// values are never here: they are in the secret provider (internal/secrets). Only the
 	// secret commands write these objects. version is the latest version's number. versions
@@ -127,10 +135,11 @@ var seedKinds = []struct{ name, def string }{
 	// root tenant. A route's gateway and a tenant's gateway are references (release 3,
 	// plans/typed-references.md slice 3) to a kind that lives only in the root, so they resolve
 	// there from any tenant (admission/refs.go, rootOnly). A route's gateway, when absent, is
-	// its tenant's.
+	// its tenant's. A gateway's node is a reference to a node object (slice 4), which may wait
+	// until the node enrols; the node is still given its gateways by name.
 	{"gateway", `{"class":"declared","converges":"commit","fields":[
 		{"name":"class","type":{"base":"enum","values":["built-in"]},"default":"built-in","effect":"live"},
-		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
+		{"name":"node","type":{"base":"ref","ref":"node"},"required":true,"effect":"live"},
 		{"name":"address","type":{"base":"string","max_len":45},"required":true,"effect":"live"},
 		{"name":"reach","type":{"base":"enum","values":["private"]},"default":"private","effect":"live"},
 		{"name":"sign_in_host","type":{"base":"string","max_len":253},"default":"","effect":"live"}],

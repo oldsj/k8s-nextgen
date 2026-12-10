@@ -28,7 +28,9 @@
 #     It exits 3 after S0102 or S0110, and 4 when the machine ID differs.
 #   - [plan] `nextgen agent clean` prints `removed N`.
 #   - [plan] `token add --file F --node N`, `token remove --file F --node N`, `node remove N`.
-#     The server sees a token file change without a restart.
+#     The server sees a token file change without a restart. `node remove N` prints
+#     "retired node object N (...)" among its lines (plans/typed-references.md, slice 4).
+#   - [plan] `get node N --tenant root --field actor`: the node object enrolment puts.
 #   - [plan] server flags `--time-scale 10 --progress-deadline 20s`.
 #   - [chosen] the image cache is /var/tmp/nextgen-images (scripts/stage4-vm.sh's CACHE);
 #     STAGE4_IMAGE_CACHE overrides it.
@@ -419,6 +421,10 @@ if wants 0; then
 	rel=$(runsc --version 2>&1 | head -1 | awk '{ print $3 }')
 	case $(nodef "$NODE" runtime) in *"$rel"*) ;; *) fail "runtime is $(nodef "$NODE" runtime), want $rel" ;; esac
 	say "$NODE welcomed in session $(nodef "$NODE" session), classes sandbox, runtime $(nodef "$NODE" runtime)"
+	# Enrolment put node object $NODE in the root, holding the node actor's identity.
+	nx 0 get node "$NODE" --tenant root --field actor
+	[ -n "$OUT" ] || fail "node object $NODE has no actor"
+	say "node object $NODE in root, actor $OUT"
 	no_failed
 else
 	agent "$A"
@@ -720,6 +726,7 @@ if wants end; then
 	key0=$(nodef "$NODE" key)
 	"$BIN" token remove --file "$TOK" --node "$NODE" || fail "token remove --node $NODE"
 	nx 0 node remove "$NODE"
+	has "retired node object $NODE" || fail "node remove did not retire node object $NODE: $OUT"
 	wait "$APID"
 	code=$?
 	APID=""

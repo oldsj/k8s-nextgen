@@ -600,8 +600,8 @@ EOF
 		# 3. The two changed kinds at revision 2, the new kind and every other at 1.
 		nx 0 "$bin" list kind --tenant root
 		LIST=$OUT
-		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 21 ] || fail "$name: list kind shows: $LIST"
-		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 19 ] || fail "$name: not 19 kinds at revision 1: $LIST"
+		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 22 ] || fail "$name: list kind shows: $LIST"
+		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 20 ] || fail "$name: not 20 kinds at revision 1: $LIST"
 		[ "$(say "$LIST" | grep -c 'kind revision 2$')" = 2 ] || fail "$name: not 2 kinds at revision 2: $LIST"
 		for k in domain workload; do
 			say "$LIST" | grep -q "^$k .*kind revision 2\$" || fail "$name: $k is not at kind revision 2: $LIST"
@@ -689,7 +689,7 @@ EOF
 
 	# 3 to 6.
 	state "$B" b
-	say "3. list kind: domain and workload at kind revision 2, release_note and the other 18 at 1"
+	say "3. list kind: domain and workload at kind revision 2, release_note and the other 19 at 1"
 	say "4. tenant demo, workloads front and back, domain s: the same through B, field by field, with the same identity, revision and history length; keep_records reads []"
 	say "5. get kind domain: every field at S's identity; keep_records is field $NEXT, S's next_field"
 	say "6. schema_objects $SO -> $((SO + 6)): the new kind's 5 and the index on workload.image"

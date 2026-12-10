@@ -439,8 +439,9 @@ var SeedPins = map[int]string{
 	// A workload's mounts[].volume and secrets[].secret become references, placement's copies
 	// follow (plans/typed-references.md, slice 2); R0303 stays, reworded, for a volume a
 	// retiring workload may still have mounted, and R0304 is reworded; a route's gateway and a
-	// tenant's gateway become references (slice 3). Slice 4 rewrites this pin (decision 13).
-	3: "sha256:e9380bea5b3acd9c3b0fb87d9cc26eb85911d5688731ec57ab7450063877abe4",
+	// tenant's gateway become references (slice 3); a seed kind node, written by enrolment, and
+	// a gateway's node a reference to it (slice 4, the last rewrite of this pin, decision 13).
+	3: "sha256:6d3591c4d151c7540139674ec968893065561d0b6e7eb0bbc231608aba0d8ea0",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

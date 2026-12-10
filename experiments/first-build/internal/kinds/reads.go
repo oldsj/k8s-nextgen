@@ -74,6 +74,7 @@ var (
 	TenantGateway                = reads("tenant", "gateway", "a route's default gateway")
 	GatewayClass                 = reads("gateway", "class", "the node's gateways")
 	GatewayNode                  = reads("gateway", "node", "the node's gateways")
+	NodeActor                    = reads("node", "actor", "enrolment, which keeps it the node actor's identity")
 	GatewayAddress               = reads("gateway", "address", "the node's gateways")
 	GatewayReach                 = reads("gateway", "reach", "the node's gateways")
 	GatewaySignInHost            = reads("gateway", "sign_in_host", "plan's sign-in checks; the node's sign-ins")

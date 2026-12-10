@@ -17,10 +17,13 @@
 #     tenant; nothing changes. delete gateway edge2: refused, naming r2 only.
 # G2. Every referrer but demo repointed at edge2, one changeset per tenant; then one root
 #     changeset that points demo at a gateway that does not exist (nope) and deletes edge.
-#     What the plan says about route page, which edge served through demo's default; the
-#     fake node; store_refs on the stopped store (no row targets edge).
+#     Since slice 4 (the fix of this case) the changeset is refused R0206, naming route page
+#     in root/demo, which relies on demo's default; the last index does not move. Then page
+#     names edge2 itself, and the same changeset applies. The fake node; store_refs on the
+#     stopped store (no row targets edge).
 # G3. A route naming the retiring edge, and one relying on demo's unresolved default: R0206.
-#     Gateway nope made later: demo's reference resolves and page is served through it.
+#     Gateway nope made later: demo's reference resolves; page, put back on demo's default,
+#     is served through it.
 # G4. edge made again under the same name: a new identity; api pointed at it reads the new
 #     one; the fake node is given the new address. A delete and a put of one gateway in one
 #     changeset.
@@ -88,8 +91,15 @@ printf '{"changes": [%s, %s]}\n' "$(P tenant demo "$(TN nope)")" "$(Dl gateway e
 nx plan -f "$W/del.json" --tenant root
 note "plan (exit $CODE):"
 say "$OUT" | sed 's/^/     /' | head -40
-has 'page' && held "G2a the plan names route page, served through demo's default until now" ||
+has 'error[R0206] page.gateway: no gateway serves it in tenant root/demo' && has "route page in root/demo names no gateway and relies on tenant demo's default" &&
+	held "G2a the plan is refused R0206, naming route page in root/demo, served through demo's default until now" ||
 	bad "G2a the plan of demo's default moving to a gateway that does not exist, with edge deleted, does not name route page (root/demo), which edge served through that default and which no gateway will serve; nor routes deep or deeper's tenants change, but page stops being served without a word"
+L=$(last)
+nx apply -f "$W/del.json" --tenant root
+has 'error[R0206] page.gateway' && [ "$(last)" = "$L" ] && held "G2a2 the apply is refused the same way, and the last index did not move ($L)" || bad "G2a2: $(last) after $L: $OUT"
+# page names edge2 itself; then nothing relies on demo's default and the same changeset applies.
+cs root/demo "$(P route page "$(RT page edge2)")"
+committed || bad "G2 page to edge2: $OUT"
 nx apply -f "$W/del.json" --tenant root
 I_DEL=$(say "$OUT" | sed -n 's/^committed at index //p')
 [ -n "$I_DEL" ] && note "applied at $I_DEL" || bad "G2 the delete was refused: $OUT"
@@ -97,7 +107,7 @@ nx get --id "$EDGE" --field state
 note "edge is $OUT"
 sleep 3
 G2LOG=$(tail -40 "$W/f/log")
-waitlog "$W/f/log" '^gateway edge2 built-in at 192\.0\.2\.11 \(private\), 4 routes' 20
+waitlog "$W/f/log" '^gateway edge2 built-in at 192\.0\.2\.11 \(private\), 5 routes' 20
 note "fake node after: $(grep -E '^gateway ' "$W/f/log" | tail -2 | tr '\n' '|')"
 grep -E '^gateway edge built-in' "$W/f/log" | tail -1 >/dev/null
 nx get route page --tenant root/demo
@@ -131,6 +141,8 @@ committed || bad "G3 gateway nope: $OUT"
 NOPE=$(idof gateway nope root)
 nx get tenant demo --tenant root
 has "gateway[0] -> nope $NOPE" && held "G3c demo's waiting reference resolves when nope is made" || bad "G3c: $(say "$OUT" | grep -- '->')"
+cs root/demo "$(P route page "$(RT page)")"
+committed || bad "G3d page back on demo's default: $OUT"
 waitlog "$W/f/log" '^gateway nope built-in at 192\.0\.2\.12 \(private\), 1 routes' 20 && held "G3d route page is served through nope" || bad "G3d: $(grep -E '^gateway ' "$W/f/log" | tail -3 | tr '\n' '|')"
 
 say "== G4: edge again, under the same name"

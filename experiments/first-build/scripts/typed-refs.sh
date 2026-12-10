@@ -6,7 +6,7 @@
 #
 #   scripts/typed-refs.sh
 #   NEXTGEN=/path/to/nextgen scripts/typed-refs.sh   # a prebuilt binary
-#   STEPS="1" scripts/typed-refs.sh                  # only these steps (default: 1 2 3)
+#   STEPS="1" scripts/typed-refs.sh                  # only these steps (default: 1 2 3 4)
 #
 # Step 1 (slice 1): references inside records, for any kind. In tenant
 # root/demo a person declares kind backup with sources, a list of records
@@ -20,6 +20,10 @@
 #
 # Step 3 (slice 3): a route's and a tenant's gateway are references, resolved in
 # the root tenant, where a gateway lives (decision 5). It runs a fake node.
+#
+# Step 4 (slice 4): nodes are objects of kind node, which enrolment writes, and a
+# gateway's node is a reference to one, which may wait until the node enrols. It
+# runs a fake node n2 for a while, and restarts the server twice.
 #
 # What the script relies on from nextgen, beyond stage 1's and stage 3's lists
 # (scripts/stage1.sh, scripts/stage3.sh):
@@ -35,6 +39,11 @@
 #     another tenant.
 #   - `get` adds " in TENANT" to a reference whose target lives in another
 #     tenant: "    gateway[0] -> edge ID in root".
+#   - `node remove NAME` prints enrolment's lines, among them "retired node
+#     object NAME (...)", then "removed NAME"; refused while an object names the
+#     node: "error[A0105] node NAME is named by KIND OBJ; change it first".
+#   - `get --id ID --field state` reads "retiring" for a deleted object and for an
+#     actor enrolment retired.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,7 +52,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/typed-refs.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3"}
+STEPS=${STEPS:-"1 2 3 4"}
 R2_REF=${R2_REF:-1f7aa12}
 FPID=""
 STEP=""
@@ -588,6 +597,177 @@ if wants 3; then
 	say "   tenant y named edge3 before it existed (unresolved in root); after edge3: $G6b"
 	say "   delete gateway edge2 is refused, naming tenant x in root/demo"
 	say "7. stages 1 to 4: run on their own; stage2.sh's R0206 lines are its own"
+fi
+
+if wants 4; then
+	step "4. Nodes as objects, and a gateway's node"
+	if [ -z "${TOKEN_n1:-}" ]; then
+		TOKEN_n1=$("$BIN" token add --file "$TOK" --node n1 | tail -1)
+		[ -n "$TOKEN_n1" ] || fail "token add --node n1 printed no token"
+	fi
+	# actorof NAME: the node actor's identity, from NAME's line in the token file.
+	actorof() { grep "\"type\":\"node\",\"name\":\"$1\"" "$TOK" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | tail -1; }
+	# untilok SECONDS ARGS...: run a client command until it exits 0.
+	untilok() {
+		local n=$(($1 * 10))
+		shift
+		until nx any "$@" && [ "$CODE" = 0 ]; do
+			n=$((n - 1))
+			[ $n -le 0 ] && fail "nextgen $* did not succeed in time: $OUT"
+			sleep 0.1
+		done
+	}
+	g4() { printf '{"changes": [{"op": "put", "kind": "gateway", "name": "%s", "fields": {"node": "%s", "address": "%s"}}]}\n' "$1" "$2" "$3" >"$WORK/gw-$1.json"; }
+	D=$WORK/s4
+	start "$D"
+
+	# 1. Enrolment put node n1: an object in the root, named by the node name, whose
+	# actor is the node actor's identity from the token file.
+	A1=$(actorof n1)
+	[ -n "$A1" ] || fail "no node line for n1 in the token file"
+	nx 0 get node n1 --tenant root
+	need "node n1 in root" "get node n1"
+	nx 0 get node n1 --tenant root --field actor
+	[ "$OUT" = "$A1" ] || fail "node n1's actor is $OUT, not n1's actor $A1"
+	nx 0 get node n1 --tenant root --field writer
+	need release "node n1's writer"
+	nx 0 list node --tenant root
+	NL=$(say "$OUT" | grep -c 'n1')
+	[ "$NL" = 1 ] || fail "list node shows n1 $NL times: $OUT"
+	say "1. get node n1 --tenant root: actor $A1 (n1's line in the token file), written by the release; list node: $(say "$OUT" | grep n1 | sed 's/^ *//')"
+
+	# 2. Only enrolment writes a node object.
+	printf '{"changes": [{"op": "put", "kind": "node", "name": "n9", "fields": {"actor": "%s"}}]}\n' "$A1" >"$WORK/n9.json"
+	nx 2 apply -f "$WORK/n9.json" --tenant root
+	need "error[P0402] n9: node objects are written by enrolment only" "a person's put of node n9"
+	R2=$(say "$OUT" | grep 'error\[')
+	nx 2 delete node n1 --tenant root
+	need "error[P0402] n1: node objects are written by enrolment only" "a person's delete of node n1"
+	say "2. $R2; a person's delete of node n1 the same"
+
+	# 3. Waiting: gateway edge on n1, and edge3 on n2, which has no token yet. edge3
+	# applies, its reference unresolved, and the plan says it waits. A token for n2
+	# makes enrolment put node n2, and its entry resolves edge3's reference.
+	g4 edge n1 192.0.2.10
+	at "$WORK/gw-edge.json" root >/dev/null
+	nx 0 get node n1 --tenant root --field id
+	N1=$OUT
+	nx 0 get gateway edge --tenant root
+	need "node[0] -> n1 $N1" "get gateway edge"
+	g4 edge3 n2 192.0.2.13
+	nx 0 plan -f "$WORK/gw-edge3.json" --tenant root
+	need "edge3.node[0] -> n2 (unresolved)" "plan of gateway edge3"
+	need "node n2 has not enrolled: the gateway waits" "plan of gateway edge3"
+	P3=$(say "$OUT" | grep -E 'node\[0\]|has not enrolled' | sed 's/^ *//' | tr '\n' '|')
+	I3=$(at "$WORK/gw-edge3.json" root)
+	nx 0 get gateway edge3 --tenant root
+	need "node[0] -> n2 unresolved" "get gateway edge3 before n2 enrols"
+	TOKEN_n2=$("$BIN" token add --file "$TOK" --node n2 | tail -1)
+	[ -n "$TOKEN_n2" ] || fail "token add --node n2 printed no token"
+	A2=$(actorof n2)
+	untilok 10 get node n2 --tenant root --field id
+	N2=$OUT
+	nx 0 get node n2 --tenant root --field index
+	I3n=$OUT
+	nx 0 get node n2 --tenant root --field actor
+	[ "$OUT" = "$A2" ] || fail "node n2's actor is $OUT, not $A2"
+	nx 0 get grant "node-$A2" --tenant root --field state
+	[ "$OUT" = live ] || fail "n2's grant node-$A2 is $OUT"
+	nx 0 get gateway edge3 --tenant root
+	need "node[0] -> n2 $N2" "get gateway edge3 after n2 enrols"
+	G3=$(say "$OUT" | grep 'node\[0\]' | sed 's/^ *//')
+	nx 0 get gateway edge3 --tenant root --at "$I3n"
+	need "node[0] -> n2 $N2" "get gateway edge3 at enrolment's entry"
+	nx 0 get gateway edge3 --tenant root --at "$I3"
+	need "node[0] -> n2 unresolved" "get gateway edge3 --at $I3"
+	# enrolment's entry is the one that made node n2: the index before it is unresolved.
+	PREV=$(say "$I3n" | awk -F. '{ printf "%s.%d", $1, $2 - 1 }')
+	nx 0 get gateway edge3 --tenant root --at "$PREV"
+	need "node[0] -> n2 unresolved" "get gateway edge3 --at $PREV, the index before enrolment's"
+	say "3. plan: $P3"
+	say "   applied at $I3; token add --node n2; enrolment made node n2 ($N2, actor $A2) at $I3n"
+	say "   get gateway edge3: $G3; --at $PREV (the index before enrolment's): node[0] -> n2 unresolved; --at $I3n: resolved, in enrolment's own entry"
+
+	# 4. Wrong kind: a gateway whose node is edge, a gateway, waits with the hint.
+	g4 wk edge 192.0.2.14
+	nx 0 plan -f "$WORK/gw-wk.json" --tenant root
+	need "wk.node[0] -> edge (unresolved)" "plan of gateway wk"
+	need "edge is a gateway, not a node" "plan of gateway wk"
+	P4=$(say "$OUT" | grep -E 'not a node|has not enrolled' | sed 's/^ *//' | tr '\n' '|')
+	I4=$(at "$WORK/gw-wk.json" root)
+	say "4. gateway wk naming node edge applies at $I4, waiting; its plan: $P4"
+
+	# 5. Delete: n2 has run (the fake node n2 had a session), its token goes, and
+	# node remove n2 is refused while gateway edge3 names it. Nothing changes: not
+	# the last index, not the node object, not the session record.
+	mkdir -p "$WORK/f4"
+	"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node n2 --token "$TOKEN_n2" --dir "$WORK/f4" --script "none=ok" >>"$WORK/f4/log" 2>&1 &
+	FPID=$!
+	untilok 20 node n2 --field incarnation
+	waitlog "$WORK/f4/log" '^gateway edge3 built-in at 192\.0\.2\.13'
+	"$BIN" token remove --file "$TOK" --node n2 >/dev/null || fail "token remove --node n2"
+	stopfake
+	sleep 2
+	nx 0 status --field last
+	sleep 1.5
+	# srec: node n2's session record as `node` prints it, without the expiry countdown.
+	srec() { nx 0 node n2; say "$OUT" | grep -E '^  (incarnation|session|removed)' | sed 's/; expires in .*//'; }
+	S5a=$(srec)
+	L=$(last)
+	nx 2 node remove n2
+	need "error[A0105] node n2 is named by gateway edge3; change it first" "node remove n2"
+	R5=$(say "$OUT" | grep 'error\[A0105\]')
+	[ "$(last)" = "$L" ] || fail "the refused node remove moved the last index from $L to $(last)"
+	S5b=$(srec)
+	[ "$S5b" = "$S5a" ] || fail "the refused node remove changed node n2's session record: before: $S5a; after: $S5b"
+	nx 0 get node n2 --tenant root --field state
+	[ "$OUT" = live ] || fail "node n2's object is $OUT after the refused remove"
+	say "5. $R5"
+	say "   the last index still $L; node n2's object live; its session record unchanged: $(say "$S5a" | sed 's/^ *//' | tr '\n' '|')"
+
+	# 6. A restart while edge3 still names n2, whose token is gone: it starts, and
+	# enrolment has retired n2's actor and grant and left the node object.
+	stop
+	start "$D"
+	nx 0 get --id "$A2" --field state
+	[ "$OUT" = retiring ] || fail "n2's actor is $OUT after the restart"
+	nx any get grant "node-$A2" --tenant root
+	[ "$CODE" != 0 ] || fail "n2's grant node-$A2 is still live after the restart: $OUT"
+	nx 0 get node n2 --tenant root --field state
+	[ "$OUT" = live ] || fail "node n2's object is $OUT after the restart"
+	nx 0 get node n2 --tenant root --field actor
+	[ "$OUT" = "$A2" ] || fail "node n2's actor field is $OUT after the restart"
+	say "6. restarted cleanly with edge3 naming n2: n2's actor $A2 is retiring, its grant node-$A2 is gone, node n2 is live, its actor field unchanged"
+
+	# 7. edge3 names n1; then node remove n2 succeeds and the node object retires.
+	g4 edge3 n1 192.0.2.13
+	at "$WORK/gw-edge3.json" root >/dev/null
+	nx 0 node remove n2
+	need "removed n2" "node remove n2"
+	need "retired node object n2" "node remove n2"
+	nx 0 get --id "$N2" --field state
+	[ "$OUT" = retiring ] || fail "node n2's object is $OUT after node remove"
+	nx any get node n2 --tenant root
+	[ "$CODE" != 0 ] || fail "get node n2 found a live node n2 after node remove: $OUT"
+	say "7. after edge3 names n1, node remove n2 prints \"retired node object n2\" and \"removed n2\"; node n2's object ($N2) is retiring; get node n2 by name: not found"
+
+	# The traps of "What could go wrong": a removed node's token added again, while
+	# its old node object is retiring: enrolment puts a new one under the same name,
+	# with a new identity and the new actor, and a restart starts.
+	TOKEN_n2=$("$BIN" token add --file "$TOK" --node n2 | tail -1)
+	A2b=$(actorof n2)
+	untilok 10 get node n2 --tenant root --field id
+	N2b=$OUT
+	[ "$N2b" != "$N2" ] || fail "node n2 made again kept the old identity $N2"
+	nx 0 get node n2 --tenant root --field actor
+	[ "$OUT" = "$A2b" ] && [ "$A2b" != "$A2" ] || fail "node n2's new object has actor $OUT; the new token's actor is $A2b, the old $A2"
+	stop
+	start "$D"
+	nx 0 get node n2 --tenant root --field id
+	[ "$OUT" = "$N2b" ] || fail "after the restart node n2 is $OUT, not $N2b"
+	stop
+	nested_reads
+	say "   a token for n2 added again: node n2 is made again ($N2b, actor $A2b) beside the retiring $N2; a restart starts"
 fi
 
 say ""

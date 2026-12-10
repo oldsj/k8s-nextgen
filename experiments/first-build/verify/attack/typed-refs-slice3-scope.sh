@@ -83,11 +83,16 @@ for args in "get route deep --tenant root/demo/x" "get tenant y --tenant root/de
 	note "\"$args\": exit $CODE"
 	leak "S3 LOW's \"$args\" names no referrer outside its scope"
 done
+# Since slice 4 (the fix of this finding) a reference whose target is in a tenant LOW may not
+# read shows the name and the tenant, not the identity.
 lx get tenant y --tenant root/demo/x
-if has "$EDGE"; then
-	note "S3: LOW reads edge's identity (a root object, outside its scope) through tenant y's reference: $(say "$OUT" | grep -- '->' | sed 's/^ *//')"
-	EDGESEEN=1
-else EDGESEEN=0; fi
+note "S3: tenant y's reference as LOW reads it: $(say "$OUT" | grep -- '->' | sed 's/^ *//')"
+has "$EDGE"
+[ $? != 0 ] && has "gateway[0] -> edge resolved (its identity is outside this token's scope) in root"
+ok $? "S3e LOW reads tenant y's reference to the root's edge by name and tenant, without edge's identity" "$(say "$OUT" | grep -- '->' | tr '\n' '|')"
+lx get tenant y --tenant root/demo/x --field gateway.resolved
+[ "$OUT" = withheld ]
+ok $? "S3f get --field gateway.resolved prints withheld for LOW" "$OUT"
 
 say "== S4: LOW reads outside its scope"
 for args in "get gateway edge --tenant root" "get --id $EDGE" "list gateway --tenant root" "get tenant x --tenant root/demo" "get --id $X" \
@@ -102,8 +107,8 @@ done
 say "== S5: everything LOW was shown"
 OUT=$(cat "$SEEN")
 leak "S5 nothing LOW was shown names demo, api or x's object, or holds a hint"
-if [ "$EDGESEEN" = 1 ]; then
-	note "S5: LOW was shown the root gateway edge's identity $EDGE (and that it is in root) by get on objects in its own tenant; it cannot read edge itself (S4)"
-fi
+has "$EDGE"
+[ $? != 0 ]
+ok $? "S5b nothing LOW was shown holds the root gateway edge's identity" "$(grep -n "$EDGE" "$SEEN" | head -3 | tr '\n' '|')"
 stop
 summary

@@ -47,6 +47,10 @@ type Story struct {
 	Late      []string       `json:"late,omitempty"`
 	Missing   []string       `json:"missing"`
 	Diagnosis []string       `json:"diagnosis,omitempty"`
+	// Declared holds, for each line of Diagnosis at the same place, the source position kept
+	// on the revision that diagnosis is about, as "path:line", or "" for none (slice 3 of
+	// plans/stage5.md). It is a list beside Diagnosis so that Diagnosis keeps its form.
+	Declared []string `json:"declared,omitempty"`
 	// HeldBy says, for a retiring object, what holds it now: each referrer, by identity and
 	// state, and each decision that belongs to it and still holds something. Empty once
 	// nothing holds it: its tombstone is next.
@@ -182,9 +186,9 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 	// The range of the log this story covers.
 	var from, until rev.Index
 	appliedRev := ""
+	var hist []store.Object // read once, for a changeset's range or a diagnosis's position
 	if !cs.IsZero() {
-		hist, err := v.History(target)
-		if err != nil {
+		if hist, err = v.History(target); err != nil {
 			return st, err
 		}
 		for i, h := range hist {
@@ -255,6 +259,20 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 				state = "ended " + Str(k.Diagnosis, d, "end_reason")
 			}
 			st.Diagnosis = append(st.Diagnosis, fmt.Sprintf("%s (%s, at %s)", line, state, d.Index))
+			rv := Str(k.Diagnosis, d, "target_rev")
+			if hist == nil && rv != o.Rev.String() {
+				if hist, err = v.History(target); err != nil {
+					return st, err
+				}
+			}
+			at, err := declaredAt(v, o, rv, hist)
+			if err != nil {
+				return st, err
+			}
+			st.Declared = append(st.Declared, at)
+		}
+		if !slices.ContainsFunc(st.Declared, func(s string) bool { return s != "" }) {
+			st.Declared = nil
 		}
 	}
 	return st, nil

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -146,6 +147,11 @@ type Diagnosis struct {
 	Live      []string          `json:"live,omitempty"`
 	Deepest   string            `json:"deepest,omitempty"` // "error[R0102] in api"
 	Damped    string            `json:"damped,omitempty"`
+	// Declared is the source position kept on the revision the diagnosis is about
+	// (TargetRev), as "path:line": the call that declared the object, whatever layer changed
+	// it later (plans/stage5.md, slice 3). Empty when no revision up to that one was written
+	// with a position: the store keeps the last position on an update written with none.
+	Declared string `json:"declared,omitempty"`
 	// NotKnown is as an outcome's: the diagnosis was opened before the start or the restore.
 	NotKnown string `json:"not_known,omitempty"`
 }
@@ -235,6 +241,9 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		r := diag.Render(decl, d.Facts)
 		d.Line, d.More, d.Help = r.Line(), r.More, r.Help
 	}
+	if d.Declared, err = declaredAt(v, w, d.TargetRev, nil); err != nil {
+		return out, err
+	}
 	if in := out.Instance; in != nil {
 		d.NotKnown = live.notKnown(in.Node, dg.Index)
 		if in.Failures > 0 {
@@ -265,6 +274,36 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 	}
 	out.Diagnosis = d
 	return out, nil
+}
+
+// declaredAt is the source position kept on revision rv of object o, as "path:line", or ""
+// when that revision holds none or is not found. The current row answers for the current
+// revision; any other is read from the object's history, from hist when the caller has read
+// it already. A diagnosis holds no position of its own: the revision it is about does.
+func declaredAt(v store.View, o store.Object, rv string, hist []store.Object) (string, error) {
+	if o.Rev.String() == rv {
+		return sourceText(o.Source), nil
+	}
+	if hist == nil {
+		var err error
+		if hist, err = v.History(o.ID); err != nil {
+			return "", err
+		}
+	}
+	for _, h := range hist {
+		if h.Rev.String() == rv {
+			return sourceText(h.Source), nil
+		}
+	}
+	return "", nil
+}
+
+// sourceText is a source position as "path:line", or "" for none.
+func sourceText(s *entry.Source) string {
+	if s == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s:%d", s.Path, s.Line)
 }
 
 // nowLine is what the latest counted report says: "running 9.2 s, not ready (report 0.3 s

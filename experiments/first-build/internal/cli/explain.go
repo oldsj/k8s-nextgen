@@ -120,8 +120,13 @@ func printExplanation(ex view.Explanation) {
 		for _, r := range t.Ran {
 			fmt.Fprintf(Out, "    ran: %s\n", r)
 		}
-		for _, d := range t.Diagnosis {
+		for i, d := range t.Diagnosis {
 			fmt.Fprintf(Out, "    diagnosis: %s\n", d)
+			if i < len(t.Declared) {
+				if l := declaredLine(t.Declared[i], t.Object.Kind, t.Object.Name); l != "" {
+					fmt.Fprintf(Out, "      %s\n", l)
+				}
+			}
 		}
 		for _, m := range t.Missing {
 			fmt.Fprintf(Out, "    missing: %s\n", m)

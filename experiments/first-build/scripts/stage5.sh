@@ -16,6 +16,9 @@
 #   - A refusal or a rejection for a source file prints `error[CODE] ...` and, on a line
 #     below it, "  --> FILE:LINE:COLUMN   TEXT OF THE LINE".
 #   - `evaluate` prints the changeset as JSON on stdout, and nothing else there.
+#   - `view` prints, on the line under a diagnosis's first line, "    --> FILE:LINE" and,
+#     when that line of a .ts file here declares the workload, three spaces and the line;
+#     `explain` prints the same, indented six spaces, under each "diagnosis:" line.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -108,6 +111,12 @@ Five ways to break, and one fix (the fake node plays each failure):
   bin/n view workload crash --tenant lab                       # after a few seconds; also missing, listener, hog, orders, shop
   bin/n apply -f examples/stage5/fixed.ts --tenant lab
   bin/n view workload shop --tenant lab                        # ready; its revision did not change
+
+A diagnosis points at the line of the source file that declared the workload:
+  bin/n view workload crash --tenant lab                       # under R0102: --> examples/stage5/broken.ts:19 and that line
+  bin/n view workload crash --tenant lab --field diagnosis.declared
+  bin/n explain workload crash --tenant lab                    # the same line under each diagnosis
+  (cd /tmp && $OLDPWD/bin/n view workload crash --tenant lab)  # elsewhere: the position from the store, with no text
 
 A kind, its objects, and an incompatible change to it:
   bin/n apply -f examples/stage5/kind-team.ts --tenant demo
@@ -780,7 +789,259 @@ if wants 2; then
 	fi
 fi
 
-for s in 3 4; do
+if wants 3; then
+	# Step 3: a diagnosis prints the source position kept on the revision it is about, and
+	# the text of that line when that line of a .ts file here declares the object
+	# (plans/stage5.md, slice 3). It runs in a tenant of its own, pos, with a fake node of its own, fake-p, that
+	# makes each workload its script names exit on start; any other name runs as it should.
+	if ! wants 2; then
+		# Step 2's helpers that step 3 uses, when step 2 did not run to define them.
+		SCALE=10
+		ADDR=$(cat "$D/nextgen.addr")
+		URL="http://$ADDR"
+		start() {
+			local i=0
+			rm -f "$D/nextgen.addr"
+			NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" --listen "$ADDR" \
+				--time-scale $SCALE --progress-deadline 8s >>"$D.out" 2>>"$D.err" &
+			PID=$!
+			while [ ! -f "$D/nextgen.addr" ]; do
+				kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$D.err")"
+				i=$((i + 1))
+				[ $i -gt 300 ] && fail "server not ready within 30 s"
+				sleep 0.1
+			done
+		}
+		stop() {
+			kill -TERM "$PID"
+			wait "$PID" || fail "server did not stop cleanly"
+			PID=""
+		}
+		fake() {
+			local tok
+			mkdir -p "$WORK/$1"
+			tok=$(eval "printf '%s' \"\$TOKEN_$(say "$1" | tr - _)\"")
+			"$BIN" fake run --server "$URL" --node "$1" --token "$tok" --dir "$WORK/$1" --script "$2" --time-scale $SCALE >>"$WORK/$1/log" 2>&1 &
+			FPID=$!
+			FAKES="$FAKES $FPID"
+		}
+		stopfake() {
+			kill -CONT "$1" 2>/dev/null
+			kill -TERM "$1" 2>/dev/null
+			wait "$1" 2>/dev/null
+		}
+		waitfor() {
+			local secs=$1 pat=$2 i=0
+			shift 2
+			while :; do
+				nx any "$@"
+				[ "$CODE" = 0 ] && say "$OUT" | grep -Eq "$pat" && return 0
+				i=$((i + 1))
+				[ $i -ge $((secs * 10)) ] && fail "waited $secs s for /$pat/ from nextgen $*; last: $OUT"
+				sleep 0.1
+			done
+		}
+		vf() { nx 0 view workload "$2" --tenant "$1" --field "$3"; say "$OUT"; }
+		uuid() { say "$1" | grep -o '[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}' | head -1; }
+		line() { say "$OUT" | grep "^$1" | head -1; }
+	fi
+	TOKEN_fake_p=$("$BIN" token add --file "$TOK" --node fake-p | tail -1)
+	[ -n "$TOKEN_fake_p" ] || fail "token add --node fake-p printed no token"
+	stop # the server reads its tokens when it starts
+	start
+	ABIN=$BIN
+	case $ABIN in /*) ;; *) ABIN=$ROOT/$ABIN ;; esac
+	# nxin DIR WANT ARGS...: nx, run in DIR. It must end within 10 s: a pipe it opened to read
+	# would hold it.
+	nxin() {
+		local dir=$1 want=$2 p i=0
+		shift 2
+		(cd "$dir" && NEXTGEN_TOKEN=$TOKEN exec "$ABIN" "$@" --dir "$D") >"$WORK/nxin.out" 2>&1 </dev/null &
+		p=$!
+		while kill -0 "$p" 2>/dev/null; do
+			i=$((i + 1))
+			if [ $i -gt 100 ]; then
+				kill -9 "$p" 2>/dev/null
+				wait "$p" 2>/dev/null
+				fail "nextgen $* in $dir still ran after 10 s: it waited on a file"
+			fi
+			sleep 0.1
+		done
+		wait "$p"
+		CODE=$?
+		OUT=$(cat "$WORK/nxin.out")
+		[ "$want" = any ] || [ "$CODE" = "$want" ] || fail "nextgen $* in $dir exited $CODE, want $want: $OUT"
+	}
+	# under: the line printed right under the diagnosis's first line.
+	under() { say "$OUT" | grep -A1 -E '^ *error\[R0102\]' | sed -n 2p; }
+	# wt NAME: a TypeScript file that declares one workload, by the call on line 2.
+	wt() {
+		printf '// One workload, declared on the next line.\nworkload("%s", { image: "docker.io/library/busybox:1.37", command: ["sleep", "3600"], ready_within: "1s", ports: [{ port: 8080 }] });\n' "$1"
+	}
+	printf '{"changes": [{"op": "put", "kind": "tenant", "name": "pos", "fields": {"description": "where stage5.sh step 3 points diagnoses at lines"}}]}\n' >"$WORK/pos.json"
+
+	step "3.1 a diagnosis prints the line that declared the workload"
+	nx 0 apply -f "$WORK/pos.json" --tenant root
+	fake fake-p "crash=exit:1,far=exit:1,abs=exit:1,link=exit:1,pipe=exit:1,esc=exit:1"
+	PP=$FPID
+	nx 0 apply -f $EX/broken.ts --tenant pos
+	C1=$(uuid "$(line 'changeset ')")
+	[ -n "$C1" ] || fail "the apply of broken.ts printed no changeset: $OUT"
+	N=$(lineof $EX/broken.ts 'workload("crash"')
+	TEXT=$(sed -n "${N}p" $EX/broken.ts)
+	waitfor 30 '^ *error\[R0102\] crash exits on start' view workload crash --tenant pos
+	say "$OUT"
+	[ "$(under)" = "    --> $EX/broken.ts:$N   $TEXT" ] || fail "under R0102 is \"$(under)\", want \"    --> $EX/broken.ts:$N   $TEXT\""
+	[ "$(vf pos crash diagnosis.declared)" = "$EX/broken.ts:$N" ] || fail "diagnosis.declared is \"$OUT\", want $EX/broken.ts:$N"
+	pass
+
+	step "3.2 from another directory: the position, from the store, with no text"
+	mkdir -p "$WORK/elsewhere"
+	nxin "$WORK/elsewhere" 0 view workload crash --tenant pos
+	[ "$(under)" = "    --> $EX/broken.ts:$N" ] || fail "under R0102, run elsewhere, is \"$(under)\""
+	say "$(under)"
+	pass
+
+	step "3.3 a file whose line no longer declares the workload: no text"
+	mkdir -p "$WORK/moved/$EX"
+	# A line put in above the call: line $N now names crash in quotes but declares nothing.
+	{
+		sed -n "1,$((N - 1))p" $EX/broken.ts
+		say 'const note = { name: "crash" }; // names "crash", declares nothing'
+		sed -n "$N,\$p" $EX/broken.ts
+	} >"$WORK/moved/$EX/broken.ts"
+	nxin "$WORK/moved" 0 view workload crash --tenant pos
+	[ "$(under)" = "    --> $EX/broken.ts:$N" ] || fail "with a line put in above the call, under R0102 is \"$(under)\""
+	say "$(under)"
+	cp $EX/broken.ts "$WORK/moved/$EX/broken.ts"
+	nxin "$WORK/moved" 0 view workload crash --tenant pos
+	[ "$(under)" = "    --> $EX/broken.ts:$N   $TEXT" ] || fail "with the file as applied, in the same folder, under R0102 is \"$(under)\""
+	say "the same folder with the file as applied shows the text: the line, not the folder, left it out"
+	pass
+
+	step "3.4 a layer changes crash: the position is still the call that declared it"
+	nx 0 get workload crash --tenant pos --field rev
+	R1=$OUT
+	nx 0 apply -f $EX/crash-layer.ts --tenant pos
+	need "update workload crash"
+	nx 0 get workload crash --tenant pos --field rev
+	R2=$OUT
+	[ "$R2" != "$R1" ] || fail "the layer did not change crash's revision ($R1)"
+	nx 0 get workload crash --tenant pos --field source
+	[ "$OUT" = "$EX/broken.ts:$N" ] || fail "after the layer crash's source is \"$OUT\", want $EX/broken.ts:$N"
+	waitfor 30 "^$R2\$" view workload crash --tenant pos --field diagnosis.target_rev
+	nx 0 view workload crash --tenant pos
+	need "error[R0102] crash exits on start"
+	[ "$(under)" = "    --> $EX/broken.ts:$N   $TEXT" ] || fail "after the layer, under R0102 is \"$(under)\""
+	has crash-layer.ts && fail "the view names the layer: $OUT"
+	say "rev $R2, written by crash-layer.ts: its diagnosis points at $EX/broken.ts:$N, the declaring call"
+	pass
+
+	step "3.5 explain prints the same line under each diagnosis"
+	nx 0 explain workload crash --tenant pos
+	say "$OUT"
+	nd=$(say "$OUT" | grep -c '^ *diagnosis: ')
+	np=$(say "$OUT" | grep -A1 '^ *diagnosis: ' | grep -cxF "      --> $EX/broken.ts:$N   $TEXT")
+	[ "$nd" -ge 2 ] || fail "explain shows $nd diagnoses for crash, want 2 or more (one for each revision)"
+	[ "$np" = "$nd" ] || fail "explain shows $nd diagnoses and $np lines naming $EX/broken.ts:$N under them"
+	nx 0 explain workload crash --tenant pos --json
+	need '"declared": ['
+	need "\"$EX/broken.ts:$N\""
+	pass
+
+	step "3.6 a workload applied from JSON: its file and line, with no text"
+	J=$(lineof $EX/crash.json '"name": "crash"')
+	nx 0 apply -f $EX/crash.json --tenant pos
+	need "update workload crash"
+	nx 0 get workload crash --tenant pos --field rev
+	R3=$OUT
+	waitfor 30 "^$R3\$" view workload crash --tenant pos --field diagnosis.target_rev
+	nx 0 view workload crash --tenant pos
+	[ "$(under)" = "    --> $EX/crash.json:$J" ] || fail "after crash.json, under R0102 is \"$(under)\": a JSON file's line is not shown"
+	say "$(under)"
+	# A diagnosis about an earlier revision reads that revision's position from the history.
+	nx 0 explain --changeset "$C1"
+	has "crash.json" && fail "explain of broken.ts's changeset shows the current row's position: $OUT"
+	[ "$(say "$OUT" | grep -A1 '^ *diagnosis: error\[R0102\] crash' | grep -cxF "      --> $EX/broken.ts:$N   $TEXT")" -ge 1 ] ||
+		fail "explain of broken.ts's changeset does not point at $EX/broken.ts:$N: $OUT"
+	nx 0 explain workload crash --tenant pos
+	[ "$(say "$OUT" | grep -A1 '^ *diagnosis: ' | grep -cxF "      --> $EX/crash.json:$J")" = 1 ] ||
+		fail "explain of crash does not show crash.json once: $OUT"
+	say "rev $R3 points at $EX/crash.json:$J; the diagnosis about rev $R1, read from the history, still at $EX/broken.ts:$N"
+	pass
+
+	step "3.7 a stored path the tool does not read: outside the folder, absolute, through a link, or a pipe"
+	mkdir -p "$WORK/far/a/b" "$WORK/abs" "$WORK/in" "$WORK/outside" "$WORK/pipe"
+	wt far >"$WORK/far/far.ts"
+	nxin "$WORK/far/a/b" 0 apply -f ../../far.ts --tenant pos
+	wt abs >"$WORK/abs/abs.ts"
+	nxin "$WORK/abs" 0 apply -f "$WORK/abs/abs.ts" --tenant pos
+	# The tool stores a source file's path with its links resolved, so link.ts is applied as a
+	# file and then moved outside, with a link left in its place.
+	wt link >"$WORK/in/link.ts"
+	nxin "$WORK/in" 0 apply -f link.ts --tenant pos
+	mv "$WORK/in/link.ts" "$WORK/outside/link.ts"
+	ln -s "$WORK/outside/link.ts" "$WORK/in/link.ts"
+	wt pipe >"$WORK/pipe/pipe.ts"
+	nxin "$WORK/pipe" 0 apply -f pipe.ts --tenant pos
+	cases="far|$WORK/far/a/b|../../far.ts abs|$WORK/abs|$WORK/abs/abs.ts link|$WORK/in|link.ts pipe|$WORK/pipe|pipe.ts"
+	for c in $cases; do
+		nm=${c%%|*}
+		waitfor 30 "^ *error\\[R0102\\] $nm exits on start" view workload "$nm" --tenant pos
+	done
+	# Each file is there as it was applied, and declares its workload on line 2. Only pipe.ts,
+	# inside the folder the command runs in, is read.
+	for c in $cases; do
+		nm=${c%%|*}
+		rest=${c#*|}
+		dir=${rest%%|*}
+		p=${rest#*|}
+		nxin "$dir" 0 view workload "$nm" --tenant pos
+		if [ "$nm" = pipe ]; then
+			case "$(under)" in "    --> $p:2   workload(\"pipe\", "*) ;; *) fail "pipe.ts, inside its folder, is not read: \"$(under)\"" ;; esac
+		else
+			[ "$(under)" = "    --> $p:2" ] || fail "the stored path $p is read: \"$(under)\""
+		fi
+		say "$nm: $(under)"
+	done
+	# Then each file is made a pipe with no writer. Opening one to read without O_NONBLOCK
+	# would wait for a writer that never comes, and nxin fails after 10 s. The check that the
+	# path is a regular file refuses a pipe before the open, so this fails when that check is
+	# gone; O_NONBLOCK is for a pipe swapped in between the check and the open, which no
+	# sub-step can time.
+	for f in "$WORK/far/far.ts" "$WORK/abs/abs.ts" "$WORK/outside/link.ts" "$WORK/pipe/pipe.ts"; do
+		rm -f "$f"
+		mkfifo "$f" || fail "mkfifo $f"
+	done
+	for c in $cases; do
+		nm=${c%%|*}
+		rest=${c#*|}
+		dir=${rest%%|*}
+		p=${rest#*|}
+		nxin "$dir" 0 view workload "$nm" --tenant pos
+		[ "$(under)" = "    --> $p:2" ] || fail "with a pipe at $p, under R0102 is \"$(under)\""
+	done
+	say "each path made a pipe: the position alone, at once"
+	pass
+
+	step "3.8 a stored path is printed escaped"
+	mkdir -p "$WORK/esc"
+	E=$(printf 'esc\033[2J\nforged.ts')
+	wt esc >"$WORK/esc/$E"
+	nxin "$WORK/esc" 0 apply -f "$E" --tenant pos
+	waitfor 30 '^ *error\[R0102\] esc exits on start' view workload esc --tenant pos
+	nxin "$WORK/esc" 0 view workload esc --tenant pos
+	case $OUT in *$'\033'*) fail "the view printed an escape character: $(say "$OUT" | od -c | head -5)" ;; esac
+	case "$(under)" in "    --> esc\\x1b[2J\\x0aforged.ts:2   workload(\"esc\", "*) ;; *) fail "under R0102 is \"$(under)\"" ;; esac
+	say "$OUT" | grep -q '^forged' && fail "a line break in the stored path started a line: $OUT"
+	say "$(under | cut -c1-72)"
+	nxin "$WORK/esc" 0 view workload esc --tenant pos --field diagnosis.declared
+	[ "$OUT" = 'esc\x1b[2J\x0aforged.ts:2' ] || fail "diagnosis.declared is \"$OUT\""
+	stopfake "$PP"
+	pass
+fi
+
+for s in 4; do
 	if wants $s; then
 		step "$s"
 		say "not built (slice $s)"

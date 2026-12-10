@@ -1,0 +1,7 @@
+{
+  "auths": {
+    "registry.example": {
+      "auth": "dmVyaWZpZXI6bm90LWEtcmVhbC1zZWNyZXQ="
+    }
+  }
+}

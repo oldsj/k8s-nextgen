@@ -84,7 +84,7 @@ func Node(args []string) int {
 func View(args []string) int {
 	fs := flag.NewFlagSet("view", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
-	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, flips, address, ipv4, oom_kills, memory_peak, image_digest")
+	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, diagnosis.target_rev, diagnosis.declared, flips, address, ipv4, oom_kills, memory_peak, image_digest")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil || len(pos) != 2 {
@@ -177,6 +177,9 @@ func View(args []string) int {
 			fmt.Fprintf(Out, "  %s; the diagnosis below was open then\n", d.NotKnown)
 		}
 		fmt.Fprintf(Out, "  %s\n", d.Line)
+		if l := declaredLine(d.Declared, "workload", w.Name); l != "" {
+			fmt.Fprintf(Out, "    %s\n", l)
+		}
 		for _, l := range d.More {
 			fmt.Fprintf(Out, "    %s\n", l)
 		}
@@ -240,6 +243,16 @@ func viewField(w view.Workload, name string) (string, bool) {
 			return "", true
 		}
 		return w.Diagnosis.Line, true
+	case "diagnosis.target_rev":
+		if w.Diagnosis == nil {
+			return "", true
+		}
+		return w.Diagnosis.TargetRev, true
+	case "diagnosis.declared":
+		if w.Diagnosis == nil {
+			return "", true
+		}
+		return shownPosition(w.Diagnosis.Declared), true
 	case "flips":
 		return strconv.Itoa(w.Flips), true
 	}

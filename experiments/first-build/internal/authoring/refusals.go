@@ -142,6 +142,10 @@ func Printable(s string) string {
 	return strings.Join(ls, "\n")
 }
 
+// PrintableLine is printable for text that must stay on one line, such as a stored path: a
+// line break in it is written as an escape too.
+func PrintableLine(s string) string { return printable(s) }
+
 func control(r rune) bool { return r != '\t' && (r < 0x20 || (r >= 0x7f && r < 0xa0)) }
 
 // At is the refusal's position.
@@ -201,11 +205,26 @@ func lineText(path string, n int) string {
 		b, _ = os.ReadFile(path)
 		fileCache[path] = b
 	}
-	lines := lineBreak.Split(string(b), -1)
-	if n < 1 || n > len(lines) {
+	t, ok := SourceLine(b, n)
+	if !ok {
 		return ""
 	}
-	t := strings.TrimSpace(lines[n-1])
+	return ShownLine(t)
+}
+
+// SourceLine is line n of a file's bytes, counted from 1 as the engine and an editor count
+// lines, with the spaces around it trimmed; false when the file has no such line.
+func SourceLine(b []byte, n int) (string, bool) {
+	lines := lineBreak.Split(string(b), -1)
+	if n < 1 || n > len(lines) {
+		return "", false
+	}
+	return strings.TrimSpace(lines[n-1]), true
+}
+
+// ShownLine is a line of a file as a terminal is given it: cut at 120 bytes, before a
+// character and never inside one, and made printable.
+func ShownLine(t string) string {
 	if len(t) > 120 {
 		i := 120
 		for i > 0 && !utf8.RuneStart(t[i]) {

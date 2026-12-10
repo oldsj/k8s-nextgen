@@ -1,0 +1,3 @@
+Files for verify/attack/stage5-slice3-attacks.sh. creds.json is a made-up registry login of
+the shape a container tool keeps in a JSON file: its value is not a real secret. a.json and
+b.json are two revisions of one workload, from two files.

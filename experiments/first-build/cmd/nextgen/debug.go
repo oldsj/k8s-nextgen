@@ -64,6 +64,7 @@ func debugSeed(args []string) int {
 		fmt.Println(kinds.SeedHash())
 		return exitOK
 	case len(args) == 1 && args[0] == "--check":
+		// CheckSeedPin also checks the seed's controller declarations (kinds/controllers.go).
 		if err := kinds.CheckSeedPin(release.Version); err != nil {
 			fmt.Fprintln(os.Stderr, "nextgen debug seed:", err)
 			return exitError

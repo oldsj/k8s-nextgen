@@ -519,7 +519,7 @@ func Changesets(args []string) int {
 
 // Decisions prints controller decisions after a log index, one line each, in log order.
 func Decisions(args []string) int {
-	const usage = "usage: decisions --from INDEX [--tenant T] [--workload NAME | --target ID] [--kind K] [--controller C] [--count]"
+	const usage = "usage: decisions --from INDEX [--tenant T] [--workload NAME | --target ID] [--kind K] [--controller C] [--count] [--cause]"
 	fs := flag.NewFlagSet("decisions", flag.ContinueOnError)
 	var q api.DecisionQuery
 	fs.StringVar(&q.After, "from", "0", "print decisions after this log index: 57 (status --field last) or 1.57")
@@ -529,6 +529,7 @@ func Decisions(args []string) int {
 	fs.StringVar(&q.Kind, "kind", "", "only decisions that write a row of this kind")
 	fs.StringVar(&q.Controller, "controller", "", "only this controller's decisions, as controller:instances")
 	count := fs.Bool("count", false, "print the number of decisions alone")
+	withCause := fs.Bool("cause", false, "print each decision's cause on a line below it: its trigger, the index it read at, its declaration's revision")
 	cf := connFlags(fs)
 	if _, err := Parse(fs, args); err != nil || (q.Workload != "" && q.Tenant == "") {
 		return usageErr("decisions", usage)
@@ -552,6 +553,13 @@ func Decisions(args []string) int {
 	}
 	for _, d := range ds {
 		fmt.Fprintln(Out, d)
+		if *withCause {
+			c := d.Cause
+			if c == "" {
+				c = "none recorded"
+			}
+			fmt.Fprintf(Out, "    cause: %s\n", c)
+		}
 	}
 	return ExitOK
 }

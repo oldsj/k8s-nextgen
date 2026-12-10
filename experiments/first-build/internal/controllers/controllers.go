@@ -1,19 +1,21 @@
-// Package controllers holds the release's controllers: instances (placement, ends,
-// restarts and resets), diagnoses (with the damping bucket), outcomes (convergence and the
-// progress deadline) and retirement (the tombstone, for every kind). Each is an actor of its
-// own, runs a work queue of object identities with four workers, decides from the store and
-// the evidence, and writes only through Admitter.Decide. The queues hold every workload, and
-// every retiring object of another kind (plans/controllers.md, slice 1).
+// Package controllers holds the release's controllers. Four run on the runtime (runtime.go):
+// instances (placement, ends, restarts and resets), diagnoses (with the damping bucket),
+// outcomes (convergence and the progress deadline) and retirement (the tombstone, for every
+// kind). Each is an actor of its own and a function of one object: the runtime invokes it on a
+// trigger, gives it a view of what it declared, and proposes its decision through
+// Admitter.Decide with the cause. The certificates, records, sign-in and secrets controllers
+// are still timed passes; their slices move them.
 package controllers
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/decider"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
@@ -35,6 +37,9 @@ type Options struct {
 	Buckets  *diag.Buckets
 	Clock    *runclock.Clock // the cluster's running clock: deadlines, backoffs and damping read it
 	Logf     func(format string, args ...any)
+	// AuditEvery is the audit scan's period: an hour when zero. It is not scaled with the
+	// other settings.
+	AuditEvery time.Duration
 	// Certs are the certificates controller's settings; it runs when Certs.Secrets is set.
 	Certs CertOptions
 	// Secrets, when set, runs the secrets controller: a diagnosis per version the store names
@@ -52,15 +57,13 @@ type Controllers struct {
 	// within the grace after it.
 	started time.Time
 
-	instances, outcomes, retirement, diagnoses *queue
+	rt *runtime
 
-	mu        sync.Mutex
+	mu sync.Mutex
+	// workloads and retiring are the objects a path that ends in "all" leads to: every
+	// workload, and every retiring object of another kind.
 	workloads map[ident.ID]bool
-	// retiring are the retiring objects of every other kind: retirement writes each one's
-	// tombstone once nothing holds it, outcomes converges or fails its delete, and instances
-	// records what a node reports of a deleted volume.
-	retiring map[ident.ID]bool
-	byInst   map[ident.ID]ident.ID // instance -> workload
+	retiring  map[ident.ID]bool
 
 	secretsSeen map[ident.ID]bool // secrets the secrets controller found missing a version
 
@@ -78,12 +81,15 @@ func New(o Options) *Controllers {
 	if o.Buckets == nil {
 		o.Buckets = diag.NewBuckets(o.Timing.Bucket, o.Timing.Refill)
 	}
-	return &Controllers{o: o, instances: newQueue(), outcomes: newQueue(), retirement: newQueue(), diagnoses: newQueue(),
-		workloads: map[ident.ID]bool{}, retiring: map[ident.ID]bool{}, byInst: map[ident.ID]ident.ID{}}
+	if o.AuditEvery <= 0 {
+		o.AuditEvery = time.Hour
+	}
+	return &Controllers{o: o, rt: newRuntime(), workloads: map[ident.ID]bool{}, retiring: map[ident.ID]bool{}}
 }
 
-// Start reads every workload, starts the queues, and follows the store's changes. A resync
-// every keepalive queues every workload again, which covers backoffs and settle times.
+// Start reads the declarations, follows the store's changes, and invokes every runtime
+// controller once for every object that may need it, with the start as the trigger. After
+// that nothing runs but on a trigger: there is no ticker. The audit scan runs every hour.
 func (c *Controllers) Start(ctx context.Context) error {
 	c.ctx = ctx
 	c.started = time.Now()
@@ -92,18 +98,30 @@ func (c *Controllers) Start(ctx context.Context) error {
 		return err
 	}
 	c.k, err = view.LoadKinds(v)
+	if err == nil {
+		err = c.load(v)
+	}
+	from := v.Index()
 	v.Close()
 	if err != nil {
 		return err
 	}
-	if err := c.scan(ctx); err != nil {
+	c.rt.fed = from
+	for range workers {
+		go c.work(ctx)
+	}
+	go func() {
+		<-ctx.Done()
+		c.rt.mu.Lock()
+		c.rt.cond.Broadcast()
+		c.rt.mu.Unlock()
+	}()
+	// The feed starts at the index the start-up read is at or after, so no change is missed
+	// between them.
+	go c.feed(ctx, from)
+	if err := c.scanAll(ctx, entry.TriggerStart); err != nil {
 		return err
 	}
-	c.instances.run(ctx, c.reconcileInstance)
-	c.outcomes.run(ctx, c.reconcileOutcome)
-	c.retirement.run(ctx, c.reconcileRetirement)
-	c.diagnoses.run(ctx, c.reconcileDiagnosis)
-	go c.watch(ctx)
 	go c.runCertificates(ctx)
 	go c.runRecords(ctx)
 	go c.runSignIn(ctx)
@@ -111,223 +129,42 @@ func (c *Controllers) Start(ctx context.Context) error {
 		go c.runSecretsCheck(ctx, c.o.Secrets)
 	}
 	go func() {
-		t := time.NewTicker(max(c.o.Timing.Ping, 100*time.Millisecond))
+		t := time.NewTicker(c.o.AuditEvery)
 		defer t.Stop()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				c.Poke()
+				if _, err := c.Audit(ctx); err != nil && ctx.Err() == nil {
+					c.o.Logf("controllers: the audit scan did not run: %v", err)
+				}
 			}
 		}
 	}()
-	c.Poke()
 	return nil
 }
 
-func (c *Controllers) scan(ctx context.Context) error {
-	v, err := c.o.Store.Read(ctx, c.o.Budget)
+// Order is every controller's name in the derived order.
+func (c *Controllers) Order() []string { return append([]string(nil), c.rt.places...) }
+
+// decide is how a timed pass proposes: it closes the view the decision was made from, then
+// sends the decision through decider.Do and logs it. The view is closed first because the
+// store has few read connections and admission needs one. A controller on the runtime proposes
+// through its invocation, which adds the cause (invocation.decide).
+func (c *Controllers) decide(ctx context.Context, v store.View, p authz.Principal, d admission.Decision) error {
+	v.Close()
+	res, err := decider.Do(ctx, c.o.Admit, p, d)
 	if err != nil {
+		c.o.Logf("%s: decision refused, read again later: %v (%s)", p.Controller, err, d.Reason)
 		return err
 	}
-	defer v.Close()
-	ws, err := view.Workloads(v, c.k)
-	if err != nil {
-		return err
-	}
-	rs, err := v.Retiring()
-	if err != nil {
-		return err
-	}
-	c.mu.Lock()
-	for _, w := range ws {
-		c.workloads[w.ID] = true
-	}
-	for _, o := range rs {
-		if o.Kind != c.k.Workload.Kind {
-			c.retiring[o.ID] = true
-		}
-	}
-	c.mu.Unlock()
+	c.o.Logf("%s: %s at %s", p.Controller, d.Reason, res.Index)
 	return nil
-}
-
-// Poke queues every workload with every controller, and every other retiring object with
-// the three that act on one.
-func (c *Controllers) Poke() {
-	c.mu.Lock()
-	ids := make([]ident.ID, 0, len(c.workloads))
-	for id := range c.workloads {
-		ids = append(ids, id)
-	}
-	c.mu.Unlock()
-	for _, id := range ids {
-		c.enqueue(id)
-	}
-	c.pokeRetiring()
-}
-
-// pokeRetiring queues every retiring object that is not a workload.
-func (c *Controllers) pokeRetiring() {
-	c.mu.Lock()
-	others := make([]ident.ID, 0, len(c.retiring))
-	for id := range c.retiring {
-		others = append(others, id)
-	}
-	c.mu.Unlock()
-	for _, id := range others {
-		c.enqueueRetiring(id)
-	}
-}
-
-// enqueueRetiring queues a retiring object that is not a workload.
-func (c *Controllers) enqueueRetiring(id ident.ID) {
-	c.instances.Add(id)
-	c.outcomes.Add(id)
-	c.retirement.Add(id)
-}
-
-func (c *Controllers) enqueue(w ident.ID) {
-	c.instances.Add(w)
-	c.outcomes.Add(w)
-	c.retirement.Add(w)
-	c.diagnoses.Add(w)
-}
-
-// EvidenceChanged queues the workload of an instance whose evidence changed.
-func (c *Controllers) EvidenceChanged(inst ident.ID) {
-	c.mu.Lock()
-	w, ok := c.byInst[inst]
-	c.mu.Unlock()
-	if ok {
-		c.enqueue(w)
-	}
-}
-
-func (c *Controllers) forget(w ident.ID) {
-	c.mu.Lock()
-	delete(c.workloads, w)
-	delete(c.retiring, w)
-	for i, x := range c.byInst {
-		if x == w {
-			delete(c.byInst, i)
-		}
-	}
-	c.mu.Unlock()
-}
-
-// watch follows the store's changes: a workload's change queues it, and a change to a
-// decision about one queues the workload it is about. Each also tells the sessions to resend
-// their assignment sets if they changed.
-func (c *Controllers) watch(ctx context.Context) {
-	for ctx.Err() == nil {
-		from := c.o.Store.Status().Applied
-		ch, err := c.o.Store.Subscribe(ctx, from, store.Filter{})
-		if err != nil {
-			time.Sleep(time.Second)
-			continue
-		}
-		c.scan(ctx)
-		c.Poke()
-		c.recordsChanges.Add(1)
-		for ch2 := range ch {
-			o := ch2.Object
-			// A change whose kind the store could not look up is counted too: what was not
-			// read is not taken as seen, so the records pass reads the store again.
-			if o.Kind.IsZero() {
-				c.recordsChanges.Add(1)
-			}
-			switch o.Kind {
-			case c.k.Route.Kind, c.k.Gateway.Kind, c.k.Domain.Kind, c.k.DNSRecord.Kind, c.k.Diagnosis.Kind, c.k.Tenant.Kind:
-				c.recordsChanges.Add(1)
-			}
-			// A retirement, of any kind. One that begins is followed until its tombstone. A
-			// tombstone may be what another retiring object waited for (dependents first),
-			// and changes what the nodes are told of a deleted volume.
-			switch ch2.Op {
-			case entry.Retire:
-				if o.Kind != c.k.Workload.Kind {
-					c.mu.Lock()
-					c.retiring[o.ID] = true
-					c.mu.Unlock()
-					c.enqueueRetiring(o.ID)
-				}
-			case entry.Tombstone:
-				c.outcomes.Add(o.ID)
-				c.pokeRetiring()
-				c.o.Sessions.Kick()
-			}
-			// A decision that may have stopped holding its declared object.
-			switch o.Kind {
-			case c.k.VolumeNode.Kind:
-				c.retirement.Add(view.ID(c.k.VolumeNode, o, "volume"))
-			case c.k.Certificate.Kind:
-				c.retirement.Add(view.ID(c.k.Certificate, o, "domain"))
-			case c.k.DNSRecord.Kind:
-				c.retirement.Add(view.ID(c.k.DNSRecord, o, "domain"))
-			case c.k.Diagnosis.Kind:
-				c.retirement.Add(view.ID(c.k.Diagnosis, o, "target"))
-			}
-			switch o.Kind {
-			case c.k.Workload.Kind:
-				c.mu.Lock()
-				c.workloads[o.ID] = true
-				c.mu.Unlock()
-				c.enqueue(o.ID)
-			case c.k.Instance.Kind:
-				c.mu.Lock()
-				w, ok := c.byInst[o.ID]
-				c.mu.Unlock()
-				if !ok {
-					w = view.ID(c.k.Instance, o, "workload")
-				}
-				if !w.IsZero() {
-					c.mu.Lock()
-					c.byInst[o.ID] = w
-					c.mu.Unlock()
-					c.enqueue(w)
-				}
-			case c.k.Diagnosis.Kind:
-				// A diagnosis's change can change its callers' (R0107) and its outcome's.
-				if t := view.ID(c.k.Diagnosis, o, "target"); !t.IsZero() {
-					c.outcomes.Add(t)
-				}
-				c.mu.Lock()
-				for w := range c.workloads {
-					c.diagnoses.Add(w)
-				}
-				c.mu.Unlock()
-				continue
-			default:
-				continue
-			}
-			c.o.Sessions.Kick()
-		}
-	}
-}
-
-// read opens a view and the workload. gone is true once the workload is retired or unknown.
-func (c *Controllers) read(ctx context.Context, w ident.ID) (store.View, store.Object, bool, error) {
-	sv, err := c.o.Store.Read(ctx, c.o.Budget)
-	if err != nil {
-		return nil, store.Object{}, false, err
-	}
-	v := &onceView{View: sv}
-	o, err := v.ObjectByID(w)
-	if errors.Is(err, store.ErrNotFound) {
-		v.Close()
-		return nil, store.Object{}, true, nil
-	}
-	if err != nil {
-		v.Close()
-		return nil, store.Object{}, false, err
-	}
-	return v, o, false, nil
 }
 
 // onceView is a view whose Close may be called more than once: decide closes it before the
-// decision waits, and the reconcile's deferred Close is then a no-op.
+// decision waits, and the caller's deferred Close is then a no-op.
 type onceView struct {
 	store.View
 	once sync.Once

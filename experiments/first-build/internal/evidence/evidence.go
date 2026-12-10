@@ -6,6 +6,7 @@
 package evidence
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -73,7 +74,35 @@ type rec struct {
 	tickAt time.Time // when the echoed tick was sent (monotonic)
 	has    bool
 	end    *End
-	ready  bool // as last counted fresh, for flips
+	ready  bool   // as last counted fresh, for flips
+	key    string // what a controller may decide from, as last counted fresh (execKey)
+}
+
+// Change is one change of state that a report showed (ADR 0030): what invokes a controller
+// that declared the observation. A report that repeats what the last one said is not one.
+type Change struct {
+	// Observation is what changed: "instance.readiness" (an instance's readiness, state or
+	// execution), "instance.execution" (an execution's first counted end) or "volume.state".
+	Observation string
+	Instance    ident.ID // zero for a volume's change
+	Volume      ident.ID // zero for an instance's change
+	Node        string
+	Session     nodeproto.SessionNo
+	Seq         uint64
+}
+
+// execKey is what a controller may decide from in a counted fresh report, without the
+// figures that grow with time: the state, the readiness, each port's check, what it listens
+// on, how it ended, and how many children were killed for memory. Two reports with one key
+// say the same thing. How long an instance has been up or ready is read at a due time, from
+// whatever report is current then.
+func execKey(e nodeproto.Execution) string {
+	exit := ""
+	if e.Exit != nil {
+		exit = fmt.Sprintf("%d/%v/%d/%v", e.Exit.Code, e.Exit.OOMKilled, e.Exit.Signal, e.Exit.LostStatus)
+	}
+	return fmt.Sprintf("%s|%v|%v|%v|%v|%s|%d|%s|%s|%s", e.State, e.Ready, e.EverReady, e.PortsAccepting, e.Listening, exit, e.OOMKills,
+		e.PullError, e.StartError, e.VolumeMissing)
 }
 
 // Store holds the counted evidence per instance.
@@ -87,8 +116,8 @@ type Store struct {
 	flips map[ident.ID][]time.Time
 	// vols is each node's last reported volumes, by volume.
 	vols map[string]map[ident.ID]nodeproto.VolumeReport
-	// OnChange is called, outside the lock, with each instance whose evidence changed.
-	OnChange func(instance ident.ID)
+	// OnChange is called, outside the lock, with each change of state a report showed.
+	OnChange func(Change)
 }
 
 func New(t timing.Settings, c *runclock.Clock) *Store {
@@ -164,12 +193,12 @@ func (s *Store) Flips(instance ident.ID, window time.Duration) int {
 	return n
 }
 
-func (s *Store) changed(ids []ident.ID) {
+func (s *Store) changed(cs []Change) {
 	if s.OnChange == nil {
 		return
 	}
-	for _, id := range ids {
-		s.OnChange(id)
+	for _, c := range cs {
+		s.OnChange(c)
 	}
 }
 
@@ -205,18 +234,32 @@ func IPv4Only(x nodeproto.Execution) []int {
 	return out
 }
 
-// SetVolumes keeps a node's last reported volumes.
-func (s *Store) SetVolumes(node string, vs []nodeproto.VolumeReport) {
+// SetVolumes keeps a node's last reported volumes. A volume whose state differs from the last
+// report's, or that the node no longer reports, is a change.
+func (s *Store) SetVolumes(node string, sess nodeproto.SessionNo, seq uint64, vs []nodeproto.VolumeReport) {
 	m := map[ident.ID]nodeproto.VolumeReport{}
 	for _, v := range vs {
 		m[v.Volume] = v
 	}
+	var changed []Change
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.vols == nil {
 		s.vols = map[string]map[ident.ID]nodeproto.VolumeReport{}
 	}
+	old := s.vols[node]
+	for id, v := range m {
+		if o, ok := old[id]; !ok || o.State != v.State {
+			changed = append(changed, Change{Observation: "volume.state", Volume: id, Node: node, Session: sess, Seq: seq})
+		}
+	}
+	for id := range old {
+		if _, ok := m[id]; !ok {
+			changed = append(changed, Change{Observation: "volume.state", Volume: id, Node: node, Session: sess, Seq: seq})
+		}
+	}
 	s.vols[node] = m
+	s.mu.Unlock()
+	s.changed(changed)
 }
 
 // Volume is a volume's state as its node last reported it: "" when it has not.

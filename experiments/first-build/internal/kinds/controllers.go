@@ -1,0 +1,652 @@
+package kinds
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+)
+
+// Controller declarations (ADR 0030; plans/controllers.md, slice 2). A controller states what
+// it acts on, reads, observes, writes and waits for. The declaration is an object of the seed
+// kind `controller`, in the root tenant, named as the controller is. The runtime builds its
+// triggers and its order from the declarations, a controller's view gives it only what it
+// declared, and admission refuses a decision row of a kind it did not declare.
+
+// Refusal codes of a controller declaration.
+const (
+	CodeDeclCycle   = "P0801" // the declarations' reads and writes form a cycle
+	CodeDeclUnknown = "P0802" // a kind, field, path, due field or diagnosis that does not exist
+	CodeDeclPerson  = "P0803" // a declaration from anyone but the release: extensions are not built
+)
+
+// How a controller runs.
+const (
+	RunsRuntime = "runtime" // invoked by the runtime, for one object, on a trigger
+	RunsTimed   = "timed"   // a timed pass, until its slice moves it onto the runtime
+	RunsSession = "session" // decides from inside a node's session
+)
+
+// AnyKind in acts_on or a read's kind is every declared kind, a tenant's included.
+const AnyKind = "*"
+
+// A read's field is a field of its kind, or one of these two.
+const (
+	FieldState = ""  // the row's existence and state: it is made, begins to retire, is retired, or is moved
+	FieldAny   = "*" // the row's revision: any change to it
+)
+
+// The observations a controller may read. They are reports held outside the log (ADR 0028).
+var Observations = []string{"instance.readiness", "instance.state", "instance.execution", "volume.state", "node.session"}
+
+// The forms a due time takes (plans/controllers.md, decision 7).
+var DueForms = []string{
+	"field",  // a field of a decision holds the time
+	"entry",  // the running time of the entry that began the wait, plus a declared duration
+	"period", // the running time of the record's last entry, plus whole check periods
+	"report", // computed from a report, and kept in memory with it
+}
+
+// Durations are the declared durations a due time may name: timing.Settings' fields.
+var Durations = []string{"settle", "progress_deadline", "reset_after", "child_oom", "refill"}
+
+// PathFns are the release's named functions a path may use. None is built yet: the timed
+// loops need the first one (the domain that covers a route's host), in slice 5.
+var PathFns = []string{}
+
+// DeclRead is one kind and field a controller reads, with the path from a changed row of that
+// kind to the object the controller acts on. Own marks rows the controller itself wrote: such
+// a read orders nothing.
+//
+// A path is steps joined by "/", walked from the changed row:
+//
+//	self                 the row is the object
+//	field:NAME           the row's field NAME holds the object's identity
+//	referrers:KIND.FIELD every object of KIND whose FIELD refers to the object reached so far
+//	targets              every object the row refers to, now or just before the change
+//	fn:NAME              a named function of the release
+//	all                  every object the controller acts on, for a read that rarely changes
+type DeclRead struct {
+	Kind  string `json:"kind"`
+	Field string `json:"field"`
+	Path  string `json:"path"`
+	Own   bool   `json:"-"`
+}
+
+// DeclDue is one due time: the kind and field that hold it, its form and its clock.
+type DeclDue struct {
+	Kind     string `json:"kind"`
+	Field    string `json:"field"`
+	Form     string `json:"form"`
+	Clock    string `json:"clock"` // running | wall
+	Duration string `json:"duration"`
+}
+
+// DeclCheck is one outside system a controller checks, with its period.
+type DeclCheck struct {
+	System   string `json:"system"`
+	PeriodMs int64  `json:"period_ms"`
+}
+
+// Declaration is one controller's declaration.
+type Declaration struct {
+	Name      string
+	Runs      string
+	ActsOn    []string
+	Reads     []DeclRead
+	Observes  []string
+	Writes    []string
+	Due       []DeclDue
+	Checks    []DeclCheck
+	Diagnoses []string
+	// The decision budget per object (slice 4 enforces it): Budget decisions in hand, and one
+	// more every RefillMs of running time.
+	Budget   int64
+	RefillMs int64
+}
+
+// ActsOnKind says whether the controller acts on objects of the kind named name.
+func (d Declaration) ActsOnKind(name string, declared bool) bool {
+	return slices.Contains(d.ActsOn, name) || (declared && slices.Contains(d.ActsOn, AnyKind))
+}
+
+// ReadsField says whether the declaration lists kind.field. declared says the kind is of the
+// declared class, which AnyKind matches.
+func (d Declaration) ReadsField(kind, field string, declared bool) bool {
+	for _, r := range d.Reads {
+		if (r.Kind == kind || (declared && r.Kind == AnyKind)) && r.Field == field {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadsKind says whether the declaration lists any read of the kind.
+func (d Declaration) ReadsKind(kind string, declared bool) bool {
+	for _, r := range d.Reads {
+		if r.Kind == kind || (declared && r.Kind == AnyKind) {
+			return true
+		}
+	}
+	return false
+}
+
+// OwnOnly says whether every read of the kind is of the controller's own rows.
+func (d Declaration) OwnOnly(kind string) bool {
+	n := 0
+	for _, r := range d.Reads {
+		if r.Kind == kind {
+			if !r.Own {
+				return false
+			}
+			n++
+		}
+	}
+	return n > 0
+}
+
+type readJSON struct {
+	Kind  string `json:"kind"`
+	Field string `json:"field"`
+	Path  string `json:"path"`
+	Own   string `json:"own"`
+}
+
+// Fields is the declaration as an object's fields, by name: what the seed writes.
+func (d Declaration) Fields() map[string]json.RawMessage {
+	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+	list := func(xs []string) json.RawMessage { return raw(append([]string{}, xs...)) }
+	reads := []readJSON{}
+	for _, r := range d.Reads {
+		own := "no"
+		if r.Own {
+			own = "yes"
+		}
+		reads = append(reads, readJSON{r.Kind, r.Field, r.Path, own})
+	}
+	return map[string]json.RawMessage{"runs": raw(d.Runs), "acts_on": list(d.ActsOn), "reads": raw(reads),
+		"observes": list(d.Observes), "writes": list(d.Writes), "due": raw(append([]DeclDue{}, d.Due...)),
+		"checks": raw(append([]DeclCheck{}, d.Checks...)), "diagnoses": list(d.Diagnoses),
+		"budget": raw(d.Budget), "refill_ms": raw(d.RefillMs)}
+}
+
+// ParseDeclaration reads a declaration from a `controller` object's stored fields.
+func ParseDeclaration(kr KindRev, name string, fields map[FieldID]Value) (Declaration, error) {
+	d := Declaration{Name: name}
+	str := func(n string) string {
+		f, _ := kr.FieldByName(n)
+		if v := fields[f.ID]; v.Str != nil {
+			return *v.Str
+		}
+		return ""
+	}
+	num := func(n string) int64 {
+		f, _ := kr.FieldByName(n)
+		if v := fields[f.ID]; v.Int != nil {
+			return *v.Int
+		}
+		return 0
+	}
+	var err error
+	list := func(n string, out any) {
+		f, ok := kr.FieldByName(n)
+		if v := fields[f.ID]; ok && v.JSON != nil && err == nil {
+			if e := json.Unmarshal(RecordsByName(f.Type, v).JSON, out); e != nil {
+				err = fmt.Errorf("controller %s: its %s: %w", name, n, e)
+			}
+		}
+	}
+	d.Runs, d.Budget, d.RefillMs = str("runs"), num("budget"), num("refill_ms")
+	var reads []readJSON
+	list("acts_on", &d.ActsOn)
+	list("reads", &reads)
+	list("observes", &d.Observes)
+	list("writes", &d.Writes)
+	list("due", &d.Due)
+	list("checks", &d.Checks)
+	list("diagnoses", &d.Diagnoses)
+	for _, r := range reads {
+		d.Reads = append(d.Reads, DeclRead{Kind: r.Kind, Field: r.Field, Path: r.Path, Own: r.Own == "yes"})
+	}
+	return d, err
+}
+
+// PathStep is one step of a read's path.
+type PathStep struct {
+	Op          string // self | field | referrers | targets | fn | all
+	Arg         string // field: the field; fn: the function
+	Kind, Field string // referrers: the referring kind and its reference field
+}
+
+// ParsePath splits a path into its steps. It checks the form only.
+func ParsePath(p string) ([]PathStep, error) {
+	var out []PathStep
+	for _, s := range strings.Split(p, "/") {
+		op, arg, _ := strings.Cut(s, ":")
+		st := PathStep{Op: op, Arg: arg}
+		switch op {
+		case "self", "targets", "all":
+			if arg != "" {
+				return nil, fmt.Errorf("step %q takes no argument", s)
+			}
+		case "field", "fn":
+			if arg == "" {
+				return nil, fmt.Errorf("step %q names nothing", s)
+			}
+		case "referrers":
+			k, f, ok := strings.Cut(arg, ".")
+			if !ok || k == "" || f == "" {
+				return nil, fmt.Errorf("step %q is not referrers:KIND.FIELD", s)
+			}
+			st.Kind, st.Field = k, f
+		default:
+			return nil, fmt.Errorf("unknown step %q; a step is self, field:NAME, referrers:KIND.FIELD, targets, fn:NAME or all", s)
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+// Edge is one edge of the order: Writer writes Kind, which Reader reads through Field.
+type Edge struct {
+	Writer, Reader, Kind, Field string
+}
+
+func (e Edge) String() string {
+	f := e.Kind
+	if e.Field != FieldState && e.Field != FieldAny {
+		f += "." + e.Field
+	}
+	return fmt.Sprintf("%s writes %s, which %s reads (%s)", e.Writer, e.Kind, e.Reader, f)
+}
+
+// Edges lists the order's edges: a controller that writes a kind runs before one that reads
+// it. A read of the controller's own rows is not an edge. One edge is kept per pair and kind.
+func Edges(ds []Declaration) []Edge {
+	var out []Edge
+	seen := map[[3]string]bool{}
+	for _, w := range ds {
+		for _, k := range w.Writes {
+			for _, r := range ds {
+				if r.Name == w.Name {
+					continue
+				}
+				for _, rd := range r.Reads {
+					if rd.Kind != k || rd.Own || seen[[3]string{w.Name, r.Name, k}] {
+						continue
+					}
+					seen[[3]string{w.Name, r.Name, k}] = true
+					out = append(out, Edge{Writer: w.Name, Reader: r.Name, Kind: k, Field: rd.Field})
+				}
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		return a.Writer+"\x00"+a.Reader+"\x00"+a.Kind < b.Writer+"\x00"+b.Reader+"\x00"+b.Kind
+	})
+	return out
+}
+
+// Order is the derived order: the topological order of Edges, ties broken by name. cycle is
+// the edges of one cycle, when the declarations have one; the order is then nil.
+func Order(ds []Declaration) (order []string, cycle []Edge) {
+	edges := Edges(ds)
+	in := map[string]int{}
+	for _, d := range ds {
+		in[d.Name] = 0
+	}
+	for _, e := range edges {
+		in[e.Reader]++
+	}
+	done := map[string]bool{}
+	for len(order) < len(ds) {
+		next := ""
+		for _, d := range ds {
+			if !done[d.Name] && in[d.Name] == 0 && (next == "" || d.Name < next) {
+				next = d.Name
+			}
+		}
+		if next == "" {
+			break
+		}
+		done[next] = true
+		order = append(order, next)
+		for _, e := range edges {
+			if e.Writer == next {
+				in[e.Reader]--
+			}
+		}
+	}
+	if len(order) == len(ds) {
+		return order, nil
+	}
+	// What is left has a cycle. Every controller left has an edge into it from another one
+	// left, so walking such edges backwards must come round.
+	left := func(n string) bool { _, ok := in[n]; return ok && !done[n] }
+	var start string
+	for _, d := range ds {
+		if left(d.Name) && (start == "" || d.Name < start) {
+			start = d.Name
+		}
+	}
+	into := func(n string) Edge {
+		for _, e := range edges {
+			if e.Reader == n && left(e.Writer) {
+				return e
+			}
+		}
+		return Edge{}
+	}
+	at := map[string]int{}
+	var walk []Edge
+	for n := start; ; {
+		if i, ok := at[n]; ok {
+			cycle = walk[i:]
+			break
+		}
+		at[n] = len(walk)
+		e := into(n)
+		walk = append(walk, e)
+		n = e.Writer
+	}
+	slices.Reverse(cycle)
+	return nil, cycle
+}
+
+// CheckDeclarations checks a set of declarations against the kinds kind finds, and for a
+// cycle. only, when not empty, limits the per-declaration checks to that one name; the cycle
+// check always reads the whole set.
+func CheckDeclarations(ds []Declaration, kind func(name string) (KindRev, bool), only string) []Rejection {
+	var rej []Rejection
+	for _, d := range ds {
+		if only != "" && d.Name != only {
+			continue
+		}
+		bad := func(field, format string, args ...any) {
+			rej = append(rej, Rejection{Code: CodeDeclUnknown, Object: d.Name, Field: field, Message: fmt.Sprintf(format, args...)})
+		}
+		fieldOf := func(k KindRev, f string) bool {
+			if f == FieldState || f == FieldAny {
+				return true
+			}
+			_, ok := k.FieldByName(f)
+			return ok
+		}
+		if !slices.Contains([]string{RunsRuntime, RunsTimed, RunsSession}, d.Runs) {
+			bad("runs", "runs is %q; it is runtime, timed or session", d.Runs)
+		}
+		for i, a := range d.ActsOn {
+			if a == AnyKind {
+				continue
+			}
+			if k, ok := kind(a); !ok || k.Class != Declared {
+				bad(fmt.Sprintf("acts_on[%d]", i), "there is no declared kind %q", a)
+			}
+		}
+		for i, r := range d.Reads {
+			at := fmt.Sprintf("reads[%d]", i)
+			var k KindRev
+			if r.Kind == AnyKind {
+				if r.Field != FieldState && r.Field != FieldAny {
+					bad(at+".field", "a read of every kind names no field of one, got %q", r.Field)
+				}
+			} else {
+				var ok bool
+				if k, ok = kind(r.Kind); !ok {
+					bad(at+".kind", "there is no kind %q", r.Kind)
+					continue
+				}
+				if !fieldOf(k, r.Field) {
+					bad(at+".field", "kind %s has no field %q", r.Kind, r.Field)
+				}
+			}
+			if r.Own && !slices.Contains(d.Writes, r.Kind) {
+				bad(at+".own", "a read of its own rows of %s, a kind it does not declare it writes", r.Kind)
+			}
+			steps, err := ParsePath(r.Path)
+			if err != nil {
+				bad(at+".path", "path %q: %v", r.Path, err)
+				continue
+			}
+			for j, s := range steps {
+				switch s.Op {
+				case "self":
+					if j != 0 || !(r.Kind == AnyKind || d.ActsOnKind(r.Kind, k.Class == Declared)) {
+						bad(at+".path", "path %q: self is the first step, on a kind the controller acts on", r.Path)
+					}
+				case "field":
+					if j != 0 || r.Kind == AnyKind {
+						bad(at+".path", "path %q: field:%s is the first step, on a named kind", r.Path, s.Arg)
+					} else if _, ok := k.FieldByName(s.Arg); !ok {
+						bad(at+".path", "path %q: kind %s has no field %q", r.Path, r.Kind, s.Arg)
+					}
+				case "referrers":
+					rk, ok := kind(s.Kind)
+					if !ok {
+						bad(at+".path", "path %q: there is no kind %q", r.Path, s.Kind)
+					} else if f, ok := rk.FieldByName(s.Field); !ok || !HoldsRefs(f) {
+						bad(at+".path", "path %q: kind %s has no reference field %q", r.Path, s.Kind, s.Field)
+					}
+				case "fn":
+					if !slices.Contains(PathFns, s.Arg) {
+						bad(at+".path", "path %q: the release has no function %q", r.Path, s.Arg)
+					}
+				}
+			}
+		}
+		for i, o := range d.Observes {
+			if !slices.Contains(Observations, o) {
+				bad(fmt.Sprintf("observes[%d]", i), "there is no observation %q; they are %s", o, strings.Join(Observations, ", "))
+			}
+		}
+		for i, w := range d.Writes {
+			if k, ok := kind(w); !ok || k.Class != Decision {
+				bad(fmt.Sprintf("writes[%d]", i), "there is no decision kind %q", w)
+			}
+		}
+		for i, du := range d.Due {
+			at := fmt.Sprintf("due[%d]", i)
+			if k, ok := kind(du.Kind); !ok {
+				bad(at+".kind", "there is no kind %q", du.Kind)
+			} else if !fieldOf(k, du.Field) {
+				bad(at+".field", "kind %s has no due field %q", du.Kind, du.Field)
+			}
+			if !slices.Contains(DueForms, du.Form) {
+				bad(at+".form", "there is no form %q; they are %s", du.Form, strings.Join(DueForms, ", "))
+			}
+			if du.Clock != "running" && du.Clock != "wall" {
+				bad(at+".clock", "the clock is %q; it is running or wall", du.Clock)
+			}
+			if du.Duration != "" && !slices.Contains(Durations, du.Duration) {
+				bad(at+".duration", "there is no declared duration %q; they are %s", du.Duration, strings.Join(Durations, ", "))
+			}
+		}
+		for i, c := range d.Checks {
+			if c.System == "" || c.PeriodMs <= 0 {
+				bad(fmt.Sprintf("checks[%d]", i), "an outside check names a system and a period above 0")
+			}
+		}
+		for i, code := range d.Diagnoses {
+			found := false
+			for _, a := range d.ActsOn {
+				if k, ok := kind(a); ok {
+					if _, ok := k.Diagnosis(code); ok {
+						found = true
+					}
+				}
+			}
+			if !found {
+				bad(fmt.Sprintf("diagnoses[%d]", i), "no kind it acts on declares diagnosis %s", code)
+			}
+		}
+		if d.Budget < 1 || d.RefillMs < 1 {
+			bad("budget", "the decision budget is %d with one more every %d ms; both are at least 1", d.Budget, d.RefillMs)
+		}
+	}
+	if _, cycle := Order(ds); len(cycle) > 0 {
+		var parts []string
+		names := map[string]bool{}
+		for _, e := range cycle {
+			parts = append(parts, e.String())
+			names[e.Writer] = true
+		}
+		obj := only
+		if obj == "" || !names[obj] {
+			obj = cycle[0].Writer
+		}
+		rej = append(rej, Rejection{Code: CodeDeclCycle, Object: obj,
+			Message: "the declarations form a cycle, so no order can be derived: " + strings.Join(parts, "; ")})
+	}
+	return rej
+}
+
+// The seed's declarations.
+
+// copied are the workload facts a placement copies (derive.Copies): what "runs this revision"
+// compares.
+var copied = []string{"image", "command", "ports", "isolation", "lifecycle", "memory", "env", "mounts", "secrets", "secret_versions", "user"}
+
+func rd(kind, path string, own bool, fields ...string) []DeclRead {
+	var out []DeclRead
+	for _, f := range fields {
+		out = append(out, DeclRead{Kind: kind, Field: f, Path: path, Own: own})
+	}
+	return out
+}
+
+func cat(xs ...[]DeclRead) []DeclRead {
+	var out []DeclRead
+	for _, x := range xs {
+		out = append(out, x...)
+	}
+	return out
+}
+
+// holdReads are what admission.Holds reads of the decisions that may hold a retiring object.
+func holdReads() []DeclRead {
+	return cat(
+		rd("volume_node", "field:volume", false, FieldState, "state", "node"),
+		rd("certificate", "field:domain", false, FieldState, "chain", "names"),
+		rd("dns_record", "field:domain", false, FieldState, "status", "host", "zone"))
+}
+
+// DefaultBudget and DefaultRefillMs are the decision budget every seed declaration states
+// (plans/controllers.md, slice 4, which enforces it).
+const (
+	DefaultBudget   = 20
+	DefaultRefillMs = 30_000
+)
+
+// SeedDeclarations are the release's nine declarations, in the order of Controllers. The four
+// workload controllers run on the runtime. The four timed loops and the sessions controller
+// state only what they write, until their own slices move them.
+func SeedDeclarations() []Declaration {
+	ds := []Declaration{
+		{Name: "sessions", Runs: RunsSession, Writes: []string{"node_session"}},
+		{Name: "instances", Runs: RunsRuntime, ActsOn: []string{"workload", "volume"},
+			Reads: cat(
+				rd("workload", "self", false, append([]string{FieldState}, copied...)...),
+				// A retired workload no longer refers to its volumes: a deleted one may then be set aside.
+				rd("workload", "targets", false, FieldState),
+				rd("volume", "self", false, FieldState, "class", "replacements"),
+				rd("volume", "referrers:workload.mounts", false, FieldState, "class", "replacements"),
+				rd("instance", "field:workload", true, FieldState, "workload", "generation", "placement", "state", "failures", "backoff_ms", "due_ms", "node", "address"),
+				rd("placement", "field:workload", true, append([]string{FieldState, "instance", "node", "generation", "reason", "backoff_ms", "workload_rev"}, copied...)...),
+				rd("volume_node", "field:volume", true, FieldState, "volume", "node", "replacement", "contents", "state"),
+				rd("volume_node", "field:volume/referrers:workload.mounts", true, FieldState, "node", "replacement", "contents"),
+				// A node's record changes when it joins, is taken over or is removed.
+				rd("node_session", "all", false, FieldState, "node", "state", "incarnation", "agent", "key", "boot", "replaced")),
+			Observes: []string{"instance.readiness", "instance.state", "instance.execution", "volume.state", "node.session"},
+			Writes:   []string{"instance", "placement", "volume_node"},
+			Due: []DeclDue{
+				{Kind: "instance", Field: "due_ms", Form: "field", Clock: "running"},
+				{Kind: "instance", Field: "failures", Form: "report", Clock: "running", Duration: "reset_after"}}},
+		{Name: "outcomes", Runs: RunsRuntime, ActsOn: []string{AnyKind},
+			Reads: cat(
+				rd(AnyKind, "self", false, FieldState),
+				rd("workload", "self", false, copied...),
+				rd("outcome", "field:target", true, FieldState, "changeset", "target", "target_rev", "state"),
+				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
+				rd("placement", "field:workload", false, append([]string{FieldState}, copied...)...),
+				rd("diagnosis", "field:target", false, FieldState, "target", "state", "code", "facts"),
+				holdReads()),
+			Observes: []string{"instance.readiness", "instance.state"},
+			Writes:   []string{"outcome"},
+			Due: []DeclDue{
+				{Kind: "outcome", Field: FieldState, Form: "entry", Clock: "running", Duration: "progress_deadline"},
+				{Kind: "outcome", Field: "state", Form: "report", Clock: "running", Duration: "settle"}}},
+		{Name: "diagnoses", Runs: RunsRuntime, ActsOn: []string{"workload"},
+			Reads: cat(
+				// A diagnosis is keyed by code and revision, so any change to the workload is read.
+				rd("workload", "self", false, FieldAny, FieldState, "ready_within", "calls", "ports", "mounts", "isolation"),
+				// A workload that is made or goes is read by the workloads that call it.
+				rd("workload", "referrers:workload.calls", false, FieldState),
+				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
+				rd("instance", "field:workload/referrers:workload.calls", false, FieldState, "generation"),
+				rd("placement", "field:workload", false, FieldState, "image", "memory", "lifecycle"),
+				rd("diagnosis", "field:target", true, FieldState, "target", "target_rev", "code", "state"),
+				rd("diagnosis", "field:target/referrers:workload.calls", true, FieldState, "state", "code"),
+				rd("volume", "referrers:workload.mounts", false, FieldState, "class", "replacements"),
+				rd("volume_node", "field:volume/referrers:workload.mounts", false, FieldState, "node", "replacement")),
+			Observes: []string{"instance.readiness", "instance.state", "instance.execution", "node.session"},
+			Writes:   []string{"diagnosis"},
+			Due: []DeclDue{
+				{Kind: "workload", Field: "ready_within", Form: "report", Clock: "running"},
+				{Kind: "diagnosis", Field: "code", Form: "report", Clock: "running", Duration: "child_oom"},
+				{Kind: "diagnosis", Field: FieldState, Form: "entry", Clock: "running", Duration: "refill"}},
+			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112"}},
+		{Name: "retirement", Runs: RunsRuntime, ActsOn: []string{AnyKind},
+			Reads: cat(
+				rd(AnyKind, "self", false, FieldState),
+				// A referrer that is retired, or rewritten, no longer holds what it referred to.
+				rd(AnyKind, "targets", false, FieldState),
+				rd("instance", "field:workload", false, FieldState, "state", "node"),
+				rd("diagnosis", "field:target", false, FieldState, "state", "code"),
+				holdReads())},
+		{Name: "certificates", Runs: RunsTimed, Writes: []string{"certificate", "diagnosis"}},
+		{Name: "secrets", Runs: RunsTimed, Writes: []string{"diagnosis"}},
+		{Name: "sign-in", Runs: RunsTimed, Writes: []string{"provider_metadata", "diagnosis"}},
+		{Name: "records", Runs: RunsTimed, Writes: []string{"dns_record", "diagnosis"}},
+	}
+	for i := range ds {
+		ds[i].Budget, ds[i].RefillMs = DefaultBudget, DefaultRefillMs
+	}
+	return ds
+}
+
+// CheckSeedDeclarations checks the seed's declarations against the seed's kinds: every name
+// exists, no cycle, one declaration per controller, and every field of a declared kind that a
+// declaration reads is in ReleaseReads, so a person's change to it is refused.
+func CheckSeedDeclarations() error {
+	defs := map[string]KindRev{}
+	for _, kr := range seedDefs() {
+		defs[kr.Name] = kr
+	}
+	ds := SeedDeclarations()
+	if rej := CheckDeclarations(ds, func(n string) (KindRev, bool) { kr, ok := defs[n]; return kr, ok }, ""); len(rej) > 0 {
+		return fmt.Errorf("the seed's controller declarations do not check: %v", rej)
+	}
+	if len(ds) != len(Controllers) {
+		return fmt.Errorf("the seed has %d controllers and %d declarations", len(Controllers), len(ds))
+	}
+	listed := map[ReadField]bool{}
+	for _, r := range ReleaseReads {
+		listed[ReadField{r.Kind, r.FieldName}] = true
+	}
+	for i, d := range ds {
+		if d.Name != Controllers[i] {
+			return fmt.Errorf("the seed's declaration %d is %s, and its controller %d is %s", i, d.Name, i, Controllers[i])
+		}
+		for _, r := range d.Reads {
+			if r.Kind == AnyKind || r.Field == FieldState || r.Field == FieldAny || defs[r.Kind].Class != Declared {
+				continue
+			}
+			if !listed[ReadField{r.Kind, r.Field}] && !listed[ReadField{r.Kind, ""}] {
+				return fmt.Errorf("controller %s reads %s.%s, which kinds.ReleaseReads lacks", d.Name, r.Kind, r.Field)
+			}
+		}
+	}
+	return nil
+}

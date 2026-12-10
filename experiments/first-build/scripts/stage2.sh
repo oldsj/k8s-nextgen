@@ -149,6 +149,7 @@ serve() {
 	rm -f "$dir/nextgen.addr"
 	NEXTGEN_TEST_HOOKS=1 "$bin" server --dir "$dir" --tokens "$TOK" --secret-key "$dir.secrets.key" --time-scale "$SCALE" --progress-deadline "$PD" "$@" >>"$dir.out" 2>>"$dir.err" &
 	PID=$!
+	eval "SDIR_$PID=\$dir" # stop scans the server it stops
 	while [ ! -f "$dir/nextgen.addr" ]; do
 		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
 		i=$((i + 1))
@@ -171,6 +172,12 @@ kill9() {
 	PID=""
 }
 stop() {
+	# The audit scan before the server stops (plans/controllers.md, slice 2): a decision it
+	# makes means a controller missed a trigger. It scans the server being stopped, which is
+	# not always the main one.
+	local sdir
+	eval "sdir=\${SDIR_$PID:-\$D}"
+	OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" audit --dir "$sdir" 2>&1) || fail "the audit scan before the server in $sdir stopped: $OUT"
 	kill -TERM "$PID"
 	wait "$PID" || fail "server did not stop cleanly"
 	PID=""
@@ -783,44 +790,49 @@ if wants 8; then
 		case $l in *"the agent speaks $ABOVE-$ABOVE, the control plane "*"-$NEWEST"*) ;; *) fail "S0106 does not name both ranges: $l" ;; esac
 		say "a fake offering $ABOVE-$ABOVE: $l"
 		stopfake "$F8V"
-		# Releases: a control plane built as release 5 bootstraps a store at cluster version 5.
+		# Releases: a control plane built two releases above this tree's bootstraps a store at
+		# that cluster version (CV). The file names below say 5, from when this tree was release 3.
 		REL=$ROOT/internal/release/release.go
-		sed 's/^const Version = 4$/const Version = 5/' "$REL" >"$WORK/release5.go"
+		RV=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$REL")
+		[ -n "$RV" ] || fail "release.go names no Version"
+		CV=$((RV + 2))
+		sed "s/^const Version = $RV\$/const Version = $CV/" "$REL" >"$WORK/release5.go"
 		cmp -s "$REL" "$WORK/release5.go" && fail "the release overlay changed nothing: release.go is not as expected"
 		printf '{"Replace": {"%s": "%s"}}\n' "$REL" "$WORK/release5.go" >"$WORK/overlay-r5.json"
 		(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$WORK/overlay-r5.json" -o "$WORK/nextgen-r5" ./cmd/nextgen) >"$WORK/build-r5.txt" 2>&1 ||
-			fail "the release 5 build failed: $(cat "$WORK/build-r5.txt")"
+			fail "the release $CV build failed: $(cat "$WORK/build-r5.txt")"
 		stop
 		D8R=$WORK/s8r
 		serve "$WORK/nextgen-r5" "$D8R"
 		P8R=$PID
 		URL8R="http://$(cat "$D8R/nextgen.addr")"
-		# Release 3 is below cluster version 5 minus one: refused S0107. This tree is release 4,
-		# which cluster version 5 takes, so its fake node says release 3.
-		FAKEFLAGS="--release 3" fake fake-b "$WORK/fake8r" good=ok "$BIN" "$URL8R"
+		# This tree's release is below that cluster version minus one: refused S0107. The fake
+		# node is given no --release, so the line it is refused with pins that a fake node's
+		# default release is this tree's release.Version.
+		fake fake-b "$WORK/fake8r" good=ok "$BIN" "$URL8R"
 		F8R=$FPID
 		i=0
 		until grep -q '^refused S0107' "$WORK/fake8r/log"; do
 			i=$((i + 1))
-			[ $i -gt 100 ] && fail "a release 3 agent was not refused S0107 by a cluster at version 5: $(cat "$WORK/fake8r/log")"
+			[ $i -gt 100 ] && fail "a release $RV agent was not refused S0107 by a cluster at version $CV: $(cat "$WORK/fake8r/log")"
 			sleep 0.1
 		done
 		l=$(grep '^refused S0107' "$WORK/fake8r/log" | head -1)
 		need_in() { case $1 in *"$2"*) ;; *) fail "$3: $1" ;; esac; }
-		need_in "$l" "release 3 is below the cluster version 5 minus one" "S0107 does not name both"
-		say "a release 3 fake at cluster version 5: $l"
+		need_in "$l" "release $RV is below the cluster version $CV minus one" "S0107 does not name this tree's release and the cluster version"
+		say "a fake with no --release (release $RV, this tree's) at cluster version $CV: $l"
 		stopfake "$F8R"
-		# Release 7 is above cluster version 5 plus one: welcomed, and takes no work.
-		FAKEFLAGS="--release 7" fake fake-b "$WORK/fake8s" good=ok "$BIN" "$URL8R"
+		# Two releases above the cluster version is above it plus one: welcomed, and takes no work.
+		FAKEFLAGS="--release $((CV + 2))" fake fake-b "$WORK/fake8s" good=ok "$BIN" "$URL8R"
 		F8S=$FPID
 		i=0
 		until grep -q '^takes no work' "$WORK/fake8s/log"; do
 			i=$((i + 1))
-			[ $i -gt 100 ] && fail "a release 7 agent took work at cluster version 5: $(cat "$WORK/fake8s/log")"
+			[ $i -gt 100 ] && fail "a release $((CV + 2)) agent took work at cluster version $CV: $(cat "$WORK/fake8s/log")"
 			sleep 0.1
 		done
-		grep -q '^welcomed' "$WORK/fake8s/log" && fail "a release 7 agent opened a session: $(cat "$WORK/fake8s/log")"
-		say "a release 7 fake at cluster version 5: $(grep '^takes no work' "$WORK/fake8s/log" | head -1)"
+		grep -q '^welcomed' "$WORK/fake8s/log" && fail "a release $((CV + 2)) agent opened a session: $(cat "$WORK/fake8s/log")"
+		say "a release $((CV + 2)) fake at cluster version $CV: $(grep '^takes no work' "$WORK/fake8s/log" | head -1)"
 		stopfake "$F8S"
 		kill -TERM "$P8R"
 		wait "$P8R"

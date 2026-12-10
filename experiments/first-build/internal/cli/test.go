@@ -83,6 +83,7 @@ func Load(args []string) int {
 	dur := fs.Duration("duration", 6*time.Second, "how long to write")
 	prefix := fs.String("prefix", "load", "the workloads' name prefix")
 	pause := fs.Duration("pause", 0, "each writer waits this long after each reply, as a client's round trip")
+	kind := fs.String("kind", "workload", "the kind to write; one other than workload is written with no fields")
 	cf := connFlags(fs)
 	if _, err := Parse(fs, args); err != nil || *tenant == "" {
 		return usageErr("load", "usage: load --tenant T --concurrency N --duration D --prefix P [--pause D]")
@@ -102,9 +103,11 @@ func Load(args []string) int {
 		go func(w int) {
 			defer wg.Done()
 			for i := 0; time.Now().Before(deadline); i++ {
-				cs := admission.Changeset{Changes: []admission.Change{{Op: "put", Kind: "workload",
+				cs := admission.Changeset{Changes: []admission.Change{{Op: "put", Kind: *kind,
 					Name: fmt.Sprintf("%s-%d-%d", *prefix, w, i), Fields: map[string]json.RawMessage{}}}}
-				cs.Changes[0].Fields["image"] = []byte(`"docker.io/library/busybox:1.37"`)
+				if *kind == "workload" {
+					cs.Changes[0].Fields["image"] = []byte(`"docker.io/library/busybox:1.37"`)
+				}
 				_, err := c.Apply(context.Background(), admission.ApplyRequest{Tenant: TenantPath(*tenant), Changeset: &cs})
 				var se *api.StatusError
 				switch {

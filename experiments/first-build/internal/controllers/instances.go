@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +9,6 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
-	"github.com/oldsj/k8s-nextgen/internal/authz"
-	"github.com/oldsj/k8s-nextgen/internal/decider"
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -21,8 +18,6 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
-
-var instancesP = authz.Principal{Controller: admission.Instances}
 
 func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 
@@ -40,22 +35,15 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 //     in a row (the reset rule);
 //   - a retiring workload's instance is stopped once the node reports the stop or the
 //     execution is gone, or at once if none is running.
-func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error {
-	v, w, gone, err := c.read(ctx, wid)
-	if gone || err != nil {
-		if gone {
-			c.forget(wid)
-		}
-		return err
-	}
-	defer v.Close()
+func (c *Controllers) reconcileInstance(in *invocation) error {
+	v, w, wid := store.View(in.v), in.o, in.obj
 	if w.State == store.Retired {
-		return nil // the outcomes controller forgets it once its delete's outcome converged
+		return nil
 	}
 	k := c.k
 	if w.Kind != k.Workload.Kind {
 		if w.Kind == k.Volume.Kind {
-			return c.reconcileVolume(ctx, v, w)
+			return c.reconcileVolume(in, w)
 		}
 		return nil
 	}
@@ -63,12 +51,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 	if err != nil {
 		return err
 	}
-	if has {
-		c.mu.Lock()
-		c.byInst[inst.ID] = wid
-		c.mu.Unlock()
-	}
-	if done, err := c.volumeContents(ctx, v, w, inst, has); done || err != nil {
+	if done, err := c.volumeContents(in, w, inst, has); done || err != nil {
 		return err
 	}
 	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid}
@@ -76,9 +59,9 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		if w.State != store.Live {
 			return nil
 		}
-		nodes := c.o.Sessions.PlaceableFor(isolation(k, w))
+		nodes := in.placeableFor(isolation(k, w))
 		if len(nodes) == 0 {
-			return nil // queued again when a node opens a session
+			return nil // invoked again when a node opens a session
 		}
 		node := nodes[0]
 		pins, err := c.pins(v, w)
@@ -93,7 +76,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		}
 		for _, pn := range pins {
 			if pn.node == "" {
-				return c.fixVolume(ctx, v, w, pn, node)
+				return c.fixVolume(in, w, pn, node)
 			}
 		}
 		instID, placeID, name := ident.New(), ident.New(), w.Name+"/0"
@@ -108,7 +91,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			{Op: "insert", Kind: "placement", ID: placeID, Name: name + ".1", Fields: map[string]json.RawMessage{
 				"instance": raw(instID.String()), "node": raw(node), "generation": raw(1), "reason": raw("first")}},
 		}
-		return c.decide(ctx, v, instancesP, d)
+		return in.decide(d)
 	}
 
 	state := view.Str(k.Instance, inst, "state")
@@ -134,7 +117,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		case "backoff":
 			d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and no execution runs", inst.Name)
 		case "placed":
-			end, ok := c.o.Evidence.Ended(inst.ID, gen)
+			end, ok := in.ended(inst.ID, gen)
 			if !ok {
 				// A removed node reports nothing more: its instance is stopped by decision,
 				// so the retirement completes (plans/controllers.md, slice 1).
@@ -153,7 +136,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			return nil
 		}
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("stopped")})}
-		return c.decide(ctx, v, instancesP, d)
+		return in.decide(d)
 	}
 
 	// A removed node's instances lose their placement at once and wait for a node (decision
@@ -164,13 +147,13 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		} else if rec && ns.Removed {
 			d.Reason = fmt.Sprintf("%s: node %s was removed; generation %d loses its placement and waits for a node", inst.Name, node, gen)
 			d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("waiting")})}
-			return c.decide(ctx, v, instancesP, d)
+			return in.decide(d)
 		}
 	}
 	if state == "waiting" {
-		nodes := c.o.Sessions.PlaceableFor(isolation(k, w))
+		nodes := in.placeableFor(isolation(k, w))
 		if len(nodes) == 0 {
-			return nil // queued again when a node opens a session
+			return nil // invoked again when a node opens a session
 		}
 		node = nodes[0]
 		pins, err := c.pins(v, w)
@@ -185,13 +168,13 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		}
 		for _, pn := range pins {
 			if pn.node == "" {
-				return c.fixVolume(ctx, v, w, pn, node) // after volume replace --empty
+				return c.fixVolume(in, w, pn, node) // after volume replace --empty
 			}
 		}
 		d.Reason = fmt.Sprintf("%s: placed again as generation %d on %s, after its node was removed", inst.Name, gen+1, node)
 		d.Rows = restart("lost", 0)
 		d.Rows[0].Fields["node"] = raw(node)
-		return c.decide(ctx, v, instancesP, d)
+		return in.decide(d)
 	}
 
 	if state == "placed" || state == "backoff" {
@@ -205,23 +188,32 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			d.Rows = restart("revision", 0)
 			d.Rows[0].Fields["failures"] = raw(0)
 			d.Rows[0].Fields["backoff_ms"] = raw(0)
-			return c.decide(ctx, v, instancesP, d)
+			return in.decide(d)
 		}
 	}
 
 	switch state {
 	case "placed":
-		end, ok := c.o.Evidence.Ended(inst.ID, gen)
+		end, ok := in.ended(inst.ID, gen)
 		if !ok {
 			// The reset rule: one counted fresh report showing the instance ready for ResetAfter
 			// resets the failures in a row.
-			h := c.o.Evidence.Health(inst.ID, gen)
+			if failures == 0 {
+				return nil
+			}
+			h := in.health(inst.ID, gen)
 			readyFor := time.Duration(h.Exec.ReadyForMs) * time.Millisecond
-			if failures > 0 && h.State == evidence.Ready && readyFor >= c.o.Timing.ResetAfter {
+			if h.State == evidence.Ready && readyFor < c.o.Timing.ResetAfter {
+				// A due time computed from the report: the reset is due once it has stayed ready.
+				in.waitReport(c.o.Timing.ResetAfter-readyFor, "instance", "failures",
+					fmt.Sprintf("%s: failures in a row reset once it has been ready for %s", inst.Name, secs(c.o.Timing.ResetAfter)))
+				return nil
+			}
+			if h.State == evidence.Ready {
 				d.Reason = fmt.Sprintf("%s: ready for %s at generation %d (session %s, report %d); failures in a row %d reset to 0",
 					inst.Name, secs(readyFor), gen, h.Session, h.Seq, failures)
 				d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"failures": raw(0), "backoff_ms": raw(0)})}
-				return c.decide(ctx, v, instancesP, d)
+				return in.decide(d)
 			}
 			return nil
 		}
@@ -236,7 +228,7 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 			}
 			d.Rows = restart("lost", 0)
 			d.Rows[0].Fields["last_end"] = raw(lastEnd(end))
-			return c.decide(ctx, v, instancesP, d)
+			return in.decide(d)
 		}
 		failures++
 		backoff := c.o.Timing.BackoffBase
@@ -245,28 +237,31 @@ func (c *Controllers) reconcileInstance(ctx context.Context, wid ident.ID) error
 		}
 		backoff = min(backoff, c.o.Timing.BackoffCap)
 		d.Reason = fmt.Sprintf("%s: execution %d ended (%s); failures %d, backoff %s", inst.Name, gen, describe(end), failures, secs(backoff))
+		// due_ms is the due time of the restart, in the cluster's running time: a field of this
+		// decision. The entry that records it invokes this controller again, which registers it.
+		due := time.Duration(c.running()) + backoff
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("backoff"), "failures": raw(failures),
-			"backoff_ms": raw(backoff.Milliseconds()), "last_end": raw(lastEnd(end))})}
-		if err := c.decide(ctx, v, instancesP, d); err != nil {
-			return err
-		}
-		c.instances.AddAfter(wid, backoff)
-		return nil
+			"backoff_ms": raw(backoff.Milliseconds()), "due_ms": raw(due.Milliseconds()), "last_end": raw(lastEnd(end))})}
+		return in.decide(d)
 	case "backoff":
-		// The backoff ends at the running time of the entry that started it, plus backoff_ms.
+		// The backoff ends at the instance's due time, and never before the running time of
+		// the entry that started it plus backoff_ms: the due time was read from the clock just
+		// before that entry was given its own.
 		b := view.Int(k.Instance, inst, "backoff_ms")
 		began, err := v.RunningAt(inst.Index)
 		if err != nil {
 			return err
 		}
-		if wait := time.Duration(began+b)*time.Millisecond - time.Duration(c.running()); wait > 0 {
-			c.instances.AddAfter(wid, wait)
+		due := time.Duration(max(view.Int(k.Instance, inst, "due_ms"), began+b)) * time.Millisecond
+		if due > time.Duration(c.running()) {
+			in.waitUntil(due, "instance", "due_ms", "field", fmt.Sprintf("%s: restart after backoff %s (failures %d)", inst.Name,
+				secs(time.Duration(b)*time.Millisecond), failures))
 			return nil
 		}
 		d.Reason = fmt.Sprintf("%s: restart after backoff %s (failures %d) as generation %d on %s", inst.Name,
 			secs(time.Duration(b)*time.Millisecond), failures, gen+1, node)
 		d.Rows = restart("failure", b)
-		return c.decide(ctx, v, instancesP, d)
+		return in.decide(d)
 	}
 	return nil
 }
@@ -324,8 +319,8 @@ func pinnedNode(pins []pin) string {
 }
 
 // fixVolume records a pinned volume's node, once, before the placement that needs it. The
-// workload is queued again to be placed there.
-func (c *Controllers) fixVolume(ctx context.Context, v store.View, w store.Object, pn pin, node string) error {
+// entry that records it invokes this controller for the workload again, to be placed there.
+func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node string) error {
 	vol := pn.vol
 	n := view.FInt(c.k.Volume, vol, kinds.VolumeReplacements)
 	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID,
@@ -338,11 +333,7 @@ func (c *Controllers) fixVolume(ctx context.Context, v store.View, w store.Objec
 		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: pn.stale.ID, Prev: pn.stale.Rev,
 			Fields: map[string]json.RawMessage{"node": raw(node), "replacement": raw(n), "contents": raw("new")}}}
 	}
-	if err := c.decide(ctx, v, instancesP, d); err != nil {
-		return err
-	}
-	c.instances.Add(w.ID)
-	return nil
+	return in.decide(d)
 }
 
 // reconcileVolume is controller:instances for a retiring volume (plans/controllers.md, slice 1,
@@ -352,7 +343,8 @@ func (c *Controllers) fixVolume(ctx context.Context, v store.View, w store.Objec
 //   - aside, once no reference resolves to the volume any more (so the node has been told to
 //     set it aside) and the node reports it set aside;
 //   - lost, once the node was removed: its report is not waited for.
-func (c *Controllers) reconcileVolume(ctx context.Context, v store.View, vol store.Object) error {
+func (c *Controllers) reconcileVolume(in *invocation, vol store.Object) error {
+	v := store.View(in.v)
 	if vol.State != store.Retiring {
 		return nil
 	}
@@ -368,7 +360,7 @@ func (c *Controllers) reconcileVolume(ctx context.Context, v store.View, vol sto
 	set := func(state string) error {
 		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: rec.ID, Prev: rec.Rev,
 			Fields: map[string]json.RawMessage{"state": raw(state)}}}
-		return c.decide(ctx, v, instancesP, d)
+		return in.decide(d)
 	}
 	if ns, has, err := view.ReadNodeSession(v, c.k, node); err != nil {
 		return err
@@ -380,7 +372,7 @@ func (c *Controllers) reconcileVolume(ctx context.Context, v store.View, vol sto
 	if err != nil || len(refs) > 0 || c.o.Evidence == nil {
 		return err // a retiring workload still refers to it: the node is not yet told to set it aside
 	}
-	if c.o.Evidence.Volume(node, vol.ID).State != "aside" {
+	if in.volume(node, vol.ID).State != "aside" {
 		return nil
 	}
 	d.Reason = fmt.Sprintf("volume %s: node %s reports it set aside for a later purge", vol.Name, node)
@@ -395,8 +387,9 @@ func (c *Controllers) reconcileVolume(ctx context.Context, v store.View, vol sto
 //     reported it missing), the volume is fixed again there with contents new, so the node
 //     makes it empty at the instance's next start.
 //
-// done is true when it decided; the workload is queued again.
-func (c *Controllers) volumeContents(ctx context.Context, v store.View, w, inst store.Object, has bool) (done bool, err error) {
+// done is true when it decided; the entry invokes this controller for the workload again.
+func (c *Controllers) volumeContents(in *invocation, w, inst store.Object, has bool) (done bool, err error) {
+	v := store.View(in.v)
 	pins, err := c.pins(v, w)
 	if err != nil {
 		return false, err
@@ -404,8 +397,8 @@ func (c *Controllers) volumeContents(ctx context.Context, v store.View, w, inst 
 	for _, pn := range pins {
 		switch {
 		case pn.hasStale && has && view.Str(c.k.Instance, inst, "node") == view.Str(c.k.VolumeNode, pn.stale, "node") &&
-			slices.Contains(c.o.Sessions.Placeable(), view.Str(c.k.VolumeNode, pn.stale, "node")):
-			return true, c.fixVolume(ctx, v, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"))
+			slices.Contains(in.placeableFor(""), view.Str(c.k.VolumeNode, pn.stale, "node")):
+			return true, c.fixVolume(in, w, pn, view.Str(c.k.VolumeNode, pn.stale, "node"))
 		case pn.node != "" && c.o.Evidence != nil:
 			rec, ok, err := view.VolumeNodeRecord(v, c.k, pn.vol.ID)
 			if err != nil || !ok {
@@ -414,7 +407,7 @@ func (c *Controllers) volumeContents(ctx context.Context, v store.View, w, inst 
 			if view.Str(c.k.VolumeNode, rec, "contents") == "existing" {
 				continue
 			}
-			st := c.o.Evidence.Volume(pn.node, pn.vol.ID).State
+			st := in.volume(pn.node, pn.vol.ID).State
 			if st != "made" && st != "attached" {
 				continue
 			}
@@ -422,11 +415,7 @@ func (c *Controllers) volumeContents(ctx context.Context, v store.View, w, inst 
 				Reason: fmt.Sprintf("volume %s: node %s reports it %s; its data now exists there, and the node is told so", pn.vol.Name, pn.node, st),
 				Rows: []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: rec.ID, Prev: rec.Rev,
 					Fields: map[string]json.RawMessage{"contents": raw("existing")}}}}
-			if err := c.decide(ctx, v, instancesP, d); err != nil {
-				return true, err
-			}
-			c.instances.Add(w.ID)
-			return true, nil
+			return true, in.decide(d)
 		}
 	}
 	return false, nil
@@ -465,20 +454,6 @@ func (c *Controllers) address(v store.View, inst ident.ID) (string, error) {
 			return a, nil
 		}
 	}
-}
-
-// decide closes the view the decision was made from, then sends the decision through
-// decider.Do and logs it. The view is closed first because the store has few read
-// connections and admission needs one: a worker must not hold one while its decision waits.
-func (c *Controllers) decide(ctx context.Context, v store.View, p authz.Principal, d admission.Decision) error {
-	v.Close()
-	res, err := decider.Do(ctx, c.o.Admit, p, d)
-	if err != nil {
-		c.o.Logf("%s: decision refused, read again later: %v (%s)", p.Controller, err, d.Reason)
-		return err
-	}
-	c.o.Logf("%s: %s at %s", p.Controller, d.Reason, res.Index)
-	return nil
 }
 
 // describe is an execution's end in words: "exit 1 after ready 0.4 s".

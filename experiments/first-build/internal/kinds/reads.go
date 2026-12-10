@@ -34,6 +34,8 @@ var namedReads = []Read{
 	// required field would make every later enrolment fail, and a start with it, so the kind
 	// is the release's as a whole, as actor and grant are.
 	{"node", 0, "", "enrolment, which writes node objects"},
+	// A controller's declaration is read whole by the runtime, admission and the seed's check.
+	{"controller", 0, "", "the controller runtime, which reads each controller's declaration"},
 }
 
 // ReadField is a declared kind's field that this release reads: the only way its code may read one.

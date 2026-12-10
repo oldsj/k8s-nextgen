@@ -176,6 +176,19 @@ func (r *run) setup() error {
 			return err
 		}
 	}
+	// One decision that records its cause (plans/controllers.md, slice 2): the trigger, the
+	// index read at and the declaration's revision are in the digest, so replay, rebuild and
+	// history cover them.
+	first := r.ids[len(r.ids)-4]
+	at := rev.Index{Gen: rev.First, I: r.s.Status().Applied.I}
+	e = r.update(first, r.revs[first], 100)
+	e.Type, e.Changeset = entry.DecisionT, nil
+	e.Decision = &entry.Decision{ID: ident.New(), Tenant: r.root, Target: first, Controller: r.writer,
+		Reason:  "conformance: a decision that records its cause",
+		Trigger: &entry.Trigger{Kind: entry.TriggerChange, Index: at, Row: first}, ReadAt: at, DeclRev: rev.Revision{Gen: rev.First, N: 1}}
+	if _, err := r.commit(e, ""); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -275,6 +288,18 @@ func (r *run) digest(at *rev.Index) (string, error) {
 			fmt.Fprintf(h, " %d=%s", f, b)
 		}
 		h.Write([]byte{'\n'})
+	}
+	// Each decision's cause, up to the index asked for.
+	ds, err := v.Decisions(rev.Index{}, store.DecisionFilter{}, 0)
+	if err != nil {
+		return "", err
+	}
+	for _, d := range ds {
+		if at != nil && d.Index.Compare(*at) > 0 {
+			continue
+		}
+		t, _ := json.Marshal(d.Trigger)
+		fmt.Fprintf(h, "decision %s at %s trigger %s read %s declaration %s\n", d.ID, d.Index, t, d.ReadAt, d.DeclRev)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }

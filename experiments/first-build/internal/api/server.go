@@ -16,6 +16,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/controllers"
 	"github.com/oldsj/k8s-nextgen/internal/crashpoint"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
@@ -61,6 +62,9 @@ type Server struct {
 	Timing      timing.Settings
 	Running     func() runclock.Running // the cluster's running time, for backoff and damping waits
 	Figures     func() []store.Figure
+	// Controllers is the controller runtime: its due times and its audit scan. Nil serves
+	// neither.
+	Controllers *controllers.Controllers
 	// Enrol reads the token file again and makes the actors and grants match it (enrolment on
 	// demand, plans/stage4.md decision 5). Nil serves no node remove.
 	Enrol func(ctx context.Context) ([]string, error)
@@ -97,6 +101,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/decisions", s.auth(authz.Read, s.decisions))
 	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
 	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
+	mux.HandleFunc("GET /v1/controllers", s.auth(authz.Read, s.controllersRoute))
+	if s.Controllers != nil {
+		mux.HandleFunc("GET /v1/waits", s.auth(authz.Read, s.waitsRoute))
+		mux.HandleFunc("POST /v1/audit", s.auth(authz.Admin, s.auditRoute))
+	}
 	mux.HandleFunc("POST /v1/snapshot", s.auth(authz.Admin, s.snapshot))
 	mux.HandleFunc("POST /v1/restore/live", s.auth(authz.Admin, s.restoreLive))
 	mux.HandleFunc("POST /v1/plan", s.auth(authz.Plan, s.plan))
@@ -625,7 +634,7 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 	out := []Decision{}
 	for _, d := range recs {
 		x := Decision{ID: d.ID, Index: d.Index, Controller: v.ActorName(d.Controller), ControllerID: d.Controller, Target: d.Target, RequestID: d.RequestID,
-			Reason: d.Reason, Rows: d.Rows}
+			Reason: d.Reason, Rows: d.Rows, Trigger: d.Trigger, ReadAt: d.ReadAt, DeclRev: d.DeclRev, Cause: cause(v, d)}
 		if t, err := v.TenantByID(d.Tenant); err == nil {
 			x.Tenant = t.Path
 		}

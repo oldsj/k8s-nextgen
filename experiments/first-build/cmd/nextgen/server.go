@@ -275,7 +275,7 @@ func server(args []string) error {
 		Restored: restoredAt, RestoredIndex: restoredIdx, NodesLost: nodesLost,
 		OnPlaceable: func() {
 			if ctrls != nil {
-				ctrls.Poke()
+				ctrls.SessionsChanged()
 			}
 		}})
 	if err := reg.Start(ctx); err != nil {
@@ -333,6 +333,7 @@ func server(args []string) error {
 		for _, f := range t.Fields() {
 			figs = append(figs, store.Figure{Name: f.Name, Value: f.Value})
 		}
+		figs = append(figs, ctrls.Figures()...)
 		if mark != nil {
 			figs = append(figs, store.Figure{Name: "restored_at", Value: mark.At.UTC().Format(time.RFC3339)},
 				store.Figure{Name: "restored_from", Value: mark.Backup}, store.Figure{Name: "restored_index", Value: mark.Index})
@@ -355,7 +356,7 @@ func server(args []string) error {
 	apiStore := store.ForAPI(s)
 	srv := &http.Server{Handler: apiReads((&api.Server{TestHooks: os.Getenv("NEXTGEN_TEST_HOOKS") == "1", Known: known, Store: apiStore, Admit: adm, Tokens: toks, Authz: authz.Grants{Store: grantReader{apiStore}}, Budget: store.DefaultBudget,
 		Nodes: reg, Evidence: ev, Buckets: buckets, Started: started, StartIdx: startIdx, Restored: restoredAt, RestoredIdx: restoredIdx, Timing: t, Running: clock.Cluster, Figures: stage2,
-		Secrets: secSvc,
+		Secrets: secSvc, Controllers: ctrls,
 		Enrol: func(ctx context.Context) ([]string, error) {
 			// Enrolment on demand: the token file again, then the actors and grants to match.
 			if err := toks.Reload(); err != nil {

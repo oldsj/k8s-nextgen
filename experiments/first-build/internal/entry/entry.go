@@ -177,6 +177,86 @@ type Decision struct {
 	// Notes are one short line per row, in row order, for the decision's display: "R0104
 	// open", "lost node fake-a generation 3", "converged". Admission writes them.
 	Notes []string `json:"notes,omitempty"`
+	// The cause (ADR 0030; plans/controllers.md, slice 2, decision 8): what invoked the
+	// controller, the log index it read at, and the revision of its declaration. All three
+	// are optional fields of format 2. A controller that runs on the runtime records them,
+	// and admission requires them of it (D0109). The sessions controller and the timed
+	// loops record none.
+	Trigger *Trigger     `json:"trig,omitempty"`
+	ReadAt  rev.Index    `json:"read,omitzero"`
+	DeclRev rev.Revision `json:"decl,omitzero"`
+}
+
+// The triggers: what invokes a controller for one object.
+const (
+	TriggerChange = "change" // a committed change to a declared read: the index and the row
+	TriggerReport = "report" // a report that changed a declared observation: node, session, sequence number
+	TriggerDue    = "due"    // a due time that passed: the kind and field that held it, and the time
+	TriggerStart  = "start"  // the start of the control plane
+	TriggerReset  = "reset"  // a reset of the change feed
+	TriggerAudit  = "audit"  // the audit scan: a trigger was missed
+)
+
+// Trigger is what invoked a controller. Only the fields of its kind are set.
+type Trigger struct {
+	Kind string `json:"kind"`
+	// A change: the log index of the entry, and the row whose change led to the object.
+	Index rev.Index `json:"index,omitzero"`
+	Row   ident.ID  `json:"row,omitzero"`
+	// A report: the node, the session and the report's sequence number. Observation names
+	// what changed: instance.readiness, volume.state, node.session.
+	Observation string `json:"obs,omitempty"`
+	Node        string `json:"node,omitempty"`
+	Session     string `json:"session,omitempty"`
+	Seq         uint64 `json:"seq,omitempty"`
+	// A due time: the kind and field that held it, its form, its clock, and the time in ms
+	// (running time, or Unix time for the wall clock).
+	DueKind  string `json:"due_kind,omitempty"`
+	DueField string `json:"due_field,omitempty"`
+	DueForm  string `json:"due_form,omitempty"`
+	Clock    string `json:"clock,omitempty"`
+	DueAt    int64  `json:"due_at,omitempty"`
+}
+
+// String is the trigger as `decisions --cause` prints it.
+func (t Trigger) String() string {
+	switch t.Kind {
+	case TriggerChange:
+		return fmt.Sprintf("a change at %s to row %s", t.Index, t.Row)
+	case TriggerReport:
+		if t.Session == "" {
+			return fmt.Sprintf("a report of %s by node %s", t.Observation, t.Node)
+		}
+		return fmt.Sprintf("a report of %s by node %s, session %s, report %d", t.Observation, t.Node, t.Session, t.Seq)
+	case TriggerDue:
+		f := t.DueKind
+		if t.DueField != "" {
+			f += "." + t.DueField
+		}
+		return fmt.Sprintf("the due time of %s (%s), %d ms on the %s clock", f, t.DueForm, t.DueAt, t.Clock)
+	case TriggerStart:
+		return "the start of the control plane"
+	case TriggerReset:
+		return "a reset of the change feed"
+	case TriggerAudit:
+		return "the audit scan"
+	}
+	return t.Kind
+}
+
+// Valid says whether the trigger is one of the six, with what its kind needs.
+func (t Trigger) Valid() bool {
+	switch t.Kind {
+	case TriggerChange:
+		return !t.Index.IsZero() && !t.Row.IsZero()
+	case TriggerReport:
+		return t.Observation != ""
+	case TriggerDue:
+		return t.DueKind != "" && t.DueForm != "" && (t.Clock == "running" || t.Clock == "wall")
+	case TriggerStart, TriggerReset, TriggerAudit:
+		return true
+	}
+	return false
 }
 
 type Request struct {

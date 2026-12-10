@@ -758,6 +758,7 @@ if wants end; then
 	retire s5 tiny
 fi
 
+nx 0 audit # the audit scan before the server ends (plans/controllers.md, slice 2): a decision it makes is a missed trigger
 nested_reads
 PASSED=1
 say ""

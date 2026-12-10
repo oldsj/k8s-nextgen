@@ -58,7 +58,10 @@ type Input struct {
 // node, E0106 for an unknown or retired one.
 func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 	refused := []nodeproto.ItemRefused{}
-	var changed []ident.ID
+	var changed []Change
+	change := func(obs string, inst ident.ID) {
+		changed = append(changed, Change{Observation: obs, Instance: inst, Node: in.Node, Session: in.Session, Seq: in.Seq})
+	}
 	now := time.Now()
 	fresh := in.TickKnown && time.Since(in.TickAt) <= s.t.Fresh
 	seen := map[ident.ID]bool{}
@@ -92,7 +95,7 @@ func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 			// Rule 5: only toward stopping.
 			if ended && r.end == nil {
 				r.end = &End{Generation: e.Generation, Exec: e, Node: in.Node, Session: in.Session, Seq: in.Seq}
-				changed = append(changed, e.Instance)
+				change("instance.execution", e.Instance)
 			} else if !ended {
 				late.Code = "E0105"
 				s.addLate(e.Instance, late)
@@ -102,7 +105,7 @@ func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 		// Rule 7: events count once, fresh or not.
 		if ended && r.end == nil {
 			r.end = &End{Generation: e.Generation, Exec: e, Node: in.Node, Session: in.Session, Seq: in.Seq}
-			changed = append(changed, e.Instance)
+			change("instance.execution", e.Instance)
 		}
 		// Rule 6: only a fresh report judges current state.
 		if !fresh {
@@ -114,10 +117,14 @@ func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 		if r.has && ready != r.ready {
 			s.flips[e.Instance] = append(trim(s.flips[e.Instance], s.t.FlipWindow), now)
 		}
-		if !r.has || r.ready != ready || r.exec.State != e.State || ready {
-			changed = append(changed, e.Instance)
+		// A change of state, not a repeat (ADR 0030): the first fresh report of the generation,
+		// one whose readiness, state or execution differs from the last, or the first after a
+		// gap so long that the last one no longer judged anything (Health read unknown).
+		key := execKey(e)
+		if !r.has || r.key != key || time.Since(r.tickAt) > s.t.Fresh {
+			change("instance.readiness", e.Instance)
 		}
-		r.has, r.ready, r.node, r.sess, r.seq, r.exec, r.tickAt = true, ready, in.Node, in.Session, in.Seq, e, in.TickAt
+		r.has, r.ready, r.node, r.sess, r.seq, r.exec, r.tickAt, r.key = true, ready, in.Node, in.Session, in.Seq, e, in.TickAt, key
 	}
 	// Executions missing from the full inventory.
 	for _, pl := range p.Placed(in.Node) {
@@ -135,7 +142,7 @@ func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 		end := &End{Generation: pl.Generation, Lost: !pl.Retiring, Dropped: !pl.Retiring && !in.LossAll, Restarted: in.Restarted, Node: in.Node, Session: in.Session, Seq: in.Seq,
 			Exec: nodeproto.Execution{Instance: pl.Instance, Generation: pl.Generation, State: "stopped"}}
 		r.end = end
-		changed = append(changed, pl.Instance)
+		change("instance.execution", pl.Instance)
 	}
 	s.mu.Unlock()
 	s.changed(changed)

@@ -1,0 +1,4 @@
+{"changes": [{"op": "put", "kind": "controller", "name": "loop", "fields": {
+  "acts_on": ["workload"],
+  "reads": [{"kind": "outcome", "field": "state", "path": "field:target"}],
+  "writes": ["instance"]}}]}

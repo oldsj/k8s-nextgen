@@ -445,8 +445,11 @@ var SeedPins = map[int]string{
 	// The controller model (plans/controllers.md), rewritten at each of its slices. Slice 1:
 	// the volume kind loses R0303, since a retiring workload keeps its references, and
 	// volume_node gains state (fixed, aside, lost). Release 4 starts on a fresh store: the
-	// removed diagnosis refuses a release 3 store at start (P0514).
-	4: "sha256:6cb99cbff9fe8ebff1f5e56a42ce2c1db3186245e1b4ff2aa8437b4b0c01fcd1",
+	// removed diagnosis refuses a release 3 store at start (P0514). Slice 2: a seed kind
+	// controller with one declaration per controller, which the hash now covers, and
+	// instance gains due_ms. No store at release 4 exists outside tests, so slice 2 needs no
+	// path from slice 1's seed: a store is made fresh.
+	4: "sha256:ad373730d399aedd49bfbf63cf84f8a65a42cdd52e223dd54c0af438746ab5b8",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.
@@ -455,7 +458,9 @@ func SeedHash() string {
 		Kinds       []KindRev `json:"kinds"`
 		Controllers []string  `json:"controllers"`
 		Release     string    `json:"release"`
-	}{seedDefs(), Controllers, ReleaseActor})
+		// Each controller's declaration, as its object's fields by name (controllers.go).
+		Declarations []map[string]json.RawMessage `json:"declarations"`
+	}{seedDefs(), Controllers, ReleaseActor, seedDeclarationFields()})
 	if err != nil {
 		panic(err)
 	}
@@ -466,8 +471,23 @@ func SeedHash() string {
 	return "sha256:" + hex.EncodeToString(s[:])
 }
 
-// CheckSeedPin says whether the seed is release version's pin.
+// seedDeclarationFields is each seed declaration as the seed writes it, with its name.
+func seedDeclarationFields() []map[string]json.RawMessage {
+	var out []map[string]json.RawMessage
+	for _, d := range SeedDeclarations() {
+		m := d.Fields()
+		m["name"], _ = json.Marshal(d.Name)
+		out = append(out, m)
+	}
+	return out
+}
+
+// CheckSeedPin says whether the seed is release version's pin, and whether the seed's
+// controller declarations check (controllers.go).
 func CheckSeedPin(version int) error {
+	if err := CheckSeedDeclarations(); err != nil {
+		return err
+	}
 	pin, ok := SeedPins[version]
 	switch {
 	case !ok:

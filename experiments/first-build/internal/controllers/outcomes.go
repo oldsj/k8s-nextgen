@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -9,17 +8,11 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
-	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
-)
-
-var (
-	outcomesP   = authz.Principal{Controller: admission.Outcomes}
-	retirementP = authz.Principal{Controller: admission.Retirement}
 )
 
 // reconcileOutcome is controller:outcomes for one workload, or one retiring object of any kind:
@@ -31,28 +24,18 @@ var (
 //     fails saying what still holds the object (failDelete).
 //
 // An outcome never changes once decided: only a progressing one is written.
-func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error {
-	v, w, gone, err := c.read(ctx, wid)
-	if gone || err != nil {
-		if gone {
-			c.forget(wid)
-		}
-		return err
-	}
+func (c *Controllers) reconcileOutcome(in *invocation) error {
+	v, w, wid := store.View(in.v), in.o, in.obj
 	if w.State == store.Retired {
-		// The workload's history is a read of its own, so this view is closed first: a worker
-		// never holds two reads at once (see convergeDelete).
-		v.Close()
-		if err := c.convergeDelete(ctx, w); err != nil {
+		if err := c.convergeDelete(in, w); err != nil {
 			return err
 		}
-		c.forget(wid)
+		c.o.Buckets.Forget(wid)
 		return nil
 	}
-	defer v.Close()
 	k := c.k
 	if w.State == store.Retiring {
-		return c.failDelete(ctx, v, w)
+		return c.failDelete(in, w)
 	}
 	if w.Kind != k.Workload.Kind {
 		return nil // a live object of another kind: its outcome converged at commit
@@ -69,13 +52,20 @@ func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error 
 	var h evidence.Health
 	if has {
 		gen = view.Int(k.Instance, inst, "generation")
-		h = c.o.Evidence.Health(inst.ID, gen)
+		h = in.health(inst.ID, gen)
 		p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
 		if err != nil {
 			return err
 		}
-		if view.Str(k.Instance, inst, "state") == "placed" && derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w)) &&
-			h.State == evidence.Ready && time.Duration(h.Exec.ReadyForMs)*time.Millisecond >= c.o.Timing.Settle {
+		runs := view.Str(k.Instance, inst, "state") == "placed" && derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w))
+		readyFor := time.Duration(h.Exec.ReadyForMs) * time.Millisecond
+		if runs && h.State == evidence.Ready && readyFor < c.o.Timing.Settle {
+			// A due time computed from the report: convergence is due once it has stayed ready
+			// for the settle time. The progress deadline below may come first.
+			in.waitReport(c.o.Timing.Settle-readyFor, "outcome", "state",
+				fmt.Sprintf("%s: converges once generation %d has been ready for %s", w.Name, gen, secs(c.o.Timing.Settle)))
+		}
+		if runs && h.State == evidence.Ready && readyFor >= c.o.Timing.Settle {
 			ev := map[string]string{"node": h.Node, "session": h.Session.String(), "seq": strconv.FormatUint(h.Seq, 10),
 				"generation": strconv.FormatInt(gen, 10), "ready_for_ms": strconv.FormatInt(h.Exec.ReadyForMs, 10)}
 			d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid,
@@ -83,7 +73,7 @@ func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error 
 					secs(time.Duration(h.Exec.ReadyForMs)*time.Millisecond), gen, h.Node, h.Session, h.Seq),
 				Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: out.ID, Prev: out.Rev, Fields: map[string]json.RawMessage{
 					"state": raw("converged"), "evidence": raw(ev)}}}}
-			return c.decide(ctx, v, outcomesP, d)
+			return in.decide(d)
 		}
 	}
 	// The progress deadline (assumed choice 8), in the cluster's running time: the later of
@@ -97,8 +87,9 @@ func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error 
 	if g := time.Duration(c.lastResume()) + c.o.Timing.Grace(); g > deadline {
 		deadline = g
 	}
-	if wait := deadline - time.Duration(c.running()); wait > 0 {
-		c.outcomes.AddAfter(wid, wait+10*time.Millisecond)
+	if deadline > time.Duration(c.running()) {
+		in.waitUntil(deadline+10*time.Millisecond, "outcome", "", "entry",
+			fmt.Sprintf("%s: rev %s fails if not converged within %s", w.Name, view.Str(k.Outcome, out, "target_rev"), secs(c.o.Timing.ProgressDeadline)))
 		return nil
 	}
 	reason := "not converged within " + secs(c.o.Timing.ProgressDeadline)
@@ -120,7 +111,7 @@ func (c *Controllers) reconcileOutcome(ctx context.Context, wid ident.ID) error 
 		Reason: fmt.Sprintf("%s: rev %s %s", w.Name, view.Str(k.Outcome, out, "target_rev"), reason),
 		Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: out.ID, Prev: out.Rev, Fields: map[string]json.RawMessage{
 			"state": raw("failed"), "reason": raw(reason), "evidence": raw(ev)}}}}
-	return c.decide(ctx, v, outcomesP, d)
+	return in.decide(d)
 }
 
 // missing says what evidence a failed outcome lacked, when no diagnosis was open.
@@ -145,7 +136,8 @@ func missing(has bool, state string, gen int64, h evidence.Health) string {
 // failDelete fails a retiring object's delete once the progress deadline passes, copying what
 // still holds the object (plans/controllers.md, slice 1, decision 4). The retirement is not
 // given up: the object retires when nothing holds it, and the outcome stays failed.
-func (c *Controllers) failDelete(ctx context.Context, v store.View, w store.Object) error {
+func (c *Controllers) failDelete(in *invocation, w store.Object) error {
+	v := store.View(in.v)
 	outs, err := c.progressing(v, w)
 	if err != nil || len(outs) == 0 {
 		return err
@@ -159,8 +151,9 @@ func (c *Controllers) failDelete(ctx context.Context, v store.View, w store.Obje
 	if g := time.Duration(c.lastResume()) + c.o.Timing.Grace(); g > deadline {
 		deadline = g
 	}
-	if wait := deadline - time.Duration(c.running()); wait > 0 {
-		c.outcomes.AddAfter(w.ID, wait+10*time.Millisecond)
+	if deadline > time.Duration(c.running()) {
+		in.waitUntil(deadline+10*time.Millisecond, "outcome", "", "entry",
+			fmt.Sprintf("%s: its delete fails if it is not retired within %s", w.Name, secs(c.o.Timing.ProgressDeadline)))
 		return nil
 	}
 	hs, err := admission.Holds(v, w.ID)
@@ -168,8 +161,7 @@ func (c *Controllers) failDelete(ctx context.Context, v store.View, w store.Obje
 		return err
 	}
 	if len(hs) == 0 {
-		c.retirement.Add(w.ID) // nothing holds it: its tombstone is next, and converges this
-		return nil
+		return nil // nothing holds it: its tombstone is next, and converges this
 	}
 	held := strings.Join(admission.HoldLines(hs, 4), "; ")
 	if len(held) > 700 {
@@ -180,7 +172,7 @@ func (c *Controllers) failDelete(ctx context.Context, v store.View, w store.Obje
 		Reason: fmt.Sprintf("%s: rev %s %s", w.Name, view.Str(c.k.Outcome, out, "target_rev"), reason),
 		Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: out.ID, Prev: out.Rev, Fields: map[string]json.RawMessage{
 			"state": raw("failed"), "reason": raw(reason), "evidence": raw(map[string]string{"held_by": held})}}}}
-	return c.decide(ctx, v, outcomesP, d)
+	return in.decide(d)
 }
 
 // progressing lists the progressing outcomes of an object's revisions, oldest first.
@@ -210,24 +202,13 @@ func (c *Controllers) progressing(v store.View, w store.Object) ([]store.Object,
 }
 
 // convergeDelete converges the progressing outcomes of a retired object's revisions: the
-// delete's, once its tombstone is written.
-//
-// It holds one read: the history, the outcomes and the decisions all come through one view.
-// When this controller's four workers each held a view and asked the store for the history
-// through a second read, the four views were every server reader and each worker waited for
-// a fifth: every read of the store stopped until the views' 60 s budget ended. The store now
-// refuses such a second read at once (store/readcheck.go). The caller holds no view when it
-// calls this.
-func (c *Controllers) convergeDelete(ctx context.Context, w store.Object) error {
-	v, w, gone, err := c.read(ctx, w.ID)
-	if gone || err != nil {
-		return err
-	}
-	defer v.Close()
-	if w.State != store.Retired {
-		return nil
-	}
-	outs, err := c.progressing(v, w)
+// delete's, once its tombstone is written. The history, the outcomes and the decisions all
+// come through the invocation's one view: a worker never holds two reads at once
+// (store/readcheck.go). The start-up read invokes this for the target of every outcome still
+// progressing, so a delete whose tombstone was written just before the control plane stopped
+// converges after the next start.
+func (c *Controllers) convergeDelete(in *invocation, w store.Object) error {
+	outs, err := c.progressing(in.v, w)
 	if err != nil {
 		return err
 	}
@@ -239,7 +220,7 @@ func (c *Controllers) convergeDelete(ctx context.Context, w store.Object) error 
 				"state": raw("converged")}}}})
 	}
 	for _, d := range ds {
-		if err := c.decide(ctx, v, outcomesP, d); err != nil {
+		if err := in.decide(d); err != nil {
 			return err
 		}
 	}
@@ -251,12 +232,8 @@ func (c *Controllers) convergeDelete(ctx context.Context, w store.Object) error 
 // object is read from the store alone (admission.Holds): the references of the dependency
 // obligation that resolve to it, and the decisions that belong to it. Admission checks the
 // same in commit order (D0107), and the applier checks the references again (verdict held).
-func (c *Controllers) reconcileRetirement(ctx context.Context, id ident.ID) error {
-	v, o, gone, err := c.read(ctx, id)
-	if gone || err != nil {
-		return err
-	}
-	defer v.Close()
+func (c *Controllers) reconcileRetirement(in *invocation) error {
+	v, o, id := store.View(in.v), in.o, in.obj
 	if o.State != store.Retiring {
 		return nil
 	}
@@ -271,5 +248,5 @@ func (c *Controllers) reconcileRetirement(ctx context.Context, id ident.ID) erro
 	d := admission.Decision{Tenant: o.Tenant, RequestID: ident.New(), Target: id,
 		Reason: fmt.Sprintf("%s %s: nothing holds it any more; its retirement completes", kr.Name, o.Name),
 		Rows:   []admission.DecisionRow{{Op: "tombstone", Kind: kr.Name, ID: id, Name: o.Name, Prev: o.Rev}}}
-	return c.decide(ctx, v, retirementP, d)
+	return in.decide(d)
 }

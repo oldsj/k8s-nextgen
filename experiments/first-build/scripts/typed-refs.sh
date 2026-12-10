@@ -103,6 +103,7 @@ start() {
 	rm -f "$dir/nextgen.addr"
 	NEXTGEN_TEST_HOOKS=1 "$bin" server --dir "$dir" --tokens "$TOK" --secret-key "$dir.secrets.key" >>"$dir.out" 2>>"$dir.err" &
 	PID=$!
+	SBIN=$bin SDIR=$dir
 	while [ ! -f "$dir/nextgen.addr" ]; do
 		kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$dir.err")"
 		i=$((i + 1))
@@ -111,6 +112,11 @@ start() {
 	done
 }
 stop() {
+	# The audit scan before a server of this tree stops (plans/controllers.md, slice 2): a
+	# decision it makes means a controller missed a trigger. An older release has no scan.
+	if [ "$SBIN" = "$BIN" ]; then
+		OUT=$(NEXTGEN_TOKEN=$TOKEN_owner "$BIN" audit --dir "$SDIR" 2>&1) || fail "the audit scan before the server stopped: $OUT"
+	fi
 	kill -TERM "$PID"
 	wait "$PID" || fail "server did not stop cleanly"
 	PID=""

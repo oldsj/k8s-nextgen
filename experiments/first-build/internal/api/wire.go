@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
@@ -124,6 +125,13 @@ type Decision struct {
 	RequestID    ident.ID            `json:"request_id,omitzero"`
 	Reason       string              `json:"reason"`
 	Rows         []store.DecisionRow `json:"rows"`
+	// The cause (plans/controllers.md, slice 2): what invoked the controller, the index it
+	// read at and the revision of its declaration. Cause is the three in words. All are empty
+	// for a decision that recorded none.
+	Trigger *entry.Trigger `json:"trigger,omitempty"`
+	ReadAt  rev.Index      `json:"read_at,omitzero"`
+	DeclRev rev.Revision   `json:"decl_rev,omitzero"`
+	Cause   string         `json:"cause,omitempty"`
 }
 
 // String is the decision's line: "<index> <controller> <target>: <reason> [<row>, ...]".

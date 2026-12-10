@@ -83,6 +83,10 @@ type View interface {
 	// ByIndex lists the objects of the kind kind (the kind object's identity) whose one indexed
 	// field is v. For a declared kind these are the live objects only.
 	ByIndex(kind ident.ID, v kinds.Value) ([]Object, error)
+	// Where lists the rows of the decision kind kind (the kind object's identity) whose field
+	// named field is v. It reads the whole kind: the controller runtime's start-up read uses
+	// it for the outcomes still progressing (plans/controllers.md, slice 2).
+	Where(kind ident.ID, field string, v kinds.Value) ([]Object, error)
 	// Decisions lists up to limit decision records after the log index after, in log order.
 	Decisions(after rev.Index, f DecisionFilter, limit int) ([]DecisionRecord, error)
 	// Actors lists every actor object, retired ones included, oldest first.
@@ -169,6 +173,10 @@ type DecisionRecord struct {
 	Reason             string
 	Rows               []DecisionRow
 	Index              rev.Index
+	// The cause: nil and zero for a decision that recorded none.
+	Trigger *entry.Trigger
+	ReadAt  rev.Index
+	DeclRev rev.Revision
 }
 
 // DecisionRow is one object a decision wrote.
@@ -1058,6 +1066,22 @@ func (v *view) ByIndex(kind ident.ID, val kinds.Value) ([]Object, error) {
 	return nil, fmt.Errorf("kind %s has no indexed field", kr.Name)
 }
 
+func (v *view) Where(kind ident.ID, field string, val kinds.Value) ([]Object, error) {
+	kr, err := v.currentRev(kind)
+	if err != nil {
+		return nil, err
+	}
+	f, ok := kr.FieldByName(field)
+	if !ok || kr.Class != kinds.Decision {
+		return nil, fmt.Errorf("kind %s is not a decision kind with a field %q", kr.Name, field)
+	}
+	t, _, err := v.tables(kr)
+	if err != nil {
+		return nil, err
+	}
+	return v.all(kr, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = ? ORDER BY id`, columns(kr), t, col(f.ID)), toSQL(val))
+}
+
 // decisionBatch is how many records Decisions reads at a time while it filters by kind.
 const decisionBatch = 500
 
@@ -1067,7 +1091,7 @@ func (v *view) Decisions(after rev.Index, f DecisionFilter, limit int) ([]Decisi
 	}
 	var out []DecisionRecord
 	for {
-		q := `SELECT id, tenant, target, controller, request_id, reason, rows, gen, log_index FROM store_decisions
+		q := `SELECT id, tenant, target, controller, request_id, reason, rows, gen, log_index, trigger, read_at, decl_rev FROM store_decisions
 			WHERE (gen > ? OR (gen = ? AND log_index > ?))`
 		args := []any{int64(after.Gen), int64(after.Gen), int64(after.I)}
 		if !f.Target.IsZero() {
@@ -1090,8 +1114,21 @@ func (v *view) Decisions(after rev.Index, f DecisionFilter, limit int) ([]Decisi
 			var rows string
 			var gen, idx int64
 			var d DecisionRecord
-			if err := scan(&id, &t, &target, &d.Controller, &req, &d.Reason, &rows, &gen, &idx); err != nil {
+			var trig, readAt, declRev *string
+			if err := scan(&id, &t, &target, &d.Controller, &req, &d.Reason, &rows, &gen, &idx, &trig, &readAt, &declRev); err != nil {
 				return err
+			}
+			if trig != nil {
+				d.Trigger = &entry.Trigger{}
+				if err := json.Unmarshal([]byte(*trig), d.Trigger); err != nil {
+					return fmt.Errorf("decision %s: its trigger: %w", ident.ID(id), err)
+				}
+			}
+			if readAt != nil {
+				d.ReadAt, _ = rev.ParseIndex(*readAt)
+			}
+			if declRev != nil {
+				d.DeclRev, _ = rev.ParseRevision(*declRev)
 			}
 			n++
 			d.ID, d.Tenant = ident.ID(id), ident.ID(t)

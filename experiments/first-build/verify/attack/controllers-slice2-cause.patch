@@ -1,0 +1,35 @@
+--- internal/controllers/runtime.go
++++ internal/controllers/runtime.go
+@@ -526,7 +526,32 @@
+ 	}
+ 	t := in.trig
+ 	d.Trigger, d.ReadAt, d.DeclRev = &t, in.at, in.ctl.decl.Rev
++	if t.Kind == entry.TriggerChange && t.Index.I > 1 && in.o.Name == "web" {
++		d.ReadAt = rev.Index{Gen: t.Index.Gen, I: t.Index.I - 1} // MUT: read before the change that invoked it
++	}
++	if in.o.Name == "stale" {
++		d3 := d
++		d3.DeclRev.N++ // MUT: a declaration revision that is not current
++		_, err3 := decider.Do(in.ctx, c.o.Admit, in.ctl.p, d3)
++		c.o.Logf("MUT a decision with another declaration revision: err=%v", err3)
++		d4 := d
++		d4.ReadAt.I += 1000 // MUT: read at an index the store has not reached
++		_, err4 := decider.Do(in.ctx, c.o.Admit, in.ctl.p, d4)
++		c.o.Logf("MUT a decision read at a future index: err=%v", err4)
++		d5 := d
++		d5.Trigger = nil
++		_, err5 := decider.Do(in.ctx, c.o.Admit, in.ctl.p, d5)
++		c.o.Logf("MUT a decision with no cause: err=%v", err5)
++	}
+ 	res, err := decider.Do(in.ctx, c.o.Admit, in.ctl.p, d)
++	if err == nil && (in.o.Name == "web" || in.o.Name == "stale") {
++		d2 := d
++		d2.ReadAt.I-- // MUT: the same request sent again with another read_at
++		res2, err2 := decider.Do(in.ctx, c.o.Admit, in.ctl.p, d2)
++		c.o.Logf("MUT the same request with another read_at: index=%s err=%v", res2.Index, err2)
++		res6, err6 := decider.Do(in.ctx, c.o.Admit, in.ctl.p, d)
++		c.o.Logf("MUT the same request again, unchanged: index=%s (first %s) err=%v", res6.Index, res.Index, err6)
++	}
+ 	if err != nil {
+ 		c.o.Logf("%s: decision refused, read again later: %v (%s)", in.ctl.p.Controller, err, d.Reason)
+ 		return err

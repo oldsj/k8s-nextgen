@@ -192,6 +192,35 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"key_rotations","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"default":{},"effect":"live"}],
 		"diagnoses":` + identityProviderDiagnoses + `}`},
+	// A controller's declaration (ADR 0030; plans/controllers.md, slice 2, decision 5): what it
+	// acts on, reads, observes, writes and waits for. One object per controller, in the root
+	// tenant, named as the controller is, written with the seed. The runtime builds its triggers
+	// and the order between controllers from these objects, and a decision records the
+	// revision of its controller's object. controllers.go says what each field holds. A
+	// declaration from anyone but the release is checked and then refused: extensions are not
+	// built. budget and refill_ms are the decision budget per object, which slice 4 enforces.
+	{"controller", `{"class":"declared","converges":"commit","fields":[
+		{"name":"runs","type":{"base":"enum","values":["runtime","timed","session"]},"default":"runtime","effect":"live"},
+		{"name":"acts_on","type":{"base":"list","elem":{"base":"string","max_len":63}},"default":[],"effect":"live"},
+		{"name":"reads","type":{"base":"list","elem":{"base":"record","fields":[
+			{"name":"kind","type":{"base":"string","max_len":63},"required":true},
+			{"name":"field","type":{"base":"string","max_len":63},"default":""},
+			{"name":"path","type":{"base":"string","max_len":255},"default":"self"},
+			{"name":"own","type":{"base":"enum","values":["no","yes"]},"default":"no"}]}},"default":[],"effect":"live"},
+		{"name":"observes","type":{"base":"list","elem":{"base":"string","max_len":63}},"default":[],"effect":"live"},
+		{"name":"writes","type":{"base":"list","elem":{"base":"string","max_len":63}},"default":[],"effect":"live"},
+		{"name":"due","type":{"base":"list","elem":{"base":"record","fields":[
+			{"name":"kind","type":{"base":"string","max_len":63},"required":true},
+			{"name":"field","type":{"base":"string","max_len":63},"default":""},
+			{"name":"form","type":{"base":"enum","values":["field","entry","period","report"]},"required":true},
+			{"name":"clock","type":{"base":"enum","values":["running","wall"]},"default":"running"},
+			{"name":"duration","type":{"base":"string","max_len":63},"default":""}]}},"default":[],"effect":"live"},
+		{"name":"checks","type":{"base":"list","elem":{"base":"record","fields":[
+			{"name":"system","type":{"base":"string","max_len":63},"required":true},
+			{"name":"period_ms","type":{"base":"int","min":1},"required":true}]}},"default":[],"effect":"live"},
+		{"name":"diagnoses","type":{"base":"list","elem":{"base":"string","max_len":16}},"default":[],"effect":"live"},
+		{"name":"budget","type":{"base":"int","min":1},"default":20,"effect":"live"},
+		{"name":"refill_ms","type":{"base":"int","min":1},"default":30000,"effect":"live"}]}`},
 	// The decision kinds (stage 2's fields). Each has its one index, names the facts it copies
 	// (ADR 0003), and refers to the declared object it is about by identity, as text: a name
 	// can be reused while a retiring object still holds it. The belongs-to reference is in
@@ -246,7 +275,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"last_end","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"indexed":true,"effect":"live"},
-		{"name":"address","type":{"base":"string","max_len":45},"effect":"live"}]}`},
+		{"name":"address","type":{"base":"string","max_len":45},"effect":"live"},
+		{"name":"due_ms","type":{"base":"int","min":0},"default":0,"effect":"live"}]}`},
 	{"outcome", `{"class":"decision","converges":"commit","fields":[
 		{"name":"changeset","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"target","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
@@ -704,6 +734,15 @@ func Seed(gen rev.Gen) SeedSet {
 	add(s.Writer, ReleaseActor, ActorRelease)
 	for _, c := range Controllers {
 		add(ident.New(), c, ActorController)
+	}
+	// One declaration per controller, in the root tenant (controllers.go).
+	ctl := byName["controller"]
+	for _, d := range SeedDeclarations() {
+		vals, rej := Validate(*ctl, d.Fields())
+		if len(rej) > 0 {
+			panic(fmt.Sprintf("the seed's declaration of controller %s does not check: %v", d.Name, rej))
+		}
+		s.Objects = append(s.Objects, SeedObject{KindRev: ctl.ID, ID: ident.New(), Tenant: s.Root, Name: d.Name, Fields: vals})
 	}
 	return s
 }

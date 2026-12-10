@@ -66,9 +66,12 @@ func declared(kr kinds.KindRev, f kinds.ReadField) (kinds.Field, bool) {
 	return kr.FieldByName(f.Name)
 }
 
+// Each reader below reports a read of a field that a controller's view left out
+// (kinds.Value.Touch, declared.go): the field reads as absent, and the invocation that read it
+// fails.
 func str(o store.Object, f kinds.Field, ok bool) string {
 	if ok {
-		if v := o.Fields[f.ID]; v.Str != nil {
+		if v := o.Fields[f.ID]; !v.Touch() && v.Str != nil {
 			return *v.Str
 		}
 	}
@@ -77,7 +80,7 @@ func str(o store.Object, f kinds.Field, ok bool) string {
 
 func integer(o store.Object, f kinds.Field, ok bool) int64 {
 	if ok {
-		if v := o.Fields[f.ID]; v.Int != nil {
+		if v := o.Fields[f.ID]; !v.Touch() && v.Int != nil {
 			return *v.Int
 		}
 	}
@@ -89,12 +92,12 @@ func has(o store.Object, f kinds.Field, ok bool) bool {
 		return false
 	}
 	v, ok := o.Fields[f.ID]
-	return ok && !v.Absent && (v.Int != nil || v.Str != nil || v.JSON != nil)
+	return ok && !v.Touch() && !v.Absent && (v.Int != nil || v.Str != nil || v.JSON != nil)
 }
 
 func decode(o store.Object, f kinds.Field, ok bool, out any) {
 	if ok {
-		if v := o.Fields[f.ID]; v.JSON != nil {
+		if v := o.Fields[f.ID]; !v.Touch() && v.JSON != nil {
 			json.Unmarshal(kinds.RecordsByName(f.Type, v).JSON, out) // records by sub-field name
 		}
 	}
@@ -514,11 +517,12 @@ func Facts(k Kinds, o store.Object) map[string]string {
 	return m
 }
 
-// Named gives an object's fields by name.
+// Named gives an object's fields by name. A field that a controller's view left out is left
+// out here too, and is not reported as read: a copy of the whole object reads no one field.
 func Named(kr kinds.KindRev, o store.Object) map[string]kinds.Value {
 	m := map[string]kinds.Value{}
 	for _, f := range kr.Fields {
-		if v, ok := o.Fields[f.ID]; ok {
+		if v, ok := o.Fields[f.ID]; ok && !v.Trapped() {
 			m[f.Name] = kinds.RecordsByName(f.Type, v) // so values compare across kinds
 		}
 	}

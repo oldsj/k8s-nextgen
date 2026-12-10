@@ -25,7 +25,35 @@ type Value struct {
 	Int    *int64          // int, bool (0/1), quantity in its base unit (bytes, milliseconds)
 	Str    *string         // string, enum, single reference (the target's name)
 	JSON   json.RawMessage // list or map, canonical JSON
+	// trap marks a field left out of a controller's view because its declaration does not
+	// list it (plans/controllers.md, slice 2). The value reads as absent. A reader that asks
+	// for it calls Touch, which reports the read. It is never encoded.
+	trap *Trap
 }
+
+// Trap stands in for a field a reader did not declare. Hit is called with the kind and the
+// field each time the field is read.
+type Trap struct {
+	Kind, Field string
+	Hit         func(kind, field string)
+}
+
+// Undeclared is the value a controller's view gives for a field outside its declaration.
+func Undeclared(t *Trap) Value { return Value{Absent: true, trap: t} }
+
+// Touch reports a read of v, and says whether v is a field outside the reader's declaration.
+func (v Value) Touch() bool {
+	if v.trap == nil {
+		return false
+	}
+	if v.trap.Hit != nil {
+		v.trap.Hit(v.trap.Kind, v.trap.Field)
+	}
+	return true
+}
+
+// Trapped says whether v stands in for an undeclared field, without reporting a read.
+func (v Value) Trapped() bool { return v.trap != nil }
 
 func IntValue(i int64) Value   { return Value{Int: &i} }
 func StrValue(s string) Value  { return Value{Str: &s} }

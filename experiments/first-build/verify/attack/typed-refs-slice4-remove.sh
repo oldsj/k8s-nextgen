@@ -1,4 +1,9 @@
 #!/bin/bash
+# No longer applies, since slice 1 of the controller model (plans/controllers.md): case R3b
+# expects a node object to read retiring, and now prints DEFEATED by design. A node object
+# that nothing holds is retired in the entry that removes it, so it reads retired.
+# verify/attack/controllers-slice1-nodes.sh covers nodes.
+#
 # Typed references, slice 4: node remove (plans/typed-references.md, decision 11; "What an
 # independent verifier should attack", item 8). Each case prints HELD or DEFEATED.
 #

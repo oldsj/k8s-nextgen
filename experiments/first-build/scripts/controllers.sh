@@ -6,7 +6,7 @@
 #
 #   scripts/controllers.sh
 #   NEXTGEN=/path/to/nextgen scripts/controllers.sh   # a prebuilt binary
-#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1)
+#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1 2)
 #
 # Step 1 (slice 1): a retirement that completes for every kind. A retiring
 # object keeps its references until the entry that writes its tombstone, so a
@@ -20,6 +20,31 @@
 # node was told of a volume is read from its log once it continues: the volume
 # is made (no instance has it), then set aside, and never set aside while its
 # instance ran.
+#
+# Step 2 (slice 2): the runtime. Controllers run on declared reads, reports
+# and due times, on a fresh store with a fake node. Its sub-steps are numbered
+# as plans/controllers.md numbers them, and run in the order 1, 2, 6, 3, 4, 5, 8,
+# 9, 7, 8, 9: the first server has no fault and ends with a clean audit scan; the
+# second runs on the same store with the test faults of
+# NEXTGEN_TEST_CONTROLLER_FAULT (internal/controllers/runtime.go). Sub-step 3
+# sleeps 30 s. Sub-step 10, stage 2 with no ticker, is scripts/stage2.sh itself.
+#
+# Step 2 also relies on:
+#   - `controllers` prints, per controller, "N controller:NAME: runs HOW,
+#     declaration revision R, ..." and indented "acts on:", "reads:", "observes:",
+#     "writes:" and "waits:" lines; `controllers --order` the names alone.
+#   - `waits` prints "controller:NAME OBJECT ID: due at T ms on the running
+#     clock, in N ms (KIND.FIELD, FORM): REASON".
+#   - `audit` prints "controller:NAME: N objects scanned, M decisions", and an
+#     indented "error[C0102] ..." line per decision; it exits 1 if it made one.
+#   - `decisions --cause` prints "    cause: TRIGGER; read at INDEX; declaration
+#     revision R" under each decision.
+#   - `status` has controller_invocations, invoked_NAME, invocations_TRIGGER,
+#     controller_store_reads, feed_resumes, feed_scans, feed_read_retries,
+#     audit_decisions, undeclared_reads and undeclared_writes_refused.
+#   - `load --kind note` writes objects of another kind than workload.
+#   - the server logs "error[C0101] controller:NAME: the invocation for KIND
+#     OBJECT read KIND.FIELD, ..." and the refusal of a decision with its code.
 #
 # What the script relies on from nextgen, beyond scripts/typed-refs.sh's list:
 #   - `apply` and `delete` print "  retired KIND NAME ID rev R" for a delete whose
@@ -47,7 +72,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/controllers.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1"}
+STEPS=${STEPS:-"1 2"}
 SCALE=10
 NODE=fake-a
 FPID=""
@@ -464,6 +489,352 @@ if wants 1; then
 	say "9. debug conformance: $C9"
 	say "   debug seed --check: $OUT"
 	say "PASS 1.9"
+fi
+
+if wants 2; then
+	step "2. The runtime: controllers run on declared reads, reports and due times"
+	D=$WORK/s2
+	# Step 1 removes the node's token (its sub-step 8), so the node is given a new one.
+	"$BIN" token remove --file "$TOK" --node "$NODE" >/dev/null 2>&1
+	TOKEN_node=$("$BIN" token add --file "$TOK" --node "$NODE" | tail -1)
+	[ -n "$TOKEN_node" ] || fail "token add --node $NODE printed no token"
+	fig() { nx 0 status --field "$1"; say "$OUT"; }
+	# wl NAME V [MORE]: write a changeset that puts workload NAME with env V (and MORE,
+	# further fields as JSON); prints the file.
+	wl() {
+		local f="$WORK/wl-$1-$2${3:+-more}.json"
+		printf '{"changes": [{"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", "env": {"V": "%s"}%s}}]}\n' "$1" "$2" "${3:-}" >"$f"
+		say "$f"
+	}
+	gen() { nx 0 view workload "$1" --tenant demo --field instance.generation; say "$OUT"; }
+	# The fake node: crash exits 1 every time, every other workload runs.
+	fake2() {
+		mkdir -p "$1"
+		"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$1" --script "crash=exit:1" --time-scale "$SCALE" >>"$1/log" 2>&1 &
+		FPID=$!
+	}
+	start "$D"
+	ADDR=$(cat "$D/nextgen.addr")
+	at "$X/tenant.json" root >/dev/null
+	at "$X/kind-note.json" demo >/dev/null
+
+	# 1. The declarations and the order derived from them.
+	nx 0 controllers --order
+	ORDER=$(say "$OUT" | tr '\n' ' ')
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 9 ] || fail "controllers --order does not list nine: $OUT"
+	inorder "the derived order" '^controller:instances$' '^controller:outcomes$' '^controller:retirement$'
+	inorder "the derived order" '^controller:diagnoses$' '^controller:outcomes$'
+	[ "$(say "$OUT" | tail -1)" = controller:retirement ] || fail "a controller runs after retirement: $OUT"
+	nx 0 controllers
+	need "controller:instances: runs runtime, declaration revision 1." "controllers"
+	need "    acts on: workload, volume" "controllers"
+	need "    reads: instance [(exists) workload generation" "controllers"
+	need "by field:workload (its own rows)" "controllers"
+	need "    observes: instance.readiness, instance.state, instance.execution, volume.state, node.session" "controllers"
+	need "    writes: instance, placement, volume_node" "controllers"
+	need "    waits: instance.due_ms (field, running clock)" "controllers"
+	need "    waits: outcome (entry, running clock, progress_deadline)" "controllers"
+	need "controller:retirement: runs runtime" "controllers"
+	need "controller:records: runs timed" "controllers"
+	say "1. the derived order: $ORDER"
+	say "   each prints what it acts on, reads, observes, writes and waits for, and its declaration's revision"
+	say "PASS 2.1"
+
+	# 2. A declaration from a person is checked as registration checks it, and then
+	# refused: a cycle names every edge of it, a field that does not exist is named, and
+	# one with no fault is refused as not built. Nothing is written.
+	L0=$(last)
+	nx any apply -f "$X/controller-cycle.json" --tenant root
+	[ "$CODE" != 0 ] || fail "a declaration that makes a cycle was accepted: $OUT"
+	need "P0801" "the cycle"
+	need "loop writes instance, which " "the cycle"
+	need "outcomes writes outcome, which loop reads" "the cycle"
+	C2=$(say "$OUT" | grep P0801 | head -1)
+	nx any apply -f "$X/controller-nofield.json" --tenant root
+	[ "$CODE" != 0 ] || fail "a declaration that reads a field that does not exist was accepted: $OUT"
+	need "P0802" "the missing field"
+	need 'kind workload has no field "nosuch"' "the missing field"
+	N2=$(say "$OUT" | grep P0802 | head -1)
+	nx any apply -f "$X/controller-fine.json" --tenant root
+	[ "$CODE" != 0 ] || fail "a declaration from a person was accepted: $OUT"
+	need "P0803" "the faultless declaration"
+	F2=$(say "$OUT" | grep P0803 | head -1)
+	[ "$(last)" = "$L0" ] || fail "the last index moved from $L0 to $(last) over three refused declarations"
+	say "2. $C2"
+	say "   $N2"
+	say "   $F2"
+	say "   the last index did not move ($L0)"
+	say "PASS 2.2"
+
+	# 6 (run first, it sets the scene). A workload converges about one settle time
+	# after its first ready report: the due time is computed from that report, and
+	# the decision names the report it then read.
+	fake2 "$WORK/f2"
+	B0=$(last)
+	at "$(wl web 1)" demo >/dev/null
+	waitfor 30 converged view workload web --tenant demo --field outcome.state
+	nx 0 decisions --from "$B0" --tenant demo --workload web --controller controller:outcomes --cause
+	need "ready for" "the convergence of web"
+	need "report " "the convergence of web"
+	need "declaration revision 1." "the convergence of web"
+	C6=$(say "$OUT" | grep 'cause: ' | tail -1)
+	case $C6 in *"the due time of outcome.state (report)"* | *"a report of instance.readiness"*) ;; *) fail "web converged on neither a due time from a report nor a report: $OUT" ;; esac
+	nx 0 decisions --from "$B0" --tenant demo --workload web --controller controller:instances --cause
+	need "first placement" "the placement of web"
+	need "cause: a change at " "the placement of web"
+
+	# 3. At rest nothing runs: over 30 s the invocations and the store reads by
+	# controllers do not move, and no due time is registered. The node goes on
+	# sending the same report all the while.
+	sleep 2
+	I0=$(fig controller_invocations)
+	R0=$(fig controller_store_reads)
+	nx 0 waits
+	[ -z "$OUT" ] || fail "a due time is registered at rest: $OUT"
+	sleep 30
+	I1=$(fig controller_invocations)
+	R1=$(fig controller_store_reads)
+	[ "$I1" = "$I0" ] || fail "invocations moved from $I0 to $I1 over 30 s at rest"
+	[ "$R1" = "$R0" ] || fail "store reads by controllers moved from $R0 to $R1 over 30 s at rest"
+	say "3. at rest for 30 s: invocations $I0 -> $I1, store reads by controllers $R0 -> $R1, no due time registered"
+	say "PASS 2.3"
+
+	# 4. A change invokes its readers, and no one else. An env change restarts the
+	# instance, and the decision's cause is that change: its index, the workload,
+	# an index read at or after it, and the declaration's revision. A change to a
+	# field instances did not declare (ready_within) does not invoke it; diagnoses,
+	# which declared it, is invoked.
+	G0=$(gen web)
+	B0=$(last)
+	IDX=$(at "$(wl web 2)" demo)
+	waitfor 20 $((G0 + 1)) view workload web --tenant demo --field instance.generation
+	nx 0 decisions --from "$B0" --tenant demo --workload web --controller controller:instances --cause
+	need "needs a new generation" "the restart of web"
+	need "cause: a change at 1.${IDX#*.} to workload web (" "the restart of web"
+	need "declaration revision 1." "the restart of web"
+	C4=$(say "$OUT" | grep 'cause: a change at 1\.'"${IDX#*.}"' ' | head -1)
+	RA=$(say "$C4" | sed -n 's/.*; read at [0-9]*\.\([0-9]*\);.*/\1/p')
+	[ "${RA:-0}" -ge "${IDX#*.}" ] || fail "the restart read at ${RA:-nothing}, before the change at ${IDX#*.}: $C4"
+	waitfor 30 converged view workload web --tenant demo --field outcome.state
+	sleep 1
+	NI=$(fig invoked_instances)
+	ND=$(fig invoked_diagnoses)
+	at "$(wl web 2 ', "ready_within": "45s"')" demo >/dev/null
+	sleep 2
+	[ "$(fig invoked_instances)" = "$NI" ] || fail "a change to ready_within invoked instances: $NI -> $(fig invoked_instances)"
+	[ "$(fig invoked_diagnoses)" -gt "$ND" ] || fail "a change to ready_within did not invoke diagnoses ($ND)"
+	[ "$(gen web)" = $((G0 + 1)) ] || fail "web restarted on a change to ready_within"
+	say "4. env change at ${IDX#*.}: $C4"
+	say "   a change to ready_within: instances not invoked ($NI), diagnoses invoked ($ND -> $(fig invoked_diagnoses))"
+	say "PASS 2.4"
+
+	# 5. A due time. crash exits every time, so it backs off; the due time of its
+	# restart is a field of the decision, and `waits` lists it. The server is
+	# killed with 5 s or more of the backoff left. A second after the start the
+	# same due time is listed again, read from the store, with a second or more
+	# left, and crash has not restarted. The restart then comes once, and its
+	# cause is that due time: a start that lost the wait and restarted at once
+	# fails here three ways.
+	B0=$(last)
+	at "$(wl crash 1)" demo >/dev/null
+	n=0
+	while :; do
+		nx 0 waits
+		W=$(say "$OUT" | grep '^controller:instances crash ' | grep '(instance.due_ms, field)' | head -1)
+		IN=$(say "$W" | sed -n 's/.*, in \([0-9][0-9]*\) ms .*/\1/p')
+		[ "${IN:-0}" -ge 5000 ] && break
+		n=$((n + 1))
+		[ $n -gt 600 ] && fail "crash never waited 5 s or more for a restart: $OUT"
+		sleep 0.1
+	done
+	DUE=$(say "$W" | sed -n 's/.*: due at \([0-9][0-9]*\) ms .*/\1/p')
+	G5=$(gen crash)
+	B5=$(last)
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	start "$D" --listen "$ADDR"
+	sleep 1
+	nx 0 waits
+	W2=$(say "$OUT" | grep '^controller:instances crash ' | grep '(instance.due_ms, field)' | head -1)
+	case $W2 in *": due at $DUE ms "*) ;; *) fail "a second after the start the due time $DUE is not registered again (it had $IN ms left before the kill): ${W2:-no wait for crash} $OUT" ;; esac
+	IN2=$(say "$W2" | sed -n 's/.*, in \([0-9][0-9]*\) ms .*/\1/p')
+	[ "${IN2:-0}" -ge 1000 ] || fail "a second after the start the wait has ${IN2:-no} ms left; it had $IN before the kill: $W2"
+	[ "$(gen crash)" = "$G5" ] || fail "crash restarted at the start, with $IN2 ms of its backoff left"
+	waitfor 30 $((G5 + 1)) view workload crash --tenant demo --field instance.generation
+	nx 0 decisions --from "$B5" --tenant demo --workload crash --controller controller:instances --cause
+	R5=$(say "$OUT" | grep -A1 'restart after backoff' | grep 'cause: ' | head -1)
+	case $R5 in *"the due time of instance.due_ms (field), $DUE ms on the running clock"*) ;; *) fail "the restart's cause is not the due time $DUE: $OUT" ;; esac
+	[ "$(say "$OUT" | grep -c 'restart after backoff')" = 1 ] || fail "more than one restart for one backoff: $OUT"
+	say "5. before kill -9: $W"
+	say "   a second after the start, crash not restarted: $W2"
+	say "   the restart: $R5"
+	say "PASS 2.5"
+	nx 0 delete workload crash --tenant demo
+	CR=$(say "$OUT" | sed -n 's/^  retire workload crash \([^ ]*\) .*/\1/p')
+	[ -n "$CR" ] || fail "delete crash did not begin a retirement: $OUT"
+	n=0
+	until [ "$(state "$CR")" = retired ]; do
+		n=$((n + 1))
+		[ $n -gt 300 ] && fail "crash did not retire: $(state "$CR")"
+		sleep 0.1
+	done
+	say "6. web converged: $C6"
+	say "PASS 2.6"
+
+	# 8, first half. With every trigger delivered the audit scan decides nothing.
+	T10="$WORK/t10-1.json"
+	T10B="$WORK/t10-2.json"
+	for v in 1 2; do
+		{
+			printf '{"changes": ['
+			for i in 0 1 2 3 4 5 6 7 8 9; do
+				[ $i = 0 ] || printf ','
+				printf '{"op": "put", "kind": "workload", "name": "t%s", "fields": {"image": "docker.io/library/busybox:1.37", "env": {"V": "%s"}}}' "$i" "$v"
+			done
+			printf ']}\n'
+		} >"$WORK/t10-$v.json"
+	done
+	at "$T10" demo >/dev/null
+	for w in a b c; do at "$(wl $w 1)" demo >/dev/null; done
+	for w in t0 t1 t2 t3 t4 t5 t6 t7 t8 t9 a b c; do waitfor 60 converged view workload "$w" --tenant demo --field outcome.state; done
+	sleep 1
+	# 4, again, now that fourteen workloads are at rest: a change to one workload's
+	# row invokes its readers for that workload and for no other. One invocation
+	# for each of the fourteen would be fourteen or more.
+	NI=$(fig invoked_instances)
+	ND=$(fig invoked_diagnoses)
+	NA=$(fig controller_invocations)
+	at "$(wl web 2 ', "ready_within": "50s"')" demo >/dev/null
+	waitfor 30 converged view workload web --tenant demo --field outcome.state
+	sleep 2
+	D4=$(($(fig invoked_diagnoses) - ND))
+	A4=$(($(fig controller_invocations) - NA))
+	[ "$(fig invoked_instances)" = "$NI" ] || fail "with fourteen workloads, a change to web's ready_within invoked instances: $NI -> $(fig invoked_instances)"
+	[ "$D4" -ge 1 ] || fail "with fourteen workloads, a change to web's ready_within did not invoke diagnoses"
+	[ "$A4" -lt 14 ] || fail "a change to web's ready_within made $A4 invocations with fourteen workloads at rest ($D4 of diagnoses): its readers were invoked for other objects than web"
+	say "   4, with fourteen workloads at rest: a change to web's ready_within made $A4 invocations ($D4 of diagnoses, none of instances), fewer than one a workload"
+	nx 0 audit
+	need "controller:instances: " "the audit scan"
+	has "C0102" && fail "the audit scan made a decision on a server with no fault: $OUT"
+	A8=$(say "$OUT" | tr '\n' ';')
+	[ "$(fig audit_decisions)" = 0 ] || fail "status counts $(fig audit_decisions) audit decisions on a server with no fault"
+	stop
+
+	# The same store, with test faults: the feed stops at a change to a row named
+	# stallmark until the store has applied 2,400 more entries; the feed's read of
+	# the store fails three times at the change to t5; instances' change triggers
+	# for a are dropped; its invocations for b read a field it did not declare; and
+	# its first for c proposes a row of a kind it did not declare.
+	export NEXTGEN_TEST_CONTROLLER_FAULT="runtime:stall-feed:stallmark:2400,runtime:fail-read:t5:3,instances:drop-changes:a,instances:undeclared-read:b,instances:undeclared-write:c"
+	start "$D" --listen "$ADDR"
+	unset NEXTGEN_TEST_CONTROLLER_FAULT
+
+	# 9, the write. Admission refuses the row in commit order, and nothing is written.
+	n=0
+	until [ "$(fig undeclared_writes_refused)" = 1 ]; do
+		n=$((n + 1))
+		[ $n -gt 100 ] && fail "the undeclared write was not refused: $(grep D0108 "$D.out" | tail -1)"
+		sleep 0.1
+	done
+	W9=$(grep 'D0108' "$D.out" | head -1)
+	case $W9 in *"controller:instances did not declare that it writes dns_record"*) ;; *) fail "the refusal does not name the controller and the kind: $W9" ;; esac
+	nx 0 decisions --from 1.0 --tenant demo --kind dns_record --count
+	[ "$OUT" = 0 ] || fail "a decision wrote a dns_record: $OUT"
+
+	# 7. The feed falls more than 1,024 entries behind. It is resumed once, from
+	# the last entry it handled, and nothing is read again: no scan, and no
+	# invocation with a reset as its trigger. The ten workloads change only after
+	# more than 1,300 entries have been written with the feed standing still: past
+	# the 1,024 entries the store keeps for a subscriber and the 256 changes of the
+	# subscription's buffer, so the store has closed the feed and holds none of
+	# what follows for it. A resume from anywhere but the last entry handled loses
+	# their changes. All ten reach their new generation, and the audit scan then
+	# decides nothing. On the way the feed's read of the store fails three times
+	# at the change to t5 (a test fault): it is tried again, counted, and logged,
+	# and t5 restarts like the others.
+	sleep 1
+	FR=$(fig feed_resumes)
+	FS=$(fig feed_scans)
+	L7=$(last)
+	printf '{"changes": [{"op": "put", "kind": "note", "name": "stallmark", "fields": {"text": "the feed stops here"}}]}\n' >"$WORK/stallmark.json"
+	at "$WORK/stallmark.json" demo >/dev/null
+	WROTE=0
+	n=0
+	# written N: load notes until more than N entries are written since the feed stopped.
+	written() {
+		until [ "$WROTE" -gt "$1" ]; do
+			n=$((n + 1))
+			[ $n -gt 30 ] && fail "only $WROTE entries were written while the feed stood still; the step needs more than $1"
+			NEXTGEN_TOKEN=$TOKEN_owner "$BIN" load --tenant demo --kind note --concurrency 16 --duration 3s --prefix "n$n" --dir "$D" >"$WORK/load.out" 2>&1 || fail "load: $(tail -3 "$WORK/load.out")"
+			L7B=$(last)
+			WROTE=$((${L7B#*.} - ${L7#*.}))
+		done
+	}
+	written 1300
+	BEHIND=$WROTE
+	at "$T10B" demo >/dev/null
+	sleep 1
+	[ "$(fig feed_resumes)" = "$FR" ] || fail "the feed went on before the ten workloads changed, $BEHIND entries after it stopped; the step needs them changed while it stands still"
+	[ "$(gen t0)" = 1 ] || fail "t0 is at generation $(gen t0) while the feed stands still"
+	written 2450
+	for w in t0 t1 t2 t3 t4 t5 t6 t7 t8 t9; do waitfor 90 2 view workload "$w" --tenant demo --field instance.generation; done
+	[ "$(fig feed_resumes)" = $((FR + 1)) ] || fail "the feed was resumed $(($(fig feed_resumes) - FR)) times, not once"
+	[ "$(fig feed_scans)" = "$FS" ] || fail "the feed fell back to a scan: $FS -> $(fig feed_scans)"
+	[ "$(fig invocations_reset)" = 0 ] || fail "$(fig invocations_reset) invocations had a reset as their trigger"
+	grep -q 'the change feed was closed; resumed after' "$D.out" || fail "the server's log has no line for the resume"
+	[ "$(fig feed_read_retries)" = 3 ] || fail "the feed's read of the store was tried again $(fig feed_read_retries) times, not the 3 the fault asks for"
+	R7=$(grep 'the change feed could not read the store for the change at .* to t5 ' "$D.out" | head -1)
+	[ -n "$R7" ] || fail "the server's log has no line for the feed's failed read at t5"
+	for w in t0 t1 t2 t3 t4 t5 t6 t7 t8 t9; do waitfor 60 converged view workload "$w" --tenant demo --field outcome.state; done
+	nx any audit
+	[ "$CODE" = 0 ] || fail "after the resume the audit scan did not end clean, so a change was lost: $OUT"
+	say "7. the feed stood still for $WROTE entries, and t0 to t9 changed $BEHIND entries in: resumed once ($(grep 'the change feed was closed' "$D.out" | head -1 | cut -d' ' -f2-)), no scan, t0 to t9 at generation 2, and a clean audit scan"
+	say "   the feed's read failed 3 times at t5's change and was tried again: feed_read_retries 3; $(say "$R7" | cut -d' ' -f2-)"
+	say "PASS 2.7"
+
+	# 8, second half. instances' change triggers for a are dropped, so its env
+	# change does nothing. The audit scan finds it, exits non-zero naming the
+	# controller and the workload, and the decision's cause reads audit scan.
+	for w in t0 t1 t2 t3 t4 t5 t6 t7 t8 t9; do waitfor 60 converged view workload "$w" --tenant demo --field outcome.state; done
+	GA=$(gen a)
+	BA=$(last)
+	at "$(wl a 2)" demo >/dev/null
+	sleep 3
+	[ "$(gen a)" = "$GA" ] || fail "a restarted though instances' change triggers for it are dropped"
+	nx any audit
+	[ "$CODE" != 0 ] || fail "the audit scan exited 0 with a trigger missed: $OUT"
+	need "error[C0102] controller:instances decided for a (" "the audit scan"
+	M8=$(say "$OUT" | grep 'C0102' | head -1 | sed 's/^ *//')
+	waitfor 20 $((GA + 1)) view workload a --tenant demo --field instance.generation
+	nx 0 decisions --from "$BA" --tenant demo --workload a --controller controller:instances --cause
+	need "cause: the audit scan; read at " "the audit scan's decision"
+	AD=$(fig audit_decisions)
+	[ "$AD" -ge 1 ] || fail "status counts no audit decision"
+	say "8. no fault: $A8"
+	say "   change triggers dropped: $M8"
+	say "   its cause: $(say "$OUT" | grep 'cause: the audit scan' | head -1 | sed 's/^ *//'); status counts $AD"
+	say "PASS 2.8"
+
+	# 9, the read. An invocation that reads a field outside its declaration fails
+	# with C0101 and proposes nothing: b's env change restarts nothing.
+	GB=$(gen b)
+	at "$(wl b 2)" demo >/dev/null
+	sleep 3
+	[ "$(gen b)" = "$GB" ] || fail "b restarted though its invocation read outside its declaration"
+	R9=$(grep 'error\[C0101\] controller:instances: the invocation for workload b read workload\.' "$D.out" | tail -1)
+	[ -n "$R9" ] || fail "the server's log has no C0101 for b: $(grep C0101 "$D.out" | tail -2)"
+	[ "$(fig undeclared_reads)" -ge 1 ] || fail "status counts no undeclared read"
+	OTHER=$(grep 'error\[C0101\]' "$D.out" | grep -v 'the invocation for workload b ' | head -3)
+	[ -z "$OTHER" ] || fail "a controller read outside its declaration with no fault asked for: $OTHER"
+	say "9. $(say "$R9" | cut -d' ' -f2-)"
+	say "   $(say "$W9" | sed 's/.*\(error\[D0108\][^(]*\).*/\1/')"
+	say "PASS 2.9"
+	kill -9 "$FPID" 2>/dev/null
+	wait "$FPID" 2>/dev/null
+	FPID=""
+	stop
+	nested_reads
+	say "10. stage 2's script is run on its own: scripts/stage2.sh, with the audit scan before each server stops"
 fi
 
 say ""

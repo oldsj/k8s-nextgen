@@ -10,6 +10,7 @@ import (
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/fairq"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -74,8 +75,9 @@ func runDecide(dir string) error {
 	fmt.Printf("owner applied workload api %s rev %s at index %s\n", workload.ID, workload.Rev, wr.Index)
 
 	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+	dec := causing{adm, s}
 	sessions := authz.Principal{Controller: admission.Sessions}
-	sr, err := adm.Decide(ctx, sessions, admission.Decision{RequestID: ident.New(), Reason: "fake-a joined",
+	sr, err := dec.Decide(ctx, sessions, admission.Decision{RequestID: ident.New(), Reason: "fake-a joined",
 		Rows: []admission.DecisionRow{{Op: "insert", Kind: "node_session", Name: "fake-a", Fields: map[string]json.RawMessage{
 			"node": raw("fake-a"), "incarnation": raw(ident.New().String()), "agent": raw("debug decide")}}}})
 	if err != nil {
@@ -95,7 +97,8 @@ func runDecide(dir string) error {
 				"instance": raw(instID.String()), "node": raw("fake-a"), "generation": raw(1), "reason": raw("first"),
 				"image": raw("ignored: admission copies it")}},
 		}}
-	res, err := adm.Decide(ctx, instances, d)
+	d = dec.cause(ctx, instances, d) // once: the same request again must carry the same cause
+	res, err := dec.Decide(ctx, instances, d)
 	if err != nil {
 		return fmt.Errorf("the first placement: %w", err)
 	}
@@ -107,7 +110,7 @@ func runDecide(dir string) error {
 		return err
 	}
 
-	again, err := adm.Decide(ctx, instances, d)
+	again, err := dec.Decide(ctx, instances, d)
 	if err != nil {
 		return fmt.Errorf("the same request again: %w", err)
 	}
@@ -119,7 +122,7 @@ func runDecide(dir string) error {
 	// An update from the instance's current revision, then one from the revision before it.
 	first := res.Objects[0].Rev
 	up := func(prev rev.Revision, state string) (admission.Result, error) {
-		return adm.Decide(ctx, instances, admission.Decision{Tenant: d.Tenant, RequestID: ident.New(), Target: workload.ID,
+		return dec.Decide(ctx, instances, admission.Decision{Tenant: d.Tenant, RequestID: ident.New(), Target: workload.ID,
 			Reason: "api/0 is " + state, Rows: []admission.DecisionRow{{Op: "update", Kind: "instance", ID: instID, Prev: prev,
 				Fields: map[string]json.RawMessage{"state": raw(state)}}}})
 	}
@@ -142,7 +145,7 @@ func runDecide(dir string) error {
 		if dd.Target.IsZero() {
 			dd.Target = workload.ID
 		}
-		_, err := adm.Decide(ctx, p, dd)
+		_, err := dec.Decide(ctx, p, dd)
 		var rj *admission.Rejected
 		if !errors.As(err, &rj) || rj.Rejections[0].Code != want {
 			return fmt.Errorf("want %s, got %v", want, err)
@@ -176,7 +179,7 @@ func runDecide(dir string) error {
 			return err
 		}
 	}
-	dr, err := adm.Decide(ctx, diagnoses, admission.Decision{Tenant: d.Tenant, RequestID: ident.New(), Target: workload.ID,
+	dr, err := dec.Decide(ctx, diagnoses, admission.Decision{Tenant: d.Tenant, RequestID: ident.New(), Target: workload.ID,
 		Reason: "api exited after ready", Rows: []admission.DecisionRow{diag("R0104",
 			map[string]string{"workload": "api", "code": "1", "ran": "4000", "ready_for": "3000"})}})
 	if err != nil {
@@ -194,7 +197,7 @@ func runDecide(dir string) error {
 		return err
 	}
 	retire := authz.Principal{Controller: admission.Retirement}
-	tr, err := adm.Decide(ctx, retire, admission.Decision{Tenant: d.Tenant, RequestID: ident.New(), Target: workload.ID,
+	tr, err := dec.Decide(ctx, retire, admission.Decision{Tenant: d.Tenant, RequestID: ident.New(), Target: workload.ID,
 		Reason: "api/0 stopped", Rows: []admission.DecisionRow{{Op: "tombstone", Kind: "workload", ID: workload.ID, Name: "api", Prev: del.Objects[0].Rev}}})
 	if err != nil {
 		return fmt.Errorf("the tombstone: %w", err)
@@ -266,4 +269,28 @@ func showPlacement(s store.Store, id ident.ID) error {
 		fmt.Printf("  placement %s %s = %s\n", o.Name, name, kinds.Display(f, o.Fields[f.ID]))
 	}
 	return nil
+}
+
+// causing proposes a decision with the cause admission requires of a controller that runs on
+// the runtime (D0109): here the start of the control plane, read at the store's index, with
+// the revision of the controller's declaration.
+type causing struct {
+	adm *admission.Admitter
+	s   store.Store
+}
+
+func (c causing) cause(ctx context.Context, p authz.Principal, d admission.Decision) admission.Decision {
+	v, err := c.s.Read(ctx, store.DefaultBudget)
+	if err != nil {
+		return d
+	}
+	defer v.Close()
+	if decl, ok, err := admission.Declaration(v, p.Controller); err == nil && ok && decl.Runs == kinds.RunsRuntime && d.Trigger == nil {
+		d.Trigger, d.ReadAt, d.DeclRev = &entry.Trigger{Kind: entry.TriggerStart}, v.Index(), decl.Rev
+	}
+	return d
+}
+
+func (c causing) Decide(ctx context.Context, p authz.Principal, d admission.Decision) (admission.Result, error) {
+	return c.adm.Decide(ctx, p, c.cause(ctx, p, d))
 }

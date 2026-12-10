@@ -1,4 +1,9 @@
 #!/bin/bash
+# No longer apply, since slice 1 of the controller model (plans/controllers.md): cases E2c
+# and E8g expect a node object or an actor to read retiring, and now print DEFEATED by
+# design. One that nothing holds is retired in the entry that removes it, so it reads
+# retired. verify/attack/controllers-slice1-nodes.sh covers nodes.
+#
 # Typed references, slice 4: enrolment against every state of a node object
 # (plans/typed-references.md, decision 11; "What an independent verifier should attack", item 7).
 # The claim: enrolment never fails, and never leaves the server unable to start or a node

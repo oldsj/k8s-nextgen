@@ -1,0 +1,3 @@
+{"changes": [{"op": "put", "kind": "controller", "name": "fine", "fields": {
+  "acts_on": ["workload"],
+  "reads": [{"kind": "workload", "field": "image", "path": "self"}]}}]}

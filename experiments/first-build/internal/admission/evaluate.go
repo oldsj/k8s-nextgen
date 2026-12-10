@@ -320,6 +320,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		return nil, err
 	}
 	checkOutside(objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	if err := a.checkControllers(v, root, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }); err != nil {
+		return nil, err
+	}
 	replaceLines, err := checkReplace(v, t, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
 		return nil, err

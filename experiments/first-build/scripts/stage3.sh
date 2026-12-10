@@ -600,8 +600,8 @@ EOF
 		# 3. The two changed kinds at revision 2, the new kind and every other at 1.
 		nx 0 "$bin" list kind --tenant root
 		LIST=$OUT
-		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 22 ] || fail "$name: list kind shows: $LIST"
-		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 20 ] || fail "$name: not 20 kinds at revision 1: $LIST"
+		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 23 ] || fail "$name: list kind shows: $LIST"
+		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 21 ] || fail "$name: not 21 kinds at revision 1: $LIST"
 		[ "$(say "$LIST" | grep -c 'kind revision 2$')" = 2 ] || fail "$name: not 2 kinds at revision 2: $LIST"
 		for k in domain workload; do
 			say "$LIST" | grep -q "^$k .*kind revision 2\$" || fail "$name: $k is not at kind revision 2: $LIST"

@@ -1,7 +1,6 @@
 package controllers
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,7 +8,6 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
-	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -19,8 +17,6 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
-
-var diagnosesP = authz.Principal{Controller: admission.Diagnoses}
 
 // candidate is what the evidence says about a workload's instance now: a code with its facts,
 // ready, or nothing to judge.
@@ -40,12 +36,8 @@ type candidate struct {
 //   - it ends `ready` on a fresh counted report showing the instance ready, if the bucket holds
 //     two; otherwise the end waits and the view says it is damped;
 //   - it ends `retired` when retirement starts, whatever the bucket.
-func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) error {
-	v, w, gone, err := c.read(ctx, wid)
-	if gone || err != nil {
-		return err
-	}
-	defer v.Close()
+func (c *Controllers) reconcileDiagnosis(in *invocation) error {
+	v, w, wid := store.View(in.v), in.o, in.obj
 	if w.State == store.Retired {
 		c.o.Buckets.Forget(wid)
 		return nil
@@ -70,7 +62,7 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 		}
 		d.Reason = fmt.Sprintf("%s: retiring; %s ends", w.Name, view.Str(k.Diagnosis, open, "code"))
 		d.Rows = []admission.DecisionRow{end("retired")}
-		if err := c.decide(ctx, v, diagnosesP, d); err != nil {
+		if err := in.decide(d); err != nil {
 			return err
 		}
 		c.o.Buckets.Spend(wid, 1, now)
@@ -80,7 +72,7 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 	if err != nil || !has {
 		return err
 	}
-	cand := c.candidate(v, w, inst)
+	cand := c.candidate(in, w, inst)
 	switch {
 	case cand.ready:
 		if !hasOpen {
@@ -90,13 +82,14 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 		ok, wait := c.o.Buckets.CanEnd(wid, now)
 		if !ok {
 			c.o.Buckets.SetDamped(wid, wait, now)
-			c.diagnoses.AddAfter(wid, wait+10*time.Millisecond)
+			in.waitUntil(time.Duration(c.running())+wait+10*time.Millisecond, "diagnosis", "", "entry",
+				fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
 			return nil
 		}
 		code := view.Str(k.Diagnosis, open, "code")
 		d.Reason = fmt.Sprintf("%s: ready; %s ends", w.Name, code)
 		d.Rows = []admission.DecisionRow{end("ready")}
-		if err := c.decide(ctx, v, diagnosesP, d); err != nil {
+		if err := in.decide(d); err != nil {
 			return err
 		}
 		c.o.Buckets.Spend(wid, 1, now)
@@ -117,7 +110,8 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 				line = diag.Render(decl, cand.facts).Line()
 			}
 			c.o.Buckets.SetDampedReplace(wid, cand.code, line, wait, now)
-			c.diagnoses.AddAfter(wid, wait+10*time.Millisecond)
+			in.waitUntil(time.Duration(c.running())+wait+10*time.Millisecond, "diagnosis", "", "entry",
+				fmt.Sprintf("%s: %s replaces its diagnosis once the damping bucket holds two", w.Name, cand.code))
 			return nil
 		}
 	}
@@ -142,7 +136,7 @@ func (c *Controllers) reconcileDiagnosis(ctx context.Context, wid ident.ID) erro
 		d.Rows = []admission.DecisionRow{ins}
 		d.Reason = fmt.Sprintf("%s: opens %s", w.Name, line)
 	}
-	if err := c.decide(ctx, v, diagnosesP, d); err != nil {
+	if err := in.decide(d); err != nil {
 		return err
 	}
 	c.o.Buckets.Spend(wid, cost, now)
@@ -176,12 +170,12 @@ func (c *Controllers) loadBucket(v store.View, w store.Object, now time.Time) er
 }
 
 // candidate reads the instance's current generation in the evidence.
-func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
-	k := c.k
+func (c *Controllers) candidate(in *invocation, w, inst store.Object) candidate {
+	k, v := c.k, store.View(in.v)
 	gen := view.Int(k.Instance, inst, "generation")
 	ms := func(n int64) string { return strconv.FormatInt(n, 10) }
 	facts := map[string]string{"workload": w.Name}
-	if end, ok := c.o.Evidence.Ended(inst.ID, gen); ok && !end.Lost {
+	if end, ok := in.ended(inst.ID, gen); ok && !end.Lost {
 		x := end.Exec
 		p, _ := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
 		switch {
@@ -221,7 +215,7 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 		if err != nil {
 			return candidate{}
 		}
-		if node := pinnedNode(pins); node != "" && !slices.Contains(c.o.Sessions.PlaceableFor(isolation(k, w)), node) {
+		if node := pinnedNode(pins); node != "" && !slices.Contains(in.placeableFor(isolation(k, w)), node) {
 			for _, p := range pins {
 				if p.node == node {
 					facts["volume"], facts["node"] = p.vol.Name, node
@@ -234,14 +228,14 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 	if view.Str(k.Instance, inst, "state") != "placed" {
 		return candidate{}
 	}
-	h := c.o.Evidence.Health(inst.ID, gen)
+	h := in.health(inst.ID, gen)
 	// A child killed for memory while the main process runs: R0108, whatever the readiness,
 	// until ChildOOM passes with no new kill.
 	if x := h.Exec; h.State != evidence.Unknown && x.State == "running" && x.OOMKills > 0 {
 		if left := c.o.Timing.ChildOOM - time.Duration(x.SinceOOMMs)*time.Millisecond; left > 0 {
 			p, _ := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
 			facts["memory"], facts["kills"], facts["since"] = ms(view.Int(k.Placement, p, "memory")), ms(x.OOMKills), ms(x.SinceOOMMs)
-			c.diagnoses.AddAfter(w.ID, left+10*time.Millisecond)
+			in.waitReport(left, "diagnosis", "code", fmt.Sprintf("%s: R0108 ends once no child has been killed for memory for %s", w.Name, secs(c.o.Timing.ChildOOM)))
 			return candidate{code: "R0108", facts: facts}
 		}
 	}
@@ -253,6 +247,9 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 	}
 	within := view.FInt(k.Workload, w, kinds.WorkloadReadyWithin)
 	if h.Exec.UpMs < within {
+		// A due time computed from the report: not ready is a diagnosis once ready_within passes.
+		in.waitReport(time.Duration(within-h.Exec.UpMs)*time.Millisecond, "workload", "ready_within",
+			fmt.Sprintf("%s: not ready is diagnosed once it has run for %d ms", w.Name, within))
 		return candidate{}
 	}
 	facts["ran"] = ms(h.Exec.UpMs)
@@ -263,7 +260,7 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 		if err != nil {
 			continue
 		}
-		notReady, code := c.calleeNotReady(v, callee)
+		notReady, code := c.calleeNotReady(in, callee)
 		if notReady {
 			facts["callee"], facts["callee_id"] = name, callee.ID.String()
 			if code != "" {
@@ -302,7 +299,8 @@ func (c *Controllers) candidate(v store.View, w, inst store.Object) candidate {
 
 // calleeNotReady: a callee is not ready when it has an open diagnosis, or a fresh report
 // shows it not ready. A callee whose evidence is unknown is not yet known to be not ready.
-func (c *Controllers) calleeNotReady(v store.View, callee store.Object) (bool, string) {
+func (c *Controllers) calleeNotReady(in *invocation, callee store.Object) (bool, string) {
+	v := store.View(in.v)
 	if o, ok, err := view.OpenDiagnosis(v, c.k, callee.ID); err == nil && ok {
 		return true, view.Str(c.k.Diagnosis, o, "code")
 	}
@@ -310,6 +308,6 @@ func (c *Controllers) calleeNotReady(v store.View, callee store.Object) (bool, s
 	if err != nil || !has {
 		return false, ""
 	}
-	h := c.o.Evidence.Health(inst.ID, view.Int(c.k.Instance, inst, "generation"))
+	h := in.health(inst.ID, view.Int(c.k.Instance, inst, "generation"))
 	return h.State == evidence.NotReady, ""
 }

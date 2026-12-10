@@ -512,7 +512,7 @@ func (r *Registry) report(n *node, c *conn, rep *nodeproto.Report) bool {
 		}
 	}
 	r.mu.Unlock()
-	r.o.Evidence.SetVolumes(n.name, rep.Volumes)
+	r.o.Evidence.SetVolumes(n.name, c.sess, rep.Seq, rep.Volumes)
 	refused := r.count(n, c, evidence.Input{Node: n.name, Session: c.sess, Seq: rep.Seq, TickAt: at, TickKnown: known,
 		Executions: rep.Executions}, rep.AssignVersion)
 	return c.nc.Send(nodeproto.Msg{Ack: &nodeproto.Ack{Session: c.sess, Seq: rep.Seq, Refused: refused}}) == nil

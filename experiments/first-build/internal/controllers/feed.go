@@ -1,0 +1,421 @@
+package controllers
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
+	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
+)
+
+// The change feed (plans/controllers.md, slice 2, decision 6). One subscriber follows the
+// store's changes. Each change is matched against the declarations: a controller that declared
+// a read of the changed kind and field is invoked for the object its path leads to. A feed
+// the store closed, because the subscriber fell behind, is resumed from the last entry handled
+// whole, and nothing is read again. Only a feed that cannot be resumed (its index is no longer
+// in the log, or the store was restored) is a reset: every controller is then invoked for
+// every object, with the reset as its trigger.
+
+// feedBatch is how many changes one read of the store resolves paths for.
+const feedBatch = 256
+
+func (c *Controllers) feed(ctx context.Context, from rev.Index) {
+	r := c.rt
+	whole := from // the last entry every row of which was handled
+	first := true
+	for ctx.Err() == nil {
+		st := c.o.Store.Status()
+		ch, err := c.o.Store.Subscribe(ctx, whole, store.Filter{})
+		if errors.Is(err, store.ErrCompacted) || (err == nil && (st.Applied.Gen != whole.Gen || st.Applied.Compare(whole) < 0)) {
+			// The feed cannot go on from where it was: read everything again.
+			whole = st.Applied
+			if ch, err = c.o.Store.Subscribe(ctx, whole, store.Filter{}); err == nil {
+				r.mu.Lock()
+				r.scans++
+				r.fed = whole
+				r.mu.Unlock()
+				c.recordsChanges.Add(1)
+				if err := c.scanAll(ctx, entry.TriggerReset); err != nil {
+					c.o.Logf("controllers: the read after a feed reset failed: %v", err)
+				}
+				first = true
+			}
+		}
+		if err != nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		if !first {
+			r.mu.Lock()
+			r.resumes++
+			r.mu.Unlock()
+			c.recordsChanges.Add(1) // what the records pass keeps is read again
+			c.o.Logf("controllers: the change feed was closed; resumed after %s", whole)
+		}
+		first = false
+		var cur rev.Index
+		for chg := range ch {
+			r.mu.Lock()
+			r.feeding = true
+			r.mu.Unlock()
+			batch := []store.Change{chg}
+		drain:
+			for len(batch) < feedBatch {
+				select {
+				case more, ok := <-ch:
+					if !ok {
+						break drain
+					}
+					batch = append(batch, more)
+				default:
+					break drain
+				}
+			}
+			c.dispatch(ctx, batch)
+			for _, b := range batch {
+				if !cur.IsZero() && b.Index != cur {
+					whole = cur
+				}
+				cur = b.Index
+			}
+			r.mu.Lock()
+			r.fed = cur
+			r.feeding = false
+			r.mu.Unlock()
+		}
+		r.mu.Lock()
+		r.feeding = false
+		r.mu.Unlock()
+	}
+}
+
+// dispatch matches a batch of changes against the declarations. It opens a view only when a
+// path needs a row the change does not carry. A read of the store that fails is tried again,
+// after 50 ms doubling to 2 s, and the feed stands still on that change until it succeeds: no
+// trigger is dropped. Each failure is counted (feed_read_retries in status), and the first
+// and every twentieth for a change are logged.
+func (c *Controllers) dispatch(ctx context.Context, batch []store.Change) {
+	r := c.rt
+	var v store.View
+	defer func() {
+		if v != nil {
+			v.Close()
+		}
+	}()
+	read := func() (store.View, error) {
+		if v == nil {
+			sv, err := c.o.Store.Read(ctx, c.o.Budget)
+			if err != nil {
+				return nil, err
+			}
+			v = sv
+			r.mu.Lock()
+			r.storeReads++
+			r.mu.Unlock()
+		}
+		return v, nil
+	}
+	for _, chg := range batch {
+		o := chg.Object
+		if n := c.stall(o.Name); n > 0 {
+			c.o.Logf("controllers: test fault: the change feed stops at %s until the store has applied %d more entries", chg.Index, n)
+			until := c.o.Store.Status().Applied.I + uint64(n)
+			for limit := time.Now().Add(time.Minute); c.o.Store.Status().Applied.I < until && time.Now().Before(limit) && ctx.Err() == nil; {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		// What the other parts of the control plane take from the feed, as before the runtime:
+		// the records pass counts the changes it reads, and the sessions resend their sets.
+		if o.Kind.IsZero() {
+			c.recordsChanges.Add(1)
+		}
+		switch o.Kind {
+		case c.k.Route.Kind, c.k.Gateway.Kind, c.k.Domain.Kind, c.k.DNSRecord.Kind, c.k.Diagnosis.Kind, c.k.Tenant.Kind:
+			c.recordsChanges.Add(1)
+		}
+		if chg.Op == entry.Tombstone || o.Kind == c.k.Workload.Kind || o.Kind == c.k.Instance.Kind {
+			c.o.Sessions.Kick()
+		}
+		c.mu.Lock()
+		switch {
+		case chg.Op == entry.Tombstone:
+			delete(c.workloads, o.ID)
+			delete(c.retiring, o.ID)
+		case o.Kind == c.k.Workload.Kind:
+			c.workloads[o.ID] = true
+		case chg.Op == entry.Retire:
+			c.retiring[o.ID] = true
+		}
+		c.mu.Unlock()
+		if o.KindRev.IsZero() {
+			continue
+		}
+		for n := 0; ctx.Err() == nil; n++ {
+			err := c.match(read, chg)
+			if err == nil {
+				break
+			}
+			if v != nil {
+				v.Close()
+				v = nil
+			}
+			r.mu.Lock()
+			r.feedRetries++
+			r.mu.Unlock()
+			if n%20 == 0 {
+				c.o.Logf("controllers: the change feed could not read the store for the change at %s to %s (%v); it stands still and tries again", chg.Index, o.Name, err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(min(50*time.Millisecond<<min(n, 6), 2*time.Second)):
+			}
+		}
+	}
+}
+
+// match invokes, for one change, every controller that declared a read of the changed kind
+// and field, for the objects the read's path leads to. An error is a read of the store that
+// failed; a trigger given twice does no harm, so the caller runs match again.
+func (c *Controllers) match(read func() (store.View, error), chg store.Change) error {
+	r := c.rt
+	o := chg.Object
+	if c.failRead(o.Name) {
+		return errors.New("test fault: the feed's read of the store fails")
+	}
+	r.mu.Lock()
+	kr, ok := r.kinds[o.KindRev]
+	r.mu.Unlock()
+	if !ok {
+		rv, err := read()
+		if err != nil {
+			return err
+		}
+		if kr, err = c.kindRev(rv, o.KindRev); errors.Is(err, store.ErrNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	}
+	trig := entry.Trigger{Kind: entry.TriggerChange, Index: chg.Index, Row: o.ID}
+	done := map[pair]bool{}
+	for _, ctl := range r.order {
+		for _, rd := range ctl.decl.Reads {
+			if rd.Kind != kr.Name && !(rd.Kind == kinds.AnyKind && kr.Class == kinds.Declared) {
+				continue
+			}
+			if !changed(kr, chg, rd.Field) {
+				continue
+			}
+			ids, err := c.follow(read, kr, chg, ctl, rd.Path)
+			if err != nil {
+				return err
+			}
+			for _, id := range ids {
+				if p := (pair{ctl.name, id}); !done[p] {
+					done[p] = true
+					c.trigger(ctl.name, id, trig, false)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// changed says whether the change is one to the read's field: the row's existence and state
+// (it is made, begins to retire, is retired or is moved), any change at all, or a named field
+// that the entry set.
+func changed(kr kinds.KindRev, chg store.Change, field string) bool {
+	switch field {
+	case kinds.FieldAny:
+		return true
+	case kinds.FieldState:
+		return chg.Op != entry.Update
+	}
+	if chg.Op == entry.Insert {
+		return true
+	}
+	if chg.Op != entry.Update {
+		return false
+	}
+	f, ok := kr.FieldByName(field)
+	if !ok {
+		return false
+	}
+	_, set := chg.Object.Fields[f.ID]
+	return set
+}
+
+// follow walks a read's path from the changed row to the objects the controller is invoked
+// for. A row that is no longer there leads nowhere; any other failed read is an error.
+func (c *Controllers) follow(read func() (store.View, error), kr kinds.KindRev, chg store.Change, ctl *controller, path string) ([]ident.ID, error) {
+	steps, err := kinds.ParsePath(path)
+	if err != nil {
+		return nil, nil
+	}
+	o := chg.Object
+	cur := []ident.ID{o.ID}
+	for i, s := range steps {
+		var next []ident.ID
+		switch s.Op {
+		case "self":
+			next = cur
+		case "all":
+			c.mu.Lock()
+			for id := range c.workloads {
+				next = append(next, id)
+			}
+			for id := range c.retiring {
+				next = append(next, id)
+			}
+			c.mu.Unlock()
+		case "field":
+			if i != 0 {
+				return nil, nil
+			}
+			f, ok := kr.FieldByName(s.Arg)
+			if !ok {
+				return nil, nil
+			}
+			full := o
+			if _, has := o.Fields[f.ID]; !has {
+				// An update carries only the fields it set: read the row.
+				v, err := read()
+				if err != nil {
+					return nil, err
+				}
+				if full, err = v.ObjectByID(o.ID); errors.Is(err, store.ErrNotFound) {
+					return nil, nil
+				} else if err != nil {
+					return nil, err
+				}
+			}
+			if id := view.ID(kr, full, s.Arg); !id.IsZero() {
+				next = append(next, id)
+			}
+		case "referrers":
+			v, err := read()
+			if err != nil {
+				return nil, err
+			}
+			for _, id := range cur {
+				refs, err := v.Referrers(id)
+				if err != nil {
+					return nil, err
+				}
+				for _, ref := range refs {
+					fkr, err := c.kindRev(v, ref.From.KindRev)
+					if err != nil && !errors.Is(err, store.ErrNotFound) {
+						return nil, err
+					}
+					if err != nil || fkr.Name != s.Kind {
+						continue
+					}
+					if n, _ := kinds.RefFieldName(fkr, ref.Field); n == s.Field || strings.HasPrefix(n, s.Field+".") {
+						next = append(next, ref.From.ID)
+					}
+				}
+			}
+		case "targets":
+			if next, err = c.released(read, kr, chg); err != nil {
+				return nil, err
+			}
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// released lists the objects a row stopped referring to with this change: every one it
+// referred to when its tombstone is written. A retiring object keeps its references until its
+// tombstone. The update half (the ones an update dropped) is written and cannot run yet: every
+// `targets` read in the seed is on the row's state, and a state read matches no update.
+func (c *Controllers) released(read func() (store.View, error), kr kinds.KindRev, chg store.Change) ([]ident.ID, error) {
+	o := chg.Object
+	switch chg.Op {
+	case entry.Tombstone:
+	case entry.Update:
+		holds := false
+		for _, f := range kr.Fields {
+			if _, set := o.Fields[f.ID]; set && kinds.HoldsRefs(f) {
+				holds = true
+			}
+		}
+		if !holds {
+			return nil, nil
+		}
+	default:
+		return nil, nil
+	}
+	if chg.Index.I == 0 {
+		return nil, nil
+	}
+	v, err := read()
+	if err != nil {
+		return nil, err
+	}
+	before, err := v.RefsFromAt(rev.Index{Gen: chg.Index.Gen, I: chg.Index.I - 1}, o.ID)
+	if err != nil {
+		return nil, err
+	}
+	now := map[ident.ID]bool{}
+	if chg.Op == entry.Update {
+		refs, err := v.RefsFrom(o.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, ref := range refs {
+			now[ref.Target] = true
+		}
+	}
+	var out []ident.ID
+	for _, ref := range before {
+		if !ref.Target.IsZero() && !now[ref.Target] {
+			now[ref.Target] = true
+			out = append(out, ref.Target)
+		}
+	}
+	return out, nil
+}
+
+// failRead is the fail-read test fault: the feed's read of the store fails at a change to a
+// row of this name, as many times as the fault says.
+func (c *Controllers) failRead(name string) bool {
+	r := c.rt
+	if len(r.faults) == 0 || name == "" {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f := r.fault("runtime", "fail-read", name); f != nil {
+		if f.entries--; f.entries <= 0 {
+			f.done = true
+		}
+		return true
+	}
+	return false
+}
+
+// stall is the stall-feed test fault: how many more entries the store applies while the feed
+// stands still at a change to a row of this name, once.
+func (c *Controllers) stall(name string) int {
+	r := c.rt
+	if len(r.faults) == 0 || name == "" {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f := r.fault("runtime", "stall-feed", name); f != nil {
+		f.done = true
+		return f.entries
+	}
+	return 0
+}

@@ -43,10 +43,16 @@ var systemTables = []string{
 	`CREATE INDEX store_refs_waiting ON store_refs(tenant, kind, name) WHERE target IS NULL`,
 	// One row per decision entry (stage 2): who decided what about which declared object, and
 	// why. rows lists the objects it wrote as JSON, for display and the kind filter.
+	// trigger, read_at and decl_rev are the decision's cause (plans/controllers.md, slice 2):
+	// the trigger as JSON, the log index read at and the declaration's revision as text. Each
+	// is NULL for a decision that records none.
 	`CREATE TABLE store_decisions (id BLOB PRIMARY KEY, tenant BLOB NOT NULL, target BLOB, controller BLOB NOT NULL,
-		request_id BLOB, reason TEXT NOT NULL, rows TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL) STRICT`,
+		request_id BLOB, reason TEXT NOT NULL, rows TEXT NOT NULL, gen INTEGER NOT NULL, log_index INTEGER NOT NULL,
+		trigger TEXT, read_at TEXT, decl_rev TEXT) STRICT`,
 	`CREATE INDEX store_decisions_index ON store_decisions(gen, log_index)`,
 	`CREATE INDEX store_decisions_target ON store_decisions(target, gen, log_index) WHERE target IS NOT NULL`,
+	// One controller's decisions about one object, in log order: what the damping rule counts.
+	`CREATE INDEX store_decisions_controller ON store_decisions(controller, target, gen, log_index)`,
 }
 
 // refHistoryTables are the reference history (plans/stage3.md, decision 9). A reference binds

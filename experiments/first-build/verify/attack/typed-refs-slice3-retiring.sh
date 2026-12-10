@@ -1,4 +1,10 @@
 #!/bin/bash
+# No longer applies, since slice 1 of the controller model (plans/controllers.md): cases T1,
+# T2 and T3 expect R0303, and now print DEFEATED by design. A delete of a volume that a
+# retiring workload still mounts is accepted and waits for the workload, and a retiring
+# object keeps its references until its tombstone, so nothing reads them from the history.
+# verify/attack/controllers-slice1-migration.sh replaces this script.
+#
 # Typed references, slice 3: R0303's return (plans/typed-references.md, "Build log: slice 3",
 # fix 2 and "Shortcuts"). A retiring workload's mounts are read from the reference history at
 # the index before its current revision, which is its retirement "only if nothing writes the

@@ -50,6 +50,13 @@ type Decision struct {
 	Target    ident.ID      `json:"target,omitzero"`
 	Reason    string        `json:"reason"`
 	Rows      []DecisionRow `json:"rows"`
+	// The cause (plans/controllers.md, slice 2, decision 8): what invoked the controller, the
+	// log index it read at, and the revision of its declaration. A controller that runs on
+	// the runtime gives all three (D0109). They are part of the request's content, so a
+	// request ID sent again with another cause is refused as a different request.
+	Trigger *entry.Trigger `json:"trigger,omitempty"`
+	ReadAt  rev.Index      `json:"read_at,omitzero"`
+	DeclRev rev.Revision   `json:"decl_rev,omitzero"`
 }
 
 // DecisionRow is one object a decision writes. Op is insert, update or tombstone. An insert
@@ -144,6 +151,13 @@ func (a *Admitter) decide(v store.View, p authz.Principal, d Decision) (*entry.E
 		bad(CodeTooMany, "", "%d rows, over the limit of %d", len(d.Rows), a.o.MaxChanges)
 	case d.Reason == "" || len(d.Reason) > MaxReason:
 		bad(CodeOp, "", "a decision's reason is 1 to %d bytes, got %d", MaxReason, len(d.Reason))
+	}
+	if len(rej) > 0 {
+		return done()
+	}
+	// The controller's declaration: the kinds it may write, and the cause it must record.
+	if err := checkDeclared(v, p.Controller, d, bad); err != nil {
+		return nil, Result{}, err
 	}
 	if len(rej) > 0 {
 		return done()
@@ -243,7 +257,7 @@ func (a *Admitter) decide(v store.View, p authz.Principal, d Decision) (*entry.E
 
 	// The entry: the rows, each new row's belongs-to reference, and the decision record.
 	dec := &entry.Decision{ID: ident.New(), Tenant: tenant, Target: d.Target, Controller: p.ID,
-		RequestID: d.RequestID, Reason: d.Reason}
+		RequestID: d.RequestID, Reason: d.Reason, Trigger: d.Trigger, ReadAt: d.ReadAt, DeclRev: d.DeclRev}
 	e := &entry.Entry{V: entry.Format, Gen: gen, Type: entry.DecisionT, Decision: dec}
 	res := Result{Decision: dec.ID, Objects: []ObjectResult{}}
 	for _, dr := range rows {

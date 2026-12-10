@@ -293,9 +293,23 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 		if err != nil {
 			return nil, err
 		}
-		if err := tx.Exec(`INSERT INTO store_decisions (id, tenant, target, controller, request_id, reason, rows, gen, log_index)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(d.ID), b(d.Tenant), nullID(d.Target), b(d.Controller), nullID(d.RequestID),
-			d.Reason, rows, gen, idx); err != nil {
+		var trig, readAt, declRev any
+		if d.Trigger != nil {
+			t, err := jsonText(d.Trigger)
+			if err != nil {
+				return nil, err
+			}
+			trig = t
+		}
+		if !d.ReadAt.IsZero() {
+			readAt = d.ReadAt.String()
+		}
+		if !d.DeclRev.IsZero() {
+			declRev = d.DeclRev.String()
+		}
+		if err := tx.Exec(`INSERT INTO store_decisions (id, tenant, target, controller, request_id, reason, rows, gen, log_index, trigger, read_at, decl_rev)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, b(d.ID), b(d.Tenant), nullID(d.Target), b(d.Controller), nullID(d.RequestID),
+			d.Reason, rows, gen, idx, trig, readAt, declRev); err != nil {
 			return nil, err
 		}
 	}

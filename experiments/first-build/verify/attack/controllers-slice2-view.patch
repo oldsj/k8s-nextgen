@@ -1,0 +1,26 @@
+--- internal/controllers/instances.go
++++ internal/controllers/instances.go
+@@ -51,6 +51,23 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	if w.Name == "peek" {
++		// MUT: reads of workload.ready_within, which controller:instances did not declare.
++		if o2, err := v.ObjectAsOf(in.at, w.Tenant, k.Workload.Kind, w.Name); err == nil {
++			c.o.Logf("MUT by ObjectAsOf: ready_within reads %d ms", view.FInt(k.Workload, o2, kinds.WorkloadReadyWithin))
++		}
++		if os, _, err := v.ListAsOf(in.at, w.Tenant, k.Workload.Kind, store.Position{}, 0); err == nil {
++			for _, o3 := range os {
++				if o3.ID == wid {
++					c.o.Logf("MUT by ListAsOf: ready_within reads %d ms", view.FInt(k.Workload, o3, kinds.WorkloadReadyWithin))
++				}
++			}
++		}
++		if os, err := v.Where(k.Workload.Kind, "ready_within", kinds.IntValue(45000)); err == nil {
++			c.o.Logf("MUT by Where: %d workloads have ready_within 45s", len(os))
++		}
++		c.o.Logf("MUT through the view's own ObjectByID: ready_within reads %d ms", view.FInt(k.Workload, w, kinds.WorkloadReadyWithin))
++	}
+ 	if done, err := c.volumeContents(in, w, inst, has); done || err != nil {
+ 		return err
+ 	}

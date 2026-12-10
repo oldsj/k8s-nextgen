@@ -768,3 +768,220 @@ Each is a sentence about the system, not about this code.
 8. A delete's outcome converges when the object retires. It fails at the progress deadline, naming what holds the object. A failed outcome never changes, and the retirement still completes.
 9. At any index before an object's tombstone, its references read as they were.
 10. An entry whose tombstone would leave a dependency reference resolving to a retired object fails as a whole and changes nothing.
+
+## Build log: slice 2
+
+### What was built
+
+- **The `controller` seed kind and nine declarations.** One object per controller, in the root, named as the controller is, written with the seed. Its fields: `runs` (runtime, timed or session), `acts_on`, `reads` (kind, field, path, own), `observes`, `writes`, `due` (kind, field, form, clock, duration), `checks`, `diagnoses`, `budget` and `refill_ms`. The types, the path grammar, the checks and the derived order are in `internal/kinds/controllers.go`. The seed hash now covers the declarations. `debug seed --check` also checks them: every name exists, there is no cycle, and every field of a declared kind that a declaration reads is in `kinds.ReleaseReads`.
+- **The four workload controllers declare what they read.** instances, outcomes, diagnoses and retirement run on the runtime. sessions, certificates, records, sign-in and secrets declare only what they write, until their own slices.
+- **The runtime** (`internal/controllers/runtime.go`, `feed.go`). A controller is a function of one object. The runtime invokes it on a trigger, with a view of its own, and proposes its decision with the cause. Invocations for one object run one at a time, in the derived order. Different objects run in parallel, on six workers. The ticker, `Poke` and the four work queues are gone.
+- **The triggers.** A committed change to a declared read, matched by kind and field and followed along the read's path to the object. A report that changed an observation the controller read for that object. A due time it registered. The start. A reset of the feed. The audit scan. A change at an index the controller has already read the object at, or after, invokes nothing.
+- **The derived order:** certificates, records, secrets, sessions, instances, diagnoses, sign-in, outcomes, retirement. A controller that writes a kind runs before one that reads it; a read of its own rows is not an edge; ties go by name.
+- **The view** (`internal/view/declared.go`). Every field outside the declaration reads as absent, and a read of one fails the invocation: it is logged with C0101, counted in `status`, and nothing is proposed. An observation the controller did not declare fails it the same way. The view wraps thirteen of the store view's reads, the two reads as of an index (`ObjectAsOf`, `ListAsOf`) among them.
+- **Reports as changes of state** (`internal/evidence`). An instance's report invokes a controller only when its readiness, state, ports, end or count of memory kills differs from the last one counted, or when it is the first after the evidence went stale. A volume's change of state on a node and a node's session opening or ending invoke the controllers that read them.
+- **Due times.** One is registered per controller and object, the earliest the invocation asked for. `instance.due_ms` is the restart's due time, a field of the backoff decision. The progress deadline and the damping wait are the entry form. Settle, reset, `ready_within` and the child memory window are computed from a report. `nextgen waits` lists them. They are rebuilt at a start, from the store, by each controller's start invocation.
+- **The cause.** A decision has three new optional fields in entry format 2: the trigger, the index read at, and the declaration's revision. The store keeps them in three new columns of `store_decisions`, with a new index by controller and target. `decisions --cause` prints them under each decision. The conformance check makes one such decision and its digest covers every decision's cause.
+- **Admission.** D0108 refuses a row of a kind the controller's declaration does not list, for all nine controllers. D0109 refuses a decision from a runtime controller with no cause, with a trigger that is not one of the six, with an index read at or a change index above the store's, with an index read at below the change that invoked it, or with a declaration revision that is not current. A `controller` object from a person is checked as registration checks it (P0801 for a cycle, naming every edge of it; P0802 for a name that does not exist) and is then refused with P0803. A delete of one is P0803 too.
+- **The audit scan.** `nextgen audit`, and every hour. It waits for the controllers to come to rest, then invokes every runtime controller for every object in the start-up read. A decision it makes is logged with C0102, counted in `status` as `audit_decisions`, printed by the command, and makes the command exit 1. A trigger still on its way is not a missed one: the scan does not start while the feed holds a change it has not handed over, and an audit invocation that read ahead of the feed takes the change as its cause when the feed hands it over.
+- **The feed.** One subscriber. A feed the store closed is resumed from the last entry handled whole. A scan happens only when the feed cannot be resumed. A read of the store that the feed makes and that fails is tried again, and the feed stands still on that change until it succeeds; each failure is counted in `status` as `feed_read_retries` and logged.
+- **The start-up read includes the target of every outcome still progressing,** retired targets too. This fixes the first finding of slice 1's independent check: a `kill -9` just after a tombstone no longer leaves that delete's outcome progressing. `verify/attack/controllers-slice1-outcome.sh` now holds at every K it tries (9 held, 0 defeated).
+- **Commands and figures.** `controllers`, `controllers --order`, `waits`, `audit`, `decisions --cause`. `status` gains `controller_invocations`, `invocations_<trigger>`, `invoked_<controller>`, `controller_store_reads`, `controller_waits`, `controller_retries`, `undeclared_reads`, `undeclared_writes_refused`, `feed_resumes`, `feed_scans`, `feed_read_retries` and `audit_decisions`.
+- **Test faults.** `NEXTGEN_TEST_CONTROLLER_FAULT`, read only with `NEXTGEN_TEST_HOOKS=1`: `undeclared-read`, `undeclared-write`, `drop-changes`, `stall-feed` and `fail-read`.
+- **Scripts.** `scripts/controllers.sh` gains step 2, sub-steps 2.1 to 2.9. `stage2.sh` and `typed-refs.sh` run the audit scan in `stop`. `stage4.sh` gains one line before its server ends; it was not run. `stage2.sh` step 8 pins the fake node's default release again.
+
+Release 4 stays. No store at release 4 exists outside tests, so a store is made fresh and there is no path from slice 1's seed.
+
+### Files outside `internal/controllers`
+
+As the plan lists: `internal/kinds/seed.go`, `release.go`, `reads.go`; `internal/entry/entry.go`; `internal/store/schema.go`, `apply.go`, `view.go`, `conformance/conformance.go`; `internal/admission/decide.go`, `evaluate.go` (one call); `internal/evidence/evidence.go`, `count.go`; `internal/session/serve.go` (one call); `internal/view/read.go`; `internal/api/server.go`, `wire.go`; `internal/cli/cli.go`; `cmd/nextgen/server.go`, `debug.go`.
+
+Beyond the plan's list, each because the slice needs it:
+
+- `internal/kinds/types.go`: a `Value` can stand in for an undeclared field. The view's readers need it to report the read.
+- `internal/kinds/controllers.go` (new): the declaration's types, checks, order and the seed's nine.
+- `internal/view/declared.go` (new): the view of one invocation.
+- `internal/admission/controllers.go` (new): the stored declarations, D0108, D0109, P0801 to P0803.
+- `internal/store/view.go` gains `Where`, a read of a decision kind's rows by one field: the outcomes still progressing.
+- `internal/api/controllers.go`, `internal/cli/controllers.go`, `cmd/nextgen/controllers.go` (new): the three commands. The table of commands is in `cmd/nextgen/main.go`, so they are registered from a file of their own, as stage 5 does.
+- `internal/cli/test.go`: `load --kind`, so step 2.7 can write many entries that place nothing.
+- `cmd/nextgen/debug_decide.go`: its decisions as `controller:instances` now carry a cause.
+- `internal/controllers/queue.go` is deleted.
+- `examples/controllers/controller-cycle.json`, `controller-nofield.json`, `controller-fine.json` (new).
+- `scripts/stage1.sh` and `scripts/stage3.sh`: the count of seed kinds (difference 1).
+
+### Differences from the plan, and why
+
+1. **"Existing checks that change: none" is wrong.** A new seed kind changes every count of the seed's kinds. `stage1.sh` counted 21 and now counts 22, and names `controller` in its list. `stage3.sh` counted 22 kinds with 20 at revision 1, and now 23 with 21. `scripts/stage5.sh` step 1.2 expects "21 kinds as root/demo sees them" and now reads 22. It belongs to the other track and was not edited: it fails at that step until its number is changed.
+2. **Step 2.3 compares nothing with a binary built at d7331b4.** That binary has no figure for invocations or for store reads by controllers. The step shows both flat over 30 s on this build, and no due time registered.
+3. **Step 2.4's second half uses `ready_within`, not a new field on the workload kind.** It shows the same thing with less: a change to a field instances did not declare does not invoke it. The plan says no controller is invoked. Two are, and rightly: diagnoses declared the workload's revision, and outcomes reads the new outcome row.
+4. **Step 2.6: the convergence's trigger is a due time computed from the report, not the report.** A report that repeats the last one invokes nothing, so the report that first shows "ready for the settle time" cannot be a trigger. The first ready report registers the due time; when it passes, the controller reads whatever report is current. The decision's reason names that report by session and sequence number.
+5. **Step 2.5 checks "no earlier than due" by the due time, not by entry times.** No command prints an entry's running time. The step kills the server with 5 s or more of the backoff left. A second after the start it checks that the same due time is listed with a second or more left and that the workload has not restarted. It then checks that the restart's cause names that due time, and that one backoff has one restart.
+6. **`instance.due_ms` is not the only bound.** The controller reads the clock just before the entry is given its running time, so `due_ms` is a few milliseconds early. The restart waits for the later of `due_ms` and the entry's running time plus `backoff_ms`, which is the bound stage 2 always had.
+7. **The view checks fields, not kinds.** A list of what belongs to an object, or of what refers to it, holds rows of kinds the reader does not use. Such a row comes back with every field left out, so its existence and state can be read and nothing else. The plan's refusal of a whole kind would fail every such list.
+8. **The view does not check who wrote a row marked `own`.** Registration checks that the kind is one the controller writes, and the mark removes the edge from the order. Nothing checks each row's writer.
+9. **A path has six steps:** `self`, `field:NAME`, `referrers:KIND.FIELD`, `targets`, `fn:NAME` and `all`. `targets` is the objects a row stopped referring to with this change: all of them at its tombstone. The half for an update that drops a reference is written and cannot run: every `targets` read in the seed is on the row's state, and a state read matches no update. No route was found where that matters, because a target retires only when every referrer is retiring and a person cannot update a retiring object. `all` is every workload and every retiring object. `fn:` is checked and no function exists yet.
+10. **`*` in `acts_on` or as a read's kind is every declared kind.** A read's field is a field, `""` for the row's existence and state, or `*` for any change to it.
+11. **A controller that acts on every kind is not invoked for every object at a start or in an audit scan.** The read is the workloads, the retiring objects and the targets of progressing outcomes. Any other object's outcome converged at commit, so nothing is owed to it.
+12. **The audit scan's period is an option of the runtime, one hour, not a timing setting.** A new setting changes the settings line every script reads. It is not scaled.
+13. **A fifth test fault, `stall-feed`, and a sixth, `fail-read`.** Step 2.7 needs the feed to fall behind. The stall counts entries, not seconds: a stall of 8 s wrote 815 entries on a busy laptop, short of 1,024. The step stops the feed for 2,400 entries and changes its ten workloads after more than 1,300 of them, past the 1,024 entries and 256 changes the store holds for a subscriber. `fail-read` makes the feed's read of the store fail at one of those changes.
+14. **A cycle's refusal names every edge of the cycle found,** which may be longer than two. The script's example names three.
+15. **D0109 is required only of a controller whose declaration says `runs: runtime`.** The sessions controller and the timed passes record no cause yet.
+16. **`waits` is read from the runtime's memory,** which a start rebuilds from the store. Every due time is on the running clock; no controller on the runtime has a wall-clock one. The `period` form is in the grammar and no controller uses it yet.
+17. **An undeclared read that no test fault asked for is also written to the read check's file under the test hooks.** Every demonstration script fails on that file, so a declaration that misses a read fails stage 2 and typed references too, not only step 2.9.
+18. **`stage4.sh` has no `stop` helper.** Its one audit line is before the script's server ends. Its two `kill -9` points are crash tests and get none.
+
+### Shortcuts
+
+- **One due time per controller and object,** the earliest. The invocation it causes registers the next.
+- **A due time from a report is the time left plus one ping plus 20 ms.** If the next report is late, the invocation waits one more round.
+- **A failed invocation is tried again after 50 ms, doubling to 5 s, for ever.** That covers a store read that failed and a decision refused as stale. An invocation that read outside its declaration is not tried again.
+- **The audit scan waits up to 30 s for rest, then up to 60 s for its own invocations.** The feed counts as caught up when it has handled the store's last applied entry, or when it holds no change and neither has moved for 200 ms: an entry that writes no row is never handed over. A feed that holds a change it has not handed over is not at rest.
+- **A decision under the audit trigger waits for a trigger in flight** and takes it as its cause if one arrives. An audit invocation that reads ahead of the feed does not mark the object as read, so a change the feed hands over later is kept and not dropped as already read. The decision waits until the feed has reached the index it read at, at most 2 s. If the feed is still behind then, the invocation decides nothing and is run again 100 ms later, and the scan waits for it. A change above the index read at is not taken as the cause: the invocation ends and that change invokes the controller again. A due time that had passed is taken as the cause the same way. The cost: an audit invocation that reads ahead of the feed can be followed by one more invocation that decides nothing.
+- **The feed tries a failed read again for ever,** after 50 ms doubling to 2 s. A read that can never succeed stops the feed on that change: every later scan then ends "did not come to rest", and `feed_read_retries` climbs. A row that is no longer there is not a failure.
+- **Six workers for all four controllers.** No limit per controller.
+- **The runtime keeps a record for every object it has been triggered for, and never drops it.** It drops the record only when the object is not found, and a retired object is still found. Memory grows with the number of objects ever triggered, about 2 to 3 KiB each (measured under "After the independent check of slice 2"). A start begins again with records only for what the start-up read lists.
+- **`Where` has no index.** The read of progressing outcomes walks the outcome table at a start, at a feed reset and in each audit scan.
+- **A path that starts with `field:` on an update reads the row,** because an update carries only the fields it set. One store read per batch of changes.
+- **The budget fields are stored and not enforced.** Slice 4 enforces them.
+- **The hourly scan is not shown by a script.** Only `nextgen audit` is.
+- **The order holds between controllers pending for one object.** Nothing orders a controller's invocation for one object against a writer's for another.
+- **A report of a node's session names no node.** The trigger says only that the set of sessions changed.
+
+### Found wrong
+
+- **Every fresh report from a ready instance counted as a change** in the evidence store. The ticker hid the cost. It is now a change of state only.
+- **The plan's list of changed checks** (difference 1).
+- **`nextgen debug decide` fails at its first step,** an apply by a person: "owner has no actor identity". That is before any decision. It failed the same way at the commit before this slice, as the independent check found. No script runs it. Its decisions were given a cause; the failure was not fixed.
+- **The store has four server readers and the runtime has six workers.** A read that waits 1.5 s for a place fails and the invocation is tried again. No script showed it. The feed's own read was left out of this: when it failed, the trigger was dropped with no count and no log. It is now tried again (step 2.7).
+
+### Limits from slice 1's independent check, not fixed
+
+- **A volume's teardown can begin while an execution that mounts it is not recorded stopped** (design, older than slice 1). One changeset that drops a workload's mount and deletes the volume is accepted. The reference is gone at commit, so the node is told to set the volume aside before the old generation is reported ended. A reference says what an object declares, not what its running execution still has mounted. Not shown on a real node.
+- **`approve` prints no `waits` line** for a delete that will wait. A plan and an approval print `retire` for a delete that will retire at once.
+- **An approval of a delete binds the object and the delete,** not what holds the object. A delete approved while a volume was unused can apply later while a retiring workload has it mounted. It waits, so nothing is torn down early.
+- **Nothing audits the reference rule on a store as it stands.** With `--db-check off` a hand-made dangling row is served as a reference. `nextgen audit` does not carry that check.
+- **A held delete has no bound.** Its outcome fails at the deadline and stays failed after `node remove` completes the retirement.
+
+The sixth item of that check, the three older attack scripts that print DEFEATED by design, has its header comments now.
+
+### After the independent check of slice 2
+
+The check found no high finding and judged no changed check weaker. Its attack scripts are `verify/attack/controllers-slice2-*.sh`, with two patches that build a binary whose runtime misbehaves on purpose. These were fixed before the merge.
+
+1. **A false C0102 (code, medium).** The audit scan called a change a missed trigger when the feed handed it over 0.6 s into the scan. An audit invocation read at an index ahead of the feed and marked the object as read there. `trigger` then dropped the late change as already read, so the decision's 2 s wait could never see it. Three changes:
+   - The scan does not start, and does not end, while the feed holds a change it has not handed over.
+   - An audit invocation that reads ahead of the feed does not mark the object as read.
+   - A decision under the audit trigger is not made while the feed is behind the index it read at. After 2 s the invocation ends and is run again.
+
+   Case A1 of `controllers-slice2-audit.sh` holds. Case A3, the change handed over 4 s later, now also stores the change as the cause.
+2. **The feed dropped a trigger when its own store read failed (code, medium, by reading).** The read is tried again, the feed stands still until it succeeds, and each failure is counted in `feed_read_retries` and logged. Step 2.7 shows it with the `fail-read` test fault: three failures at one workload's change, and that workload restarts like the other nine.
+3. **Steps a broken build passed.**
+   - 2.7 changes its ten workloads more than 1,300 entries into the stall, when the store has closed the feed and holds none of what follows for it. It ends with an audit scan that must decide nothing.
+   - 2.5 kills the server with 5 s or more of the backoff left. A second after the start the same due time must be listed with a second or more left, the workload must not have restarted, and the restart's cause must be the due time. "The start of the control plane" and an empty list of waits are no longer accepted.
+   - 2.4 gains a check with fourteen workloads at rest: a change to one of them makes fewer than fourteen invocations.
+   - 2.1 was not strengthened. Invariant 1 says what it proves and what it does not.
+4. **`stage2.sh`'s `stop` scans the server it stops.** In step 10 it scanned the main server twice and never the second one.
+5. **D0109 refuses an index read at below the change that invoked the decision.** A decision under the audit trigger therefore takes a waiting change as its cause only when that change is at or below the index it read at.
+6. **The declared view wraps `ObjectAsOf` and `ListAsOf`.**
+
+Listed, not fixed:
+
+- **Runtime memory grows with every object ever triggered, and nothing is released when an object retires (code, low).** About 2 to 3 KiB an object. The check made 20,000 objects of a person's kind and deleted them all. Resident memory of the server, in MiB, as before, with them live, once all retired, and after a clean stop and a start: 38, 129, 184, 87 and 38, 129, 204, 95 for this slice in two runs; 37, 101, 140, 83 for the commit before it. That is 28 MiB more than the base with the objects live, and 44 to 64 MiB more once they are retired. One run of the same script on the laptop read 38, 129, 195, 110 before the fixes and 38, 129, 199, 95 after them: the fixes do not change it. Resident memory is a rough measure. Slice 3 adds a last invocation per controller and object to the same record, so the record needs an end before then: dropped at the tombstone, or kept only while something is pending or registered.
+- **The audit scan runs only at rest (design, medium).** Beside 65 changesets a second (132 entries a second) the check saw 3 of 4 scans end "the controllers did not come to rest within 30s", with exit 1 and no C0102 line. Fix 1 makes rest stricter, so a busy cluster is scanned no more often than before: one run of each load script on the fixed build had 3 of 4 and 3 of 3 scans not run. A cluster that is never at rest is never scanned, and the hourly scan says so only in the server's log. The sentence ADR 0030 needs is under "What this means for the ADRs".
+- **The opposite error stays.** A missed trigger that a later trigger for the same controller and object covers is never seen. That follows from deciding on current state.
+- **The declared view leaves other reads open (code, low now; design once extensions exist).** `Waiting` gives the referrer's row whole. `Where` and `ByIndex` answer a query on an undeclared field's value. `Decisions` gives any controller's decision records, and `Changed` is not wrapped. None of the four controllers reads undeclared data this way. An extension's view should be built from a list of allowed reads, not from the store's whole view.
+- **The update half of the `targets` path cannot run** (difference 9).
+- **Step 2.1 proves the printed order only,** and step 2.3 runs with one workload on the node, not the plan's twenty. The check's own run with 300 ready workloads held.
+- **A read failure, a refused decision and an undeclared read are told to nobody but the log and four counters** (`controller_retries`, `feed_read_retries`, `undeclared_reads`, `undeclared_writes_refused`) until slice 3's explain. A reset of the feed has no log line, only the `feed_scans` figure.
+- **`nextgen debug decide` fails at its first apply, and did before the slice:** the check built the commit before it and got the same line. Its decisions were given a cause that nothing runs.
+- **Not shown:** the hourly scan; a server read that fails for want of a reader (no load made one fail; the `fail-read` fault stands in for it, in the feed only); the order of invocation; a feed more than 2 s behind an audit invocation, other than case A3.
+
+Results after the fixes, on the laptop, one run each:
+
+- `go build ./...` and `go vet ./...`: clean. `gofmt -l cmd internal`: nothing.
+- `debug seed --check`: `ok sha256:ad373730d399aedd49bfbf63cf84f8a65a42cdd52e223dd54c0af438746ab5b8`, unchanged. No kind and no declaration changed.
+- `scripts/controllers.sh`: PASS, `PASS 1.1` to `PASS 1.9` and `PASS 2.1` to `PASS 2.9`. In step 2.7 the feed stood still for 2,762 entries, the ten workloads changed 1,346 entries in, at entry 1,415, and the feed resumed once, after entry 1,221: their changes lay past everything it had been handed. The feed's read failed three times at one of them and `feed_read_retries` read 3. In step 2.5 the wait had 6,928 ms left a second after the start. In step 2.4 the change with fourteen workloads at rest made 3 invocations.
+- `scripts/stage1.sh`, `scripts/stage2.sh`, `scripts/stage3.sh`, `scripts/typed-refs.sh` (with a prebuilt release 2 binary) and `scripts/sign-in-cp.sh` (with a prebuilt binary of this tree): PASS. Step 10 of `stage2.sh`, run alone with a trace, scans both of its servers. `sign-in-cp.sh` failed once at its start, because another run of the same script held its three fixed ports, and passed with `SIGNIN_PORT` set to free ones.
+- The check's twelve scripts, held and defeated, before the fixes and after: audit 1 and 1, then 2 and 0; cause 7 and 1, then 8 and 0; view 2 and 2, then 4 and 0. Unchanged, none defeated: declare 11, triggers 16, due 10, feed 40, burst 5, idle 3, busy 3, readers 3. The memory script prints figures and no verdict.
+- Slice 1's six attack scripts: outcome 9 held, crash 21, migration 24, nodes 10, oneset 16, race 8; none defeated.
+- Not run: `stage4.sh`, `cp-shown.sh`, `certs-testbed.sh`.
+
+### Pins
+
+- Release 4's seed pin: `sha256:ad373730d399aedd49bfbf63cf84f8a65a42cdd52e223dd54c0af438746ab5b8`. The supervisor computes it again after the merge.
+- The node protocol and its pin are unchanged.
+
+### Results
+
+All on the laptop (Darwin arm64, Go 1.26.5), one run each unless said:
+
+- `go build ./...`, `go vet ./...` and `go test ./...`: clean. `gofmt -l` lists one file this slice did not touch, `verify/attack/fairtree.go`.
+- `debug seed --check`: `ok sha256:ad373730...`.
+- `scripts/controllers.sh`: PASS with its own build, `PASS 1.1` to `PASS 1.9` and `PASS 2.1` to `PASS 2.9`. Its first full run failed at step 2: step 1 removes the node's token, so step 2 now gives the node a new one. Figures from that run: at rest for 30 s, invocations and store reads by controllers did not move; more than 1,450 entries were written while the feed stood still, and it was resumed once with no scan.
+- `scripts/stage1.sh` and `scripts/stage3.sh`: PASS, after the change to their counts of seed kinds (difference 1). Each failed once before it, at the count.
+- `scripts/stage2.sh`: PASS twice, the second time on the final tree. Every `stop` ran the audit scan, and none made a decision. This is step 2.10.
+- `scripts/typed-refs.sh`, with a prebuilt release 2 binary: PASS. `scripts/sign-in-cp.sh`, with a prebuilt binary of this tree: every step passed. Both ran on a build that differs from the final tree only in the `stall-feed` test fault.
+- `scripts/stage5.sh`: FAIL at step 1.2, "output lacks 21 kinds as root/demo sees them": it reads 22. Not edited (difference 1). Its later steps did not run.
+- The six attack scripts of slice 1's check (`verify/attack/controllers-slice1-*.sh`, the seventh file is their shared helper): outcome 9 held, crash 21, migration 24, nodes 10, oneset 16, race 8; none defeated. The outcome script printed DEFEATED at K=2 before this slice.
+- No nested read and no undeclared read was reported by any script.
+- Not run: `stage4.sh`, `cp-shown.sh`, `certs-testbed.sh`, and every script that reaches another machine or a container. `stage4.sh`'s new line is untested.
+- Time: the slice took longer than its three hours, by about three quarters of an hour.
+
+### What this means for the ADRs
+
+**[ADR 0030](../../../docs/adr/0030-controllers-run-on-declared-reads-and-due-times.md)**
+
+- **Tested, as written:** a controller declares what it reads, writes and waits for; admission refuses a decision row of a kind the controller did not declare; a row whose changed fields include none the controller reads invokes nothing; a report invokes a controller when it shows a change, not when it repeats the last one; a cycle is refused, naming its edges; a decision the audit scan makes records the audit as its trigger, is counted and is reported.
+- **Decision, the declaration.** Replace the list of what a declaration states with: "A controller declares the kinds it acts on; the kinds and fields it reads, each with the path from a changed row to the object it acts on and a mark for rows it wrote itself; the observations it reads; the decision kinds it writes; the fields that hold its due times, each with its form and clock; the outside systems it checks, each with a period; the diagnoses it opens; and its decision budget."
+- **Decision, the view.** Replace "A controller reads the store only through a view that refuses a field outside its declaration" with: "A controller reads the store only through a view that gives it the fields it declared. Every other field reads as absent, and a read of one fails the invocation, which then proposes nothing. A row of a kind it did not declare can be seen to exist, with no fields."
+- **Decision, triggers.** Replace "Five things invoke a controller, and nothing else does" with: "Six things invoke a controller, and nothing else does: a committed change to a read it declared, a report that changed an observation it read, a due time it registered, the start of the control plane, a reset of its change feed, and the audit scan."
+- **Decision, reports.** After "not when it repeats what the last report said" add: "The same holds for a volume's state on a node and for a node's session opening or ending. A report invokes only the controllers that read that observation for that object in their last invocation."
+- **Decision, due times.** Replace "A due time is recorded in the store: a field of a decision, or the running time of the entry that started a wait plus a declared duration" with: "A due time takes one of four forms: a field of a decision; the running time of the entry that started a wait plus a declared duration; the running time of a record's last entry plus whole periods; or a time computed from a report, which is kept in memory with the report and computed again from the next one." Replace "Nothing a controller waits for is held only in memory" with: "Nothing a controller waits for is held only in memory, except a wait computed from a report, which the next report or the next start computes again."
+- **Decision, the cause.** Replace the list in "every decision records its trigger" with: "the log index and row of the change; the node, session and sequence number of the report; the due time and the kind and field that held it; the start; a feed reset; or the audit scan. It also records the log index it read at and the revision of its controller's declaration. Admission refuses a decision whose cause cannot be: an index above the store's, an index read at below the change that invoked it, or a declaration revision that is not current."
+- **Decision, the feed.** Add: "A feed the store closed because its subscriber fell behind is resumed from the last entry handled. Only a feed that cannot be resumed is a reset. A read the feed makes that fails is tried again, and the feed stands still until it succeeds."
+- **Decision, the audit scan on a busy cluster.** The ADR says the scan runs every hour. As built it runs only at rest, so the ADR needs this sentence, or a decision that replaces it: "The audit scan starts only when the controllers are at rest: no invocation is queued or running and the change feed holds no change it has not handed over. It waits up to 30 s for that. A cluster that is never at rest for that long is not scanned: the scan ends without a verdict, the hourly scan says so only in the server's log, and nothing counts the scans that did not run." The open choice, to settle before the scheduler's demonstration, which is a busy cluster by design: scan anyway and tell a late trigger from a missed one by the index each invocation read at, or keep the scan at rest and count and alarm on the scans that did not run.
+- **Decision, the audit scan and a trigger on its way.** Add: "A decision the audit scan makes is a missed trigger only once the change feed has handed over every change up to the index that decision read at. Until then the invocation waits, and takes a trigger that arrives as its cause."
+- **Consequences, first-build limits.** Add: "The four workload controllers run this way. The certificates, records, sign-in and secrets controllers are still timed passes that declare only what they write, and the sessions controller decides from inside a node's session; none of the five records a cause. A declaration comes only from the release: one from a person is checked and then refused. The view does not check who wrote a row a controller marks as its own. A controller that acts on every kind is invoked at a start and in an audit scan for the workloads, the retiring objects and the targets of progressing outcomes, not for every object. The decision budget is stored and not enforced."
+- **Not built:** "The release's reads become the union of its controllers' declarations and its other readers" (the seed's check requires each declared read to be in the release's list; the list is not derived). "A new declaration is behavior and turns on at the finalized cluster version."
+- **"Path from the first build":** the first two steps (declarations and the runtime) are built for the four workload controllers.
+
+**[ADR 0008](../../../docs/adr/0008-identity-references-and-deletion.md)**
+
+- **Consequences, "First-build limits of the reference rule."** Add: "A delete's outcome converges after a crash between its tombstone and that decision: the controllers' start-up read includes the target of every outcome still progressing."
+- Add to the same paragraph, as a limit not yet met: "A reference says what an object declares, not what its running execution has mounted. One changeset that drops a workload's mount and deletes the volume lets the node be told to set the volume aside before the old generation is reported ended."
+
+**`docs/design.md`**
+
+- In "How a controller runs", replace "This is a decision, not yet built: the first build's controllers poll, on a 5 s ticker and on loops every 2 s and 10 s (the last item below)." with: "The first build runs its four workload controllers this way. Four more are still loops every 2 s and 10 s (the last item below)."
+- Replace the item "First-build limit: the controllers poll." with: "**First-build limit: four controllers still poll.** The instances, outcomes, retirement and diagnoses controllers declare what they read and are invoked only by a change to it, a report that changed what they read, a due time, a start, a feed reset or the audit scan; each decision records which, the index read at and the declaration's revision. At rest they read nothing. Certificates, sign-in and DNS records still pass every 2 s, and secrets every 10 s over every secret in every tenant; the first three keep their failure backoff in memory, and none of the four declares what it reads or records a cause. The sessions controller and the assignment sets sent to nodes are not on the runtime. Cost: the audit scan reads every workload, every retiring object and the outcome table once an hour; and a declaration that misses a read fails the invocation that makes it."
+
+**`CONTEXT.md`**
+
+- **Controller declaration.** Replace the definition with: "What a controller states it acts on, reads, observes, writes and waits for: the kinds it acts on; the kinds and fields it reads, each with the path from a changed row to the object it acts on; the observations it reads; the decision kinds it writes; the fields that hold its due times, each with its form; and the outside systems it checks, each with a period. Its view and admission enforce it, and the order between controllers follows from it."
+- **Trigger.** Replace the definition with: "What invoked a controller for one object: a change to a declared read at a log index, a report that changed an observation it read, a due time that passed, the start of the control plane, a reset of its change feed, or the audit scan. Every decision of a controller on the runtime records its trigger."
+- **Due time.** Add: "It takes one of four forms: a field of a decision, an entry's running time plus a declared duration, a record's last entry plus whole periods, or a time computed from a report."
+- **Audit scan.** Add: "It runs every hour and on `nextgen audit`, once the controllers are at rest. On a cluster that is never at rest it does not run."
+
+### The invariants slice 2's steps prove
+
+1. The order between controllers is derived from the declarations and is the same on every start: instances and diagnoses run before outcomes, and every controller that writes runs before retirement (2.1). The step proves the order `controllers --order` prints. It does not prove that the workers invoke the controllers pending for one object in that order: a build that walked the order backwards passes all of step 2. That is by reading only (`work` in `runtime.go` takes the first pending controller in the derived order).
+2. A declaration that would make a cycle, or that names a field that does not exist, is refused naming the edges or the field, and writes nothing. No declaration is accepted from a person (2.2).
+3. At rest no controller on the runtime is invoked and none reads the store, while the node goes on reporting (2.3).
+4. A change invokes the controllers that declared the changed field, and no other, for the changed row's object, and for no other. The decision that follows records that change's index and row, an index read at or after it, and the declaration's revision (2.4). The object half is checked with fourteen workloads at rest: a change to one workload's `ready_within` makes fewer than fourteen invocations (3 in the run), none of instances. It is shown for a workload's own row and the `self` path; no step counts the invocations a `referrers` or `field:` path makes for other objects.
+5. A due time is a field of a decision, is listed, survives a `kill -9` unchanged, and causes exactly one restart whose cause names it. A second after the start the wait is registered again with a second or more left and the workload has not restarted (2.5).
+6. A workload converges on a due time computed from its first ready report; a repeating report invokes nothing (2.3, 2.6).
+7. A feed that falls more than 1,024 entries behind is resumed once, from the last entry it handled, and loses no change: no scan, no reset trigger, every workload changed more than 1,300 entries into the stall reaches its new generation, and the audit scan after it decides nothing. A read of the store that fails in the feed is tried again and loses no trigger (2.7).
+8. With every trigger delivered the audit scan decides nothing. With one dropped it decides, says which controller and object, exits non-zero, and the decision's cause reads audit scan (2.8). Stage 2 and typed references end every server of this tree with a scan that decides nothing.
+9. An invocation that reads outside its declaration proposes nothing. A row of a kind a controller did not declare is refused by admission, and nothing is written (2.9).
+10. A delete's outcome converges after a crash at any entry around its tombstone (the outcome attack, every K).
+
+### What the scheduler can now rely on
+
+- **A controller is a function of one object,** invoked with a view of what it declared. A scheduler is one more such function: it declares the workload fields and the node facts it reads, and writes placements.
+- **It is invoked when what it read changes, and not otherwise.** A node's session opening or ending invokes the controllers that read the set of sessions. A node's capacity, when it becomes a report, is one more observation.
+- **Its order against other controllers follows from its declaration.** A scheduler that writes placements runs before every controller that reads them, with no code to say so.
+- **Every placement says why it was made:** the change, report or due time that caused it, the index it read at, and the declaration's revision.
+- **A wait is a due time,** registered by the invocation and rebuilt at a start. A placement that must be tried again later needs no timer of its own.
+- **A missed trigger is found,** by the audit scan, and named.
+- **Not yet there:** an invocation is for one object, so a decision over many objects at once (a batch of placements against one node's capacity) has no shape yet; nothing orders one object's invocation against another's; the budget is not enforced; and a node's capacity is not an observation.

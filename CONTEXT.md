@@ -63,7 +63,7 @@ A time recorded in the store at which a controller looks at an object again, suc
 _Avoid_: Timer, requeue, resync period, timeout
 
 **Step record**:
-A decision that records how far a job with steps outside the store has got. Each step is recorded with its operation ID before it is taken and with its result after, so the controller continues from it after a restart.
+A decision that holds what a job with steps outside the store wants and what is known about it. Its controller takes one next step from current state on each invocation. It keeps only what cannot be observed afterwards: an operation ID sent with a step, a handle an outside system returned, the last error and the next due time. It lists no steps ahead and has no failed state.
 _Avoid_: Workflow, saga, journal, checkpoint
 
 **Audit scan**:

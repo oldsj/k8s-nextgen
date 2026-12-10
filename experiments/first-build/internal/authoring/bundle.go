@@ -49,6 +49,11 @@ func bundle(entry string) (script, []Refusal) {
 	if sc.real, err = filepath.EvalSymlinks(sc.root); err != nil {
 		return sc, []Refusal{refuse("T0101", map[string]string{"problem": entry + " cannot be read: " + err.Error()}, Position{File: entry})}
 	}
+	// The bundler names every file by its real path, so the folder is its real path from here on:
+	// a folder reached through a link imports its own files as any other does. Positions still
+	// print as the file was typed.
+	sc.root = sc.real
+	abs = filepath.Join(sc.real, filepath.Base(abs))
 	if st, err := os.Stat(abs); err != nil || !st.Mode().IsRegular() {
 		why := "it is not a regular file"
 		if err != nil {

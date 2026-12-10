@@ -1,0 +1,6 @@
+target/
+work/
+/bin/
+*.pem
+*.key
+!/src/bin/

@@ -1,0 +1,19 @@
+[package]
+name = "probes"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Small probes of the crates a node agent in Rust would use. Kept apart from the proxy so its
+# dependency list, build time and binary size stay its own. Versions are pinned in Cargo.lock.
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros", "process", "io-util"] }
+futures = "0.3"
+rtnetlink = "0.24"
+hickory-server = "0.26"
+hickory-proto = "0.26"
+defguard_wireguard_rs = "0.12"
+nftables = "0.6"
+async-trait = "0.1"
+
+[workspace]

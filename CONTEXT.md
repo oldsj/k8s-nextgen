@@ -295,7 +295,7 @@ _Avoid_: Disk, PVC, persistent volume, mount
 A volume that can be snapshotted, cloned and moved, and so follows its instance.
 
 **Memory image**:
-The saved memory and process state of a sleeping or moving instance, written by its runtime. It is valid only with the volume snapshot taken in the same pause, and restores only under the runtime build that wrote it.
+The saved memory and process state of a sleeping or moving instance, written by its runtime. It is valid only with the volume snapshot taken in the same pause. It records the runtime build that wrote it and restores only under that build, so a node whose build changes discards the memory images it holds.
 _Avoid_: Memory snapshot, VM snapshot
 
 **Pinned volume**:

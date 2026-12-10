@@ -22,7 +22,7 @@
 # even when NEXTGEN is given. Step 2 builds B too, unless step 1 left it.
 #
 # Step 3 needs a binary from before slice 3 (release 1). It builds one from
-# SLICE2_REF (default: the tree slice 3 was built on) as step R does, or takes
+# SLICE2_REF (default: the commit slice 3 was built on) as step R does, or takes
 # NEXTGEN_SLICE2, a prebuilt one. This build refuses its store (decision 12).
 #
 # Step 4, the first demonstration's steps 5 and 6 in both orders, reuses step
@@ -64,7 +64,7 @@ TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/stage3.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 BASE_REF=${BASE_REF:-6efc48e71826728d85a9c11ac8f4f21db9094771}
-SLICE2_REF=${SLICE2_REF:-0d3860d531d49611aeb69ceb7a96e4a6d97fcafc}
+SLICE2_REF=${SLICE2_REF:-5b75c17c804a802e08f5db5ed4d90ff1333711c2}
 STEPS=${STEPS:-"R 1 2 3 4"}
 # RA: this tree's release. RB: one above it, for step 1's overlays.
 RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go")

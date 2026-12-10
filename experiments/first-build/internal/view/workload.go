@@ -73,6 +73,11 @@ type Workload struct {
 	Flips     int        `json:"flips"`
 	Output    []string   `json:"output,omitempty"` // the last lines the node reported, any generation
 	Volumes   []Volume   `json:"volumes,omitempty"`
+
+	// Held is one line for each decision a controller would make about the workload now that
+	// is held, as "held by controller:NAME's decision budget until T ms on the running clock,
+	// in N ms: REASON". The server fills it from the controllers' own evaluation (explain's).
+	Held []string `json:"held,omitempty"`
 }
 
 // Volume is one volume the workload attaches: its node once fixed, and its state as that node

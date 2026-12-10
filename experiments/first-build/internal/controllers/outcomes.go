@@ -58,6 +58,7 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 	}
 	var gen int64
 	var h evidence.Health
+	started := false // a generation that runs this revision was started
 	if has {
 		gen = view.Int(k.Instance, inst, "generation")
 		h = in.health(inst.ID, gen)
@@ -65,7 +66,8 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 		if err != nil {
 			return err
 		}
-		runs := view.Str(k.Instance, inst, "state") == "placed" && derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w))
+		started = derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w))
+		runs := view.Str(k.Instance, inst, "state") == "placed" && started
 		readyFor := time.Duration(h.Exec.ReadyForMs) * time.Millisecond
 		if runs && h.State == evidence.Ready && readyFor < c.o.Timing.Settle {
 			// A due time computed from the report: convergence is due once it has stayed ready
@@ -102,14 +104,23 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 	}
 	reason := "not converged within " + secs(c.o.Timing.ProgressDeadline)
 	ev := map[string]string{}
+	// An open diagnosis is copied only when it is about this outcome's revision. One that
+	// names another revision judged a generation that did not run this one.
 	if dg, ok, err := view.OpenDiagnosis(v, k, wid); err != nil {
 		return err
-	} else if ok {
+	} else if ok && view.Str(k.Diagnosis, dg, "target_rev") == view.Str(k.Outcome, out, "target_rev") {
 		code := view.Str(k.Diagnosis, dg, "code")
 		reason += "; error[" + code + "]"
 		ev["diagnosis"], ev["code"] = dg.ID.String(), code
 		b, _ := json.Marshal(view.Facts(k, dg))
 		ev["facts"] = string(b)
+	} else if has && !started {
+		// Only what the store shows. Why none was started is explain's and the view's to
+		// tell, from the instances controller's evaluation and this run's memory.
+		m := fmt.Sprintf("no generation of revision %s was started: generation %d runs an earlier revision",
+			view.Str(k.Outcome, out, "target_rev"), gen)
+		reason += "; " + m
+		ev["missing"] = m
 	} else {
 		m := missing(has, view.Str(k.Instance, inst, "state"), gen, h)
 		reason += "; " + m

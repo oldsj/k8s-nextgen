@@ -2,12 +2,14 @@ package controllers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
@@ -53,7 +55,12 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	if err != nil {
 		return err
 	}
-	now := runclock.At(c.running()) // the damping window is in the cluster's running time
+	// One reading of the running clock for the whole function. The damping window is in the
+	// cluster's running time, and a damped end's due time is this reading plus the bucket's
+	// wait: with a second reading there, the due time moved by a millisecond from one
+	// evaluation to the next.
+	running := c.running()
+	now := runclock.At(running)
 	if err := c.loadBucket(bk, v, w, now); err != nil {
 		return err
 	}
@@ -81,6 +88,30 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	if !has {
 		return in.nothing("%s has no instance, so no report is there to judge", w.Name)
 	}
+	// A report is about the generation the instance's placement started, and that generation
+	// runs the facts the placement copied. While those are not the current revision's,
+	// controller:instances owes a new generation, and no report judges the new revision: a
+	// diagnosis stored now would name a revision that has not run (plans/controllers.md,
+	// "After the independent check of slice 3", finding 5). A revision that changes only
+	// fields taken live needs no new generation, and its reports are judged as before.
+	if st := view.Str(k.Instance, inst, "state"); st == "placed" || st == "backoff" {
+		p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if err == nil && !derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w)) {
+			// For explain: when the restart is held by the instances controller's decision
+			// budget, the wait ends at the hold's end, and the line says so.
+			held := ""
+			if in.dry != nil {
+				if until, ok := c.heldUntil(v, "instances", wid); ok {
+					held = fmt.Sprintf(". That decision is held by controller:instances' decision budget until %d ms on the running clock, and is made then", until.Milliseconds())
+				}
+			}
+			return in.waitRead("placement", "workload_rev", "for controller:instances to start a generation of %s that runs revision %s: generation %d was placed for revision %s, and a report about it does not judge revision %s%s",
+				inst.Name, w.Rev, view.Int(k.Instance, inst, "generation"), view.Str(k.Placement, p, "workload_rev"), w.Rev, held)
+		}
+	}
 	cand := c.candidate(in, w, inst)
 	switch {
 	case cand.ready:
@@ -91,7 +122,7 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		ok, wait := bk.CanEnd(wid, now)
 		if !ok {
 			bk.SetDamped(wid, wait, now)
-			in.waitUntil(time.Duration(c.running())+wait+10*time.Millisecond, "diagnosis", "", "entry",
+			in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
 				fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
 			return nil
 		}
@@ -127,7 +158,7 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 				line = diag.Render(decl, cand.facts).Line()
 			}
 			bk.SetDampedReplace(wid, cand.code, line, wait, now)
-			in.waitUntil(time.Duration(c.running())+wait+10*time.Millisecond, "diagnosis", "", "entry",
+			in.waitUntil(time.Duration(running)+wait+10*time.Millisecond, "diagnosis", "", "entry",
 				fmt.Sprintf("%s: %s replaces its diagnosis once the damping bucket holds two", w.Name, cand.code))
 			return nil
 		}

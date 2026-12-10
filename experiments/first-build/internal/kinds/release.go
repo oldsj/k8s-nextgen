@@ -448,8 +448,12 @@ var SeedPins = map[int]string{
 	// removed diagnosis refuses a release 3 store at start (P0514). Slice 2: a seed kind
 	// controller with one declaration per controller, which the hash now covers, and
 	// instance gains due_ms. No store at release 4 exists outside tests, so slice 2 needs no
-	// path from slice 1's seed: a store is made fresh.
-	4: "sha256:ad373730d399aedd49bfbf63cf84f8a65a42cdd52e223dd54c0af438746ab5b8",
+	// path from slice 1's seed: a store is made fresh. Slice 4: the diagnoses controller's
+	// declaration reads a placement's workload_rev and the facts a placement copies, on the
+	// placement and on the workload, so that it judges a report only for a revision that runs;
+	// and the outcomes controller's reads a diagnosis's target_rev, so that an outcome copies
+	// an open diagnosis only when it names the outcome's revision.
+	4: "sha256:d627fb5f9f869821ec2bdcb421984aedf3a4f54ecd2eb8737928aadec8a550de",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

@@ -570,7 +570,9 @@ func SeedDeclarations() []Declaration {
 				rd("outcome", "field:target", true, FieldState, "changeset", "target", "target_rev", "state"),
 				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
 				rd("placement", "field:workload", false, append([]string{FieldState}, copied...)...),
-				rd("diagnosis", "field:target", false, FieldState, "target", "state", "code", "facts"),
+				// target_rev: an outcome copies an open diagnosis only when it names the outcome's
+				// revision.
+				rd("diagnosis", "field:target", false, FieldState, "target", "state", "code", "facts", "target_rev"),
 				holdReads()),
 			Observes: []string{"instance.readiness", "instance.state"},
 			Writes:   []string{"outcome"},
@@ -580,12 +582,14 @@ func SeedDeclarations() []Declaration {
 		{Name: "diagnoses", Runs: RunsRuntime, ActsOn: []string{"workload"},
 			Reads: cat(
 				// A diagnosis is keyed by code and revision, so any change to the workload is read.
-				rd("workload", "self", false, FieldAny, FieldState, "ready_within", "calls", "ports", "mounts", "isolation"),
+				// It also reads the facts a placement copies, to tell whether the instance's
+				// placement runs the current revision: a report judges only a revision that runs.
+				rd("workload", "self", false, append([]string{FieldAny, FieldState, "ready_within", "calls"}, copied...)...),
 				// A workload that is made or goes is read by the workloads that call it.
 				rd("workload", "referrers:workload.calls", false, FieldState),
 				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
 				rd("instance", "field:workload/referrers:workload.calls", false, FieldState, "generation"),
-				rd("placement", "field:workload", false, FieldState, "image", "memory", "lifecycle"),
+				rd("placement", "field:workload", false, append([]string{FieldState, "workload_rev"}, copied...)...),
 				rd("diagnosis", "field:target", true, FieldState, "target", "target_rev", "code", "state"),
 				rd("diagnosis", "field:target/referrers:workload.calls", true, FieldState, "state", "code"),
 				rd("volume", "referrers:workload.mounts", false, FieldState, "class", "replacements"),

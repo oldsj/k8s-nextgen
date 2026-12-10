@@ -349,6 +349,13 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 	if err != nil {
 		return err
 	}
+	if s.Controllers != nil {
+		// A decision about the workload that a controller's budget holds, where a person
+		// looks first. A failure to evaluate is explain's to tell.
+		if held, err := s.Controllers.Held(r.Context(), v, o.ID); err == nil {
+			out.Held = held
+		}
+	}
 	return writeJSON(w, out)
 }
 

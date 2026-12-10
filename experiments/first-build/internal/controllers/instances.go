@@ -115,6 +115,15 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 	}
 
 	if w.State == store.Retiring {
+		// Of the decisions this function returns, one records an observation the node will
+		// not repeat: the stop of a retiring instance's execution, below. The set no longer
+		// carries the instance, so the node drops the execution at its next set once one
+		// report has shown it stopped. That decision is never held (hold.go, decideObserved).
+		// Every other end is read again: an execution that exited or was lost while its
+		// generation is still in the set stays in the node's reports, or is started again
+		// from the set; a stop decided from the store alone (no node, a backoff, a removed
+		// node) reads the same after a restart.
+		observed := false
 		switch state {
 		case "waiting":
 			d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and it has no node", inst.Name)
@@ -140,10 +149,14 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 				break
 			}
 			d.Reason = fmt.Sprintf("%s: stopped; execution %d %s on %s", inst.Name, gen, describe(end), node)
+			observed = true
 		default:
 			return in.nothing("%s is retiring and %s is %s: nothing is left to stop", w.Name, inst.Name, state)
 		}
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("stopped")})}
+		if observed {
+			return in.decideObserved(d)
+		}
 		return in.decide(d)
 	}
 

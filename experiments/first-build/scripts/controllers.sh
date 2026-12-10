@@ -6,7 +6,7 @@
 #
 #   scripts/controllers.sh
 #   NEXTGEN=/path/to/nextgen scripts/controllers.sh   # a prebuilt binary
-#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1 2 3)
+#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1 2 3 4)
 #
 # Step 1 (slice 1): a retirement that completes for every kind. A retiring
 # object keeps its references until the entry that writes its tombstone, so a
@@ -73,6 +73,40 @@
 #     time: the wait ends with a change to READ, ...".
 #   - `status` has feed_stopped, audit_scans_not_run and audit_scan_not_run_last.
 #
+# Step 4 (slice 4): the damping rule. A controller has a decision budget for
+# each object: 20 decisions in hand and one more every 30 s of running time,
+# 3 s at this script's time scale. A decision the budget does not cover is
+# held: not proposed, and made later from current state. The step runs on a
+# fresh store with a fake node, and its first two servers run with the test
+# fault instances:loop:loop: an invocation of controller:instances for the
+# workload named loop that decided nothing proposes a decision that invokes
+# it again. Its sub-steps are numbered as plans/controllers.md numbers them,
+# with 6 added (explain does not spend the budget), 7 (a stop is never held)
+# and 8 (explain proposes nothing when no budget holds the decision either), and
+# run in the order 1, 2, 6, 3, 4, 5, 7, 8. It kills its server three times with
+# kill -9, and its last server runs with the test fault
+# instances:drop-changes:calm. It needs perl, for millisecond times. Step 4 has
+# a time limit of 240 s.
+#
+# Step 4 also relies on:
+#   - `controllers` prints "..., budget B decisions for one object and one more
+#     every R ms" on each controller's first line.
+#   - `status` has held_NAME for each controller on the runtime, the objects it
+#     has a decision held for now, and decision_holds_begun.
+#   - `explain --id ID` prints, under a controller, "evaluated now, not applied:
+#     held by its decision budget until T ms on the running clock, in N ms (the
+#     due time of controller.budget, entry form): ... The decision held: REASON.
+#     ..." and "this run's memory: a decision is held by its decision budget,
+#     since T ms on the running clock, ...", and the summary "not at rest:
+#     controller:NAME has a decision held by its decision budget".
+#   - the server logs "warning[C0103] controller:NAME: a decision about OBJECT
+#     (ID) is held by its decision budget until T ms on the running clock, ...".
+#   - `view workload NAME` prints "  held      held by controller:NAME's decision
+#     budget until T ms on the running clock, in N ms: REASON" while a decision
+#     about the workload is held.
+#   - `controllers` ends the first line of a controller that does not run on the
+#     runtime with ", declared and not enforced: it does not run on the runtime".
+#
 # What the script relies on from nextgen, beyond scripts/typed-refs.sh's list:
 #   - `apply` and `delete` print "  retired KIND NAME ID rev R" for a delete whose
 #     own entry retired the object, and "  retire KIND NAME ID rev R" for one that
@@ -99,7 +133,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/controllers.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3"}
+STEPS=${STEPS:-"1 2 3 4"}
 SCALE=10
 NODE=fake-a
 FPID=""
@@ -1266,6 +1300,384 @@ if wants 3; then
 	stop
 	nested_reads
 	say "7. stage 2's step 7 and stage 4's last step read explain: scripts/stage2.sh and scripts/stage4.sh, run on their own"
+fi
+
+if wants 4; then
+	step "4. The damping rule: a controller that loops through the store is held to its decision budget"
+	D=$WORK/s4
+	"$BIN" token remove --file "$TOK" --node "$NODE" >/dev/null 2>&1
+	TOKEN_node=$("$BIN" token add --file "$TOK" --node "$NODE" | tail -1)
+	[ -n "$TOKEN_node" ] || fail "token add --node $NODE printed no token"
+	# w4 NAME V: write a changeset that puts workload NAME with env V; prints the file.
+	w4() {
+		local f="$WORK/w4-$1-$2.json"
+		printf '{"changes": [{"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", "env": {"V": "%s"}}}]}\n' "$1" "$2" >"$f"
+		say "$f"
+	}
+	fig4() { nx 0 status --field "$1"; say "$OUT"; }
+	now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+	# ctl4 NAME: the lines of $OUT under "controller:NAME" in the controllers section.
+	ctl4() { say "$OUT" | awk -v c="      controller:$1" '$0 == c { on = 1; next } /^      controller:/ { on = 0 } on'; }
+	ctlneed4() {
+		case $(ctl4 "$1") in *"$2"*) ;; *) fail "$3: controller:$1's lines lack \"$2\": $(ctl4 "$1")" ;; esac
+	}
+	# clock4: the running clock, in ms, at the read point of the explain in $OUT.
+	clock4() { say "$OUT" | sed -n 's/.*the running clock read \([0-9][0-9]*\) ms\.$/\1/p'; }
+	# cnt4: how many decisions the store holds by controller:instances about loop.
+	cnt4() {
+		nx 0 decisions --from 1.0 --target "$LOOP" --controller controller:instances --count
+		say "$OUT"
+	}
+	# end4: the end of the hold in the explain in $OUT, and the ms left: "T LEFT", or nothing.
+	end4() { ctl4 instances | sed -n 's/.*evaluated now, not applied: held by its decision budget until \([0-9][0-9]*\) ms on the running clock, in \([0-9][0-9]*\) ms .*/\1 \2/p'; }
+	# hold4: explain loop until its instances controller holds a decision; T4 is the hold's
+	# end on the running clock and L4 the ms left.
+	hold4() {
+		local n=100 e
+		while :; do
+			nx any explain --id "$LOOP"
+			e=$(end4)
+			T4=${e%% *}
+			L4=${e##* }
+			[ -n "$e" ] && return 0
+			n=$((n - 1))
+			[ $n -le 0 ] && fail "explain --id of loop names no decision held by the budget within 10 s: $OUT"
+			sleep 0.1
+		done
+	}
+	# fresh4: wait for a hold that has just begun, with all but 600 ms of one refill left.
+	fresh4() {
+		local n=300
+		until hold4 && [ "$L4" -ge $((R4 - 600)) ]; do
+			n=$((n - 1))
+			[ $n -le 0 ] && fail "no hold of loop was read within 600 ms of its beginning"
+		done
+	}
+	conv4() {
+		case $(outcome "$1") in "converged at "*) return 0 ;; esac
+		return 1
+	}
+	# converge4 FILE: apply FILE and wait for its outcome to converge; prints the ms it took.
+	converge4() {
+		local t0 cs n=300
+		t0=$(now_ms)
+		nx 0 apply -f "$1" --tenant demo
+		cs=$(changeset)
+		until conv4 "$cs"; do
+			n=$((n - 1))
+			[ $n -le 0 ] && fail "the outcome of $1 did not converge within 30 s: $(outcome "$cs")"
+			sleep 0.1
+		done
+		say $(($(now_ms) - t0))
+	}
+	fake4() {
+		mkdir -p "$1"
+		"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$1" --script "page=listen:8080" --time-scale "$SCALE" >>"$1/log" 2>&1 &
+		FPID=$!
+	}
+	# A time limit, as in step 3: past it the step's server is killed, so that a command
+	# that waits on it returns, and the step fails.
+	(
+		sleep 240 &
+		trap 'kill $! 2>/dev/null; exit 0' TERM
+		wait $!
+		kill -0 $$ 2>/dev/null || exit 0
+		say "FAIL in step \"$STEP\": step 4 did not end within 240 s: a command it runs does not return, or a wait has no end. The server is killed so that it does" >&2
+		pkill -9 -f "server --dir $D " 2>/dev/null
+	) &
+	LIM4=$!
+	# The fault: an invocation of controller:instances for the workload named loop that
+	# decided nothing proposes a decision that changes a row the controller reads. The
+	# entry invokes it again: a controller that loops through the store.
+	export NEXTGEN_TEST_CONTROLLER_FAULT="instances:loop:loop"
+	start "$D"
+	unset NEXTGEN_TEST_CONTROLLER_FAULT
+	ADDR=$(cat "$D/nextgen.addr")
+	at "$X/tenant.json" root >/dev/null
+	fake4 "$WORK/f4"
+	# The budget, from the declaration: B in hand and one more every R, R scaled as the
+	# server's other running-clock durations are.
+	nx 0 controllers
+	set -- $(say "$OUT" | sed -n 's/^[0-9]* controller:instances: .*, budget \([0-9][0-9]*\) decisions for one object and one more every \([0-9][0-9]*\) ms$/\1 \2/p')
+	B4=${1:-}
+	R4=$((${2:-0} / SCALE))
+	[ "$B4" = 20 ] && [ "$R4" = 3000 ] || fail "the instances controller's budget is not 20 decisions and one more every 30000 ms (3000 ms at time scale $SCALE): $B4, $R4"
+	# Another workload, before the loop: the time from an apply that needs a new generation
+	# to its convergence.
+	converge4 "$(w4 calm 1)" >/dev/null
+	MS_BEFORE=$(converge4 "$(w4 calm 2)")
+	nx 0 get workload calm --tenant demo --field id
+	CALM=$OUT
+
+	# 1. The loop. The store holds at most B + T/R of the controller's decisions about loop,
+	# T being the running time since just before loop was applied. And it holds more than B:
+	# the loop goes on at one decision every R, it is not stopped.
+	nx 0 explain --id "$CALM"
+	C0=$(clock4)
+	at "$(w4 loop 1)" demo >/dev/null
+	nx 0 get workload loop --tenant demo --field id
+	LOOP=$OUT
+	sleep 10
+	N1=$(cnt4)
+	nx 0 explain --id "$LOOP"
+	C1=$(clock4)
+	[ -n "$C0" ] && [ -n "$C1" ] || fail "explain printed no running clock: $OUT"
+	MAX1=$((B4 + (C1 - C0) / R4))
+	[ "$N1" -le "$MAX1" ] || fail "the store holds $N1 decisions of controller:instances about loop after $((C1 - C0)) ms of running time: more than $B4 + $((C1 - C0)) / $R4 = $MAX1"
+	[ "$N1" -ge $((B4 + 2)) ] || fail "the store holds $N1 decisions of controller:instances about loop after $((C1 - C0)) ms: the loop did not run, or it was stopped and not held to one decision every $R4 ms"
+	say "1. controller:instances loops on workload loop (a test fault): after $((C1 - C0)) ms of running time the store holds $N1 of its decisions about loop; the bound is $B4 + $((C1 - C0)) / $R4 = $MAX1"
+	say "PASS 4.1"
+
+	# 2. What a person sees. status counts one object held, for that controller alone.
+	# explain prints the hold, its end and the reason of the decision held, evaluated from
+	# the store, and the same hold from this run's memory, marked. waits lists the due
+	# time. The log has C0103 once, though the hold has ended and begun again at each
+	# decision since.
+	waitfor 5 1 status --field held_instances
+	for c in diagnoses outcomes retirement; do
+		[ "$(fig4 held_$c)" = 0 ] || fail "status counts $(fig4 held_$c) objects held for controller:$c"
+	done
+	[ "$(fig4 decision_holds_begun)" = 1 ] || fail "status counts $(fig4 decision_holds_begun) holds begun, not 1"
+	n=0
+	while :; do
+		hold4
+		E2=$OUT
+		nx 0 view workload loop --tenant demo
+		V2=$(say "$OUT" | grep "^  held ")
+		nx 0 waits
+		case $V2 in *"held by controller:instances' decision budget until $T4 ms on the running clock, in "*)
+			has "controller:instances loop $LOOP: due at $T4 ms on the running clock, in " && break
+			;;
+		esac
+		n=$((n + 1))
+		[ $n -ge 10 ] && fail "waits or view workload does not name the hold explain names for loop ($T4 ms): view: $V2; waits: $OUT"
+	done
+	case $V2 in *": test fault: loop/0: a decision that invokes this controller again"*) ;; *) fail "view workload does not give the reason of the decision held: $V2" ;; esac
+	need "(controller.budget, entry): held by its decision budget: test fault: loop/0" "waits"
+	W2=$(say "$OUT" | grep "^controller:instances loop ")
+	OUT=$E2
+	need "      not at rest: controller:instances has a decision held by its decision budget" "explain --id of loop"
+	ctlneed4 instances "evaluated now, not applied: held by its decision budget until $T4 ms on the running clock, in " "loop"
+	ctlneed4 instances "(the due time of controller.budget, entry form): its $B4 newest decisions about the object were made from " "loop"
+	ctlneed4 instances "and its budget is $B4 decisions in hand and one more every $R4 ms. The decision held: test fault: loop/0: a decision that invokes this controller again" "loop"
+	ctlneed4 instances "this run's memory: a decision is held by its decision budget, since " "loop"
+	ctlneed4 instances "this run's memory: the due time registered for it is $T4 ms on the running clock (controller.budget, entry form)" "loop"
+	ctlneed4 instances "cause: the due time of controller.budget (entry), " "loop: the cause of its last decision"
+	# The listing says which budgets are enforced: the four controllers on the runtime. The
+	# five others declare one and are marked.
+	nx 0 controllers
+	N2=$(say "$OUT" | grep -c "ms, declared and not enforced: it does not run on the runtime$")
+	[ "$N2" = 5 ] || fail "controllers marks $N2 budgets as declared and not enforced, not 5: $OUT"
+	say "$OUT" | grep -q "controller:instances: runs runtime, .* ms$" || fail "controllers marks the instances controller's budget, which is enforced: $OUT"
+	L2=$(grep -c 'warning\[C0103\] controller:instances: a decision about loop ' "$D.out")
+	[ "$L2" = 1 ] || fail "the server's log has C0103 for loop $L2 times, not once: $(grep 'C0103' "$D.out")"
+	say "2. status: held_instances 1, decision_holds_begun 1. explain --id of loop:"
+	say "   $(say "$E2" | grep '^      not at rest' | sed 's/^ *//')"
+	ctl4 instances | grep -E "held by its decision budget|the due time registered" | sed 's/^ */   /' | cut -c1-420
+	say "   waits: $(say "$W2" | cut -c1-200)"
+	say "   view workload: $(say "$V2" | sed 's/^ *//' | cut -c1-200)"
+	say "   the log, once: $(grep 'warning\[C0103\]' "$D.out" | cut -c14-260)"
+	say "PASS 4.2"
+
+	# 6. Explain's evaluation does not spend the budget. Twelve explains of loop inside one
+	# hold leave the count of decisions and the hold's end as they were. A decision the
+	# loop makes between them ends the try: it is made again from a hold that has just begun.
+	n=0
+	while :; do
+		fresh4
+		N6=$(cnt4)
+		T6=$T4
+		ok=1
+		for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+			nx 0 explain --id "$LOOP"
+			e=$(end4)
+			[ "${e%% *}" = "$T6" ] || ok=0
+		done
+		M6=$(cnt4)
+		[ $ok = 1 ] && [ "$M6" = "$N6" ] && break
+		n=$((n + 1))
+		[ $n -ge 6 ] && fail "in 6 tries, twelve explains of loop never left its count of decisions and its hold's end unchanged: count $N6 then $M6, end $T6 ms then ${e%% *} ms"
+	done
+	say "6. twelve explains of loop inside one hold: its decisions stay $N6 and the hold's end stays $T6 ms"
+	say "PASS 4.6"
+
+	# 3. Another workload is changed during the loop. Its restart decision comes, and it
+	# converges.
+	MS_DURING=$(converge4 "$(w4 calm 3)")
+	nx 0 decisions --from 1.0 --target "$CALM" --controller controller:instances
+	need "calm/0: revision 1.3 needs a new generation; restart as generation 3" "the decisions about calm"
+	# Its cause is its own change. Had loop's hold held calm too, the restart would have been
+	# made at a due time of the budget.
+	nx 0 decisions --from 1.0 --target "$CALM" --controller controller:instances --cause
+	C3=$(say "$OUT" | grep -A1 "calm/0: revision 1.3 needs a new generation" | tail -1)
+	case $C3 in *"cause: a change at "*" to workload calm "*) ;; *) fail "calm's restart during the loop was not caused by its own change: $C3" ;; esac
+	[ "$(fig4 held_instances)" = 1 ] || fail "status counts $(fig4 held_instances) objects held for controller:instances, not 1: calm is held too, or loop is not"
+	say "3. calm, changed during the loop: restarted as generation 3 and converged $MS_DURING ms after its apply; before the loop the same change took $MS_BEFORE ms"
+	say "   its restart's $(say "$C3" | sed 's/^ *//' | cut -c1-110)"
+	say "PASS 4.3"
+
+	# 4. kill -9 and a start, the fault still on. The hold is computed from the stored
+	# decisions: its end is the same number of ms on the running clock, and no burst
+	# follows. Over 5 s the count grows by at most 2: two decisions one refill apart fit in
+	# 5 s, where a new burst would be 20.
+	fresh4
+	N4=$(cnt4)
+	T=$T4
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	export NEXTGEN_TEST_CONTROLLER_FAULT="instances:loop:loop"
+	start "$D" --listen "$ADDR"
+	unset NEXTGEN_TEST_CONTROLLER_FAULT
+	NA=$(cnt4)
+	hold4
+	N5=$(cnt4)
+	if [ "$NA" = "$N4" ] && [ "$N5" = "$N4" ]; then
+		[ "$T4" = "$T" ] || fail "after kill -9 and a start, with no decision between, loop's hold ends at $T4 ms and not at $T ms as before"
+		say "4. kill -9 and a start: loop's hold ends at $T4 ms on the running clock, as before the kill, with its decisions still $N5"
+	else
+		[ "$N5" = $((N4 + 1)) ] || fail "after kill -9 and a start the count of loop's decisions went from $N4 to $N5: more than the one the hold's end allows"
+		[ "$T4" = "$T" ] || [ "$T4" -ge $((T + R4)) ] || fail "after kill -9 and a start loop's hold ends at $T4 ms; before, at $T ms, and one decision was made since"
+		say "4. kill -9 and a start: the held decision was made at the hold's end, while the first reads ran; the hold read then ends at $T4 ms (before the kill: $T ms)"
+	fi
+	waitfor 5 1 status --field held_instances
+	sleep 5
+	N6=$(cnt4)
+	[ $((N6 - N5)) -le 2 ] || fail "a burst after the restart: loop's decisions grew from $N5 to $N6 in 5 s; at most 2 fit at one every $R4 ms"
+	L4N=$(grep -c 'warning\[C0103\] controller:instances: a decision about loop ' "$D.out")
+	[ "$L4N" = 2 ] || fail "the server's log has C0103 for loop $L4N times, not twice: once in each run of the control plane"
+	say "   over the next 5 s its decisions grew from $N5 to $N6, at most 2; the log has C0103 once more, for this run"
+	say "PASS 4.4"
+
+	# 5. A held decision is made once, from current state. Two revisions of loop are
+	# applied inside one hold: the restart each needs is held, and explain names the
+	# second. Then kill -9 and a start without the fault. The hold is still there, from
+	# the store. At its end one decision is made: a restart for revision 1.3, with the
+	# budget's due time as its cause. Revision 1.2 was never started: skipped, not queued.
+	# Then loop is at rest.
+	fresh4
+	nx 0 apply -f "$(w4 loop 2)" --tenant demo
+	nx 0 apply -f "$(w4 loop 3)" --tenant demo
+	heldrev4() {
+		nx 0 explain --id "$LOOP"
+		case $(ctl4 instances) in *"The decision held: loop/0: revision 1.3 needs a new generation; restart as generation 2"*) return 0 ;; esac
+		return 1
+	}
+	n=0
+	until heldrev4; do
+		n=$((n + 1))
+		[ $n -ge 20 ] && fail "explain --id of loop does not name the held restart for revision 1.3: $(ctl4 instances)"
+		sleep 0.05
+	done
+	H5=$(ctl4 instances | grep 'evaluated now, not applied: held by' | sed 's/^ *//')
+	N7=$(cnt4)
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	start "$D" --listen "$ADDR"
+	nx any explain --id "$LOOP"
+	A5=$(end4)
+	waitfor 15 2 view workload loop --tenant demo --field instance.generation
+	nx 0 decisions --from 1.0 --target "$LOOP" --controller controller:instances --cause
+	D5=$(say "$OUT" | tail -2)
+	case $D5 in *"loop/0: revision 1.3 needs a new generation; restart as generation 2"*) ;; *) fail "the last decision of controller:instances about loop is not the restart for revision 1.3: $D5" ;; esac
+	case $D5 in *"cause: the due time of controller.budget (entry), "*) ;; *) fail "the restart for revision 1.3 was not made at the end of the hold: its cause is not the budget's due time. On a machine so busy that the start took longer than the hold had left, this is a rerun: $D5" ;; esac
+	has "revision 1.2 needs a new generation" && fail "a restart for revision 1.2 was made: the held decision was queued, not made from current state: $OUT"
+	N8=$(cnt4)
+	[ "$N8" = $((N7 + 1)) ] || fail "after the hold, controller:instances made $((N8 - N7)) decisions about loop, not 1"
+	n=0
+	until nx 0 explain --id "$LOOP" && has "      at rest: no invocation is pending or running for it, and every controller has nothing to do"; do
+		n=$((n + 1))
+		[ $n -ge 200 ] && fail "explain --id of loop does not print it as at rest within 20 s of the restart: $OUT"
+		sleep 0.1
+	done
+	has "held by" && fail "explain --id of loop at rest still names a hold: $OUT"
+	[ "$(cnt4)" = "$N8" ] || fail "controller:instances made more decisions about loop once it was at rest: $N8 then $(cnt4)"
+	[ "$(fig4 held_instances)" = 0 ] || fail "status counts $(fig4 held_instances) objects held for controller:instances with the loop over"
+	nx 0 audit
+	has "error[" && fail "the audit scan made a decision: $OUT"
+	say "5. two revisions of loop inside one hold; explain: $(say "$H5" | sed 's/.*The decision held: /the decision held: /' | cut -c1-150)"
+	[ -n "$A5" ] && say "   kill -9 and a start without the fault: the first explain still reads the hold, until ${A5%% *} ms"
+	say "   then one decision: $(say "$D5" | head -1 | cut -c1-150)"
+	say "   $(say "$D5" | tail -1 | sed 's/^ *//' | cut -c1-120)"
+	say "   no restart for revision 1.2; loop is at rest, with $N8 decisions; the audit scan decides nothing"
+	say "PASS 4.5"
+
+	# 7. A stop is never held. loop is brought to its budget again: one revision is
+	# restarted at once, and the restart the next one needs is held. view workload says so.
+	# The server is killed and started inside the hold, and loop is deleted. The node stops
+	# the execution and reports it once. The decision that records the stop is made on that
+	# report, not at the hold's end: held, it would be lost with the next restart, because
+	# the node drops an execution it has reported stopped. loop is retired before the hold
+	# would have ended. The start has the test fault that sub-step 8 needs.
+	nx 0 apply -f "$(w4 loop 4)" --tenant demo
+	waitfor 15 3 view workload loop --tenant demo --field instance.generation
+	nx 0 apply -f "$(w4 loop 5)" --tenant demo
+	hold4
+	nx 0 view workload loop --tenant demo
+	need "  held      held by controller:instances' decision budget until $T4 ms on the running clock, in " "view workload loop"
+	need ": loop/0: revision 1.5 needs a new generation; restart as generation 4" "view workload loop"
+	V7=$(say "$OUT" | grep "^  held " | sed 's/^ *//')
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	export NEXTGEN_TEST_CONTROLLER_FAULT="instances:drop-changes:calm"
+	start "$D" --listen "$ADDR"
+	unset NEXTGEN_TEST_CONTROLLER_FAULT
+	hold4
+	T7=$T4
+	L7=$L4
+	nx 0 delete workload loop --tenant demo
+	n=150
+	until [ "$(state "$LOOP")" = retired ]; do
+		n=$((n - 1))
+		[ $n -le 0 ] && fail "loop is $(state "$LOOP") 15 s after its delete"
+		sleep 0.1
+	done
+	nx 0 explain --id "$CALM"
+	C7=$(clock4)
+	nx 0 decisions --from 1.0 --target "$LOOP" --controller controller:instances --cause
+	D7=$(say "$OUT" | grep -A1 "loop/0: stopped; execution 3 ")
+	[ -n "$D7" ] || fail "controller:instances made no decision that records the stop of loop's execution 3: $(say "$OUT" | tail -4)"
+	case $D7 in *"the due time of controller.budget"*) fail "the stop of loop's execution was held and made at the hold's end: $D7" ;; esac
+	has "revision 1.5 needs a new generation" && fail "the held restart for revision 1.5 was made though loop was deleted: $OUT"
+	[ -n "$C7" ] && [ "$C7" -lt "$T7" ] || fail "loop was retired at $C7 ms on the running clock, not before the hold's end at $T7 ms: the stop waited for the hold, or the node took longer to stop than the $L7 ms the hold had left. On a machine that busy this is a rerun"
+	say "7. loop at its budget again; view workload: $(say "$V7" | cut -c1-150)"
+	say "   kill -9 and a start inside the hold, $L7 ms of it left; loop is deleted: its stop is decided on the node's report, and it is retired at $C7 ms, before the hold's end at $T7 ms"
+	say "   $(say "$D7" | tail -1 | sed 's/^ *//' | cut -c1-120)"
+	say "PASS 4.7"
+
+	# 8. Explain proposes nothing when no budget holds the decision either. The server runs
+	# with a test fault that drops the instances controller's change triggers for calm, so
+	# the restart calm's next revision needs stays undecided: explain says the controller
+	# would decide it, and after twelve explains the store holds no new decision of that
+	# controller about calm. The audit scan then finds the missed trigger and makes the
+	# decision, once: it was there to make.
+	cq4() {
+		nx 0 decisions --from 1.0 --target "$CALM" --controller controller:instances --count
+		say "$OUT"
+	}
+	waitfor 15 3 view workload calm --tenant demo --field instance.generation
+	N8=$(cq4)
+	at "$(w4 calm 4)" demo >/dev/null
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+		nx 0 explain --id "$CALM"
+		ctlneed4 instances "evaluated now, not applied: it would decide: calm/0: revision 1.4 needs a new generation; restart as generation 4 on $NODE" "calm, explain $i"
+	done
+	[ "$(cq4)" = "$N8" ] || fail "after twelve explains of calm the store holds $(cq4) decisions of controller:instances about it, not $N8: explain proposed what it evaluated"
+	nx 0 view workload calm --tenant demo --field instance.generation
+	[ "$OUT" = 3 ] || fail "calm is at generation $OUT after twelve explains, not 3"
+	nx any audit
+	need "error[C0102] controller:instances decided for calm" "the audit scan"
+	waitfor 15 4 view workload calm --tenant demo --field instance.generation
+	[ "$(cq4)" = $((N8 + 1)) ] || fail "the audit scan made $(($(cq4) - N8)) decisions of controller:instances about calm, not 1"
+	say "8. calm's restart for revision 1.4 stays undecided (a test fault drops its triggers): twelve explains say the controller would decide it, and its decisions about calm stay $N8"
+	say "   the audit scan then makes it, once"
+	say "PASS 4.8"
+	kill -TERM "$LIM4" 2>/dev/null
+	wait "$LIM4" 2>/dev/null
+	kill -9 "$FPID" 2>/dev/null
+	wait "$FPID" 2>/dev/null
+	FPID=""
+	stop
+	nested_reads
 fi
 
 say ""

@@ -39,6 +39,8 @@
 //     and a child that commits past a snapshot and exits without Close, reach the same rows.
 //     The digest does not cover usage: the history check compares digests as of an index,
 //     and usage keeps no history. This check compares the rows themselves.
+//  13. budget: the running times of the newest and of the nth newest decision one controller
+//     made about one target, which a decision budget is computed from (budget.go).
 //
 // The digest is a SHA-256 over every object's identity, kind revision, revision, writer and
 // fields, in identity order.
@@ -123,7 +125,7 @@ func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
 		f    func() error
 	}{{"verdicts", r.verdicts}, {"replay", r.replay}, {"rebuild", r.rebuild}, {"subscribe", r.subscribe},
 		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}, {"refhistory", r.refhistory},
-		{"records", r.records}, {"retirement", r.retirement}, {"usage", r.usage}} {
+		{"records", r.records}, {"retirement", r.retirement}, {"usage", r.usage}, {"budget", r.budget}} {
 		if err := c.f(); err != nil {
 			var f *Failure
 			if !errors.As(err, &f) {

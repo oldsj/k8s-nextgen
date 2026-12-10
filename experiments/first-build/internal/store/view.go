@@ -94,6 +94,9 @@ type View interface {
 	Where(kind ident.ID, field string, v kinds.Value) ([]Object, error)
 	// Decisions lists up to limit decision records after the log index after, in log order.
 	Decisions(after rev.Index, f DecisionFilter, limit int) ([]DecisionRecord, error)
+	// DecisionTimes gives the running times, in ms, of the newest and of the nth newest
+	// decision controller has made about target, as one row of the read's budget (budget.go).
+	DecisionTimes(controller, target ident.ID, n int) (newest, nth int64, have int, err error)
 	// Actors lists every actor object, retired ones included, oldest first.
 	Actors() ([]Actor, error)
 	// ActorName shows an actor as the scripts and people read it: "owner", "owner via

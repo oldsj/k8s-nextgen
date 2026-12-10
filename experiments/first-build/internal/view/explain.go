@@ -92,9 +92,9 @@ type ControllerAnswer struct {
 	// From the store: its last decision about the object, and that decision's cause.
 	Last      *DecisionFact `json:"last,omitempty"`
 	LastCause string        `json:"last_cause,omitempty"`
-	// Evaluated now: decide | nothing | waiting | failed, and the lines that say what it
-	// would decide, why it has nothing to do, or what it waits on, until when, and what ends
-	// the wait.
+	// Evaluated now: decide | nothing | waiting | held | failed, and the lines that say what
+	// it would decide, why it has nothing to do, what it waits on, until when, and what ends
+	// the wait, or what holds its decision and until when.
 	Answer string   `json:"answer"`
 	Now    []string `json:"now"`
 	// From this run's memory: a pending or running invocation, the last one, a failed one

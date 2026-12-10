@@ -32,6 +32,11 @@ type Settings struct {
 
 	PauseTick      time.Duration // the running clock's tick; never scaled
 	PauseThreshold time.Duration // a later reading counts as a pause; never scaled
+
+	// Scale is what Scaled divided the durations by: 0 or 1 for the real values. A duration
+	// that a stored declaration states, such as a controller's decision budget's refill, is
+	// divided by it where it is used. It is not one of Fields.
+	Scale int
 }
 
 // Real gives the real values.
@@ -62,6 +67,7 @@ func (s Settings) Scaled(n int) Settings {
 	} {
 		d(v)
 	}
+	s.Scale = max(s.Scale, 1) * n
 	return s
 }
 

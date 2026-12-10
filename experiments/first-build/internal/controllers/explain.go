@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -35,6 +36,7 @@ import (
 // evaluation is what a controller's function said when it was evaluated and not applied.
 type evaluation struct {
 	decides []string   // the reason of each decision it would propose
+	holds   []hold     // each decision it would not propose now, and until when (hold.go)
 	dues    []wait     // the due times it would register
 	reads   []readWait // the declared reads it waits on
 	idle    []string   // why it has nothing to do
@@ -194,7 +196,10 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 		in := &invocation{c: c, ctx: ctx, ctl: ctl, obj: id, trig: entry.Trigger{Kind: "explain"}, at: v.Index(),
 			v: view.NewDeclared(keepOpen{v}, ctl.decl.Declaration), dry: ev}
 		if in.o, err = in.v.ObjectByID(id); err == nil {
-			err = ctl.fn(in)
+			err = c.call(in)
+		}
+		if errors.Is(err, errHeld) {
+			err = nil // the hold is the answer
 		}
 		vs := in.v.Violations()
 		switch {
@@ -208,6 +213,19 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 		case len(ev.bad) > 0:
 			a.Answer = "failed"
 			a.Now = append(a.Now, fmt.Sprintf("it waits on %s, which its declaration does not list: nothing would end that wait", strings.Join(ev.bad, ", ")))
+		case len(ev.holds) > 0:
+			// A decision it would make and not propose: held, with the time the hold ends. It
+			// is computed from the store's decisions, so it reads the same after a restart.
+			a.Answer = "held"
+			for _, d := range ev.decides {
+				a.Now = append(a.Now, "it would decide: "+d)
+			}
+			for _, h := range ev.holds {
+				a.Now = append(a.Now, heldLine(h, now))
+				if soonest < 0 || h.until < soonest {
+					soonest = h.until
+				}
+			}
 		case len(ev.decides) > 0:
 			a.Answer = "decide"
 			for _, d := range ev.decides {
@@ -224,7 +242,7 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 			a.Now = append(a.Now, "nothing to do: "+why)
 		}
 		p := pair{ctl.name, id}
-		if a.Answer == "decide" || a.Answer == "waiting" {
+		if a.Answer == "decide" || a.Answer == "waiting" || a.Answer == "held" {
 			// A due time computed from a report is computed once, by the invocation that read the
 			// report, and registered. That one is named: computed again here it would move with
 			// the clock. With none registered the one computed now is named, and the memory
@@ -276,6 +294,10 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 			a.Memory = append(a.Memory, fmt.Sprintf("its last invocation failed at %s (failures in a row: %d): %s. %s",
 				f.at.UTC().Format("15:04:05"), f.tries, f.text, next))
 		}
+		if h := r.holds[p]; h != nil {
+			a.Memory = append(a.Memory, fmt.Sprintf("a decision is held by %s, since %d ms on the running clock, at %s in this run: %s",
+				h.why, h.since.Milliseconds(), invocations(h.times), h.reason))
+		}
 		w := r.waits[p]
 		if w != nil {
 			held := w.kind
@@ -311,15 +333,17 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 				a.Memory = append(a.Memory, fmt.Sprintf("a decision is held by damping: %s waits until the damping bucket holds two, in %d ms", what, max(left, 0)))
 			}
 		}
+		// A held decision waits for its due time as a wait does.
+		owed := len(ev.dues) > 0 || a.Answer == "held"
 		switch {
 		case busy || f != nil:
-		case standing && (a.Answer == "decide" || (len(ev.dues) > 0 && w == nil)):
+		case standing && (a.Answer == "decide" || (owed && w == nil)):
 			a.Memory = append(a.Memory, "no invocation is pending or running for it: the change feed stands still (above), so a change that would invoke it may not have been handed over")
-		case behind != "" && (a.Answer == "decide" || (len(ev.dues) > 0 && w == nil)):
+		case behind != "" && (a.Answer == "decide" || (owed && w == nil)):
 			a.Memory = append(a.Memory, "no invocation is pending or running for it: "+behind+", so a change that would invoke it may not have been handed over yet. That is not a sign that a trigger was missed; if it stays so once the feed has caught up, `nextgen audit` finds it")
 		case a.Answer == "decide":
 			a.Memory = append(a.Memory, "no invocation is pending or running for it. If that stays so, a trigger was missed: `nextgen audit` finds it and makes the decision")
-		case len(ev.dues) > 0 && w == nil:
+		case owed && w == nil:
 			a.Memory = append(a.Memory, "no due time is registered for it. If that stays so, a trigger was missed: `nextgen audit` finds it")
 		}
 		switch {
@@ -329,6 +353,8 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 			notAtRest = append(notAtRest, ctl.p.Controller+" cannot be evaluated")
 		case a.Answer == "decide":
 			notAtRest = append(notAtRest, ctl.p.Controller+" would decide")
+		case a.Answer == "held":
+			notAtRest = append(notAtRest, ctl.p.Controller+" has a decision held by "+ev.holds[0].why)
 		case len(ev.reads) > 0:
 			notAtRest = append(notAtRest, ctl.p.Controller+" waits on a declared read")
 		}
@@ -384,6 +410,14 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 		sec.Summary += ". " + unjudged
 	}
 	return sec, nil
+}
+
+// invocations is a count of invocations in words.
+func invocations(n int) string {
+	if n == 1 {
+		return "1 invocation"
+	}
+	return fmt.Sprintf("%d invocations", n)
 }
 
 // dueLine is one due time as a person reads it: what holds it, when, and why.

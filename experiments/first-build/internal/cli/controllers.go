@@ -47,8 +47,14 @@ func Controllers(args []string) int {
 			fmt.Fprintln(Out, ci.Name)
 			continue
 		}
-		fmt.Fprintf(Out, "%d %s: runs %s, declaration revision %s, budget %d decisions for one object and one more every %d ms\n",
-			ci.Place, ci.Name, ci.Runs, ci.Rev, ci.Budget, ci.RefillMs)
+		// The budget is enforced by the runtime; a controller that does not run on it declares
+		// one and is not held.
+		enforced := ""
+		if ci.Runs != kinds.RunsRuntime {
+			enforced = ", declared and not enforced: it does not run on the runtime"
+		}
+		fmt.Fprintf(Out, "%d %s: runs %s, declaration revision %s, budget %d decisions for one object and one more every %d ms%s\n",
+			ci.Place, ci.Name, ci.Runs, ci.Rev, ci.Budget, ci.RefillMs, enforced)
 		fmt.Fprintf(Out, "    acts on: %s\n", list(ci.ActsOn))
 		// One line per kind and path, with its fields.
 		type key struct{ kind, path string }

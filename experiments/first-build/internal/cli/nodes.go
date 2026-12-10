@@ -147,6 +147,9 @@ func View(args []string) int {
 		}
 		fmt.Fprintln(Out, line)
 	}
+	for _, h := range w.Held {
+		fmt.Fprintf(Out, "  held      %s\n", h)
+	}
 	if w.Now != "" {
 		fmt.Fprintf(Out, "  now       %s\n", w.Now)
 	}

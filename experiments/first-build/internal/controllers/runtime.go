@@ -128,6 +128,9 @@ type wait struct {
 //	                  times at the changes to a row of that name
 //	drop-start        (controller "runtime") the start invokes no controller for the object
 //	                  of that name, so this run holds no memory of it until a trigger comes
+//	loop              (controller "instances") an invocation for the workload of that name
+//	                  that decided nothing proposes a decision that invokes it again: the
+//	                  controller loops through the store (hold.go)
 type fault struct {
 	ctl, what, object string
 	entries           int
@@ -159,6 +162,7 @@ type runtime struct {
 
 	byTrigger, byController           map[string]uint64
 	invocations, storeReads           uint64
+	budgetReads                       uint64 // reads of the store made only to check a decision budget (hold.go)
 	resumes, scans, auditDecisions    uint64
 	violations, refusedWrites, failed uint64
 	feedRetries                       uint64
@@ -169,6 +173,17 @@ type runtime struct {
 	feedLast    *feedStop // the last change it stood still on and then read
 	scansNotRun uint64    // audit scans that ended without a verdict
 	scanNotRun  string    // the last one: when, and why
+
+	// The hold (hold.go): the decisions held now, by the pair invoked; what is remembered of
+	// a pair's last hold; how many holds began in this run; and each controller's actor.
+	holds        map[pair]*hold
+	lastHolds    map[pair]lastHold
+	holdsBegun   uint64
+	actors       map[string]ident.ID
+	proposeLocks [64]proposeLock
+	// The count-only test hook: the file its lines go to, and each pair's highest count.
+	countFile string
+	peaks     map[pair]int
 
 	audit   *auditRun
 	auditMu sync.Mutex
@@ -204,9 +219,11 @@ type WaitInfo struct {
 func newRuntime() *runtime {
 	r := &runtime{byName: map[string]*controller{}, objs: map[ident.ID]*objState{}, waits: map[pair]*wait{},
 		obs: map[string]map[pair]bool{}, pairObs: map[pair][]string{}, fails: map[pair]int{}, lastFail: map[pair]*failure{},
-		kinds: map[ident.ID]kinds.KindRev{}, byTrigger: map[string]uint64{}, byController: map[string]uint64{}}
+		kinds: map[ident.ID]kinds.KindRev{}, byTrigger: map[string]uint64{}, byController: map[string]uint64{},
+		holds: map[pair]*hold{}, lastHolds: map[pair]lastHold{}, actors: map[string]ident.ID{}, peaks: map[pair]int{}}
 	r.cond = sync.NewCond(&r.mu)
 	if os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
+		r.countFile = os.Getenv("NEXTGEN_TEST_BUDGET_COUNT")
 		for _, s := range strings.Split(os.Getenv("NEXTGEN_TEST_CONTROLLER_FAULT"), ",") {
 			p := strings.Split(s, ":")
 			if len(p) < 3 {
@@ -377,6 +394,8 @@ type invocation struct {
 	prev    *wait // the due time registered before this invocation
 	next    *wait // the earliest one this invocation registers
 	decided int
+	held    *hold // the decision this invocation did not propose (hold.go)
+	unheld  bool  // the decision being proposed is never held (hold.go, decideObserved)
 
 	// dry is set when the function is evaluated for explain and not applied (explain.go).
 	dry *evaluation
@@ -474,8 +493,11 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 		}
 		return
 	}
-	err = ctl.fn(in)
+	err = c.call(in)
 	in.v.Close()
+	if errors.Is(err, errHeld) {
+		err = nil // a held decision is not a failure: its due time is registered below
+	}
 	if vs := in.v.Violations(); len(vs) > 0 {
 		// The invocation fails. It proposed nothing after the read, registers no wait, and is
 		// not tried again: the next trigger invokes it.
@@ -524,6 +546,7 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 	r.mu.Lock()
 	delete(r.fails, p)
 	delete(r.lastFail, p)
+	began := c.noteHold(p, in)
 	if w := in.next; w != nil {
 		w.name = in.o.Name
 		d := w.at - time.Duration(c.running())
@@ -532,6 +555,9 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 		r.waits[p] = w
 	}
 	r.mu.Unlock()
+	if began != "" {
+		c.o.Logf("%s", began)
+	}
 }
 
 // retry invokes the pair again after a failure that was not the controller's: a store read
@@ -587,6 +613,8 @@ func (r *runtime) drop(obj ident.ID) {
 		delete(r.pairObs, p)
 		delete(r.fails, p)
 		delete(r.lastFail, p)
+		delete(r.holds, p)
+		delete(r.lastHolds, p)
 	}
 	delete(r.objs, obj)
 }
@@ -637,9 +665,22 @@ func (in *invocation) decide(d admission.Decision) error {
 	c, r := in.c, in.c.rt
 	if in.dry != nil {
 		// Evaluated for explain: the decision is kept as what the controller would decide,
-		// and nothing is proposed.
+		// or as held, and nothing is proposed. The budget is read through explain's own view.
+		if r.countFile == "" && !in.unheld {
+			if h, err := c.budgetHold(in.v, in.ctl, d); err != nil {
+				return err
+			} else if h != nil {
+				return in.hold(h)
+			}
+		}
 		in.dry.decides = append(in.dry.decides, d.Reason)
 		return nil
+	}
+	// What the decision budget is computed from, read while the invocation's view is open
+	// (hold.go, heldNow). A read that fails here is made again there.
+	var pre *decisionTimes
+	if t, err := c.budgetTimes(in.v, in.ctl, d); err == nil {
+		pre = &t
 	}
 	in.v.Close()
 	if len(in.v.Violations()) > 0 {
@@ -686,6 +727,18 @@ func (in *invocation) decide(d admission.Decision) error {
 			return errFeedBehind
 		}
 	}
+	// The one place a decision is held and not proposed (hold.go). The lock is kept until the
+	// decision has committed, so the next check for this controller and target reads it.
+	lock := r.proposing(in.ctl.name, d.Target)
+	lock.Lock()
+	defer lock.Unlock()
+	if in.unheld {
+		lock.unsure = true // never held: it is proposed next, and proposed() says when it committed
+	} else if h, err := in.heldNow(lock, d, pre); err != nil {
+		return err
+	} else if h != nil {
+		return in.hold(h)
+	}
 	t := in.trig
 	d.Trigger, d.ReadAt, d.DeclRev = &t, in.at, in.ctl.decl.Rev
 	res, err := decider.Do(in.ctx, c.o.Admit, in.ctl.p, d)
@@ -693,6 +746,7 @@ func (in *invocation) decide(d admission.Decision) error {
 		c.o.Logf("%s: decision refused, read again later: %v (%s)", in.ctl.p.Controller, err, d.Reason)
 		return err
 	}
+	lock.proposed(res.Index)
 	in.decided++
 	c.o.Logf("%s: %s at %s", in.ctl.p.Controller, d.Reason, res.Index)
 	if t.Kind == entry.TriggerAudit {
@@ -1054,9 +1108,21 @@ func (c *Controllers) Figures() []store.Figure {
 		store.Figure{Name: "audit_decisions", Value: r.auditDecisions},
 		store.Figure{Name: "audit_scans_not_run", Value: r.scansNotRun},
 		store.Figure{Name: "controller_failures_held", Value: uint64(len(r.lastFail))},
+		// The holds that began in this run: one C0103 line each.
+		store.Figure{Name: "decision_holds_begun", Value: r.holdsBegun},
+		// Decisions whose budget needed a read of the store of its own (hold.go, heldNow).
+		store.Figure{Name: "decision_budget_reads", Value: r.budgetReads},
 		// The objects the runtime holds a record for: every object triggered in this run that
 		// is not retired with nothing pending.
 		store.Figure{Name: "controller_records", Value: uint64(len(r.objs))})
+	// The objects each controller has a decision held for now (hold.go).
+	heldBy := map[string]uint64{}
+	for p := range r.holds {
+		heldBy[p.ctl]++
+	}
+	for _, ctl := range r.order {
+		out = append(out, store.Figure{Name: "held_" + ctl.name, Value: heldBy[ctl.name]})
+	}
 	// What concerns no one object, in words, from this run's memory. Each line is there only
 	// while it has something to say.
 	now := time.Now()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 )
@@ -16,6 +17,30 @@ type Object struct {
 	Name   string                     `json:"name"`
 	Fields map[string]json.RawMessage `json:"fields"`
 	At     Position                   `json:"at"`
+	// FieldAt holds, for each field an override() wrote, the position of that override. A
+	// mistake in such a field is reported there; At stays the declaring call's.
+	FieldAt map[string]Position `json:"field_at,omitempty"`
+}
+
+// PositionOf is where the value of a field was written: the override that wrote it last, or
+// the declaring call. field is a path as a rejection names it, such as "ports[0].port" or
+// "host (field 1)". The object's field is the longest name an override wrote that the path
+// is, or starts with before a ".", "[" or " ", so a field named "a.b" is found whole. An
+// empty path names no field, and is the declaring call's.
+func (o Object) PositionOf(field string) (at Position, overridden bool) {
+	best := -1
+	for k, p := range o.FieldAt {
+		if k == "" || len(k) <= best || !strings.HasPrefix(field, k) {
+			continue
+		}
+		if len(field) == len(k) || strings.IndexByte(".[ ", field[len(k)]) >= 0 {
+			best, at = len(k), p
+		}
+	}
+	if best < 0 {
+		return o.At, false
+	}
+	return at, true
 }
 
 // lower turns each declared object into what the server takes. For each field the kind says
@@ -33,15 +58,19 @@ func lower(objs []*declared, krs []kinds.KindRev) ([]Object, []Refusal) {
 	var refusals []Refusal
 	for _, d := range objs {
 		kr := byName[d.kind]
-		o := Object{Kind: d.kind, Name: d.name, Fields: map[string]json.RawMessage{}, At: d.at}
+		o := Object{Kind: d.kind, Name: d.name, Fields: map[string]json.RawMessage{}, At: d.at, FieldAt: d.fieldAt}
 		for _, k := range sortedKeys(d.fields) {
 			var t *kinds.Type
 			if f, ok := kr.FieldByName(k); ok {
 				t = &f.Type
 			}
 			v := lowerValue(t, d.fields[k], k, func(path, problem string) {
-				r := refuse("T0105", map[string]string{"field": path, "problem": problem}, d.at)
+				at, over := o.PositionOf(path)
+				r := refuse("T0105", map[string]string{"field": path, "problem": problem}, at)
 				r.Object, r.Kind, r.Field = d.name, d.kind, path
+				if over {
+					r.More = append(r.More, "declared at "+d.at.String())
+				}
 				refusals = append(refusals, r)
 			})
 			raw, err := marshal(v)

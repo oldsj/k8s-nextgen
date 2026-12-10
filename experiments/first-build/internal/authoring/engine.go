@@ -44,11 +44,13 @@ type declared struct {
 	kind, name string
 	fields     map[string]any
 	at         Position
+	fieldAt    map[string]Position // the last override() that wrote each field, if one did
 }
 
 type engine struct {
 	vm       *goja.Runtime
 	sc       script
+	file     *file.File // the joined script as parsed, with its source map
 	refs     map[*goja.Object]Ref
 	objs     []*declared
 	byID     map[string]*declared
@@ -56,13 +58,20 @@ type engine struct {
 }
 
 // at is the position of the source file's innermost frame: a frame inside the seal, the
-// prelude or generated code is skipped.
+// prelude or generated code is skipped. When no frame maps to the person's file, the nearest
+// mapped token on the innermost frame's line of the joined script stands in: the engine records
+// some instructions, such as `throw null` at the end of a file, at an offset the source map
+// does not cover.
 func (e *engine) at(stack []goja.StackFrame) Position {
+	var unmapped *file.Position
 	for _, f := range stack {
 		if f.SrcName() != scriptName {
 			continue
 		}
 		p := f.Position()
+		if p.Filename == scriptName && unmapped == nil && p.Line > 0 {
+			unmapped = &p
+		}
 		if p.Filename == "" || p.Filename == scriptName || p.Line <= 0 {
 			continue
 		}
@@ -71,6 +80,43 @@ func (e *engine) at(stack []goja.StackFrame) Position {
 			name = p.Filename
 		}
 		return Position{File: e.sc.typedPath(name), Line: p.Line, Column: p.Column}
+	}
+	if unmapped != nil {
+		return e.nearest(unmapped.Line, unmapped.Column)
+	}
+	return Position{}
+}
+
+// nearest is the position in the person's file of the first mapped offset at or after line
+// and column of the joined script (both counted from 1), on the same line, or before it on
+// that line when none follows.
+func (e *engine) nearest(line, column int) Position {
+	if e.file == nil {
+		return Position{}
+	}
+	js := e.sc.js
+	start := 0
+	for l := 1; l < line; l++ {
+		i := strings.IndexByte(js[start:], '\n')
+		if i < 0 {
+			return Position{}
+		}
+		start += i + 1
+	}
+	end := len(js)
+	if i := strings.IndexByte(js[start:], '\n'); i >= 0 {
+		end = start + i
+	}
+	o := min(start+column-1, end)
+	for p := o; p < end; p++ {
+		if at := e.mapped(e.file, p); at.File != "" {
+			return at
+		}
+	}
+	for p := o - 1; p >= start; p-- {
+		if at := e.mapped(e.file, p); at.File != "" {
+			return at
+		}
 	}
 	return Position{}
 }
@@ -128,7 +174,7 @@ func (e *engine) run(krs []kinds.KindRev, lim Limits) error {
 			e.throw(err.Error())
 		}
 		m, _ := fields.(map[string]any)
-		d := &declared{kind: kind, name: name, fields: m, at: at}
+		d := &declared{kind: kind, name: name, fields: m, at: at, fieldAt: map[string]Position{}}
 		e.objs = append(e.objs, d)
 		e.byID[id] = d
 		return goja.Undefined()
@@ -140,8 +186,12 @@ func (e *engine) run(krs []kinds.KindRev, lim Limits) error {
 			e.throw(err.Error())
 		}
 		if m, ok := fields.(map[string]any); ok && d != nil {
+			// A field an override writes is reported at the override, which may be in a layer;
+			// the object's own position stays the declaring call's, which the row keeps.
+			at := e.here()
 			for k, v := range m {
 				d.fields[k] = v
+				d.fieldAt[k] = at
 			}
 		}
 		return goja.Undefined()
@@ -165,6 +215,7 @@ func (e *engine) run(krs []kinds.KindRev, lim Limits) error {
 	if err != nil {
 		return err
 	}
+	e.file = ast.File
 	// A source file runs once, to its end. An await is refused before anything runs: the code
 	// after it would run after the file's own statements, or never, if what it waits for never
 	// settles, and nothing would say so. Without await nothing suspends: an async function runs

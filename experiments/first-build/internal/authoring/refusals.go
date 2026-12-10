@@ -1,10 +1,11 @@
 package authoring
 
 import (
-	"bytes"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -65,10 +66,11 @@ func (p Position) String() string {
 	if p.File == "" {
 		return ""
 	}
+	// The file's name is the person's, or an import's: made printable as any text from a file.
 	if p.Column > 0 {
-		return fmt.Sprintf("%s:%d:%d", p.File, p.Line, p.Column)
+		return fmt.Sprintf("%s:%d:%d", printable(p.File), p.Line, p.Column)
 	}
-	return fmt.Sprintf("%s:%d", p.File, p.Line)
+	return fmt.Sprintf("%s:%d", printable(p.File), p.Line)
 }
 
 // Refusal is one thing the tool refuses before a plan, as data. Its JSON form is what
@@ -87,8 +89,13 @@ type Refusal struct {
 	Help    string            `json:"help,omitempty"`
 }
 
-// refuse renders a refusal from its declaration and facts.
+// refuse renders a refusal from its declaration and facts. A fact can hold text the source
+// file wrote, such as a thrown message or an object's name, so each is made printable first:
+// a control character reaches the terminal as an escape, never as itself.
 func refuse(code string, facts map[string]string, at Position) Refusal {
+	for k, v := range facts {
+		facts[k] = printable(v)
+	}
 	for _, d := range decls {
 		if d.Code == code {
 			r := diag.Render(d, facts)
@@ -98,6 +105,44 @@ func refuse(code string, facts map[string]string, at Position) Refusal {
 	}
 	panic("authoring: no refusal declared as " + code)
 }
+
+// printable writes each control character but a tab as an escape: \x1b for one below 0x80,
+// \u009b for one in the C1 range, so text from a source file cannot move the cursor, change
+// a window's title or forge a line of the refusal.
+// A byte that is not part of a character in UTF-8, such as a lone 0x9b, is written as \x9b.
+func printable(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, control) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, n := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == utf8.RuneError && n == 1:
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case !control(r):
+			b.WriteString(s[i : i+n])
+		case r < 0x80:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// Printable is printable for each line of a text of several lines, such as a server's
+// rejection, which may quote a name from a source file: its line breaks stay.
+func Printable(s string) string {
+	ls := strings.Split(s, "\n")
+	for i, l := range ls {
+		ls[i] = printable(l)
+	}
+	return strings.Join(ls, "\n")
+}
+
+func control(r rune) bool { return r != '\t' && (r < 0x20 || (r >= 0x7f && r < 0xa0)) }
 
 // At is the refusal's position.
 func (r Refusal) At() Position { return Position{File: r.File, Line: r.Line, Column: r.Column} }
@@ -118,7 +163,7 @@ func (r Refusal) Text() string {
 		at += r.Field
 	}
 	if at != "" {
-		fmt.Fprintf(&b, "error[%s] %s: %s", r.Code, at, r.Message)
+		fmt.Fprintf(&b, "error[%s] %s: %s", r.Code, printable(at), r.Message)
 	} else {
 		fmt.Fprintf(&b, "error[%s] %s", r.Code, r.Message)
 	}
@@ -156,16 +201,23 @@ func lineText(path string, n int) string {
 		b, _ = os.ReadFile(path)
 		fileCache[path] = b
 	}
-	lines := bytes.Split(b, []byte("\n"))
+	lines := lineBreak.Split(string(b), -1)
 	if n < 1 || n > len(lines) {
 		return ""
 	}
-	t := strings.TrimSpace(string(lines[n-1]))
+	t := strings.TrimSpace(lines[n-1])
 	if len(t) > 120 {
-		t = t[:120]
+		i := 120
+		for i > 0 && !utf8.RuneStart(t[i]) {
+			i--
+		}
+		t = t[:i]
 	}
-	return t
+	return printable(t)
 }
+
+// lineBreak ends a line as the engine and an editor end one: a bare carriage return too.
+var lineBreak = regexp.MustCompile("\r\n|\r|\n")
 
 // lineFrom is the text of p's line from p's column on.
 func lineFrom(p Position) string {
@@ -173,11 +225,11 @@ func lineFrom(p Position) string {
 		return ""
 	}
 	lineText(p.File, p.Line) // fills the cache
-	lines := bytes.Split(fileCache[p.File], []byte("\n"))
+	lines := lineBreak.Split(string(fileCache[p.File]), -1)
 	if p.Line < 1 || p.Line > len(lines) {
 		return ""
 	}
-	l := string(lines[p.Line-1])
+	l := lines[p.Line-1]
 	if p.Column < 1 || p.Column > len(l) {
 		return ""
 	}

@@ -35,7 +35,6 @@ func isSource(path string) bool { return strings.HasSuffix(path, ".ts") }
 // evaluated is a source file evaluated against the kinds a tenant sees.
 type evaluated struct {
 	objs []authoring.Object
-	at   map[string][]authoring.Position // object name -> where each object of that name was declared
 }
 
 // evaluateSource reads the kinds the tenant sees, evaluates the file, and prints the tool's
@@ -63,11 +62,7 @@ func evaluateSource(c *api.Client, file, tenant string, jsonOut bool) (ev evalua
 		}
 		return ev, ExitRejected, false
 	}
-	ev = evaluated{objs: objs, at: map[string][]authoring.Position{}}
-	for _, o := range objs {
-		ev.at[o.Name] = append(ev.at[o.Name], o.At)
-	}
-	return ev, ExitOK, true
+	return evaluated{objs: objs}, ExitOK, true
 }
 
 // stopOnSignal ends the process on SIGINT or SIGTERM, with 128 and the signal's number as the
@@ -110,17 +105,25 @@ func (ev evaluated) changeset(sourced bool) admission.Changeset {
 }
 
 // rejections renders the server's rejections, each with the position of every declared object
-// it names under its first line.
+// it names under its first line. When an override() wrote the field the rejection names, the
+// position is that override's, and the declaring call's follows it.
 func (ev evaluated) rejections(rs []kinds.Rejection) string {
 	var b strings.Builder
 	for i, r := range rs {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		first, rest, more := strings.Cut(r.String(), "\n")
+		first, rest, more := strings.Cut(authoring.Printable(r.String()), "\n")
 		b.WriteString(first)
-		for _, p := range ev.at[r.Object] {
+		for _, o := range ev.objs {
+			if o.Name != r.Object {
+				continue
+			}
+			p, over := o.PositionOf(r.Field)
 			b.WriteString("\n" + authoring.PointerLine(p))
+			if over {
+				b.WriteString("\n  declared at " + o.At.String())
+			}
 		}
 		if more {
 			b.WriteString("\n" + rest)

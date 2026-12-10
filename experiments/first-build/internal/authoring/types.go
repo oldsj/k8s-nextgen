@@ -56,7 +56,79 @@ const typesPreamble = `// Everything here is global: a source file imports nothi
 type Bytes = number | ` + "`${number}${\"k\" | \"M\" | \"G\" | \"T\" | \"Ki\" | \"Mi\" | \"Gi\" | \"Ti\"}`" + `;
 /** A duration: whole milliseconds, or digits and a unit, such as "10s" or "500ms". */
 type Duration = number | ` + "`${number}${\"ms\" | \"s\" | \"m\" | \"h\"}`" + `;
+` + kindKindTypes
+
+// kindKindTypes are the types of what the kind that describes kinds holds: a field's
+// declaration, a type, a migration step and a diagnosis. That kind declares no sub-fields for
+// them, because compiled code checks them (internal/kinds/kindkind.go and migrate.go), so they
+// are written here by hand. The server stays the authority: where these types and the server
+// differ, the types are loosened to the server.
+const kindKindTypes = `
+/** A field's type, in a kind's declaration. Written by hand: compiled code checks it. */
+type TypeDecl =
+  | { base: "string"; /** The longest value, in bytes. */ max_len?: number }
+  | { base: "int"; min?: number; max?: number }
+  | { base: "bool" }
+  | { base: "enum"; values: string[] }
+  | { base: "quantity"; unit: "bytes" | "duration"; /** In bytes or milliseconds. */ min?: number; max?: number }
+  | { base: "ref"; /** The kind it refers to, committed before this kind. */ ref: string }
+  | { base: "list"; elem: TypeDecl }
+  | { base: "map"; /** Keyed by name. */ elem: TypeDecl }
+  | { base: "record"; fields: SubFieldDecl[] };
+
+/** One field of a kind, as a kind declares it. */
+interface FieldDecl {
+  /** The field's identity. Leave it out: a field keeps its identity by its name. */
+  id?: number;
+  name: string;
+  type: TypeDecl;
+  required?: boolean;
+  /** A value of the field's type. */
+  default?: unknown;
+  /** Default "replace". */
+  effect?: "live" | "restart" | "replace";
+  /** At most one field of a kind is indexed. */
+  indexed?: boolean;
+}
+
+/** One sub-field of a record. */
+interface SubFieldDecl {
+  id?: number;
+  name: string;
+  type: TypeDecl;
+  required?: boolean;
+  default?: unknown;
+}
+
+/** One step of the migration a kind's incompatible change carries. */
+type MigrationStep =
+  | { step: "rename"; field: string; to: string }
+  | { step: "default"; field: string; value: unknown }
+  | { step: "drop"; field: string }
+  | { step: "convert"; field: string; /** What a value that cannot be converted becomes. */ fallback: unknown; map?: { [from: string]: string } };
+
+/** A fact a diagnosis carries. */
+interface FactDecl {
+  name: string;
+  type: TypeDecl;
+  required?: boolean;
+}
+
+/** A diagnosis a kind declares. */
+interface DiagnosisDecl {
+  /** Such as "R0101". */
+  code: string;
+  title: string;
+  facts?: FactDecl[];
+  /** May name a fact as {name}. */
+  message: string;
+  help?: string;
+}
 `
+
+// kindKindFields maps a field of the kind that describes kinds to the hand-written type of
+// one of its items.
+var kindKindFields = map[string]string{"fields": "FieldDecl", "diagnoses": "DiagnosisDecl", "migration": "MigrationStep"}
 
 // typeName is the name of a kind's handle type; its fields' type is that and "Fields". A
 // plain name, words of a letter and then letters and digits joined by "_", is written in
@@ -84,7 +156,8 @@ var plainKind = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$`)
 var reservedTypes = map[string]bool{}
 
 func init() {
-	for _, w := range strings.Fields(`Bytes Duration KindName Ref Handles FieldsOf Array ReadonlyArray Object String Number
+	for _, w := range strings.Fields(`Bytes Duration KindName Ref Handles FieldsOf TypeDecl FieldDecl SubFieldDecl
+		MigrationStep FactDecl DiagnosisDecl Array ReadonlyArray Object String Number
 		Boolean Symbol BigInt Function Date RegExp Error TypeError RangeError SyntaxError ReferenceError Map Set WeakMap
 		WeakSet WeakRef Promise PromiseLike Record Partial Required Readonly Pick Omit Exclude Extract NonNullable
 		ReturnType Parameters ConstructorParameters InstanceType ThisType Awaited Uppercase Lowercase Capitalize
@@ -126,7 +199,12 @@ interface Ref<K extends KindName> {
 			if d := fieldDoc(f.Type, f.Required, f.Default, f.Effect, f); d != "" {
 				fmt.Fprintf(&b, "  /** %s */\n", d)
 			}
-			fmt.Fprintf(&b, "  %s%s: %s;\n", propName(f.Name), opt, tsType(f.Type, "  "))
+			ty := tsType(f.Type, "  ")
+			if item, ok := kindKindFields[f.Name]; ok && kr.Name == "kind" && f.Type.Base == "list" &&
+				f.Type.Elem != nil && f.Type.Elem.Base == "record" && len(f.Type.Elem.Fields) == 0 {
+				ty = item + "[]"
+			}
+			fmt.Fprintf(&b, "  %s%s: %s;\n", propName(f.Name), opt, ty)
 		}
 		b.WriteString("}\n")
 		fmt.Fprintf(&b, "\n/** A declared %s. It can stand wherever a reference to a %s is expected. */\ninterface %s extends Ref<%q> {\n  readonly name: string;\n  /** What the file has written for it so far, without defaults: the server fills those. */\n  readonly fields: Readonly<%sFields>;\n}\n",
@@ -149,13 +227,15 @@ interface Ref<K extends KindName> {
 /** Declares an object of any kind a source file declares: for a kind whose name cannot be a function's. */
 declare function declare<K extends keyof Handles>(kind: K, name: string, fields: FieldsOf[K]): Handles[K];
 
-/** Replaces whole fields of an object this evaluation declared: how a layer changes a base without editing it. A list or a map is replaced whole. */
-`)
-	for _, kr := range declared {
-		tn := typeName(kr.Name)
-		fmt.Fprintf(&b, "declare function override(target: %s, fields: Partial<%sFields>): void;\n", tn, tn)
-	}
-	b.WriteString(`
+/**
+ * Replaces whole fields of an object this evaluation declared: how a layer changes a base
+ * without editing it. A list or a map is replaced whole. One generic signature, not one for
+ * each kind, so a misspelled field is reported against the handle's own kind.
+ */
+declare function override<H extends Handles[keyof Handles]>(
+  target: H,
+  fields: H extends Ref<infer K extends keyof FieldsOf> ? Partial<FieldsOf[K]> : never,
+): void;
 /** The handles of that kind declared so far, in order. */
 declare function objects<K extends keyof Handles>(kind: K): Handles[K][];
 
@@ -216,7 +296,8 @@ func tsType(t kinds.Type, indent string) string {
 	case "record":
 		if len(t.Fields) == 0 {
 			// The kind that describes kinds holds its fields and diagnoses as records that
-			// declare no sub-fields; compiled code checks them. Slice 2 writes their types by hand.
+			// declare no sub-fields; compiled code checks them. typesBody puts the hand-written
+			// types of kindKindTypes in their place.
 			return "{ [field: string]: unknown }"
 		}
 		var b strings.Builder

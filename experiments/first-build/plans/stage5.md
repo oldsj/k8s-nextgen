@@ -73,7 +73,7 @@ Everything is global. A source file imports nothing to use it.
 | `declare(kind, name, fields)` | The same, for a kind whose name cannot be a function's name: a reserved word, or a name one of the calls in this table has. |
 | a handle | The value a declaring call returns. It can stand wherever a reference to its kind is expected. `handle.name` is its name. `handle.fields` is what the file has written for it so far, frozen. It holds no defaults: the server fills those, and the plan shows each one. |
 | `ref(kind, name)` | A reference by name to an object this file does not declare. The server decides what an unresolved one means. |
-| `override(handle, fields)` | Replaces whole fields of an object already declared. This is how a layer changes a base without editing it. A list or a map is replaced whole, as the store replaces it. |
+| `override(handle, fields)` | Replaces whole fields of an object already declared. This is how a layer changes a base without editing it. A list or a map is replaced whole, as the store replaces it. A mistake in a field an override wrote is shown at the override, with the declaring call below it (slice 2). |
 | `objects(kind)` | The handles of that kind declared so far, in order. |
 
 The rules a source file runs under:
@@ -134,7 +134,11 @@ interface Workload extends Ref<"workload"> {
 }
 
 declare function workload(name: string, fields: WorkloadFields): Workload;
-declare function override(target: Workload, fields: Partial<WorkloadFields>): void;
+// One signature for every kind (slice 2): a misspelled field is reported against the handle's kind.
+declare function override<H extends Handles[keyof Handles]>(
+  target: H,
+  fields: H extends Ref<infer K extends keyof FieldsOf> ? Partial<FieldsOf[K]> : never,
+): void;
 declare function objects<K extends keyof Handles>(kind: K): Handles[K][];
 declare function ref<K extends KindName>(kind: K, name: string): Ref<K>;
 ```
@@ -816,3 +820,82 @@ Each is a choice the documents do not make. The cost is what changes if the owne
 **Runs, on the laptop.** The verifier's `verify/attack/stage5-slice1-attacks.sh`: 17 HELD and 22 BROKEN before, 27 HELD and 12 BROKEN after. Every case named for these fixes holds except `regex-signals`, which fails on its first check, a run alive at 5 s, the missing budget of slice 4; it no longer reports the run alive after SIGINT or SIGTERM. No case that held before broke. `TSC=<a native tsc> scripts/stage5.sh` passed, 1.1 to 1.14. `scripts/stage1.sh` passed. `go build ./...` and `go vet ./...` are clean, and the seed pin is unchanged. `stage2.sh`, `stage3.sh` and `typed-refs.sh` were not run again.
 
 **Found at the merge.** With the folder of a source file reached through a link (a temporary folder on macOS is one), every import was refused T0102 as outside the entry file's folder, and positions for a file given by absolute path printed the real path, not the path typed. The bundler names files by real path and the tool compared them with the path as typed. `bundle` now takes the folder's real path as its root from the start. Shown by `scripts/stage5.sh` step 1.12 and the verifier's `unused-import`, `sourcemap-stored` and `determinism` cases, which fail before the change when `TMPDIR` is a link and pass after it, and pass either way when it is not.
+
+## Build log: slice 2
+
+**Built.**
+- **`scripts/stage5.sh` step 2,** in eight sub-steps, each printing PASS. It runs on the store step 1 left. It stops step 1's server and starts it again on the same store and address at time scale 10 with a progress deadline of 8 s, as `stage2.sh` runs. It adds node tokens for `fake-a` and `fake-e`. On a store without step 1 (`STEPS=2`) it first applies `tenant.ts` and `demo.ts`.
+  - 2.1: a copy of `demo.ts` with two comment lines added at the top plans every object unchanged, `apply` prints `unchanged: nothing to propose`, and web's stored source stays `demo.ts:19`.
+  - 2.2: `plan -f prod.ts` shows api unchanged and web changed in `memory` and `env` and in nothing else; the apply writes web only; web's source still names `demo.ts`. `prod-typo.ts`, the same layer with `memroy`, is refused P0103 at the layer's line, with `declared at demo.ts:19:…` below it, and moves no index.
+  - 2.3: points at 1.3 to 1.5.
+  - 2.4: `tenants.ts` adds tenants `lab` and `replay`. `broken.ts` in `lab`, with `fake-a` playing each part, gives R0101, R0102, R0105, R0106 and R0107, the last naming `orders`. `fixed.ts` changes only `orders`; `orders` becomes ready, `shop`'s R0107 ends by itself, and `shop`'s revision is unchanged.
+  - 2.5: `get workload web --tenant demo --at INDEX`, at the index before the layer, prints `as of index INDEX`, memory 134217728 and `calls[0] -> api`.
+  - 2.6: `kind-team.ts`, then `kind-ticket.ts`; `types` holds `declare function ticket(` with `size: string;`; `tickets.ts`; `plan -f kind-ticket-v2.ts` lists the three tickets (`"XL" -> 0`) and the migration; apply; `types` holds `size: number;`; `plan -f tickets.ts` is refused P0102 at `tickets.ts:9`. A file that makes `route.host` an int is refused `P0501 route.host (field 1): read by this release (plan's route checks; the node's gateways)`, naming its readers as `stage3.sh` does, at its line, and moves no index. With `TSC`, `tickets.ts` fails the type check at line 9.
+  - 2.7: in `replay`, `approve -f web7.ts`; the server dies before its reply to `apply --approval`, which exits 4; after a restart, web runs on `fake-e`; the controller is killed and `fake-e` stopped; the retry with the same request ID prints `replayed`; `delete workload web`; `apply -f web7b.ts`; `fake-e` resumes. `explain --changeset` prints the lines `stage2.sh` step 7 fixes: retired, the name now the new object's, the applied revision, superseded by, the controller's decision on `fake-e`, the late report counted for nothing (E0105), and the reports that are missing, said once. The first change's outcome is not converged; the decisions on the old object after the node reconnects are only its stop, its tombstone and the delete's outcome. After one more restart, with `fake-e` stopped, `explain` of the replacement's changeset tells its convergence from the outcome's decision and does not call that report missing. These are every check `stage2.sh` step 7 makes on `explain` and `decisions`.
+  - 2.8: with `TSC`, every new example file but `tickets.ts` passes the type check, and `prod-typo.ts` fails it at line 6 with TS2561, "Did you mean to write 'memory'?".
+- **Example files,** all in `examples/stage5/`: `tenants.ts`, `broken.ts`, `fixed.ts`, `kind-team.ts`, `kind-ticket.ts`, `kind-ticket-v2.ts`, `tickets.ts`, `web7.ts`, `web7b.ts` and `prod-typo.ts`. `prod.ts` is unchanged from slice 1.
+- **Types for the kind that describes kinds** (`internal/authoring/types.go`): `TypeDecl`, `FieldDecl`, `SubFieldDecl`, `MigrationStep`, `FactDecl` and `DiagnosisDecl`, written by hand. `KindFields` now has `fields: FieldDecl[]`, `diagnoses?: DiagnosisDecl[]` and `migration?: MigrationStep[]`. These names are reserved, so no kind's type can take them.
+- **One `override` signature for every kind.** It was one overload for each kind. With overloads, a misspelled field gave TS2769, "No overload matches this call". With one generic signature it gives TS2561 and names the field meant.
+- **A mistake in a field an override wrote is shown at the override.** The tool records, for each field, the position of the last `override()` that wrote it. A refusal by the tool (T0105) or a rejection by the server whose field is one of those prints the override's `-->` line, then `  declared at FILE:LINE:COLUMN`. The position stored on the row stays the declaring call's.
+- **`scripts/stage5.sh try`** starts its server at time scale 10 with one fake node, `fake-a`, scripted to break `broken.ts` five ways. It prints four groups of commands to copy: declare, plan and apply; the layer and the read before it; five ways to break and the fix; the kinds, the tickets and the migration. `exit` stops the fake node too.
+
+**The three lows from slice 1's independent check,** each now HELD in the verifier's attack script:
+- **`throw-null`.** A `throw` that is the last statement the source map covers left a frame the map does not cover, so the refusal had no position. The tool now takes the nearest mapped point on that line of the joined script, forward and then back.
+- **`escape`.** Text from a source file is made printable wherever a `.ts` plan, apply or approve prints it: a refusal's facts, its first line's object and field, each file name in a `-->` or `declared at` line, the line of source text, and each line of a server's rejection. A control character other than a tab is written as `\x1b` or, in the C1 range, `\u009b`; a byte that is not part of a character in UTF-8, such as a lone 0x9b, as `\x9b`. A line longer than 120 bytes is cut before a character, never inside one. A line ends at a carriage return as well as a line feed, as the engine and an editor count lines, so the text printed is the line the position names. Shown by the independent check's `esc-twice`, `esc-server`, `esc-file`, `esc-c1`, `esc-utf8cut` and `cr-line`, each BROKEN before and HELD after.
+- **A field a layer wrote is found by its whole name.** The override's position is the longest field name it wrote that the rejection's path is, or starts with before a `.`, `[` or space. A field named `a.b` is found whole, and a rejection with no field is never put at an override. Shown by `ovr-dotted` and `ovr-empty-field`.
+- **`override-position`.** As above: a value an override wrote is reported at the override.
+
+**Departures from the plan.**
+- **`kinds.ts` and `kinds-v2.ts` are three files: `kind-team.ts`, `kind-ticket.ts` and `kind-ticket-v2.ts`.** Two reasons. A kind cannot refer to a kind declared in the same changeset: `ticket.team` is refused P0202, "refers to the kind team, which tenant root/demo cannot see". So `team` is applied on its own first, and `kind-ticket.ts` imports it. And a source file named `kinds.ts` hides the generated `kinds.d.ts`: TypeScript drops `X.d.ts` when `X.ts` is in the same project, so every call was an error. `kind-ticket-v2.ts` is a layer on `kind-ticket.ts`; it maps the field list and changes one field's type.
+- **`broken.ts` declares six workloads, `orders` and `shop` in place of `api` and `web`.** The fifth break needs a callee that is not ready, so it takes two workloads. The fake node's script names workloads by name, in every tenant; `api=needenv:DB_HOST` would break `demo`'s `api` on the same node. `fixed.ts` gives `orders` its `DB_HOST`.
+- **`tenants.ts` is new.** Steps 4 and 7 each need a fresh tenant; the file declares `lab` and `replay`.
+- **`web7b.ts` is a layer on `web7.ts`** that changes the image, so step 7's replacement is visibly a different revision of the same declaration.
+- **The `route.host` file is written by the script into its work folder,** not kept in `examples/stage5/`. It is generated from `get kind route --field …`, with `host` made an int and a `convert` step added. A file written by hand would hold the seed's field list, which another track is changing.
+- **Step 1.2 no longer hard-codes 21 kinds.** It compares the names `list kind --tenant root` prints with the names in the generated `KindName`, name by name, and matches the `types` output exactly, its count included. Another track is adding a seed kind.
+- **Step 2.8 is new:** the type check of the new example files, and of the layer with a typo.
+- **The surface changed in two places,** both in "The TypeScript surface": `override`'s one signature, and the override's position in a refusal.
+
+**Changed lines of existing steps in `scripts/stage5.sh`:**
+- Step 1.2: `need "21 kinds as root/demo sees them"` became a check that runs `list kind --tenant root` before `types`; that `types` printed exactly `wrote …/kinds.d.ts: N kinds as root/demo sees them, read at index X` and the `tsconfig.json` line, N being the number of kinds listed; and that the kind names listed and the names in `KindName` are one set. It is stronger than the fixed count: a dropped, added or renamed kind fails it.
+- `cleanup` also continues and kills the fake nodes step 2 started, and waits for them. A run stopped by SIGINT or SIGHUP removes its work folder, with the tokens and the secrets key; a failed step still keeps it.
+- `try`: the server line gains `--time-scale 10 --progress-deadline 8s`; a node token, a fake node and its stop in `finish` are added; the closing message and the list of commands are longer.
+- The loop that printed "not built" runs for 3 and 4, not 2, 3 and 4.
+
+**Shortcuts.**
+- **2.3 checks nothing of its own.** Demonstration steps 1 to 3 are 1.3 to 1.5.
+- **The kinds of step 6 are declared in `demo`,** beside api and web, not in a tenant of their own.
+- **`try` prints the index before the layer as an example** ("say 1.8"); a person reads the real one from demo.ts's apply.
+
+**Found wrong, not fixed.**
+- **A column from the engine counts from 0 in places where an editor counts from 1.** A name never declared at `6:15` is the 16th character of its line. A token at the start of a line has column 0, which prints as no column (`throw Symbol()`). Fixing it moves step 1.6's expected positions, so it is left for the column work slice 3 or 4 does.
+- **The tool's column for a rejection is the declaring call's opening parenthesis; the type checker's is the field.** `prod-typo.ts` is `6:9` from the tool and `(6,17)` from `tsc`. Decision 1's cost: the server sees data, not tokens.
+- **The P0202 for a kind referring to a kind in the same changeset was printed twice.** Not looked into.
+- **The server takes `"3"` for an int,** as the plan found. `tsc` flags lines 7, 8 and 9 of `tickets.ts` after the migration; the tool refuses line 9 only.
+
+**Limits.**
+- **A fake node plays each failure by the workload's name,** in every tenant on it. Step 4 needs names no other tenant uses.
+- **The second order of steps 5 and 6** stays `stage3.sh` step 4's, on JSON, as planned.
+- **`stage2.sh` step 1's eight further diagnoses** stay there, as planned.
+- **SIGKILL leaves processes and secrets behind.** No trap runs on SIGKILL. Killing `stage5.sh` leaves its server and fake nodes running, with the work folder (`timing-kill`). Killing the shell of `try` leaves its server and fake node running, its folder with `tokens` and `secrets.key`, and `bin/n`, which holds an admin token. While `try` is open, `bin/n` holds that admin token (mode 700).
+- **The fake node's token is on its command line,** in `try` and step 2 as in `stage2.sh`, so `ps` shows it.
+- **Escapes not covered:** a thrown message is printed whole, however long (`esc-long`); a right-to-left override (U+202E) is a format character, not a control one, and is printed as itself (`esc-bidi`); the JSON path prints a server's rejection as it always has.
+- **Not run:** an editor; `stage2.sh`, `stage3.sh`, `stage4.sh` and `typed-refs.sh`; any other machine.
+
+**What this means for the ADRs.** The plan's list for slice 2 stands, with these changes:
+- **`docs/build-plan.md`, stage 5, done-when step 1:** "Built: the seven steps run from TypeScript files in `stage5.sh` step 2, one of them a layer that imports its base. Steps 5 and 6 run in one order from files; both orders are stage 3's. A kind that refers to another is applied after it, in a second file, because the store finds a referred kind only among kinds already committed."
+- **`docs/design.md`, Authoring, "Reuse is ordinary code":** "A layer is a file that imports its base and calls `override` on what it declared. It replaces whole fields, a list or a map included, as the store does. A mistake in a field the layer wrote is shown at the layer's line, with the base's line below it."
+- **`docs/design.md`, Authoring, "Types are generated from the kinds":** stands: "A kind a tenant declares has a typed function after the tool is run again, and a migrated field has its new type."
+- **ADR 0016, Consequences, "Plain style … is a convention":** "In the first build's examples a layer is an import and one call, and a helper function is used twice: for a command line that two workloads share, and for the fields six workloads share, each written at its call."
+
+**Invariants step 2 proves,** in words that do not depend on the engine or the bundler:
+- A layer changes a base's objects without editing the base, and the plan of the layer shows exactly the fields it overrides as changes.
+- A mistake in a field a layer wrote is shown at the layer's line, and the declaration's line is shown with it.
+- Moving a declaration in its file changes no object, and leaves the stored position as it was.
+- Each step of the first demonstration gives the same result from source files as from JSON files.
+- The types follow the kinds. A kind a tenant declares has a function after the next `types`, and a migrated field has its new type.
+- An approval of a file's changeset is applied later without the file.
+- A refused source file writes nothing, in a layer or after a kind changed under it.
+
+**Runs, on the laptop.** The worktree was made from an older commit, before slice 1; it was fast-forwarded to `main` (`git merge --ff-only`) before any file was written. `TSC=<a native tsc> scripts/stage5.sh` passed, 1.1 to 1.14 and 2.1 to 2.8, once with `TMPDIR` as the shell gives it (a path through a link) and once with its real path. `scripts/stage1.sh` passed. `go build ./...` and `go vet ./...` are clean, `gofmt -l` prints nothing, and `debug seed --check` prints the same pin as before, `sha256:6cb99cbf…1fcd1`. The verifier's attack script: 27 HELD and 12 BROKEN before, 30 HELD and 9 BROKEN after, in both forms of `TMPDIR`; no case that held before broke. `scripts/stage5.sh try` was run with a scripted shell that typed each printed command; each printed what the comment beside it says.
+
+**After the independent check of slice 2.** The fixes above for `escape`, `ovr-dotted` and `ovr-empty-field`, and the stronger checks in 1.2, 2.6 and 2.7, came after it. Its attack script, `verify/attack/stage5-slice2-attacks.sh` with `TSC` set: 23 HELD, 8 BROKEN and 2 NOTE before; 31 HELD, 0 BROKEN and 2 NOTE after, in both forms of `TMPDIR`. The two NOTEs are `esc-long` and `esc-bidi`, listed under Limits. The slice 1 attack script still gives 30 HELD and 9 BROKEN. `TSC=<a native tsc> scripts/stage5.sh` passed 1.1 to 1.14 and 2.1 to 2.8 in both forms; `scripts/stage1.sh` passed; build, vet and `gofmt` are clean; the seed pin is unchanged. A run of `STEPS=1 scripts/stage5.sh` sent SIGINT after 2 s exited 130 and left no folder and no server.

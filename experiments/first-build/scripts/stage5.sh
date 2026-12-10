@@ -32,7 +32,12 @@ if [ "${1:-}" = try ]; then
 	nice -n 19 go build -p 2 -o bin/nextgen ./cmd/nextgen || exit 1
 	T=$(mktemp -d "$TMPROOT/stage5-try.XXXXXX")
 	SPID=""
+	FPID=""
 	finish() {
+		if [ -n "$FPID" ]; then
+			kill -TERM "$FPID" 2>/dev/null
+			wait "$FPID" 2>/dev/null
+		fi
 		if [ -n "$SPID" ]; then
 			kill -TERM "$SPID" 2>/dev/null
 			wait "$SPID" 2>/dev/null
@@ -40,7 +45,7 @@ if [ "${1:-}" = try ]; then
 		rm -rf "$T"
 		rm -f bin/n
 		say ""
-		say "stopped the server; removed its directory and bin/n"
+		say "stopped the server and the fake node; removed their directory and bin/n"
 		say "to try again: scripts/stage5.sh try"
 		say "to run the steps: scripts/stage5.sh"
 	}
@@ -48,7 +53,11 @@ if [ "${1:-}" = try ]; then
 	trap 'exit 1' INT TERM HUP
 	TOKEN=$(bin/nextgen token add --file "$T/tokens" --person owner --role admin | tail -1)
 	[ -n "$TOKEN" ] || { say "token add printed no token"; exit 1; }
-	bin/nextgen server --dir "$T/store" --tokens "$T/tokens" --secret-key "$T/secrets.key" >"$T/server.out" 2>"$T/server.err" &
+	NODE=$(bin/nextgen token add --file "$T/tokens" --node fake-a | tail -1)
+	[ -n "$NODE" ] || { say "token add --node printed no token"; exit 1; }
+	# Time scale 10, as stage2.sh runs: a diagnosis shows in seconds, not minutes.
+	bin/nextgen server --dir "$T/store" --tokens "$T/tokens" --secret-key "$T/secrets.key" \
+		--time-scale 10 --progress-deadline 8s >"$T/server.out" 2>"$T/server.err" &
 	SPID=$!
 	i=0
 	while [ ! -f "$T/store/nextgen.addr" ]; do
@@ -57,6 +66,13 @@ if [ "${1:-}" = try ]; then
 		[ $i -gt 300 ] && { say "the server was not ready within 30 s"; exit 1; }
 		sleep 0.1
 	done
+	# One fake node, scripted to break broken.ts's workloads five ways. A name not in its
+	# script runs as it should, so demo.ts's workloads become ready on it.
+	mkdir -p "$T/fake-a"
+	bin/nextgen fake run --server "http://$(cat "$T/store/nextgen.addr")" --node fake-a --token "$NODE" --dir "$T/fake-a" \
+		--script "missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,orders=needenv:DB_HOST,shop=waitfor:orders" \
+		--time-scale 10 >"$T/fake-a.log" 2>&1 &
+	FPID=$!
 	{
 		say '#!/bin/sh'
 		say "# Written by scripts/stage5.sh try, and removed when its shell exits."
@@ -65,9 +81,10 @@ if [ "${1:-}" = try ]; then
 	chmod 700 bin/n
 	cat <<'EOF'
 
-A server is running on a fresh store. bin/n is nextgen with that server filled in.
-Type these, one at a time:
+A server is running on a fresh store, at time scale 10, with one fake node, fake-a.
+bin/n is nextgen with that server filled in. Type these, one at a time.
 
+Declare, plan, apply:
   bin/n apply -f examples/stage5/tenant.ts --tenant root
   bin/n types --tenant demo --out examples/stage5
   bin/n plan -f examples/stage5/demo.ts --tenant demo
@@ -76,7 +93,33 @@ Type these, one at a time:
   bin/n plan -f examples/stage5/mistakes/misspelled-field.ts --tenant demo
   bin/n evaluate -f examples/stage5/demo.ts --tenant demo     # optional: the JSON it becomes
   code examples/stage5                                         # optional: open mistakes/ and see the editor flag imge
-  exit                                                         # stops the server and cleans up
+
+A layer: prod.ts changes web's memory and env without editing demo.ts. Note the index
+demo.ts's apply printed ("committed at index 1.8", say): it is the state before the layer.
+  bin/n plan -f examples/stage5/prod.ts --tenant demo
+  bin/n apply -f examples/stage5/prod.ts --tenant demo
+  bin/n get workload web --tenant demo --field source          # still demo.ts: where web is declared
+  bin/n plan -f examples/stage5/prod-typo.ts --tenant demo     # a typo in a layer, shown at the layer's line
+  bin/n get workload web --tenant demo --at 1.8                # web as it was before the layer
+
+Five ways to break, and one fix (the fake node plays each failure):
+  bin/n apply -f examples/stage5/tenants.ts --tenant root
+  bin/n apply -f examples/stage5/broken.ts --tenant lab
+  bin/n view workload crash --tenant lab                       # after a few seconds; also missing, listener, hog, orders, shop
+  bin/n apply -f examples/stage5/fixed.ts --tenant lab
+  bin/n view workload shop --tenant lab                        # ready; its revision did not change
+
+A kind, its objects, and an incompatible change to it:
+  bin/n apply -f examples/stage5/kind-team.ts --tenant demo
+  bin/n apply -f examples/stage5/kind-ticket.ts --tenant demo
+  bin/n types --tenant demo --out examples/stage5              # ticket() appears; size is a string
+  bin/n apply -f examples/stage5/tickets.ts --tenant demo
+  bin/n plan -f examples/stage5/kind-ticket-v2.ts --tenant demo   # each ticket, and what its size becomes
+  bin/n apply -f examples/stage5/kind-ticket-v2.ts --tenant demo
+  bin/n types --tenant demo --out examples/stage5              # size is now a number
+  bin/n plan -f examples/stage5/tickets.ts --tenant demo       # refused at "XL", the line the editor flags too
+
+  exit                                                         # stops the server and the fake node, and cleans up
 
 EOF
 	"${SHELL:-/bin/sh}"
@@ -103,13 +146,25 @@ fail() {
 trap 'exit 1' TERM
 export NEXTGEN_READ_CHECK=$WORK/nested-reads
 wants() { case " $STEPS " in *" $1 "*) return 0 ;; esac; return 1; }
+FAKES=""
 cleanup() {
+	local p
+	for p in $FAKES; do
+		kill -CONT "$p" 2>/dev/null
+		kill -9 "$p" 2>/dev/null
+	done
 	if [ -n "$PID" ]; then
 		kill -9 "$PID" 2>/dev/null
 		wait "$PID" 2>/dev/null
 	fi
+	wait 2>/dev/null
+	# A failed step keeps the work folder to be read; an interrupted run removes it, with
+	# the tokens and the secrets key in it.
+	[ -n "$STOPPED" ] && rm -rf "$WORK"
 }
+STOPPED=""
 trap cleanup EXIT
+trap 'STOPPED=1; exit 130' INT HUP
 
 OUT=""
 CODE=0
@@ -164,8 +219,17 @@ if wants 1; then
 	pass
 
 	step "1.2 types from the server's kinds"
+	# The kinds are the server's: every kind in the root, and none yet in demo. The names
+	# list prints and the names the types hold must be one set, compared name by name.
+	nx 0 list kind --tenant root
+	listed=$(say "$OUT" | awk '{print $1}' | sort)
+	nk=$(say "$listed" | grep -c .)
+	[ "$nk" -gt 0 ] || fail "list kind printed no kind"
 	nx 0 types --tenant demo --out "$WORK/types"
-	need "21 kinds as root/demo sees them"
+	[ "$OUT" = "$(say "$OUT" | grep -x "wrote $WORK/types/kinds.d.ts: $nk kinds as root/demo sees them, read at index [0-9]*\.[0-9]*")
+wrote $WORK/types/tsconfig.json" ] || fail "types printed other than $nk kinds: $OUT"
+	typed=$(sed -n 's/^type KindName = \(.*\);$/\1/p' "$WORK/types/kinds.d.ts" | tr -d '" ' | tr '|' '\n' | sort)
+	[ "$listed" = "$typed" ] || fail "the kinds listed and the kinds typed differ: $(diff <(say "$listed") <(say "$typed"))"
 	for want in 'declare function workload(name: string, fields: WorkloadFields): Workload;' \
 		'  image: string;' '  calls?: Ref<"workload">[];' '  memory?: Bytes;'; do
 		grep -q -F -x "$want" "$WORK/types/kinds.d.ts" || fail "kinds.d.ts lacks the line: $want"
@@ -378,7 +442,345 @@ EOF
 	pass
 fi
 
-for s in 2 3 4; do
+if wants 2; then
+	# Step 2: the whole first demonstration from source files, one of them a layer
+	# (plans/stage5.md, slice 2). It runs on the store step 1 left, on a server restarted at
+	# time scale 10 with a fake node, as stage2.sh runs; on a fresh store it first applies
+	# what step 1 would have.
+	SCALE=10
+	ADDR=$(cat "$D/nextgen.addr")
+	URL="http://$ADDR"
+	for n in fake-a fake-e; do
+		t=$("$BIN" token add --file "$TOK" --node "$n" | tail -1)
+		[ -n "$t" ] || fail "token add --node $n printed no token"
+		eval "TOKEN_$(say "$n" | tr - _)=\$t"
+	done
+	# start: the server on the same store and address, at time scale 10.
+	start() {
+		local i=0
+		rm -f "$D/nextgen.addr"
+		NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$D" --tokens "$TOK" --secret-key "$D.secrets.key" --listen "$ADDR" \
+			--time-scale $SCALE --progress-deadline 8s >>"$D.out" 2>>"$D.err" &
+		PID=$!
+		while [ ! -f "$D/nextgen.addr" ]; do
+			kill -0 "$PID" 2>/dev/null || fail "server exited while starting: $(tail -3 "$D.err")"
+			i=$((i + 1))
+			[ $i -gt 300 ] && fail "server not ready within 30 s"
+			sleep 0.1
+		done
+	}
+	stop() {
+		kill -TERM "$PID"
+		wait "$PID" || fail "server did not stop cleanly"
+		PID=""
+	}
+	kill9() {
+		kill -9 "$PID" 2>/dev/null
+		wait "$PID" 2>/dev/null
+		PID=""
+	}
+	dead() {
+		local i=0
+		while kill -0 "$PID" 2>/dev/null; do
+			i=$((i + 1))
+			[ $i -gt 100 ] && fail "server still running after its crash point"
+			sleep 0.1
+		done
+		wait "$PID" 2>/dev/null
+		PID=""
+	}
+	# fake NAME SCRIPT: a fake node in the background, its pid in FPID.
+	fake() {
+		local tok
+		mkdir -p "$WORK/$1"
+		tok=$(eval "printf '%s' \"\$TOKEN_$(say "$1" | tr - _)\"")
+		"$BIN" fake run --server "$URL" --node "$1" --token "$tok" --dir "$WORK/$1" --script "$2" --time-scale $SCALE >>"$WORK/$1/log" 2>&1 &
+		FPID=$!
+		FAKES="$FAKES $FPID"
+	}
+	stopfake() {
+		kill -CONT "$1" 2>/dev/null
+		kill -TERM "$1" 2>/dev/null
+		wait "$1" 2>/dev/null
+	}
+	# waitfor SECS PATTERN ARGS...: the client command every 100 ms until its output matches.
+	waitfor() {
+		local secs=$1 pat=$2 i=0
+		shift 2
+		while :; do
+			nx any "$@"
+			[ "$CODE" = 0 ] && say "$OUT" | grep -Eq "$pat" && return 0
+			i=$((i + 1))
+			[ $i -ge $((secs * 10)) ] && fail "waited $secs s for /$pat/ from nextgen $*; last: $OUT"
+			sleep 0.1
+		done
+	}
+	needre() { say "$OUT" | grep -Eq "$1" || fail "${2:-output} does not match /$1/: $OUT"; }
+	vf() { nx 0 view workload "$2" --tenant "$1" --field "$3"; say "$OUT"; }
+	uuid() { say "$1" | grep -o '[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}' | head -1; }
+	line() { say "$OUT" | grep "^$1" | head -1; }
+	index() { nx 0 status --field generation; local g=$OUT; nx 0 status --field last; say "$g.$OUT"; }
+	stop
+	start
+
+	step "2.1 a declaration that moves changes nothing"
+	nx any get workload web --tenant demo --field id
+	if [ "$CODE" != 0 ]; then
+		say "(step 1 did not run: applying tenant.ts and demo.ts first)"
+		nx 0 apply -f $EX/tenant.ts --tenant root
+		nx 0 apply -f $EX/demo.ts --tenant demo
+	fi
+	n=$(lineof $EX/demo.ts 'workload("web"')
+	{
+		say "// Two lines added at the top move every declaration down by two."
+		say "// Nothing else changes."
+		cat $EX/demo.ts
+	} >"$WORK/moved.ts"
+	nx 0 plan -f "$WORK/moved.ts" --tenant demo
+	need "= workload api "
+	need "= workload web "
+	has "~ " && fail "the moved file plans a change: $OUT"
+	nx 0 apply -f "$WORK/moved.ts" --tenant demo
+	need "unchanged: nothing to propose"
+	nx 0 get workload web --tenant demo --field source
+	[ "$OUT" = "$EX/demo.ts:$n" ] || fail "web's source is \"$OUT\", want $EX/demo.ts:$n: the stored line stays the old one (decision 7)"
+	say "the moved copy plans no change and applies nothing; the stored position stays $OUT"
+	pass
+
+	step "2.2 the layer: prod.ts on demo.ts"
+	BEFORE=$(index)
+	nx 0 plan -f $EX/prod.ts --tenant demo
+	say "$OUT"
+	need "= workload api "
+	need "~ workload web "
+	# The changed fields are the lines indented four spaces under "~ workload web" that name a field.
+	ch=$(say "$OUT" | awk '/^~ workload web /{on=1; next} /^[^ ]/{on=0} on && /^    [a-z_]+ \(field [0-9]+\):/{print $1}' | tr '\n' ' ')
+	[ "$ch" = "memory env " ] || fail "the layer changes \"$ch\", want \"memory env \""
+	need "memory (field 7): 134217728 -> 536870912"
+	need 'env (field 9): {"LOG_LEVEL":"info"} -> {"LOG_LEVEL":"warn"}'
+	nx 0 apply -f $EX/prod.ts --tenant demo
+	need "update workload web "
+	has "workload api" && fail "the layer's apply wrote api: $OUT"
+	nx 0 get workload web --tenant demo --field source
+	[ "$OUT" = "$EX/demo.ts:$n" ] || fail "after the layer web's source is \"$OUT\", want the declaring call $EX/demo.ts:$n"
+	nx 0 get workload web --tenant demo --field memory
+	[ "$OUT" = 536870912 ] || fail "web's memory is $OUT after the layer"
+	# A mistake in a layer is shown at the layer's override, with the declaration under it.
+	at=$(last)
+	nx 2 plan -f $EX/prod-typo.ts --tenant demo
+	need 'error[P0103] web.memroy'
+	need "  --> $EX/prod-typo.ts:$(lineof $EX/prod-typo.ts 'override(web'):"
+	need "  declared at $EX/demo.ts:$n:"
+	nx 2 apply -f $EX/prod-typo.ts --tenant demo
+	[ "$(last)" = "$at" ] || fail "a refused layer moved the last index from $at to $(last)"
+	say "the layer changed web's memory and env and nothing else; web's source is still $EX/demo.ts:$n; a typo in a layer is shown at the layer's line"
+	pass
+
+	step "2.3 demonstration steps 1 to 3: declare, plan, apply"
+	if wants 1; then
+		say "shown by 1.3 to 1.5: two workloads with a typed reference, the plan, one atomic apply"
+		pass
+	else
+		say "SKIP 2.3: step 1 did not run"
+	fi
+
+	step "2.4 demonstration step 4: five ways to break, from broken.ts"
+	nx 0 apply -f $EX/tenants.ts --tenant root
+	fake fake-a "missing=fail,crash=exit:1,listener=listen:9090,hog=oom:200,orders=needenv:DB_HOST,shop=waitfor:orders"
+	PA=$FPID
+	nx 0 apply -f $EX/broken.ts --tenant lab
+	need committed
+	for c in 'missing|^ *error\[R0101\] missing: image does-not-exist:1 cannot be pulled' \
+		'crash|^ *error\[R0102\] crash exits on start: code 1 after [0-9.]+ s, before it was ever ready' \
+		'listener|^ *error\[R0105\] listener has run [0-9.]+ s \(ready_within 1 s\); port 8080 does not accept connections' \
+		'hog|^ *error\[R0106\] hog ran out of memory: killed at its limit of 64 MiB after [0-9.]+ s' \
+		'orders|^ *error\[R0102\] orders exits on start: ' \
+		'shop|^ *error\[R0107\] shop has run [0-9.]+ s and is not ready; it calls orders, which is not ready'; do
+		waitfor 15 "${c#*|}" view workload "${c%%|*}" --tenant lab
+		say "$OUT" | grep -E "${c#*|}" | head -1
+	done
+	nx 0 get workload crash --tenant lab --field source
+	[ "$OUT" = "$EX/broken.ts:$(lineof $EX/broken.ts 'workload("crash"')" ] || fail "crash's source is \"$OUT\""
+	nx 0 get workload shop --tenant lab --field rev
+	shoprev=$OUT
+	from=$(last)
+	nx 0 plan -f $EX/fixed.ts --tenant lab
+	need "~ workload orders "
+	need 'env (field 9): {} -> {"DB_HOST":"db.internal"}'
+	[ "$(say "$OUT" | grep -c '^~ ')" = 1 ] || fail "fixed.ts changes more than orders: $OUT"
+	nx 0 apply -f $EX/fixed.ts --tenant lab
+	waitfor 15 '^ready$' view workload orders --tenant lab --field ready
+	waitfor 15 '^ready$' view workload shop --tenant lab --field ready
+	waitfor 15 'ended.*ready' decisions --from "$from" --tenant lab --workload shop --kind diagnosis
+	nx 0 get workload shop --tenant lab --field rev
+	[ "$OUT" = "$shoprev" ] || fail "shop's revision changed from $shoprev to $OUT"
+	say "after fixed.ts: orders ready; shop's R0107 ended by itself at rev $shoprev"
+	stopfake "$PA"
+	waitfor 15 '^$' node fake-a --field session
+	pass
+
+	step "2.5 demonstration step 5: the state as it was before the layer"
+	nx 0 get workload web --tenant demo --at "$BEFORE"
+	need "as of index $BEFORE"
+	needre '^ +7 memory +134217728$' "web as of $BEFORE"
+	needre '^ +calls\[0\] -> api [0-9a-f-]+$' "web as of $BEFORE"
+	nx 0 get workload web --tenant demo --at "$BEFORE" --field memory
+	[ "$OUT" = 134217728 ] || fail "web's memory as of $BEFORE is $OUT, want 134217728"
+	say "web as of $BEFORE: memory 134217728 (128Mi), calls[0] -> api; now 536870912"
+	pass
+
+	step "2.6 demonstration step 6: a kind changed incompatibly, from source files"
+	nx 0 apply -f $EX/kind-team.ts --tenant demo
+	need "insert kind team"
+	nx 0 apply -f $EX/kind-ticket.ts --tenant demo
+	need "insert kind ticket"
+	has "kind team" && fail "kind-ticket.ts wrote team again: $OUT"
+	nx 0 types --tenant demo --out "$WORK/types6"
+	grep -q -F 'declare function ticket(name: string, fields: TicketFields): Ticket;' "$WORK/types6/kinds.d.ts" || fail "kinds.d.ts has no function ticket"
+	tsize() { awk '/^interface TicketFields \{/{on=1} on && /^  size/{print; exit}' "$1"; }
+	[ "$(tsize "$WORK/types6/kinds.d.ts")" = "  size: string;" ] || fail "ticket's size is typed \"$(tsize "$WORK/types6/kinds.d.ts")\""
+	nx 0 apply -f $EX/tickets.ts --tenant demo
+	need "insert ticket rewrite-billing"
+	nx 0 plan -f $EX/kind-ticket-v2.ts --tenant demo
+	say "$OUT"
+	need "migration of kind ticket: revision 1 -> 2, tables of its own"
+	need "    ~ size (field 1): converted from string to int, fallback 0"
+	needre '^    ticket login-page [0-9a-f-]+ \(writer owner\): size: "3" -> 3$' "the plan"
+	needre '^    ticket refunds [0-9a-f-]+ \(writer owner\): size: "5" -> 5$' "the plan"
+	needre '^    ticket rewrite-billing [0-9a-f-]+ \(writer owner\): size: "XL" -> 0$' "the plan"
+	need "  3 objects rewritten"
+	nx 0 apply -f $EX/kind-ticket-v2.ts --tenant demo
+	need "3 objects rewritten into the kind's new revision"
+	nx 0 types --tenant demo --out "$WORK/types6"
+	[ "$(tsize "$WORK/types6/kinds.d.ts")" = "  size: number;" ] || fail "after the migration ticket's size is typed \"$(tsize "$WORK/types6/kinds.d.ts")\""
+	at=$(last)
+	nx 2 plan -f $EX/tickets.ts --tenant demo
+	t=$(lineof $EX/tickets.ts '"rewrite-billing"')
+	need 'error[P0102] rewrite-billing.size: the field "size" must be an integer, got "XL"'
+	need "  --> $EX/tickets.ts:$t:"
+	# route.host is read by the release: changing it is refused, naming its reader. The file is
+	# written from the route kind the server holds, so it follows any change to the seed.
+	{
+		printf 'kind("route", {\n'
+		for f in class converges; do
+			nx 0 get kind route --tenant root --field $f
+			printf '  %s: "%s",\n' $f "$OUT"
+		done
+		for f in copies diagnoses; do
+			nx 0 get kind route --tenant root --field $f
+			printf '  %s: %s,\n' $f "$OUT"
+		done
+		nx 0 get kind route --tenant root --field fields
+		printf '  fields: %s,\n' "$(say "$OUT" | sed 's/"name":"host","required":true,"type":{"base":"string","max_len":253}/"name":"host","required":true,"type":{"base":"int"}/')"
+		printf '  migration: [{ step: "convert", field: "host", fallback: 0 }],\n});\n'
+	} >"$WORK/route-host-int.ts"
+	grep -q '"name":"host","required":true,"type":{"base":"int"}' "$WORK/route-host-int.ts" || fail "the route kind's host field did not read as expected: $(cat "$WORK/route-host-int.ts")"
+	nx 2 apply -f "$WORK/route-host-int.ts" --tenant root
+	need "error[P0501] route.host (field 1): read by this release (plan's route checks; the node's gateways)"
+	need "  --> $WORK/route-host-int.ts:1:"
+	[ "$(last)" = "$at" ] || fail "a refused file moved the last index from $at to $(last)"
+	if [ -n "${TSC:-}" ]; then
+		C=$WORK/tsc6
+		mkdir -p "$C"
+		cp -R $EX/. "$C/"
+		cp "$WORK/types6/kinds.d.ts" "$WORK/types6/tsconfig.json" "$C/"
+		printf '{"extends":"./tsconfig.json","include":["kinds.d.ts","tickets.ts"]}\n' >"$C/t.json"
+		OUT=$(cd "$C" && "$TSC" -p t.json 2>&1) && fail "tickets.ts type-checks against the migrated kind"
+		need "tickets.ts($t,"
+		say "the type checker refuses tickets.ts at line $t too"
+	else
+		say "SKIP the type check of tickets.ts: no type checker (set TSC)"
+	fi
+	pass
+
+	step "2.7 demonstration step 7: approve, lose the reply, lose the controller, replace, reconnect"
+	fake fake-e web=late:3s
+	E=$FPID
+	nx 0 approve -f $EX/web7.ts --tenant replay
+	A1=$(uuid "$(line 'approval ')")
+	[ -n "$A1" ] || fail "approve printed no approval: $OUT"
+	nx 0 test crash reply-before
+	R=$("$BIN" id)
+	# The approval is applied by its identity, without the file.
+	nx 4 apply --approval "$A1" --request-id "$R" --tenant replay
+	dead
+	start
+	waitfor 15 '^1$' view workload web --tenant replay --field instance.generation
+	[ "$(vf replay web instance.node)" = fake-e ] || fail "web/0 is not on fake-e"
+	nx 0 get workload web --tenant replay --field id
+	W1=$OUT
+	nx 0 get workload web --tenant replay --field source
+	[ "$OUT" = "$EX/web7.ts:$(lineof $EX/web7.ts 'workload("web"')" ] || fail "the approved web's source is \"$OUT\""
+	kill9
+	kill -STOP "$E"
+	start
+	nx 0 apply --approval "$A1" --request-id "$R" --tenant replay
+	need replayed "the retry"
+	C1=$(uuid "$(line 'changeset ')")
+	nx 0 delete workload web --tenant replay
+	C2=$(uuid "$(line 'changeset ')")
+	nx 0 apply -f $EX/web7b.ts --tenant replay
+	need "insert workload web"
+	C3=$(uuid "$(line 'changeset ')")
+	nx 0 get workload web --tenant replay --field id
+	W2=$OUT
+	[ "$W1" != "$W2" ] || fail "the new web has the old identity"
+	cont=$(last)
+	kill -CONT "$E"
+	waitfor 20 '^converged$' view workload web --tenant replay --field outcome.state
+	[ "$(vf replay web instance.node)" = fake-e ] || fail "the new web is not on fake-e"
+	nx 0 explain --changeset "$C1"
+	say "$OUT"
+	needre "^ *workload web $W1: retired" "explain"
+	need "the name is now $W2" "explain"
+	needre '^ *applied: rev 1\.1' "explain"
+	needre "^ *outcome: superseded by $C2" "explain"
+	needre '^ *decision.*controller:instances.*generation 1.*fake-e' "explain"
+	needre '^ *ran: generation 1 on fake-e: late report .*counted for nothing \(E0105' "explain"
+	needre '^ *missing: reports from before this control plane started at [0-9:.]+ \(index [0-9.]+\) are not kept: generation 1 on fake-e$' "explain"
+	# The rest of stage2.sh step 7's checks, on the same lines.
+	[ "$(say "$OUT" | grep -c 'not kept')" = 1 ] || fail "explain says more than once what a restart lost"
+	say "$OUT" | grep '^ *outcome:' | grep -q converged && fail "W1's outcome converged"
+	nx 0 decisions --from "$cont" --target "$W1"
+	say "$OUT" | grep -v 'controller:instances .*\[update instance [^ ]* stopped' |
+		grep -v 'controller:retirement .*\[tombstone workload web retired\]' |
+		grep -v 'controller:outcomes .*\[update outcome [^ ]* converged\]' | grep -q . &&
+		fail "decisions for W1 after the reconnect: $OUT"
+	[ "$(say "$OUT" | grep -c 'controller:instances')" -le 1 ] || fail "more than one instance decision for W1 after the reconnect: $OUT"
+	kill -STOP "$E"
+	kill9
+	start
+	nx 0 explain --changeset "$C3"
+	needre '^ *outcome: converged at .*: generation 1 on fake-e, session [0-9.]+, report [0-9]+' "explain after a restart"
+	needre "^ *ran: generation 1 on fake-e: ready for [0-9]+ ms \\(session [0-9.]+, report [0-9]+\\), as the outcome's decision records it" "explain after a restart"
+	needre '^ *missing: reports from before this control plane started .* are not kept: generation 1 on fake-e$' "explain after a restart"
+	say "$OUT" | grep -q 'no counted report' && fail "explain calls W2's converging report missing: $OUT"
+	stopfake "$E"
+	pass
+
+	step "2.8 the type checker on the demonstration's files"
+	if [ -z "${TSC:-}" ]; then
+		say "SKIP 2.8: no type checker (set TSC)"
+	else
+		C=$WORK/tsc8
+		mkdir -p "$C"
+		cp -R $EX/. "$C/"
+		# tickets.ts is left out: 2.6 checks it against the migrated kind.
+		nx 0 types --tenant demo --out "$WORK/types8"
+		cp "$WORK/types8/kinds.d.ts" "$WORK/types8/tsconfig.json" "$C/"
+		printf '{"extends":"./tsconfig.json","include":["kinds.d.ts","tenants.ts","broken.ts","fixed.ts","web7.ts","web7b.ts","kind-team.ts","kind-ticket.ts","kind-ticket-v2.ts"]}\n' >"$C/ok.json"
+		OUT=$(cd "$C" && "$TSC" -p ok.json 2>&1) || fail "the demonstration's files do not type-check: $OUT"
+		printf '{"extends":"./tsconfig.json","include":["kinds.d.ts","prod-typo.ts"]}\n' >"$C/typo.json"
+		OUT=$(cd "$C" && "$TSC" -p typo.json 2>&1)
+		need "prod-typo.ts($(lineof $EX/prod-typo.ts 'override(web'),"
+		need "TS2561"
+		need "'memroy'"
+		say "$(say "$OUT" | head -1)"
+		pass
+	fi
+fi
+
+for s in 3 4; do
 	if wants $s; then
 		step "$s"
 		say "not built (slice $s)"

@@ -148,6 +148,10 @@ _Avoid_: Namespace, project, account, organization
 A tenant's share of the control plane itself: write rate, changeset size, query cost, evaluation, subscriptions and history storage. Writes pass a fair write queue that follows the tenant tree, one changeset a turn.
 _Avoid_: Rate limit, API priority, throttling
 
+**Usage**:
+What a tenant has been charged for, by resource, share and actor. The first build charges writes to the control plane's log only: each entry is charged to exactly one tenant, one entry and its payload's bytes plus 1 KiB, in the changes share or the decisions share, under the actor that wrote it. It is derived from the log, so a rebuild reaches the same figures, and it counts from the bootstrap. A tenant reads its own usage and that of the tenants below it, and no other. Usage only measures: the control-plane quota refuses, and in the first build nothing is refused for usage.
+_Avoid_: Metrics, billing, consumption
+
 **Query worker**:
 A process outside the control plane that runs one tenant's queries under operating-system limits, and says what time its data is from. Where it reads is not yet decided. A query is charged to the tenant its actor authenticated as.
 _Avoid_: Executor, query sandbox

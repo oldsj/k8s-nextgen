@@ -1,0 +1,736 @@
+# Stage 5: authoring in TypeScript
+
+This piece lets the command-line tool take a TypeScript file wherever it takes a changeset as JSON. `plan`, `apply` and `approve` evaluate the file into a changeset and send it. The server checks it as it checks any changeset. Types for an editor are generated from the kinds the running server holds. A mistake is refused with the file, line and column it was written at, and a diagnosis on a running workload prints the line that declared it.
+
+It is stage 5 of the [build plan](../../../docs/build-plan.md), and it tests [ADR 0015](../../../docs/adr/0015-agent-native.md) and [ADR 0016](../../../docs/adr/0016-typescript-as-the-authoring-language.md). It starts from the experiment in `experiments/config-bakeoff-typescript` ([its write-up](../../../docs/research/config-language-bakeoff-typescript.md)), which is read, not imported.
+
+When the piece is done:
+
+- `nextgen plan -f demo.ts --tenant demo` plans what `demo.ts` declares. `apply` and `approve` take the same file.
+- `nextgen types --tenant demo --out DIR` writes `kinds.d.ts` from the server's kinds, so an editor flags a wrong field before anything is sent.
+- The seven steps of the first demonstration run from TypeScript files, one of them a layer on a base.
+- A workload whose process exits on start gets a diagnosis that prints the file and line that declared it.
+- A file that loops for ever, or allocates without bound, is stopped at a budget, in a separate process, with a code, the limit and what enforced it.
+
+Left out, as the build plan says: sources in Git and delivery from Git; evaluation inside the control plane; where tenant code runs ([ADR 0022](../../../docs/adr/0022-control-plane-quota-and-authorization.md)). Also left out here, with reasons under "Limits left short of the design": deleting what a file no longer declares, a type checker inside the tool, a check for plain style, and packages shared between sources ([ADR 0016, Open](../../../docs/adr/0016-typescript-as-the-authoring-language.md#open)).
+
+**No seed change, no new release and no change to the log entry in any slice.** The piece changes nothing in `internal/controllers`, `internal/admission` or `internal/kinds`, where the controller model is being built beside it.
+
+A word on words. In the glossary a source is a Git repository and ref that the cluster evaluates. This piece evaluates a file on a person's machine. It is called a source file here, and nothing in the store names it except the source position on the rows it wrote.
+
+## What exists today, checked
+
+Checked on the laptop (Apple silicon, macOS, Go 1.26.5) on 9 December 2026, against the tree at commit `d7331b4`.
+
+**The experiment still runs.** Built today, `tsconf` gave the same results as its write-up on its own files:
+
+- the plain production layer evaluates to JSON;
+- `imge` is refused at `1-misspelled-field.ts:19:28`, with "did you mean";
+- an endless loop stops at 2.00 s, naming its line;
+- unbounded recursion stops in 0.01 s at call depth 2,000;
+- a doubling array stops at the 256 MiB heap limit after 0.82 s, with the process at 454 MiB resident;
+- ten million workloads stop at the same limit after 1.16 s, at 295 MiB resident;
+- 2 GiB inside one built-in call cannot be interrupted, and the watchdog ends the process;
+- `import "node:fs"` and `Date.now()` are refused.
+
+**What the experiment does not have.** It reads a fixed file of two flat kinds. It validates in its own Go code. It has no server, no tenants, no records inside lists, no quantities with units as this prototype writes them, and its references carry a key. None of its Go is carried as is. Its engine set-up (`engine.go`), its prelude (`gen.go`) and its inputs under `mistakes/` and `hostile/` are the starting text.
+
+**What the prototype already has.**
+
+- **A changeset's position is already stored.** `apply -f FILE` marks each change with the file as typed and the line it starts on (`readSourced` in `internal/cli/write.go`). Admission copies it to the row (`entry.Source`, `path` and `line`). The store keeps it in the `source` column of the kind's table and of its history table, so it is kept per revision. `get --field source` prints it, and `stage1.sh` step 2 fixes it (`two-workloads.json:6`). It is not in the canonical diff, and a change of position alone writes nothing.
+- **A client can read every kind in full.** `GET /v1/objects?tenant=T&kind=kind` returns each kind object with its fields: name, type, required, default, effect, and a record's sub-fields. That is enough to generate types. A token scoped below the root cannot read the root's kind objects, though, so it cannot read the seed kinds this way (decision 4).
+- **A refusal is data.** A plan returns `kinds.Rejection` values with a code, the object's name, a field path and a message. A refused apply returns the same in `api.StatusError.Rejections`. A rejection names the object by name only, not by kind.
+- **A plan's canonical diff is stable.** Two plans of one file against one store print the same `diff sha256:…` line. So "this TypeScript file and that JSON file mean the same changeset" can be checked by comparing one line.
+- **A reference is a name on the wire.** `"calls": ["api"]` is what the server takes. The store resolves it, keeps the target's identity, and refuses a delete of the target (P0301). An unresolved `calls` waits; it is not refused.
+- **Kind names do not shadow.** A tenant's kind may not take a name a kind above or below it uses (P0207), so the kinds a tenant sees are a plain union up the tenant tree.
+- **A view prints a diagnosis** as `error[R0102] crash exits on start: …` with its facts, and `explain` prints it under `diagnosis:`. Neither prints a position today.
+- **Evaluation limits under a cgroup have a precedent.** The agent makes cgroups under `/sys/fs/cgroup/nextgen/` on the test VM, as root, and removes any it does not know as an orphan (`internal/agent/sandbox/cgroup.go`, `internal/agent/agent/adopt.go`).
+
+**The two libraries, measured in a scratch copy of the prototype** with one call to each linked in:
+
+| Build | Before | After | Added |
+|---|---|---|---|
+| macOS arm64, default | 28.3 MiB (29,632,210 bytes) | 42.3 MiB (44,324,178) | 14.0 MiB |
+| macOS arm64, stripped (`-ldflags="-s -w"`) | 19.5 MiB (20,470,098) | 29.9 MiB (31,303,938) | 10.3 MiB |
+| Linux arm64, default | not built | 41.9 MiB (43,904,861) | |
+| Linux amd64, default | not built | 45.2 MiB (47,361,922) | |
+
+Both cross-compile with no C toolchain, and `go vet` passes. The experiment measured 18 MiB for the pair on a small program; less is added here because the prototype already links part of what they need.
+
+**The proposed type surface was checked with a real type checker.** A hand-written `kinds.d.ts` in the shape of "The TypeScript surface" below, the example `demo.ts` and its layer, were checked with the native TypeScript 7.0.2 compiler. The two files pass. `imge` gets `TS2561 … Did you mean to write 'image'?` at its own line and column. A volume's handle in `calls`, a bare name in `calls`, `"1GB"` for a memory size and a handle that was never declared each get an error at their own token. No editor was run.
+
+## The TypeScript surface
+
+This is what carries over if the engine changes. A rewrite may strip types with another tool and run the result in another sandbox. These three things should read the same after it: what a source file may call, what the generated types say, and what a refusal looks like. None of them names goja or esbuild.
+
+### What a source file may call
+
+Everything is global. A source file imports nothing to use it.
+
+| Call | What it does |
+|---|---|
+| `workload(name, fields)`, and one such function for each declared kind the tenant sees | Declares the object and returns its handle. The function is the kind's name in camel case: `workload`, `route`, `tenant`, `kind`, `identityProvider`. Declaring one kind and name twice is refused. |
+| `declare(kind, name, fields)` | The same, for a kind whose name cannot be a function's name: a reserved word, or a name one of the calls in this table has. |
+| a handle | The value a declaring call returns. It can stand wherever a reference to its kind is expected. `handle.name` is its name. `handle.fields` is what the file has written for it so far, frozen. It holds no defaults: the server fills those, and the plan shows each one. |
+| `ref(kind, name)` | A reference by name to an object this file does not declare. The server decides what an unresolved one means. |
+| `override(handle, fields)` | Replaces whole fields of an object already declared. This is how a layer changes a base without editing it. A list or a map is replaced whole, as the store replaces it. |
+| `objects(kind)` | The handles of that kind declared so far, in order. |
+
+The rules a source file runs under:
+
+- **It evaluates to puts, in the order declared.** One put for each object, holding what was written after every override. It deletes nothing.
+- **It is sealed.** No clock, no randomness, no environment, no network, no timers, no code built from a string. It may import only `.ts` and `.json` files by relative path inside the entry file's folder.
+- **It gives the same changeset every time.** Nothing it can read changes between two runs.
+- **A value is copied when it is declared.** Changing a shared object afterwards changes nothing already declared.
+- **The tool judges three things and no more:** whether the file evaluates, whether an object is declared twice, and whether a reference is written as a handle or `ref()` of the right kind. Every other check is the server's, on the changeset.
+
+### What the generated types say
+
+`nextgen types` writes one file, `kinds.d.ts`, from the kinds a tenant sees. Its first lines name the tenant and a hash of those kinds, and nothing that changes when the kinds do not. An excerpt, for the seed's workload:
+
+```ts
+// Generated by `nextgen types --tenant root/demo`. Do not edit: run it again.
+// kinds sha256:…
+
+/** A byte count: whole bytes, or digits and a unit, such as "256Mi" or "1G". */
+type Bytes = number | `${number}${"k" | "M" | "G" | "T" | "Ki" | "Mi" | "Gi" | "Ti"}`;
+/** A duration: whole milliseconds, or digits and a unit, such as "10s" or "500ms". */
+type Duration = number | `${number}${"ms" | "s" | "m" | "h"}`;
+
+type KindName = "gateway" | "route" | "secret" | "tenant" | "volume" | "workload" /* and the rest */;
+
+/** A reference to an object of kind K: a handle, or ref(kind, name). */
+interface Ref<K extends KindName> {
+  readonly ref: { readonly kind: K; readonly name: string };
+}
+
+/** The fields of a workload, as a source file writes them. */
+interface WorkloadFields {
+  /** Required. At most 512 bytes. A change replaces the instance. */
+  image: string;
+  /** A change replaces the instance. */
+  ports?: {
+    /** Required. A whole number from 1 to 65535. */
+    port: number;
+    /** Default "tcp". */
+    protocol?: "tcp";
+  }[];
+  /** References to workloads. Default []. A change applies live. */
+  calls?: Ref<"workload">[];
+  /** From 32Mi to 64Gi. Default 256Mi. A change restarts the instance. */
+  memory?: Bytes;
+  /** From 1s to 600s. Default 10s. A change applies live. */
+  ready_within?: Duration;
+  /** Default {}. A change restarts the instance. */
+  env?: { [name: string]: string };
+  mounts?: { volume: Ref<"volume">; path: string }[];
+  // … every other field of the kind
+}
+
+/** A declared workload. It can stand wherever a reference to a workload is expected. */
+interface Workload extends Ref<"workload"> {
+  readonly name: string;
+  readonly fields: Readonly<WorkloadFields>;
+}
+
+declare function workload(name: string, fields: WorkloadFields): Workload;
+declare function override(target: Workload, fields: Partial<WorkloadFields>): void;
+declare function objects<K extends keyof Handles>(kind: K): Handles[K][];
+declare function ref<K extends KindName>(kind: K, name: string): Ref<K>;
+```
+
+How each type of the prototype's type system is written:
+
+| In the kind | In the generated type | Left to the server |
+|---|---|---|
+| A field's name; required or not | Yes | |
+| `string`, with a longest length | `string`; the length in the comment | The length |
+| `int`, with a range | `number`; the range in the comment | Whole number, range |
+| `bool` | `boolean` | |
+| `enum` | A union of its values | |
+| `quantity` in bytes or as a duration | `Bytes` or `Duration`: a number, or digits and a known unit | Whole digits, range, a compound duration such as `1m30s` (the type refuses it; the server takes it) |
+| `ref` to a kind | `Ref<"kind">` | That the target exists; in which tenant it resolves |
+| `list`, `map`, a record in a list | An array, an index signature, an object type with its sub-fields | |
+| A default, a change effect | The comment only | Filling the default |
+| The kind that describes kinds | Types written into the generator by hand for a field declaration, a type and a migration step, because that kind is checked by compiled code and declares no sub-fields | Everything |
+
+A function is generated for a kind of the declared class only. Every kind is a `KindName`, so `ref("secret", "pgpass")` and `ref("node", "n1")` can be written for objects that only `secret set` or enrolment may write.
+
+### What a refusal looks like
+
+A refusal has a code, the object and field where known, a sentence, a source position, facts, and a fix where the tool or the server knows one. As text:
+
+```
+error[P0103] api.imge: the kind workload has no field "imge"
+  --> examples/stage5/mistakes/misspelled-field.ts:2:28   export const api = workload("api", {
+```
+
+```
+error[T0104] api: workload api is declared twice
+  --> examples/stage5/mistakes/declared-twice.ts:5:9   workload("api", {
+  first declared at examples/stage5/demo.ts:13:28
+  help: keep one declaration, or change the first from a layer with override()
+```
+
+- The first line is the server's rejection, unchanged, or the tool's in the same form.
+- The `-->` line is the file as typed on the command line, the line, the column, and the text of that line. The file and line are exact. The column points inside the declaring call on that line; which character of the call is the engine's choice.
+- For a server's rejection the position is the call that declared the object, because the server sees data, not text. For a mistake the engine finds (a name never declared, a syntax error) it is the token itself.
+- `nextgen evaluate -f FILE --tenant T --json` prints the same as data: `code`, `message`, `object`, `field`, `file`, `line`, `column`, `facts`, `help`.
+- A position never names generated code. A frame inside the prelude is skipped.
+
+## Order of the slices, and why
+
+1. **Slice 1: a file planned and applied, types, and refusals with positions.** It ends with commands the owner types. It carries the whole surface above, so later slices add no call and change no type.
+2. **Slice 2: the whole first demonstration from source files, with a layer.** Mostly example files and script. It finds what the surface lacks while it is cheap to change.
+3. **Slice 3: the position in a diagnosis.** Small, and the only slice that changes what `view` and `explain` print for everyone.
+4. **Slice 4: budgets, in a separate process.** Last, because it changes how the tool runs an evaluation, not what an evaluation means. Its Linux steps need the test VM.
+
+If a slice stops:
+
+- If slice 1 stops on the engine (a construct it cannot run, a position it cannot map), the piece stops and reports. The fallback is in "Not determined".
+- If slice 2 stops on one demonstration step, the others still land, and the step is recorded as narrowed.
+- Slice 3 does not depend on slice 2's script, only on slice 1's stored position.
+- If slice 4's cgroup steps cannot run on the test VM, the process and the engine's own limits still land, and the cgroup is recorded as not shown.
+
+One release covers the piece, and it is the current one, 3: nothing here changes the seed.
+
+## Decisions for the owner
+
+Each is recommended by the planner and taken for the build unless the owner overturns it.
+
+### 1. Who judges a changeset made from a source file
+
+- **Options:**
+  - (a) The server alone. The tool evaluates, sends, and adds a position to each rejection that comes back.
+  - (b) The tool validates against the kinds first, as the experiment did, and the server validates again.
+- **Recommended:** (a), with the three checks listed under "What a source file may call".
+- **Why:** ADR 0016 says the server's validation is the authority. A second validator in the tool is a second set of messages to keep the same, and it would differ the day a kind gains a constraint the tool does not know.
+- **Cost:** a mistake costs one request to the server, and the tool cannot check a file with no server to ask. A rejection names an object by name, not kind, so when a file declares two objects of different kinds with one name the tool prints both positions. The server's P0103 has no "did you mean"; the experiment's did. Adding one belongs in `internal/kinds/validate.go`, which this piece does not touch.
+
+### 2. Whether a reference is a typed handle
+
+- **Options:**
+  - (a) Handles, as in the experiment: a declaring call returns a handle, a field that holds a reference takes a handle or `ref(kind, name)`, and a bare name is refused.
+  - (b) Names only, as on the wire: `calls: ["api"]`.
+  - (c) Both: a handle or a bare name.
+- **Recommended:** (a).
+- **Why, now that the store checks references:**
+  - The store checks that a target exists and keeps its identity. It does not treat a misspelled name as a mistake: an unresolved `calls` waits, as stage 1's `worker` waits for `queue`. Only a handle turns `calls: [paymnts]` into a refusal, in the editor and at evaluation, before anything is sent.
+  - A handle of the wrong kind is a type error with a readable cause, and the tool refuses it too (T0105). On the wire a reference is only a name, so a volume's handle in `calls` would otherwise be sent as a workload's name.
+  - A name is written once. Nothing is kept the same by hand.
+  - ADR 0015 asks for strict and explicit over terse. `ref("workload", "queue")` says on the page that the object is declared elsewhere.
+- **What changes from the experiment:** a handle is sent as its target's name, and the store resolves it. There is no `.key()`: this type system has no reference to part of an object, and a workload's secret is a record with a `secret` reference and a `field`.
+- **Cost:** two ways to write a reference. Two objects that refer to each other need `ref()` one way. The tool, not the server, refuses a bare name, so a JSON changeset and a source file differ there. Overturning to (c) is one branch in the tool and one union in the generated type.
+
+### 3. What a source file evaluates to
+
+- **Options:**
+  - (a) Puts only. An object removed from the file stays until someone deletes it.
+  - (b) Puts, and a `retire(kind, name)` call for deletes.
+  - (c) The whole declared state of the tenant: what the file no longer declares is deleted.
+- **Recommended:** (a).
+- **Why:** (c) is delivery from Git, where one writer per object makes a source the owner of what it declared. The build plan leaves that out of stage 5. (b) adds a call nobody needs while `nextgen delete` exists.
+- **Cost:** a file is not yet the whole truth about a tenant. Deleting stays a command.
+
+### 4. How the tool reads the kinds
+
+- **Options:**
+  - (a) A new read route, `GET /v1/kinds?tenant=T`: every kind revision the tenant sees, from one view at one index, for any token that may read the tenant.
+  - (b) No server change: the tool lists `kind` objects in the tenant and in each tenant above it, with the route that exists.
+- **Recommended:** (a).
+- **Why:** with (b) a token scoped below the root cannot read the seed kinds at all, and those are every kind most tenants use. The token scoped to one tenant, for an agent, is on the build plan after the scheduler. ADR 0015 says the server describes its own kinds. (a) is also one read at one index; (b) is a read for each level of the tenant tree, at different indexes.
+- **Cost:** about 40 lines in `internal/api` (`server.go`, `client.go`, `wire.go`), read-only and additive. It shows a scoped token the names and shapes of kinds declared above it, which it can already use in a changeset. If the supervisor wants no server change in slice 1, (b) works for the demonstration, which uses an admin token, and the route moves to a later slice.
+
+### 5. Where the generated types live
+
+- **Recommended:** `nextgen types --tenant T --out DIR` writes `DIR/kinds.d.ts`, and `DIR/tsconfig.json` when there is none. Neither is committed: `examples/stage5/.gitignore` names both. `plan` and `apply` of a `.ts` file compare the hash in a `kinds.d.ts` beside the entry file with the kinds they just read, and print one note when they differ: `note: examples/stage5/kinds.d.ts was generated from other kinds; run nextgen types`. It is a note, not a refusal.
+- **Why:** the design says the tool writes the declarations, never a person. A committed copy would fail this track's script each time the controller model changes a seed kind.
+- **Cost:** the owner runs one command before an editor helps. Types for a kind a tenant just declared need the command run again.
+
+### 6. Codes for the tool's refusals
+
+- **Recommended:** a new family, `T`, for what the tool refuses before a plan. They are declared in the tool, in the same form as a kind's diagnoses (`kinds.DiagnosisDecl`: code, title, typed facts, message, help) and rendered by `diag.Render`. They are not in the seed and not stored, because nothing reached the server.
+- **Why not the seed:** a refusal at a person's terminal opens and ends nothing. When the control plane evaluates sources, the same declarations move to the kind that describes a source, and a stopped evaluation becomes a diagnosis on that source's outcome ([research/tenant-code-and-secrets.md](../../../docs/research/tenant-code-and-secrets.md), section 2).
+- **Proposed numbers,** for the supervisor to allocate:
+
+| Code | Refusal | Slice |
+|---|---|---|
+| T0101 | the source file does not parse: a syntax error, a key written twice in one object, a file that cannot be read | 1 |
+| T0102 | an import it may not make: not a relative path, outside its folder, not `.ts` or `.json`, a symbolic link that leaves the folder | 1 (the link in 4) |
+| T0103 | the source file threw while it ran: a name never declared, the clock, randomness, code from a string, a value that cannot be a field | 1 |
+| T0104 | an object declared twice | 1 |
+| T0105 | a reference written as a bare name, or with a handle of another kind | 1 |
+| T0201 | stopped: it ran longer than its time limit | 1 (the engine's own), 4 |
+| T0202 | stopped: it used more than its memory limit | 4 |
+| T0203 | stopped: its calls went deeper than the limit | 1 |
+| T0204 | stopped: it declared more objects, or more bytes, than a changeset may hold | 4 |
+| T0205 | stopped: its files are more, or larger, than the limit | 4 |
+| T0206 | the evaluating process ended without a result | 4 |
+
+- **Cost:** one more letter to know. `P` is the server's plan, and a reader can tell from the letter who refused.
+
+### 7. What a source position holds, and where
+
+- **Today:** `path` and `line`, on the row, per revision. Already written by release 3.
+- **Options for a `.ts` file:**
+  - (a) Use what is there. The path is the entry file as typed, or the entry's folder joined with an import's relative path. The line is the line of the declaring call in the file as written. The column is used by the tool when it prints a refusal and is not stored. The text of the line is read from the file when a diagnosis is printed.
+  - (b) Add `col` and `text` to `entry.Source`, so a diagnosis prints the declaring line exactly as applied, on any machine, with no file.
+- **Recommended:** (a) for this piece. (b) at the next release, if the owner wants it.
+- **Why:** (a) is no seed change, no entry change and no release, so slice 3 does not wait for anything. (b) is not a seed change either, since the seed's hash does not cover the row's position. It is a new field in the log entry, and the entry decoder refuses a field it does not know, so an older binary halts on it. By ADR 0020's rule a new entry field is written only after finalize. So (b) belongs to a release, and it can share the controller piece's release 4.
+- **Cost of (a):** the text shown is the file as it is now. The tool prints it only when the file is there and the line still holds the object's name in quotes; otherwise it prints the position alone. A file declared through a helper function gives every object the helper's line. An absolute `-f` path stores an absolute path, as it does for JSON today; the examples and the script use relative paths.
+
+### 8. The budget around one evaluation
+
+This is the build plan's "Decides" item for stage 5.
+
+- **Recommended:** one budget for each evaluation, with a limit for each stage, every stop reported against the same evaluation with its stage, its limit, the measured value and what enforced it. The evaluation runs in a child process that the tool starts from its own binary. On Linux with a cgroup it may write, the child starts inside a cgroup of its own.
+
+| Stage | Limit, by default | Enforced by | Code |
+|---|---|---|---|
+| Read the files and strip the types | 1,000 files; 1 MiB a file; 16 MiB in all; `.ts` and `.json` only; no symbolic link out of the folder | The child, counting as it reads | T0205, T0102 |
+| Run | 2 s; call depth 2,000; 256 MiB of heap growth | The engine: its interrupt, its depth limit, and a watchdog on the heap. These name the line that was running | T0201, T0203, T0202 |
+| The child as a whole | 10 s on the clock; 512 MiB; 256 tasks | On Linux with a cgroup: `memory.max`, `memory.swap.max` 0, `memory.oom.group`, `pids.max`, and `cgroup.kill` at the deadline. Elsewhere: the tool kills the child at the deadline, and the child ends itself at 512 MiB of heap | T0201, T0202, T0206 |
+| The result | 1,000 objects; 8 MiB; 64 KiB of text on the error stream | The tool, reading the child's pipes, then a kill | T0204 |
+| Validate and plan | Unchanged: 1,000 changes (P0602), 8 MiB an entry (P0603), the read budget | The server | as today |
+
+- **Why these numbers:** a changeset holds at most 1,000 changes and one entry at most 8 MiB, so the result limits are the server's own, met earlier and with a position. The experiment's 1,000 workloads peaked at 44 to 46 MiB for the whole process, so 256 MiB of heap is about five times the largest file that can be applied, and 512 MiB ten times. The research note warns against a limit near a real size; these are not near.
+- **Why a child:** the engine cannot be stopped inside a built-in call, has no memory limit, and has open defects that end the process that hosts it. A child turns each of those into a refusal.
+- **Why a cgroup:** only the operating system bounds a process's memory. The cgroup's `oom_kill` count tells a memory kill from a deadline kill, which the exit alone does not.
+- **On the laptop the same budget holds in name, with weaker enforcement, and the refusal says so.** `enforced by` reads `the engine`, `the tool's deadline`, `the tool's watchdog (approximate: no cgroup on this machine)` or `the cgroup`. A file that passes on a Mac can stop at the memory limit on Linux, and the refusal says which limit.
+- **Cost:** a process for each evaluation. The experiment measured a peak of 20 MiB for a file of two workloads. Time is clock time, so one file can pass on a fast machine and stop on a slow one; the engine has no step count. A cgroup needs root or a delegated subtree; without one the tool says the limit is approximate. Fetch, the queue for many evaluations at once and fairness between tenants are not built: they belong to evaluation inside the control plane.
+- **A different parent cgroup from the agent's:** `/sys/fs/cgroup/nextgen-eval/`, never under `/sys/fs/cgroup/nextgen/`, because an agent removes what it does not know there as an orphan.
+
+### 9. Two new Go dependencies
+
+- **`github.com/evanw/esbuild` v0.28.2.** The newest release on 9 December 2026, and the one the experiment ran. Used through `pkg/api`: `api.Build` with `Bundle`, `Write: false`, `Platform: api.PlatformNeutral`, `Format: api.FormatIIFE`, `Target: api.ES2020`, `Sourcemap: api.SourceMapInline`, `TsconfigRaw: "{}"`, and one plugin whose `OnResolve` refuses imports. Checked against its documentation and by building.
+- **`github.com/dop251/goja` v0.0.0-20261203221755-2444fb574d84.** The project has no tagged releases. This is the commit the experiment ran and the research note read. A newer commit exists (`59046cd90c27`, 9 December); take it only after slice 4's hostile files give the same results. Used: `Runtime.Interrupt` (which, by its documentation, "does not interrupt native Go functions (which includes all built-ins)"), `SetMaxCallStackSize`, `CaptureCallStack`, `SetTimeSource`, `SetRandSource`, and `parser.WithSourceMapLoader` to refuse maps from files.
+- **They bring** `github.com/dlclark/regexp2/v2` v2.11.0, `github.com/go-sourcemap/sourcemap` v2.1.3 and `github.com/google/pprof` (a 2026-10-16 commit) as indirect requirements. `golang.org/x/text` is already required at the same version.
+- **Size:** 14.0 MiB more in the binary on macOS arm64, 10.3 MiB stripped, as measured above. Every machine that carries the one binary carries it, nodes included.
+- **Import rule, checked by the script:** only `internal/authoring` imports either library. The store, admission, the controllers, the API server and the view do not depend on `internal/authoring`.
+
+### 10. A type checker
+
+- **Recommended:** the tool runs none. `nextgen types` writes what a checker needs. An editor's language service, or a `tsc` the person has, reads it. The script runs a native `tsc` when `TSC` names one and says `SKIP` when it does not.
+- **Why:** the checker cannot be linked into a Go binary, and embedding it as WebAssembly is about 52 MiB. The server catches everything the checker catches except one case, a later spread that silently replaces a field, and that case changes only which value is planned, which the plan shows.
+- **Cost:** without an editor or `tsc`, a wrong field is found at plan, one request later. The demonstration's "an editor flags a wrong field" is shown by `tsc` in the script and by the owner's own editor, not by the tool.
+
+### 11. Tests
+
+- **Recommended:** one script, `scripts/stage5.sh`, driving the binary from outside. Its inputs are the experiment's `mistakes/` and `hostile/` files, rewritten for the seed's workload kind, under `examples/stage5/`. No Go test.
+- **No new case in the store's conformance check,** because the piece adds no invariant to the store. The invariants it does add are listed under each slice, in sentences, for the rewrite.
+
+## Slices
+
+### Slice 1: a file planned and applied, types, and refusals with positions
+
+- **Built:**
+  - A new package, `internal/authoring`. It joins the entry file and its imports into one script with the types stripped, runs it sealed, and returns what was declared: kind, name, fields and position for each object, or refusals. It imports `internal/kinds` for its types only, and nothing of the store, admission or the API.
+  - The prelude, which defines the calls of "The TypeScript surface". It is given the kinds' names and nothing else about them. It records and judges nothing but a second declaration.
+  - The type generator, from `[]kinds.KindRev` to the text of `kinds.d.ts`.
+  - The lowering: for each field the kind says holds a reference, a handle or `ref()` becomes the target's name, after the check of decision 2.
+  - `plan`, `apply` and `approve` take `-f FILE.ts`. They read the kinds, evaluate, build the changeset, and send it as they send JSON. `apply` and `approve` set each change's position, as `apply` does for JSON today. Each rejection that names a declared object gets its `-->` line.
+  - Two new modes, registered from their own file so that `main.go`'s table is not edited: `nextgen types --tenant T --out DIR`, and `nextgen evaluate -f FILE --tenant T [--json]`, which prints the changeset a file evaluates to.
+  - The read route of decision 4.
+  - The engine's own time limit (2 s) and call depth (2,000), so an endless loop does not hold the owner's terminal. Evaluation is inside the tool's process until slice 4.
+  - `scripts/stage5.sh`, with step 1 and a `try` mode for the owner.
+- **Left out:** the child process and every hard limit (slice 4); the position in a diagnosis (slice 3); a memory limit of any sort, so until slice 4 a file that allocates without bound can exhaust the tool's memory, though never the server's.
+- **Files:**
+  - new: `internal/authoring/` (`bundle.go`, `engine.go`, `prelude.go`, `types.go`, `lower.go`, `refusals.go`); `cmd/nextgen/authoring.go`; `scripts/stage5.sh`; `examples/stage5/` (`tenant.ts`, `demo.ts`, `prod.ts`, `.gitignore`, `mistakes/`, `sealed/`)
+  - changed, outside `cmd/nextgen` and the new package: `go.mod`, `go.sum`; `internal/cli/write.go` (the three commands branch on `.ts`, and print positions under rejections); `internal/api/server.go`, `internal/api/client.go`, `internal/api/wire.go` (the kinds route)
+  - not changed: anything under `internal/controllers`, `internal/admission`, `internal/kinds`, `internal/store`, `internal/entry`, `internal/release`
+
+**The example,** `examples/stage5/demo.ts`. It declares the two workloads of `examples/stage1/two-workloads.json`:
+
+```ts
+// The stage 1 demonstration's two workloads: web calls api.
+// Plain style: constants, objects and calls.
+
+const busybox = "docker.io/library/busybox:1.37";
+
+// serve returns the command that serves one page on a port.
+const serve = (page: string, port: number) => [
+  "sh",
+  "-c",
+  `mkdir -p /www && echo ${page} > /www/index.html && exec httpd -f -p ${port} -h /www`,
+];
+
+export const api = workload("api", {
+  image: busybox,
+  command: serve("api", 8080),
+  ports: [{ port: 8080 }],
+});
+
+export const web = workload("web", {
+  image: busybox,
+  command: serve("web", 8081),
+  ports: [{ port: 8081 }],
+  calls: [api],
+  memory: "128Mi",
+  env: { LOG_LEVEL: "info" },
+});
+```
+
+`examples/stage5/tenant.ts` is one line, `export const demo = tenant("demo", { description: "made from examples/stage5/tenant.ts" });`, applied in the root.
+
+**What the owner types,** from a fresh checkout, with Go 1.26 installed. The first build fetches the two libraries from the Go module proxy.
+
+```sh
+cd experiments/first-build
+scripts/stage5.sh try
+```
+
+`try` builds `bin/nextgen`, starts a server on a fresh store in a temporary directory, writes `bin/n` (the binary with that server's directory and a token filled in), prints the commands below, and opens a shell. `exit` stops the server and removes the directory and `bin/n`. Then, in that shell:
+
+```sh
+bin/n apply -f examples/stage5/tenant.ts --tenant root
+bin/n types --tenant demo --out examples/stage5
+bin/n plan -f examples/stage5/demo.ts --tenant demo
+bin/n apply -f examples/stage5/demo.ts --tenant demo
+bin/n get workload web --tenant demo --field source
+bin/n plan -f examples/stage5/mistakes/misspelled-field.ts --tenant demo
+bin/n evaluate -f examples/stage5/demo.ts --tenant demo     # optional: the JSON it becomes
+code examples/stage5                                         # optional: open mistakes/ and see the editor flag imge
+exit
+```
+
+**What the owner sees.** Index numbers and identities will differ. The plan's lines are the ones the server prints today for the JSON file.
+
+```
+$ bin/n apply -f examples/stage5/tenant.ts --tenant root
+committed at index 1.4
+changeset 01a2…, 1 outcomes
+  insert tenant demo 01a2… rev 1.1
+
+$ bin/n types --tenant demo --out examples/stage5
+wrote examples/stage5/kinds.d.ts: 21 kinds as root/demo sees them, read at index 1.4
+wrote examples/stage5/tsconfig.json
+
+$ bin/n plan -f examples/stage5/demo.ts --tenant demo
+plan for root/demo, read at index 1.4
++ workload api (new)
+    derives: instance api/0 (service), placed when a node has a session
+    memory 256Mi: about 12Mi of it is the sandbox's own (measured for this release)
+    image (field 1) = "docker.io/library/busybox:1.37"
+    command (field 2) = ["sh","-c","mkdir -p /www && echo api > /www/index.html && exec httpd -f -p 8080 -h /www"]
+    ports (field 3) = [{"port":8080,"protocol":"tcp"}]    (default protocol)
+    calls (field 4) = []    (default)
+    …
++ workload web (new)
+    …
+    calls (field 4) = ["api"]
+    memory (field 7) = 134217728
+    env (field 9) = {"LOG_LEVEL":"info"}
+    …
+references
+  web.calls[0] -> api (new in this changeset)
+diff sha256:…
+
+$ bin/n apply -f examples/stage5/demo.ts --tenant demo
+committed at index 1.5
+changeset 01a2…, 2 outcomes
+  insert workload api 01a2… rev 1.1
+  insert workload web 01a2… rev 1.1
+
+$ bin/n get workload web --tenant demo --field source
+examples/stage5/demo.ts:19
+
+$ bin/n plan -f examples/stage5/mistakes/misspelled-field.ts --tenant demo
+plan for root/demo, read at index 1.5
+error[P0101] api.image: the field "image" is required
+  --> examples/stage5/mistakes/misspelled-field.ts:2:28   export const api = workload("api", {
+error[P0103] api.imge: the kind workload has no field "imge"
+  --> examples/stage5/mistakes/misspelled-field.ts:2:28   export const api = workload("api", {
+$ echo $?
+2
+```
+
+In an editor that has a TypeScript language service, `mistakes/misspelled-field.ts` shows the checker's own words on `imge` at line 3: `'imge' does not exist in type 'WorkloadFields'. Did you mean to write 'image'?`.
+
+- **Done when (`stage5.sh` step 1),** on a fresh store, with every path relative to `experiments/first-build`:
+  1. `apply -f examples/stage5/tenant.ts --tenant root` commits, and `get tenant demo` shows it.
+  2. `types --tenant demo --out DIR` writes a `kinds.d.ts` that holds `declare function workload(name: string, fields: WorkloadFields): Workload;`, `image: string;`, `calls?: Ref<"workload">[];` and `memory?: Bytes;`, and no function for a decision kind such as `placement`. Run twice, the two files are the same byte for byte.
+  3. `evaluate -f demo.ts` run twice prints the same bytes. `plan` of that JSON, `plan -f demo.ts` and `plan -f examples/stage1/two-workloads.json` print the same `diff sha256:` line.
+  4. `plan -f demo.ts` shows both workloads new and `web.calls[0] -> api (new in this changeset)`, with no `error[`.
+  5. `apply -f demo.ts` commits. `get workload web --field source` is `examples/stage5/demo.ts:N`, where N is the line `grep -n` finds `workload("web"` on. `web.calls` resolves to `api`'s identity, and `delete workload api` is refused P0301 naming `web`.
+  6. **Mistakes.** Each of these exits 2, leaves `status --field last` where it was, and prints a `-->` line with the file, the right line and a column:
+     - a misspelled field (the server's P0103 and P0101, at the declaring call);
+     - a port of 99999 (P0104, at the declaring call);
+     - a handle never declared (T0103, at the name itself);
+     - a volume's handle in `calls`, and a bare name in `calls` (T0105);
+     - `api` declared again in a file that imports `demo.ts` (T0104, naming both positions);
+     - one key twice in an object, and a syntax error (T0101, at the token).
+
+     And one that is not refused: `calls: [ref("workload", "paymnts")]` plans with `(unresolved)` and exits 0, which is the store's answer for a workload it does not have yet.
+  7. **Sealed.** Each of these is refused T0103 or T0102, naming its line: `Date.now()`, `new Date()`, `Math.random()`, the environment, `fetch`, a timer, code from a string, `import "node:fs"`, `require`, and a dynamic `import()`. An endless loop is stopped with T0201 within 4 s.
+  8. **The type checker,** when `TSC` names a native `tsc`: the folder's `demo.ts` and `prod.ts` have no error; the misspelled field has TS2561 naming `imge`; the volume's handle has TS2322. Without `TSC` the step prints `SKIP 1.8: no type checker (set TSC)`.
+  9. **Imports.** `go list -deps` of `internal/store`, `internal/admission`, `internal/controllers`, `internal/api` and `internal/view` names neither library and not `internal/authoring`.
+- **Invariants this step proves,** in words that do not depend on the engine:
+  - A source file and the JSON changeset for the same objects plan to the same canonical diff.
+  - Evaluating one source file twice gives the same changeset, byte for byte.
+  - The server judges every value. A changeset from a source file passes the same admission as any other.
+  - Every refusal for a source file names a file, a line and a column in what the person wrote, never in generated code.
+  - A refused source file writes nothing: the store's last index does not move.
+  - The generated types are a function of the kinds the tenant sees, and of nothing else.
+  - An apply from a source file stores, on each row, the file and line of the call that declared the object.
+  - A reference in a source file is a handle or an explicit `ref()`, of the kind the field refers to. Whether its target exists is the store's answer, not the tool's.
+- **What could go wrong:**
+  - The source map gives a line in the joined script, not in the `.ts` file, for an imported file. Step 6's layer case catches it.
+  - A field value differs from the JSON's by a space or a number's form, and step 3's diff lines differ. That is the step working.
+  - The kinds route opens a second read while it holds a view. The scripts' read check (`NEXTGEN_READ_CHECK`) fails on it.
+  - A kind's name that is not a legal function name, such as one with a hyphen. Camel case covers it; a reserved word falls to `declare()`.
+  - `internal/cli/write.go` reads the file before it has a client, and a `.ts` file needs the client first. The order of two calls changes; the JSON path must not.
+- **Fallback:** if the kinds route is not wanted yet, decision 4's option (b).
+
+#### What this means for the ADRs (slice 1)
+
+- **`docs/design.md`, status line, and `docs/build-plan.md`, status:** replace "Stage 5 is not started." with "Stage 5 is being built: the command-line tool plans and applies a TypeScript file, generates types from the server's kinds, and refuses a mistake with its file, line and column; evaluation is still inside the tool's own process, with no memory limit."
+- **`docs/design.md`, Authoring, "Types are generated from the kinds":** add "First build: `nextgen types` reads every kind the tenant sees in one read and writes `kinds.d.ts`. The tool runs no type checker; an editor or a `tsc` beside it does."
+- **`docs/design.md`, Authoring, a new item:** "**A reference is a handle.** The call that declares an object returns a handle, and a field that holds a reference takes a handle, or `ref(kind, name)` for an object the file does not declare. A bare name is refused. The tool sends the target's name, and the store resolves and checks it."
+- **`docs/design.md`, Authoring, a new item:** "**A file evaluates to puts.** It deletes nothing. First-build limit: an object taken out of a file stays in the store until someone deletes it. Cost: a file is not the whole truth about a tenant until delivery from Git is built."
+- **`docs/design.md`, Build path, "Authoring.":** replace "Not built: stage 5 has not started." with "Built: `plan`, `apply` and `approve` take a `.ts` file. Not built yet: budgets in a separate process, and the source position in a diagnosis."
+- **ADR 0015, Consequences, a new item:** "The server describes its kinds in one read: `GET /v1/kinds?tenant=T` returns every kind revision the tenant sees, to any token that may read the tenant. Cost: a token scoped to a tenant sees the names and shapes of kinds declared above it."
+- **ADR 0016, Consequences, "The server's validation is the authority.":** add "In the first build the tool refuses three things itself, each with a code and a source position: a file that does not evaluate, an object declared twice, and a reference written as a bare name or with a handle of another kind. Every other check is the server's, and the tool adds the position of the declaring call to each rejection."
+- **ADR 0016, Consequences, "The type checker ships as a separate executable.":** add "The first build ships none. It writes the declarations, and the person's editor or their own `tsc` reads them."
+- **ADR 0016, Consequences, a new item:** "The two libraries add 14.0 MiB to the first build's binary on macOS arm64, 10.3 MiB stripped, on every machine that carries it, nodes included."
+- **ADR 0017, Consequences, a new item:** "A refusal the command-line tool makes before a plan has a code of its own, T0101 to T0206, declared in the tool in the form a kind declares a diagnosis. It is not stored, because nothing reached the server."
+- **`CONTEXT.md`, Source:** add "A TypeScript file the command-line tool evaluates on a person's machine is a source file, not a source."
+- **`AGENTS.md`, Layout:** the `experiments/first-build/` line gains stage 5.
+
+### Slice 2: the whole first demonstration, with a layer
+
+This is the build plan's done-when step 1.
+
+- **Built:**
+  - `examples/stage5/prod.ts`, a layer on `demo.ts`:
+
+    ```ts
+    // A layer on demo.ts: production gives web more memory and a quieter log.
+    // The base is not edited.
+    import { web } from "./demo";
+
+    override(web, {
+      memory: "512Mi",
+      env: { ...web.fields.env, LOG_LEVEL: "warn" },
+    });
+    ```
+  - Source files for the other steps: `broken.ts` (five workloads, one for each way to break), `fixed.ts` (a layer on it that gives `api` its `DB_HOST`), `kinds.ts` and `kinds-v2.ts` (a tenant's `team` and `ticket` kinds, then `ticket.size` converted from a string to an int with a migration), `tickets.ts`, `web7.ts` and `web7b.ts`.
+  - The generator's hand-written types for the kind that describes kinds, so `kind("ticket", { class: "declared", fields: [...] })` is typed.
+  - Whatever the surface turns out to lack. Each addition is listed in the build log and in "The TypeScript surface".
+- **Left out:** the second order of demonstration steps 5 and 6. From source files they run in one order, query then kind change. Both orders stay `stage3.sh` step 4's, on JSON, in the gate. The eight diagnoses of `stage2.sh` step 1 beyond the demonstration's five stay there too.
+- **Files:** `examples/stage5/` and `scripts/stage5.sh` only, unless the surface needs a change in `internal/authoring`.
+- **Done when (`stage5.sh` step 2),** on the store step 1 left, with a fake node at time scale 10:
+  1. **A declaration that moves changes nothing.** A copy of `demo.ts` with two comment lines added at the top plans to no change, and `apply` prints `unchanged: nothing to propose`.
+  2. **The layer.** `plan -f prod.ts` shows `api` unchanged and `web` updated in `memory` and `env` and in nothing else. After `apply`, `get workload web --field source` still names `demo.ts`.
+  3. **Demonstration steps 1 to 3** are step 1's assertions 4 and 5, already run.
+  4. **Demonstration step 4, five ways.** `apply -f broken.ts` in a fresh tenant. The view of each workload shows its diagnosis: the image that does not exist (R0101), the process that exits on start (R0102), the declared port that never listens (R0105), running out of memory (R0106), and the dependency that is not ready (R0107), which names its callee. `apply -f fixed.ts` makes `api` ready, and the caller's R0107 ends by itself.
+  5. **Demonstration step 5.** `get workload web --tenant demo --at INDEX`, for the index before the layer, shows the earlier memory and the reference to `api`, and names its read point.
+  6. **Demonstration step 6.** `apply -f kinds.ts`. `types` run again holds `declare function ticket(`. `apply -f tickets.ts`. `plan -f kinds-v2.ts` lists each ticket with its change and carries the migration, and `apply` commits it. `types` run again holds `size: number;`. `plan -f tickets.ts`, unchanged, is now refused P0102 with the position of the ticket whose size is `"XL"`. A file that changes `route.host` to an int is refused naming its reader, as `stage3.sh` fixes it. With `TSC` set, `tickets.ts` fails the type check at the same line.
+  7. **Demonstration step 7.** `approve -f web7.ts`; the server dies before its reply to `apply --approval`; after a restart the retry with the same request ID replays; the controller is lost; `delete workload web`; `apply -f web7b.ts` under the same name; the old node reconnects. `explain --changeset` for the first change names the original object as retired, its name now the new object's, the applied revision, the changeset that superseded it, the controller's decision, what ran, and the missing evidence. These are the lines `stage2.sh` step 7 fixes.
+- **Invariants this step proves:**
+  - A layer changes a base's objects without editing the base, and the plan of the layer shows exactly the fields it overrides as changes.
+  - Moving a declaration in its file changes no object.
+  - Each step of the first demonstration gives the same result from source files as from JSON files.
+  - The types follow the kinds. A kind a tenant declares has a function after the next `types`, and a migrated field has its new type.
+  - An approval of a file's changeset is applied later without the file.
+- **What could go wrong:**
+  - A kind and an object of it cannot go in one changeset (checked: P0202, "there is no kind"), so `kinds.ts` and `tickets.ts` stay two files and two applies.
+  - The kind that describes kinds takes forms the hand-written types refuse. The server is the authority; the types are loosened.
+  - The server takes a quoted number for an int field: on a scratch server, `"size": "3"` planned with no rejection and `"size": "XL"` was refused P0102. The generated type says `number`, so the type checker is stricter than the server there. This is a finding for `internal/kinds/validate.go`, which this piece does not touch; step 6 uses `"XL"`.
+  - Step 2.1 leaves the old line stored. That is the limit of decision 7, and the step records it.
+- **Fallback:** a demonstration step that cannot run from a source file is left on JSON, named in the build log, and the stage's first done-when step is recorded as narrowed.
+
+#### What this means for the ADRs (slice 2)
+
+- **`docs/build-plan.md`, stage 5, done-when step 1:** add "Built: the seven steps run from TypeScript files in `stage5.sh` step 2, one of them a layer that imports its base. Steps 5 and 6 run in one order from files; both orders are stage 3's."
+- **`docs/design.md`, Authoring, "Reuse is ordinary code":** add "A layer is a file that imports its base and calls `override` on what it declared. It replaces whole fields, a list or a map included, as the store does."
+- **`docs/design.md`, Authoring, "Types are generated from the kinds":** add "A kind a tenant declares has a typed function after the tool is run again, and a migrated field has its new type."
+- **ADR 0016, Consequences, "Plain style … is a convention":** add "In the first build's examples a layer is three lines, and a helper function is used once, for a command line that two workloads share."
+
+### Slice 3: the position in a diagnosis
+
+This is the build plan's done-when step 2.
+
+- **Where the position is stored:** on the workload's row, in the `source` system column, per revision, as `path` and `line`. Release 3 already writes it. **This slice makes no seed change and no entry change,** so it needs no release and waits for nothing.
+- **Built:**
+  - The view of a workload gains `declared`, `path:line`, on its diagnosis. It is read from the revision the diagnosis is about (`target_rev`): the current row when that is the current revision, the history row otherwise. `explain` gains the same on each diagnosis line.
+  - `view` and `explain` print it under the diagnosis's first line, as the design sketch draws it:
+
+    ```
+      error[R0102] crash exits on start: code 1 after 0.1 s, before it was ever ready
+        --> examples/stage5/broken.ts:12   export const crash = workload("crash", {
+        failures in a row 3
+        next retry in 0.1 s (backoff 2 s)
+        help: the process ends before it is ready; its last output says why
+    ```
+  - The text after the position is read by the tool from the file at that path, cut at 120 bytes. It is printed only when the file is there and that line holds the object's name in quotes. Otherwise the position stands alone.
+  - `view --field diagnosis.declared` prints the position alone.
+- **Left out:** the column and the stored text (decision 7's option (b)). A position on diagnoses of kinds other than workload, whose views this prototype builds one by one; the stored position is there for all of them.
+- **Files,** all outside `cmd/nextgen` and the new package: `internal/view/workload.go`, `internal/view/explain.go` (the field); `internal/cli/nodes.go`, `internal/cli/explain.go` (printing it); a new `internal/cli/position.go` (reading the line).
+- **Done when (`stage5.sh` step 3),** with `crash` from `broken.ts` applied and the fake node making it exit on start:
+  1. `view workload crash` prints R0102 and, under it, `--> examples/stage5/broken.ts:N` and the text `export const crash = workload("crash", {`, where N is the line `grep -n` finds. `view --field diagnosis.declared` prints `examples/stage5/broken.ts:N`.
+  2. Run from another directory, the same command prints the position with no text, and exits 0. The position came from the store.
+  3. With two lines added at the top of a copy of the file at that path, the text is not printed, because line N no longer names `crash`.
+  4. After a layer overrides one of `crash`'s fields and is applied, the position is still the declaring call in `broken.ts`, not the layer.
+  5. `explain workload crash` prints the same `-->` line under its `diagnosis:` line, and `explain --json` holds `declared`.
+  6. A workload applied from a JSON file shows its `--> FILE.json:LINE` the same way.
+- **Invariants this step proves:**
+  - A diagnosis on a workload shows the source position of the revision it is about, read from the store, with no file needed.
+  - The position is the call that declared the object, whatever layer changed it later.
+  - Text the tool cannot tie to the stored position is not shown.
+- **What could go wrong:**
+  - A gate script reads the line after a diagnosis's first line and now finds the position. The implementer greps `scripts/` and `verify/` for patterns that span the diagnosis's lines before changing the output, and stage 4 and the home scripts are run by the supervisor.
+  - A diagnosis about an older revision reads the current row's position. Step 4 would show it if the layer's apply moved the position; it does not, so the implementer checks the history read by hand once.
+- **Can it share release 4?** It does not need to. If the owner takes decision 7's option (b), the two new fields ride with the controller piece's release 4, and this slice's text then comes from the store. Nothing else changes.
+
+#### What this means for the ADRs (slice 3)
+
+- **`docs/design.md`, Outcomes and diagnoses, after the example:** add "First build: `view` and `explain` print the file and line kept on the revision the diagnosis is about. The line's text is read from the file on the reader's machine, and shown only when the file is there and the line still names the object; it is not stored. Cost: an edit that moves a declaration without changing the object leaves the old line stored, because a change of position alone writes nothing."
+- **`docs/design.md`, Build path, "Authoring.":** "so diagnoses can point at source lines" stands. Add "A workload's diagnosis prints the file and line that declared it."
+- **ADR 0017, Consequences, a new item:** "A diagnosis holds no source position of its own. The view reads it from the revision of the object the diagnosis is about."
+- **`CONTEXT.md`, Source position:** no change. "Kept on its revision" is what the store does.
+- **`docs/build-plan.md`, stage 5, done-when step 2:** add "Built in `stage5.sh` step 3, on the fake node."
+
+### Slice 4: budgets, in a separate process
+
+This is the build plan's done-when step 3, and its "Decides" item (decision 8).
+
+- **Built:**
+  - `nextgen evaluate --child`, the same binary in a mode that reads one request on its standard input (the entry file, its folder, the kinds' names, the limits), evaluates, and writes one result on its standard output: what was declared, or refusals.
+  - The tool starts that child for every evaluation, with an empty environment, so it holds no token. It reads the result up to the limit, kills the child at the deadline, and turns each way the child can end into a refusal with a code, the stage, the limit, the measured value and what enforced it.
+  - Inside the child: the limits of decision 8's first two rows, and a watchdog that ends the child at the hard memory limit where no cgroup does.
+  - On Linux, when `/sys/fs/cgroup/nextgen-eval` can be made or written: a cgroup for each evaluation, with the limits of decision 8's third row, the child started inside it (`SysProcAttr.UseCgroupFD` and `CgroupFD`), `oom_kill` and `memory.peak` read after it ends, and the cgroup removed.
+  - Two flags on `plan`, `apply`, `approve` and `evaluate`: `--eval-time` and `--eval-memory`. The script uses small values so each stop takes about a second.
+  - A check that no file the evaluation reads is a symbolic link that leaves the folder.
+- **Left out:** a network namespace and a read-only view of the folder for the child; CPU time as a limit; a queue, admission by memory and fairness for many evaluations; a cache of results. All belong to evaluation inside the control plane.
+- **Files:**
+  - new: `internal/authoring/child.go`, `budget.go`, `cgroup_linux.go`, `cgroup_other.go`; `examples/stage5/hostile/`
+  - changed, outside `cmd/nextgen` and the new package: `internal/cli/write.go` (the two flags)
+- **Done when (`stage5.sh` step 4, on any machine).** Each exits 2 within the deadline, prints one refusal with its code, stage, limit and what enforced it, and leaves the store's last index where it was:
+  1. An endless loop: T0201, naming the loop's line.
+  2. Unbounded recursion: T0203.
+  3. An array that doubles for ever: T0202.
+  4. 2 GiB inside one built-in call: T0202, enforced by the child's watchdog or the cgroup. The tool itself lives and reports.
+  5. A regular expression that never finishes, which the engine cannot interrupt: T0201, enforced by the tool's deadline.
+  6. Ten million objects: T0202 or T0204.
+  7. 1,001 objects: T0204, naming the limit of 1,000.
+  8. A 2 MiB `.json` import: T0205. An import through a symbolic link that leaves the folder: T0102.
+  9. After all of them, no `nextgen evaluate` process is left, and `plan -f demo.ts` still works.
+- **Done when (`stage5.sh` step 4L, on Linux as root with cgroup v2; on the laptop the script builds for the test VM and runs the step inside it, as `stage4.sh` does, or prints `SKIP 4L` with the reason):**
+  1. The 2 GiB call is refused T0202 with `enforced by the cgroup`, `oom_kill 1`, and a peak no higher than the limit.
+  2. The regular expression is refused T0201 with `enforced by the cgroup's kill at the deadline`.
+  3. While the endless loop runs, the child's `/proc/PID/environ` holds no token, and the child is in a cgroup under `nextgen-eval`.
+  4. Afterwards `/sys/fs/cgroup/nextgen-eval/` holds no child cgroup, and nothing under `/sys/fs/cgroup/nextgen/` was touched.
+- **Invariants this step proves:**
+  - No source file, whatever it does, keeps the tool past its deadline. With a cgroup, none makes the machine hold more than its memory limit; without one the limit is approximate, and the refusal says so.
+  - A stopped evaluation is a refusal with a code, the stage, the limit, the measured value and what enforced it. Its partial result is never sent.
+  - The process that evaluates holds no token and is told only the file, its folder and the kinds' names.
+  - The tool's own process survives every stop.
+  - After a stop nothing is left behind: no process and no cgroup.
+- **What could go wrong:**
+  - The test VM has no lock. Step 4L is not run while stage 4 runs, and the implementer asks the supervisor before a run there. It makes only `/sys/fs/cgroup/nextgen-eval` and its own directory under `/var/tmp`.
+  - `pids.max` counts threads, and a Go process starts many. 256 is a guess to be checked on the VM.
+  - The cgroup's root lacks the memory controller in its subtree. The tool then says the limit is approximate and does not fail.
+  - The 2 GiB call is lazy in the engine and allocates nothing until it is used. The hostile file uses it.
+- **Fallback:** if a cgroup cannot be made on the test VM, the child and its own limits land, step 4L is recorded as not shown, and the build plan's "Decides" keeps the recommendation with "not shown under a cgroup".
+
+#### What this means for the ADRs (slice 4)
+
+- **`docs/build-plan.md`, stage 5, Decides:** replace the item with "The budget around one evaluation. Decided as research recommends: one budget for each evaluation with a limit for each stage (read and strip, run, the process as a whole, the result), in a child process, under a cgroup of its own on Linux. The defaults are 2 s and 256 MiB for the run and 10 s and 512 MiB for the process, with the result held to what a changeset may hold. Elsewhere the same limits are enforced by the tool and the engine, approximately, and the refusal says which."
+- **`docs/design.md`, Authoring, "Evaluation runs under a budget of time and memory":** add "First build: the command-line tool evaluates in a child process too, with a limit for each stage. On Linux with a cgroup the limits are the kernel's. On a Mac they are the tool's and the engine's, and approximate, so a file that passes there can stop at the memory limit on Linux."
+- **`docs/design.md`, Recommended by research, "Evaluation budgets":** change "Recommended, not decided." to "Decided for one evaluation by the command-line tool, and built. Still recommended, not built: fetch, admission by memory, the fair queue per tenant, and a newer commit replacing a queued one, which come with evaluation inside the control plane."
+- **ADR 0016, Consequences, "The control plane evaluates a source in a separate process…":** add "The command-line tool does the same for a file on a person's machine: the engine cannot be stopped inside a built-in call, and a child process turns that, and an engine defect that ends its process, into a refusal."
+- **ADR 0016, Consequences, a new item:** "Time is clock time, because the engine counts no steps. One file can pass on a fast machine and stop on a slow one."
+- **`docs/design.md`, status line, `docs/build-plan.md`, status, and `AGENTS.md`:** stage 5 is built, with what each slice left out.
+
+## Seed changes, pins and codes
+
+- **Seed changes: none.** `debug seed --check` prints the same hash before and after every slice. `release.Version` stays 3. No pin is rewritten. The node protocol is not touched.
+- **Log entry changes: none.** Decision 7's option (b) would add two optional fields to a row's position. It is not in this plan. If taken, it is the one thing here that needs a release, and it can share the controller piece's release 4.
+- **Codes asked of the supervisor:** T0101, T0102, T0103, T0104, T0105, T0201, T0202, T0203, T0204, T0205, T0206, as decision 6 lists them. Slice 1 needs T0101 to T0105, T0201 and T0203. Slice 4 needs the rest.
+- **A new read route,** `GET /v1/kinds`, which is not a seed change.
+
+## Files changed outside `cmd/nextgen` and `internal/authoring`
+
+| File | Slice | Change |
+|---|---|---|
+| `go.mod`, `go.sum` | 1 | the two libraries and what they bring |
+| `internal/cli/write.go` | 1, 4 | `plan`, `apply` and `approve` branch on `.ts`; positions under rejections; two budget flags |
+| `internal/api/server.go`, `client.go`, `wire.go` | 1 | the kinds route, its client call and its type |
+| `internal/view/workload.go`, `internal/view/explain.go` | 3 | `declared` on a diagnosis |
+| `internal/cli/nodes.go`, `internal/cli/explain.go`, new `internal/cli/position.go` | 3 | printing the position and the line |
+| `scripts/stage5.sh`, `examples/stage5/` | 1 to 4 | new |
+
+Nothing under `internal/controllers`, `internal/admission`, `internal/kinds`, `internal/store`, `internal/entry`, `internal/release` or `internal/nodeproto`. `cmd/nextgen/main.go` is not edited: the new modes register themselves from `cmd/nextgen/authoring.go`.
+
+## The gate
+
+- Stages 1 to 4 and `typed-refs.sh` must pass after every slice, unchanged. No line of them is edited by this piece, and no check is weakened.
+- The implementer runs `stage1.sh`, `stage2.sh`, `stage3.sh`, `typed-refs.sh`, `debug seed --check` and `stage5.sh` in the worktree, with a binary built fresh. The supervisor runs the whole gate on `main` after the merge, stage 4 on the test VM included.
+- Slices 1, 2 and 4 change no output the gate reads: a `.json` file takes the path it takes today.
+- Slice 3 adds one line to `view` and `explain` wherever a diagnosis is printed. That is the one place a gate script could be affected.
+- `go vet ./...` runs in the stage scripts and must stay clean with the two libraries.
+
+## What an independent verifier should attack
+
+About an hour each, by AGENTS.md. Each names the command that shows a defect.
+
+1. **The same changeset.** Write the same objects three ways (plain, with a helper function, with a loop) and as JSON. The four `diff sha256:` lines must match.
+2. **The tool judging what is the server's.** Find a value the tool refuses that the server would take, or changes on its way. Numbers past 2^53, `null`, an empty map, a key named `ref`, a field named `fields`.
+3. **A handle that lies.** `as any`, a handle from another evaluation's shape built by hand (`{ ref: { kind: "workload", name: "x" } }`), a handle frozen or not. What reaches the server must be a name the field's kind allows, or a refusal.
+4. **Replacing what the prelude uses.** A file that replaces `Array.prototype.map`, `Object.assign`, `JSON.stringify` or `Object.freeze` before it declares. The changeset must be what was written or a refusal, never something else.
+5. **Positions.** A declaration in an imported file two folders down; a file with tabs; a file with a multi-byte character before the call; a declaration inside a helper. The file and line must be the `.ts` as written.
+6. **Leaving the folder.** `../` imports, an absolute import, a symbolic link to a file outside, a `.json` import of a file that is a link, an import of a `.js`, `.css` or `.txt` file.
+7. **Two evaluations, one answer.** Run one file on macOS and on Linux, arm64 and amd64, and compare the bytes of `evaluate`.
+8. **The budget.** A file that ends just under each limit must pass; one just over must stop. A file that catches the engine's interrupt in `try`/`finally` and carries on. A file that fills the error stream. A child that is stopped (`SIGSTOP`) from outside.
+9. **What is left behind.** Kill the tool in the middle of an evaluation. No child and no cgroup may remain.
+10. **Stale types.** Change a kind, do not run `types`, and plan. The note must appear, and the server's answer must be the one shown.
+11. **A scoped token.** With a token scoped to a tenant: `types`, `plan` and `apply` work, and the kinds route shows nothing a changeset could not already use.
+12. **The position in a diagnosis.** A diagnosis about a revision that is no longer current; an object applied from a file, then from JSON, then from a file again; a workload deleted and declared again under the same name.
+
+## Limits left short of the design
+
+- **A file is not the whole truth about a tenant.** It puts; it deletes nothing (decision 3).
+- **No type checker in the tool,** and no editor was run by the build. A later spread that silently replaces a field passes without one, and the plan shows the value that won.
+- **Plain style is not checked.** The experiment's sketch of a "declarations only" check is not carried.
+- **A rejection's position is the declaring call,** not the field's own token, because the server sees data.
+- **A rejection names an object by name only.** Two kinds with one name in one file get both positions.
+- **A helper function gives every object it declares the helper's line.**
+- **The stored position has no column, and the line's text is not stored.** A moved declaration keeps its old line until the object changes.
+- **The view prints a position for a workload's diagnosis only.**
+- **Limits are hard only under a Linux cgroup.** Time is clock time.
+- **The evaluating process is not confined** beyond its cgroup: no network namespace, no restricted view of the disk. The engine has no file or network call to give a file, and the child runs as the person who ran the tool.
+- **No packages.** A file imports only files in its own folder (ADR 0016, Open).
+- **Determinism across machines was not tested** beyond what attack 7 asks for.
+- **Every machine's binary carries the engine,** though only the command-line tool uses it.
+- **The tool cannot evaluate with no server to ask,** because the calls come from the kinds.
+
+## Not determined
+
+- **A cold build's time with the two libraries.** The scratch build reused a warm cache.
+- **Whether any construct an agent commonly writes fails in the engine.** The experiment found two it refuses: async generators and dynamic `import()`. If slice 1 or 2 meets one in an ordinary file, the fallback is esbuild's lower target, then a report.
+- **Whether the newer goja commit changes any result.** Not run.
+- **Whether `/sys/fs/cgroup/nextgen-eval` can be made on the test VM with the memory and pids controllers.** The agent's `nextgen` parent works there, so it should; no command was run on the VM for this plan.
+- **Which gate scripts read the line after a diagnosis's first line.** `stage2.sh` and `stage4.sh` were read in part, the home scripts not at all.
+- **What `view` builds for kinds other than workload,** and so how far slice 3's one line would reach if it were made general.
+- **Whether the kinds route's answer for a tenant many levels deep stays inside the read budget.** One read for each level, each small.
+- **The editor's behavior.** `tsc` was run on the proposed surface. No editor was.
+
+## Assumed, for the owner to overturn
+
+Each is a choice the documents do not make. The cost is what changes if the owner chooses otherwise.
+
+1. **Handles for references, and a bare name refused** (decision 2). To allow bare names: one branch in the tool and one union in the generated type, and every example still passes. To drop handles: every example file and the generated types change.
+2. **A file evaluates to puts and deletes nothing** (decision 3). To add a `retire()` call: one call in the surface. To make a file own what it declared: that is delivery from Git, and needs a stored link from an object to the file that declared it.
+3. **The tool does not validate; the server does** (decision 1). To validate in the tool as well: a second set of messages, and a field-exact position becomes possible.
+4. **A new read route for the kinds** (decision 4). Without it: no server change in this piece, and a token scoped to a tenant cannot generate types or evaluate.
+5. **The generated types are not committed** (decision 5). To commit them: the script must compare them with the server's kinds, and it then fails when another track changes a seed kind.
+6. **A new code family, T, declared in the tool** (decision 6). To put them in the seed now: a seed change and a release, for codes nothing stores yet.
+7. **The position stored stays file and line; the line's text is read from the file** (decision 7). To store column and text: two optional fields on the log entry's row, at release 4 with the controller piece, and slice 3's text then needs no file.
+8. **The budget's numbers** (decision 8): 2 s and 256 MiB for the run, 10 s and 512 MiB for the process, 1,000 files and 16 MiB read. Each is a default behind a flag or a constant; changing one changes no format.
+9. **The function for a kind is its name in camel case, global, with no import.** To make a source file import its calls from a named module instead: every file gains one line, and the generated file becomes a module's declaration.
+10. **`handle.fields` holds what the file wrote, without defaults.** To include defaults: the tool must fill them as the server does, a second copy of that rule, and a layer could then compute from a default.
+11. **`override` replaces whole fields.** To merge maps and lists instead: a rule the store does not have, since it replaces a list or a map whole.
+12. **Steps 5 and 6 of the demonstration run in one order from files.** To run both: a second fresh store in `stage5.sh` step 2, about doubling that sub-step.
+13. **`scripts/stage5.sh try` opens a shell for the owner** and writes `bin/n` with a token for a server that lives only while that shell does. To drop it: the owner types the server's start, a token and `--dir` on each command, about four more lines.
+14. **The tool runs no type checker, and the script's type-check step is skipped without `TSC`** (decision 10). To require one: the gate needs a native `tsc` on every machine that runs it, fetched from outside the Go module system.
+15. **The engine ships in the one binary on every machine.** To leave it out of a node's binary: a build tag and a second build.

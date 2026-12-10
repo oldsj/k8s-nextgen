@@ -99,7 +99,7 @@ The store-assigned identifier of an object, which never changes. A new object un
 _Avoid_: UID, name, key
 
 **Retirement**:
-What deleting a declared object starts: no new decisions, no new reference resolves to it, its controllers tear down what they made, and its outcome reports anything still held. Its own references hold until it completes.
+What deleting a declared object starts: no new decisions, no new reference resolves to it, its controllers tear down what they made, and its outcome reports anything still held. Its own references hold until it completes. It completes when nothing holds the object: no dependency reference resolves to it, and no decision that belongs to it still holds something. The tombstone is then written, and the object's references go with it.
 _Avoid_: Finalizer, cascade, garbage collection
 
 **Writer**:
@@ -426,7 +426,7 @@ A control plane restored from a backup that writes nothing outside its machine, 
 _Avoid_: Standby, passive, read-only mode, fenced
 
 **Source**:
-A Git repository and ref that the cluster evaluates into changesets.
+A Git repository and ref that the cluster evaluates into changesets. A TypeScript file the command-line tool evaluates on a person's machine is a source file, not a source.
 _Avoid_: Application, repo, GitOps app
 
 **Source position**:

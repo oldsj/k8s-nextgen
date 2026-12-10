@@ -1,0 +1,5 @@
+{"changes": [
+  {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}},
+  {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}},
+  {"op": "put", "kind": "route", "name": "api", "fields": {"host": "api.home.example.com", "to": "api", "port": 8080, "who": "public", "gateway": "edge"}},
+  {"op": "put", "kind": "check", "name": "c1", "fields": {"target": "api"}}]}

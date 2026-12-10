@@ -33,6 +33,11 @@ type View interface {
 	Referrers(target ident.ID) ([]Referrer, error)                  // dependency refs that resolve to target
 	Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) // unresolved refs to that name
 	RefsFrom(id ident.ID) ([]Referrer, error)                       // the refs an object holds
+	// ReferrersPage is Referrers in pages of at most limit, in the same order: the page after
+	// the reference at after (the zero RefKey for the first). ReferrerCount counts them all
+	// in one row of the read's budget (plans/referrers.md, decision 8).
+	ReferrersPage(target ident.ID, after RefKey, limit int) ([]Referrer, error)
+	ReferrerCount(target ident.ID) (int, error)
 	Request(actor ident.ID, id ident.ID) (StoredRequest, bool, error)
 	Changesets(tenant ident.ID, after ident.ID, limit int) ([]ChangesetRecord, error)
 	Changeset(id ident.ID) (ChangesetRecord, bool, error)
@@ -122,6 +127,14 @@ type Referrer struct {
 	// The target as named: its tenant, kind (the kind object) and name.
 	TargetTenant, TargetKind ident.ID
 	TargetName               string
+}
+
+// RefKey names one reference: the referring object, the field and the position. It is the
+// key of store_refs, and the order Referrers reads in.
+type RefKey struct {
+	Src   ident.ID
+	Field kinds.FieldID
+	Pos   int
 }
 
 // Actor is one actor object.
@@ -753,6 +766,20 @@ const refCols = `src, field, pos, target, obligation, tenant, kind, name`
 func (v *view) Referrers(target ident.ID) ([]Referrer, error) {
 	return v.refs(true, `SELECT `+refCols+` FROM store_refs WHERE target = ? AND obligation = ? ORDER BY src, field, pos`,
 		b(target), int(entry.Dependency))
+}
+
+func (v *view) ReferrersPage(target ident.ID, after RefKey, limit int) ([]Referrer, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	return v.refs(true, `SELECT `+refCols+` FROM store_refs WHERE target = ? AND obligation = ? AND (src, field, pos) > (?, ?, ?)
+		ORDER BY src, field, pos LIMIT ?`, b(target), int(entry.Dependency), b(after.Src), int64(after.Field), after.Pos, limit)
+}
+
+func (v *view) ReferrerCount(target ident.ID) (int, error) {
+	var n int
+	err := v.row(`SELECT count(*) FROM store_refs WHERE target = ? AND obligation = ?`, b(target), int(entry.Dependency)).Scan(&n)
+	return n, err
 }
 
 func (v *view) Waiting(tenant, kind ident.ID, name string) ([]Referrer, error) {

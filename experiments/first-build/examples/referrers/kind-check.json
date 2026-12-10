@@ -1,0 +1,4 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "check", "fields": {
+  "class": "declared", "fields": [
+    {"name": "target", "type": {"base": "ref", "ref": "workload"}, "required": true, "effect": "live"},
+    {"name": "every", "type": {"base": "string", "max_len": 16}, "default": "1m", "effect": "live"}]}}]}

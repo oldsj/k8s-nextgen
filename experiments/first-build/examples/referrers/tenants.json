@@ -1,0 +1,3 @@
+{"changes": [
+  {"op": "put", "kind": "tenant", "name": "demo", "fields": {"description": "made by scripts/referrers.sh"}},
+  {"op": "put", "kind": "tenant", "name": "other", "fields": {"description": "made by scripts/referrers.sh"}}]}

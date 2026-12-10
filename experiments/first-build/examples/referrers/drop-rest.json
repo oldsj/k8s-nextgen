@@ -1,0 +1,3 @@
+{"changes": [
+  {"op": "delete", "kind": "route", "name": "api"},
+  {"op": "delete", "kind": "check", "name": "c1"}]}

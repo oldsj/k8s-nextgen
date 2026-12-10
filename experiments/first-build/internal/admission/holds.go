@@ -122,6 +122,14 @@ func Holds(v store.View, id ident.ID) ([]Hold, error) {
 	return append(out, ds...), err
 }
 
+// ReferrerHold and DecisionHolds are Holds in two parts, for a reader that pages through the
+// referrers (the referrers command, plans/referrers.md).
+func ReferrerHold(v store.View, tenant ident.ID, r store.Referrer) (Hold, error) {
+	return referrerHold(v, tenant, r)
+}
+
+func DecisionHolds(v store.View, id ident.ID) ([]Hold, error) { return decisionHolds(v, id) }
+
 // referrerHold is the hold a dependency reference makes on its target, which is in tenant.
 func referrerHold(v store.View, tenant ident.ID, r store.Referrer) (Hold, error) {
 	fkr, err := v.KindRev(r.From.KindRev)

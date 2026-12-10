@@ -96,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/objects", s.authAs(authz.Read, true, s.objects))
 	mux.HandleFunc("GET /v1/kinds", s.authAs(authz.Read, true, s.kindsRoute)) // plans/stage5.md, decision 4
 	mux.HandleFunc("GET /v1/history", s.authAs(authz.Read, true, s.history))
+	mux.HandleFunc("GET /v1/referrers", s.authAs(authz.Read, true, s.referrers)) // plans/referrers.md
 	mux.HandleFunc("GET /v1/diff", s.authAs(authz.Read, true, s.diff))
 	mux.HandleFunc("GET /v1/changesets", s.auth(authz.Read, s.changesets))
 	mux.HandleFunc("GET /v1/decisions", s.auth(authz.Read, s.decisions))

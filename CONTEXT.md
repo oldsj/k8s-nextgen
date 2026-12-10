@@ -301,6 +301,10 @@ _Avoid_: Owner, master
 One of the parties whose majority an epoch advance needs. Without a witness they are a Portable volume's two copies and the control plane; with one, DRBD counts the two copies and the witness.
 _Avoid_: Tiebreaker, quorum member
 
+**Log-only member**:
+A control-plane member that keeps the store's log and no database. It makes a write durable and can neither decide nor answer a read. An open choice, not part of the design.
+_Avoid_: Witness (that is a volume's voter, which holds no data), WAL listener, safekeeper, arbiter
+
 **Objective**:
 A declared target for how a workload must behave, such as an error rate or a response time.
 _Avoid_: SLO, alert, threshold

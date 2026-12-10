@@ -190,6 +190,8 @@ type store struct {
 	// refHist is set once the applier has seen the reference history's tables committed
 	// (applier.refHistory). Only the applier touches it.
 	refHist bool
+	// usage is set once the applier has seen the usage tables committed (applier.charge).
+	usage bool
 
 	// The commit and running times (entry format 2). start is when this process opened the
 	// store; base is the running time of the last entry applied before the first stamp.
@@ -517,6 +519,7 @@ func (s *store) status(p *readers) Status {
 	add("checkpoints_restart", e.CheckpointsRestart)
 	add("checkpoints_backstop", e.CheckpointsBackstop)
 	add("db_syncs", e.DBSyncs)
+	st.Figures = append(st.Figures, sizeFigures(s.m)...)
 	add("log_sync", ms.LogSync)
 	add("pragmas", e.Pragmas)
 	return st

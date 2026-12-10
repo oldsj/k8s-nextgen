@@ -112,6 +112,7 @@ func WaitApplied(ctx context.Context, s store.Store, d time.Duration) error {
 // ReadPlan reads the store and plans what this release would do to it. It writes nothing:
 // restore runs it as a dry run on its copy. The caller waits for the member to apply its log.
 func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan, error) {
+	bootstrap := s.Status().BootstrapIndex // before the view: Status reads the store itself
 	v, err := s.Read(ctx, b)
 	if err != nil {
 		return nil, err
@@ -224,6 +225,11 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 	case len(codes) > 0:
 		p.Refusal = fmt.Errorf("release %d does not bring this store forward from cluster version %d: %d changes are refused (%s), and nothing is written; start it with the release that made it, or start this release on a new directory",
 			p.To, p.From, len(codes), strings.Join(dedupe(codes), ", "))
+	}
+	if p.Refusal == nil {
+		if p.Refusal, err = usageRefusal(v, root.ID, bootstrap); err != nil { // usage.go
+			return nil, err
+		}
 	}
 	if !p.Changes() {
 		return p, nil

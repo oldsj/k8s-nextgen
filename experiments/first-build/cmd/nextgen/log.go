@@ -62,6 +62,7 @@ func runLog(args []string) int {
 			case e.GetType() == raftpb.EntryNormal && len(d) > 17 && d[0] == 1 && json.Valid(d[17:]):
 				line["proposal"] = hex.EncodeToString(d[1:17])
 				line["entry"] = json.RawMessage(d[17:])
+				line["bytes"] = len(d) - 17 // the payload as stored: what usage charges, less its fixed 1 KiB
 			case len(d) > 0:
 				line["data"] = d
 			}

@@ -274,6 +274,7 @@ If a slice stops: slice 1 stopping stops the piece. Slice 2 stopping leaves usag
   - A subtree's refusable writes never pass the budget at its top.
   - A tenant with a budget of its own is never refused because a sibling spent theirs.
 - **Existing script steps that change:** none.
+- **Also:** pages for `usage`. Slice 1 reads the tenant asked and every tenant below it in one read, so `usage --tenant root` fails R0101 somewhere between 2,000 and 4,000 tenants below the root (After the independent check). A reply in pages, each its own read, as `referrers` does.
 - **What could go wrong:** the plan-time walk of a large subtree passes its read budget at 20,000 tenants; it is refused R0101 and the person sets budgets lower in the tree.
 - **Fallback:** decision 2's option A: each budget bounds its own tenant only, and P0605 checks only that a child's budget is not above its parent's. The subtree bound is then not shown.
 
@@ -331,7 +332,7 @@ To keep the meetings small, new code goes in new files (`budget.go`, `usage.go`,
 
 | Slice | Seed | Store layout | Entry |
 |---|---|---|---|
-| 1 | None. | `store_usage` and `store_usage_from`, made by the first entry after an open that lacks them. | None. |
+| 1 | None. | `store_usage` and `store_usage_from`, made by the bootstrap. A store that lacks them is refused at start, P0521. | None. |
 | 2 | The tenant kind gains `write_budget` and `decision_budget`, integers with default 0. | `store_budget`, made the same way. | None. |
 | 3 | None. | None. | None. |
 | 4 | None. | None. | None. |
@@ -349,6 +350,7 @@ Proposed numbers; the supervisor allocates. Q is the family of the fair queue's 
 |---|---|---|
 | Q0102 | 2 | A changeset or approval refused: the write budget it is charged to is spent. It names the tenant charged, the level, the charge and when to retry. HTTP 429 with `Retry-After`. |
 | Q0103 | 4 | A decision held: the decisions share of its object's tenant is spent. It names the tenant and the running time the hold ends. Told to the server's log, `status` and `explain`, never to a person's request. |
+| P0521 | 1 | A store made before usage was counted, refused at start: its database has no usage tables, or counts from an index other than its bootstrap's. Told on the server's standard error before it serves, by the release plan's refusal path. Used in slice 1. |
 | P0605 | 3 | A write budget that does not fit: negative, or the budgets of a tenant's nearest budgeted descendants would total more than its own. It names the tenant, its budget and the total. |
 
 No diagnosis code. A diagnosis that names the runaway writer, which the research note asks for, is left out (Limits).
@@ -434,3 +436,171 @@ The supervisor edits these from the build log, in the commit that brings each sl
 - **The build plan has no write-budget piece,** while the build rules queue one after stage 5; the build plan's only mention is "quota charged at admission … since the first build has metering hooks only", after the first build.
 - **The controllers plan says a decision over its tenant's share "waits … so `internal/decider` needs no change".** Waiting in `decider.Do` holds one of the runtime's six shared workers, so a tenant whose share is spent would slow every other tenant's controllers, against ADR 0030's "different objects run in parallel". This plan holds the decision on a due time instead (decision 3).
 - **ADR 0022 says decisions pass "the same admission, quota and fair queue as changesets".** They pass the same admission and queue; no quota is charged to anything yet. Not a contradiction of intent, but the sentence reads as built.
+
+## Build log: slice 1
+
+### What was built
+
+- **The charge** (`internal/store/usage.go`, one call in `internal/store/apply.go`). The applier charges every entry it applies, in the entry's own transaction, after the entry's rows and before its stored reply: one entry and `len(payload) + 1024` bytes, added to one row of `store_usage (tenant, share, actor)`. A changeset or an approval is charged to its tenant, in the share `changes`, under its agent, else its writer. A decision is charged to its tenant, the root when it has none (a `node_session` decision), in the share `decisions`, under its controller. The bootstrap and a release's finalize are charged to the root, in `changes`, under the writer of their first row, the release actor. A failed entry is rolled back with its charge. Empty entries of a new term and configuration changes never reach the applier and are not charged.
+- **The bytes counted, exactly.** The payload is the Raft entry's data less the member's 17-byte envelope (a version byte and the 16-byte proposal ID): the entry's JSON encoding as admission wrote it, the bytes the applier decodes. Not counted: the envelope, Raft's own fields (term, index, type), the log segment's record framing and chain hash, the database rows and indexes the entry writes, and the WAL. The fixed 1,024 bytes stand for those. `log read` gains `"bytes"`, the same length, on each normal entry (`cmd/nextgen/log.go`, one line).
+- **The tables.** `store_usage` and `store_usage_from (gen, idx)`, made by the bootstrap entry, with its index as the first one counted, so every member and every rebuild count from the same index. No other entry makes them.
+- **A store made before this slice is refused** (`internal/admission/usage.go`, a few lines in `ReadPlan` in `internal/admission/release.go`). Once the log is applied, the release plan reads the usage tables. With none, or with a count that does not start at the bootstrap's index, the plan carries refusal P0521 and the server exits before it serves, as it does for a release it cannot bring forward. Nothing is written. A store made before this slice gains the tables only when its database is rebuilt from the start of its log, since the bootstrap then makes them; it then counts from the bootstrap like a new one, and is accepted.
+- **The read** (`View.Usage`, `internal/api/usage.go`, one route line in `internal/api/server.go`, `internal/cli/usage.go`). `GET /v1/usage?tenant=T` and `nextgen usage --tenant T [--json]`. One read gives the tenant asked and every tenant below it that has a charge, retired ones included, each by share with its three heaviest actors by bytes and the rest summed, the read's index, and the index counted from. A token whose line holds below the root may ask for its own tenant or one below it. For any other path it gets the missing-tenant answer, H0101, decided from the path alone before the store is opened; then, as `get` decides it, by the tenant's identity before any read whose cost depends on the tenant.
+- **Status** (`internal/store/member/sizes.go`, one line in `internal/store/store.go`). Five figures: `db_bytes`, `wal_bytes`, `log_live_bytes` (files in `raft/`), `log_sealed_bytes` (`raft/history/`) and `snapshot_bytes` (`snap/`), read from the directory at each call.
+- **The runaway's tools** (`internal/cli/probe.go`, a branch in `internal/cli/test.go`, two command lines in `cmd/nextgen/main.go`). `load --churn N --every D --duration D --prefix P` keeps N objects `P-I`, each deleted and put again once every D, spread across the period. A refused request waits the time it names and is sent again, counted by its code, so Q0101 and slice 2's Q0102 are counted apart. It prints `cycles N`, a delete and a put both committed. `probe --tenant T --duration D` puts ten workloads, then applies one small update every 500 ms and a get and a list every 200 ms, and prints the count, median, 99th percentile and maximum of each, and its refusals and errors. The script does not run `probe`; slice 5 does.
+- **The conformance check** `usage` (`internal/store/conformance/usage.go`, three lines in `conformance.go`). On a fresh store, usage counts from the bootstrap's index. It writes in the root and in a tenant below it, and after each entry reads every row of both and of the zero identity: a changeset in the tenant below moves exactly (that tenant, changes, writer), by one entry and its re-encoded payload's length plus 1,024, and no row of the root; a failed entry moves nothing; a decision in the tenant below moves exactly (that tenant, decisions, controller); a changeset in the root and a decision naming no tenant move exactly the root's row. The rows are the same after Close and Open, and a child process that commits two entries, takes a log snapshot, commits two more, half in the tenant below, and exits without Close leaves rows that the parent's rebuild reads back exactly. The store does not check that a changeset's tenant exists, so the tenant below is an identity only.
+- **The script** `scripts/write-budgets.sh`, step 1, sub-steps 1.1 to 1.8.
+
+What `usage --tenant root` printed after the churn, in the run with the system's `TMPDIR`:
+
+```text
+usage of root and the tenants below it, read at index 1.531
+counted from index 1.3; each entry is charged its size in the log plus 1024 bytes
+tenant root (live)
+  changes: 5 entries, 140220 bytes
+    release: 4 entries, 137165 bytes
+    owner: 1 entries, 3055 bytes
+  decisions: 1 entries, 2385 bytes
+    controller:sessions: 1 entries, 2385 bytes
+tenant root/loop (live)
+  changes: 145 entries, 324252 bytes
+    owner: 145 entries, 324252 bytes
+  decisions: 372 entries, 942402 bytes
+    controller:instances: 150 entries, 444055 bytes
+    controller:outcomes: 150 entries, 342777 bytes
+    controller:retirement: 72 entries, 155570 bytes
+tenant root/quiet (live)
+  changes: 2 entries, 5048 bytes
+    owner: 2 entries, 5048 bytes
+  decisions: 4 entries, 11976 bytes
+    controller:instances: 2 entries, 7250 bytes
+    controller:outcomes: 2 entries, 4726 bytes
+```
+
+### Differences from the plan, and why
+
+1. **The digest does not cover usage.** The conformance check's history check compares the digest as of each index with the digest recorded at that commit, and usage keeps no history, so a digest over it could not be taken as of an index. The `usage` check compares the rows themselves, after Close and Open and after a rebuild.
+2. **The sizes are in a new file**, `internal/store/member/sizes.go`, not in `member.go`; the `View` interface is in `view.go`, not `store.go`. Each changed file not made here has the smallest edit.
+3. **The reply lists the tenant asked and only those below it with a charge**, not every tenant below it, so a tree of quiet tenants answers in a few lines.
+4. **Sub-step 5 compares the figures, not the index.** A restarted server's new leader appends one empty entry of its new term, so the read after the restart is one index later. The script reads the entries between with `log read` and fails if any has a payload.
+5. **The script's server closes a log segment at 64 KiB and takes a log snapshot every 200 entries** (`--log-segment-bytes 65536 --snapshot-every 200`). The run seals segments and takes snapshots, sub-step 5 rebuilds from a snapshot, and sub-step 6 checks that `log_sealed_bytes` and `snapshot_bytes` are above zero.
+6. **Time scale.** The server and the fake node run at the scripts' scale, 10, as the other scripts do. The churn runs in real time, 60 s; `load` has no time scale. The script takes about 2 min, or 3 when it builds the older binary for sub-step 8.
+7. **A store made before this slice is refused, P0521**, where the plan had it counted from the first entry the new binary applies. That first design made the figures depend on when a member opened the store and on which snapshot it rebuilt from.
+
+### Shortcuts
+
+- No Go test: the conformance check is the one the plan names.
+- The tenants below the one asked are walked in one read with no page. A tree too large for the read's budget fails with R0101, between 2,000 and 4,000 tenants below the one asked, and the error says to ask for a tenant below it. Paging is slice 3's.
+- `probe` was run once by hand for ten seconds beside a server, not by the script.
+
+### Found wrong
+
+- In the first version of the route, the walk listed the root under itself and under each of those, down to the depth limit: the root tenant's own object is listed among the root's tenants. The walk now skips a tenant it has seen. The first run of the script showed it.
+- Nothing found wrong in code older than this slice.
+
+### Results
+
+All on the laptop (Darwin arm64), with other agents' builds and scripts running, one run each, from `experiments/first-build`, with a binary built from this tree:
+
+- `go build ./...`, `go vet ./...`, `go test ./...`: clean. `gofmt -l cmd internal`: nothing.
+- `scripts/write-budgets.sh` (before the independent check): PASS, sub-steps `PASS 1.1` to `PASS 1.6`, about 80 s, with the system's `TMPDIR` (a symlinked folder ending in `/`) and with a `TMPDIR` that is a real path under `/private/tmp`, each with a prebuilt binary.
+- `debug conformance`: `ok usage` after the eleven earlier checks, in `write-budgets.sh` and in `stage1.sh` step 12.
+- `scripts/stage1.sh`, `stage2.sh`, `stage3.sh`: PASS.
+- `scripts/typed-refs.sh` with a prebuilt release 2 binary: PASS, steps 1 to 4.
+- `scripts/controllers.sh`, `scripts/stage5.sh`, `scripts/referrers.sh`: PASS.
+- `go run ./cmd/nextgen debug seed --check`: `ok sha256:ad373730d399aedd49bfbf63cf84f8a65a42cdd52e223dd54c0af438746ab5b8` before and after, unchanged.
+- No nested read was reported by any script.
+- `probe`, by hand, ten seconds in one tenant while another churned two workloads every second: apply 20, median 16.7 ms, 99th percentile 29.4 ms; get 50, median 0.8 ms; list 50, median 1.1 ms; no refusals or errors.
+- Not run: `stage4.sh`, `cp-shown.sh`, `certs-testbed.sh`, `sign-in-cp.sh`.
+- **Outputs that changed in existing steps.** `status` prints five more figures; `stage1.sh` step 11 reads its listing only to check that `log_history` is absent, and none of the new names contains it, so the check is as strong. `log read` lines gain `"bytes"`; the lines are a sorted JSON object, so `"bytes"` comes first and `stage1.sh`'s and `stage3.sh`'s greps for `"index":N,` and `"entry":` match as before; step 11's printed payload size strips everything up to `"entry":`, so it is the same figure. `debug conformance` prints one more line; `stage1.sh` step 12 and the other scripts look for their own lines by name.
+
+**One cycle's cost**, from sub-step 3 (six workloads, each deleted and put again every 5 s for 60 s, 72 cycles, with a fake node):
+
+| Share | Entries a cycle | Bytes charged a cycle | Of which payload |
+|---|---|---|---|
+| changes | 2.00 (the delete and the put) | 4,386 | 2,338 |
+| decisions | 5.00 (two of `instances`, two of `outcomes`, one of `retirement`) | 12,589 | 7,469 |
+| both | 7.00 | 16,975 | 9,807 |
+
+The plan estimated 5 to 8 entries. At 72 cycles a minute, the runaway is charged about 1.2 MB a minute, about 1.76 GB a day, of which about 1.0 GB a day is payload in the log. The bytes vary by a few a cycle between runs: a decision carries times, whose encodings differ in length.
+
+**Apply cost.** `scripts/stage1.sh` step 10 alone (`STEPS=10`), niced, once with a binary built from the base commit and once with this tree's, a few minutes apart, load average about 3.7 from other agents. Changesets committed in 6 s:
+
+| Case | Before | After |
+|---|---|---|
+| (a) 32 writers in loop | 447 | 452 |
+| (b) 32 writers in demo | 401 | 331 |
+| (c) 2 writers in loop, 2 ms pause | 345 | 260 |
+| (d) 2 writers in demo, 2 ms pause | 368 | 280 |
+
+Both runs passed. The charge adds two statements to each entry's transaction: a read of the root's identity from `store_info` and one upsert. The closed-loop cases fell by about a quarter in this one pair of runs and the saturated case did not. The independent check timed the charge itself at about 24 µs of an entry's 13 ms or so, so the drop is the shared machine's noise, not the charge.
+
+### Limits
+
+- **A store made before this slice is not brought forward.** It is refused at start, P0521, unless its database is rebuilt from the start of its log. Bringing it forward with its count starting where it is needs an entry that starts the count, a release change, which this slice may not make.
+- **A failed entry is charged to no one.** Its bytes are in the log.
+- **No usage as of an earlier index.** Each reply names its read's index; the conformance digest does not cover usage.
+- **Usage rows are kept for ever**, a retired tenant's included.
+- **Sizes are read from the directory at each status call**: two stats and three directory reads.
+- **Existence can be timed**, as for `referrers`: the first check on the path answers without opening the store, the later checks after a read.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+From the plan's list, what slice 1 makes true now; the budget sentences wait for slices 2 to 4.
+
+**[ADR 0022](../../../docs/adr/0022-control-plane-quota-and-authorization.md)**
+
+- **Consequences, "The first build carries the tenant on every request, …".** Replace "It meters nothing: a metering hook is declared as one interface, and nothing implements or calls it. Metering, real budgets and weights come later, set on the tenant tree." with:
+  > It meters one resource, the control plane's log. The applier charges every entry to one tenant, by share and actor, one entry and its payload's size plus 1 KiB, in the same transaction as the entry, so a rebuild of a store made with it reaches the same figures; a tenant's tokens read its own subtree's usage, and a token below the root gets the missing-tenant answer for any other. The metering hook for other resources is declared as one interface, and nothing implements or calls it. Real budgets and weights come later, set on the tenant tree.
+
+**`docs/design.md`**
+
+- **Build path, "Hooks."** Replace "Nothing is metered: the metering hook is one interface that nothing implements or calls." with:
+  > Only writes to the log are metered, as a usage figure per tenant; the metering hook for other resources is one interface that nothing implements or calls.
+
+**`docs/build-plan.md`**
+
+- **Write budgets per tenant.** "(not built; …)" becomes "(slice 1, usage, built; …)". In "Also after the first build", "the first build meters nothing, and the write budgets above are its only planned budget on a tenant" becomes "the first build meters only writes to the log, and the write budgets above are its only planned budget on a tenant".
+
+**`CONTEXT.md`**, a new term under Tenancy, after **Control-plane quota**:
+
+> **Usage**:
+> What a tenant has been charged for, by resource, share and actor. The first build charges writes to the control plane's log: each entry one entry and its size plus 1 KiB.
+> _Avoid_: Metrics, billing
+
+### The invariants the script's steps prove
+
+1. Every committed entry is charged to exactly one tenant, once, with its size: a tenant's charges are its entries in the log, byte for byte plus the fixed part (sub-step 1; sub-step 7 for every row of the tree against the log; the conformance check, row by row, for changesets and decisions in the root and in a tenant below it and for failed entries).
+2. A runaway's charges are its own: the churning tenant's changes and decisions are charged to it, by the actors that wrote them, and the quiet tenant's figures do not move (sub-steps 2 and 3).
+3. A tenant below the root reads its own usage and cannot tell a sibling's, its parent's or the root's usage from a missing tenant's (sub-step 4).
+4. The usage figures are a function of the log: a rebuild after `kill -9` reaches the same ones (sub-step 5, and the conformance check from a snapshot).
+5. The store's sizes on disk are visible and grow with the log, sealed segments and log snapshots included (sub-step 6).
+6. A store whose usage would not count from its bootstrap is not served (sub-step 8).
+
+### The feature-table sentence
+
+"A tenant below another has its own view, a quota it cannot exceed at admission, and a usage figure charged to it." Step 1 now shows **a usage figure charged to it**, for one resource, the control plane's log: every entry is charged to one tenant, the tenant reads its own figure and its children's, and no other tenant can read it. It shows no quota: nothing refuses yet (slice 2).
+
+### After the independent check
+
+The independent check (its cases are `verify/attack/write-budgets-slice1-attacks.sh`) found three cases broken and two escapes. What changed:
+
+1. **Usage counts from the bootstrap on every store this build opens.** The bootstrap makes the usage tables; no later entry does. Once the log is applied, the release plan refuses a store with no tables, or one counting from another index, with P0521, and the server exits before it serves: "this store was made before usage was counted: its database has no usage tables, and this build counts usage from the bootstrap only (P0521); start this build on a new directory, or start the store with the build that made it". Sub-step 8 shows it with a store made by a binary built from commit `d448e69` (git archive, inside the script, or `NEXTGEN_WB_BASE`): exit 1, no address written, the store's entries unchanged. A store made before this slice and rebuilt from its log's start gains the tables at its bootstrap and counts from there, so it is accepted.
+2. **"Charged to exactly one tenant" is tested.** The conformance check writes in a tenant below the root and compares every row of both, the root's included, with what each entry gives. Sub-step 7 compares `usage --tenant root` with a sum over `log read`, written apart from the store's rule: each share's total and count of actors, and each named actor's row. Two mutants of the charge, each in a copy of this tree:
+   - **Charged to the root instead.** The conformance check fails at its first entry, "a changeset in a tenant below the root: tenant (root), changes, actor (writer) moved by 1 entries and 1569 bytes, want 0 and 0". The script fails at sub-step 1, as before.
+   - **Charged to its tenant and to the root as well.** The conformance check fails at the same entry with the same words. The script fails at sub-step 5, where it runs the conformance check; with that check taken out of a copy of the script, sub-step 7 fails: the root's changes total 152 entries in usage and 5 in the log, its decisions 377 and 1, its count of decision actors 4 and 1.
+3. **Sub-step 3 asserts the decisions too**: from 3 to 8 a cycle. A cycle's put places an instance and records an outcome, and its delete writes at least the retirement's tombstone; 8 is the plan's upper estimate, room for an outcome rewritten or a retry. The changes are asserted exactly: the deletes and puts `load` reports. The run measured 5.00. **Sub-step 6** now sees sealed segments and log snapshots above zero, from the two server flags above.
+4. **A subtree read too large for one read says what to do.** `usage --tenant root` reads every tenant below the root in one read with the default budget, 10,000 rows. The check found it fails between 2,000 and 4,000 tenants (2,000 with no child each answered; 2,000 with a child each did not). It still fails, R0101, and now says "the usage of root and the tenants below it is read in one read, which stopped after N tenants: ...; ask for the usage of a tenant below root". Paging is listed under slice 3.
+
+Results after these changes, one run each, on the laptop with other agents running:
+
+- `go build ./...`, `go vet ./...`, `go test ./...`: clean. `gofmt -l cmd internal`: nothing. `debug seed --check`: `ok sha256:ad373730d399aedd49bfbf63cf84f8a65a42cdd52e223dd54c0af438746ab5b8`, unchanged.
+- `scripts/write-budgets.sh`: PASS, sub-steps 1.1 to 1.8, with a `TMPDIR` ending in `/` and `NEXTGEN_WB_BASE` given, and with one not ending in `/` and the older binary built by the script.
+- `scripts/stage1.sh`, `stage2.sh`, `stage3.sh`, `typed-refs.sh` (the release 2 binary built by the script), `controllers.sh`, `referrers.sh`: PASS. The starts on older stores in `stage3.sh` and `typed-refs.sh` print the release refusal they printed before; the usage check runs only when the plan has no other refusal.
+- The independent check's cases: of the ten that held, nine held in the full run and the tenth, `cost-tenants`, held when run alone (`ONLY=cost-`). The full run stops at the `old-` group: its first start of this build on the older store exits with the P0521 line above, so `old-first`, `old-from`, `old-rebuild` and `old-snapshot` print no verdict. Checked by hand instead: an older store, trusted or with its database rebuilt from an older binary's log snapshot, is refused P0521; with its database rebuilt from its log's start, it is served and counts from the bootstrap, index 1.3, then and after a clean restart. `cost-children` is still broken: it now fails with the message above.
+
+Not fixed, each for slice 2's brief:
+
+- **The root's rows mix three writers.** The release's entries (the bootstrap and each finalize), `controller:sessions`' decisions, which name no tenant, and the root administrator's changesets are all charged to the root. Slice 2 should leave the first two out of the root's budget by actor, or the root's budget would refuse its own administrator for the system's writes.
+- **A failed entry's bytes are charged to no one.** They are in the log. Whether a tenant can cause a failed entry at will, and so write to the log without a charge, was not tried.
+- **An actor past the three heaviest in a share is not named.** The reply sums the rest; a tenant's own token cannot see which of its many actors wrote them.

@@ -17,7 +17,9 @@ type mode struct {
 
 // modes is the binary's mode table.
 var modes = map[string]mode{
-	"load":       {"load --tenant T --concurrency N --duration D --prefix P [--pause D]", cli.Load},
+	"load":       {"load --tenant T --concurrency N --duration D --prefix P [--pause D] | load --tenant T --churn N --every D --duration D --prefix P", cli.Load},
+	"usage":      {cli.UsageUsage, cli.Usage},
+	"probe":      {cli.ProbeUsage, cli.Probe},
 	"test":       {"test crash POINT[@N]   (the server needs NEXTGEN_TEST_HOOKS=1)", cli.Test},
 	"check":      {"check outcomes", cli.Check},
 	"plan":       {"plan -f FILE --tenant T [--timing]", cli.Plan},

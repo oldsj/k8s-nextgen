@@ -313,6 +313,9 @@ func (a *applier) apply(tx member.Tx, index uint64, payload []byte) ([]byte, err
 			return nil, err
 		}
 	}
+	if err := a.charge(tx, e, gen, idx, len(payload)); err != nil {
+		return nil, err
+	}
 	if rq := e.Request; rq != nil {
 		var cs, ap any
 		if e.Changeset != nil {

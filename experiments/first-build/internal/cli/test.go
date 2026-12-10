@@ -84,13 +84,19 @@ func Load(args []string) int {
 	prefix := fs.String("prefix", "load", "the workloads' name prefix")
 	pause := fs.Duration("pause", 0, "each writer waits this long after each reply, as a client's round trip")
 	kind := fs.String("kind", "workload", "the kind to write; one other than workload is written with no fields")
+	nchurn := fs.Int("churn", 0, "instead: delete and put again N objects named PREFIX-I, each once every --every (probe.go)")
+	every := fs.Duration("every", 5*time.Second, "with --churn: each object's period")
 	cf := connFlags(fs)
-	if _, err := Parse(fs, args); err != nil || *tenant == "" {
-		return usageErr("load", "usage: load --tenant T --concurrency N --duration D --prefix P [--pause D]")
+	if _, err := Parse(fs, args); err != nil || *tenant == "" || *nchurn < 0 || (*nchurn > 0 && *every <= 0) {
+		return usageErr("load", "usage: load --tenant T --concurrency N --duration D --prefix P [--pause D] | load --tenant T --churn N --every D --duration D --prefix P")
 	}
 	c, err := cf.client()
 	if err != nil {
 		return fail(err)
+	}
+	if *nchurn > 0 {
+		c.Conns(*nchurn * 2)
+		return churn(c, TenantPath(*tenant), *kind, *prefix, *nchurn, *every, *dur)
 	}
 	c.Conns(*conc * 2) // keeps Dial's transport and its redirect rule
 	var committed, refused, others atomic.Int64

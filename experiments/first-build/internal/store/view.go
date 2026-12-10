@@ -109,6 +109,9 @@ type View interface {
 	RunningAt(i rev.Index) (int64, error)
 	// ClusterVersion is the version recorded at bootstrap, or by the last finalize entry.
 	ClusterVersion() (int, error)
+	// Usage is what one tenant has been charged, by share and actor, and the index usage
+	// counts from (usage.go).
+	Usage(tenant ident.ID) (Usage, error)
 	Close() error
 }
 

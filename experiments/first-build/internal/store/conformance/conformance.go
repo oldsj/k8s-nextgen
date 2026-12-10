@@ -32,6 +32,13 @@
 //     changes nothing; a tombstone empties the object's references, the newest reference
 //     history equals them and the index before shows them; one entry that retires and
 //     tombstones an object applies, and replays to the same digest.
+//  12. usage: every applied entry is charged once, to one tenant, actor and share, its
+//     payload's length plus 1 KiB, in the entry's transaction (plans/write-budgets.md, slice
+//     1). A changeset and a decision each move one row by exactly their charge; a failed
+//     entry moves nothing; usage counts from the bootstrap on a fresh store; Close and Open,
+//     and a child that commits past a snapshot and exits without Close, reach the same rows.
+//     The digest does not cover usage: the history check compares digests as of an index,
+//     and usage keeps no history. This check compares the rows themselves.
 //
 // The digest is a SHA-256 over every object's identity, kind revision, revision, writer and
 // fields, in identity order.
@@ -91,7 +98,7 @@ type run struct {
 	names  map[ident.ID]string // object names
 }
 
-// Run runs the ten checks on a fresh store in dir, printing "ok NAME" for each. child is the
+// Run runs the checks on a fresh store in dir, printing "ok NAME" for each. child is the
 // command line that runs Child on a directory given as its last argument. It returns the
 // first failure.
 func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
@@ -116,7 +123,7 @@ func Run(ctx context.Context, dir string, child []string, out io.Writer) error {
 		f    func() error
 	}{{"verdicts", r.verdicts}, {"replay", r.replay}, {"rebuild", r.rebuild}, {"subscribe", r.subscribe},
 		{"history", r.history}, {"times", r.timesAndChain}, {"pools", r.pools}, {"nested", r.nested}, {"refhistory", r.refhistory},
-		{"records", r.records}, {"retirement", r.retirement}} {
+		{"records", r.records}, {"retirement", r.retirement}, {"usage", r.usage}} {
 		if err := c.f(); err != nil {
 			var f *Failure
 			if !errors.As(err, &f) {
@@ -463,6 +470,9 @@ func Child(ctx context.Context, dir string) (string, error) {
 		after: map[uint64]string{}, names: map[ident.ID]string{}}
 	if _, err := os.Stat(dir + ".refs"); err == nil {
 		return refChild(r)
+	}
+	if _, err := os.Stat(dir + ".usage"); err == nil {
+		return usageChild(r)
 	}
 	f, err := os.ReadFile(dir + ".ids")
 	if err != nil {

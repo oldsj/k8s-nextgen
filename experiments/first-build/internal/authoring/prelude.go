@@ -61,18 +61,26 @@ func init() {
 
 // preludeKinds is what the prelude is told about the kinds: each one's name and its function's
 // name, and nothing else.
-func preludeKinds(krs []kinds.KindRev) string {
-	type k struct {
-		Kind string `json:"kind"`
-		Fn   string `json:"fn"`
-	}
-	var out []k
+func preludeKinds(pk []PreludeKind) string {
+	b, _ := json.Marshal(pk)
+	return string(b)
+}
+
+// PreludeKind is all the evaluating process is told about a kind: its name, and the name of
+// its function, "" when it has none.
+type PreludeKind struct {
+	Kind string `json:"kind"`
+	Fn   string `json:"fn"`
+}
+
+// KindNames are the kinds as the evaluating process is told them.
+func KindNames(krs []kinds.KindRev) []PreludeKind {
+	out := []PreludeKind{}
 	for _, kr := range krs {
 		fn, _ := FuncName(kr)
-		out = append(out, k{kr.Name, fn})
+		out = append(out, PreludeKind{kr.Name, fn})
 	}
-	b, _ := json.Marshal(out)
-	return string(b)
+	return out
 }
 
 // sealSource runs first. The engine starts with no file, network, process, timer, console or
@@ -128,11 +136,12 @@ const preludeSource = `(function (host, KINDS) {
   // copy makes plain, frozen data of a value at the moment it is declared, so a later change
   // to a shared object changes nothing already declared. A handle, or what ref() returned,
   // stays itself: the tool lowers it to its target's name where the kind says a field holds a
-  // reference.
+  // reference. A string is never compared here: the engine builds a string made by joining
+  // others in full to compare it, and the tool counts its length before it is built.
   function copy(v, path) {
-    if (v === null) return null;
     var t = typeof v;
     if (t === "string" || t === "boolean") return v;
+    if (v === null) return null;
     if (t === "number") {
       if (v !== v || v === 1 / 0 || v === -1 / 0) throw new TypeErr(path + ": " + Str(v) + " cannot be a field value");
       return v === 0 ? 0 : v;
@@ -144,7 +153,7 @@ const preludeSource = `(function (host, KINDS) {
       var a = [], n = v.length;
       for (j = 0; j < n; j++) {
         x = v[j];
-        if (x === undefined) throw new TypeErr(path + "[" + j + "]: undefined cannot be a field value");
+        if (typeof x === "undefined") throw new TypeErr(path + "[" + j + "]: undefined cannot be a field value");
         put(a, j, copy(x, path + "[" + j + "]"));
       }
       return freeze(a);
@@ -156,7 +165,7 @@ const preludeSource = `(function (host, KINDS) {
     var o = create(null), ks = keys(v);
     for (j = 0; j < ks.length; j++) {
       x = v[ks[j]];
-      if (x !== undefined) put(o, ks[j], copy(x, path + "." + ks[j]));
+      if (typeof x !== "undefined") put(o, ks[j], copy(x, path + "." + ks[j]));
     }
     return freeze(o);
   }
@@ -180,7 +189,7 @@ const preludeSource = `(function (host, KINDS) {
   function declare(kind, name, fields) {
     if (typeof kind !== "string" || known[kind] !== true) throw new TypeErr("declare(): there is no kind " + q(kind) + " in this tenant");
     var fn = fnOf[kind];
-    if (typeof name !== "string" || name === "") throw new TypeErr(fn + "(): the first argument is the object's name, a non-empty string");
+    if (typeof name !== "string" || name.length === 0) throw new TypeErr(fn + "(): the first argument is the object's name, a non-empty string");
     if (fields === undefined) fields = {};
     if (fields === null || typeof fields !== "object" || isArray(fields)) throw new TypeErr(fn + "(" + q(name) + "): the second argument is the object's fields, an object");
     var f = copy(fields, kind + " " + name);
@@ -224,7 +233,7 @@ const preludeSource = `(function (host, KINDS) {
 
   G.ref = function (kind, name) {
     if (typeof kind !== "string" || known[kind] !== true) throw new TypeErr("ref(): there is no kind " + q(kind) + " in this tenant");
-    if (typeof name !== "string" || name === "") throw new TypeErr("ref(" + q(kind) + "): the second argument is the object's name, a non-empty string");
+    if (typeof name !== "string" || name.length === 0) throw new TypeErr("ref(" + q(kind) + "): the second argument is the object's name, a non-empty string");
     var r = create(null);
     put(r, "kind", kind);
     put(r, "name", name);

@@ -14,20 +14,7 @@ import (
 	jsast "github.com/dop251/goja/ast"
 	"github.com/dop251/goja/file"
 	"github.com/dop251/goja/parser"
-
-	"github.com/oldsj/k8s-nextgen/internal/kinds"
 )
-
-// Limits is the budget of one evaluation that slice 1 enforces: the engine's own. A memory
-// limit, the child process and the hard limits come with slice 4; until then a file that
-// allocates without bound can exhaust the tool's memory, though never the server's.
-type Limits struct {
-	Time  time.Duration // clock time for the run, enforced by the engine's interrupt
-	Depth int           // call depth, enforced by the engine
-}
-
-// DefaultLimits are decision 8's limits for the run.
-var DefaultLimits = Limits{Time: 2 * time.Second, Depth: 2000}
 
 // scriptName is the joined script's name. Its source map's paths are relative to its folder.
 const scriptName = "source.js"
@@ -55,6 +42,28 @@ type engine struct {
 	objs     []*declared
 	byID     map[string]*declared
 	refusals []Refusal
+	lim      Limits
+	bytes    int64     // what the file has declared so far, counted as it declares
+	started  time.Time // when the run began
+	onRun    func(vm *goja.Runtime)
+}
+
+// memoryStop is the interrupt the heap watchdog sends: the heap grew by more than the run's
+// limit. grown is what it measured.
+type memoryStop struct{ grown int64 }
+
+// spend counts n bytes the file declared. Past the result's limit the evaluation is refused
+// T0204 at the declaring call, before the value is copied out of the engine: a string doubled
+// 31 times is 2 GiB the engine has not built yet, and the tool never builds it.
+func (e *engine) spend(n int64) error {
+	e.bytes += n
+	if e.bytes <= e.lim.Bytes {
+		return nil
+	}
+	r := refuse("T0204", map[string]string{"what": "the bytes it declared", "stage": "run",
+		"limit": mib(e.lim.Bytes), "measured": "at least " + mib(e.bytes), "enforced": "the child, as the file declares"}, e.here())
+	e.refusals = append(e.refusals, r)
+	return errors.New("it declared more bytes than a changeset may hold")
 }
 
 // at is the position of the source file's innermost frame: a frame inside the seal, the
@@ -126,7 +135,7 @@ func (e *engine) here() Position { return e.at(e.vm.CaptureCallStack(0, nil)) }
 func (e *engine) throw(msg string) { panic(e.vm.NewTypeError(msg)) }
 
 // run evaluates the joined script.
-func (e *engine) run(krs []kinds.KindRev, lim Limits) error {
+func (e *engine) run(pk []PreludeKind, lim Limits) error {
 	vm := e.vm
 	// The engine's parser reads a file a "sourceMappingURL" comment names; the map here is
 	// inline, which needs no loader, so the loader refuses every file.
@@ -160,8 +169,20 @@ func (e *engine) run(krs []kinds.KindRev, lim Limits) error {
 		return goja.Undefined()
 	})
 	host.Set("declare", func(c goja.FunctionCall) goja.Value {
+		// The name is counted before it is built: it may be a string joined from others.
+		if s, ok := c.Argument(1).(goja.String); ok {
+			if err := e.spend(int64(s.Length())); err != nil {
+				e.throw(err.Error())
+			}
+		}
 		kind, name := c.Argument(0).String(), c.Argument(1).String()
 		at := e.here()
+		if len(e.objs) >= lim.Objects {
+			r := refuse("T0204", map[string]string{"what": "the objects it declared", "stage": "run",
+				"limit": count(lim.Objects, "objects"), "measured": count(len(e.objs)+1, "objects"), "enforced": "the child, as the file declares"}, at)
+			e.refusals = append(e.refusals, r)
+			e.throw("more objects than a changeset may hold")
+		}
 		id := kind + "/" + name
 		if first, ok := e.byID[id]; ok {
 			r := refuse("T0104", map[string]string{"kind": kind, "name": name, "first": first.at.String()}, at)
@@ -202,7 +223,7 @@ func (e *engine) run(krs []kinds.KindRev, lim Limits) error {
 	}
 	install, _ := goja.AssertFunction(pv)
 	var ks any
-	if err := jsonUnmarshal(preludeKinds(krs), &ks); err != nil {
+	if err := jsonUnmarshal(preludeKinds(pk), &ks); err != nil {
 		return err
 	}
 	if _, err := install(goja.Undefined(), host, vm.ToValue(ks)); err != nil {
@@ -242,9 +263,13 @@ func (e *engine) run(krs []kinds.KindRev, lim Limits) error {
 		}
 	})
 	// The engine checks for an interrupt between instructions of the script, never inside a
-	// built-in call: slice 4's child process covers that.
+	// built-in call: the tool ends the child when the interrupt does not land (child.go).
+	e.started = time.Now()
 	timer := time.AfterFunc(lim.Time, func() { vm.Interrupt(errTime) })
 	defer timer.Stop()
+	if e.onRun != nil {
+		e.onRun(vm)
+	}
 	if _, err = vm.RunProgram(prg); err != nil {
 		return err
 	}
@@ -372,6 +397,14 @@ func (e *engine) value(v goja.Value) (any, error) {
 	}
 	o, ok := v.(*goja.Object)
 	if !ok {
+		// A string's length is known without building it: a rope is counted, not copied.
+		if s, ok := v.(goja.String); ok {
+			if err := e.spend(int64(s.Length())); err != nil {
+				return nil, err
+			}
+		} else if err := e.spend(8); err != nil {
+			return nil, err
+		}
 		switch x := v.Export().(type) {
 		case string, bool, int64:
 			return x, nil
@@ -398,6 +431,9 @@ func (e *engine) value(v goja.Value) (any, error) {
 	}
 	out := map[string]any{}
 	for _, k := range o.Keys() {
+		if err := e.spend(int64(len(k))); err != nil {
+			return nil, err
+		}
 		x, err := e.value(o.Get(k))
 		if err != nil {
 			return nil, err
@@ -415,9 +451,15 @@ func (e *engine) failure(err error, lim Limits) Refusal {
 	var ce *goja.CompilerSyntaxError
 	switch {
 	case errors.As(err, &ie):
-		return refuse("T0201", map[string]string{"stage": "run", "limit": strconv.FormatInt(lim.Time.Milliseconds(), 10), "enforced": "the engine"}, e.at(ie.Stack()))
+		if m, ok := ie.Value().(memoryStop); ok {
+			return refuse("T0202", map[string]string{"stage": "run", "limit": strconv.FormatInt(lim.Heap, 10),
+				"measured": "heap grown by " + mib(m.grown) + " (the Go heap's count of allocated objects, garbage not yet collected included; not resident memory)", "enforced": "the engine, on the child's heap watchdog"}, e.at(ie.Stack()))
+		}
+		return refuse("T0201", map[string]string{"stage": "run", "limit": strconv.FormatInt(lim.Time.Milliseconds(), 10),
+			"measured": secs(time.Since(e.started)), "enforced": "the engine"}, e.at(ie.Stack()))
 	case errors.As(err, &so):
-		return refuse("T0203", map[string]string{"stage": "run", "limit": strconv.Itoa(lim.Depth), "enforced": "the engine"}, e.at(so.Stack()))
+		return refuse("T0203", map[string]string{"stage": "run", "limit": strconv.Itoa(lim.Depth),
+			"measured": "deeper than " + strconv.Itoa(lim.Depth) + " calls", "enforced": "the engine"}, e.at(so.Stack()))
 	case errors.As(err, &ex):
 		msg := "an error"
 		if v := ex.Value(); v != nil {
@@ -436,25 +478,31 @@ func (e *engine) failure(err error, lim Limits) Refusal {
 	return refuse("T0103", map[string]string{"error": err.Error()}, Position{})
 }
 
-// Evaluate evaluates the source file at entry, the path as typed on the command line, against
-// the kinds the tenant sees. It returns the objects the file declares, in the order declared,
-// or the refusals that stop it. It deletes nothing: a source file evaluates to puts.
-func Evaluate(entry string, krs []kinds.KindRev, lim Limits) ([]Object, []Refusal) {
-	sc, refusals := bundle(entry)
+// evaluate reads and runs the source file at entry, the path as typed on the command line,
+// in this process, with the kinds' names and nothing else about them. It returns what the
+// file declared, in the order declared, before lowering, or the refusals that stop it. The
+// child process calls it (child.go); onRun is called as the run starts.
+func evaluate(entry string, pk []PreludeKind, lim Limits, onRun func(vm *goja.Runtime)) ([]*declared, []Refusal) {
+	sc, refusals := bundle(entry, lim)
 	if len(refusals) > 0 {
 		return nil, refusals
 	}
-	e := &engine{vm: goja.New(), sc: sc, refs: map[*goja.Object]Ref{}, byID: map[string]*declared{}}
-	err := e.run(krs, lim)
+	e := &engine{vm: goja.New(), sc: sc, refs: map[*goja.Object]Ref{}, byID: map[string]*declared{}, lim: lim, onRun: onRun}
+	err := e.run(pk, lim)
 	if len(e.refusals) > 0 {
 		return nil, e.refusals
 	}
 	if err != nil {
 		return nil, []Refusal{e.failure(err, lim)}
 	}
-	objs, refusals := lower(e.objs, krs)
-	if len(refusals) > 0 {
-		return nil, refusals
+	return e.objs, nil
+}
+
+// count writes n and a noun with thousands marked: "1,001 objects".
+func count(n int, noun string) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
 	}
-	return objs, nil
+	return s + " " + noun
 }

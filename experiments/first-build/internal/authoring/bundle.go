@@ -13,10 +13,12 @@ package authoring
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/evanw/esbuild/pkg/api"
 )
@@ -27,6 +29,49 @@ type importRefused struct{ imp, why string }
 
 func (e *importRefused) Error() string { return fmt.Sprintf("%q: %s", e.imp, e.why) }
 
+// readLimit is the error the read stage's budget returns: too many files, one too large, or
+// too much in all (T0205).
+type readLimit struct{ what, limit, measured string }
+
+func (e *readLimit) Error() string { return e.what + " went past the limit of " + e.limit }
+
+func (e *readLimit) refusal(at Position) Refusal {
+	return refuse("T0205", map[string]string{"what": e.what, "stage": "read", "limit": e.limit,
+		"measured": e.measured, "enforced": "the child, as it reads"}, at)
+}
+
+// reads counts the files the read stage takes, as the bundler asks for them. The bundler
+// resolves imports from several goroutines.
+type reads struct {
+	mu    sync.Mutex
+	lim   Limits
+	seen  map[string]bool
+	files int
+	bytes int64
+}
+
+// take counts one file of size n, once however often it is imported.
+func (r *reads) take(path string, n int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen[path] {
+		return nil
+	}
+	if n > r.lim.FileBytes {
+		return &readLimit{"the size of " + filepath.Base(path), mib(r.lim.FileBytes) + " a file", mib(n)}
+	}
+	if r.files+1 > r.lim.Files {
+		return &readLimit{"the files it reads", count(r.lim.Files, "files"), "more than " + count(r.files, "files")}
+	}
+	if r.bytes+n > r.lim.ReadBytes {
+		return &readLimit{"the bytes it reads", mib(r.lim.ReadBytes) + " in all", "at least " + mib(r.bytes+n)}
+	}
+	r.seen[path] = true
+	r.files++
+	r.bytes += n
+	return nil
+}
+
 // script is the entry file and its imports joined into one script, with an inline source map
 // whose paths are relative to root.
 type script struct {
@@ -34,18 +79,19 @@ type script struct {
 	root  string // the entry file's folder, absolute: imports may not leave it
 	real  string // root with every link resolved: no imported file's real path may leave it
 	typed string // the entry file's folder as typed on the command line
+	read  *reads
 }
 
 // bundle joins the entry file and every file it imports into one script with the types
 // stripped. A file imports only .ts and .json files inside the entry file's folder, by relative
 // path: there are no packages and no host modules. Warnings refuse as errors do: esbuild warns
 // about what is always a mistake in a source file, such as a key written twice in one object.
-func bundle(entry string) (script, []Refusal) {
+func bundle(entry string, lim Limits) (script, []Refusal) {
 	abs, err := filepath.Abs(entry)
 	if err != nil {
 		return script{}, []Refusal{refuse("T0101", map[string]string{"problem": err.Error()}, Position{File: entry})}
 	}
-	sc := script{root: filepath.Dir(abs), typed: filepath.Dir(entry)}
+	sc := script{root: filepath.Dir(abs), typed: filepath.Dir(entry), read: &reads{lim: lim, seen: map[string]bool{}}}
 	if sc.real, err = filepath.EvalSymlinks(sc.root); err != nil {
 		return sc, []Refusal{refuse("T0101", map[string]string{"problem": entry + " cannot be read: " + err.Error()}, Position{File: entry})}
 	}
@@ -63,6 +109,8 @@ func bundle(entry string) (script, []Refusal) {
 			why = "no such file"
 		}
 		return sc, []Refusal{refuse("T0101", map[string]string{"problem": entry + " cannot be read: " + why}, Position{File: entry})}
+	} else if err := sc.read.take(abs, st.Size()); err != nil {
+		return sc, []Refusal{err.(*readLimit).refusal(Position{File: entry})}
 	}
 	seal := api.Plugin{
 		Name: "sealed-imports",
@@ -146,6 +194,9 @@ func (sc script) resolve(imp, from string) (string, error) {
 	if err != nil || !inside(sc.real, real) {
 		return "", &importRefused{imp, "it is a link to a file outside the entry file's folder"}
 	}
+	if err := sc.read.take(real, st.Size()); err != nil {
+		return "", err
+	}
 	return target, nil
 }
 
@@ -181,9 +232,19 @@ func (sc script) load(path string, with map[string]string) (api.OnLoadResult, er
 	if err := attributes(filepath.Base(path), path, with); err != nil {
 		return api.OnLoadResult{}, err
 	}
-	b, err := os.ReadFile(path)
+	// The size was counted when the import was resolved; a file that grew since is read no
+	// further than its limit.
+	f, err := os.Open(path)
 	if err != nil {
 		return api.OnLoadResult{}, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, sc.read.lim.FileBytes+1))
+	f.Close()
+	if err != nil {
+		return api.OnLoadResult{}, err
+	}
+	if int64(len(b)) > sc.read.lim.FileBytes {
+		return api.OnLoadResult{}, &readLimit{"the size of " + filepath.Base(path), mib(sc.read.lim.FileBytes) + " a file", "more than " + mib(sc.read.lim.FileBytes)}
 	}
 	text := lineStartMap.ReplaceAllString(string(b), "$1 $2")
 	if loc := sourceMapComment.FindStringIndex(text); loc != nil {
@@ -227,6 +288,10 @@ func (sc script) typedPath(rel string) string {
 func (sc script) message(m api.Message) Refusal {
 	at := sc.position(m.Location)
 	var ir *importRefused
+	var rl *readLimit
+	if e, ok := m.Detail.(error); ok && errors.As(e, &rl) {
+		return rl.refusal(at)
+	}
 	if e, ok := m.Detail.(error); ok && errors.As(e, &ir) {
 		return refuse("T0102", map[string]string{"import": fmt.Sprintf("%q", ir.imp), "why": ir.why}, at)
 	}

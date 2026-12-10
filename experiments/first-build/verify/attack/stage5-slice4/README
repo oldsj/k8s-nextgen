@@ -1,0 +1,9 @@
+Files for verify/attack/stage5-slice4-attacks.sh, the independent verifier's attacks on stage 5,
+slice 4 (plans/stage5.md, "Slice 4: budgets, in a separate process").
+
+mem-*.ts, time-*.ts, depth-*.ts, low-*.ts   hostile source files; none may be evaluated with the limits off
+proc-*.ts                                    what the evaluating process can reach
+fakechild.go.txt                             a stand-in for the evaluating process, laid over the tree
+                                             with go build -overlay; see its comment
+The script makes the rest (FIFOs, links, large and sparse files, deep expressions) in its own
+temporary folder.

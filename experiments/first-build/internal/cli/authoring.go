@@ -37,9 +37,22 @@ type evaluated struct {
 	objs []authoring.Object
 }
 
-// evaluateSource reads the kinds the tenant sees, evaluates the file, and prints the tool's
-// refusals. ok is false when it printed refusals or an error; code is then the exit code.
-func evaluateSource(c *api.Client, file, tenant string, jsonOut bool) (ev evaluated, code int, ok bool) {
+// evalFlags are the two flags of the budget (plans/stage5.md, slice 4), on plan, apply,
+// approve and evaluate. Each may only lower a limit.
+func evalFlags(fs *flag.FlagSet) (evalTime, evalMemory *string) {
+	return fs.String("eval-time", "", "the run's time limit, at most the default 2s; the evaluating process's deadline is five times it"),
+		fs.String("eval-memory", "", "the run's memory limit, such as 64Mi, at most the default 256Mi; the evaluating process's limit is twice it")
+}
+
+// evaluateSource reads the kinds the tenant sees, evaluates the file in a child process under
+// the budget, and prints the tool's refusals. ok is false when it printed refusals or an
+// error; code is then the exit code.
+func evaluateSource(c *api.Client, file, tenant string, jsonOut bool, evalTime, evalMemory string) (ev evaluated, code int, ok bool) {
+	lim, err := authoring.WithFlags(evalTime, evalMemory)
+	if err != nil {
+		fmt.Fprintln(Err, "nextgen: "+err.Error())
+		return ev, ExitError, false
+	}
 	cx, cancel := ctx()
 	ks, err := c.Kinds(cx, TenantPath(tenant))
 	cancel()
@@ -47,11 +60,14 @@ func evaluateSource(c *api.Client, file, tenant string, jsonOut bool) (ev evalua
 		return ev, fail(err), false
 	}
 	staleTypes(file, ks)
-	// Ctrl-C or SIGTERM while the file runs ends the process at once: a built-in call the
-	// engine cannot interrupt must still end when the person asks. Nothing has been sent yet.
-	release := stopOnSignal()
-	objs, refusals := authoring.Evaluate(file, ks.Kinds, authoring.DefaultLimits)
-	release()
+	// Ctrl-C or SIGTERM while the file is evaluated ends the evaluating process, then the tool.
+	// Nothing has been sent yet.
+	run, release := stopOnSignal()
+	objs, refusals, err := authoring.Evaluate(run, file, ks.Kinds, lim)
+	release(err)
+	if err != nil {
+		return ev, fail(err), false
+	}
 	if len(refusals) > 0 {
 		if jsonOut {
 			printSourceJSON(Out, refusals)
@@ -67,10 +83,15 @@ func evaluateSource(c *api.Client, file, tenant string, jsonOut bool) (ev evalua
 
 // stopOnSignal ends the process on SIGINT or SIGTERM, with 128 and the signal's number as the
 // exit code, as a shell reports a process the signal killed. It is called once the kinds are
-// read and before the file runs; nothing is written before the changeset is sent. The
-// function it returns hands the two signals back when the run ends.
-func stopOnSignal() func() {
+// read and before the file runs; nothing is written before the changeset is sent. On a
+// signal it ends the context it returns, which ends the evaluating process and removes its
+// cgroup, waits up to 2 s for that, and exits. The function it returns is called with what
+// the evaluation returned: it hands the two signals back, or, when a signal ended the
+// evaluation, waits for the exit.
+func stopOnSignal() (context.Context, func(error)) {
+	run, cancel := context.WithCancel(context.Background())
 	ch := make(chan os.Signal, 1)
+	done := make(chan struct{})
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		s, ok := <-ch
@@ -81,12 +102,22 @@ func stopOnSignal() func() {
 		if s == syscall.SIGTERM {
 			name, code = "SIGTERM", 143
 		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
 		fmt.Fprintf(Err, "stopped by %s while the source file ran; nothing was sent\n", name)
 		os.Exit(code)
 	}()
-	return func() {
+	return run, func(err error) {
+		if err != nil && errors.Is(err, context.Canceled) {
+			close(done)
+			select {} // the signal's goroutine exits the process
+		}
 		signal.Stop(ch)
 		close(ch)
+		cancel()
 	}
 }
 
@@ -146,7 +177,7 @@ func (ev evaluated) withPositions(err error) error {
 // kinds than the ones just read (decision 5). It is a note, not a refusal.
 func staleTypes(file string, ks api.KindsReply) {
 	p := filepath.Join(filepath.Dir(file), "kinds.d.ts")
-	b, err := os.ReadFile(p)
+	b, err := authoring.ReadRegular(p, authoring.DefaultLimits.ReadBytes)
 	if err != nil {
 		return
 	}
@@ -162,7 +193,7 @@ func planSource(wf writeFlags) int {
 		return fail(err)
 	}
 	start := time.Now()
-	ev, code, ok := evaluateSource(c, *wf.file, *wf.tenant, false)
+	ev, code, ok := evaluateSource(c, *wf.file, *wf.tenant, false, *wf.evalTime, *wf.evalMemory)
 	if !ok {
 		return code
 	}
@@ -191,7 +222,7 @@ func applySource(wf writeFlags, req admission.ApplyRequest) int {
 	if err != nil {
 		return fail(err)
 	}
-	ev, code, ok := evaluateSource(c, *wf.file, *wf.tenant, false)
+	ev, code, ok := evaluateSource(c, *wf.file, *wf.tenant, false, *wf.evalTime, *wf.evalMemory)
 	if !ok {
 		return code
 	}
@@ -209,7 +240,7 @@ func approveSource(wf writeFlags, req admission.ApproveRequest) int {
 	if err != nil {
 		return fail(err)
 	}
-	ev, code, ok := evaluateSource(c, *wf.file, *wf.tenant, false)
+	ev, code, ok := evaluateSource(c, *wf.file, *wf.tenant, false, *wf.evalTime, *wf.evalMemory)
 	if !ok {
 		return code
 	}
@@ -260,15 +291,21 @@ func Types(args []string) int {
 	return ExitOK
 }
 
-const EvaluateUsage = "evaluate -f FILE.ts --tenant T [--json]"
+const EvaluateUsage = "evaluate -f FILE.ts --tenant T [--json] [--eval-time D] [--eval-memory M]"
 
 // Evaluate prints the changeset a source file evaluates to, as JSON that plan and apply take.
-// With --json a refusal is printed as data too.
+// With --json a refusal is printed as data too. `evaluate --child` is the evaluating process
+// the tool starts for every evaluation (plans/stage5.md, slice 4): it takes its request on
+// standard input and no other argument.
 func Evaluate(args []string) int {
+	if len(args) == 1 && args[0] == "--child" {
+		return authoring.ServeChild(os.Stdin, os.Stdout)
+	}
 	fs := flag.NewFlagSet("evaluate", flag.ContinueOnError)
 	file := fs.String("f", "", "the source file")
 	tenant := fs.String("tenant", "", "the tenant's path, whose kinds the file is evaluated against")
 	jsonOut := fs.Bool("json", false, "print refusals as JSON")
+	evalTime, evalMemory := evalFlags(fs)
 	cf := connFlags(fs)
 	if pos, err := Parse(fs, args); err != nil || len(pos) > 0 || *file == "" || *tenant == "" {
 		return usageErr("evaluate", "usage: "+EvaluateUsage)
@@ -277,7 +314,7 @@ func Evaluate(args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	ev, code, ok := evaluateSource(c, *file, *tenant, *jsonOut)
+	ev, code, ok := evaluateSource(c, *file, *tenant, *jsonOut, *evalTime, *evalMemory)
 	if !ok {
 		return code
 	}

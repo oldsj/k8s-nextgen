@@ -20,6 +20,7 @@ import (
 type writeFlags struct {
 	file, tenant, requestID, approval *string
 	timing                            *bool
+	evalTime, evalMemory              *string // the budget of a source file's evaluation: plan, apply and approve
 	abandon                           *time.Duration
 	conn                              conn
 }
@@ -120,6 +121,7 @@ func parseID(s, what string) (ident.ID, error) {
 func Plan(args []string) int {
 	fs := flag.NewFlagSet("plan", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
+	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
 		return usageErr("plan", "usage: plan -f FILE --tenant T")
 	}
@@ -241,6 +243,7 @@ func PrintPlan(w io.Writer, tenant string, pl admission.Plan) {
 func Apply(args []string) int {
 	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
+	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	if _, err := Parse(fs, args); err != nil || *wf.tenant == "" || (*wf.file == "") == (*wf.approval == "") {
 		return usageErr("apply", "usage: apply -f FILE --tenant T [--request-id ID] | apply --approval A --tenant T [--request-id ID]")
 	}
@@ -285,6 +288,7 @@ func Delete(args []string) int {
 func Approve(args []string) int {
 	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
 	wf := newWriteFlags(fs)
+	wf.evalTime, wf.evalMemory = evalFlags(fs)
 	forP := fs.String("for", "", "the person the approval is for, who alone applies it (default: the approver)")
 	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
 		return usageErr("approve", "usage: approve -f FILE --tenant T [--for PERSON] [--request-id ID]")

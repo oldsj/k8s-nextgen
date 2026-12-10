@@ -7,6 +7,7 @@
 #   NEXTGEN=/path/to/nextgen scripts/stage5.sh   # a prebuilt binary; step 1.9 needs Go
 #   TSC=/path/to/tsc scripts/stage5.sh          # step 1.8 with a native type checker
 #   STEPS="1" scripts/stage5.sh                 # only these steps
+#   STAGE4_VM=NAME scripts/stage5.sh            # step 4L inside that OrbStack machine, when it runs
 #
 # Run it from anywhere: it works in experiments/first-build, because the positions it
 # checks are the paths as typed there (examples/stage5/demo.ts:19).
@@ -19,6 +20,10 @@
 #   - `view` prints, on the line under a diagnosis's first line, "    --> FILE:LINE" and,
 #     when that line of a .ts file here declares the workload, three spaces and the line;
 #     `explain` prints the same, indented six spaces, under each "diagnosis:" line.
+#   - A stopped evaluation prints one refusal, T0201 to T0206, with a line
+#     "  stage S, measured M, enforced by E" under the position, if there is one.
+#   - NEXTGEN_EVAL_TRACE=FILE makes the tool write, before it starts the evaluating process,
+#     that process's arguments, environment, extra descriptors, cgroup and request as JSON.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -137,7 +142,12 @@ fi
 
 WORK=$(mktemp -d "$TMPROOT/stage5.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4"}
+STEPS=${STEPS:-"1 2 3 4 4L"}
+# Step 4L removes the evaluations' parent cgroup at its end if this run made it: any step's
+# evaluation on Linux as root makes it.
+EV=/sys/fs/cgroup/nextgen-eval
+made=""
+[ -d $EV ] || made=1
 STEP=""
 PID=""
 D=$WORK/main
@@ -1041,12 +1051,429 @@ if wants 3; then
 	pass
 fi
 
-for s in 4; do
-	if wants $s; then
-		step "$s"
-		say "not built (slice $s)"
+# demotenant: tenant demo, for steps run alone.
+demotenant() {
+	nx any get tenant demo --tenant root --field id
+	[ "$CODE" = 0 ] || nx 0 apply -f $EX/tenant.ts --tenant root
+}
+# evals TOOLPID: the evaluating processes the tool started, one pid a line.
+evals() { ps -axo pid=,ppid=,command= | awk -v p="$1" '$2 == p && / evaluate --child$/ { print $1 }'; }
+# leftovers: evaluating processes of this script's binary.
+leftovers() {
+	local r
+	r=$(cd "$(dirname "$BIN")" && pwd -P)/$(basename "$BIN")
+	ps -axo pid=,command= | grep -F -e "$BIN evaluate --child" -e "$r evaluate --child" | grep -v grep
+}
+# stopped FILE CODE MAXSECS ARGS...: apply FILE with ARGS; it exits 2 within MAXSECS with one
+# refusal, CODE, naming the stage, the limit, the measured value and what enforced it, and
+# nothing is written: the store's last index and the tenant's workloads are as they were. It
+# runs against a server with no node, where nothing else writes: step 4's own, or 4L's.
+stopped() {
+	local f=$1 code=$2 max=$3 t0 t1 at li n res
+	shift 3
+	nx 0 list workload --tenant demo
+	at=$OUT
+	li=$(last)
+	t0=$(date +%s)
+	nx 2 apply -f "$f" --tenant demo "$@"
+	t1=$(date +%s)
+	res=$OUT
+	[ "$(last)" = "$li" ] || fail "$f moved the store's last index from $li to $(last)"
+	nx 0 list workload --tenant demo
+	[ "$OUT" = "$at" ] || fail "$f changed the tenant's workloads: before $at; after $OUT"
+	OUT=$res
+	need "error[$code" "$f"
+	n=$(say "$OUT" | grep -c '^error\[')
+	[ "$n" = 1 ] || fail "$f: $n refusals, want one: $OUT"
+	case $code in T0201 | T0202 | T0203 | T0204 | T0205 | T0206)
+		need "  stage " "$f"
+		need "enforced by " "$f"
+		[ $code = T0206 ] || { need "limit of " "$f"; need "measured " "$f"; }
+		;;
+	esac
+	[ $((t1 - t0)) -le "$max" ] || fail "$f was stopped after $((t1 - t0)) s, want at most $max"
+	say "$OUT" | grep -v '^  help:' | sed 's/^/  | /'
+	say "  | (in $((t1 - t0)) s, by the clock's whole seconds)"
+}
+# The small limits each stop in about a second: the run 0.5 s and 64 MiB of heap growth,
+# the evaluating process 2.5 s and 128 MiB.
+SMALL="--eval-time 500ms --eval-memory 64Mi"
+H=$EX/hostile
+
+# server4 DIR: start a server on a fresh store at DIR, with the same tokens, and wait for it.
+# Its pid is in P4.
+server4() {
+	mkdir -p "$1"
+	"$BIN" server --dir "$1" --tokens "$TOK" --secret-key "$1.secrets.key" >"$1.out" 2>"$1.err" &
+	P4=$!
+	FAKES="$FAKES $P4"
+	local i=0
+	while [ ! -f "$1/nextgen.addr" ]; do
+		kill -0 "$P4" 2>/dev/null || fail "step 4's server exited while starting: $(tail -3 "$1.err")"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "step 4's server not ready within 30 s"
+		sleep 0.1
+	done
+}
+
+if wants 4; then
+	# Step 4 runs against a server of its own, on a fresh store with no node: the fake nodes
+	# of steps 2 and 3 write to the main store by themselves, and here nothing else writes, so
+	# the store's last index shows that a stopped evaluation wrote nothing.
+	DMAIN=$D
+	D=$WORK/step4
+	server4 "$D"
+	demotenant
+	li=$(last)
+	sleep 2
+	[ "$(last)" = "$li" ] || fail "step 4's store moved from $li to $(last) with nothing applied: something else writes to it"
+	step "4.1 an endless loop"
+	stopped $H/endless-loop.ts T0201 3 $SMALL
+	need "  --> $H/endless-loop.ts:5:"
+	need "time limit of 0.5 s"
+	need "enforced by the engine"
+	pass
+
+	step "4.2 unbounded recursion"
+	stopped $H/recursion.ts T0203 3 $SMALL
+	need "  --> $H/recursion.ts:3:"
+	pass
+
+	step "4.3 an array that doubles for ever, and a file that keeps half the limit"
+	stopped $H/doubling-array.ts T0202 3 $SMALL
+	need "memory limit of 64 MiB"
+	need "enforced by the engine, on the child's heap watchdog"
+	need "not resident memory"
+	# half-kept.ts keeps about half the default run limit of 256 MiB and makes garbage beside
+	# it: garbage not yet collected counts toward the limit, but not enough to stop it.
+	nx 0 plan -f $H/half-kept.ts --tenant demo
+	need "+ workload half (new)"
+	say "  | half-kept.ts, at the default limits: planned"
+	pass
+
+	step "4.4 2 GiB inside one built-in call"
+	stopped $H/one-call.ts T0202 3 $SMALL
+	case $OUT in
+	*"enforced by the child's watchdog (approximate: no cgroup on this machine)"* | *"enforced by the cgroup"*) ;;
+	*) fail "want the child's watchdog or the cgroup: $OUT" ;;
+	esac
+	pass
+
+	step "4.5 a regular expression the engine cannot interrupt"
+	stopped $H/regex.ts T0201 3 $SMALL
+	case $OUT in
+	*"enforced by the tool's deadline"* | *"enforced by the cgroup's kill at the deadline"*) ;;
+	*) fail "want the tool's deadline or the cgroup's kill: $OUT" ;;
+	esac
+	pass
+
+	step "4.6 ten million objects are stopped at the 1,001st, as the file declares it"
+	# 4.7 shows where the count stops; this shows when: at the declaring call, inside a loop
+	# that would run for ten million, before the run's time or memory limit is reached.
+	stopped $H/ten-million.ts T0204 3 $SMALL
+	need "measured 1,001 objects"
+	need "enforced by the child, as the file declares"
+	need "  --> $H/ten-million.ts:4:"
+	pass
+
+	step "4.7 1,001 objects"
+	stopped $H/one-more.ts T0204 3 $SMALL
+	need "the objects it declared went past the limit of 1,000 objects"
+	need "measured 1,001 objects"
+	need "  --> $H/one-more.ts:3:"
+	pass
+
+	step "4.8 a 2 MiB import, and a link out of the folder"
+	HW=$WORK/hostile
+	mkdir -p "$HW" "$WORK/outside"
+	cp $H/big-import.ts $H/link-out.ts "$HW/"
+	# 2,100 strings of 1,000 bytes: about 2 MiB of JSON.
+	{
+		printf '['
+		i=0
+		x=$(printf '%01000d' 0)
+		while [ $i -lt 2100 ]; do
+			[ $i -gt 0 ] && printf ','
+			printf '"%s"' "$x"
+			i=$((i + 1))
+		done
+		printf ']\n'
+	} >"$HW/big.json"
+	printf 'export const image = "docker.io/library/busybox:1.37";\n' >"$WORK/outside/image.ts"
+	ln -s "$WORK/outside" "$HW/outside"
+	stopped "$HW/big-import.ts" T0205 3
+	need "the size of big.json went past the limit of 1 MiB a file"
+	need "stage read"
+	stopped "$HW/link-out.ts" T0102 3
+	need "it is a link to a file outside the entry file's folder"
+	pass
+
+	step "4.9 nothing left, and demo.ts still plans"
+	l=$(leftovers)
+	[ -z "$l" ] || fail "evaluating processes are left: $l"
+	nx 0 plan -f $EX/demo.ts --tenant demo
+	need "plan for root/demo"
+	has "error[" && fail "the plan has an error: $OUT"
+	pass
+
+	step "4.10 an evaluating process that crashes"
+	stopped $H/crash.ts T0206 3 --eval-time 500ms
+	need "the evaluating process ended without a result: it exited with status 2"
+	need "its error stream says: fatal error: stack overflow"
+	pass
+
+	step "4.11 a signal to the tool ends the evaluating process"
+	# The regular expression holds the engine inside one built-in call, so the child cannot
+	# stop by itself before its deadline. SIGINT and SIGTERM to the tool end it at once.
+	# SIGKILL gives the tool no chance: the child sees its standard input close and exits.
+	for sig in INT TERM KILL; do
+		NEXTGEN_TOKEN=$TOKEN "$BIN" plan -f $H/regex.ts --tenant demo --dir "$D" >"$WORK/sig.out" 2>&1 </dev/null &
+		tp=$!
+		i=0
+		c=""
+		while [ -z "$c" ]; do
+			c=$(evals $tp)
+			i=$((i + 1))
+			[ $i -gt 50 ] && fail "no evaluating process under the tool after 5 s"
+			sleep 0.1
+		done
+		sleep 0.3
+		kill -$sig $tp
+		wait $tp 2>/dev/null
+		code=$?
+		i=0
+		while kill -0 "$c" 2>/dev/null; do
+			i=$((i + 1))
+			[ $i -gt 20 ] && fail "SIG$sig: the evaluating process $c was still there 2 s after the tool ended"
+			sleep 0.1
+		done
+		case $sig in
+		INT) [ $code = 130 ] && grep -q "stopped by SIGINT while the source file ran; nothing was sent" "$WORK/sig.out" ;;
+		TERM) [ $code = 143 ] && grep -q "stopped by SIGTERM while the source file ran; nothing was sent" "$WORK/sig.out" ;;
+		KILL) [ $code = 137 ] ;;
+		esac || fail "SIG$sig: the tool exited $code: $(cat "$WORK/sig.out")"
+		say "SIG$sig: the tool exited $code; its evaluating process was gone within $((i / 10)).$((i % 10)) s"
+	done
+	[ -f /sys/fs/cgroup/cgroup.controllers ] && [ "$(id -u)" = 0 ] || say "  | no cgroup on this machine: 4L.4 shows a signal to the tool removes the child's cgroup"
+	pass
+
+	step "4.12 what the evaluating process is told"
+	# NEXTGEN_EVAL_TRACE names a file the tool writes, before it starts the child, with the
+	# child's arguments, environment, extra descriptors, cgroup and request. 4L.3 reads the
+	# same from /proc on Linux.
+	OUT=$(NEXTGEN_EVAL_TRACE=$WORK/trace.json NEXTGEN_TOKEN=$TOKEN "$BIN" plan -f $EX/demo.ts --tenant demo --dir "$D" 2>&1)
+	need "plan for root/demo"
+	OUT=$(cat "$WORK/trace.json")
+	need '"args": ['
+	need '"evaluate",'
+	need '"--child"'
+	need '"env": [],'
+	need '"extra_files": 0,'
+	grep -q -F -e "$TOKEN" "$WORK/trace.json" && fail "the trace holds the token"
+	keys=$(sed -n 's/^    "\([a-z_]*\)": .*/\1/p' "$WORK/trace.json" | tr '\n' ' ')
+	[ "$keys" = "entry folder kinds limits " ] || fail "the request's fields are \"$keys\", want entry folder kinds limits"
+	sed -n '/"request"/,/"kinds"/p' "$WORK/trace.json" | sed 's/^/  | /'
+	# While a child runs: on a Mac, ps -E shows its environment after its arguments, and lsof
+	# its descriptors. The tool is started holding a file on descriptor 9, as a shell's
+	# `exec 9<FILE` leaves one; the child must not hold it. 4L.3 does the same on Linux.
+	if [ "$(uname -s)" = Darwin ]; then
+		: >"$WORK/inherited-descriptor"
+		NEXTGEN_TOKEN=$TOKEN "$BIN" plan -f $H/endless-loop.ts --tenant demo --dir "$D" >/dev/null 2>&1 </dev/null 9<"$WORK/inherited-descriptor" &
+		tp=$!
+		c=""
+		i=0
+		while [ -z "$c" ] && [ $i -lt 50 ]; do
+			c=$(evals $tp)
+			i=$((i + 1))
+			sleep 0.1
+		done
+		[ -n "$c" ] || fail "no evaluating process under the tool"
+		e=$(ps -wwE -o command= -p "$c")
+		tfd=$(lsof -n -P -a -p "$tp" -d 9 2>/dev/null | awk 'NR > 1 { print $4, $NF }')
+		cfd=$(lsof -n -P -a -p "$c" -d 0-1023 2>/dev/null | awk 'NR > 1 { print $4, $5, $NF }')
+		wait $tp 2>/dev/null
+		case $e in *NEXTGEN_TOKEN* | *"$TOKEN"* | *HOME=* | *PATH=*) fail "the child's environment is not empty: $e" ;; esac
+		case $tfd in *inherited-descriptor) ;; *) fail "the tool was not holding the file on descriptor 9: \"$tfd\"" ;; esac
+		case $cfd in *inherited-descriptor*) fail "the child holds the descriptor the tool was started with: $cfd" ;; esac
+		say "$cfd" | grep -q -v -E '^[012][rwu]? PIPE |^[0-9]+u KQUEUE ' && fail "the child holds a descriptor beyond its pipes and the runtime's own: $cfd"
+		say "  | ps -E of the child: $e"
+		say "  | the tool holds descriptor $tfd; the child holds: $(say "$cfd" | tr '\n' ';')"
 	fi
-done
+	pass
+
+	step "4.13 the two flags lower a limit and never raise one"
+	for a in "--eval-time 0" "--eval-time -1s" "--eval-time 3s" "--eval-memory 0" "--eval-memory -1Mi" "--eval-memory 1Gi"; do
+		# shellcheck disable=SC2086
+		nx 1 plan -f $EX/demo.ts --tenant demo $a
+		need "a limit can be lowered, not raised" "$a"
+		say "  | $OUT"
+	done
+	for cmd in plan "apply" "approve" evaluate; do
+		nx 1 $cmd -f $EX/demo.ts --tenant demo --eval-time 3s
+		need "a limit can be lowered, not raised" "$cmd"
+	done
+	nx 0 plan -f $EX/demo.ts --tenant demo --eval-time 2s --eval-memory 256Mi
+	pass
+
+	step "4.14 the server still holds its own limit"
+	# The tool now stops 1,001 objects first (4.7). The server's own limit is unchanged.
+	{
+		printf '{"changes": ['
+		i=0
+		while [ $i -lt 1001 ]; do
+			[ $i -gt 0 ] && printf ','
+			printf '{"op":"put","kind":"workload","name":"w%d","fields":{"image":"docker.io/library/busybox:1.37"}}' $i
+			i=$((i + 1))
+		done
+		printf ']}\n'
+	} >"$WORK/1001.json"
+	nx 2 plan -f "$WORK/1001.json" --tenant demo
+	need "error[P0602]"
+	pass
+	kill -TERM "$P4"
+	wait "$P4" 2>/dev/null
+	D=$DMAIN
+fi
+
+# 4L: Linux as root with cgroup v2, where the kernel holds the evaluating process's limits.
+# Elsewhere the step builds for the machine STAGE4_VM names and runs inside it, as stage4.sh
+# does, or prints SKIP 4L with the reason.
+cg4l() { [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && [ -f /sys/fs/cgroup/cgroup.controllers ]; }
+if wants 4L && ! cg4l; then
+	step "4L"
+	if [ "${STAGE5_INSIDE:-0}" = 1 ]; then
+		fail "inside the machine, but not Linux as root with cgroup v2"
+	fi
+	skip4l() { say "SKIP 4L: $*"; }
+	VM=${STAGE4_VM:-}
+	if [ -z "$VM" ]; then
+		skip4l "this is not Linux as root with cgroup v2, and STAGE4_VM is not set (export it from experiments/local.env)"
+	elif ! command -v orb >/dev/null 2>&1; then
+		skip4l "this is not Linux as root with cgroup v2, and there is no orb"
+	elif ! pgrep -x OrbStack >/dev/null 2>&1; then
+		# orb starts OrbStack when it is not running; this script does not.
+		skip4l "OrbStack is not running; this script does not start it"
+	else
+		case $VM in nextgen-*) ;; *) fail "STAGE4_VM must start with nextgen-" ;; esac
+		st=$(orb list 2>/dev/null | awk -v m="$VM" '$1 == m { print $2 }')
+		if [ "$st" != running ]; then
+			skip4l "the machine STAGE4_VM names is ${st:-not there}; this script does not start it"
+		else
+			case $(orb -m "$VM" uname -m) in
+			aarch64 | arm64) ARCH=arm64 ;;
+			x86_64 | amd64) ARCH=amd64 ;;
+			*) fail "the machine is neither arm64 nor amd64" ;;
+			esac
+			BINL=$ROOT/bin/stage5-linux-$ARCH
+			GOOS=linux GOARCH=$ARCH nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen || fail "go build for linux/$ARCH"
+			say "running 4L inside the machine STAGE4_VM names ($ARCH)"
+			# OrbStack shows the laptop's /Users at the same path inside the machine.
+			orb -m "$VM" -u root env STAGE5_INSIDE=1 NEXTGEN="$BINL" STEPS=4L TMPDIR=/var/tmp \
+				bash "$ROOT/scripts/stage5.sh" 2>&1 | sed 's/^/  4L| /'
+			[ "${PIPESTATUS[0]}" = 0 ] || fail "4L failed inside the machine"
+			rm -f "$BINL"
+			say "PASS 4L (inside the machine)"
+		fi
+	fi
+fi
+
+if wants 4L && cg4l; then
+	demotenant
+	theirs() { [ -d /sys/fs/cgroup/nextgen ] && find /sys/fs/cgroup/nextgen -maxdepth 3 | sort; }
+	before=$(theirs)
+
+	step "4L.1 2 GiB inside one built-in call, under a cgroup"
+	stopped $H/one-call.ts T0202 3 $SMALL
+	need "memory limit of 128 MiB"
+	need "enforced by the cgroup"
+	# The kernel counts the one process twice with memory.oom.group set: once as the victim and
+	# once in the group's kill. Any count above 0 is the kernel's memory kill.
+	case $OUT in *", oom_kill "[1-9]*) ;; *) fail "no oom_kill counted: $OUT" ;; esac
+	peak=$(say "$OUT" | sed -n 's/.*measured peak \([0-9.]*\) MiB.*/\1/p' | head -1)
+	[ -n "$peak" ] || fail "no peak measured: $OUT"
+	awk -v p="$peak" 'BEGIN { exit !(p <= 128) }' || fail "the peak $peak MiB is over the limit of 128 MiB"
+	pass
+
+	step "4L.2 the regular expression, under a cgroup"
+	stopped $H/regex.ts T0201 3 $SMALL
+	need "enforced by the cgroup's kill at the deadline"
+	pass
+
+	step "4L.3 what the evaluating process holds, under a cgroup"
+	# The tool holds a file on descriptor 9, as a shell's `exec 9<FILE` leaves one.
+	: >"$WORK/inherited-descriptor"
+	NEXTGEN_TOKEN=$TOKEN "$BIN" plan -f $H/endless-loop.ts --tenant demo --dir "$D" >"$WORK/loop.out" 2>&1 </dev/null 9<"$WORK/inherited-descriptor" &
+	tp=$!
+	c=""
+	i=0
+	while [ -z "$c" ] && [ $i -lt 50 ]; do
+		c=$(evals $tp)
+		i=$((i + 1))
+		sleep 0.1
+	done
+	[ -n "$c" ] || fail "no evaluating process under the tool"
+	sleep 0.3
+	env=$(tr '\0' '\n' <"/proc/$c/environ")
+	cg=$(cat "/proc/$c/cgroup")
+	fds=$(ls -l "/proc/$c/fd" | awk 'NR > 1 { print $9, $10, $11 }')
+	tfd=$(readlink "/proc/$tp/fd/9")
+	cgd=/sys/fs/cgroup${cg#0::}
+	pids=$(cat "$cgd/pids.current" 2>/dev/null)
+	mmax=$(cat "$cgd/memory.max" 2>/dev/null)
+	wait $tp
+	[ -z "$env" ] || fail "the child's environment is not empty: $env"
+	case $cg in "0::/nextgen-eval/eval-$tp-"*) ;; *) fail "the child is in the cgroup \"$cg\", want one under nextgen-eval" ;; esac
+	case $tfd in *inherited-descriptor) ;; *) fail "the tool was not holding the file on descriptor 9: \"$tfd\"" ;; esac
+	say "$fds" | grep -E -q " -> (/|.*$D|.*$TOK|.*inherited-descriptor)" && fail "the child holds a file: $fds"
+	for n in 0 1 2; do
+		say "$fds" | grep -q "^$n -> pipe:" || fail "the child's descriptor $n is not a pipe: $fds"
+	done
+	say "  | the tool holds descriptor 9 -> $tfd; the child does not"
+	say "  | /proc/$c/environ: empty"
+	say "  | /proc/$c/cgroup: $cg (memory.max $mmax, pids.current $pids)"
+	say "$fds" | sed 's/^/  | fd /'
+	pass
+
+	step "4L.4 a signal to the tool removes the child's cgroup"
+	for sig in INT TERM; do
+		NEXTGEN_TOKEN=$TOKEN "$BIN" plan -f $H/regex.ts --tenant demo --dir "$D" >"$WORK/sig.out" 2>&1 </dev/null &
+		tp=$!
+		c=""
+		i=0
+		while [ -z "$c" ] && [ $i -lt 50 ]; do
+			c=$(evals $tp)
+			i=$((i + 1))
+			sleep 0.1
+		done
+		[ -n "$c" ] || fail "no evaluating process under the tool"
+		sleep 0.3
+		cg=$(cat "/proc/$c/cgroup")
+		cgd=/sys/fs/cgroup${cg#0::}
+		case $cg in "0::/nextgen-eval/eval-$tp-"*) ;; *) fail "the child is in the cgroup \"$cg\", want one under nextgen-eval" ;; esac
+		[ -d "$cgd" ] || fail "no cgroup $cgd while the child runs"
+		kill -$sig $tp
+		wait $tp 2>/dev/null
+		code=$?
+		[ -d "$cgd" ] && fail "SIG$sig: the tool exited $code and its cgroup $cgd is still there"
+		kill -0 "$c" 2>/dev/null && fail "SIG$sig: the evaluating process $c is still there"
+		say "  | SIG$sig: the tool exited $code; ${cgd#/sys/fs/cgroup/} was removed before it exited"
+	done
+	say "  | SIGHUP, SIGQUIT and SIGKILL of the tool leave the empty cgroup until the next evaluation sweeps it (listed, not fixed)"
+	pass
+
+	step "4L.5 nothing left in the cgroups"
+	l=$(leftovers)
+	[ -z "$l" ] || fail "evaluating processes are left: $l"
+	left=$(find $EV -mindepth 1 -maxdepth 1 -type d)
+	[ -z "$left" ] || fail "child cgroups are left: $left"
+	[ "$(theirs)" = "$before" ] || fail "/sys/fs/cgroup/nextgen/ changed"
+	say "  | $EV holds no child cgroup; /sys/fs/cgroup/nextgen/ is as it was ($(say "$before" | grep -c .) entries)"
+	if [ -n "$made" ]; then
+		rmdir $EV || fail "could not remove $EV"
+		say "  | removed $EV, which this run made"
+	fi
+	pass
+fi
 
 kill -TERM "$PID"
 wait "$PID" || fail "server did not stop cleanly"

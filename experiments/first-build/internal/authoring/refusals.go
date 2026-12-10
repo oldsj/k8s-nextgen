@@ -1,10 +1,13 @@
 package authoring
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/oldsj/k8s-nextgen/internal/diag"
@@ -13,8 +16,8 @@ import (
 
 // The tool's own refusals, the T family (plans/stage5.md, decision 6). They are declared here
 // in the form a kind declares a diagnosis and rendered by diag.Render. They are not in the
-// seed and are never stored: nothing reached the server. Slice 1 uses T0101 to T0105, T0201
-// and T0203; T0202 and T0204 to T0206 are reserved for slice 4.
+// seed and are never stored: nothing reached the server. T0201 to T0206 are the budget's
+// (decision 8): each names the stage, the limit, the value measured and what enforced it.
 var decls = []kinds.DiagnosisDecl{
 	{Code: "T0101", Title: "the source file does not parse",
 		Facts:   []kinds.FactDecl{fact("problem")},
@@ -37,13 +40,29 @@ var decls = []kinds.DiagnosisDecl{
 		Message: "{problem}",
 		Help:    "write the handle the declaring call returned, or ref(KIND, NAME) for an object this file does not declare"},
 	{Code: "T0201", Title: "stopped: it ran longer than its time limit",
-		Facts:   []kinds.FactDecl{fact("stage"), {Name: "limit", Type: kinds.Type{Base: "quantity", Unit: "duration"}, Required: true}, fact("enforced")},
-		Message: "evaluation stopped: it ran longer than its time limit of {limit}\nstage {stage}, enforced by {enforced}",
+		Facts:   []kinds.FactDecl{fact("stage"), {Name: "limit", Type: kinds.Type{Base: "quantity", Unit: "duration"}, Required: true}, fact("measured"), fact("enforced")},
+		Message: "evaluation stopped: it ran longer than its time limit of {limit}\nstage {stage}, measured {measured}, enforced by {enforced}",
 		Help:    "a source file that loops for ever never finishes; look at the loop that was running"},
+	{Code: "T0202", Title: "stopped: it used more than its memory limit",
+		Facts:   []kinds.FactDecl{fact("stage"), {Name: "limit", Type: kinds.Type{Base: "quantity", Unit: "bytes"}, Required: true}, fact("measured"), fact("enforced")},
+		Message: "evaluation stopped: it used more than its memory limit of {limit}\nstage {stage}, measured {measured}, enforced by {enforced}",
+		Help:    "a source file that builds without bound never finishes; look at what grows: a loop that doubles, or one call that builds a large string or array"},
 	{Code: "T0203", Title: "stopped: its calls went deeper than the limit",
-		Facts:   []kinds.FactDecl{fact("stage"), {Name: "limit", Type: kinds.Type{Base: "int"}, Required: true}, fact("enforced")},
-		Message: "evaluation stopped: its calls went deeper than the limit of {limit}\nstage {stage}, enforced by {enforced}",
+		Facts:   []kinds.FactDecl{fact("stage"), {Name: "limit", Type: kinds.Type{Base: "int"}, Required: true}, fact("measured"), fact("enforced")},
+		Message: "evaluation stopped: its calls went deeper than the limit of {limit}\nstage {stage}, measured {measured}, enforced by {enforced}",
 		Help:    "a function that calls itself with no end recurses for ever; look at the call that was running"},
+	{Code: "T0204", Title: "stopped: it declared more objects, or more bytes, than a changeset may hold",
+		Facts:   []kinds.FactDecl{fact("what"), fact("stage"), fact("limit"), fact("measured"), fact("enforced")},
+		Message: "evaluation stopped: {what} went past the limit of {limit}\nstage {stage}, measured {measured}, enforced by {enforced}",
+		Help:    "a changeset holds at most 1,000 changes and 8 MiB; split the objects between tenants or files"},
+	{Code: "T0205", Title: "stopped: its files are more, or larger, than the limit",
+		Facts:   []kinds.FactDecl{fact("what"), fact("stage"), fact("limit"), fact("measured"), fact("enforced")},
+		Message: "evaluation stopped: {what} went past the limit of {limit}\nstage {stage}, measured {measured}, enforced by {enforced}",
+		Help:    "a source file and its imports are at most 1,000 files, 1 MiB each and 16 MiB in all"},
+	{Code: "T0206", Title: "the evaluating process ended without a result",
+		Facts:   []kinds.FactDecl{fact("how"), fact("stage"), fact("enforced"), {Name: "last", Type: kinds.Type{Base: "string"}}},
+		Message: "evaluation stopped: the evaluating process ended without a result: {how}\nstage {stage}, enforced by {enforced}\nits error stream says: {last}",
+		Help:    "the engine or its process failed, not the source file's own code as far as the tool can tell; nothing was sent"},
 }
 
 func fact(name string) kinds.FactDecl {
@@ -200,9 +219,12 @@ func PointerLine(p Position) string {
 var fileCache = map[string][]byte{}
 
 func lineText(path string, n int) string {
+	if n < 1 {
+		return ""
+	}
 	b, ok := fileCache[path]
 	if !ok {
-		b, _ = os.ReadFile(path)
+		b, _ = ReadRegular(path, DefaultLimits.FileBytes)
 		fileCache[path] = b
 	}
 	t, ok := SourceLine(b, n)
@@ -237,6 +259,64 @@ func ShownLine(t string) string {
 
 // lineBreak ends a line as the engine and an editor end one: a bare carriage return too.
 var lineBreak = regexp.MustCompile("\r\n|\r|\n")
+
+// ReadRegular reads a file the tool shows a line of or compares, outside every deadline: a
+// regular file only, of at most max bytes. It opens without waiting, so a FIFO or a device in
+// its place is not waited on, and checks what it opened, not what the path named before.
+func ReadRegular(path string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	if st.Size() > max {
+		return nil, fmt.Errorf("%s is larger than %s", path, mib(max))
+	}
+	return io.ReadAll(io.LimitReader(f, max))
+}
+
+var errNotRegular = errors.New("not a regular file")
+
+// toolCode reports whether code is one of the tool's own refusals. A refusal the child sends
+// with any other code, a server's included, is not shown.
+func toolCode(code string) bool {
+	for _, d := range decls {
+		if d.Code == code {
+			return true
+		}
+	}
+	return false
+}
+
+// shown is a refusal the child sent, made safe to print: every text in it printable on one
+// line, so that a control character or a line break, an "error[" line among them, reaches the
+// terminal as an escape. The tool's own refusals are rendered so already; this is for a child
+// that misbehaves.
+func (r Refusal) shown() Refusal {
+	r.Message = printable(r.Message)
+	r.Object, r.Kind, r.Field, r.Help = printable(r.Object), printable(r.Kind), printable(r.Field), printable(r.Help) // File is escaped where it prints
+	r.Line, r.Column = max(r.Line, 0), max(r.Column, 0)
+	more := make([]string, len(r.More))
+	for i, m := range r.More {
+		more[i] = printable(m)
+	}
+	r.More = more
+	if r.Facts != nil {
+		facts := map[string]string{}
+		for k, v := range r.Facts {
+			facts[printable(k)] = printable(v)
+		}
+		r.Facts = facts
+	}
+	return r
+}
 
 // lineFrom is the text of p's line from p's column on.
 func lineFrom(p Position) string {

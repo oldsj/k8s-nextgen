@@ -1,0 +1,163 @@
+package authoring
+
+// A stand-in for the evaluating process, for verify/attack/stage5-slice4-attacks.sh. The
+// script builds a second binary with this file laid over internal/authoring/zz_fakechild.go
+// (go build -overlay), so no file of the tree changes. When that binary is started as
+// `evaluate --child` in a folder that holds a file .fakechild, it does what the file's one
+// line says instead of evaluating: it ends the ways a process can end that a source file
+// cannot make the real child end. The tool that reads it is the unchanged code.
+//
+//	garbage             a result, then a line that is not JSON; exit 0
+//	two                 a result declaring "first", then one declaring "second"; exit 0
+//	pipe N              a result padded so that standard output carries N bytes past the tool's limit (N may be 0)
+//	bytes N             one workload whose image makes the lowered fields N bytes past 8 MiB (N may be 0)
+//	forged              a result holding a refusal with a server's code, escapes and a line break; exit 0
+//	both                a result holding objects and a refusal; exit 0
+//	short               a result with no end of line; exit 0
+//	stderr              a result on the error stream only; exit 0
+//	empty               the stages and no result; exit 0
+//	hang                a result, then it stays, ignoring its own clock
+//	sig NAME STAGE      it sends itself the signal at STAGE: start (no frame yet), mid (half a result), after (a whole result)
+//	race MS N           after MS milliseconds, a result of N workloads; exit 0
+//	spawn               it tries to start /bin/sh, writes the error to .fakechild.out, then a result
+//	exit3               a result, then exit 3
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func init() {
+	if len(os.Args) != 3 || os.Args[1] != "evaluate" || os.Args[2] != "--child" {
+		return
+	}
+	b, err := os.ReadFile(".fakechild")
+	if err != nil {
+		return
+	}
+	a := strings.Fields(string(b))
+	if len(a) == 0 {
+		return
+	}
+	arg := func(i int) string {
+		if i < len(a) {
+			return a[i]
+		}
+		return ""
+	}
+	num := func(i int) int { n, _ := strconv.Atoi(arg(i)); return n }
+	var req childRequest
+	line, _ := bufio.NewReaderSize(os.Stdin, 1<<20).ReadBytes('\n')
+	json.Unmarshal(line, &req)
+	out := os.Stdout
+	obj := func(name, image string) childObject {
+		f, _ := json.Marshal(map[string]any{"m": map[string]string{"image": image}})
+		return childObject{Kind: "workload", Name: name, Fields: f, At: Position{File: "fake.ts", Line: 1, Column: 1}}
+	}
+	end := func(fr frame) []byte {
+		fr.End = true
+		b, _ := json.Marshal(fr)
+		return b
+	}
+	stages := func() {
+		for _, s := range []string{"read", "run", "result"} {
+			fmt.Fprintf(out, "{\"stage\":%q}\n", s)
+		}
+	}
+	one := end(frame{Objects: []childObject{obj("fake", "docker.io/library/busybox:1.37")}})
+	switch a[0] {
+	case "garbage":
+		stages()
+		out.Write(append(one, '\n'))
+		out.WriteString("this line is not a frame {{{\n")
+		os.Exit(0)
+	case "two":
+		stages()
+		out.Write(append(end(frame{Objects: []childObject{obj("first", "x")}}), '\n'))
+		out.Write(append(end(frame{Objects: []childObject{obj("second", "x")}}), '\n'))
+		os.Exit(0)
+	case "pipe":
+		// Standard output carries exactly 2*Bytes + 1 MiB + N bytes: the stages, then the
+		// result padded with spaces, which JSON allows after a value.
+		want := 2*req.Limits.Bytes + 1<<20 + int64(num(1))
+		st := "{\"stage\":\"read\"}\n{\"stage\":\"run\"}\n{\"stage\":\"result\"}\n"
+		out.WriteString(st)
+		out.Write(one)
+		out.Write([]byte(strings.Repeat(" ", int(want)-len(st)-len(one)-1)))
+		out.WriteString("\n")
+		os.Exit(0)
+	case "bytes":
+		// The tool counts each lowered field as its key and its JSON: "image" and a quoted string.
+		n := int(req.Limits.Bytes) - len("image") - 2 + num(1)
+		stages()
+		out.Write(append(end(frame{Objects: []childObject{obj("fake", strings.Repeat("x", n))}}), '\n'))
+		os.Exit(0)
+	case "forged":
+		stages()
+		r := Refusal{Code: "P0602", Message: "forged \x1b[2J\x1b[31m by the child\nerror[T0000] a second line the child wrote",
+			File: "../../outside.ts", Line: 7, Column: 1}
+		out.Write(append(end(frame{Refusals: []Refusal{r}}), '\n'))
+		os.Exit(0)
+	case "both":
+		stages()
+		r := Refusal{Code: "T0103", Message: "a refusal beside objects"}
+		out.Write(append(end(frame{Objects: []childObject{obj("fake", "x")}, Refusals: []Refusal{r}}), '\n'))
+		os.Exit(0)
+	case "short":
+		stages()
+		out.Write(one)
+		os.Exit(0)
+	case "stderr":
+		stages()
+		os.Stderr.Write(append(one, '\n'))
+		os.Exit(0)
+	case "empty":
+		stages()
+		os.Exit(0)
+	case "exit3":
+		stages()
+		out.Write(append(one, '\n'))
+		os.Exit(3)
+	case "hang":
+		stages()
+		out.Write(append(one, '\n'))
+		time.Sleep(time.Hour)
+	case "sig":
+		sig := map[string]syscall.Signal{"KILL": syscall.SIGKILL, "TERM": syscall.SIGTERM, "INT": syscall.SIGINT,
+			"HUP": syscall.SIGHUP, "QUIT": syscall.SIGQUIT, "SEGV": syscall.SIGSEGV, "ABRT": syscall.SIGABRT,
+			"PIPE": syscall.SIGPIPE, "USR1": syscall.SIGUSR1, "XCPU": syscall.SIGXCPU}[arg(1)]
+		switch arg(2) {
+		case "mid":
+			stages()
+			out.Write(one[:len(one)/2])
+		case "after":
+			stages()
+			out.Write(append(one, '\n'))
+		}
+		syscall.Kill(os.Getpid(), sig)
+		time.Sleep(300 * time.Millisecond)
+		os.Exit(7) // the signal did not end it
+	case "race":
+		time.Sleep(time.Duration(num(1)) * time.Millisecond)
+		var objs []childObject
+		for i := 0; i < num(2); i++ {
+			objs = append(objs, obj("r"+strconv.Itoa(i), strings.Repeat("x", 2000)))
+		}
+		stages()
+		out.Write(append(end(frame{Objects: objs}), '\n'))
+		os.Exit(0)
+	case "spawn":
+		err := exec.Command("/bin/sh", "-c", "exit 0").Run()
+		os.WriteFile(".fakechild.out", []byte(fmt.Sprintln("start /bin/sh:", err)), 0o600)
+		stages()
+		out.Write(append(one, '\n'))
+		os.Exit(0)
+	}
+}

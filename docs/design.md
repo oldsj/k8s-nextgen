@@ -53,7 +53,7 @@ Six ideas recur through the design and settle most arguments within it.
 
 ## Goals
 
-- Atomic, plannable changes across any set of objects.
+- Atomic, plannable changes across any set of objects. First-build limit: a changeset writes the objects of one tenant, so a change that spans two tenants is two changesets and is not atomic between them. Whether one changeset may write several tenants, and what the fair write queue then charges, is not decided.
 - Typed references between objects, enforced by the server.
 - A queryable history of state and of the cause of each change.
 - A clear answer to "did my change work, and if not, what is wrong and how do I fix it", without knowing where to look.

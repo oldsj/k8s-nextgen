@@ -153,8 +153,12 @@ A tenant's share of the control plane itself: write rate, changeset size, query 
 _Avoid_: Rate limit, API priority, throttling
 
 **Usage**:
-What a tenant has been charged for, by resource, share and actor. The first build charges writes to the control plane's log only: each entry is charged to exactly one tenant, one entry and its payload's bytes plus 1 KiB, in the changes share or the decisions share, under the actor that wrote it. It is derived from the log, so a rebuild reaches the same figures, and it counts from the bootstrap. A tenant reads its own usage and that of the tenants below it, and no other. Usage only measures: the control-plane quota refuses, and in the first build nothing is refused for usage.
+What a tenant has been charged for, by resource, share and actor. The first build charges writes to the control plane's log only: each entry is charged to exactly one tenant, one entry and its payload's bytes plus 1 KiB, in the changes share or the decisions share, under the actor that wrote it. It is derived from the log, so a rebuild reaches the same figures, and it counts from the bootstrap. A tenant reads its own usage and that of the tenants below it, and no other. Usage only measures: the control-plane quota refuses, and in the first build its write budget is what refuses.
 _Avoid_: Metrics, billing, consumption
+
+**Write budget**:
+A tenant's rate of writing to the control plane's log, in bytes a minute, with ten minutes of it in hand, set by its parent. Its level refills at the rate on the running clock and is charged what usage charges. Admission refuses a person's or agent's write while the level is at or below zero, and never refuses a delete or a parent's change to a child's budget. A debt is paid back at the rate and by nothing else but the parent's change of rate. It is one part of the control-plane quota, and not the decision budget, which counts one controller's decisions about one object.
+_Avoid_: Rate limit, throttle, token bucket, write quota
 
 **Query worker**:
 A process outside the control plane that runs one tenant's queries under operating-system limits, and says what time its data is from. Where it reads is not yet decided. A query is charged to the tenant its actor authenticated as.

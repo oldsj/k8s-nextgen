@@ -131,5 +131,45 @@ func printExplanation(ex view.Explanation) {
 		for _, m := range t.Missing {
 			fmt.Fprintf(Out, "    missing: %s\n", m)
 		}
+		printControllers(t.Controllers)
+	}
+}
+
+// printControllers prints explain's controllers section: why each controller that acts on
+// the object has or has not acted. Every line says where it comes from: the store, the
+// controller's function evaluated now and not applied, or this run's memory.
+func printControllers(c *view.ControllerSection) {
+	if c == nil {
+		return
+	}
+	if c.Error != "" {
+		fmt.Fprintf(Out, "    controllers: this section could not be computed, so it does not say why each controller has or has not acted. The lines above were read before it and stand.\n")
+		fmt.Fprintf(Out, "      the error: %s\n", c.Error)
+		return
+	}
+	fmt.Fprintf(Out, "    controllers, in the order they run for this object. Read point: index %s, commit time %s; the running clock read %d ms.\n",
+		c.ReadIndex, c.ReadTime, c.RunningMs)
+	fmt.Fprintf(Out, "      %s\n", c.Summary)
+	for _, l := range c.Runtime {
+		fmt.Fprintf(Out, "      this run's memory: %s\n", l)
+	}
+	for _, a := range c.Controllers {
+		fmt.Fprintf(Out, "      %s\n", a.Controller)
+		if a.Last == nil {
+			fmt.Fprintf(Out, "        from the store: it has made no decision about this object\n")
+		} else {
+			d := *a.Last
+			d.Controller = "its last decision"
+			fmt.Fprintf(Out, "        from the store: %s\n", d)
+			if a.LastCause != "" {
+				fmt.Fprintf(Out, "          cause: %s\n", a.LastCause)
+			}
+		}
+		for _, l := range a.Now {
+			fmt.Fprintf(Out, "        evaluated now, not applied: %s\n", l)
+		}
+		for _, l := range a.Memory {
+			fmt.Fprintf(Out, "        this run's memory: %s\n", l)
+		}
 	}
 }

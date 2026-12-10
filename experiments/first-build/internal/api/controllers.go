@@ -5,15 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/controllers"
-	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
+	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
 // The controller runtime's routes (plans/controllers.md, slice 2): the declarations and the
@@ -74,7 +75,11 @@ func (s *Server) controllersRoute(w http.ResponseWriter, r *http.Request, _ auth
 }
 
 func (s *Server) waitsRoute(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
-	return writeJSON(w, s.Controllers.Waits())
+	out := s.Controllers.Waits()
+	if r.URL.Query().Get("reports") == "1" {
+		out = append(out, s.Controllers.ReportWaits()...)
+	}
+	return writeJSON(w, out)
 }
 
 func (s *Server) auditRoute(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
@@ -86,22 +91,7 @@ func (s *Server) auditRoute(w http.ResponseWriter, r *http.Request, _ authz.Prin
 }
 
 // cause is a decision's cause in words, for `decisions --cause`.
-func cause(v store.View, d store.DecisionRecord) string {
-	if d.Trigger == nil {
-		return ""
-	}
-	t := *d.Trigger
-	what := t.String()
-	if t.Kind == entry.TriggerChange {
-		what = fmt.Sprintf("a change at %s to %s", t.Index, t.Row)
-		if o, err := v.ObjectByID(t.Row); err == nil {
-			if kr, err := v.KindRev(o.KindRev); err == nil {
-				what = fmt.Sprintf("a change at %s to %s %s (%s)", t.Index, kr.Name, o.Name, t.Row)
-			}
-		}
-	}
-	return fmt.Sprintf("%s; read at %s; declaration revision %s", what, d.ReadAt, d.DeclRev)
-}
+func cause(v store.View, d store.DecisionRecord) string { return view.Cause(v, d) }
 
 func (c *Client) Controllers(ctx context.Context) ([]ControllerInfo, error) {
 	var o []ControllerInfo
@@ -109,9 +99,13 @@ func (c *Client) Controllers(ctx context.Context) ([]ControllerInfo, error) {
 	return o, err
 }
 
-func (c *Client) Waits(ctx context.Context) ([]controllers.WaitInfo, error) {
+func (c *Client) Waits(ctx context.Context, reports bool) ([]controllers.WaitInfo, error) {
 	var o []controllers.WaitInfo
-	err := c.get(ctx, "/v1/waits", nil, &o)
+	q := url.Values{}
+	if reports {
+		q.Set("reports", "1")
+	}
+	err := c.get(ctx, "/v1/waits", q, &o)
 	return o, err
 }
 

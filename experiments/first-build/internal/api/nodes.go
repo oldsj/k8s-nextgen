@@ -14,6 +14,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/session"
+	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
 
@@ -369,6 +370,11 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 		Live:    s.live(),
 		Started: s.Started, StartIndex: s.StartIdx,
 		Holds: holdLines,
+	}
+	if s.Controllers != nil {
+		e.Controllers = func(v store.View, id ident.ID) (*view.ControllerSection, error) {
+			return s.Controllers.Explain(r.Context(), v, id)
+		}
 	}
 	id := func(name string) (ident.ID, error) {
 		x, err := ident.Parse(q.Get(name))

@@ -24,6 +24,9 @@ type candidate struct {
 	code  string
 	facts map[string]string
 	ready bool
+	// unknown says why no report judges the instance now: none counted in this run, or the
+	// last one stale. Empty when a counted fresh report does.
+	unknown string
 }
 
 // reconcileDiagnosis is controller:diagnoses for one workload (plans/stage2.md, "Opening and
@@ -38,9 +41,12 @@ type candidate struct {
 //   - it ends `retired` when retirement starts, whatever the bucket.
 func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	v, w, wid := store.View(in.v), in.o, in.obj
+	// The damping buckets: the workload's own, or a copy when the invocation is only
+	// evaluated for explain.
+	bk := in.buckets()
 	if w.State == store.Retired {
-		c.o.Buckets.Forget(wid)
-		return nil
+		bk.Forget(wid)
+		return in.nothing("%s is retired", w.Name)
 	}
 	k := c.k
 	open, hasOpen, err := view.OpenDiagnosis(v, k, wid)
@@ -48,7 +54,7 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		return err
 	}
 	now := runclock.At(c.running()) // the damping window is in the cluster's running time
-	if err := c.loadBucket(v, w, now); err != nil {
+	if err := c.loadBucket(bk, v, w, now); err != nil {
 		return err
 	}
 	end := func(reason string) admission.DecisionRow {
@@ -58,30 +64,33 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid}
 	if w.State == store.Retiring {
 		if !hasOpen {
-			return nil
+			return in.nothing("%s is retiring and has no open diagnosis", w.Name)
 		}
 		d.Reason = fmt.Sprintf("%s: retiring; %s ends", w.Name, view.Str(k.Diagnosis, open, "code"))
 		d.Rows = []admission.DecisionRow{end("retired")}
 		if err := in.decide(d); err != nil {
 			return err
 		}
-		c.o.Buckets.Spend(wid, 1, now)
+		bk.Spend(wid, 1, now)
 		return nil
 	}
 	inst, has, err := view.InstanceOf(v, k, wid)
-	if err != nil || !has {
+	if err != nil {
 		return err
+	}
+	if !has {
+		return in.nothing("%s has no instance, so no report is there to judge", w.Name)
 	}
 	cand := c.candidate(in, w, inst)
 	switch {
 	case cand.ready:
 		if !hasOpen {
-			c.o.Buckets.ClearDamped(wid)
-			return nil
+			bk.ClearDamped(wid)
+			return in.nothing("%s reports ready, and %s has no open diagnosis", inst.Name, w.Name)
 		}
-		ok, wait := c.o.Buckets.CanEnd(wid, now)
+		ok, wait := bk.CanEnd(wid, now)
 		if !ok {
-			c.o.Buckets.SetDamped(wid, wait, now)
+			bk.SetDamped(wid, wait, now)
 			in.waitUntil(time.Duration(c.running())+wait+10*time.Millisecond, "diagnosis", "", "entry",
 				fmt.Sprintf("%s: its diagnosis ends once the damping bucket holds two", w.Name))
 			return nil
@@ -92,30 +101,38 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 		if err := in.decide(d); err != nil {
 			return err
 		}
-		c.o.Buckets.Spend(wid, 1, now)
+		bk.Spend(wid, 1, now)
 		return nil
 	case cand.code == "":
-		return nil
+		what := fmt.Sprintf("the reports about %s show neither ready nor a failure to diagnose now", inst.Name)
+		if cand.unknown != "" {
+			what = cand.unknown
+		}
+		if hasOpen {
+			return in.nothing("%s, so %s stays open", what, view.Str(k.Diagnosis, open, "code"))
+		}
+		return in.nothing("%s, so nothing is diagnosed", what)
 	}
 	if hasOpen && view.Str(k.Diagnosis, open, "code") == cand.code && view.Str(k.Diagnosis, open, "target_rev") == w.Rev.String() {
-		c.o.Buckets.ClearDamped(wid)
-		return nil // the same code: the view shows the live facts
+		bk.ClearDamped(wid)
+		// The same code: the view shows the live facts.
+		return in.nothing("%s is open for revision %s, and the reports about %s still show it", cand.code, w.Rev, inst.Name)
 	}
 	if hasOpen {
 		// A replacement draws on the same bucket as an end, so a code that alternates is held to
 		// the bound. Until it refills, the stored diagnosis is stale and the view says so.
-		if ok, wait := c.o.Buckets.CanEnd(wid, now); !ok {
+		if ok, wait := bk.CanEnd(wid, now); !ok {
 			line := ""
 			if decl, ok := k.Workload.Diagnosis(cand.code); ok {
 				line = diag.Render(decl, cand.facts).Line()
 			}
-			c.o.Buckets.SetDampedReplace(wid, cand.code, line, wait, now)
+			bk.SetDampedReplace(wid, cand.code, line, wait, now)
 			in.waitUntil(time.Duration(c.running())+wait+10*time.Millisecond, "diagnosis", "", "entry",
 				fmt.Sprintf("%s: %s replaces its diagnosis once the damping bucket holds two", w.Name, cand.code))
 			return nil
 		}
 	}
-	c.o.Buckets.ClearDamped(wid)
+	bk.ClearDamped(wid)
 	newID := ident.New()
 	gen := view.Int(k.Instance, inst, "generation")
 	ins := admission.DecisionRow{Op: "insert", Kind: "diagnosis", ID: newID, Name: inst.Name, Fields: map[string]json.RawMessage{
@@ -139,13 +156,12 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	if err := in.decide(d); err != nil {
 		return err
 	}
-	c.o.Buckets.Spend(wid, cost, now)
+	bk.Spend(wid, cost, now)
 	return nil
 }
 
 // loadBucket rebuilds a workload's bucket after a start, and refills it on a new revision.
-func (c *Controllers) loadBucket(v store.View, w store.Object, now time.Time) error {
-	b := c.o.Buckets
+func (c *Controllers) loadBucket(b *diag.Buckets, v store.View, w store.Object, now time.Time) error {
 	if !b.Known(w.ID) {
 		dc, err := c.o.Admit.ControllerID(v, admission.Diagnoses)
 		if err != nil {
@@ -239,13 +255,28 @@ func (c *Controllers) candidate(in *invocation, w, inst store.Object) candidate 
 			return candidate{code: "R0108", facts: facts}
 		}
 	}
+	within := view.FInt(k.Workload, w, kinds.WorkloadReadyWithin)
+	why := ""
+	switch {
+	case h.Stale:
+		why = fmt.Sprintf("the last report about %s (node %s, report %d) is stale, and a stale report judges nothing", inst.Name, h.Node, h.Seq)
+	case h.State == evidence.Unknown:
+		why = fmt.Sprintf("no report about %s at generation %d has been counted in this run", inst.Name, gen)
+	}
 	switch {
 	case h.State == evidence.Ready:
 		return candidate{ready: true}
+	case h.Stale && h.Exec.State == "running" && !h.Exec.Ready:
+		// The report that said not ready went stale. The due time computed from it stands: it
+		// is the same moment, and a fresh report is needed then to diagnose anything.
+		if left := time.Duration(within-h.Exec.UpMs)*time.Millisecond - h.Age; left+c.o.Timing.Ping > 0 {
+			in.waitReport(left, "workload", "ready_within",
+				fmt.Sprintf("%s: not ready is diagnosed once it has run for %d ms, if a fresh report says so then; %s", w.Name, within, why))
+		}
+		return candidate{unknown: why}
 	case h.State != evidence.NotReady || h.Exec.State != "running":
-		return candidate{}
+		return candidate{unknown: why}
 	}
-	within := view.FInt(k.Workload, w, kinds.WorkloadReadyWithin)
 	if h.Exec.UpMs < within {
 		// A due time computed from the report: not ready is a diagnosis once ready_within passes.
 		in.waitReport(time.Duration(within-h.Exec.UpMs)*time.Millisecond, "workload", "ready_within",

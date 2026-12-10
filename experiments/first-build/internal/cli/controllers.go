@@ -12,7 +12,7 @@ import (
 
 const (
 	ControllersUsage = "controllers [--order]"
-	WaitsUsage       = "waits"
+	WaitsUsage       = "waits [--reports]"
 	AuditUsage       = "audit"
 )
 
@@ -98,6 +98,7 @@ func Controllers(args []string) int {
 // clock and reason.
 func Waits(args []string) int {
 	fs := flag.NewFlagSet("waits", flag.ContinueOnError)
+	reports := fs.Bool("reports", false, "also list when each counted fresh report goes stale: the controllers that read it are invoked then, unless the node reports before")
 	cf := connFlags(fs)
 	if _, err := Parse(fs, args); err != nil {
 		return usageErr("waits", err.Error())
@@ -108,7 +109,7 @@ func Waits(args []string) int {
 	}
 	cx, cancel := ctx()
 	defer cancel()
-	ws, err := c.Waits(cx)
+	ws, err := c.Waits(cx, *reports)
 	if err != nil {
 		return fail(err)
 	}

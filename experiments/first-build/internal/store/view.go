@@ -176,6 +176,8 @@ type DecisionFilter struct {
 	Tenant, Target ident.ID
 	Kind           string
 	Controller     ident.ID
+	// Newest gives only the newest matching record, as one row of the read's budget.
+	Newest bool
 }
 
 // DecisionRecord is one decision as store_decisions keeps it.
@@ -1133,8 +1135,12 @@ func (v *view) Decisions(after rev.Index, f DecisionFilter, limit int) ([]Decisi
 			q += ` AND controller = ?`
 			args = append(args, b(f.Controller))
 		}
-		q += ` ORDER BY gen, log_index LIMIT ?`
-		args = append(args, decisionBatch)
+		if f.Newest {
+			q += ` ORDER BY gen DESC, log_index DESC LIMIT 1`
+		} else {
+			q += ` ORDER BY gen, log_index LIMIT ?`
+			args = append(args, decisionBatch)
+		}
 		n := 0
 		err := v.each(func(scan func(...any) error) error {
 			var id, t, target, req []byte

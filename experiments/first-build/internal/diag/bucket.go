@@ -171,3 +171,37 @@ func (b *Buckets) Forget(w ident.ID) {
 	delete(b.m, w)
 	b.mu.Unlock()
 }
+
+// Level gives the level of w's bucket at now, and whether the bucket is loaded. It changes
+// nothing.
+func (b *Buckets) Level(w ident.ID, now time.Time) (float64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	bk := b.m[w]
+	if bk == nil {
+		return 0, false
+	}
+	t := bk.tokens
+	if now.After(bk.at) {
+		t = min(float64(b.Size), t+float64(now.Sub(bk.at))/float64(b.Refill))
+	}
+	return t, true
+}
+
+// Clone gives a copy that holds only w's bucket, if it is loaded. A controller evaluated for
+// explain, and not applied, reads and writes the copy, so the workload's own bucket is
+// untouched.
+func (b *Buckets) Clone(w ident.ID) *Buckets {
+	c := NewBuckets(b.Size, b.Refill)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if bk := b.m[w]; bk != nil {
+		cp := *bk
+		if bk.damped != nil {
+			d := *bk.damped
+			cp.damped = &d
+		}
+		c.m[w] = &cp
+	}
+	return c
+}

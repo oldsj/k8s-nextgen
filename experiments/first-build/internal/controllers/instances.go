@@ -38,14 +38,14 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 func (c *Controllers) reconcileInstance(in *invocation) error {
 	v, w, wid := store.View(in.v), in.o, in.obj
 	if w.State == store.Retired {
-		return nil
+		return in.nothing("%s is retired", w.Name)
 	}
 	k := c.k
 	if w.Kind != k.Workload.Kind {
 		if w.Kind == k.Volume.Kind {
 			return c.reconcileVolume(in, w)
 		}
-		return nil
+		return in.nothing("it acts on a workload, and on a volume while it retires")
 	}
 	inst, has, err := view.InstanceOf(v, k, wid)
 	if err != nil {
@@ -57,11 +57,13 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 	d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid}
 	if !has {
 		if w.State != store.Live {
-			return nil
+			return in.nothing("%s is %s and has no instance", w.Name, w.State)
 		}
 		nodes := in.placeableFor(isolation(k, w))
 		if len(nodes) == 0 {
-			return nil // invoked again when a node opens a session
+			// Invoked again when a node opens a session.
+			return in.waitObs("node.session", "for a node with a session that offers isolation class %s, to place %s for the first time: no node has one now",
+				isolation(k, w), w.Name)
 		}
 		node := nodes[0]
 		pins, err := c.pins(v, w)
@@ -70,7 +72,9 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		}
 		if fixed := pinnedNode(pins); fixed != "" {
 			if !slices.Contains(nodes, fixed) {
-				return nil // a pinned volume's node has no session: wait for it, never elsewhere
+				// A pinned volume's node has no session: wait for it, never elsewhere.
+				return in.waitObs("node.session", "for node %s to have a session, to place %s for the first time: a pinned volume it mounts is fixed there, and it is placed nowhere else",
+					fixed, w.Name)
 			}
 			node = fixed
 		}
@@ -126,14 +130,18 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 					return err
 				}
 				if !rec || !ns.Removed {
-					return nil // the node is told to stop it; wait for its report
+					// The node is told to stop it; wait for its report.
+					in.waitObs("instance.execution", "for node %s to report that execution %d of %s has stopped: the node is told to stop it, and has not reported it. `node remove %s` also ends the wait, with the instance stopped by decision",
+						node, gen, inst.Name, node)
+					in.orRead("node_session", "state") // `node remove` is a change to the state of the node's session row
+					return nil
 				}
 				d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and node %s was removed, so execution %d is not waited for", inst.Name, node, gen)
 				break
 			}
 			d.Reason = fmt.Sprintf("%s: stopped; execution %d %s on %s", inst.Name, gen, describe(end), node)
 		default:
-			return nil
+			return in.nothing("%s is retiring and %s is %s: nothing is left to stop", w.Name, inst.Name, state)
 		}
 		d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("stopped")})}
 		return in.decide(d)
@@ -153,7 +161,9 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 	if state == "waiting" {
 		nodes := in.placeableFor(isolation(k, w))
 		if len(nodes) == 0 {
-			return nil // invoked again when a node opens a session
+			// Invoked again when a node opens a session.
+			return in.waitObs("node.session", "for a node with a session that offers isolation class %s, to place %s again: its node was removed, and no node has a session now",
+				isolation(k, w), inst.Name)
 		}
 		node = nodes[0]
 		pins, err := c.pins(v, w)
@@ -162,7 +172,9 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		}
 		if fixed := pinnedNode(pins); fixed != "" {
 			if !slices.Contains(nodes, fixed) {
-				return nil // R0111: the diagnoses controller names the volume
+				// R0111: the diagnoses controller names the volume.
+				return in.waitObs("node.session", "for node %s to have a session, to place %s again: a pinned volume it mounts is fixed there, and it is placed nowhere else",
+					fixed, inst.Name)
 			}
 			node = fixed
 		}
@@ -199,7 +211,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			// The reset rule: one counted fresh report showing the instance ready for ResetAfter
 			// resets the failures in a row.
 			if failures == 0 {
-				return nil
+				return in.nothing("%s is placed on %s as generation %d, with no failure in a row, and no report says its execution ended", inst.Name, node, gen)
 			}
 			h := in.health(inst.ID, gen)
 			readyFor := time.Duration(h.Exec.ReadyForMs) * time.Millisecond
@@ -215,7 +227,8 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 				d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"failures": raw(0), "backoff_ms": raw(0)})}
 				return in.decide(d)
 			}
-			return nil
+			return in.waitObs("instance.readiness", "for %s, generation %d on %s, to report ready: its failures in a row (%d) reset once it has been ready for %s. A report that its execution ended also ends the wait",
+				inst.Name, gen, node, failures, secs(c.o.Timing.ResetAfter))
 		}
 		if end.Lost && !end.Dropped {
 			// A first join, a takeover or a new boot: the node really restarted, so this is not a
@@ -263,7 +276,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		d.Rows = restart("failure", b)
 		return in.decide(d)
 	}
-	return nil
+	return in.nothing("%s is %s", inst.Name, state)
 }
 
 // pin is one pinned volume a workload attaches, with its node: "" until the first placement
@@ -346,16 +359,19 @@ func (c *Controllers) fixVolume(in *invocation, w store.Object, pn pin, node str
 func (c *Controllers) reconcileVolume(in *invocation, vol store.Object) error {
 	v := store.View(in.v)
 	if vol.State != store.Retiring {
-		return nil
+		return in.nothing("volume %s is %s: this controller acts on a volume only while it retires", vol.Name, vol.State)
 	}
 	rec, ok, err := view.VolumeNodeRecord(v, c.k, vol.ID)
-	if err != nil || !ok {
+	if err != nil {
 		return err
 	}
-	if st := view.Str(c.k.VolumeNode, rec, "state"); st != "" && st != "fixed" {
-		return nil
+	if !ok {
+		return in.nothing("volume %s was never fixed on a node: no node has anything to set aside", vol.Name)
 	}
 	node := view.Str(c.k.VolumeNode, rec, "node")
+	if st := view.Str(c.k.VolumeNode, rec, "state"); st != "" && st != "fixed" {
+		return in.nothing("volume %s on node %s is already recorded as %s", vol.Name, node, st)
+	}
 	d := admission.Decision{Tenant: vol.Tenant, RequestID: ident.New(), Target: vol.ID}
 	set := func(state string) error {
 		d.Rows = []admission.DecisionRow{{Op: "update", Kind: "volume_node", ID: rec.ID, Prev: rec.Rev,
@@ -369,11 +385,21 @@ func (c *Controllers) reconcileVolume(in *invocation, vol store.Object) error {
 		return set("lost")
 	}
 	refs, err := v.Referrers(vol.ID)
-	if err != nil || len(refs) > 0 || c.o.Evidence == nil {
-		return err // a retiring workload still refers to it: the node is not yet told to set it aside
+	if err != nil {
+		return err
+	}
+	if len(refs) > 0 {
+		// A retiring workload still refers to it: the node is not yet told to set it aside.
+		from := refs[0].From
+		return in.waitRead("workload", kinds.FieldState, "for %s %s (%s) to be retired: it still refers to volume %s, so node %s is not yet told to set the volume aside",
+			from.Name, from.ID, from.State, vol.Name, node)
+	}
+	if c.o.Evidence == nil {
+		return in.nothing("this control plane keeps no reports")
 	}
 	if in.volume(node, vol.ID).State != "aside" {
-		return nil
+		return in.waitObs("volume.state", "for node %s to report volume %s set aside: nothing refers to the volume any more, and the node is told to set it aside. `node remove %s` also ends the wait, with the data there recorded as lost",
+			node, vol.Name, node)
 	}
 	d.Reason = fmt.Sprintf("volume %s: node %s reports it set aside for a later purge", vol.Name, node)
 	return set("aside")

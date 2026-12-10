@@ -121,10 +121,11 @@ func (s *Store) Accept(in Input, p Placements) []nodeproto.ItemRefused {
 		// one whose readiness, state or execution differs from the last, or the first after a
 		// gap so long that the last one no longer judged anything (Health read unknown).
 		key := execKey(e)
-		if !r.has || r.key != key || time.Since(r.tickAt) > s.t.Fresh {
+		if !r.has || r.key != key || r.stale {
 			change("instance.readiness", e.Instance)
 		}
 		r.has, r.ready, r.node, r.sess, r.seq, r.exec, r.tickAt, r.key = true, ready, in.Node, in.Session, in.Seq, e, in.TickAt, key
+		s.fresh(e.Instance, r, in.TickAt)
 	}
 	// Executions missing from the full inventory.
 	for _, pl := range p.Placed(in.Node) {

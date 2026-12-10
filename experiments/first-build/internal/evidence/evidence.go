@@ -33,6 +33,12 @@ type Health struct {
 	Seq        uint64
 	Age        time.Duration // since the control plane sent the tick the report echoes
 	Exec       nodeproto.Execution
+	// Stale: the last counted report passed FreshFor with none after it. State is Unknown;
+	// Exec is what that report said, which judges nothing now.
+	Stale bool
+	// StaleAt is when the report goes stale if no fresher one is counted first. Zero when
+	// it is stale already.
+	StaleAt time.Time
 }
 
 // End is the first counted end of one execution: an exit, a pull failure, a stop, or its loss
@@ -76,6 +82,11 @@ type rec struct {
 	end    *End
 	ready  bool   // as last counted fresh, for flips
 	key    string // what a controller may decide from, as last counted fresh (execKey)
+	// stale: the counted report passed FreshFor with none after it. It is set by the timer,
+	// which also tells the controllers (ADR 0030: a report going stale is a change that is
+	// delivered, not something a controller finds out by reading the clock).
+	stale bool
+	timer *time.Timer
 }
 
 // Change is one change of state that a report showed (ADR 0030): what invokes a controller
@@ -84,11 +95,14 @@ type Change struct {
 	// Observation is what changed: "instance.readiness" (an instance's readiness, state or
 	// execution), "instance.execution" (an execution's first counted end) or "volume.state".
 	Observation string
-	Instance    ident.ID // zero for a volume's change
-	Volume      ident.ID // zero for an instance's change
-	Node        string
-	Session     nodeproto.SessionNo
-	Seq         uint64
+	// Stale: the change is that the last counted report, the one named here, passed FreshFor
+	// with none after it: the instance's readiness now reads unknown.
+	Stale    bool
+	Instance ident.ID // zero for a volume's change
+	Volume   ident.ID // zero for an instance's change
+	Node     string
+	Session  nodeproto.SessionNo
+	Seq      uint64
 }
 
 // execKey is what a controller may decide from in a counted fresh report, without the
@@ -135,12 +149,12 @@ func (s *Store) Health(instance ident.ID, gen int64) Health {
 	}
 	h := Health{Generation: r.gen, Node: r.node, Session: r.sess, Seq: r.seq, Age: time.Since(r.tickAt), Exec: r.exec}
 	switch {
-	case h.Age > s.t.Fresh:
-		h.State = Unknown
+	case r.stale:
+		h.State, h.Stale = Unknown, true
 	case r.exec.State == "running" && r.exec.Ready:
-		h.State = Ready
+		h.State, h.StaleAt = Ready, r.tickAt.Add(s.t.Fresh)
 	default:
-		h.State = NotReady
+		h.State, h.StaleAt = NotReady, r.tickAt.Add(s.t.Fresh)
 	}
 	return h
 }
@@ -191,6 +205,54 @@ func (s *Store) Flips(instance ident.ID, window time.Duration) int {
 		}
 	}
 	return n
+}
+
+// StaleAt is the moment a counted fresh report goes stale, if no fresher one is counted first.
+type StaleAt struct {
+	Instance ident.ID
+	Node     string
+	Session  nodeproto.SessionNo
+	Seq      uint64
+	At       time.Time
+}
+
+// Staleness lists, for every instance with a fresh report, when that report goes stale. Each
+// is a moment the controllers that read the report are invoked at, unless the node reports
+// before.
+func (s *Store) Staleness() []StaleAt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []StaleAt
+	for id, r := range s.recs {
+		if r.has && !r.stale {
+			out = append(out, StaleAt{Instance: id, Node: r.node, Session: r.sess, Seq: r.seq, At: r.tickAt.Add(s.t.Fresh)})
+		}
+	}
+	return out
+}
+
+// fresh marks r's report as counted fresh at tickAt and sets the moment it goes stale. The
+// caller holds the lock.
+func (s *Store) fresh(inst ident.ID, r *rec, tickAt time.Time) {
+	r.stale = false
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.timer = time.AfterFunc(time.Until(tickAt.Add(s.t.Fresh))+time.Millisecond, func() { s.goStale(inst, r, tickAt) })
+}
+
+// goStale runs when a counted report passes FreshFor. If no fresher report was counted, the
+// instance's readiness reads unknown from now on, and the controllers that read it are told.
+func (s *Store) goStale(inst ident.ID, r *rec, tickAt time.Time) {
+	s.mu.Lock()
+	if s.recs[inst] != r || !r.has || r.stale || !r.tickAt.Equal(tickAt) {
+		s.mu.Unlock()
+		return
+	}
+	r.stale = true
+	c := Change{Observation: "instance.readiness", Instance: inst, Node: r.node, Session: r.sess, Seq: r.seq, Stale: true}
+	s.mu.Unlock()
+	s.changed([]Change{c})
 }
 
 func (s *Store) changed(cs []Change) {

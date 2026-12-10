@@ -6,7 +6,7 @@
 #
 #   scripts/controllers.sh
 #   NEXTGEN=/path/to/nextgen scripts/controllers.sh   # a prebuilt binary
-#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1 2)
+#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1 2 3)
 #
 # Step 1 (slice 1): a retirement that completes for every kind. A retiring
 # object keeps its references until the entry that writes its tombstone, so a
@@ -46,6 +46,33 @@
 #   - the server logs "error[C0101] controller:NAME: the invocation for KIND
 #     OBJECT read KIND.FIELD, ..." and the refusal of a decision with its code.
 #
+# Step 3 (slice 3): why a controller has not acted. `explain --id` gains a
+# "controllers" section: each controller that acts on the object's kind, in the
+# derived order, with its last decision from the store, its function evaluated
+# at the read point and not applied, and what this run's memory holds. It runs
+# on a fresh store, with a fake node from its sub-step 5 on. The sub-steps are
+# numbered as plans/controllers.md numbers them, with 8 to 11 added, and run in
+# the order 1, 8, 4 (first half), 5, 10, 2, 3, 4 (second half), 11, 6, 9. Sub-step
+# 7, stage 2's step 7 and stage 4's last step, is those scripts themselves. The
+# second half of 4 starts the server with the drop-start test fault, so that
+# this run has invoked no controller for the objects it then explains. The
+# last server runs with test faults and is not scanned before it stops: its
+# feed is stopped on purpose. Step 3 has a time limit of 300 s and its sub-step
+# 9 one of 120 s: past either the step's server is killed and the step fails.
+#
+# Step 3 also relies on:
+#   - `explain --id ID` prints, after the lines it printed before, "    controllers,
+#     in the order they run for this object. Read point: index I, commit time T;
+#     the running clock read N ms.", then one line "      at rest..." or
+#     "      not at rest: ...", then "      this run's memory: ..." lines about the
+#     whole runtime, then per controller "      controller:NAME" and, indented
+#     under it, "from the store: ...", "  cause: ...", "evaluated now, not
+#     applied: ..." and "this run's memory: ..." lines.
+#   - an evaluated wait reads "waiting until T ms on the running clock, in N ms
+#     (the due time of KIND.FIELD, FORM form): REASON..." or "waiting ... No due
+#     time: the wait ends with a change to READ, ...".
+#   - `status` has feed_stopped, audit_scans_not_run and audit_scan_not_run_last.
+#
 # What the script relies on from nextgen, beyond scripts/typed-refs.sh's list:
 #   - `apply` and `delete` print "  retired KIND NAME ID rev R" for a delete whose
 #     own entry retired the object, and "  retire KIND NAME ID rev R" for one that
@@ -72,7 +99,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/controllers.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2"}
+STEPS=${STEPS:-"1 2 3"}
 SCALE=10
 NODE=fake-a
 FPID=""
@@ -835,6 +862,410 @@ if wants 2; then
 	stop
 	nested_reads
 	say "10. stage 2's script is run on its own: scripts/stage2.sh, with the audit scan before each server stops"
+fi
+
+if wants 3; then
+	step "3. Why a controller has not acted: explain's controllers section"
+	D=$WORK/s3
+	"$BIN" token remove --file "$TOK" --node "$NODE" >/dev/null 2>&1
+	TOKEN_node=$("$BIN" token add --file "$TOK" --node "$NODE" | tail -1)
+	[ -n "$TOKEN_node" ] || fail "token add --node $NODE printed no token"
+	# w3 NAME V: write a changeset that puts workload NAME with env V; prints the file.
+	w3() {
+		local f="$WORK/w3-$1-$2.json"
+		printf '{"changes": [{"op": "put", "kind": "workload", "name": "%s", "fields": {"image": "docker.io/library/busybox:1.37", "env": {"V": "%s"}}}]}\n' "$1" "$2" >"$f"
+		say "$f"
+	}
+	fig3() { nx 0 status --field "$1"; say "$OUT"; }
+	# ctl NAME: the lines of $OUT under "controller:NAME" in the controllers section.
+	ctl() { say "$OUT" | awk -v c="      controller:$1" '$0 == c { on = 1; next } /^      controller:/ { on = 0 } on'; }
+	# ctlneed NAME TEXT WHAT: controller NAME's lines hold TEXT.
+	ctlneed() {
+		case $(ctl "$1") in *"$2"*) ;; *) fail "$3: controller:$1's lines lack \"$2\": $(ctl "$1")" ;; esac
+	}
+	# answer: the controllers section of $OUT as it must read after a restart: without the
+	# read point's line, without what this run's memory holds, and without how long is left.
+	answer() {
+		say "$OUT" | sed -n '/^    controllers, in the order they run/,$p' | sed 1d | grep -v "this run's memory: " |
+			sed -E 's/, (in [0-9]+ ms|[0-9]+ ms ago, so its invocation is due) \(the due time/ (the due time/'
+	}
+	# same SECONDS WANT WHAT ID [FILTER]: explain --id ID reads WANT (an answer, through
+	# FILTER) within SECONDS: the start's invocations run first.
+	same() {
+		local n=$(($1 * 10)) got
+		while :; do
+			nx 0 explain --id "$4"
+			got=$(answer | ${5:-cat})
+			[ "$got" = "$2" ] && return 0
+			n=$((n - 1))
+			[ $n -le 0 ] && fail "after a restart, explain --id of $3 does not read as before it. Before: $2 After: $got"
+			sleep 0.1
+		done
+	}
+	nodiag() { awk '/^      controller:/ { on = ($0 == "      controller:diagnoses") } !on'; }
+	inv() { ctl "$1" | sed -n 's/.*, as invocation \([0-9][0-9]*\) for this object$/\1/p'; }
+	fake3() {
+		mkdir -p "$1"
+		"$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE" --token "$TOKEN_node" --dir "$1" --script "crash=exit:1,flappy=flap:400ms/400ms" --time-scale "$SCALE" >>"$1/log" 2>&1 &
+		FPID=$!
+	}
+	# limit3 SECONDS WHAT: a time limit. A build whose explain applied what it
+	# evaluates would propose a decision from inside a read, and the command
+	# would not return. Past SECONDS the server of this step is killed, so that
+	# the command returns, and the step fails. The limiter's process is $LIM.
+	limit3() {
+		(
+			sleep "$1" &
+			trap 'kill $! 2>/dev/null; exit 0' TERM
+			wait $!
+			kill -0 $$ 2>/dev/null || exit 0
+			say "FAIL in step \"$STEP\": $2 did not end within $1 s: a command it runs does not return. The server is killed so that it does" >&2
+			pkill -9 -f "server --dir $D " 2>/dev/null
+		) &
+		LIM=$!
+	}
+	limit3 300 "step 3"
+	LIM3=$LIM
+	start "$D"
+	ADDR=$(cat "$D/nextgen.addr")
+	at "$X/tenant.json" root >/dev/null
+
+	# 1. No node. A workload is applied with no node enrolled. Each controller that
+	# acts on a workload says, from its own function evaluated at the read point:
+	# instances waits for a node with a session; diagnoses has nothing to do, with
+	# no instance; outcomes waits until the progress deadline, with the time;
+	# retirement has nothing to do, the workload is live. No controller has made a
+	# decision about it, so the store holds nothing to read back.
+	at "$(w3 lonely 1)" demo >/dev/null
+	nx 0 get workload lonely --tenant demo --field id
+	LON=$OUT
+	sleep 1
+	nx 0 explain --id "$LON"
+	need "    controllers, in the order they run for this object. Read point: index 1." "explain --id of lonely"
+	need "      not at rest: controller:instances waits on a declared read" "explain --id of lonely"
+	OUT1=$OUT
+	OUT=$(say "$OUT1" | grep '^      controller:')
+	inorder "the controllers of a workload" '^      controller:instances$' '^      controller:diagnoses$' '^      controller:outcomes$' '^      controller:retirement$'
+	[ "$(say "$OUT" | wc -l | tr -d ' ')" = 4 ] || fail "explain lists other controllers than the four that act on a workload: $OUT"
+	OUT=$OUT1
+	for c in instances diagnoses outcomes retirement; do ctlneed $c "from the store: it has made no decision about this object" "lonely, no node"; done
+	ctlneed instances "evaluated now, not applied: waiting for a node with a session that offers isolation class sandbox" "lonely, no node"
+	ctlneed instances "No due time: the wait ends with a change to node.session, an observation it declared" "lonely, no node"
+	ctlneed diagnoses "evaluated now, not applied: nothing to do: lonely has no instance" "lonely, no node"
+	ctlneed outcomes "(the due time of outcome, entry form): lonely: rev 1.1 fails if not converged within" "lonely, no node"
+	ctlneed retirement "evaluated now, not applied: nothing to do: lonely is live" "lonely, no node"
+	T1=$(ctl outcomes | sed -n 's/.*evaluated now, not applied: waiting until \([0-9][0-9]*\) ms on the running clock, in \([0-9][0-9]*\) ms .*/\1 ms, in \2 ms/p')
+	[ -n "$T1" ] || fail "outcomes names no time for the progress deadline: $(ctl outcomes)"
+	nx 0 waits
+	need "controller:outcomes lonely $LON: due at ${T1%% *} ms" "waits, beside explain's time for the progress deadline"
+	nx 0 decisions --from 1.0 --target "$LON" --count
+	[ "$OUT" = 0 ] || fail "$OUT decisions name lonely, which no controller has acted on"
+	OUT=$OUT1
+	say "1. lonely, applied with no node enrolled; no decision names it. explain --id:"
+	say "   $(say "$OUT" | grep '^      not at rest' | sed 's/^ *//')"
+	for c in instances diagnoses outcomes retirement; do say "   controller:$c: $(ctl $c | grep 'evaluated now' | sed 's/^ *evaluated now, not applied: //')"; done
+	say "PASS 3.1"
+
+	# 8. The order invocations really happened in, from this run's memory: the
+	# four were invoked for lonely as its invocations 1 to 4, in the derived order.
+	# A change to its env then invokes the three that declared that field, again in
+	# the derived order, and not retirement, which did not declare it.
+	I8="$(inv instances) $(inv diagnoses) $(inv outcomes) $(inv retirement)"
+	[ "$I8" = "1 2 3 4" ] || fail "the four controllers were not invoked for lonely as its invocations 1 2 3 4, in the derived order: $I8: $OUT"
+	at "$(w3 lonely 2)" demo >/dev/null
+	sleep 1
+	nx 0 explain --id "$LON"
+	J8="$(inv instances) $(inv diagnoses) $(inv outcomes) $(inv retirement)"
+	[ "$J8" = "5 6 7 4" ] || fail "after a change to lonely's env the invocations are $J8, not 5 6 7 4 (instances, diagnoses and outcomes in the derived order; retirement not invoked): $OUT"
+	say "8. this run's memory: lonely's invocations were instances, diagnoses, outcomes, retirement as numbers $I8; after a change to its env, $J8"
+	say "PASS 3.8"
+
+	# 4, first half. The server is killed with kill -9 and started. The answer for
+	# lonely is the same but for the read point: it is evaluated from the store,
+	# and no decision or memory was needed for it.
+	A1=$(answer)
+	R1=$(say "$OUT" | grep 'Read point: ' | sed 's/.*Read point: //')
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	start "$D" --listen "$ADDR"
+	same 10 "$A1" lonely "$LON"
+	say "4. kill -9 and a start with no node: explain --id of lonely reads the same. Read point before: $R1"
+	say "   after: $(say "$OUT" | grep 'Read point: ' | sed 's/.*Read point: //')"
+
+	# 5. At rest. With a node, lonely converges. It prints as at rest, and each
+	# controller that decided shows its last decision with its cause, from the store.
+	fake3 "$WORK/f3"
+	at "$X/pg.json" demo >/dev/null
+	nx 0 get workload pg --tenant demo --field id
+	PG=$OUT
+	nx 0 get volume db --tenant demo --field id
+	DB=$OUT
+	for w in b c; do at "$(w3 $w 1)" demo >/dev/null; done
+	for w in lonely pg b c; do waitfor 30 converged view workload "$w" --tenant demo --field outcome.state; done
+	sleep 1
+	nx 0 explain --id "$LON"
+	need "      at rest: no invocation is pending or running for it, and every controller has nothing to do" "explain --id of the converged lonely"
+	ctlneed instances "from the store: " "the converged lonely"
+	ctlneed instances "its last decision: lonely/0: first placement on $NODE" "the converged lonely"
+	ctlneed instances "cause: " "the converged lonely"
+	ctlneed instances "; declaration revision 1." "the converged lonely"
+	ctlneed instances "evaluated now, not applied: nothing to do: lonely/0 is placed on $NODE as generation 1" "the converged lonely"
+	ctlneed outcomes "[update outcome lonely converged]" "the converged lonely"
+	ctlneed outcomes "cause: " "the converged lonely"
+	ctlneed outcomes "evaluated now, not applied: nothing to do: the outcome of revision 1.2 of lonely is converged" "the converged lonely"
+	ctlneed diagnoses "from the store: it has made no decision about this object" "the converged lonely"
+	say "5. lonely, converged on a node: $(say "$OUT" | grep '^      at rest' | sed 's/^ *//')"
+	say "   controller:instances: $(ctl instances | grep 'from the store' | sed 's/^ *//' | cut -c1-150)"
+	say "     $(ctl instances | grep 'cause: ' | sed 's/^ *//')"
+	say "   controller:outcomes: $(ctl outcomes | grep 'from the store' | sed 's/^ *//' | cut -c1-150)"
+	say "     $(ctl outcomes | grep 'cause: ' | sed 's/^ *//')"
+	say "PASS 3.5"
+
+	# 10. A decision held by damping. flappy is ready and not ready by turns, 0.4 s
+	# each. Once its bucket is empty, the diagnoses controller waits for a due
+	# time, the one `waits` lists, and this run's memory says a decision is held.
+	printf '{"changes": [{"op": "put", "kind": "workload", "name": "flappy", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sleep", "3600"], "ready_within": "1s", "ports": [{"port": 8080}]}}]}\n' >"$WORK/w3-flappy.json"
+	at "$WORK/w3-flappy.json" demo >/dev/null
+	nx 0 get workload flappy --tenant demo --field id
+	FL=$OUT
+	n=0
+	while :; do
+		nx 0 explain --id "$FL"
+		E10=$OUT
+		T10=$(ctl diagnoses | sed -n 's/.*evaluated now, not applied: waiting until \([0-9][0-9]*\) ms on the running clock, .*(the due time of diagnosis, entry form): flappy: .*once the damping bucket holds two.*/\1/p' | head -1)
+		if [ -n "$T10" ] && has "this run's memory: a decision is held by damping: "; then
+			nx 0 waits
+			has "controller:diagnoses flappy $FL: due at $T10 ms on the running clock" && break
+		fi
+		n=$((n + 1))
+		[ $n -gt 300 ] && fail "explain --id of flappy never showed a decision held by damping, with the due time waits lists: $E10"
+		sleep 0.1
+	done
+	OUT=$E10
+	ctlneed diagnoses "from the store: " "flappy, damped"
+	ctlneed diagnoses "its last decision: flappy: " "flappy, damped"
+	say "10. flappy, ready and not ready by turns: controller:diagnoses: $(ctl diagnoses | grep 'evaluated now' | head -1 | sed 's/^ *evaluated now, not applied: //')"
+	say "   $(ctl diagnoses | grep 'held by damping' | sed 's/^ *//')"
+	L10=$(ctl diagnoses | sed -n "s/.*this run's memory: its damping bucket holds \\([0-9.]*\\) of .*/\\1/p")
+	[ -n "$L10" ] || fail "explain --id of flappy does not say what its damping bucket holds: $(ctl diagnoses)"
+	say "   $(ctl diagnoses | grep 'its damping bucket holds' | sed 's/^ *//')"
+	nx 0 delete workload flappy --tenant demo
+	waitfor 30 retired get --id "$FL" --field state
+	say "PASS 3.10"
+
+	# 2. A backoff. crash exits on start. Once it waits 12 s or more for its next
+	# restart, the node is stopped, so that nothing below changes by a report.
+	# instances waits until instance.due_ms, with the time `waits` lists and the
+	# failures in a row.
+	at "$(w3 crash 1)" demo >/dev/null
+	nx 0 get workload crash --tenant demo --field id
+	CR=$OUT
+	n=0
+	while :; do
+		nx 0 waits
+		W=$(say "$OUT" | grep '^controller:instances crash ' | grep '(instance.due_ms, field)' | head -1)
+		IN=$(say "$W" | sed -n 's/.*, in \([0-9][0-9]*\) ms .*/\1/p')
+		[ "${IN:-0}" -ge 12000 ] && break
+		n=$((n + 1))
+		[ $n -gt 600 ] && fail "crash never waited 12 s or more for a restart: $OUT"
+		sleep 0.1
+	done
+	DUE=$(say "$W" | sed -n 's/.*: due at \([0-9][0-9]*\) ms .*/\1/p')
+	kill -STOP "$FPID"
+	# The node's last reports go stale 1.5 s after it stops, and that invokes the
+	# controllers that read them: the answers below are read after it.
+	sleep 2
+	nx 0 delete workload pg --tenant demo
+	need "  retire workload pg $PG rev " "delete workload pg"
+	nx 0 delete volume db --tenant demo
+	need "db waits for workload pg $PG (retiring), through mounts[0].volume" "delete volume db"
+	nx 0 explain --id "$CR"
+	ctlneed instances "evaluated now, not applied: waiting until $DUE ms on the running clock, in " "crash, in backoff"
+	ctlneed instances "(the due time of instance.due_ms, field form): crash/0: restart after backoff " "crash, in backoff"
+	ctlneed instances "its last decision: crash/0: execution " "crash, in backoff"
+	F2=$(ctl instances | sed -n 's/.*restart after backoff [^(]*(failures \([0-9][0-9]*\)).*/\1/p' | head -1)
+	[ "${F2:-0}" -ge 4 ] || fail "instances does not say how many failures in a row crash has: $(ctl instances)"
+	ctlneed instances "failures $F2, backoff " "crash, in backoff: its last decision, from the store"
+	A2=$(answer | nodiag)
+	D2=$(ctl diagnoses | grep 'evaluated now' | sed 's/^ *//')
+	say "2. crash, in backoff: controller:instances: $(ctl instances | grep 'evaluated now' | sed 's/^ *evaluated now, not applied: //')"
+	say "   waits lists the same due time: $W"
+	say "PASS 3.2"
+
+	# 3. A held retirement. pg mounts db and its node is stopped; both are deleted.
+	# For db, retirement waits on the retiring pg, by identity. For pg, retirement
+	# waits on its instance, and instances waits for the node to report the stop.
+	nx 0 explain --id "$DB"
+	need "      not at rest: " "explain --id of db"
+	ctlneed retirement "evaluated now, not applied: waiting on workload pg $PG (retiring), through mounts[0].volume" "db, held"
+	ctlneed retirement "No due time: the wait ends with a change to the existence and state of an object of any kind, a read it declared" "db, held"
+	ctlneed instances "evaluated now, not applied: waiting for pg $PG (retiring) to be retired" "db, held"
+	A3D=$(answer)
+	say "3. db, deleted while the retiring pg mounts it: controller:retirement: $(ctl retirement | grep 'evaluated now' | head -1 | sed 's/^ *evaluated now, not applied: //')"
+	nx 0 explain --id "$PG"
+	ctlneed retirement "evaluated now, not applied: waiting on instance pg/0, placed on node $NODE, which has not reported it stopped" "pg, held"
+	ctlneed retirement "No due time: the wait ends with a change to instance.state, a read it declared" "pg, held"
+	ctlneed instances "evaluated now, not applied: waiting for node $NODE to report that execution 1 of pg/0 has stopped" "pg, held"
+	ctlneed instances "No due time: the wait ends with a change to instance.execution, an observation it declared" "pg, held"
+	ctlneed diagnoses "evaluated now, not applied: nothing to do: pg is retiring and has no open diagnosis" "pg, held"
+	ctlneed outcomes "(the due time of outcome, entry form): pg: its delete fails if it is not retired within" "pg, held"
+	A3P=$(answer)
+	say "   pg, deleted with its node stopped: controller:retirement: $(ctl retirement | grep 'evaluated now' | sed 's/^ *evaluated now, not applied: //')"
+	say "   controller:instances: $(ctl instances | grep 'evaluated now' | sed 's/^ *evaluated now, not applied: //')"
+	say "PASS 3.3"
+
+	# 4, second half. kill -9 and a start, the node still stopped, with a test
+	# fault: the start invokes no controller for db, pg or crash. This run has
+	# invoked nothing for them and remembers nothing of them, and the section
+	# says so: no line of an invocation, no registered due time. The answers for
+	# db and pg are the same but for the read point, so they come from the store
+	# and each controller's function, not from what an invocation left behind.
+	# So is crash's, but for diagnoses: it reads reports, this run has had none,
+	# and its line says so.
+	kill -9 "$PID" 2>/dev/null
+	wait "$PID" 2>/dev/null
+	export NEXTGEN_TEST_CONTROLLER_FAULT="runtime:drop-start:db,runtime:drop-start:pg,runtime:drop-start:crash"
+	start "$D" --listen "$ADDR"
+	unset NEXTGEN_TEST_CONTROLLER_FAULT
+	# cold WHAT: the section in $OUT holds nothing an invocation of this run left.
+	cold() {
+		local i="$(inv instances)$(inv diagnoses)$(inv outcomes)$(inv retirement)"
+		[ -z "$i" ] || fail "after a start that invokes nothing for $1, its section remembers an invocation ($i): $OUT"
+		has "this run's memory: last invoked by" && fail "after a start that invokes nothing for $1, its section remembers an invocation: $OUT"
+		has "this run's memory: the due time registered for it is" && fail "after a start that invokes nothing for $1, a due time is registered for it: $OUT"
+		return 0
+	}
+	same 10 "$A3D" db "$DB"
+	cold db
+	same 10 "$A3P" pg "$PG"
+	cold pg
+	same 10 "$A2" crash "$CR" nodiag
+	cold crash
+	ctlneed instances "evaluated now, not applied: waiting until $DUE ms on the running clock, in " "crash, after the restart"
+	ctlneed instances "this run's memory: no due time is registered for it" "crash, after a start that invoked nothing for it"
+	# 11. Explain leaves the damping bucket alone: it evaluates with a copy. The
+	# bucket of crash is this run's memory, built by the diagnoses controller's
+	# first invocation for it, and this run has had none. After three explains it
+	# is still not loaded. A build whose evaluation used the workload's own bucket
+	# would have loaded it, and would spend from it at each explain that decides.
+	for i in 1 2 3; do
+		nx 0 explain --id "$CR"
+		ctlneed diagnoses "this run's memory: its damping bucket is not loaded: this run has not invoked this controller for it" "crash, explain $i after a start that invoked nothing for it"
+		has "its damping bucket holds" && fail "explain $i of crash loaded its damping bucket: the evaluation wrote the workload's own bucket: $(ctl diagnoses)"
+	done
+	E11=$(ctl diagnoses | grep 'its damping bucket' | sed 's/^ *//')
+	I4=$(fig3 controller_invocations)
+	[ "${I4:-0}" -ge 1 ] || fail "the start invoked no controller at all ($I4): the test fault held more than db, pg and crash"
+	say "   kill -9 and a start that invokes no controller for db, pg or crash (a test fault), the node still stopped: explain --id of each reads the same,"
+	say "   each controller's last decision and evaluated answer alike, with no line from this run's memory of an invocation or a registered due time,"
+	say "   but for crash's diagnoses, which reads reports: before, $D2"
+	say "   after, with no report in this run: $(ctl diagnoses | grep 'evaluated now' | sed 's/^ *//')"
+	say "PASS 3.4"
+	say "11. crash, explained three more times in that run: controller:diagnoses: $E11"
+	say "PASS 3.11"
+	stop
+
+	# 6 and 9. The same store, with test faults: instances' invocations for b read
+	# a field it did not declare; its first for c proposes a row of a kind it did
+	# not declare; and the feed's read of the store fails for ever at the change
+	# to a row named stuck. The node is still stopped, so nothing invokes
+	# instances again for c before explain is read.
+	export NEXTGEN_TEST_CONTROLLER_FAULT="instances:undeclared-read:b,instances:undeclared-write:c,runtime:fail-read:stuck:100000000"
+	start "$D" --listen "$ADDR"
+	unset NEXTGEN_TEST_CONTROLLER_FAULT
+	nx 0 get workload b --tenant demo --field id
+	BID=$OUT
+	nx 0 get workload c --tenant demo --field id
+	CID=$OUT
+	n=0
+	until nx 0 explain --id "$BID" && has "controller:instances failed"; do
+		n=$((n + 1))
+		[ $n -gt 100 ] && fail "explain --id of b does not show the failed invocation: $OUT"
+		sleep 0.1
+	done
+	need "      not at rest: controller:instances failed" "explain --id of b"
+	ctlneed instances "this run's memory: its last invocation failed at " "b, an undeclared read"
+	ctlneed instances "error[C0101] controller:instances: the invocation for workload b read workload." "b, an undeclared read"
+	ctlneed instances "It is not tried again until its next trigger" "b, an undeclared read"
+	say "6. b, whose invocation read outside its declaration: $(say "$OUT" | grep '^      not at rest' | sed 's/^ *//')"
+	say "   controller:instances: $(ctl instances | grep 'its last invocation failed' | sed 's/^ *//')"
+	say "PASS 3.6"
+
+	# A time limit on 9 of its own: its feed stands still, and a decision
+	# proposed then waits for ever.
+	limit3 120 "3.9"
+	LIM9=$LIM
+
+	# 9. What reached only the server's log before. A refused decision (D0108) is
+	# in explain for the object it was about. A feed whose read of the store fails
+	# is in explain for every object while it tries again; past 10 s, explain,
+	# status and the audit scan say it is stopped, on which change, since when, and
+	# with what error. A scan that ends without a verdict is counted in status.
+	nx 0 explain --id "$CID"
+	ctlneed instances "this run's memory: its last invocation failed at " "c, an undeclared write"
+	ctlneed instances "its decision was refused: error[D0108]" "c, an undeclared write"
+	ctlneed instances "controller:instances did not declare that it writes dns_record" "c, an undeclared write"
+	say "9. c, whose decision admission refused: controller:instances: $(ctl instances | grep 'its last invocation failed' | sed 's/^ *//' | cut -c1-330)"
+	kill -CONT "$FPID"
+	waitfor 30 1 status --field sessions_open
+	at "$(w3 stuck 1)" demo >/dev/null
+	nx 0 get workload stuck --tenant demo --field id
+	ST=$OUT
+	n=0
+	until nx 0 explain --id "$ST" && has "this run's memory: the change feed's read of the store has failed "; do
+		n=$((n + 1))
+		[ $n -gt 50 ] && fail "explain --id of stuck does not say the feed's read fails: $OUT"
+		sleep 0.1
+	done
+	need "at the change at 1." "explain --id of stuck"
+	need "to workload stuck ($ST), since " "explain --id of stuck"
+	need "It tries again, and every later change waits behind it. The error: test fault: the feed's read of the store fails" "explain --id of stuck"
+	need "      not at rest: " "explain --id of stuck"
+	ctlneed instances "evaluated now, not applied: it would decide: stuck/0: first placement on $NODE" "stuck"
+	ctlneed instances "this run's memory: no invocation is pending or running for it: the change feed stands still (above)" "stuck"
+	say "   stuck, applied while the feed's read fails at its change: controller:instances: $(ctl instances | grep 'evaluated now' | sed 's/^ *evaluated now, not applied: //' | cut -c1-80)"
+	say "   controller:instances: $(ctl instances | grep "this run's memory" | sed 's/^ *//')"
+	say "   $(say "$OUT" | grep "^      this run's memory: the change feed" | sed 's/^ *//')"
+	n=0
+	until nx any status --field feed_stopped && [ "$CODE" = 0 ]; do
+		n=$((n + 1))
+		[ $n -gt 200 ] && fail "status has no feed_stopped 20 s after the feed's read began to fail: $OUT"
+		sleep 0.1
+	done
+	need "the change feed is stopped on the change at 1." "status --field feed_stopped"
+	need "to workload stuck ($ST), since " "status --field feed_stopped"
+	need "No later change reaches a controller until that read succeeds" "status --field feed_stopped"
+	need "The error: test fault: the feed's read of the store fails" "status --field feed_stopped"
+	S9=$OUT
+	n=0
+	until grep -q "controllers: the change feed is stopped on the change at 1\." "$D.out"; do
+		n=$((n + 1))
+		[ $n -gt 50 ] && fail "the server's log has no line for the stopped feed"
+		sleep 0.1
+	done
+	nx 0 explain --id "$LON"
+	need "      this run's memory: the change feed is stopped on the change at 1." "explain --id of another object, lonely"
+	need "      not at rest: " "explain --id of lonely while the feed is stopped"
+	nx any audit
+	[ "$CODE" != 0 ] || fail "the audit scan exited 0 with the feed stopped: $OUT"
+	need "the audit scan did not run" "the audit scan with the feed stopped"
+	need "the change feed is stopped on the change at 1." "the audit scan with the feed stopped"
+	A9=$CODE
+	[ "$(fig3 audit_scans_not_run)" = 1 ] || fail "status counts $(fig3 audit_scans_not_run) audit scans without a verdict, not 1"
+	nx 0 status --field audit_scan_not_run_last
+	need "the audit scan did not run" "status --field audit_scan_not_run_last"
+	[ "$(fig3 audit_decisions)" = 0 ] || fail "status counts an audit decision"
+	say "   status feed_stopped: $(say "$S9" | cut -c1-260)"
+	say "   explain --id of another object says the same; nextgen audit exits $A9: the scan did not run; status audit_scans_not_run 1"
+	kill -TERM "$LIM9" "$LIM3" 2>/dev/null
+	wait "$LIM9" "$LIM3" 2>/dev/null
+	say "PASS 3.9"
+	kill -9 "$FPID" 2>/dev/null
+	wait "$FPID" 2>/dev/null
+	FPID=""
+	stop
+	nested_reads
+	say "7. stage 2's step 7 and stage 4's last step read explain: scripts/stage2.sh and scripts/stage4.sh, run on their own"
 fi
 
 say ""

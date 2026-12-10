@@ -11,6 +11,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -30,7 +31,7 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 		if err := c.convergeDelete(in, w); err != nil {
 			return err
 		}
-		c.o.Buckets.Forget(wid)
+		in.buckets().Forget(wid)
 		return nil
 	}
 	k := c.k
@@ -38,11 +39,18 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 		return c.failDelete(in, w)
 	}
 	if w.Kind != k.Workload.Kind {
-		return nil // a live object of another kind: its outcome converged at commit
+		// A live object of another kind: its outcome converged at commit.
+		return in.nothing("%s is live and is not a workload: its outcome converged when its changeset committed", w.Name)
 	}
 	out, ok, err := view.CurrentOutcome(v, k, w)
-	if err != nil || !ok || view.Str(k.Outcome, out, "state") != "progressing" {
+	if err != nil {
 		return err
+	}
+	if !ok {
+		return in.nothing("revision %s of %s has no outcome", w.Rev, w.Name)
+	}
+	if st := view.Str(k.Outcome, out, "state"); st != "progressing" {
+		return in.nothing("the outcome of revision %s of %s is %s, and a decided outcome never changes", view.Str(k.Outcome, out, "target_rev"), w.Name, st)
 	}
 	inst, has, err := view.InstanceOf(v, k, wid)
 	if err != nil {
@@ -139,8 +147,11 @@ func missing(has bool, state string, gen int64, h evidence.Health) string {
 func (c *Controllers) failDelete(in *invocation, w store.Object) error {
 	v := store.View(in.v)
 	outs, err := c.progressing(v, w)
-	if err != nil || len(outs) == 0 {
+	if err != nil {
 		return err
+	}
+	if len(outs) == 0 {
+		return in.nothing("%s is retiring, and no outcome of its changesets is still progressing", w.Name)
 	}
 	out := outs[len(outs)-1] // the delete's: the newest
 	made, err := v.RunningAt(out.Index)
@@ -161,7 +172,8 @@ func (c *Controllers) failDelete(in *invocation, w store.Object) error {
 		return err
 	}
 	if len(hs) == 0 {
-		return nil // nothing holds it: its tombstone is next, and converges this
+		// Nothing holds it: its tombstone is next, and converges this.
+		return in.nothing("nothing holds %s: its tombstone is next, and that converges its delete's outcome", w.Name)
 	}
 	held := strings.Join(admission.HoldLines(hs, 4), "; ")
 	if len(held) > 700 {
@@ -212,6 +224,9 @@ func (c *Controllers) convergeDelete(in *invocation, w store.Object) error {
 	if err != nil {
 		return err
 	}
+	if len(outs) == 0 {
+		return in.nothing("%s is retired, and no outcome of its changesets is still progressing", w.Name)
+	}
 	var ds []admission.Decision
 	for _, o := range outs {
 		ds = append(ds, admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: w.ID,
@@ -227,6 +242,10 @@ func (c *Controllers) convergeDelete(in *invocation, w store.Object) error {
 	return nil
 }
 
+// holdField is, per decision kind that can hold its object, the field whose change ends the
+// hold (admission's holds table), as controller:retirement's declaration lists it.
+var holdField = map[string]string{"instance": "state", "volume_node": "state", "diagnosis": "state", "certificate": "chain", "dns_record": "status"}
+
 // reconcileRetirement is controller:retirement, for a retiring object of any declared kind:
 // once nothing holds it, it writes the tombstone (plans/controllers.md, slice 1). What holds an
 // object is read from the store alone (admission.Holds): the references of the dependency
@@ -235,11 +254,24 @@ func (c *Controllers) convergeDelete(in *invocation, w store.Object) error {
 func (c *Controllers) reconcileRetirement(in *invocation) error {
 	v, o, id := store.View(in.v), in.o, in.obj
 	if o.State != store.Retiring {
-		return nil
+		return in.nothing("%s is %s: this controller acts on an object only while it retires", o.Name, o.State)
 	}
 	hs, err := admission.Holds(v, id)
-	if err != nil || len(hs) > 0 {
+	if err != nil {
 		return err
+	}
+	for _, h := range hs {
+		// What holds the object is what the retirement waits on: a referrer that has not
+		// retired, or a decision that belongs to the object and still holds something.
+		switch {
+		case h.Through != "":
+			in.waitRead(kinds.AnyKind, kinds.FieldState, "on %s: %s retires once that %s is retired, or no longer refers to it", h, o.Name, h.Kind)
+		default:
+			in.waitRead(h.Kind, holdField[h.Kind], "on %s", h)
+		}
+	}
+	if len(hs) > 0 {
+		return nil
 	}
 	kr, err := v.KindRev(o.KindRev)
 	if err != nil {

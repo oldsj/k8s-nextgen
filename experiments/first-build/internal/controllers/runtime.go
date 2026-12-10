@@ -61,10 +61,48 @@ type pair struct {
 type objState struct {
 	pending  map[string]entry.Trigger // by controller: what will invoke it next
 	lastRead map[string]rev.Index     // by controller: the index its last invocation read at
-	name     string
-	running  bool
-	queued   bool
+	// last is each controller's last invocation for the object in this run, for explain: its
+	// place among the object's invocations, what invoked it and the index it read at.
+	last    map[string]lastInvocation
+	seq     uint64 // invocations for the object in this run
+	current string // the controller whose invocation is running now
+	name    string
+	running bool
+	queued  bool
+	retired bool // the last invocation found the object retired
 }
+
+type lastInvocation struct {
+	seq  uint64
+	trig entry.Trigger
+	at   rev.Index
+}
+
+// failure is how a controller's last invocation for one object failed. It is kept in memory
+// until an invocation of that controller for that object succeeds, and explain prints it,
+// marked as from this run's memory.
+type failure struct {
+	at    time.Time
+	text  string
+	tries int  // failures in a row
+	again bool // the runtime tries it again by itself; if not, the next trigger does
+}
+
+// feedStop is a change the feed's read of the store has failed at. The feed stands still on
+// it and tries again for ever (dispatch), so nothing after it reaches a controller.
+type feedStop struct {
+	index rev.Index
+	row   ident.ID
+	name  string
+	since time.Time
+	until time.Time // when a read succeeded at last; zero while the feed stands still
+	tries int
+	err   string
+}
+
+// feedStoppedAfter is how long the feed tries a failed read again before explain and status
+// call it stopped. It is wall time and is not scaled.
+const feedStoppedAfter = 10 * time.Second
 
 // wait is a due time one controller registered for one object. It is kept in memory and
 // rebuilt at a start: each controller's start invocation registers it again from the store.
@@ -88,6 +126,8 @@ type wait struct {
 //	                  row of that name, until the store has applied ENTRIES more entries
 //	fail-read         (controller "runtime") the feed's read of the store fails ENTRIES
 //	                  times at the changes to a row of that name
+//	drop-start        (controller "runtime") the start invokes no controller for the object
+//	                  of that name, so this run holds no memory of it until a trigger comes
 type fault struct {
 	ctl, what, object string
 	entries           int
@@ -123,6 +163,13 @@ type runtime struct {
 	violations, refusedWrites, failed uint64
 	feedRetries                       uint64
 
+	// What reaches a person through explain and status, from this run's memory (slice 3).
+	lastFail    map[pair]*failure
+	feedStop    *feedStop // the change the feed stands still on now
+	feedLast    *feedStop // the last change it stood still on and then read
+	scansNotRun uint64    // audit scans that ended without a verdict
+	scanNotRun  string    // the last one: when, and why
+
 	audit   *auditRun
 	auditMu sync.Mutex
 	faults  []*fault
@@ -156,7 +203,7 @@ type WaitInfo struct {
 
 func newRuntime() *runtime {
 	r := &runtime{byName: map[string]*controller{}, objs: map[ident.ID]*objState{}, waits: map[pair]*wait{},
-		obs: map[string]map[pair]bool{}, pairObs: map[pair][]string{}, fails: map[pair]int{},
+		obs: map[string]map[pair]bool{}, pairObs: map[pair][]string{}, fails: map[pair]int{}, lastFail: map[pair]*failure{},
 		kinds: map[ident.ID]kinds.KindRev{}, byTrigger: map[string]uint64{}, byController: map[string]uint64{}}
 	r.cond = sync.NewCond(&r.mu)
 	if os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
@@ -239,7 +286,7 @@ func (c *Controllers) trigger(ctl string, obj ident.ID, t entry.Trigger, force b
 	defer r.mu.Unlock()
 	st := r.objs[obj]
 	if st == nil {
-		st = &objState{pending: map[string]entry.Trigger{}, lastRead: map[string]rev.Index{}}
+		st = &objState{pending: map[string]entry.Trigger{}, lastRead: map[string]rev.Index{}, last: map[string]lastInvocation{}}
 		r.objs[obj] = st
 	}
 	if t.Kind == entry.TriggerChange && !force {
@@ -295,14 +342,21 @@ func (c *Controllers) work(ctx context.Context) {
 				}
 			}
 			if next == nil || ctx.Err() != nil {
-				st.running = false
+				st.running, st.current = false, ""
 				r.active--
+				// The record's end: a retired object with nothing pending is owed nothing more,
+				// so what the runtime holds about it is dropped. A later trigger for it starts a
+				// new record.
+				if st.retired && len(st.pending) == 0 && r.objs[obj] == st {
+					r.drop(obj)
+				}
 				r.cond.Broadcast()
 				r.mu.Unlock()
 				break
 			}
 			t := st.pending[next.name]
 			delete(st.pending, next.name)
+			st.current = next.name
 			r.mu.Unlock()
 			c.invoke(ctx, next, obj, st, t)
 		}
@@ -323,6 +377,9 @@ type invocation struct {
 	prev    *wait // the due time registered before this invocation
 	next    *wait // the earliest one this invocation registers
 	decided int
+
+	// dry is set when the function is evaluated for explain and not applied (explain.go).
+	dry *evaluation
 }
 
 var errUndeclared = errors.New("the invocation read outside its declaration")
@@ -383,6 +440,9 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 	}
 	r.mu.Lock()
 	st.name = in.o.Name
+	st.retired = in.o.State == store.Retired
+	st.seq++
+	st.last[ctl.name] = lastInvocation{seq: st.seq, trig: t, at: in.at}
 	r.invocations++
 	r.byTrigger[t.Kind]++
 	r.byController[ctl.name]++
@@ -409,6 +469,7 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 		if errors.As(err, &rej) {
 			r.mu.Lock()
 			r.refusedWrites++
+			r.failedLocked(p, "its decision was refused: "+oneLine(err), false)
 			r.mu.Unlock()
 		}
 		return
@@ -418,11 +479,12 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 	if vs := in.v.Violations(); len(vs) > 0 {
 		// The invocation fails. It proposed nothing after the read, registers no wait, and is
 		// not tried again: the next trigger invokes it.
-		r.mu.Lock()
-		r.violations++
-		r.mu.Unlock()
 		line := fmt.Sprintf("error[%s] %s: the invocation for %s %s read %s, which its declaration does not list; it fails and proposes nothing",
 			CodeUndeclaredRead, ctl.p.Controller, kr.Name, in.o.Name, strings.Join(vs, ", "))
+		r.mu.Lock()
+		r.violations++
+		r.failedLocked(p, line, false)
+		r.mu.Unlock()
 		c.o.Logf("%s", line)
 		// Under the test hooks, an undeclared read that no test fault asked for is also written
 		// to the read check's file, which every demonstration script fails on.
@@ -461,6 +523,7 @@ func (c *Controllers) invoke(ctx context.Context, ctl *controller, obj ident.ID,
 	}
 	r.mu.Lock()
 	delete(r.fails, p)
+	delete(r.lastFail, p)
 	if w := in.next; w != nil {
 		w.name = in.o.Name
 		d := w.at - time.Duration(c.running())
@@ -482,6 +545,12 @@ func (c *Controllers) retry(p pair, t entry.Trigger, err error) {
 	r.failed++
 	n := r.fails[p]
 	r.fails[p] = n + 1
+	what := "it could not read the store: "
+	var rej *admission.Rejected
+	if errors.As(err, &rej) {
+		what = "its decision was refused: "
+	}
+	r.failedLocked(p, what+oneLine(err), true)
 	r.mu.Unlock()
 	delay := min(50*time.Millisecond<<min(n, 7), 5*time.Second)
 	time.AfterFunc(delay, func() { c.trigger(p.ctl, p.obj, t, true) })
@@ -496,6 +565,16 @@ func (c *Controllers) forget(obj ident.ID) {
 	c.mu.Unlock()
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	st := r.objs[obj]
+	r.drop(obj)
+	if st != nil && (st.running || st.queued) {
+		r.objs[obj] = st
+	}
+}
+
+// drop removes what the runtime holds about one object: its record, its due times, the
+// observations read for it and its failures. The caller holds r.mu.
+func (r *runtime) drop(obj ident.ID) {
 	for _, ctl := range r.order {
 		p := pair{ctl.name, obj}
 		if w := r.waits[p]; w != nil {
@@ -507,10 +586,30 @@ func (c *Controllers) forget(obj ident.ID) {
 		}
 		delete(r.pairObs, p)
 		delete(r.fails, p)
+		delete(r.lastFail, p)
 	}
-	if st := r.objs[obj]; st != nil && !st.running && !st.queued {
-		delete(r.objs, obj)
+	delete(r.objs, obj)
+}
+
+// failedLocked remembers how a controller's invocation for one object failed, for explain.
+// The caller holds r.mu.
+func (r *runtime) failedLocked(p pair, text string, again bool) {
+	f := r.lastFail[p]
+	if f == nil {
+		f = &failure{}
+		r.lastFail[p] = f
 	}
+	f.at, f.text, f.again = time.Now(), text, again
+	f.tries++
+}
+
+// oneLine is an error as one line of at most 400 bytes.
+func oneLine(err error) string {
+	s := strings.Join(strings.Fields(err.Error()), " ")
+	if len(s) > 400 {
+		s = s[:400] + "..."
+	}
+	return s
 }
 
 func (c *Controllers) kindRev(v store.View, id ident.ID) (kinds.KindRev, error) {
@@ -536,6 +635,12 @@ func (c *Controllers) kindRev(v store.View, id ident.ID) (kinds.KindRev, error) 
 // proposes nothing.
 func (in *invocation) decide(d admission.Decision) error {
 	c, r := in.c, in.c.rt
+	if in.dry != nil {
+		// Evaluated for explain: the decision is kept as what the controller would decide,
+		// and nothing is proposed.
+		in.dry.decides = append(in.dry.decides, d.Reason)
+		return nil
+	}
 	in.v.Close()
 	if len(in.v.Violations()) > 0 {
 		return errUndeclared
@@ -619,6 +724,9 @@ func (a *auditRun) line(ctl string) *AuditLine {
 // An invocation keeps the earliest one it registers. When it passes, the controller is
 // invoked for the object with that due time as its trigger.
 func (in *invocation) waitUntil(at time.Duration, kind, field, form, reason string) {
+	if in.dry != nil {
+		in.dry.dues = append(in.dry.dues, wait{at: at, kind: kind, field: field, form: form, reason: reason})
+	}
 	if in.next == nil || at < in.next.at {
 		in.next = &wait{at: at, kind: kind, field: field, form: form, reason: reason}
 	}
@@ -636,6 +744,9 @@ func (in *invocation) observe(name, key string) {
 	if !slices.Contains(in.ctl.decl.Observes, name) {
 		in.v.Misread("observation", name)
 	}
+	if in.dry != nil {
+		return // evaluated for explain: nothing is registered
+	}
 	r := in.c.rt
 	p := pair{in.ctl.name, in.obj}
 	r.mu.Lock()
@@ -651,7 +762,11 @@ func (in *invocation) observe(name, key string) {
 
 func (in *invocation) health(inst ident.ID, gen int64) evidence.Health {
 	in.observe("instance.readiness", "i:"+inst.String())
-	return in.c.o.Evidence.Health(inst, gen)
+	h := in.c.o.Evidence.Health(inst, gen)
+	if in.dry != nil {
+		in.dry.healths = append(in.dry.healths, h)
+	}
+	return h
 }
 
 func (in *invocation) ended(inst ident.ID, gen int64) (evidence.End, bool) {
@@ -730,16 +845,33 @@ func (c *Controllers) scanAll(ctx context.Context, trig string) error {
 			ids = append(ids, id)
 		}
 	}
+	// The drop-start test fault: the start invokes no controller for an object of that name.
+	dropped := func(o store.Object) bool {
+		if trig != entry.TriggerStart || len(c.rt.faults) == 0 {
+			return false
+		}
+		c.rt.mu.Lock()
+		defer c.rt.mu.Unlock()
+		if c.rt.fault("runtime", "drop-start", o.Name) != nil {
+			seen[o.ID] = true
+			return true
+		}
+		return false
+	}
 	c.mu.Lock()
 	for _, w := range ws {
 		c.workloads[w.ID] = true
-		add(w.ID)
+		if !dropped(w) {
+			add(w.ID)
+		}
 	}
 	for _, o := range rs {
 		if o.Kind != c.k.Workload.Kind {
 			c.retiring[o.ID] = true
 		}
-		add(o.ID)
+		if !dropped(o) {
+			add(o.ID)
+		}
 	}
 	c.mu.Unlock()
 	for _, o := range prog {
@@ -796,8 +928,16 @@ func (c *Controllers) Audit(ctx context.Context) ([]AuditLine, error) {
 	r := c.rt
 	r.auditMu.Lock()
 	defer r.auditMu.Unlock()
+	// A feed that is stopped cannot come to rest: the scan says so at once, with the change
+	// it is stopped on, and does not wait.
+	r.mu.Lock()
+	stopped := r.feedStop != nil && time.Since(r.feedStop.since) >= feedStoppedAfter
+	r.mu.Unlock()
+	if stopped {
+		return nil, c.scanNotRun(ctx, errors.New("the controllers cannot come to rest, so the audit scan did not run"))
+	}
 	if err := c.rest(ctx, 30*time.Second); err != nil {
-		return nil, err
+		return nil, c.scanNotRun(ctx, err)
 	}
 	run := &auditRun{lines: map[string]*AuditLine{}}
 	r.mu.Lock()
@@ -810,14 +950,39 @@ func (c *Controllers) Audit(ctx context.Context) ([]AuditLine, error) {
 	if err == nil {
 		err = c.rest(ctx, 60*time.Second)
 	}
+	if err != nil {
+		err = c.scanNotRun(ctx, err)
+	}
 	r.mu.Lock()
 	r.audit = nil
+	if err == nil {
+		// A scan that ran to a verdict: what the last one without a verdict said is over. The
+		// count stays.
+		r.scanNotRun = ""
+	}
 	var out []AuditLine
 	for _, ctl := range r.order {
 		out = append(out, *run.lines[ctl.name])
 	}
 	r.mu.Unlock()
 	return out, err
+}
+
+// scanNotRun counts an audit scan that ended without a verdict and keeps why, for status and
+// explain. A scan that could not come to rest because the feed stands still says so.
+func (c *Controllers) scanNotRun(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return err
+	}
+	r := c.rt
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if f := r.feedStop; f != nil {
+		err = fmt.Errorf("%w: %s", err, f.line(time.Now()))
+	}
+	r.scansNotRun++
+	r.scanNotRun = fmt.Sprintf("at %s: %s", time.Now().UTC().Format("15:04:05"), oneLine(err))
+	return err
 }
 
 // Waits lists the registered due times, soonest first.
@@ -840,6 +1005,32 @@ func (c *Controllers) Waits() []WaitInfo {
 	return out
 }
 
+// ReportWaits lists, soonest first, when each counted fresh report goes stale: the moments
+// the controllers that read a report are invoked at with no change in the store and no due
+// time of their own, unless the node reports before. A node that reports moves them on at
+// every ping, so they are not among the registered due times.
+func (c *Controllers) ReportWaits() []WaitInfo {
+	out := []WaitInfo{}
+	if c.o.Evidence == nil {
+		return out
+	}
+	now := time.Duration(c.running())
+	for _, s := range c.o.Evidence.Staleness() {
+		in := time.Until(s.At)
+		out = append(out, WaitInfo{Controller: "report", Object: s.Node, ID: s.Instance.String(), Kind: "instance", Field: "readiness",
+			Form: "report", Clock: "running", AtMs: (now + in).Milliseconds(), InMs: in.Milliseconds(),
+			Reason: fmt.Sprintf("the report about this instance (session %s, report %d) goes stale unless node %s reports before; the controllers that read it are invoked then",
+				s.Session, s.Seq, s.Node)})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].AtMs != out[j].AtMs {
+			return out[i].AtMs < out[j].AtMs
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
 // Figures are the runtime's figures for status.
 func (c *Controllers) Figures() []store.Figure {
 	r := c.rt
@@ -852,7 +1043,7 @@ func (c *Controllers) Figures() []store.Figure {
 	for _, ctl := range r.order {
 		out = append(out, store.Figure{Name: "invoked_" + ctl.name, Value: r.byController[ctl.name]})
 	}
-	return append(out, store.Figure{Name: "controller_store_reads", Value: r.storeReads},
+	out = append(out, store.Figure{Name: "controller_store_reads", Value: r.storeReads},
 		store.Figure{Name: "controller_waits", Value: uint64(len(r.waits))},
 		store.Figure{Name: "controller_retries", Value: r.failed},
 		store.Figure{Name: "undeclared_reads", Value: r.violations},
@@ -860,5 +1051,46 @@ func (c *Controllers) Figures() []store.Figure {
 		store.Figure{Name: "feed_resumes", Value: r.resumes},
 		store.Figure{Name: "feed_scans", Value: r.scans},
 		store.Figure{Name: "feed_read_retries", Value: r.feedRetries},
-		store.Figure{Name: "audit_decisions", Value: r.auditDecisions})
+		store.Figure{Name: "audit_decisions", Value: r.auditDecisions},
+		store.Figure{Name: "audit_scans_not_run", Value: r.scansNotRun},
+		store.Figure{Name: "controller_failures_held", Value: uint64(len(r.lastFail))},
+		// The objects the runtime holds a record for: every object triggered in this run that
+		// is not retired with nothing pending.
+		store.Figure{Name: "controller_records", Value: uint64(len(r.objs))})
+	// What concerns no one object, in words, from this run's memory. Each line is there only
+	// while it has something to say.
+	now := time.Now()
+	if f := r.feedStop; f != nil && now.Sub(f.since) >= feedStoppedAfter {
+		out = append(out, store.Figure{Name: "feed_stopped", Value: f.line(now)})
+	}
+	if f := r.feedLast; f != nil {
+		out = append(out, store.Figure{Name: "feed_read_failed_last", Value: f.line(now)})
+	}
+	if r.scanNotRun != "" {
+		out = append(out, store.Figure{Name: "audit_scan_not_run_last", Value: r.scanNotRun})
+	}
+	return out
+}
+
+// line says which change the feed's read failed at, since when, how often and why.
+func (f *feedStop) line(now time.Time) string {
+	since := f.since.UTC().Format("15:04:05")
+	if !f.until.IsZero() {
+		return fmt.Sprintf("the change feed's read of the store failed %s at the change at %s to %s (%s), from %s to %s; it then succeeded, and no trigger was lost. The error: %s",
+			times(f.tries), f.index, f.name, f.row, since, f.until.UTC().Format("15:04:05"), f.err)
+	}
+	for_ := now.Sub(f.since).Round(time.Second)
+	if now.Sub(f.since) < feedStoppedAfter {
+		return fmt.Sprintf("the change feed's read of the store has failed %s at the change at %s to %s (%s), since %s (%s ago). It tries again, and every later change waits behind it. The error: %s",
+			times(f.tries), f.index, f.name, f.row, since, for_, f.err)
+	}
+	return fmt.Sprintf("the change feed is stopped on the change at %s to %s (%s), since %s (%s ago, past the %s after which it is called stopped): its read of the store has failed %s. No later change reaches a controller until that read succeeds; it is tried again every 2 s. The error: %s",
+		f.index, f.name, f.row, since, for_, feedStoppedAfter, times(f.tries), f.err)
+}
+
+func times(n int) string {
+	if n == 1 {
+		return "once"
+	}
+	return fmt.Sprintf("%d times", n)
 }

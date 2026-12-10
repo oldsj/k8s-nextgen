@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/diag"
+	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -55,6 +56,71 @@ type Story struct {
 	// state, and each decision that belongs to it and still holds something. Empty once
 	// nothing holds it: its tombstone is next.
 	HeldBy []string `json:"held_by,omitempty"`
+	// Controllers says, for an object explained by itself, why each controller that acts on
+	// its kind has or has not acted (slice 3 of plans/controllers.md).
+	Controllers *ControllerSection `json:"controllers,omitempty"`
+}
+
+// ControllerSection is explain's "controllers" section for one object: each controller that
+// acts on the object's kind, in the derived order, with its last decision from the store, its
+// function evaluated at the read point and not applied, and what this run's memory holds.
+type ControllerSection struct {
+	// The read point: the log index the section was read and evaluated at, and that index's
+	// commit time. RunningMs is the cluster's running clock then, which due times are on.
+	ReadIndex string `json:"read_index"`
+	ReadTime  string `json:"read_time"`
+	RunningMs int64  `json:"running_ms"`
+	// AtRest: nothing is pending or running for the object, no invocation has failed, and
+	// every controller has nothing to do or waits for a due time. Quiescent is the first of
+	// those alone (ADR 0030), and comes from this run's memory.
+	AtRest    bool   `json:"at_rest"`
+	Quiescent bool   `json:"quiescent"`
+	Summary   string `json:"summary"`
+	// Runtime holds what this run's memory says that concerns no one controller: a change
+	// feed that stands still, an audit scan that ended without a verdict.
+	Runtime     []string           `json:"runtime,omitempty"`
+	Controllers []ControllerAnswer `json:"controllers"`
+	// Error is set, and nothing else, when the section could not be computed: the read's
+	// budget ran out, or a read failed. The rest of the explanation was read before it.
+	Error string `json:"error,omitempty"`
+}
+
+// ControllerAnswer is one controller's part of the section.
+type ControllerAnswer struct {
+	Controller string `json:"controller"`
+	Place      int    `json:"place"` // in the derived order; 1 runs first
+	// From the store: its last decision about the object, and that decision's cause.
+	Last      *DecisionFact `json:"last,omitempty"`
+	LastCause string        `json:"last_cause,omitempty"`
+	// Evaluated now: decide | nothing | waiting | failed, and the lines that say what it
+	// would decide, why it has nothing to do, or what it waits on, until when, and what ends
+	// the wait.
+	Answer string   `json:"answer"`
+	Now    []string `json:"now"`
+	// From this run's memory: a pending or running invocation, the last one, a failed one
+	// with its error, the due time registered. Empty after a restart until the start's
+	// invocations have run.
+	Memory []string `json:"memory,omitempty"`
+}
+
+// Cause is a decision's cause in words, as `decisions --cause` and explain print it: what
+// invoked the controller, the index it read at and its declaration's revision. "" for a
+// decision that recorded none.
+func Cause(v store.View, d store.DecisionRecord) string {
+	if d.Trigger == nil {
+		return ""
+	}
+	t := *d.Trigger
+	what := t.String()
+	if t.Kind == entry.TriggerChange {
+		what = fmt.Sprintf("a change at %s to %s", t.Index, t.Row)
+		if o, err := v.ObjectByID(t.Row); err == nil {
+			if kr, err := v.KindRev(o.KindRev); err == nil {
+				what = fmt.Sprintf("a change at %s to %s %s (%s)", t.Index, kr.Name, o.Name, t.Row)
+			}
+		}
+	}
+	return fmt.Sprintf("%s; read at %s; declaration revision %s", what, d.ReadAt, d.DeclRev)
 }
 
 type ObjectFacts struct {
@@ -97,6 +163,9 @@ type Explainer struct {
 	// Holds lists what holds a retiring object, as lines (admission.Holds: the rule is
 	// admission's, and this package does not import it).
 	Holds func(v store.View, id ident.ID) ([]string, error)
+	// Controllers gives the controllers section for one object, read through the same view
+	// (controllers.Explain: this package does not import the runtime). Nil gives none.
+	Controllers func(v store.View, id ident.ID) (*ControllerSection, error)
 }
 
 // ByChangeset explains a changeset: one story per outcome's target.
@@ -156,6 +225,13 @@ func (e Explainer) ByObject(v store.View, k Kinds, id ident.ID) (Explanation, er
 	s, err := e.story(v, k, id, ident.ID{}, nil)
 	if err != nil {
 		return Explanation{}, err
+	}
+	if e.Controllers != nil {
+		// A section that cannot be computed says so in its own lines: what explain read
+		// before it stands.
+		if s.Controllers, err = e.Controllers(v, id); err != nil {
+			s.Controllers = &ControllerSection{Error: err.Error(), Controllers: []ControllerAnswer{}}
+		}
 	}
 	return Explanation{Subject: "object " + id.String(), Targets: []Story{s}}, nil
 }

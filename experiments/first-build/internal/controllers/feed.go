@@ -159,9 +159,18 @@ func (c *Controllers) dispatch(ctx context.Context, batch []store.Change) {
 		if o.KindRev.IsZero() {
 			continue
 		}
+		saidStopped := false
 		for n := 0; ctx.Err() == nil; n++ {
 			err := c.match(read, chg)
 			if err == nil {
+				// What the feed stood still on is kept as the last such change, for status and
+				// for explain of that object.
+				r.mu.Lock()
+				if f := r.feedStop; f != nil {
+					f.until = time.Now()
+					r.feedLast, r.feedStop = f, nil
+				}
+				r.mu.Unlock()
 				break
 			}
 			if v != nil {
@@ -170,7 +179,23 @@ func (c *Controllers) dispatch(ctx context.Context, batch []store.Change) {
 			}
 			r.mu.Lock()
 			r.feedRetries++
+			f := r.feedStop
+			if f == nil {
+				f = &feedStop{index: chg.Index, row: o.ID, name: o.Name, since: time.Now()}
+				if kr, ok := r.kinds[o.KindRev]; ok {
+					f.name = kr.Name + " " + o.Name
+				}
+				r.feedStop = f
+			}
+			f.tries++
+			f.err = oneLine(err)
+			stopped := time.Since(f.since) >= feedStoppedAfter
+			line := f.line(time.Now())
 			r.mu.Unlock()
+			if stopped && !saidStopped {
+				saidStopped = true
+				c.o.Logf("controllers: %s", line)
+			}
 			if n%20 == 0 {
 				c.o.Logf("controllers: the change feed could not read the store for the change at %s to %s (%v); it stands still and tries again", chg.Index, o.Name, err)
 			}

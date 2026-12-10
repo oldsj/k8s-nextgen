@@ -1,0 +1,4 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "demowidget", "fields": {"class": "declared", "fields": [
+  {"name": "shape", "type": {"base": "string", "max_len": 32}, "required": true},
+  {"name": "tags", "type": {"base": "map", "elem": {"base": "string"}}, "default": {}, "effect": "live"},
+  {"name": "peer", "type": {"base": "ref", "ref": "workload"}}]}}]}

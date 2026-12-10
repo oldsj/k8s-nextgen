@@ -1,0 +1,3 @@
+{"changes": [{"op": "put", "kind": "kind", "name": "demo-widget", "fields": {"class": "declared", "fields": [
+  {"name": "shape", "type": {"base": "string", "max_len": 32}, "required": true},
+  {"name": "peer", "type": {"base": "ref", "ref": "workload"}}]}}]}

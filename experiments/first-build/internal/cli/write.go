@@ -26,7 +26,7 @@ type writeFlags struct {
 
 func newWriteFlags(fs *flag.FlagSet) writeFlags {
 	return writeFlags{
-		file:      fs.String("f", "", "the changeset, as JSON"),
+		file:      fs.String("f", "", "the changeset, as JSON, or a TypeScript source file (.ts)"),
 		tenant:    fs.String("tenant", "", "the tenant's path"),
 		requestID: fs.String("request-id", "", "the request's identity, from nextgen id; a retry with it replays"),
 		approval:  fs.String("approval", "", "apply the changeset this approval holds"),
@@ -122,6 +122,9 @@ func Plan(args []string) int {
 	wf := newWriteFlags(fs)
 	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
 		return usageErr("plan", "usage: plan -f FILE --tenant T")
+	}
+	if isSource(*wf.file) {
+		return planSource(wf)
 	}
 	cs, err := readChangeset(*wf.file)
 	if err != nil {
@@ -249,6 +252,9 @@ func Apply(args []string) int {
 	if req.Approval, err = parseID(*wf.approval, "approval"); err != nil {
 		return usageErr("apply", err.Error())
 	}
+	if *wf.file != "" && isSource(*wf.file) {
+		return applySource(wf, req)
+	}
 	if *wf.file != "" {
 		cs, err := readSourced(*wf.file)
 		if err != nil {
@@ -282,6 +288,14 @@ func Approve(args []string) int {
 	forP := fs.String("for", "", "the person the approval is for, who alone applies it (default: the approver)")
 	if _, err := Parse(fs, args); err != nil || *wf.file == "" || *wf.tenant == "" {
 		return usageErr("approve", "usage: approve -f FILE --tenant T [--for PERSON] [--request-id ID]")
+	}
+	if isSource(*wf.file) {
+		req := admission.ApproveRequest{Tenant: TenantPath(*wf.tenant), For: *forP}
+		var err error
+		if req.RequestID, err = parseID(*wf.requestID, "request-id"); err != nil {
+			return usageErr("approve", err.Error())
+		}
+		return approveSource(wf, req)
 	}
 	cs, err := readChangeset(*wf.file)
 	if err != nil {

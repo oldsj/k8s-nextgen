@@ -320,7 +320,7 @@ A computer the cluster can use, physical or virtual. It exists before it joins t
 _Avoid_: Host, server, box
 
 **Node**:
-A machine that runs the node agent and has joined the cluster.
+A machine that runs the node agent and has joined the cluster. It is an object in the store, named by its node name, besides the actor it writes as, so other objects can refer to it.
 _Avoid_: Host, worker, minion
 
 **Managed node**:

@@ -130,8 +130,8 @@ Each recommendation is recorded in [ADR 0030](../adr/0030-controllers-run-on-dec
 - The CronJob GA blog post's own text was not read; the fetch returned only its first sentence. The v2 design rests on the KEP and the search result.
 - kro's own graph-inference page renders in the browser and returned no text; its claims rest on the Amazon EKS page, which documents kro, and the search result.
 - The Borg, Omega and Kubernetes quotes were checked against a copy of the published PDF, not the ACM Queue web page, which refused the fetch.
-- Temporal's statement that timers are durable over long sleeps was looked for and not found on the pages read; only "Timers are recorded as events" was.
-- Restate's requirements on code between journal entries (determinism) are not stated on the page read.
+- Temporal's statement that timers are durable over long sleeps was looked for and not found on the pages read; only "Timers are recorded as events" was. [long-jobs.md](long-jobs.md) has since found it.
+- Restate's requirements on code between journal entries (determinism) are not stated on the page read. [long-jobs.md](long-jobs.md) has since found them on its errors page.
 - Who wrote each reply in the sig-api-machinery thread is as the fetch tool reported it.
 - No Kubernetes figure for the cost of resyncs at scale was found. The cost of the first build's four queues and three other passes at 5,000 or 20,000 tenants was not measured.
-- Omicron's sagas are described from its architecture document; their code (the Steno library) was not read.
+- Omicron's sagas are described from its architecture document; their code (the Steno library) was not read. [long-jobs.md](long-jobs.md), section 2, reads it.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/authz"
@@ -18,10 +19,19 @@ import (
 
 // What a tenant has been charged (plans/write-budgets.md, slice 1): for the tenant asked and
 // each tenant below it, the entries and bytes charged to it in each share, with the heaviest
-// actors, from one read at one index.
+// actors. A reply is one page of a walk of the tree, in pages each read at its own index
+// (slice 3): the asked tenant, then each tenant below it, depth first, children by name.
 
 // UsageHeaviest is how many actors a share lists by name; the rest are summed.
 const UsageHeaviest = 3
+
+// A page of usage visits at most UsagePage tenants unless the request asks for a limit, up to
+// UsagePageMax. A tenant costs about five rows of the read's budget, more with many actors:
+// 1,000 tenants fit the default 10,000.
+const (
+	UsagePage    = 500
+	UsagePageMax = 1000
+)
 
 // UsageReply is the answer to GET /v1/usage.
 type UsageReply struct {
@@ -32,8 +42,16 @@ type UsageReply struct {
 	From rev.Index `json:"from"`
 	// Fixed is the bytes added to each entry's charge, beside its payload's length.
 	Fixed int `json:"fixed"`
-	// Tenants are the tenant asked and every tenant below it with a charge, by path.
+	// Tenants are, of the tenants this page visited, those with a charge or a budget, and the
+	// tenant asked on the first page: depth first, children by name.
 	Tenants []TenantUsage `json:"tenants"`
+	// Visited is how many tenants this page read.
+	Visited int `json:"visited"`
+	// Truncated says there are tenants after this page; Next is the identity of the last
+	// tenant it visited, which the next page is asked after. Each page is its own read, so
+	// the pages together are not one snapshot.
+	Truncated bool   `json:"truncated,omitempty"`
+	Next      string `json:"next,omitempty"`
 }
 
 // TenantUsage is one tenant's charges.
@@ -44,17 +62,28 @@ type TenantUsage struct {
 	Shares []ShareUsage `json:"shares"`
 	// Budgets are the tenant's write budgets, if it has any (plans/write-budgets.md, slice 2).
 	Budgets []BudgetUsage `json:"budgets,omitempty"`
+	// Draws is the tenant whose budget a write in this one is charged to: itself, the nearest
+	// above it with a budget, or "" if none (slice 3).
+	Draws string `json:"draws,omitempty"`
 }
 
 // BudgetUsage is one write budget's level, refilled to the running time of the reply.
 type BudgetUsage struct {
 	Share    string `json:"share"`    // changes: people's and agents' writes
-	Rate     int64  `json:"rate"`     // bytes a minute
+	Rate     int64  `json:"rate"`     // bytes a minute: its own rate, the budget less what is held below
 	Capacity int64  `json:"capacity"` // bytes: ten minutes of the rate
 	Level    int64  `json:"level"`    // bytes, now; at or below zero refuses (Q0102)
-	// AboveInMS is how many ms of running time the level takes to be above zero; 0 if it is.
+	// AboveInMS is how many ms of running time the level takes to be above zero; 0 if it is,
+	// and -1 if it never will at its rate (0: the budgets below hold all of it).
 	AboveInMS int64 `json:"above_in_ms"`
 	Running   int64 `json:"running"` // the running time in ms the level is read at
+	// Budget is the tenant's write_budget, and Held what the budgets below it hold of it
+	// (slice 3). The allowance refills at the whole budget and bounds the deletes and
+	// changes of child budgets the level never refuses.
+	Budget            int64 `json:"budget"`
+	Held              int64 `json:"held"`
+	AllowanceLevel    int64 `json:"allowance_level"`
+	AllowanceCapacity int64 `json:"allowance_capacity"`
 }
 
 // ShareUsage is one share of one tenant: changes or decisions.
@@ -77,14 +106,37 @@ type ActorUsage struct {
 	Bytes   int64    `json:"bytes"`
 }
 
-// usage answers GET /v1/usage?tenant=T. A token whose line holds below the root reads its own
-// tenant and those below it. For any other tenant it gets the answer a missing tenant gets,
-// decided from the path alone before the store is read, and then again by identity, as get
-// decides it, before any read whose cost depends on the tenant (ADR 0022).
+// usage answers GET /v1/usage?tenant=T, with limit and after. A token whose line holds below
+// the root reads its own tenant and those below it. For any other tenant it gets the answer a
+// missing tenant gets, decided from the path alone before the store is read, and then again by
+// identity, as get decides it, before any read whose cost depends on the tenant (ADR 0022).
+//
+// The walk is depth first, children by name, listed one at a time, so a page stops after
+// limit tenants wherever it is. The next page, after=ID, starts again from the tenant ID: the
+// tenants from the asked one down to it are read again, and the walk goes on with ID's
+// children, then its next sibling's, and so on up. ID must be below the asked tenant. A tenant
+// added on a branch a page has passed is not shown; one added ahead of it is.
 func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
-	path := r.URL.Query().Get("tenant")
+	q := r.URL.Query()
+	path := q.Get("tenant")
 	if path == "" {
 		return bad("tenant is required")
+	}
+	limit := UsagePage
+	if ls, ok := q["limit"]; ok {
+		n, err := strconv.Atoi(ls[0])
+		if err != nil || n < 1 || n > UsagePageMax {
+			return bad("limit %s: a number from 1 to %d", echo(ls[0]), UsagePageMax)
+		}
+		limit = n
+	}
+	var after ident.ID
+	if a := q.Get("after"); a != "" {
+		id, err := ident.Parse(a)
+		if err != nil {
+			return bad("after %s: a tenant's identity, as a truncated reply's next gives it", echo(a))
+		}
+		after = id
 	}
 	if sc := scopeOf(r); sc != nil && !sc.All && path != sc.Path && !strings.HasPrefix(path, sc.Path+"/") {
 		return hidden{}
@@ -110,73 +162,151 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ authz.Principal
 		return err
 	}
 	out := UsageReply{Tenant: t.Path, Index: v.Index(), Fixed: store.ChargeFixed, Tenants: []TenantUsage{}}
-	// The tenant asked, then each tenant below it, retired ones included: their charges stay.
-	type node struct {
+	run := s.Store.RunningNow()
+	// A frame is a tenant whose children are still being walked: pos is after the last one.
+	type frame struct {
 		id    ident.ID
 		path  string
-		state store.State
 		depth int
+		draws string // the path of the budget a write in it draws on
+		pos   store.Position
 	}
-	queue := []node{{t.ID, t.Path, store.Live, 0}}
-	if t.ID != root.ID {
-		o, err := v.ObjectByID(t.ID)
+	var stack []frame
+	// visit reads one tenant's usage and levels, and adds it to the page if it has either.
+	visit := func(id ident.ID, path string, state store.State, depth int, draws string, asked bool) (frame, error) {
+		out.Visited++
+		u, err := v.Usage(id)
 		if err != nil {
-			return err
-		}
-		queue[0].state = o.State
-	}
-	seen := map[ident.ID]bool{t.ID: true}
-	for len(queue) > 0 {
-		n := queue[0]
-		queue = queue[1:]
-		u, err := v.Usage(n.id)
-		if err != nil {
-			return tooBig(t.Path, len(seen), err)
+			return frame{}, err
 		}
 		out.From = u.From
-		bg, err := v.Budgets(n.id)
+		bg, err := v.Budgets(id)
 		if err != nil {
-			return tooBig(t.Path, len(seen), err)
+			return frame{}, err
 		}
-		if len(u.Rows) > 0 || len(bg.Levels) > 0 || n.id == t.ID {
-			tu := tenantUsage(v, n.id, n.path, n.state, u.Rows)
-			for _, l := range bg.Levels {
-				run := s.Store.RunningNow()
-				tu.Budgets = append(tu.Budgets, BudgetUsage{Share: store.ShareChanges, Rate: l.Rate,
-					Capacity: store.Bytes(l.Capacity()), Level: store.Bytes(l.At(run)), AboveInMS: l.AboveIn(run), Running: run})
+		if len(bg.Levels) > 0 {
+			draws = path
+		}
+		if len(u.Rows) > 0 || len(bg.Levels) > 0 || asked {
+			tu := tenantUsage(v, id, path, state, u.Rows)
+			tu.Draws = draws
+			for i, l := range bg.Levels {
+				bu := BudgetUsage{Share: store.ShareChanges, Rate: l.Rate, Capacity: store.Bytes(l.Capacity()),
+					Level: store.Bytes(l.At(run)), AboveInMS: l.AboveIn(run), Running: run, Budget: l.Rate}
+				if i < len(bg.Allowance) {
+					al := bg.Allowance[i]
+					bu.Budget, bu.Held = al.Rate, al.Rate-l.Rate
+					bu.AllowanceLevel, bu.AllowanceCapacity = store.Bytes(al.At(run)), store.Bytes(al.Capacity())
+				}
+				tu.Budgets = append(tu.Budgets, bu)
 			}
 			out.Tenants = append(out.Tenants, tu)
 		}
-		if n.depth >= store.MaxTenantDepth {
-			continue
-		}
-		for at := (store.Position{}); !at.Done(); {
-			var page []store.Object
-			if page, at, err = v.List(n.id, tk.Kind, at, 0); err != nil {
-				return tooBig(t.Path, len(seen), err)
-			}
-			for _, c := range page {
-				// The root tenant's object is listed in the root itself.
-				if !seen[c.ID] {
-					seen[c.ID] = true
-					queue = append(queue, node{c.ID, n.path + "/" + c.Name, c.State, n.depth + 1})
-				}
+		return frame{id: id, path: path, depth: depth, draws: draws}, nil
+	}
+	// The budget the asked tenant's parent draws on, for the first frame's.
+	above := ""
+	if t.Parent != t.ID {
+		if h, _, ok, err := store.Draws(v, t.Parent); err != nil {
+			return tooBig(t.Path, out.Visited, err)
+		} else if ok {
+			if ht, err := v.TenantByID(h); err == nil {
+				above = ht.Path
 			}
 		}
 	}
-	sort.SliceStable(out.Tenants, func(i, j int) bool { return out.Tenants[i].Tenant < out.Tenants[j].Tenant })
+	if after.IsZero() {
+		state := store.Live
+		if t.ID != root.ID {
+			o, err := v.ObjectByID(t.ID)
+			if err != nil {
+				return err
+			}
+			state = o.State
+		}
+		f, err := visit(t.ID, t.Path, state, 0, above, true)
+		if err != nil {
+			return tooBig(t.Path, out.Visited, err)
+		}
+		stack = append(stack, f)
+	} else {
+		// The tenants from the asked one down to after, each frame after the child on the way.
+		var chain []store.Tenant
+		for id := after; ; {
+			tt, err := v.TenantByID(id)
+			if err != nil || len(chain) > store.MaxTenantDepth {
+				return bad("after %s: not a tenant below %s", after, t.Path)
+			}
+			chain = append(chain, tt)
+			if id == t.ID {
+				break
+			}
+			if tt.Parent == id {
+				return bad("after %s: not a tenant below %s", after, t.Path)
+			}
+			id = tt.Parent
+		}
+		draws := above
+		for i := len(chain) - 1; i >= 0; i-- {
+			c := chain[i]
+			bg, err := v.Budgets(c.ID)
+			if err != nil {
+				return tooBig(t.Path, out.Visited, err)
+			}
+			if len(bg.Levels) > 0 {
+				draws = c.Path
+			}
+			f := frame{id: c.ID, path: c.Path, depth: len(chain) - 1 - i, draws: draws}
+			if i > 0 {
+				next := chain[i-1]
+				f.pos = store.PositionAfter(next.Path[strings.LastIndex(next.Path, "/")+1:], next.ID)
+			}
+			stack = append(stack, f)
+		}
+	}
+	last := after
+	if after.IsZero() {
+		last = t.ID
+	}
+	for len(stack) > 0 && out.Visited < limit {
+		top := &stack[len(stack)-1]
+		if top.depth >= store.MaxTenantDepth {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		kids, _, err := v.List(top.id, tk.Kind, top.pos, 1)
+		if err != nil {
+			return tooBig(t.Path, out.Visited, err)
+		}
+		if len(kids) == 0 {
+			stack = stack[:len(stack)-1]
+			continue
+		}
+		c := kids[0]
+		top.pos = store.PositionAfter(c.Name, c.ID)
+		if c.ID == top.id {
+			continue // the root tenant's object is listed in the root itself
+		}
+		f, err := visit(c.ID, top.path+"/"+c.Name, c.State, top.depth+1, top.draws, false)
+		if err != nil {
+			return tooBig(t.Path, out.Visited, err)
+		}
+		last = c.ID
+		stack = append(stack, f)
+	}
+	if len(stack) > 0 {
+		out.Truncated, out.Next = true, last.String()
+	}
 	return writeJSON(w, out)
 }
 
-// tooBig says what to do when the walk of a subtree passes the read's budget. The tenant and
-// those below it are read in one read, with no page, so a tree of a few thousand tenants does
-// not fit: about four rows a tenant against the default 10,000. Paging is slice 3's
-// (plans/write-budgets.md). Other errors pass through.
+// tooBig says what to do when a page passes the read's budget: ask for a smaller one. Other
+// errors pass through.
 func tooBig(path string, tenants int, err error) error {
 	if !errors.Is(err, store.ErrBudget) {
 		return err
 	}
-	return fmt.Errorf("the usage of %s and the tenants below it is read in one read, which stopped after %d tenants: %w; ask for the usage of a tenant below %s", path, tenants, err, path)
+	return fmt.Errorf("a page of the usage of %s stopped after %d tenants: %w; ask for a smaller --limit", path, tenants, err)
 }
 
 // tenantUsage sums one tenant's usage rows by share, the heaviest actors first.
@@ -216,9 +346,17 @@ func tenantUsage(v store.View, id ident.ID, path string, state store.State, rows
 	return tu
 }
 
-// Usage reads what a tenant and those below it have been charged.
-func (c *Client) Usage(ctx context.Context, tenant string) (UsageReply, error) {
+// Usage reads one page of what a tenant and those below it have been charged. limit nil takes
+// the server's page; after "" is the first page.
+func (c *Client) Usage(ctx context.Context, tenant string, limit *string, after string) (UsageReply, error) {
 	var out UsageReply
-	err := c.get(ctx, "/v1/usage", url.Values{"tenant": {tenant}}, &out)
+	q := url.Values{"tenant": {tenant}}
+	if limit != nil {
+		q.Set("limit", *limit)
+	}
+	if after != "" {
+		q.Set("after", after)
+	}
+	err := c.get(ctx, "/v1/usage", q, &out)
 	return out, err
 }

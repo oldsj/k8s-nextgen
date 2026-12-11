@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"go.etcd.io/raft/v3/raftpb"
 
@@ -19,20 +20,27 @@ import (
 
 const debugBudgetsUsage = "debug budgets --dir D"
 
-// debugBudgets checks the write budgets' invariant from the kept log (plans/write-budgets.md,
-// slice 2), offline: it never writes, and runs on a stopped member's directory or a copy.
+// debugBudgets checks the write budgets' invariants from the kept log (plans/write-budgets.md,
+// slices 2 and 3), offline: it never writes, and runs on a stopped member's directory or a
+// copy.
 //
 // It reads every entry from the bootstrap to the last one the database applied, skips those
 // the applier recorded as failed (rolled back: no charge, no level), and runs the one rule
-// (store.StepLevels) with each entry's own running time. It checks:
-//   - no refusable entry was committed while its tenant's level, at its running time, was at
-//     or below zero;
-//   - the levels it reaches equal the store's own rows;
+// (store.StepLevels) with each entry's own running time, over the tenant tree the log builds.
+// It checks:
+//   - no refusable entry was committed while the changes level it was charged to, at its
+//     running time, was at or below zero;
+//   - no never-refused entry was committed while the allowance it was charged to was;
+//   - the levels it reaches, both shares, equal the store's own rows;
 //   - each entry's running time equals the one the store logged for its index.
 //
 // It prints, for each tenant that had a budget, the largest amount by which its refusable
-// charges over any span of running time passed the rate times the span, against the bound the
-// rule gives: the capacity plus the largest refusable entry. It exits 1 on any violation.
+// charges over any span of running time passed its own rate times the span, against the bound
+// the rule gives: the capacity plus the largest refusable entry; the same for the never-refused
+// charges to its allowance, at its budget; and, for each top (a budgeted tenant with none
+// above it), the same for the refusable charges to every level in its subtree, at the top's
+// budget, against ten minutes of it plus one entry for each level charged. It exits 1 on any
+// violation.
 func debugBudgets(args []string) int {
 	fs := flag.NewFlagSet("debug budgets", flag.ContinueOnError)
 	dir := fs.String("dir", "", "the member's directory: its log and its database")
@@ -53,14 +61,15 @@ func debugBudgets(args []string) int {
 	return exitOK
 }
 
-// span is one tenant's refusable charges at one rate, for the largest burst over the rate.
+// span is one level's charges at one rate, for the largest burst over the rate.
 type span struct {
 	rate     int64
 	best     int64 // max over earlier i of R*t_i - S_{i-1}, in units
 	sum      int64 // S_j, in units
 	excess   int64 // the largest S_j - S_{i-1} - R*(t_j - t_i), in units
-	maxEntry int64 // the largest refusable charge, in bytes
+	maxEntry int64 // the largest charge, in bytes
 	started  bool
+	levels   map[ident.ID]bool // the levels charged, for a top's subtree
 }
 
 type tenantCheck struct {
@@ -75,6 +84,22 @@ type tenantCheck struct {
 	hasLowest bool
 	sp        span
 	worst     span // the span with the largest excess
+	// The allowance: never-refused entries charged to it, at the tenant's budget.
+	allowed   int
+	allowLow  int64
+	allowSp   span
+	allowWst  span
+	subtree   int   // refusable entries charged to its subtree's levels, while it was a top
+	subBytes  int64 // and their bytes
+	topSp     span
+	topWorst  span
+	wasTop    bool
+	topCharge bool
+}
+
+type levelKey struct {
+	t     ident.ID
+	share string
 }
 
 func checkBudgets(dir string) (int, error) {
@@ -150,7 +175,8 @@ func checkBudgets(dir string) (int, error) {
 		return 0, fmt.Errorf("the kept log does not reach the bootstrap at index %d: the check starts there", boot)
 	}
 
-	levels := map[ident.ID]store.Level{}
+	levels := map[levelKey]store.Level{}
+	parents := map[ident.ID]ident.ID{root: root}
 	checks := map[ident.ID]*tenantCheck{}
 	get := func(t ident.ID) *tenantCheck {
 		c := checks[t]
@@ -159,6 +185,49 @@ func checkBudgets(dir string) (int, error) {
 			checks[t] = c
 		}
 		return c
+	}
+	get(root).name = kinds.RootTenant
+	tree := store.LevelTree{
+		Level: func(t ident.ID, share string) (store.Level, bool, error) {
+			l, ok := levels[levelKey{t, share}]
+			return l, ok, nil
+		},
+		Parent: func(t ident.ID) (ident.ID, error) {
+			if p, ok := parents[t]; ok {
+				return p, nil
+			}
+			return ident.ID{}, fmt.Errorf("tenant %s: not made in the kept log", t)
+		},
+		Budgeted: func() ([]store.Level, error) {
+			var out []store.Level
+			for k, l := range levels {
+				if k.share == store.ShareChanges {
+					out = append(out, l)
+				}
+			}
+			return out, nil
+		},
+	}
+	// topOf is the highest tenant at or above t with a changes level: its top.
+	topOf := func(t ident.ID) ident.ID {
+		top := t
+		for i := 0; i <= store.MaxTenantDepth+1; i++ {
+			if _, ok := levels[levelKey{t, store.ShareChanges}]; ok {
+				top = t
+			}
+			p, ok := parents[t]
+			if !ok || p == t {
+				break
+			}
+			t = p
+		}
+		return top
+	}
+	budgetOf := func(t ident.ID) int64 {
+		if a, ok := levels[levelKey{t, store.ShareAllowance}]; ok {
+			return a.Rate
+		}
+		return levels[levelKey{t, store.ShareChanges}].Rate
 	}
 	bad, applied, skipped := 0, 0, 0
 	violate := func(format string, a ...any) {
@@ -198,26 +267,27 @@ func checkBudgets(dir string) (int, error) {
 		if e.Type == entry.Bootstrap && len(e.Rows) > 0 && e.Rows[0].Writer != release {
 			violate("index %d: the bootstrap's first writer %s is not the store's release actor %s", i, e.Rows[0].Writer, release)
 		}
+		// The entry's tenants first: the applier moves the levels after the entry's rows.
 		for _, r := range e.Rows {
 			if r.Op == entry.Insert {
 				if kr, err := kindOf(r.KindRev); err == nil && kr.Name == "tenant" && kr.Tenant == root {
-					get(r.ID).name = r.Name
+					if r.ID != root {
+						get(r.ID).name = r.Name
+						parents[r.ID] = r.Tenant
+					}
 				}
 			}
 		}
-		st, err := store.StepLevels(e, len(payload), root, release, kindOf, func(t ident.ID) (store.Level, bool, error) {
-			l, ok := levels[t]
-			return l, ok, nil
-		})
+		st, err := store.StepLevels(e, len(payload), root, release, kindOf, tree)
 		if err != nil {
 			return bad, fmt.Errorf("index %d: %w", i, err)
 		}
 		if st.Charged {
 			c := get(st.Tenant)
-			if st.Refusable && (!c.hasLowest || st.Before < c.lowest) {
-				c.lowest, c.hasLowest = st.Before, true
-			}
 			if st.Refusable {
+				if !c.hasLowest || st.Before < c.lowest {
+					c.lowest, c.hasLowest = st.Before, true
+				}
 				c.charged++
 				c.refBytes += st.Charge
 				if c.charged == 1 {
@@ -231,55 +301,123 @@ func checkBudgets(dir string) (int, error) {
 				if c.sp.excess > c.worst.excess || !c.worst.started {
 					c.worst = c.sp
 				}
+				// The subtree's bound, at its top's budget.
+				top := get(topOf(st.Tenant))
+				top.wasTop, top.topCharge = true, true
+				top.subtree++
+				top.subBytes += st.Charge
+				top.topSp.add(budgetOf(topOf(st.Tenant)), e.Running, st.Charge)
+				if top.topSp.levels == nil {
+					top.topSp.levels = map[ident.ID]bool{}
+				}
+				top.topSp.levels[st.Tenant] = true
+				if top.topSp.excess > top.topWorst.excess || !top.topWorst.started {
+					top.topWorst = top.topSp
+					top.topWorst.levels = map[ident.ID]bool{}
+					for k := range top.topSp.levels {
+						top.topWorst.levels[k] = true
+					}
+				}
 			} else {
 				c.always++
 				c.alwBytes += st.Charge
 			}
-			levels[st.Tenant] = st.After
-		}
-		for _, l := range st.Set {
-			c := get(l.Tenant)
-			if l.Rate <= 0 {
-				delete(levels, l.Tenant)
-			} else {
-				levels[l.Tenant] = l
+			if st.Allowed {
+				c.allowed++
+				if c.allowed == 1 || st.AllowBefore < c.allowLow {
+					c.allowLow = st.AllowBefore
+				}
+				if st.AllowBefore <= 0 {
+					violate("index %d: an entry never refused for a spent level was committed for tenant %s at allowance %d bytes (running %d ms)", i, c.name, store.Bytes(st.AllowBefore), e.Running)
+				}
+				c.allowSp.add(st.AllowAfter.Rate, e.Running, st.Charge)
+				if c.allowSp.excess > c.allowWst.excess || !c.allowWst.started {
+					c.allowWst = c.allowSp
+				}
 			}
-			if l.Rate != c.sp.rate {
+		}
+		// The charge writes the first one or two changes; any more are a change of budgets.
+		charges := 0
+		if st.Charged {
+			charges = 1
+			if st.Allowed {
+				charges = 2
+			}
+		}
+		budgets := len(st.Changes) > charges
+		for _, ch := range st.Changes {
+			k := levelKey{ch.Level.Tenant, ch.Share}
+			c := get(ch.Level.Tenant)
+			if ch.Remove {
+				delete(levels, k)
+			} else {
+				levels[k] = ch.Level
+			}
+			switch {
+			case ch.Share == store.ShareChanges && (ch.Remove || ch.Level.Rate != c.sp.rate):
 				c.sp = span{}
+			case ch.Share == store.ShareAllowance && (ch.Remove || ch.Level.Rate != c.allowSp.rate):
+				c.allowSp = span{}
+			}
+		}
+		if budgets {
+			// A change of budgets may make a tenant a top, or one no longer: a top's span
+			// starts again whenever the tops change. Its rate check resets one whose budget
+			// changed.
+			for t, c := range checks {
+				if c.topSp.started && (topOf(t) != t || budgetOf(t) != c.topSp.rate) {
+					c.topSp = span{}
+				}
 			}
 		}
 	}
 
 	// The store's rows against the levels the rule reached.
-	rows := map[ident.ID]store.Level{}
-	if err := eachRow(db, `SELECT tenant, rate, level, running FROM store_budget WHERE share = 'changes'`, func(scan func(...any) error) error {
+	rows := map[levelKey]store.Level{}
+	if err := eachRow(db, `SELECT tenant, share, rate, level, running FROM store_budget`, func(scan func(...any) error) error {
 		var t []byte
+		var share string
 		var l store.Level
-		if err := scan(&t, &l.Rate, &l.Level, &l.Running); err != nil {
+		if err := scan(&t, &share, &l.Rate, &l.Level, &l.Running); err != nil {
 			return err
 		}
 		l.Tenant = ident.ID(t)
-		rows[l.Tenant] = l
+		rows[levelKey{l.Tenant, share}] = l
 		return nil
 	}); err != nil {
 		return bad, err
 	}
-	for t, l := range levels {
-		if r, ok := rows[t]; !ok || r != l {
-			violate("tenant %s: the rule reaches rate %d, level %d, running %d; the store holds %+v (present %v)", get(t).name, l.Rate, l.Level, l.Running, r, ok)
+	for k, l := range levels {
+		if r, ok := rows[k]; !ok || r != l {
+			violate("tenant %s, %s: the rule reaches rate %d, level %d, running %d; the store holds %+v (present %v)", get(k.t).name, k.share, l.Rate, l.Level, l.Running, r, ok)
 		}
 	}
-	for t := range rows {
-		if _, ok := levels[t]; !ok {
-			violate("tenant %s: the store holds a level the rule does not reach", get(t).name)
+	for k := range rows {
+		if _, ok := levels[k]; !ok {
+			violate("tenant %s, %s: the store holds a level the rule does not reach", get(k.t).name, k.share)
 		}
+	}
+	path := func(t ident.ID) string {
+		var names []string
+		for i := 0; i <= store.MaxTenantDepth+1; i++ {
+			names = append(names, get(t).name)
+			p, ok := parents[t]
+			if !ok || p == t {
+				break
+			}
+			t = p
+		}
+		for a, b := 0, len(names)-1; a < b; a, b = a+1, b-1 {
+			names[a], names[b] = names[b], names[a]
+		}
+		return strings.Join(names, "/")
 	}
 
 	fmt.Printf("log indexes %d..%d: %d entries applied and checked, %d failed and skipped (rolled back, no charge)\n",
 		boot, last, applied, skipped)
 	var ids []ident.ID
 	for t, c := range checks {
-		if c.charged+c.always > 0 || levels[t].Rate > 0 {
+		if c.charged+c.always > 0 || levels[levelKey{t, store.ShareChanges}].Rate > 0 || c.wasTop {
 			ids = append(ids, t)
 		}
 	}
@@ -287,7 +425,7 @@ func checkBudgets(dir string) (int, error) {
 	for _, t := range ids {
 		c := checks[t]
 		fmt.Printf("tenant %s (%s):", c.name, t)
-		if l, ok := levels[t]; ok {
+		if l, ok := levels[levelKey{t, store.ShareChanges}]; ok {
 			fmt.Printf(" rate %d bytes a minute; level %d bytes at running %d ms, as the store holds it\n", l.Rate, store.Bytes(l.Level), l.Running)
 		} else {
 			fmt.Printf(" no budget now\n")
@@ -298,18 +436,42 @@ func checkBudgets(dir string) (int, error) {
 			fmt.Printf("  the lowest level a refusable entry was admitted at: %d bytes (each must be above zero)\n", store.Bytes(c.lowest))
 		}
 		if w := c.worst; w.started {
-			capB := store.BudgetMinutes * w.rate
+			capB := store.BudgetMinutes * max(w.rate, 0)
 			fmt.Printf("  the largest burst of refusable charges over the rate times its span: %d bytes; the bound, the capacity %d plus the largest refusable entry %d: %d bytes\n",
 				store.Bytes(w.excess), capB, w.maxEntry, capB+w.maxEntry)
 			if store.Bytes(w.excess) > capB+w.maxEntry {
 				violate("tenant %s: a burst of %d bytes over the rate passes the bound of %d", c.name, store.Bytes(w.excess), capB+w.maxEntry)
 			}
 		}
+		if a, ok := levels[levelKey{t, store.ShareAllowance}]; ok {
+			fmt.Printf("  allowance: budget %d bytes a minute; level %d bytes at running %d ms, as the store holds it\n", a.Rate, store.Bytes(a.Level), a.Running)
+		}
+		if c.allowed > 0 {
+			fmt.Printf("  never refused and charged to its allowance: %d entries; the lowest allowance one was admitted at: %d bytes (each must be above zero)\n",
+				c.allowed, store.Bytes(c.allowLow))
+		}
+		if w := c.allowWst; w.started {
+			capB := store.BudgetMinutes * w.rate
+			fmt.Printf("  the largest burst of never-refused charges over its budget times its span: %d bytes; the bound, ten minutes of its budget %d plus the largest such entry %d: %d bytes\n",
+				store.Bytes(w.excess), capB, w.maxEntry, capB+w.maxEntry)
+			if store.Bytes(w.excess) > capB+w.maxEntry {
+				violate("tenant %s: a burst of %d never-refused bytes over its budget passes the bound of %d", c.name, store.Bytes(w.excess), capB+w.maxEntry)
+			}
+		}
+		if w := c.topWorst; c.wasTop && w.started {
+			capB := store.BudgetMinutes * w.rate
+			n := int64(len(w.levels))
+			fmt.Printf("  as a top, %s and every tenant below it: %d refusable entries, %d bytes; the largest burst over its budget %d bytes a minute times its span: %d bytes; the bound, ten minutes of the budget %d plus one entry of %d for each of the %d levels charged: %d bytes\n",
+				path(t), c.subtree, c.subBytes, w.rate, store.Bytes(w.excess), capB, w.maxEntry, n, capB+n*w.maxEntry)
+			if store.Bytes(w.excess) > capB+n*w.maxEntry {
+				violate("tenant %s: its subtree's burst of %d bytes over its budget passes the bound of %d", path(t), store.Bytes(w.excess), capB+n*w.maxEntry)
+			}
+		}
 	}
 	return bad, nil
 }
 
-// add takes one refusable charge at running time t into the largest-burst scan: the largest
+// add takes one charge at running time t into the largest-burst scan: the largest
 // S_j - S_{i-1} - R (t_j - t_i) over i <= j, in O(1) a charge.
 func (s *span) add(rate, t, charge int64) {
 	if !s.started || s.rate != rate {

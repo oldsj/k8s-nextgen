@@ -16,10 +16,12 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
 
-// Write budgets at admission (plans/write-budgets.md, slice 2). A tenant with a write budget
-// has a level that the applier keeps (store/budget.go). A changeset or approval in it is
-// refused with Q0102 while the level, refilled to the running clock's reading, is at or below
-// zero. The check is made twice: before the request joins the fair queue, so that a tenant in
+// Write budgets at admission (plans/write-budgets.md, slices 2 and 3). A tenant with a write
+// budget has two levels that the applier keeps (store/levels.go). A changeset or approval in
+// it, or in a tenant below it with no budget of its own, draws on that budget: the nearest at
+// or above its tenant (store.Draws). It is refused with Q0102 while the changes level,
+// refilled to the running clock's reading, is at or below zero; an entry the changes level
+// never refuses (store.AlwaysAdmitted) is refused with CodeAllowance while the allowance is. The check is made twice: before the request joins the fair queue, so that a tenant in
 // debt takes no turns, and inside the turn, after the entry is encoded, against the turn's
 // view, which holds every earlier entry. Only the second decides; the first can only refuse
 // on a level that was already spent. A refusal proposes nothing, writes nothing, and leaves
@@ -34,22 +36,47 @@ import (
 // CodeBudget refuses a changeset or approval whose tenant's write budget is spent.
 const CodeBudget = "Q0102"
 
+// CodeAllowance refuses a delete, or a change to a child's budget, while the allowance of the
+// budget it draws on is spent (slice 3).
+const CodeAllowance = "Q0104"
+
 // Spent is the refusal of a write whose budget is spent: Q0102, HTTP 429 with Retry-After.
-// Charge is 0 when it was refused before its turn, before it was evaluated.
+// Charge is 0 when it was refused before its turn, before it was evaluated. Allowance is set
+// for a refusal by the allowance: CodeAllowance.
 type Spent struct {
-	Tenant ident.ID
-	Path   string
-	Rate   int64 // bytes a minute
-	Level  int64 // bytes, at the reading
-	Charge int64 // bytes, or 0 before the turn
-	Retry  time.Duration
-	Before bool // refused before the queue
+	Tenant    ident.ID
+	Path      string
+	From      string // the tenant written in, when it is below Path
+	Rate      int64  // bytes a minute
+	Level     int64  // bytes, at the reading
+	Charge    int64  // bytes, or 0 before the turn
+	Retry     time.Duration
+	Before    bool // refused before the queue
+	Allowance bool
+}
+
+// Code is the refusal's code.
+func (e *Spent) Code() string {
+	if e.Allowance {
+		return CodeAllowance
+	}
+	return CodeBudget
 }
 
 func (e *Spent) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "error[%s] tenant %s has spent its write budget: its level is %d bytes, refilling at %d bytes a minute",
-		CodeBudget, e.Path, e.Level, e.Rate)
+	what := "write budget"
+	if e.Allowance {
+		what = "write budget's allowance for deletes and child budgets"
+	}
+	fmt.Fprintf(&b, "error[%s] tenant %s has spent its %s: its level is %d bytes, refilling at %d bytes a minute",
+		e.Code(), e.Path, what, e.Level, e.Rate)
+	if e.Rate <= 0 {
+		b.WriteString(" (the budgets of the tenants below it hold all of it: lower one to write here)")
+	}
+	if e.From != "" {
+		fmt.Fprintf(&b, "; a write in %s draws on the budget of %s", e.From, e.Path)
+	}
 	if e.Before {
 		b.WriteString("; refused before its turn")
 	} else {
@@ -89,8 +116,8 @@ func (a *Admitter) budgetBefore(ctx context.Context, key fairq.Key, p authz.Prin
 		return err
 	}
 	defer v.Close()
-	bg, err := v.Budgets(key.Tenant)
-	if err != nil || len(bg.Levels) == 0 {
+	h, bg, ok, err := store.Draws(v, key.Tenant)
+	if err != nil || !ok {
 		return err
 	}
 	if sp := spent(bg.Levels[0], a.s.RunningNow()); sp != nil {
@@ -102,42 +129,59 @@ func (a *Admitter) budgetBefore(ctx context.Context, key fairq.Key, p authz.Prin
 			}
 		}
 		sp.Before = true
-		sp.Path = key.Tenant.String()
-		if t, err := v.TenantByID(key.Tenant); err == nil {
-			sp.Path = t.Path
-		}
+		paths(v, sp, h, key.Tenant)
 		a.bf.before.Add(1)
 		return sp
 	}
 	return nil
 }
 
-// budgetInTurn refuses e, encoded in size bytes, when it is refusable and its tenant's level,
-// read in the turn's view v and refilled to the running clock's reading, is at or below zero.
+// budgetInTurn refuses e, encoded in size bytes, when the budget it draws on is spent, read in
+// the turn's view v and refilled to the running clock's reading: its changes level, for a
+// refusable entry, or its allowance, for one the changes level never refuses.
 func (a *Admitter) budgetInTurn(v store.View, e *entry.Entry, size int) error {
 	if e.Changeset == nil && e.Approval == nil {
 		return nil // decisions are charged and not checked in this slice
 	}
-	tenant, _, _ := store.Charge(e, ident.ID{})
-	bg, err := v.Budgets(tenant)
-	if err != nil || len(bg.Levels) == 0 {
+	tenant, actor, _ := store.Charge(e, ident.ID{})
+	h, bg, ok, err := store.Draws(v, tenant)
+	if err != nil || !ok || actor == bg.Release {
+		return err // the release's entries are charged to no level (store.StepLevels)
+	}
+	always, err := a.alwaysAdmitted(v, e, bg.Release)
+	if err != nil {
 		return err
 	}
-	if always, err := a.alwaysAdmitted(v, e, bg.Release); err != nil || always {
-		return err
+	l := bg.Levels[0]
+	if always {
+		if len(bg.Allowance) == 0 {
+			return nil // a level written before the allowance was kept
+		}
+		l = bg.Allowance[0]
 	}
-	sp := spent(bg.Levels[0], a.s.RunningNow())
+	sp := spent(l, a.s.RunningNow())
 	if sp == nil {
 		return nil
 	}
+	sp.Allowance = always
 	sp.Charge = store.ChargeBytes(size)
-	if t, err := v.TenantByID(tenant); err == nil {
-		sp.Path = t.Path
-	} else {
-		sp.Path = tenant.String()
-	}
+	paths(v, sp, h, tenant)
 	a.bf.inTurn.Add(1)
 	return sp
+}
+
+// paths names the tenant whose budget is spent, h, and the one written in, t, when it differs.
+func paths(v store.View, sp *Spent, h, t ident.ID) {
+	sp.Path = h.String()
+	if tt, err := v.TenantByID(h); err == nil {
+		sp.Path = tt.Path
+	}
+	if t != h {
+		sp.From = t.String()
+		if tt, err := v.TenantByID(t); err == nil {
+			sp.From = tt.Path
+		}
+	}
 }
 
 // alwaysAdmitted is the list of what a spent write budget never refuses, in one place: the
@@ -186,11 +230,16 @@ func mayPass(cs *Changeset) bool {
 	return true
 }
 
-// spent is the refusal for level l read at running time run, or nil while it is above zero.
+// spent is the refusal for level l read at running time run, or nil while it is above zero. A
+// level with a rate of 0 never refills: its retry is a minute, the time a change of the
+// budgets below it might take.
 func spent(l store.Level, run int64) *Spent {
 	if l.At(run) > 0 {
 		return nil
 	}
-	return &Spent{Tenant: l.Tenant, Rate: l.Rate, Level: store.Bytes(l.At(run)),
-		Retry: time.Duration(l.AboveIn(run)) * time.Millisecond}
+	retry := time.Duration(l.AboveIn(run)) * time.Millisecond
+	if l.AboveIn(run) < 0 {
+		retry = time.Minute
+	}
+	return &Spent{Tenant: l.Tenant, Rate: l.Rate, Level: store.Bytes(l.At(run)), Retry: retry}
 }

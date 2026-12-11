@@ -181,3 +181,8 @@ func (v *view) Usage(tenant ident.ID) (Usage, error) {
 	}, `SELECT share, actor, entries, bytes FROM store_usage WHERE tenant = ? ORDER BY share, actor`, b(tenant))
 	return u, err
 }
+
+// PositionAfter is the position of List just after an object of the given name and identity:
+// the next page starts with the object after it. usage's pages walk the tenant tree with it,
+// one child at a time (plans/write-budgets.md, slice 3).
+func PositionAfter(name string, id ident.ID) Position { return Position{name: name, id: id} }

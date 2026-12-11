@@ -351,6 +351,7 @@ Proposed numbers; the supervisor allocates. Q is the family of the fair queue's 
 | Q0102 | 2 | A changeset or approval refused: the write budget it is charged to is spent. It names the tenant charged, the level, the charge and when to retry. HTTP 429 with `Retry-After`. |
 | Q0103 | 4 | A decision held: the decisions share of its object's tenant is spent. It names the tenant and the running time the hold ends. Told to the server's log, `status` and `explain`, never to a person's request. |
 | P0521 | 1 | A store made before usage was counted, refused at start: its database has no usage tables, or counts from an index other than its bootstrap's. Told on the server's standard error before it serves, by the release plan's refusal path. Used in slice 1. |
+| Q0104 | 3 | A delete, or a change to a child tenant's budget, refused: the allowance of the budget it draws on is spent. It names the tenant, the allowance's level and rate, the charge and when to retry. HTTP 429 with `Retry-After`. |
 | P0605 | 3 | A write budget that does not fit: negative, or the budgets of a tenant's nearest budgeted descendants would total more than its own. It names the tenant, its budget and the total. |
 
 No diagnosis code. A diagnosis that names the runaway writer, which the research note asks for, is left out (Limits).
@@ -878,3 +879,200 @@ Stage 3 step 10 failed once: the release 5 binary's restore of a release 6 backu
 - **Two files renamed.** Both slices added `internal/store/budget.go` and `internal/store/conformance/budget.go`. This slice's are `levels.go` in both folders; the controller model's keep the name.
 - **A limit found by the independent check's last pass, for the next release raise.** A release killed after it brought a store forward, while the newest log snapshot is still the previous release's, refuses its next start once: "the log snapshot was not written by this release's applier". The start after that serves with the right rows, because the refused start has already replaced the database with the snapshot's copy. It holds from a raise until the new release's first log snapshot. Nothing shows at release 5, which starts on a fresh store. To settle before the next raise: take a log snapshot at finalize, or accept the previous release's stamp on a snapshot from before the finalize.
 
+## Build log: slice 3
+
+### What was built
+
+- **The budget along the tree** (decision 2, option C). A write is charged to the nearest tenant at or above its own that has a write budget. A budgeted tenant's level, the **changes** level, refills at its **own rate**: its `write_budget` less the budgets of its nearest budgeted descendants. So the own rates in a subtree add up to its top's budget, and the subtree never refills faster than its top allows. `store.Draws` finds the budget a tenant draws on; admission uses it before the queue and in the turn, and the refusal names both tenants: "error[Q0102] tenant root/team has spent its write budget: ...; a write in root/team/b draws on the budget of root/team; ...". At an own rate of 0 it adds "(the budgets of the tenants below it hold all of it: lower one to write here)", and its `Retry-After` is 60 s.
+- **What a change of budgets does to the levels.** `StepLevels` still runs once per entry, for the applier and for `debug budgets`. For a tenant Y whose budget changes, and A, the nearest budgeted tenant above Y, each level is first refilled at its old rate to the entry's running time:
+  - **Y gains a budget.** Y's own rate is its budget less what the budgets below it hold. With an A, each of Y's levels starts with what A's has above zero, up to Y's capacity, taken from A's. When A's changes level is at or below zero, Y's changes level takes its share of A's debt instead: A's level times Y's own rate over A's old own rate, rounded toward more debt, and A keeps the rest. The debt follows the rate (fix round). A's own rate falls by Y's. With no A, Y's levels start full, as in slice 2.
+  - **Y's budget changes.** Y's own rate moves by the change, and A's moves the other way. With an A, no level is raised: each is lowered to its new capacity when above it. With no A, each is clamped to its new [−C, C], as in slice 2.
+  - **Y's budget goes to 0.** Y's levels are removed. With an A, Y's changes level passes to A's, debt included, and only the allowance's debt passes to A's allowance. A's own rate rises by Y's, and each of A's levels is lowered to its capacity when above it. With no A, Y's levels go.
+- **P0605**, at plan time, in a new file `internal/admission/budgettree.go`, called once from `evaluate`. For each tenant object in the changeset whose `write_budget` is set, it refuses:
+  - a budget below what the budgets under that tenant already hold, naming the tenant, its budget and the total;
+  - a change that makes the budgets below the nearest budgeted tenant at or above the changeset's tenant total more than that tenant's budget, naming it, its budget and the total. For example: "error[P0605] tenant.write_budget: tenant root/team has a write budget of 122880 bytes (120 KiB) a minute, and the budgets of its nearest budgeted tenants below it would total 153600 bytes (150 KiB)".
+  
+  A negative value is refused too, but the tenant kind's own bounds (`min 0`) refuse it first, so that branch is not reached through the API.
+- **The allowance: a bound on the entries a spent level never refuses.** Every budgeted tenant has a second level, the allowance, in the share `allowance` of the same table. It refills at the tenant's whole budget, not its own rate, and holds ten minutes of it. An entry on the never-refused list (a changeset of deletes, or one that only changes child tenants' budgets) is charged as before to the changes level, no lower than −C, and is charged whole to the allowance of the same tenant. Admission refuses it in its turn while that allowance is at or below zero, with `Q0104` ("error[Q0104] tenant root/flip has spent its write budget's allowance for deletes and child budgets: ..."), HTTP 429 with `Retry-After`. The code is one constant, `admission.CodeAllowance`.
+- **`usage` in pages**, each page its own read, as `referrers` does. The walk is depth first, children by name, read one child at a time, so a page stops after `--limit` tenants (default 500, at most 1,000) wherever it is. A truncated reply names the last tenant it read (`--after ID`). The next page reads the tenants from the asked one down to that tenant again, then goes on with its children and its later siblings, then up the tree. An `--after` not below the asked tenant is refused. For each tenant shown, `usage` prints the budget it draws on ("  draws on the budget of root/team"), and for a budgeted tenant its budget, what the budgets below it hold, and its allowance. The JSON reply gains `visited`, `truncated` and `next`, and each budget gains `budget`, `held`, `allowance_level` and `allowance_capacity`. Tenants are listed depth first by name, where slice 2 sorted them by path.
+- **`debug budgets` over the tree.** It builds the tenant tree from the log's tenant inserts and runs the one rule over it. It compares both shares' rows with the store's. Beside slice 2's checks, it adds:
+  - no never-refused entry committed while its allowance was at or below zero;
+  - per tenant, the largest burst of never-refused charges over its budget times the span, against ten minutes of the budget plus the largest such entry;
+  - per top (a budgeted tenant with no budgeted tenant above it), every refusable entry charged anywhere in its subtree, with the largest burst over the top's budget times the span, against ten minutes of the budget plus one entry for each level charged.
+
+  A top's span starts again when its budget changes or it stops being a top.
+- **`write-budgets.sh` step 3**, seven sub-steps, on a store of its own; the seventh came in the fix round. `STEPS` defaults to "1 2 3".
+
+### Files
+
+- `internal/store/levels.go` (slice 2's): `StepLevels` along the tree, with `LevelTree` (a level, a parent, every budgeted level) in place of one level lookup, and `LevelChange` in place of `Set`; `ShareAllowance`; `Level.AboveIn` returns −1 at a rate of 0; `Budgets.Allowance`; `Draws`; the applier's reads of the tree in its transaction (`levelTree`), one row at a time, since the apply loop's transaction reads single rows.
+- `internal/store/usage.go`: `PositionAfter`, 5 lines.
+- `internal/admission/budget.go`: `Draws` before the queue and in the turn; the allowance check in the turn; `CodeAllowance`; `Spent` gains `From` and `Allowance`, and `Code()`.
+- `internal/admission/budgettree.go` (new): P0605.
+- `internal/admission/evaluate.go`: the code constant and the call, 4 lines.
+- `internal/api/usage.go`: the paged walk.
+- `internal/cli/usage.go`: `--limit`, `--after`, and the new lines.
+- `cmd/nextgen/debug_budgets.go`: the tree, the allowance and the top's bound.
+- `scripts/write-budgets.sh`: step 3, its header lines, and `STEPS`.
+
+Not touched: `internal/api/server.go` (the allowance's refusal is a `*admission.Spent` and maps to 429 as Q0102 does), `internal/store/view.go`, `internal/store/conformance/*`, the seed, the release, the entry format and the node protocol.
+
+### Differences from the plan, and why
+
+1. **The never-refused bound is a second level, not a charge to the parent's level.** "What slice 3 must settle" offered "a rate of its own for such entries, or a charge to the parent's level". Charging the parent's level would let a parent in debt neither delete nor lower a child's budget, the way out the never-refused list exists for. A rate of its own, the allowance, at the tenant's whole budget, keeps both and bounds them. (Assumed 1.)
+2. **A budget made below another does not start full.** The plan says a budget made new starts full (slice 2). Inside a budgeted subtree, a full start would let a parent mint ten minutes of a child's rate each time it removes and makes the child's budget. It starts with what the one above has above zero, and below a spent one with its share of the debt. (Assumed 2.)
+3. **The plan's file list missed three files**: the paging needs `internal/api/usage.go` and a constructor for `store.Position`, which lives in `view.go` with unexported fields. `PositionAfter` is in `usage.go`, so `view.go` is untouched. P0605 is in a file of its own, so `evaluate.go` gains one call and one constant.
+4. **P0605's negative branch is not reached through the API**: the tenant kind refuses a negative `write_budget` first (min 0).
+5. **"Existing script steps that change: none" is wrong.** Two checks in step 2 move because of the tree (below, Found wrong).
+
+### Shortcuts
+
+- **The applier finds what the budgets below a tenant hold by reading every budgeted tenant's row**, one row at a time, and walking each one's parents, when an existing tenant gains a budget. A tenant inserted with a budget holds nothing below it and skips the scan. At 20,000 budgeted tenants and depth 64 that is up to 20,000 row reads and 20,000 parent reads in one entry's apply. A cached parent is read once.
+- **P0605 walks the subtree in the view** when an existing tenant without a budget is given one, stopping at budgeted tenants. A large subtree passes the read's budget and the apply fails with R0101, as the plan's "What could go wrong" says.
+- **`usage` reads one child at a time**, one query each, so a page of 500 tenants is about 1,500 small queries in one read.
+
+### Found wrong
+
+- **A spent tenant wrote on through a child it gave a budget to** (found by the independent check; fixed in the fix round). As first built, a budget made below a spent one started at 0 with a rate of its own, so it was above zero a millisecond later and admitted one entry of any size. Removing the child's budget passed its debt up, and the cycle repeated: 12 of 12 puts of about 120 KB each were admitted through a child at 1 byte a minute, with the top spent. `debug budgets` reported the violation on those stores; admission let it through. Step 3 never made a budget in debt and wrote below it, so it did not meet it. Now the new level takes its share of the debt (Assumed 2), and sub-step 3.7 runs the cycle.
+- **Step 2 moved in two places because of the tree.** The numbers are those of the file at 013155d.
+  - **Line 770, sub-step 2.6**: `need "  write budget (changes): 600 bytes a minute, 6000 at most; level now 6000 bytes" "usage --tenant loop"`. In 2.6, loop (600 bytes a minute, in debt) gives its child sub a budget of 600. In slice 2 sub started full. Now sub's own rate is all of loop's, so it takes all of loop's debt, and refills at 600 bytes a minute. When root then sets loop's budget to 0, sub keeps its level: a removal above does not refill the levels below. The check now reads the line without its last figure, then needs sub's level below zero and no more than 2,200 bytes (the change's own charge) below loop's level read at the top of 2.6. Then loop, under no budget, removes sub's budget, so that 2.7 and 2.10 meet loop with all of its 600 bytes a minute, as in slice 2. This is the independent check's change, with the level test moved for the fix.
+  - **Line 956, sub-step 2.10**: `need committed "a put in loop with a request ID"`. With sub's budget left in place, loop's own rate after 2.10 sets it to 600 again was 0, and the put was refused Q0102. With sub's budget removed in 2.6 it is not touched, and passes. (Sub-step 2.7 makes the same setting; it waits only for a refusal, and now meets it at 600 bytes a minute again.)
+- **The allowance's check in the turn first refused the release's own entries.** `StepLevels` charges the release's actor to no level, but `budgetInTurn` would have read the allowance for them. Found on reading, before any run hit it; the check now skips the release's actor, as the rule does.
+- **The line "draws on the write budget of PATH" first broke the attack's harm-scope**, which counts the lines holding "write budget" in a tenant's own usage. The line now reads "draws on the budget of PATH", and harm-scope holds.
+
+### Pins
+
+The seed pin is unchanged: `sha256:c5ae1e052ec90f2652ef7769c3fec53cce37da010bfad3efc2abb8927c5eaec3`. No release raise, no entry-format change, no node-protocol change, no new table or column. The allowance is rows of the existing `store_budget` table, share `allowance`.
+
+### Results
+
+One run each, on the laptop, loopback only, from `experiments/first-build`. These are the build's, before the fix round; the fix round's are under "Fix round".
+
+- `scripts/write-budgets.sh`, NEXTGEN unset: PASS 1.1 to 1.8, PASS 2.1 to 2.5, then `FAIL in step "2. ...": usage --tenant loop lacks "  write budget (changes): 600 bytes a minute, 6000 at most; level now 6000 bytes"`; usage read `level now 0 bytes`. That is the moved line 770 (Found wrong).
+- `STEPS=3 scripts/write-budgets.sh`, NEXTGEN unset: PASS 3.1 to 3.6, PASS 3. The figures it judged:
+  - 3.1: 6 puts of 100 workloads in team/a took team to −110818 bytes; team/b's apply: "error[Q0102] tenant root/team has spent its write budget: ...; a write in root/team/b draws on the budget of root/team; refused before its turn; ..."; team/c's apply admitted, its own level about 611,900 bytes.
+  - 3.2: team/b at 92160 refused "error[P0605] tenant.write_budget: tenant root/team has a write budget of 122880 bytes (120 KiB) a minute, and the budgets of its nearest budgeted tenants below it would total 153600 bytes (150 KiB)"; at 61440 admitted; team's own rate 0, `above_in_ms` −1, a put in team/a refused "refilling at 0 bytes a minute (the budgets of the tenants below it hold all of it: lower one to write here)", retry after 60000 ms.
+  - 3.3: "as a top, root/team and every tenant below it: 7 refusable entries, 726268 bytes; the largest burst over its budget 122880 bytes a minute times its span: about 725,200 bytes; the bound, ten minutes of the budget 1228800 plus one entry of 120623 for each of the 2 levels charged: 1470046 bytes".
+  - 3.4: 4546 tenants (wide, 45 children, 100 below each) in 10 pages of at most 500, each its own read; the 46 with a charge each shown once; `--limit 1001` refused, and an `--after` not below the asked tenant refused.
+  - 3.5: flip at 600 bytes a minute, spent; 200 changes of its child's budget: 2 admitted, 198 refused Q0104; the live log grew by 2402 bytes, the last index from 69 to 71. `debug budgets`: "never refused and charged to its allowance: 2 entries; the lowest allowance one was admitted at: 888 bytes"; "the largest burst of never-refused charges over its budget times its span: 4225 bytes; the bound, ten minutes of its budget 6000 plus the largest such entry 2114: 8114 bytes".
+  - 3.6: `load --churn` in team/c, `kill -9` after 6 s, a start: `debug budgets` prints budgets ok on the killed store and after the start, both shares' rows equal to the rule run over the log; `usage` reads team/c at the log's row refilled to its running time.
+- A copy of the script outside the tree, with only lines 770 and 956 adapted (the first without its last figure, the second's `setbudget loop 600` before it at 1200), NEXTGEN set to this build and NEXTGEN_WB_BASE and NEXTGEN_WB_R4 to binaries of d448e69 and 8a4ac8f: PASS 1.1 to 1.8, 2.1 to 2.11, 3.1 to 3.6, PASS. In 2.6, sub's level after loop's budget goes is 0, not 6000.
+- `scripts/stage1.sh`, NEXTGEN unset: PASS.
+- `scripts/typed-refs.sh`, NEXTGEN unset: PASS.
+- `go build ./... && go vet ./... && go test ./... && go run ./cmd/nextgen debug seed --check`: ok, `ok sha256:c5ae1e052ec90f2652ef7769c3fec53cce37da010bfad3efc2abb8927c5eaec3`.
+- `gofmt -l cmd internal`: nothing.
+- `nextgen debug conformance --dir <an empty folder>`: 13 checks, all ok (verdicts, replay, rebuild, subscribe, history, times, pools, nested, refhistory, records, retirement, usage, budget).
+- `verify/attack/write-budgets-slice2-attacks.sh`, NEXTGEN set, no older binary: before this slice 20 HELD, 2 BROKEN, 13 NOT RUN, 3 NOTE; after, 18 HELD, 4 BROKEN, 13 NOT RUN, 3 NOTE.
+  - shape-flips: BROKEN to HELD, "0 of 200 changes of a child's budget admitted in debt". Its flips set the child to about 2000 bytes a minute under a parent at 600, so P0605 refuses them at plan time; it no longer measures the allowance. Sub-step 3.5 does.
+  - shape-mixed, shape-own, shape-child: HELD to BROKEN. Each waits for Q0102 and is now refused P0605 at plan time instead, since each gives a child a budget above its parent's 600 bytes a minute (2000, 1000000 and 1000000000). Each is still refused and writes nothing; shape-own's rate after is still 600. The cases match the code, not the outcome.
+  - shape-through, a NOTE: "0 of 10 puts in its child root/loop/sub ... are admitted" (slice 2: 10 of 10). The child without a budget now draws on loop's. The note's fixed words still say "charged to the child and to no budget".
+  - none-secret is BROKEN as before: a secret is sealed before the refusal. Not this slice's.
+
+### Limits
+
+- **A subtree's never-refused entries are bounded per budgeted tenant, not per subtree.** Each allowance refills at its tenant's whole budget, and budgets nest: a child's budget is part of its parent's. So a subtree with budgets nested d deep may write never-refused entries at up to d times its top's budget, plus ten minutes of each. Bounding them by the top's budget alone means sharing the allowance up the tree, so a sibling's deletes could refuse another's.
+- **A tenant's own rate can be 0.** Once the budgets below a tenant hold all of it, every refusable write in that tenant, and in its children without budgets of their own, is refused until a child's budget is lowered. The refusal says so. Lowering one is never refused for the changes level and is bounded by the allowance.
+- **A store whose nested budgets were set by a slice 2 build is trusted.** Its rows follow slice 2's rule (each budget bounds its own tenant only, no allowance row); this build charges by the tree from then on, and `debug budgets` reports the difference as a violation. `--db-check rebuild` replays the log under this build's rule.
+- **Before the queue, admission now walks up the tree** to the budget a request draws on: one row of levels and one tenant row a level, up to 64 levels, for every person's or agent's request, outside the turn. A used request ID is looked up only after that, as before, and only when the budget is spent.
+- **Tenants are not deleted or moved in this build.** The rule does not handle a budgeted tenant that disappears; nothing reaches that.
+- **The allowance of a tenant that loses its budget is not returned** above zero to the one above it, only its debt. A parent that makes and removes child budgets loses allowance each time.
+- **`usage` pages are not one snapshot.** A tenant added on a branch a page has passed is not shown; one added ahead of it is.
+- **One member; measured once, on the laptop.**
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn. The never-refused bound is the allowance:** every budgeted tenant's second level, which refills at its whole budget, holds ten minutes of it, and refuses a delete or a change to a child's budget while at or below zero (`Q0104`). Over any span at one budget, the never-refused entries charged to one tenant total at most ten minutes of its budget, its budget times the span, and one entry. The check's attack of 200 changes of a child's budget, from a tenant at 600 bytes a minute in debt, now commits 2 (sub-step 3.5); slice 2 committed 200, about 6 MB a minute.
+   - **Why it cannot lock a tenant in.** The allowance is only charged while it is above zero, so it is never more than one entry below zero, plus the debts of children's allowances that pass up when their budgets are removed. Its rate is the whole budget, above 0 for every budgeted tenant, so it is above zero again within about one entry's charge divided by the budget: under a second at 120 KiB a minute and 2 KB entries, two to three minutes at 600 bytes a minute. A tenant whose own rate is 0 still has its whole budget as its allowance, so it can always delete and lower its children's budgets.
+   - **The smallest that bounds them.** It adds no table, no field and no code beyond one refusal. The level, the charge and the refill are the slice 2 rule. Admission reads one more row, only for entries on the never-refused list.
+   - **To overturn toward "no bound":** remove the allowance check in `budgetInTurn` (one `if`). Slice 2's figure comes back, about 6 MB a minute from a tenant in debt.
+   - **To overturn toward "charge them to the parent's level, refusable":** remove them from `AlwaysAdmitted`. Deletes and the lowering of a child's budget are then refused in debt, the lock-in the list exists to prevent.
+   - **To overturn toward a bound per subtree:** charge every allowance up the tree and refuse on any. A sibling's deletes could then refuse another's.
+2. **New: for the owner to overturn. A budget made below another starts with what the one above has above zero, up to its capacity, taken from it; below one at or below zero, it takes its share of the debt: the debt follows the rate.** The share is the level above times the new own rate over the old own rate above, rounded toward more debt; the one above keeps the rest. Each level in the subtree is then above zero no sooner than the spent one would have been, and each then admits one entry, the bound's "one entry for each level charged". Starting full, or at 0 below a spent one, cost the subtree bound: a full start adds ten minutes of the child's rate at each make-and-remove, and a start at 0 let a spent tenant write one entry through the child at each make-and-remove (Found wrong). To overturn toward refusing the making of a child's budget while the level above is spent: one check in admission, and sub-step 2.6's passing check ("loop below zero changes its child's budget: admitted") becomes a refusal.
+3. **New: for the owner to overturn. Inside a budgeted subtree no change of budgets forgives a debt.** A changed budget lowers a level to its capacity and never raises it. A removed budget's debt passes to the budget above. A debt is paid at the rate, or forgiven by a writer under no budget: at a top, slice 2's clamp to [−C, C] stays, and a top's budget removed forgives its own levels. Neither forgives the levels below. To overturn toward slice 2's clamp everywhere: one branch in `StepLevels`; the subtree bound then holds only between changes of budgets.
+4. **New: for the owner to overturn. When a top's budget is removed, the budgets below it keep their levels.** They become tops with whatever they held, which may be a debt (step 2's line 770). To overturn: they start full, as a budget made new at a top does. That costs nothing in the bound, since the writer who removes a top's budget is under no budget, but it forgives their debts.
+5. **New: for the owner to overturn. The allowance is charged to the tenant whose changes level is charged**, the nearest budgeted one, not the tenant written in. A child without a budget deletes from its parent's allowance.
+6. **New: for the owner to overturn. `usage` lists tenants depth first, by name**, where slice 2 sorted them by path. They differ only where a name holds a character that sorts before "/".
+
+### What slice 4 must not build on
+
+- **The allowance as a bound per subtree.** It bounds one tenant's never-refused entries; nested budgets add up (Limits). A decisions share along the tree has the same choice to make.
+- **A store whose budgets were nested by a slice 2 build.** Its rows are not the tree's until rebuilt.
+- **The scan of every budgeted tenant in the apply** when an existing tenant gains a budget. It is linear in budgeted tenants, inside the apply loop. Slice 4's decisions share should not add a second scan; keep what the budgets below hold in a row if it needs it.
+- **The walk up the tree before the queue for every request.** It is up to 64 levels of two rows. A deep tree makes every request pay it before the queue; a used request ID pays it too, before its lookup, as before slice 3 it paid one row.
+
+### Settled from "What slice 3 must not build on"
+
+- **A refusal at start as recoverable.** Nothing in this slice runs at start or adds a refusal there. The new rows (the allowance, own rates that depend on the budgets below) are written by the applier from the log, like slice 2's, so a rebuild reaches them; sub-step 3.6 shows it after `kill -9`. The way out of an unstamped snapshot is still not built.
+- **A debt as lasting.** A parent's change of its own budget now moves its own rate and the levels of the tenants that draw on it, and never the level of a child with a budget of its own. Inside a budgeted subtree, no change of budgets raises a level: a debt is paid at the rate, or passes up when a budget is removed. At a top, slice 2's clamp stays: the writer there is under no budget. (Assumed 3 and 4.)
+- **A used request ID as rare.** A used ID from a tenant in debt writes nothing: in the turn, the replay of a committed request and P0701 come before evaluation, P0605 and the budget check, so this slice adds no work in the turn before the lookup. Before the queue, the walk up the tree comes before the lookup, at most 64 levels (Limits). The ID is no way round the tree's bound: a replay answers the stored reply of an entry already charged, and anything else is refused.
+
+### Codes
+
+- **`Q0104`**, allocated by the supervisor: an entry a spent level never refuses (a changeset of deletes, or of changes to child tenants' budgets), refused because the allowance of the budget it draws on is spent. Names the tenant, the allowance's level, its rate, the charge and the time to retry. HTTP 429 with `Retry-After`. Q0103 is slice 4's.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for the supervisor.
+
+**[ADR 0022](../../../docs/adr/0022-control-plane-quota-and-authorization.md)**, Consequences, the paragraph slice 2's text added. Replace "The first build enforces a tenant's own budget only, and charges decisions to usage and not to a budget." with:
+
+> A write is charged to the nearest tenant at or above its own that has a write budget, and a budget is shared with the budgets below it: a tenant's level refills at its budget less what its nearest budgeted descendants hold, and a budget that does not fit is refused when it is planned (P0605). So a subtree never writes more than its top's budget allows. Deletes and changes to a child's budget are charged besides to an allowance that refills at the tenant's whole budget, and are refused only while it is spent. The first build charges decisions to usage and not to a budget.
+
+And the Consequences item slice 2 added gains a second sentence:
+
+> No entry that a spent budget never refuses is committed while its allowance is at or below zero, and the refusable entries charged within a subtree, over any span, stay within ten minutes of its top's budget, the budget times the span, and one entry for each level charged; `nextgen debug budgets` checks both from the kept log.
+
+**`docs/design.md`**, Tenancy, the first-build sentence slice 2 proposed, becomes:
+
+> First build: a write budget per tenant on its people's and agents' writes to the log, in bytes a minute, shared down the tenant tree and refused at admission when spent; deletes are refused only when a second, larger allowance is spent ([ADR 0022](adr/0022-control-plane-quota-and-authorization.md)).
+
+**`docs/build-plan.md`**, Write budgets per tenant: "(slices 1, usage, and 2, a budget on people's and agents' writes, built; …)" becomes "(slices 1, usage, 2, a budget on people's and agents' writes, and 3, the budget along the tree, built; …)".
+
+**`CONTEXT.md`**, the term **Write budget** becomes:
+
+> **Write budget**:
+> A tenant's rate of writing to the control plane's log, in bytes a minute, with ten minutes of it in hand, set by its parent and shared with the tenants below it that have none of their own. The budgets of a tenant's children may not total more than its own. Admission refuses a person's or agent's write while the budget is spent; a delete is refused only while the budget's allowance, which refills at the whole budget, is spent too.
+> _Avoid_: Rate limit, throttle, token bucket
+
+### The invariants step 3 proves
+
+1. **A subtree's refusable writes never pass the budget at its top**: over any span at one budget, the refusable writes charged anywhere in the subtree total at most ten minutes of the top's budget, the budget times the span, and one entry for each level charged, read from the log (3.3; 3.7, where a spent tenant gives a child a budget, writes through it and removes it, eight times; and `debug budgets` after 3.5 and 3.6).
+2. **A tenant with its own budget is never refused because a sibling spent theirs**: with team's level spent by team/a, team/c's write is admitted (3.1). Once a tenant has its own level, only its own charges lower it.
+3. **The never-refused bound**: over any span at one budget, the deletes and changes to child budgets charged to one tenant's allowance total at most ten minutes of its budget, the budget times the span, and one entry; 200 changes of a child's budget from a tenant in debt commit 2 (3.5).
+4. **The levels are a function of the log**: after `kill -9` mid-churn and a start, `debug budgets` reaches the store's rows, both shares, by the rule over the log, and `usage` reads the log's row refilled to its running time (3.6).
+
+### The feature-table sentence
+
+"A tenant below another has its own view, a quota it cannot exceed at admission, and a usage figure charged to it." Step 3 shows **a quota it cannot exceed at admission across the tree**, for the control plane's log: a tenant's people's and agents' writes, and those of every tenant below it, stay within its write budget, checked from the log. It does not show the quota on decisions; slice 4.
+
+### Fix round
+
+The independent check found one defect to fix before the merge, and a gap in step 3 that let it through. Each item below is the finding, what changed, and the command that shows it. One run each, on the laptop, loopback only, from `experiments/first-build`.
+
+1. **A spent tenant wrote on through a child it gave a budget to.** Code, high.
+   - **The change.** In `StepLevels`, a tenant that gains a budget below one whose changes level is at or below zero takes its share of that debt: the level above times the new own rate over the old own rate above, rounded toward more debt (`debtShare`, in `math/big`, since a level times a rate can pass 64 bits). The one above keeps the rest. A level above zero is carved as before. So each level in the subtree reaches zero no sooner than the spent one would have, and each then admits one entry, which is the bound's own "one entry for each level charged". The allowance is unchanged: the change of a child's budget is itself charged to the allowance above, and refused Q0104 while it is spent.
+   - **Before**, a build with the new branch switched off: `NEXTGEN=<that build> ONLY=shed bash verify/attack/write-budgets-slice3-attacks.sh` printed BROKEN three times: shed-one 12 of 12 puts of about 120 KB admitted through a child at 1 byte a minute, shed-many 15 of 15, shed-full 8 of 8.
+   - **After**: `NEXTGEN=<this build> ONLY=shed bash verify/attack/write-budgets-slice3-attacks.sh` printed HELD three times: 0 of 12, 0 of 15, 0 of 8, and `debug budgets` exit 0 with no violation line on each store. In shed-full the parent's changes of the child's budget were refused Q0104 57 times and sent again.
+   - "The debt follows the rate" holds in the code as built: the share is the only place a level is made below a spent one, and the removal already passed the debt back up.
+2. **Step 3 had no sub-step that made a budget in debt and wrote below it.** Code, medium.
+   - **Sub-step 2.6**, the independent check's change: the usage line is read without its last figure; sub's level must be below zero and no more than 2,200 bytes below loop's level read at the top of 2.6 (the change's own charge). With the fix, sub's own rate is all of loop's, so it takes all of loop's debt: the run read sub at −6000 bytes with loop at −6000. Then loop, under no budget, removes sub's budget, so 2.7 and 2.10 meet loop with all of its 600 bytes a minute. Line 956 (2.10) is not changed.
+   - **Sub-step 3.7**, new: `shed` at 61440 bytes a minute is spent by puts of 100 workloads in itself; then eight times it gives its child `kid` 1 byte a minute, puts 100 workloads in `kid`, and removes kid's budget, waiting on Q0104 when the allowance is spent; then `debug budgets` must print `budgets ok: no violation`.
+   - **Broken once**: `NEXTGEN=<the build with the branch switched off> STEPS=3 scripts/write-budgets.sh` passed 3.1 to 3.6 and failed 3.7: "violation: tenant root/shed: its subtree's burst of 1686398 bytes over its budget passes the bound of 855650", 14 refusable entries charged in the subtree.
+   - **Whole**: `scripts/write-budgets.sh`, NEXTGEN unset: PASS 1.1 to 1.8, 2.1 to 2.11, 3.1 to 3.7, PASS. 3.7 printed "0 admitted, 8 refused; kid's level after its last gain -3 bytes", the refusal "error[Q0102] tenant root/shed/kid has spent its write budget: its level is -3 bytes, refilling at 1 bytes a minute; refused before its turn; nothing was written; retry after 136052 ms", and the top's line "6 refusable entries, 723750 bytes; the largest burst ...: 723111 bytes; the bound ...: 735025 bytes".
+3. **The plan.** "What was built", "Differences" 2, "Found wrong", Limits, "Assumed" 2 and 4, "What slice 4 must not build on", "Codes" and invariant 1 restated to match.
+4. **The code.** `Q0104`, allocated, replaces the placeholder in `admission.CodeAllowance`, the script (3.5 now matches "error[Q0104] tenant root/flip ...") and this plan, and has a row in the codes table. `load` and `probe` now count it as a code.
+
+The rest of the pre-check, NEXTGEN unset: `nice -n 19 go build -p 2 ./...` ok; `go vet ./...` ok; `gofmt -l cmd internal` prints nothing; `go test ./...` ok; `go run ./cmd/nextgen debug seed --check` prints `ok sha256:c5ae1e052ec90f2652ef7769c3fec53cce37da010bfad3efc2abb8927c5eaec3`; `scripts/stage1.sh` PASS; `shellcheck scripts/write-budgets.sh` prints nothing.
+
+Not fixed, as the check listed them: the bound's last term grows with the number of budgets below a top; the allowance is carved away by setting up budgets; changes of budgets destroy level; one changeset that gives 1,000 tenants a budget holds up every tenant's commits; three slice 2 attack cases print BROKEN for a correct refusal.
+
+### Left open by the confirmation
+
+The check of the fix round found the same defect in one more shape, and it is merged as it stands: the piece stops at this slice, with one fix round.
+
+- **A subtree whose top's own rate is 0 still writes on.** `team` has a budget and its child `c` holds all of it, so `team`'s own rate is 0, and `c` is spent. One changeset in `team` gives `b` 1 byte a minute and lowers `c` by 1, naming `b` first; P0605 admits it, since together they add nothing. `b` starts at 0 with a rate, and puts in `b` are admitted: 8 of 8 of about 119 KB, past the top's bound, and `debug budgets` exits 1 with a violation. With `c` named before `b` it holds.
+- **The cause** is a choice of the fix round: `debtShare` gives the new level no debt when the old own rate above is 0 or less.
+- **The smallest change, by reading, not run:** a part above 0 against a whole of 0 or less takes all of the debt, as a part at or above the whole already does. A sub-step beside 3.7 with this shape would keep it shown.
+- **Shown by** `verify/attack/write-budgets-slice3-confirm.sh`: `swap-first` prints BROKEN, `swap-last` HELD.
+
+So step 3's sentence holds for the shapes it runs, and not for this one.

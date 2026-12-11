@@ -4,13 +4,16 @@
 # charged to one tenant, its size in the log plus 1 KiB, and a tenant reads what
 # it was charged. Step 2 is slice 2: a write budget on a tenant's people's and
 # agents' writes, refused at admission with Q0102 while its level is at or below
-# zero, and checked from the log by debug budgets. It needs bash 3.2 and no jq or curl,
+# zero, and checked from the log by debug budgets. Step 3 is slice 3: the budget
+# along the tenant tree, P0605, usage in pages, the allowance that bounds what a
+# spent level never refuses (Q0104), a kill -9, and a spent tenant that gives a
+# child a budget, writes through it and removes it, again and again. It needs bash 3.2 and no jq or curl,
 # works in a fresh temporary directory, prints each step's result, and on any
 # failure prints the step and exits 1.
 #
 #   scripts/write-budgets.sh
 #   NEXTGEN=/path/to/nextgen scripts/write-budgets.sh   # a prebuilt binary
-#   STEPS="1" scripts/write-budgets.sh                  # only these steps (default: 1 2)
+#   STEPS="1" scripts/write-budgets.sh                  # only these steps (default: 1 2 3)
 #   NEXTGEN_WB_BASE=/path/to/older scripts/write-budgets.sh # sub-step 1.8's older binary
 #   NEXTGEN_WB_R4=/path/to/release4 scripts/write-budgets.sh # sub-step 2.8's release 4 binary
 #
@@ -61,6 +64,22 @@
 #     bytes, from running T0 to T1 ms; ..." and "  the largest burst ...: the
 #     largest refusable entry E: ...".
 #   - a release 4 server refuses a release 5 store at start with "(P0506)".
+#   - step 3: `usage` prints "  draws on the budget of PATH" first among a
+#     tenant's budget lines, "    its budget is B bytes a minute; the budgets
+#     below it hold H of it", and ", spent: it refills at nothing" for a level
+#     at a rate of 0; with --json, "visited" and "next" at two spaces, and a
+#     budget's "held" at ten; `usage --limit N --after ID` pages, printing
+#     "truncated: this page visited N tenants; the next page: --after ID". A
+#     refused write names "a write in PATH draws on the budget of PATH". P0605
+#     says "tenant PATH has a write budget of B bytes (K KiB) a minute" and
+#     "would total T bytes (K KiB)". The allowance's refusal says "error[Q0104]
+#     tenant PATH has spent its write budget's allowance for deletes and child
+#     budgets". debug
+#     budgets prints, for a top, "  as a top, PATH and every tenant below it:
+#     N refusable entries, B bytes; the largest burst over its budget R bytes a
+#     minute times its span: X bytes; the bound, ...: Y bytes", and for a tenant
+#     "  never refused and charged to its allowance: ..." and "  the largest
+#     burst of never-refused charges ...: X bytes; the bound, ...: Y bytes".
 #
 # Step 2 runs the server at the same time scale, 10. The scale divides the
 # stage 2 timings only; the running clock a budget refills on passes at the
@@ -79,7 +98,7 @@ R4_REF=${R4_REF:-8a4ac8f}
 # The main store's log: a segment closed at 64 KiB, a log snapshot every 200
 # entries, so segments are sealed and snapshots taken within the run.
 LOGFLAGS="--log-segment-bytes 65536 --snapshot-every 200"
-STEPS=${STEPS:-"1 2"}
+STEPS=${STEPS:-"1 2 3"}
 SCALE=10
 NODE=fake-a
 FPID=""
@@ -767,12 +786,26 @@ if wants 2; then
 	nx 0 usage --tenant loop
 	say "$OUT"
 	need "tenant root/loop/sub (live)" "usage --tenant loop"
-	need "  write budget (changes): 600 bytes a minute, 6000 at most; level now 6000 bytes" "usage --tenant loop"
+	need "  write budget (changes): 600 bytes a minute, 6000 at most; level now " "usage --tenant loop"
+	# sub's own rate was all of loop's, so it took all of loop's debt when it gained its
+	# budget (the debt follows the rate), less nothing: loop's level after the change's own
+	# charge, at most about 2,200 bytes below LV. It has refilled at 600 bytes a minute since,
+	# and is still below zero. It did not start full, nor at 0.
+	nx 0 usage --tenant loop --json
+	SL=$(budget root/loop/sub level)
+	integer "$SL" "sub's level"
+	[ "$SL" -lt 0 ] && [ "$SL" -ge $((LV - 2200)) ] || fail "sub's level is $SL bytes; with all of loop's own rate it takes all of loop's debt, $LV bytes less the change's charge"
+	# loop, with no budget now, removes sub's budget, so that 2.7 and 2.10 give loop all of
+	# its 600 bytes a minute, as before the tree.
+	printf '{"changes": [{"op": "put", "kind": "tenant", "name": "sub", "fields": {"description": "made by scripts/write-budgets.sh", "write_budget": 0}}]}\n' >"$WORK/subz.json"
+	nx 0 apply -f "$WORK/subz.json" --tenant loop
+	need committed "loop's removal of its child's budget"
+	nx 0 usage --tenant loop
 	has "tenant root/loop (live)
   write budget" && fail "loop still has a budget: $OUT"
 	say "6. with loop at $LV bytes, loop's change of its child sub's write_budget alone is admitted: $CHILD"
 	say "   a change to sub's description in loop is refused; setting loop's write_budget to 0 is admitted: $ZERO"
-	say "   loop's next apply is admitted"
+	say "   loop's next apply is admitted; sub, given all of loop's own rate, took all of its debt: its level is $SL bytes; loop removed sub's budget"
 	say "PASS 2.6"
 
 	# The last index across the refusals: in step 2, only the admitted
@@ -992,6 +1025,360 @@ if wants 2; then
 	say "PASS 2.11"
 	nested_reads
 	say "PASS 2"
+fi
+
+if wants 3; then
+	step "3. The budget along the tree"
+	# Step 3 runs on a store of its own, with no node: every sub-step is about
+	# admission and the levels. The main server waits, as in 2.8.
+	MAINPID=$PID
+	DMAIN=$D
+	D=$WORK/tree
+	start "$D"
+	# putb PARENT NAME VALUE: a changeset in PARENT that sets its child NAME's
+	# write_budget and nothing else; its output in $OUT.
+	putb() {
+		printf '{"changes": [{"op": "put", "kind": "tenant", "name": "%s", "fields": {"description": "made by scripts/write-budgets.sh", "write_budget": %s}}]}\n' "$2" "$3" >"$WORK/putb.json"
+		nx any apply -f "$WORK/putb.json" --tenant "$1"
+	}
+	# kids PARENT NAME...: a changeset in PARENT that makes tenants.
+	kids() {
+		local p=$1 sep="" n
+		shift
+		{
+			printf '{"changes": ['
+			for n in "$@"; do
+				printf '%s{"op": "put", "kind": "tenant", "name": "%s", "fields": {"description": "made by scripts/write-budgets.sh"}}' "$sep" "$n"
+				sep=", "
+			done
+			printf ']}\n'
+		} >"$WORK/kids.json"
+		at "$WORK/kids.json" "$p"
+	}
+	# many PREFIX N: a changeset of N busybox workloads named PREFIX-0 upward.
+	many() {
+		local i=0 sep=""
+		printf '{"changes": ['
+		while [ $i -lt "$2" ]; do
+			printf '%s{"op": "put", "kind": "workload", "name": "%s-%d", "fields": {"image": "docker.io/library/busybox:1.37"}}' "$sep" "$1" $i
+			sep=", "
+			i=$((i + 1))
+		done
+		printf ']}\n'
+	}
+	# tbudget TENANT FIELD: from a usage reply in $OUT made with --json, a figure
+	# of the tenant's write budget (the same reading as step 2's budget).
+	tbudget() {
+		say "$OUT" | awk -v t="$1" -v f="\"$2\":" '
+			/^      "tenant": / { cur = $2; gsub(/[",]/, "", cur) }
+			cur == t && $1 == f { v = $2; gsub(/,/, "", v); print v; exit }'
+	}
+	# block PATH: the tenant's lines in a usage reply in $OUT.
+	block() { say "$OUT" | awk -v t="tenant $1 (" 'index($0, "tenant ") == 1 { in_t = (index($0, t) == 1) } in_t'; }
+	kids root team flip wide
+	kids team a b c
+	kids flip kid
+
+	# team at 120 KiB a minute, team/c at 60 KiB; team/a and team/b have none.
+	putb root team 122880
+	need committed "team's write budget"
+	putb team c 61440
+	need committed "team/c's write budget, set in team"
+	nx 0 usage --tenant team
+	say "$OUT"
+	block root/team | grep -q '^  draws on the budget of root/team$' || fail "team does not draw on its own budget: $OUT"
+	block root/team/c | grep -q '^  draws on the budget of root/team/c$' || fail "team/c does not draw on its own budget: $OUT"
+	block root/team | grep -q '^  write budget (changes): 61440 bytes a minute, 614400 at most' || fail "team's own rate is not 120 KiB less team/c's 60 KiB: $OUT"
+	block root/team | grep -q '^    its budget is 122880 bytes a minute; the budgets below it hold 61440 of it$' || fail "usage --tenant team does not say what the budgets below team hold: $OUT"
+	# Churn in team/a, in changesets of 100 new workloads, until team's level
+	# is spent: each is charged to team.
+	i=0
+	while :; do
+		many "a$i" 100 >"$WORK/a.json"
+		nx any apply -f "$WORK/a.json" --tenant team/a
+		has "error[Q0102]" && break
+		need committed "a put of 100 workloads in team/a"
+		i=$((i + 1))
+		[ $i -gt 200 ] && fail "team/a is not refused after 200 puts of 100 workloads"
+	done
+	need "error[Q0102] tenant root/team has spent its write budget" "the refusal in team/a"
+	need "a write in root/team/a draws on the budget of root/team" "the refusal in team/a"
+	CHURN=$i
+	wl b0 >"$WORK/b0.json"
+	nx any apply -f "$WORK/b0.json" --tenant team/b
+	need "error[Q0102] tenant root/team has spent its write budget" "team/b's apply"
+	need "a write in root/team/b draws on the budget of root/team" "team/b's apply"
+	REFB=$OUT
+	wl c0 >"$WORK/c0.json"
+	nx 0 apply -f "$WORK/c0.json" --tenant team/c
+	need committed "team/c's apply, with team spent"
+	nx 0 usage --tenant team
+	block root/team/a | grep -q '^  draws on the budget of root/team$' || fail "team/a does not draw on team's budget: $OUT"
+	DRAWS=$(block root/team/a | head -2 | tr '\n' ' ')
+	nx 0 usage --tenant team --json
+	TL=$(tbudget root/team level)
+	CL=$(tbudget root/team/c level)
+	integer "$TL" "team's level"
+	integer "$CL" "team/c's level"
+	[ "$TL" -le 0 ] || fail "team's level is $TL after the churn"
+	[ "$CL" -gt 0 ] || fail "team/c's level is $CL"
+	say "1. team at 122880 bytes a minute, team/c at 61440 (set in team), team/a and team/b with none: $CHURN puts of 100 workloads in team/a spent team's level, to $TL bytes; team/b's apply is refused:"
+	say "   $REFB"
+	say "   team/c's apply is admitted; team/c's own level is $CL bytes. usage --tenant team: $DRAWS"
+	say "PASS 3.1"
+
+	# team/b at 90 KiB does not fit team's 120 KiB with team/c's 60 KiB.
+	putb team b 92160
+	[ "$CODE" != 0 ] || fail "team/b at 92160 was admitted: $OUT"
+	need "error[P0605]" "team/b at 90 KiB"
+	need "tenant root/team has a write budget of 122880 bytes (120 KiB) a minute" "team/b at 90 KiB"
+	need "would total 153600 bytes (150 KiB)" "team/b at 90 KiB"
+	P605=$OUT
+	putb team b 61440
+	need committed "team/b at 60 KiB, set in team while team is spent"
+	nx 0 usage --tenant team --json
+	TR=$(tbudget root/team rate)
+	TA=$(tbudget root/team above_in_ms)
+	TH=$(tbudget root/team held)
+	[ "$TR" = 0 ] || fail "team's own rate is $TR with team/b and team/c holding all of its budget"
+	[ "$TA" = -1 ] || fail "team's level says it is above zero in $TA ms at a rate of 0"
+	[ "$TH" = 122880 ] || fail "the budgets below team hold $TH, want 122880"
+	nx 0 usage --tenant team
+	need "  write budget (changes): 0 bytes a minute, 0 at most; level now" "usage --tenant team"
+	need ", spent: it refills at nothing" "usage --tenant team"
+	wl a9 >"$WORK/a9.json"
+	nx any apply -f "$WORK/a9.json" --tenant team/a
+	need "error[Q0102] tenant root/team" "a put in team/a with team's own rate at 0"
+	need "the budgets of the tenants below it hold all of it" "a put in team/a with team's own rate at 0"
+	say "2. team/b at 92160 bytes a minute is refused:"
+	say "   $P605"
+	say "   team/b at 61440 is admitted; team's own rate is then $TR (the budgets below hold $TH), its level never above zero again at that rate ($TA); a put in team/a is refused:"
+	say "   $OUT"
+	say "PASS 3.2"
+
+	# The subtree's bound, from the log.
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets31.out" 2>&1 || fail "debug budgets: $(cat "$WORK/budgets31.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets31.out" || fail "debug budgets: $(cat "$WORK/budgets31.out")"
+	TOPL=$(sed -n '/^tenant team (/,/^tenant /p' "$WORK/budgets31.out" | grep '^  as a top, root/team and every tenant below it: ')
+	[ -n "$TOPL" ] || fail "debug budgets prints no subtree line for team: $(cat "$WORK/budgets31.out")"
+	# shellcheck disable=SC2046
+	set -- $(say "$TOPL" | sed -n 's/.*: \([0-9]*\) refusable entries, \([0-9]*\) bytes; the largest burst over its budget \([0-9]*\) bytes a minute times its span: \(-*[0-9]*\) bytes; the bound, .*: \([0-9]*\) bytes$/\1 \2 \3 \4 \5/p')
+	[ $# = 5 ] || fail "debug budgets' subtree line for team does not parse: $TOPL"
+	[ "$3" = 122880 ] || fail "team's subtree is checked at $3 bytes a minute"
+	[ "$4" -le "$5" ] || fail "team's subtree burst $4 passes its bound $5"
+	[ "$2" -gt 614400 ] || fail "team's subtree was charged $2 bytes, less than team's level held after team/c's"
+	say "3. debug budgets checks every refusable entry charged in team's subtree, at team's 122880 bytes a minute, over any span:"
+	say "   $TOPL"
+	say "PASS 3.3"
+
+	# usage in pages over 4,546 tenants: root/wide, 45 children, 100 below each.
+	# Slice 2 read a subtree in one read, and a tree of 2,000 to 4,000 tenants
+	# passed the read's budget (R0101).
+	j=0
+	NAMES=""
+	while [ $j -lt 45 ]; do
+		NAMES="$NAMES w$j"
+		j=$((j + 1))
+	done
+	# shellcheck disable=SC2086
+	kids wide $NAMES
+	for n in $NAMES; do
+		j=0
+		K=""
+		while [ $j -lt 100 ]; do
+			K="$K g$j"
+			j=$((j + 1))
+		done
+		# shellcheck disable=SC2086
+		kids "wide/$n" $K
+	done
+	AFTER=""
+	PAGES=0
+	VISITED=0
+	: >"$WORK/pages.tenants"
+	while :; do
+		if [ -z "$AFTER" ]; then nx 0 usage --tenant wide --json; else nx 0 usage --tenant wide --json --after "$AFTER"; fi
+		PAGES=$((PAGES + 1))
+		V=$(say "$OUT" | sed -n 's/^  "visited": \([0-9]*\),*$/\1/p')
+		number "$V" "page $PAGES's visited"
+		VISITED=$((VISITED + V))
+		say "$OUT" | sed -n 's/^      "tenant": "\(.*\)",$/\1/p' >>"$WORK/pages.tenants"
+		AFTER=$(say "$OUT" | sed -n 's/^  "next": "\(.*\)"$/\1/p')
+		[ -n "$AFTER" ] || break
+		[ $PAGES -gt 40 ] && fail "usage of wide is still truncated after 40 pages"
+	done
+	[ "$VISITED" = 4546 ] || fail "the pages visited $VISITED tenants, want 4546"
+	SHOWN=$(sort "$WORK/pages.tenants" | uniq | grep -c .)
+	DUP=$(sort "$WORK/pages.tenants" | uniq -d | grep -c .)
+	[ "$SHOWN" = 46 ] || fail "the pages show $SHOWN tenants with a charge, want 46 (wide and its 45 children)"
+	[ "$DUP" = 0 ] || fail "the pages show $DUP tenants twice"
+	nx 0 usage --tenant wide --limit 1000
+	need "truncated: this page visited 1000 tenants; the next page: --after " "usage --tenant wide --limit 1000"
+	nx any usage --tenant wide --limit 1001
+	[ "$CODE" != 0 ] || fail "usage --limit 1001 exited 0: $OUT"
+	need "limit \"1001\": a number from 1 to 1000" "usage --limit 1001"
+	nx 0 get tenant w0 --tenant wide --field id
+	W0=$OUT
+	nx any usage --tenant team --after "$W0"
+	[ "$CODE" != 0 ] || fail "usage --tenant team --after a tenant of wide exited 0: $OUT"
+	need "not a tenant below root/team" "usage --tenant team --after a tenant of wide"
+	say "4. usage --tenant wide over 4546 tenants (wide, 45 children, 100 below each) in $PAGES pages of at most 500, each its own read: $VISITED visited, each of the 46 with a charge shown once; --limit 1001 is refused, and so is --after a tenant not below the one asked"
+	say "PASS 3.4"
+
+	# The measured attack, now bounded: a parent in debt changes its child's
+	# budget 200 times. Each change is charged to flip's allowance, which
+	# refills at flip's whole budget and refuses once spent, with Q0104.
+	putb root flip 600
+	need committed "flip's write budget"
+	i=0
+	while :; do
+		wl "f$i" >"$WORK/f.json"
+		nx any apply -f "$WORK/f.json" --tenant flip
+		has "error[Q0102]" && break
+		i=$((i + 1))
+		[ $i -gt 20 ] && fail "flip at 600 bytes a minute is not refused after 20 puts"
+	done
+	nx 0 status --field last
+	X0=$OUT
+	L0=$(fig log_live_bytes)
+	N=0
+	R=0
+	k=0
+	while [ $k -lt 200 ]; do
+		putb flip kid $((300 + k))
+		if has committed; then
+			N=$((N + 1))
+		else
+			need "error[Q0104] tenant root/flip has spent its write budget's allowance for deletes and child budgets" "change $k of kid's budget"
+			R=$((R + 1))
+		fi
+		k=$((k + 1))
+	done
+	ALLOWREF=$OUT
+	L1=$(fig log_live_bytes)
+	nx 0 status --field last
+	X1=$OUT
+	[ "$N" -lt 20 ] || fail "$N of 200 changes of kid's budget were admitted with flip in debt"
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets35.out" 2>&1 || fail "debug budgets: $(cat "$WORK/budgets35.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets35.out" || fail "debug budgets: $(cat "$WORK/budgets35.out")"
+	FB=$(sed -n '/^tenant flip (/,/^tenant /p' "$WORK/budgets35.out")
+	ALW=$(say "$FB" | grep '^  never refused and charged to its allowance: ')
+	BUR=$(say "$FB" | grep '^  the largest burst of never-refused charges ')
+	[ -n "$ALW" ] && [ -n "$BUR" ] || fail "debug budgets prints no allowance lines for flip: $FB"
+	# shellcheck disable=SC2046
+	set -- $(say "$BUR" | sed -n 's/.*times its span: \(-*[0-9]*\) bytes; the bound, .*: \([0-9]*\) bytes$/\1 \2/p')
+	[ $# = 2 ] && [ "$1" -le "$2" ] || fail "flip's never-refused burst passes its bound: $BUR"
+	say "5. flip at 600 bytes a minute, spent; 200 changes of its child kid's budget: $N admitted, $R refused; the live log grew by $((L1 - L0)) bytes, the last index from $X0 to $X1. The last refusal:"
+	say "   $ALLOWREF"
+	say "   debug budgets, from the log:"
+	say "$ALW"
+	say "$BUR"
+	say "PASS 3.5"
+
+	# kill -9 mid-churn in team/c; after a start the levels are the log's.
+	wl c-0 c-1 c-2 c-3 c-4 c-5 >"$WORK/cc.json"
+	at "$WORK/cc.json" team/c
+	NEXTGEN_TOKEN=$TOKEN_owner "$BIN" load --tenant team/c --churn 6 --every 0.2s --duration 30s --prefix c --dir "$D" >"$WORK/churn3.out" 2>&1 &
+	LPID=$!
+	sleep 6
+	kill -9 "$PID"
+	wait "$PID" 2>/dev/null
+	PID=""
+	kill "$LPID" 2>/dev/null
+	wait "$LPID" 2>/dev/null
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets36a.out" 2>&1 || fail "debug budgets on the killed store: $(cat "$WORK/budgets36a.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets36a.out" || fail "debug budgets on the killed store: $(cat "$WORK/budgets36a.out")"
+	start "$D"
+	nx 0 usage --tenant team --json
+	UL=$(tbudget root/team/c level)
+	UR=$(tbudget root/team/c running)
+	integer "$UL" "team/c's level"
+	number "$UR" "team/c's running time"
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets36.out" 2>&1 || fail "debug budgets after the start: $(cat "$WORK/budgets36.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets36.out" || fail "debug budgets after the start: $(cat "$WORK/budgets36.out")"
+	# shellcheck disable=SC2046
+	set -- $(grep "^tenant c (" "$WORK/budgets36.out" | sed -n 's/.*: rate \([0-9]*\) bytes a minute; level \(-*[0-9]*\) bytes at running \([0-9]*\) ms, as the store holds it$/\1 \2 \3/p')
+	[ $# = 3 ] || fail "debug budgets prints no level for team/c: $(cat "$WORK/budgets36.out")"
+	WANT=$(($2 + $1 * (UR - $3) / 60000))
+	[ "$WANT" -gt 614400 ] && WANT=614400
+	[ $((UL - WANT)) -le 1 ] && [ $((WANT - UL)) -le 1 ] || fail "team/c's level after the start is $UL at running $UR; the log's row, $2 bytes at running $3 ms, refilled to it is $WANT"
+	ROWS=$(grep -E '^tenant (team|b|c) \(' "$WORK/budgets36.out" | sed 's/ (.*)://')
+	say "6. load --churn in team/c, kill -9 after 6 s, a start: debug budgets on the killed store and after the start prints budgets ok, the level rows equal to the rule run over the log:"
+	say "$ROWS" | sed 's/^/   /'
+	say "   usage reads team/c at $UL bytes at running $UR ms: the log's row refilled to that time"
+	say "PASS 3.6"
+
+	# A spent tenant gives a child a budget, writes through it and removes it,
+	# again and again. The child's level takes its share of the debt with its
+	# rate, so it is above zero no sooner than shed's would be, and the puts in
+	# it are refused; the subtree stays within shed's bound, from the log.
+	kids root shed
+	kids shed kid
+	putb root shed 61440
+	need committed "shed's write budget"
+	i=0
+	while :; do
+		many "s$i" 100 >"$WORK/s.json"
+		nx any apply -f "$WORK/s.json" --tenant shed
+		has "error[Q0102]" && break
+		need committed "a put of 100 workloads in shed"
+		i=$((i + 1))
+		[ $i -gt 20 ] && fail "shed at 61440 bytes a minute is not spent after 20 puts of 100 workloads"
+	done
+	nx 0 usage --tenant shed --json
+	SHL=$(tbudget root/shed level)
+	integer "$SHL" "shed's level"
+	[ "$SHL" -le 0 ] || fail "shed is not spent: $SHL"
+	N=0
+	R=0
+	k=0
+	while [ $k -lt 8 ]; do
+		# Each change of kid's budget is charged to shed's allowance: wait for it
+		# when it is spent, as a person would.
+		j=0
+		until putb shed kid 1 && has committed; do
+			need "error[Q0104]" "giving kid a budget, cycle $k"
+			j=$((j + 1))
+			[ $j -gt 50 ] && fail "giving kid a budget is still refused after 50 tries: $OUT"
+			sleep 0.2
+		done
+		nx 0 usage --tenant shed --json
+		KIDL=$(tbudget root/shed/kid level)
+		integer "$KIDL" "kid's level"
+		many "k$k" 100 >"$WORK/k.json"
+		nx any apply -f "$WORK/k.json" --tenant shed/kid
+		if has committed; then
+			N=$((N + 1))
+		else
+			need "error[Q0102] tenant root/shed/kid" "a put of 100 workloads in kid, cycle $k"
+			R=$((R + 1))
+			KIDREF=$OUT
+		fi
+		j=0
+		until putb shed kid 0 && has committed; do
+			need "error[Q0104]" "removing kid's budget, cycle $k"
+			j=$((j + 1))
+			[ $j -gt 50 ] && fail "removing kid's budget is still refused after 50 tries: $OUT"
+			sleep 0.2
+		done
+		k=$((k + 1))
+	done
+	"$BIN" debug budgets --dir "$D" >"$WORK/budgets37.out" 2>&1 || fail "debug budgets after the cycles: $(cat "$WORK/budgets37.out")"
+	grep -q '^budgets ok: no violation$' "$WORK/budgets37.out" || fail "debug budgets after the cycles: $(cat "$WORK/budgets37.out")"
+	SHT=$(sed -n '/^tenant shed (/,/^tenant /p' "$WORK/budgets37.out" | grep '^  as a top, root/shed and every tenant below it: ')
+	[ -n "$SHT" ] || fail "debug budgets prints no subtree line for shed: $(cat "$WORK/budgets37.out")"
+	say "7. shed at 61440 bytes a minute, spent at $SHL bytes; 8 cycles of giving its child kid 1 byte a minute, a put of 100 workloads in kid, and kid's budget removed: $N admitted, $R refused; kid's level after its last gain $KIDL bytes. The last refusal:"
+	say "   ${KIDREF:-none}"
+	say "   debug budgets, from the log: budgets ok: no violation"
+	say "   $SHT"
+	say "PASS 3.7"
+
+	stop
+	D=$DMAIN
+	PID=$MAINPID
+	MAINPID=""
+	nested_reads
+	say "PASS 3"
 fi
 
 nested_reads

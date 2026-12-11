@@ -32,6 +32,7 @@ const (
 	CodeTooMany      = "P0602" // more than MaxChanges changes
 	CodeTooBig       = "P0603" // the entry is over entry.MaxBytes
 	CodeTenantBudget = "P0604" // the tenant budget
+	CodeBudgetTree   = "P0605" // a write budget that does not fit the budgets above or below it
 	CodeRequestID    = "P0701" // a request ID reused for other content
 	CodeApprovalDiff = "P0702" // the approved diff is not the diff now
 	CodeNoApproval   = "P0703" // no such approval, or one for another tenant
@@ -553,6 +554,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			reject(CodeTenantBudget, "tenant", "", "adds %d tenants; the store holds %d of a budget of %d",
 				newTenants, have, a.o.TenantBudget)
 		}
+	}
+	if err := a.budgetTree(v, t, root.ID, objs, reject); err != nil {
+		return nil, err
 	}
 	if len(ev.rej) > 0 {
 		return ev, nil

@@ -27,7 +27,9 @@
 # remove stops and disables the units and removes them and the binary, so nothing of
 # nextgen starts by itself. Stopping the agent leaves its instances running (KillMode=process);
 # remove then ends them with `nextgen agent clean` before it removes the binary. It keeps
-# /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user nextgen-gw. remove refuses on a machine marked live:
+# /var/lib/nextgen and /etc/nextgen unless --purge, which also removes the user nextgen-gw. remove refuses
+# on a machine that holds the standing install (scripts/home-stand.sh), unless NEXTGEN_STAND_DOWN=1,
+# and on a machine marked live:
 # take the marker away by hand first.
 set -euo pipefail
 
@@ -35,6 +37,9 @@ UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service"
 BACKUP_UNITS="nextgen-backup.service nextgen-backup.timer"
 GWUSER=nextgen-gw
 LIVE=/etc/nextgen/live
+# The standing install's marker (scripts/home-stand.sh): remove refuses while it is there, so the
+# clean step of another script cannot take the stand away.
+STAND=/var/lib/nextgen-stand/state/installed
 BIN=/usr/local/bin/nextgen
 here=$(cd "$(dirname "$0")" && pwd)
 say() { printf '%s\n' "$*"; }
@@ -111,6 +116,7 @@ remove)
 	purge=0
 	[ "${1:-}" = --purge ] && purge=1
 	[ -e "$LIVE" ] && die "refusing: $LIVE marks this machine live"
+	[ -e "$STAND" ] && [ "${NEXTGEN_STAND_DOWN:-0}" != 1 ] && die "refusing: the standing install is on this machine ($STAND); scripts/home-stand.sh down --yes removes it"
 	for u in nextgen-backup.timer nextgen-backup.service $UNITS; do
 		systemctl disable --now "$u" >/dev/null 2>&1 || true
 		rm -f "/etc/systemd/system/$u"

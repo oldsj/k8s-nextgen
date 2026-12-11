@@ -3130,3 +3130,157 @@ On the changed build in the container: stages 1 and 2 PASS, `scripts/cp-shown.sh
   - Not shown by a fault test: both read from the code.
 - **Checks on the tree with these fixes.** Stage 1 PASS on the laptop. `cp-shown.sh` steps 1 to 9 PASS in the container, with no budget lines and no nested-read report.
 - **Before these fixes**, on the tree with the restore implementer's late changes: `certs-testbed.sh`, `cp-shown.sh` steps 1 to 9 and `sign-in-cp.sh` all PASS in the container. That run had `NEXTGEN_TEST_HOOKS=1` and `NEXTGEN_READ_CHECK` set, and the nested-read check fired nowhere: not at `routedBy`'s `ByIndex` read, and not in the records controller.
+
+## Build log: the standing install
+
+Until now every script on the trial machine set up, checked and removed its install. `scripts/home-stand.sh` puts one up and leaves it running: the server, the agent and the gateway as units, with the test bed and the test identity provider as units beside them. Through the built-in gateway it serves a static page (public) and the example Postgres app of `examples/home3` (signed in), with Postgres on its Pinned volumes and the backup instance. It uses test names and the test authority, because the owner's DNS token and wildcard record are not in place.
+
+### What was built
+
+- **`scripts/home-stand.sh up | check [--wait SECS] | down --yes`**, run on the laptop with `TRIAL_SSH` from `local.env`.
+  - `up` builds the Linux binary and one for the laptop, copies the scripts and the examples to `/var/lib/nextgen-stand` on the machine, and runs `home-stand.sh node up` there as root. Run again, it updates: the new binary is installed over the same store, and the declarations are applied again.
+  - On the machine, `node up` runs, in order: `testbed.sh up` and `testbed.sh units` (BIND and Pebble as units); `install.sh install`; the test hooks; the domain; the gateway with its `sign_in_host`, and the tenant; the test provider as a unit (`testbed.sh provider-unit`); Postgres with its backup instance, the page and the app. It waits until all four workloads are ready.
+  - `check` runs on the laptop. It reads only what `up` left in `~/.nextgen-stand` (the test root, the names, the address), and uses ssh for one hop, because the provider listens on the machine's loopback. It prints one line each:
+    - the static page answers 200 with a certificate that verifies against the test root;
+    - the signed-in page answers after the four sign-in hops, with no person and no browser;
+    - a second visit counts one more.
+
+    `--wait` retries until all three pass or the time runs out.
+  - `down --yes` removes all of it: the units, the store, the logical volumes with Postgres's data, the test bed and the stand's folder. It refuses without `--yes`.
+- **One file each for the domain and the identity provider:** `scripts/home-trial/stand/domain.json` and `stand/idp.json`. Every route's host and the gateway's sign-in host are filled from the domain file's `domain`, so a real domain is that one file changed.
+  - While `domain.json` holds the placeholder `DNS_SERVER`, `up` runs the test bed and gives the server `--dns-authority`.
+  - While `idp.json` holds `PROVIDER_ROOT`, `up` runs the test provider and sets the test hooks. With a real provider, `up` removes the test provider's unit, which would otherwise declare the test provider again at its next start.
+- **`stand/edge.json`** (the gateway, with `sign_in_host`, and the tenant `home`) and **`stand/page.json`** (busybox `httpd` behind a public route).
+- **The old store.** `up` stops an installation it did not make and moves `/var/lib/nextgen` and `/etc/nextgen` aside as `*.old-<date>-<time>`. It deletes nothing, and leaves their logical volumes in the group.
+  - This machine had none: no `/etc/nextgen`, no `/var/lib/nextgen`, no store file anywhere on the root file system, and no logical volume. That path of `up` has not run.
+  - The old work folders (`/var/tmp/nextgen-home1`, `/var/tmp/nextgen-home3`, `/var/tmp/nextgen-images`) were left as they were.
+- **A guard for the stand** (`install.sh`, `testbed.sh`). While `/var/lib/nextgen-stand/state/installed` exists, `install.sh remove` and `testbed.sh down` refuse, unless `NEXTGEN_STAND_DOWN=1` (set by `down`).
+  - Without it, `home3.sh` and `home-shown.sh` would remove the stand. Their setup refuses a machine with an installation, and the laptop's half then runs `clean`: `install.sh remove --purge`, `lvremove` of every `ngv-*` volume, and `testbed.sh down`.
+  - With the guard, `remove` refuses, the volumes stay mounted and cannot be removed, and the test bed stays.
+
+### Files
+
+- New: `scripts/home-stand.sh`; `scripts/home-trial/stand/domain.json`, `idp.json`, `edge.json`, `page.json`.
+- Changed: `scripts/home-trial/install.sh` and `testbed.sh` (the guard).
+- No Go code changed. This release had no defect that stopped the install.
+
+### Differences from the plan, and why
+
+- **The stand's own folder is `/var/lib/nextgen-stand`, not under `/var/tmp`.** systemd-tmpfiles ages `/var/tmp` at 30 days on Ubuntu. The test bed lives there too (`TESTBED_DIR`).
+- **`install.sh` keeps its fixed paths.** The stand still shares `/etc/nextgen`, `/var/lib/nextgen`, `/usr/local/bin/nextgen` and the `nextgen-*` units with the other home scripts. The guard stands in for separate paths.
+- **The gateway's address is read at each `up`** from the default route's interface, and the gateway is declared again with it. The address is a DHCP lease. If it changes at a reboot, the gateway listens on an address the machine no longer has until `up` is run again.
+- **`check` takes the provider's hop over ssh.** The test provider refuses to listen anywhere but loopback, because it signs anyone in. A browser on the laptop reaches it through `ssh -L 19443:127.0.0.1:19443`. That path was walked once with `curl -L`: 200 after 4 redirects.
+- **The test root on the laptop holds every issuing root Pebble has had.** Pebble makes a new one at each start, and the certificate stays under the one it was issued from. After the reboot and one stop and start, the file holds three.
+
+### Shortcuts
+
+- The standing install runs with `NEXTGEN_TEST_HOOKS=1` on the server and the agent, and `NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1` on the server, because the test provider is on loopback.
+- No control-plane backup target is set: the hourly timer runs and skips. The secrets root key is in `/etc/nextgen/secrets.key` only.
+
+### Pins
+
+The binary of this commit, `runsc` release-20261130.0 on the machine, Pebble v2.10.3 (sha256 in `testbed.sh`), `postgres:17.12-alpine3.25` and `busybox:1.37`.
+
+### Results
+
+Built from 71dc257 with this change in the tree. Each command was run on the laptop with `TRIAL_SSH` set.
+
+- **`scripts/home-stand.sh up`.** The first run stopped with R0701: a gateway's `sign_in_host` was applied before its domain. The domain is now applied first. The second run: all six units active and enabled; page, pg, pg-backup and app ready.
+- **`scripts/home-stand.sh check`:** PASS, 3 of 3.
+- **The reboot.** `ssh TRIAL_SSH sudo -n reboot`; ssh answered with a new boot ID 9 s later.
+  - `scripts/home-stand.sh check --wait 600` then passed on a try 7 s after its first, about 19 s after the reboot, with no hand.
+  - The count went on from 6 to 7 and 8.
+  - The agent's log: "new boot ... dropped 4 executions from the previous boot"; both volumes mounted again. The provider's unit started once and declared the provider again.
+- **A stop and a start of everything,** as the owner's note says: `systemctl stop` of the six units, then `nextgen agent clean` (removed 16), then `systemctl start` of the six. `check --wait 600` passed 17 s after its first try.
+- **`scripts/home-stand.sh up` again** (the update path) on the final tree: PASS, then `check` PASS.
+- **The guard.** On the machine, `install.sh remove --purge` and `testbed.sh down` (with and without the stand's `TESTBED_DIR`) each refused with exit 1, and all six units stayed active.
+- **A workload of the owner's own,** through the laptop's binary and an ssh tunnel to the API:
+  - plan, apply, ready, and its page over HTTPS;
+  - a broken tag, shown as R0101 in `view` and `explain`;
+  - delete. The route must go first, or in the same changeset (P0301).
+- **The backup instance** made a dump when asked (`now` in the dump volume), and its restore test passed: "visits 1". Restoring that dump into a scratch database from inside `pg-backup` worked only with the password given (`PGPASSWORD` from `/run/secrets/pg-password`). The plan's command for the owner, as written, gets "fe_sendauth: no password supplied".
+- **`scripts/precheck.sh scripts/referrers.sh`:** PRECHECK PASS. **`gofmt -l cmd internal`:** prints nothing.
+
+**Each check line broken once.**
+- `systemctl stop ng-testbed-oidc`: line 1 PASS; line 2 FAIL "the provider answered nothing, not 302 to the callback"; line 3 FAIL.
+- `systemctl stop nextgen-gateway`: all three FAIL, connection refused.
+- A test root that is not the authority's (`HOME_STAND_DIR` pointed at a copy with another root): all three FAIL, the certificate does not verify.
+- Each was restored, then `check` PASS.
+- Not broken: the guard. Breaking it would remove the stand.
+
+### Limits
+
+- **The certificate is good until 11 March 2027, and it will not renew.** Renewal is due 8 February 2027. Pebble keeps its accounts in memory and has restarted since the order. The certificate of Pebble's API, made by `testbed.sh`, lasts 30 days.
+- **The test provider makes new keys and a new TLS root at each start.** Its unit declares the provider again each time. A browser must accept the provider's certificate at `https://localhost:19443` again after each start.
+- **No other device on the LAN finds the names except through a hosts file.** The test zone's server listens on the machine's loopback only.
+- **A changed DHCP address** needs `up` again (above).
+- **The dump instance dumps every 24 hours from its own start, and a restart starts the wait again.** This is read from its report: three starts, and no dump until one was asked for. A machine restarted daily would never dump on its own.
+- **`down` was not run.** The stand is left up, as asked.
+- **What collides with the stand:**
+  - scripts: every script that installs on the trial machine or cleans it: `home1.sh`, `home2-node.sh`, `home3.sh`, `home-shown.sh`, `home-sign-in.sh` (node mode), `secrets-node.sh`, `node-link.sh` and `home-restore-drill.sh`, and `install.sh`, `testbed.sh` or `nextgen agent clean` run by hand. Each refuses the machine's live marker before any clean step, in every copy (Fix round, below); `node-link.sh`'s tidy-up from the laptop still unmounts the secrets' ramfs;
+  - ports: 80 and 443 on the machine's address; 7600 and 7643 on loopback (the API); 5353, and 53 on 127.0.0.1 (BIND); 14000 and 15000 (Pebble); 19443 (the provider);
+  - the volume group `nextgen` (`ngv-*` volumes);
+  - the units `nextgen-server`, `nextgen-agent`, `nextgen-gateway`, `nextgen-backup.timer`, `ng-testbed-named`, `ng-testbed-pebble` and `ng-testbed-oidc`;
+  - the user `nextgen-gw`, and `/var/lib/bind/ng-testbed`.
+
+### Assumptions for the owner
+
+- The owner's token is on the laptop in `~/.nextgen-stand/owner.token`, mode 0600, beside a `nextgen` binary for the laptop.
+- `down` deletes Postgres's data with the rest.
+
+### For the ADRs and `CONTEXT.md`
+
+- Nothing changes in the design. A sentence for the home trial, if one is wanted: "A standing install on the trial machine runs the current release at test names. It comes back after a reboot with no hand, and only its own command removes it."
+- No new term.
+
+### The invariants this step shows
+
+- A reboot brings back every unit, every volume, the certificate and Postgres's data with no hand: the count went on.
+- The test root on the laptop verifies the served certificate across Pebble's restarts.
+- The clean step of another home script does not remove the stand.
+
+### Feature-table sentence
+
+Home trial: a standing install on the trial machine, at test names, serves a static page and a signed-in Postgres app through the built-in gateway; `home-stand.sh check` passes before and after a reboot with no hand.
+
+### Fix round
+
+The independent check found the guard real only in this tree's copy of the scripts, a `check` line that did not prove its claim, and a `down` that would take volumes it did not make. Each finding, what changed, and the command that shows it. Built from 71dc257 with this change in the tree. `up` was run again over the live store, then `check`. `down` was not run, and the machine was not rebooted again.
+
+1. **The guard lived only in the caller's copy (high, data loss; it also closes the restore drill's clean step).** `home3.sh` and `home-shown.sh` send their own `install.sh` and `testbed.sh`. From `main` or any older branch those had no guard, so a failed setup's clean step would have removed the store, the secrets root key and Postgres's volumes. The restore drill's `clean` removes `/etc/nextgen` and `/var/lib/nextgen` with `rm -rf` while the volumes are still mounted.
+   - **Changed.** `up` marks the machine live (`/etc/nextgen/live`) before it changes anything, with the stand's note (`state/live-ours`) beside it. `home-stand.sh`'s machine half refuses a live marker without the note and accepts its own. It sets `NEXTGEN_STAND=1`, and `testbed.sh` accepts the marker only with that and the note. `install.sh install` never read the marker. `down` removes the marker and the note first.
+   - **Shown by reading only,** on `main` at fc3d7a7. None of these was run against the machine. The line that refuses the marker, before any clean step:
+     - `home1.sh` line 83, the first line of its machine half. Its clean at the end is `install.sh remove`, which refuses too.
+     - `home3.sh` line 147, before the phase is read at line 221, so `setup` and `clean` both stop there.
+     - `home-shown.sh` has no check of its own. Its `setup` and `clean` run `home3.sh node setup` and `node clean`, which stop at `home3.sh` line 147, and its `units` runs `testbed.sh`, which stops at its line 74. The rest of its `clean` removes `/var/tmp/nextgen-heap` and a unit `ng-boot-probe`, neither of them the stand's.
+     - `home-sign-in.sh` line 290, in node mode. Its exit trap removes an installation only after it has set one up.
+     - `secrets-node.sh` line 37.
+     - `node-link.sh` line 139 on the machine. Its laptop half then runs its tidy-up anyway: `nextgen agent clean` refuses the marker (`internal/agent/agent/adopt.go`), and `pkill` names only its own binaries, but `umount /run/nextgen/secrets` runs unconditionally. Listed below, not fixed.
+     - `home-restore-drill.sh` line 108, before the phase is read at line 158, so `life1` and `clean` both stop there. The restore drill's finding is closed.
+     - Also `home2-node.sh` line 25, `install.sh remove` line 113 and `testbed.sh` line 74.
+   - **Before:** on the machine, `ls /etc/nextgen/live`: no such file. **After `up`:** `/etc/nextgen/live` and `state/live-ours` are there. The provider unit restarted under the marker, and `up` reported "provider unit: active", which waits for the unit's step after start, so that step ran under the marker. `check`, whose provider hop runs the machine half, passed 3 of 3. The unit's step after start also runs at each boot; the reboot was not repeated.
+   - **Not shown by running:** another tree's `home3.sh` refusing on this machine. Running it would test the guard by risking the stand.
+2. **`check`'s third line passed after a loss of Postgres's data (medium).** It now fails unless the first count is above the count the last passing check ended at.
+   - **Before**, the staged script, with `HOME_STAND_DIR` pointing at a copy of the laptop's folder whose `last-count` was raised to 1000000: `PASS a second visit counts one more: 19, then 20 (Postgres holds the count; the last passing check ended at 1000000)`.
+   - **After**, the same: `FAIL the count did not go on: 23, then 24, but the last passing check ended at 1000000 (Postgres's data lost or replaced?)`, exit 1. Against the real folder, `check` passes.
+   - A visit by a person in between only raises the count. Two visits at the same moment can still give a false FAIL.
+3. **`down` would remove the volumes of a store `up` moved aside (medium).** `up` now records once, in `state/lvs-before`, the `ngv-*` volumes in the group before the stand's first install. `down` removes only `ngv-*` volumes not in that record, and with no record removes none. A stand made before the record existed counts as its own only the volumes its agent has mounted. On this machine that recorded none: both volumes are the stand's.
+   - Not run; read. The filter was tried on the laptop with sample names: with a record holding `ngv-old`, the volumes `ngv-old` and `ngv-new` give `ngv-new`; with an empty record, both.
+4. **The test client ID was the trial machine's name (the private-string scan).** The stand's is now `nextgen-stand`, in `stand/idp.json`, which the provider unit's `--client-id` is read from. `up` makes the provider unit again when its command has changed (kept in `state/provider-cmd`). Otherwise it runs only the unit's step after start, as before.
+   - **Before:** the unit's command held the old ID. **After `up`:** the unit holds `--client-id nextgen-stand`, and `nextgen get identity_provider home --field client_id` prints `nextgen-stand`.
+   - The first `check` after that `up` failed once: "the provider answered 400, not 302 to the callback". By the journals, the gateway loaded the new client ID 3 s after `up` returned, and the check's provider hop came 1 s before that. `up` waits for a `provider_metadata` decision, and an older one matches, so it does not wait for the gateway. The next `check` passed. Listed below.
+5. **The owner's page** was corrected: who the guard stops and its limits, that `up` does not renew the test authority's API certificate, the cookie jar in a private folder, and a warning near the top that a broken change replaces the working version with no rollback.
+6. **This section,** and the list of colliding scripts under "Limits", corrected.
+
+**Results of the fix round**, each run on the laptop with `TRIAL_SSH` set:
+- `scripts/home-stand.sh up`: "logical volumes that are not the stand's, which down leaves: 0"; "marked live: /etc/nextgen/live (the stand's own)"; "provider unit: active"; page, pg, pg-backup and app ready; six units enabled.
+- `scripts/home-stand.sh check`: once FAIL (item 4), then PASS 3 of 3.
+- On the machine: seven units active and enabled, counting `nextgen-backup.timer`; the two volumes still there and mounted.
+- `scripts/precheck.sh scripts/home-stand.sh check`, with `NEXTGEN` unset: PRECHECK PASS.
+
+**Listed, not fixed:**
+- `node-link.sh`'s laptop half unmounts `/run/nextgen/secrets` on the machine after its check has refused. The stand's running workloads keep what they have read. The values come back at the agent's next start.
+- `up` does not wait for the gateway to load a changed identity provider (item 4). `check --wait` covers it.
+- `check` does not see a stopped server, agent, DNS server or test authority, or a backup instance that does not dump (the check's finding 5).
+- What `up` run again resets: the server's test hooks for a moment, the four workloads' declarations, and the tenant `home`. It does not renew the test authority's API certificate, which ends 30 days after the test bed's first `up` (the check's finding 6).
+- `home3.sh clean` and `home2-node.sh clean` remove every unmounted `ngv-*` volume in the group. Both now stop at the marker before that.

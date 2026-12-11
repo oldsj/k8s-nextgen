@@ -1,0 +1,4 @@
+{"changes": [
+  {"op": "put", "kind": "domain", "name": "home", "fields": {"domain": "trial.example.test", "records": "dns",
+    "dns": "rfc2136", "dns_server": "DNS_SERVER", "dns_key_name": "KEY_NAME", "credential": "tsig",
+    "directory": "DIRECTORY", "directory_root": "ROOT_PEM"}}]}

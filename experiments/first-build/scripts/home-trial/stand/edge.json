@@ -1,0 +1,3 @@
+{"changes": [
+  {"op": "put", "kind": "gateway", "name": "home", "fields": {"node": "NODE", "address": "ADDRESS", "sign_in_host": "sign-in.ZONE"}},
+  {"op": "put", "kind": "tenant", "name": "home", "fields": {"description": "the standing install", "gateway": "home"}}]}

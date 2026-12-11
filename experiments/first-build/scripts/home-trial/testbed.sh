@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A test bed for the pieces that would otherwise need the owner's domain and a real disk
 # (plans/home-trial.md, "Build log: the test bed"). Run as root on a Linux VM, never on a
-# machine marked live.
+# machine marked live, except by the standing install on its own machine (NEXTGEN_STAND=1 with
+# the stand's note, /var/lib/nextgen-stand/state/live-ours, beside the marker).
 #
 #   testbed.sh up       start it, or check it is up; print the shell assignments below on
 #                       stdout, and nothing else there (eval "$(testbed.sh up)")
@@ -35,7 +36,9 @@
 # services (lvm2-monitor, dm-event), and on a machine with initramfs-tools it rebuilds the
 # initramfs; purging lvm2 at down undoes both.
 #
-# down refuses while a logical volume in the group is mounted.
+# down refuses while a logical volume in the group is mounted, and on a machine that holds the
+# standing install (scripts/home-stand.sh), unless NEXTGEN_STAND_DOWN=1: its units and its zone's
+# directory are the stand's too.
 #
 # TESTBED_NO_VG=1 brings up the authority and the DNS server only: no lvm2, no loop device
 # and no volume group, for a machine without loop devices such as a container.
@@ -71,7 +74,9 @@ die() {
 }
 [ "$(uname -s)" = Linux ] || die "runs on Linux"
 [ "$(id -u)" = 0 ] || die "run as root"
-[ -e "$LIVE" ] && die "refusing: $LIVE marks this machine live"
+# The standing install marks its machine live and runs this script under it (scripts/home-stand.sh).
+[ -e "$LIVE" ] && ! { [ "${NEXTGEN_STAND:-0}" = 1 ] && [ -e /var/lib/nextgen-stand/state/live-ours ]; } &&
+	die "refusing: $LIVE marks this machine live"
 cmd=${1:-status}
 
 alive() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
@@ -336,6 +341,7 @@ status)
 	exit $bad
 	;;
 down)
+	[ -e /var/lib/nextgen-stand/state/installed ] && [ "${NEXTGEN_STAND_DOWN:-0}" != 1 ] && die "refusing: the standing install is on this machine; scripts/home-stand.sh down --yes removes it"
 	if command -v vgs >/dev/null && vgs "$VG" >/dev/null 2>&1; then
 		for lv in $(lvs --noheadings -o lv_path "$VG" 2>/dev/null); do
 			findmnt -rn -S "$lv" >/dev/null && die "refusing: $lv is mounted"

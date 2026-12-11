@@ -75,7 +75,19 @@ type Metadata struct {
 	PKCE                  string
 	JWKS, JWKSSHA256      string
 	CheckedAt             string
+	// The step record of the read (plans/controllers.md, slice 5): the provider's revision at
+	// the last attempt, the failed attempts in a row, the last one's diagnosis, the next
+	// attempt after a failure in ms on the running clock, and what the job waits for.
+	AttemptRev string
+	Failures   int64
+	LastError  string
+	DueMs      int64
+	WaitingOn  string
 }
+
+// Read says whether the record holds a description that was read. A record with no issuer
+// is a first attempt that has not passed, and nothing is served from it.
+func (m Metadata) Read() bool { return m.Issuer != "" }
 
 // ProviderMetadata is the provider's live provider_metadata decision, if it has one.
 func ProviderMetadata(v store.View, k Kinds, provider ident.ID) (Metadata, bool, error) {
@@ -92,6 +104,8 @@ func ProviderMetadata(v store.View, k Kinds, provider ident.ID) (Metadata, bool,
 			TokenEndpoint: Str(kr, r, "token_endpoint"), EndSessionEndpoint: Str(kr, r, "end_session_endpoint"),
 			JWKSURI: Str(kr, r, "jwks_uri"), TokenAuth: Str(kr, r, "token_auth"), PKCE: Str(kr, r, "pkce"),
 			JWKS: Str(kr, r, "jwks"), JWKSSHA256: Str(kr, r, "jwks_sha256"), CheckedAt: Str(kr, r, "checked_at"),
+			AttemptRev: Str(kr, r, "attempt_rev"), Failures: Int(kr, r, "failures"), LastError: Str(kr, r, "last_error"),
+			DueMs: Int(kr, r, "due_ms"), WaitingOn: Str(kr, r, "waiting_on"),
 			Algs: []string{}, Scopes: []string{}}
 		JSON(kr, r, "algs", &m.Algs)
 		JSON(kr, r, "scopes", &m.Scopes)
@@ -113,7 +127,8 @@ type SignInRef struct {
 //   - the gateway has a sign-in host and at least one route with who signed-in;
 //   - one identity provider is declared;
 //   - its check has passed for the issuer it declares now: a provider_metadata decision
-//     whose issuer is the declared one. A decision read for another issuer is not used.
+//     whose issuer is the declared one. A decision read for another issuer is not used, and
+//     neither is a record with no issuer, which is a first attempt that has not passed.
 //
 // A gateway with a signed-in route and no entry answers 503 on that route. Domain is left
 // empty: the caller fills it with the certificate that serves the sign-in host.
@@ -132,7 +147,7 @@ func SignIns(v store.View, k Kinds, gws []nodeproto.Gateway) ([]SignInRef, error
 	}
 	p := ps[0]
 	m, ok, err := ProviderMetadata(v, k, p.Object.ID)
-	if err != nil || !ok || m.Issuer != p.Issuer || p.SecretVersion == 0 {
+	if err != nil || !ok || !m.Read() || m.Issuer != p.Issuer || p.SecretVersion == 0 {
 		return out, err
 	}
 	for _, g := range gws {

@@ -1,10 +1,12 @@
-// Package controllers holds the release's controllers. Four run on the runtime (runtime.go):
+// Package controllers holds the release's controllers. Six run on the runtime (runtime.go):
 // instances (placement, ends, restarts and resets), diagnoses (with the damping bucket),
-// outcomes (convergence and the progress deadline) and retirement (the tombstone, for every
-// kind). Each is an actor of its own and a function of one object: the runtime invokes it on a
+// outcomes (convergence and the progress deadline), retirement (the tombstone, for every
+// kind), secrets (R0501, from a check of the secret provider on a declared period) and sign-in
+// (the identity provider's description and keys as a step record, the sign-in key, R0212).
+// Each is an actor of its own and a function of one object: the runtime invokes it on a
 // trigger, gives it a view of what it declared, and proposes its decision through
-// Admitter.Decide with the cause. The certificates, records, sign-in and secrets controllers
-// are still timed passes; their slices move them.
+// Admitter.Decide with the cause. The certificates and records controllers are still timed
+// passes; their slice moves them.
 package controllers
 
 import (
@@ -20,6 +22,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/evidence"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/restore"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
 	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
@@ -42,10 +45,13 @@ type Options struct {
 	AuditEvery time.Duration
 	// Certs are the certificates controller's settings; it runs when Certs.Secrets is set.
 	Certs CertOptions
-	// Secrets, when set, runs the secrets controller: a diagnosis per version the store names
-	// that the provider lacks.
-	Secrets MissingSecrets
-	// SignIn are the sign-in controller's settings; it runs when SignIn.Secrets is set.
+	// Secrets, when set, is what the secrets controller asks: a diagnosis per version the
+	// store names that the provider lacks.
+	Secrets SecretCheck
+	// SecretsPeriod is a test setting: the period of the secrets controller's check of the
+	// provider. Zero is the period its declaration states, 10 min.
+	SecretsPeriod time.Duration
+	// SignIn are the sign-in controller's settings; it acts when SignIn.Secrets is set.
 	SignIn SignInOptions
 }
 
@@ -65,7 +71,13 @@ type Controllers struct {
 	workloads map[ident.ID]bool
 	retiring  map[ident.ID]bool
 
-	secretsSeen map[ident.ID]bool // secrets the secrets controller found missing a version
+	// How often an outside system was asked (status): the secret provider about one secret,
+	// and an identity provider's issuer for its description and keys.
+	secretChecks atomic.Uint64
+	issuerReads  atomic.Uint64
+	// signInKeyMu lets one invocation at a time write a version of the sign-in key: the key
+	// is one secret, and the sign-in controller is invoked for each identity provider.
+	signInKeyMu sync.Mutex
 
 	// recordsChanges counts the store's changes that controller:records reads (routes,
 	// gateways, domains, DNS records, diagnoses, tenants), and every resubscription. An idle
@@ -124,10 +136,9 @@ func (c *Controllers) Start(ctx context.Context) error {
 	}
 	go c.runCertificates(ctx)
 	go c.runRecords(ctx)
-	go c.runSignIn(ctx)
-	if c.o.Secrets != nil {
-		go c.runSecretsCheck(ctx, c.o.Secrets)
-	}
+	// A person's `nextgen restore live` invokes the controllers that wait while this control
+	// plane is held.
+	restore.OnLift(c.lifted)
 	go func() {
 		t := time.NewTicker(c.o.AuditEvery)
 		defer t.Stop()

@@ -268,7 +268,8 @@ func (c *Controllers) load(v store.View) error {
 	r := c.rt
 	r.places, _ = kinds.Order(ds)
 	fns := map[string]func(*invocation) error{"instances": c.reconcileInstance, "outcomes": c.reconcileOutcome,
-		"diagnoses": c.reconcileDiagnosis, "retirement": c.reconcileRetirement}
+		"diagnoses": c.reconcileDiagnosis, "retirement": c.reconcileRetirement,
+		"secrets": c.reconcileSecret, "sign-in": c.reconcileSignIn}
 	for _, name := range r.places {
 		for _, s := range stored {
 			if s.Name != name || s.Runs != kinds.RunsRuntime {
@@ -931,16 +932,98 @@ func (c *Controllers) scanAll(ctx context.Context, trig string) error {
 	for _, o := range prog {
 		add(view.ID(c.k.Outcome, o, "target"))
 	}
+	own, err := c.ownObjects(v, func(o store.Object) bool { return !dropped(o) })
+	if err != nil {
+		return err
+	}
 	v.Close()
 	c.rt.mu.Lock()
 	c.rt.storeReads++
 	c.rt.mu.Unlock()
 	for _, id := range ids {
 		for _, ctl := range c.rt.order {
+			if _, named := own[ctl.name]; !named {
+				c.trigger(ctl.name, id, entry.Trigger{Kind: trig}, false)
+			}
+		}
+	}
+	for _, ctl := range c.rt.order {
+		for _, id := range own[ctl.name] {
 			c.trigger(ctl.name, id, entry.Trigger{Kind: trig}, false)
 		}
 	}
 	return nil
+}
+
+// ownObjects lists, for each controller that acts on named kinds of its own and on nothing
+// else, every object it acts on that is not retired: every secret for controller:secrets,
+// and every identity provider and route for controller:sign-in (plans/controllers.md, slice
+// 5). A scan invokes such a controller for these and for no other object. keep says whether
+// a scan takes an object.
+func (c *Controllers) ownObjects(v store.View, keep func(store.Object) bool) (map[string][]ident.ID, error) {
+	out := map[string][]ident.ID{}
+	secrets, signIn := c.rt.byName["secrets"] != nil, c.rt.byName["sign-in"] != nil
+	if !secrets && !signIn {
+		return out, nil
+	}
+	list := func(name string, tenant, kind ident.ID) error {
+		os, err := store.ListAll(v, tenant, kind)
+		for _, o := range os {
+			if o.State != store.Retired && keep(o) {
+				out[name] = append(out[name], o.ID)
+			}
+		}
+		return err
+	}
+	ts, err := view.Tenants(v, c.k)
+	if err != nil {
+		return nil, err
+	}
+	if secrets {
+		out["secrets"] = []ident.ID{}
+	}
+	if signIn {
+		out["sign-in"] = []ident.ID{}
+		if err := list("sign-in", c.k.Root, c.k.IdentityProvider.Kind); err != nil {
+			return nil, err
+		}
+	}
+	for _, t := range ts {
+		if secrets {
+			if err := list("secrets", t.ID, c.k.Secret.Kind); err != nil {
+				return nil, err
+			}
+		}
+		if signIn {
+			if err := list("sign-in", t.ID, c.k.Route.Kind); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
+}
+
+// lifted invokes the controllers that wait while a restored control plane is held, for every
+// object they act on, as a reset of the feed does: a person has said this control plane is
+// the live one (restore.Lift).
+func (c *Controllers) lifted() {
+	if c.ctx == nil || c.ctx.Err() != nil {
+		return
+	}
+	v, err := c.o.Store.Read(c.ctx, c.o.Budget)
+	if err != nil {
+		c.o.Logf("controllers: the read after the hold was lifted failed: %v", err)
+		return
+	}
+	own, err := c.ownObjects(v, func(store.Object) bool { return true })
+	v.Close()
+	if err != nil {
+		c.o.Logf("controllers: the read after the hold was lifted failed: %v", err)
+		return
+	}
+	for _, id := range own["sign-in"] {
+		c.trigger("sign-in", id, entry.Trigger{Kind: entry.TriggerReset}, false)
+	}
 }
 
 // rest waits until no invocation is queued, running or to be run again, and the feed has
@@ -1114,7 +1197,12 @@ func (c *Controllers) Figures() []store.Figure {
 		store.Figure{Name: "decision_budget_reads", Value: r.budgetReads},
 		// The objects the runtime holds a record for: every object triggered in this run that
 		// is not retired with nothing pending.
-		store.Figure{Name: "controller_records", Value: uint64(len(r.objs))})
+		store.Figure{Name: "controller_records", Value: uint64(len(r.objs))},
+		// How often an outside system was asked: the secret provider about one secret's
+		// versions, and an issuer for its description and keys. At rest both stand still
+		// between the checks' periods.
+		store.Figure{Name: "secret_checks", Value: c.secretChecks.Load()},
+		store.Figure{Name: "issuer_reads", Value: c.issuerReads.Load()})
 	// The objects each controller has a decision held for now (hold.go).
 	heldBy := map[string]uint64{}
 	for p := range r.holds {

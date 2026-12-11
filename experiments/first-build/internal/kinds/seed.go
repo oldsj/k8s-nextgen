@@ -320,6 +320,14 @@ var seedKinds = []struct{ name, def string }{
 	// (plans/c4-sign-in.md, D1 and D8): its endpoints, what the gateway asks of it, and its
 	// public signing keys as a JWK Set. Everything here is public. checked_at is when this
 	// content was first read: a later read that finds the same writes nothing.
+	//
+	// It is also the step record of that read (plans/controllers.md, slice 5): attempt_rev is
+	// the provider's revision at the last attempt, so a change to the provider ends a backoff
+	// at once; failures counts the failed attempts in a row; last_error is the last one's
+	// diagnosis, with nothing a connection attempt returned; due_ms is the next attempt after
+	// a failure, in ms on the cluster's running clock, and 0 after a read that passed;
+	// waiting_on says in one sentence what the job waits for and why. A record with no issuer
+	// is a first attempt that has not passed: a node is sent nothing from it.
 	{"provider_metadata", `{"class":"decision","converges":"commit","fields":[
 		{"name":"provider","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"issuer","type":{"base":"string","max_len":512},"default":"","effect":"live"},
@@ -333,7 +341,12 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"pkce","type":{"base":"enum","values":["s256","unadvertised"]},"default":"s256","effect":"live"},
 		{"name":"jwks","type":{"base":"string","max_len":65536},"default":"","effect":"live"},
 		{"name":"jwks_sha256","type":{"base":"string","max_len":64},"default":"","effect":"live"},
-		{"name":"checked_at","type":{"base":"string","max_len":40},"default":"","effect":"live"}]}`},
+		{"name":"checked_at","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"attempt_rev","type":{"base":"string","max_len":40},"default":"","effect":"live"},
+		{"name":"failures","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"last_error","type":{"base":"string","max_len":1024},"default":"","effect":"live"},
+		{"name":"due_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
+		{"name":"waiting_on","type":{"base":"string","max_len":1024},"default":"","effect":"live"}]}`},
 	// One DNS record controller:records keeps for a domain's records half (plans/home-trial.md,
 	// "Build log: a route's DNS record"). The row is named for the host and decided before the
 	// record is written, so whatever the controller may have written has a row: status kept

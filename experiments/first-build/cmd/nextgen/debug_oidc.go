@@ -118,6 +118,7 @@ func debugOIDCProvider(args []string) int {
 	secretFile := fs.String("client-secret-file", "", "a file holding the client's secret")
 	redirectURI := fs.String("redirect-uri", "", "the client's one redirect URI")
 	caOut := fs.String("ca-out", "", "where to write the root that signs this listener's certificate")
+	downFile := fs.String("down-file", "", "while this file exists, every connection is closed before it is answered: the provider is down, and comes back with the same root")
 	fail := func(a ...any) int {
 		fmt.Fprintln(os.Stderr, append([]any{"nextgen debug oidc-provider:"}, a...)...)
 		return exitError
@@ -178,13 +179,33 @@ func debugOIDCProvider(args []string) int {
 		fmt.Printf("%s %s\n", r.Method, r.URL.Path) // the path only: a query can hold a code
 		mux.ServeHTTP(w, r)
 	})
-	ln, err := tls.Listen("tcp", *listen, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
+	inner, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return fail(err)
 	}
+	ln := tls.NewListener(oidcGate{inner, *downFile}, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	fmt.Printf("test provider: issuer %s, listening on %s, signing as %s; it signs anyone in and is for tests only\n", p.issuer, ln.Addr(), p.person.Sub)
 	srv := &http.Server{Handler: logged, ReadHeaderTimeout: 10 * time.Second}
 	return fail(srv.Serve(ln))
+}
+
+// oidcGate closes every connection it accepts while its file exists (--down-file).
+type oidcGate struct {
+	net.Listener
+	down string
+}
+
+func (g oidcGate) Accept() (net.Conn, error) {
+	for {
+		c, err := g.Listener.Accept()
+		if err != nil || g.down == "" {
+			return c, err
+		}
+		if _, err := os.Stat(g.down); err != nil {
+			return c, nil
+		}
+		c.Close()
+	}
 }
 
 func oidcRand(n int) string {

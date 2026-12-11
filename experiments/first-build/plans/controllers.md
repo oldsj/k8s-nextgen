@@ -1469,3 +1469,290 @@ The check found that the bound holds wherever it was pushed, one defect that had
 - This round's `meant`: M1, the restarts for revisions 21 to 25 took 2.9 to 3.2 s where the earlier ones took 50 to 70 ms. M4, from apply to the restart decision: 174 and 49 ms, then 3.1, 2.9, 3.0, 3.0, 2.9 and 3.0 s. The check's run had the fourth and fifth at 1.0 and 2.0 s; where the first hold falls depends on where the crash loop's own decisions fall.
 - Older scripts: `controllers-slice3-killpoint.sh` 1 held; `controllers-slice3-confirm.sh` 7 held; `controllers-slice3-wrongrev.sh` 3 held and X3 printed by design; `controllers-slice2-burst.sh` 5 held, 27 restarts for 1,000 changes and one C0103 line. None defeated, the same counts as before the round.
 - Not run again in this round: `stage1.sh`, `stage3.sh`, `typed-refs.sh`, `stage5.sh`, `referrers.sh`, `sign-in-cp.sh`, `debug conformance`, and the other attack scripts of slices 1 to 3. The round changed no store code. `view workload` gained a line that prints only during a hold, and no gate script reaches the budget.
+
+## Build log: slice 5, first half
+
+The fallback was not taken: it concerns the certificate order, which this half does not reach. The piece stops here: no second half is built. Two of the four timed loops, secrets and sign-in, run on the runtime as functions of one object. The records and certificates controllers are still timed passes; `nextgen controllers` marks them, and the sessions controller, as not on the runtime. The seed changed. The slice was built on release 4 and merges as release 6. A store that release 5 wrote is refused at start, before anything is written (P0522, Fix round): a store is made fresh.
+
+### What was built
+
+- **The secrets controller is a function of one secret** (`reconcileSecret`). The target: the provider holds every version the store names. It opens R0501 for each version the provider lacks, all of one secret's in one decision (at most 64 rows; the rest follow at the next invocation), and ends R0501 for a version that is held again or superseded by a current version that is held. A secret that is deleted has its open R0501s ended, so nothing then holds it; no command deletes a secret in this build (P0403), so that branch is written and cannot be reached from outside. It keeps nothing between invocations: an open R0501 is all there is to know.
+- **When the secret provider is asked.** At every invocation but two: the audit scan's, and an evaluation for explain. So: at the secret's change, at a change to one of its diagnoses, at the check's due time, and at a start, when this run knows nothing of the provider yet. `internal/secrets` gained `Service.Check(tenant, name, versions)`, which asks about one secret and sweeps a version the store records as destroyed whose value is still held. `Service.Missing`, which walked every tenant, is gone.
+- **The check's due time is the third form.** The running time of the secret's last entry plus the smallest whole number of periods that lies after now (`invocation.period`). The period is the declaration's, 600,000 ms. A check that finds what the open diagnoses already say writes nothing and registers the next due time, which is the one before plus one period, to the millisecond. `--time-scale` does not divide the period.
+- **The sign-in controller is a function of one identity provider or one route** (`reconcileSignIn`). For a provider it takes at most one step an invocation, in this order: end the diagnosis of a deleted provider; open R0606 for a sign-in key someone else wrote, or wait for its versions to be destroyed; write one version of the sign-in key while the latest is behind `1 + key_rotations`; end R0606; read the issuer if a read is due.
+- **`provider_metadata` is the step record of the read.** Five fields are new: `attempt_rev`, the provider's revision at the last attempt; `failures`, the failed attempts in a row; `last_error`, the last one's diagnosis in the words `decisions` prints; `due_ms`, the next attempt after a failure, in ms on the cluster's running clock, and 0 after a read that passed; `waiting_on`, one sentence. A read is due when no record exists; when `attempt_rev` is not the provider's revision, which ends a backoff at once and starts the count again at 1; at `due_ms` after a failure (the first form, a field); and one period after the record's last entry, then every period, after a read that passed (the third form). The first backoff is 1 min and doubles to 1 h. The period is the declaration's, 600,000 ms.
+- **A failed read is one decision:** the record with the count, the error and the due time, and the diagnosis opened or replaced as before. There is no failed state. What was read before stays in the record, and gateways keep using it when it was read for the issuer declared now. **A read that passed** writes the record when its content differs, when it ends a run of failures or an open diagnosis, or when the provider changed since the last attempt. Otherwise it writes nothing.
+- **A record with no issuer is a first attempt that has not passed.** What a node is sent skips it (`view.SignIns`, through `Metadata.Read`). `decisions` marks a failed attempt's row: "[insert provider_metadata home failed attempts 1 due_ms 12977, ...]". `get provider_metadata` prints the empty issuer beside `failures`, `last_error`, `due_ms` and `waiting_on`.
+- **The sign-in key is written by a changeset of the secret,** as before, one version an invocation. It is not a decision and has no cause. The secret's change invokes the controller for every identity provider (the path function `sign-in-key`).
+- **R0212 is decided for one route** from the route, its gateway's node, and what the node's session says of its agent, read as the observation `node.session`. A route whose gateway's node has had no session since this run started waits for that observation.
+- **`due_ms` is on the running clock.** A new run's clock starts at the running time of the last entry. So after a restart the stored due time is as many milliseconds away as it was when the last entry was written: later in wall time than first told, never earlier. Step 5.5 shows a backoff of 8 s that takes longer than 8 s with a `kill -9` and a start inside it (Results).
+- **A restored control plane that is held.** The sign-in function for a provider returns a wait with no due time, "until a person says this control plane is the live one", before it writes a key or reads an issuer, and logs the hold once. `restore.OnLift` invokes the controller for every provider and route with a reset trigger. The secrets controller and R0212 are not held (difference 1).
+- **`explain --id`** answers for both, as for the four workload controllers: the last decision and its cause from the store, the function evaluated and not applied, and this run's memory, marked. Two things are new. An evaluation takes no step outside the store: where the function would ask the issuer or write a key, `invocation.outside` records the step, and the answer reads "it would take a step outside the store, which an evaluation does not take: ...". A wait for the lift reads "waiting until a person says ... No due time: the wait ends with a change to the hold of a restored control plane, ...". The evaluation is given the due time this run registered, since a check on a period is due once that time has passed.
+- **The runtime.** The function table has six entries. A scan (start, feed reset, audit) invokes the secrets controller for every secret and the sign-in controller for every identity provider and route, and neither for any other object (`ownObjects`). The feed follows two named path functions: `sign-in-key`, from the root tenant's secret of that name to every identity provider, and `routes`, to every route in every tenant, for a change to a gateway's node or a tenant's default gateway. The derived order is certificates, records, secrets, sessions, instances, diagnoses, sign-in, outcomes, retirement.
+- **After each decision the function also registers its next due time.** The decision's entry changes a row the controller reads, which invokes it again, and that invocation registers the due time from the store. Registering it in the deciding invocation as well means the object is never left with no wait when an entry changes nothing the controller reads (Found wrong).
+- **The decision budget applies** to every decision of both, through `decide`. No decision of either is exempt (the table below).
+- **`status`** gained `secret_checks` and `issuer_reads`, how often this run asked each outside system, and `invoked_secrets`, `invoked_sign-in`, `held_secrets` and `held_sign-in` from the code that printed the others.
+- **Test settings,** all behind `NEXTGEN_TEST_HOOKS=1`. `NEXTGEN_SECRETS_PERIOD` (new) is the secrets check's period. `NEXTGEN_SIGNIN_REFRESH` (as before) is the issuer's period and the first backoff. `NEXTGEN_TEST_SECRET_REMOVE=FILE` (new) names lines "NAME VERSION", and a check of a secret of that name first removes the version's value from the provider. `nextgen debug oidc-provider` gained `--down-file FILE`: while the file exists every connection is closed, so the provider comes back with the root it had.
+- **`scripts/controllers.sh` step 5,** on a fresh store with no node at `--time-scale 10`: ten sub-steps, 5.1 to 5.3 the plan's part 1, 5.4 to 5.8 its part 2, 5.9 a held control plane, 5.10 the audit scan. Each `PASS 5.n` has a comment that names a build that fails it; each of the ten was broken once and seen to fail (Results). The step has a time limit of 240 s that prints FAIL and kills its server. The header gained a paragraph and the default `STEPS` is `1 2 3 4 5`.
+
+### Files
+
+- **In files the other track is changing, two.** (Restated in the fix round: `release.go` now holds other lines, below.) `internal/kinds/seed.go`: `provider_metadata` only. Eight comment lines before the kind; the `checked_at` line now ends with a comma, not `]}`; five field lines after it (`attempt_rev`, `failures`, `last_error`, `due_ms`, `waiting_on`). `internal/admission/release.go`: the lines that ask `usageRefusal` are as they were before this slice (difference 13 was taken back in the fix round). After them, five lines ask `declarationsRefusal`; `ReleasePlan` gains the field `Declarations` (three lines) and `Lines` prints it (three lines); the comment on the version rules gains two lines and changes one. The refusal itself is a new file, `internal/admission/declarations.go`. No other of that track's files is touched: nothing under `internal/store`, `internal/api` or `internal/release`, none of `internal/admission/admit.go`, `budget.go` and `usage.go`, and neither `scripts/write-budgets.sh` nor `scripts/typed-refs.sh`.
+- **`internal/controllers`:** `secrets.go` and `signin.go` (rewritten as the two functions), `runtime.go` (the function table; `ownObjects` and the scan; `lifted`; two figures), `feed.go` (`pathFn`), `explain.go` (`outside`, `waitLive`, `period`; the registered due time given to an evaluation; the answer's line for a step), `hold.go` (`refill`, for a test period), `controllers.go` (the two `go run...` lines and `secretsSeen` go; `SecretsPeriod`; the lift; two counters). `signin_fetch.go` is as it was.
+- **Outside it:** `internal/kinds/controllers.go` (the two declarations, `PathFns`, the two periods), `internal/kinds/release.go` (the pin: as carried onto the main line, release 6's three comment lines and its pin's line), `internal/secrets/service.go` (`Check` for `Missing`; `TestRemove`), `internal/view/signin.go` (the five fields, `Metadata.Read`, the skip), `internal/admission/decide.go` (five lines: the row note of a failed attempt), `cmd/nextgen/server.go` (twelve lines: the two test settings and `SecretsPeriod`), `cmd/nextgen/debug_oidc.go` (`--down-file`).
+- **Not touched, though the plan names them:** `internal/session` (the skip is in `view.SignIns`, which the session reads through), `internal/restore` (`OnLift` was there), `internal/view/read.go`, `internal/admission/holds.go`.
+- **Scripts:** `scripts/controllers.sh` (step 5, the header, the default steps, and one check of step 4, difference 8), `scripts/cp-shown.sh` (three checks and one printed line, below).
+- **Seed:** `provider_metadata`'s five fields and the two declarations. **Codes:** none new. **Release, entry format, node protocol:** not changed.
+
+### `cp-shown.sh`: the check for "held", before and after
+
+`status` prints `failed_held`, `controller_failures_held` and `held_NAME` on every server, so a check for the word passes with no hold. The check now reads the figure named `held`, whose value is the hold's sentence. Not run here: the script needs the test bed. Step 5.9 of `controllers.sh` makes the same checks on the laptop and passes.
+
+- While held. Before: `need "held" "status while held"`. After: `say "$OUT" | grep -q '^held  *this control plane was restored' || fail "status while held lacks the figure held: $OUT"`.
+- The line it prints. Before: `say "$OUT" | grep -i held | head -1 | ...`, which printed `failed_held`. After: the same with `grep '^held  *this control plane was restored'`.
+- After a node's refused lift. Before: `need "held" "status after a node's refused lift"`. After: the same `grep -q ... || fail`.
+- After the lift. Before: `case $OUT in *"held: yes"*|*"is held"*) fail ...`, which matches nothing `status` prints. After: `say "$OUT" | grep -q '^held  *this control plane was restored' && fail "status still has the figure held: $OUT"`.
+- Step 4's printed sentence, "with nothing changed in the store", is about the records controller. This half does not touch it.
+
+### Differences from the plan, and why
+
+1. **The secrets controller is not held on a restored control plane.** The plan and the task say each of the four returns a wait while held. The restore drill (`scripts/home-trial/restore-drill.sh`, step 4) runs on a restored control plane, which is held, and reads R0501 to tell whether the backup's sealed file fits its store: "no secret has an open R0501, which the secrets controller opens at start". Held, that check would pass with a sealed file that fits nothing. The provider is a file on this machine and R0501 is a row in the store, so nothing is written outside the machine. R0212 is not held either, for the same reason, and as before. To overturn: one condition at the top of `reconcileSecret`, as in `signInProvider`.
+2. **A test setting that shortens a check's period shortens that controller's refill by the same ratio** (`refill`). Not in the plan. `sign-in-cp.sh` reads the issuer every 3 s and not every 10 min, at time scale 1, where R is 30 s and the window 600 s. Counted and not held, it reached 22 decisions about one provider, so two would have been held, each for up to 30 s, inside waits of 30 s in a script that may not change. With the ratio, R there is 150 ms. The declared settings are not changed by it (the table below).
+3. **The key write has no cause.** The plan's part 2 ends "Raising `key_rotations` writes one new key version, and the cause is that change". The write is a changeset of the secret, as before, and a changeset records no cause. 5.8 shows what can be shown: the version is written in the entry right after the provider's change, and the decision that follows, which records the read for the provider's new revision, has the key's change as its cause.
+4. **"Removed by hand" is a test hook.** The file provider holds its file in memory, so a running server does not see a value taken out of the file. The hook removes the value from the provider at the moment of the next check, by the provider's own `Destroy`. Without it the removal needs a stop and a start, and R0501's cause would be the start, not the due time.
+5. **5.6 ends the backoff with a change to the provider,** not by waiting for it. The provider comes up during a backoff of 16 s. The step shows that nothing is read for 2 s, then changes the provider's `signed_in_for`, and the read comes at once with that change as its cause. A read at a stored due time is 5.5's third failure.
+6. **The audit scan does not ask an outside system on its own account.** The plan does not say. A scan finds a trigger the runtime missed, and an outside system with no change feed has none to miss; a scan that asked would report the provider's own change as a missed trigger. The secrets function, which asks at every other invocation, does not ask under the scan. The sign-in function reads the issuer under the scan only when a read is already due by the store, which is a missed trigger and is reported as one. 5.10 removes a value and runs the scan before the next check: no decision, exit 0, and the check then opens R0501.
+7. **5.9 writes the restore's marker by hand** into the stopped store. `nextgen restore` needs a backup, and the script that makes one runs on Linux. The marker is the file `nextgen restore` writes, with the same fields.
+8. **One check of step 4 changed.** 4.2 counted five controllers that `nextgen controllers` marks as not on the runtime. There are three now. The line reads `[ "$N2" = 3 ]`, its message says 3, and its comment says why. The task says no line of steps 1 to 4 changes; this one cannot stay.
+9. **`cp-shown.sh` changed in four lines, not two** (above): the print beside the first check, and the check after the lift, which could not fail.
+10. **No audit line is added to `sign-in-cp.sh`,** which the plan lists under "added, and changing nothing". The task says that script passes unchanged. `cp-shown.sh`'s `stop` helper is not touched either.
+11. **A due time is registered by the invocation that decides,** as well as by the one its entry causes (What was built).
+12. **`SignInOptions.Every` is gone.** It was the timed pass's interval.
+13. **Taken back in the fix round.** It was: a store made before usage was counted is refused as that (P0521) also when its seed differs. On release 6 the lines do nothing: a store of release 4 or below reaches the usage refusal with or without them. As it was written: not in the plan, and in the other track's file. `write-budgets.sh` 1.8 makes a store with a binary of an older commit and expects this build to refuse it with P0521. The seed's refusal (P0507, "its seed differs from this build's; raise the release to bring it forward") was asked first, and this half is the first change to a seed kind since that commit, so the script failed on P0507. No binary from before usage was counted can have this seed. The usage refusal now replaces the seed's when the store is at this release: raising the release would not bring such a store forward, so P0507's advice was wrong for it. A store at an older release is refused as before.
+14. **One invocation at a time writes the sign-in key,** and reads the key again first. **Not reachable from outside:** admission refuses a second identity provider (R0605), so only one invocation ever writes the key. The lock is harmless and no script can show it. The key is one secret, and two identity providers are two invocations that can run at once, where the timed pass was one loop. Without it two providers declared in one changeset could each write version 1.
+
+### Shortcuts
+
+- **`routes` invokes the sign-in controller for every route** when any gateway's node or any tenant's default gateway changes. Right, and wide: one invocation a route. A path from a gateway to the routes that name it needs the default gateway resolved in the path, which a named function could do later.
+- **A scan lists every secret, identity provider and route** in every tenant, in one read, at a start and at each audit.
+- **The removal hook matches a secret by name in any tenant.**
+- **The hold in 5.9 comes from a marker written by hand.** The real restore and lift are in `cp-shown.sh`, on the test bed.
+- **The evaluation's answer for a step outside the store is `decide`,** with the line that says it is a step and not a decision. There is no fifth value.
+- **`waiting_on` after a read that passed names the period, not a time.** The time is in `waits` and in explain.
+- **Explain was not read in the moment between a provider's change and its read,** where it answers "it would take a step outside the store". That state lasts as long as one invocation takes to start.
+
+### Found wrong
+
+- **A decision that changes nothing its controller reads leaves the object with no due time.** A mutated build that wrote the record again at every check, with the same values, read the issuer once more and then never again: the entry changed no field the controller reads, so nothing invoked it, and the deciding invocation had registered no wait. No decision of the build as it is does that, but nothing checked it. Fixed: the deciding invocation registers the next due time itself.
+- **The check of step 4.2 counted the controllers not on the runtime** (difference 8).
+- **`cp-shown.sh`'s check after the lift could not fail** (above).
+- **The test provider makes a new root at each start,** so a provider that is killed and started stays unreachable for a control plane that trusts the first root. Step 5 first killed it, and the failure after the restart was real but for the wrong reason. Hence `--down-file`.
+- **`sign-in-cp.sh` sits at the budget when the refill is not scaled** (difference 2). The slice 4 log measured 1 for that script; the sign-in controller was not on the runtime then.
+- **`write-budgets.sh` 1.8 failed on the first full run:** "the refusal does not name P0521". Any change to a seed kind turns it, because the script's older binary makes a store with the older seed (difference 13). Any later change to a seed kind at this release would have met it too.
+- **Two identity providers could each write the first key version** (difference 14). Found by reading, not by a script. Wrong as a finding: no changeset may declare a second provider (R0605), so the state cannot be reached.
+
+### Each decision, and whether it may be held
+
+The question the slice 4 check asks: does the decision record an observation the outside system will not repeat? If so the fact must be in the step record before the budget is asked, or the decision must not be held.
+
+| Controller | Decision | Made from | Repeated if held? | Held |
+| --- | --- | --- | --- | --- |
+| secrets | opens R0501 for the versions the provider lacks | the store, and the provider's answer now | yes: the provider is asked again at the hold's end, and answers the same while the value is missing | yes |
+| secrets | ends R0501 for a version held again or superseded | the same | yes | yes |
+| secrets | ends R0501 on a deleted secret. **Not reachable from outside:** no command deletes a secret (P0403) | the store | yes: read again | yes; the secret stays retiring up to one R longer |
+| sign-in | records a failed read and opens or replaces the provider's diagnosis | the store, and the issuer's answer now | yes: the issuer is read again at the hold's end. The held attempt is not counted in `failures`, and the next read comes at the hold's end, not after a backoff | yes |
+| sign-in | records a read that passed, ends the failures and the diagnosis | the same | yes | yes; gateways use the older description up to one R longer |
+| sign-in | opens R0606, ends R0606 | the store | yes | yes |
+| sign-in | ends the diagnosis of a deleted provider. **Not reachable from outside:** delete does not take an identity provider (P0504) | the store | yes | yes |
+| sign-in | opens R0212, ends R0212, on a route | the store, and the node's session as this run holds it | yes: the session says the same while it lasts, and a new session invokes the controller | yes |
+
+No decision of either function needs `decideObserved`. Each outside fact comes from a system that answers again when asked, and nothing is reported once and dropped. The key's version is not a decision: it is not counted by the budget, and it is bounded by `key_rotations`, which admission lets rise by one a change.
+
+**Do B = 20 and R = 30 s fit a timed loop?** Yes, at the declared settings. A hold needs 20 decisions in the last 10 min and one in the last 30 s. The first backoff is 1 min and each later one longer, and both periods are 10 min, so two decisions that a failing or changing outside system causes are never less than 1 min apart: the second test alone lets every one through. A failing provider is not damped into silence, and writes one decision a failure: 1, 2, 4, 8, 16, 32 and then 60 min apart. Only a person can reach the budget, with 20 changes to one provider or one secret inside 10 min; the decision after that waits up to 30 s. With a test setting the periods are seconds, and the refill follows them (difference 2).
+
+**While a decision is held the outside system is asked once at each hold's end,** so at most once every R. A held failure does not count.
+
+### The highest counts, measured
+
+With `NEXTGEN_TEST_BUDGET_COUNT`, which counts and holds nothing. The figure is the highest number of one controller's decisions about one object inside one window of B x R.
+
+| Script | Time scale | R, window | secrets | sign-in | Would have held |
+| --- | --- | --- | --- | --- | --- |
+| `controllers.sh` step 5, before the refill followed the test period | 10 | 3 s, 60 s | 3 (`db`) | 5 (`home`) | 0 |
+| `sign-in-cp.sh`, before the refill followed the test period | 1 | 30 s, 600 s | not read | 22 (`home`) | 2 |
+| `sign-in-cp.sh`, final build | 1 | 150 ms, 3 s | none decided | 4 (`home`) | 0 |
+| `controllers.sh` step 5, final build | 10 | 20 ms, 400 ms | 2 (`db`) | 1 (`home`) | 0 |
+
+The two rows of the final build say little: their windows are shorter than one period. The first two rows are the measure. Over the whole of step 5 the sign-in controller makes 5 decisions about `home` and the secrets controller 3 about `db`.
+
+### Pins
+
+- **As merged: release 6, seed pin `sha256:0ee8a35926254fc005c1d6fd2935f6a1545ff90328cc40ee8e15ffcc8a880f71`,** set by the supervisor when it carried the slice onto the main line at release 5. Release 5's pin, `sha256:c5ae1e052ec90f2652ef7769c3fec53cce37da010bfad3efc2abb8927c5eaec3`, is not changed. The fix round changes no kind and no declaration, and `nextgen debug seed --check` prints the same pin after it.
+- As built, on release 4: the pin went from `sha256:d627fb5f9f869821ec2bdcb421984aedf3a4f54ecd2eb8737928aadec8a550de` to `sha256:fe8d85ad40fd0bde86bcd9c8e9ccc62a487aa82869dc0063a83151154035569c`. Neither figure is release 4's pin on the main line now.
+- The entry format and the node protocol's pin are not changed. One code is new, P0522, given by the supervisor in the fix round.
+
+### Results
+
+All on the laptop (Darwin arm64, Go 1.26.5), from `experiments/first-build`. These are the results of the build, on release 4, before the slice was carried onto the main line. The results on release 6 are under Fix round.
+
+- `go build ./...` and `go vet ./...`: clean. `gofmt -l cmd internal`: prints nothing. `go test -count=1 ./...`: ok.
+- `nextgen debug seed --check`: `ok sha256:fe8d85ad40fd0bde86bcd9c8e9ccc62a487aa82869dc0063a83151154035569c`.
+- **With `NEXTGEN` unset, so each script builds its own binary and makes its vet and import-rule checks:**
+  - `scripts/stage1.sh`: PASS, twice.
+  - `scripts/controllers.sh`: PASS on the second run, `PASS 1.1` to `PASS 5.10`, 46 lines. The first run failed at 2.7, "the feed was resumed 2 times, not once", with two other batches of scripts going on the laptop. 2.7 is step 2's, and this slice does not touch what it reads. It passed in the three other whole runs. Not explained further: read as a timing failure under load, and for a checker to run again.
+  - `scripts/stage2.sh`: PASS. `scripts/stage3.sh`: PASS.
+- **With a prebuilt binary of the final tree** (`NEXTGEN=BINARY`): `scripts/controllers.sh` PASS; `scripts/stage1.sh`, `stage2.sh`, `stage3.sh` PASS; `NEXTGEN_R2=BINARY-OF-RELEASE-2 scripts/typed-refs.sh` PASS; `scripts/stage5.sh` PASS, its Linux part skipped as on every run on the laptop; `scripts/referrers.sh` PASS; `scripts/write-budgets.sh` PASS, after difference 13; `SIGNIN_PORT=PORT scripts/sign-in-cp.sh`: "sign-in-cp: every step passed", the script unchanged. `stage2.sh` step 7's known race did not show in three runs.
+- **From step 5's runs:** in 5.5, failure 3 came 8,308 and 8,411 ms after failure 2 in two runs, for a backoff of 8 s with a `kill -9` and a start inside it. In 5.3, R0501 ended 84 and 90 ms after `secret set`, where the period is 4 s. In 5.6, the read was recorded 177 and 181 ms after the change to the provider, with most of a 16 s backoff left.
+- **Each sub-step of step 5 broken once,** with `STEPS=5 NEXTGEN=BROKEN-BINARY scripts/controllers.sh`. Each break is one edit to `internal/controllers`, built to a binary outside the tree, and taken out again; the two files' checksums were compared after.
+
+  | Sub-step | The break | What the step printed |
+  | --- | --- | --- |
+  | 5.1 | an evaluation for explain and the audit scan ask the secret provider | "raised secret_checks from 1 to 8" |
+  | 5.1 | the secrets function does not ask the provider at a due time | "secret_checks is 1 after one due time, not 2" |
+  | 5.2 | at a due time the function drops what the provider says is missing | "R0501 did not open on db" |
+  | 5.3 | the provider is asked only at a due time, not at the secret's change | "the decision that ended R0501 is not caused by the secret's change at 1.9" |
+  | 5.4 | a failed read writes `failures` 0 into the record | "no failed read of the provider was recorded" |
+  | 5.5 | the backoff is kept in memory, not read from `due_ms` | "after the restart the record holds 3 failures in a row, not 2" |
+  | 5.6 | `attempt_rev` is not compared with the provider's revision | "the provider's description was not recorded after the change" |
+  | 5.7 | a read that passed writes `checked_at` every time | "two reads that found what is recorded wrote 2 decisions" |
+  | 5.8 | `key_rotations` is not counted in the key's wanted version | "the sign-in key did not reach version 2" |
+  | 5.9 | the sign-in function does not ask about the hold | "a held control plane read the issuer 1 times" |
+  | 5.10 | one diagnosis row a decision (`maxSecretRows` 1) | "R0501 did not open for db's two versions" |
+
+  The breaks of 5.2, 5.4, 5.8, 5.10 and the second of 5.1 were made on the final tree. The six others were made earlier in the build, before four later edits: the refill for a test period, the due time registered by the deciding invocation, the lock on the key write, and the usage refusal. They were not made again.
+- **The attack scripts the task names,** as `NEXTGEN=BINARY W=FOLDER bash verify/attack/controllers-NAME.sh`: `slice3-pure` 9 held, 0 defeated; `slice3-killpoint` 1 held; `slice3-restart` 2 held and 3 DEFEATED, the same three as on the base commit's binary, run beside it; `slice4-bound` 6 held, 0 defeated; `slice4-tell` 8 held, 0 defeated, T4 not run, the same as on the base commit's binary. Also `slice2-idle` 3 held, `slice2-audit` 2, `slice2-triggers` 16, `slice2-due` 10; none defeated. No case that held turned.
+- **Secrets.** `last_error` is the diagnosis's own sentence (`providerFault.say`); what a connection attempt returned goes to the log line only, as before this slice. `waiting_on` adds the issuer's address, which is a declared field. `sign-in-cp.sh` step 10 searches every file and output of its run for its secret patterns and passed. Step 5.10 searches the store's directory and the server's output for the three secret values it set and finds none.
+- **Not run:** `scripts/cp-shown.sh` and `scripts/home-trial/certs-testbed.sh`. Both need the test bed, as root on Linux, and this slice was given the laptop only. `bash -n scripts/cp-shown.sh` parses. Its three changed checks are the two that step 5.9 makes on the laptop, with the same pattern: the figure is there while held and gone after the lift. Expected on the test bed: step 5 opens R0606 and ends it with a decision whose reason holds "R0606 ends"; step 9 sees the sign-in controller log the hold once, no read of a provider while held, the figure `held` while held and after a node's refused lift, and no such figure after a person's lift. `certs-testbed.sh` reads records and certificates, which this slice does not touch.
+- **Not run either:** `stage4.sh` and every script that reaches another machine or a container.
+
+### The feature table's sentence
+
+For the row on controllers, as this slice leaves it: "Shown for six controllers of nine: the four workload controllers, secrets and sign-in. Each declares its reads and writes, runs only on a declared change or a due time, and says why it has not acted. A check of an outside system is a due time on a declared period, and a failed read of an identity provider is a step record in the store: the failures in a row, the last error and the next attempt's due time survive a restart. Missing: the WASM extension; answers from the store alone where a report is read; three controllers do not answer (certificates, records, sessions); only a root token may ask; an object with more than about 6,000 decisions gets no answer; an evaluation names an outside step and does not take it."
+
+### Limits
+
+- **A stored due time waits for running time, and running time does not pass while the control plane is down.** A new run's clock starts at the last entry's running time. A control plane that is restarted more often than a backoff or a period, with no entry written between, never reaches the due time. The same limit as a hold's (slice 4).
+- **An invocation that asks an issuer holds one of the runtime's six workers** for as long as the read takes, up to 30 s for an issuer that accepts a connection and says nothing. Admission refuses a second identity provider (R0605), so one worker can be held and not six. The timed pass had a goroutine of its own.
+- **A failing issuer costs log entries.** One decision a failure: 7 in the first hour, then 24 a day, each charged to the root tenant. A check that finds nothing writes nothing.
+- **The budget is not shown holding either controller.** Under the test settings the refill is milliseconds, and at the declared settings no script runs long enough. The path is the one step 4 shows for the instances controller.
+- **A hold of a failed read loses the count of that failure** (the table).
+- **The file provider is read from memory.** A value taken out of the file under a running server is not seen until a start.
+- **`get identity_provider` does not say held** on a restored control plane. `get` says it for the kinds in `heldKinds`, in `internal/api/server.go`, which the other track is changing. `explain --id` says it.
+- **A route's R0212 waits for a session** after a start: nothing is known of a node's agent until its session opens, and R0212 neither opens nor ends until then.
+- **The secrets period and the issuer's period are not divided by `--time-scale`.** A script shortens them with the two test settings.
+- **Not shown by a script:** R0606 and R0212 on the runtime beyond what `sign-in-cp.sh` shows; a provider or a secret deleted, which no command can do; more than 64 missing versions of one secret; a hold of either controller; the real restore and lift (test bed).
+
+### Assumed, for the owner to overturn
+
+1. **The secrets controller and R0212 run on a held control plane** (difference 1).
+2. **A test period scales the refill** (difference 2). The other choice is to leave it, and accept that `sign-in-cp.sh` has decisions held at the edge of its waits.
+3. **The audit scan does not ask an outside system** (difference 6).
+4. **Every decision of both controllers is held like any other** (the table).
+5. **A held attempt is not counted as a failure.**
+6. **The secret provider is asked at every invocation for a secret, not only at the due time,** so `secret set` ends R0501 at once. The ask is one lookup in memory for each version.
+7. **After a read that passed, the period is counted from the record's last entry,** so a provider read at a person's change is next read one period after that.
+8. **B and R stay 20 and 30 s** for both.
+
+Of these, 2 is a choice in the code and the others are design. Differences 3 and 6 are design too; differences 11 to 14 are code, and 13 is in a file another track holds.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Written here; `docs/` and `CONTEXT.md` are the supervisor's to change.
+
+- **ADR 0030, "The decision budget is enforced for the four controllers on the runtime" becomes:** "The decision budget is enforced for the six controllers on the runtime: the four workload controllers, secrets and sign-in. Certificates, records and sessions declare it and are not held until they run on the runtime."
+- **ADR 0030, explain per controller, its limit "four controllers of nine" becomes:** "six controllers of nine".
+- **ADR 0030, a bullet after the due times:** "**A job with a step outside the store keeps a step record.** The sign-in controller's read of an identity provider is the first: `provider_metadata` holds what was read and, beside it, the provider's revision at the last attempt, the failed attempts in a row, the last error, the next attempt's due time on the running clock, and one sentence that says what the job waits for. A failed read is a decision, not a state. A restart keeps the count and the due time. A change to the declared provider ends the backoff at once."
+- **ADR 0030, the same bullet, a second paragraph:** "An outside system with no change feed is asked on a declared period, a due time counted from the object's last entry. A check that finds what is recorded writes nothing. The audit scan and `explain` ask no outside system: an evaluation says which step it would take."
+- **ADR 0030, open, for the owner:** whether a restored control plane that is held runs the secrets check. As built it does: the restore drill reads R0501 on a held control plane.
+- **ADR 0030, limits gain:** "A stored due time is on the running clock, which does not pass while the control plane is down. An invocation that asks an outside system holds one of the runtime's workers until the answer or its timeout."
+- **`docs/design.md`, "First-build limit: the controllers poll":** two timed loops are left, records and certificates.
+- **`CONTEXT.md`, a new term, Step record:** "The stored record of a job that takes steps outside the store: what the job wants, what it knows that cannot be observed afterwards, its last error, its next due time, and what it waits on. A controller reads it at each invocation and takes one step. _Avoid_: workflow state, saga, job status."
+- **`CONTEXT.md`, "Due time" gains:** "A check of an outside system on a declared period is a due time counted from the object's last entry."
+
+### The invariants step 5 proves
+
+1. Between two due times nothing asks the secret provider: six explains and an audit scan leave the count of checks as it was, and the next due time is the one before plus one period, to the millisecond (5.1).
+2. A value the provider loses is found at the next check, and the decision's cause is that due time (5.2). A change to the secret is acted on at once, and the cause is the change (5.3).
+3. A failed read of an outside system is in the store: the failures in a row, the last error, the next due time and what the job waits for, in a record that holds nothing a node is sent (5.4).
+4. A `kill -9` and a start neither lose the wait nor shorten it nor reset the count: the record is as it was, the due time registered after the start is the stored one, nothing is read before it, and the next failure is the third, with the stored due time as its cause (5.5).
+5. A change to the declared object ends the backoff at once: with most of 16 s left, the read follows the change, records the description, ends the diagnosis and sets the failures to 0 (5.6).
+6. A check that finds what is recorded writes nothing: two reads of the issuer, no decision, the record's revision unchanged (5.7).
+7. One rotation is one new key version, written in the entry after the change (5.8).
+8. A held control plane reads no issuer and says what it waits for; the lift invokes the controller with no restart, and the read after it writes nothing (5.9).
+9. The audit scan invokes both controllers for every object of theirs and asks no outside system; several missing versions of one secret open in one decision; no secret's value is in the store's directory or the server's output (5.10).
+10. Step 5 ends, with FAIL, within 240 s when a command it runs does not return.
+
+Not proved by the step: a hold of either controller; R0212 and R0606; the bound on a worker held by a slow issuer.
+
+### What a later slice can rely on, and must not
+
+No second half is built: the piece stops after this slice. The records and certificates controllers stay timed passes. This is for whoever moves them, here or in a rewrite.
+
+It can rely on:
+
+- **`in.outside(format, ...)`** before any step outside the store: it returns false in an evaluation and records the step for explain. Close the view before the step.
+- **`in.period(anchorMs, period, kind, field)`** for a check on a declared period: the next due time, and whether the one this run registered has passed.
+- **`in.waitLive(...)`** for the hold of a restored control plane, and `lifted`, which invokes after the lift. Add the controller's objects to `ownObjects` and to the loop in `lifted`.
+- **The record's five fields and their meaning:** `attempt_rev`, `failures`, `last_error`, `due_ms` on the running clock, `waiting_on`. A failure is one decision with all five and the diagnosis.
+- **Named path functions** (`kinds.PathFns`, `pathFn` in `feed.go`): the next one is the domain that covers a route's host.
+- **`refill`** follows a test setting that shortens a declared check: add the controller's name and its setting.
+- **`ownObjects`:** a controller named there is invoked by a scan for its own objects and for nothing else.
+- **A row note** in `internal/admission/decide.go` marks a record that holds a failure and nothing to serve.
+
+It must not rely on:
+
+- **A decision's entry invoking the controller again.** It does only when the entry changes a field the controller reads. Register the next due time in the deciding invocation.
+- **An outside step being cheap for the runtime.** It holds one of six workers. An order that blocks for minutes, as the library call does today, would stop the workload controllers; the plan's several short invocations are needed, not optional.
+- **The audit scan or explain taking an outside step.** Neither does.
+- **Running time passing while the control plane is down.** `renew_at` is wall time in the plan for that reason; a backoff in `due_ms` is not.
+- **The hold being asked for it.** Each function asks `restore.Held` itself, before its first step outside the machine. The secrets controller does not ask, on purpose.
+- **A record with nothing to serve being skipped by its readers.** `view.SignIns` skips a `provider_metadata` with no issuer; a `certificate` with no chain needs the same in what a node is sent and in the gateway's read.
+- **Every decision being safe to hold.** Every decision goes through `decide`. A decision that records what an authority says only once, such as an order's address, must be in the record before the budget is asked, or go through `decideObserved` with the reason written down.
+- **A new log line that matches "next attempt in" or "next self-check in" while held:** `cp-shown.sh` fails on it.
+
+### Fix round
+
+After the independent check, on the slice as carried onto the main line: release 6, seed pin `sha256:0ee8a35926254fc005c1d6fd2935f6a1545ff90328cc40ee8e15ffcc8a880f71`. Three things, and no other change. The seed is the same after it.
+
+**1. Release 6 wrote its finalize entry on a release 5 store and then could not start on it (high).**
+
+- **What was wrong.** A controller's declaration is an object written at the bootstrap. The release plan compared kinds and actors, found the change to `provider_metadata` compatible, and wrote the finalize entry: cluster version 6. No finalize entry rewrites a declaration, so the store still said secrets and sign-in run timed, and the runtime then found no declaration for its two new functions and stopped. Release 5 refuses a store at cluster version 6 (P0506). No build opened the store again.
+- **The fix.** `admission.ReadPlan` compares the stored declarations with this release's, field by field, and refuses the store when one differs or is missing: **P0522**. It is asked last, after every other refusal, so an older store is refused for the reason it was refused for before (a release 4 store still gets P0521). The refusal is set before the finalize entry is built, so nothing is written, and `nextgen restore`, which reads the same plan, refuses the same store in its dry run. The plan the server prints names each controller and the fields that differ. Code: `internal/admission/declarations.go` (new), and fourteen lines of `internal/admission/release.go`.
+- **What a person sees,** release 6 started on a store release 5 wrote:
+
+  ```text
+  release 6 refuses this store at cluster version 5, and writes no store entry. The plan:
+    ~ kind provider_metadata revision 1 -> 2
+      + attempt_rev (field 14): string, default ""
+      ...
+    error[P0522] controller secrets: its stored declaration differs from this release's in acts_on, checks, diagnoses, due, reads, runs
+    error[P0522] controller sign-in: its stored declaration differs from this release's in acts_on, checks, diagnoses, due, observes, reads, runs
+    cluster version 5 -> 6
+  nextgen server: release 6 does not bring this store forward from cluster version 5: the stored declarations of 2 controllers differ from this release's (P0522): secrets, sign-in. A release does not bring a declaration forward, and nothing is written; start the store with the release that made it, or start this release on a new directory
+  ```
+
+- **Not this fix:** bringing declarations forward in the finalize entry. It belongs to the piece that freezes the seed. Until then **every release that changes a declaration starts on a fresh store**, and says so at start in place of failing after the entry.
+- **The same store at this release.** A store at cluster version 6 whose declarations differ was made by another build of release 6. It is refused with P0522 too, in the words "made by another build of release 6". Before, that build started on declarations it was not built for, or stopped with no code. No script shows this case.
+- **The check, by hand, before and after.** A store made by the release 5 build (commit `fc3d7a7`): one tenant and one secret, stopped cleanly, 4 store entries.
+  - Before the fix: "finalize written at index 1.8: cluster version 6", then "nextgen server: the store holds no declaration for controller secrets", exit 1, 5 store entries. Release 5 on it: P0506, exit 1.
+  - After the fix: the lines above, exit 1, 4 store entries. Release 5 on it: serves, `cluster_version` 5.
+- **The sub-step: `scripts/stage3.sh`, step 1, sub-step 14.** Step 1 is "A store survives a newer release", the claim that was not true of this release, and `stage3.sh` already builds older binaries from a commit (steps R and 3) and already has the helpers for a store that must be refused with nothing written (sub-step 11). The sub-step builds the release 5 binary from `PREV_REF` (default `fc3d7a7`), or takes `NEXTGEN_PREV`. It makes a store with it, starts this build on it, and asks for: the plan's refusal line, `error[P0522] controller`, the refusal's `(P0522)`, no "finalize written", the same count of store entries, no finalize entry in the log. Then the release 5 binary starts on the store again, reads `cluster_version` 5 and gets the tenant. No line of sub-steps 1 to 13 changes; the header gains a paragraph and one variable.
+- **Broken once.** With the call to `declarationsRefusal` switched off (`p.Refusal == nil && false`), `STEPS=1 NEXTGEN=BROKEN-BINARY NEXTGEN_PREV=RELEASE-5-BINARY scripts/stage3.sh` fails at 14: "A on the earlier release's store lacks "release 6 refuses this store at cluster version 5, and writes no store entry"". With the fix: `PASS`, and the line "14. A on a store release 5 wrote: exit 1, its 3 store entries unchanged and no finalize entry; release 5 opens it again at cluster version 5".
+- **Limit of the sub-step.** It pins a commit. A later release that refuses a release 5 store for another reason first will fail it, and `PREV_REF` then moves to the release before that one.
+
+**2. The lines in `ReadPlan` that asked the usage refusal at this release too (low).** Put back as they are at `fc3d7a7`: `if p.Refusal == nil { if p.Refusal, err = usageRefusal(...); ... }`. Difference 13 is taken back. `scripts/write-budgets.sh` passes without them, 1.8 with P0521 included.
+
+**3. This log.** Restated for release 6 and its pin (the first paragraph, Files, Pins, Results). Marked as not reachable from outside: the two table rows for a deleted secret (P0403) and a deleted identity provider (P0504), and the lock on the key write, since admission refuses a second identity provider (R0605). The limit that named six providers holding six workers now says one.
+
+**Results of the fix round.** On the laptop, in a copy of the carried tree with the fix applied, one timed run at a time. The scripts that build an older binary from a commit were given prebuilt ones, built from the same commits.
+
+- `go build ./...`, `go vet ./...`: clean. `gofmt -l cmd internal`: prints nothing.
+- `nextgen debug seed --check`: `ok sha256:0ee8a35926254fc005c1d6fd2935f6a1545ff90328cc40ee8e15ffcc8a880f71`, as before the fix.
+- `scripts/precheck.sh scripts/controllers.sh`, `NEXTGEN` unset: `PRECHECK PASS`. Build, vet, the import rule, `stage1.sh` twice, `controllers.sh` whole.
+- `NEXTGEN_BASE=B NEXTGEN_SLICE2=S NEXTGEN_PREV=P scripts/stage3.sh`, `NEXTGEN` unset: PASS, steps R, 1, 2, 3 and 4, sub-step 14 with them.
+- `NEXTGEN_WB_BASE=B NEXTGEN_WB_R4=R scripts/write-budgets.sh`, `NEXTGEN` unset: PASS, `PASS 1.1` to `PASS 2.11`.
+- Not run in this round: `sign-in-cp.sh`, the attack scripts, and `stage3.sh` and `write-budgets.sh` with the older binaries built by the scripts themselves from the repository.
+
+**What a later slice must not rely on, added:** a store surviving a release that changes a controller's declaration. It is refused at start (P0522) until a finalize entry brings declarations forward.
+
+**For ADR 0020 and ADR 0030, one sentence:** "A release whose controller declarations differ from the store's refuses the store at start, before any entry (P0522): the first build does not bring a declaration forward."

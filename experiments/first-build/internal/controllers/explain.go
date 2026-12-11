@@ -36,6 +36,7 @@ import (
 // evaluation is what a controller's function said when it was evaluated and not applied.
 type evaluation struct {
 	decides []string   // the reason of each decision it would propose
+	steps   []string   // each step outside the store it would take (outside)
 	holds   []hold     // each decision it would not propose now, and until when (hold.go)
 	dues    []wait     // the due times it would register
 	reads   []readWait // the declared reads it waits on
@@ -117,6 +118,45 @@ func (in *invocation) orRead(kind, field string) {
 	w.read += ", or to " + name + ", a read it declared"
 }
 
+// outside says whether the invocation takes a step outside the store now: it asks an outside
+// system, or makes a write that is not a decision. An evaluation takes none, and keeps what
+// the step is as its answer. It is the one place such a step is not taken.
+func (in *invocation) outside(format string, a ...any) bool {
+	if in.dry != nil {
+		in.dry.steps = append(in.dry.steps, fmt.Sprintf(format, a...))
+		return false
+	}
+	return true
+}
+
+// waitLive ends an invocation that waits, with no due time, for a person to say that this
+// restored control plane is the live one (restore.Held). The lift invokes the controller.
+func (in *invocation) waitLive(format string, a ...any) error {
+	if in.dry != nil {
+		in.dry.reads = append(in.dry.reads, readWait{what: fmt.Sprintf(format, a...),
+			read: "the hold of a restored control plane, which a person ends with `nextgen restore live`; that invokes this controller"})
+	}
+	return nil
+}
+
+// period is the due time of a check on a declared period (plans/controllers.md, decision 7,
+// form 3): the running time of the anchor entry, in ms, plus the smallest whole number of
+// periods that lies after now. passed says that the due time this run registered for the
+// check has passed and no invocation has run since: the check is due now.
+//
+// After a restart nothing is registered and the running clock starts at the last entry's
+// time, so the next check is the first boundary after that: never earlier than it was.
+func (in *invocation) period(anchorMs int64, p time.Duration, kind, field string) (next time.Duration, passed bool) {
+	now := time.Duration(in.c.running())
+	a := time.Duration(anchorMs) * time.Millisecond
+	p = max(p, time.Millisecond)
+	next = a + max((now-a)/p+1, 1)*p
+	if w := in.prev; w != nil && w.kind == kind && w.field == field && w.form == "period" && w.at <= now && w.at > a {
+		passed = true
+	}
+	return next, passed
+}
+
 // buckets are the damping buckets the invocation reads and writes: a copy when it is only
 // evaluated, so that explain changes nothing.
 func (in *invocation) buckets() *diag.Buckets {
@@ -195,6 +235,13 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 		ev := &evaluation{}
 		in := &invocation{c: c, ctx: ctx, ctl: ctl, obj: id, trig: entry.Trigger{Kind: "explain"}, at: v.Index(),
 			v: view.NewDeclared(keepOpen{v}, ctl.decl.Declaration), dry: ev}
+		// The due time this run registered, as an invocation would find it: a check on a
+		// period is due once that time has passed (period).
+		r.mu.Lock()
+		if w := r.waits[pair{ctl.name, id}]; w != nil {
+			in.prev = &wait{at: w.at, kind: w.kind, field: w.field, form: w.form, reason: w.reason}
+		}
+		r.mu.Unlock()
 		if in.o, err = in.v.ObjectByID(id); err == nil {
 			err = c.call(in)
 		}
@@ -226,10 +273,13 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 					soonest = h.until
 				}
 			}
-		case len(ev.decides) > 0:
+		case len(ev.decides)+len(ev.steps) > 0:
 			a.Answer = "decide"
 			for _, d := range ev.decides {
 				a.Now = append(a.Now, "it would decide: "+d)
+			}
+			for _, s := range ev.steps {
+				a.Now = append(a.Now, "it would take a step outside the store, which an evaluation does not take: "+s)
 			}
 		case len(ev.dues)+len(ev.reads) > 0:
 			a.Answer = "waiting"

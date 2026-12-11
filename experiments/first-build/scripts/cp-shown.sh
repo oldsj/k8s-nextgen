@@ -537,8 +537,10 @@ PY
 	[ "$nr" = 1 ] && [ "$nc" = 1 ] || fail "the hold was logged $nr times by records and $nc by certificates, not once each"
 	grep "controller:records: this control plane was restored" "$WORK/r9.out" | cut -c1-230 | sed 's/^/    /'
 	nx 0 status
-	need "held" "status while held"
-	say "$OUT" | grep -i held | head -1 | cut -c1-200 | sed 's/^/    status: /'
+	# The figure named held, whose value is the hold's sentence. The word alone is also in
+	# failed_held, controller_failures_held and held_NAME, which every status prints.
+	say "$OUT" | grep -q '^held  *this control plane was restored' || fail "status while held lacks the figure held: $OUT"
+	say "$OUT" | grep '^held  *this control plane was restored' | head -1 | cut -c1-200 | sed 's/^/    status: /'
 	for g in "domain tb" "route nine" "certificate tb"; do
 		nx 0 get $g --tenant "$([ "${g%% *}" = route ] && echo t1 || echo root)"
 		need "held" "get $g while held"
@@ -548,7 +550,7 @@ PY
 	OUT=$(NEXTGEN_TOKEN=$TOKEN_node "$BIN" restore live --dir "$DIR" 2>&1) && fail "a node's token lifted the hold: $OUT"
 	say "    node: $(say "$OUT" | head -1 | cut -c1-200)"
 	nx 0 status
-	need "held" "status after a node's refused lift"
+	say "$OUT" | grep -q '^held  *this control plane was restored' || fail "status after a node's refused lift lacks the figure held: $OUT"
 	say "PASS a node's token is refused for the lift, and the hold stays"
 	t0=$(date +%s)
 	nx 0 restore live
@@ -560,7 +562,7 @@ PY
 	waitfor 30 "R0411.*late9.$Z A 192.0.2.10" decisions --from 1.0 --kind diagnosis
 	[ "$(dq "late9.$Z")" = 192.0.2.10 ] || fail "late9.$Z was removed"
 	nx 0 status
-	case $OUT in *"held: yes"*|*"is held"*) fail "status still says held: $OUT" ;; esac
+	say "$OUT" | grep -q '^held  *this control plane was restored' && fail "status still has the figure held: $OUT"
 	say "PASS lifted by a person, with no restart: within $(($(date +%s) - t0)) s nine.$Z is written, b.$Z (its route deleted in this store) removed, sub's certificate ordered and issued; late9.$Z, written after the backup, is left alone and listed in R0411"
 	stop
 	TOK=$MAINTOK

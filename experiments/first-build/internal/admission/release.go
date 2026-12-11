@@ -25,7 +25,9 @@ import (
 //   - a store at a cluster version above this release is refused;
 //   - a store at this release's version whose seed kinds differ from this build's was made by
 //     another build of the release, and is refused;
-//   - a store at a lower version is brought forward when every change is compatible.
+//   - a store at a lower version is brought forward when every change is compatible;
+//   - a store whose controller declarations differ from this release's is refused: no
+//     finalize entry rewrites them (plans/controllers.md, slice 5, fix round).
 //
 // ADR 0020's rule that a member refuses a store more than one release below it is not
 // enforced (decision 6 (b)): compatible changes compose.
@@ -35,6 +37,9 @@ type ReleasePlan struct {
 	From, To int // the store's cluster version, and this release's
 	Kinds    kinds.ReleasePlan
 	Actors   []string // the controllers the store has no actor for
+	// Declarations says, for each controller whose stored declaration is not this release's,
+	// what differs. No release brings a declaration forward: any line here refuses the store.
+	Declarations []string
 	// Refusal is why the store is refused, or nil. A refused store is not written.
 	Refusal error
 
@@ -72,6 +77,9 @@ func (p *ReleasePlan) Lines() []string {
 	}
 	for _, c := range p.Actors {
 		out = append(out, "  + actor controller:"+c)
+	}
+	for _, d := range p.Declarations {
+		out = append(out, fmt.Sprintf("  error[%s] %s", CodeDeclarations, d))
 	}
 	if p.unapplied != "" {
 		out = append(out, fmt.Sprintf("  error[%s] the finalize entry would not apply: %s", kinds.CodeNotApplied, p.unapplied))
@@ -228,6 +236,11 @@ func ReadPlan(ctx context.Context, s store.Store, b store.Budget) (*ReleasePlan,
 	}
 	if p.Refusal == nil {
 		if p.Refusal, err = usageRefusal(v, root.ID, bootstrap); err != nil { // usage.go
+			return nil, err
+		}
+	}
+	if p.Refusal == nil {
+		if err = p.declarationsRefusal(v); err != nil { // declarations.go
 			return nil, err
 		}
 	}

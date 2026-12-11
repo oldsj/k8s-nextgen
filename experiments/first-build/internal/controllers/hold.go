@@ -96,10 +96,28 @@ func budgetEnd(b int64, refill time.Duration, have int, newest, nth, now time.Du
 
 // refill is one controller's refill time, scaled like every other running-clock duration:
 // the declaration's refill_ms divided by the server's --time-scale.
+//
+// A test setting that shortens a controller's check of an outside system shortens its refill
+// by the same ratio: it is a time scale for that controller alone (plans/controllers.md,
+// "Build log: slice 5, first half"). A script that reads an issuer every 3 s and not every
+// 10 min writes in minutes what the declared period writes in a day, and a budget kept at
+// the declared refill would hold its decisions for up to 30 s each.
 func (c *Controllers) refill(ctl *controller) time.Duration {
 	d := time.Duration(ctl.decl.RefillMs) * time.Millisecond
 	if s := c.o.Timing.Scale; s > 1 {
 		d /= time.Duration(s)
+	}
+	var test time.Duration
+	switch ctl.name {
+	case "secrets":
+		test = c.o.SecretsPeriod
+	case "sign-in":
+		test = c.o.SignIn.Refresh
+	}
+	for _, ch := range ctl.decl.Checks {
+		if declared := time.Duration(ch.PeriodMs) * time.Millisecond; test > 0 && test < declared {
+			d = time.Duration(float64(d) * float64(test) / float64(declared))
+		}
 	}
 	return max(d, time.Millisecond)
 }

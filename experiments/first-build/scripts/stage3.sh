@@ -21,6 +21,11 @@
 # tree's, B1 as this tree's release with B's seed. It needs the source tree
 # even when NEXTGEN is given. Step 2 builds B too, unless step 1 left it.
 #
+# Step 1's last sub-step needs a binary of an earlier release whose controller
+# declarations are not this tree's. It builds one from PREV_REF (default: the
+# last commit of release 5) as step R does, or takes NEXTGEN_PREV, a prebuilt
+# one. This build refuses its store before it writes anything (P0522).
+#
 # Step 3 needs a binary from before slice 3 (release 1). It builds one from
 # SLICE2_REF (default: the commit slice 3 was built on) as step R does, or takes
 # NEXTGEN_SLICE2, a prebuilt one. This build refuses its store (decision 12).
@@ -65,6 +70,7 @@ WORK=$(mktemp -d "$TMPROOT/stage3.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 BASE_REF=${BASE_REF:-6efc48e71826728d85a9c11ac8f4f21db9094771}
 SLICE2_REF=${SLICE2_REF:-5b75c17c804a802e08f5db5ed4d90ff1333711c2}
+PREV_REF=${PREV_REF:-fc3d7a7786254e162d6dae188065d6ebf6a72708}
 STEPS=${STEPS:-"R 1 2 3 4"}
 # RA: this tree's release. RB: one above it, for step 1's overlays.
 RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go")
@@ -828,6 +834,48 @@ EOF
 	rm -rf "$OV" "$WORK/s0" "$WORK/crash" "$WORK/c" "$WORK/b1" "$WORK/r10" "$WORK/backups" "$C" "$B1"
 	wants 2 || rm -f "$B" # step 2 uses B
 	say "13. stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
+
+	# 14. A store an earlier release wrote, whose controller declarations are not this
+	# tree's. A declaration is written at the bootstrap, and no finalize entry rewrites
+	# one. A refuses the store before it writes anything (P0522), naming each controller
+	# whose declaration differs, and the release that made the store opens it again.
+	# A build that fails: one that does not compare the stored declarations with its own
+	# writes its finalize entry and then cannot start, and no build opens the store after.
+	PREV=${NEXTGEN_PREV:-}
+	if [ -z "$PREV" ]; then
+		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel) || fail "not in a git checkout; give NEXTGEN_PREV"
+		mkdir -p "$WORK/prevsrc"
+		(cd "$TOP" && git archive "$PREV_REF" experiments/first-build) | tar -x -C "$WORK/prevsrc" || fail "git archive $PREV_REF"
+		(cd "$WORK/prevsrc/experiments/first-build" && nice -n 19 go build -p 2 -o "$WORK/nextgen-prev" ./cmd/nextgen) || fail "go build at $PREV_REF"
+		rm -rf "$WORK/prevsrc"
+		PREV=$WORK/nextgen-prev
+	fi
+	D=$WORK/prev
+	start "$PREV" "$D"
+	RP=$(field cluster_version "$PREV")
+	[ "$RP" -lt "$RA" ] || fail "the earlier release's binary makes a store at cluster version $RP, not below release $RA"
+	nx 0 "$PREV" apply -f "$WORK/demo.json" --tenant root
+	stop
+	L=$(entries "$D")
+	refused "$A" "$D" a-on-prev
+	C14=$CODE
+	OUT=$(cat "$WORK/a-on-prev.out" "$WORK/a-on-prev.err")
+	need "release $RA refuses this store at cluster version $RP, and writes no store entry" "A on the earlier release's store"
+	need "error[P0522] controller " "A's plan for the earlier release's store"
+	need ": its stored declaration differs from this release's in " "A's plan for the earlier release's store"
+	need "(P0522)" "A's refusal of the earlier release's store"
+	has "finalize written" && fail "A wrote its finalize entry on the earlier release's store: $OUT"
+	[ "$(entries "$D")" = "$L" ] || fail "A wrote $(($(entries "$D") - L)) entries on the earlier release's store"
+	[ "$(finalizes "$D")" = 0 ] || fail "A wrote a finalize entry on the earlier release's store"
+	REF14=$(tail -1 "$WORK/a-on-prev.err")
+	start "$PREV" "$D"
+	[ "$(field cluster_version "$PREV")" = "$RP" ] || fail "the earlier release's store is at cluster version $(field cluster_version "$PREV") after A's refusal, not $RP"
+	nx 0 "$PREV" get tenant demo --tenant root
+	stop
+	D=$WORK/s
+	say "14. A on a store release $RP wrote: exit $C14, its $L store entries unchanged and no finalize entry; release $RP opens it again at cluster version $RP:"
+	say "    ${REF14#nextgen server: }"
+	rm -rf "$WORK/prev" "$WORK/nextgen-prev"
 fi
 
 if wants 2; then

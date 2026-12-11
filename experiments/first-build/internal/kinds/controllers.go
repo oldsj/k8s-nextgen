@@ -51,9 +51,13 @@ var DueForms = []string{
 // Durations are the declared durations a due time may name: timing.Settings' fields.
 var Durations = []string{"settle", "progress_deadline", "reset_after", "child_oom", "refill"}
 
-// PathFns are the release's named functions a path may use. None is built yet: the timed
-// loops need the first one (the domain that covers a route's host), in slice 5.
-var PathFns = []string{}
+// PathFns are the release's named functions a path may use (plans/controllers.md, slice 5):
+//
+//	sign-in-key  from the root tenant's secret sign-in-key: every identity provider. Any
+//	             other secret leads nowhere.
+//	routes       every route in every tenant: for a read that rarely changes, such as a
+//	             gateway's node or a tenant's default gateway.
+var PathFns = []string{"sign-in-key", "routes"}
 
 // DeclRead is one kind and field a controller reads, with the path from a changed row of that
 // kind to the object the controller acts on. Own marks rows the controller itself wrote: such
@@ -539,9 +543,16 @@ const (
 	DefaultRefillMs = 30_000
 )
 
+// The declared periods of the two outside checks on the runtime, in ms (decision 7, form 3).
+const (
+	SecretProviderPeriodMs = 600_000 // the secret provider, asked about one secret's versions
+	IssuerPeriodMs         = 600_000 // an identity provider's description and keys
+)
+
 // SeedDeclarations are the release's nine declarations, in the order of Controllers. The four
-// workload controllers run on the runtime. The four timed loops and the sessions controller
-// state only what they write, until their own slices move them.
+// workload controllers, secrets and sign-in run on the runtime. The certificates and records
+// loops and the sessions controller state only what they write, until their own slices move
+// them.
 func SeedDeclarations() []Declaration {
 	ds := []Declaration{
 		{Name: "sessions", Runs: RunsSession, Writes: []string{"node_session"}},
@@ -610,8 +621,39 @@ func SeedDeclarations() []Declaration {
 				rd("diagnosis", "field:target", false, FieldState, "state", "code"),
 				holdReads())},
 		{Name: "certificates", Runs: RunsTimed, Writes: []string{"certificate", "diagnosis"}},
-		{Name: "secrets", Runs: RunsTimed, Writes: []string{"diagnosis"}},
-		{Name: "sign-in", Runs: RunsTimed, Writes: []string{"provider_metadata", "diagnosis"}},
+		// A secret: the provider holds every version the store names. Nothing is recorded but
+		// an open R0501. The provider has no change feed: it is asked on a period anchored at
+		// the secret's last entry.
+		{Name: "secrets", Runs: RunsRuntime, ActsOn: []string{"secret"},
+			Reads: cat(
+				rd("secret", "self", false, FieldState, "version", "versions"),
+				rd("diagnosis", "field:target", true, FieldState, "target", "code", "state", "facts")),
+			Writes:    []string{"diagnosis"},
+			Due:       []DeclDue{{Kind: "secret", Field: FieldState, Form: "period", Clock: "running"}},
+			Checks:    []DeclCheck{{System: "secret-provider", PeriodMs: SecretProviderPeriodMs}},
+			Diagnoses: []string{"R0501"}},
+		// An identity provider: its recorded description and keys are what the issuer serves,
+		// and the sign-in key has one version per rotation. provider_metadata is the step
+		// record. A route: R0212 while its gateway's node cannot be sent it.
+		{Name: "sign-in", Runs: RunsRuntime, ActsOn: []string{"identity_provider", "route"},
+			Reads: cat(
+				// attempt_rev compares the provider's revision, so any change to it is read.
+				rd("identity_provider", "self", false, FieldAny, FieldState, "issuer", "ca", "key_rotations"),
+				rd("provider_metadata", "field:provider", true, FieldState, "provider", "issuer", "authorization_endpoint", "token_endpoint",
+					"end_session_endpoint", "jwks_uri", "token_auth", "algs", "scopes", "pkce", "jwks", "jwks_sha256", "checked_at",
+					"attempt_rev", "failures", "last_error", "due_ms", "waiting_on"),
+				rd("secret", "fn:sign-in-key", false, FieldState, "version", "versions"),
+				rd("route", "self", false, FieldState, "who", "gateway"),
+				rd("gateway", "fn:routes", false, FieldState, "node"),
+				rd("tenant", "fn:routes", false, "gateway"),
+				rd("diagnosis", "field:target", true, FieldState, "target", "target_rev", "code", "state")),
+			Observes: []string{"node.session"},
+			Writes:   []string{"provider_metadata", "diagnosis"},
+			Due: []DeclDue{
+				{Kind: "provider_metadata", Field: "due_ms", Form: "field", Clock: "running"},
+				{Kind: "provider_metadata", Field: FieldState, Form: "period", Clock: "running"}},
+			Checks:    []DeclCheck{{System: "issuer", PeriodMs: IssuerPeriodMs}},
+			Diagnoses: []string{"R0601", "R0602", "R0603", "R0604", "R0606", "R0212"}},
 		{Name: "records", Runs: RunsTimed, Writes: []string{"dns_record", "diagnosis"}},
 	}
 	for i := range ds {

@@ -295,9 +295,19 @@ func server(args []string) error {
 		signIn.Refresh, signIn.Backoff = d, d
 	}
 	signIn.AllowLoopback = os.Getenv("NEXTGEN_TEST_HOOKS") == "1" && os.Getenv("NEXTGEN_SIGNIN_ALLOW_LOOPBACK") == "1"
+	// The secrets controller asks the provider about each secret every 10 min. A test may
+	// shorten the period, with the test hooks on.
+	var secretsPeriod time.Duration
+	if d, err := time.ParseDuration(os.Getenv("NEXTGEN_SECRETS_PERIOD")); err == nil && d > 0 && os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
+		secretsPeriod = d
+	}
+	// A test may name a file of versions whose values a check removes from the provider.
+	if os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
+		secSvc.TestRemove = os.Getenv("NEXTGEN_TEST_SECRET_REMOVE")
+	}
 	ctrls = controllers.New(controllers.Options{Timing: t, Store: s, Admit: adm, Evidence: ev, Sessions: reg, Budget: store.ScanBudget,
 		Buckets: buckets, Clock: clock, Logf: logf,
-		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc, SignIn: signIn})
+		Certs: controllers.CertOptions{Secrets: secSvc, DNSAuthority: *dnsAuthority}, Secrets: secSvc, SecretsPeriod: secretsPeriod, SignIn: signIn})
 	ev.OnChange = ctrls.EvidenceChanged
 	if err := ctrls.Start(ctx); err != nil {
 		return err

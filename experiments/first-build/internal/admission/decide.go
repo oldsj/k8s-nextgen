@@ -670,6 +670,11 @@ func note(dr *decided) string {
 	case "certificate":
 		return join("not_after", get("not_after"), "renew_at", get("renew_at"))
 	case "provider_metadata":
+		// A failed attempt is marked: the row records no read, only the step record's count
+		// and the next attempt's due time.
+		if f := get("failures"); f != "" && f != "0" {
+			return join("issuer", get("issuer"), "checked_at", get("checked_at"), "failed attempts", f, "due_ms", get("due_ms"))
+		}
 		return join("issuer", get("issuer"), "checked_at", get("checked_at"))
 	case "instance":
 		s := join("", get("state"), "generation", get("generation"), "node", get("node"))

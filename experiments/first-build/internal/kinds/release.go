@@ -460,6 +460,10 @@ var SeedPins = map[int]string{
 	// have written it without charging. The pin covers the controller declarations as slice 4
 	// of the controller model left them at release 4.
 	5: "sha256:c5ae1e052ec90f2652ef7769c3fec53cce37da010bfad3efc2abb8927c5eaec3",
+	// The controller model, slice 5, first half: the secrets and sign-in controllers'
+	// declarations are filled in and run on the runtime, and provider_metadata gains the
+	// fields of a step record (attempt_rev, failures, last_error, due_ms, waiting_on).
+	6: "sha256:0ee8a35926254fc005c1d6fd2935f6a1545ff90328cc40ee8e15ffcc8a880f71",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

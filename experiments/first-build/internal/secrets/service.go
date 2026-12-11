@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +34,11 @@ type Service struct {
 	Admit    *admission.Admitter
 	Provider *File
 	Budget   store.Budget
+	// TestRemove is a test hook: a file of lines "NAME VERSION". A check of a secret of that
+	// name first removes the listed version's value from the provider, as a person with the
+	// sealed file and its key could by hand. The file provider holds its file in memory, so
+	// a running server sees no other change to it.
+	TestRemove string
 
 	mu sync.Mutex // one secret command at a time, so two sets cannot take one version number
 }
@@ -653,15 +660,6 @@ func (s *Service) CanWrite(ctx context.Context, p authz.Principal, tenant, name 
 	return nil
 }
 
-// Missing is one version the store names that the provider does not hold.
-type Missing struct {
-	Tenant  string // the tenant's path
-	Secret  ident.ID
-	Name    string
-	Version int64
-	Current int64 // the secret's latest version
-}
-
 // each calls f for every live secret in every tenant.
 func (s *Service) each(ctx context.Context, f func(t store.Tenant, o store.Object, latest int64, versions []view.SecretVersion)) error {
 	v, err := s.Store.Read(ctx, s.Budget)
@@ -708,28 +706,37 @@ func (s *Service) each(ctx context.Context, f func(t store.Tenant, o store.Objec
 	return nil
 }
 
-// Missing lists every version the store names, in every tenant, that the provider lacks: the
-// state after a store is restored without its sealed file, or with an older one. A destroyed
-// version is not missing. It also sweeps: a version the store records as destroyed whose
-// value the provider still holds, as after a crash inside Destroy, is removed.
-func (s *Service) Missing(ctx context.Context) ([]Missing, error) {
-	var out []Missing
+// Check asks the provider about one secret's versions, as the store names them, and lists
+// those it lacks: the state after a store is restored without its sealed file, or with an
+// older one. A destroyed version is not missing. It also sweeps: a version the store records
+// as destroyed whose value the provider still holds, as after a crash inside Destroy, is
+// removed. It reads no value. The secrets controller calls it for one secret at a time
+// (plans/controllers.md, slice 5).
+func (s *Service) Check(tenant ident.ID, name string, versions []view.SecretVersion) ([]int64, error) {
+	var out []int64
 	var sweepErr error
-	err := s.each(ctx, func(t store.Tenant, o store.Object, latest int64, versions []view.SecretVersion) {
-		for _, x := range versions {
-			has := s.Provider.Has(t.ID, o.Name, x.N)
-			switch {
-			case x.DestroyedAt != "" && has:
-				if err := s.Provider.Destroy(t.ID, o.Name, x.N); err != nil {
-					sweepErr = err
+	if s.TestRemove != "" {
+		// The test hook: each line "NAME VERSION" of the file that names this secret has its
+		// value removed from the provider now, whatever the tenant.
+		b, _ := os.ReadFile(s.TestRemove)
+		for _, line := range strings.Split(string(b), "\n") {
+			if f := strings.Fields(line); len(f) == 2 && f[0] == name {
+				if n, err := strconv.ParseInt(f[1], 10, 64); err == nil {
+					s.Provider.Destroy(tenant, name, n)
 				}
-			case x.DestroyedAt == "" && !has:
-				out = append(out, Missing{Tenant: t.Path, Secret: o.ID, Name: o.Name, Version: x.N, Current: latest})
 			}
 		}
-	})
-	if err == nil {
-		err = sweepErr
 	}
-	return out, err
+	for _, x := range versions {
+		has := s.Provider.Has(tenant, name, x.N)
+		switch {
+		case x.DestroyedAt != "" && has:
+			if err := s.Provider.Destroy(tenant, name, x.N); err != nil {
+				sweepErr = err
+			}
+		case x.DestroyedAt == "" && !has:
+			out = append(out, x.N)
+		}
+	}
+	return out, sweepErr
 }

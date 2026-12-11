@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/derive"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -353,10 +354,55 @@ func (c *Controllers) follow(read func() (store.View, error), kr kinds.KindRev, 
 			if next, err = c.released(read, kr, chg); err != nil {
 				return nil, err
 			}
+		case "fn":
+			if next, err = c.pathFn(read, s.Arg, o); err != nil {
+				return nil, err
+			}
 		}
 		cur = next
 	}
 	return cur, nil
+}
+
+// pathFn walks a path's named function from the changed row o (kinds.PathFns):
+//
+//	sign-in-key  the root tenant's secret sign-in-key leads to every identity provider; any
+//	             other secret leads nowhere
+//	routes       every route in every tenant
+//
+// Objects that are retired are left out.
+func (c *Controllers) pathFn(read func() (store.View, error), fn string, o store.Object) ([]ident.ID, error) {
+	if fn == "sign-in-key" && (o.Name != derive.SignInKeySecret || o.Tenant != c.k.Root) {
+		return nil, nil
+	}
+	v, err := read()
+	if err != nil {
+		return nil, err
+	}
+	var out []ident.ID
+	list := func(tenant, kind ident.ID) error {
+		os, err := store.ListAll(v, tenant, kind)
+		for _, x := range os {
+			if x.State != store.Retired {
+				out = append(out, x.ID)
+			}
+		}
+		return err
+	}
+	switch fn {
+	case "sign-in-key":
+		err = list(c.k.Root, c.k.IdentityProvider.Kind)
+	case "routes":
+		var ts []store.Tenant
+		if ts, err = view.Tenants(v, c.k); err == nil {
+			for _, t := range ts {
+				if err = list(t.ID, c.k.Route.Kind); err != nil {
+					break
+				}
+			}
+		}
+	}
+	return out, err
 }
 
 // released lists the objects a row stopped referring to with this change: every one it

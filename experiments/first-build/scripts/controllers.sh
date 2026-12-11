@@ -6,7 +6,7 @@
 #
 #   scripts/controllers.sh
 #   NEXTGEN=/path/to/nextgen scripts/controllers.sh   # a prebuilt binary
-#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1 2 3 4)
+#   STEPS="1" scripts/controllers.sh                  # only these steps (default: 1 2 3 4 5)
 #
 # Step 1 (slice 1): a retirement that completes for every kind. A retiring
 # object keeps its references until the entry that writes its tombstone, so a
@@ -107,6 +107,39 @@
 #   - `controllers` ends the first line of a controller that does not run on the
 #     runtime with ", declared and not enforced: it does not run on the runtime".
 #
+# Step 5 (slice 5, first half): two timed loops on the runtime. The secrets and
+# sign-in controllers are functions of one object, invoked by a change or a due
+# time, and what they wait for is in the store. The step runs on a fresh store
+# with no node, at this script's time scale, with four test settings: both
+# outside checks every 4 s (10 min without), the first backoff 4 s (1 min), an
+# issuer on loopback, and a file of secret versions whose values a check removes
+# from the provider first. Its sub-steps 1 to 3 are the plan's part 1 and 4 to 8
+# its part 2; 9 is a restored control plane that is held, and 10 the audit scan.
+# It runs the test provider `nextgen debug oidc-provider` on a free loopback port,
+# down at first (--down-file), kills its server once with kill -9, and writes
+# the marker of a restore by hand into the stopped store for sub-step 9. It
+# needs perl, for millisecond times, a free port and the provider's root as JSON.
+# Step 5 has a time limit of 240 s.
+#
+# Step 5 also relies on:
+#   - `status` has secret_checks and issuer_reads, how often each outside system
+#     was asked by this run, and a figure named held, whose value begins "this
+#     control plane was restored", while a restored control plane is held.
+#   - `get provider_metadata NAME` prints the fields issuer, attempt_rev,
+#     failures, last_error, due_ms and waiting_on, numbered 2 and 14 to 18.
+#   - `decisions` prints a failed read's row as "[insert provider_metadata NAME
+#     failed attempts N due_ms T, ...]", and `decisions --cause` a due-time cause
+#     as "cause: the due time of KIND.FIELD (FORM), T ms on the running clock; ...".
+#   - `explain --id ID` prints, for a wait with no due time, "evaluated now, not
+#     applied: waiting WHAT. No due time: the wait ends with a change to READ".
+#   - `secret show sign-in-key` prints "latest: vN" and one line per version with
+#     "controller:sign-in  set".
+#   - the server logs "controller:sign-in: this control plane was restored ..."
+#     once while held, and "the sign-in key, secret sign-in-key, is at version N
+#     of N" at each version it writes.
+#   - `nextgen debug oidc-provider --down-file FILE` closes every connection
+#     while FILE exists.
+#
 # What the script relies on from nextgen, beyond scripts/typed-refs.sh's list:
 #   - `apply` and `delete` print "  retired KIND NAME ID rev R" for a delete whose
 #     own entry retired the object, and "  retire KIND NAME ID rev R" for one that
@@ -133,7 +166,7 @@ TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/controllers.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
-STEPS=${STEPS:-"1 2 3 4"}
+STEPS=${STEPS:-"1 2 3 4 5"}
 SCALE=10
 NODE=fake-a
 FPID=""
@@ -1463,11 +1496,12 @@ if wants 4; then
 	ctlneed4 instances "this run's memory: a decision is held by its decision budget, since " "loop"
 	ctlneed4 instances "this run's memory: the due time registered for it is $T4 ms on the running clock (controller.budget, entry form)" "loop"
 	ctlneed4 instances "cause: the due time of controller.budget (entry), " "loop: the cause of its last decision"
-	# The listing says which budgets are enforced: the four controllers on the runtime. The
-	# five others declare one and are marked.
+	# The listing says which budgets are enforced: the six controllers on the runtime. The
+	# three others declare one and are marked. (Five were marked before slice 5 moved the
+	# secrets and sign-in controllers onto the runtime.)
 	nx 0 controllers
 	N2=$(say "$OUT" | grep -c "ms, declared and not enforced: it does not run on the runtime$")
-	[ "$N2" = 5 ] || fail "controllers marks $N2 budgets as declared and not enforced, not 5: $OUT"
+	[ "$N2" = 3 ] || fail "controllers marks $N2 budgets as declared and not enforced, not 3: $OUT"
 	say "$OUT" | grep -q "controller:instances: runs runtime, .* ms$" || fail "controllers marks the instances controller's budget, which is enforced: $OUT"
 	L2=$(grep -c 'warning\[C0103\] controller:instances: a decision about loop ' "$D.out")
 	[ "$L2" = 1 ] || fail "the server's log has C0103 for loop $L2 times, not once: $(grep 'C0103' "$D.out")"
@@ -1677,6 +1711,377 @@ if wants 4; then
 	wait "$FPID" 2>/dev/null
 	FPID=""
 	stop
+	nested_reads
+fi
+
+if wants 5; then
+	step "5. Two timed loops on the runtime: secrets and sign-in as step records"
+	D=$WORK/s5
+	P5=4 # seconds: the test setting for both checks' periods and for the first backoff
+	S5A="not-a-real-value-$RANDOM$RANDOM"
+	S5B="not-a-second-value-$RANDOM$RANDOM"
+	S5C="not-a-client-secret-$RANDOM$RANDOM"
+	fig5() { nx 0 status --field "$1"; say "$OUT"; }
+	now5() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+	# ctl5 NAME: the lines of $OUT under "controller:NAME" in explain's controllers section.
+	ctl5() { say "$OUT" | awk -v c="      controller:$1" '$0 == c { on = 1; next } /^      controller:/ { on = 0 } on'; }
+	ctlneed5() {
+		case $(ctl5 "$1") in *"$2"*) ;; *) fail "$3: controller:$1's lines lack \"$2\": $(ctl5 "$1")" ;; esac
+	}
+	ctllacks5() {
+		case $(ctl5 "$1") in *"$2"*) fail "$3: controller:$1's lines have \"$2\": $(ctl5 "$1")" ;; esac
+	}
+	# due5 CONTROLLER ID: the due time `waits` lists for the pair, in ms, or nothing.
+	due5() {
+		nx 0 waits
+		say "$OUT" | sed -n "s/^controller:$1 [^ ]* $2: due at \([0-9][0-9]*\) ms on the running clock, .*/\1/p"
+	}
+	# poll5 SECONDS WHAT TEST...: run TEST every 100 ms until it succeeds.
+	poll5() {
+		local n=$(($1 * 10)) what=$2
+		shift 2
+		until "$@"; do
+			n=$((n - 1))
+			[ $n -le 0 ] && fail "$what: not within the time. The last output: $OUT"
+			sleep 0.1
+		done
+	}
+	# meta5 FIELD: a field of the provider's step record.
+	meta5() { nx 0 get provider_metadata home --tenant root --field "$1"; say "$OUT"; }
+	failures5() { nx any get provider_metadata home --tenant root --field failures && [ "$CODE" = 0 ] && [ "$OUT" = "$1" ]; }
+	# sdec5 / pdec5: the decisions about the secret db, and controller:sign-in's about the
+	# provider, each with its cause on the line after it.
+	sdec5() { nx 0 decisions --from 1.0 --target "$SID5" --cause; }
+	pdec5() { nx 0 decisions --from 1.0 --target "$PID5" --controller controller:sign-in --cause; }
+	pcount5() { nx 0 decisions --from 1.0 --target "$PID5" --controller controller:sign-in --count; say "$OUT"; }
+	opened5() { sdec5 && has "$1"; }
+	# idp5 ROTATIONS HOURS: a changeset that puts identity provider home; prints the file.
+	idp5() {
+		local f="$WORK/s5-idp-$1-$2.json"
+		perl -e 'local $/; open my $h, "<", $ARGV[0] or die; my $ca = <$h>; $ca =~ s/\n/\\n/g;
+			printf "{\"changes\": [{\"op\": \"put\", \"kind\": \"identity_provider\", \"name\": \"home\", \"fields\": {\"issuer\": \"%s\", \"client_id\": \"nextgen-test\", \"client_secret\": \"oidc\", \"ca\": \"%s\", \"key_rotations\": %d, \"signed_in_for\": \"%dh\"}}]}\n", $ARGV[1], $ca, $ARGV[2], $ARGV[3]' \
+			"$WORK/s5.root.pem" "$ISS5" "$1" "$2" >"$f" || fail "perl could not write $f"
+		say "$f"
+	}
+	# A time limit, as in steps 3 and 4: past it the step's server is killed, so that a
+	# command that waits on it returns, and the step fails.
+	(
+		sleep 240 &
+		trap 'kill $! 2>/dev/null; exit 0' TERM
+		wait $!
+		kill -0 $$ 2>/dev/null || exit 0
+		say "FAIL in step \"$STEP\": step 5 did not end within 240 s: a command it runs does not return, or a wait has no end. The server is killed so that it does" >&2
+		pkill -9 -f "server --dir $D " 2>/dev/null
+	) &
+	LIM5=$!
+	# The test settings: both outside checks every P5 seconds (10 min without them), the
+	# first backoff P5 seconds (1 min), an issuer on loopback, and a file of secret versions
+	# whose values a check of the provider removes first. The file provider holds its file
+	# in memory, so a running server sees no change made to the file itself.
+	export NEXTGEN_SECRETS_PERIOD=${P5}s NEXTGEN_SIGNIN_REFRESH=${P5}s NEXTGEN_SIGNIN_ALLOW_LOOPBACK=1
+	export NEXTGEN_TEST_SECRET_REMOVE=$WORK/s5.remove
+	start "$D"
+	at "$X/tenant.json" root >/dev/null
+	nx 0 secret set db --tenant demo < <(printf '%s' "$S5A")
+	nx 0 get secret db --tenant demo --field id
+	SID5=$OUT
+
+	# 1. A secret at rest. Its controller waits for a due time of the third form: the
+	# running time of the secret's last entry plus whole periods. The provider is asked at
+	# the secret's change and at each due time, and by nothing else: six explains and an
+	# audit scan between two due times leave the figure where it was. The next due time is
+	# the one before plus one period, to the millisecond.
+	# A build that fails: one whose evaluation for explain or whose audit scan asks the
+	# provider (the first return of reconcileSecret's check removed) raises secret_checks by
+	# seven; one that counts the period from the invocation's own time drifts off T + period.
+	poll5 10 "the secrets controller registered no due time for db" eval '[ -n "$(due5 secrets "$SID5")" ]'
+	for try in 1 2 3; do
+		T5=$(due5 secrets "$SID5")
+		C5=$(fig5 secret_checks)
+		for i in 1 2 3 4 5 6; do
+			nx 0 explain --id "$SID5"
+		done
+		E5=$OUT
+		nx 0 audit
+		A5=$OUT
+		C5B=$(fig5 secret_checks)
+		[ "$(due5 secrets "$SID5")" = "$T5" ] && break
+		[ "$try" = 3 ] && fail "three times a due time of db passed while six explains and an audit ran"
+	done
+	OUT=$E5
+	ctlneed5 secrets "from the store: it has made no decision about this object" "db at rest"
+	ctlneed5 secrets "evaluated now, not applied: waiting until $T5 ms on the running clock, in " "db at rest"
+	ctlneed5 secrets "(the due time of secret, period form): secret db: the secret provider is asked whether it holds each version the store names, every ${P5}s from the secret's last entry" "db at rest"
+	ctllacks5 secrets "R0501" "db at rest"
+	OUT=$A5
+	need "controller:secrets: 1 objects scanned, 0 decisions" "the audit scan"
+	[ "$C5B" = "$C5" ] || fail "six explains and an audit scan of db between two due times raised secret_checks from $C5 to $C5B: one of them asked the provider"
+	poll5 10 "db's due time $T5 did not pass" eval '[ "$(due5 secrets "$SID5")" != "$T5" ]'
+	T5B=$(due5 secrets "$SID5")
+	[ "$T5B" = $((T5 + P5 * 1000)) ] || fail "db's due time after $T5 ms is $T5B ms, not $((T5 + P5 * 1000)): the period is not counted from the secret's last entry"
+	[ "$(fig5 secret_checks)" = $((C5 + 1)) ] || fail "secret_checks is $(fig5 secret_checks) after one due time, not $((C5 + 1))"
+	say "1. secret db at rest: its controller waits until $T5 ms on the running clock, a due time on a period of $P5 s from the secret's last entry"
+	say "   six explains and an audit scan before it: secret_checks stays $C5. At the due time it is $((C5 + 1)), nothing is written, and the next due time is $T5B ms"
+	say "PASS 5.1"
+
+	# 2. A version's value is removed from the provider by hand. R0501 opens at the next
+	# check, and the decision's cause is that due time.
+	# A build that fails: one that checks on a ticker of its own gives the decision no
+	# due-time cause; one that asks the provider only when the secret changes opens nothing.
+	T5=$(due5 secrets "$SID5")
+	say "db 1" >"$NEXTGEN_TEST_SECRET_REMOVE"
+	poll5 15 "R0501 did not open on db" opened5 "opens error[R0501] secret db in root/demo: the secret provider holds no value for version 1, which the store names"
+	C5=$(say "$OUT" | sed -n 's/^    cause: the due time of secret (period), \([0-9][0-9]*\) ms on the running clock; .*/\1/p' | tail -1)
+	[ -n "$C5" ] || fail "the decision that opened R0501 has no due time of secret (period) as its cause: $OUT"
+	[ "$C5" = "$T5" ] || [ "$C5" = $((T5 + P5 * 1000)) ] || fail "R0501's cause is the due time $C5 ms, not $T5 ms, which was registered when the value was removed, or the one after"
+	need "[insert diagnosis db-v1 R0501 open]" "the decision that opened R0501"
+	say "$OUT" | cut -c1-240 | sed 's/^/    /'
+	nx 0 explain --id "$SID5"
+	ctlneed5 secrets "its last decision: opens error[R0501] secret db in root/demo" "db with R0501 open"
+	ctlneed5 secrets "cause: the due time of secret (period), $C5 ms on the running clock" "db with R0501 open"
+	ctlneed5 secrets "evaluated now, not applied: waiting until " "db with R0501 open"
+	ctlneed5 secrets "R0501 is open for version 1, and ends once the provider holds it or the secret is set again" "db with R0501 open"
+	say "2. version 1's value removed from the provider: R0501 opened at the check due at $C5 ms, and that due time is the decision's cause"
+	say "PASS 5.2"
+
+	# 3. `secret set` ends R0501 at once: the cause is the secret's change, not a due time.
+	# A build that fails: one that asks the provider only at a due time ends R0501 up to a
+	# period later, with the due time as the cause.
+	t0=$(now5)
+	nx 0 secret set db --tenant demo < <(printf '%s' "$S5B")
+	nx 0 get --id "$SID5" --field index
+	I5=$OUT
+	poll5 10 "R0501 did not end on db" opened5 "R0501 ends [update diagnosis db-v1 R0501 ended ready]"
+	t1=$(now5)
+	say "$OUT" | tail -1 | grep -qF "    cause: a change at $I5 to secret db ($SID5);" || fail "the decision that ended R0501 is not caused by the secret's change at $I5: $(say "$OUT" | tail -2)"
+	nx 0 explain --id "$SID5"
+	ctlneed5 secrets "its last decision: the provider holds the secret's value again, or a newer version; R0501 ends" "db after secret set"
+	ctllacks5 secrets "R0501 is open" "db after secret set"
+	say "3. secret set: R0501 ended within $((t1 - t0)) ms (the period is $P5 s), caused by the change at $I5"
+	say "PASS 5.3"
+
+	# 4. Sign-in. The test provider is down: it closes every connection. R0601 opens, and the
+	# failure is in the store: the provider_metadata record is the job's step record, with no
+	# issuer, since nothing was read yet.
+	# A build that fails: one that keeps the failures in a row and the next attempt in memory
+	# (the timed loop this replaces) writes no provider_metadata until a read passes, and get
+	# finds none.
+	PORT5=$(perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => 0) or die; print $s->sockport')
+	[ -n "$PORT5" ] || fail "no free loopback port for the test provider"
+	ISS5="https://127.0.0.1:$PORT5"
+	printf '%s' "$S5C" >"$WORK/s5.client-secret"
+	: >"$WORK/s5.down"
+	"$BIN" debug oidc-provider --listen "127.0.0.1:$PORT5" --issuer "$ISS5" --client-id nextgen-test --client-secret-file "$WORK/s5.client-secret" \
+		--redirect-uri "https://sign-in.d.example.com/.nextgen/sign-in/callback" --ca-out "$WORK/s5.root.pem" --down-file "$WORK/s5.down" >"$WORK/s5.provider.log" 2>&1 &
+	FPID=$! # the script's cleanup kills it
+	poll5 10 "the test provider wrote no root" test -s "$WORK/s5.root.pem"
+	poll5 10 "the test provider does not listen" grep -q listening "$WORK/s5.provider.log"
+	rm -f "$WORK/s5.client-secret"
+	nx 0 secret set oidc --tenant root < <(printf '%s' "$S5C")
+	at "$(idp5 0 12)" root >/dev/null
+	nx 0 get identity_provider home --tenant root --field id
+	PID5=$OUT
+	DOC5="$ISS5/.well-known/openid-configuration"
+	poll5 15 "no failed read of the provider was recorded" failures5 1
+	# The record is read whole in one command; a second failure may land in between.
+	for try in 1 2 3; do
+		nx 0 get provider_metadata home --tenant root
+		M5=$OUT
+		F5=$(meta5 failures)
+		D5=$(meta5 due_ms)
+		nx 0 explain --id "$PID5"
+		E5=$OUT
+		[ "$(meta5 due_ms)" = "$D5" ] && break
+	done
+	OUT=$M5
+	need "     2 issuer       \"\"" "get provider_metadata while the provider is down"
+	need "    15 failures     $F5" "get provider_metadata while the provider is down"
+	need "    16 last_error   \"R0601: the provider could not be reached over verified TLS; the control plane's log says why\"" "get provider_metadata while the provider is down"
+	need "    17 due_ms       $D5" "get provider_metadata while the provider is down"
+	need "    18 waiting_on   \"the next read of $DOC5, due at $D5 ms on the running clock, " "get provider_metadata while the provider is down"
+	[ "$D5" -gt 0 ] || fail "the record's due_ms is $D5"
+	say "$M5" | sed -n '/attempt_rev/,$p' | cut -c1-260 | sed 's/^/    /'
+	OUT=$E5
+	ctlneed5 sign-in "evaluated now, not applied: waiting until $D5 ms on the running clock, in " "the provider in backoff"
+	ctlneed5 sign-in "(the due time of provider_metadata.due_ms, field form): identity provider home: $DOC5 is read again after $F5 failed attempts in a row; the last error: R0601: the provider could not be reached over verified TLS" "the provider in backoff"
+	nx 0 decisions --from 1.0 --target "$PID5" --kind diagnosis
+	need "R0601 open" "the provider's diagnosis"
+	pdec5
+	need "signed-in routes on its gateways answer 503 until this passes; failure 1 in a row, read again in ${P5}s [insert provider_metadata home failed attempts 1 due_ms " "the first failed read"
+	say "4. the provider is down: R0601 is open, and provider_metadata home holds $F5 failed attempts in a row, the last error, the next attempt's due time ($D5 ms) and what it waits for; it has no issuer"
+	say "PASS 5.4"
+
+	# 5. The server is killed with kill -9 during the backoff and started. The failures in
+	# a row go on from where they were, and the next read comes at the stored due time, not
+	# at the start: the due time is a field of the record, on the running clock, which
+	# starts again at the last entry's time. So the wait in wall time is never shorter than
+	# the backoff.
+	# A build that fails: one whose backoff lives in memory reads the issuer when it starts
+	# (issuer_reads 1 at once) and counts the next failure as the first again.
+	poll5 15 "no second failed read was recorded" failures5 2
+	t2=$(now5)
+	D5=$(meta5 due_ms)
+	kill -9 "$PID"
+	wait "$PID" 2>/dev/null
+	PID=""
+	start "$D"
+	[ "$(meta5 failures)" = 2 ] || fail "after the restart the record holds $(meta5 failures) failures in a row, not 2"
+	[ "$(meta5 due_ms)" = "$D5" ] || fail "after the restart the record's due_ms is $(meta5 due_ms), not $D5"
+	poll5 10 "after the restart no due time is registered for the provider" eval '[ -n "$(due5 sign-in "$PID5")" ]'
+	[ "$(due5 sign-in "$PID5")" = "$D5" ] || fail "after the restart the provider's registered due time is $(due5 sign-in "$PID5") ms, not the stored $D5 ms"
+	nx 0 waits
+	say "$OUT" | grep -qF "controller:sign-in home $PID5: due at $D5 ms on the running clock, " || fail "waits after the restart does not list the provider's stored due time: $OUT"
+	say "$OUT" | grep -F "controller:sign-in home $PID5" | grep -qF "(provider_metadata.due_ms, field)" || fail "the provider's due time after the restart is not the record's field: $OUT"
+	nx 0 explain --id "$PID5"
+	K5=$(say "$OUT" | sed -n 's/.*the running clock read \([0-9][0-9]*\) ms\.$/\1/p')
+	ctlneed5 sign-in "evaluated now, not applied: waiting until $D5 ms on the running clock, in " "the provider after the restart"
+	ctlneed5 sign-in "failure 2 in a row, read again in $((2 * P5))s" "the provider after the restart"
+	[ "$(fig5 issuer_reads)" = 0 ] || fail "the restarted server has read the issuer $(fig5 issuer_reads) times before the stored due time"
+	poll5 20 "no third failed read was recorded" failures5 3
+	t3=$(now5)
+	[ "$(fig5 issuer_reads)" = 1 ] || fail "the restarted server read the issuer $(fig5 issuer_reads) times for one failure"
+	pdec5
+	say "$OUT" | tail -2 | head -1 | grep -qF "failure 3 in a row, read again in $((4 * P5))s" || fail "the last decision is not failure 3 in a row: $(say "$OUT" | tail -2)"
+	say "$OUT" | tail -1 | grep -qF "    cause: the due time of provider_metadata.due_ms (field), $D5 ms on the running clock;" || fail "failure 3 is not caused by the stored due time $D5: $(say "$OUT" | tail -1)"
+	[ $((t3 - t2)) -ge $((2 * P5 * 1000 - 500)) ] || fail "failure 3 came $((t3 - t2)) ms after failure 2 was read, sooner than the backoff of $((2 * P5)) s"
+	say "5. kill -9 during the backoff of $((2 * P5)) s, and a start: the record still says 2 failures and due at $D5 ms; the running clock read $K5 ms after the start"
+	say "   the restarted server read nothing until then; failure 3 in a row is caused by that due time, $((t3 - t2)) ms after failure 2"
+	say "PASS 5.5"
+
+	# 6. The provider is up again. The backoff of 16 s stands: nothing is read. A change to
+	# the declared provider ends the backoff at once: the description and keys are recorded,
+	# R0601 ends, and the failures read 0.
+	# A build that fails: one that does not compare the record's attempt_rev with the
+	# provider's revision reads at the stored due time, 16 s on, with that due time as cause.
+	rm -f "$WORK/s5.down"
+	sleep 2
+	[ "$(fig5 issuer_reads)" = 1 ] || fail "the issuer was read during the backoff: issuer_reads is $(fig5 issuer_reads)"
+	failures5 3 || fail "the record's failures changed during the backoff: $OUT"
+	t0=$(now5)
+	I5=$(at "$(idp5 0 1)" root)
+	poll5 10 "the provider's description was not recorded after the change" failures5 0
+	t1=$(now5)
+	pdec5
+	say "$OUT" | tail -2 | head -1 | grep -qF "identity provider home: read $ISS5: 1 public signing keys" || fail "the last decision does not record the read: $(say "$OUT" | tail -2)"
+	say "$OUT" | tail -2 | head -1 | grep -qF "; 3 failed attempts in a row end; R0601 ends [update provider_metadata home issuer $ISS5 checked_at " || fail "the last decision does not end the failures and R0601: $(say "$OUT" | tail -2)"
+	say "$OUT" | tail -1 | grep -qF "    cause: a change at $I5 to identity_provider home ($PID5);" || fail "the read is not caused by the provider's change at $I5: $(say "$OUT" | tail -1)"
+	nx 0 decisions --from 1.0 --target "$PID5" --kind diagnosis
+	need "R0601 ended ready" "the provider's diagnosis"
+	nx 0 get identity_provider home --tenant root --field rev
+	R5=$OUT
+	nx 0 get provider_metadata home --tenant root
+	need "     2 issuer       \"$ISS5\"" "the record after the read"
+	need "    14 attempt_rev  \"$R5\"" "the record after the read"
+	need "    15 failures     0" "the record after the read"
+	need "    16 last_error   \"\"" "the record after the read"
+	need "    17 due_ms       0" "the record after the read"
+	need "    18 waiting_on   \"the next read of $DOC5, one check period (${P5}s) after this record's last entry, then every period" "the record after the read"
+	say "6. the provider is up: nothing is read for 2 s of the 16 s backoff. A change to the declared provider at $I5: read and recorded within $((t1 - t0)) ms, R0601 ended, failures 0"
+	say "PASS 5.6"
+
+	# 7. At rest the provider is read once a period, and a read that finds what is recorded
+	# writes nothing.
+	# A build that fails: one that writes checked_at at every check adds a decision a period.
+	nx 0 explain --id "$PID5"
+	ctlneed5 sign-in "evaluated now, not applied: waiting until " "the provider at rest"
+	ctlneed5 sign-in "(the due time of provider_metadata, period form): identity provider home: $DOC5 is read again every ${P5}s from the record's last entry; a read that finds what is recorded writes nothing" "the provider at rest"
+	N5=$(pcount5)
+	V5=$(meta5 rev)
+	R5=$(fig5 issuer_reads)
+	poll5 20 "the issuer was not read twice more in 20 s" eval '[ "$(fig5 issuer_reads)" -ge $((R5 + 2)) ]'
+	[ "$(pcount5)" = "$N5" ] || fail "two reads that found what is recorded wrote $(($(pcount5) - N5)) decisions"
+	[ "$(meta5 rev)" = "$V5" ] || fail "the record changed from revision $V5 to $(meta5 rev) with nothing new read"
+	say "7. at rest: the issuer was read twice more, one period apart, and controller:sign-in's decisions about the provider stay $N5"
+	say "PASS 5.7"
+
+	# 8. key_rotations is raised by one: the controller writes one new version of the
+	# sign-in key in the entry after the change, and no more. The write is a changeset of
+	# the secret, which carries no cause; the decision that follows it, which records that
+	# the provider was read for its new revision, is caused by the key's change.
+	# A build that fails: one that writes the key on a timer does not write it in the next
+	# entry; one that writes a version an invocation goes past version 2.
+	I5=$(at "$(idp5 1 1)" root)
+	NEXT5=${I5%.*}.$((${I5##*.} + 1))
+	keyat5() { nx 0 secret show sign-in-key --tenant root && has "latest: v$1"; }
+	poll5 10 "the sign-in key did not reach version 2" keyat5 2
+	nx 0 get identity_provider home --tenant root --field rev
+	R5=$OUT
+	poll5 10 "the provider was not read for its new revision" eval '[ "$(meta5 attempt_rev)" = "$R5" ]'
+	pdec5
+	say "$OUT" | tail -2 | head -1 | grep -qF "identity provider home: read again, and it is as recorded at " || fail "the last decision is not a read that found what is recorded: $(say "$OUT" | tail -2)"
+	say "$OUT" | tail -1 | grep -qF "    cause: a change at $NEXT5 to secret sign-in-key (" || fail "the key was not written in the entry after the change at $I5: the cause is $(say "$OUT" | tail -1)"
+	sleep 1
+	keyat5 2 || fail "the sign-in key went past version 2: $OUT"
+	[ "$(say "$OUT" | grep -c 'controller:sign-in  set')" = 2 ] || fail "the sign-in key does not have two versions the controller set: $OUT"
+	grep -q "the sign-in key, secret sign-in-key, is at version 2 of 2" "$D.out" || fail "the server's log does not say the key is at version 2 of 2"
+	say "8. key_rotations raised at $I5: version 2 of the sign-in key was written at $NEXT5, the next entry, and no version after it"
+	say "PASS 5.8"
+
+	# 9. A restored control plane that is held. `nextgen restore` needs a backup, which the
+	# home trial's script makes on Linux; here the marker it writes is written by hand into
+	# the stopped store. Held, controller:sign-in returns a wait with no due time, until a
+	# person says this control plane is the live one, and reads no issuer. The lift invokes
+	# it. The secrets controller is not held: its provider is on this machine.
+	# A build that fails: one whose sign-in function does not ask about the hold reads the
+	# issuer within one period of the start.
+	nx 0 get provider_metadata home --tenant root --field index
+	I5=$OUT
+	stop
+	printf '{"at": "%s", "backup": "written-by-hand", "made": "by scripts/controllers.sh", "snapshot_index": 0, "log_last": 0, "index": "%s", "nodes_lost": [], "authenticated": true, "tokens": "%s", "held": true}\n' \
+		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$I5" "$TOK" >"$D/restored"
+	start "$D"
+	nx 0 status
+	say "$OUT" | grep -q '^held  *this control plane was restored from backup written-by-hand ' || fail "status of a held control plane lacks the figure held: $OUT"
+	C5=$(fig5 secret_checks)
+	sleep $((P5 + P5 / 2))
+	[ "$(fig5 issuer_reads)" = 0 ] || fail "a held control plane read the issuer $(fig5 issuer_reads) times"
+	[ "$(fig5 secret_checks)" -gt "$C5" ] || fail "the secrets controller made no check in $((P5 + P5 / 2)) s on a held control plane"
+	nx 0 explain --id "$PID5"
+	ctlneed5 sign-in "evaluated now, not applied: waiting until a person says this control plane is the live one: it was restored from a backup, and until then it reads no identity provider and writes no sign-in key" "the provider on a held control plane"
+	ctlneed5 sign-in "nextgen restore live" "the provider on a held control plane"
+	say "$(ctl5 sign-in | grep 'evaluated now' | cut -c1-330 | sed 's/^ */    /')"
+	[ "$(grep -c "controller:sign-in: this control plane was restored" "$D.out")" = 1 ] || fail "controller:sign-in logged the hold $(grep -c "controller:sign-in: this control plane was restored" "$D.out") times, not once"
+	N5=$(pcount5)
+	nx 0 restore live
+	poll5 15 "the issuer was not read after the hold was lifted" eval '[ "$(fig5 issuer_reads)" -ge 1 ]'
+	nx 0 status
+	say "$OUT" | grep -q '^held  *this control plane was restored' && fail "status still has the figure held after the lift: $OUT"
+	[ "$(pcount5)" = "$N5" ] || fail "the read after the lift wrote $(($(pcount5) - N5)) decisions with nothing new to record"
+	say "9. held: no read of the issuer in $((P5 + P5 / 2)) s, while the secret provider was checked; explain says what the provider waits for. After restore live the issuer is read, and nothing is written"
+	say "PASS 5.9"
+
+	# 10. The audit scan invokes both controllers for every object they act on, and decides
+	# nothing: it does not ask an outside system, so a value removed from the provider since
+	# the last check is found by the next check, not by the scan. Two missing versions of
+	# one secret open in one decision.
+	# A build that fails: one whose scan asks the provider decides under the scan, and
+	# `nextgen audit` exits 1; one that opens a decision a version writes two.
+	T5=$(due5 secrets "$SID5")
+	poll5 10 "db's due time $T5 did not pass" eval '[ "$(due5 secrets "$SID5")" != "$T5" ]'
+	say "db 2" >>"$NEXTGEN_TEST_SECRET_REMOVE"
+	nx 0 audit
+	need "controller:secrets: 3 objects scanned, 0 decisions" "the audit scan"
+	need "controller:sign-in: 1 objects scanned, 0 decisions" "the audit scan"
+	say "$OUT" | sed 's/^/    /'
+	poll5 15 "R0501 did not open for db's two versions" opened5 ", and for 1 more of its versions [insert diagnosis db-v1 R0501 open, insert diagnosis db-v2 R0501 open]"
+	say "$OUT" | tail -1 | grep -qF "    cause: the due time of secret (period), " || fail "the decision that opened R0501 for two versions is not caused by a due time: $(say "$OUT" | tail -1)"
+	[ "$(fig5 undeclared_reads)" = 0 ] || fail "undeclared_reads is $(fig5 undeclared_reads)"
+	[ "$(fig5 controller_failures_held)" = 0 ] || fail "controller_failures_held is $(fig5 controller_failures_held)"
+	[ "$(fig5 audit_decisions)" = 0 ] || fail "audit_decisions is $(fig5 audit_decisions)"
+	# No value is in the store, its log, the server's output, or any record's last_error.
+	for v in "$S5A" "$S5B" "$S5C"; do
+		grep -rqF "$v" "$D" "$D.out" "$D.err" && fail "a secret's value is in the store's directory or the server's output"
+	done
+	say "10. nextgen audit exits 0 with a value removed since the last check: 3 secrets and 1 identity provider scanned, no decision"
+	say "    the next check then opens R0501 for both of db's versions in one decision. No secret's value is in the store's directory or the server's output"
+	say "PASS 5.10"
+	kill -TERM "$LIM5" 2>/dev/null
+	wait "$LIM5" 2>/dev/null
+	kill -9 "$FPID" 2>/dev/null
+	wait "$FPID" 2>/dev/null
+	FPID=""
+	stop
+	unset NEXTGEN_SECRETS_PERIOD NEXTGEN_SIGNIN_REFRESH NEXTGEN_SIGNIN_ALLOW_LOOPBACK NEXTGEN_TEST_SECRET_REMOVE
 	nested_reads
 fi
 

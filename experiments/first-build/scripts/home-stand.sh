@@ -296,7 +296,13 @@ up)
 		set +a
 		# The test root: every issuing root Pebble has had. Pebble makes a new one at each start,
 		# and a certificate stays under the root it was issued from.
-		grep -qF "$(sed -n 2p "$TESTBED_ISSUING_ROOT")" "$ST/test-root.pem" 2>/dev/null || cat "$TESTBED_ISSUING_ROOT" >>"$ST/test-root.pem"
+		# On a clean machine testbed.sh up starts Pebble by hand and units starts it again under
+		# systemd, so the root in TESTBED_ISSUING_ROOT is the first start's and the certificate is
+		# issued under the second's: the running authority's root is fetched as well.
+		curl -fsS --cacert "$TESTBED_API_ROOT" -o "$ST/root-now.pem" "$TESTBED_MGMT/roots/0" || die "reading the test authority's issuing root"
+		for r in "$TESTBED_ISSUING_ROOT" "$ST/root-now.pem"; do
+			grep -qF "$(sed -n 2p "$r")" "$ST/test-root.pem" 2>/dev/null || cat "$r" >>"$ST/test-root.pem"
+		done
 		sflags="--dns-authority $TESTBED_DNS:$TESTBED_DNS_PORT"
 		say "   the test bed's units: $(systemctl is-active ng-testbed-named ng-testbed-pebble | tr '\n' ' ')"
 	fi

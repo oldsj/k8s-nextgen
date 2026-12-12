@@ -405,3 +405,54 @@ ADR 0014, "Node modes, trust tiers and lifecycles": the sentence "A bearer token
 **Invariant shown:** no session opens with a node's token past its enrol-by time unless the agent proves the node's recorded key: a first enrolment is refused before the session (J.5, J.5f and the break), and another key is refused S0111 (J.5f).
 
 **Feature-table sentence:** "A second machine joins with one file: on the cluster's machine `install node NAME` moves the control plane's TLS port off loopback and writes a credential file that enrols one machine within an hour, and on the second machine `install --join NAME.cred` installs only the agent and the drain unit (J, `scripts/second-join.sh`)."
+
+## Build log: tidy1
+
+Three small fixes to scripts that two independent checks named on 12 December: the check of release 11's raise and the check of slice J. Built on release 11, open. Scripts and wording only: no Go file changed, so no kind, field, protocol message or diagnosis code moved (`nextgen debug seed --check` and `nextgen debug protocol --check` print what they print on the base, `b99147d`).
+
+### What was built
+
+- **`scripts/release-11-shapes.sh`, step 3: what a node at protocol 14 is sent is compared by its files' bytes.** The step said a fake node held to 14 is sent "the same byte for byte" across the raise, and compared the fake node's `instances.json`; but the fake node drops every declared file's content before it writes that file (`internal/fakenode/node.go`, `withoutValues`), so an empty or different file would have passed. The workload `filed` now declares four files: the two it had, one empty and one of 6144 bytes. Before the release 10 server stops, the fake node's own lines for that session, `file filed/0 generation 1: PATH N bytes sha256 HEX mode M user U` (`cmd/nextgen/fake_run.go`, `fileLines`), are kept, and must be four, with the empty one's SHA-256 and the 6144-byte one; after the raise, its lines in its session with release 11 must be the same. The comparison of `instances.json` stays, and the PASS line says what is now compared. This is slice F2's guard: F2 changes this path next.
+- **`scripts/first/install node NAME`: what moving the listener opens.** After the `moved:` line, a line `also:` says that the whole API now answers at that address and port, not only the nodes' sessions: any machine that reaches it can call it, a token opens it there as on the cluster's machine, a person's token included, and it speaks TLS 1.3 only. When an earlier `install node` moved the listener, the same line says so ("since an earlier install node"). The `opens:` lines are as they were, "Whoever enrols receives what is placed on NAME, its secrets included" among them. What the install does is unchanged. The header says the same.
+- **`scripts/first/install --join FILE`: a lost race, and the file after a join.** A function `taken NODE` reads the agent's lines and, when its last refusal is S0101 or S0111, prints one line: "another key holds node NAME (CODE): another machine may have enrolled as NAME with a copy of this file. On the cluster's machine, sudo ./nextgen/install node NAME makes a new file for this one (it refuses while that machine's agent is live)". When the agent is not welcomed within 60 s and `taken` says something, install stops with that line in place of "It retries by itself"; otherwise as before. After a join, the summary says that the copy in the folder it was run from and the one on the cluster's machine can be deleted: the node's key is recorded, and they open nothing more without this machine's key. It said "may be deleted" for this machine's copy only.
+- **`scripts/second-join.sh`, J.4f (laptop): install's words on a fake node's refusals.** After the fake node with another key is refused (S0101, then S0111), the step takes `taken` from `scripts/first/install` with `sed` and runs it on that fake node's log: the line must name node-4, S0111, a copy of the file and `sudo ./nextgen/install node node-4`; on the welcomed node's log it must print nothing. The machine steps are unchanged.
+
+### Differences from the brief, and why
+
+- **The listener's line also when it was already moved.** The brief asks for it when the listener moves. A second `install node` for another name finds it moved and would have said nothing of it; it now says the same, worded for that case.
+- **The lost race replaces "It retries by itself".** The agent does go on retrying, but a key refused S0111 is refused every time, so the old words would mislead there.
+- **The two summaries were shown under a stub,** not on a machine: they need systemd, a store and two machines. The stub, outside the tree, set the summary's variables and ran install's own lines, cut out with `sed`.
+
+### Results
+
+- `scripts/release-11-shapes.sh`, with `NEXTGEN` unset, exit 0. Step 3 printed, under release 10, the four files as sent: `/etc/app/conf 12 bytes`, `/etc/app/blob 8 bytes`, `/etc/app/empty 0 bytes sha256 e3b0c442...`, `/etc/app/large 6144 bytes sha256 988ad1e2...`; then `PASS a fake node held to version 14 is sent what release 10 sent it (its instances, each with its assignment as the node decodes it with protocol 15's types, the same byte for byte before and after the raise; each of filed's four files as sent, an empty one and one of 6144 bytes among them, the same size and SHA-256 before and after; no file sent by digest)`. Every other step passed as before.
+- `scripts/second-join.sh laptop`, exit 0: `PASS J.5f ...` as before; J.4f printed `install --join would say: another key holds node node-4 (S0111): another machine may have enrolled as node-4 with a copy of this file. On the cluster's machine, sudo ./nextgen/install node node-4 makes a new file for this one (it refuses while that machine's agent is live)`, then `PASS J.4f node-4's file (an hour) with another key is refused S0111, with nextgen token add and sudo ./nextgen/install node node-4, and the key is unchanged; install --join's words name the lost race and the command`.
+- Under the stub, `install node node-2` with the listener moved printed:
+  - `moved: the control plane's TLS port, from 127.0.0.1:7643 to ADDRESS:7643 (one restart of the server); node node-1 reconnected there`
+  - `also:  the whole API now answers at ADDRESS:7643, not only the nodes' sessions: any machine that reaches that address and port can`
+  - `       call it, and a token opens it there as it does on this machine, a person's token included. It speaks TLS 1.3 only`
+
+  `install --join` not welcomed, with S0101 and S0111 in the agent's lines: `install: node node-2 was not welcomed by the control plane within 60 s: another key holds node node-2 (S0111): ...`, exit 1; with other lines, the old message. Welcomed: `The credential file is now /etc/nextgen/node.cred (root only). The copy in FOLDER and the one on the` / `cluster's machine can be deleted: node node-2's key is recorded, and they open nothing more without this machine's key`.
+- `scripts/precheck.sh scripts/release-11-shapes.sh` and `scripts/precheck.sh scripts/second-join.sh`, with `NEXTGEN` unset: each `PRECHECK PASS`. `gofmt -l cmd internal` prints nothing. `shellcheck -x` on the three scripts: one finding, SC2143, on a line of `release-11-shapes.sh` this change did not touch.
+- `nextgen debug seed --check`: `ok sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226`. `nextgen debug protocol --check`: `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`. Neither moved.
+- **The break.** In a copy of the tree outside the repository, `filesForVersion` in `internal/session/files.go` was made to send every file empty to a session below protocol 15, and `release-11-shapes.sh` was run with that binary (`NEXTGEN=...`, `SHAPES_CARRY=0`). The old comparison passed (`instances.json` the same before and after the raise), and the new one failed: `FAIL in step "3 A release 10 store with declared files, carried forward": the files the fake node at 14 was sent changed through the raise`, `/etc/app/conf 12 bytes` having become `0 bytes sha256 e3b0c442...`, and the blob and the 6144-byte file the same. The worktree's own files were not touched.
+
+### Limits and what was not verified
+
+- The machine steps of `second-join.sh` (J.1 to J.7) were not run. J.1 and J.2 still read the `moved:` and the first `opens:` lines, whose prefixes are kept. The new lines of `install node` and of a successful `install --join` were seen under a stub only, not from a real install.
+- That the copies of the file open nothing more after a join was not tested here; it rests on S0111 as built and on J.4 and J.4f. What a node's token opens on the API apart from the node's session was not read.
+- `taken` was run only on a fake node's log, whose refusal lines have the form the real agent writes to its journal (`refused CODE MESSAGE`); not on a real journal.
+- The new step reads the fake node's line format: a change to `fileLines` breaks it, and it fails, saying so.
+
+### Decisions, each new: for the owner to overturn
+
+- **tidy1-a (code).** When another key holds the node, `install --join` stops with that line and drops "It retries by itself"; the agent still retries.
+- **tidy1-b (code).** `install node` says what the listener opens on every run, not only on the run that moves it.
+
+### For the ADRs and CONTEXT.md
+
+Nothing changes in them. ADR 0014's first-build limits may add, from the check of slice J: "With a second node asked for, the control plane's TLS port serves the whole API at the machine's address to any holder of a token who can reach it; install says so."
+
+**Invariant shown:** a session at protocol 14 is sent each declared file's bytes across the raise to release 11, an empty file and one of several KiB among them (step 3, and the break).
+
+**Feature-table sentence:** none new; slice J's stands.

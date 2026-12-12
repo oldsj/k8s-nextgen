@@ -15,7 +15,9 @@
 #         it (S0111); a first enrolment after it is refused before any session, A0100, with the
 #         command that makes a new file
 #   J.4f  the same file with another key, within its time, is refused S0101 while the node is
-#         live, then S0111, naming the bundle's command, and the node's key does not change
+#         live, then S0111, naming the bundle's command, and the node's key does not change; on
+#         those lines install --join's function taken names the lost race in one line, and on
+#         the welcomed node's lines it says nothing
 #
 # The machine steps need SECOND_A_SSH and SECOND_B_SSH, two machines as ssh hosts, and
 # SECOND_SSH_CONFIG, if set, the ssh configuration file to read for them; each may come from the
@@ -211,11 +213,19 @@ PY
 	local l
 	l=$(grep -m1 '^refused S0111 ' "$F4/log")
 	case $l in *"nextgen token add --file $TOK --node node-4"*"sudo ./nextgen/install node node-4"*) ;; *) fail "S0111 does not name both commands: $l" ;; esac
+	# What install --join says when its agent is not welcomed: its function taken, on these lines.
+	local said
+	eval "$(sed -n '/^taken() {/,/^}/p' "$ROOT/scripts/first/install")"
+	command -v taken >/dev/null || fail "scripts/first/install has no function taken"
+	said=$(taken node-4 <"$F4/log")
+	case $said in "another key holds node node-4 (S0111): another machine may have enrolled as node-4 with a copy of this file."*"sudo ./nextgen/install node node-4 makes a new file"*) ;; *) fail "install's taken on the refused fake's lines said: $said" ;; esac
+	[ -z "$(taken node-4 <"$F4a/log")" ] || fail "install's taken on the welcomed node's lines said: $(taken node-4 <"$F4a/log")"
 	stopf "$P4"
 	stopf "$P4a"
+	say "  install --join would say: $said"
 	say "  $(count "$F4" "refused S0101") S0101, then $(count "$F4" "refused S0111") S0111; never welcomed; the key stayed $K4"
 	say "  ...$(say "$l" | sed "s|$TOK|TOKENS|; s/.*\(A new key needs\)/\1/")"
-	say "PASS J.4f node-4's file (an hour) with another key is refused S0111, with nextgen token add and sudo ./nextgen/install node node-4, and the key is unchanged"
+	say "PASS J.4f node-4's file (an hour) with another key is refused S0111, with nextgen token add and sudo ./nextgen/install node node-4, and the key is unchanged; install --join's words name the lost race and the command"
 	kill -TERM "$SPID" 2>/dev/null
 	wait "$SPID" 2>/dev/null
 }

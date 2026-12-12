@@ -17,8 +17,11 @@
 # commit; NEXTGEN_R10 a binary), with a workload that declares files and a fake node of this
 # binary held to protocol 14: release-plan on a copy, then the raise; the workload's files and
 # the fake node's instance and assignment through it; scripts/carry-forward.sh with the same two
-# binaries; then the new sub-fields' identities against the fresh store's. Step 4: each shape
-# that is declared and not built, refused at plan with the index unmoved.
+# binaries; then the new sub-fields' identities against the fresh store's. The workload declares
+# four files, one of them empty and one of 6144 bytes, and what the node at 14 was sent of them
+# is read from the fake node's log, by size and SHA-256, before and after the raise: its state
+# file drops every file's content, so it cannot show it. Step 4: each shape that is declared
+# and not built, refused at plan with the index unmoved.
 #
 # It needs bash 3.2, python3 and git, prints each step's result, and on any failure prints the
 # step and exits 1. Every server runs with the test hooks, and an undeclared read by a
@@ -34,7 +37,9 @@
 #     undeclared_reads; `log read --dir D`;
 #   - the fake node's `--protocol LO-HI`, its log line "welcomed SESSION" and its state file
 #     DIR/instances.json, which holds each instance's assignment as the node was last sent it
-#     (secret values and file content dropped).
+#     (secret values and file content dropped);
+#   - the fake node's lines "file INSTANCE generation G: PATH N bytes sha256 HEX mode M user U",
+#     printed once in each session for the files it is sent, and again when they change.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -110,6 +115,9 @@ inlog() {
 	done
 }
 py() { python3 -I "$WORK/shapes.py" "$@"; }
+# filelines N: the fake node's "file" lines for filed/0 in its Nth session, from its log: each
+# declared file as the node was sent it, by size and SHA-256.
+filelines() { awk -v n="$1" '/welcomed /{ s++ } s == n && /^file filed\/0 /' "$WORK/fake.log"; }
 entries_of() { "$BIN" log read --dir "$1" --from 1 | grep '"entry":' | sed 's/"term":[0-9]*,//'; }
 tree_sum() { (cd "$1" && find . -type f | LC_ALL=C sort | xargs shasum -a 256) | shasum -a 256; }
 # refused FILE TENANT CODE AT WHAT: plan and apply of FILE are refused with CODE at AT (NAME
@@ -129,7 +137,7 @@ refused() {
 }
 
 cat >"$WORK/shapes.py" <<'PY'
-import json, os, sys
+import base64, json, os, sys
 
 cmd, args = sys.argv[1], sys.argv[2:]
 
@@ -141,13 +149,15 @@ def put(kind, name, fields):
 
 W = {"image": "docker.io/library/busybox:1.37", "user": "1000", "ports": [{"port": 8080}]}
 FILES = [{"path": "/etc/app/conf", "text": "key = value\n", "mode": "0440"},
-         {"path": "/etc/app/blob", "base64": "AAECAwQFBgc="}]
+         {"path": "/etc/app/blob", "base64": "AAECAwQFBgc="},
+         {"path": "/etc/app/empty", "text": ""},
+         {"path": "/etc/app/large", "base64": base64.b64encode(bytes(range(256)) * 24).decode()}]
 
 if cmd == "tenant":  # tenant NAME [FIELDS-JSON]
     f = {"description": "made by scripts/release-11-shapes.sh"}
     f.update(json.loads(args[1]) if len(args) > 1 else {})
     out(put("tenant", args[0], f))
-elif cmd == "filed":  # filed NAME [EXTRA-JSON for the first file]: a workload declaring two files
+elif cmd == "filed":  # filed NAME [EXTRA-JSON for the first file]: a workload declaring four files
     fs = [dict(x) for x in FILES]
     fs[0].update(json.loads(args[1]) if len(args) > 1 else {})
     out(put("workload", args[0], dict(W, files=fs)))
@@ -276,8 +286,13 @@ nx 0 get workload filed --tenant a --field files
 F0=$OUT
 py assigned "$A/instances.json" >"$WORK/assigned.r10"
 grep -q '"files": \[{' "$WORK/assigned.r10" || fail "the fake node's assignment of filed under release 10 holds no file: $(cat "$WORK/assigned.r10")"
-say "under release 10: workload filed declares two files; the fake node at 14 runs $(cut -d' ' -f1 "$WORK/assigned.r10" | tr '\n' ' ')"
 WELCOMED=$(grep -c 'welcomed ' "$WORK/fake.log")
+filelines "$WELCOMED" >"$WORK/files.r10"
+[ "$(grep -c . "$WORK/files.r10")" = 4 ] || fail "the fake node at 14 logged not 4 files of filed under release 10: $(cat "$WORK/files.r10")"
+{ grep -q ': /etc/app/empty 0 bytes sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 ' "$WORK/files.r10" &&
+	grep -q ': /etc/app/large 6144 bytes sha256 ' "$WORK/files.r10"; } || fail "the fake node at 14 was not sent the empty file and the 6144-byte one under release 10: $(cat "$WORK/files.r10")"
+say "under release 10: workload filed declares four files; the fake node at 14 runs $(cut -d' ' -f1 "$WORK/assigned.r10" | tr '\n' ' ')and was sent:"
+sed 's/^/    /' "$WORK/files.r10"
 OADDR=$(cat "$O/nextgen.addr") # the raise listens here again, so the fake node finds it
 stop
 E0=$(entries_of "$O")
@@ -333,6 +348,13 @@ nx 0 list instance --tenant a
 py assigned "$A/instances.json" >"$WORK/assigned.r11"
 cmp -s "$WORK/assigned.r10" "$WORK/assigned.r11" || fail "the fake node's instances or assignments changed through the raise: $(diff "$WORK/assigned.r10" "$WORK/assigned.r11" | head -6 | cut -c1-300)"
 grep -q '"digest"' "$WORK/assigned.r11" && fail "the fake node at 14 was sent a file by digest"
+# What the node was sent, by size and SHA-256: its state file above drops every file's content.
+end=$((SECONDS + 10))
+until n=$(grep -c 'welcomed ' "$WORK/fake.log"); filelines "$n" >"$WORK/files.r11"; [ "$(grep -c . "$WORK/files.r11")" -ge 4 ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "the fake node at 14 logged no files of filed in its session with release $RA after 10 s: $(tail -3 "$WORK/fake.log")"
+	sleep 0.2
+done
+cmp -s "$WORK/files.r10" "$WORK/files.r11" || fail "the files the fake node at 14 was sent changed through the raise: $(diff "$WORK/files.r10" "$WORK/files.r11" | grep '^[<>]' | head -8 | cut -c1-200)"
 [ "$(fig undeclared_reads)" = 0 ] || fail "undeclared reads after the raise: $(fig undeclared_reads)"
 CF=""
 if [ "${SHAPES_CARRY:-1}" = 1 ]; then
@@ -344,7 +366,7 @@ if [ "${SHAPES_CARRY:-1}" = 1 ]; then
 	say "  scripts/carry-forward.sh: $(tail -1 "$WORK/carry-forward.log")"
 fi
 say "PASS a release 10 store is carried forward in one finalize entry: the plan's lines; a workload with declared files reads the same, byte for byte, and its instance keeps its identity, generation and start time (the entries before it unchanged, cluster version $RA, no failed entry, no undeclared read$CF)"
-say "PASS a fake node held to version 14 is sent what release 10 sent it (its instances, each with its assignment as the node decodes it with protocol 15's types, the same byte for byte before and after the raise; no file sent by digest)"
+say "PASS a fake node held to version 14 is sent what release 10 sent it (its instances, each with its assignment as the node decodes it with protocol 15's types, the same byte for byte before and after the raise; each of filed's four files as sent, an empty one and one of 6144 bytes among them, the same size and SHA-256 before and after; no file sent by digest)"
 
 for k in workload placement; do
 	nx 0 get kind "$k" --tenant root --field fields

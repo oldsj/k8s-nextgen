@@ -18,7 +18,9 @@
 # listener from 127.0.0.1:7643 to the machine's address (the gateway's, else the default
 # route's source address, unless --address names one): the server restarts once, this
 # machine's agent is restarted to dial the new address and takes its instances back, and
-# listen_tls= is recorded so that a later install keeps it. A name that is this machine's node,
+# listen_tls= is recorded so that a later install keeps it. The listener serves the whole API,
+# not only the nodes' sessions, so from then on any machine that reaches that address can call it
+# with a token, and the summary says so. A name that is this machine's node,
 # or a node that is live on another machine, is refused; for a node enrolled and silent, the file
 # lets a new machine take it over with its own key. Nothing between the nodes is built:
 # no path, no mesh; a workload placed on the second node runs there, and nothing reaches it
@@ -32,9 +34,10 @@
 # no control plane installed here; the machine's checks as for install, without the address and
 # its ports; and that the control plane's TLS port answers from here. Then the packages and
 # runsc as for install, recorded (joined=NAME), lib/install.sh join, and a wait of 60 s at most
-# for the agent's welcome. remove on a machine that joined takes everything install added (there
-# is no store to keep), as remove --purge does, without asking for a name, and prints the two
-# commands that end the node on the first machine.
+# for the agent's welcome; when it is refused because another key holds the node (S0101, S0111),
+# install says so in one line, with the command that makes a new file. remove on a machine that
+# joined takes everything install added (there is no store to keep), as remove --purge does,
+# without asking for a name, and prints the two commands that end the node on the first machine.
 #
 # install, in order. Nothing on the machine changes before step 3.
 #   1. Checks the bundle's sums (SHA256SUMS). A file changed or missing stops it.
@@ -110,6 +113,15 @@ defaddr() {
 	a=$(ip -o -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 	[ -n "$a" ] || a=$(ip -o -6 route get 2001:db8::1 2>/dev/null | sed -n 's/.* src \([0-9a-f:]*\).*/\1/p')
 	printf '%s' "$a"
+}
+# taken NODE: reads the agent's lines on stdin; when the control plane refused it because another
+# key holds NODE (S0101, live elsewhere, or S0111, recorded), prints the one line that says so.
+# scripts/second-join.sh runs it on a fake node's lines.
+taken() {
+	local c
+	c=$(grep -oE '^refused S01(01|11) ' | tail -1 | cut -d' ' -f2 || true)
+	[ -n "$c" ] || return 0
+	say "another key holds node $1 ($c): another machine may have enrolled as $1 with a copy of this file. On the cluster's machine, sudo ./nextgen/install node $1 makes a new file for this one (it refuses while that machine's agent is live)"
 }
 holds() { ip -o addr show | awk '{ sub(/\/.*/, "", $4); print $4 }' | grep -qxF -- "$1"; }
 machine_arch() { case $(uname -m) in x86_64) echo amd64 ;; aarch64) echo arm64 ;; *) uname -m ;; esac; }
@@ -194,6 +206,12 @@ if [ "${1:-}" = node ]; then
 	say "       without that machine's key. Whoever enrols receives what is placed on $nname, its secrets included. Unused by"
 	say "       $by it enrols nothing: run sudo $0 node $nname again for a new one"
 	[ -z "$moved" ] || say "$moved"
+	if [ -n "$moved" ]; then
+		say "also:  the whole API now answers at $lt, not only the nodes' sessions: any machine that reaches that address and port can"
+	else
+		say "also:  the whole API answers at $lt, since an earlier install node, not only the nodes' sessions: any machine that reaches it can"
+	fi
+	say "       call it, and a token opens it there as it does on this machine, a person's token included. It speaks TLS 1.3 only"
 	[ -z "$takeover" ] || say "note:  $takeover"
 	say "next:  copy $nname.cred and the bundle to the second machine (Ubuntu 24.04, linux/$arch), unpack the bundle there, and in"
 	say "       the folder that holds both: sudo ./nextgen/install --join $nname.cred. It must reach $naddr on TCP port 7643"
@@ -505,7 +523,10 @@ if [ -n "$join" ]; then
 		sleep 0.5
 	done
 	if [ "$up" != 1 ]; then
-		journalctl -u nextgen-agent.service --since "$since" -o cat 2>/dev/null | tail -3 | sed 's/^/  /'
+		lines=$(journalctl -u nextgen-agent.service --since "$since" -o cat 2>/dev/null || true)
+		say "$lines" | tail -3 | sed 's/^/  /'
+		held=$(say "$lines" | taken "$jnode")
+		[ -z "$held" ] || die "node $jnode was not welcomed by the control plane within 60 s: $held"
 		die "node $jnode was not welcomed by the control plane within 60 s (the agent's last lines above; journalctl -u nextgen-agent has all of them). It retries by itself"
 	fi
 	t4=$(now)
@@ -514,7 +535,8 @@ if [ -n "$join" ]; then
 	say ""
 	say "made:  node $jnode of the cluster at $(fv server), enrolled with this machine's key (/var/lib/nextgen/agent/key)."
 	say "       Installed: the binary, nextgen-agent and nextgen-drain; no server, no store, no gateway and no owner's token."
-	say "       The credential file is now /etc/nextgen/node.cred (root only); the copy in $(dirname "$(readlink -f "$join")") may be deleted"
+	say "       The credential file is now /etc/nextgen/node.cred (root only). The copy in $(dirname "$(readlink -f "$join")") and the one on the"
+	say "       cluster's machine can be deleted: node $jnode's key is recorded, and they open nothing more without this machine's key"
 	say "next:  on the cluster's machine, sudo nextgen node $jnode"
 	say "undo:  sudo $0 remove, then on the cluster's machine sudo nextgen token remove --file /etc/nextgen/tokens --node $jnode and sudo nextgen node remove $jnode"
 	exit 0

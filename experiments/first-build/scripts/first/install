@@ -3,7 +3,38 @@
 # (plans/first-fifteen-minutes.md, decisions 7, 8, 9 and 11, slice 4). As root:
 #
 #   sudo ./nextgen/install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported]
+#   sudo ./nextgen/install node NAME [--address ADDRESS]       on the first machine
+#   sudo ./nextgen/install --join NAME.cred [--unsupported]    on a second machine
 #   sudo ./nextgen/install remove [--purge]
+#
+# node and --join are a second node (plans/second-node.md, slice J). Nothing of them runs on a
+# machine where neither is asked for: its control plane listens on loopback only, as before.
+#
+# node NAME, on the cluster's machine, writes NAME.cred in the current folder, mode 0600, given
+# to the person who ran sudo, and prints where it is, never the token. The file holds the control
+# plane's address, the authority's pin, the node's name, the cluster's architecture, a time one
+# hour ahead by which a first machine must enrol with it, and the node's token (`nextgen token
+# add --node NAME --expires 1h --out`). Asking for it is what moves the control plane's TLS
+# listener from 127.0.0.1:7643 to the machine's address (the gateway's, else the default
+# route's source address, unless --address names one): the server restarts once, this
+# machine's agent is restarted to dial the new address and takes its instances back, and
+# listen_tls= is recorded so that a later install keeps it. A name that is this machine's node,
+# or a node that is live on another machine, is refused; for a node enrolled and silent, the file
+# lets a new machine take it over with its own key. Nothing between the nodes is built:
+# no path, no mesh; a workload placed on the second node runs there, and nothing reaches it
+# through this machine's gateway.
+#
+# --join FILE, on a second machine with the same bundle, installs the agent and the drain unit
+# and nothing else (lib/install.sh join): no server, no gateway, no store, no owner's token. In
+# order, before anything changes: the bundle's sums; the file (mode 0600, a node's credential);
+# its architecture against this machine's and the bundle's, which stops it when they differ; its
+# enrol-by time, which stops it once passed, unless this machine's agent already holds a key;
+# no control plane installed here; the machine's checks as for install, without the address and
+# its ports; and that the control plane's TLS port answers from here. Then the packages and
+# runsc as for install, recorded (joined=NAME), lib/install.sh join, and a wait of 60 s at most
+# for the agent's welcome. remove on a machine that joined takes everything install added (there
+# is no store to keep), as remove --purge does, without asking for a name, and prints the two
+# commands that end the node on the first machine.
 #
 # install, in order. Nothing on the machine changes before step 3.
 #   1. Checks the bundle's sums (SHA256SUMS). A file changed or missing stops it.
@@ -65,13 +96,124 @@ gv=$(sed -n 's/^gvisor //p' "$here/RELEASE")
 # (the tenant the first run declared; the command-line tool reads it, internal/cli/credential.go).
 rec() { { sed -n "s/^$1=//p" "$RECORD" 2>/dev/null || true; } | tail -1; }
 addrec() { install -d -m 700 /etc/nextgen && { grep -qxF -- "$1" "$RECORD" 2>/dev/null || printf '%s\n' "$1" >>"$RECORD"; } && chmod 600 "$RECORD"; }
-runsc_ok() { /usr/local/bin/runsc --version 2>/dev/null | grep -q "release-$gv"; }
+# grep reads all of it: with -q it may stop at the first line, and runsc, writing the next,
+# would end on SIGPIPE, which pipefail counts as a failure.
+runsc_ok() { /usr/local/bin/runsc --version 2>/dev/null | grep "release-$gv" >/dev/null; }
+checkname() {
+	case $1 in [a-z]*) ;; *) die "$1: a name is lower-case letters, digits and hyphens, and begins with a letter" ;; esac
+	case $1 in *[!a-z0-9-]*) die "$1: a name is lower-case letters, digits and hyphens, and begins with a letter" ;; esac
+	[ ${#1} -le 63 ] || die "$1: a name is at most 63 characters"
+}
+# The default route's source address (IPv4, else IPv6), and whether this machine holds one.
+defaddr() {
+	local a
+	a=$(ip -o -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+	[ -n "$a" ] || a=$(ip -o -6 route get 2001:db8::1 2>/dev/null | sed -n 's/.* src \([0-9a-f:]*\).*/\1/p')
+	printf '%s' "$a"
+}
+holds() { ip -o addr show | awk '{ sub(/\/.*/, "", $4); print $4 }' | grep -qxF -- "$1"; }
+machine_arch() { case $(uname -m) in x86_64) echo amd64 ;; aarch64) echo arm64 ;; *) uname -m ;; esac; }
+
+# ---- node NAME: a credential file for a second machine (plans/second-node.md, slice J) -------
+if [ "${1:-}" = node ]; then
+	shift
+	nname=${1:-}
+	[ -n "$nname" ] || die "usage: install node NAME [--address ADDRESS]"
+	shift
+	naddr=""
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--address) naddr=$2; shift 2 ;;
+		*) die "usage: install node NAME [--address ADDRESS]" ;;
+		esac
+	done
+	checkname "$nname"
+	[ -z "$(rec joined)" ] || die "this machine is node $(rec joined) of another cluster: install node is run on the cluster's own machine"
+	systemctl is-active --quiet nextgen-server.service || die "no cluster runs on this machine (nextgen-server is not active): install node is run on the cluster's machine, after sudo $0"
+	ng() { /usr/local/bin/nextgen "$@"; }
+	name=$(rec name) name=${name:-home}
+	own=$( { sed -n 's/^NEXTGEN_NODE=//p' /etc/nextgen/agent.env 2>/dev/null || true; } | tail -1)
+	[ "$nname" != "$own" ] || die "$nname is this machine's own node: give the second machine another name, such as node-2"
+	# A node enrolled already: a new file for it lets another machine take it over with a new
+	# key (S0111 lets a token added since its key was last seen bring one), never while it is live.
+	k=$(ng node "$nname" --field key 2>/dev/null || true)
+	takeover=""
+	if [ -n "$k" ] && [ "$(ng node "$nname" --field removed 2>/dev/null || true)" != true ]; then
+		[ -z "$(ng node "$nname" --field session 2>/dev/null || true)" ] ||
+			die "node $nname is live on its machine (key $k): a new file would let another machine take it over. Stop its agent there first (sudo systemctl stop nextgen-agent), or end the node: sudo nextgen token remove --file /etc/nextgen/tokens --node $nname, then sudo nextgen node remove $nname. Nothing was changed"
+		takeover="node $nname was enrolled with key $k and has no session: this file lets another machine take it over with its own key within the hour, and once one has, key $k is refused"
+	fi
+	out=$PWD/$nname.cred
+	[ ! -e "$out" ] || die "$out is there already: a credential file is never overwritten. Remove it (it holds a token), or run this in another folder; nothing was changed"
+	how="the address of gateway $name"
+	if [ -n "$naddr" ]; then
+		how="given with --address"
+	else
+		naddr=$(ng get gateway "$name" --tenant root --field address 2>/dev/null || true)
+		[ -n "$naddr" ] || { naddr=$(defaddr); how="the default route's source address"; }
+	fi
+	[ -n "$naddr" ] || die "no address for the control plane to listen on: give one of this machine's with --address; nothing was changed"
+	holds "$naddr" || die "the address $naddr ($how) is not this machine's: give one of its own with --address (ip -brief addr lists them); nothing was changed"
+	case $naddr in *:*) lt="[$naddr]:7643" ;; *) lt="$naddr:7643" ;; esac
+	key=$( { sed -n 's/^NEXTGEN_SECRET_KEY=//p' /etc/nextgen/server.env 2>/dev/null || true; } | tail -1)
+	cur=$( { sed -n 's/^NEXTGEN_LISTEN_TLS=//p' /etc/nextgen/server.env 2>/dev/null || true; } | tail -1)
+	moved=""
+	if [ "$cur" != "$lt" ]; then
+		# The TLS listener moves to the machine's address: one restart of the server, then the
+		# agent, restarted to dial it there, takes its running instances back (KillMode=process).
+		say "install: the control plane's TLS port moves from ${cur:-none} to $lt, so that a second machine can reach it"
+		sed -i "s|^NEXTGEN_LISTEN_TLS=.*|NEXTGEN_LISTEN_TLS=$lt|" /etc/nextgen/server.env
+		sed -i "s|^NEXTGEN_SERVER=.*|NEXTGEN_SERVER=https://$lt|" /etc/nextgen/agent.env
+		addrec "listen_tls=$lt"
+		sync
+		systemctl restart nextgen-server.service
+		up=0
+		for _ in $(seq 120); do
+			[ "$(cat /var/lib/nextgen/server/nextgen.tls-addr 2>/dev/null)" = "$lt" ] && up=1 && break
+			sleep 0.5
+		done
+		[ "$up" = 1 ] || die "the server did not listen at $lt within 60 s: journalctl -u nextgen-server says why. /etc/nextgen/server.env names it; put NEXTGEN_LISTEN_TLS=127.0.0.1:7643 back to undo"
+		systemctl restart nextgen-agent.service
+		up=0
+		for _ in $(seq 120); do
+			[ -n "$(ng node "$own" --field session 2>/dev/null)" ] && up=1 && break
+			sleep 0.5
+		done
+		[ "$up" = 1 ] || die "this machine's node $own did not reconnect within 60 s: journalctl -u nextgen-agent says why"
+		moved="moved: the control plane's TLS port, from ${cur:-none} to $lt (one restart of the server); node $own reconnected there"
+	fi
+	pin=$(ng authority --dir /var/lib/nextgen/server --secret-key "${key:-/etc/nextgen/secrets.key}") || die "nextgen authority: no pin to write into the file"
+	# token add checks everything before it adds the line, writes the file mode 0600 for the
+	# person who ran sudo, and prints no token.
+	ng token add --file /etc/nextgen/tokens --node "$nname" --expires 1h --out "$out" --server "https://$lt" --authority "$pin" >/dev/null ||
+		die "the credential file was not made (above)"
+	by=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("enrol_by", ""))' "$out")
+	say "made:  $out, mode 0600, for whoever ran sudo; it holds the control plane at https://$lt, its authority's pin ($pin),"
+	say "       node $nname, linux/$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("arch", ""))' "$out"), a first enrolment by $by (an hour from now), and the node's token, which is printed nowhere"
+	say "opens: one machine enrols as node $nname with it, once. The first key that enrols is recorded; after that the file opens nothing"
+	say "       without that machine's key. Whoever enrols receives what is placed on $nname, its secrets included. Unused by"
+	say "       $by it enrols nothing: run sudo $0 node $nname again for a new one"
+	[ -z "$moved" ] || say "$moved"
+	[ -z "$takeover" ] || say "note:  $takeover"
+	say "next:  copy $nname.cred and the bundle to the second machine (Ubuntu 24.04, linux/$arch), unpack the bundle there, and in"
+	say "       the folder that holds both: sudo ./nextgen/install --join $nname.cred. It must reach $naddr on TCP port 7643"
+	say "not:   a second machine is room for workloads, not a copy of the cluster. The control plane, the store and the gateway"
+	say "       stay on this machine: when it stops, nothing answers, with one node or with two. Backups that leave the machine cover that"
+	say "       (plans/lose-the-machine.md). Nothing between the machines is built yet: a workload placed on $nname runs there,"
+	say "       and nothing reaches it through this machine's gateway"
+	say "undo:  on the second machine, sudo ./nextgen/install remove; here, sudo nextgen token remove --file /etc/nextgen/tokens --node $nname"
+	say "       and then sudo nextgen node remove $nname"
+	exit 0
+fi
 
 # ---- remove --------------------------------------------------------------------------------
 if [ "${1:-}" = remove ]; then
 	shift
 	purge=0
 	case ${1:-} in --purge) purge=1 ;; "") ;; *) die "usage: install remove [--purge]" ;; esac
+	joined=$(rec joined)
+	# A second node holds no store and no root key: remove takes everything install added.
+	[ -z "$joined" ] || purge=1
 	if [ "$purge" = 0 ]; then
 		bash "$here/lib/install.sh" remove
 		say "kept: the store (/var/lib/nextgen), the settings, the tokens and the secrets root key (/etc/nextgen), runsc and the packages install added. sudo $0 serves what was declared again; sudo $0 remove --purge takes all of it"
@@ -80,12 +222,16 @@ if [ "${1:-}" = remove ]; then
 	name=$(rec name)
 	pkgs=$(sed -n 's/^package=//p' "$RECORD" 2>/dev/null | tr '\n' ' ' || true)
 	runsc_added=$(rec runsc)
-	word=${name:-purge}
-	say "remove --purge deletes the store, the tokens and the secrets root key: every backup of this store becomes unreadable, and nothing brings it back."
-	say "then it removes${runsc_added:+ runsc and} the packages install added: ${pkgs:-none recorded}"
-	printf 'type the cluster'"'"'s name (%s) to go on: ' "$word" >&2
-	read -r answer || answer=""
-	[ "$answer" = "$word" ] || die "the name typed is not $word: nothing was changed"
+	if [ -n "$joined" ]; then
+		say "remove: this machine joined as node $joined; it holds no store: the agent, its key, the credential file, the image cache,${runsc_added:+ runsc} and the packages install added go (${pkgs:-none recorded})"
+	else
+		word=${name:-purge}
+		say "remove --purge deletes the store, the tokens and the secrets root key: every backup of this store becomes unreadable, and nothing brings it back."
+		say "then it removes${runsc_added:+ runsc and} the packages install added: ${pkgs:-none recorded}"
+		printf 'type the cluster'"'"'s name (%s) to go on: ' "$word" >&2
+		read -r answer || answer=""
+		[ "$answer" = "$word" ] || die "the name typed is not $word: nothing was changed"
+	fi
 	bash "$here/lib/install.sh" remove --purge
 	if [ "$runsc_added" = added ] && runsc_ok; then
 		rm -rf /usr/local/bin/runsc /usr/local/bin/gvisor-bin
@@ -117,20 +263,27 @@ if [ "${1:-}" = remove ]; then
 		fi
 	fi
 	say "removed what install added. Logical volumes are never removed."
+	[ -z "$joined" ] || say "next:  on the cluster's machine, end the node: sudo nextgen token remove --file /etc/nextgen/tokens --node $joined, then sudo nextgen node remove $joined"
 	exit 0
 fi
 
 # ---- install -------------------------------------------------------------------------------
-name="" address="" node="" unsupported=0
+name="" address="" node="" unsupported=0 join=""
 while [ $# -gt 0 ]; do
 	case $1 in
 	--name) name=$2; shift 2 ;;
 	--address) address=$2; shift 2 ;;
 	--node) node=$2; shift 2 ;;
 	--unsupported) unsupported=1; shift ;;
-	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] | install remove [--purge]" ;;
+	--join) join=${2:-}; [ -n "$join" ] || die "usage: install --join NAME.cred [--unsupported]"; shift 2 ;;
+	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] | install node NAME [--address ADDRESS] | install --join NAME.cred [--unsupported] | install remove [--purge]" ;;
 	esac
 done
+if [ -n "$join" ]; then
+	[ -z "$name$address$node" ] || die "--join takes only --unsupported: the node's name, the server and the pin come from the file"
+elif [ -n "$(rec joined)" ]; then
+	die "this machine joined another cluster as node $(rec joined): it holds no control plane. To make a cluster here, first sudo $0 remove"
+fi
 # A second install keeps the first one's name and node unless told otherwise.
 name=${name:-$(rec name)} name=${name:-home}
 node=${node:-$( { sed -n 's/^NEXTGEN_NODE=//p' /etc/nextgen/agent.env 2>/dev/null || true; } | tail -1)} node=${node:-node-1}
@@ -145,6 +298,68 @@ say "install: release $rel (commit $(sed -n 's/^commit //p' "$here/RELEASE")), l
 (cd "$here" && sha256sum --quiet --strict -c SHA256SUMS 2>&1 | sed 's/^/  /') ||
 	die "the bundle's sums do not check (the files named above): nothing was changed. Unpack the bundle again from its file"
 say "install: the bundle's sums check"
+
+# --join: the file, before the machine (plans/second-node.md, slice J). Nothing has changed yet,
+# and nothing does until every check below has passed.
+if [ -n "$join" ]; then
+	[ -f "$join" ] || die "$join: no such file. It is the file sudo ./nextgen/install node NAME wrote on the cluster's machine"
+	m=$(stat -c %a "$join")
+	case $m in 600 | 400) ;; *) die "$join has mode $m: a credential file holds a token, and group or others may read this one. chmod 600 $join, and ask whether anyone else has read it; nothing was changed" ;; esac
+	# The fields, read by python; the token is checked to be there and is printed nowhere.
+	fields=$(python3 -I - "$join" <<'PY'
+import datetime, json, sys, urllib.parse
+try:
+    c = json.load(open(sys.argv[1]))
+    assert isinstance(c, dict)
+except Exception as e:
+    print("bad=not a credential file (%s)" % e.__class__.__name__)
+    sys.exit(0)
+for k in ("node", "arch", "server", "authority", "enrol_by"):
+    v = c.get(k, "")
+    print("%s=%s" % (k, v if isinstance(v, str) else ""))
+print("token=%d" % (1 if c.get("token") else 0))
+u = urllib.parse.urlsplit(c.get("server", "") if isinstance(c.get("server"), str) else "")
+print("scheme=%s" % u.scheme)
+print("host=%s" % (u.hostname or ""))
+try:
+    print("port=%s" % (u.port or 443))
+except ValueError:
+    print("port=")
+b = c.get("enrol_by", "")
+if isinstance(b, str) and b:
+    try:
+        t = datetime.datetime.fromisoformat(b.replace("Z", "+00:00"))
+        left = (t - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        print("left=%d" % int(left))
+    except ValueError:
+        print("left=bad")
+PY
+	)
+	fv() { printf '%s\n' "$fields" | sed -n "s/^$1=//p" | tail -1; }
+	[ -z "$(fv bad)" ] || die "$join: $(fv bad); nothing was changed"
+	jnode=$(fv node) jarch=$(fv arch)
+	[ -n "$jnode" ] && [ -n "$jarch" ] && [ "$(fv token)" = 1 ] && [ "$(fv scheme)" = https ] && [ -n "$(fv authority)" ] && [ -n "$(fv host)" ] && [ -n "$(fv port)" ] ||
+		die "$join is not a node's credential file (it lacks the node, the architecture, the token, an https:// server or the authority's pin): make one on the cluster's machine with sudo ./nextgen/install node NAME; nothing was changed"
+	checkname "$jnode"
+	# The architecture first: a file for another one stops here, with nothing changed.
+	if [ "$jarch" != "$(machine_arch)" ] || [ "$jarch" != "$arch" ]; then
+		die "$join is for a linux/$jarch cluster; this machine is linux/$(machine_arch) and this bundle is linux/$arch. A node runs the cluster's architecture: join a linux/$jarch machine with the linux/$jarch bundle. Nothing was changed"
+	fi
+	say "install: $join: node $jnode of the cluster at $(fv server), linux/$jarch"
+	# The hour. The control plane decides it (internal/api, connect); this only saves an
+	# install that would enrol nothing. A machine whose agent holds a key already may have
+	# enrolled in time, and is let through.
+	left=$(fv left)
+	if [ -n "$(fv enrol_by)" ] && [ ! -e /var/lib/nextgen/agent/key ]; then
+		[ "$left" != bad ] || die "$join: its enrol_by, $(fv enrol_by), is not a time; nothing was changed"
+		[ "$left" -gt 0 ] || die "$join was to enrol a machine by $(fv enrol_by), and that has passed: the control plane refuses a first enrolment with it. On the cluster's machine make a new one: sudo ./nextgen/install node $jnode. Nothing was changed"
+		say "install: it is to enrol by $(fv enrol_by), in $((left / 60)) min"
+	fi
+	{ [ -e /etc/nextgen/tokens ] || [ -e /var/lib/nextgen/server ] || [ -e /etc/systemd/system/nextgen-server.service ]; } &&
+		die "this machine holds a cluster's control plane: a second node is another machine. To join this one, first sudo $0 remove --purge; nothing was changed"
+	j=$(rec joined)
+	[ -z "$j" ] || [ "$j" = "$jnode" ] || die "this machine joined as node $j already: to join as $jnode, first sudo $0 remove; nothing was changed"
+fi
 
 # 2. The machine. Each check prints met or missing, and a missing one its fix on the next line.
 installed=0
@@ -190,14 +405,23 @@ if ip netns list >/dev/null 2>&1; then met "iproute2, with network namespaces"
 else miss "iproute2, with network namespaces" "sudo apt-get install iproute2"
 fi
 # The address: the default route's source address, or the one given, which must be this machine's.
+# A second node runs no gateway, so it is not asked for one; the control plane's port is.
 how="the default route's source address"
-if [ -n "$address" ]; then
+if [ -n "$join" ]; then
+	h=$(fv host) pt=$(fv port)
+	# shellcheck disable=SC2016 # expanded by the inner bash
+	if timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$h" "$pt" 2>/dev/null; then met "the control plane at $h, TCP port $pt, answers from here"
+	else miss "the control plane at $h, TCP port $pt, from here" "on the cluster's machine, let TCP port $pt in from this machine (sudo ss -tlnp | grep $pt shows it listening at $h); and check this machine reaches $h"
+	fi
+elif [ -n "$address" ]; then
 	how="given with --address"
 else
 	address=$(ip -o -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
 	[ -n "$address" ] || address=$(ip -o -6 route get 2001:db8::1 2>/dev/null | sed -n 's/.* src \([0-9a-f:]*\).*/\1/p')
 fi
-if [ -z "$address" ]; then
+if [ -n "$join" ]; then
+	: # no gateway here: its address and ports are not asked for
+elif [ -z "$address" ]; then
 	miss "an address for the gateway" "this machine has no default route: give the address the gateway listens on with --address ADDRESS"
 elif ! ip -o addr show | awk '{ sub(/\/.*/, "", $4); print $4 }' | grep -qxF -- "$address"; then
 	miss "the address $address ($how) on this machine" "give one of this machine's addresses with --address (ip -brief addr lists them)"
@@ -265,8 +489,36 @@ else
 	runsc_ok || die "runsc from the bundle does not run here: $(/usr/local/bin/runsc --version 2>&1 | head -1)"
 	say "install: runsc release-$gv copied from the bundle into /usr/local/bin"
 fi
-addrec "name=$name"
+[ -n "$join" ] || addrec "name=$name"
 t3=$(now)
+
+# --join: the agent and the drain unit, and nothing else; then its welcome.
+if [ -n "$join" ]; then
+	since=$(date '+%Y-%m-%d %H:%M:%S')
+	say "install: the agent and the drain unit, as node $jnode"
+	bash "$here/lib/install.sh" join --bin "$here/bin/nextgen" --credential "$join" 2>&1 | sed 's/^/  /' ||
+		die "lib/install.sh join failed (above)"
+	addrec "joined=$jnode"
+	up=0
+	for _ in $(seq 120); do
+		journalctl -u nextgen-agent.service --since "$since" -o cat 2>/dev/null | grep -q '^welcomed ' && up=1 && break
+		sleep 0.5
+	done
+	if [ "$up" != 1 ]; then
+		journalctl -u nextgen-agent.service --since "$since" -o cat 2>/dev/null | tail -3 | sed 's/^/  /'
+		die "node $jnode was not welcomed by the control plane within 60 s (the agent's last lines above; journalctl -u nextgen-agent has all of them). It retries by itself"
+	fi
+	t4=$(now)
+	el=$(secs "$t0" "$t4")
+	say "install: done in $(awk -v s="$el" 'BEGIN { t = int(s + 0.5); printf "%d:%02d", t / 60, t % 60 }') ($el s: checks $(secs "$t0" "$t1") s, packages $(secs "$t1" "$t2") s, runsc $(secs "$t2" "$t3") s, agent and enrolment $(secs "$t3" "$t4") s)"
+	say ""
+	say "made:  node $jnode of the cluster at $(fv server), enrolled with this machine's key (/var/lib/nextgen/agent/key)."
+	say "       Installed: the binary, nextgen-agent and nextgen-drain; no server, no store, no gateway and no owner's token."
+	say "       The credential file is now /etc/nextgen/node.cred (root only); the copy in $(dirname "$(readlink -f "$join")") may be deleted"
+	say "next:  on the cluster's machine, sudo nextgen node $jnode"
+	say "undo:  sudo $0 remove, then on the cluster's machine sudo nextgen token remove --file /etc/nextgen/tokens --node $jnode and sudo nextgen node remove $jnode"
+	exit 0
+fi
 
 # 5. The units. Nothing is restarted when what is installed is the bundle's and runs.
 same=1
@@ -280,7 +532,8 @@ if [ "$same" = 1 ]; then
 	say "install: the binary and the units are the bundle's and running: nothing restarted"
 else
 	say "install: the server, the agent and the gateway"
-	bash "$here/lib/install.sh" install --bin "$here/bin/nextgen" --node "$node" 2>&1 | sed 's/^/  /' ||
+	lt=$(rec listen_tls)
+	bash "$here/lib/install.sh" install --bin "$here/bin/nextgen" --node "$node" ${lt:+--listen-tls "$lt"} 2>&1 | sed 's/^/  /' ||
 		die "lib/install.sh install failed (above)"
 fi
 t4=$(now)

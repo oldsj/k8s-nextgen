@@ -51,6 +51,11 @@ type Principal struct {
 	// 9). From then on Authorize and Scope refuse the token, the file no longer Has it, and
 	// enrolment takes its line's roles away.
 	Expires time.Time
+	// EnrolBy is, on a node's line, when a first enrolment must happen by; zero, none
+	// (plans/second-node.md, decision 2). Past it, the line opens no session for a node that
+	// has no recorded key (internal/api, connect); a node enrolled by then keeps its sessions,
+	// so the line itself never expires. A person's or an agent's line has none.
+	EnrolBy time.Time
 
 	ID       ident.ID // the actor: the agent if there is one, else the person, node or controller
 	PersonID ident.ID // an agent's person; zero otherwise
@@ -122,6 +127,11 @@ func (p Principal) ValidName() error {
 // ExpiredBy says whether the token's line has expired by now.
 func (p Principal) ExpiredBy(now time.Time) bool {
 	return !p.Expires.IsZero() && !now.Before(p.Expires)
+}
+
+// EnrolByPassed says whether the line's enrol-by time is set and has passed by now.
+func (p Principal) EnrolByPassed(now time.Time) bool {
+	return !p.EnrolBy.IsZero() && !now.Before(p.EnrolBy)
 }
 
 // ShowTime is how a line's added and expires times are shown: to the millisecond, in UTC.
@@ -282,6 +292,9 @@ type tokenLine struct {
 	// agent's line made by token add carries it unless --expires never was typed; a node's
 	// never does, and a line from before the field has none (plans/two-tenants.md, decision 9).
 	Expires string `json:"expires,omitempty"`
+	// EnrolBy is, on a node's line, when a first enrolment must happen by, in AddedLayout;
+	// none, no limit. token add --node --expires D writes it (Principal.EnrolBy).
+	EnrolBy string `json:"enrol_by,omitempty"`
 }
 
 // Line is one token line as enrolment reads it.
@@ -293,6 +306,7 @@ type Line struct {
 	Tenant     string   // where the roles hold, as a path; "" is the root tenant
 	Added      string   // when the line was added; "" for a line from before that was kept
 	Expires    string   // when the line expires; "" never
+	EnrolBy    string   // a node's line: when a first enrolment must happen by; "" no limit
 	Hash       [32]byte // the token's SHA-256, which is all the file holds of it
 }
 
@@ -314,6 +328,13 @@ func (l tokenLine) principal() (Principal, error) {
 			return Principal{}, fmt.Errorf("expires %q is not a time (RFC 3339)", l.Expires)
 		}
 		p.Expires = at
+	}
+	if l.EnrolBy != "" {
+		at, err := time.Parse(time.RFC3339Nano, l.EnrolBy)
+		if err != nil {
+			return Principal{}, fmt.Errorf("enrol_by %q is not a time (RFC 3339)", l.EnrolBy)
+		}
+		p.EnrolBy = at
 	}
 	switch l.Type {
 	case "person":
@@ -626,7 +647,7 @@ func LoadTokens(path string) (*Tokens, error) {
 			return nil, fmt.Errorf("%s line %d: an agent's line needs its person's identity", path, n)
 		}
 		t.byHash[h] = p
-		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Expires: l.Expires, Hash: h})
+		t.lines = append(t.lines, Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Expires: l.Expires, EnrolBy: l.EnrolBy, Hash: h})
 	}
 	return t, sc.Err()
 }
@@ -696,6 +717,9 @@ func AddToken(path string, p Principal) (string, ident.ID, error) {
 	l := tokenLine{Roles: p.Roles, Tenant: p.Tenant}
 	if !p.Expires.IsZero() {
 		l.Expires = p.Expires.UTC().Format(AddedLayout)
+	}
+	if !p.EnrolBy.IsZero() {
+		l.EnrolBy = p.EnrolBy.UTC().Format(AddedLayout)
 	}
 	if l.Tenant == "root" {
 		l.Tenant = ""
@@ -772,7 +796,7 @@ func (l tokenLine) line() Line {
 	if x, err := hex.DecodeString(l.SHA256); err == nil && len(x) == 32 {
 		copy(h[:], x)
 	}
-	return Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Expires: l.Expires, Hash: h}
+	return Line{ID: l.ID, For: l.For, Type: l.Type, Name: l.Name, Person: l.Person, Roles: l.Roles, Tenant: l.Tenant, Added: l.Added, Expires: l.Expires, EnrolBy: l.EnrolBy, Hash: h}
 }
 
 // HashPrefixLen is the fewest hex digits of a token's SHA-256 that token remove --hash takes:
@@ -940,6 +964,8 @@ func (p Principal) check() error {
 		return errors.New("a node's token holds on the root tenant only")
 	case p.Node != "" && !p.Expires.IsZero():
 		return errors.New("a node's token does not expire")
+	case p.Node == "" && !p.EnrolBy.IsZero():
+		return errors.New("an enrol-by time is for a node's token")
 	}
 	return p.ValidName()
 }

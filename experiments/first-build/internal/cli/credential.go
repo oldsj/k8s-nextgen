@@ -53,6 +53,14 @@ type Credential struct {
 	Roles     []string `json:"roles,omitempty"`
 	Made      string   `json:"made,omitempty"`    // RFC 3339
 	Expires   string   `json:"expires,omitempty"` // RFC 3339, when the token's line expires; none, never
+	// A node's credential file (plans/second-node.md, decision 2) also names the node, the
+	// architecture of the binary that made it (on the control plane's machine, the cluster's),
+	// and when a first enrolment must happen by. The agent takes the server, the pin and the
+	// node from it (cmd/nextgen/token_flag.go); install --join reads the architecture and the
+	// time before it changes anything.
+	Node    string `json:"node,omitempty"`
+	Arch    string `json:"arch,omitempty"`
+	EnrolBy string `json:"enrol_by,omitempty"` // RFC 3339; none, no limit
 }
 
 // The install's paths (scripts/home-trial/install.sh). Under NEXTGEN_TEST_HOOKS=1,

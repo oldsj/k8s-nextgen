@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -690,7 +691,7 @@ func Token(args []string) int {
 		return tokenList(args[1:])
 	}
 	if len(args) == 0 || args[0] != "add" {
-		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role ROLE [--expires D] | --node NAME) | token list --file F | token remove --file F (--person P [--agent A] | --node NAME | --hash PREFIX)")
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role ROLE [--expires D] | --node NAME [--expires D]) | token list --file F | token remove --file F (--person P [--agent A] | --node NAME | --hash PREFIX)")
 	}
 	fs := flag.NewFlagSet("token add", flag.ContinueOnError)
 	file := fs.String("file", "", "the token file (0600)")
@@ -702,19 +703,27 @@ func Token(args []string) int {
 	out := fs.String("out", "", "write a credential file here (new, mode 0600: the server, its pin and the token) and print no token (plans/two-tenants.md, decision 7)")
 	server := fs.String("server", "", "with --out: the server the credential is for (default: --dir's nextgen.addr, else the install's)")
 	pin := fs.String("authority", "", "with --out and an https:// server: the cluster authority's pin, as `nextgen authority --dir DIR` prints it")
-	expires := fs.String("expires", "", "a person's or an agent's token expires after this long: Ns, Nm, Nh or Nd, or never, which must be typed (default 90d; plans/two-tenants.md, decision 9). A node's token does not expire")
+	expires := fs.String("expires", "", "a person's or an agent's token expires after this long: Ns, Nm, Nh or Nd, or never, which must be typed (default 90d; plans/two-tenants.md, decision 9). A node's token does not expire: with --node it is the time a first enrolment must happen within (default none; plans/second-node.md, decision 2)")
 	var roles []string
 	fs.Func("role", "a role: admin, or reader, which reads and writes nothing (repeatable)", func(s string) error {
 		roles = append(roles, s)
 		return nil
 	})
 	if _, err := Parse(fs, args[1:]); err != nil || *file == "" || (*person == "") == (*node == "") {
-		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role ROLE [--expires D] | --node NAME) [--out CREDENTIAL [--server URL] [--authority PIN]]")
+		return usageErr("token", "usage: token add --file F (--person P [--agent A] --role ROLE [--expires D] | --node NAME [--expires D]) [--out CREDENTIAL [--server URL] [--authority PIN]]")
 	}
-	var until time.Time
+	var until, enrolBy time.Time
 	switch {
 	case *node != "" && *expires != "":
-		return usageErr("token", "--expires is for a person's or an agent's token: a node's token does not expire")
+		// A node's token never expires; --expires on it is the time it must enrol a first key
+		// within. Past it, it opens no session for a node with no recorded key.
+		d, err := tokenLife(*expires)
+		if err != nil {
+			return usageErr("token", err.Error())
+		}
+		if d > 0 {
+			enrolBy = time.Now().Add(d)
+		}
 	case *node == "":
 		d, err := tokenLife(cmp.Or(*expires, "90d"))
 		if err != nil {
@@ -745,7 +754,7 @@ func Token(args []string) int {
 	if *node != "" && len(roles) == 0 {
 		roles = []string{"node"}
 	}
-	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles, Expires: until}
+	p := authz.Principal{Person: *person, Agent: *agent, Node: *node, Roles: roles, Expires: until, EnrolBy: enrolBy}
 	if *tenant != "" {
 		p.Tenant = TenantPath(*tenant)
 		if err := tenantPathOK(p.Tenant); err != nil {
@@ -791,6 +800,8 @@ func Token(args []string) int {
 	switch {
 	case !until.IsZero():
 		on += ", expires " + until.UTC().Format(authz.ShowTime)
+	case !enrolBy.IsZero():
+		on += ", to enrol by " + enrolBy.UTC().Format(authz.ShowTime) + " (a first enrolment after it is refused; a node enrolled by then keeps its sessions)"
 	case *node == "":
 		on += ", never expires"
 	}
@@ -802,6 +813,12 @@ func Token(args []string) int {
 		cred.Tenant = "root"
 		if p.Below() {
 			cred.Tenant = p.Tenant
+		}
+		if *node != "" {
+			cred.Node, cred.Arch = *node, runtime.GOARCH
+			if !enrolBy.IsZero() {
+				cred.EnrolBy = enrolBy.UTC().Format(time.RFC3339)
+			}
 		}
 		owner, err := writeCredential(*out, cred)
 		if err != nil {
@@ -910,6 +927,12 @@ func tokenList(args []string) int {
 			exp = show(l.Expires)
 			if l.Expired(now) {
 				exp += " (expired)"
+			}
+		}
+		if l.EnrolBy != "" {
+			exp += ", enrol by " + show(l.EnrolBy)
+			if t, err := time.Parse(time.RFC3339Nano, l.EnrolBy); err == nil && !now.Before(t) {
+				exp += " (passed)"
 			}
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", hex.EncodeToString(l.Hash[:])[:authz.HashPrefixLen], l.Type, actor,

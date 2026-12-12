@@ -39,35 +39,57 @@ func refuseAgentToken() int {
 
 // nodeToken is the agent's token: from file when given, else NEXTGEN_TOKEN. Either way
 // NEXTGEN_TOKEN is then taken out of the process's environment, so that nothing the agent
-// starts (each execution's supervisor, runsc, skopeo, umoci, nft, ip) inherits it.
-func nodeToken(file string) (string, error) {
+// starts (each execution's supervisor, runsc, skopeo, umoci, nft, ip) inherits it. A
+// credential file's server, pin and node come back too, empty for a file that holds a token
+// alone (plans/second-node.md, slice J): the agent takes them from it when its flags give none.
+func nodeToken(file string) (string, cli.Credential, error) {
 	defer os.Unsetenv("NEXTGEN_TOKEN")
+	var cr cli.Credential
 	if file == "" {
-		return os.Getenv("NEXTGEN_TOKEN"), nil
+		return os.Getenv("NEXTGEN_TOKEN"), cr, nil
 	}
 	fi, err := os.Stat(file)
 	if err != nil {
-		return "", err
+		return "", cr, err
 	}
 	if m := fi.Mode().Perm(); m&0o077 != 0 {
-		return "", fmt.Errorf("--token-file %s has mode %04o: group or others may read it, so it is not used. Fix it with: chmod 600 %s", file, uint32(m), file)
+		return "", cr, fmt.Errorf("--token-file %s has mode %04o: group or others may read it, so it is not used. Fix it with: chmod 600 %s", file, uint32(m), file)
 	}
 	b, err := os.ReadFile(file)
 	if err != nil {
-		return "", err
+		return "", cr, err
 	}
 	s := strings.TrimSpace(string(b))
 	if strings.HasPrefix(s, "{") {
-		var cr cli.Credential
 		if err := json.Unmarshal(b, &cr); err != nil {
-			return "", fmt.Errorf("--token-file %s: not a credential file: %v", file, err)
+			return "", cli.Credential{}, fmt.Errorf("--token-file %s: not a credential file: %v", file, err)
 		}
 		s = cr.Token
+		cr.Token = ""
 	}
 	if s == "" || strings.ContainsAny(s, " \t\r\n") {
-		return "", fmt.Errorf("--token-file %s holds no token (one line, the token alone, or a credential file)", file)
+		return "", cli.Credential{}, fmt.Errorf("--token-file %s holds no token (one line, the token alone, or a credential file)", file)
 	}
-	return s, nil
+	return s, cr, nil
+}
+
+// fromCredential fills the agent's server, pin and node from its credential file where the
+// flags left them empty, and refuses a flag that names another: the token is sent only to the
+// server its file names, for its node, as the command-line tool's is (internal/cli/credential.go).
+func fromCredential(file string, cr cli.Credential, server, pin, node *string) error {
+	for _, f := range []struct {
+		flag, file string
+		v          *string
+	}{{"--server", cr.Server, server}, {"--authority", cr.Authority, pin}, {"--node", cr.Node, node}} {
+		switch {
+		case f.file == "":
+		case *f.v == "":
+			*f.v = f.file
+		case strings.TrimRight(*f.v, "/") != strings.TrimRight(f.file, "/"):
+			return fmt.Errorf("--token-file %s names %s %s, and the agent was given %s %s: a credential file's token is sent only to its own server, for its own node. Leave %s out to use the file's", file, f.flag, f.file, f.flag, *f.v, f.flag)
+		}
+	}
+	return nil
 }
 
 // testToken is for the test tools that keep --token: with none given, NEXTGEN_TOKEN is added

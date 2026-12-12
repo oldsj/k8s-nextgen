@@ -2,10 +2,22 @@
 # Install the server, the agent and the gateway on one Linux machine, as systemd units (plans/home-trial.md,
 # slice 8). Run as root on the machine.
 #
-#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG]
+#   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--listen-tls ADDR] [--volume-group VG]
 #                      [--secret-key FILE] [--server-flags "FLAGS"] [--live] [--adopt-volume NAME]... [--backup]
 #   install.sh fresh --bin PATH [--adopt-volume NAME]... [--allow-live] [--no-old-server [--allow-unlabelled]] [install's flags]
+#   install.sh join --bin PATH --credential FILE
 #   install.sh remove [--purge]
+#
+# join (plans/second-node.md, slice J) installs a second node: the binary, the agent and the
+# drain unit, and nothing else: no server, no gateway, no store, no token file, no owner's token,
+# no backup units, no user for the gateway. FILE is a node's credential file, as `install node`
+# on the first machine writes it (`nextgen token add --node NAME --out FILE`). It is copied to
+# /etc/nextgen/node.cred, mode 0600, and the agent takes the server, the authority's pin, the
+# node's name and the token from it (`--token-file`); /etc/nextgen/agent.env names no server and
+# no node, and gives the agent `--gateway-user=` after the unit's own, so it runs no gateway.
+# The unit files are the same as on the first machine. remove takes it away as it takes an
+# install; remove --purge also takes /etc/nextgen (the file) and /var/lib/nextgen (the agent's
+# key and the image cache).
 #
 # --adopt-volume gives the agent leave to adopt the labelled logical volume of the volume NAME
 # ("home/db") from an earlier store (plans/recoverable.md, A1). install writes the leave into
@@ -48,7 +60,9 @@
 # only, in /etc/nextgen/owner.token) and the node's token (in /etc/nextgen/agent.env). Run
 # again, it replaces the binary and the units and restarts them; the agent takes its running
 # instances back. --listen is the server's plain address, 127.0.0.1:7600 by default, for the
-# command-line tool on this machine. The server also listens with TLS on 127.0.0.1:7643, and
+# command-line tool on this machine. The server also listens with TLS on 127.0.0.1:7643 (another
+# address with --listen-tls, which the bundle's `install node` gives once a second node is asked
+# for: plans/second-node.md, slice J), and
 # the agent dials only that, with the cluster's authority pin, which install reads with
 # `nextgen authority` once the server has started and writes into /etc/nextgen/agent.env as
 # NEXTGEN_AUTHORITY, with NEXTGEN_SERVER, at every install (plans/node-link.md, "Build log:
@@ -467,6 +481,7 @@ install)
 		--bin) src=$2; shift 2 ;;
 		--node) node=$2; shift 2 ;;
 		--listen) listen=$2; shift 2 ;;
+		--listen-tls) listen_tls=$2; shift 2 ;;
 		--volume-group) vg=$2; shift 2 ;;
 		--secret-key) key=$2; shift 2 ;;
 		--server-flags) sflags=$2; shift 2 ;;
@@ -542,6 +557,35 @@ install)
 	systemctl start nextgen-backup.timer
 	say "installed and started: $UNITS $DRAIN"
 	;;
+join)
+	src="" cred=""
+	while [ $# -gt 0 ]; do
+		case $1 in
+		--bin) src=$2; shift 2 ;;
+		--credential) cred=$2; shift 2 ;;
+		*) die "unknown flag $1 (join takes --bin and --credential)" ;;
+		esac
+	done
+	[ -n "$src" ] && [ -x "$src" ] || die "--bin PATH: the Linux binary for this machine"
+	[ -n "$cred" ] && [ -f "$cred" ] || die "--credential FILE: the node's credential file, as install node on the first machine writes it"
+	# A machine that holds a cluster is not made a second node of another one.
+	{ [ -e /etc/nextgen/tokens ] || [ -e /var/lib/nextgen/server ] || [ -e /etc/systemd/system/nextgen-server.service ]; } &&
+		die "this machine holds a cluster's control plane (/etc/nextgen/tokens, /var/lib/nextgen/server or nextgen-server.service): a second node is another machine; nothing was changed"
+	install -d -m 700 /etc/nextgen /var/lib/nextgen /var/lib/nextgen/agent
+	install -d -m 755 /var/lib/nextgen/images
+	install -m 755 "$src" "$BIN.new" && mv -f "$BIN.new" "$BIN"
+	install -m 600 -o root -g root "$cred" /etc/nextgen/node.cred.new && mv -f /etc/nextgen/node.cred.new /etc/nextgen/node.cred
+	# The unit's --server and --node are empty, so the agent takes both from the file; the
+	# flags after them add the file and take the unit's gateway user away.
+	(umask 077 && printf 'NEXTGEN_SERVER=\nNEXTGEN_NODE=\nNEXTGEN_VOLUME_GROUP=\nNEXTGEN_AGENT_FLAGS=--token-file /etc/nextgen/node.cred --gateway-user=\n' >/etc/nextgen/agent.env)
+	for u in nextgen-agent.service $DRAIN; do install -m 644 "$here/$u" "/etc/systemd/system/$u"; done
+	sync
+	systemctl daemon-reload
+	systemctl enable nextgen-agent.service $DRAIN >/dev/null 2>&1
+	systemctl restart nextgen-agent.service
+	systemctl start $DRAIN
+	say "installed and started: nextgen-agent.service $DRAIN (a second node; its server, pin and name are in /etc/nextgen/node.cred)"
+	;;
 remove)
 	purge=0
 	[ "${1:-}" = --purge ] && purge=1
@@ -579,6 +623,6 @@ remove)
 	say "removed: $UNITS, $DRAIN, $BACKUP_UNITS, /usr/local/lib/nextgen and $BIN"
 	;;
 *)
-	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG] [--secret-key FILE] [--server-flags FLAGS] [--live] [--adopt-volume NAME]... | fresh --bin PATH [--adopt-volume NAME]... [--allow-live] [--no-old-server [--allow-unlabelled]] | remove [--purge]"
+	die "usage: install.sh install --bin PATH [--node NAME] [--listen ADDR] [--listen-tls ADDR] [--volume-group VG] [--secret-key FILE] [--server-flags FLAGS] [--live] [--adopt-volume NAME]... | fresh --bin PATH [--adopt-volume NAME]... [--allow-live] [--no-old-server [--allow-unlabelled]] | join --bin PATH --credential FILE | remove [--purge]"
 	;;
 esac

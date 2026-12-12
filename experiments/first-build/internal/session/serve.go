@@ -32,6 +32,10 @@ type Token struct {
 	Hash  [32]byte // its SHA-256: the session ends when the token file no longer holds its line (EndWithout)
 	Added string   // when its line was added (authz.Tokens.Added); a new key needs it after the recorded key was last seen
 	File  string   // the token file, named in S0111's message
+	// EnrolBy is the line's enrol-by time (authz.Principal.EnrolBy); zero, none. Past it, the
+	// token brings no new key: only the node's recorded key opens a session with it
+	// (plans/second-node.md, decision 2). With no recorded key, the API refuses it first.
+	EnrolBy time.Time
 }
 
 // Serve runs one node connection: the upgrade, the Hello, the session's opening, then the
@@ -242,6 +246,11 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 				h.Node, live, ns.Incarnation, secs(left))
 			return nil, false, false, false
 		}
+		if key != ns.Key && !tok.EnrolBy.IsZero() && !time.Now().Before(tok.EnrolBy) {
+			refuse(n, "S0111", 0, false, "node %s's recorded key is %s, and this agent brings another key, %s, with a token that was to enrol a machine by %s, which has passed: past it, the token opens a session for the recorded key only. On an install from the bundle, sudo ./nextgen/install node %s on the control plane's machine makes a new credential file; or nextgen token add --file %s --node %s, and give the agent that token",
+				h.Node, ns.Key, key, tok.EnrolBy.UTC().Format(time.RFC3339), h.Node, tok.File, h.Node)
+			return nil, false, false, false
+		}
 		if key != ns.Key {
 			r.mu.Lock()
 			seen := r.startAt
@@ -257,8 +266,8 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 				if added == "" {
 					added = "at no recorded time"
 				}
-				refuse(n, "S0111", 0, false, "node %s's recorded key %s was last seen live at %s, and this agent brings another key, %s, with a token added %s. A new key needs a token for the node added after the recorded key was last seen: on the control plane's machine, nextgen token add --file %s --node %s, and give the agent that token",
-					h.Node, ns.Key, seen.UTC().Format(time.RFC3339Nano), key, added, tok.File, h.Node)
+				refuse(n, "S0111", 0, false, "node %s's recorded key %s was last seen live at %s, and this agent brings another key, %s, with a token added %s. A new key needs a token for the node added after the recorded key was last seen: on the control plane's machine, nextgen token add --file %s --node %s, and give the agent that token; on an install from the bundle, sudo ./nextgen/install node %s makes a new credential file with one",
+					h.Node, ns.Key, seen.UTC().Format(time.RFC3339Nano), key, added, tok.File, h.Node, h.Node)
 				return nil, false, false, false
 			}
 		}

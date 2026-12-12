@@ -77,14 +77,19 @@ func runAgent(args []string) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent: --gateway-test-cert and --gateway-test-key go together, with --gateway-user")
 		return exitError
 	}
-	tok, err := nodeToken(*tokenFile)
+	tok, cr, err := nodeToken(*tokenFile)
+	if err == nil {
+		// A credential file names its server, the authority's pin and its node, and the agent
+		// takes them from it (plans/second-node.md, slice J): install --join gives only the file.
+		err = fromCredential(*tokenFile, cr, server, pin, node)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
 		return exitError
 	}
 	token := &tok
 	if *server == "" || *node == "" || *token == "" {
-		fmt.Fprintln(os.Stderr, "nextgen agent: --server and --node are required, and the node's token in --token-file FILE or NEXTGEN_TOKEN")
+		fmt.Fprintln(os.Stderr, "nextgen agent: --server and --node are required, and the node's token in --token-file FILE or NEXTGEN_TOKEN; a credential file gives all three")
 		return exitError
 	}
 	pins, err := dialPins(*pin)

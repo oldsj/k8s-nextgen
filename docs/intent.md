@@ -63,12 +63,17 @@ Of when that work is finished:
 
 > i want feature completion the deadline
 
+Of how much to test the first build, after hearing that a small correction to a release cost hours of review and gate:
+
+> yea dont over test, we are going to rewrite this anyways make sure that is documented
+
 ## What changed
 
 - **10 December.** The first build gained a finish line: running the author's home services. Before that the order of work followed the origin's ideas alone.
 - **11 December.** The finish line became every service the home runs today, with a rewrite from the learnings afterwards.
 - **12 December.** The scope was said plainly: a successor to Kubernetes, small clusters first, with ease of the first cluster, security by default and several tenants thought of from the start. The home stays the first user and the first build's finish line.
 - **12 December, later.** The order of work changed. Progress is counted in three things the aim rests on and the first build had not shown: a first cluster and service that are easy, with nothing to learn first; two tenants on one machine that can each deploy and cannot touch each other; and an application recovered on a fresh machine after its own is lost. Moving more home services waits behind them. The work is done when those are shown, not at a date.
+- **12 December, later still.** The rewrite went from a thought ("we'll see", 11 December) to a statement: the first build will be rewritten. Testing it is kept to what the rewrite learns from and what protects real data.
 
 ## What this page is not
 

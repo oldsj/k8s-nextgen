@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`k8s-nextgen` (a working name) is the design for a cluster orchestrator built around a transactional, typed, versioned state store. It is in early development: the repository is documents and experiments. A first build lives under `experiments/first-build`, at release 8: stages 1 to 5 (stage 3 narrowed), the home trial and its standing install (raised from release 6 to release 7 under a running app, and from release 7 to release 8 under two), typed references, the node link, the controller model's first four slices and half its fifth, write budgets' three slices, and the work of the home cluster plan so far: a workload held while its data is restored, a job that exits 0 is done, a drain of every instance at machine shutdown, a release raised on the same machine with its volumes, secrets, certificate and DNS records adopted, a restore from a dump under the hold, an instance's output read through the API, what-if for a silent or rebooted node, files declared in a workload and bound read-only into its instances, and an image with zstd layers run from its declared digest. It is a prototype that tests the design, and no code exists outside `experiments/`. Its finish line is running the author's home services, and what it teaches goes to a possible rewrite (`docs/build-plan.md`, "Direction"). Five experiments beside it, `experiments/x1-*` to `x4-*` and `x6-*`, answered questions the documents left open. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
+`k8s-nextgen` (a working name) is the design for a cluster orchestrator built around a transactional, typed, versioned state store. It is in early development: the repository is documents and experiments. A first build lives under `experiments/first-build`, at release 8: stages 1 to 5 (stage 3 narrowed), the home trial and its standing install (raised from release 6 to release 7 under a running app, and from release 7 to release 8 under two), typed references, the node link, the controller model's first four slices and half its fifth, write budgets' three slices, and the work of the home cluster plan so far: a workload held while its data is restored, a job that exits 0 is done, a drain of every instance at machine shutdown, a release raised on the same machine with its volumes, secrets, certificate and DNS records adopted, a restore from a dump under the hold, an instance's output read through the API, what-if for a silent or rebooted node, files declared in a workload and bound read-only into its instances, and an image with zstd layers run from its declared digest. It is a prototype that tests the design, and no code exists outside `experiments/`. Its finish line is running the author's home services, and it will be rewritten: what it teaches goes to the rewrite (`docs/build-plan.md`, "Direction"). Five experiments beside it, `experiments/x1-*` to `x4-*` and `x6-*`, answered questions the documents left open. The public repository is `oldsj/k8s-nextgen`. `CLAUDE.md` only imports this file, so edit this one.
 
 ## Layout
 
@@ -43,6 +43,15 @@ Plain English, short sentences and concrete facts, in the style of the existing 
 ## Tests: a minimal set until v0.1.0
 
 The foundation will move, so tests cover only the most important behavior: the first-build demonstration in `design.md` (Build path) and the store's invariants it rests on. Scenarios listed in an ADR are what the design must survive, written down for later, not a test list to build now. Property tests, fuzzing and broader suites come as the code approaches v0.1.0.
+
+## The first build will be rewritten: do not over-test it
+
+The author said on 12 December 2026 that the first build will be rewritten. A test of it is worth what it tells the rewrite, or what it protects on an install that holds real data, and nothing more.
+
+- An independent check is for a slice that makes a security, isolation or data-safety claim. It is one short pass aimed at that claim. Scripts, tools, command wording and read-only features merge on the builder's own script.
+- A builder shows one break of its slice's main claim: remove the thing, show the script fails, restore. It lists what it did not verify and does not chase each item.
+- A release stays open and is amended in place until an install that keeps its store takes it. A correction to the seed is then a change, not a release.
+- What carries over is the decisions, the lessons, and scripts that test behaviour from outside. Write a lesson down when it appears.
 
 ## Depth: enough to proceed
 

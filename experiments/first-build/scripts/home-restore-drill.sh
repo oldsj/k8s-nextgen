@@ -31,9 +31,19 @@
 #
 # Second life, from the three things held and nothing else: install; `nextgen restore` puts
 # back the store, the token file and the root key, with the node given as lost; the server starts, and the drill shows
-# what it says; the node enrols with a new identity; each lost volume is replaced empty; the
-# dump is restored; then the checks: the rows, the password, the page and its certificate, and
-# the time from install to a served page and an answering database.
+# what it says; the writer is held, before the node enrols; the node enrols with a new
+# identity; each lost volume is replaced empty; the dump is restored; then the checks: the
+# rows, the password, the page and its certificate, and the time from install to a served page
+# and an answering database.
+#
+# The writer's hold (plans/recoverable.md, C1): the writer is held by a changeset that names it
+# ("hold": "recovering") before the node enrols, so it never writes into the empty database.
+# A restore that fails (the dump without its last 64 bytes) leaves it held and says so. The
+# dump is restored through pg: pg_restore runs in pg's own instance and reads the dump on
+# standard input, as one transaction. While held the writer writes nothing, and writer.json
+# applied again is refused (P0523). The hold is lifted by a changeset that names "hold":
+# "none", and the writer goes on from the dump's last row. scripts/restore-hold.sh runs these
+# steps alone, without the loss.
 #
 # The hold (step 7): the restored control plane is held until the owner says it is the live
 # one. The zone is listed by a signed transfer when the machine is lost and again after the
@@ -315,6 +325,22 @@ life2)
 	onx node node-1
 	onx view workload pg --tenant $T
 	onx list volume --tenant $T
+	# The writer would write into the empty database the moment pg starts: it is held first,
+	# by a changeset that names it, and lifted only after the dump is back.
+	sed 's/"fields": {/"fields": {"hold": "recovering", /' "$EX/writer.json" >/var/tmp/drill-writer-held.json
+	sed 's/"fields": {/"fields": {"hold": "none", /' "$EX/writer.json" >/var/tmp/drill-writer-lift.json
+	say "owner\$ nextgen apply -f writer-held.json --tenant $T   # writer.json with \"hold\": \"recovering\""
+	nx apply -f /var/tmp/drill-writer-held.json --tenant $T || die "the writer's hold: $OUT"
+	say "$OUT" | sed 's/^/    /'
+	# It reads held before the node enrols: the server ends the record of a node given as lost
+	# at the restore when it starts (the session registry's Start), and the hold does not wait
+	# for a removed node to report the execution stopped (the instance controller's hold).
+	i=0
+	until [ "$(vf pg-writer instance.state)" = held ]; do i=$((i + 1)); [ $i -ge 60 ] && die "pg-writer is not held 60 s after its hold: $(vf pg-writer instance.state); $(vf pg-writer diagnosis.line)"; sleep 1; done
+	[ "$(vf pg-writer hold)" = recovering ] || die "pg-writer's hold reads \"$(vf pg-writer hold)\""
+	GW=$(vf pg-writer instance.generation)
+	say "  the writer is held at generation $GW before the node enrols (hold recovering, set by $(vf pg-writer hold.by))"
+	say "PASS H1 the writer is held by a changeset that names it, before the node enrols"
 	say "-- 4. The node enrols with a new identity"
 	owner systemctl start nextgen-agent nextgen-gateway
 	ta=$(date +%s)
@@ -333,14 +359,32 @@ life2)
 	ready pg 300
 	ready pg-backup 120
 	say "  pg and pg-backup ready at $(el) after install"
-	say "-- 6. The dump restored"
-	nx delete workload pg-writer --tenant $T
-	say "owner\$ nextgen delete workload pg-writer --tenant $T   # the writer would write into the empty database first"
-	D2=$A/volumes/$(volid pg-dumps)/data
+	say "-- 6. The dump restored, through pg, while the writer is held"
+	[ "$(vf pg-writer instance.state)" = held ] && [ "$(vf pg-writer instance.generation)" = "$GW" ] || die "pg-writer is not held at generation $GW before the restore: $(vf pg-writer instance.state) at $(vf pg-writer instance.generation)"
+	tables() { sql "select count(*) from pg_tables where schemaname = 'public'"; }
+	t0db=$(tables)
 	DF=$(ls "$H"/app-*.dump)
-	owner install -o 70 -g 70 -m 600 "$DF" "$D2/$(basename "$DF")"
-	say "owner\$ runsc exec <pg-backup> pg_restore -h pg -U postgres -d app --clean --if-exists --no-owner /dumps/$(basename "$DF")"
-	$RS exec "$(eid pg-backup)" sh -c 'PGPASSWORD=$(cat /run/secrets/pg-password) pg_restore -h pg -U postgres -d app --clean --if-exists --no-owner "$0"' "/dumps/$(basename "$DF")" 2>&1 | sed 's/^/    /'
+	# pgrestore FILE: pg_restore in pg's own instance, the dump on standard input, as one
+	# transaction; its output indented, its exit code returned.
+	pgrestore() {
+		$RS exec "$(eid pg)" pg_restore -U postgres -d app --clean --if-exists --single-transaction --no-owner <"$1" >/var/tmp/drill-restore.out 2>&1
+		local rc=$?
+		sed 's/^/    /' /var/tmp/drill-restore.out
+		rm -f /var/tmp/drill-restore.out
+		return $rc
+	}
+	# First a restore that fails: the dump without its last 64 bytes, so that pg_restore reads
+	# its table of contents, makes the tables and fails reading the data. The hold is not lifted.
+	head -c $(($(wc -c <"$DF") - 64)) "$DF" >/var/tmp/drill-cut.dump
+	say "owner\$ runsc exec <pg> pg_restore -U postgres -d app --clean --if-exists --single-transaction --no-owner < cut.dump   # the dump without its last 64 bytes"
+	pgrestore /var/tmp/drill-cut.dump && die "pg_restore of the dump without its last 64 bytes exited 0"
+	rm -f /var/tmp/drill-cut.dump
+	[ "$(vf pg-writer instance.state)" = held ] && [ "$(vf pg-writer hold)" = recovering ] && [ "$(vf pg-writer instance.generation)" = "$GW" ] || die "after the failed restore pg-writer is not held at generation $GW"
+	[ "$(tables)" = "$t0db" ] || die "the failed restore changed the database: $t0db tables before, $(tables) after; it should have run as one transaction"
+	say "  the restore failed, so the hold is not lifted: pg-writer is still held at generation $GW, and the database is as it was ($t0db tables): the restore ran as one transaction"
+	say "PASS H2 a restore that fails leaves the writer held and says so"
+	say "owner\$ runsc exec <pg> pg_restore -U postgres -d app --clean --if-exists --single-transaction --no-owner < $(basename "$DF")"
+	pgrestore "$DF" || die "pg_restore of $(basename "$DF") failed; the writer stays held"
 	tdb=$(el)
 	last=$(sed -n 's/^acked=//p' "$FACTS")
 	max=$(sql "select coalesce(max(n), 0) from acks")
@@ -354,7 +398,35 @@ life2)
 	fi
 	pw=$(pwsum)
 	[ "$pw" = "$(sed -n 's/^pw=//p' "$FACTS")" ] || die "the password file differs from the first life's"
-	say "  the generated password came back with the secrets (sha256 $pw…, the same); pg_restore signed in with it over TCP, nobody typed it"
+	say "  the generated password came back with the secrets (sha256 $pw…, the same)"
+	say "PASS H3 the dump restored through pg: pg_restore in pg's own instance read it on standard input, and the rows are the dump's"
+	sleep 5
+	[ "$(sql "select count(*) || ' ' || coalesce(max(n), 0) from acks")" = "$cnt $max" ] || die "rows went from $cnt (highest $max) to $(sql "select count(*) || ' ' || coalesce(max(n), 0) from acks") while the writer was held"
+	[ "$(vf pg-writer instance.state)" = held ] && [ "$(vf pg-writer instance.generation)" = "$GW" ] || die "pg-writer is not held at generation $GW 5 s after the restore"
+	say "  through the failed restore, the restore and 5 s after it the held writer wrote nothing: $cnt rows, the highest $max; generation $GW"
+	say "PASS H4 a held writer writes nothing while the restore runs"
+	# The original declaration, which names no hold, applied again while held: refused.
+	say "owner\$ nextgen apply -f writer.json --tenant $T   # the original declaration, which names no hold"
+	nx apply -f "$EX/writer.json" --tenant $T && die "writer.json applied again while the writer is held was accepted: $OUT"
+	say "$OUT" | grep -m1 'error\[P0523\]' | cut -c1-240 | sed 's/^/    /'
+	say "$OUT" | grep -q 'error\[P0523\] pg-writer.hold: pg-writer is held: recovering since ' || die "writer.json applied again was refused, but not with P0523: $OUT"
+	sleep 2
+	[ "$(vf pg-writer instance.state)" = held ] && [ "$(vf pg-writer instance.generation)" = "$GW" ] || die "pg-writer is not held at generation $GW after writer.json was refused"
+	say "PASS H5 the original declaration applied again during the restore is refused (P0523), and nothing starts"
+	say "owner\$ nextgen apply -f writer-lift.json --tenant $T   # writer.json with \"hold\": \"none\""
+	nx apply -f /var/tmp/drill-writer-lift.json --tenant $T || die "the lift: $OUT"
+	say "$OUT" | sed 's/^/    /'
+	i=0
+	until [ "$(vf pg-writer instance.generation)" = $((GW + 1)) ] && [ "$(vf pg-writer ready)" = ready ]; do i=$((i + 1)); [ $i -ge 120 ] && die "pg-writer is not ready at generation $((GW + 1)) 120 s after the lift"; sleep 1; done
+	i=0
+	until [ "$(acked)" -ge $((max + 20)) ] 2>/dev/null; do i=$((i + 1)); [ $i -ge 120 ] && die "the writer acknowledged \"$(acked)\" rows 120 s after the lift"; sleep 1; done
+	from=$(sed -n 's/^writer: from //p' "$A/exec/$(eid pg-writer)/log" | head -1)
+	first=$(sed -n 's/^ack //p' "$A/exec/$(eid pg-writer)/log" | head -1)
+	[ "$from" = "$max" ] && [ "$first" = $((max + 1)) ] || die "after the lift the writer says \"writer: from $from\" and first acknowledges $first; want from $max and $((max + 1))"
+	[ "$(sql "select count(*) = max(n) from acks")" = t ] || die "the rows have a gap after the lift"
+	say "  lifted: the writer signs in over TCP with the restored password: \"writer: from $from\", then ack $first to $(acked), with no gap"
+	say "PASS H6 after the lift the rows are the dump's and the writer goes on from its last row"
+	rm -f /var/tmp/drill-writer-held.json /var/tmp/drill-writer-lift.json
 	say "-- 7. The owner says this is the live one"
 	# The first life's machine is gone, so this restored control plane is the live one, and
 	# only the owner knows it. Until they say so it has written nothing outside this machine:
@@ -479,7 +551,8 @@ clean)
 	rm -f /etc/systemd/system/ng-boot-probe.service
 	systemctl daemon-reload
 	rm -rf "$ST" /var/tmp/drill-held /var/tmp/drill-check /var/tmp/drill-backup-target /var/tmp/drill-dumps-dir "$FACTS" /etc/nextgen /var/lib/nextgen \
-		"$ZL" /var/tmp/drill-late.json /var/tmp/drill-new-route.json /var/tmp/drill-sub.json /var/tmp/drill-side.json /var/tmp/drill-routes.json
+		"$ZL" /var/tmp/drill-late.json /var/tmp/drill-new-route.json /var/tmp/drill-sub.json /var/tmp/drill-side.json /var/tmp/drill-routes.json \
+		/var/tmp/drill-writer-held.json /var/tmp/drill-writer-lift.json /var/tmp/drill-cut.dump /var/tmp/drill-restore.out
 	say "cleaned: no installation, no logical volumes, no unit of the drill's, the test bed down"
 	;;
 *) die "node PHASE: life1 | lose | life2 | clean" ;;

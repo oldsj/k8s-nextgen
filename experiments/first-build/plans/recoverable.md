@@ -163,6 +163,227 @@ A hold on a tenant; a hold set by the control plane itself after `nextgen restor
 - LVM's tag characters were not checked on a machine. An object's name is lower-case letters, digits and hyphens (`internal/kinds/validate.go:16`) and a path joins names with `/`, which tags are expected to allow.
 - design.md and ADRs 0006, 0019 and 0029 were searched for adoption and holds, not read through. Nothing found there describes a hold on a workload or the adoption of a volume by a fresh store.
 
+## Build log: C1b
+
+Built on `a556677` (release 7). One builder, in its own worktree; nothing committed. C1b is the second half of C1: a database is restored from a dump while its writer is held, and the writer goes on from the dump's last row. The plan's step 3.1 is C1a's raise and is not repeated here.
+
+### What was built
+
+- **`scripts/restore-hold.sh`**, new: the hold-and-restore steps on their own, in the test VM. The drill loses and remakes a machine's volume group on the build machine, so its steps were also put in a small script. It brings up its own server and agent, and uses the test bed's volume group `ngtestbed` as `scripts/recoverable.sh` does: it brings the test bed up when the group is not there (which installs lvm2) and takes it down at the end. From `examples/postgres` it runs pg, pg-backup and the writer, as they are. It takes a dump on demand (`/dumps/now`) and lets the writer go 20 rows past it. Then, in the order a person restores:
+  1. The writer is held by a changeset that names it. The changeset is `writer.json` with `"hold": "recovering"` added. pg and pg-backup go on running.
+  2. A restore of the dump without its last 64 bytes fails. The writer stays held at the same generation with R0113 open, and the table is as it was.
+  3. The dump is restored through pg: `runsc exec` into pg's own instance runs `pg_restore --clean --if-exists --single-transaction --no-owner`, with the dump on standard input.
+  4. Held 5 s more, the writer writes nothing.
+  5. `writer.json`, which names no hold, is refused by plan and apply with P0523. The applied index does not move.
+  6. The lift is `writer.json` with `"hold": "none"`. Its plan says what starts, and the writer runs a new generation. It prints "writer: from D", D being the dump's last row, then acknowledges D+1 onwards with no gap.
+- **`scripts/home-restore-drill.sh`**: the second life holds the writer (H1), with the same changeset, before the node enrols. Before, it deleted the writer just before the restore. The restore moves out of pg-backup's sandbox over TCP and into pg's own instance with the dump on standard input, as one transaction. First a cut dump fails and the writer stays held (H2). Then the dump is restored and the rows are the dump's (H3). Held, the writer writes nothing (H4), and `writer.json` is refused with P0523 (H5). The lift puts the writer back, and it goes on from the dump's last row (H6). The steps from 7 on are unchanged.
+- **The home's private folder** (outside this repository; nothing of it is named here):
+  - *The apply script* carries each workload's hold. A workload held now is applied with its hold named. Any other is applied with no hold named, as before. So an apply never lifts a hold and is never refused for one.
+  - *A new restore script*:
+    1. It holds the app's workload only, by a changeset that names it, and waits until the store says it is held.
+    2. It declares the app's dump workload again as a job (`lifecycle: job`) whose command restores the named dump, or the newest, into the live database from its own sandbox over the network, as one transaction. The same dump then goes through the restore check against the live database.
+    3. It waits until the job is `done`, or ends in backoff with its diagnosis.
+    4. On success it puts the dump workload back as declared and lifts the hold by a changeset that names `"hold": "none"`. On failure it leaves the app held and the dump workload a failed job, prints the job's last lines and diagnosis, and says how to look and how to lift.
+    5. Its `plan` says what a restore would do and writes nothing. Its `dump` runs the dump workload once as a job that takes a dump with its restore check, and names that dump. Put back, the dump workload skips its start dump, so the dump named stays the newest.
+
+### Files
+
+- `scripts/restore-hold.sh`: new.
+- `scripts/home-restore-drill.sh`: the header, the second life's steps 3 and 6, and `clean`.
+
+Not touched: `internal`, `cmd`, any pin. `git diff a556677 -- internal cmd` is empty.
+
+### Differences from the plan, and why
+
+1. **The steps run in `restore-hold.sh`, not in a run of the drill.** The drill destroys and remakes the volume group on the build machine, which is not this slice's machine. The drill's new steps use the same commands as the script.
+2. **The drill restores through pg's own instance**, as the brief asks, and no longer from pg-backup's sandbox over TCP. The drill used to show `pg_restore` signing in over TCP with the password restored from the secrets. Now the writer shows it after the lift, in H6.
+3. **The private restore goes through the dump workload's sandbox, over the network**, not through pg's own instance. The build has no command that runs a step in an instance, and a script on the laptop has no root on the node. A separate restore workload cannot read the dumps volume, because a volume is attached by one live workload only, held or not (R0302). So the dump workload itself becomes the job.
+
+### Shortcuts
+
+- `runsc exec` into pg's instance is root on the node. `restore-hold.sh` and the drill run there, as the test scripts do.
+- The private folder's demonstration harness is a scratch script outside the tree. It drives the private scripts against a scratch server in the test VM, in a scratch tenant, with the same Postgres and dump declarations and a stand-in for the app.
+
+### Found wrong
+
+- **A running execution's output lines are not in `view workload`.** The node reports the last lines only when an execution ends (`lastLines` at the end or at a failed start). The first form of the dump-now mode waited through the API for the dump workload's own start dump, which never showed. Now it skips that start dump (above).
+- **A dump cut in half did not test the one transaction.** The first runs used one. `pg_restore` failed while reading its table of contents, before it dropped anything, so the restore without `--single-transaction` also passed (break K3 at first). On the stand-in's 3.5 KB dump, cuts of 200, 400 and 800 bytes from the end also failed before any table was made, and a cut of 64 made the three tables first. The failing restore is now the dump without its last 64 bytes, in the script, the drill and the harness. A much larger dump with a cut of 64 bytes loses only the end of its last data block, which fails later still.
+- **lvm2 was not on the test VM as found.** Another script's `install.sh remove --purge` removes it. It was installed for these runs and the same packages purged after.
+- **A stand-in that writes one of the app's key tables every second fails the restore check of a dump taken while it runs**, as the check means to: the check fails when those tables differ. The stand-in writes a table the check only reports, as the real app's busy rows do.
+
+### Pins
+
+None changed. Release 7, the seed, `internal/nodeproto` and the store's schema are as at `a556677`. No diagnosis code was allocated.
+
+### Results
+
+On the laptop and the test VM (`STAGE4_VM`: arm64, Ubuntu 24.04, lvm2 installed for the run), from `experiments/first-build`, NEXTGEN unset, `STAGE4_VM` exported. Docker Hub answered the pull.
+
+- `scripts/restore-hold.sh`, from clean, after the failing restore was changed to a dump without its last 64 bytes (Found wrong):
+
+  ```text
+  pg, pg-backup and the writer ready; the dump app-<time>.dump holds 76 rows (its restore test says so); the writer goes on past it: acknowledged 158
+  1. one changeset holds pg-writer: held at generation 1, R0113 open, set by owner; pg and pg-backup ready; the table has rows 161 (highest 161, last acknowledged 160), 85 of them after the dump
+  PASS 1 the writer is held by a changeset that names it, before anything touches the database
+  2. pg_restore of the dump without its last 64 bytes (its table of contents whole, its data cut) exited non-zero ("pg_restore: error: could not read from input file: end of file"); the writer is still held at generation 1 with R0113 open; the table is as it was (rows 161, highest 161): the restore ran as one transaction
+  PASS 2 a restore that fails leaves the writer held and says so, and the database as it was
+  3. pg_restore ran in pg's own instance and read app-<time>.dump on standard input, in 0 s; the table has rows 1 to 76, the dump's; rows 77 to 161, written after the dump, are gone
+  PASS 3 the dump restored through pg: the rows are the dump's
+  4. through the failed restore, the restore and 5 s after it: no row written (rows 76, highest 76), the writer's last acknowledgement still 160, generation 1
+  PASS 4 a held writer writes nothing while the restore runs
+  5. writer.json, which names no hold, applied again: plan and apply exit 2 with P0523; applied stays 22; the writer still held at generation 1 and the rows still 76
+  PASS 5 the original declaration applied again during the restore is refused (P0523), and nothing starts
+  6. lifted: the plan said what starts; the writer runs generation 2: "writer: from 76", then ack 77 to 118; the table has rows 1 to 118 with no gap
+  PASS 6 after the lift the rows are the dump's and the writer goes on from its last row, with no gap
+  restore-hold.sh: 6 of 6 passed
+  ```
+
+  So `runsc exec` passes standard input through to the process in the sandbox (plan, What could go wrong, 9).
+- `scripts/precheck.sh scripts/restore-hold.sh`: build, vet, imports, stage1, stage1-symlink and restore-hold passed (restore-hold in 40 s); `PRECHECK PASS (logs removed)`.
+- The private folder's scripts, by the scratch harness, against a scratch server in the test VM reached over TLS. Its server and token were set explicitly, the variable for the trial machine named nothing, and the secrets and rendered files were the harness's own:
+
+  ```text
+  PASS P2.1 the apply script from clean: pg, pg-backup and the stand-in ready
+  PASS P2.2 the apply script again changes nothing (applied 21)
+  PASS P2.3 the restore script's plan says what it would do and writes nothing
+  PASS P2.4 its dump took a dump and named the newest
+  PASS P2.5 marker written
+  PASS P2.6 a restore that fails leaves the app held and says so; the database is as it was
+  PASS P2.7 the apply script during the hold exits 0, keeps the hold, leaves the failed job, and writes nothing
+  PASS P2.7b the apply script run twice while the hold stands: both exit 0, the hold is kept, nothing is written
+  PASS P2.8 the restore script restored the newest dump with the app held: the marker is gone, the dump's rows are there, the app goes on
+  PASS P2.9 the apply script after the restore changes nothing
+  ```
+
+  The figures, from the last run from clean: the failed restore (the dump without its last 64 bytes) said `restore ... of cut.dump failed, and nothing of it was kept (one transaction): pg_restore: error: could not read from input file: end of file`, and its diagnosis was `error[R0103] pg-backup: the job exited with code 1 after 0.5 s`. The restore of the newest dump said `restore ok ...; restore check ok ...: <the stand-in's table> restored 6 live 6; other tables that differ: none`, and the job was done at exit 0 after 1.1 s. The stand-in printed "standin: from 6" and went on. P2.7b ran in the run before it, on the same scripts.
+- `gofmt -l cmd internal`: nothing.
+
+### Each sub-step broken once
+
+Each break was made in the file, run with the one command that should catch it, and taken out again (the files compared equal to the kept copies).
+
+`restore-hold.sh`, each run through the laptop's half into the test VM:
+
+1. **The hold**: the changeset names `"hold": "none"` in place of `recovering`. `FAIL in step "1. ...": writer-held.json lacks "committed": unchanged: nothing to propose`. The first attempt at this break did not apply: its pattern missed a quote, and the run passed unbroken. It was made again and ran as above.
+2. **One transaction**: `--single-transaction` taken out of the restore. `PASS 1`, then `FAIL in step "2. ...": the failed restore changed the table: rows "169 169" before, "0 0" after; it should have run as one transaction`.
+3. **The restore through pg**: `--clean --if-exists` taken out, so the restore meets the tables already there. `PASS 1, 2`, then `FAIL in step "3. ...": pg_restore of app-<time>.dump failed`.
+4. **Held during the restore**: the writer lifted right after the restore. `PASS 1 to 3`, then `FAIL in step "4. ...": rows went from "87 87" to "201 201" while the writer was held`.
+5. **P0523**: the refusal turned off in `internal/admission/evaluate.go` (the workload check named another kind) and the binary built from it. `PASS 1 to 4`, then `FAIL in step "5. ...": nextgen plan -f .../writer.json --tenant home exited 0, want 2`.
+6. **The lift**: the lift's changeset names `recovering` in place of `none`. `PASS 1 to 5`, then `FAIL in step "6. ...": the plan of the lift lacks "starts: instance pg-writer/0, placed again as a new generation now that the hold (recovering) is lifted"`. As with break 1, the first attempt did not apply, and it was made again.
+
+The private folder's scripts, each on the scratch stand after a full run, by a scratch script:
+
+- **K4, the restore script's plan writes**: its plan applied the hold in place of planning it. The script itself stopped with "the store moved from 49 to 51 while planning (something else wrote)", which is P2.3's check.
+- **K1, the apply script carries no hold**: the hold was not written into the held workload's put. The apply script exited 2 with `error[P0523] standin.hold: standin is held: recovering since ...`, which is P2.7's check (the apply exits 0). The applied index stayed at 57 and the hold stood.
+- **K2, a failed restore lifts the hold**: the failure path lifted first. After the restore of a dump that does not exist, the stand-in read `hold none, placed`, which is P2.6's check (held after the failed restore).
+- **K3, the live restore not one transaction**: `--single-transaction` taken out of the dump workload's restore. The failing restore (the dump without its last 64 bytes) dropped and made the tables before failing, and the marker row was gone, which is P2.6's check (the database as it was). The first form of this break passed: the dump cut in half failed before anything was dropped (Found wrong).
+
+### Limits
+
+- **`home-restore-drill.sh` was not run.** It needs the build machine, which this slice did not use. Its new steps were checked by `bash -n` and by reading against `restore-hold.sh`, whose commands they repeat.
+- `pg_restore --clean` drops the objects the dump holds and then makes them again. If the live schema holds an object that the dump does not, and something depends on it, the drop fails and the one transaction rolls back. The restore fails and keeps nothing.
+- Only the app is held by the private restore. A client of the database other than the app goes on writing, and then the restore check after the live restore fails and the app stays held.
+- While the dump workload is the restore's job it takes no dumps, and the apply script leaves it alone. Putting it back restarts it.
+- The private folder's scripts ran against a stand-in, not the app. The app's own restore on the standing install is the supervisor's demonstration.
+- One node, one machine.
+
+### Assumed, for the owner to overturn
+
+1. **The restore in a test script goes through pg's own instance by `runsc exec`, with the dump on standard input.** *Code.* It needs root on the node. The build has no command for it (`nextgen exec` does not exist).
+2. **The private restore turns the dump workload into a one-shot job** to read the dumps volume and report its result through the store. *Design.* Rejected: a workload of its own, which R0302 refuses while the dump workload holds the volume. Also rejected: deleting the dump workload for the restore, which loses its history and diagnosis.
+3. **The apply script reads each workload's hold and carries it**, rather than naming `hold` in every workload. *Design.* Naming `"hold": "none"` in every put would lift any hold, and naming `recovering` would hold everything. Carrying the hold read just before keeps it. A hold that lands between the read and the apply is refused with P0523 and writes nothing.
+4. **A failed restore leaves the dump workload a failed job**, so that it takes no dump of a database that may be wrong. *Design.* The cost: no dumps until a person puts it back.
+5. **The live restore runs as one transaction** (`--single-transaction`). *Code.* A failure keeps nothing. The cost: one transaction holds every lock for the whole restore.
+6. **After the dump-now mode the dump workload skips its start dump**, signalled by a note on the dumps volume. *Code.*
+
+### What this means for the ADRs and `CONTEXT.md`
+
+- **ADR 0006 (volume classes)**, on restoring a Pinned volume's data: "A database is restored from a dump with its writers held: the hold comes before the restore, a restore that fails leaves them held, and only a changeset that names `hold: none` lets them write again."
+- **CONTEXT.md**: nothing new.
+
+### The invariants the steps prove
+
+1. **A held writer writes nothing while its data comes back** (PASS 1, 4).
+2. **A restore that fails changes nothing and lifts nothing** (PASS 2, P2.6).
+3. **Applying the original declarations again during a restore starts nothing** (PASS 5), and the home's apply script keeps the hold (P2.7, P2.7b).
+4. **After the lift the writer goes on from the dump's last row, with no gap** (PASS 6, P2.8).
+
+### The feature-table sentence
+
+No row of design.md's feature table is this slice's. Nearest: volumes. The slice shows a database restored from a dump through its own instance while its writer is held, a failed restore that keeps nothing and lifts nothing, and the writer going on from the dump's last row after the lift (on a real node with gVisor sandboxes and a Pinned volume).
+
+### Fix round
+
+After an independent check by reading (its runs on the test VM stalled in `runsc exec`) and the supervisor's own run of `restore-hold.sh`. The check found no way to lose the database's data, restore into another database, or lift the hold after a failed restore. It listed findings in the private scripts, and the supervisor's run ended at once with "FAIL: needs lvm2 (vgcreate)": the script relied on a package the first run had installed by hand.
+
+**In this repository.**
+
+- **R1. `restore-hold.sh` brings its volume group.** It no longer makes `ngrh` on a loop device of its own. It uses the test bed's group, `ngtestbed`, as `scripts/recoverable.sh` and `scripts/raise-interrupted.sh` do: when the group is not there it runs `testbed.sh up`, which installs lvm2 and the test bed's other packages, and at the end `testbed.sh down`, which purges what it installed. When the group is there it removes only the volumes it made. Run from the test VM as found (no lvm2, no test bed), with NEXTGEN unset and `STAGE4_VM` exported:
+
+  ```text
+  image docker.io/library/postgres:17.12-alpine3.25 pulled from Docker Hub into the run's cache
+  the test bed is up, for its volume group ngtestbed
+  pg, pg-backup and the writer ready; the dump app-<time>.dump holds 146 rows (its restore test says so); the writer goes on past it: acknowledged 227
+  PASS 1 the writer is held by a changeset that names it, before anything touches the database
+  PASS 2 a restore that fails leaves the writer held and says so, and the database as it was
+  PASS 3 the dump restored through pg: the rows are the dump's
+  PASS 4 a held writer writes nothing while the restore runs
+  PASS 5 the original declaration applied again during the restore is refused (P0523), and nothing starts
+  PASS 6 after the lift the rows are the dump's and the writer goes on from its last row, with no gap
+  restore-hold.sh: 6 of 6 passed
+  removed 13
+  the test bed is down
+  ```
+
+  `scripts/precheck.sh scripts/restore-hold.sh`, NEXTGEN unset and `STAGE4_VM` exported, from the VM as found again: build, vet, imports, stage1, stage1-symlink and restore-hold passed (restore-hold in 39 s); `PRECHECK PASS (logs removed)`. After each run the VM had no lvm2, no loop device, no `nextgen0` and no `/run/nextgen`; `/var/tmp` held what it held before, and the run's image cache, which the header says to remove by hand.
+- **R2. H1 in `home-restore-drill.sh` waits for the writer to read `held` before the new node enrols. By the code it does not die there.** The restore names the lost node (`--node-lost node-1`). At its start the restored server ends that node's record: the session registry's `Start` removes each node given as lost whose record is still the backup's, and marks its `node_session` removed. The instance controller's hold (`holdInstance`) waits for the node to report the execution stopped only while the node's record is not removed. With the record removed it decides `held` at once ("node node-1 was removed, so the stop of execution N is not waited for"). An instance already moved to `waiting` or `backoff` reads `held` at once too. A held control plane after a restore holds only its writes outside the machine (certificates, sign-in, DNS records), not the instance controller. H1 is unchanged but for a comment that says why, and its failure message now names the writer's diagnosis. **The drill was still not run.**
+
+**In the home's private folder** (outside this repository; nothing of it is named here):
+
+- **P1.** The restore is explicit: `restore.sh run NAME`, NAME a dump's file name or the word `newest`. With no argument the script prints its usage and the newest dump the store knows of, and changes nothing. Any other word, and any name that is not a dump's file name, is refused before anything is read. The volume can be listed only by a job of the dump workload (no command runs in an instance, and a running service's output never reaches the API), so `run` first declares the dump workload as a short job that lists the volume. The name must be there; if it is not, the dump workload is put back and the script stops, and the app was never held. Then one line names the server, the tenant, the app and the dump, and only then is the app held. `restore.sh list` runs the same job on its own.
+- **P2.** `run newest` takes the newest dump from that list, before the hold, and names it in that line and in its last line. The restore job is given the file's name, not the word. The usage and the README say to restore by name after an incident, because every start of the dump workload takes a dump 30 s later.
+- **P3.** On success the hold is lifted first and the dump workload is put back after. The dump is in and checked by then, so a failure after the lift costs dumps, not the app. Wherever the script stops after the hold (a failure, Ctrl-C, TERM; not kill -9), its last line says what is held and which command goes on.
+- **P4.** `NEXTGEN_SERVER` set without `NEXTGEN_TOKEN` is refused before anything is sent: the stand's owner token goes only through the tunnel to the stand. Every mode, and the apply script, first prints a target line: the server and how it was reached, the tenant, and the name of each setting taken from the environment.
+- **P5.** `lift` is refused while the dump workload's job runs or will be started again, and `back` while it runs; `--force` overrides each.
+- **P6.** Each job run (list, dump, restore) carries a run name new to it, so each is a new generation, and a dump killed before `back` never blocks the next.
+- **P7, P8** are in the README's limits: a note left on the volume skips one start dump, never more, and the restore marks are never removed; a dump of an older schema restored with `--clean` drops only what the dump holds.
+- The restore job waits through a restart: a job that ends without a result of its own (killed part way) is started again by the control plane, and the script says so and waits.
+
+**The interruption tests**, by a scratch harness against a scratch server in the test VM reached over TLS, with a stand-in for the app. The server, the token and the command were set explicitly, the variable for the trial machine named nothing, and the target line said "from NEXTGEN_SERVER" each time. A filler table of 1,000,000 rows made each restore job take seconds rather than a moment. Each kill was TERM to the script unless it says KILL. After each, the marker row written after the dump was gone, the app lifted and ready, and its rows the dump's:
+
+```text
+PASS F0 dump DB-<time>.dump, the marker after it
+PASS F1 no argument changes nothing; a name not on the volume stops before the hold
+PASS K1 killed after the hold: held until the re-run restored; then ready with the dump's rows
+PASS K2 killed during the job: lift and back refused while it ran (exit 1, 1); the job finished; lift, back: ready with the dump's rows
+PASS K3 killed after the job: held until lift; lift and back: ready with the dump's rows
+PASS K4 killed before back: the app was lifted and ready; back put the dump workload back
+PASS K5 the job killed half way: the control plane started it again, it restored the same dump, restore.sh waited and finished
+PASS K6 a dump after a killed dump runs a new generation and ends
+PASS K3c killed after the job and before the lift: held, apply.sh kept the hold; lift and back: ready with the dump's rows
+PASS K6c after a dump killed before back (pg-backup the done dump job, generation 48), dump ran a new generation and ended
+PASS K7 killed just after the restore job was declared: lift refused (exit 1); the job ran and ended done; lift, back: ready with the dump's rows
+PASS F2 a failed restore by name leaves the app held and the database as it was; apply.sh and back keep the hold
+PASS F3 run newest names its dump before the hold and in its last line, restores it, and lifts
+```
+
+- K1: the script's last line was "stopped. standin is held, and the dump is not restored: restore.sh run NAME restores; ...". The apply script between kept the hold and left the done job. The same command again said "held already: kept" and restored.
+- K2: killed with the restore job placed. `lift` and `back` both exited 1 ("a restore may be under way"); the job ended done; the apply script kept the hold; `lift` and `back` finished it.
+- K3 and K4: in K3 the TERM landed while the lift was being applied, and the script exits only when that command returns, so the hold was lifted; its last line then said the app was held. That line now says "held, or its lift was just applied". The kill before the lift was shown by K3c, which killed the script with KILL as soon as the store showed the restore job done.
+- K5: the job's sandbox was killed with KILL (`runsc kill`) 1.5 s after it started, while `pg_restore` ran (its log has the line "into the live database" and nothing after). The control plane ended it with R0103, exit 137, and started it again; the new generation restored the same dump and passed the check. The script printed "the job ended without a result of its own ...; the control plane starts it again: waiting", then finished.
+- K6 and the first K6b, killed on the script's "dump taken" line, landed after `back` was applied. K6c killed it with KILL as soon as the store showed the dump job done: the dump workload was left the done job, and the next `dump` was a new generation and ended.
+- F2: the dump without its last 64 bytes, named as a dump, was listed, the app held, and the job ended "FAILED: ... failed, and nothing of it was kept (one transaction): pg_restore: error: could not read from input file: end of file", R0103 exit 1. The marker was still there; the apply script and `back` kept the hold. F3, `run newest`, named the file in its first line ("dump DB-<time>.dump (the newest on the volume)") and its last.
+- No VM exec stalled in these runs; each call through the VM was bounded at 90 s.
+
+**Found wrong in this round, and fixed.** The first form of `lift`'s check read only the instance's state. In the moment after the restore job is declared and before it starts, the store still shows the list job's generation `done`. A kill there, then `lift`, lifted the app; `back` then replaced the job before it ran. Nothing was lost and nothing was half restored (the database was as it was before the run), but the app was lifted without the restore the owner asked for. The check now also reads the workload's outcome: `done` with the outcome `progressing` is a job declared and not started. K7 kills the script at that moment, and `lift` is refused. K1 to K6, F0 and F1 ran before this change and before the stop lines were reworded after K3; F2, F3 and K6b ran before this change only; K7, K3c and K6c ran on the final scripts.
+
+**Listed, not fixed.**
+
+- A kill of the script short of KILL lands only when its running command returns, so the last line can be one step behind; each line is written to stay true either way.
+- `restore.sh` with no argument names the newest dump only from the last lines of an execution of the dump workload that ended; while the service runs it says none, and `list` asks the volume.
+- `list` restarts the dump workload twice (into the job and back); the note it leaves skips the start dump after it.
+- The interruption tests ran against a stand-in on a scratch server, not the app on the standing install.
+
 ## Build log: C1a
 
 Built on `638a6f5`, then moved to `9e2dc04` for the fix round (at the end of this log). One builder, in its own worktree; nothing committed. C1a is the first half of C1: a release raise keeps its data end to end on one machine, short of the hold. `home-restore-drill.sh` is not touched.

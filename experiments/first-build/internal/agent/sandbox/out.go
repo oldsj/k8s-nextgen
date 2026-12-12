@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/oldsj/k8s-nextgen/internal/agent/outlog"
 )
 
 // An instance's output goes through a FIFO in its execution's directory, not straight into
@@ -50,8 +52,9 @@ func openReader(p string) (*os.File, error) {
 	return os.NewFile(uintptr(fd), p), nil
 }
 
-// copyOut copies r into execDir/log until end of file, rotating at limit bytes. It closes
-// done when it returns.
+// copyOut copies r into execDir/log until end of file, rotating at limit bytes. Each log it
+// starts gets a note of the position of its first byte (outlog.Mark), so a reader's cursor is
+// a position that no rotation moves. It closes done when it returns.
 func copyOut(r io.ReadCloser, execDir string, limit int64, done chan<- struct{}) {
 	defer close(done)
 	defer r.Close()
@@ -66,6 +69,12 @@ func copyOut(r io.ReadCloser, execDir string, limit int64, done chan<- struct{})
 		}
 	}
 	open()
+	// A copier started again on a running execution (supervise --wait) carries on the note;
+	// one whose execution rotated under a supervisor that kept none keeps none either.
+	base, known := outlog.Base(execDir)
+	if known {
+		outlog.Mark(execDir, base)
+	}
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := r.Read(buf)
@@ -75,7 +84,11 @@ func copyOut(r io.ReadCloser, execDir string, limit int64, done chan<- struct{})
 					f.Close()
 				}
 				os.Rename(p, p+".1")
+				base += size
 				open()
+				if known {
+					outlog.Mark(execDir, base)
+				}
 			}
 			if f != nil {
 				f.Write(buf[:n])

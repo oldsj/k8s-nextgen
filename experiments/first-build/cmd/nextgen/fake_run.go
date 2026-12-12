@@ -146,8 +146,14 @@ func (a *agent) connect(server, token string) (time.Duration, int, bool) {
 	}
 	defer c.Close()
 	now := time.Now()
+	// Offering only versions below this binary's newest, the fake plays an agent of that
+	// version: it names that version's pinned schema, and is sent nothing newer.
+	schema := nodeproto.SchemaHash()
+	if p, ok := nodeproto.Pinned[a.pmax]; ok && a.pmax < nodeproto.ProtocolMax {
+		schema = p
+	}
 	hello := nodeproto.Hello{Node: a.name, Incarnation: a.n.Incarnation, Agent: fakeAgent, Capability: a.capability,
-		Schema: nodeproto.SchemaHash(), Inventory: a.n.Inventory(now),
+		Schema: schema, Inventory: a.n.Inventory(now),
 		ProtocolMin: a.pmin, ProtocolMax: a.pmax, Release: a.release,
 		Run: a.n.Run, Classes: []string{"sandbox"}, Runtime: "fake", Boot: a.n.Boot}
 	if err := nodeproto.Prove(a.n.Key, c.Nonce(), c.Binding(), &hello); err != nil {
@@ -304,6 +310,18 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 			case m.Ack != nil:
 				for _, x := range m.Ack.Refused {
 					a.logf("report %d: %s %s", m.Ack.Seq, x.Code, x.Message)
+				}
+			case m.OutputRequest != nil:
+				if a.pmax < nodeproto.OutputSince {
+					// What an agent of an earlier version does with a message it does not
+					// know: Recv refuses the frame, and the connection ends.
+					a.logf("connection lost: an output request on a version-%d session", a.pmax)
+					return 0, false
+				}
+				for _, p := range a.n.Output(*m.OutputRequest, now) {
+					if c.Send(nodeproto.Msg{Output: &p}) != nil {
+						return 0, false
+					}
 				}
 			}
 		case now := <-tick.C:

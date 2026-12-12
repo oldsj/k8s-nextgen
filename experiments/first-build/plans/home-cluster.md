@@ -846,3 +846,323 @@ Same worktree, same base. An independent check said merge, with one high finding
 
 6. **Whenever the agent has started, the drain unit is active**: after a drain by hand with the agent stopped (D1b), and after a refused stop beside the live agent followed by an agent restart (F1). A real reboot after that ends Postgres cleanly (F1r).
 7. **Arming the drain stops nothing**: an agent restart and an install with the drain active leave it active since the same moment (2.1.2). An agent restart that starts a failed drain leaves every execution the same (F1).
+
+## Build log: 1.1, logs through the API
+
+Built on `9e2dc04`, release 7. One builder, in its own worktree; nothing committed. Shown on the laptop with fake nodes, and on the spike machine with a real node, runsc and busybox. One new node protocol version (11). No seed change and no release raise.
+
+### What was built
+
+- **`nextgen logs workload NAME --tenant T [--generation G] [--tail N] [--follow] [--bytes B]`.** Stdout carries the output as the node holds it, and nothing else. Stderr carries the rest:
+  - the head: "workload W in T: instance I on node N, generation G, STATE", or "(the instance is at generation C now, STATE)" when an earlier generation is read;
+  - what the read came to: "B bytes of H held by node N for generation G", with ", which has ended" when it has;
+  - for a follow, "end: WHY".
+  - `--bytes` reads the last B bytes, at most 1 MiB, which is the default. `--tail N` prints the last N lines of what was read. `--generation` reads an earlier generation that the node still keeps.
+- **`GET /v1/logs`**, a read (`authz.Read`).
+  - The workload, its instance and the instance's node are read from one view, and the view is closed before the node is asked. Nothing is written.
+  - Another tenant's workload and a missing one get the same answer, H0101, before any node is asked.
+  - The answer is ndjson, one frame a line: the head, the output's parts, then what the read came to (bytes, held, ended, lost, the cursor). An end or an error can take the place of the last frame.
+  - A follow asks the node again every 500 ms from the last cursor. It ends in four cases:
+    - the generation has ended: "generation G ended", with the deletion or the hold when there is one;
+    - the workload is deleted: "the workload was deleted at revision R; generation G's output ends here";
+    - the node's session closes: "node N went away: its session closed";
+    - the caller leaves.
+  - One follow for each person (or, for a token with no person, each token) and workload. A second is refused with 409: "this person already follows this workload's output: one follow per person and workload".
+  - Each frame must reach the caller within 10 s, a write deadline. A reader slower than that loses its read or follow. The node's session never waits for it.
+- **When the node cannot be asked**, the head says so, and the command prints what the control plane knows and exits 1. The away line is one of two:
+  - "node N is away: it has no open session with the control plane";
+  - "node N cannot be asked: the node's agent speaks node protocol version 10, which carries no output; output is read from version 11, an agent of this release".
+  - Then the workload's "now:" line from the view, then "diagnosis: …" (or "no diagnosis is open for the workload"), then "the last lines the node reported:" from the evidence.
+- **A held workload.** logs reads the instance's generation, which ended at the hold. It adds "the workload is held: recovering since T (index, rev), set by P; this is the output of its last generation". A follow of it ends at once with "generation G ended; the workload is held: …".
+- **Node protocol version 11** adds two messages to `Msg`:
+  - `output_request` {id, instance, generation, cursor, from_end, size}, from the control plane;
+  - `output` {id, data, last, next, held, lost, ended, error}, from the node, in parts of at most 64 KiB, at most 1 MiB for one request.
+  - The cursor is the node's. It comes in the last part, and the control plane sends it back for the next read without reading it.
+  - `ProtocolMin` stays 10. A version-10 agent is served and is sent no output request (`OutputSince`).
+- **The control plane's session.**
+  - Requests are numbered per session and travel beside the reports. The reader never waits for a caller.
+  - Each request has a queue of 17 parts (1 MiB in 64 KiB parts, and one more). A part that finds the queue full ends that request, never the session.
+  - At most 8 requests are in flight per session, and each part must come within 10 s. A node that sends more bytes than were asked ends the request. (The fix round, below, adds a share of 2 for each caller, one deadline for the whole answer, and a bound on the cursor.)
+  - `status` gains `output_requests` and `output_bytes_peak`, the most bytes held at once in parts that wait for their callers.
+- **The agent.**
+  - It answers each request on a goroutine of its own, at most 4 at once; a fifth is refused at once, with "retry". (16 since the fix round.)
+  - It reads only the execution's directory, `log.1` then `log`, through a new package, `internal/agent/outlog`, and writes nothing on the node.
+  - Its cursor was "INODE:OFFSET" in the first round. The fix round made it a position in the whole output, kept beside the log in `log.pos`, because ext4 gives the next `log` the number the rotation freed (below). When the bytes after a cursor were rotated away the answer says `lost` and goes on from the oldest byte held.
+  - An ended execution's log is cut to its last MiB, as before. In the first round the cut wrote `log.cut`; since the fix round it writes `log.pos` again with the new first byte's position.
+  - Whether the execution has ended is read before its bytes, so an answer that says ended holds the end.
+  - A generation the node does not hold is refused: "this node holds no output of instance I generation G: it did not run here, or its directory was removed (the node keeps the last 3 ended generations of an instance)". The current generation while it is being prepared gets an empty answer.
+- **The fake node.**
+  - Two behaviours: `print:D`, a line "line %010d" every D, and `bulk:M`, M MiB of 64-byte lines at start.
+  - Its output is computed from the record, so 10 MiB costs it nothing to hold. It holds at most 8 MiB of a running execution and 1 MiB of an ended one, as the agent does.
+  - It keeps the last 3 ended executions of each instance and answers output requests.
+  - `fake run --protocol 10-10` now names version 10's pinned schema. On a version-10 session it handles an output request as an earlier agent would: it drops the connection.
+- **`scripts/logs.sh`**: the fake steps, then the real steps over ssh on `LOGS_SSH`, or a SKIP for them.
+
+### Files
+
+- `internal/nodeproto/schema.go` (the two messages), `conn.go` (`OutputSince`, `OutputMax`, `OutputPart`, the message count and kind), `check.go` (version 11 and its pin).
+- `internal/session/output.go` (new: `Registry.Output`, the reader's hand-off, `ErrAway`, `OldAgent`, `Figures`); `session.go` and `serve.go` (each connection's protocol version and its requests).
+- `internal/api/logs.go` (new); `internal/api/server.go` (the route, the follow set).
+- `internal/cli/logs.go` (new); `cmd/nextgen/main.go` (the command); `cmd/nextgen/server.go` (the figures).
+- `internal/agent/outlog/outlog.go` and `outlog_test.go` (new, portable); `internal/agent/agent/output.go` (new, Linux); `internal/agent/agent/agent.go` (the session loop's case); `internal/agent/agent/exe.go` (the cut goes through `outlog.Cut`; `capLog` removed).
+- `internal/fakenode/output.go` (new), `node.go` (the ended records), `script.go` (the two behaviours); `cmd/nextgen/fake_run.go`.
+- `scripts/logs.sh` (new).
+
+Not touched: `internal/kinds`, `internal/release`, `internal/controllers`, `internal/secrets`, the seed, any seed pin, `scripts/home-trial/install.sh`, `scripts/home-stand.sh`, `scripts/recoverable.sh`, `verify/attack/`.
+
+### Differences from the plan, and why
+
+1. **`scripts/logs.sh`, not `scripts/home-cluster.sh`**: the brief named it.
+2. **The node already kept ended executions.** The plan says "Today an ended execution's folder is removed". It was not: since the home trial (`20de02c`) the agent kept the last 3 ended directories of each instance, each with its log cut to 1 MiB. What was missing was a way to read them. So `exe.go` changed only where the log is cut.
+3. **A cursor, not an offset.** The plan's request names "an offset". The node gives an opaque cursor and takes it back. A byte offset from the generation's first byte would need the node to count what rotation and the cut dropped. The fix round does count it (`log.pos`), and the cursor stays opaque to the control plane.
+4. **`log.cut`**: without it, a follow whose cursor points into the log before the cut would read the cut log from the wrong place. `log.pos` took its place in the fix round.
+5. **`--bytes B`**: 1.1.6 asks for 2 MiB to show the refusal.
+6. **The head carries more than the plan names**: the "now:" line, the diagnosis and the evidence's last lines, so 1.1.5 prints what the control plane knows.
+7. **Steps beyond the PASS lines**: bounds (a second follow; a reader that stops), held, mixed versions (fake only), drain (real node only).
+8. **More files than the plan lists**: `internal/agent/outlog`, `internal/agent/agent/output.go` and `agent.go`, `internal/fakenode`, `cmd/nextgen/fake_run.go` and `server.go`.
+
+### Shortcuts
+
+- A follow polls the node every 500 ms; the node does not push. Cost: one request on the session every 500 ms for each follow, each at most 1 MiB.
+- The fake node's output is computed, not kept.
+- The agent opens `log.1` and `log` again for each request.
+
+### Pins
+
+- **Node protocol version 11**: `sha256:a9a7ea71bb130327123449407ffb1ba8ff99a2ba046e40fcd031a2fe58150679`, reflected from `nodeproto.Msg` the tree's way; `nextgen debug protocol --check` prints `ok` and that hash. The fix round changed version 11 in place (`lost` became a count of bytes), since it is not merged; the first round's pin was `sha256:65a3fa91…`. Version 10's pin is unchanged, `sha256:7fa0c5f3…`.
+- **The seed**: `nextgen debug seed --check` prints `ok sha256:fc30f37089892d73baf2712f960891d19c44b8ac74987378ec1193b2a7a0ded2`, the same as a binary built from `9e2dc04`. Release 7 is unchanged.
+
+### Mixed versions
+
+- **This control plane with a version-10 agent**: served at version 10 and sent no output request. logs exits 1 with "node N cannot be asked: the node's agent speaks node protocol version 10, which carries no output; …", then the now line, the diagnosis and the last lines reported. The session stays open. This was shown twice: with this binary's fake node offering 10-10, and with the fake node of a binary built from `9e2dc04` (`LOGS_OLD_NEXTGEN`).
+- **The `9e2dc04` control plane with this agent**: refused S0105, naming both schema hashes. The agent retries, and the fake's instances keep running. An agent sends its own binary's schema hash, so a version-11 agent is not served by a version-10 control plane.
+- **`install.sh`'s order is safe.** It restarts `nextgen-server.service` first and then `$UNITS`, which holds the agent. Between the two the running old agent meets the new server and is served at version 10, and then the new agent starts. Where the server and the agent are on different machines, an agent upgraded before its server is refused S0105 until the server is upgraded. Its instances keep running meanwhile.
+
+### Results
+
+From `experiments/first-build`, on the laptop, base `9e2dc04`. The two runs below came before the script's last changes: the second follow's form in bounds (below) and some wording. The code was the same. The precheck ran the script as it stands.
+
+- **The fake steps**, `LOGS_OLD_NEXTGEN=<a binary built from 9e2dc04> NEXTGEN=<this tree's binary> bash scripts/logs.sh fake`: 10 of 10.
+  - 1.1.1: the last line 7, and a read right after ends at line 7.
+  - 1.1.4: H0101, the same answer as for a workload that does not exist; `output_requests` 13 before and after.
+  - 1.1.6: one request 1048576 bytes of 8388608 held; a 2 MiB request refused ("size is 1 to 1048576 bytes, …"). The resident memory went from 44336 KiB to 45328 KiB over 30 reads of 1 MiB; `output_bytes_peak` was 65536.
+  - 1.1.7: the store's last index was 14 before and after 1000 reads (65536000 bytes); `output_requests` went from 44 to 1044.
+  - 1.1.3: the marker of generation 1 was read while the instance was at generation 2. Generation 999 was refused by the node.
+  - 1.1.2: 15 lines, at most 1 behind the node; the follow ended 147 ms after the delete's apply, with "end: generation 1 ended; the workload was deleted at revision 1.2".
+  - Bounds: a second follow exited 2 with the refusal. A reader stopped for 12 s lost its follow; once continued it exited 1. The node's session stayed open (`sessions_open` 1, no lost connection).
+  - Held, mixed (both parts) and 1.1.5 passed, with "now: stopped (report 7.5 s old, not fresh, …)" and "diagnosis: error[R0102] marker exits on start: code 1 after 0.1 s, before it was ever ready".
+- **The real steps** on the spike machine, the ssh part of `. ../local.env; LOGS_SSH=$MICROVM_SSH bash scripts/logs.sh` (the same commands, run without the fake steps a second time): `logs.sh (node): 10 of 10 passed`.
+  - 1.1.1: "line 13" to "line 17", newest last; 119 bytes of 119 held.
+  - 1.1.4: H0101; `output_requests` 3 before and after.
+  - 1.1.6: one request 1048576 bytes of 6291456 held. The resident memory went from 41696 KiB to 41984 KiB over 30 reads of 1 MiB; `output_bytes_peak` 262144.
+  - 1.1.7: index 14 before and after; `output_requests` 34, then 1034.
+  - 1.1.3: generation 1 printed "marker 1797060347-298835077" and generation 2 "marker 1797060353-67632145". Generation 999 was refused, naming the 3 ended generations kept.
+  - 1.1.2: 32 lines, at most 0 behind the node. The follow ended 356 ms after the delete's apply: "end: the workload was deleted at revision 1.2; generation 1's output ends here".
+  - Held: the last three lines, and "the workload is held: recovering since …, set by owner"; its follow ended at once.
+  - 1.1.5, the agent stopped: "node node-a is away: it has no open session with the control plane", "now: exited (report 16.1 s old, not fresh, …)", "diagnosis: error[R0102] marker exits on start: code 1 after 0.1 s, before it was ever ready", and the marker line among the last lines reported.
+  - Drain: 5 ended folders kept and 1 running; `nextgen agent drain --dir …` "1 stopped, 0 killed after their grace, 0 already gone, 0 did not end". `agent clean` reads no state directory, so the kept folders cannot reach it.
+  - Two earlier runs failed in the script, not the code: busybox `date` has no `%N`, so the marker became `$(date +%s)-$RANDOM$RANDOM`; and the drain step looked for `"phase":"ended"` where the record is written `"phase": "ended"`.
+- `go test ./internal/agent/outlog/` (`TestCursor`: a rotation, a cut that loses bytes, a cursor into the log the cut replaced), `./internal/nodeproto/`, `./internal/agent/...`: ok. `GOOS=linux go vet ./...` and `go vet ./...`: clean. `GOOS=linux go test -c ./internal/agent/agent/`: compiles. `gofmt -l cmd internal`: nothing.
+- `scripts/precheck.sh scripts/logs.sh`, NEXTGEN and LOGS_SSH unset, with the script as it stands: build 3 s, vet 0 s, imports, stage1 57 s, stage1-symlink 55 s, logs 47 s (the fake steps, the SKIP for the real ones, and mixed without the earlier binary), `PRECHECK PASS`.
+- `STEPS=8 scripts/stage2.sh`, NEXTGEN unset: PASS. Its renamed field now says "is not the pin for protocol version 11, sha256:65a3fa91…: … add version 12 to nodeproto.Pinned", and its mixed pair is refused S0105, naming both hashes.
+- **Each invariant and each new sub-step broken once.** Each was a `go build -overlay` of one changed file, so the tree was never edited, and each was run through `NEXTGEN=<broken binary> bash scripts/logs.sh fake`. Each failed where it should:
+  - **A read that writes** (logs applies a changeset to root before it reads): FAIL in 1.1.7, "the store's index moved from 58 to 1058 over the reads".
+  - **A token of another tenant** (`mayRead`'s answer ignored): FAIL in 1.1.4, "the token of tenant other read tick's output: fake node: instance tick/0 generation 1".
+  - **A request larger than the cap** (`OutputMax` at 2 MiB): FAIL in 1.1.6, "one request returned 2097152 bytes, over 1 MiB".
+  - 1.1.1, `--tail` taking its lines from the first 80 bytes: FAIL, "tick printed fewer than 7 lines in 60 s".
+  - 1.1.2, a follow that ends on the deletion without saying why: FAIL, "the follow's last line does not say the workload was deleted: 213 bytes of 213 held …".
+  - 1.1.3, the fake node keeping no ended execution: FAIL, "… --generation 1 exited 1, want 0".
+  - 1.1.5, the head without the diagnosis: FAIL, "logs with the agent stopped lacks "diagnosis: error[R01"".
+  - Bounds, any number of follows: FAIL, "a second follow of big by the same person was answered: workload big in root/logs: …". The first run of this break hung: the step ran the second follow in the foreground, and once answered it never ended. It was stopped by hand, and the step now runs the second follow in the background and fails when it is still running after 10 s. The run above is with that change.
+  - Bounds, no write deadline: FAIL, "the stopped reader's follow still holds flood: this person already follows this workload's output …".
+  - Held, the head without the hold: FAIL, "logs of a held workload lacks "the workload is held: recovering since"".
+  - Mixed, an output request sent on a version-10 session: FAIL, "logs against a version-10 agent lacks "speaks node protocol version 10, which carries no output"", with "error: node fake-a's connection ended during the read". The earlier agent dropped its session, as a real one would.
+  - The drain step was not broken. It checks the drain's existing rule (only a started record without `exit.json` is stopped), which this slice did not change, and a break would cost one more run on the machine.
+
+### Limits
+
+- **An earlier generation is read from the instance's current node.** When the instance has moved, the node that ran that generation is not asked. The home cluster runs each instance on one node.
+- **No fallback to an earlier generation.** While the current generation is being prepared, logs prints nothing. The output of the one before is read with `--generation`.
+- **What the node holds is the window**: 8 MiB of a running execution (4 MiB in `log.1`, up to 4 MiB in `log`), 1 MiB of an ended one, and the last 3 ended generations of an instance. A follow slower than the output loses bytes and says how many ("lost: N bytes of output here, …", since the fix round; in the first round the notice could be silent or false, the check's F1 and F3).
+- **A follow costs one request every 500 ms** on the node's session while it lasts. In the first round a session carried at most 8 requests at once and the agent answered 4, and a follow ended at a refusal. The fix round's bounds are in its own Limits.
+- **One follow per person and workload is held in one control plane's memory**, so it counts follows on one member only.
+- **`output_bytes_peak` counts parts waiting for callers**, not the HTTP buffers or the JSON frames. 1.1.6 measures the server's resident memory beside it.
+- **The fake node's output is computed**, so the fake steps show the protocol and the bounds, not the agent's files. The real steps show those.
+- One machine, one node, one run that passed. The real agent dialled the control plane over TLS on loopback. No second machine, and no output larger than 10 MiB.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design). `ProtocolMin` stays 10.** A version-10 agent is served, and logs says it carries no output. To overturn: `ProtocolMin = 11`, so a version-10 agent is refused S0106 and a node is away until its agent is upgraded.
+2. **New: for the owner to overturn (design). The cursor is the node's, opaque to the control plane** (a position in the whole output on the agent since the fix round, a byte offset on the fake). The plan said an offset.
+3. **New: for the owner to overturn (code). `log.cut`**, a note the cut leaves in the ended execution's directory. Replaced by `log.pos` in the fix round.
+4. **New: for the owner to overturn (code). The agent still keeps 3 ended generations of an instance**, not the plan's one. They were already kept, at most 3 MiB of logs for each instance.
+5. **New: for the owner to overturn (code). The head, the summary and the end go to stderr**, so stdout is the output alone; the command exits 1 when the node cannot be asked.
+6. **New: for the owner to overturn (code). A hidden `--repeat N`** reads N times and prints a count, so 1.1.7's thousand reads are one process.
+7. **New: for the owner to overturn (code). The fake node's behaviours `print:D` and `bulk:M`**, and its output computed from the record.
+8. **New: for the owner to overturn (design). An earlier generation is read from the instance's current node** (Limits).
+9. **New: for the owner to overturn (design). No fallback to the generation before** when the current one has no output yet (Limits).
+10. **New: for the owner to overturn (design). Another tenant's workload is answered H0101, as a missing one**, as every other read is, not with 403.
+11. **New: for the owner to overturn (code). The figures**: a follow polls every 500 ms; a frame must reach the caller within 10 s; a part must come from the node within 10 s; 8 requests in flight per session and 4 per agent; the follow key is the person, else the token. The fix round changed some of these (its decisions, below).
+
+No diagnosis code was needed: the away answer is the existing diagnosis and evidence, and the refusals are plain errors.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for a documents pass. **ADR 0003** (Consequences) and **`docs/design.md`** (Observability, "Collection with no agents or sidecars"):
+
+> **An instance's output is read from its node, and nothing of it is stored.** `nextgen logs` asks the node over its open session for part of one execution's output, at most 1 MiB a request in parts of 64 KiB, and the reply says which node, which generation and how many bytes the node still holds. Output is an observation: not in the log, not in history, not in a backup, and reading it writes nothing. The node keeps the running execution's output and the last three ended ones of each instance, under a cap. Cost: when the node is away its output cannot be read, and the answer is the diagnosis and the last lines the node reported.
+
+**ADR 0028** (the node protocol) and **ADR 0020** (an agent one version behind):
+
+> Node protocol version 11 adds the output request and its reply. A control plane serves a version-10 agent and sends it no output request, so the control plane is upgraded first; an agent of version 11 is refused by a control plane of version 10.
+
+**`CONTEXT.md`**: **Output** may want an entry:
+
+> **Output**:
+> What an instance's processes write to standard output and standard error, held on its node for the running execution and the last ended ones, and read through the API. It is an observation, never stored.
+> _Avoid_: Logs (the command's name, kept for familiarity; the term is output, which says it is not a log of the store)
+
+### The invariants the steps prove
+
+1. **Reading output writes nothing to the store**: the last index is the same before and after a thousand reads (1.1.7). Broken by a read that writes, 1.1.7 fails.
+2. **Output is readable only by someone who may read the workload**: another tenant's token gets the answer a missing workload gets, and the node is not asked (1.1.4). Broken, 1.1.4 fails.
+3. **A request's cost is bounded by its size, not by the output's**: one request returns at most 1 MiB of 6 or 8 MiB held, a larger request is refused, the parts held at once peak at one request's size, and 30 MiB read moved the server's resident memory by under 1 MiB (1.1.6). Broken by a 2 MiB cap, 1.1.6 fails.
+4. **A slow reader loses its follow, not the session** (bounds, fake node).
+
+### The feature-table sentence
+
+`docs/design.md`'s row "Logs and metrics for every instance, and traces for HTTP and gRPC, with nothing to install, queryable together with object history" is the nearest. Proposed: "Every instance's output can be read and followed through the API from its node, its last failed start's included, with nothing stored and nothing to install; metrics, traces and queries joined to history are not built."
+
+## Build log: 1.1, the fix round (positions, and a share for each caller)
+
+Same worktree, same base (`9e2dc04`), nothing committed. An independent check said fix F1 first and listed eight more findings. Access, nothing written, mixed versions and the drain all held. This round fixes F1, F2, F8 and F6, finds the cause of F3, and lists F4, F5, F7 and F9. Shown on the laptop with fake nodes and on the spike machine with a real node. No reboot.
+
+### What was changed
+
+- **F1, a follow slower than the output lost output silently.** The cursor "INODE:OFFSET" was not an identity: on ext4 the new `log` takes the inode number the rotation just freed, so a stale cursor matched the wrong file. The check's lag script skipped 215,016 lines (about 20.5 MiB) with no `lost` frame.
+  - **The cursor is now a position**: how many bytes the execution wrote before the next byte, in decimal. It names no file. The control plane still sends it back without reading it.
+  - **The node keeps the position of `log`'s first byte** in a note beside it, `log.pos`: `{"inode", "base", "older"}`. The supervisor writes it after it opens the first `log` and after each rotation (`base` grows by the size of the log it moved to `log.1`). The cut writes it again with the cut log's base. The note is written to a temporary file and renamed, without fsync.
+  - **A reader opens `log`, then `log.1`, then the note**, and opens them again when the note does not describe the files it holds: between a rotation or a cut and its note. It opens them at most 9 times, over about a quarter second. A file number cannot be given to another file while the reader holds the file open, so a note that names the open files is theirs.
+  - **A cursor before the oldest byte held says how many bytes were lost**, and the read goes on from the oldest byte. A cursor past the end reads nothing.
+  - **An execution with no note**: with no `log.1` its log starts at 0. With `log.1` (a supervisor of an earlier release rotated it) it has no positions: it can be read from its end, and a cursor into it is refused ("… it can be read from its end, not followed").
+  - **Node protocol version 11 changed in place**, since it is not merged: `lost` is now the number of bytes lost, in the first part of the answer, before any data. The API sends it as its own frame, `{"read":{"lost":N}}`, before the data that follows the gap. The command prints "lost: N bytes of output here, which the node no longer holds" to stderr at that point. The old "some output was lost" line is gone.
+- **F3, a "some output was lost" notice with nothing lost.** The cause, found by reading the first round's code (inferred, not run again on it): a follow caught up at the end of `log` held "A:size", naming that log by its number A. The supervisor then rotated (A became `log.1`), and the execution ended with the new `log` under 1 MiB. So the cut wrote no `log.cut`, and the agent removed `log.1`. The next read's cursor named no file and no cut note, so it read "lost" and began at the new log's first byte, which was the next byte. With positions, that cursor is the new log's base, and the read loses nothing. `TestCaughtUpAtTheEnd` is that case. The F1 change removes it; nothing else was needed.
+- **F2, one person's slow reads ended another person's follow and refused everyone's reads on a node.** The 8 requests a session carries were shared by all callers, and a follow ended at the first refusal.
+  - **A share for each caller**: one caller (the person, else the token) holds at most 2 of the session's 8 requests at once. The refusal says which bound it met: "node N is answering 2 output requests of this caller, the most one caller has at once; retry", or the session's 8.
+  - **A read or a follow that meets a busy session asks again** every 500 ms, for up to 10 s, before it ends with the refusal.
+  - **The agent answers 16 requests at once**, not 4: twice the session's bound, so a control plane that keeps its own bound is not refused by the agent.
+- **F8, the agent followed a link at an execution's `log`.** The agent now opens `log`, `log.1` and `log.pos` with `O_NOFOLLOW` and `O_NONBLOCK`, and uses a file only when it is a regular file. A link, a FIFO or a device reads as absent, at once: the node holds no output there. The note is read only when it is at most 1 KiB.
+- **F6, what a node answers was not bounded beyond the frame.**
+  - A cursor longer than 256 bytes (`nodeproto.CursorMax`) is refused before the node is asked. A part that names one ends that request: "node N gave a cursor of B bytes, over 256".
+  - A part that says bytes were lost after the first part, or a negative loss, ends the request.
+  - **One deadline of 10 s for the node's whole answer**, in place of 10 s for each part. Parts that carry no bytes do not extend it. The time the control plane spends writing a frame to the caller is added back, so a slow caller does not spend the node's time; each such write still has its own 10 s deadline.
+  - The first form of this deadline did not add that time back. A caller that took 22 s to receive 1 MiB got 13 of its 16 parts and then "node fake-a did not answer the read whole within 10.0 s", which blamed the node for the caller's slowness. Adding the time back fixed it: 16 of 16 parts in 27 s.
+
+### Files (this round)
+
+`internal/agent/outlog/outlog.go` and `outlog_test.go` (rewritten: positions, the note, the open that follows no link); `internal/agent/sandbox/out.go` (the supervisor writes the note); `internal/agent/agent/exe.go` (the cut is `outlog.Cut` alone); `internal/agent/agent/output.go` (16 at once; `lost` in the first part); `internal/nodeproto/schema.go`, `conn.go` (`CursorMax`), `check.go` (version 11's pin); `internal/session/output.go` and `session.go` (the share, `Busy`, the deadline, the bounds on a part); `internal/fakenode/output.go` (`lost` in bytes); `internal/api/logs.go` (the lost frame, the retry); `internal/cli/logs.go` (the lost line); `scripts/logs.sh` (the lag step). `internal/api/server.go` and `cmd/nextgen/main.go` were not touched again.
+
+### Pins (this round)
+
+- Node protocol version 11: `sha256:a9a7ea71bb130327123449407ffb1ba8ff99a2ba046e40fcd031a2fe58150679`. Version 10's pin did not move: `sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`.
+- The seed: `ok sha256:fc30f37089892d73baf2712f960891d19c44b8ac74987378ec1193b2a7a0ded2`, unchanged. Release 7.
+
+### `scripts/logs.sh`: the lag step
+
+A new step, on a real node only, before Bounds. A workload prints 300,000 numbered lines of about 100 bytes (32 MB) at once and stops. A follow through the command reads them through a reader of at most 640 KB a second. The node holds at most 8 MiB of a running execution, so the follow falls behind. The step fails in five cases:
+
+- the last whole line is not 300000;
+- a line comes after a later one;
+- there is no notice;
+- the gaps in the line numbers and the notices differ in number;
+- the bytes of the lines skipped are not the bytes the notices name. The skipped lines may hold at most 220 bytes more at each gap: the two lines the gap cuts.
+
+Node mode now has 11 PASS lines, fake mode 10.
+
+### Results (the fix round)
+
+From `experiments/first-build`, with the code as it stands unless a line says otherwise.
+
+- **Unit tests.** `go test -count=1 ./internal/agent/outlog/ ./internal/nodeproto/`: ok.
+  - `TestCursor` runs twice: once as is, and once with every file given the same number, to simulate the reused number on any filesystem.
+  - `TestCaughtUpAtTheEnd` is F3.
+  - `TestNoNote` covers an execution of an earlier release.
+  - `TestNotAFile` covers a link and a FIFO at `log`, each answered at once.
+  - The same test binary, built for Linux, passed on the spike machine's ext4.
+- `gofmt -l cmd internal`: nothing. `go vet ./...` and `GOOS=linux go vet ./...`: clean.
+- `nextgen debug protocol --check`: `ok sha256:a9a7ea71…`. `nextgen debug seed --check`: `ok sha256:fc30f370…`.
+- `LOGS_OLD_NEXTGEN=<a binary built from 9e2dc04> bash scripts/logs.sh fake`, NEXTGEN unset: `logs.sh (fake): 10 of 10 passed`. The 1.1.6 memory figure: 45056 KiB before 30 reads of 1 MiB, 45696 KiB after; `output_bytes_peak` 65536.
+- `scripts/precheck.sh scripts/logs.sh`, NEXTGEN unset: build, vet, imports, stage1 53 s, stage1-symlink 55 s, logs 40 s, `PRECHECK PASS`.
+- `STEPS=8 scripts/stage2.sh`, NEXTGEN unset: PASS. Its renamed field now names the new pin ("is not the pin for protocol version 11, sha256:a9a7ea71…").
+- **The real steps** on the spike machine, `. ../local.env; LOGS_SSH=$MICROVM_SSH bash scripts/logs.sh` (the ssh part alone): `logs.sh (node): 11 of 11 passed`, then "removed /var/tmp/nextgen-logs on the machine". The lag step:
+  - "the follow: 14264190 bytes in 32 s, 133365 whole lines, the last line 300000; 3 notices of lost output, 17913608 bytes in all";
+  - "places where the next line is not the one after: 3 (backwards: 0); the lines skipped there: 17913982 bytes; lines not whole: 3".
+  - An earlier run of the same step had 2 notices of 15418208 bytes in all, and 2 gaps of 15418476 bytes.
+- **The check's lag script** (copied, run on the spike machine as root, `RATE=1M SECS=15 bash vm-lag.sh node`):
+  - Before this round: 1 gap, 215,016 lines skipped, no lost frame.
+  - After the F1 change: 2 gaps, each with a lost frame at that place. Over the run, `log` and `log.1` traded inode numbers, as in the check.
+  - On the final binary, once: the follow kept up (0 gaps, 0 lost frames), so that run shows nothing either way.
+  - A copy of the script that also prints each lost frame's place and size ran 4 times after the F1 change. Every lost frame was at a gap, and every gap had one. Each frame's size, against the bytes of the lines skipped there: 30,361,992 against 30,362,115; 15,402,255 against 15,402,408; 1,048,499 against 1,048,683; 55,567,491 against 55,567,675; 43,773,400 against 43,773,400; 1,048,398 against 1,048,582; 32,501,705 against 32,501,901; and, on the final binary, 5,836,831 against 5,836,992. The difference is the bytes of the two cut lines that did arrive. Three of those runs used a build whose control plane had the first form of the deadline; the agent's code was the same.
+  - One run of the unchanged script on that build counted 3 lost frames and 2 gaps. It prints no place for a frame without a gap, and its files were removed with the run. Its 3 lines that were not whole are the 2 gaps and the cut at the end. A notice whose data the 15 s cut never delivered fits that. A false notice was not seen in any run that prints each place.
+- **The check's cut script** (copied, on the spike machine): a follow of a generation that prints 9 MiB and exits printed "lost: 552000 bytes of output here, which the node no longer holds" once.
+  - Its line numbers had 1 gap of 5,520 lines of 100 bytes: 552,000 bytes.
+  - It ended with "THE END" and "end: generation 1 ended".
+  - The ended generation, read after the cut: 600,308 bytes, and its tail equals the follow's. The folder holds `log.pos`.
+  - That follow lost bytes for real, so it does not show the check's case of a follow that kept up. `TestCaughtUpAtTheEnd` shows that case.
+- **F2, on a fake stand** made the way the check's scripts expect:
+  - The check's end-follow script (copied): "owner2's follow still runs 3 s after kid's eight slow reads".
+  - A looping form of it, mine: kid keeps eight slow reads going for 30 s, each started again as it ends. owner2's longest wait between lines was 0.5 s (tick prints one a second), and 10 of kid's reads were refused.
+  - On a build with the first form of the deadline, a longer form: owner2's follow kept getting a line a second for 25 s, while 2 of kid's eight reads were served and 6 were refused with the caller's share after the 10 s wait. On the same build, the check's session script: in step 5, none of owner's 40 reads was refused. In step 6, 40 reads of 1 MiB at once by one person were all answered, with `output_bytes_peak` 1179664 and the session open.
+- **F6, the check's evil node** (its change to `fake_run.go`, copied and carried by a build overlay): four of its eight modes and two of mine.
+  - A 3 MiB cursor: "node fake-a gave a cursor of 3145728 bytes, over 256", after 44 ms.
+  - An empty part a second, never the last: "node fake-a did not answer the read whole within 10.0 s", after 10,044 ms.
+  - More bytes than asked: "node fake-a sent 1114112 bytes for a request of 1048576".
+  - An error with data: "the node: made up".
+  - Mine, empty parts as fast as they go: "the read of node fake-a's output did not keep up with its parts, and was ended", after 26 ms.
+  - Mine, a loss said in a later part: "node fake-a says bytes were lost in a part that is not its first".
+  - The session stayed open throughout, and the server's resident memory went from 44 to 52 MiB. A slow caller (1 MiB at 50 kB/s) got its whole read: 16 parts in 27 s.
+- **F8**: `TestNotAFile`, on the laptop and on the spike machine's ext4. The check's node script was not run again.
+- **Broken once each, and each failed:**
+  - **The agent never says lost** (an overlay of `output.go`), the lag step on the spike machine: FAIL, "no lost notice: the follow kept up with 30 MB, or a gap was silent (2 gaps)". The follow had 0 notices, 2 gaps and 18,011,982 bytes skipped. The message now says 32 MB.
+  - **The reader never counts a loss** (an overlay of `outlog.go`): `TestCursor` fails in both forms.
+  - **No share for each caller** (`outputPerCaller` 8), the looping check on a fake stand: owner2's longest wait between lines was 10.0 s, against 0.5 s with the share, and none of kid's reads were refused. The follow did not end: the retry carried it to the edge of its 10 s. The check's end-follow script did not fail on this break, since it looks after 3 s, inside the retry's 10 s. So the share keeps a follow fair. The retry alone keeps it alive only while one caller's slow reads end within 10 s.
+- **The spike machine afterwards**: no nextgen or runsc process, no `/run/nextgen`, no `nextgen0`, no mount; `/var/tmp` as found.
+
+### Limits (this round)
+
+- **The agent's own refusal still ends a follow.** With 16 at once against a session's 8, it should not happen while one control plane holds the node's session.
+- **An execution rotated by a supervisor of an earlier release cannot be followed** after an upgrade, until its next start. It can still be read from its end.
+- **A crash of the machine** between a cut's rewrite and its note leaves that execution without positions. So does a note lost because it was not synced. Such an execution can be read from its end, and a follow of it is refused.
+- **A note that does not match after a quarter second** refuses a cursor read once, and the follow ends with that error. That needs a supervisor stalled between a rotation and its note.
+- **`scripts/logs.sh` has no step for the share.** It was shown with the check's scripts, copied, on a fake stand, and by a break.
+- **Listed, not fixed:**
+  - F4: an ended generation can keep far less than 1 MiB. The cut keeps the end of `log` and removes `log.1`. Predates the slice.
+  - F5: the kept folders of a deleted workload are never removed. Predates.
+  - F7: a stopped caller keeps its follow until the socket's buffers fill, and meanwhile it asks the node twice a second. It holds only that caller's own place, and now at most 2 of the session's 8.
+  - F9: a deleted workload's output cannot be read, though the node keeps it.
+
+### Chosen, for the owner to overturn
+
+1. **New: for the owner to overturn (design). The cursor is a position in the whole output**, kept by a note beside the log, `log.pos`. The other choice the supervisor named, a rotation count kept with the log, needs the same kind of note and gives no byte count for a loss.
+2. **New: for the owner to overturn (design). `lost` is a count of bytes, in the first part, before the data.** Version 11 changed in place, and its pin is new.
+3. **New: for the owner to overturn (code). A share of 2 of the session's 8 requests for each caller**, the person, else the token.
+4. **New: for the owner to overturn (code). A read or a follow that meets a busy session asks again** every 500 ms for up to 10 s, then ends with the refusal.
+5. **New: for the owner to overturn (code). The agent answers 16 requests at once**, twice the session's bound.
+6. **New: for the owner to overturn (code). One deadline of 10 s for the node's whole answer**, with the time spent writing to the caller added back. A loss said after the first part ends the request.
+7. **New: for the owner to overturn (code). A cursor is at most 256 bytes**, both ways.
+8. **New: for the owner to overturn (code). `log.pos` is written without fsync.** A sync at each rotation would cost the supervisor a disk flush every 4 MiB. A lost note costs only the follow of that one execution.
+
+### After the gate: a secret's value in the fake node's ended records
+
+The gate on main with this patch failed the whole `scripts/stage2.sh` at step 16: "the marker is in: …/f16/instances.json". This round had run only its first 8 steps.
+
+- **The cause predates the slice.** The fake node's `Assign` dropped each secret's values into `want`, but started a new instance's record from the set as it came, values included. So a new instance's record held them in the fake's state file until the next assignment set replaced its live fields. Step 16 looked after that. This slice keeps an ended record in the state file (`Ended`). A generation replaced by the next set was kept with its values, and they stayed.
+- **The fix** (`internal/fakenode/node.go`, `internal/fakenode/output.go`): a new record starts from the copy without values. `keepEnded` drops the values again, in case a state file was written by an earlier binary. The references stay: secret, version, field names, path, mode.
+- **The real agent, read, not run.**
+  - `record.json` holds the assignment through `withoutSecretValues`, so names, versions, paths and field names are kept, and no value.
+  - Secret files and a spec with secret environment values are written only in the agent's ramfs under `/run/nextgen/secrets/ID`. The bundle's own `config.json` is written before they are added.
+  - At the end, `cleanup` deletes the sandbox, removes the bundle, removes the ramfs directory (`RemoveSecrets`), and only then cuts the log and marks the record ended. A start of the agent removes any ramfs directory of an execution it does not know.
+  - The kept folder of an ended generation holds `record.json`, `exit.json`, `hosts`, `log` (at most 1 MiB), `log.pos`, `out` and `supervise.log`. Its log holds only what the workload itself printed.
+  - The agent's other saved files (`ipv4.json`, volume records, its key, incarnation and boot) hold no assignment.
+  - The first independent check looked on the spike machine for the same thing, raw and as base64: no value was on disk under the agent's folder or `/run/nextgen` after the end. It was not looked at again here.
+- **Results.** `bash scripts/stage2.sh`, whole, NEXTGEN unset: PASS. Step 16 says "the marker, raw or as base64, is in no file under the work directory (the store, its kept log and snapshots, the sealed file, the server's log, the fake node's log and state) and not in log read". `bash scripts/logs.sh fake`: `logs.sh (fake): 10 of 10 passed`. `gofmt -l` and `GOOS=linux go vet` on the fake node and the command: clean.

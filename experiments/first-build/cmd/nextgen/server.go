@@ -355,6 +355,7 @@ func server(args []string) error {
 			figs = append(figs, store.Figure{Name: f.Name, Value: f.Value})
 		}
 		figs = append(figs, ctrls.Figures()...)
+		figs = append(figs, reg.Figures()...) // output reads (plans/home-cluster.md, 1.1)
 		if mark != nil {
 			figs = append(figs, store.Figure{Name: "restored_at", Value: mark.At.UTC().Format(time.RFC3339)},
 				store.Figure{Name: "restored_from", Value: mark.Backup}, store.Figure{Name: "restored_index", Value: mark.Index})

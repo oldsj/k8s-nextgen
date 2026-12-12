@@ -94,7 +94,7 @@ func (r *Registry) Serve(w http.ResponseWriter, req *http.Request, p authz.Princ
 		return
 	}
 
-	c, lossAll, restarted, ok := r.open(n, nc, h, tok, refuse)
+	c, lossAll, restarted, ok := r.open(n, nc, h, tok, protocol, refuse)
 	if !ok {
 		return
 	}
@@ -141,7 +141,7 @@ type refuseFunc func(n *node, code string, retry time.Duration, stopAll bool, fo
 // the key cannot take the node over, and a reinstalled machine needs a token added after its
 // old agent was last seen. A first join, a join after removal, and a takeover with the
 // recorded key are not asked.
-func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Token, refuse refuseFunc) (*conn, bool, bool, bool) {
+func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Token, protocol int, refuse refuseFunc) (*conn, bool, bool, bool) {
 	token := tok.Hash
 	n.open.Lock()
 	defer n.open.Unlock()
@@ -280,7 +280,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 	r.counter++
 	c := &conn{nc: nc, inc: h.Incarnation, run: h.Run, token: token, kick: make(chan struct{}, 1), done: make(chan struct{}),
 		sess:   nodeproto.SessionNo{Gen: rev.Gen(r.gen), Term: r.term, N: r.counter},
-		sentAt: map[instGen]uint64{}, ticks: []tick{{0, time.Now()}}}
+		sentAt: map[instGen]uint64{}, ticks: []tick{{0, time.Now()}}, protocol: protocol, reqs: map[uint64]chan nodeproto.Output{}}
 	old := n.cur
 	n.cur = c
 	n.heard, n.heardSet = r.o.Clock.Now(), true
@@ -457,6 +457,10 @@ func (r *Registry) reader(n *node, c *conn) {
 		if err != nil || !current {
 			r.close(n, c, err != nil && errors.Is(err, os.ErrDeadlineExceeded))
 			return
+		}
+		if m.Output != nil {
+			r.output(c, m.Output)
+			continue
 		}
 		if m.Report == nil {
 			continue

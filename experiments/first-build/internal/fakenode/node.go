@@ -33,6 +33,9 @@ const (
 type state struct {
 	Instances []*record `json:"instances"`
 	Died      bool      `json:"died"` // a +die modifier has fired in this directory
+	// Ended is each instance's last ended execution, kept for its output after the next
+	// generation starts (plans/home-cluster.md, 1.1), as the agent keeps its directory.
+	Ended []*record `json:"ended"`
 }
 
 // Node is one fake node's simulation on its state directory, which it holds locked.
@@ -225,23 +228,14 @@ func (n *Node) Held() []nodeproto.Assignment {
 func (n *Node) Assign(set []nodeproto.Assignment, now time.Time) error {
 	want := map[ident.ID]nodeproto.Assignment{}
 	for _, a := range set {
-		// The fake node keeps its assignments in a file, so it keeps no secret's value: each
-		// is dropped here, and only its field's name stays.
-		a.Secrets = slices.Clone(a.Secrets)
-		for i := range a.Secrets {
-			vs := make([]nodeproto.SecretValue, len(a.Secrets[i].Values))
-			for j, v := range a.Secrets[i].Values {
-				vs[j] = nodeproto.SecretValue{Field: v.Field}
-			}
-			a.Secrets[i].Values = vs
-		}
-		want[a.Instance] = a
+		want[a.Instance] = withoutValues(a)
 	}
 	var keep []*record
 	for _, r := range n.st.Instances {
 		a, ok := want[r.Assignment.Instance]
 		switch {
 		case !ok && r.StoppedAt != nil && r.StopSent:
+			n.keepEnded(r, now)
 			continue // stopped and reported under an earlier set: dropped
 		case !ok && r.StoppedAt != nil:
 			// stopped, but no report has shown it yet: kept until one does
@@ -249,6 +243,7 @@ func (n *Node) Assign(set []nodeproto.Assignment, now time.Time) error {
 			t := now
 			r.StoppedAt = &t
 		case a.Generation != r.Assignment.Generation:
+			n.keepEnded(r, now)
 			r = n.start(a, now)
 		default:
 			r.Assignment = a // live fields
@@ -257,13 +252,27 @@ func (n *Node) Assign(set []nodeproto.Assignment, now time.Time) error {
 		keep = append(keep, r)
 	}
 	for _, a := range set {
-		if _, ok := want[a.Instance]; ok {
-			keep = append(keep, n.start(a, now))
+		if w, ok := want[a.Instance]; ok {
+			keep = append(keep, n.start(w, now)) // w, not a: a still holds the secrets' values
 		}
 	}
 	slices.SortFunc(keep, func(x, y *record) int { return strings.Compare(x.Assignment.Name, y.Assignment.Name) })
 	n.st.Instances = keep
 	return n.save()
+}
+
+// withoutValues is a with each secret's values dropped and only their fields' names kept. The
+// fake node keeps its assignments in a file, so it keeps no secret's value.
+func withoutValues(a nodeproto.Assignment) nodeproto.Assignment {
+	a.Secrets = slices.Clone(a.Secrets)
+	for i := range a.Secrets {
+		vs := make([]nodeproto.SecretValue, len(a.Secrets[i].Values))
+		for j, v := range a.Secrets[i].Values {
+			vs[j] = nodeproto.SecretValue{Field: v.Field}
+		}
+		a.Secrets[i].Values = vs
+	}
+	return a
 }
 
 func (n *Node) start(a nodeproto.Assignment, now time.Time) *record {
@@ -294,17 +303,24 @@ func (n *Node) StopAll(now time.Time) (int, error) {
 // applies any new lines of the control log.
 func (n *Node) Inventory(now time.Time) []nodeproto.Execution {
 	n.readControl()
+	c := n.ctx()
+	out := make([]nodeproto.Execution, 0, len(n.st.Instances))
+	for _, r := range n.st.Instances {
+		out = append(out, c.eval(r, now))
+	}
+	return out
+}
+
+// ctx is what evaluating a record needs: the control events read so far, and the running
+// records by workload name.
+func (n *Node) ctx() evalCtx {
 	c := evalCtx{events: n.events, byName: map[string]*record{}}
 	for _, r := range n.st.Instances {
 		if r.StoppedAt == nil {
 			c.byName[r.Assignment.WorkloadName] = r
 		}
 	}
-	out := make([]nodeproto.Execution, 0, len(n.st.Instances))
-	for _, r := range n.st.Instances {
-		out = append(out, c.eval(r, now))
-	}
-	return out
+	return c
 }
 
 // Changed gives the inventory at now, and whether any execution changed since the last call:

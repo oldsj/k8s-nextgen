@@ -39,6 +39,16 @@ const (
 	// WriteTimeout bounds one Send, so a peer that stops reading cannot hold a writer for ever.
 	WriteTimeout = 10 * time.Second
 
+	// OutputSince is the first protocol version that carries an execution's output
+	// (OutputRequest and Output). OutputMax is the most one request may ask for, and OutputPart
+	// the most one Output part carries: an answer of OutputMax is 16 parts, each a frame far
+	// below MaxFrame, so a read never holds the session's writer for long. CursorMax is the
+	// longest cursor (Output.Next) a node may give: a longer one ends that request.
+	OutputSince = 11
+	OutputMax   = 1 << 20
+	OutputPart  = 64 << 10
+	CursorMax   = 256
+
 	// BindingLabel and BindingSize are RFC 9266's tls-exporter channel binding: the TLS
 	// connection's exporter value under this label, with an empty context, 32 bytes. The
 	// hello's proof signs it (protocol 10), so a proof made on one TLS connection fails on any
@@ -145,7 +155,7 @@ func (c *Conn) RemoteAddr() string { return c.nc.RemoteAddr().String() }
 func (m Msg) count() int {
 	n := 0
 	for _, set := range []bool{m.Hello != nil, m.Welcome != nil, m.Refused != nil, m.Assign != nil,
-		m.Report != nil, m.Ack != nil, m.Ping != nil} {
+		m.Report != nil, m.Ack != nil, m.Ping != nil, m.OutputRequest != nil, m.Output != nil} {
 		if set {
 			n++
 		}
@@ -170,6 +180,10 @@ func (m Msg) Kind() string {
 		return "ack"
 	case m.Ping != nil:
 		return "ping"
+	case m.OutputRequest != nil:
+		return "output_request"
+	case m.Output != nil:
+		return "output"
 	}
 	return ""
 }

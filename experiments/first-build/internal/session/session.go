@@ -82,6 +82,10 @@ type Registry struct {
 
 	removedProofs atomic.Int32 // TellRemoved calls in hand
 
+	// Output reads (output.go), for status: requests sent, and the bytes of output held now
+	// and at most in parts waiting for their callers.
+	outReqs, outHeld, outPeak atomic.Int64
+
 	mu      sync.Mutex
 	nodes   map[string]*node
 	counter uint64
@@ -148,9 +152,15 @@ type conn struct {
 	token [32]byte
 	kick  chan struct{}
 	done  chan struct{}
+	// protocol is the version negotiated for the session: below nodeproto.OutputSince the
+	// node is sent no output request.
+	protocol int
 
 	// Guarded by Registry.mu.
 	closed  bool
+	reqs    map[uint64]chan nodeproto.Output // output requests in flight (output.go)
+	callers map[string]int                   // of them, how many each caller holds
+	lastReq uint64
 	ticks   []tick
 	lastSeq uint64
 	version uint64

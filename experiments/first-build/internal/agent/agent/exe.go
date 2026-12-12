@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
+	"github.com/oldsj/k8s-nextgen/internal/agent/outlog"
 	"github.com/oldsj/k8s-nextgen/internal/agent/probe"
 	"github.com/oldsj/k8s-nextgen/internal/agent/sandbox"
 	"github.com/oldsj/k8s-nextgen/internal/agent/state"
@@ -564,15 +565,21 @@ func cleanup(d *state.Dir, rs sandbox.Runsc, r *state.Record) {
 		os.RemoveAll(r.Bundle)
 	}
 	sandbox.RemoveSecrets(r.ID) // every value the node held for the execution
-	capLog(filepath.Join(d.ExecDir(r.ID), "log"), 1<<20)
-	os.Remove(filepath.Join(d.ExecDir(r.ID), "log.1"))
+	// The log is cut to its last MiB, and log.1 goes: an ended execution's output stays
+	// readable through the API under that cap, at the same positions (outlog;
+	// plans/home-cluster.md, 1.1).
+	outlog.Cut(d.ExecDir(r.ID), endedLog)
 	r.Phase = state.Ended
 	d.WriteRecord(r)
 	pruneEnded(d, r.Instance, keepEnded)
 }
 
+// endedLog is how much of an ended execution's output its log keeps.
+const endedLog = 1 << 20
+
 // keepEnded is how many ended executions of one instance keep their directory (record,
-// exit.json and capped log). Without a limit each restart or change left one more, for good:
+// exit.json and capped log). The newest of them is the last ended generation, whose output
+// `nextgen logs` reads after the next start (plans/home-cluster.md, 1.1). Without a limit each restart or change left one more, for good:
 // 200 changes of one workload left 200 directories (plans/home-trial.md, "Build log: shown
 // after level 2").
 const keepEnded = 3
@@ -696,21 +703,6 @@ func lastLines(p string, n int) []string {
 		ls = ls[len(ls)-n:]
 	}
 	return ls
-}
-
-func capLog(p string, limit int64) {
-	st, err := os.Stat(p)
-	if err != nil || st.Size() <= limit {
-		return
-	}
-	f, err := os.Open(p)
-	if err != nil {
-		return
-	}
-	b := make([]byte, limit)
-	n, _ := f.ReadAt(b, st.Size()-limit)
-	f.Close()
-	state.WriteFile(p, b[:n], 0o600)
 }
 
 func hostName(a nodeproto.Assignment) string {

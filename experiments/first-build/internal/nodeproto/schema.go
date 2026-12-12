@@ -30,6 +30,10 @@ type Msg struct {
 	Report  *Report  `json:"report,omitempty"`
 	Ack     *Ack     `json:"ack,omitempty"`
 	Ping    *Ping    `json:"ping,omitempty"`
+	// Version 11 (plans/home-cluster.md, 1.1): the control plane asks for an execution's
+	// output, and the node answers in parts. Neither is sent on a session of an earlier version.
+	OutputRequest *OutputRequest `json:"output_request,omitempty"`
+	Output        *Output        `json:"output,omitempty"`
 }
 
 // Hello is the agent's first frame on a connection.
@@ -400,6 +404,39 @@ type ItemRefused struct {
 // Ping is the keepalive. A report echoes its tick.
 type Ping struct {
 	Tick uint64 `json:"tick"`
+}
+
+// OutputRequest asks the node for part of one execution's output (version 11): at most Size
+// bytes, Size at most OutputMax. FromEnd asks for the last Size bytes the node holds. Without
+// it, the read starts at Cursor, as an earlier answer's Next gave it; an empty Cursor is the
+// oldest byte the node holds. The node answers with Output parts that carry the same ID, the
+// last one marked Last. Nothing of the output is stored by the control plane.
+type OutputRequest struct {
+	ID         uint64   `json:"id"` // the control plane's number for it, on this connection
+	Instance   ident.ID `json:"instance"`
+	Generation int64    `json:"generation"`
+	Cursor     string   `json:"cursor"` // the node's own: the control plane passes it back as it is
+	FromEnd    bool     `json:"from_end"`
+	Size       int64    `json:"size"`
+}
+
+// Output is one part of the node's answer to an OutputRequest (version 11). Data holds at most
+// OutputPart bytes, so an answer is cut into parts that interleave with the session's other
+// frames. The first part says how many bytes after the cursor the node no longer holds (Lost),
+// before any data, so a reader that fell behind is told where its gap is. The last part (Last)
+// also says where the read ended (Next, at most CursorMax bytes), how many bytes the node holds
+// for the execution now (Held), and whether the execution has ended (Ended): an ended
+// execution's output is complete. Error says why there is no output, such as an execution the
+// node does not hold; such a part carries no data and is the last.
+type Output struct {
+	ID    uint64 `json:"id"`
+	Data  []byte `json:"data"`
+	Last  bool   `json:"last"`
+	Next  string `json:"next"`
+	Held  int64  `json:"held"`
+	Lost  int64  `json:"lost"`
+	Ended bool   `json:"ended"`
+	Error string `json:"error"`
 }
 
 // Compare orders session numbers by generation, then term, then counter.

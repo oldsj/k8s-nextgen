@@ -191,12 +191,16 @@ func isScalar(t reflect.Type) bool {
 // schema is version 9's, so its hash is the same: the pin covers the schema only, not the
 // proof's message or the refusal codes, and version 10 was raised and pinned by hand. Since both
 // ends must sign and check the same message, no version-9 agent is served (ProtocolMin).
-// The binary speaks the newest version only; stores are disposable and
-// every part ships in one binary. Earlier versions stay pinned so their hashes
-// are on record.
+// Version 11 is the logs slice's (plans/home-cluster.md, 1.1): the control plane asks for an
+// execution's output (OutputRequest) and the node answers in parts (Output). The control plane
+// still serves a version-10 agent, whose schema is 10's pin: it sends such an agent neither
+// message, and `logs` says the agent carries no output (OutputSince). An agent sends this
+// binary's own schema hash, so a version-11 agent is refused S0105 by a version-10 control
+// plane: install the control plane first. Earlier versions stay pinned so their hashes are on
+// record.
 const (
 	ProtocolMin = 10
-	ProtocolMax = 10
+	ProtocolMax = 11
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -219,6 +223,8 @@ var Pinned = map[int]string{
 	9: "sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28",
 	// 10 is 9's schema with the TLS binding in the proof and S0111 (above): the same hash.
 	10: "sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28",
+	// 11 adds Msg.output_request and Msg.output.
+	11: "sha256:a9a7ea71bb130327123449407ffb1ba8ff99a2ba046e40fcd031a2fe58150679",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

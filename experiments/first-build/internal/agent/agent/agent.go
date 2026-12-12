@@ -101,6 +101,8 @@ type Agent struct {
 	rulesText string
 	rulesOff  bool // set when the agent stops everything: no rebuild after the table is removed
 
+	outputs atomic.Int32 // output requests being answered (output.go)
+
 	// dialErr is the last connection failure logged: each distinct one is logged once, so an
 	// unknown token (401) says so in the agent's log, and a server that is down does not
 	// fill it (the restore drill, plans/home-trial.md).
@@ -437,6 +439,8 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 				for _, x := range m.Ack.Refused {
 					ag.logf("report %d: %s %s", m.Ack.Seq, x.Code, x.Message)
 				}
+			case m.OutputRequest != nil:
+				ag.output(c, m.OutputRequest) // answered on its own goroutine
 			}
 		case <-ag.changed:
 		case <-tick.C:

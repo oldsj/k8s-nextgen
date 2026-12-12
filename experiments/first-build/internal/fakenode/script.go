@@ -18,13 +18,13 @@ import (
 // Behaviour is what one workload's instances do, from the script.
 type Behaviour struct {
 	Text     string        // as written: "flap:400ms/400ms+die:200ms"
-	Kind     string        // ok | fail | nostart | volmissing | exit | listen | listen4 | oom | childoom | needenv | waitfor | late | flap | crashready
+	Kind     string        // ok | fail | nostart | volmissing | exit | listen | listen4 | oom | childoom | needenv | waitfor | late | flap | crashready | print | bulk
 	Code     int           // exit:N
 	Port     int           // listen:P, listen4:P
-	MiB      int64         // oom:M
+	MiB      int64         // oom:M, bulk:M
 	Var      string        // needenv:V
 	Workload string        // waitfor:W
-	D        time.Duration // late:D, crashready:D, childoom:M (M in milliseconds)
+	D        time.Duration // late:D, crashready:D, childoom:M (M in milliseconds), print:D
 	A, B     time.Duration // flap:A/B
 	Die      time.Duration // +die:D
 	HasDie   bool
@@ -124,6 +124,20 @@ func ParseBehaviour(text string) (Behaviour, error) {
 		if err = need(); err == nil {
 			b.MiB, err = strconv.ParseInt(arg, 10, 64)
 		}
+	case "print":
+		// Runs as ok, and its output has "line N" every D (fakenode/output.go).
+		if err = need(); err == nil {
+			if b.D, err = dur(arg); err == nil && b.D <= 0 {
+				err = fmt.Errorf("print's period must be above zero")
+			}
+		}
+	case "bulk":
+		// Runs as ok, and its output has M MiB of lines from its start.
+		if err = need(); err == nil {
+			if b.MiB, err = strconv.ParseInt(arg, 10, 64); err == nil && (b.MiB <= 0 || b.MiB > 1024) {
+				err = fmt.Errorf("bulk's size is 1 to 1024 MiB")
+			}
+		}
 	case "needenv":
 		err = need()
 		b.Var = arg
@@ -148,7 +162,7 @@ func ParseBehaviour(text string) (Behaviour, error) {
 			}
 		}
 	default:
-		return b, fmt.Errorf("no behaviour %q (ok, fail, nostart, volmissing, exit:N, listen:P, listen4:P, oom:M, childoom:M, needenv:V, waitfor:W, late:D, flap:A/B, crashready:D)", kind)
+		return b, fmt.Errorf("no behaviour %q (ok, fail, nostart, volmissing, exit:N, listen:P, listen4:P, oom:M, childoom:M, needenv:V, waitfor:W, late:D, flap:A/B, crashready:D, print:D, bulk:M)", kind)
 	}
 	return b, err
 }

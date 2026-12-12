@@ -83,6 +83,10 @@ type Server struct {
 	// that carry a token are refused with it (tokenCheck, tokenRefusal).
 	tokenTrouble atomic.Pointer[string]
 	tokenRead    atomic.Int64 // when the token file last read, in Unix seconds
+	// follows is each follow of a workload's output in flight, by person and workload: one
+	// each (logs.go).
+	followMu sync.Mutex
+	follows  map[string]bool
 }
 
 func (s *Server) Handler() http.Handler {
@@ -129,6 +133,7 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /v1/volume/replace", s.auth(authz.Admin, s.volumeReplace))
 		mux.HandleFunc("GET /v1/view", s.auth(authz.Read, s.view))
 		mux.HandleFunc("GET /v1/explain", s.auth(authz.Read, s.explain))
+		mux.HandleFunc("GET /v1/logs", s.authAs(authz.Read, true, s.logs)) // plans/home-cluster.md, 1.1
 	}
 	if s.TestHooks {
 		mux.HandleFunc("POST /v1/test/crash", s.auth(authz.Admin, s.testCrash))

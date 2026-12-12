@@ -117,7 +117,7 @@ Admit it, with the code in place of `CODE`:
 sudo nextgen sign-in admit CODE
 ```
 
-It says who is being signed in, until when and on which gateway, `admit the browser that shows this code as owner, until ..., on gateway home`, and asks `admit? [y/N]`. Type `y`. Where there is no terminal to answer in, add `--yes` to the command: it admits without asking. It prints `admitted: sign-in si-... for owner, until ...; 1 live`, and the command that ends it sooner.
+It says who is being signed in, until when and on which gateway, `admit the browser that shows this code as owner, until ..., on gateway home`, and asks `admit? [y/N]`. Type `y`. Where there is no terminal to answer in, add `--yes` at the end of the command: it admits without asking. It prints `admitted: sign-in si-... for owner, until ...; 1 live`, and the command that ends it sooner.
 
 Now the same command as before:
 
@@ -161,7 +161,7 @@ Take their token away:
 sudo nextgen token remove --file /etc/nextgen/tokens --person second
 ```
 
-It prints `removed 1 token(s) for second`. Within a second their sign-in is no longer sent to the gateway, and their cookie file opens nothing:
+It prints `removed 1 token(s) for second`. Within a second their sign-in is no longer sent to the gateway. Wait a second, and their cookie file opens nothing:
 
 ```sh
 curl --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -b second.txt https://page.home.internal/
@@ -254,3 +254,7 @@ Each row is one run of `experiments/first-build/scripts/first/measure.sh` on a f
 | 8 | 46bfec0cab79 | a fresh agent | 11 | 1 | 2 | 0 | 0 | 1:04 | 0:29 | 0:01 | 0:31 | 0:18 |
 | 10 | 964d386a2e58 | the builder, not a fresh agent | 12 | 1 | 2 | 1 | 0 | 0:58 | 0:20 | 0:02 | 0:31 | 0:23 |
 | 10 | 382d8f2e0a20+changes | the builder, not a fresh agent | 19 | 2 | 8 | 0 | 0 | 0:48 | 0:08 | 0:01 | 0:31 | 0:28 |
+| 10 | 093f92982b7a | a fresh agent | 9 | 2 | 2 | 0 | 2 | 0:32 | 0:21 | 0:01 | none | 0:16 |
+| 10 | 6f498719416f | a fresh agent | 21 | 2 | 9 | 1 | 4 | 1:18 | 0:18 | 0:-16 | 0:31 | 0:37 |
+
+The last two rows are fresh agents given only this page, each on a machine made for the run, with no terminal. The first stopped at step 5: with no terminal, apply printed no plan and `sign-in admit` could not be answered, and the page did not yet say what to type there. The page was then changed, and the second reached the last step. In its row, three of the four guesses are the forms this page gives for a reader with no terminal (`apply --wait`, and `--yes` twice), which the scoring counts because they are not in a command block; the fourth is a `cat` of the file it had written. Its one retry is the removed person's fetch, run less than a second after the removal. Its pull is negative because, with `--wait`, apply ends after the instance has started. Of its 21 steps, 12 reach the outcome (a private page, a stranger refused, the page back after a reboot), 8 are the second person of step 6, and one is the `cat`. The machine's outbound connections during a run were not listed.

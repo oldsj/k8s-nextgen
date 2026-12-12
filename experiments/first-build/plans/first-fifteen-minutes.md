@@ -1565,3 +1565,15 @@ This slice fixes the two plan lines the join found wrong, both in files the join
 - A public route's curl line and hosts line name only its own host (5.2, 5.9).
 
 **The feature-table sentence.** Under the cluster's own domain, the curl line and the hosts line that plan prints for a members route name the sign-in host, and they are enough to sign in and reach the page as printed. This was shown on a real machine with curl, with no browser yet.
+
+## Build log: slice 9, the whole path walked by a fresh agent
+
+Run by the supervisor with `scripts/first/measure.sh`, twice, each on a machine made for the run, each by a fresh agent given the brief's words and the work folder only.
+
+- **Walk 1** (commit 093f92982b7a): stopped at step 5. With no terminal, `apply` printed no plan and did not wait, so the `curl` line that steps 4 to 7 use never appeared, and `sign-in admit` asked `admit? [y/N]` with nothing to answer it. The page did not say what to type there. `measure.sh --check --by agent`: PASS 1.1, 1.3, 1.4, 1.5, 1.6; FAIL 1.2. Row: 9 steps, 2 files, 2 copied, 0 retries, 2 guesses, 0:32.
+- **The page was changed**, three sentences and no code: `apply --wait` and `admit --yes` where there is no terminal.
+- **Walk 2** (commit 6f498719416f): reached the last step. PASS 1.1 to 1.6, 1.2 included; the page at 8.81 s from the kernel's start after the reboot. Row: 21 steps, 2 files, 9 copied, 1 retry, 4 guesses, 1:18, install 0:18, reboot 0:31.
+- **The plan's lines.** 9.1, 9.2, 9.4 and 9.5: the agent did each and the page answered as written. 9.3 and 9.6: the stranger's fetch and the removed person's fetch printed `sign-in required`. 9.9 was not part of the walk; `first-join.sh` J.6 shows it on the same kind of machine. **9.7 is not built:** the machine's outbound connections were not listed. **9.8, the row and what would bring it under:** minutes 1:18 against fifteen. Steps 21 against twelve: 12 reach the outcome, 8 are the second person, one is a `cat` the page did not ask for; the second person's section below the page's end marker gives twelve. Guesses 4 against zero: three are the no-terminal forms, which the scoring counts because the page gives them in prose; they go when `apply` plans and waits without a terminal and the page's command blocks are what a reader with no terminal types. Copied 9: the address into each `curl` line and two codes; a shell variable for the address would take seven of them.
+- **Two wording changes after walk 2**, no command changed: `--yes` goes at the end of the command; wait a second after a token is removed.
+- **Not done:** a browser; a person; a real hosts file; arm64; a third walk after the two wording changes.
+

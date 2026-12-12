@@ -82,6 +82,9 @@ func Node(args []string) int {
 // View prints a workload's view (plans/stage2.md, "The view"). Slice 6 adds the diagnosis
 // lines.
 func View(args []string) int {
+	if len(args) > 0 && args[0] == "volume" { // backups.go
+		return viewVolume(args[1:])
+	}
 	fs := flag.NewFlagSet("view", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
 	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, diagnosis.target_rev, diagnosis.declared, flips, address, ipv4, oom_kills, memory_peak, image_digest, instance.state, instance.finished, now, hold, hold.since, hold.by, hold.line")

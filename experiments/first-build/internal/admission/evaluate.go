@@ -287,8 +287,8 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			// values would stay in the provider under its name.
 			// A gateway's delete is planned so that the routes and tenants that name it refuse
 			// it by the one rule (plans/typed-references.md, slice 3).
-			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant" || kr.Name == "node")) {
-				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains, gateways and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
+			if !own && kr.Name != "workload" && kr.Name != "volume" && kr.Name != "route" && kr.Name != "domain" && kr.Name != "gateway" && kr.Name != "secret" && kr.Name != "backup_target" && !(p.Release && (kr.Name == "actor" || kr.Name == "grant" || kr.Name == "node")) {
+				reject(kinds.CodeKindChange, c.Name, "", "delete exists for workloads, volumes, routes, domains, gateways, the backup target and the kinds a tenant below the root declares only in this stage, not %s", kr.Name)
 				continue
 			}
 			if !exists {
@@ -372,6 +372,11 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	if err != nil {
 		return nil, err
 	}
+	backupLines, backupWarns, err := a.checkBackups(v, t, root, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }) // backups.go
+	if err != nil {
+		return nil, err
+	}
+	ev.plan.Warnings = append(ev.plan.Warnings, backupWarns...)
 	checkOutside(objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	fileLines, filesSet := checkFiles(objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	frame, frameWarns, err := frameLines(v, filesSet)
@@ -714,6 +719,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 		if pd.kr.Name == "volume" {
 			od.Derives = append(od.Derives, replaceLines[pd.row.Name]...)
+		}
+		if pd.kr.Name == "volume" || pd.kr.Name == "backup_target" { // what becomes of its backups (backups.go)
+			od.Derives = append(od.Derives, backupLines[pd.kr.Name+"/"+pd.row.Name]...)
 		}
 		od.Derives = append(od.Derives, secretLines[pd.kr.Name+"/"+pd.row.Name]...)
 		ev.plan.Objects = append(ev.plan.Objects, od)

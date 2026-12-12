@@ -647,3 +647,80 @@ The PASS lines, as printed:
 ### The feature-table sentence
 
 "With only the recovery key, the target's addresses and a credential, a person lists every volume's backups and the store's own, has a check on another machine exit 1 naming any volume whose newest backup is too old, and prunes with a second credential, which the cluster does not hold; the cluster's own is refused."
+## Build log: L2
+
+Built on `964d386`, release 10, node protocol 14. One builder, in its own worktree, on the laptop only, with no node: nothing here takes a backup, it only reads what plan, view and status say. Nothing committed. No seed, release, pin or node protocol change, and no new controller. Kept short on the owner's word of 12 December.
+
+### What was built
+
+- **Plan** (`internal/admission/backups.go`, new). On any changeset that touches a volume or the target:
+  - a volume backed up to the target: a line under it with the target's address, its repository, the period and how many good backups are wanted, and that the cluster removes none;
+  - a volume with `backup: on` and no target: `warning[W0302]`, at every put of it. The data will be on one disk only, and the store's own backup does not leave the machine either. The warning names the two ways on;
+  - a volume declared off: "not backed up: the volume says backup: off";
+  - backup turned off on a backed-up volume: how many backups the target holds (the `volume_backup` row's `listed`, or 0 when none is recorded), in which repository, that they stay and that no new one is made;
+  - a volume deleted: its backups stay at the target, and the repository is named; with no target, that no backup of it is kept anywhere;
+  - a class other than pinned: a warning that the class has no way to be backed up yet, with the backup fields as declared. A change of class is refused anyway (R0301, R0305), and plan prints warnings with refusals;
+  - the target put: how many volumes it backs up, in every tenant, and how many say off; an address change says where the old backups stay;
+  - the target deleted while a volume of any tenant is backed up to it: refused, R0904, naming each volume by tenant path. With none, the delete is accepted and the line says the backups stay;
+  - while `controller:backups` is not declared in the store, each backed-up line is followed by "nothing takes a backup yet". This closes the shapes slice's shortcut, "plan prints nothing for what is accepted and inert", for a volume's backup fields. The line goes away by itself once L1 seeds the controller.
+- **Hooks in files of packages this slice holds:** `evaluate.go` calls `checkBackups` beside `checkVolumes`, appends its lines under volumes and the target, and lets a `backup_target` be deleted (it was not in the delete list). `api/server.go` registers `GET /v1/view/volume` and adds the figures to `status`. `cli/nodes.go` sends `view volume` to the new file.
+- **`view volume NAME --tenant T`** (`internal/api/backups.go`, `internal/cli/backups.go`, new): class, size and node; backup on or off, period, keep, target and repository, or why nothing backs it up; the newest good backup from the `volume_backup` row, or none; the next due time (wall clock, from `due_ms`) or why none is due; failures in a row and the node's last line; "made from backup" when set.
+- **`status`** gains `backup_target` (the address, or none), `volumes_backed_up`, `volumes_backup_off` and `volumes_no_target`, over every tenant's live volumes.
+- **`scripts/backup-plan.sh`** (new).
+
+### Differs from the plan, and why
+
+- **L2.2, L2.3, L2.4 and the backed-up count of L2.6 need a target in the store, and release 10 refuses a valid one (P0525)** until L1 lifts it in `admission/shapes10.go`, a file another builder holds. On this tree those rows print `GAP` with that reason and the script passes. Every row was run in full against a binary built from a scratch copy of this tree with that one refusal turned off (`if !refused && false`), outside the worktree. The copy is gone. Once L1 merges, the script runs every row on its own.
+- **"How many backups the target holds"** is the controller's last count (`volume_backup.listed`). Nothing writes that row before L1, so plan says 0 and "none has been listed yet". Plan does not ask the target itself.
+- **"View volume says the newest good backup and the next due time"** is shown through the server only in its "none" form, since no row can be written yet. The form with a row was printed once by a throwaway test in the scratch copy: the newest identifier, when it was taken and how long ago, its size, the count listed, the next due time and the time left, and failures in a row with the node's line.
+- **The class warning's code is W0303**, given out at the merge.
+- **`cmd/nextgen/main.go`'s usage line for `view`** still says only `view workload`. The file is outside this slice's packages; it should gain `| view volume NAME --tenant T`.
+
+### Results
+
+From `experiments/first-build`:
+
+- `scripts/backup-plan.sh` on this tree: `PASS L2.1`, `L2.5`, `L2.7`, and `L2.2` and `L2.6` in part; `GAP` for L2.2, L2.3, L2.4 and the backed-up count of L2.6; `PASS all steps (4 rows shown, 4 gaps: ...)`.
+- `NEXTGEN=<the scratch build with P0525 lifted> scripts/backup-plan.sh`: `PASS L2.1` to `PASS L2.7`, `PASS all steps`. Status read `https://backup.test:8000/cluster 3 2 0`. The R0904 line read "3 volumes are backed up to the target, which this change deletes / the volumes: root/home/media, root/home/pg-data, root/home/pg-dump". L2.7 searched 315 lines of plans, applies, views, status, history and `log read`, and the server's own output: no credential user or password, and no root key.
+- `scripts/precheck.sh scripts/backup-plan.sh`, NEXTGEN unset: the first run failed at `stage1-symlink`, step 6 ("the old second was not retired"), at a load average near 11 with other builders running. Run again alone, it passed: build, vet, imports, stage1 67 s, stage1-symlink 71 s, backup-plan 8 s, `PRECHECK PASS`.
+- `gofmt -l cmd internal`: nothing.
+
+**The break.** The W0302 warning was dropped (`_ = append(warns, ...)` in `checkBackups`). The script failed at L2.1: "the plan of a new volume with no target lacks "warning[W0302]: volume pg-data in root/home: no backup target is declared, so its data will be on one disk only"". The line was restored and the script passed.
+
+### Not verified
+
+- A `volume_backup` row through the server and `view volume`. Only the throwaway formatting test saw one.
+- R0904 with volumes in two tenants, and with a volume turned off in the same changeset as the delete. The code counts both; only one tenant was run.
+- `view volume` for a token held below the root. It uses the same authorization as `view workload`, and was not tried.
+- The node line of `view volume` with a fake node.
+- What `status` costs with many volumes: it now reads every tenant's volumes on each call.
+- The other scripts. The gate runs them. `release-10-shapes.sh` deletes no target, so the widened delete list should not touch it; this was not run.
+
+### Assumed, each new: for the owner to overturn
+
+1. **A volume's repository is `ADDRESS/TENANT-PATH/VOLUME`**, such as `https://backup.example:8000/cluster/root/home/pg-data`. L0b left the name to L3 and L6, and plan has to name it now. `admission.BackupRepository` is the one place, and L3 and L6 should call it (design).
+2. **W0302 also says the store's own backup does not leave the machine.** With no target, neither leaves. It is said only on changesets that touch a volume, so `docs/design.md`'s "the plan warns when no external target is set" is true for those changesets and no others (design).
+3. **"Backed up" in `status` means on, with a target declared**, not "has a good backup". The diagnosis (L1) tells a backup that stopped (design).
+4. **The target's delete is accepted when no volume is backed up to it,** and it retires at once; its backups stay at the target (design).
+5. **Plan says "nothing takes a backup yet" while `controller:backups` is not declared** in the store (code).
+6. **The reads behind view and status** (`FindBackupTarget`, `ReadVolumeBackup`, `CountBackups`, `BackupsRun`) are exported from `internal/admission` for `internal/api`, not put in `internal/view`, which L1 holds. Move them there when it is free (code).
+7. **A class other than pinned warns W0303**, and does not use W0302 (code).
+
+### For the ADRs and `CONTEXT.md`
+
+- ADR 0006: "A volume of a class with no way to be backed up says so at plan; Pinned is backed up by a snapshot on its node."
+- ADR 0017: "W0302 warns, at every put of a volume that is backed up to nothing, that its data is on one disk only. R0904 refuses a delete of the backup target while a volume of any tenant is backed up to it."
+- `docs/design.md`, Volumes: "Plan says where each volume is backed up, how often and how many are wanted, or why it is not; `status` counts the volumes backed up, declared off and with no target."
+- `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. A put of a volume with `backup: on` and no target always carries W0302, at plan and at apply (L2.1).
+2. The target cannot be deleted while any volume is backed up to it, and the refused delete writes nothing (L2.4).
+3. No plan, view, status, history or log line holds a credential's user or password, or the root key (L2.7).
+
+### The feature-table sentence
+
+"Plan, `view volume` and `status` say what is backed up and what is not: each volume's target, repository, period and count wanted, or why it has none. A volume backed up to nothing warns W0302 at every change, and the target cannot be deleted while volumes are backed up to it."
+
+At the merge of L2, two lines changed by the supervisor. A volume's repository is named flat, `ADDRESS/root.home.pg-data` (the tenant's full path with a dot for each "/", a dot and the volume), not `ADDRESS/TENANT-PATH/VOLUME`: slice L3 measured that the backup server makes no repository deeper than two path segments. New: for the owner to overturn. The class warning's code is W0303.

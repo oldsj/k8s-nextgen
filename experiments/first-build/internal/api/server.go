@@ -109,6 +109,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/decisions", s.auth(authz.Read, s.decisions))
 	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
 	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
+	mux.HandleFunc("GET /v1/view/volume", s.auth(authz.Read, s.viewVolume)) // plans/lose-the-machine.md, L2 (backups.go)
 	mux.HandleFunc("GET /v1/controllers", s.auth(authz.Read, s.controllersRoute))
 	if s.Controllers != nil {
 		mux.HandleFunc("GET /v1/waits", s.auth(authz.Read, s.waitsRoute))
@@ -746,6 +747,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request, _ authz.Principa
 	if s.Figures != nil {
 		figs = append(figs, s.Figures()...)
 	}
+	figs = append(figs, s.backupFigures(r)...) // backups.go
 	out := make([]Figure, 0, len(figs))
 	for _, f := range figs {
 		out = append(out, Figure{f.Name, f.Value})

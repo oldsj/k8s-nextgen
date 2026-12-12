@@ -11,4 +11,8 @@ workspace = true
 [dependencies]
 ng-model.workspace = true
 ng-storeapi.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+ng-storecheck.workspace = true
 tokio.workspace = true

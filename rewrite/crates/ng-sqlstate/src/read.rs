@@ -408,7 +408,7 @@ impl Reader for SqlReader {
     fn entry(&self, at: Index) -> Result<Option<EntryRow>, ReadError> {
         let c = self.conn()?;
         let mut q = c
-            .prepare_cached("SELECT idx, time, running, tenant, actor, body, verdict, bytes FROM entries WHERE idx = ?1 AND idx <= ?2")
+            .prepare_cached("SELECT idx, time, running, tenant, actor, body, verdict, bytes, request FROM entries WHERE idx = ?1 AND idx <= ?2")
             .map_err(engine)?;
         let row = q
             .query_row(params![at.0 as i64, self.at], |r| {
@@ -421,15 +421,16 @@ impl Reader for SqlReader {
                     r.get::<_, Vec<u8>>(5)?,
                     verdict_of(r.get(6)?)?,
                     r.get::<_, i64>(7)?,
+                    opt_id_of(r.get(8)?)?,
                 ))
             })
             .optional()
             .map_err(engine)?;
         match row {
             None => Ok(None),
-            Some((idx, time, running, tenant, actor, body, verdict, bytes)) => {
+            Some((idx, time, running, tenant, actor, body, verdict, bytes, request)) => {
                 let body: Body = serde_json::from_slice(&body).map_err(|e| ReadError::Engine(e.to_string()))?;
-                Ok(Some(EntryRow { index: Index(idx as u64), time, running, tenant, actor, body, verdict, bytes: bytes as u32 }))
+                Ok(Some(EntryRow { index: Index(idx as u64), time, running, tenant, actor, body, verdict, bytes: bytes as u32, request }))
             }
         }
     }

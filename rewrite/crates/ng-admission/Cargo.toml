@@ -17,3 +17,8 @@ tokio.workspace = true
 sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[features]
+# The one break of C1: takes the reference rule (P0301) out of admission, leaving the store's
+# FailedHeld as the only guard. The delete cases fail with it on.
+break-refcheck = []

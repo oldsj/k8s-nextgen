@@ -25,3 +25,7 @@ ng-storeapi.workspace = true
 ng-member.workspace = true
 tokio.workspace = true
 axum.workspace = true
+
+[features]
+# C1's one break, passed to admission: `cargo build -p ng-server --features break-refcheck`.
+break-refcheck = ["ng-admission/break-refcheck"]

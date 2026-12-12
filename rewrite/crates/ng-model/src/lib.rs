@@ -260,6 +260,8 @@ pub struct EntryRow {
     pub running: i64,
     pub tenant: Id,
     pub actor: Id,
+    /// The proposal's request ID, when it carried one: a changeset's list shows it.
+    pub request: Option<Id>,
     pub body: Body,
     pub verdict: Verdict,
     pub bytes: u32,

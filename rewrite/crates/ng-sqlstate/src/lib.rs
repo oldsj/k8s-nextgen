@@ -83,7 +83,7 @@ CREATE TABLE IF NOT EXISTS requests (
 CREATE TABLE IF NOT EXISTS entries (
   idx INTEGER PRIMARY KEY, time INTEGER NOT NULL, running INTEGER NOT NULL,
   tenant BLOB NOT NULL, actor BLOB NOT NULL, body_type INTEGER NOT NULL, body BLOB NOT NULL,
-  verdict INTEGER NOT NULL, bytes INTEGER NOT NULL
+  verdict INTEGER NOT NULL, bytes INTEGER NOT NULL, request BLOB
 );
 CREATE INDEX IF NOT EXISTS entries_by_time ON entries (time);
 CREATE INDEX IF NOT EXISTS entries_by_tenant ON entries (tenant, verdict, body_type);
@@ -564,8 +564,8 @@ fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Resul
 fn record_entry(tx: &Connection, index: u64, st: &payload::Stamped, p: &Proposal, v: Verdict, bytes: usize) -> Result<(), String> {
     let body = serde_json::to_vec(&p.body).map_err(|e| e.to_string())?;
     s(tx.prepare_cached(
-        "INSERT INTO entries (idx, time, running, tenant, actor, body_type, body, verdict, bytes)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        "INSERT INTO entries (idx, time, running, tenant, actor, body_type, body, verdict, bytes, request)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )
     .and_then(|mut q| {
         q.execute(params![
@@ -577,7 +577,8 @@ fn record_entry(tx: &Connection, index: u64, st: &payload::Stamped, p: &Proposal
             body_code(&p.body),
             body,
             verdict_code(v),
-            bytes as i64
+            bytes as i64,
+            p.request.as_ref().map(|r| &r.id.0[..])
         ])
     }))?;
     Ok(())

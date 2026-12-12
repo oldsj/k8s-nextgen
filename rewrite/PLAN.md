@@ -102,7 +102,7 @@ pub struct Row {
 }
 pub struct RefRow { pub from: Id, pub field: FieldId, pub r: Ref, pub since: Index }
 pub struct RequestRow { pub content: Hash, pub index: Index, pub reply: Vec<u8> }
-pub struct EntryRow { pub index: Index, pub time: i64, pub running: i64, pub tenant: Id, pub actor: Id, pub body: Body, pub verdict: Verdict, pub bytes: u32 }
+pub struct EntryRow { pub index: Index, pub time: i64, pub running: i64, pub tenant: Id, pub actor: Id, pub body: Body, pub verdict: Verdict, pub bytes: u32, pub request: Option<Id> }
 pub struct Point { pub index: Index, pub change: Index, pub time: i64, pub running: i64 }  // change: the last entry Applied
 pub struct Page { pub after: Option<Vec<u8>>, pub limit: u32 }   // an opaque position on name and identity
 pub struct Paged<T> { pub items: Vec<T>, pub next: Option<Vec<u8>> }
@@ -146,7 +146,7 @@ pub trait Reader: Send + 'static {
 }
 ```
 
-Besides the trait, track S hands over `Member::open(dir, config) -> Result<Member, StartRefusal>` with no `openraft` type in its signature, and track C hands over `ng-storecheck`. A check either store fails is fixed in that store, not in the check.
+Besides the trait, track S hands over `async Member::open(dir, config) -> Result<Member, StartRefusal>` (async because `openraft`'s constructor is) with no `openraft` type in its signature, and track C hands over `ng-storecheck`. A check either store fails is fixed in that store, not in the check.
 
 ## The log format
 
@@ -264,7 +264,7 @@ One table, Go beside Rust, single runs, no tuning, each figure with its number o
 
 ## Left out, and what must stay open
 
-**Left out:** the node agent and the node protocol; a controller runtime, due times and decision budgets (one function is ported and nothing invokes it); observed objects; approvals and policy; the fair write queue and write budgets; admission against proposals not yet applied; kind migrations and a kind change's switch; a table per kind revision and SQL reads; history partitions and retention; a window on stored request results; a restore and a second recovery generation; finalize beyond the entry's shape; rolling upgrades; the rule for a member that lost entries; a log-only member; the gate for long readers; sign-in, secrets, backups, the gateway, the scheduler.
+**Left out:** the node agent and the node protocol; a controller runtime, due times and decision budgets (one function is ported and nothing invokes it); observed objects; policy (approvals exist in their smallest form, an `approval` object under a decision entry, because three cases need them); the fair write queue and write budgets; admission against proposals not yet applied; kind migrations and a kind change's switch; a table per kind revision and SQL reads; history partitions and retention; a window on stored request results; a restore and a second recovery generation; finalize beyond the entry's shape; rolling upgrades; the rule for a member that lost entries; a log-only member; the gate for long readers; sign-in, secrets, backups, the gateway, the scheduler.
 
 **Not closed off, and how:**
 

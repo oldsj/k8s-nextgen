@@ -555,6 +555,7 @@ dependencies = [
  "ng-kinds",
  "ng-model",
  "ng-storeapi",
+ "serde_json",
  "sha2 0.11.3",
  "tokio",
 ]
@@ -593,6 +594,8 @@ version = "0.0.0"
 dependencies = [
  "ng-model",
  "ng-storeapi",
+ "ng-storecheck",
+ "sha2 0.11.3",
  "tokio",
 ]
 

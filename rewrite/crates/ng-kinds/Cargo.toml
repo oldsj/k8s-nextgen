@@ -12,3 +12,8 @@ workspace = true
 ng-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+# The mistakes the compile checks under checks/compile/ turn on. Never on in a build.
+[features]
+mistake-new-construct = []
+mistake-wildcard = []

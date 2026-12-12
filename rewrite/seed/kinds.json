@@ -1,0 +1,97 @@
+{
+  "cluster_version": 1,
+  "kinds": [
+    {"name": "tenant", "class": "declared", "root_only": false, "fields": [
+      {"name": "description", "type": {"base": "string", "max_len": 1024}},
+      {"name": "gateway", "type": {"base": "ref", "ref": "gateway"}},
+      {"name": "write_budget", "type": {"base": "int", "min": 0, "max": 1099511627776}, "default": 0},
+      {"name": "hostnames", "type": {"base": "list", "elem": {"base": "string", "max_len": 253}}, "default": []},
+      {"name": "memory", "type": {"base": "quantity", "unit": "bytes", "min": 0, "max": 17592186044416}, "default": 0}]},
+    {"name": "actor", "class": "declared", "root_only": true, "fields": [
+      {"name": "display", "type": {"base": "string", "max_len": 63}, "required": true},
+      {"name": "type", "type": {"base": "enum", "values": ["person", "agent", "node", "controller", "release"]}, "required": true},
+      {"name": "for", "type": {"base": "string", "max_len": 36}}]},
+    {"name": "node", "class": "declared", "root_only": true, "fields": [
+      {"name": "actor", "type": {"base": "string", "max_len": 36}, "required": true}]},
+    {"name": "secret", "class": "declared", "root_only": false, "fields": [
+      {"name": "version", "type": {"base": "int", "min": 1}, "required": true},
+      {"name": "provider", "type": {"base": "enum", "values": ["file"]}, "default": "file"}]},
+    {"name": "volume", "class": "declared", "root_only": false, "fields": [
+      {"name": "class", "type": {"base": "enum", "values": ["portable", "pinned", "shared"]}, "required": true},
+      {"name": "size", "type": {"base": "quantity", "unit": "bytes", "min": 67108864, "max": 17592186044416}, "required": true}]},
+    {"name": "workload", "class": "declared", "converges": "controller", "root_only": false, "fields": [
+      {"name": "image", "type": {"base": "string", "max_len": 512}, "required": true, "effect": "replace"},
+      {"name": "command", "type": {"base": "list", "elem": {"base": "string"}}},
+      {"name": "ports", "type": {"base": "list", "elem": {"base": "record", "fields": [
+        {"name": "port", "type": {"base": "int", "min": 1, "max": 65535}, "required": true},
+        {"name": "protocol", "type": {"base": "enum", "values": ["tcp"]}, "default": "tcp"}]}}},
+      {"name": "calls", "type": {"base": "list", "elem": {"base": "ref", "ref": "workload"}}, "default": []},
+      {"name": "isolation", "type": {"base": "enum", "values": ["sandbox"]}, "default": "sandbox"},
+      {"name": "lifecycle", "type": {"base": "enum", "values": ["service", "job"]}, "default": "service"},
+      {"name": "memory", "type": {"base": "quantity", "unit": "bytes", "min": 33554432, "max": 68719476736}, "default": "256Mi"},
+      {"name": "ready_within", "type": {"base": "quantity", "unit": "duration", "min": 1000, "max": 600000}, "default": "10s"},
+      {"name": "env", "type": {"base": "map", "elem": {"base": "string"}}, "default": {}},
+      {"name": "stop_grace", "type": {"base": "quantity", "unit": "duration", "max": 300000}, "default": "10s"},
+      {"name": "mounts", "type": {"base": "list", "elem": {"base": "record", "fields": [
+        {"name": "volume", "type": {"base": "ref", "ref": "volume"}, "required": true},
+        {"name": "path", "type": {"base": "string", "max_len": 255}, "required": true}]}}, "default": []},
+      {"name": "secrets", "type": {"base": "list", "elem": {"base": "record", "fields": [
+        {"name": "secret", "type": {"base": "ref", "ref": "secret"}, "required": true},
+        {"name": "field", "type": {"base": "string", "max_len": 63}},
+        {"name": "version", "type": {"base": "int", "min": 1}},
+        {"name": "deliver", "type": {"base": "enum", "values": ["file", "environment"]}, "default": "file"},
+        {"name": "path", "type": {"base": "string", "max_len": 255}},
+        {"name": "variable", "type": {"base": "string", "max_len": 255}},
+        {"name": "mode", "type": {"base": "string", "max_len": 4}, "default": "0400"},
+        {"name": "user", "type": {"base": "int", "min": 0, "max": 4294967294}}]}}, "default": []},
+      {"name": "outside", "type": {"base": "list", "elem": {"base": "record", "fields": [
+        {"name": "destination", "type": {"base": "string", "max_len": 253}, "required": true},
+        {"name": "port", "type": {"base": "int", "min": 1, "max": 65535}, "required": true},
+        {"name": "protocol", "type": {"base": "enum", "values": ["tcp"]}, "default": "tcp"}]}}, "default": []},
+      {"name": "user", "type": {"base": "string", "max_len": 21}},
+      {"name": "hold", "type": {"base": "enum", "values": ["none", "recovering"]}, "default": "none"}]},
+    {"name": "gateway", "class": "declared", "root_only": true, "fields": [
+      {"name": "class", "type": {"base": "enum", "values": ["built-in"]}, "default": "built-in"},
+      {"name": "node", "type": {"base": "ref", "ref": "node"}, "required": true},
+      {"name": "address", "type": {"base": "string", "max_len": 45}, "required": true},
+      {"name": "reach", "type": {"base": "enum", "values": ["private"]}, "default": "private"},
+      {"name": "sign_in_host", "type": {"base": "string", "max_len": 253}, "default": ""}]},
+    {"name": "route", "class": "declared", "root_only": false, "fields": [
+      {"name": "host", "type": {"base": "string", "max_len": 253}, "required": true},
+      {"name": "to", "type": {"base": "ref", "ref": "workload"}, "required": true},
+      {"name": "port", "type": {"base": "int", "min": 1, "max": 65535}, "required": true},
+      {"name": "gateway", "type": {"base": "ref", "ref": "gateway"}},
+      {"name": "who", "type": {"base": "enum", "values": ["public", "signed-in", "members"]}, "default": "members"},
+      {"name": "where", "type": {"base": "enum", "values": ["private", "internet"]}, "default": "private"},
+      {"name": "certificate", "type": {"base": "enum", "values": ["shared", "own", "supplied", "cluster"]}, "default": "shared"},
+      {"name": "groups", "type": {"base": "list", "elem": {"base": "string", "max_len": 128}}, "default": []}]},
+    {"name": "domain", "class": "declared", "root_only": true, "fields": [
+      {"name": "domain", "type": {"base": "string", "max_len": 253}, "required": true},
+      {"name": "dns", "type": {"base": "enum", "values": ["rfc2136", "cloudflare"]}},
+      {"name": "credential", "type": {"base": "ref", "ref": "secret"}},
+      {"name": "dns_server", "type": {"base": "string", "max_len": 255}, "default": ""},
+      {"name": "dns_key_name", "type": {"base": "string", "max_len": 253}, "default": ""},
+      {"name": "certificates", "type": {"base": "enum", "values": ["dns-challenge", "none", "cluster"]}, "default": "dns-challenge"},
+      {"name": "records", "type": {"base": "enum", "values": ["none", "dns"]}, "default": "none"},
+      {"name": "directory", "type": {"base": "string", "max_len": 512}, "default": "https://acme-v02.api.letsencrypt.org/directory"},
+      {"name": "contact", "type": {"base": "string", "max_len": 254}, "default": ""},
+      {"name": "zone", "type": {"base": "string", "max_len": 253}, "default": ""}]},
+    {"name": "placement", "class": "decision", "root_only": false, "fields": [
+      {"name": "workload", "type": {"base": "ref", "ref": "workload"}},
+      {"name": "node", "type": {"base": "ref", "ref": "node"}}]},
+    {"name": "instance", "class": "decision", "root_only": false, "fields": [
+      {"name": "workload", "type": {"base": "ref", "ref": "workload"}},
+      {"name": "node", "type": {"base": "ref", "ref": "node"}}]},
+    {"name": "outcome", "class": "decision", "root_only": false, "fields": [
+      {"name": "changeset", "type": {"base": "string", "max_len": 36}},
+      {"name": "note", "type": {"base": "string", "max_len": 1024}}]},
+    {"name": "approval", "class": "decision", "root_only": false, "fields": [
+      {"name": "input", "type": {"base": "string"}, "required": true},
+      {"name": "diff", "type": {"base": "string", "max_len": 71}, "required": true},
+      {"name": "proposer", "type": {"base": "string", "max_len": 36}, "required": true}]}
+  ],
+  "must_resolve": [
+    {"kind": "workload", "field": "secrets.secret", "code": "P0501"},
+    {"kind": "workload", "field": "mounts.volume", "code": "P0502"}
+  ]
+}

@@ -1497,3 +1497,109 @@ The ADR on backups: "The store's own backup is tagged with its store, and push s
 ### The feature-table sentence
 
 "One store writes the store's own repository, as one writes each volume's: a restored store sends nothing there until a person says it carries on from the lost one."
+
+## Build log: standbak
+
+A backup target for a running install. Built on `ba6b56f`, release 10, node protocol 14. One builder, in its own worktree, on the laptop and on two machines made for the run and deleted after it (Ubuntu 24.04, amd64, 2 GiB; the install's with a data disk for its volume group); nothing committed. No Go change, no change to a kind, the release, the node protocol or a controller's declaration, and no diagnosis code allocated: the seed and protocol pins are unmoved. The demonstration above makes a target for two machines it builds itself. This gives one to an install that is already running and holds data, by hand, without restarting what runs on it.
+
+### What was built
+
+- **`scripts/home-trial/backup-target.sh`**, one script with five forms and two helpers. Each form reads first, prints what it will change as `same`, `new` or `changed` lines, and changes nothing until the person types yes or gives `--yes`. A failed check stops it before any change, with "nothing was changed". A second run finds nothing to change and says so. No form restarts a workload, the server or the agent. The machines are ssh aliases in `BAK_TARGET_SSH` and `BAK_INSTALL_SSH` (and an optional `BAK_SSH_CONFIG`), never `experiments/local.env`. The script refuses when both reach the same machine, and prints neither name nor address. No secret is printed or put on a command line: values go through files and stdin.
+- **`target up --dir DIR [--name NAME] [--port PORT]`**, on the laptop and the target machine. On the laptop, in DIR (0700), made once: a certificate authority (P-256, ten years), the server's certificate for NAME (a DNS name or an IPv4 address, ten years), a credential `cluster:<random>` and its `{SHA}` htpasswd line, and `target.env`. On the target machine: rest-server 0.15.0 from its release tarball, checked against the pinned SHA-256 that `scripts/lose-the-machine.sh` uses, in `/opt/nextgen-backup-target`; a system user `nextgen-target`; the repositories under `/var/lib/nextgen-backup-target/data`; the unit `nextgen-backup-target.service` (`--append-only --private-repos --tls`, `Restart=on-failure`, `ProtectSystem=strict`), enabled and started. Files go to a staging folder first and are moved into place only when all have arrived. It refuses a machine that is not amd64, one that holds an install of nextgen (`/etc/nextgen`), and a port another program holds. Its proof, over https under the new authority: without the credential 401, a delete with it 403, another user's path with it 401, the unit enabled and running.
+- **`enable --dir DIR`**, on the install's machine. It checks that the target answers https from there under its authority, and reads restic's version, or apt's candidate, which must be 0.16.4 or newer, as `install.sh --backup` asks. It reads backup.env, the timer, the secret, the backup_target, backup.last and every volume in every tenant. It refuses an install whose secret `backup-target` this script did not set, and one whose backup_target is at another address. Then, in order: `/etc/nextgen/backup.cred` (0600) and `/etc/nextgen/backup-ca.pem`; restic from the distribution if missing; in `/etc/nextgen/backup.env` the three lines `NEXTGEN_BACKUP_REPO` (the address with `/store`), `NEXTGEN_BACKUP_CREDENTIAL` and `NEXTGEN_BACKUP_CA`, every other line kept and the file before saved as `backup.env.before-backup-target`; the secret `backup-target` in root, from files under `/run`, its version and the credential's hash recorded in `/etc/nextgen/backup-target.state`; one run of `nextgen-backup.service` at once, which must end with backup.last `ok`; then the backup_target default in root, through `plan` and `apply --no-wait`, its declaration saved in DIR as `root.backup-target.json`. The token is the install's owner token, found by `nextgen` as root.
+- **What declaring the target does, said before it is done.** In this build a volume is backed up unless it says `backup: off`, at its `backup_every`, a day by default, and the first backup is due at once. So declaring the target starts backups of every such volume, in every tenant. `enable` lists them with their periods before it asks. After, it prints for each the one command that sets its period.
+- **`enable --dir DIR --volume TENANT/NAME --every DURATION`**, on the install's machine. It puts the volume with every field as `get` reads it but `backup_every`. It applies only when `plan` shows one object, `~ volume NAME`, with one field line, `backup_every (field 5): OLD -> NEW`, and none of restart, replace, derives, stops, starts, holds, a warning or an error. The volume's revision is read again just before the apply. It refuses a volume that says `backup: off`, and one with no target declared. It records each workload that mounts the volume (`referrers volume`), with its instance and generation, before the apply and 15 s after, and says whether each kept its instance.
+- **`check --dir DIR --volume TENANT/NAME`**, on the install's machine; it reads only. The newest backup of the store (`ADDRESS/store`) and of the volume (`ADDRESS/<tenant with dots>.<name>`) are listed at the target, each tagged `store=` this store. `get volume_backup` names the same newest, or another the target lists when the run that just ended is not yet recorded. R0307 and R0308 are not open on the volume, nor R0901 on the target, and backup.last says `ok`. Then it checks free space, fetches the volume's newest backup into a folder of its own under `/var/tmp` (removed after), and compares it with the live volume file by file. Each file not written since the backup was taken (by its mtime, with 30 s of margin) must be in the backup with the same SHA-256. Files written since are counted and compared by presence only. A backup of an empty volume (its marker file) matches an empty volume. It says which files it compared which way. It takes no snapshot.
+- **`kept --dir DIR --declarations FOLDER --out FOLDER`**, on the laptop, from the install's machine. Into `--out`, which must be empty or hold only what kept writes: `recovery.key`, the install's root key file, its SHA-256 checked against the original and the original checked with `nextgen backup key check` against the running store's sealed file; `declarations/`, the folder given, with `root.backup-target.json` added when no file there declares a backup_target; `target.address`, `target.ca.pem`, `target.credential`. Files 0600, folders 0700. No value is printed.
+- **`offline --kept FOLDER --volume TENANT/NAME`**, added: on the laptop with only the kept folder, nextgen built from this tree (or `NEXTGEN`) and restic from `PATH` (or `RESTIC`). It fetches the store's newest backup with `nextgen backup fetch --target ADDRESS/store` and requires its MANIFEST. It fetches the volume's newest with the offline `backup fetch --repo`, then compares the volume's files with the live volume on the install's machine, as check does. The fetched files are removed after.
+- **`selftest`**, added: the file comparison on the laptop alone, with its break (S.1 to S.3). The precheck runs it.
+
+### The commands for a live install, in order
+
+From `experiments/first-build` on the laptop. `<target>` and `<install>` are ssh aliases. `<name>` is how the install reaches the target: a DNS name, or an IPv4 address it will keep. `DIR` is a folder outside the tree, kept as long as the target is in use: `ca.key` signs the server's certificate, and `credential` is the only copy of the password outside the install. Each command prints what it will change and asks; answer yes only after reading it.
+
+1. `export BAK_TARGET_SSH=<target> BAK_INSTALL_SSH=<install>`, and `BAK_SSH_CONFIG=<file>` if the aliases live in another ssh configuration.
+2. `scripts/home-trial/backup-target.sh target up --dir DIR --name <name>`. Changes: DIR on the laptop is made; on the target, rest-server, the user, the data folder, three files under `/opt/nextgen-backup-target` and one unit, enabled and started. Nothing on the install. The target machine must reach github.com for the tarball.
+3. `scripts/home-trial/backup-target.sh target up --dir DIR`. Must print `same` on every line and "nothing to change on the target machine".
+4. `scripts/home-trial/backup-target.sh enable --dir DIR`. Read the list of volumes first: each will be backed up at once and then at the period shown, and the first backup of a large volume takes time and the target's disk. Changes, on the install only: restic (apt), `backup.cred`, `backup-ca.pem`, three lines in `backup.env` (the file before saved as `backup.env.before-backup-target`), `backup-target.state`, the secret `backup-target` and the backup_target `default` in root, and one run of the store's backup. The server, the agent and every workload keep running.
+5. `scripts/home-trial/backup-target.sh enable --dir DIR`. Must print `same` on every line and "the plan says unchanged".
+6. For each volume whose period should not be a day, as step 4 printed: `scripts/home-trial/backup-target.sh enable --dir DIR --volume TENANT/NAME --every DURATION`. Changes `backup_every` of that volume and nothing else, shown by plan first.
+7. After the volume's first backup and one run of the store's hourly timer: `scripts/home-trial/backup-target.sh check --dir DIR --volume TENANT/NAME`, for each volume that matters. Changes nothing. A folder under `/var/tmp` on the install holds the fetch while it runs, and needs the volume's size free.
+8. `scripts/home-trial/backup-target.sh kept --dir DIR --declarations <the folder of the install's declarations> --out <a folder not on the install>`. Changes nothing on either machine.
+9. `scripts/home-trial/backup-target.sh offline --kept <that folder> --volume TENANT/NAME`. Changes nothing; the laptop must reach the target.
+
+To undo, by hand: `nextgen delete backup_target default --tenant root` (refused, R0904, while a volume is backed up there or one is being made from it); `nextgen delete secret backup-target --tenant root`; `backup.env.before-backup-target` back over `backup.env`; on the target, `systemctl disable --now nextgen-backup-target`. The repositories stay on the target: the script never deletes one. The undo was not run.
+
+### Results
+
+From `experiments/first-build`. The install's machine ran the stand of `scripts/home-stand.sh up`, made as `scripts/raise-rehearsal.sh` makes it: skopeo, umoci, nftables, lvm2, runsc from the bundle, the volume group `nextgen`, no restic, and `TRIAL_SSH` set to that machine through an ssh that reads the machines' configuration. `home-stand.sh check --wait 300` passed 3 of 3 before the forms (visit 1, then 2) and again after the reboots (visit 3, then 4).
+
+- `target up --dir DIR --name <IPv4>` with no terminal and no `--yes`: "FAIL target up: nothing was changed", and DIR not made. With `--yes`: eight `new` lines, then `PASS target up: rest-server 0.15.0 answers https on port 8000 under the target's authority as <IPv4>; without the credential 401, a delete with the credential 403 (append-only), another user's path 401 (private repositories); the unit is enabled and running`. Run again: ten `same` lines, "nothing to change on the target machine", the same PASS.
+- `enable --dir DIR` without `--yes`: the `new` lines, the volumes ("home/pg-data: every 24h", "home/pg-dumps: every 24h", "2 backed up, 0 say backup: off"), then "FAIL enable: nothing was changed". With `--yes`: restic 0.16.4 from the distribution; the secret at version 1; "one run of the store's own backup: at the target (tagged store <id>)"; the plan "+ backup_target default (new)", "backs up 2 volumes, in every tenant; 0 say backup: off and are not"; applied; the two per-volume lines; `PASS enable: the store's own backup goes to https://<IPv4>:8000/cluster/store and the backup_target default is declared at https://<IPv4>:8000/cluster; 2 volumes backed up, 0 say backup: off`. Run again: every line `same`, "= backup_target default ... (unchanged)", the secret still at version 1, the same PASS.
+- `enable --dir DIR --volume root/home/pg-data --every 1m --yes`: the plan "~ volume pg-data", "backup_every (field 5): 86400000 -> 60000", "mounted by pg"; applied at revision 1.2; `PASS enable --volume: root/home/pg-data is backed up every 1m; the plan changed backup_every alone, and every workload that mounts it kept its instance`.
+- **Whether turning backups on restarts a workload, shown.** Each workload's instance, generation, sandbox process and sandbox creation time (`runsc list`) were recorded before `target up`, then after the second run of `enable` and after `enable --volume`. Page, pg, pg-backup and app were the same each time, with the same process identifiers and creation times. Neither declaring the target nor changing `backup_every` restarted anything.
+- `check --dir DIR --volume root/home/pg-data`: the store's 2 backups and the volume's first, each "at the target, tagged this store"; the row names the same; no diagnosis open; backup.last ok; the fetch "every file checked by restic"; `PASS check root/home/pg-data: ... (1270 files not written since the backup was taken match it by SHA-256 (31461211 bytes); 3 written since, compared by presence only)`.
+- `kept --dir DIR --declarations <the stand's declarations, copied> --out <folder> --yes`: `PASS kept: <folder> holds the root key (identifier 8d8ad062c5533198, the same bytes as the install's, which open its running sealed file), the declarations, and the target's address, authority and credential, each 0600`, then the file list. Run again: the same.
+- `offline --kept <folder> --volume root/home/pg-data` on the laptop (restic 0.19.1): the store's backup "9 files, each matching the MANIFEST, and its MAC verifies under root key 8d8ad062c5533198"; `PASS offline: with only the kept folder, this laptop fetched the store's newest backup (its MANIFEST there) and root/home/pg-data's newest, ... and it matches the live volume (1273 files not written since the backup was taken match it by SHA-256 (48428083 bytes); 0 written since ...)`.
+- **Both machines rebooted** in the same second. Nothing was run on either after; the target's unit came back by itself. Three minutes later `check` passed: the store's 4 backups, the newest taken 2 minutes after the boot; the volume's 5, the newest 2 minutes after the boot; the fetch matched, 1273 files by SHA-256.
+- `selftest`: `PASS selftest S.1`, `S.2`, and `S.3 (the break) a file not written since the backup whose bytes differ fails the comparison, named`.
+- `scripts/precheck.sh scripts/home-trial/backup-target.sh selftest`, NEXTGEN unset: build 2 s, vet 0 s, imports 1 s, stage1 53 s, stage1-symlink 52 s, backup-target 1 s, `PRECHECK PASS`. `bash -n` and `shellcheck` on the script: clean.
+- Pins: no file under `cmd` or `internal` changed. `gofmt -l cmd internal`: nothing.
+
+### The break
+
+The target's unit was stopped on the target machine (`systemctl stop nextgen-backup-target`), 13 s after the volume's last good backup. The node's runs failed: "restic open: the target could not be reached ...". R0307 opened on pg-data 2 min 15 s after its newest backup: one missed run at its period of a minute. R0901 opened 4 min after the store's newest, two periods of the store's timer. `check` then failed, naming both: `FAIL check: the target listed no backup of the store; the target listed no backup of root/home/pg-data; R0307 is open on volume pg-data: open <id> {"age": "2m15s", "failures": "4", ...}; R0901 is open on the backup target: ...; the store's backup.last says not ok: ...`. Started again, the volume's next run was good 5 s later and R0307 closed. R0901 stayed open until the store's next timer run, and `check` failed on it alone until then, then passed.
+
+### Defects found by running, and fixed in the script
+
+- `check` failed when the volume's run ended between the target's listing and the row's read. It now accepts a row naming another backup the target lists, and says so.
+- The failure line joined its reasons without spaces, and called an unreachable target "none, tagged nothing". Both reworded.
+
+### Differs from the brief
+
+- `enable` does not turn backups on volume by volume: in this build, declaring the target turns them on for every volume that does not say `backup: off`. So `enable` lists them and says so before it changes anything, and `enable --volume` sets the period only. Turning a volume off or on is a change to its own declarations, which the script does not make.
+- `offline` and `selftest` are added. The restore on the laptop is a form, so a person runs it the same way, and the precheck has a part that needs no machine.
+- `check` compares with the live volume, not a snapshot or a quiet copy: files written since the backup are counted, not compared.
+
+### Shortcuts
+
+- The rehearsal only, made by hand on its install machine and not by the script: the store's timer every 2 minutes (a drop-in), with `NEXTGEN_STORE_BACKUP_PERIOD=120s` in server.env, the stand's server already running with `NEXTGEN_TEST_HOOKS=1`. The server was restarted once for it, before the forms, and every instance was unchanged. pg-data's period was 1m. Both were to see a missed run in minutes rather than hours.
+- The credential is one user, `cluster`, for the store and every volume.
+
+### Pins
+
+rest-server 0.15.0, `822e3d7211077305ec358a8c6548ef46307ae53f71bc6a4a6da72ac53e35e007`, as in `scripts/lose-the-machine.sh`. restic from the distribution, 0.16.4 or newer (0.16.4 on Ubuntu 24.04). Seed and protocol unmoved.
+
+### Not verified
+
+- That the credential cannot remove a backup with `restic forget`. The 403 was to a delete of a probe path, the server's append-only answer to every delete.
+- The refusals of `enable --volume` (a plan with more than the one field, a volume with `backup: off`, a revision changed under it), `target up` on a machine with an install or a taken port, and `enable` with a foreign secret or a target at another address: read, not run.
+- A target named by DNS, IPv6, a renewed certificate, DIR lost. Rotating the credential is not built.
+- A large volume's first backup, and several first backups at once on a live install: the stand's volumes hold 48 MB and less.
+- The standing install itself: its volumes, its backup.env (which may name a local backup folder, kept by `enable`) and its declarations folder for `kept` were not seen.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design).** Declaring the target starts backups of every volume that does not say `backup: off`, at once, as the build already does. The script lists them and asks; it does not opt volumes in one by one.
+2. **New: for the owner to overturn (code).** One credential for the whole cluster, and append-only for the whole server. A prune needs the target's server run without `--append-only`, by hand on the target.
+3. **New: for the owner to overturn (code).** The script makes the target's certificate authority and keeps its key on the laptop in DIR, for ten years. The install trusts only that authority for the target.
+4. **New: for the owner to overturn (code).** Whether the secret is this script's is read from `/etc/nextgen/backup-target.state` (its version and the credential's hash), not by revealing it: a reveal is recorded, and `secret set` makes a new version each time.
+5. **New: for the owner to overturn (code).** `enable` runs one store backup before it declares the target. R0901 opens two timer periods after the last good backup, so it does not open on a store whose first backup is an hour away.
+6. **New: for the owner to overturn (code).** `check` compares against the live volume by mtime, with a 30 s margin, and takes no LVM snapshot. A file rewritten in place with its mtime kept would be compared wrongly.
+7. **New: for the owner to overturn (design).** `kept` holds the target's credential and the root key in one folder, in plain files at 0600. Where that folder lives (off the install, off the laptop) is the person's choice.
+
+### For the ADRs and `CONTEXT.md`
+
+None needed: the script uses the backup target, the secret, the store's backup and the volumes' fields as they are. The ADR on backups could say: "Declaring a backup target starts backups of every volume that does not say backup: off; the tool that declares it lists them first." `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. Giving a running install a target restarts no workload, nor the server or the agent: instances, processes and sandbox times compared before and after the forms.
+2. Each form run twice changes nothing the second time (target up, enable, kept).
+3. After both machines reboot, new backups of the store and the volume arrive with nothing run by hand.
+4. A stopped target opens R0307 within one missed run, and check fails naming it (the break).
+5. The kept folder alone recovers the store's newest backup and the volume's, and the volume's matches the live one (offline).
+
+### The feature-table sentence
+
+"A running install gets a backup target on another machine by hand, in commands that say what they change before they change it, with no restart; a stopped target is named within one missed run."

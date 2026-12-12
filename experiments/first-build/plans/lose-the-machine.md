@@ -399,3 +399,90 @@ As L8. Three choices in it:
 - The standing install: its volume group's free space, its two apps' declarations and the second app's file format were not read. They are private and on a machine this plan did not touch.
 - The next free codes. At this commit the highest declared are R0115, P0523 and Q0104.
 - `docs/design.md` and the ADRs were searched for backup, restore and the root key and read in those places, not read through.
+
+## Build log: L0b
+
+Built on `46bfec0`, release 8. One builder, in its own worktree, on the laptop only; nothing committed. No seed, release or node protocol change. Kept short on the owner's word ("dont over test, we are going to rewrite this anyways").
+
+### What was built
+
+- `internal/restic` (new): `Find` (restic on PATH or a given path, refused below 0.16.4), and a `Client` with `Ensure` (make the repository if it is not there; a repository that does not open under the key is a wrong key, and nothing is made), `Backup` (one directory, with tags, run in the directory over "."), `Snapshots`, `Restore` (into an empty directory, with restic's `--verify`), `Unlock` (stale locks) and `Forget` (`--keep-last N --prune`). A failure is an `*Error`: one line of fixed words by kind, with no file name, contents, address or credential. `errors_test.go` tells real stderr of restic 0.16.4 and 0.19.1 apart.
+- `internal/secrets/backupkey.go` (new): `BackupRepoKey(root, tenantPath, name)`, `BackupStoreKey(root)` and `BackupKeyID`, with a fixed test vector computed by a second implementation (`backupkey_test.go`). No existing file was edited.
+- `cmd/nextgen/backup_restic.go` (new): `nextgen backup key check --secret-key FILE [--dir D] [--tenant P --volume N | --store]`, and `nextgen backup try init|push|list|restore|unlock|prune`, the slice's test bed, which L3's `agent backup` and L7's commands replace. Both are put in front of the existing `backup` mode by an `init` in the new file, since `restore.go` is held by another slice.
+- `scripts/restic-wrapper.sh` (new; the brief's name for the plan's `backup-restic.sh`): on this machine, against rest-server on loopback in append-only mode with `--private-repos`. Without restic or rest-server it prints SKIP and exits 0.
+
+### Facts the diagnosis rests on (run, not read)
+
+- **Version.** Ubuntu 24.04 ships restic 0.16.4 (Launchpad: `0.16.4-2ubuntu0.24.04.3`, noble-updates). It has `backup --json` with a summary that carries `snapshot_id` and `data_added`, `snapshots --json`, `restore --target --verify`, `unlock`, `forget --keep-last --prune --group-by`, `--tag`, `--host`, and `RESTIC_REPOSITORY_FILE`, `RESTIC_PASSWORD_FILE`, `RESTIC_CACERT`, `RESTIC_CACHE_DIR`. It has no `RESTIC_REST_USERNAME`: the credential goes in the repository's URL. 0.16.4 exits 1 for every failure; 0.17 and later give 10 (no repository), 11 (locked) and 12 (wrong key). The wrapper reads both. Binaries used: restic 0.16.4 and rest-server 0.15.0 from their GitHub releases, each checked against its release's SHA256SUMS (the signature on SHA256SUMS was not checked), and Homebrew's restic 0.19.1.
+- **The REST server** is not packaged for Ubuntu 24.04 (no `rest-server` or `restic-rest-server` source on Launchpad); a test or a node gets the release binary checked by hash. Its htpasswd takes bcrypt and `{SHA}` only; `openssl passwd -5` and `-apr1` lines are refused (401).
+- **Append-only refuses a delete under the cluster's credential.** A plain HTTP DELETE of a snapshot file: 403. `forget --prune` through the wrapper: "the target refused the request (HTTP 403)", both backups still listed (L0b.7). restic 0.16.4 retries the 403 for about 60 s first; 0.19.1 gives up in 2 s. Removing a stale lock is allowed (0.16.4 `unlock` removed one left by a cut run).
+- **How the key reaches restic.** The repository's URL with the credential, and the key as 64 hex digits, each go down a pipe the child inherits as fd 3 and fd 4; restic is pointed at them by `RESTIC_REPOSITORY_FILE=/dev/fd/3` and `RESTIC_PASSWORD_FILE=/dev/fd/4`. The child's environment is built, not inherited. So nothing secret is in its arguments, its environment, a file or a log. L0b.4 samples `ps -axwwE` every 50 ms: 70 to 160 samples caught restic with its environment and none held a secret; restic's temporary folder was empty afterwards; no file at the target, in the cache or in the server's log held the credential, the root key or a repository key.
+- **Failures told apart, through the wrapper** (exit, words):
+  - wrong key: exit 1 (12 on 0.17+), "Fatal: wrong password or no key found" -> "a wrong key";
+  - no repository: exit 1 (10), "<config/> does not exist" -> "holds no repository at this address";
+  - wrong credential: 401 -> "refused the credential (HTTP 401)";
+  - target refuses or no route: the wrapper dials the target before restic runs, because 0.19.1 retries a refused connection for minutes -> "could not be reached";
+  - cut mid-run: 0.16.4 retries for about 100 s, then "connection refused" -> "could not be reached";
+  - full target (`rest-server --max-size`): 507 after about 50 s of retries -> "the target is full (HTTP 507)";
+  - silent target (server stopped with SIGSTOP): restic waits forever -> the wrapper's deadline stops it, "did not finish in the time given ... may be silent".
+  The full, cut and silent cases were run once by hand on 0.16.4, not in the script, because each takes a minute or more. On 0.19.1 the full target failed in 1 s with the same words. A cut mid-run was still retrying after 4 minutes when it was stopped, so on 0.17 and later a cut mid-run ends at the wrapper's deadline, as a silent target does.
+
+### The derivation
+
+`base = HKDF-SHA-256(root, info "nextgen backup repositories v1")`; a volume's key = `HKDF-SHA-256(base, info "volume" 0x00 len16(path) path len16(name) name)`; the store's = `HKDF-SHA-256(base, info "store")`; no salt, 32 bytes each. len16 is a two-byte big-endian length, so no two pairs share an info. Inputs are the tenant's path and the volume's name, not identities (recoverable.md, fact 9). Each output is a PRF output under its parent: a leaked volume key gives neither the base nor the root key (that means inverting HMAC-SHA-256), so it gives no other volume's key and no secret. The base is a separate step so that a control plane can keep it in place of the root key, as it keeps its other derived keys. Not built: a `(*File)` method that holds the base. L1 or L3 adds it to `derived` in `file.go` when the control plane first needs it.
+
+### For the owner: a separate recovery key, or the build's own format
+
+**A separate recovery key.** With the root key as the recovery key, one hand copy restores everything, and whoever holds that copy can read every secret and every backup. A separate key for backups (b in decision 2) would let the owner hand backup access to someone, or to a second machine running `backup status`, without giving them the cluster's secrets. It would not lighten what the owner keeps: the store's own backup holds the sealed secrets file, so a restore still needs the root key, and losing either key loses something. So (b) means two keys to keep and check, against (a)'s one. The check built here (`backup key check`) would check both the same way. Changing later is cheap while there are few backups: the derivation's IKM becomes the second key, and every repository starts anew under it.
+
+**The build's own format.** restic's cipher (AES-256 in counter mode with Poly1305-AES, keys wrapped under scrypt) is outside ADR 0018's baseline, which covers key exchange and signatures between parts. A format of the build's own could use the baseline's choices and the same AEAD the secrets file uses, with one set of algorithms to review. It would cost a client for chunking and deduplication (without it every run is a whole copy: L0b.1's second run sent 4 KB of 16 MB with restic), a pruning tool, and a format that a stock tool cannot read once this prototype is gone. The plan's recommendation stands and is what was built: restic, under a key derived from the root key. ADR 0018 should say that data at rest at a backup target uses restic's algorithms.
+
+### Results
+
+From `experiments/first-build`:
+
+- `RESTIC=<restic 0.16.4> REST_SERVER=<rest-server 0.15.0> bash scripts/restic-wrapper.sh`: `PASS all steps`, with L0b.1 at 4183 bytes against 16912062, L0b.4 89 samples, L0b.7 refused after 57 s.
+- `REST_SERVER=<rest-server 0.15.0> bash scripts/restic-wrapper.sh` (restic 0.19.1): `PASS all steps`, L0b.7 refused after 2 s.
+- `go test ./internal/restic ./internal/secrets`: ok. `gofmt -l cmd internal`: nothing.
+- `RESTIC=<restic 0.16.4> REST_SERVER=<rest-server 0.15.0> scripts/precheck.sh scripts/restic-wrapper.sh`, NEXTGEN unset: build 2 s, vet 1 s, imports, stage1 64 s, stage1-symlink 65 s, restic-wrapper 89 s, `PRECHECK PASS`.
+
+### Breaks
+
+All were run through the script and each failed at its own step. The one the owner asked for: **the derivation ignores the volume name** (the name dropped from the info). L0b.5 fails with "pg-data and pg-dump have one key", and the unit test fails. Also tried, each failing where it should: the wrong summary field (L0b.1); backing up the absolute path (L0b.2); a plain copy staged in the cache (L0b.3); a wrong-key failure returned as success (L0b.4, "restic ended well and did not say what it made"); the key in the child's environment (L0b.4, "a secret is in the process list"); key check naming the file's path (L0b.6); key check that skips the comparison (L0b.6); a refused prune returned as success (L0b.7).
+
+### Differs from the plan
+
+- **`nextgen status` does not print the running key's identifier.** That means editing `internal/api/server.go` or `cmd/nextgen/server.go`, which other slices hold. In its place, `backup key check --dir D` reads the store's `secrets.sealed`, compares the key it names and opens its check value with the key given. That needs read access to the store's directory, so on the server, not from the laptop. Adding the identifier to status is left to whoever holds the server's files.
+- The script runs on the laptop, not a Linux machine, as the brief says. It is `restic-wrapper.sh`, not `backup-restic.sh`.
+- L0b.7 (append-only refuses a prune) is added beside the plan's six lines. `RESTIC_WRAPPER_PRUNE=0` leaves it out.
+- The wrapper refuses `http://` except to a loopback host.
+
+### Not verified
+
+- Linux: the fd-3/fd-4 pipes as `/dev/fd/N` (Linux reopens a pipe through `/proc`, which is expected to work and was not run), `ps e` sampling, and restoring owners as root.
+- The REST server over TLS with a private CA (`RESTIC_CACERT`).
+- The signature on the release SHA256SUMS files.
+- restic's memory and cache on a 4 GiB machine, and its speed.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** Secrets reach restic down inherited pipes named in the environment (`RESTIC_*_FILE=/dev/fd/N`), not as values in the environment.
+2. **New: for the owner to overturn (design).** The key derivation in two HKDF steps through a base, with length-prefixed path and name, and the labels above. Once backups exist, changing it means new repositories.
+3. **New: for the owner to overturn (code).** A fixed restic host name, "nextgen", so that a fresh machine finds earlier backups as parents.
+4. **New: for the owner to overturn (code).** The wrapper dials the target before each run, so a refused or routeless target is told at once.
+5. **New: for the owner to overturn (code).** The commands are put into the `backup` mode by `init` in the new file, not by editing `restore.go`. Fold them in when that file is free.
+6. **New: for the owner to overturn (design).** A repository's address is the caller's to give. How it is named per tenant path and volume is left to L3 and L6.
+
+### For the ADRs and `CONTEXT.md`
+
+ADR 0029: "The root key derives, through a base under its own label, one key for each volume's backup repository (by tenant path and volume name) and one for the store's own; a node is given only the keys of the volumes it holds." ADR 0018: "Data at rest at a backup target is encrypted by restic, with its own algorithms, outside this baseline." `CONTEXT.md`: no new term from this slice.
+
+### Invariants the steps prove
+
+1. A repository opens only under the key derived from the same root key, path and name. Another key opens nothing and writes nothing (L0b.4, L0b.5).
+2. No secret reaches the process list, a file or a line (L0b.4).
+3. The cluster's credential cannot delete a backup (L0b.7).
+
+### The feature-table sentence
+
+"Each volume's backups have their own restic repository under a key derived from the root key by tenant path and volume name; the wrapper keeps every secret out of the process list and tells a wrong key, a missing repository, a refused credential, an unreachable, full or silent target apart."

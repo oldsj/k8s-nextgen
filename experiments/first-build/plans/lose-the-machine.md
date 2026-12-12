@@ -941,3 +941,79 @@ Each break is one edit to the code, run through the whole script and then undone
 ### The feature-table sentence
 
 "`controller:backups` orders each volume's backup once a period on the wall clock and counts a backup as good only when the target lists it. When two periods pass without one, it opens [stale] on the volume, and [store-stale] on the target for the store's own backup."
+
+## Build log: L5
+
+Built on `abb6b86`, release 10, node protocol 14. One builder, in its own worktree, on the test machine L3 used (Ubuntu 24.04, amd64, 2 CPUs, 2 GiB, a 20 GiB data disk); nothing committed. No seed, release or protocol change; no new seeded controller; no diagnosis code allocated. Protocol 14's `Volume.Restore` (a `RestoreOrder`) and `Report.Backups` (a `BackupRun` with `order: restore`) are used as declared; no shape had to change.
+
+### What was built
+
+- `internal/agent/volume/restore.go` (new): two tags on a logical volume. `nextgen.restoring=RUN` is put on by `lvcreate --addtag`, so a volume being made from a backup carries it from its first instant; `nextgen.from=BACKUP` names the backup it was made from. Also: reading a volume's marks (exists, restoring, from, label), making the marked volume, making its filesystem again (refused unless it is marked and has no label), mounting it, and the finish: one `lvchange` that adds the label and the `from` tag and takes the mark off.
+- `internal/agent/agent/restore.go` (new): one restore, in order: take the node's backup lock, write a record "running", read the marks. A volume of that identity that is there without the mark is refused. With none, the candidate rule runs as for any new volume (recoverable.md, decision 4) and adopts nothing. Then find restic and list the backups at the target: none, a key that does not open them, or no backup of the named identifier each fails with one line and makes nothing. Then make the marked volume (or, if a cut run left one, say so and make its filesystem again), mount it, `restic restore --verify` the named backup (or the newest) into `data`, give `data` the owner and mode the backup's `top=` tag names, sum the bytes restored, `syncfs`, and only then label it. The record "done" carries the backup's identifier, its time, the bytes restored, the number listed and the store from its `store=` tag; the log line gives bytes, files, seconds and MiB/s. The agent's side: `vols.ready` calls it for a volume it is told to make with a restore order, under `v.op`, and returns the data path only when it is done, so no instance starts before. A volume marked half made with no order is missing, with the `lvrename` that sets it aside. The run is reported in `Report.Backups` with the backup runs.
+- `internal/agent/agent/backup.go`: a backup's tags gain `top=UID:GID:MODE`, the owner and mode of `data` itself, which restic does not keep (seen on the machine: restored, the directory restic was run in is `root 0700`). A restore order counts as an order seen, so its record is kept until reported; a cut restore's record says why.
+- `internal/agent/agent/agent.go`: one marked line: the volumes of each assignment pass through `testRestoreOrders` (the test hook below) before they are kept.
+- `internal/restic/procattr_linux.go`, `procattr_other.go` (new), and one line in `restic.go`: the restic child gets SIGKILL when the process that started it dies (Linux). The line L3 named and did not hold.
+- `cmd/nextgen/agent_restore.go` (new), and one line each in `agent.go` and `agent_usage.go`: `nextgen agent restore --volume-group VG --volume LABEL --size N --repo URL --credential FILE --secret-key FILE [--backup ID|newest] [--id ID] [--owner UID:GID] [--dir DIR] [--restic PATH] [--cacert FILE] [--timeout D]`, run as root, needs no control plane. It runs the same code, derives the key as `agent backup` does, makes a volume of a new identity unless given one, and leaves it labelled and unmounted.
+- `scripts/backup-node.sh`: a `restore` mode, L5.1 to L5.6; with no argument it runs L3's steps as before.
+- **Test hook until L6.** The control plane sends no restore order yet. With `NEXTGEN_TEST_HOOKS=1` and `NEXTGEN_TEST_RESTORE_ORDERS=FILE` (a JSON map from a volume's label to a `RestoreOrder`, read at each assignment), the agent adds the order to an active volume it is told to make that has none; its run is the volume's identity. Everything after is the real path: the server's assignment, the agent's restore, and the instance's start or its R0112. L6 fills `Volume.restore` and the hook and its one line in `agent.go` go.
+
+### Results
+
+From `experiments/first-build`, `BACKUP_SSH=<the machine> BACKUP_VG=<a group on its data disk> scripts/backup-node.sh restore`, passing L5.1 to L5.6 twice (figures from the first passing run):
+
+- `PASS L5.1 a volume made from a backup: every file has the SHA-256, owner and mode it had in the snapshot, and Postgres starts on it`. pg and its writer are stopped, so the volume holds still; a manifest of `data` (1 299 entries, 48 176 960 bytes: path, owner, mode, type and each regular file's SHA-256, the directory's own entry included) is taken, then a backup, then the volume is deleted (set aside as `ngv-aside-ID`). A new `pg-data` with a holding workload is made from the backup: labelled, `nextgen.from=` the backup, no mark left, the manifest equal. pg then starts on it: "database system was shut down at ..." and no initdb; its writer goes on from row 62, the last acknowledged before the backup 62.
+- `PASS L5.6 the restore's rate is written down: bytes, seconds`: "48176960 bytes in 1271 files restored and checked in 1.1 s (40.9 MiB/s), 2.8 s in all", a 256 MiB volume, the target on the same machine.
+- `PASS L5.2 the agent is killed half way: the instance never started, and after the restart the volume is whole`. Once the marked volume is there, the target is stopped with SIGSTOP and the agent killed with SIGKILL while restic restores. restic went with it; the volume carried `nextgen.restoring=RUN` and no label; the holding workload had no supervisor or sandbox and was not ready. After the target is let go and the agent restarted: "the logical volume ... was left half made by run ...: its filesystem is made again and the restore starts over"; the volume then labelled, from the backup, its manifest the snapshot's.
+- `PASS L5.3 a wrong key: no volume is ready, no instance started, and R0112 says the key is not the one`. `view workload pg`: "the node said: the backups of home/pg-data do not open under this cluster's key (identifier db60077e59823460); nothing was made, and nothing starts empty". No logical volume for the new identity; pg has no process.
+- `PASS L5.4 no backup at the target: the same, and the line says so`: "the target holds no backup of home/pg-data; nothing was made, and nothing starts empty".
+- `PASS L5.5 a labelled volume of the same name on the node: nothing is made, and the sentence names it`. `nextgen agent restore`, by hand, makes a labelled `home/pg-data` from the backup; a new `pg-data` ordered from the same backup then gets R0112 with "not made from a backup: the logical volume ngbackup/ngv-... is labelled home/pg-data and holds that volume's data from an earlier store; no empty volume is made beside it: ..."; no logical volume is made and the labelled one is unchanged. A second restore by hand is refused with the same sentence.
+- `scripts/backup-node.sh` with no argument: L3.1 to L3.6 pass. L3.3 now checks that restic is gone at the kill, where it checked that restic was left orphaned (see "Differs from the plan").
+- `scripts/precheck.sh scripts/backup-node.sh restore` and `scripts/precheck.sh scripts/backup-node.sh`, NEXTGEN unset: `PRECHECK PASS`. `gofmt -l cmd internal`: nothing.
+
+### Break
+
+The label put on before the restore (the finish called just after the mount). The script with that binary: L5.1 and L5.6 pass, then "FAIL in step "L5.2 the agent is killed half way": after the kill ngv-... does not carry the mark: nextgen.from=...,nextgen.fs=...,nextgen.name=home/pg-data": a volume cut half way would read as whole, and an instance would start on it. Restored; the passing runs are of the restored code.
+
+### Differs from the plan
+
+- **Half way.** The plan says the agent "removes the filesystem's contents"; it makes the filesystem again (`mkfs.ext4` on the marked volume), which leaves nothing of the cut run, hidden files and `lost+found` included. Half made is read from the `restoring` mark, not from the label's absence alone: a volume with neither is refused, so the agent never formats a volume it did not mark.
+- **Owner and mode.** restic restores each file's owner and mode but not those of the directory it ran in. A backup now tags `top=UID:GID:MODE`, and the restore applies it; a backup without the tag (all of L3's) gets the volume's owner and mode 0755.
+- **"Reports the volume made".** As release-10-shapes.md says, this is the `BackupRun` with `order: restore`, not a field of the volume's report. The volume's own report is as for any volume made.
+- **L3.3's check.** With the parent-death signal, a killed run leaves no restic, so L3.3 checks that, where it checked the orphan L3 found. The cleanup at start is the second guard and is unchanged.
+- **The script's repository** keeps L3's name, `USER/root-home-pg-data`. The node takes the order's whole address, so the dotted name (`USER/root.home.pg-data`) is L6's to choose; nothing here builds one.
+- **Postgres is stopped for L5.1's backup**, so the manifest and the snapshot are the same files. L3.2 already shows a backup taken under writes recovering.
+
+### Not verified
+
+- An order from the control plane (L6): the test hook stands in. The run's report through the server is not checked; the run's line in the agent's log is.
+- A target with a private certificate authority; a target across a network; restic 0.17 or later; an arm64 node.
+- How often a failed restore is tried again: it runs at each attempt to make the volume, each listing the target once. A wrong key is retried as often.
+- A volume larger than 256 MiB; a restore into a volume smaller than the backup (by the code: restic fails part way, the volume stays marked, and the next try makes it again; not run).
+- Two restores at once (the node runs one at a time under the backup lock; other volume operations wait on `v.op`).
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design).** A volume being made from a backup carries `nextgen.restoring=RUN` from `lvcreate` until the label goes on; one with the mark and no label is half made, and its filesystem is made again. One made carries `nextgen.from=BACKUP`.
+2. **New: for the owner to overturn (design).** A volume ordered made from a backup adopts nothing, even with leave to adopt: beside a labelled volume of that name it is missing, with the candidate rule's sentence as it is (which still names `--adopt-volume`) and a clause that says to declare the volume without `from_backup` to keep that data.
+3. **New: for the owner to overturn (code).** A volume of the order's identity that is there without the mark and without a `from` tag is refused, not restored over.
+4. **New: for the owner to overturn (code).** A backup tags `top=UID:GID:MODE`; the restore applies it.
+5. **New: for the owner to overturn (code).** A restore takes the node's backup lock and holds `v.op` for its length: backups and other volumes' changes on the node wait.
+6. **New: for the owner to overturn (code).** The wrong-key line names the identifier of the key the order gave (`RestoreOrder` carries no key identifier).
+7. **New: for the owner to overturn (code).** A restore's `BackupRun.SizeBytes` is the bytes restored.
+8. **New: for the owner to overturn (code).** `agent restore` by hand makes a volume of a new identity unless given `--id`, records apart, and leaves it unmounted.
+9. **New: for the owner to overturn (code).** The test hook for restore orders, under `NEXTGEN_TEST_HOOKS`, until L6.
+
+### For the ADRs and `CONTEXT.md`
+
+The ADR on volumes: "A volume made from a backup is marked from its creation until the backup is restored, checked and synced; only then is it labelled and reported made, so no instance starts on a half-made or empty volume. A volume ordered from a backup is never made beside a labelled volume of that name and adopts nothing." `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. Nothing starts empty: a volume ordered from a backup is either the backup, file for file, or not made, and no instance starts on it until it is (L5.1, L5.3, L5.4).
+2. A cut restore never reads as whole: the volume stays marked and unlabelled, and the next try makes it again (L5.2).
+3. Never beside labelled data (L5.5).
+4. A killed agent leaves no restic (L5.2, L3.3).
+
+### The feature-table sentence
+
+"A node makes a volume from a backup: the volume is labelled and its instances start only once every file is restored and checked; a wrong key, no backup, or a labelled volume of that name makes nothing and says which, and a restore cut half way starts over."

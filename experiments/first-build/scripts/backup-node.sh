@@ -3,7 +3,14 @@
 # "Build log: L3"). On a real node, with `nextgen agent backup`, which runs one backup with the
 # code the agent runs for an order and needs no control plane.
 #
-#   BACKUP_SSH="ssh -F CONFIG HOST" BACKUP_VG=VG scripts/backup-node.sh
+#   BACKUP_SSH="ssh -F CONFIG HOST" BACKUP_VG=VG scripts/backup-node.sh [restore]
+#
+# With `restore` it runs slice L5 in place of L3's steps: the node makes a volume from a backup
+# ("Build log: L5"). Until L6 has the control plane send a restore order, the agent is given one
+# through its test hook (NEXTGEN_TEST_HOOKS=1 and NEXTGEN_TEST_RESTORE_ORDERS, a file in the work
+# folder that holds the order, with its key and credential, for the volume home/pg-data); the
+# rest is the real path: the server's Assign, the agent's restore, the instance's start or its
+# R0112. `nextgen agent restore`, the root command, runs the same code by hand.
 #
 # BACKUP_SSH is the command that runs a shell on a test machine (root or passwordless sudo;
 # Linux with runsc, skopeo, umoci and lvm2, as scripts/stage4-vm.sh install leaves it). Without
@@ -42,6 +49,8 @@ IMAGE=docker.io/library/postgres:17.12-alpine3.25
 
 # ---- the laptop's half ----
 if [ "${BACKUP_INSIDE:-0}" != 1 ]; then
+	MODE=${1:-backup}
+	case $MODE in backup | restore) ;; *) say "usage: scripts/backup-node.sh [restore]" >&2; exit 1 ;; esac
 	[ -n "${BACKUP_SSH:-}" ] || { say "SKIP backup-node: BACKUP_SSH is not set: no test machine"; exit 0; }
 	H=$BACKUP_SSH
 	SU="S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n';"
@@ -65,7 +74,7 @@ if [ "${BACKUP_INSIDE:-0}" != 1 ]; then
 		$H "cat > $RD/writer.json" <"$EX/writer.json" || { say "FAIL: copying to the machine" >&2; rm -rf "$W"; exit 1; }
 	rm -rf "$W"
 	say "running on the machine named by BACKUP_SSH ($ARCH), in $RD"
-	$H "$SU \$S env BACKUP_INSIDE=1 NEXTGEN=$RD/bin/nextgen TMPDIR=$RD BACKUP_VG=${BACKUP_VG:-} BACKUP_VG_MIB=${BACKUP_VG_MIB:-1024} BACKUP_MEASURE_MIB=${BACKUP_MEASURE_MIB:-0} bash $RD/backup-node.sh"
+	$H "$SU \$S env BACKUP_INSIDE=1 BACKUP_MODE=$MODE NEXTGEN=$RD/bin/nextgen TMPDIR=$RD BACKUP_VG=${BACKUP_VG:-} BACKUP_VG_MIB=${BACKUP_VG_MIB:-1024} BACKUP_MEASURE_MIB=${BACKUP_MEASURE_MIB:-0} bash $RD/backup-node.sh"
 	rc=$?
 	if [ "$rc" = 0 ]; then
 		$H "$SU \$S rm -rf $RD" && say "removed $RD on the machine"
@@ -96,7 +105,9 @@ CACHE=$KEEP/images
 TMPROOT=${TMPDIR:-/tmp}
 WORK=$(mktemp -d "${TMPROOT%/}/node.XXXXXX")
 chmod 755 "$WORK"
-BIN=$NEXTGEN NODE=node-a T=home
+BIN=$NEXTGEN NODE=node-a T=home MODE=${BACKUP_MODE:-backup}
+ORDERS=$WORK/restore-orders.json HOOKS=""
+[ "$MODE" = restore ] && HOOKS="NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_RESTORE_ORDERS=$ORDERS"
 D=$WORK/main A=$WORK/agent TOK=$WORK/tokens KEY=$WORK/main.secrets.key
 STEP=setup PID="" NPID="" RSPID="" PGPID="" SAMPLER="" PASSED=0 OUT="" CODE=0 LOOP="" VG=${BACKUP_VG:-} LVS0=""
 step() { STEP=$1; say ""; say "== $1"; }
@@ -241,7 +252,7 @@ until [ -f "$D/nextgen.tls-addr" ] && [ -f "$D/nextgen.addr" ]; do
 done
 PIN=$("$BIN" authority --dir "$D" --secret-key "$KEY") || fail "nextgen authority: $PIN"
 startagent() {
-	NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "https://$(cat "$D/nextgen.tls-addr")" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" --volume-group "$VG" >>"$A.out" 2>&1 &
+	env $HOOKS NEXTGEN_TOKEN="$TOKEN_node" "$BIN" agent --server "https://$(cat "$D/nextgen.tls-addr")" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" --volume-group "$VG" >>"$A.out" 2>&1 &
 	NPID=$!
 }
 startagent
@@ -272,6 +283,275 @@ nx 0 get volume pg-data --tenant $T --field id
 VID=$OUT
 lvs "$VG/ngv-$VID" >/dev/null 2>&1 || fail "no logical volume ngv-$VID in $VG"
 say "pg on pg-data (256 MiB, ngv-$VID in $VG) and its writer run; acknowledged $(acked); the target listens on loopback, append-only"
+
+if [ "$MODE" = restore ]; then
+	# ---- slice L5: the node makes a volume from a backup ----
+	# rkey HEXKEY|"" : the repository key of home/pg-data under the root key (with ""), or the
+	# given 64 hex digits, and its identifier, as internal/secrets derives and names them.
+	rkey() {
+		python3 -I - "$KEY" root/$T pg-data "${1:-}" <<'PY'
+import hashlib, hmac, struct, sys
+def hkdf(ikm, info, n=32):
+    prk = hmac.new(b"\0" * 32, ikm, hashlib.sha256).digest()
+    out, t, i = b"", b"", 1
+    while len(out) < n:
+        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
+        out, i = out + t, i + 1
+    return out[:n]
+if sys.argv[4]:
+    k = bytes.fromhex(sys.argv[4])
+else:
+    root = bytes.fromhex(open(sys.argv[1]).read().strip())
+    base = hkdf(root, b"nextgen backup repositories v1")
+    p, n = sys.argv[2].encode(), sys.argv[3].encode()
+    k = hkdf(base, b"volume\0" + struct.pack(">H", len(p)) + p + struct.pack(">H", len(n)) + n)
+print(k.hex(), hashlib.sha256(b"nextgen backup repository key id\0" + k).hexdigest()[:16])
+PY
+	}
+	# orders ADDRESS HEXKEY: the test hook's restore order for home/pg-data, newest backup.
+	orders() {
+		umask 077
+		python3 -I - "$1" "$RUSER" "$RPASS" "$2" "$ORDERS" <<'PY'
+import json, sys
+a, u, p, k, f = sys.argv[1:6]
+json.dump({"home/pg-data": {"repository": {"address": a, "username": u, "password": p, "ca_pem": "", "key": k}, "backup": "newest"}}, open(f + ".tmp", "w"))
+PY
+		mv "$ORDERS.tmp" "$ORDERS"
+		umask 022
+	}
+	# manifest DIR: every entry under DIR and DIR itself: path, owner, mode, type, and a regular
+	# file's SHA-256 (a link's target), sorted.
+	manifest() {
+		python3 -I - "$1" <<'PY'
+import hashlib, os, stat, sys
+root = sys.argv[1]
+def ent(p):
+    st = os.lstat(p)
+    h = "-"
+    if stat.S_ISREG(st.st_mode):
+        with open(p, "rb") as f:
+            h = hashlib.file_digest(f, "sha256").hexdigest()
+    elif stat.S_ISLNK(st.st_mode):
+        h = "link:" + os.readlink(p)
+    return "%s %d:%d %04o %o %s" % (os.path.relpath(p, root), st.st_uid, st.st_gid, stat.S_IMODE(st.st_mode), stat.S_IFMT(st.st_mode) >> 12, h)
+out = [ent(root)]
+for d, dirs, files in os.walk(root):
+    for n in dirs + files:
+        out.append(ent(os.path.join(d, n)))
+print("\n".join(sorted(out)))
+PY
+	}
+	apply_changes() { # apply_changes JSON-CHANGES...: one changeset in tenant home
+		local s="" c
+		for c in "$@"; do s="$s${s:+,}$c"; done
+		printf '{"changes":[%s]}' "$s" >"$WORK/cs.json"
+		nx 0 apply -f "$WORK/cs.json" --tenant $T
+	}
+	del() { printf '{"op":"delete","kind":"%s","name":"%s"}' "$1" "$2"; }
+	VOLJ='{"op":"put","kind":"volume","name":"pg-data","fields":{"class":"pinned","size":"256Mi"}}'
+	HOLDJ='{"op":"put","kind":"workload","name":"holder","fields":{"image":"'$IMAGE'","user":"70:70","command":["sleep","1000000"],"memory":"64Mi","mounts":[{"volume":"pg-data","path":"/var/lib/postgresql/data"}]}}'
+	PGJ=$(python3 -I -c 'import json, sys; c = json.load(open(sys.argv[1])); print(json.dumps([x for x in c["changes"] if x["name"] == "pg"][0]))' "$WORK/pg.json")
+	gone() { # gone EID SECS: no process of the execution EID is left
+		local i=0
+		while pgrep -f "$1" >/dev/null 2>&1; do i=$((i + 1)); [ $i -ge $(($2 * 10)) ] && fail "the execution $1 still runs after $2 s"; sleep 0.1; done
+	}
+	tags() { lvs --noheadings -o lv_tags "$VG/ngv-$1" 2>/dev/null | tr -d ' '; }
+	aside() { # aside VID: wait for the deleted volume to be set aside, or never made
+		local i=0
+		while lvs "$VG/ngv-$1" >/dev/null 2>&1; do i=$((i + 1)); [ $i -ge 300 ] && fail "the volume ngv-$1 was not set aside in 30 s"; sleep 0.1; done
+	}
+	# A new pg-data with a workload; its identity in NVID.
+	newvol() { apply_changes "$VOLJ" "$1"; nx 0 get volume pg-data --tenant $T --field id; NVID=$OUT; }
+	nostart() { # nostart NAME: the workload's instance has no supervisor or sandbox on the node and is not ready
+		local iid p
+		iid=$(vf "$1" instance.id)
+		[ -n "$iid" ] || fail "$1 has no instance"
+		# The image may be pulled and unpacked meanwhile; a supervisor or runsc is a start.
+		p=$(pgrep -af "$iid" | grep -E 'nextgen supervise|runsc' | grep -v pgrep)
+		[ -z "$p" ] || fail "$1's instance $iid has a supervisor or a sandbox on the node: $(say "$p" | head -2 | cut -c1-200)"
+		[ "$(vf "$1" ready)" != ready ] || fail "$1 is ready"
+	}
+	r0112() { # r0112 NAME WORDS: R0112 opens on NAME and its line holds WORDS
+		local i=0
+		while :; do
+			nx 0 view workload "$1" --tenant $T
+			has R0112 && has "$2" && return 0
+			i=$((i + 1)); [ $i -ge 120 ] && fail "no R0112 with \"$2\" on $1 within 120 s: $OUT"
+			sleep 1
+		done
+	}
+	RKEY=$(rkey) RKID=${RKEY#* } RKEY=${RKEY% *}
+	"$BIN" backup key check --secret-key "$KEY" --tenant root/$T --volume pg-data | grep -q "repository key $RKID " || fail "this script's derivation of the repository key differs from nextgen's"
+
+	step "L5.1 a volume made from a backup"
+	# pg is stopped first, so that the volume holds still: the backup's snapshot and the manifest
+	# below are then the same files.
+	EW=$(eid pg-writer) EP=$(eid pg)
+	apply_changes "$(del workload pg-writer)"
+	gone "$EW" 60
+	apply_changes "$(del workload pg)"
+	gone "$EP" 90
+	KQ=$(acked)
+	SRC=$A/volumes/$VID/data
+	[ -f "$SRC/PG_VERSION" ] && [ ! -e "$SRC/postmaster.pid" ] || fail "pg-data is not a cleanly stopped Postgres: $(ls "$SRC" | head -20 | tr '\n' ' ')"
+	manifest "$SRC" >"$WORK/m0" || fail "the manifest of pg-data"
+	N0=$(wc -l <"$WORK/m0") B0=$(du -sb "$SRC" | cut -f1)
+	backup
+	[ "$CODE" = 0 ] || fail "agent backup exited $CODE: $OUT"
+	IDA=$(bid)
+	[ -n "$IDA" ] || fail "agent backup named no backup: $OUT"
+	apply_changes "$(del volume pg-data)"
+	aside "$VID"
+	say "   pg and its writer stopped at acknowledged row $KQ; the manifest of pg-data: $N0 entries, $B0 bytes; backup ${IDA:0:8} taken; pg-data deleted, set aside as $VG/ngv-aside-$VID"
+	orders "$REPO" "$RKEY"
+	n0=$(wc -l <"$A/log")
+	newvol "$HOLDJ"
+	VID2=$NVID
+	waitv 300 holder ready ready
+	TG=$(tags "$VID2")
+	case ",$TG," in *",nextgen.name=$T/pg-data,"*) ;; *) fail "ngv-$VID2 is not labelled $T/pg-data: $TG" ;; esac
+	case ",$TG," in *",nextgen.from=$IDA,"*) ;; *) fail "ngv-$VID2 does not name the backup $IDA: $TG" ;; esac
+	case $TG in *nextgen.restoring=*) fail "ngv-$VID2 still carries the mark of a restore: $TG" ;; esac
+	manifest "$A/volumes/$VID2/data" >"$WORK/m1" || fail "the manifest of the restored volume"
+	cmp -s "$WORK/m0" "$WORK/m1" || fail "the restored volume differs from the snapshot: $(diff "$WORK/m0" "$WORK/m1" | head -6)"
+	# The run's report (what Report.backups carries) is in the agent's log line: the record is let
+	# go once reported and no longer ordered.
+	RATE=$(tail -n +$((n0 + 1)) "$A/log" | grep -m1 "restore run .* of $T/pg-data: done:")
+	[ -n "$RATE" ] || fail "the agent's log has no line of the restore: $(tail -n +$((n0 + 1)) "$A/log" | head -5)"
+	case $RATE in *"made from backup ${IDA:0:8} taken "*" by store $STORE; "*) ;; *) fail "the restore's line does not name the backup and its store: $RATE" ;; esac
+	EH=$(eid holder)
+	apply_changes "$(del workload holder)" "$PGJ" # one changeset: a volume is attached by one workload
+	gone "$EH" 60
+	waitv 300 pg ready ready
+	PLOG=$A/exec/$(eid pg)/log
+	grep -qE 'init process complete|initdb|creating directory' "$PLOG" && fail "pg made a new database on the restored volume: $(grep -m2 -E 'init|creating' "$PLOG")"
+	apply_changes "$(python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["changes"][0]))' "$RD/writer.json")"
+	waitv 120 pg-writer ready ready
+	WLOG=$A/exec/$(eid pg-writer)/log
+	i=0
+	until FROM=$(sed -n 's/^writer: from //p' "$WLOG" | head -1) && [ -n "$FROM" ] && [ -n "$(acked)" ]; do i=$((i + 1)); [ $i -ge 60 ] && fail "the writer on the restored pg says nothing: $(tail -3 "$WLOG")"; sleep 1; done
+	[ "$FROM" -ge "$KQ" ] && [ "$FROM" -le $((KQ + 1)) ] || fail "the restored table goes to row $FROM; the last acknowledged before the backup was $KQ"
+	say "   ngv-$VID2 labelled $T/pg-data and nextgen.from=${IDA:0:8}, no mark left; its $N0 entries have the SHA-256, owner and mode of the snapshot's, the data directory's own included; the run done, tagged by store $STORE"
+	say "   pg started on it with no initdb: \"$(grep -m1 -E 'database system was|ready to accept' "$PLOG" | sed 's/^.*LOG: *//')\"; the writer goes on from row $FROM (the last acknowledged before the backup: $KQ), now at $(acked)"
+	say "PASS L5.1 a volume made from a backup: every file has the SHA-256, owner and mode it had in the snapshot, and Postgres starts on it"
+
+	step "L5.6 the restore's rate"
+	say "   $(say "$RATE" | sed 's/^.*: done: //')"
+	RB=$(say "$RATE" | sed -n 's/.*; \([0-9]*\) bytes in .*/\1/p') RS_=$(say "$RATE" | sed -n 's/.* checked in \([0-9.]*\) s .*/\1/p')
+	[ -n "$RB" ] && [ -n "$RS_" ] || fail "the restore's line names no bytes and seconds: $RATE"
+	say "PASS L5.6 the restore's rate is written down: bytes, seconds ($RB bytes in $RS_ s, a 256 MiB volume, the target on loopback)"
+
+	step "L5.2 the agent is killed half way"
+	EW=$(eid pg-writer) EP=$(eid pg)
+	apply_changes "$(del workload pg-writer)" "$(del workload pg)"
+	gone "$EW" 60
+	gone "$EP" 90
+	apply_changes "$(del volume pg-data)"
+	aside "$VID2"
+	n0=$(wc -l <"$A/log")
+	newvol "$HOLDJ"
+	VID3=$NVID
+	# The target is stopped once the half-made volume is there, so that restic's restore waits;
+	# the agent is killed while it does.
+	i=0
+	until case $(tags "$VID3") in *nextgen.restoring=*) true ;; *) false ;; esac; do
+		i=$((i + 1)); [ $i -ge 1200 ] && fail "no half-made ngv-$VID3 within 60 s: $(tail -n +$((n0 + 1)) "$A/log" | tail -3)"
+		sleep 0.05
+	done
+	kill -STOP "$RSPID"
+	i=0 RR=""
+	until RR=$(pgrep -f "restic restore " | head -1) && [ -n "$RR" ]; do
+		i=$((i + 1)); [ $i -ge 300 ] && fail "restic's restore never started in 30 s"
+		sleep 0.1
+	done
+	sleep 1
+	nostart holder
+	kill -9 "$NPID"; wait "$NPID" 2>/dev/null
+	i=0
+	while kill -0 "$RR" 2>/dev/null; do i=$((i + 1)); [ $i -ge 50 ] && fail "restic $RR still runs 5 s after the agent was killed"; sleep 0.1; done
+	TG=$(tags "$VID3")
+	case $TG in *nextgen.restoring=*) ;; *) fail "after the kill ngv-$VID3 does not carry the mark: $TG" ;; esac
+	case $TG in *nextgen.name=*) fail "after the kill ngv-$VID3 is labelled: $TG" ;; esac
+	HALF="ngv-$VID3 marked $(say "$TG" | tr ',' '\n' | grep restoring), unlabelled, restic $RR gone with the agent"
+	nostart holder
+	kill -CONT "$RSPID"
+	startagent
+	waitv 300 holder ready ready
+	LOGH=$(tail -n +$((n0 + 1)) "$A/log" | grep -m1 "was left half made by run")
+	[ -n "$LOGH" ] || fail "the agent's log does not say it found the half-made volume: $(tail -n +$((n0 + 1)) "$A/log" | grep restore | head -5)"
+	TG=$(tags "$VID3")
+	case ",$TG," in *",nextgen.name=$T/pg-data,"*",nextgen.from=$IDA,"* | *",nextgen.from=$IDA,"*",nextgen.name=$T/pg-data,"*) ;; *) fail "after the restart ngv-$VID3 is not labelled from $IDA: $TG" ;; esac
+	case $TG in *nextgen.restoring=*) fail "after the restart ngv-$VID3 still carries the mark: $TG" ;; esac
+	manifest "$A/volumes/$VID3/data" >"$WORK/m3" || fail "the manifest after the restart"
+	cmp -s "$WORK/m0" "$WORK/m3" || fail "the volume made after the restart differs from the snapshot: $(diff "$WORK/m0" "$WORK/m3" | head -6)"
+	say "   at the kill: $HALF; holder had no process and was not ready"
+	say "   after the restart: \"$(say "$LOGH" | sed 's/^agent: //' | cut -c1-200)\"; ngv-$VID3 labelled, from ${IDA:0:8}, its $N0 entries those of the snapshot"
+	say "PASS L5.2 the agent is killed half way: the instance never started, and after the restart the volume is whole"
+
+	step "L5.3 a wrong key"
+	EH=$(eid holder)
+	apply_changes "$(del workload holder)" "$(del volume pg-data)"
+	gone "$EH" 60
+	aside "$VID3"
+	WK=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+	WKID=$(rkey "$WK") WKID=${WKID#* }
+	orders "$REPO" "$WK"
+	newvol "$PGJ"
+	VID4=$NVID
+	r0112 pg "do not open under this cluster's key (identifier $WKID)"
+	LINE=$(say "$OUT" | grep -m1 'the node said')
+	lvs "$VG/ngv-$VID4" >/dev/null 2>&1 && fail "a logical volume ngv-$VID4 was made under a wrong key: $(tags "$VID4")"
+	nostart pg
+	say "   $(say "$LINE" | sed 's/^ *//')"
+	say "   no logical volume for the new pg-data ($VID4); pg has no process and is not ready"
+	say "PASS L5.3 a wrong key: no volume is ready, no instance started, and R0112 says the key is not the one"
+
+	step "L5.4 no backup at the target"
+	apply_changes "$(del workload pg)" "$(del volume pg-data)"
+	aside "$VID4"
+	orders "http://127.0.0.1:$RPORT/$RUSER/root-$T-nothing" "$RKEY"
+	newvol "$PGJ"
+	VID5=$NVID
+	r0112 pg "the target holds no backup of $T/pg-data"
+	LINE=$(say "$OUT" | grep -m1 'the node said')
+	lvs "$VG/ngv-$VID5" >/dev/null 2>&1 && fail "a logical volume ngv-$VID5 was made with no backup: $(tags "$VID5")"
+	nostart pg
+	say "   $(say "$LINE" | sed 's/^ *//')"
+	say "   no logical volume for the new pg-data ($VID5); pg has no process and is not ready"
+	say "PASS L5.4 no backup at the target: the same, and the line says so"
+
+	step "L5.5 a labelled volume of the same name on the node"
+	apply_changes "$(del workload pg)" "$(del volume pg-data)"
+	aside "$VID5"
+	# By hand, the same code: a labelled home/pg-data that no volume of the store claims.
+	OUT=$("$BIN" agent restore --volume-group "$VG" --volume $T/pg-data --size 256Mi --repo "$REPO" --credential "$CRED" --secret-key "$KEY" --dir "$A" 2>&1)
+	[ $? = 0 ] || fail "agent restore by hand: $OUT"
+	HV=$(say "$OUT" | sed -n "s|.* made $VG/ngv-\([0-9a-f-]*\) from backup.*|\1|p")
+	[ -n "$HV" ] || fail "agent restore by hand named no volume: $OUT"
+	say "   by hand: $(say "$OUT" | sed 's/^run [^ ]* of //' | cut -c1-200)"
+	orders "$REPO" "$RKEY"
+	LV0=$(lvs --noheadings -o lv_name "$VG" | tr -d ' ' | sort | tr '\n' ' ')
+	newvol "$PGJ"
+	VID6=$NVID
+	r0112 pg "$VG/ngv-$HV is labelled $T/pg-data"
+	LINE=$(say "$OUT" | grep -m1 'the node said')
+	[ "$(lvs --noheadings -o lv_name "$VG" | tr -d ' ' | sort | tr '\n' ' ')" = "$LV0" ] || fail "a logical volume was made beside the labelled one: $(lvs --noheadings -o lv_name "$VG" | tr '\n' ' ')"
+	case $(tags "$HV") in *nextgen.name=$T/pg-data*) ;; *) fail "the labelled volume changed: $(tags "$HV")" ;; esac
+	nostart pg
+	OUT=$("$BIN" agent restore --volume-group "$VG" --volume $T/pg-data --size 256Mi --repo "$REPO" --credential "$CRED" --secret-key "$KEY" --dir "$A" 2>&1)
+	[ $? = 1 ] || fail "a second agent restore by hand beside the labelled volume did not fail: $OUT"
+	case $OUT in *"$VG/ngv-$HV is labelled $T/pg-data"*) ;; *) fail "the second restore by hand does not name the labelled volume: $OUT" ;; esac
+	[ "$(lvs --noheadings -o lv_name "$VG" | tr -d ' ' | sort | tr '\n' ' ')" = "$LV0" ] || fail "the second restore by hand made a logical volume"
+	say "   $(say "$LINE" | sed 's/^ *//' | cut -c1-330)"
+	say "   no logical volume for the new pg-data ($VID6), none other made, ngv-$HV as it was; pg has no process; a second restore by hand refused with the same sentence"
+	say "PASS L5.5 a labelled volume of the same name on the node: nothing is made, and the sentence names it"
+
+	STEP=end
+	PASSED=1
+	say ""
+	say "backup-node.sh restore: L5.1 to L5.6 passed"
+	exit 0
+fi
 
 step "L3.1 a backup while Postgres takes writes"
 # The sampler: the writer's last acknowledged row, every 100 ms, with the time.
@@ -370,8 +650,10 @@ BP=$(pgrep -f "nextgen agent backup .*--dir $A" | head -1)
 kill -9 "$BP"
 wait "$BPID" 2>/dev/null
 [ -n "$(snaps)" ] && [ -n "$(bmounts)" ] || fail "after the kill no snapshot is left to clean (snapshots: $(snaps); mounts: $(bmounts))"
-kill -0 "$RPID" 2>/dev/null || fail "the orphaned restic is gone already"
-LEFT="snapshot $(snaps), mounted at $(bmounts), restic $RPID working in it"
+# restic is the killed process's child with Pdeathsig SIGKILL (internal/restic): it goes with it.
+i=0
+while kill -0 "$RPID" 2>/dev/null; do i=$((i + 1)); [ $i -ge 50 ] && fail "restic $RPID still runs 5 s after the process that ran it was killed"; sleep 0.1; done
+LEFT="snapshot $(snaps), mounted at $(bmounts), restic $RPID gone with the killed process"
 n0=$(wc -l <"$A/log")
 kill -9 "$NPID"; wait "$NPID" 2>/dev/null
 startagent
@@ -393,7 +675,7 @@ backup
 ID3=$(bid)
 try list
 N3=$(say "$OUT" | sed -n 's/^\([0-9]*\) backups$/\1/p')
-say "   left by the kill: $LEFT; at the agent's restart: \"$(say "$LOGL" | cut -c1-160)\", the snapshot removed and restic ended; the record $(basename "$REC") says failed; the next run: backup ${ID3:0:8}, the target lists $N3"
+say "   left by the kill: $LEFT; at the agent's restart: \"$(say "$LOGL" | cut -c1-160)\", the snapshot removed; the record $(basename "$REC") says failed; the next run: backup ${ID3:0:8}, the target lists $N3"
 say "PASS L3.3 the agent is killed during a run: at its restart the snapshot is removed, the run is reported failed, and the next run is good"
 
 step "L3.4 a volume group with no room"

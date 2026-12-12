@@ -39,6 +39,8 @@ func runAgent(args []string) int {
 			return agentDrain(args[1:])
 		case "backup":
 			return agentBackup(args[1:])
+		case "restore":
+			return agentRestore(args[1:])
 		}
 	}
 	if tokenArg(args) {

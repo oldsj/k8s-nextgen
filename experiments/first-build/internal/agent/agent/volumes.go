@@ -188,7 +188,40 @@ func (v *vols) ready(id ident.ID) (string, error) {
 		uuid = "" // new, or a loss acknowledged: what was recorded no longer binds
 	}
 	var err error
-	if create {
+	// A volume made from a backup (restore.go; plans/lose-the-machine.md, L5). A logical volume
+	// that carries the mark of a restore is half made: it is made again only under a restore
+	// order, and is otherwise not a volume. Under an order, one that is there unmarked must have
+	// been made from a backup: nothing else stands in for it.
+	marks, err := v.lvm.Marks(id.String())
+	restore := err == nil && create && x.Restore != nil && (!marks.Exists || marks.Restoring != "")
+	switch {
+	case err != nil:
+	case restore:
+		var data string
+		if data, err = v.restoreReady(x); err == nil {
+			dev := v.lvm.Dev(id.String())
+			fs := volume.FSUUID(dev)
+			m := made{VG: v.lvm.VG, FSUUID: fs, At: time.Now().UTC()}
+			if err = mkdirSynced(filepath.Dir(v.recordPath(id))); err == nil {
+				err = state.WriteJSON(v.recordPath(id), m)
+			}
+			if err == nil {
+				v.labelled[id] = x.Name + " " + fs
+				v.ag.logf("volume %s (%s): made from a backup, labelled and mounted", x.Name, id)
+				v.record(id, volState{state: "made"})
+				return data, nil
+			}
+			err = fmt.Errorf("recording volume %s as made: %v", id, err)
+		}
+	case marks.Restoring != "":
+		err = fmt.Errorf("the logical volume %s/%s%s was being made from a backup (run %s) and the restore did not finish; it is not a volume, "+
+			"and nothing is started on it: the restore order makes it again, or set it aside by hand (lvrename %s %s%s %s%s)",
+			v.lvm.VG, volume.Prefix, id, marks.Restoring, v.lvm.VG, volume.Prefix, id, volume.AsidePrefix, id)
+	case create && x.Restore != nil && marks.From == "":
+		err = fmt.Errorf("the logical volume %s/%s%s is there and was not made from a backup; it is not restored over, and nothing is started on it in place of the backup: "+
+			"set it aside by hand (lvrename %s %s%s %s%s)", v.lvm.VG, volume.Prefix, id, v.lvm.VG, volume.Prefix, id, volume.AsidePrefix, id)
+	}
+	if err == nil && create {
 		// Never an empty volume beside labelled data of the same name (plans/recoverable.md,
 		// A1): with a candidate the agent adopts it, given leave and every check passed, or
 		// makes nothing and reports the volume missing with the reason.

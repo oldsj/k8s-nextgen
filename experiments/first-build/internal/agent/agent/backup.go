@@ -217,7 +217,11 @@ func RunBackup(j BackupJob) nodeproto.BackupRun {
 	if store == "" {
 		store = "none"
 	}
-	sum, err := c.Backup(ctx, data, []string{"store=" + store, "key=" + j.KeyID, "volume=" + j.Name})
+	tags := []string{"store=" + store, "key=" + j.KeyID, "volume=" + j.Name}
+	if t := topTag(data); t != "" {
+		tags = append(tags, t) // restic keeps no owner or mode for the directory it runs in (L5)
+	}
+	sum, err := c.Backup(ctx, data, tags)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -301,11 +305,14 @@ func cleanBackupsLocked(dir, vg string, logf func(string, ...any)) []nodeproto.B
 				continue
 			}
 			r.State, r.Error = "failed", cutWords
+			if r.Order == "restore" {
+				r.Error = restoreCutWords
+			}
 			if err := writeRunRecord(filepath.Join(dir, d, r.Run.String()+".json"), r); err != nil {
 				logf("backup run %s: marking it failed: %v", r.Run, err)
 				continue
 			}
-			logf("backup run %s of volume %s: failed: %s", r.Run, r.Volume, cutWords)
+			logf("%s run %s of volume %s: failed: %s", r.Order, r.Run, r.Volume, r.Error)
 			cut = append(cut, r)
 		}
 	}
@@ -413,6 +420,9 @@ func (ag *Agent) backupAssign(vols []nodeproto.Volume) {
 	ag.bk.mu.Lock()
 	defer ag.bk.mu.Unlock()
 	for _, x := range vols {
+		if x.Restore != nil {
+			ordered[x.Restore.Run] = true // a restore runs from vols.ready (restore.go); its record is kept while ordered
+		}
 		o := x.Backup
 		if o == nil || x.State != "active" {
 			continue

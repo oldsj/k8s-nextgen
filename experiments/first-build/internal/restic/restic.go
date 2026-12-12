@@ -239,6 +239,7 @@ func (c *Client) run(ctx context.Context, op string, line func([]byte), args ...
 	}
 	cmd := exec.CommandContext(ctx, c.Tool.Path, args...)
 	cmd.ExtraFiles = []*os.File{repoR, keyR} // fd 3 and fd 4 in the child
+	cmd.SysProcAttr = sysProcAttr()          // Linux: killed with the process that started it
 	cmd.Dir = c.dir
 	env := []string{
 		"RESTIC_REPOSITORY_FILE=/dev/fd/3",

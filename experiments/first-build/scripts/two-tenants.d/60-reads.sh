@@ -192,6 +192,7 @@ wait "$NPID" 2>/dev/null
 NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$ADDR" --node "$NODE" --dir "$WORK/node" \
 	--script "$FAKE" --time-scale 10 --reboot >>"$WORK/node.out" 2>&1 &
 NPID=$!
+bgpid "$NPID" # the frame stops it at the end: a step file's NPID does not reach the frame's cleanup
 end=$((SECONDS + 30))
 until nx any explain workload r1-alpha --tenant a --json && [ "$CODE" = 0 ] && has '"last_cause": "a change at' && ! has "to workload r1-alpha"; do
 	[ "$SECONDS" -ge "$end" ] && fail "the root's explain of r1-alpha names no change to another row after the node restarted: $OUT"

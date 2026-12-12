@@ -57,7 +57,10 @@
 # it reached, whatever stopped it (a kill, a dropped link, a reboot); the live marker it owes is
 # put back first, the secrets are adopted before up's own `secret show || secret generate`, and
 # state/raised is written once, when it is done. The machine's half of up runs in a session of
-# its own, so a dropped link does not stop it.
+# its own, so a dropped link does not stop it. One run at a time: up, raise and down take a lock
+# on the machine (/run/nextgen-stand.lock), and a second run says which one runs and since when,
+# and touches nothing, not even up.log. Each up prints the last raise the machine holds, so the
+# laptop learns of a raise whose up it did not see to the end.
 # check then gains a line: the count goes on from the last passing check before the raise, so
 # the stand's data are from before it. `node raise` is the same step alone.
 #
@@ -92,6 +95,8 @@ if [ "${1:-}" != node ]; then
 		mkdir -p "$LD" && chmod 700 "$LD"
 		(cd "$ROOT" && nice -n 19 go build -p 2 -o "$LD/nextgen" ./cmd/nextgen) || die "go build for the laptop"
 		(cd "$ROOT" && python3 -I examples/home3/make.py) || die "examples/home3/make.py"
+		busy=$(ssh $SSHO "$H" "sudo -n sh -c 'if [ -e /run/nextgen-stand.lock ] && ! flock -n /run/nextgen-stand.lock true; then cat /run/nextgen-stand.lock; fi'") || die "the machine does not answer ssh"
+		[ -z "$busy" ] || die "a raise or an up is running on the machine ($busy); nothing was copied. Wait for it to end (its log is $SD/up.log there), then run up again"
 		{ COPYFILE_DISABLE=1 tar --no-xattrs -C "$ROOT" -cf - scripts/home-stand.sh scripts/home-trial examples/postgres examples/home3 2>/dev/null |
 			ssh $SSHO "$H" "sudo -n mkdir -p -m 700 $SD && sudo -n rm -rf $SD/scripts $SD/examples && sudo -n mkdir -p $SD/bin && sudo -n tar -C $SD -xf - 2>/dev/null" &&
 			ssh $SSHO "$H" "sudo -n tee $SD/bin/nextgen.new >/dev/null && sudo -n chmod 755 $SD/bin/nextgen.new && sudo -n mv -f $SD/bin/nextgen.new $SD/bin/nextgen" <"$BINL"; } ||
@@ -99,13 +104,16 @@ if [ "${1:-}" != node ]; then
 		say "== up, built from $COMMIT"
 		# The machine's half runs in a session of its own, writing to a file on the machine, so a
 		# dropped link ends only the tail that shows it here; up run again carries a raise on.
-		ssh $SSHO "$H" "sudo -n env VG=$VG bash -c 'setsid bash $SD/scripts/home-stand.sh node up >$SD/up.log 2>&1 </dev/null & p=\$!; tail --pid=\$p -n +1 -f $SD/up.log; wait \$p'" | tee "$LD/up.out"
-		[ "${PIPESTATUS[0]}" = 0 ] || die "up on the machine (its log is $SD/up.log there; if the link dropped, the machine's half goes on: run up again once it ends, and it carries a raise on)"
-		# A raise: the count of the last passing check before it is what check holds the data to.
-		if grep -q '^   raised: ' "$LD/up.out"; then
-			grep '^   raised: ' "$LD/up.out" | tail -1 | sed 's/^   raised: //' >"$LD/raised"
+		ssh $SSHO "$H" "sudo -n env VG=$VG bash $SD/scripts/home-stand.sh node detach up" | tee "$LD/up.out"
+		rc=${PIPESTATUS[0]}
+		# A raise this laptop has not recorded (this up's, or one whose up it did not see end): the
+		# count of the last passing check before it is what check holds the data to.
+		last=$(grep -a '^   last raise: ' "$LD/up.out" | tail -1 | sed 's/^   last raise: //')
+		if [ -n "$last" ] && [ "$last" != "$(cat "$LD/raised" 2>/dev/null)" ]; then
+			printf '%s\n' "$last" >"$LD/raised"
 			cp "$LD/last-count" "$LD/count-before-raise" 2>/dev/null || : >"$LD/count-before-raise"
 		fi
+		[ "$rc" = 0 ] || die "up on the machine (its log is $SD/up.log there; if the link dropped, the machine's half goes on: run up again once it ends, and it carries a raise on)"
 		ssh $SSHO "$H" "sudo -n cat $SD/state/test-root.pem" >"$LD/test-root.pem" || die "reading the test root"
 		(umask 077 && ssh $SSHO "$H" "sudo -n cat /etc/nextgen/owner.token" >"$LD/owner.token") || die "reading the owner's token"
 		ssh $SSHO "$H" "sudo -n sh -c 'printf \"ADDR=%s\nZONE=%s\n\" \"\$(cat $SD/state/addr)\" \"\$(cat $SD/state/zone)\"'" >"$LD/stand.env" || die "reading the names"
@@ -244,6 +252,19 @@ T=home
 LIVE=/etc/nextgen/live
 die() { say "FAIL $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
+# One run at a time (up, raise, down): a lock outside the folders a raise moves. A run handed
+# the lock by node detach holds it already on descriptor 9. A second run touches nothing.
+LOCK=/run/nextgen-stand.lock
+case ${2:-} in
+up | raise | down | detach)
+	{ true >&9; } 2>/dev/null || exec 9>>"$LOCK"
+	if ! flock -n 9; then
+		say "refusing: a raise or an up is running on this machine ($(cat "$LOCK" 2>/dev/null)); nothing was touched. Wait for it to end (pgrep -f 'home-stand.sh node'; its log is $SD/up.log), then run up again" >&2
+		exit 75
+	fi
+	printf 'home-stand.sh node %s, pid %s, since %s\n' "$2" "$$" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$LOCK"
+	;;
+esac
 # The live marker is the stand's own only with the stand's note beside it; any other is refused.
 [ -e "$LIVE" ] && [ ! -e "$ST/live-ours" ] && die "refusing: $LIVE marks this machine live, and the stand did not put it there"
 export NEXTGEN_STAND=1
@@ -335,13 +356,16 @@ runfresh() {
 recordraised() {
 	local d stamp n=0
 	for d in "$RAISE".done-*; do
-		[ -d "$d" ] || continue
+		# A record marked raised was reported already, or was left by a down.
+		[ -d "$d" ] && [ ! -e "$d/raised" ] || continue
 		stamp=${d##*.done-}
-		grep -qF "nextgen.old-$stamp" "$ST/raised" 2>/dev/null && continue
-		printf '%s, the old store at /var/lib/nextgen.old-%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$stamp" >>"$ST/raised"
-		sync
-		say "   raised: $(tail -1 "$ST/raised")"
-		n=$((n + 1))
+		if ! grep -qF "nextgen.old-$stamp" "$ST/raised" 2>/dev/null; then
+			printf '%s, the old store at /var/lib/nextgen.old-%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$stamp" >>"$ST/raised"
+			sync
+			say "   raised: $(tail -1 "$ST/raised")"
+			n=$((n + 1))
+		fi
+		: >"$d/raised"
 	done
 	[ "$n" -gt 0 ]
 }
@@ -372,7 +396,7 @@ raise() {
 	systemctl reset-failed nextgen-server 2>/dev/null
 	systemctl start nextgen-server || { rm -rf "$copy"; return 1; }
 	rm -f "$copy/nextgen.addr"
-	"$BIN" server --dir "$copy" --tokens /etc/nextgen/tokens --listen 127.0.0.1:0 --listen-tls 127.0.0.1:0 --secret-key "${key:-/etc/nextgen/secrets.key}" >"$try.out" 2>"$try.err" &
+	"$BIN" server --dir "$copy" --tokens /etc/nextgen/tokens --listen 127.0.0.1:0 --listen-tls 127.0.0.1:0 --secret-key "${key:-/etc/nextgen/secrets.key}" >"$try.out" 2>"$try.err" 9>&- &
 	local pid=$!
 	while kill -0 "$pid" 2>/dev/null && [ ! -s "$copy/nextgen.addr" ]; do
 		i=$((i + 1))
@@ -430,6 +454,18 @@ putlive() {
 }
 
 case ${2:-} in
+detach)
+	# The laptop's way in: the lock is taken above before up.log is touched, and handed to the
+	# run in a session of its own; this shows its log until it ends. A dropped link ends only this.
+	case ${3:-} in up | raise) ;; *) die "usage: home-stand.sh node detach up | raise" ;; esac
+	: >"$SD/up.log"
+	setsid bash "$0" node "$3" >>"$SD/up.log" 2>&1 </dev/null &
+	p=$!
+	exec 9>&-
+	tail --pid=$p -n +1 -f "$SD/up.log"
+	wait $p
+	exit $?
+	;;
 raise)
 	# The raise and up's install after it, as up runs them, without the test bed's settings.
 	mkdir -p "$ST" && chmod 700 "$SD" "$ST"
@@ -503,6 +539,7 @@ up)
 	fi
 	raise
 	case $? in 0 | 3) ;; *) die "the raise" ;; esac
+	[ -s "$ST/raised" ] && say "   last raise: $(tail -1 "$ST/raised")"
 	install_new "$sflags"
 	: >"$ST/installed"
 	if [ "$TEST_IDP" = 1 ]; then
@@ -614,6 +651,8 @@ down)
 		say "down: no record of the volumes that were there before the stand; removed none"
 	fi
 	bash "$TB" down >/dev/null 2>&1 && say "down: the test bed is down" || say "down: testbed.sh down failed"
+	# A raise's record kept beside stays, marked, so that no later up reports it as its own raise.
+	for d in "$RAISE".done-*; do [ -d "$d" ] && : >"$d/raised"; done
 	rm -rf "$SD"
 	if [ -n "$keep" ]; then
 		mkdir -p -m 700 "$SD" "$ST" && { [ "$keep" = none ] || say "$keep"; } >"$ST/lvs-before"
@@ -623,7 +662,7 @@ down)
 	fi
 	;;
 *)
-	say "usage: home-stand.sh node up | raise | down [--volumes] | provider-post | authorize" >&2
+	say "usage: home-stand.sh node up | raise | detach up|raise | down [--volumes] | provider-post | authorize" >&2
 	exit 2
 	;;
 esac

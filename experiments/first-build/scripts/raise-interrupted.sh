@@ -23,6 +23,11 @@
 # moved1 (after /var/lib/nextgen is moved aside), moved2 (right after /etc/nextgen is), installed
 # (right after "a new store is installed", before any adoption), adopt1 (between the two
 # adoptions) and declarations (the raise done, then up run again before the declarations).
+# Two more: twice (a second run, as the laptop starts it with node detach, while the first runs:
+# it is refused, exits 75 and leaves up.log as the first run writes it), and short (killed at
+# stopped, then the record's list of secrets emptied, as two runs sharing it could leave it: the
+# next run refuses to call the raise done while the old file offers a secret not adopted, and
+# once the list is back the run after finishes).
 # After each: pg holds the version that ran (1, not the staged 2) with its value, api its own,
 # both volumes adopted, the writer signs in and goes on from its last row with no gap, the live
 # marker is there, state/raised has one line, the drain unit is active.
@@ -36,7 +41,7 @@ skip() {
 	say "SKIP raise-interrupted: $*"
 	exit 0
 }
-POINTS=${RAISE_POINTS:-none stopped clean moved1 moved2 installed adopt1 declarations}
+POINTS=${RAISE_POINTS:-none stopped clean moved1 moved2 installed adopt1 declarations twice short}
 
 if [ "${RAISE_INSIDE:-0}" != 1 ] && ! { [ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ]; }; then
 	command -v orb >/dev/null 2>&1 || skip "no orb, and this is not a Linux machine run as root"
@@ -80,13 +85,14 @@ fail() {
 }
 # reset: everything a case made, gone; the test bed stays.
 reset() {
+	pkill -9 -f "$SD/scripts/home-stand.sh node" 2>/dev/null
 	pkill -9 -f "$SD/scripts/home-trial/install.sh fresh" 2>/dev/null
 	rm -f /etc/nextgen/live
 	NEXTGEN_STAND_DOWN=1 bash "$INSTALL" remove --purge >/dev/null 2>&1
 	for m in $(findmnt -rn -o TARGET | grep '^/var/lib/nextgen' | sort -r); do umount "$m" 2>/dev/null; done
 	for d in $(olds | grep -vxF -e "${OLD0:-none}"); do rm -rf --one-file-system "$d"; done
 	for lv in $(lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d ' ' | grep '^ngv-' | grep -vxF -e "${LVS0:-none}"); do lvremove -qq -y "$VG/$lv" >/dev/null 2>&1; done
-	rm -rf "$SD" /var/tmp/stand-raise-try.* /run/nextgen-fresh.*
+	rm -rf "$SD" /var/tmp/stand-raise-try.* /run/nextgen-fresh.* /run/nextgen-stand.lock
 	systemctl reset-failed 'nextgen-*' 2>/dev/null
 }
 cleanup() {
@@ -150,7 +156,38 @@ for CASE in $POINTS; do
 	say "  the old stand: pg v1 runs, v2 staged; api v1; the writer at row $(acked "$A/exec/$WID/log")"
 	# The raise, killed at the point, then the same command again until it ends.
 	n=0 rc=1
-	if [ "$CASE" != none ] && [ "$CASE" != declarations ]; then
+	if [ "$CASE" = twice ]; then
+		printf 'an earlier up.log\n' >"$SD/up.log"
+		VG=$VG bash "$SD/scripts/home-stand.sh" node detach raise >"$WORK/raise1.out" 2>&1 &
+		p1=$!
+		until [ -d /var/lib/nextgen-raise ] || ! kill -0 $p1 2>/dev/null; do sleep 0.1; done
+		[ -d /var/lib/nextgen-raise ] || fail "the first run ended before its record was written: $(tail -3 "$WORK/raise1.out")"
+		VG=$VG bash "$SD/scripts/home-stand.sh" node detach raise >"$WORK/raise2.out" 2>&1
+		rc2=$?
+		[ "$rc2" = 75 ] && grep -q '^refusing: a raise or an up is running on this machine (home-stand.sh node raise, pid' "$WORK/raise2.out" ||
+			fail "the second run was not refused (exit $rc2): $(tail -3 "$WORK/raise2.out")"
+		say "  a second run while the first ran: exit 75, $(cut -c1-150 "$WORK/raise2.out")"
+		wait $p1
+		rc=$? n=1
+		[ "$rc" = 0 ] || fail "the first run exited $rc: $(tail -3 "$WORK/raise1.out")"
+		[ "$(tr -d '\000' <"$SD/up.log" | wc -c)" = "$(wc -c <"$SD/up.log")" ] || fail "up.log holds NUL bytes: a second run wrote over it"
+		cmp -s "$SD/up.log" "$WORK/raise1.out" || fail "up.log is not the first run's output from its start"
+		say "  up.log is the first run's output, whole, with no NUL byte"
+	fi
+	if [ "$CASE" = short ]; then
+		NEXTGEN_TEST_FRESH_KILL_AT=stopped VG=$VG bash "$SD/scripts/home-stand.sh" node raise >"$WORK/raise0.out" 2>&1
+		grep -q "fresh: killed at stopped" "$WORK/raise0.out" || fail "the kill at stopped did not happen: $(tail -3 "$WORK/raise0.out")"
+		cp /var/lib/nextgen-raise/secrets "$WORK/secrets.kept"
+		: >/var/lib/nextgen-raise/secrets
+		VG=$VG bash "$SD/scripts/home-stand.sh" node raise >"$WORK/raise-short.out" 2>&1 && fail "the raise ended with its record's list of secrets emptied"
+		grep -Eq "the raise is not done: the old store's secrets.adopt still offers (root/$T/api root/$T/pg|root/$T/pg root/$T/api), not adopted" "$WORK/raise-short.out" ||
+			fail "the run with a short list did not refuse with words: $(grep -E 'FAIL|not done' "$WORK/raise-short.out" | head -2)"
+		[ "$(cat /var/lib/nextgen-raise/stage)" = installed ] || fail "the stage after the refusal is $(cat /var/lib/nextgen-raise/stage)"
+		nx new secret show pg --tenant $T >/dev/null && fail "pg is in the new store, though the list was empty"
+		say "  with the record's list emptied: $(grep -o 'the raise is not done: [^;]*' "$WORK/raise-short.out"); the stage stays installed"
+		cp "$WORK/secrets.kept" /var/lib/nextgen-raise/secrets
+	fi
+	if [ "$CASE" != none ] && [ "$CASE" != declarations ] && [ "$CASE" != twice ] && [ "$CASE" != short ]; then
 		NEXTGEN_TEST_FRESH_KILL_AT=$CASE VG=$VG bash "$SD/scripts/home-stand.sh" node raise >"$WORK/raise0.out" 2>&1
 		rc=$?
 		grep -q "fresh: killed at $CASE" "$WORK/raise0.out" || fail "the kill at $CASE did not happen (exit $rc): $(tail -3 "$WORK/raise0.out")"
@@ -199,8 +236,9 @@ for CASE in $POINTS; do
 	FROM=$(sed -n 's/^writer: from //p' "$A/exec/$WID2/log" | head -1)
 	FIRST=$(sed -n 's/^ack //p' "$A/exec/$WID2/log" | head -1)
 	[ "${FROM:-0}" -ge "$LAST" ] 2>/dev/null && [ "$FIRST" = $((FROM + 1)) ] || fail "the writer read $FROM and went on from $FIRST; its last row before the raise was $LAST"
-	adopted=$(grep -c "adopted $VG/ngv-.* by leave of --adopt-volume" "$A/log" 2>/dev/null)
-	[ "$adopted" -ge 2 ] || fail "the agent adopted $adopted volumes, not both"
+	for v in pg-data pg-dumps; do
+		grep -q "volume $T/$v (.*): adopted $VG/ngv-.* by leave of --adopt-volume" "$A/log" 2>/dev/null || fail "the agent did not adopt $T/$v: $(grep 'by leave' "$A/log" | cut -c1-200)"
+	done
 	[ "$(systemctl is-active nextgen-drain.service)" = active ] || fail "the drain unit is $(systemctl is-active nextgen-drain.service)"
 	say "PASS $CASE: after $n run(s) of the same command the raise ended; pg at version 1 (the one that ran, v2 staged and not taken), api its value, up's pg line generated nothing; both volumes adopted; the writer \"from $FROM\", then rows $FIRST to $(acked "$A/exec/$WID2/log") (its last before the raise: $LAST); the live marker there; raised written once; the drain unit active"
 done

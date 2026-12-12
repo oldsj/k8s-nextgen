@@ -385,6 +385,45 @@ Results, on the test VM with the old build at `638a6f5` and this tree:
 
 Not done: the detached `ssh` start was not run against a dropped link. A raise killed during the trial copy or before the record is written was not shown; neither has moved anything by then. A poweroff in the middle of a raise was not run.
 
+### Follow-up: the second check's findings
+
+On `a556677`, for the second independent check's findings G1 to G4. The check found a single raise and each re-run after it safe.
+
+- **G1, two runs at once.**
+  - `up`, `raise` and `down` on the machine take a lock, `/run/nextgen-stand.lock`, which is outside the folders a raise moves. A second run refuses with exit 75 and says which run holds the lock and since when, for example "refusing: a raise or an up is running on this machine (home-stand.sh node raise, pid …, since …); nothing was touched". It touches nothing, not even `up.log`.
+  - The laptop starts the machine's half with a new `node detach up`. That command takes the lock, empties `up.log` only after it holds the lock, hands the lock to the run in its own session, and shows the log until the run ends. Because `up.log` exists before the tail starts, this also closes the checker's G5.
+  - The laptop's `up` asks first whether the lock is held, and stops before its copy if so. A second `up` therefore no longer replaces the scripts and the binary under a first one.
+  - `fresh` refuses to mark a raise done while the old `secrets.adopt` still offers, in any tenant, a secret the new store has not adopted. It also refuses while the record lists secrets and `secrets.adopt` is not beside the new store. In both cases it stops with words and the stage stays `installed`. A record whose list of secrets is short, as two runs sharing it could leave, can no longer end the raise with pg missing, which `up` would then generate anew.
+- **G3.** A `.done` record is reported as a raise once. It is then marked `raised` inside, and `down` marks the ones it leaves. A run that raises nothing no longer reports an old record after a `down`.
+- **G4.** A record at stage `done` whose binary was already removed is finished by the next run: the rename to `.done` is done, with no person needed.
+- **G2: done; it took more than two lines.** Each `up` prints the last raise the machine holds ("last raise: …") after its raise step. The laptop records it when it differs from the one it holds, and reads it before a failure stops `up`. So the laptop learns of a raise whose `up` it did not see end, and `check` holds the data to the last count before it. It reads the output with `grep -a`.
+
+  One limit: if `check` was run between a dropped link and the next `up`, that check's count is taken as the count before the raise.
+- **`raise-interrupted.sh`.**
+  - "both volumes adopted" now checks the agent's log for `home/pg-data` and `home/pg-dumps` by name.
+  - Two new points:
+    - `twice`: a second `node detach raise` while the first runs is refused with exit 75, and `up.log` is the first run's whole output with no NUL byte.
+    - `short`: killed at `stopped`, with the record's list of secrets then emptied. The next run refuses "the raise is not done: the old store's secrets.adopt still offers root/home/api root/home/pg …", the stage stays `installed`, and pg is not in the new store. With the list back, the run after finishes.
+
+Results, on the test VM with `638a6f5` and this tree:
+
+- **`scripts/raise-interrupted.sh`, all ten points (none, stopped, clean, moved1, moved2, installed, adopt1, declarations, twice, short): PASS.**
+  - Its first run failed at `clean`. The `agent clean` left running by the killed `fresh` had inherited the lock and held off the next three runs. That clean, and the trial server, are now started without the lock's descriptor.
+- **The checker's two-runs.sh, copied** (the detached line changed to `node detach raise`, and the laptop's new busy check added before run 2's copy). Run 2 began once run 1 showed "refuses". Its busy check read "home-stand.sh node raise, pid …, since …", so it copied nothing, and its machine half exited 75. Run 1 ended 0 with its `raised:` line, and the stand check passed: pg at the version that ran, api kept, the writer on from row 101 to 102.
+- **The checker's short-record.sh, copied:**
+  - The re-run with the record's list emptied stops: "the raise is not done: the old store's secrets.adopt still offers root/home/api root/home/pg …".
+  - The stage stays `installed`.
+  - `node raise` fails before `up` could reach its pg line.
+- **The checker's records.sh, copied:**
+  - (c): with `state/raised` gone, a run printed "no raise" and no `raised:` line.
+  - (a): with a done record without its binary, the next run printed "fresh: the raise is done; its record is kept at …", and the run after said "no raise".
+- **`scripts/recoverable.sh`, through `scripts/precheck.sh`:** PRECHECK PASS (NEXTGEN unset).
+
+Listed, not done:
+- The trial machine's sshd with `KillUserProcesses=yes` was not tried. `setsid` does not leave a logind session scope, so such a setting could still kill the machine's half on a dropped link. A re-run finishes the raise either way.
+- A raise carried on with a build of another seed (the checker's G6) is still only refused by `fresh`, not by `up`'s install after it. Do not change the tree between a killed `up` and its re-run.
+- The lock is in `/run` and goes at a reboot, as does any run that held it.
+
 ## Build log: A2
 
 ### What was built

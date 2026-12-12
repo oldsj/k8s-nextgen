@@ -138,8 +138,9 @@ fresh)
 	if [ -d "$R" ]; then
 		# A raise in progress: its record decides; the flags of this run are not read, but a
 		# binary given must be the one the raise began with.
-		[ -f "$R/stage" ] && [ -x "$R/nextgen" ] || die "$R is there but incomplete; nothing was changed. Look at it, and move it aside by hand to begin again"
-		if [ -n "$src" ] && ! cmp -s "$src" "$R/nextgen"; then die "a raise to another build is in progress ($R, stage $(stage)): run fresh again with that build, or with no --bin"; fi
+		# At stage done the binary may be gone already: only the rename to .done is left.
+		[ -f "$R/stage" ] && { [ -x "$R/nextgen" ] || [ "$(stage)" = done ]; } || die "$R is there but incomplete; nothing was changed. Look at it, and move it aside by hand to begin again"
+		if [ "$(stage)" != done ] && [ -n "$src" ] && ! cmp -s "$src" "$R/nextgen"; then die "a raise to another build is in progress ($R, stage $(stage)): run fresh again with that build, or with no --bin"; fi
 		src=$R/nextgen
 		node=$(rv node) vg=$(rv vg) listen=$(rv listen) sflags=$(rv sflags) key=$(rv key) stamp=$(rv stamp) answers=$(rv answers) aflags=$(rv aflags)
 		leave=()
@@ -278,7 +279,9 @@ PY
 		# agent clean refuses under the live marker: the marker is away while it runs, and the
 		# record says it is owed, so any later run puts it back first.
 		rm -f "$LIVE"
-		"$src" agent clean >"$R/clean.out" 2>&1 &
+		# Not given the stand's lock (descriptor 9): a clean left running by a killed run must not
+		# hold off the run that carries the raise on.
+		"$src" agent clean >"$R/clean.out" 2>&1 9>&- &
 		cpid=$!
 		killpoint clean
 		wait "$cpid" || true
@@ -369,6 +372,9 @@ PY
 	if [ "$(stage)" = installed ]; then
 		# 6. The secrets, by tenant path and name: the tenants first, parents before children. A
 		#    secret an earlier run adopted is not adopted again.
+		if [ ! -f /var/lib/nextgen/server/secrets.adopt ] && [ -s "$R/secrets" ]; then
+			die "the raise is not done: its record lists $(wc -l <"$R/secrets" | tr -d ' ') secrets to adopt, and the old sealed file is not beside the new store as /var/lib/nextgen/server/secrets.adopt; the record stays at stage installed. Copy it there from /var/lib/nextgen.old-$stamp/server/secrets.sealed (cp -p), then run the same command again"
+		fi
 		if [ -f /var/lib/nextgen/server/secrets.adopt ]; then
 			tok=$(cat /etc/nextgen/owner.token)
 			up=0
@@ -419,6 +425,23 @@ for t in json.load(open(sys.argv[1])).get("tenants") or []:
 				done <"$W/paths"
 			fi
 			[ "$failed" = 0 ] || die "a secret was not adopted (above); secrets.adopt stays beside the store. Run the same command again to carry on, or secret adopt --tenant T by hand"
+			# Done only when the old file offers nothing left to adopt in any tenant: a record whose
+			# list is short (two runs at once could leave one) must not end the raise with a secret
+			# missing, which up would then make anew.
+			left=""
+			while read -r path; do
+				if ! ask secret adopt --tenant "$path" --plan --json >"$W/left.json"; then
+					left="$left $path (the plan did not answer)"
+					continue
+				fi
+				left="$left$(python3 -I -c 'import json, sys
+for o in json.load(open(sys.argv[1])).get("offers") or []:
+    r = o.get("refused") or ""
+    if o.get("here") or r.startswith("reserved for") or r.startswith("held under two tenants"):
+        continue
+    print(" %s/%s" % (sys.argv[2], o["name"]), end="")' "$W/left.json" "$path")"
+			done <"$W/paths"
+			[ -z "$left" ] || die "the raise is not done: the old store's secrets.adopt still offers$left, not adopted in the new store; the record stays at stage installed. Run the same command again, or adopt each by hand (secret adopt NAME --tenant T --version N; the version that ran is in $R/secrets when the old server answered)"
 		fi
 		setstage done
 	fi

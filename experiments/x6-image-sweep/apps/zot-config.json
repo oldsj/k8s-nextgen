@@ -1,0 +1,5 @@
+{
+  "storage": { "rootDirectory": "/var/lib/registry" },
+  "http": { "address": "[::]", "port": "5000" },
+  "log": { "level": "info" }
+}

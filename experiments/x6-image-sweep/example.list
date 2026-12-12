@@ -1,0 +1,14 @@
+# An example list: well-known public images, with the settings format run.sh reads.
+nginxinc/nginx-unprivileged:1.30.6-alpine-slim
+docker.io/valkey/valkey:9.1.2-alpine
+eclipse-mosquitto:2.0.22
+  name mosquitto-with-config
+  file apps/mosquitto.conf /mosquitto/config/mosquitto.conf
+node:24-alpine
+  name node-listen
+  file apps/node-listen.mjs /app/x6.mjs
+  arg node
+  arg /app/x6.mjs
+docker.io/qdrant/qdrant:v1.18.2-unprivileged
+  tmpfs /qdrant/storage
+  tmpfs /qdrant/snapshots

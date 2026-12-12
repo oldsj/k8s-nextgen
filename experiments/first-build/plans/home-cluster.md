@@ -1420,3 +1420,143 @@ The supervisor's gate on main with this change found `scripts/write-budgets.sh` 
   - The P0506 and P0507 in `stage2.sh`, `cp-shown.sh` and `sign-in-cp.sh` are plan refusals of a changeset, not of a store.
 
 Results: `scripts/write-budgets.sh` whole, NEXTGEN unset: PASS (273 s), with 1.8 refused with P0512, 1.9 refused with P0521 alone, and 2.8's refusal P0506 as before. No Go code changed in this round; `debug seed --check` and `debug protocol --check` print the pins above.
+## Build log: 4.2, images with zstd layers
+
+Built on `9c57f46`, release 7. One builder, in its own worktree; nothing committed. Shown on the spike machine with a real node, runsc, skopeo 1.13.3 and umoci 0.4.7. No seed change, no release raise, no node protocol change, no package change.
+
+### The decision
+
+**New: for the owner to overturn (code). The pull stays as it is, and the unpack makes a gzip copy on the node.** The agent pulls an image with zstd layers exactly as before: skopeo copies `docker://REF` into the cache's layout, and the digest the workload names is checked by skopeo against the manifest the registry served, before anything else touches it. Only at unpack, when a layer of the pulled manifest is zstd, the agent has skopeo copy the image from the cache's layout into a layout of its own under `gzip/DIGEST` in the cache, with `--dest-compress-format gzip`, and umoci unpacks that copy. The cache keeps the manifest the registry served under the reference's name, `Pull` returns its digest, and the node reports it (`image_digest`). So a workload that names a digest sees that digest, not the copy's.
+
+The copy is used only when its config is the original's, the same blob by digest, and it has as many layers, each gzip. The config's `diff_ids` are the digests of the original's uncompressed layers, and umoci 0.4.7 refuses a layer whose uncompressed digest is not its `diff_id` ("diffid mismatch", seen on the spike machine with the copy's two layers swapped by hand). So what is unpacked is the original's layers, byte for byte, or nothing.
+
+The other two choices, and why not:
+
+- **Convert at the pull, as the sweep's script did** (`skopeo copy --dest-compress-format gzip docker://REF oci:…`). skopeo still checks the declared digest against what the registry served before it converts. But the layout then holds only the converted manifest, under another digest: `Pull` would return it, and the node would report a digest that is neither the one the workload named nor any the registry has. Keeping the original costs a second layout and nothing else.
+- **A newer umoci.** Ubuntu 24.04 packages 0.4.7, which does not read zstd. A later release would come from upstream as a binary, outside the distribution's updates, and `install.sh` would fetch and pin it on every node. Not checked here: which umoci release first reads zstd, and whether its spec output is what `sandbox.PatchSpec` expects. More moving parts than a copy made with tools the node already has.
+
+### What was built
+
+- `internal/agent/image/image.go`: `Unpack` asks `unpackable` for the image to unpack. For an image with no zstd layer that is the cache's own image, as before. For one with a zstd layer it is the gzip copy. The copy is made at the first unpack, checked (`sameImage`), written out with `syncfs` as a pull is, and reused at every later unpack while it is whole and checks out. `check` and `Digest` now share `readManifest` and `layoutDigest` with the copy's checks. `reset` empties the copies with the rest of the cache.
+- In the cache's own layout skopeo finds the zstd blobs already there, reuses them and converts nothing (tried: the "copy" was the original manifest under a second name). So the copy goes into a fresh layout.
+- `internal/agent/image/image_test.go` (new, portable): the copy is refused with another config, with a layer missing, with a layer left zstd, and with a short blob. It is taken when it is the copy.
+- `scripts/zstd-image.sh` (new): the unit test on the laptop, then, with `ZSTD_SSH`, the node steps on a real machine, in the manner of `logs.sh`'s real steps.
+
+### Files
+
+- `internal/agent/image/image.go`, `internal/agent/image/image_test.go` (new), `scripts/zstd-image.sh` (new), this log.
+
+Not touched: `internal/agent/agent`, `internal/agent/sandbox`, `internal/agent/state`, the node protocol, the session, the seed, any pin, and `scripts/home-trial/install.sh`. No package changed: the node already has skopeo and umoci.
+
+### The image
+
+`ghcr.io/home-assistant/amd64-base@sha256:3c3c566f47b7e002ca8843891c89facea423cdd08dec4b34881f89f906398d9d`, the linux/amd64 manifest of that repository's index: two layers of `application/vnd.oci.image.layer.v1.tar+zstd`, 20 MB, 1219 regular files, no whiteouts. A public image, not one built in the script, so the step shows the agent's own pull from a registry. Building one would have needed a registry on the node, and the node's skopeo pulls only over TLS unless `registries.conf` is changed. The digest fixes the image's bytes. If the registry drops it, the setup fails and says so, and another digest-pinned zstd image goes in its place. The gzip image is `busybox:1.37`, from Docker Hub or else from mirror.gcr.io.
+
+### Cost, for a large image
+
+Measured once on the spike machine (4 CPUs) with `homeassistant/home-assistant` 2026.10, linux/amd64 (`sha256:21935614…`): 22 zstd layers, 629 MiB compressed, 2.7 GiB unpacked. Timed with `/usr/bin/time`:
+
+- the pull, as today: 7.0 s wall;
+- the gzip copy: 8.5 s wall, 24.9 s user and 1.1 s system CPU (skopeo compresses on every CPU), 131 MiB resident at most, 761 MiB more on disk;
+- umoci's unpack of the copy, the same work as today's unpack of a gzip image: 62 s wall. It ran without root, so the agent's own unpack may take a different time.
+
+So a 1 GB zstd image costs about 14 s and 40 CPU-seconds once, at the first unpack, and about 1.2 GB more in the cache for as long as the image is there. Later starts reuse the copy. The cache was never cleaned before this slice either: nothing removes an image that is no longer used, and now its copy stays as well.
+
+### Results
+
+From `experiments/first-build`, on the laptop, base `9c57f46`:
+
+- `. ../local.env; ZSTD_SSH=$MICROVM_SSH bash scripts/zstd-image.sh`: `zstd-image.sh (node): 3 of 3 passed`.
+  - 4.2.1:
+    - The registry's manifest hashes to the declared digest, and both of its layers are zstd. `z` converged and was ready.
+    - umoci on the image as pulled: "blob is not correct mediatype: application/vnd.oci.image.layer.v1.tar+zstd".
+    - The node reports `image_digest` `sha256:3c3c566f…`, the declared one, and the cache holds that digest under the reference's name.
+    - The copy is manifest `sha256:7bee7638…` with the image's config, `sha256:eeda2bfb…`. Two copies made by hand earlier came out with the same digest, so the conversion is repeatable.
+    - Seven files read in the running instance through `runsc exec … sha256sum` match the same files taken from the image's own layers by skopeo's `dir:` transport, `zstd -dc` and `tar`, with no umoci and no copy. The seven are `/bin/busybox`, `/etc/os-release`, `/etc/apk/repositories`, and the two largest of each layer: `libcrypto.so.3`, `libssl.so.3`, `tempio` and `libjemalloc.so.2`.
+    - All 1218 other regular files of the instance's root on the node match too. Three files the node itself writes are left out, as the first run found: `/etc/hosts` and `/etc/resolv.conf` (`sandbox.PatchSpec`) and runsc's `.gvisor.filestore.ID`.
+  - 4.2.2: `g` runs busybox 1.37, manifest `sha256:66a6306d…`, gzip layers, and the node reports that digest. The cache's `gzip` folder holds only the zstd image's copy.
+  - 4.2.3: the same repository with the declared digest's last hex digit changed gets R0101: "the node said: … reading manifest sha256:…9e in ghcr.io/home-assistant/amd64-base: manifest unknown". It is not ready, and no copy is made.
+  - Three earlier runs failed in the script, not the code:
+    - a wait on `instance.state running` failed, because that field reads "placed", so the steps wait on `ready`;
+    - reading the JSON with `tr` and `sed` lost the digest;
+    - the root comparison first counted the three files the node writes.
+- `go test ./internal/agent/image/`: ok. `go vet` and `GOOS=linux go vet` of `./internal/agent/image` and `./internal/agent/agent`: clean. `gofmt -l cmd internal`: nothing.
+- `scripts/precheck.sh scripts/zstd-image.sh`, NEXTGEN and ZSTD_SSH unset: build 5 s, vet 1 s, imports, stage1 52 s, stage1-symlink 54 s, zstd-image 0 s (the unit test and the SKIP for the node steps), `PRECHECK PASS`.
+
+### Breaks
+
+Each break was a `go build -overlay` of `image.go`, so the tree was never edited. Each was run through `ZSTD_LINUX_BIN=<broken binary> ZSTD_SSH=$MICROVM_SSH bash scripts/zstd-image.sh`, and each failed where it should:
+
+- **B1, the copy never made** (`unpackable` always returns the cache's own image): FAIL in 4.2.1, "z: outcome.state is "failed" after 180 s", with error[R0109] "the sandbox did not start" and "the node said: umoci unpack: … blob is not correct mediatype: application/vnd.oci.image.layer.v1.tar+zstd". This is the defect the slice fixes.
+- **B2, the guard: a copy of the wrong image, with `sameImage` removed.** The copy's source is busybox's image in the cache, and nothing checks the copy. The zstd workload converged and ran, with busybox's files under the zstd image's name. FAIL in 4.2.1: "the gzip copy's config sha256:30ecbe15… is not the image's sha256:eeda2bfb…". The script's own config check came before its file comparison. With `sameImage` in place, a copy like that is refused before umoci runs (the unit test's "another config" case).
+- **B3, every image copied** (the copy made for gzip images too): 4.2.1 passed, then FAIL in 4.2.2: "the cache's gzip folder holds 3c3c566f… 66a6306d…, not only the zstd image's copy".
+- 4.2.3 was not broken. Its refusal is skopeo's, on the pull path, which this slice did not change.
+
+### Limits
+
+- One machine, one zstd image of two layers, one run that passed, and one measurement of the large image.
+- No image whose zstd layers carry whiteouts was run. umoci applies whiteouts in the copy as it does in any gzip image. The script's own extraction does not apply them, so it refuses such an image rather than compare it wrongly.
+- The copy stays in the cache beside the original, and nothing removes either while the cache lives, as before for images.
+- The first start of a zstd image pays for the copy: about 14 s and 40 CPU-seconds for 1 GB on 4 CPUs, inside the start's progress deadline. That did not matter at 629 MiB.
+- An image whose layers mix zstd and gzip is copied whole. skopeo leaves the gzip layers as they are, so the copy costs only the zstd layers.
+- A layer is taken as zstd when its media type contains the word "zstd". The Docker schema 2 type `application/vnd.docker.image.rootfs.diff.tar.zstd` never reaches this code. The independent check found that skopeo 1.13.3 refuses the manifest ("unsupported docker v2s2 media type") when it copies one into an OCI layout, as the pull does, so such an image fails at the pull. The check ran this from a `dir:` source, not a registry; that a registry source behaves the same is inference.
+- zstd:chunked: an image made by skopeo 1.13.3 is refused, correctly. That image is itself inconsistent: its layer decompresses to a digest that is not its config's diff_id. A well-formed zstd:chunked image from a registry was not run.
+- The cache's lock is held while the copy is made, so other pulls and unpacks on the node wait for it: about 8.5 s for 629 MiB.
+- Nothing garbage-collects the cache. Neither an image nor its copy is ever removed while the cache lives. This predates the slice.
+- **The independent check's F2, predating the slice, listed and not fixed:** "`Unpack` looks the image up by reference again, under a second take of the lock, and does not check that it is the digest `Pull` returned. A cache reset by another pull in between, with a moving tag, could unpack another digest than the one reported." The fix is not two or three lines in `internal/agent/image`: `Unpack` would have to take the digest `Pull` returned, and its caller, `internal/agent/agent/exe.go`, belongs to another builder. A later slice can give `Unpack` that digest and refuse a mismatch.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). A gzip copy on the node, made at the first unpack,** rather than a conversion at the pull or a newer umoci (The decision, above).
+2. **New: for the owner to overturn (code). The copy lives under the cache's `gzip/` folder, named by the original manifest's digest,** and is reused while it is whole and checks out.
+3. **New: for the owner to overturn (design). For a zstd image the node reports the digest the registry served,** not the copy's: the image is named by what was pulled, and the copy is only how it is unpacked.
+4. **New: for the owner to overturn (code). The test image is a public one pinned by digest** (ghcr.io/home-assistant/amd64-base), not one built in the script.
+
+No diagnosis code was needed. A failed copy is the existing R0109, "the sandbox did not start", with the reason in what the node said.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text for a documents pass, in **`docs/design.md`** (the workload unit, images) and the ADR that covers the image pull:
+
+> **An image runs from the bytes its digest names, whatever their compression.** The node pulls an image as the registry serves it and checks the declared digest against that manifest before anything else is done with it. When the unpack tool cannot read a layer's compression (zstd, with umoci 0.4.7), the node makes a gzip copy with the same config and unpacks that. The config's layer digests bind the unpacked files to the original. The node reports the digest it pulled. Cost: the copy's layers on disk beside the original's, and about 40 CPU-seconds per GB once, at the first start.
+
+`CONTEXT.md`: no new term.
+
+### The invariants the steps prove
+
+1. **An instance runs exactly the image its workload named.** The digest the node reports is the declared one. Every file of the running instance's root, but the three the node writes, has the SHA-256 of the image's own layers, read with no umoci and no copy (4.2.1). Broken by a copy of another image with no check (B2), 4.2.1 fails.
+2. **The digest is checked before any conversion.** A declared digest the registry does not hold is refused at the pull, and no copy is made (4.2.3).
+3. **An image with gzip layers is unpacked from its own layers**, with no copy (4.2.2). Broken by copying every image (B3), 4.2.2 fails.
+
+### The feature-table sentence
+
+The nearest row is the one for images and the workload unit. Proposed: "An image runs from its declared digest whether its layers are gzip or zstd: a zstd image is unpacked from a gzip copy made on the node, bound to the original by its config, and the node reports the original's digest."
+
+## Build log: 4.2, the fix round (a copy umoci refuses is removed)
+
+Same worktree, same base (`9c57f46`), nothing committed. The independent check said merge, and named two low findings. This round fixes F1 and lists F2 (Limits, above), with the other limits the check named.
+
+### What was changed
+
+- **F1: a copy that umoci refuses is removed.** The check found a hole. A copy that passes `sameImage` but that umoci refuses was kept: a layer or config blob whose bytes changed with the sizes intact (its cases A2 and A4). So every later start of that image on that node failed the same way, no new copy was made, and the words named a diffid mismatch, not the copy's folder. Now, when umoci fails on a copy, `Unpack` removes that copy's folder, still under the cache's lock. The error says "image I: its gzip copy DIR was refused by umoci and removed; the next start makes it again: …", followed by umoci's own words. That start fails; there is no second try within it.
+- **`removeCopy`** removes only `gzip/DIGEST` of the cache, and follows no link: `gzip` and the copy's folder must each be a directory. Otherwise it removes nothing, and the error says the copy "could not be removed". The making of a copy now clears an earlier one the same way.
+- `unpackable` also returns the copy's folder, so `Unpack` knows the image was a copy. Nothing outside `internal/agent/image` changed.
+
+### Files (this round)
+
+- `internal/agent/image/image.go`, `internal/agent/image/image_test.go` (`TestRefusedCopyRemoved`), this log.
+
+### Results (the fix round)
+
+- `go test -count=1 ./internal/agent/image/`: ok. `TestRefusedCopyRemoved` plays umoci with a script that exits 1 with "diffid mismatch", or exits 0, against a cache that holds a zstd image and its copy. Its three cases:
+  - refused: the error says the copy was refused and removed, with umoci's words, and the copy's folder is gone;
+  - taken: the copy is kept;
+  - link: with `gzip` a link to another folder, nothing there is removed, and the error says the copy could not be removed.
+- **Broken once**, with `go test -overlay` of an `image.go` whose removal never runs (the behaviour before this round): FAIL in "refused", "Unpack = …umoci unpack: exit status 1: unpack manifest: layer x: diffid mismatch, want the copy refused and removed, with umoci's words", and in "link".
+- `gofmt -l cmd internal`: nothing. `go vet` and `GOOS=linux go vet` of `./internal/agent/image` and `./internal/agent/agent`: clean.
+- `. ../local.env; ZSTD_SSH=$MICROVM_SSH bash scripts/zstd-image.sh`: `zstd-image.sh (node): 3 of 3 passed`, with the unit tests' PASS before it.
+- The check's own A2 and A4 against the real tools (its `run-vm.sh`) were not run again. The unit test shows the removal with umoci played by a script.
+
+### Chosen, for the owner to overturn
+
+1. **New: for the owner to overturn (code). A copy umoci refuses is removed at once, and that start fails.** The next start, after the agent's backoff, makes the copy again. A copy whose blobs keep changing (a failing disk) is therefore made again at every start, at the copy's cost each time.

@@ -1,6 +1,7 @@
 package fakenode
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -8,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
-	"github.com/oldsj/k8s-nextgen/internal/secrets"
 )
 
 // FileOrders is where the fake node notes each backup and restore order it is sent (protocol
@@ -22,7 +22,7 @@ const FileOrders = "orders"
 
 // noteOrders appends a line for each order among vols to DIR/orders. Each run is noted once,
 // when it is first sent. The repository's key is never written: the line gives its identifier as
-// secrets.BackupKeyID makes it from the key sent ("none" for no key, "malformed" for one that is
+// keyName makes it, as secrets.BackupKeyID does, from the key sent ("none" for no key, "malformed" for one that is
 // not 64 hex digits), and the root key's identifier the order names (key_id).
 func (n *Node) noteOrders(vols []nodeproto.Volume) {
 	var b strings.Builder
@@ -55,11 +55,15 @@ func keyName(hexKey string) string {
 		return "none"
 	}
 	k, err := hex.DecodeString(hexKey)
-	if err != nil || len(k) != secrets.BackupKeyBytes {
+	if err != nil || len(k) != 32 {
 		return "malformed"
 	}
 	defer clear(k)
-	return secrets.BackupKeyID(k)
+	// The same identifier as secrets.BackupKeyID, written out here: the fake node shares only
+	// the schema with the control plane and does not import its packages (scripts/stage2.sh's
+	// import rule). scripts/backup-restore.sh L6.0 fails if the two ever differ.
+	h := sha256.Sum256(append([]byte("nextgen backup repository key id\x00"), k...))
+	return hex.EncodeToString(h[:8])
 }
 
 func orNone(s string) string {

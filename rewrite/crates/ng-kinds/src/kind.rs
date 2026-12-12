@@ -190,11 +190,37 @@ impl Writer<'_> {
     }
 }
 
+/// One step of a kind's migration: convert a field's values to its new type, or to the
+/// fallback where a value does not convert.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Convert {
+    pub field: String,
+    pub fallback: Json,
+}
+
+/// The convert steps a kind object's `migration` names; any other step is not built.
+pub fn migration_steps(authored: &Map<String, Json>) -> Result<Vec<Convert>, KindBad> {
+    let Some(list) = authored.get("migration") else { return Ok(Vec::new()) };
+    let Some(list) = list.as_array() else { return Err(kb(codes::TYPE, "migration", "migration is a list of steps".into())) };
+    let mut out = Vec::new();
+    for step in list {
+        let field = step.get("field").and_then(Json::as_str);
+        match (step.get("step").and_then(Json::as_str), field) {
+            (Some("convert"), Some(field)) => {
+                out.push(Convert { field: field.to_owned(), fallback: step.get("fallback").cloned().unwrap_or(Json::Null) })
+            }
+            (Some(other), _) => return Err(kb(codes::NOT_BUILT, "migration", format!("the migration step {other:?} is not built in this release"))),
+            (None, _) => return Err(kb(codes::REQUIRED, "migration", "a migration step needs step and field".into())),
+        }
+    }
+    Ok(out)
+}
+
 /// Checks a kind object as the kind that describes kinds would, and gives its definition:
 /// field identities from the previous revision by identity or name, new ones from
 /// `next_field`; every default converted to its stored form. A change from `prev` is allowed
 /// when every field keeps its type and no field is removed or added as required; a type
-/// change needs a migration step, which this release does not build (P0508).
+/// change needs a convert step in the same kind object's migration (P0508 without one).
 pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDef>, who: Writer<'_>) -> Result<KindDef, Vec<KindBad>> {
     let person = who.is_person();
     if person && name == KIND_KIND {
@@ -223,11 +249,20 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
         Some("controller") => Converges::Controller,
         Some(c) => return Err(vec![kb(codes::ENUM, "converges", format!("converges is commit or controller, got {c:?}"))]),
     };
-    for k in ["migration", "copies", "diagnoses"] {
+    for k in ["copies", "diagnoses"] {
         if authored.get(k).and_then(Json::as_array).is_some_and(|a| !a.is_empty()) {
             out.push(kb(codes::NOT_BUILT, k, format!("{k} is not built in this release")));
         }
     }
+    // A migration's convert steps: each names a field whose type may change, its objects
+    // rewritten by admission. No other step is built.
+    let converts: Vec<String> = match migration_steps(authored) {
+        Ok(steps) => steps.into_iter().map(|s| s.field).collect(),
+        Err(b) => {
+            out.push(b);
+            Vec::new()
+        }
+    };
     let Some(list) = authored.get("fields").and_then(Json::as_array) else {
         out.push(kb(codes::REQUIRED, "fields", "fields must be a list of fields".into()));
         return Err(out);
@@ -276,7 +311,7 @@ pub fn check_kind(name: &str, authored: &Map<String, Json>, prev: Option<&KindDe
         });
         match old {
             Some(o) => {
-                if !same_type(&f.ty, &o.ty) {
+                if !same_type(&f.ty, &o.ty) && !converts.contains(&f.name) {
                     out.push(kb(codes::FIELD_TYPE, &f.name, "the field's type changed, and a type change needs a migration step".into()));
                 }
                 carry_ids(&mut f.ty, &o.ty);

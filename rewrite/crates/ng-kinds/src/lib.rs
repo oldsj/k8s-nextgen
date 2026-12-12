@@ -8,7 +8,7 @@ mod seed;
 mod types;
 mod value;
 
-pub use kind::{Converges, KIND_KIND, KindBad, KindDef, Writer, check_kind, kind_kind};
+pub use kind::{Convert, Converges, KIND_KIND, KindBad, KindDef, Writer, check_kind, kind_kind, migration_steps};
 pub use seed::{MustResolve, Seed, SeedKind, seed};
 pub use types::{
     Bad, Effect, RefUse, SubField, Type, Unit, convert, describe, display, field_json, parse_field, parse_type, ref_paths, refs,

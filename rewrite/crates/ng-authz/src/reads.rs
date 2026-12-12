@@ -1,19 +1,26 @@
-//! Every read the API makes, each checked against the caller's grants before it answers.
+//! Every read the API makes. Each takes a `ReadProof`, which `prove` makes after testing the
+//! actor's reach: the target (a tenant, or an object named by identity) is resolved at the
+//! read's point and the reach at the latest point, so an as-of read is authorized by today's
+//! grants. A target that does not exist and one the actor may not read both end in `hidden`.
+//!
+//! Reads run on the async thread inside `block_in_place`, so they may borrow the proof; the
+//! server runs on tokio's multi-thread runtime, which that needs.
 
 use crate::catalog::{Catalog, ix, parse_index};
 use crate::erase::{Opener, boxed};
-use crate::{Caller, Reply, hidden, id_text, parse_id, refusal};
-use ng_kinds::{Value, display};
+use crate::proof::{Actor, ReadProof, Reach, Sight, Target, covers, is_secret_kind, reach};
+use crate::{Reply, hidden, id_text, parse_id, refusal};
+use ng_kinds::{Value, decode, display};
 use ng_model::{Body, Id, Index, Page, Paged, Row, State, Verdict};
 use ng_storeapi::{ReadError, Reader, Store, StoreError};
-use serde_json::{Value as Json, json};
+use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 type Query = HashMap<String, String>;
 
-/// Why a read gives no answer: hidden (missing, or not the caller's to read), a bad request,
-/// or a fault of the store.
+/// Why a read gives no answer: hidden (missing, or not the actor's to read), a bad request, or
+/// a fault of the store.
 enum Fail {
     Hidden,
     Bad(String),
@@ -26,12 +33,18 @@ impl From<String> for Fail {
     }
 }
 
+fn fail_reply(f: Fail) -> Reply {
+    match f {
+        Fail::Hidden => hidden(),
+        Fail::Bad(m) => refusal(400, "A0400", &m),
+        Fail::Fault(m) => refusal(500, "S0500", &m),
+    }
+}
+
 fn reply(r: Result<Json, Fail>) -> Reply {
     match r {
         Ok(j) => (200, j),
-        Err(Fail::Hidden) => hidden(),
-        Err(Fail::Bad(m)) => refusal(400, "A0400", &m),
-        Err(Fail::Fault(m)) => refusal(500, "S0500", &m),
+        Err(f) => fail_reply(f),
     }
 }
 
@@ -57,10 +70,91 @@ fn need<'q>(q: &'q Query, k: &str) -> Result<&'q str, Fail> {
     q.get(k).map(String::as_str).ok_or_else(|| Fail::Bad(format!("the query needs {k}")))
 }
 
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Whether an entry is a person's write: a changeset or an approval.
+fn written(body: &Body) -> bool {
+    match body {
+        Body::Changeset { .. } => true,
+        Body::Decision { reason, .. } => reason == "approval",
+        Body::Bootstrap { .. } | Body::Finalize { .. } => false,
+    }
+}
+
 /// The reads, with the store boxed behind them.
 #[derive(Clone)]
 pub struct Reads {
     store: Arc<dyn Opener>,
+}
+
+/// A read's view of what its proof allows, for the catalog's rendering.
+struct View<'p> {
+    reach: &'p Reach,
+}
+
+impl View<'_> {
+    fn sees(&self, c: &Catalog<'_>, tenant: Id, kind: Id) -> Result<bool, String> {
+        Ok(covers(c, self.reach, tenant)? && (self.reach.root || !is_secret_kind(c, kind)?))
+    }
+
+    fn render(&self, c: &Catalog<'_>, row: &Row) -> Result<Json, String> {
+        c.render(row, &|t, k| self.sees(c, t, k))
+    }
+
+    /// Whether a row in the proven tenant may be read: a secret object only through the root.
+    /// The tenant itself is the proof's to test, and is not tested again here.
+    fn readable(&self, c: &Catalog<'_>, row: &Row) -> Result<(), Fail> {
+        if self.reach.root || !is_secret_kind(c, row.kind)? { Ok(()) } else { Err(Fail::Hidden) }
+    }
+}
+
+/// Runs a read at the proof's read point.
+fn run(p: &ReadProof<'_>, f: impl FnOnce(&Catalog<'_>, &View<'_>) -> Result<Json, Fail>) -> Reply {
+    let guard = p.reader.lock().unwrap_or_else(PoisonError::into_inner);
+    let view = View { reach: &p.reach };
+    reply(tokio::task::block_in_place(|| {
+        let c = Catalog::open(&**guard)?;
+        f(&c, &view)
+    }))
+}
+
+/// The tenant a proof is of, when it is of a tenant and not of an object.
+fn tenant_of(p: &ReadProof<'_>) -> Result<Id, Fail> {
+    match &p.target {
+        Target::Tenant { id, .. } => Ok(*id),
+        Target::Object { .. } => Err(Fail::Bad("the query needs tenant".into())),
+    }
+}
+
+/// The object a query names: the proof's own, by identity, or by kind and name in its tenant.
+fn object_of(c: &Catalog<'_>, view: &View<'_>, p: &ReadProof<'_>, q: &Query) -> Result<Row, Fail> {
+    let row = match &p.target {
+        Target::Object { row, .. } => (**row).clone(),
+        Target::Tenant { id, .. } => {
+            let kind = c.kind_row(*id, need(q, "kind")?)?.ok_or(Fail::Hidden)?;
+            c.find(*id, kind.id, need(q, "name")?)?.ok_or(Fail::Hidden)?
+        }
+    };
+    view.readable(c, &row)?;
+    Ok(row)
+}
+
+/// The tenants at and below one, live, nearest first.
+fn subtree(c: &Catalog<'_>, t: Id) -> Result<Vec<Id>, Fail> {
+    let mut out = vec![t];
+    let mut i = 0;
+    while i < out.len() {
+        let at = out[i];
+        for row in all(|p| c.r.list(at, c.tenant_kind, p))? {
+            if row.id != c.root && row.state == State::Live {
+                out.push(row.id);
+            }
+        }
+        i += 1;
+    }
+    Ok(out)
 }
 
 impl Reads {
@@ -72,7 +166,7 @@ impl Reads {
     async fn reader(&self, at: Option<&String>) -> Result<Box<dyn Reader>, Fail> {
         let r = match at {
             Some(s) => {
-                let i = parse_index(s).ok_or_else(|| Fail::Bad(format!("at {s:?} is not an index")))?;
+                let i = parse_index(s).ok_or_else(|| Fail::Bad(format!("{s:?} is not an index")))?;
                 self.store.at(i).await
             }
             None => self.store.latest().await,
@@ -85,78 +179,137 @@ impl Reads {
         })
     }
 
-    /// Runs a read off the async threads, with a catalog of the reader.
-    async fn run(
-        &self,
-        at: Option<&String>,
-        f: impl FnOnce(&Catalog<'_>) -> Result<Json, Fail> + Send + 'static,
-    ) -> Reply {
-        let r = match self.reader(at).await {
-            Ok(r) => r,
-            Err(e) => return reply(Err(e)),
+    /// Proves that an actor may make the read a query names: of the tenant `tenant`, or of the
+    /// object `id` and its tenant, at the point `at` (or `to`, for a diff), else the latest.
+    /// The actor's reach is read at the latest point. Every failure is `hidden`.
+    pub async fn prove<'a>(&self, actor: &'a Actor, q: &Query) -> Result<ReadProof<'a>, Reply> {
+        let at = q.get("at").or_else(|| q.get("to"));
+        let latest = self.reader(None).await.map_err(fail_reply)?;
+        let point = match at {
+            Some(_) => Some(self.reader(at).await.map_err(fail_reply)?),
+            None => None,
         };
-        let out = tokio::task::spawn_blocking(move || {
+        let tested = tokio::task::block_in_place(|| -> Result<(Reach, Target), Fail> {
+            let now = Catalog::open(&*latest)?;
+            let reach = reach(&now, actor)?;
+            let c = match &point {
+                Some(r) => Catalog::open(&**r)?,
+                None => Catalog::open(&*latest)?,
+            };
+            let target = match (q.get("id"), q.get("tenant")) {
+                (Some(id), _) => {
+                    let id = parse_id(id).ok_or_else(|| Fail::Bad(format!("id {id:?} is not an identity")))?;
+                    match c.get(id)? {
+                        Some(row) => {
+                            let path = c.tenant_path(row.tenant)?;
+                            Some(Target::Object { row: Box::new(row), path })
+                        }
+                        None => None,
+                    }
+                }
+                (None, Some(path)) => c.tenant_id(path)?.map(|id| Target::Tenant { id, path: path.clone() }),
+                (None, None) => return Err(Fail::Bad("the query needs tenant or id".into())),
+            };
+            let tenant = target.as_ref().map(|t| match t {
+                Target::Tenant { id, .. } => *id,
+                Target::Object { row, .. } => row.tenant,
+            });
+            // The scope test. The break `break-proof` gives the proof without it.
+            #[cfg(not(feature = "break-proof"))]
+            let ok = match (&reach, tenant) {
+                (Some(r), Some(t)) => covers(&c, r, t)?,
+                (Some(_), None) | (None, Some(_) | None) => false,
+            };
+            #[cfg(feature = "break-proof")]
+            let ok = tenant.is_some();
+            match (ok, reach, target) {
+                (true, Some(r), Some(t)) => Ok((r, t)),
+                (true | false, Some(_) | None, Some(_) | None) => Err(Fail::Hidden),
+            }
+        });
+        let (reach, target) = tested.map_err(fail_reply)?;
+        Ok(ReadProof::new(actor, reach, target, point.unwrap_or(latest)))
+    }
+
+    /// The store's figures: for a root token only.
+    pub async fn status(&self, actor: &Actor) -> Reply {
+        let r = match self.reader(None).await {
+            Ok(r) => r,
+            Err(e) => return fail_reply(e),
+        };
+        let out = tokio::task::block_in_place(|| -> Result<Option<Json>, Fail> {
             let c = Catalog::open(&*r)?;
-            f(&c)
-        })
-        .await;
+            let s = Sight::of(&c, actor)?;
+            if actor.line() != "root" || !s.sees(&c, c.root)? {
+                return Ok(None);
+            }
+            let p = c.r.point();
+            Ok(Some(json!([{"name": "last", "value": ix(p.index)}, {"name": "change", "value": ix(p.change)}])))
+        });
         match out {
-            Ok(r) => reply(r),
-            Err(e) => refusal(500, "S0500", &format!("a read panicked: {e}")),
+            Ok(Some(j)) => (200, j),
+            Ok(None) => refusal(403, "A0101", "the cluster's own figures need a root token"),
+            Err(f) => fail_reply(f),
         }
     }
 
-    pub async fn status(&self) -> Reply {
-        self.run(None, |c| {
-            let p = c.r.point();
-            Ok(json!([{"name": "last", "value": ix(p.index)}, {"name": "change", "value": ix(p.change)}]))
-        })
-        .await
+    /// An operation on the cluster itself (a snapshot, a restore, a node or volume replaced, a
+    /// secret adopted, the controllers listed): admin on the root through a root token, and
+    /// then not built in this slice.
+    pub async fn cluster_op(&self, actor: &Actor) -> Reply {
+        let r = match self.reader(None).await {
+            Ok(r) => r,
+            Err(e) => return fail_reply(e),
+        };
+        let admin = tokio::task::block_in_place(|| -> Result<bool, String> {
+            let c = Catalog::open(&*r)?;
+            Ok(actor.line() == "root" && Sight::of(&c, actor)?.root_admin())
+        });
+        match admin {
+            Ok(true) => refusal(501, "A0501", "this operation is not built in this release"),
+            Ok(false) => refusal(403, "A0101", "the cluster's own operations need admin on the root through a root token"),
+            Err(e) => refusal(500, "S0500", &e),
+        }
     }
 
-    pub async fn object(&self, who: &Caller, q: Query) -> Reply {
-        let who = who.clone();
-        let at = q.get("at").cloned();
-        self.run(at.as_ref(), move |c| {
-            let row = target(c, &who, &q)?;
-            Ok(c.render(&row)?)
+    pub async fn object(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+        run(p, |c, v| {
+            let row = object_of(c, v, p, q)?;
+            Ok(v.render(c, &row)?)
         })
-        .await
     }
 
-    pub async fn objects(&self, who: &Caller, q: Query) -> Reply {
-        let who = who.clone();
-        let at = q.get("at").cloned();
-        self.run(at.as_ref(), move |c| {
-            let path = need(&q, "tenant")?;
-            let t = readable_tenant(c, &who, path)?;
-            let kind = c.kind_row(t, need(&q, "kind")?)?.ok_or(Fail::Hidden)?;
-            let rows = all(|p| c.r.list(t, kind.id, p))?;
-            let out: Result<Vec<Json>, String> = rows.iter().map(|r| c.render(r)).collect();
+    pub async fn objects(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+        run(p, |c, v| {
+            let t = tenant_of(p)?;
+            let kind = c.kind_row(t, need(q, "kind")?)?.ok_or(Fail::Hidden)?;
+            if !v.reach.root && is_secret_kind(c, kind.id)? {
+                return Err(Fail::Hidden);
+            }
+            let rows = all(|pg| c.r.list(t, kind.id, pg))?;
+            let out: Result<Vec<Json>, String> = rows.iter().map(|r| v.render(c, r)).collect();
             Ok(Json::Array(out?))
         })
-        .await
     }
 
-    pub async fn history(&self, who: &Caller, q: Query) -> Reply {
-        let who = who.clone();
-        self.run(None, move |c| {
-            let row = target(c, &who, &q)?;
-            let revs = all(|p| c.r.history(row.id, p))?;
-            let out: Result<Vec<Json>, String> = revs.iter().map(|r| c.render(r)).collect();
+    pub async fn history(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+        run(p, |c, v| {
+            let row = object_of(c, v, p, q)?;
+            let revs = all(|pg| c.r.history(row.id, pg))?;
+            let out: Result<Vec<Json>, String> = revs.iter().map(|r| v.render(c, r)).collect();
             Ok(Json::Array(out?))
         })
-        .await
     }
 
-    pub async fn referrers(&self, who: &Caller, q: Query) -> Reply {
-        let who = who.clone();
-        let at = q.get("at").cloned();
-        self.run(at.as_ref(), move |c| {
-            let row = target(c, &who, &q)?;
+    pub async fn referrers(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+        run(p, |c, v| {
+            let row = object_of(c, v, p, q)?;
             let mut referrers = Vec::new();
-            for rr in all(|p| c.r.refs_to(row.id, p))? {
+            for rr in all(|pg| c.r.refs_to(row.id, pg))? {
                 let Some(from) = c.get(rr.from)? else { continue };
+                if !v.sees(c, from.tenant, from.kind)? {
+                    continue;
+                }
                 let (_, def) = c.kind_of(&from)?;
                 let mut b = c.brief(&from)?;
                 if let Json::Object(m) = &mut b {
@@ -173,18 +326,14 @@ impl Reads {
                 "truncated": false,
             }))
         })
-        .await
     }
 
-    pub async fn kinds(&self, who: &Caller, q: Query) -> Reply {
-        let who = who.clone();
-        let at = q.get("at").cloned();
-        self.run(at.as_ref(), move |c| {
-            let path = need(&q, "tenant")?;
-            let t = readable_tenant(c, &who, path)?;
+    pub async fn kinds(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+        run(p, |c, _v| {
+            let t = tenant_of(p)?;
             let mut by_name: BTreeMap<String, Json> = BTreeMap::new();
             for tenant in c.chain(t)? {
-                for k in all(|p| c.r.list(tenant, c.kind_kind, p))? {
+                for k in all(|pg| c.r.list(tenant, c.kind_kind, pg))? {
                     if by_name.contains_key(&k.name) || k.state != State::Live {
                         continue;
                     }
@@ -198,16 +347,13 @@ impl Reads {
                     by_name.insert(k.name.clone(), Json::Object(m));
                 }
             }
-            Ok(json!({"tenant": path, "index": ix(c.r.point().index), "kinds": by_name.into_values().collect::<Vec<_>>()}))
+            Ok(json!({"tenant": p.path(), "index": ix(c.r.point().index), "kinds": by_name.into_values().collect::<Vec<_>>()}))
         })
-        .await
     }
 
-    pub async fn changesets(&self, who: &Caller, q: Query) -> Reply {
-        let who = who.clone();
-        self.run(None, move |c| {
-            let path = need(&q, "tenant")?;
-            let t = readable_tenant(c, &who, path)?;
+    pub async fn changesets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+        run(p, |c, _v| {
+            let t = tenant_of(p)?;
             let mut out = Vec::new();
             for i in 1..=c.r.point().index.0 {
                 let Some(e) = rd(c.r.entry(Index(i)))? else { continue };
@@ -219,7 +365,7 @@ impl Reads {
                     Body::Bootstrap { .. } | Body::Decision { .. } | Body::Finalize { .. } => continue,
                 };
                 let writer = c.get(e.actor)?.map(|w| w.name).unwrap_or_default();
-                let mut m = serde_json::Map::new();
+                let mut m = Map::new();
                 m.insert("id".into(), json!(id_text(id)));
                 m.insert("writer".into(), json!(writer));
                 m.insert("writer_id".into(), json!(id_text(e.actor)));
@@ -235,48 +381,78 @@ impl Reads {
             }
             Ok(Json::Array(out))
         })
-        .await
     }
 
-    pub async fn diff(&self, who: &Caller, q: Query) -> Reply {
-        let who = who.clone();
-        let to_q = q.get("to").cloned();
-        let from_q = q.get("from").cloned();
-        let Some(from_s) = from_q else { return reply(Err(Fail::Bad("the query needs from".into()))) };
-        let from_r = match self.reader(Some(&from_s)).await {
+    /// The decision entries written in a tenant after an index.
+    pub async fn decisions(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+        run(p, |c, _v| {
+            let t = tenant_of(p)?;
+            let from = match q.get("from") {
+                Some(s) => parse_index(s).ok_or_else(|| Fail::Bad(format!("from {s:?} is not an index")))?,
+                None => Index(0),
+            };
+            let mut out = Vec::new();
+            for i in from.0 + 1..=c.r.point().index.0 {
+                let Some(e) = rd(c.r.entry(Index(i)))? else { continue };
+                if e.tenant != t || e.verdict != Verdict::Applied {
+                    continue;
+                }
+                match &e.body {
+                    Body::Decision { id, reason, read_at, .. } => {
+                        out.push(json!({"id": id_text(*id), "reason": reason, "read_at": ix(*read_at), "index": ix(e.index)}))
+                    }
+                    Body::Bootstrap { .. } | Body::Changeset { .. } | Body::Finalize { .. } => {}
+                }
+            }
+            Ok(json!({"tenant": p.path(), "from": ix(from), "index": ix(c.r.point().index), "decisions": out}))
+        })
+    }
+
+    pub async fn diff(&self, p: &ReadProof<'_>, q: &Query) -> Reply {
+        let Some(from_s) = q.get("from") else { return reply(Err(Fail::Bad("the query needs from".into()))) };
+        let from_r = match self.reader(Some(from_s)).await {
             Ok(r) => r,
             Err(e) => return reply(Err(e)),
         };
-        self.run(to_q.as_ref(), move |c| {
-            let path = need(&q, "tenant")?;
-            let t = readable_tenant(c, &who, path)?;
+        run(p, |c, v| {
+            let t = tenant_of(p)?;
             let before = Catalog::open(&*from_r)?;
             let from = before.r.point().index;
             let to = c.r.point().index;
             if from > to {
                 return Err(Fail::Bad("from is after to".into()));
             }
+            // Every object of the tenant a change after `from` and up to `to` touched. A page
+            // that ends inside an entry is read again from that entry; one entry larger than a
+            // page is read with a larger page.
             let mut ids: Vec<Id> = Vec::new();
             let mut after = from;
-            'feed: loop {
-                let batch = rd(c.r.changed(after, 1000))?;
-                if batch.is_empty() {
-                    break;
+            let mut limit = 1000u32;
+            loop {
+                let batch = rd(c.r.changed(after, limit))?;
+                let (Some(first), Some(last)) = (batch.first().map(|ch| ch.index), batch.last().map(|ch| ch.index)) else { break };
+                let full = batch.len() == limit as usize;
+                if full && first == last {
+                    limit = limit.saturating_mul(10);
+                    continue;
                 }
-                for ch in &batch {
-                    if ch.index > to {
-                        break 'feed;
-                    }
-                    after = ch.index;
-                    if ch.tenant == t && !ids.contains(&ch.id) {
+                for ch in batch.iter().filter(|ch| ch.index <= to && ch.tenant == t) {
+                    if !ids.contains(&ch.id) {
                         ids.push(ch.id);
                     }
                 }
+                if !full || last > to {
+                    break;
+                }
+                after = Index(last.0 - 1);
             }
             let mut objects = Vec::new();
             for id in ids {
                 let old = before.get(id)?.filter(|r| r.state != State::Retired);
                 let Some(new) = c.get(id)? else { continue };
+                if !v.reach.root && is_secret_kind(c, new.kind)? {
+                    continue;
+                }
                 let (krow, def) = c.kind_of(&new)?;
                 let op = match (&old, new.state) {
                     (None, State::Retired) => continue,
@@ -287,49 +463,92 @@ impl Reads {
                 let olds: HashMap<_, Value> =
                     old.as_ref().map(|o| Catalog::values(&def, o).into_iter().map(|(id, _, v)| (id, v)).collect()).unwrap_or_default();
                 let mut fields = Vec::new();
-                for (fid, name, v) in Catalog::values(&def, &new) {
-                    let ty = def.by_id(fid).map(|f| &f.ty);
-                    let Some(ty) = ty else { continue };
+                for (fid, name, val) in Catalog::values(&def, &new) {
+                    let Some(ty) = def.by_id(fid).map(|f| &f.ty) else { continue };
                     match olds.get(&fid) {
-                        Some(o) if *o == v => {}
-                        Some(o) => fields.push(json!({"id": fid.0, "name": name, "old": display(ty, o), "new": display(ty, &v)})),
-                        None if old.is_none() => fields.push(json!({"id": fid.0, "name": name, "new": display(ty, &v)})),
-                        None => fields.push(json!({"id": fid.0, "name": name, "old": Json::Null, "new": display(ty, &v)})),
+                        Some(o) if *o == val => {}
+                        Some(o) => fields.push(json!({"id": fid.0, "name": name, "old": display(ty, o), "new": display(ty, &val)})),
+                        None if old.is_none() => fields.push(json!({"id": fid.0, "name": name, "new": display(ty, &val)})),
+                        None => fields.push(json!({"id": fid.0, "name": name, "old": Json::Null, "new": display(ty, &val)})),
                     }
                 }
                 objects.push(json!({"op": op, "kind": krow.name, "name": new.name, "id": id_text(id), "fields": fields}));
             }
-            Ok(json!({"tenant": path, "from": {"index": ix(from)}, "to": {"index": ix(to)}, "objects": objects}))
+            Ok(json!({"tenant": p.path(), "from": {"index": ix(from)}, "to": {"index": ix(to)}, "objects": objects}))
         })
-        .await
     }
-}
 
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// The tenant at a path, when the caller may read it; hidden otherwise, missing or not.
-fn readable_tenant(c: &Catalog<'_>, who: &Caller, path: &str) -> Result<Id, Fail> {
-    if !who.may_read(path) {
-        return Err(Fail::Hidden);
+    /// What the people's writes in a tenant and the tenants below it came to: for each, the
+    /// entries and bytes charged to it, and who wrote most.
+    pub async fn usage(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+        run(p, |c, _v| {
+            let t = tenant_of(p)?;
+            let tenants = subtree(c, t)?;
+            type Tally = (u64, u64, HashMap<Id, (u64, u64)>);
+            let mut by: HashMap<Id, Tally> = HashMap::new();
+            for i in 1..=c.r.point().index.0 {
+                let Some(e) = rd(c.r.entry(Index(i)))? else { continue };
+                if e.verdict != Verdict::Applied || !written(&e.body) || !tenants.contains(&e.tenant) {
+                    continue;
+                }
+                let tally = by.entry(e.tenant).or_default();
+                tally.0 += 1;
+                tally.1 += u64::from(e.bytes);
+                let a = tally.2.entry(e.actor).or_default();
+                a.0 += 1;
+                a.1 += u64::from(e.bytes);
+            }
+            let mut out = Vec::new();
+            for tid in tenants {
+                let shares = match by.get(&tid) {
+                    None => Vec::new(),
+                    Some((entries, bytes, actors)) => {
+                        let mut heaviest = Vec::new();
+                        for (aid, (n, b)) in actors {
+                            let name = c.get(*aid)?.map(|w| w.name).unwrap_or_default();
+                            heaviest.push((*b, name, *aid, *n));
+                        }
+                        heaviest.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| x.1.cmp(&y.1)));
+                        let heaviest: Vec<Json> = heaviest
+                            .into_iter()
+                            .map(|(b, name, aid, n)| json!({"actor": name, "id": id_text(aid), "entries": n, "bytes": b}))
+                            .collect();
+                        vec![json!({"share": "changes", "entries": entries, "bytes": bytes, "heaviest": heaviest})]
+                    }
+                };
+                out.push(json!({"tenant": c.tenant_path(tid)?, "id": id_text(tid), "state": "live", "shares": shares}));
+            }
+            Ok(json!({"tenant": p.path(), "index": ix(c.r.point().index), "tenants": out}))
+        })
     }
-    c.tenant_id(path)?.ok_or(Fail::Hidden)
-}
 
-/// The object a query names, by `id` (any state) or by `tenant`, `kind` and `name` (live), when
-/// the caller may read its tenant.
-fn target(c: &Catalog<'_>, who: &Caller, q: &Query) -> Result<Row, Fail> {
-    if let Some(id) = q.get("id") {
-        let id = parse_id(id).ok_or_else(|| Fail::Bad(format!("id {id:?} is not an identity")))?;
-        let row = c.get(id)?.ok_or(Fail::Hidden)?;
-        if !who.may_read(&c.tenant_path(row.tenant)?) {
-            return Err(Fail::Hidden);
-        }
-        return Ok(row);
+    /// A tenant's secrets: names and the names of their fields, never a value (this slice keeps
+    /// none).
+    pub async fn secrets(&self, p: &ReadProof<'_>, _q: &Query) -> Reply {
+        run(p, |c, _v| {
+            let t = tenant_of(p)?;
+            let Some(sk) = c.find(c.root, c.kind_kind, "secret")? else { return Ok(Json::Array(Vec::new())) };
+            let def = c.def(&sk)?;
+            let mut out = Vec::new();
+            for row in all(|pg| c.r.list(t, sk.id, pg))? {
+                let field = |name: &str| def.field(name).and_then(|f| row.fields.get(&f.id)).and_then(|raw| decode(raw).ok());
+                let keys: Vec<Json> = match field("keys") {
+                    Some(Value::List(l)) => l
+                        .into_iter()
+                        .filter_map(|v| match v {
+                            Value::Str(s) => Some(json!(s)),
+                            Value::Absent | Value::Int(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_) => None,
+                        })
+                        .collect(),
+                    Some(Value::Absent | Value::Int(_) | Value::Str(_) | Value::Bool(_) | Value::Map(_) | Value::Record(_)) | None => Vec::new(),
+                };
+                let version = match field("version") {
+                    Some(Value::Int(n)) => n,
+                    Some(Value::Absent | Value::Str(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_)) | None => 0,
+                };
+                out.push(json!({"tenant": p.path(), "name": row.name, "id": id_text(row.id), "version": version, "fields": keys}));
+            }
+            Ok(Json::Array(out))
+        })
     }
-    let path = need(q, "tenant")?;
-    let t = readable_tenant(c, who, path)?;
-    let kind = c.kind_row(t, need(q, "kind")?)?.ok_or(Fail::Hidden)?;
-    c.find(t, kind.id, need(q, "name")?)?.ok_or(Fail::Hidden)
 }

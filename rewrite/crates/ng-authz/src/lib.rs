@@ -1,21 +1,25 @@
 //! Actors, tokens, grants, and every read a request may make of a tenant.
 //!
-//! A request reaches the store's reads only through this crate: `Reads` is made from a store
-//! by its one generic constructor, and every method takes the caller and answers a reply, never
-//! a reader. A read the caller may not make gets the same reply as a read of something that
-//! does not exist, and that reply is made in one place, `hidden`.
+//! A request reaches the store's reads only through this crate. `Reads` is made from a store by
+//! its one generic constructor; its reads each take a `ReadProof`, which only `Reads::prove`
+//! makes, from the actor a token is, after testing the actor's reach at the read point. No
+//! public item returns a reader. A read the actor may not make gets the same reply as a read of
+//! something that does not exist, made in one place, `hidden`.
 //!
 //! The catalog (tenant paths, kinds up the tenant tree, an object as the API shows it) is here
-//! too, because both the reads and admission need it; admission calls it with its own reader.
+//! too, because both the reads and admission need it; admission calls it with its own reader,
+//! and asks `Sight` before it names another tenant's object in an answer.
 #![forbid(unsafe_code)]
 
 mod catalog;
 mod creds;
 mod erase;
+mod proof;
 mod reads;
 
 pub use catalog::{Catalog, ix, parse_index, rev_text};
-pub use creds::{Auth, Credential, add_token, remove_token};
+pub use creds::{Auth, Line, add_token, remove_token};
+pub use proof::{Actor, ReadProof, Sight, grant_name, no_write};
 pub use reads::Reads;
 
 use ng_model::Id;
@@ -42,30 +46,6 @@ impl Role {
             Role::Admin => "admin",
             Role::Reader => "reader",
         }
-    }
-}
-
-/// Who a request is: the person its token names, the role and the tenant path it holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Caller {
-    pub person: String,
-    pub role: Role,
-    pub tenant: String,
-}
-
-fn under(path: &str, top: &str) -> bool {
-    path == top || path.strip_prefix(top).is_some_and(|rest| rest.starts_with('/'))
-}
-
-impl Caller {
-    /// Whether the caller may read the tenant at this path.
-    pub fn may_read(&self, path: &str) -> bool {
-        under(path, &self.tenant)
-    }
-
-    /// Whether the caller may write the tenant at this path.
-    pub fn may_write(&self, path: &str) -> bool {
-        self.role == Role::Admin && under(path, &self.tenant)
     }
 }
 
@@ -113,13 +93,5 @@ mod tests {
         assert_eq!(t.len(), 36);
         assert_eq!(parse_id(&t), Some(id));
         assert_eq!(parse_id("nope"), None);
-    }
-
-    #[test]
-    fn grants_cover_the_tree_below() {
-        let c = Caller { person: "p".into(), role: Role::Reader, tenant: "root/a".into() };
-        assert!(c.may_read("root/a/b"));
-        assert!(!c.may_read("root/ab"));
-        assert!(!c.may_write("root/a"));
     }
 }

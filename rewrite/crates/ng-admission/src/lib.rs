@@ -1,6 +1,11 @@
 //! The admission turn: a changeset evaluated into a proposal at one read point and committed;
 //! a plan as the same with no commit; an approval as an evaluation kept for later; request IDs;
-//! the bootstrap entry.
+//! the bootstrap entry; enrolment; `secret set` in its smallest form.
+//!
+//! A write is authorised inside its turn, at the turn's read point: the actor's token is
+//! checked again against the credential file, then `Sight::may_write` tests the tenant path
+//! against the token's line and the actor's grants (A0101, 403, the same for a tenant that does
+//! not exist), then the changeset's own rules (P0402, P0401, P0704), quotas and budgets.
 //!
 //! One turn runs at a time. A turn reads the store at its latest point, evaluates off the async
 //! threads, and commits with that point's `change` as its base, so a proposal evaluated against
@@ -10,12 +15,16 @@
 #![forbid(unsafe_code)]
 
 mod canon;
+mod enrol;
 mod eval;
+mod ledger;
+mod quota;
 
-use eval::{Changeset, Evaluation, Ids};
-use ng_authz::{Caller, Catalog, Reply, hidden, id_text, ix, parse_id, refusal};
+use eval::{Changeset, Evaluation, Ids, Who};
+use ledger::{Ledger, Seen, always_admitted, budget_field};
+use ng_authz::{Actor, Auth, Catalog, Reply, Sight, hidden, id_text, ix, parse_id, refusal};
 use ng_kinds::{Seed, Value, encode, kind_kind};
-use ng_model::{Body, Budget, Caller as ReadCaller, Class, Committed, Fields, Gen, Hash, Id, Index, Op, Proposal, Request, RowOp, Verdict};
+use ng_model::{Body, Budget, Caller as ReadCaller, Class, Committed, Fields, Gen, Hash, Id, Index, Op, Proposal, Request, RowOp, State, Verdict};
 use ng_storeapi::{Reader, Store, StoreError};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
@@ -85,6 +94,25 @@ struct Input {
     changeset: Option<Json>,
     #[serde(default)]
     approval: Option<String>,
+    /// To approve: the person who alone may apply the approval.
+    #[serde(default, rename = "for")]
+    for_person: Option<String>,
+}
+
+/// `secret set` in its smallest form: the secret's name and the names of the fields it holds.
+/// No value is made or kept in this slice.
+#[derive(Clone, Debug)]
+struct SecretSet {
+    name: String,
+    keys: Vec<String>,
+}
+
+/// When enrolment last ran: the credential file's generation, and, while a line waits for its
+/// tenant, the index it was tried at.
+#[derive(Default)]
+struct Enrolled {
+    generation: u64,
+    waiting: Option<Index>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,8 +142,10 @@ enum Step {
 struct Inner {
     engine: Box<dyn Engine>,
     seed: Seed,
+    auth: Arc<Auth>,
     turn: tokio::sync::Mutex<()>,
-    actors: std::sync::Mutex<HashMap<String, Id>>,
+    ledger: std::sync::Mutex<Ledger>,
+    enrolled: std::sync::Mutex<Enrolled>,
 }
 
 /// The admission handle. Cheap to clone.
@@ -151,7 +181,7 @@ fn one_refusal(code: &'static str, object: &str, msg: String) -> Reply {
 
 /// A request's content: what was asked, so the same request ID with other content is told apart.
 fn content(mode: Mode, input: &Input) -> Hash {
-    let doc = json!({"op": mode.op(), "tenant": input.tenant, "changeset": input.changeset, "approval": input.approval});
+    let doc = json!({"op": mode.op(), "tenant": input.tenant, "changeset": input.changeset, "approval": input.approval, "for": input.for_person});
     Hash(Sha256::digest(doc.to_string().as_bytes()).into())
 }
 
@@ -171,30 +201,30 @@ fn field_values(def: &ng_kinds::KindDef, pairs: &[(&str, Value)]) -> Fields {
 }
 
 impl Admission {
-    /// Opens admission on a store, writing the bootstrap entry when the store is empty: the
-    /// root tenant, the kind that describes kinds, the seed's kinds, the release's actor and an
-    /// actor for each person given.
-    pub async fn open<S: Store>(store: Arc<S>, persons: &[String]) -> Result<Admission, String> {
+    /// Opens admission on a store, writing the bootstrap entry when the store is empty (the
+    /// root tenant, the kind that describes kinds, the seed's kinds and the release's actor),
+    /// then enrols the credential file's lines.
+    pub async fn open<S: Store>(store: Arc<S>, auth: Arc<Auth>) -> Result<Admission, String> {
         let seed = ng_kinds::seed()?;
         let a = Admission {
             inner: Arc::new(Inner {
                 engine: Box::new(Boxed(store)),
                 seed,
+                auth,
                 turn: tokio::sync::Mutex::new(()),
-                actors: std::sync::Mutex::new(HashMap::new()),
+                ledger: std::sync::Mutex::new(Ledger::default()),
+                enrolled: std::sync::Mutex::new(Enrolled::default()),
             }),
         };
         let empty = a.inner.engine.latest().await.map_err(|e| format!("the store: {e:?}"))?.point().index == Index(0);
         if empty {
-            a.bootstrap(persons).await?;
+            a.bootstrap().await?;
         }
-        for p in persons {
-            a.ensure_actor(p).await.map_err(|(_, j)| format!("actor {p}: {j}"))?;
-        }
+        a.enrol_now().await.map_err(|(_, j)| format!("enrolment: {j}"))?;
         Ok(a)
     }
 
-    async fn bootstrap(&self, persons: &[String]) -> Result<(), String> {
+    async fn bootstrap(&self) -> Result<(), String> {
         let seed = &self.inner.seed;
         let mut ids = Fresh { ms: self.inner.engine.now().0 };
         let (root, kk, release) = (ids.fresh(), ids.fresh(), ids.fresh());
@@ -225,10 +255,6 @@ impl Admission {
         rows.push(insert(root, root, kind_ids["tenant"], "root", field_values(&tenant.def, &[])));
         let release_fields = field_values(&actor.def, &[("display", Value::Str("release".into())), ("type", Value::Str("release".into()))]);
         rows.push(insert(release, root, kind_ids["actor"], "release", release_fields));
-        for p in persons {
-            let f = field_values(&actor.def, &[("display", Value::Str(p.clone())), ("type", Value::Str("person".into()))]);
-            rows.push(insert(ids.fresh(), root, kind_ids["actor"], p, f));
-        }
         let p = Proposal {
             base: None,
             generation: Gen(1),
@@ -247,114 +273,109 @@ impl Admission {
         Ok(())
     }
 
-    /// Makes the actor object of a person the credential file names, once: a token added while
-    /// the server runs gets its actor at its first request.
-    pub async fn ensure_actor(&self, person: &str) -> Result<(), Reply> {
-        if self.inner.actors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(person) {
-            return Ok(());
+    /// Enrols the credential file's lines when the file changed since the last enrolment, or
+    /// when a line waited for its tenant and the store has moved since. Cheap when neither: the
+    /// API calls it at every request, before the request's own read or turn.
+    pub async fn enrol(&self) -> Result<(), Reply> {
+        let (generation, _) = self.inner.auth.lines();
+        let waiting = {
+            let st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.generation == generation && st.waiting.is_none() {
+                return Ok(());
+            }
+            if st.generation == generation { st.waiting } else { None }
+        };
+        if let Some(at) = waiting {
+            let now = self.inner.engine.latest().await.map_err(|e| store_fault(&e))?.point().index;
+            if now == at {
+                return Ok(());
+            }
         }
+        self.enrol_now().await
+    }
+
+    async fn enrol_now(&self) -> Result<(), Reply> {
         let _turn = self.inner.turn.lock().await;
-        for _ in 0..TRIES {
+        let (generation, lines) = self.inner.auth.lines();
+        for _ in 0..2 * TRIES {
             let r = self.inner.engine.latest().await.map_err(|e| store_fault(&e))?;
             let ms = self.inner.engine.now().0;
-            let person_owned = person.to_owned();
-            let step = tokio::task::spawn_blocking(move || -> Result<Result<Id, Proposal>, String> {
+            let at = r.point().index;
+            let (proposal, waiting) = tokio::task::block_in_place(|| {
                 let c = Catalog::open(&*r)?;
-                let ak = c.kind_row(c.root, "actor")?.ok_or("there is no actor kind")?;
-                if let Some(a) = c.find(c.root, ak.id, &person_owned)? {
-                    return Ok(Ok(a.id));
-                }
-                let release = c.find(c.root, ak.id, "release")?.ok_or("there is no release actor")?;
-                let def = c.def(&ak)?;
-                let mut ids = Fresh { ms };
-                let set = field_values(&def, &[("display", Value::Str(person_owned.clone())), ("type", Value::Str("person".into()))]);
-                let point = c.r.point();
-                Ok(Err(Proposal {
-                    base: Some(point.change),
-                    generation: Gen(1),
-                    tenant: c.root,
-                    actor: release.id,
-                    body: Body::Decision { id: ids.fresh(), target: None, reason: "enrol".into(), read_at: point.index },
-                    request: None,
-                    rows: vec![RowOp {
-                        op: Op::Insert,
-                        id: ids.fresh(),
-                        tenant: c.root,
-                        kind: ak.id,
-                        kind_rev: ak.rev,
-                        class: def.class,
-                        name: person_owned,
-                        rev: 1,
-                        prev: 0,
-                        writer: release.id,
-                        target: None,
-                        set,
-                        old: Fields::new(),
-                    }],
-                    refs: Vec::new(),
-                    resolves: Vec::new(),
-                }))
+                enrol::next(&c, &lines, ms)
             })
-            .await
-            .map_err(|e| fault(&format!("enrolment panicked: {e}")))?
             .map_err(|e| fault(&e))?;
-            match step {
-                Ok(id) => {
-                    self.inner.actors.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(person.to_owned(), id);
-                    return Ok(());
-                }
-                Err(p) => {
-                    let c = self.inner.engine.commit(p).await.map_err(|e| store_fault(&e))?;
-                    match c.verdict {
-                        Verdict::Applied | Verdict::FailedStale | Verdict::FailedName => continue,
-                        Verdict::Replayed | Verdict::FailedRequest | Verdict::FailedPrev | Verdict::FailedIdentity | Verdict::FailedHeld => {
-                            return Err(fault(&format!("enrolling {person}: {:?}", c.verdict)));
-                        }
-                    }
+            let Some(p) = proposal else {
+                let mut st = self.inner.enrolled.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                st.generation = generation;
+                st.waiting = waiting.then_some(at);
+                return Ok(());
+            };
+            let c = self.inner.engine.commit(p).await.map_err(|e| store_fault(&e))?;
+            match c.verdict {
+                Verdict::Applied | Verdict::FailedStale | Verdict::FailedName => continue,
+                Verdict::Replayed | Verdict::FailedRequest | Verdict::FailedPrev | Verdict::FailedIdentity | Verdict::FailedHeld => {
+                    return Err(fault(&format!("enrolment: {:?}", c.verdict)));
                 }
             }
         }
         Err(fault("enrolment did not settle"))
     }
 
-    pub async fn apply(&self, who: &Caller, body: &[u8]) -> Reply {
-        self.turn(Mode::Apply, who, body).await
+    pub async fn apply(&self, who: &Actor, body: &[u8]) -> Reply {
+        self.turn(Mode::Apply, who, body, None).await
     }
 
-    pub async fn plan(&self, who: &Caller, body: &[u8]) -> Reply {
-        self.turn(Mode::Plan, who, body).await
+    pub async fn plan(&self, who: &Actor, body: &[u8]) -> Reply {
+        self.turn(Mode::Plan, who, body, None).await
     }
 
-    pub async fn approve(&self, who: &Caller, body: &[u8]) -> Reply {
-        self.turn(Mode::Approve, who, body).await
+    pub async fn approve(&self, who: &Actor, body: &[u8]) -> Reply {
+        self.turn(Mode::Approve, who, body, None).await
     }
 
-    async fn turn(&self, mode: Mode, who: &Caller, body: &[u8]) -> Reply {
+    /// `secret set` in its smallest form: `{"op": "set", "set": {"generate": [names]}}` writes
+    /// the secret object `name` in `tenant` with those field names and its next version. The
+    /// values are neither made nor kept in this slice.
+    pub async fn secret_apply(&self, who: &Actor, tenant: &str, name: &str, body: &[u8]) -> Reply {
+        let doc: Json = match serde_json::from_slice(body) {
+            Ok(d) => d,
+            Err(e) => return bad(&format!("the request body: {e}")),
+        };
+        if doc["op"] != "set" {
+            return refusal(501, "A0501", "only the op set is built in this release");
+        }
+        let mut keys: Vec<String> = doc["set"]["generate"].as_array().map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+        keys.sort();
+        keys.dedup();
+        let input = serde_json::to_vec(&json!({"tenant": tenant})).unwrap_or_default();
+        self.turn(Mode::Apply, who, &input, Some(SecretSet { name: name.to_owned(), keys })).await
+    }
+
+    async fn turn(&self, mode: Mode, who: &Actor, body: &[u8], secret: Option<SecretSet>) -> Reply {
         let input: Input = match serde_json::from_slice(body) {
             Ok(i) => i,
             Err(e) => return bad(&format!("the request body: {e}")),
         };
-        if !who.may_write(&input.tenant) {
-            return hidden();
-        }
-        if let Err(r) = self.ensure_actor(&who.person).await {
-            return r;
-        }
         let _turn = self.inner.turn.lock().await;
+        // The token again, inside the turn: one removed while its request waited writes nothing.
+        if !self.inner.auth.still(who) {
+            return refusal(401, "A0100", "the token is unknown or has expired");
+        }
         for _ in 0..TRIES {
             let r = match self.inner.engine.latest().await {
                 Ok(r) => r,
                 Err(e) => return store_fault(&e),
             };
-            let inner = self.inner.clone();
-            let input = input.clone();
-            let person = who.person.clone();
-            let ms = self.inner.engine.now().0;
-            let step = tokio::task::spawn_blocking(move || evaluate_turn(mode, &input, &person, &*r, &inner.seed, ms)).await;
+            let (ms, run) = self.inner.engine.now();
+            let step = tokio::task::block_in_place(|| {
+                let at = Turn { mode, input: &input, secret: secret.as_ref(), actor: who, seed: &self.inner.seed, ms, run };
+                evaluate_turn(&at, &*r, &self.inner.ledger)
+            });
             let step = match step {
-                Ok(Ok(s)) => s,
-                Ok(Err(e)) => return fault(&e),
-                Err(e) => return fault(&format!("the evaluation panicked: {e}")),
+                Ok(s) => s,
+                Err(e) => return fault(&e),
             };
             let (proposal, mut reply) = match step {
                 Step::Answer(r) => return r,
@@ -383,20 +404,71 @@ impl Admission {
     }
 }
 
+/// What one turn evaluates.
+struct Turn<'t> {
+    mode: Mode,
+    input: &'t Input,
+    secret: Option<&'t SecretSet>,
+    actor: &'t Actor,
+    seed: &'t Seed,
+    ms: i64,
+    run: i64,
+}
+
 fn hidden_err<T>(r: Result<Option<T>, String>) -> Result<Result<T, Reply>, String> {
     r.map(|o| o.ok_or_else(hidden))
 }
 
+fn text_of(def: &ng_kinds::KindDef, row: &ng_model::Row, name: &str) -> Option<String> {
+    let f = def.field(name)?;
+    match ng_kinds::decode(row.fields.get(&f.id)?).ok()? {
+        Value::Str(s) => Some(s),
+        Value::Absent | Value::Int(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_) => None,
+    }
+}
+
+/// The changeset `secret set` stands for: the secret object with its field names and its next
+/// version.
+fn secret_changeset(c: &Catalog<'_>, tenant: Id, s: &SecretSet) -> Result<Json, String> {
+    let sk = c.kind_row(c.root, "secret")?.ok_or("there is no secret kind")?;
+    let def = c.def(&sk)?;
+    let version = match c.find(tenant, sk.id, &s.name)? {
+        Some(row) => Catalog::values(&def, &row)
+            .into_iter()
+            .find(|(_, n, _)| n == "version")
+            .map_or(0, |(_, _, v)| match v {
+                Value::Int(n) => n,
+                Value::Absent | Value::Str(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_) => 0,
+            }),
+        None => 0,
+    };
+    Ok(json!({"changes": [{"op": "put", "kind": "secret", "name": s.name, "fields": {"version": version + 1, "keys": s.keys}}]}))
+}
+
 /// One turn's evaluation at one read point. Blocking: it reads the store.
-fn evaluate_turn(mode: Mode, input: &Input, person: &str, r: &dyn Reader, seed: &Seed, ms: i64) -> Result<Step, String> {
+fn evaluate_turn(t: &Turn<'_>, r: &dyn Reader, ledger: &std::sync::Mutex<Ledger>) -> Result<Step, String> {
+    let (mode, input, seed) = (t.mode, t.input, t.seed);
     let c = Catalog::open(r)?;
     let point = r.point();
+    let ak = c.kind_row(c.root, "actor")?.ok_or("there is no actor kind")?;
+    let release = c.find(c.root, ak.id, "release")?.ok_or("there is no release actor")?.id;
+    let mut ledger = ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    ledger.fold(&c, release)?;
+
+    // The write test first, before the tenant is looked up: a tenant outside the token's line
+    // is refused the same whether it exists or not.
+    let sight = Sight::of(&c, t.actor)?;
+    if let Err(reply) = sight.may_write(&input.tenant) {
+        return Ok(Step::Answer(reply));
+    }
     let tenant = match hidden_err(c.tenant_id(&input.tenant))? {
         Ok(t) => t,
         Err(reply) => return Ok(Step::Answer(reply)),
     };
-    let ak = c.kind_row(c.root, "actor")?.ok_or("there is no actor kind")?;
-    let actor = c.find(c.root, ak.id, person)?.ok_or_else(|| format!("{person} has no actor"))?.id;
+    let actor = t.actor.id();
+    if c.get(actor)?.is_none_or(|a| a.state != State::Live || a.kind != ak.id) {
+        return Ok(Step::Answer(refusal(401, "A0100", "the token's person is not enrolled")));
+    }
 
     // A request ID seen before: the same request is answered as it was, another refused.
     let mut request = None;
@@ -419,30 +491,34 @@ fn evaluate_turn(mode: Mode, input: &Input, person: &str, r: &dyn Reader, seed: 
         request = Some((id, want));
     }
 
-    // An approval stands for its changeset: evaluated again now, it must make the same diff.
+    // An approval stands for its changeset: evaluated again now, it must make the same diff,
+    // and one made for a named person is applied by that person only.
     let mut approved = None;
-    let cs_json = match (&input.approval, &input.changeset, mode) {
-        (Some(a), None, Mode::Apply) => {
+    let cs_json = match (&input.approval, &input.changeset, mode, t.secret) {
+        (_, _, _, Some(s)) => secret_changeset(&c, tenant, s)?,
+        (Some(a), None, Mode::Apply, None) => {
             let ap = parse_id(a).map(|id| c.get(id)).transpose()?.flatten();
             let apk = c.kind_row(c.root, "approval")?.ok_or("there is no approval kind")?;
-            let ap = ap.filter(|row| row.kind == apk.id && row.tenant == tenant && row.state == ng_model::State::Live);
+            let ap = ap.filter(|row| row.kind == apk.id && row.tenant == tenant && row.state == State::Live);
             let Some(ap) = ap else {
                 return Ok(Step::Answer(one_refusal("P0703", "", format!("there is no approval {a} in this tenant"))));
             };
             let def = c.def(&apk)?;
-            let text = |name: &str| -> Option<String> {
-                let f = def.field(name)?;
-                match ng_kinds::decode(ap.fields.get(&f.id)?).ok()? {
-                    Value::Str(s) => Some(s),
-                    Value::Absent | Value::Int(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_) => None,
-                }
+            let (Some(input_text), Some(diff)) = (text_of(&def, &ap, "input"), text_of(&def, &ap, "diff")) else {
+                return Err("an approval without its input".into());
             };
-            let (Some(input_text), Some(diff)) = (text("input"), text("diff")) else { return Err("an approval without its input".into()) };
+            if let Some(named) = text_of(&def, &ap, "for").filter(|f| !f.is_empty())
+                && named != t.actor.person()
+            {
+                return Ok(Step::Answer(one_refusal("P0704", &id_text(ap.id), format!("the approval is for {named}, who alone may apply it"))));
+            }
             approved = Some(diff);
             serde_json::from_str::<Json>(&input_text).map_err(|e| format!("an approval's input: {e}"))?
         }
-        (None, Some(cs), Mode::Apply | Mode::Plan | Mode::Approve) => cs.clone(),
-        (Some(_), Some(_), Mode::Apply | Mode::Plan | Mode::Approve) | (Some(_), None, Mode::Plan | Mode::Approve) | (None, None, Mode::Apply | Mode::Plan | Mode::Approve) => {
+        (None, Some(cs), Mode::Apply | Mode::Plan | Mode::Approve, None) => cs.clone(),
+        (Some(_), Some(_), Mode::Apply | Mode::Plan | Mode::Approve, None)
+        | (Some(_), None, Mode::Plan | Mode::Approve, None)
+        | (None, None, Mode::Apply | Mode::Plan | Mode::Approve, None) => {
             return Ok(Step::Answer(bad("a request carries a changeset, or (to apply) an approval")));
         }
     };
@@ -450,8 +526,9 @@ fn evaluate_turn(mode: Mode, input: &Input, person: &str, r: &dyn Reader, seed: 
         Ok(cs) => cs,
         Err(e) => return Ok(Step::Answer(bad(&format!("the changeset: {e}")))),
     };
-    let mut ids = Fresh { ms };
-    let ev: Evaluation = eval::evaluate(&c, seed, tenant, actor, &cs, &mut ids)?;
+    let mut ids = Fresh { ms: t.ms };
+    let who = Who { actor, sight: &sight, release, secret_set: t.secret.is_some() };
+    let ev: Evaluation = eval::evaluate(&c, seed, tenant, &who, &ledger, &cs, &mut ids)?;
     let diff_hash = canon::hash_text(&ev.diff);
     if mode == Mode::Plan {
         let rejections: Vec<Json> = ev.rejections.iter().map(eval::Rejection::json).collect();
@@ -468,6 +545,30 @@ fn evaluate_turn(mode: Mode, input: &Input, person: &str, r: &dyn Reader, seed: 
     {
         return Ok(Step::Answer(one_refusal("P0702", "", "the changeset no longer makes the diff that was approved".into())));
     }
+    if mode == Mode::Apply && ev.unchanged() {
+        return Ok(Step::Answer((200, json!({"index": ix(point.index), "objects": [], "outcomes": 0, "unchanged": true}))));
+    }
+
+    // The write budget, at the turn's running time: a refusable write is refused while the
+    // changes level is spent, one never refused for that while the allowance is.
+    if actor != release
+        && let Some(h) = ledger.nearest(&c, tenant)?
+        && let Some(b) = ledger.get(h)
+    {
+        let wb = budget_field(&c)?;
+        let keys: Vec<Vec<ng_model::FieldId>> = ev.rows.iter().map(|r| r.set.keys().copied().collect()).collect();
+        let seen: Vec<Seen<'_>> = ev.rows.iter().zip(&keys).map(|(r, k)| Seen { op: r.op, id: r.id, kind: r.kind, fields: k }).collect();
+        let always = mode == Mode::Apply && ev.refs.is_empty() && ev.resolves.is_empty() && always_admitted(tenant, c.tenant_kind, wb, &seen);
+        let path = c.tenant_path(h)?;
+        if always && b.allowance.at(t.run) <= 0 {
+            return Ok(Step::Answer(refusal(429, "Q0104", &format!("the write budget of tenant {path} has spent its allowance; try again later"))));
+        }
+        if !always && b.changes.at(t.run) <= 0 {
+            return Ok(Step::Answer(refusal(429, "Q0102", &format!("the write budget of tenant {path} is spent; try again later"))));
+        }
+    }
+    drop(ledger);
+
     let with_request = |reply: &Json| {
         request.map(|(id, content)| Request { actor, id, content, reply: reply.to_string().into_bytes() })
     };
@@ -482,6 +583,7 @@ fn evaluate_turn(mode: Mode, input: &Input, person: &str, r: &dyn Reader, seed: 
                     ("input", Value::Str(cs_json.to_string())),
                     ("diff", Value::Str(diff_hash.clone())),
                     ("proposer", Value::Str(id_text(actor))),
+                    ("for", Value::Str(input.for_person.clone().unwrap_or_default())),
                 ],
             );
             let reply = json!({"approval": id_text(id), "diff_hash": diff_hash});
@@ -514,14 +616,14 @@ fn evaluate_turn(mode: Mode, input: &Input, person: &str, r: &dyn Reader, seed: 
             Ok(Step::Commit { proposal: Box::new(proposal), reply })
         }
         Mode::Apply => {
-            if ev.unchanged() {
-                return Ok(Step::Answer((200, json!({"index": ix(point.index), "objects": [], "outcomes": 0, "unchanged": true}))));
-            }
             let cs_id = ids.fresh();
             let mut m = Map::new();
             m.insert("changeset".into(), json!(id_text(cs_id)));
             m.insert("objects".into(), Json::Array(ev.reply_objects.clone()));
-            m.insert("outcomes".into(), json!(ev.rows.len()));
+            m.insert("outcomes".into(), json!(ev.rows.len() - ev.rewritten));
+            if ev.rewritten > 0 {
+                m.insert("rewritten".into(), json!(ev.rewritten));
+            }
             let reply = Json::Object(m);
             let proposal = Proposal {
                 base: Some(point.change),

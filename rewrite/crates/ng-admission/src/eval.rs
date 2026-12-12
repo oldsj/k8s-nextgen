@@ -3,9 +3,10 @@
 //! resolves the store would apply. It writes nothing. A changeset with any rejection is not
 //! proposed; every rejection is found, not only the first.
 
-use crate::canon;
-use ng_authz::{Catalog, id_text, rev_text};
-use ng_kinds::{KIND_KIND, KindDef, Seed, Value, Writer, check_kind, codes, convert, display, encode, refs as ref_uses, valid_name};
+use crate::ledger::Ledger;
+use crate::{canon, quota};
+use ng_authz::{Catalog, Sight, id_text, rev_text};
+use ng_kinds::{KIND_KIND, KindDef, Seed, Type, Value, Writer, check_kind, codes, convert, decode, display, encode, migration_steps, refs as ref_uses, valid_name};
 use ng_model::{Class, FieldId, Fields, Hash, Id, Obligation, Op, Page, Ref, RefSet, Resolve, Row, RowOp, State};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
@@ -90,6 +91,9 @@ struct Item {
     name: String,
     id: Id,
     action: Action,
+    /// For a kind object changed with convert steps: its definition before and after, and the
+    /// steps.
+    convert: Option<(Rc<KindDef>, KindDef, Vec<ng_kinds::Convert>)>,
 }
 
 /// What a changeset would do.
@@ -104,6 +108,8 @@ pub(crate) struct Evaluation {
     pub references: Vec<Json>,
     pub diff: Hash,
     pub changes: u32,
+    /// Objects a kind's convert step rewrote in this entry.
+    pub rewritten: usize,
 }
 
 impl Evaluation {
@@ -202,8 +208,26 @@ fn class_text(c: Class) -> &'static str {
     }
 }
 
+/// Who a changeset is evaluated for: the actor, what it may see, the release's actor, and
+/// whether the changeset comes from `secret set`, the one writer of secret objects.
+pub(crate) struct Who<'s, 'a> {
+    pub actor: Id,
+    pub sight: &'s Sight<'a>,
+    pub release: Id,
+    pub secret_set: bool,
+}
+
 /// Evaluates a changeset in a tenant as an actor.
-pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: &Changeset, ids: &mut dyn Ids) -> Result<Evaluation, String> {
+pub(crate) fn evaluate(
+    c: &Catalog<'_>,
+    seed: &Seed,
+    tenant: Id,
+    who: &Who<'_, '_>,
+    ledger: &Ledger,
+    cs: &Changeset,
+    ids: &mut dyn Ids,
+) -> Result<Evaluation, String> {
+    let actor = who.actor;
     let mut cx = Ctx { c, seed, tenant, rejections: Vec::new() };
     let mut items: Vec<Item> = Vec::new();
     let mut seen: HashSet<(String, String)> = HashSet::new();
@@ -222,6 +246,16 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
             continue;
         };
         let def = c.def(&krow)?;
+        // Actors and grants are written by enrolment only, from the credential file: a token
+        // cannot widen its own rights through the API.
+        if krow.tenant == c.root && (kind == "actor" || kind == "grant") {
+            cx.reject("P0402", kind, name, None, format!("{kind} objects are written by enrolment only, from the credential file"));
+            continue;
+        }
+        if krow.tenant == c.root && kind == "secret" && !who.secret_set {
+            cx.reject("P0403", kind, name, None, "secret objects are written by secret set only".into());
+            continue;
+        }
         if def.class == Class::Decision {
             cx.reject("P0206", kind, name, None, format!("{kind} is a {} kind: only its controller writes one", class_text(def.class)));
             continue;
@@ -231,6 +265,16 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
             continue;
         }
         let cur = c.find(tenant, krow.id, name)?;
+        // One writer per object (ADR 0004): another actor's object is refused, a kind included,
+        // except a kind the release declared, which a person may extend and then writes.
+        if let Some(cur) = &cur {
+            let release_kind = kind == KIND_KIND && cur.writer == who.release;
+            if cur.writer != actor && !release_kind {
+                let w = c.get(cur.writer)?.map(|w| w.name).unwrap_or_default();
+                cx.reject("P0401", kind, name, None, format!("its writer is {w}"));
+                continue;
+            }
+        }
         match ch.op.as_str() {
             "delete" => {
                 let Some(cur) = cur else {
@@ -241,14 +285,21 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
                     cx.reject(codes::KIND_DELETE, kind, name, None, "a kind is not deleted in this release".into());
                     continue;
                 }
-                items.push(Item { kind: kind.into(), krow, def, name: name.into(), id: cur.id, action: Action::Delete { cur } });
+                items.push(Item { kind: kind.into(), krow, def, name: name.into(), id: cur.id, action: Action::Delete { cur }, convert: None });
             }
             "put" => {
                 let empty = Map::new();
                 let authored = ch.fields.as_ref().unwrap_or(&empty);
+                let mut convert_steps = None;
                 let values = if kind == KIND_KIND {
                     match kind_values(&mut cx, name, authored, cur.as_ref())? {
-                        Some(v) => v,
+                        Some((v, new_def)) => {
+                            let steps = migration_steps(authored).unwrap_or_default();
+                            if let (Some(row), false) = (&cur, steps.is_empty()) {
+                                convert_steps = Some((c.def(row)?, new_def, steps));
+                            }
+                            v
+                        }
                         None => continue,
                     }
                 } else {
@@ -270,7 +321,7 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
                         }
                     }
                 };
-                items.push(Item { kind: kind.into(), krow, def, name: name.into(), id, action });
+                items.push(Item { kind: kind.into(), krow, def, name: name.into(), id, action, convert: convert_steps });
             }
             other => cx.reject("P0203", kind, name, None, format!("op {other:?}: put or delete")),
         }
@@ -313,6 +364,13 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
                     continue;
                 };
                 let scope = c.ref_scope(tenant, &tk)?;
+                // The root's actors and grants are its own: a reference to one from a tenant
+                // below is refused whether it exists or not, so it cannot probe who has a token.
+                if scope == c.root && tenant != c.root && tk.tenant == c.root && (u.kind == "actor" || u.kind == "grant") {
+                    cx.reject("P0402", &it.kind, &it.name, Some(&f.name), format!("refers to the root's {} objects, which a tenant does not reference", u.kind));
+                    bad = true;
+                    continue;
+                }
                 let target = match made.get(&(scope, tk.id, u.name.clone())) {
                     Some(id) => Some(*id),
                     None => c.find(scope, tk.id, &u.name)?.map(|r| r.id),
@@ -338,7 +396,14 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
                 if let (Some(t), Json::Object(m)) = (target, &mut r)
                     && state == "resolved"
                 {
-                    m.insert("id".into(), json!(id_text(t)));
+                    // Another tenant's object is named, its identity withheld, unless the actor
+                    // may read it.
+                    if who.sight.sees(c, scope)? && who.sight.sees_kind(c, tk.id)? {
+                        m.insert("id".into(), json!(id_text(t)));
+                    } else {
+                        m.insert("tenant".into(), json!(c.tenant_path(scope)?));
+                        m.insert("withheld".into(), json!(true));
+                    }
                 }
                 references.push(r);
                 list.push(Ref { pos: u.pos, kind: tk.id, tenant: scope, name: u.name, target, obligation: Obligation::Dependency });
@@ -371,13 +436,13 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
                 if rr.r.obligation != Obligation::Dependency || deleted.contains(&rr.from) || replaced.contains(&(rr.from, rr.field)) {
                     continue;
                 }
-                let from = c.get(rr.from)?;
+                let from = c.get(rr.from)?.filter(|f| who.sight.sees(c, f.tenant).unwrap_or(false));
                 let what = match &from {
                     Some(f) => {
                         let (k, d) = c.kind_of(f)?;
                         format!("{} {} through {}", k.name, f.name, Catalog::through(&d, rr.field, rr.r.pos))
                     }
-                    None => id_text(rr.from),
+                    None => "an object in a tenant this token may not read".into(),
                 };
                 cx.reject("P0301", &it.kind, &it.name, None, format!("{what} depends on it"));
             }
@@ -403,6 +468,11 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
             }
             resolves.push(Resolve { from: w.from, field: w.field, pos: w.r.pos, target: it.id });
         }
+    }
+
+    // Memory quotas and the write budget's tree, over the puts and deletes that pass.
+    if cx.rejections.is_empty() {
+        limits(&mut cx, &items, ledger, who.sight)?;
     }
 
     // Rows, replies and the canonical diff.
@@ -478,6 +548,68 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
             Action::Unchanged => {}
         }
     }
+    // A kind changed with convert steps rewrites every live object of the kind, in its tenant
+    // and the tenants below that see it, in this entry: each takes a new revision in the new
+    // kind revision with the converted value, and keeps its writer.
+    let mut rewritten = 0;
+    for it in &items {
+        let (Some((old_def, new_def, steps)), Action::Update { cur, .. }) = (&it.convert, &it.action) else { continue };
+        let mut tenants = vec![tenant];
+        tenants.extend(cx.below(tenant)?);
+        for t in tenants {
+            if c.kind_row(t, &it.name)?.is_none_or(|k| k.id != it.id) {
+                continue;
+            }
+            let mut after = None;
+            loop {
+                let p = c.r.list(t, it.id, Page { after: after.take(), limit: 0 }).map_err(|e| format!("the store's read failed: {e:?}"))?;
+                for obj in p.items.iter().filter(|o| o.state == State::Live) {
+                    let mut set = Fields::new();
+                    let mut olds = Fields::new();
+                    for step in steps {
+                        let (Some(of), Some(nf)) = (old_def.field(&step.field), new_def.field(&step.field)) else { continue };
+                        let old = obj.fields.get(&of.id).and_then(|raw| decode(raw).ok()).or_else(|| of.default.clone()).unwrap_or(Value::Absent);
+                        let new = convert_value(&of.ty, &nf.ty, &old, &step.fallback);
+                        if new != old {
+                            set.insert(nf.id, encode(&new));
+                            olds.insert(of.id, encode(&old));
+                        }
+                    }
+                    if set.is_empty() {
+                        continue;
+                    }
+                    canon_objs.push(canon::Obj {
+                        op: "update",
+                        kind: it.name.clone(),
+                        name: obj.name.clone(),
+                        id: obj.id,
+                        prev: obj.rev,
+                        fields: set.iter().map(|(k, v)| (k.0, olds.get(k).cloned(), v.clone())).collect(),
+                    });
+                    rows.push(RowOp {
+                        op: Op::Update,
+                        id: obj.id,
+                        tenant: obj.tenant,
+                        kind: it.id,
+                        kind_rev: cur.rev + 1,
+                        class: obj.class,
+                        name: obj.name.clone(),
+                        rev: obj.rev + 1,
+                        prev: obj.rev,
+                        writer: obj.writer,
+                        target: obj.target,
+                        set,
+                        old: olds,
+                    });
+                    rewritten += 1;
+                }
+                match p.next {
+                    Some(n) => after = Some(n),
+                    None => break,
+                }
+            }
+        }
+    }
     let canon_refs: Vec<canon::RefSet> = refsets
         .iter()
         .map(|s| canon::RefSet { from: s.from, field: s.field.0, refs: s.refs.iter().map(|r| (r.pos, r.kind, r.tenant, r.name.clone(), r.target)).collect() })
@@ -495,6 +627,7 @@ pub(crate) fn evaluate(c: &Catalog<'_>, seed: &Seed, tenant: Id, actor: Id, cs: 
         references,
         diff,
         changes: u32::try_from(cs.changes.len()).unwrap_or(u32::MAX),
+        rewritten,
     })
 }
 
@@ -519,7 +652,7 @@ fn row_op(op: Op, it: &Item, tenant: Id, actor: Id, rev: u64, prev: u64, set: Fi
 
 /// A kind object's values: the definition checked as the kind that describes kinds would,
 /// shadowing refused above and below, the release's fields kept.
-fn kind_values(cx: &mut Ctx<'_, '_>, name: &str, authored: &Map<String, Json>, cur: Option<&Row>) -> Result<Option<Values>, String> {
+fn kind_values(cx: &mut Ctx<'_, '_>, name: &str, authored: &Map<String, Json>, cur: Option<&Row>) -> Result<Option<(Values, KindDef)>, String> {
     let c = cx.c;
     let prev = match cur {
         Some(row) => Some(c.def(row)?),
@@ -548,7 +681,7 @@ fn kind_values(cx: &mut Ctx<'_, '_>, name: &str, authored: &Map<String, Json>, c
     }
     let reads = if cx.tenant == c.root { cx.seed.kind(name).map(|k| k.reads.as_slice()) } else { None };
     match check_kind(name, authored, prev.as_deref(), Writer::Person { reads }) {
-        Ok(def) => Ok(Some(def.to_values().into_iter().map(|(k, v)| (k, (v, false))).collect())),
+        Ok(def) => Ok(Some((def.to_values().into_iter().map(|(k, v)| (k, (v, false))).collect(), def))),
         Err(bads) => {
             for b in bads {
                 cx.reject(b.code, KIND_KIND, name, b.field.as_deref(), b.msg);
@@ -556,4 +689,133 @@ fn kind_values(cx: &mut Ctx<'_, '_>, name: &str, authored: &Map<String, Json>, c
             Ok(None)
         }
     }
+}
+
+/// A value converted to a field's new type by a convert step: a number or boolean to its text,
+/// a text to a number, else the JSON form converted as written, else the step's fallback.
+fn convert_value(old_ty: &Type, new_ty: &Type, old: &Value, fallback: &Json) -> Value {
+    if *old == Value::Absent {
+        return Value::Absent;
+    }
+    let shown = display(old_ty, old);
+    let base = ng_kinds::type_json(new_ty);
+    let (to_text, to_int) = (base["base"] == "string", base["base"] == "int");
+    let attempt = if let (Json::Number(n), true) = (&shown, to_text) {
+        convert(new_ty, &Json::String(n.to_string())).ok()
+    } else if let (Json::Bool(b), true) = (&shown, to_text) {
+        convert(new_ty, &Json::String(b.to_string())).ok()
+    } else if let (Json::String(s), true) = (&shown, to_int) {
+        s.trim().parse::<i64>().ok().and_then(|n| convert(new_ty, &json!(n)).ok())
+    } else {
+        None
+    };
+    attempt.or_else(|| convert(new_ty, &shown).ok()).or_else(|| convert(new_ty, fallback).ok()).unwrap_or(Value::Absent)
+}
+
+/// The memory quota and write budget checks of a changeset's puts and deletes.
+fn limits(cx: &mut Ctx<'_, '_>, items: &[Item], ledger: &Ledger, sight: &Sight<'_>) -> Result<(), String> {
+    let c = cx.c;
+    let shows = |t: Id| sight.sees(c, t);
+    let tenant = cx.tenant;
+    let wk = c.kind_row(c.root, "workload")?.map(|k| k.id);
+    let mut wls = Vec::new();
+    let mut quotas = Vec::new();
+    let mut budgets: Vec<(bool, Id, String, i64)> = Vec::new();
+    for it in items {
+        let field = |name: &str| it.def.field(name).map(|f| f.id);
+        let value = |values: &Values, name: &str| -> Option<i64> {
+            let id = field(name)?;
+            match values.get(&id).map(|(v, _)| v) {
+                Some(Value::Int(n)) => Some(*n),
+                Some(Value::Absent | Value::Str(_) | Value::Bool(_) | Value::List(_) | Value::Map(_) | Value::Record(_)) | None => Some(0),
+            }
+        };
+        let is_workload = Some(it.krow.id) == wk;
+        let is_tenant = it.krow.id == c.tenant_kind && it.id != c.root;
+        match &it.action {
+            Action::Insert { values } => {
+                if is_workload {
+                    wls.push(quota::Workload { id: it.id, name: it.name.clone(), retire: false, memory: value(values, "memory").unwrap_or(0) });
+                }
+                if is_tenant {
+                    let q = value(values, "memory").unwrap_or(0);
+                    if q > 0 {
+                        quotas.push(quota::Quota { id: it.id, name: it.name.clone(), insert: true, quota: q });
+                    }
+                    let b = value(values, "write_budget").unwrap_or(0);
+                    if b != 0 {
+                        budgets.push((true, it.id, it.name.clone(), b));
+                    }
+                }
+            }
+            Action::Update { values, changed, .. } => {
+                let set = |name: &str| field(name).is_some_and(|f| changed.contains(&f));
+                if is_workload && set("memory") {
+                    wls.push(quota::Workload { id: it.id, name: it.name.clone(), retire: false, memory: value(values, "memory").unwrap_or(0) });
+                }
+                if is_tenant && set("memory") {
+                    quotas.push(quota::Quota { id: it.id, name: it.name.clone(), insert: false, quota: value(values, "memory").unwrap_or(0) });
+                }
+                if is_tenant && set("write_budget") {
+                    budgets.push((false, it.id, it.name.clone(), value(values, "write_budget").unwrap_or(0)));
+                }
+            }
+            Action::Delete { .. } => {
+                if is_workload {
+                    wls.push(quota::Workload { id: it.id, name: it.name.clone(), retire: true, memory: 0 });
+                }
+            }
+            Action::Unchanged => {}
+        }
+    }
+    if let Some(wk) = wk {
+        for (code, object, msg) in quota::check(c, tenant, wk, &wls, &quotas, &shows)? {
+            cx.reject(code, if code == "Q0201" && wls.iter().any(|w| w.name == object) { "workload" } else { "tenant" }, &object, Some("memory"), msg);
+        }
+    }
+    // The write budget's tree (P0605): a budget below what the budgets under it hold, or
+    // budgets below the nearest budgeted tenant that would total more than its own.
+    let mut delta = 0i64;
+    let mut moved = false;
+    for (insert, y, name, b) in &budgets {
+        let (mut own_old, mut held) = (0, 0);
+        if !insert {
+            match ledger.get(*y) {
+                Some(bg) => {
+                    own_old = bg.changes.rate;
+                    held = bg.allowance.rate - own_old;
+                }
+                None if *b > 0 => held = ledger.held_below(c, *y)?,
+                None => {}
+            }
+        }
+        if *b > 0 && held > *b {
+            cx.reject("P0605", "tenant", name, Some("write_budget"), format!("a write budget of {b} bytes a minute is below the {held} the budgets of the tenants under it total"));
+            continue;
+        }
+        let own_new = if *b > 0 { b - held } else { 0 };
+        if *y != tenant {
+            delta += own_new - own_old;
+            moved = true;
+        }
+    }
+    if moved
+        && delta > 0
+        && let Some(h) = ledger.nearest(c, tenant)?
+        && let Some(bg) = ledger.get(h)
+    {
+        let (budget, own) = (bg.allowance.rate, bg.changes.rate);
+        let total = budget - own + delta;
+        if total > budget {
+            let msg = if shows(h)? {
+                let path = c.tenant_path(h)?;
+                format!("tenant {path} has a write budget of {budget} bytes a minute, and the budgets of its nearest budgeted tenants below would total {total}")
+            } else {
+                "the budgets below the nearest tenant above with a write budget would total more than its own".to_owned()
+            };
+            let object = budgets.iter().find(|b| b.1 != tenant).map_or("tenant".to_owned(), |b| b.2.clone());
+            cx.reject("P0605", "tenant", &object, Some("write_budget"), msg);
+        }
+    }
+    Ok(())
 }

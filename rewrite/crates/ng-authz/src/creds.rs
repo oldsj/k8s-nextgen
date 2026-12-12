@@ -1,15 +1,19 @@
 //! The credential file: one line per token, holding the token's SHA-256 and never the token.
 //!
 //! ```text
-//! v1 <sha256 hex> <person> <role> <tenant path> <expires unix seconds | never>
+//! v2 <sha256 hex> <actor id> <person> <role> <tenant path> <expires unix seconds | never>
 //! ```
 //!
-//! `ngd token add` appends a line and prints the token; `ngd token remove` drops its line. The
-//! server reads the file again whenever it changes, so a token added or removed while it runs
-//! takes effect at the next request. Every person, the root token's and a second one alike,
-//! is made the same way.
+//! `ngd token add` appends a line and prints the token; `ngd token remove` drops its line. A
+//! line for a person who already has one, expired or not, takes that line's actor: the same
+//! person is the same writer while any of their lines is in the file. A person whose last line
+//! went is a new actor when added again. The server reads the file again whenever it changes,
+//! so a token added or removed while it runs takes effect at its next request; enrolment
+//! (`ng-admission`) makes the actors and grants the lines describe.
 
-use crate::{Caller, Role};
+use crate::proof::Actor;
+use crate::{Role, id_text, parse_id};
+use ng_model::Id;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -19,12 +23,24 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// One line of the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Credential {
-    pub hash: String,
+struct Credential {
+    hash: String,
+    actor: Id,
+    person: String,
+    role: Role,
+    tenant: String,
+    expires: Option<i64>,
+}
+
+/// A line as enrolment reads it: whose it is, the role and tenant it holds, and whether it
+/// has expired. It carries no token and no hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub actor: Id,
     pub person: String,
     pub role: Role,
     pub tenant: String,
-    pub expires: Option<i64>,
+    pub expired: bool,
 }
 
 fn hash(token: &str) -> String {
@@ -37,30 +53,43 @@ fn now_secs() -> i64 {
 
 fn parse_line(line: &str) -> Result<Credential, String> {
     let f: Vec<&str> = line.split_whitespace().collect();
-    let [v, hash, person, role, tenant, expires] = f.as_slice() else {
-        return Err(format!("a line has {} words, not 6", f.len()));
+    let [v, hash, actor, person, role, tenant, expires] = f.as_slice() else {
+        return Err(format!("a line has {} words, not 7", f.len()));
     };
-    if *v != "v1" {
+    if *v != "v2" {
         return Err(format!("a line of version {v:?}"));
     }
+    let actor = parse_id(actor).ok_or_else(|| format!("actor {actor:?}"))?;
     let role = Role::parse(role).ok_or_else(|| format!("role {role:?}"))?;
     let expires = match *expires {
         "never" => None,
         s => Some(s.parse::<i64>().map_err(|_| format!("expires {s:?}"))?),
     };
-    Ok(Credential { hash: (*hash).to_owned(), person: (*person).to_owned(), role, tenant: (*tenant).to_owned(), expires })
+    Ok(Credential { hash: (*hash).to_owned(), actor, person: (*person).to_owned(), role, tenant: (*tenant).to_owned(), expires })
 }
 
 /// Reads every credential in the file.
-pub fn read_file(path: &Path) -> Result<Vec<Credential>, String> {
+fn read_file(path: &Path) -> Result<Vec<Credential>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     text.lines().filter(|l| !l.trim().is_empty()).map(parse_line).collect()
 }
 
-fn random_token() -> Result<String, String> {
-    let mut b = [0u8; 32];
+fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut b = [0u8; N];
     std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).map_err(|e| format!("random bytes: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(b)
+}
+
+fn random_token() -> Result<String, String> {
+    Ok(random_bytes::<32>()?.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+/// A new actor's identity: random, laid out as a version 4 UUID.
+fn random_actor() -> Result<Id, String> {
+    let mut b = random_bytes::<16>()?;
+    b[6] = 0x40 | (b[6] & 0x0f);
+    b[8] = 0x80 | (b[8] & 0x3f);
+    Ok(Id(b))
 }
 
 /// "1h", "30m", "45s", "2d" or "never", as the unix second it ends at.
@@ -90,10 +119,16 @@ pub fn add_token(path: &Path, person: &str, role: &str, tenant: &str, expires: &
         return Err(format!("tenant {tenant:?}: a path from root"));
     }
     let expires = expiry(expires)?;
+    let existing = if path.exists() { read_file(path)? } else { Vec::new() };
+    let actor = match existing.iter().find(|c| c.person == person) {
+        Some(c) => c.actor,
+        None => random_actor()?,
+    };
     let token = random_token()?;
     let line = format!(
-        "v1 {} {person} {} {tenant} {}\n",
+        "v2 {} {} {person} {} {tenant} {}\n",
         hash(&token),
+        id_text(actor),
         role.name(),
         expires.map_or("never".to_owned(), |e| e.to_string())
     );
@@ -125,6 +160,7 @@ pub fn remove_token(path: &Path, token: &str) -> Result<(), String> {
 struct Loaded {
     stamp: Option<(SystemTime, u64)>,
     by_hash: HashMap<String, Credential>,
+    generation: u64,
 }
 
 /// The server's view of the credential file, read again when it changes.
@@ -135,7 +171,7 @@ pub struct Auth {
 
 impl Auth {
     pub fn open(path: &Path) -> Result<Auth, String> {
-        let a = Auth { path: path.to_owned(), state: Mutex::new(Loaded { stamp: None, by_hash: HashMap::new() }) };
+        let a = Auth { path: path.to_owned(), state: Mutex::new(Loaded { stamp: None, by_hash: HashMap::new(), generation: 0 }) };
         a.reload(true)?;
         Ok(a)
     }
@@ -150,27 +186,49 @@ impl Auth {
         let creds = read_file(&self.path)?;
         st.by_hash = creds.into_iter().map(|c| (c.hash.clone(), c)).collect();
         st.stamp = stamp;
+        st.generation += 1;
         Ok(())
     }
 
-    /// Every person the file names.
-    pub fn persons(&self) -> Vec<String> {
-        let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut p: Vec<String> = st.by_hash.values().map(|c| c.person.clone()).collect();
-        p.sort();
-        p.dedup();
-        p
-    }
-
-    /// The caller a bearer token is, or None for a token that is unknown or has expired. A file
-    /// that cannot be read keeps the last credentials read.
-    pub fn check(&self, token: &str) -> Option<Caller> {
+    /// The file's lines, and a number that moves each time the file is read again. A file that
+    /// cannot be read keeps the last lines read.
+    pub fn lines(&self) -> (u64, Vec<Line>) {
         let _ = self.reload(false);
         let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let c = st.by_hash.get(&hash(token))?;
+        let now = now_secs();
+        let mut out: Vec<Line> = st
+            .by_hash
+            .values()
+            .map(|c| Line {
+                actor: c.actor,
+                person: c.person.clone(),
+                role: c.role,
+                tenant: c.tenant.clone(),
+                expired: c.expires.is_some_and(|e| e <= now),
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.person, &a.tenant, a.role.name()).cmp(&(&b.person, &b.tenant, b.role.name())));
+        (st.generation, out)
+    }
+
+    /// The actor a bearer token is, or None for a token that is unknown or has expired. A file
+    /// that cannot be read keeps the last credentials read.
+    pub fn check(&self, token: &str) -> Option<Actor> {
+        let _ = self.reload(false);
+        let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let h = hash(token);
+        let c = st.by_hash.get(&h)?;
         if c.expires.is_some_and(|e| e <= now_secs()) {
             return None;
         }
-        Some(Caller { person: c.person.clone(), role: c.role, tenant: c.tenant.clone() })
+        Some(Actor::new(c.actor, c.person.clone(), c.role, c.tenant.clone(), h))
+    }
+
+    /// Whether an actor's token is still in the file and unexpired: checked again inside a
+    /// write's turn, so a token removed while its request waited writes nothing.
+    pub fn still(&self, a: &Actor) -> bool {
+        let _ = self.reload(false);
+        let st = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.by_hash.get(a.hash()).is_some_and(|c| c.actor == a.id() && !c.expires.is_some_and(|e| e <= now_secs()))
     }
 }

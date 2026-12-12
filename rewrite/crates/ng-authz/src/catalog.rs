@@ -7,7 +7,7 @@
 
 use crate::id_text;
 use ng_kinds::{KindDef, Value, decode, display, kind_kind, ref_paths};
-use ng_model::{FieldId, Id, Index, Row, State};
+use ng_model::{Body, FieldId, Id, Index, Row, State};
 use ng_storeapi::{ReadError, Reader};
 use serde_json::{Map, Value as Json, json};
 use std::cell::RefCell;
@@ -206,8 +206,10 @@ impl<'a> Catalog<'a> {
         }))
     }
 
-    /// An object as the API shows it, in its kind's revision at the read point.
-    pub fn render(&self, row: &Row) -> Result<Json, String> {
+    /// An object as the API shows it, in its kind's revision at the read point. A reference
+    /// whose target the reader may not see (`sees`, given the target's tenant and kind) is shown
+    /// by name and tenant, its identity withheld.
+    pub(crate) fn render(&self, row: &Row, sees: &dyn Fn(Id, Id) -> Result<bool, String>) -> Result<Json, String> {
         let (krow, def) = self.kind_of(row)?;
         let fields: Vec<Json> = Self::values(&def, row)
             .into_iter()
@@ -219,12 +221,17 @@ impl<'a> Catalog<'a> {
         let mut refs = Vec::new();
         if row.state != State::Retired {
             for rr in rd(self.r.refs_from(row.id))? {
-                refs.push(json!({
-                    "field": Self::ref_field_name(&def, rr.field),
-                    "pos": rr.r.pos,
-                    "name": rr.r.name,
-                    "target": rr.r.target.map(id_text),
-                }));
+                let mut m = Map::new();
+                m.insert("field".into(), json!(Self::ref_field_name(&def, rr.field)));
+                m.insert("pos".into(), json!(rr.r.pos));
+                m.insert("name".into(), json!(rr.r.name));
+                m.insert("tenant".into(), json!(self.tenant_path(rr.r.tenant)?));
+                if sees(rr.r.tenant, rr.r.kind)? {
+                    m.insert("target".into(), json!(rr.r.target.map(id_text)));
+                } else {
+                    m.insert("withheld".into(), json!(true));
+                }
+                refs.push(Json::Object(m));
             }
         }
         let writer = self.get(row.writer)?.map(|w| w.name).unwrap_or_default();
@@ -240,6 +247,11 @@ impl<'a> Catalog<'a> {
         m.insert("index".into(), json!(ix(row.index)));
         m.insert("writer".into(), json!(writer));
         m.insert("writer_id".into(), json!(id_text(row.writer)));
+        if let Some(e) = rd(self.r.entry(row.index))?
+            && let Body::Changeset { id, .. } = e.body
+        {
+            m.insert("changeset".into(), json!(id_text(id)));
+        }
         m.insert("state".into(), json!(Self::state_text(row.state)));
         m.insert("fields".into(), Json::Array(fields));
         m.insert("refs".into(), Json::Array(refs));

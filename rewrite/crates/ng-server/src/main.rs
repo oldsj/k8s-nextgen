@@ -11,6 +11,8 @@
 //! file again when it changes.
 #![forbid(unsafe_code)]
 
+// The controller crate is linked here and called from C4 on; until then nothing names it.
+use ng_decide as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -22,6 +24,9 @@ fn features() -> Vec<&'static str> {
     let mut f = Vec::new();
     if cfg!(feature = "break-refcheck") {
         f.push("break-refcheck");
+    }
+    if cfg!(feature = "break-proof") {
+        f.push("break-proof");
     }
     f
 }
@@ -71,7 +76,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
 async fn serve(o: Opts) -> Result<(), String> {
     let auth = Arc::new(ng_authz::Auth::open(&o.tokens)?);
     let store = Arc::new(ng_memstore::MemStore::new());
-    let admission = ng_admission::Admission::open(store.clone(), &auth.persons()).await?;
+    let admission = ng_admission::Admission::open(store.clone(), auth.clone()).await?;
     let reads = ng_authz::Reads::new(store);
     let app = ng_api::router(ng_api::Api::new(auth, reads, admission));
     let listener = tokio::net::TcpListener::bind(&o.listen).await.map_err(|e| format!("listen {}: {e}", o.listen))?;

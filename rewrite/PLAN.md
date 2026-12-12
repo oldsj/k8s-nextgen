@@ -20,38 +20,41 @@ The spike folders stay as they are and nothing is copied whole. **Carried, as sh
 
 ## The crates
 
-A Cargo workspace at `rewrite/`, edition 2024, `Cargo.lock` committed, the toolchain pinned in `rust-toolchain.toml` to the one the spikes used on Linux. Build output goes to one folder per track outside the tree, named by `CARGO_TARGET_DIR`. Every crate has `#![forbid(unsafe_code)]` but `ng-seglog` and `ng-sqlstate`, which may need one system call each and say why.
+A Cargo workspace at `rewrite/` with its crates under `rewrite/crates/`, edition 2024, `Cargo.lock` committed, the toolchain pinned in `rust-toolchain.toml` to the one the spikes used on Linux. Build output goes to one folder per track outside the tree, named by `CARGO_TARGET_DIR`. Every crate has `#![forbid(unsafe_code)]` but `ng-seglog` and `ng-sqlstate`, which may need one system call each and say why.
 
-| Crate | Track | Owns | May depend on |
+| Crate | Track | Owns | Workspace crates it may depend on |
 |---|---|---|---|
-| `ng-model` | 0 | Plain data both sides share: identities, indexes, the proposal, row operations, references, verdicts. No I/O, no traits. | `serde` |
+| `ng-model` | 0 | Plain data both sides share: identities, indexes, the proposal, row operations, references, verdicts. No I/O, no traits. | none |
 | `ng-storeapi` | 0 | The `Store` and `Reader` traits and their errors. | `ng-model` |
-| `ng-seglog` | S | The log's files: groups, records, checksums, the chain, segments, the floor, the torn-tail rule, `verify`. | `crc32c`, `sha2` |
-| `ng-sqlstate` | S | The state machine on SQLite: tables, the applier and its verdicts, readers, checkpoints, snapshot files, the start rules for the database. The only crate that names `rusqlite`. | `ng-model`, `ng-storeapi`, `rusqlite` |
-| `ng-member` | S | One store member: the only crate that names `openraft`. Adapts `ng-seglog` and `ng-sqlstate` to it, the network, membership, timeouts, and implements `Store`. | the three above, `openraft`, `tokio` |
-| `ng-storebin` | S | The binary `ngstore`: a member served over HTTP for the fault scripts and the measurements, with `verify`, `read` and `rebuild` commands on files. | `ng-member` |
+| `ng-seglog` | S | The log's files: groups, records, checksums, the chain, segments, the floor, the torn-tail rule, `verify`. | none |
+| `ng-sqlstate` | S | The state machine on SQLite: tables, the applier and its verdicts, readers, checkpoints, snapshot files, the start rules for the database. The only crate that names `rusqlite`. | `ng-model`, `ng-storeapi` |
+| `ng-member` | S | One store member: the only crate that names `openraft`. Adapts `ng-seglog` and `ng-sqlstate` to it, the network, membership, timeouts, and implements `Store`. | `ng-model`, `ng-storeapi`, `ng-seglog`, `ng-sqlstate` |
+| `ng-storebin` | S | The binary `ngstore`: a member served over HTTP for the fault scripts and the measurements, with `verify`, `read` and `rebuild` commands on files. | `ng-model`, `ng-storeapi`, `ng-member` |
 | `ng-memstore` | C | `Store` in memory, with the same verdicts. The core's first store and a test double after. | `ng-model`, `ng-storeapi` |
-| `ng-storecheck` | C | The store's invariants as about ten checks generic over `Store`. Track S calls it against the real store from its own tests. | `ng-storeapi` |
-| `ng-kinds` | C | The type tree, the value tree, their walkers, the check of a kind object, the seed, and the encoding of a value to `Raw`. | `ng-model`, `serde` |
+| `ng-storecheck` | C | The store's invariants as about ten checks generic over `Store`. Track S calls it against the real store from its own tests. | `ng-model`, `ng-storeapi` |
+| `ng-kinds` | C | The type tree, the value tree, their walkers, the check of a kind object, the seed, and the encoding of a value to `Raw`. | `ng-model` |
 | `ng-authz` | C | Actors, tokens, grants, the read proof, and every read a request may make of a tenant. | `ng-model`, `ng-storeapi`, `ng-kinds` |
-| `ng-admission` | C | The admission turn: evaluate a changeset or a decision into a proposal, plan as the same with no commit, references, deletion, request IDs, the canonical diff. | `ng-authz` and what it depends on |
-| `ng-api` | C | The HTTP routes of the conformance cases. | `ng-model`, `ng-kinds`, `ng-authz`, `ng-admission`, `axum` |
+| `ng-admission` | C | The admission turn: evaluate a changeset or a decision into a proposal, plan as the same with no commit, references, deletion, request IDs, the canonical diff. | `ng-model`, `ng-storeapi`, `ng-kinds`, `ng-authz` |
+| `ng-api` | C | The HTTP routes of the conformance cases. | `ng-model`, `ng-kinds`, `ng-authz`, `ng-admission` |
 | `ng-decide` | C | Controllers' functions. `#![no_std]`, no dependencies. | nothing |
-| `ng-server` | C | The binary `ngd`: opens a store, hands it to `ng-authz` and `ng-admission`, serves `ng-api`. Wiring only. | all of track C, `ng-member` |
+| `ng-server` | C | The binary `ngd`: opens a store, hands it to `ng-authz` and `ng-admission`, serves `ng-api`. Wiring only. | all of track C, `ng-model`, `ng-storeapi`, `ng-member` |
+
+The last column is an allow table for edges between workspace crates, and `checks/deps.sh` fails on any other edge. External crates are not listed per crate: a crate may use any external crate declared in the root `[workspace.dependencies]`, within the bans below, and adding one to the root is a request in a hand-back. `ng-storecheck` may also be a test dependency of `ng-member` and `ng-memstore`. The load client is not a crate: it is a Go program under `rewrite/tools/`, standard library only, written by track S.
 
 The boundaries are the ones a compiler can hold:
 
-- **A controller's function cannot write, reach the store or read the clock.** `ng-decide` takes its view by shared reference, has no dependency and no standard library. `checks/deps.sh` also fails on `extern crate`, `static` and `unsafe` in its source, the holes the spike named. A reference cast to an address stays a matter for review.
+- **A controller's function cannot write, reach the store or read the clock.** `ng-decide` takes its view by shared reference, has no dependency and no standard library. `checks/deps.sh` also fails on `static`, `unsafe` and any `extern crate` but `alloc` in its source, the holes the spike named. A reference cast to an address stays a matter for review.
 - **A read of a tenant cannot be reached without a proof.** Only `ng-authz` makes a `ReadProof` (private fields, no `Clone`, `Default` or `Deserialize`, borrowed from the actor it was checked for), and only `ng-authz` and `ng-admission` depend on `ng-storeapi`. `ng-api` does not, so a handler cannot name an unscoped read, and no public item of `ng-authz` or `ng-admission` returns a `Reader` or carries a store type parameter. Admission needs unscoped reads (a referrer in another tenant, a waiting reference); it asks `ng-authz` for a proof before it names another tenant's object in an answer. Tenant ancestry is resolved once for a request, at its read point, into the proof.
-- **A type construct cannot be missed by a walker.** `Type` and `Value` are closed enums in `ng-kinds`; `clippy::wildcard_enum_match_arm` is denied there and on every match over `Op` and `Verdict`.
-- **`openraft` and `rusqlite` are each named by one crate.** `checks/deps.sh` reads `cargo metadata` and fails on any other, on a dependency of `ng-decide`, and on `ng-api` depending on a store crate.
+- **A type construct cannot be missed by a walker.** `Type` and `Value` are closed enums in `ng-kinds`; `clippy::wildcard_enum_match_arm` is denied in the whole workspace, since Clippy cannot limit it to named enums. A match on a foreign enum that must keep a `_` arm takes a local allow with its reason, and the gate prints how many there are.
+- **`openraft` and `rusqlite` are each named by one crate.** `checks/deps.sh` reads `cargo metadata` and fails on any other, on a dependency of `ng-decide`, on `ng-seglog` naming `tokio`, and on `ng-api` depending on a store crate.
 
 ## The contract between the store and the core
 
 Slice 0 types these in as written. Track C builds against `ng-memstore` from its first hour and moves `ngd` onto `ng-member` when S1 lands. The store never decodes a field value and knows no kind: a kind is an object like any other (ADR 0001).
 
 ```rust
-// ng-model: data only. Every type derives Clone, Debug, PartialEq, Serialize, Deserialize (deny_unknown_fields).
+// ng-model: data only. Every type derives Clone, Debug, PartialEq, Eq, Serialize, Deserialize (deny_unknown_fields).
+// Id, Index, Gen, FieldId and Hash also derive Copy, Hash, PartialOrd, Ord; the enums with no data derive Copy.
 pub struct Id(pub [u8; 16]);     // an identity, in the UUIDv7 layout, made by the leader's admission
 pub struct Index(pub u64);       // a log index
 pub struct Gen(pub u32);         // the recovery generation: 1 until a restore exists
@@ -86,7 +89,7 @@ pub enum Body {
 }
 pub struct Proposal {
     pub base: Option<Index>,  // the read point's `change` it was evaluated at; None only for the bootstrap and the store's tools
-    pub gen: Gen, pub tenant: Id, pub actor: Id,   // the tenant is the one charged
+    pub generation: Gen, pub tenant: Id, pub actor: Id,   // the tenant is the one charged
     pub body: Body, pub request: Option<Request>,
     pub rows: Vec<RowOp>, pub refs: Vec<RefSet>, pub resolves: Vec<Resolve>,
 }
@@ -107,7 +110,7 @@ pub struct Change { pub index: Index, pub op: Op, pub id: Id, pub tenant: Id, pu
 pub enum Caller { System, Tenant(Id) }                            // whose share of the readers a read draws on
 pub struct Budget { pub caller: Caller, pub millis: u32 }
 
-// ng-storeapi
+// ng-storeapi: both errors derive Clone, Debug, PartialEq, Eq.
 pub enum StoreError { NotLeader { leader: Option<u64> }, Unknown, TooLarge, NotYet, Busy, Stopped }
 pub enum ReadError { Expired, Reset, Engine(String) }
 

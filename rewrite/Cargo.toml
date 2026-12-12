@@ -1,0 +1,58 @@
+# The rewrite's workspace. The plan is PLAN.md. checks/deps.sh holds which workspace crate may
+# depend on which, and the few bans on external crates. External crates are declared here
+# once, at exact versions; any crate may name one with `workspace = true` and add features in
+# its own manifest. A crate not declared here fails the gate: adding one is a request.
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/ng-model",
+    "crates/ng-storeapi",
+    "crates/ng-seglog",
+    "crates/ng-sqlstate",
+    "crates/ng-member",
+    "crates/ng-storebin",
+    "crates/ng-memstore",
+    "crates/ng-storecheck",
+    "crates/ng-kinds",
+    "crates/ng-authz",
+    "crates/ng-admission",
+    "crates/ng-api",
+    "crates/ng-decide",
+    "crates/ng-server",
+]
+# Compile checks are crates of their own, run one at a time by checks/compile.sh.
+exclude = ["checks"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+
+[workspace.lints.clippy]
+# PLAN.md: no wildcard arm on `Type`, `Value`, `Op` or `Verdict`. Clippy cannot scope a lint
+# to a type, so it is denied on every match in the workspace.
+wildcard_enum_match_arm = "deny"
+
+[workspace.dependencies]
+ng-model = { path = "crates/ng-model" }
+ng-storeapi = { path = "crates/ng-storeapi" }
+ng-seglog = { path = "crates/ng-seglog" }
+ng-sqlstate = { path = "crates/ng-sqlstate" }
+ng-member = { path = "crates/ng-member" }
+ng-memstore = { path = "crates/ng-memstore" }
+ng-storecheck = { path = "crates/ng-storecheck" }
+ng-kinds = { path = "crates/ng-kinds" }
+ng-authz = { path = "crates/ng-authz" }
+ng-admission = { path = "crates/ng-admission" }
+ng-api = { path = "crates/ng-api" }
+ng-decide = { path = "crates/ng-decide" }
+
+openraft = { version = "=0.10.2", default-features = false, features = ["tokio-rt", "serde"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
+tokio = { version = "=1.54.2", features = ["rt", "rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio", "query", "json"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+crc32c = "=0.6.9"
+sha2 = { version = "=0.11.3", default-features = false }

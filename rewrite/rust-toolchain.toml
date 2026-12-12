@@ -1,0 +1,5 @@
+# The toolchain the spikes used on Linux (PLAN.md, "The crates").
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

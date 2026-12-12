@@ -1,0 +1,12 @@
+[package]
+name = "ng-model"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# checks/deps.sh holds the edges between workspace crates and the bans on external ones.
+[dependencies]
+serde.workspace = true

@@ -1,0 +1,27 @@
+[package]
+name = "ng-server"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ngd"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+# checks/deps.sh holds the edges between workspace crates and the bans on external ones.
+[dependencies]
+ng-memstore.workspace = true
+ng-storecheck.workspace = true
+ng-kinds.workspace = true
+ng-authz.workspace = true
+ng-admission.workspace = true
+ng-api.workspace = true
+ng-decide.workspace = true
+ng-model.workspace = true
+ng-storeapi.workspace = true
+ng-member.workspace = true
+tokio.workspace = true
+axum.workspace = true

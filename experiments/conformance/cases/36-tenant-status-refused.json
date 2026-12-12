@@ -1,0 +1,9 @@
+{
+  "case": "tenant-status-refused",
+  "invariant": "The cluster's own figures are the root's: a token below the root is refused status (A0101, 403).",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [{"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "alice", "method": "GET", "path": "/v1/status"},
+  "expect": {"outcome": "refused", "status": 403, "codes": ["A0101"]}
+}

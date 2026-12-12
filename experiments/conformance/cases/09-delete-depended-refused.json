@@ -1,6 +1,7 @@
 {
   "case": "delete-depended-refused",
   "invariant": "A delete that would leave a dangling reference is refused; the target stays live and nothing is written.",
+  "tags": ["core"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},

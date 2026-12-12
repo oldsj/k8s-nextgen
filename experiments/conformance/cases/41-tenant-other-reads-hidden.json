@@ -1,0 +1,41 @@
+{
+  "case": "tenant-other-reads-hidden",
+  "invariant": "Every other read of another tenant gets the answer a tenant that does not exist gets (H0101): its changesets, decisions, kinds, usage, and the referrers of its object; the token reads each for its own tenant.",
+  "tags": ["tenants", "history"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "b", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"as": "alice", "method": "POST", "path": "/v1/apply", "save": "a", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "GET", "path": "/v1/changesets", "query": {"tenant": "{t:b}"}},
+  "after": [
+    {"as": "alice", "method": "GET", "path": "/v1/changesets", "outcome": "refused", "save": "missing", "query": {"tenant": "{t:b}-nosuch"}},
+    {"as": "alice", "method": "GET", "path": "/v1/decisions", "outcome": "refused", "save": "decisions", "query": {"tenant": "{t:b}", "from": "$b.index"}},
+    {"as": "alice", "method": "GET", "path": "/v1/kinds", "outcome": "refused", "save": "kinds", "query": {"tenant": "{t:b}"}},
+    {"as": "alice", "method": "GET", "path": "/v1/usage", "outcome": "refused", "save": "usage", "query": {"tenant": "{t:b}"}},
+    {"as": "alice", "method": "GET", "path": "/v1/referrers", "outcome": "refused", "save": "referrers", "query": {"id": "$b.objects.0.id"}},
+    {"as": "alice", "method": "GET", "path": "/v1/referrers", "outcome": "refused", "save": "referrersbyname", "query": {"tenant": "{t:b}", "kind": "workload", "name": "api"}},
+    {"as": "alice", "method": "GET", "path": "/v1/changesets", "save": "own", "query": {"tenant": "{t:a}"}},
+    {"as": "alice", "method": "GET", "path": "/v1/kinds", "save": "ownkinds", "query": {"tenant": "{t:a}"}},
+    {"as": "alice", "method": "GET", "path": "/v1/usage", "save": "ownusage", "query": {"tenant": "{t:a}"}},
+    {"as": "alice", "method": "GET", "path": "/v1/referrers", "save": "ownreferrers", "query": {"id": "$a.objects.0.id"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 404,
+    "codes": ["H0101"],
+    "figures": [
+      {"figure": "test", "equals": "$missing"},
+      {"figure": "decisions", "equals": "$missing"},
+      {"figure": "kinds", "equals": "$missing"},
+      {"figure": "usage", "equals": "$missing"},
+      {"figure": "referrers", "equals": "$missing"},
+      {"figure": "referrersbyname", "equals": "$missing"},
+      {"figure": "own", "contains": {"id": "$a.changeset"}},
+      {"figure": "own", "lacks": {"id": "$b.changeset"}},
+      {"figure": "ownkinds.kinds", "contains": {"name": "workload"}},
+      {"figure": "ownusage.tenant", "equals": "{t:a}"},
+      {"figure": "ownreferrers.object.id", "equals": "$a.objects.0.id"}]
+  }
+}

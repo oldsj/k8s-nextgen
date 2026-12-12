@@ -1,0 +1,33 @@
+{
+  "case": "tenant-ref-to-root-withheld",
+  "invariant": "A reference whose target lies in a tenant the token may not read, such as a gateway in the root, is shown to it by name and tenant with the identity withheld; the root sees the identity.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "root", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10"}},
+      {"op": "put", "kind": "domain", "name": "dom-{run}", "fields": {"domain": "{run}.example.com",
+        "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns",
+        "directory": "https://127.0.0.1:1/directory"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}},
+      {"op": "put", "kind": "route", "name": "api", "fields": {"host": "api.{run}.example.com", "to": "api", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}}],
+  "test": {"as": "alice", "method": "GET", "path": "/v1/object", "query": {"tenant": "{t:a}", "kind": "route", "name": "api"}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "route", "name": "api"}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "delete", "kind": "gateway", "name": "edge-{run}"},
+      {"op": "delete", "kind": "domain", "name": "dom-{run}"}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "route", "name": "api", "refs": [
+      {"field": "gateway", "pos": 0, "name": "edge-{run}", "target": "$root.objects.name=edge-{run}.id"},
+      {"field": "to", "pos": 0, "name": "api", "target": "$test.refs.field=to.target"}]}],
+    "figures": [
+      {"figure": "test.refs", "contains": {"field": "gateway", "name": "edge-{run}", "tenant": "root", "withheld": true}},
+      {"figure": "test.refs.field=gateway.target", "absent": true},
+      {"figure": "test.refs", "contains": {"field": "to", "name": "api"}}]
+  }
+}

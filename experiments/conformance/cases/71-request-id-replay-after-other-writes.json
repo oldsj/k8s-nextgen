@@ -1,0 +1,24 @@
+{
+  "case": "request-id-replay-after-other-writes",
+  "invariant": "A request replayed after other writes changed its object returns the first answer and changes nothing: it does not write the first content again over the later write.",
+  "tags": ["requests"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "later", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.36"}}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}],
+    "figures": [
+      {"figure": "test.replayed", "equals": true},
+      {"figure": "test.changeset", "equals": "$first.changeset"},
+      {"figure": "test.index", "equals": "$first.index"}]
+  }
+}

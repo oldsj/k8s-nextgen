@@ -1,0 +1,22 @@
+{
+  "case": "approval-stale-after-recreate",
+  "invariant": "An approval names identities, not names: when its target is deleted and made again under the same name with the same fields before apply, the approval is refused (P0702) and the new object is not changed.",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/approve", "save": "ap", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "api"}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "again", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "approval": "$ap.approval"}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0702"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$again.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.37"}}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}]
+  }
+}

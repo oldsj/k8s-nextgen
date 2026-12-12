@@ -1,6 +1,7 @@
 {
   "case": "as-of-after-delete",
   "invariant": "A deleted object is gone from the current read, and still read back as of an index before its delete.",
+  "tags": ["history"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "old", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],

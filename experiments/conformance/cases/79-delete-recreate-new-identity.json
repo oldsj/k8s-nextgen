@@ -1,0 +1,29 @@
+{
+  "case": "delete-recreate-new-identity",
+  "invariant": "A name made again after its object's delete is a new object: a new identity at revision 1, while the old identity still reads as retired and its history ends there.",
+  "tags": ["core", "history"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "old", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "workload", "name": "api"}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "oldnow", "query": {"id": "$old.objects.0.id"}},
+    {"method": "GET", "path": "/v1/history", "save": "oldhist", "query": {"id": "$old.objects.0.id"}},
+    {"method": "GET", "path": "/v1/history", "save": "newhist", "query": {"id": "$test.objects.0.id"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$test.objects.0.id", "state": "live"}],
+    "figures": [
+      {"figure": "test.objects.0.op", "equals": "insert"},
+      {"figure": "test.objects.0.rev", "equals": "1.1"},
+      {"figure": "oldnow.state", "equals": "retired"},
+      {"figure": "oldhist", "contains": {"state": "live", "id": "$old.objects.0.id"}},
+      {"figure": "oldhist", "contains": {"state": "retired", "id": "$old.objects.0.id"}},
+      {"figure": "oldhist", "lacks": {"id": "$test.objects.0.id"}},
+      {"figure": "newhist", "lacks": {"id": "$old.objects.0.id"}}]
+  }
+}

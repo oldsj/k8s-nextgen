@@ -1,0 +1,15 @@
+{
+  "case": "tenant-cluster-ops-refused",
+  "invariant": "The cluster's own operations need admin on the root through a root token: a tenant's admin is refused a snapshot, a live restore, a node's removal, a volume's replacement, a secret's adoption and the list of controllers (A0101, 403).",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [{"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/snapshot"},
+  "after": [
+    {"as": "alice", "method": "POST", "path": "/v1/restore/live", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {}},
+    {"as": "alice", "method": "POST", "path": "/v1/node/remove", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {}},
+    {"as": "alice", "method": "POST", "path": "/v1/volume/replace", "outcome": "refused", "status": 403, "codes": ["A0101"], "body": {}},
+    {"as": "alice", "method": "POST", "path": "/v1/secret/adopt/plan", "outcome": "refused", "status": 403, "codes": ["A0101"], "query": {"tenant": "{t:a}", "name": "db"}, "body": {}},
+    {"as": "alice", "method": "GET", "path": "/v1/controllers", "outcome": "refused", "status": 403, "codes": ["A0101"]}],
+  "expect": {"outcome": "refused", "status": 403, "codes": ["A0101"]}
+}

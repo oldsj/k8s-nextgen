@@ -1,0 +1,26 @@
+{
+  "case": "decision-kinds-not-written",
+  "invariant": "Declared state is a person's and decisions are the controllers': a person's put of a placement, an instance or an outcome is refused (P0206), and a tenant cannot declare a decision kind of its own (P0502).",
+  "tags": ["core"],
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "placement", "name": "p1", "fields": {}},
+    {"op": "put", "kind": "instance", "name": "i1", "fields": {}},
+    {"op": "put", "kind": "outcome", "name": "o1", "fields": {}}]}}},
+  "after": [{"method": "POST", "path": "/v1/apply", "outcome": "refused", "save": "decl", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "mine", "fields": {"class": "decision", "fields": [
+      {"name": "x", "type": {"base": "int"}, "effect": "live"}]}}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0206"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "placement", "name": "p1", "exists": false},
+      {"tenant": "{t:a}", "kind": "kind", "name": "mine", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0206", "object": "p1"}},
+      {"figure": "test.rejections", "contains": {"code": "P0206", "object": "i1"}},
+      {"figure": "test.rejections", "contains": {"code": "P0206", "object": "o1"}},
+      {"figure": "decl.rejections", "contains": {"code": "P0502", "object": "mine", "field": "class"}}]
+  }
+}

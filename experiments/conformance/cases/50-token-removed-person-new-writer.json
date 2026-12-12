@@ -1,0 +1,25 @@
+{
+  "case": "token-removed-person-new-writer",
+  "invariant": "A person removed and added again under one name is a new writer and inherits nothing: after their only token is removed, a new token for the same person is refused a put of what the old token wrote (P0401), and the object keeps its value and its writer's identity.",
+  "tags": ["writers", "tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "old", "person": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"as": "old", "method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "GET", "path": "/v1/object", "save": "before", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}},
+    {"remove_token": "old"},
+    {"wait_ms": 2500},
+    {"as": "old", "method": "GET", "path": "/v1/objects", "outcome": "refused", "status": 401, "codes": ["A0100"], "query": {"tenant": "{t:a}", "kind": "workload"}},
+    {"token": {"name": "new", "person": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "new", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+  "after": [{"method": "GET", "path": "/v1/object", "save": "now", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0401"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.37"}}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}],
+    "figures": [{"figure": "now.writer_id", "equals": "$before.writer_id"}]
+  }
+}

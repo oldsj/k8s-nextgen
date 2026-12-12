@@ -1,0 +1,12 @@
+{
+  "case": "token-expired-refused",
+  "invariant": "A token that has expired is refused (A0100), though it read its tenant before its expiry.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"token": {"name": "eve", "tenant": "{t:a}", "role": "admin", "expires": "3s"}},
+    {"as": "eve", "method": "GET", "path": "/v1/objects", "query": {"tenant": "{t:a}", "kind": "workload"}},
+    {"wait_ms": 4000}],
+  "test": {"as": "eve", "method": "GET", "path": "/v1/objects", "query": {"tenant": "{t:a}", "kind": "workload"}},
+  "expect": {"outcome": "refused", "codes": ["A0100"]}
+}

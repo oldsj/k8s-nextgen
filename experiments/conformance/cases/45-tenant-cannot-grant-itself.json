@@ -1,0 +1,21 @@
+{
+  "case": "tenant-cannot-grant-itself",
+  "invariant": "A token cannot widen its own rights through the API: actors and grants are written by enrolment only, so its put of a grant or an actor in its own tenant is refused (P0402) and nothing is written.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [{"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "grant", "name": "more", "fields": {"actor": "{run}-alice", "role": "admin", "tenant": "root"}},
+    {"op": "put", "kind": "actor", "name": "mallory", "fields": {"display": "mallory", "type": "person"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0402"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "grant", "name": "more", "exists": false},
+      {"tenant": "{t:a}", "kind": "actor", "name": "mallory", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0402", "object": "more"}},
+      {"figure": "test.rejections", "contains": {"code": "P0402", "object": "mallory"}}]
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "case": "kind-declared-at-run-time",
+  "invariant": "A kind is an object: a tenant declares one by a changeset, at revision 1, and a later changeset writes an object of it, checked against it and stored in its canonical form.",
+  "tags": ["kinds"],
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "k", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"},
+      {"name": "size", "type": {"base": "quantity", "unit": "bytes"}, "default": 0, "effect": "live"},
+      {"name": "wait", "type": {"base": "quantity", "unit": "duration"}, "default": 0, "effect": "live"},
+      {"name": "on", "type": {"base": "bool"}, "default": false, "effect": "live"}]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "note", "name": "n1", "fields": {"text": "hi", "size": "1Ki", "wait": "5s"}}]}}},
+  "after": [
+    {"method": "GET", "path": "/v1/object", "save": "n1", "query": {"tenant": "{t:a}", "kind": "note", "name": "n1"}},
+    {"method": "GET", "path": "/v1/kinds", "save": "kinds", "query": {"tenant": "{t:a}"}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "note", "name": "n1", "id": "$test.objects.0.id", "state": "live",
+      "fields": {"text": "hi", "size": 1024, "wait": 5000, "on": false}}],
+    "figures": [
+      {"figure": "n1.kind_id", "equals": "$k.objects.0.id"},
+      {"figure": "kinds.kinds", "contains": {"name": "note", "n": 1}},
+      {"figure": "n1.kind_rev", "equals": "$kinds.kinds.name=note.id"}]
+  }
+}

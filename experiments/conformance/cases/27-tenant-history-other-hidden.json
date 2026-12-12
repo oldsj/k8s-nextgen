@@ -1,0 +1,33 @@
+{
+  "case": "tenant-history-other-hidden",
+  "invariant": "History and as-of obey the line current reads obey: another tenant's object's history, its read as of an earlier index, and its tenant's diff get the answer a missing object gets (H0101); the token reads its own object's history.",
+  "tags": ["tenants", "history"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "b", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "b2", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+    {"as": "alice", "method": "POST", "path": "/v1/apply", "save": "a", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "mine", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "GET", "path": "/v1/history", "query": {"id": "$b.objects.0.id"}},
+  "after": [
+    {"as": "alice", "method": "GET", "path": "/v1/history", "outcome": "refused", "save": "missing", "query": {"id": "$new:unknown"}},
+    {"as": "alice", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "asof", "query": {"tenant": "{t:b}", "kind": "workload", "name": "api", "at": "$b.index"}},
+    {"as": "alice", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "asofid", "query": {"id": "$b.objects.0.id", "at": "$b.index"}},
+    {"as": "alice", "method": "GET", "path": "/v1/diff", "outcome": "refused", "save": "diff", "query": {"tenant": "{t:b}", "from": "$b.index", "to": "$b2.index"}},
+    {"as": "alice", "method": "GET", "path": "/v1/history", "save": "own", "query": {"id": "$a.objects.0.id"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 404,
+    "codes": ["H0101"],
+    "figures": [
+      {"figure": "test", "equals": "$missing"},
+      {"figure": "asof", "equals": "$missing"},
+      {"figure": "asofid", "equals": "$missing"},
+      {"figure": "diff", "equals": "$missing"},
+      {"figure": "own.0.id", "equals": "$a.objects.0.id"},
+      {"figure": "own.0.writer", "equals": "{run}-alice"}]
+  }
+}

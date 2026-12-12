@@ -1,0 +1,26 @@
+{
+  "case": "tenant-read-other-hidden",
+  "invariant": "A token reads nothing of another tenant: an object there, by name or by identity, gets the answer a missing object gets (H0101, 404), the same bytes as for a name the tenant does not hold and for a tenant that does not exist.",
+  "tags": ["tenants"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "save": "b", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "GET", "path": "/v1/object", "query": {"tenant": "{t:b}", "kind": "workload", "name": "api"}},
+  "after": [
+    {"as": "alice", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "missing", "query": {"tenant": "{t:b}", "kind": "workload", "name": "nosuch"}},
+    {"as": "alice", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "notenant", "query": {"tenant": "{t:b}-nosuch", "kind": "workload", "name": "api"}},
+    {"as": "alice", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "byid", "query": {"id": "$b.objects.0.id"}},
+    {"as": "alice", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "newid", "query": {"id": "$new:unknown"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 404,
+    "codes": ["H0101"],
+    "figures": [
+      {"figure": "test", "equals": "$missing"},
+      {"figure": "notenant", "equals": "$missing"},
+      {"figure": "byid", "equals": "$missing"},
+      {"figure": "newid", "equals": "$missing"}]
+  }
+}

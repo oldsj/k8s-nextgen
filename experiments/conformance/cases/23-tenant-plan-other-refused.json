@@ -1,0 +1,21 @@
+{
+  "case": "tenant-plan-other-refused",
+  "invariant": "Plan obeys the same line as apply: a token whose line holds on one tenant is refused a plan in another (A0101, 403), not shown a plan of it.",
+  "tags": ["tenants", "plan"],
+  "tenants": ["a", "b"],
+  "setup": [
+    {"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:b}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:b}", "moves": false}],
+    "figures": [
+      {"figure": "test.objects", "absent": true},
+      {"figure": "test.read_at", "absent": true}]
+  }
+}

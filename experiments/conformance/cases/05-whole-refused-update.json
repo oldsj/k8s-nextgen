@@ -1,6 +1,7 @@
 {
   "case": "whole-refused-update",
   "invariant": "A refused changeset leaves an existing object it would have updated exactly as it was: same identity, same fields, same index.",
+  "tags": ["core"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],

@@ -1,0 +1,12 @@
+{
+  "case": "quota-none-no-limit",
+  "invariant": "A tenant with no memory quota is not limited by one: a workload of 64 GiB is admitted.",
+  "tags": ["quota"],
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "big", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "64Gi"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "big", "fields": {"memory": 68719476736}}]
+  }
+}

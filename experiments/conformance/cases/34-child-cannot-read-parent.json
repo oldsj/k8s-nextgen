@@ -1,0 +1,23 @@
+{
+  "case": "child-cannot-read-parent",
+  "invariant": "A role on a child tenant reads nothing of its parent: an object in the parent gets the answer a missing object gets (H0101), and so does the child's own tenant object, which lives in the parent.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "kid", "fields": {}},
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"token": {"name": "carl", "tenant": "{t:a}/kid", "role": "admin"}}],
+  "test": {"as": "carl", "method": "GET", "path": "/v1/object", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}},
+  "after": [
+    {"as": "carl", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "missing", "query": {"tenant": "{t:a}", "kind": "workload", "name": "nosuch"}},
+    {"as": "carl", "method": "GET", "path": "/v1/object", "outcome": "refused", "save": "self", "query": {"tenant": "{t:a}", "kind": "tenant", "name": "kid"}}],
+  "expect": {
+    "outcome": "refused",
+    "status": 404,
+    "codes": ["H0101"],
+    "figures": [
+      {"figure": "test", "equals": "$missing"},
+      {"figure": "self", "equals": "$missing"}]
+  }
+}

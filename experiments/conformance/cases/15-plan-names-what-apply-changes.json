@@ -1,6 +1,7 @@
 {
   "case": "plan-names-what-apply-changes",
   "invariant": "A plan names exactly what an apply of the same changeset then changes: the same objects, the same identities for existing ones, and the same diff hash on the changeset.",
+  "tags": ["plan"],
   "tenants": ["a"],
   "setup": [
     {"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [

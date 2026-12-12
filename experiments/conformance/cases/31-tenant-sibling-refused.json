@@ -1,0 +1,15 @@
+{
+  "case": "tenant-sibling-refused",
+  "invariant": "A token below the root cannot make a tenant beside its own: tenants under the root are the root's to make (A0101), and none is made.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [{"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "{run}-beside", "fields": {}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [{"tenant": "root", "kind": "tenant", "name": "{run}-beside", "exists": false}]
+  }
+}

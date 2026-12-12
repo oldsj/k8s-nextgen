@@ -1,0 +1,19 @@
+{
+  "case": "child-cannot-raise-quota",
+  "invariant": "A child tenant cannot raise the quota its parent gave it: the quota is a field of its tenant object, in the parent, and the child's token is refused there (A0101).",
+  "tags": ["tenants", "quota"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "tenant", "name": "kid", "fields": {"memory": "512Mi"}}]}}},
+    {"token": {"name": "carl", "tenant": "{t:a}/kid", "role": "admin"}}],
+  "test": {"as": "carl", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "tenant", "name": "kid", "fields": {"memory": "1Gi"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "status": 403,
+    "codes": ["A0101"],
+    "objects": [{"tenant": "{t:a}", "kind": "tenant", "name": "kid", "fields": {"memory": 536870912}}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "tenant", "name": "kid", "moves": false}]
+  }
+}

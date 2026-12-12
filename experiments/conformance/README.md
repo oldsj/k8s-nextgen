@@ -1,20 +1,51 @@
 # Conformance cases
 
-The store's first-stage invariants as data, checked through the control plane's HTTP API alone. A rewrite in another language can run these cases against its own control plane without the Go build and without matching any sentence a command prints.
+The store's invariants as data, checked through the control plane's HTTP API alone: the store and the typed core, tenants and their tokens, writers, kinds, quota, request IDs, history and plan. A rewrite in another language can run these cases against its own control plane without the Go build and without matching any sentence a command prints.
 
 ```text
-cases/*.json   one case per file
-main.go        the runner: Go standard library only, a module of its own
-run.sh         builds the first build, starts a control plane in a temporary folder, runs the cases, stops it
+cases/*.json            one case per file
+main.go                 the runner: Go standard library only, a module of its own
+run.sh                  builds the first build, starts a control plane in a temporary folder, runs the cases, stops it
+tokens-first-build.sh   makes and removes a case's tokens on the first build (the one step outside the API)
 ```
 
 ```sh
-experiments/conformance/run.sh                          # every case; last line CONFORMANCE PASS n/n or FAIL
+experiments/conformance/run.sh                          # every case; last line CONFORMANCE PASS n/n or FAIL p/n
+experiments/conformance/run.sh -tags core,tenants       # only the cases whose every tag is listed
 experiments/conformance/run.sh cases/09-*.json          # some cases
-go run . -addr http://127.0.0.1:PORT -token-file TOKEN cases/*.json   # against a running control plane
+go run . -addr http://127.0.0.1:PORT -token-file TOKEN -token-cmd CMD [-tags T,U] cases/*.json
 ```
 
-The runner imports none of the first build's packages and runs no `nextgen` command. `run.sh` uses `nextgen` only to build the server, make one admin token and start the server. The runner takes a base address and a token. It gives each case fresh tenants of its own, so cases do not see each other and can run against a control plane that holds other data. For each case it prints `PASS` or `FAIL`, and under a failure each figure that differed, with what it got and what it wanted.
+The runner imports none of the first build's packages and runs no `nextgen` command itself. `run.sh` uses `nextgen` to build the server, make one root admin token that does not expire, and start the server, and passes `tokens-first-build.sh` as the token maker. The runner takes a base address and a token. It gives each case fresh tenants of its own, so cases do not see each other, pass in any order and twice in a row, and can run against a control plane that holds other data. For each case it prints `PASS` or `FAIL`, and under a failure each figure that differed, with what it got and what it wanted. Its last line is `conformance: P of N cases pass`, N counting the cases run.
+
+## Tags
+
+Every case carries `tags`. `-tags` runs only the cases whose every tag is in the list, and prints how many it left out. `core` needs nothing but the API and the root token; each other tag names what else the case needs or what it is about.
+
+| Tag | Cases | Needs or covers |
+|-----|-------|-----------------|
+| core | 18 | the API and the root token alone |
+| tenants | 30 | a token maker (`-token-cmd`); tokens scoped to a tenant |
+| writers | 4 | a token maker; a second actor |
+| kinds | 9 | kinds declared and changed at run time |
+| quota | 12 | memory quota, write budgets and usage |
+| history | 10 | as-of reads, history and diff |
+| plan | 5 | plan as an apply that writes nothing |
+| requests | 5 | request IDs |
+| secrets | 1 | a server that holds secrets (`run.sh` starts one with a key) |
+
+There are 80 cases; one with several tags counts under each. Every case that makes a token carries `tenants` or `writers`, so `-tags core,kinds,quota,history,plan,requests` runs the 48 cases that need no token maker.
+
+## Tokens
+
+The API has no route that makes a token. In the design, actors and grants are written by enrolment only, from the server's token file (ADR 0022), and a request that puts either is refused (P0402, case 45). So a case that needs a second person names a token and the runner asks a token maker for it:
+
+```text
+CMD add PERSON ROLE TENANT EXPIRES   prints the token on its last line; ROLE is admin or reader, EXPIRES is Ns, Nm, Nh, Nd or never
+CMD remove TOKEN                     removes the line of that token
+```
+
+The runner names the person `{run}-NAME` (or `{run}-PERSON` when the step gives `person`), waits until the token reads its tenant (at most 20 s), and removes every token a case made when the case ends, then waits until the server refuses each one, so the enrolment its removal starts lands before the next case reads its figures. `tokens-first-build.sh` does this with `nextgen token add` and `token remove --hash` on the server's token file; it needs `NEXTGEN` (the binary) and `NEXTGEN_TOKENS` (the file). A rewrite supplies its own. Without `-token-cmd`, a case that makes a token fails and says so.
 
 ## The format
 
@@ -24,31 +55,38 @@ A case is one JSON object. Unknown keys are refused, so a typo fails to load rat
 {
   "case": "delete-depended-refused",
   "invariant": "A delete that would leave a dangling reference is refused.",
+  "tags": ["core"],
   "tenants": ["a"],
   "setup": [STEP, ...],
   "test": STEP,
   "after": [STEP, ...],
-  "expect": {"outcome": "refused", "codes": ["P0301"], "objects": [...], "indexes": [...], "figures": [...]}
+  "expect": {"outcome": "refused", "status": 409, "codes": ["P0301"], "objects": [...], "indexes": [...], "figures": [...]}
 }
 ```
 
-- **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant). Each tenant's creation reply is saved as `tenant_a`.
-- **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. A setup or after step must be accepted unless its `outcome` says `refused` or `any`.
+- **`tags`**: required, at least one (above).
+- **`follows`** and **`known_failure`**: given together, for a case written to an ADR line that the first build does not meet. `follows` names the line; `known_failure` says what the first build does. The case still counts as failed, and its failure prints both. No case carries them now.
+- **`tenants`**: names of fresh tenants. The runner makes each under the root before the setup, with one apply of a `tenant` object. In the file, `{t:a}` stands for tenant `a`'s path and `{run}` for a token unique to this case in this run (for names in the root tenant, and for persons). Each tenant's creation reply is saved as `tenant_a`.
+- **A step** is one HTTP request: `method`, `path`, `query` (a map), `body` (any JSON). `save` keeps the reply's JSON under a name. `as` sends it with a token the case made; without it the root token is used. A setup or after step must be accepted unless its `outcome` says `refused` or `any`; `status` and `codes`, when given, must match too.
+- **Steps that send no request**, each alone in its step: `token` (`{name, person, tenant, role, expires}`, default expiry 1h) makes a token; `remove_token` (a name) removes one; `wait_ms` waits, for an expiry.
 - **`test`** is the request under test. Its reply is saved as `test`.
 - **`after`** steps run after the objects are checked. Their replies feed `figures`, and they may clean up what a case left in the root tenant.
-- **References to saved replies.** A JSON string `"$NAME.PATH"` anywhere in a step or an expectation is replaced by the value at that path: `$test.objects.0.id`, `$s.index`. A path element is a key, a list position (`-1` is the last), or `name=VALUE`, the first list element whose `name` is VALUE. `"$new:NAME"` is a fresh identity, made once per name in the case (for request IDs).
+- **References to saved replies.** A JSON string `"$NAME.PATH"` anywhere in a step or an expectation is replaced by the value at that path: `$test.objects.0.id`, `$s.index`. A path element is a key, a list position (`-1` is the last), or `KEY=VALUE`, the first list element whose KEY is VALUE (`name=api`, `field=gateway`). `"$new:NAME"` is a fresh identity, made once per name in the case (for request IDs).
 
 ### The expected outcome
 
 Every expectation is a named figure. None is a sentence.
 
 - **`outcome`**: `accepted`, `refused`, or `any` (the invariant does not depend on it). A reply is refused when its status is 400 or above, or when its body lists `rejections` (a refused plan answers 200 with its rejections).
-- **`codes`**: the diagnosis codes of the refusal's rejections, compared as a set.
-- **`objects`**: each `{tenant, kind, name}` read with `GET /v1/object`, now or `at` an index. `exists` (default true), `id`, `state`, `fields` (each named field's value, in the authored form the API shows) and `refs` (the exact set of references: `field`, `pos`, target `name`, and `target`, the identity it resolves to, or null while it does not).
+- **`status`**: the HTTP status, where the invariant names it (403 for a write outside the token's line, 404 for a read, 429 for a spent budget).
+- **`codes`**: the refusal's diagnosis codes, compared as a set. They come from `rejections[].code`; a refusal with no rejections (authorization, a hidden read, a spent budget) gives its code only at the head of its `error` text, `error[A0101] ...`, and the runner reads it from there.
+- **`objects`**: each `{tenant, kind, name}` read with `GET /v1/object`, now or `at` an index. `exists` (default true), `id`, `state`, `fields` (each named field's value, in the form the API shows) and `refs` (the exact set of references: `field`, `pos`, target `name`, and `target`, the identity it resolves to, or null while it does not).
 - **`indexes`**: figures read just before and just after the test. `store.last` (the status figure `last`), `tenant.changesets` (how many changesets a tenant has) and `object.index` (the index of an object's current revision). `moves` says whether it must change; `by` says by how much, for a count. Before the first read the runner waits until `last` holds still for 750 ms, so a controller's decision from the setup does not land between the two reads.
-- **`figures`**: a path into a saved reply and the value it must `equal` (a literal, or a `$` reference), or a list that must be the `same_as` another, compared as a set of the given `keys`.
+- **`figures`**: a path into a saved reply and what must hold there: `equals` a value (a literal, or a `$` reference; values compare as JSON, so a whole reply can equal another), `absent` (the path leads nowhere), `contains` or `lacks` (a list holds, or holds no, element with these keys and values), or `same_as` another list, compared as a set of the given `keys`.
 
 ## What the cases cover
+
+### core, history, plan, requests: cases 01 to 20
 
 | Case | Invariant |
 |------|-----------|
@@ -73,29 +111,134 @@ Every expectation is a named figure. None is a sentence.
 | 19 request-id-other-content | A request ID used again for other content: refused P0701, the first write stands. |
 | 20 unchanged-put-writes-nothing | A put of an object exactly as it is writes nothing. |
 
-The task asked for "a reference to a missing object is refused". The design does not refuse a person's reference to a missing workload: it waits, unresolved (case 06, as `scripts/stage1.sh` step 2 shows). A reference to a missing secret is refused at once (case 07).
+### tenants: cases 21 to 47 (ADR 0022, ADR 0008)
+
+A token whose line holds on a tenant below the root. Every refused write is A0101 with 403; every read outside its tenants is H0101 with 404, the same bytes as for an object or tenant that does not exist (the design says so, and the first build does it: the cases compare the whole replies as JSON).
+
+| Case | Invariant |
+|------|-----------|
+| 21 tenant-writes-own | The token writes in its own tenant; the object's writer is its person. |
+| 22 tenant-write-other-refused | A write in another tenant: A0101, nothing written there; a write to a tenant that does not exist gets the same status and code. |
+| 23 tenant-plan-other-refused | Plan obeys the line: a plan in another tenant is refused A0101, not shown. |
+| 24 tenant-delete-other-refused | A delete in another tenant: A0101, the object live; the same answer whether the object exists or not. |
+| 25 tenant-read-other-hidden | Another tenant's object, by name and by identity: H0101, byte for byte the answer for a missing name, a missing tenant and an unknown identity. |
+| 26 tenant-list-other-hidden | A list of another tenant: the answer for a missing tenant; its own list holds its own objects only. |
+| 27 tenant-history-other-hidden | History, as-of (by name and by identity) and diff of another tenant: the answer for a missing object; its own history reads. |
+| 28 tenant-ref-other-unresolved | A call to a name only another tenant holds stays unresolved; that object gains no referrer. |
+| 29 tenant-ref-by-path-refused | A reference cannot name another tenant's object by path: P0106. |
+| 30 tenant-own-quota-refused | A tenant cannot raise its own quota: its tenant object lives in its parent, A0101, quota unchanged. |
+| 31 tenant-sibling-refused | A token below the root cannot make a tenant beside its own: A0101. |
+| 32 parent-reaches-child | A parent's token makes a child tenant, writes in it and reads what it wrote. |
+| 33 child-cannot-write-parent | The child's token is refused a write in the parent: A0101. |
+| 34 child-cannot-read-parent | The child's token reads nothing of the parent, not even its own tenant object: H0101. |
+| 35 child-cannot-raise-quota | The child's token cannot raise the quota its parent gave it: A0101. |
+| 36 tenant-status-refused | `status` is the root's: A0101, 403. |
+| 37 token-expired-refused | An expired token is refused: A0100. |
+| 38 token-removed-refused | A removed token is refused: A0100, 401. |
+| 39 as-of-todays-grants | An as-of read is authorized by today's grants: a token made after a write reads the object as it was before the token existed. |
+| 40 reader-cannot-write | The role reader reads and is refused an apply: A0101. |
+| 41 tenant-other-reads-hidden | Changesets, decisions, kinds, usage and referrers (by identity and by name) of another tenant: the answer for a missing tenant; each reads for its own. |
+| 42 tenant-ref-to-root-withheld | A reference to a root gateway is shown to the token by name and tenant with the identity withheld; the root sees the identity. |
+| 43 tenant-body-names-other | The line is checked against the tenant the body names, not the address's: A0101. |
+| 44 reader-cannot-plan | The role reader is refused a plan: A0101. |
+| 45 tenant-cannot-grant-itself | A token cannot widen its rights: a put of a grant or an actor is refused P0402. |
+| 46 tenant-secret-object-hidden | A token below the root reads no secret object through get or list, even in its own tenant: H0101. Its admin reads its own secret list; another tenant's list gets the missing tenant's answer. |
+| 47 tenant-cluster-ops-refused | A tenant's admin is refused the cluster's own operations: snapshot, live restore, node removal, volume replacement, secret adoption, the controller list. |
+
+### writers: cases 48 to 51 (ADR 0004, ADR 0022, ADR 0027)
+
+| Case | Invariant |
+|------|-----------|
+| 48 writer-other-actor-refused | Another actor, even an admin on the root, is refused a put and a delete of an object: P0401; value, revision and writer unchanged. |
+| 49 approval-for-named-proposer | An approval for a named proposer: the approver's own apply is refused P0704; the proposer's commits and the proposer is the writer. |
+| 50 token-removed-person-new-writer | A person removed and added again under one name is a new writer: P0401 on what the old token wrote. |
+| 51 token-expired-person-same-writer | An expiry leaves the actor: a new token for the same person is the same writer and changes what the expired token wrote. |
+
+### kinds: cases 52 to 60 (ADR 0001, ADR 0002, ADR 0011)
+
+| Case | Invariant |
+|------|-----------|
+| 52 kind-declared-at-run-time | A tenant declares a kind by a changeset, at revision 1; a later changeset writes an object of it, stored in canonical form (`1Ki` as 1024, `5s` as 5000). |
+| 53 kind-wrong-type-each-construct | Each construct refuses a value that does not fit, naming object, field and code: string, int, bool, enum, quantity, reference, list, map, record, an unknown field. P0101 to P0106. The whole changeset is refused. |
+| 54 kind-used-in-its-own-changeset | A changeset that declares a kind and writes an object of it is refused P0202, and the kind is not made. |
+| 55 kind-compatible-change | A field with a default: the kind's revision 2, nothing rewritten (same revision and index), the field reads as its default, the object as of before shows its old shape. |
+| 56 kind-type-change-needs-step | A type change with no migration step: refused P0508, the kind at revision 1. |
+| 57 kind-convert-rewrites | A convert step rewrites every object of the kind, in two tenants, in the change's own entry; each keeps its writer; as of before, each shows its old value and type. |
+| 58 kind-name-above-below | A kind name used above or below is refused P0207 (a child's kind, a root kind's name, a name below); a sibling may reuse it; an object in a child resolves its kind up the tree. |
+| 59 release-kinds-refused | The kind that describes kinds (P0503), a decision kind (P0502) and a field the release's code reads (P0501) change only with a release. |
+| 60 kind-ref-waits-and-resolves | A tenant kind's reference waits, resolves in its target's entry, lists the referrer, and refuses the target's delete (P0301). |
+
+### quota: cases 61 to 70 (ADR 0022)
+
+| Case | Invariant |
+|------|-----------|
+| 61 quota-at-limit-and-one-past | Workloads up to exactly the memory quota are admitted; one byte past is refused Q0201, naming workload and field. |
+| 62 quota-delete-makes-room | At the limit a new workload is refused; after a delete the same workload is admitted. |
+| 63 quota-child-within-parent | A child given more than its parent has left: Q0202; a parent's quota lowered below its use: Q0201. |
+| 64 quota-none-no-limit | A tenant with no quota is not limited: 64 GiB admitted. |
+| 65 write-budget-spent | A spent write budget refuses a write before its turn (Q0102, 429), nothing written, whoever writes; a delete is admitted. |
+| 66 usage-charged-to-own-tenant | A changeset is charged once to its tenant, under its writer; a quiet tenant's usage does not move. |
+| 67 write-budget-children-within-parent | Children's budgets that would total more than the parent's: refused at plan and apply, P0605. |
+| 68 root-tenant-is-the-release-s | The root tenant object is the release's: no person sets the root's budget or quota (P0401). |
+| 69 write-budget-spent-child-budget-admitted | A spent budget never refuses a change to a child's budget; the next refusable write is still refused. |
+| 70 write-budget-allowance-spent | Deletes on a spent budget draw on an allowance of ten minutes of the budget; once it is spent a delete is refused Q0104, 429. |
+
+### requests, history, core: cases 71 to 80 (ADR 0027, ADR 0002, ADR 0003, ADR 0008)
+
+| Case | Invariant |
+|------|-----------|
+| 71 request-id-replay-after-other-writes | A request replayed after a later write changed its object returns the first answer and does not write the first content again. |
+| 72 request-id-rejection-not-kept | A refused request is not recorded against its ID: the same ID with the content fixed is admitted, and a third send replays it. |
+| 73 request-id-one-use-per-cluster | A request ID names one request in the cluster: the same ID in another tenant, or an apply under an approve's ID, is refused P0701. |
+| 74 diff-one-tenant | A tenant's diff names each of its objects that changed, with old and new values, and nothing of another tenant's writes in the span. |
+| 75 decision-kinds-not-written | A person's put of a placement, an instance or an outcome is refused P0206; a tenant cannot declare a decision kind (P0502). |
+| 76 approval-stale-when-target-changed | Two changesets on one object conflict: an approval whose target changed since is refused P0702; the other write stands. |
+| 77 approval-stands-after-unrelated-write | An unrelated write does not make an approval stale; it applies once, and again is P0702. |
+| 78 approval-stale-after-recreate | An approval names identities: its target deleted and made again under the same name before apply gives P0702. |
+| 79 delete-recreate-new-identity | A name made again after a delete is a new identity at revision 1; the old identity reads retired and its history ends there. |
+| 80 referrers-by-name-and-id | Referrers are the same by identity and by name, name the field, and are empty once the referrer is deleted. |
+
+The task behind cases 01 to 20 asked for "a reference to a missing object is refused". The design does not refuse a person's reference to a missing workload: it waits, unresolved (case 06, as `scripts/stage1.sh` step 2 shows). A reference to a missing secret is refused at once (case 07).
+
+### Against the ADRs
+
+No case is written against an ADR line the first build fails: every case passes against it, so none carries `known_failure`. Where the design is silent, a case records what the first build does, and a rewrite may choose otherwise:
+
+- **Case 54.** A kind and an object of it in one changeset are refused; ADR 0001 and ADR 0002 do not say whether a changeset may use a kind it declares.
+- **Cases 37 and 38.** An expired token gets 403 and a removed one 401, both A0100. ADR 0022 names the code, not the status, so case 37 does not check the status.
+- **Case 49.** The reply to an approve gives an identity for each object it would insert, and the apply of the approval makes a different one. ADR 0027 does not say what the identities in an approve's reply are; the case reads the identity from the apply's reply.
+- **Codes.** Every code a case checks is the first build's numbering. A rewrite keeps the codes or maps them in the runner.
+
+## What is not covered
+
+Each item is left out for the reason given. None is a case written and dropped.
+
+**Needs a node, a clock, or something out of scope:** a reference to a retiring object and a retiring referrer listed as retiring (a workload with no node retires in its delete's entry, so nothing holds it in retiring); a delete and recreate with a late report from the old instance's node (ADR 0008); outcomes and the facts decisions copy (ADR 0003: decisions need controllers acting on nodes); explain, what-if, the workload view and logs; routes, gateways being served, sign-in, certificates, DNS, backups and images (out of scope by the task); a route's host refused as "a route in another tenant" (R0203: a route object with a domain, close to the gateway's scope, not built).
+
+**Needs a step the format lacks:** two writers racing for the last quota slot, a retry while the original is in flight, a reply lost after commit, a leader change between proposal and commit (ADR 0027): the runner sends one request at a time. A subscription checked change by change, and the fifth subscription of one actor refused: the runner reads no stream. A token removed while its write waits in the queue (`POST /v1/test/hold`, test hooks and two requests at once). The fair queue's bound and Q0101 (over its share): timing under load.
+
+**Possible, not built in the time:** a referrer list longer than a page (truncation and pages; about 30 minutes, a case that writes a few hundred referrers); a person's change to a field of a seed kind (P0519; the case must send a whole seed kind, which ties it to one release's seed); a person adding a field to a seed kind, which is allowed and would make that person the seed kind's writer on a server every later case shares; agents acting for a person (not tried: the token maker makes persons only); usage's exact charge (the entry's size plus 1,024 bytes; the API shows the total, not the entry's size); the seed itself (`GET /v1/kinds` at revision 1: release-specific); `GET /v1/check/outcomes`; a kind migration racing an apply in the old shape and a crash during a kind change (ADR 0002 scenarios).
 
 ## What could not be expressed
 
 Each item is a finding for the rewrite. The API was not changed to fix any of them.
 
 1. **A refusal's details are words.** A rejection carries `code`, `object`, `field` and `message`. Whatever else the scripts check is only in `message`: P0301's referrer (its kind, name, identity, tenant, and the field path such as `sources[0].volume`); P0401's current writer; P0701's first index; P0702's changed field with the old and new identities; P0704's proposer; P0601's and P0604's counts and budgets. Only R codes carry `facts`. A case can check that the delete was refused P0301 for target `api`; it cannot check that the refusal names `web`.
-2. **Refusals outside admission carry their code only in the error text.** The body is `{"error": "error[A0100] ..."}` with no code field for A0100 (no or unknown token), A0101, Q0101 (over its share, 429), R0101 (read budget, 422), H0101 (not found, 404) and a bad request (400). A case can check the status, not the code.
+2. **Refusals outside admission carry their code only in the error text.** The body is `{"error": "error[A0100] ..."}` with no code field for A0100 (no, unknown, removed or expired token), A0101, Q0101 (over its share, 429), Q0102 (budget spent, 429), R0101 (read budget, 422), H0101 (not found, 404) and a bad request (400). The runner reads the code from the head of the text, so the cases check it; a rewrite should give it a field.
 3. **Unknown keys in a request are ignored.** A change carrying `"tenant": "other"` is written to the request's tenant (case 12). That a changeset writes one tenant holds only by the request's shape; the API cannot refuse a changeset that tries to write two, so case 12 does not check the outcome.
 4. **A plan and an apply refuse differently.** A refused plan answers 200 with rejections; a refused apply answers 409. A plan says `retire` where the apply's reply says `retired` (or `retire` when the object waits). The runner and case 15 have to know both.
 5. **One index, two forms.** Objects and replies give an index as `"1.15"` (generation and counter); the status figure `last` is the counter alone, a number. An apply that changes nothing answers index `"0.0"`, which is no index.
 6. **Crashes, restarts and the log.** Stage 1's crash points, kill -9, the rebuild from a snapshot, a damaged page found at start, sealed log segments, `log verify`, `log read`, retention and the refusal of an old format need the server process, its directory or its standard error. `POST /v1/test/crash` arms a crash point through the API, but the restart that shows the replay is outside it.
 7. **A client that leaves mid-request.** Stage 1 step 4 (`apply --abandon-after`) needs a client that drops its connection; the format has no step for it.
-8. **More than one actor.** The runner holds one token. Writers (P0401), agents acting for a person, approvals for a named proposer (P0704) and a scoped token need several, made by `nextgen token add` on the server's machine; the token file is not reachable through the API.
+8. **Tokens are made outside the API.** A second actor, a scoped token, a reader, an expiry and a removal all need a line in the server's token file, by design (ADR 0022: only enrolment writes actors and grants). The runner calls a token maker for them (above); everything else a case does is a request.
 9. **The server's configuration.** The schema budget (P0601), the tenant budget (P0604), log segment size and retention are server flags at start; a case cannot set them.
 10. **The store's own checks.** `nextgen debug conformance` crafts commits that admission never proposes (a wrong previous revision, a reused identity or name) and checks reader pools, nested reads and rebuild after an unclean exit, in process. The status figures `failed_prev`, `failed_identity` and `failed_name` are visible, but no API request makes them move.
 11. **Timing under load.** Stage 1 step 10 (a runaway writer must not delay another) needs a load generator and a timing bound; the format checks values, not times.
 
-Not built yet, though the API can express them: the seed (`GET /v1/kinds`: 22 kinds at revision 1), `GET /v1/check/outcomes` after the applies, a retired object read by identity, `GET /v1/history` and `GET /v1/diff`.
-
 ## Limits
 
-- The runner reads the API's JSON shapes as the first build gives them: `rejections[].code`, `objects[]`, `refs[]`, the status figures. A rewrite with other shapes needs an adapter in the runner, not new cases.
-- `store.last` moves when a controller writes a decision. The 750 ms wait before the test lowers the chance that one lands between the two reads; a case where a decision is likely uses `tenant.changesets` instead (case 11).
-- Case 11 leaves a domain and a gateway in the root tenant only if its after steps fail; they delete what it made.
-- One short run on the laptop, against one control plane of one member.
+- The runner reads the API's JSON shapes as the first build gives them: `rejections[].code`, the `error[CODE]` head, `objects[]`, `refs[]`, the status figures. A rewrite with other shapes needs an adapter in the runner, not new cases.
+- `store.last` moves when a controller writes a decision or enrolment writes actors and grants. The 750 ms wait before the test, and the runner's wait after removing a case's tokens, lower the chance that one lands between the two reads; cases 21 to 80 use `tenant.changesets` and `object.index` instead. In one run in reverse order, before the runner waited for removed tokens, case 59 (then numbered 53) failed once on `store.last`; it no longer reads it.
+- Cases 11 and 42 leave a domain and a gateway in the root tenant only if their after steps fail; they delete what they made. Every case's tokens are removed when it ends.
+- Cases 37, 38, 50 and 51 wait for an expiry or a removal to take effect: 14 s of the run in `wait_ms` steps, besides the runner's own waits for enrolment.
+- Single short runs on one laptop, against one control plane of one member: the whole suite against a fresh server, twice in a row and once in reverse order against one server.

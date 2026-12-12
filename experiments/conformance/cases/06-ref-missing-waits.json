@@ -1,6 +1,7 @@
 {
   "case": "ref-missing-waits",
   "invariant": "A person's reference to a workload that does not exist is accepted and waits, unresolved; it is not refused.",
+  "tags": ["core"],
   "tenants": ["a"],
   "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["nothere"]}}]}}},

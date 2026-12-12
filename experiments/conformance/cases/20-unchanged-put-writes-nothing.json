@@ -1,6 +1,7 @@
 {
   "case": "unchanged-put-writes-nothing",
   "invariant": "Putting an object again exactly as it is, without a request ID, changes nothing: no entry, no changeset, no new revision.",
+  "tags": ["core"],
   "tenants": ["a"],
   "setup": [{"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "changeset": {"changes": [
     {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],

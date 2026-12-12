@@ -1,0 +1,27 @@
+{
+  "case": "kind-type-change-needs-step",
+  "invariant": "An incompatible change to a kind must carry its migration in the same changeset: changing a field's type with no step is refused (P0508), and the kind stays at its revision.",
+  "tags": ["kinds"],
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+        {"name": "text", "type": {"base": "string", "max_len": 8}, "required": true, "effect": "live"}]}}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "note", "name": "n1", "fields": {"text": "hi"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "kind", "name": "note", "fields": {"class": "declared", "fields": [
+      {"name": "text", "type": {"base": "int"}, "required": true, "effect": "live"}]}}]}}},
+  "after": [{"method": "GET", "path": "/v1/kinds", "save": "kinds", "query": {"tenant": "{t:a}"}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0508"],
+    "objects": [{"tenant": "{t:a}", "kind": "note", "name": "n1", "fields": {"text": "hi"}}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "kind", "name": "note", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "contains": {"code": "P0508", "object": "note", "field": "text"}},
+      {"figure": "kinds.kinds", "contains": {"name": "note", "n": 1}}]
+  }
+}

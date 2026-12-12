@@ -1,0 +1,21 @@
+{
+  "case": "request-id-rejection-not-kept",
+  "invariant": "A refused request is not recorded against its request ID: the same ID with the content corrected is admitted, and a third send of that corrected content replays it.",
+  "tags": ["requests"],
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "outcome": "refused", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": 5}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"method": "POST", "path": "/v1/apply", "outcome": "accepted", "save": "again", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$test.objects.0.id", "state": "live"}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [
+      {"figure": "test.replayed", "absent": true},
+      {"figure": "again.replayed", "equals": true},
+      {"figure": "again.changeset", "equals": "$test.changeset"}]
+  }
+}

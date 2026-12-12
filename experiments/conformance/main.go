@@ -3,10 +3,12 @@
 // no nextgen command. Each case runs in fresh tenants of its own. See README.md for the
 // format.
 //
-//	conformance -addr http://127.0.0.1:PORT [-token-file FILE] CASE.json...
+//	conformance -addr http://127.0.0.1:PORT [-token-file FILE] [-token-cmd CMD] [-tags T,U] CASE.json...
 //
-// The token is read from -token-file, or else from $NEXTGEN_TOKEN. It prints PASS or FAIL
-// for each case, with each figure that differed, and exits 1 when any case fails.
+// The token is read from -token-file, or else from $NEXTGEN_TOKEN. -token-cmd names the
+// program that makes and removes a case's own tokens, the one step outside the API (README.md,
+// "Tokens"). -tags runs only the cases whose every tag is listed. It prints PASS or FAIL for
+// each case, with each figure that differed, and exits 1 when any case fails.
 package main
 
 import (
@@ -21,8 +23,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +38,9 @@ import (
 type Case struct {
 	Case      string   `json:"case"`
 	Invariant string   `json:"invariant"`
+	Tags      []string `json:"tags"`
+	Follows   string   `json:"follows"`       // the design line the case is written to, when the first build departs from it
+	Known     string   `json:"known_failure"` // why it fails against the first build, when it does
 	Tenants   []string `json:"tenants"`
 	Setup     []Step   `json:"setup"`
 	Test      Step     `json:"test"`
@@ -40,20 +48,38 @@ type Case struct {
 	Expect    Expect   `json:"expect"`
 }
 
-// Step is one request to the API.
+// Step is one request to the API, or one of three steps that send none: token makes a token
+// (the one step outside the API), remove_token removes one, and wait_ms waits.
 type Step struct {
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Query   map[string]string `json:"query"`
-	Body    json.RawMessage   `json:"body"`
-	Save    string            `json:"save"`
-	Outcome string            `json:"outcome"` // a setup or after step: "accepted" (the default), "refused" or "any"
+	Method      string            `json:"method"`
+	Path        string            `json:"path"`
+	Query       map[string]string `json:"query"`
+	Body        json.RawMessage   `json:"body"`
+	Save        string            `json:"save"`
+	Outcome     string            `json:"outcome"` // a setup or after step: "accepted" (the default), "refused" or "any"
+	Status      int               `json:"status"`  // a setup or after step: the HTTP status, when given
+	Codes       []string          `json:"codes"`   // a setup or after step: the refusal's codes as a set, when given
+	As          string            `json:"as"`      // the name of a token the case made; else the root token
+	Token       *TokenSpec        `json:"token"`
+	RemoveToken string            `json:"remove_token"`
+	WaitMS      int               `json:"wait_ms"`
+}
+
+// TokenSpec is a token a case makes for a person of its own, named "{run}-NAME", with ROLE on
+// TENANT. The runner returns once the token reads its tenant.
+type TokenSpec struct {
+	Name    string `json:"name"`
+	Person  string `json:"person"` // the person is "{run}-PERSON"; default NAME. Two tokens may share one.
+	Tenant  string `json:"tenant"`
+	Role    string `json:"role"`    // "admin" or "reader"
+	Expires string `json:"expires"` // Ns, Nm, Nh, Nd or never; default 1h
 }
 
 // Expect is the outcome of the request under test, as named figures.
 type Expect struct {
 	Outcome string     `json:"outcome"` // "accepted", "refused" or "any"
-	Codes   []string   `json:"codes"`   // when refused: the rejections' codes, as a set
+	Status  int        `json:"status"`  // the HTTP status, when the invariant names it
+	Codes   []string   `json:"codes"`   // when refused: the refusal's codes, as a set
 	Objects []ObjExp   `json:"objects"`
 	Indexes []IndexExp `json:"indexes"`
 	Figures []FigExp   `json:"figures"`
@@ -92,10 +118,13 @@ type IndexExp struct {
 
 // FigExp compares a saved value with a literal, or with another saved value.
 type FigExp struct {
-	Figure string          `json:"figure"` // a path into a saved result: "test.replayed"
-	Equals json.RawMessage `json:"equals"`
-	SameAs string          `json:"same_as"` // a path to another list, compared as a set of Keys
-	Keys   []string        `json:"keys"`
+	Figure   string          `json:"figure"` // a path into a saved result: "test.replayed"
+	Equals   json.RawMessage `json:"equals"`
+	SameAs   string          `json:"same_as"` // a path to another list, compared as a set of Keys
+	Keys     []string        `json:"keys"`
+	Absent   bool            `json:"absent"`   // the path leads to nothing
+	Contains json.RawMessage `json:"contains"` // the list holds an element with these keys and values
+	Lacks    json.RawMessage `json:"lacks"`    // the list holds no element with these keys and values
 }
 
 type client struct {
@@ -103,6 +132,9 @@ type client struct {
 	token string
 	http  *http.Client
 }
+
+// as is the client with another token.
+func (c *client) as(token string) *client { return &client{base: c.base, token: token, http: c.http} }
 
 type reply struct {
 	status int
@@ -149,8 +181,14 @@ func (c *client) do(method, path string, query map[string]string, body []byte) (
 	return r, nil
 }
 
+// errorCode is the code at the head of an error's text, as the first build writes a refusal
+// that is not a rejection: "error[A0101] ...".
+var errorCode = regexp.MustCompile(`^error\[([A-Z][0-9]{4})\]`)
+
 // outcome reads a reply as accepted or refused, and the refusal's diagnosis codes. A plan
-// is refused when it lists rejections, though its status is 200.
+// is refused when it lists rejections, though its status is 200. A refusal with no
+// rejections gives its code in a "code" field, or, in the first build, at the head of its
+// error's text, the one place it carries it.
 func outcome(r reply) (string, []string) {
 	var codes []string
 	if m, ok := r.body.(map[string]any); ok {
@@ -163,6 +201,15 @@ func outcome(r reply) (string, []string) {
 				}
 			}
 		}
+		if len(codes) == 0 && r.status >= 400 {
+			if c, ok := m["code"].(string); ok && c != "" {
+				codes = append(codes, c)
+			} else if e, ok := m["error"].(string); ok {
+				if x := errorCode.FindStringSubmatch(e); x != nil {
+					codes = append(codes, x[1])
+				}
+			}
+		}
 	}
 	if r.status >= 400 || len(codes) > 0 {
 		return "refused", codes
@@ -170,19 +217,23 @@ func outcome(r reply) (string, []string) {
 	return "accepted", nil
 }
 
-// run is one case's state: its saved results and its fresh identities.
+// run is one case's state: its saved results, its fresh identities and its tokens.
 type run struct {
-	c     *client
-	saved map[string]any
-	fresh map[string]string
-	diffs []string
+	c       *client
+	tag     string
+	maker   string // -token-cmd
+	tokens  map[string]string
+	removed map[string]bool
+	saved   map[string]any
+	fresh   map[string]string
+	diffs   []string
 }
 
 func (r *run) differ(format string, a ...any) { r.diffs = append(r.diffs, fmt.Sprintf(format, a...)) }
 
 // lookup follows a path such as "test.objects.0.id" through the saved results. A list
-// element is chosen by its position (-1 is the last), or by "name=VALUE": the first element
-// whose "name" is VALUE (an object's fields).
+// element is chosen by its position (-1 is the last), or by "KEY=VALUE": the first element
+// whose KEY is VALUE ("name=api" among objects, "field=gateway" among references).
 func (r *run) lookup(path string) (any, error) {
 	parts := strings.Split(path, ".")
 	v, ok := r.saved[parts[0]]
@@ -291,8 +342,110 @@ func (r *run) substRaw(raw json.RawMessage) (any, error) {
 	return r.subst(v)
 }
 
+// client is the client a step runs as: the root token, or a token the case made.
+func (r *run) client(as string) (*client, error) {
+	if as == "" {
+		return r.c, nil
+	}
+	t, ok := r.tokens[as]
+	if !ok {
+		return nil, fmt.Errorf("no token named %q was made before this step", as)
+	}
+	return r.c.as(t), nil
+}
+
+// makeToken runs the token maker for one TokenSpec and waits, at most 20 s, until the token
+// reads its tenant: a token added to the first build's file is enrolled within a second or so.
+func (r *run) makeToken(t TokenSpec) error {
+	if r.maker == "" {
+		return errors.New("the case makes a token and no -token-cmd was given")
+	}
+	if t.Name == "" || t.Tenant == "" || t.Role == "" {
+		return errors.New("a token needs a name, a tenant and a role")
+	}
+	if _, ok := r.tokens[t.Name]; ok {
+		return fmt.Errorf("token %q is made twice", t.Name)
+	}
+	exp := t.Expires
+	if exp == "" {
+		exp = "1h"
+	}
+	tenant, err := r.substString(t.Tenant)
+	if err != nil {
+		return err
+	}
+	person := t.Person
+	if person == "" {
+		person = t.Name
+	}
+	out, err := exec.Command(r.maker, "add", r.tag+"-"+person, t.Role, tenant, exp).Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return fmt.Errorf("token %s: %v: %s", t.Name, err, bytes.TrimSpace(ee.Stderr))
+		}
+		return fmt.Errorf("token %s: %v", t.Name, err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	tok := strings.TrimSpace(lines[len(lines)-1])
+	if tok == "" {
+		return fmt.Errorf("token %s: the token maker printed no token", t.Name)
+	}
+	r.tokens[t.Name] = tok
+	c := r.c.as(tok)
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		rep, err := c.do("GET", "/v1/objects", map[string]string{"tenant": tenant, "kind": "tenant"}, nil)
+		if err == nil && rep.status == http.StatusOK {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("token %s does not read %s 20 s after it was made (status %d)", t.Name, tenant, rep.status)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// removeToken runs the token maker's remove for a token the case made.
+func (r *run) removeToken(name string) error {
+	t, ok := r.tokens[name]
+	if !ok {
+		return fmt.Errorf("no token named %q to remove", name)
+	}
+	if r.removed[name] {
+		return nil
+	}
+	if out, err := exec.Command(r.maker, "remove", t).CombinedOutput(); err != nil {
+		return fmt.Errorf("remove token %s: %v: %s", name, err, bytes.TrimSpace(out))
+	}
+	r.removed[name] = true
+	return nil
+}
+
+// cleanTokens removes every token the case made and has not removed, whatever happened, and
+// waits (at most 5 s) until the server refuses each one, so that the enrolment its removal
+// starts lands before the next case reads its figures.
+func (r *run) cleanTokens() {
+	for name := range r.tokens {
+		r.removeToken(name)
+	}
+	for _, t := range r.tokens {
+		c := r.c.as(t)
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			rep, err := c.do("GET", "/v1/objects", map[string]string{"tenant": "root", "kind": "tenant"}, nil)
+			if err == nil && rep.status == http.StatusUnauthorized {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+}
+
 // step sends one step's request and saves its reply.
 func (r *run) step(s Step) (reply, error) {
+	c, err := r.client(s.As)
+	if err != nil {
+		return reply{}, err
+	}
 	q := map[string]string{}
 	for k, v := range s.Query {
 		x, err := r.substString(v)
@@ -318,7 +471,11 @@ func (r *run) step(s Step) (reply, error) {
 			m = "GET"
 		}
 	}
-	rep, err := r.c.do(m, s.Path, q, body)
+	path, err := r.substString(s.Path)
+	if err != nil {
+		return reply{}, err
+	}
+	rep, err := c.do(m, path, q, body)
 	if err != nil {
 		return rep, err
 	}
@@ -328,8 +485,39 @@ func (r *run) step(s Step) (reply, error) {
 	return rep, nil
 }
 
+// special runs a step that sends no request; it reports whether the step was one.
+func (r *run) special(s Step) (bool, error) {
+	n := 0
+	for _, set := range []bool{s.Token != nil, s.RemoveToken != "", s.WaitMS > 0} {
+		if set {
+			n++
+		}
+	}
+	if n == 0 {
+		return false, nil
+	}
+	if n > 1 || s.Path != "" || len(s.Body) > 0 || s.As != "" || s.Save != "" {
+		return true, errors.New("a token, remove_token or wait_ms step is that alone")
+	}
+	switch {
+	case s.Token != nil:
+		return true, r.makeToken(*s.Token)
+	case s.RemoveToken != "":
+		return true, r.removeToken(s.RemoveToken)
+	default:
+		time.Sleep(time.Duration(s.WaitMS) * time.Millisecond)
+		return true, nil
+	}
+}
+
 func (r *run) steps(what string, ss []Step) error {
 	for i, s := range ss {
+		if ok, err := r.special(s); ok {
+			if err != nil {
+				return fmt.Errorf("%s step %d: %v", what, i+1, err)
+			}
+			continue
+		}
 		rep, err := r.step(s)
 		if err != nil {
 			return fmt.Errorf("%s step %d (%s): %v", what, i+1, s.Path, err)
@@ -338,8 +526,15 @@ func (r *run) steps(what string, ss []Step) error {
 		if want == "" {
 			want = "accepted"
 		}
-		if got, codes := outcome(rep); want != "any" && got != want {
+		got, codes := outcome(rep)
+		if want != "any" && got != want {
 			return fmt.Errorf("%s step %d (%s): outcome %s (status %d, codes %v), want %s", what, i+1, s.Path, got, rep.status, codes, want)
+		}
+		if s.Status != 0 && rep.status != s.Status {
+			return fmt.Errorf("%s step %d (%s): status %d, want %d", what, i+1, s.Path, rep.status, s.Status)
+		}
+		if s.Codes != nil && !sameSet(codes, s.Codes) {
+			return fmt.Errorf("%s step %d (%s): codes %v, want %v", what, i+1, s.Path, codes, s.Codes)
 		}
 	}
 	return nil
@@ -553,6 +748,12 @@ func (r *run) checkObject(x ObjExp) error {
 	return nil
 }
 
+// sameSet says whether two lists of codes hold the same codes: a refusal with one code on each
+// of several objects lists the code once.
+func sameSet(a, b []string) bool {
+	return slicesEqual(slices.Compact(slices.Sorted(slices.Values(a))), slices.Compact(slices.Sorted(slices.Values(b))))
+}
+
 func slicesEqual(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -587,10 +788,62 @@ func keyed(v any, keys []string) ([]string, error) {
 	return out, nil
 }
 
+// matches says whether element e holds every key of want with the same value.
+func matches(e any, want map[string]any) bool {
+	m, ok := e.(map[string]any)
+	if !ok {
+		return false
+	}
+	for k, v := range want {
+		if got, has := m[k]; !has || !same(got, v) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r *run) checkFigure(x FigExp) error {
 	got, err := r.lookup(x.Figure)
+	if x.Absent {
+		if err == nil {
+			r.differ("%s: got %s, want nothing there", x.Figure, show(got))
+		}
+		return nil
+	}
 	if err != nil {
 		r.differ("%s: %v", x.Figure, err)
+		return nil
+	}
+	if len(x.Contains) > 0 || len(x.Lacks) > 0 {
+		raw, want := x.Contains, true
+		if len(raw) == 0 {
+			raw, want = x.Lacks, false
+		}
+		v, err := r.substRaw(raw)
+		if err != nil {
+			r.differ("%s: the expected element: %v", x.Figure, err)
+			return nil
+		}
+		wm, ok := v.(map[string]any)
+		l, isList := got.([]any)
+		if !ok || !isList {
+			r.differ("%s: contains and lacks need a list and an object, got %s", x.Figure, show(got))
+			return nil
+		}
+		found := false
+		for _, e := range l {
+			if matches(e, wm) {
+				found = true
+				break
+			}
+		}
+		if found != want {
+			verb := "holds no element"
+			if !want {
+				verb = "holds an element"
+			}
+			r.differ("%s %s with %s", x.Figure, verb, show(wm))
+		}
 		return nil
 	}
 	if x.SameAs != "" {
@@ -627,8 +880,10 @@ func (r *run) checkFigure(x FigExp) error {
 
 // runCase runs one case. It returns the figures that differed, or an error when the case
 // could not be run to its checks.
-func runCase(c *client, tag string, cs *Case) ([]string, error) {
-	r := &run{c: c, saved: map[string]any{}, fresh: map[string]string{}}
+func runCase(c *client, tag, maker string, cs *Case) ([]string, error) {
+	r := &run{c: c, tag: tag, maker: maker, tokens: map[string]string{}, removed: map[string]bool{},
+		saved: map[string]any{}, fresh: map[string]string{}}
+	defer r.cleanTokens()
 	for _, t := range cs.Tenants {
 		body := fmt.Sprintf(`{"tenant":"root","changeset":{"changes":[{"op":"put","kind":"tenant","name":%q,"fields":{}}]}}`, tag+"-"+t)
 		rep, err := c.do("POST", "/v1/apply", nil, []byte(body))
@@ -679,12 +934,13 @@ func runCase(c *client, tag string, cs *Case) ([]string, error) {
 	if w := cs.Expect.Outcome; w != "" && w != "any" && got != w {
 		r.differ("outcome: got %s (status %d), want %s", got, rep.status, w)
 	}
+	if w := cs.Expect.Status; w != 0 && rep.status != w {
+		r.differ("status: got %d, want %d", rep.status, w)
+	}
 	if cs.Expect.Codes != nil {
-		a := append([]string(nil), codes...)
-		b := append([]string(nil), cs.Expect.Codes...)
-		sort.Strings(a)
-		sort.Strings(b)
-		if !slicesEqual(a, b) {
+		if !sameSet(codes, cs.Expect.Codes) {
+			a := slices.Compact(slices.Sorted(slices.Values(codes)))
+			b := slices.Compact(slices.Sorted(slices.Values(cs.Expect.Codes)))
 			extra := ""
 			if len(codes) == 0 && rep.status >= 400 {
 				extra = " (the refusal carries no structured code)"
@@ -748,12 +1004,52 @@ func load(path, tag string) (*Case, error) {
 	if cs.Case == "" {
 		cs.Case = strings.TrimSuffix(filepath.Base(path), ".json")
 	}
+	if len(cs.Tags) == 0 {
+		return nil, fmt.Errorf("%s: the case has no tags", path)
+	}
+	if (cs.Known == "") != (cs.Follows == "") {
+		return nil, fmt.Errorf("%s: known_failure and follows go together", path)
+	}
 	return &cs, nil
+}
+
+// probeTags reads only a case file's tags, to choose it before it is loaded.
+func probeTags(path string) ([]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var p struct {
+		Tags []string `json:"tags"`
+	}
+	if err := json.Unmarshal(b, &p); err != nil {
+		return nil, err
+	}
+	return p.Tags, nil
+}
+
+// chosen says whether a case with these tags runs under -tags: every one of its tags must be
+// listed. With no -tags, every case runs.
+func chosen(tags []string, want map[string]bool) bool {
+	if want == nil {
+		return true
+	}
+	if len(tags) == 0 {
+		return false
+	}
+	for _, t := range tags {
+		if !want[t] {
+			return false
+		}
+	}
+	return true
 }
 
 func main() {
 	addr := flag.String("addr", "", "the control plane's base address, http://IP:PORT")
 	tokenFile := flag.String("token-file", "", "a file holding the bearer token (default $NEXTGEN_TOKEN)")
+	tokenCmd := flag.String("token-cmd", "", "the program that makes and removes a case's tokens: CMD add PERSON ROLE TENANT EXPIRES, CMD remove TOKEN")
+	tagList := flag.String("tags", "", "run only the cases whose every tag is in this comma-separated list")
 	flag.Parse()
 	token := os.Getenv("NEXTGEN_TOKEN")
 	if *tokenFile != "" {
@@ -765,27 +1061,45 @@ func main() {
 		token = strings.TrimSpace(string(b))
 	}
 	if *addr == "" || token == "" || flag.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: conformance -addr http://IP:PORT [-token-file FILE] CASE.json...")
+		fmt.Fprintln(os.Stderr, "usage: conformance -addr http://IP:PORT [-token-file FILE] [-token-cmd CMD] [-tags T,U] CASE.json...")
 		os.Exit(2)
+	}
+	var want map[string]bool
+	if *tagList != "" {
+		want = map[string]bool{}
+		for _, t := range strings.Split(*tagList, ",") {
+			if t = strings.TrimSpace(t); t != "" {
+				want[t] = true
+			}
+		}
 	}
 	c := &client{base: strings.TrimSuffix(*addr, "/"), token: token, http: &http.Client{Timeout: 30 * time.Second}}
 	var rb [3]byte
 	rand.Read(rb[:])
 	runTag := "c" + hex.EncodeToString(rb[:])
-	pass := 0
+	pass, ran, skipped := 0, 0, 0
 	for i, path := range flag.Args() {
+		if tags, err := probeTags(path); err == nil && !chosen(tags, want) {
+			skipped++
+			continue
+		}
+		ran++
 		tag := fmt.Sprintf("%s-%d", runTag, i+1)
 		cs, err := load(path, tag)
 		if err != nil {
 			fmt.Printf("FAIL %s: the case does not load: %v\n", filepath.Base(path), err)
 			continue
 		}
-		diffs, err := runCase(c, tag, cs)
+		known := ""
+		if cs.Known != "" {
+			known = fmt.Sprintf(" (known against the first build: %s; the case follows %s)", cs.Known, cs.Follows)
+		}
+		diffs, err := runCase(c, tag, *tokenCmd, cs)
 		switch {
 		case err != nil:
-			fmt.Printf("FAIL %s: not run to its checks: %v\n", cs.Case, err)
+			fmt.Printf("FAIL %s: not run to its checks: %v%s\n", cs.Case, err, known)
 		case len(diffs) > 0:
-			fmt.Printf("FAIL %s\n", cs.Case)
+			fmt.Printf("FAIL %s%s\n", cs.Case, known)
 			for _, d := range diffs {
 				fmt.Printf("    %s\n", d)
 			}
@@ -794,8 +1108,11 @@ func main() {
 			fmt.Printf("PASS %s\n", cs.Case)
 		}
 	}
-	fmt.Printf("conformance: %d of %d cases pass\n", pass, flag.NArg())
-	if pass != flag.NArg() {
+	if skipped > 0 {
+		fmt.Printf("conformance: %d cases not run: a tag of each is not in -tags %s\n", skipped, *tagList)
+	}
+	fmt.Printf("conformance: %d of %d cases pass\n", pass, ran)
+	if pass != ran {
 		os.Exit(1)
 	}
 }

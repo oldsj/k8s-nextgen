@@ -1,0 +1,18 @@
+{
+  "case": "tenant-writes-own",
+  "invariant": "A token whose line holds on a tenant, with the role admin, writes in that tenant: its apply commits, and the object's writer is the token's person.",
+  "tags": ["tenants"],
+  "tenants": ["a"],
+  "setup": [{"token": {"name": "alice", "tenant": "{t:a}", "role": "admin"}}],
+  "test": {"as": "alice", "method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"as": "alice", "method": "GET", "path": "/v1/object", "query": {"tenant": "{t:a}", "kind": "workload", "name": "api"}, "save": "mine"}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$test.objects.0.id", "state": "live"}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [
+      {"figure": "mine.id", "equals": "$test.objects.0.id"},
+      {"figure": "mine.writer", "equals": "{run}-alice"}]
+  }
+}

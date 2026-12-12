@@ -79,7 +79,7 @@ A pass every hour, on `nextgen audit` and at the end of every test run, that inv
 _Avoid_: Resync, relist, periodic reconcile
 
 **What-if**:
-What the controllers would decide at once under a stated hypothesis, such as a node falling silent or rebooting, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted.
+What the controllers would decide at once under a stated hypothesis, such as a node falling silent or rebooting, or the node a volume is fixed on reporting it missing, from their own functions evaluated twice, with the observations as they are and with the hypothesis laid over them, at one reading of the clock. Only the answers that differ are its consequences. It is never written and spends no decision budget, and what it cannot derive it calls not predicted.
 _Avoid_: Simulation, dry run, forecast, plan (that is a changeset's evaluation)
 
 **Quiescent**:
@@ -111,8 +111,12 @@ A person, an agent, a source, a node or a controller that makes a change. Each i
 _Avoid_: User, principal, subject, client
 
 **Grant**:
-A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store.
+A role given to an actor on a tenant, inherited by the tenant's children. A grant is an object in the store. What a role allows is fixed by the release: in the first build `admin` reads, plans, applies and approves, `reader` reads, and `node` opens its node's session.
 _Avoid_: Binding, permission
+
+**Credential file**:
+A file, mode 0600, that holds one token and the one server it is for, the server's URL and its authority's pin, written by `token add --out`. The command-line tool finds it by itself, and its token is sent to no other server.
+_Avoid_: Kubeconfig, context (one file is for one server; there is no list), token file (that is the control plane's list of tokens)
 
 **Identity**:
 The store-assigned identifier of an object, which never changes. A new object under an old name gets a new identity.
@@ -254,8 +258,12 @@ A DNS name a tenant has been granted, declared once as one object. Routes whose 
 _Avoid_: Zone, certificate provider, issuer, external DNS
 
 **Route**:
-A declared way to reach a workload from outside the cluster, stating its hostname, who may use it (public, signed-in or members) and where it is reachable from (internet or private). It uses a gateway of its own tenant or one offered to it.
+A declared way to reach a workload from outside the cluster, stating its hostname, who may use it (public, signed-in, signed-in and in one of its groups at the identity provider, or members) and where it is reachable from (internet or private). It uses a gateway of its own tenant or one offered to it.
 _Avoid_: Ingress, service, load balancer, endpoint
+
+**Sign-in**:
+As an object, `sign_in`: a person's admitted browser at a gateway that has no identity provider, kept until its end time. The word also names the act of signing in. Declared and not built in the first build.
+_Avoid_: Login, session (that is a node's), cookie
 
 **External destination**:
 A name, an IPv4 prefix or the public internet, with a port, that a workload declares it calls. Undeclared destinations are blocked unless the tenant's outbound is open.
@@ -377,6 +385,10 @@ A volume that is a raw disk on one node and keeps its instance there.
 The node's record, written on a volume it made ready, of the tenant path and name it was made for and its filesystem. A node makes nothing beside a labelled volume of the same name, and adopts it only with the owner's leave. Not a Label, which is a key and value on an object.
 _Avoid_: Tag, except when quoting LVM; label on its own
 
+**Backup target**:
+Where the cluster sends volumes' backups. A cluster has one, named `default`, in the root tenant. Declared and not built in the first build.
+_Avoid_: Backup location, repository (the restic word for what is at the target)
+
 **Shared volume**:
 A volume mounted by many instances at once. It exists on its own: the cluster attaches it and never creates or deletes it.
 _Avoid_: RWX, ReadWriteMany, NFS volume
@@ -464,6 +476,10 @@ _Avoid_: Commit, activate, complete upgrade
 **Release**:
 A version of the system's own binaries. Each release declares the kinds and fields its code reads.
 _Avoid_: Distribution, binary version
+
+**Declared, not built**:
+A kind, field or value that a release's seed holds and its code does not yet act on. Plan refuses it by name, with P0525 or the kind's own code, or, where the value is inert, accepts it and nothing reads it, so nothing half-built is applied.
+_Avoid_: Stub, placeholder, feature flag
 
 **Raise**:
 Putting a release on a machine whose store it refuses: the old store is set aside, never deleted, and a fresh store on the same machine adopts what the old one left there. It writes a record of itself first, so a raise that is interrupted is finished by running it again, and one raise runs at a time. A store a release can bring forward is brought forward by finalize, not raised.

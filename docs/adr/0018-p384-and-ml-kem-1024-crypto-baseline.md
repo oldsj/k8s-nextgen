@@ -14,6 +14,7 @@ The baseline has these exceptions, and no others:
 - **TPM attestation and sealing keys.** They are usually RSA or P-256. They protect the node, not against a quantum attacker.
 - **TLS 1.3 record protection between Go endpoints.** It is the suite Go chooses, and Go does not let TLS 1.3 suites be configured. Between Go peers with AES hardware that is `TLS_AES_128_GCM_SHA256`, seen on x86_64 and arm64; without AES hardware Go puts ChaCha20-Poly1305 first. So the node's session and the API run on AES-128-GCM, not AES-256-GCM. The key exchange, which is what an attacker recording traffic today would break later, is unchanged. Whether this exception stands is open (below).
 - **Token signatures from external OIDC providers.** They are usually RS256.
+- **Data at rest at a backup target.** A volume's backups are encrypted by restic, with restic's own algorithms (AES-256 in counter mode with Poly1305-AES, keys wrapped under scrypt), under a key derived from the secrets root key ([ADR 0029](0029-secrets.md)). A format of the project's own could use this baseline, at the cost of a client for chunking and deduplication, a pruning tool, and backups no stock tool can read ([experiments/first-build/plans/lose-the-machine.md](../../experiments/first-build/plans/lose-the-machine.md), "Build log: L0b").
 
 ## Considered Options
 

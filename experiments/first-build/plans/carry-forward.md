@@ -364,3 +364,184 @@ The passing runs above are of the code as restored.
 ### The feature-table sentence
 
 "Before a raise, `nextgen debug release-plan` reads a copy of the store's directory and prints the plan the new release's server would print, or its refusal by code, writing no store entry: release 10's plan for a release 9 store, and its P0508 refusal, are the lines the server then prints."
+
+## Build log: the rehearsal of release 10 under data
+
+Built on `7b5a5d5`, release 10. One builder, in its own worktree; nothing committed. No Go change. No seed, kind, release or protocol change, and no diagnosis code. The standing install holds real data at release 9 (`ad90aba`). This rehearses its raise on a fresh test VM. `scripts/home-stand.sh` runs exactly as the standing install runs it, but is given the VM and a folder of the run's own in place of the standing install's.
+
+**No manual step was needed at any point** of the passing run: not after the raise, not after the reboot, not after the agent's restart. The builder stopped run 1 part way (below), and that is the only hand on the machine in either run.
+
+### What was built
+
+`scripts/raise-rehearsal.sh` takes two settings:
+- `REHEARSAL_SSH="ssh [OPTIONS] HOST"`;
+- `REHEARSAL_OLD_TREE`, the earlier release's `experiments/first-build`, made with `git archive`.
+
+With no `REHEARSAL_SSH`, every part prints SKIP and the script exits 0, so the pre-check runs it as a no-op. Before anything else it refuses:
+- a host that is the `TRIAL_SSH` of `experiments/local.env`, or that resolves to the same name. In a worktree, local.env is read from the main checkout;
+- a machine marked live (`/etc/nextgen/live`);
+- a machine that is not clean: any of `/etc/nextgen`, `/var/lib/nextgen`, `/var/lib/nextgen-stand`, a raise record, `/usr/local/bin/nextgen`, a dated store set aside, a `nextgen-*` or `ng-testbed-*` unit, or an `ngv-` logical volume in the group;
+- a machine without runsc or the volume group.
+
+home-stand.sh runs with two settings, and both are checked before each run of it:
+- `TRIAL_SSH` is HOST, reached through an `ssh` of the run's own that adds the OPTIONS;
+- `HOME_STAND_DIR` is a folder under the run's work folder.
+
+Then:
+- **H.1** `home-stand.sh up` from the old tree, then `check`. It records the count, the cluster version, and for each instance its execution (identity and generation), sandbox pid and creation time (`runsc list`).
+- **H.2** `home-stand.sh up` from this tree. It shows:
+  - what up printed about the store;
+  - the server's plan from its journal, and that there is one finalize entry;
+  - `check` passes and the count goes on;
+  - each instance kept or started again; for one started again, the instances controller's last decision for it;
+  - cluster version 10, ten controllers in `controllers --order`, and `undeclared_reads` 0.
+- **H.3** `systemctl reboot`. The laptop polls the page until it goes down, then until its first 200. Once ssh answers, only reads follow:
+  - every instance runs;
+  - `check --wait 600` passes and the count goes on;
+  - the agent's log lines about images since the boot;
+  - the seconds from the kernel's start to the page's first 200. The start is `btime`, corrected by the clock offset between the machine and the laptop.
+- **H.4** `systemctl restart nextgen-agent`. Each instance keeps its execution, pid and creation time; `check` passes, and the count goes on.
+- **H.5** The standing install's control-plane drill. `/usr/local/lib/nextgen/backup.sh --target` writes a folder on the machine. Then `scripts/home-trial/restore-drill.sh --from` that folder `--into` a scratch folder `--node-kept node-1`. Both folders are removed after.
+- Then `home-stand.sh down --yes --volumes`, and the clean check again.
+
+If the raise is refused, or an instance does not come back in H.2 to H.4, the script stops there. It prints the server's and the agent's last journal lines and leaves the machine as it is.
+
+**Files.** `scripts/raise-rehearsal.sh` (new), this log.
+
+### Results
+
+The machine:
+- a fresh `nextgen-` VM, amd64, Ubuntu 24.04;
+- 2 CPUs and 2 GiB (the standing install has 4 GiB);
+- the volume group `nextgen` on a second 10 GiB disk;
+- prerequisites from `scripts/stage4-vm.sh install`.
+
+From `experiments/first-build`, run 2 was `REHEARSAL_SSH="ssh -F CONFIG HOST" REHEARSAL_OLD_TREE=<ad90aba's experiments/first-build> scripts/raise-rehearsal.sh`. It exited 0:
+- `PASS H.1 release 9's stand is up and its check passes: count 2, cluster version 9, 4 of 4 instances running`
+- `PASS H.2 up from release 10 brought the store forward in 1 finalize entry, and check passes with the count gone on: 2 -> 4`
+- `PASS H.2 the cluster version is 10 (got 10); controllers lists 10; undeclared reads 0; every instance runs (4 kept, 0 started again)`
+- `PASS H.3 after the reboot every instance runs with no command but reads, check passes and the count goes on: 4 -> 6; the page answered 14 s after the kernel's start; images pulled again: 0`
+- `PASS H.4 after the agent's restart every instance runs (4 kept their execution and start, 0 started again), check passes and the count goes on: 6 -> 8`
+- `PASS H.5 the recovery drill: backup.sh, then restore-drill.sh on it, rc 0`
+- `the machine is clean again`, `PASS raise-rehearsal: release 9 to 10 under data, a reboot, an agent restart and a drill, with no manual step`
+
+What up printed about the store, word for word: `the new build opens the stand's store: no raise`. That line is home-stand.sh's trial on a copy of the store. Release 10 opens the copy, so there is no `install.sh fresh` and no adoption. The install replaces the binary and the units, and the server brings the store forward at its first start. Its plan, from the server's journal:
+
+```text
+release 10 brings this store forward from cluster version 9, in one finalize entry that adds 16 schema objects. The plan:
+  ~ kind tenant revision 1 -> 2
+    + hostnames (field 5): list of string, default []
+    + memory (field 6): quantity (bytes), default 0
+    + diagnosis R0219
+    + diagnosis R0220
+  ~ kind grant revision 1 -> 2
+    ~ role (field 3): widened (values add reader)
+  ~ kind volume revision 1 -> 2
+    + backup (field 4): enum, default "on"
+    + backup_every (field 5): quantity (duration), default 86400000
+    + backup_keep (field 6): int, default 14
+    + from_backup (field 7): string, default ""
+    + diagnosis R0307
+    + diagnosis R0308
+    + diagnosis R0309
+  ~ kind gateway revision 1 -> 2
+    + diagnosis R0704
+  ~ kind route revision 1 -> 2
+    + diagnosis R0215
+    + diagnosis R0216
+    + diagnosis R0217
+    + diagnosis R0218
+  ~ kind domain revision 1 -> 2
+    ~ certificates (field 6): widened (values add cluster)
+  + kind sign_in: declared, 4 fields
+  + kind backup_target: declared, 5 fields
+  + kind volume_backup: decision, 13 fields
+  + actor controller:backups
+  ~ controller sign-in: its declaration changes in acts_on, due, reads
+      acts_on: + gateway; + sign_in
+      due: + sign_in.ends (field, wall clock)
+      reads: + gateway [(exists) sign_in_host] by self; + sign_in [(exists) ends] by self
+  + controller backups: declared (runs runtime; acts on volume, backup_target; writes volume_backup, diagnosis)
+  cluster version 9 -> 10
+finalize written at index 1.43: cluster version 10
+```
+
+- **The instances through the raise.** All four (page, pg, pg-backup, app) kept their execution (generation 1), sandbox pid and creation time. The install restarts the agent, and release 10's agent took back release 9's running sandboxes. No workload's declaration differs between the two trees, so nothing was started again.
+- **After the reboot.** The agent logged `new boot: dropped 4 executions from the previous boot (node restarted)`, then `started` for each at generation 2. The instances controller's decision reads `execution 1 lost: node node-1 restarted ...; restart at once as generation 2`. No agent line names an image, a pull or the cache. Release 10's agent started all four from the cache that release 9's agent filled, with no pull again and no refusal.
+- **The drill.** `backup ... snapshot at index 53, log indexes 1..53 in 2 segments, 1.6M`, then `RESTORED: index 55, 16 objects, 0 secret versions open, 6 not shown by rule; the root key opened the sealed file at start`. The backup did not leave the machine, because the stand sets no repository.
+- **Run 1** was the same script before two fixes (below):
+  - It printed the same H.1 and H.2 lines and the same plan. Its second H.2 line printed FAIL although every value was right; that was the script's own defect.
+  - It then rebooted the machine, and the builder stopped it during H.3.
+  - With no command on the machine, all four workloads read `ready` within a minute of boot. `home-stand.sh check --wait 120` from run 1's folder passed: count 5 then 6, from 4.
+  - The machine was then taken down with `down --yes --volumes`, and run 2 started from clean.
+- `scripts/precheck.sh scripts/raise-rehearsal.sh`, with NEXTGEN unset: `raise-rehearsal passed in 0 s` (SKIP, no machine), `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal`: nothing. `shellcheck -S warning`: nothing.
+
+### The digest case (H.1d and H.3d), run 3
+
+The stand's own images are declared by tag (`postgres:17.12-alpine3.25`, `busybox:1.37`), but the standing install's household apps are declared by index digest, and that was the path of the last raise's incident. So the script gained two lines:
+- **H.1d.** Before the raise it applies one more workload in the stand's tenant: `digest`, with image `docker.io/library/busybox@sha256:a7dbc319...` (busybox 1.37's index, as `scripts/unpack-digest.sh` declares it), user 1000, `sleep`. It waits for it to run under release 9, and says whether release 9's cache holds the index blob.
+- **H.3d.** After the reboot it prints, word for word, the release 10 agent's lines about that image and that workload. A refusal stops the script there.
+
+`digest` is also among the instances that H.2 and H.4 compare.
+
+Run 3 was on a VM deleted and made again as before, with the same command. It exited 0:
+- `PASS H.1 release 9's stand is up and its check passes: count 2, cluster version 9, 5 of 5 instances running`
+- `PASS H.1d release 9 runs the workload digest, declared by index digest, as execution 01a26b91-4364-7f67-836f-b7e6535c5074-0000000001; release 9's image cache holds the index blob`
+- `PASS H.2 up from release 10 brought the store forward in 1 finalize entry, and check passes with the count gone on: 2 -> 4`
+- `PASS H.2 the cluster version is 10 (got 10); controllers lists 10; undeclared reads 0; every instance runs (5 kept, 0 started again)`
+- `PASS H.3d after the reboot the workload digest runs again as 01a26b91-4364-7f67-836f-b7e6535c5074-0000000002 (it was 01a26b91-4364-7f67-836f-b7e6535c5074-0000000001), from the cache release 9's agent filled; pulled again: 0`
+- `PASS H.3 after the reboot every instance runs with no command but reads, check passes and the count goes on: 4 -> 6; the page answered 16 s after the kernel's start; images pulled again: 0`
+- `PASS H.4 after the agent's restart every instance runs (5 kept their execution and start, 0 started again), check passes and the count goes on: 6 -> 8`
+- `PASS H.5 the recovery drill: backup.sh, then restore-drill.sh on it, rc 0` (17 objects)
+- `the machine is clean again`, `PASS raise-rehearsal: ...`
+
+After the boot, the release 10 agent's only line about the digest image or its workload is `started 01a26b91-4364-7f67-836f-b7e6535c5074-0000000002`. There is no pull, no "pulled it again" and no refusal. Under release 9 the agent's only line was `started 01a26b91-4364-7f67-836f-b7e6535c5074-0000000001`. No manual step was needed.
+
+### Breaks
+
+No break in code, as the brief says. Each of the script's refusals was shown once:
+- A copy of the script beside a `local.env` whose `TRIAL_SSH` names the test VM: `FAIL refusing: REHEARSAL_SSH reaches the machine TRIAL_SSH names, the standing install`, exit 1, before any connection.
+- `/etc/nextgen/live` put on the clean VM: `FAIL refusing: /etc/nextgen/live marks the machine live`, exit 1. The marker was removed after.
+- One `ngv-test` logical volume made in the group: `FAIL the machine is not clean or not ready: volume ngv-test`, exit 1. The volume was removed after.
+
+### Found on the way (the script's own defects, fixed before run 2)
+
+- `runsc state` gives no creation time, so the time now comes from `runsc list`. Run 1 compared executions only, with the time read as `-`.
+- The result helper read `$?` after its message's own `$(grep -c ...)`. That exits 1 on a count of 0, so a true condition printed FAIL. The status is now passed as the helper's first word.
+- Run 1's script was edited while it ran, and bash reads a script as it goes. The edits did not change what it ran. Every later run was made with the file left alone.
+
+### Differs from the brief
+
+- **"Record word for word what it prints about the store":** up prints one line, `the new build opens the stand's store: no raise`. The plan and the finalize line come from the server's journal at the install's restart. Both are above.
+- **The recovery drill** is `backup.sh` to a folder, then `restore-drill.sh`: the control-plane drill of the standing install's units. `scripts/home-restore-drill.sh`, the lost-machine drill that wipes and rebuilds, was not run.
+- **The prerequisites** (runsc, skopeo, umoci, the volume group) belong to the machine, as for the stand. The script checks for them and does not install them.
+
+### Limits
+
+- **The digest case is shown only from a release 9 cache.** The last raise's incident was a release 8 agent's cache that held the manifest without the index. Release 9's agent keeps the index (H.1d says so), so on a release 9 to 10 raise the digest image is a plain cache hit. The miss path of `530b0c9` is not reached here; it is shown only by `scripts/unpack-digest.sh` on a simulated old cache.
+- The VM has 2 GiB, not the standing install's 4 GiB. One run passed. amd64 only. No household app beyond the stand's own, and no backup off the machine.
+- The seconds to the page come from the laptop polling once a second, with the clock offset read once.
+- home-stand.sh's down prints `File descriptor 9 (/run/nextgen-stand.lock) leaked on lvremove invocation` for each volume. The line is noise from lvm and was not changed.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** The script refuses a machine with any `ngv-` volume in the group or any trace of a stand, not only a machine marked live. A rehearsal starts from clean.
+2. **New: for the owner to overturn (code).** On a failure in H.2 to H.4, the script leaves the machine as it is and does not run `down`, so a person can look. The line it prints says how to clean the machine.
+3. **New: for the owner to overturn (code).** In a worktree, the trial guard reads `TRIAL_SSH` from the main checkout's `local.env` (`git rev-parse --git-common-dir`).
+
+### For the ADRs and `CONTEXT.md`
+
+- ADR 0020, first build: "Release 10 brought a release 9 stand forward on a real node, with Postgres's data, a signed-in route and four running instances. One finalize entry was written at the server's start after the install, and no instance was started again. After a reboot every instance started from the cache the release 9 agent filled, with no manual step."
+- `CONTEXT.md`: no new term.
+
+### Invariants the run shows
+
+1. **A raise keeps the data.** The count goes on through the raise, the reboot and the agent's restart (H.2 to H.4).
+2. **On a real node, a raise starts no instance again** when no declaration changed (H.2).
+3. **After a raise and a reboot, every instance runs with no manual step** (H.3), from an image cache an older agent filled, for images declared by tag.
+4. **The raised store backs up and restores** (H.5).
+
+### The feature-table sentence
+
+"One script rehearses the standing install's raise from release 9 to release 10 end to end on a test machine. The store is brought forward in one finalize entry, Postgres's data are kept, and no instance is started again. After a reboot and an agent restart, every instance is back with no manual step."

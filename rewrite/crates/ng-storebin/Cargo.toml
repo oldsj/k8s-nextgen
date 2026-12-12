@@ -11,6 +11,10 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# PLAN.md, S1's break, passed through to the member: the answer before the apply.
+break-ack-early = ["ng-member/break-ack-early"]
+
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
 ng-model.workspace = true

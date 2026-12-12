@@ -1,0 +1,113 @@
+//! The store's tools that need no running member: rebuild a state database from the log alone,
+//! take a database's digest, verify a log, and open a reader over a database file.
+
+use crate::{db_path, log_dir};
+use ng_seglog::EntryKind;
+use ng_sqlstate::{ApplyEntry, Db, Item};
+use ng_storeapi::Reader;
+use std::fs::File;
+use std::path::Path;
+
+/// How many entries one transaction of a rebuild applies.
+const REBUILD_GROUP: usize = 512;
+
+/// What a rebuild did.
+#[derive(Debug)]
+pub struct Rebuilt {
+    pub store: String,
+    /// The last entry applied.
+    pub applied: Option<u64>,
+    /// The last entry Applied.
+    pub change: u64,
+    pub entries: u64,
+    /// A torn tail the log has; a rebuild reads whole groups only and cuts nothing.
+    pub torn: Option<String>,
+}
+
+/// Applies the log in `dir` to a new state database at `out`, through `through` or the log's
+/// last entry, with the same applier a member runs. Reads the log; writes only `out`.
+pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, String> {
+    if out.exists() {
+        return Err(format!("{} exists; a rebuild writes a new database", out.display()));
+    }
+    let l = ng_seglog::read(&log_dir(dir)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{} holds no log", dir.display()))?;
+    if l.first != 0 {
+        return Err(format!("the log starts at {}; a rebuild from a snapshot is S3", l.first));
+    }
+    let mut db = Db::open(out, l.store).map_err(|e| e.to_string())?;
+    let f = File::open(&l.path).map_err(|e| e.to_string())?;
+    let end = match (l.last(), through) {
+        (None, _) => 0,
+        (Some(last), None) => last.index + 1,
+        (Some(last), Some(t)) => last.index.min(t) + 1,
+    };
+    let mut n = 0u64;
+    let mut index = l.first;
+    while index < end {
+        let stop = (index + REBUILD_GROUP as u64).min(end);
+        let mut owned = Vec::with_capacity((stop - index) as usize);
+        for i in index..stop {
+            let s = &l.slots[(i - l.first) as usize];
+            let p = ng_seglog::read_payload(&f, s.off, s.len).map_err(|e| e.to_string())?;
+            owned.push((i, s.term, s.kind, p));
+        }
+        let items: Vec<ApplyEntry<'_>> = owned
+            .iter()
+            .map(|(i, term, kind, p)| ApplyEntry {
+                index: *i,
+                term: *term,
+                item: match kind {
+                    EntryKind::Blank => Item::Blank,
+                    EntryKind::Normal => Item::Normal(p),
+                    EntryKind::Membership => Item::Membership(p),
+                },
+            })
+            .collect();
+        let chain = l.slots[(stop - 1 - l.first) as usize].chain;
+        db.apply_group(&items, chain).map_err(|h| format!("halted: {h}"))?;
+        n += items.len() as u64;
+        index = stop;
+    }
+    let m = db.meta();
+    Ok(Rebuilt {
+        store: ng_sqlstate::hex(&l.store),
+        applied: m.applied.map(|(i, _)| i),
+        change: m.change,
+        entries: n,
+        torn: l.torn.as_ref().map(|t| format!("{} bytes at offset {}", t.bytes, t.offset)),
+    })
+}
+
+/// The digest of a state database file at its applied index: (index, SHA-256).
+pub fn digest(db: &Path) -> Result<(u64, [u8; 32]), String> {
+    ng_sqlstate::digest_file(db).map(|(i, h)| (i, h.0))
+}
+
+/// The state database of a member folder.
+pub fn database_of(dir: &Path) -> std::path::PathBuf {
+    db_path(dir)
+}
+
+/// A reader over a state database file, at its applied index.
+pub fn open_reader(db: &Path) -> Result<impl Reader, String> {
+    ng_sqlstate::file_reader(db)
+}
+
+/// Verifies the log in a member folder without writing, and says what it found.
+pub fn verify(dir: &Path) -> Result<String, String> {
+    match ng_seglog::verify(&log_dir(dir)) {
+        Ok(None) => Err(format!("{} holds no log", dir.display())),
+        Ok(Some(s)) => Ok(format!(
+            "store={} groups={} records={} first={} last={} commit={} vote={} torn={}",
+            ng_sqlstate::hex(&s.store),
+            s.groups,
+            s.records,
+            s.first,
+            s.last.map(|l| format!("{}/{}", l.index, l.term)).unwrap_or_else(|| "-".into()),
+            s.commit.map(|l| format!("{}/{}", l.index, l.term)).unwrap_or_else(|| "-".into()),
+            s.vote.map(|v| format!("{}/{}/{}", v.term, v.node, v.committed)).unwrap_or_else(|| "-".into()),
+            s.torn.map(|t| format!("{}@{}", t.bytes, t.offset)).unwrap_or_else(|| "-".into()),
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}

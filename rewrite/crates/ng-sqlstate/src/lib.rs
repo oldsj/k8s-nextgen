@@ -1,1 +1,912 @@
-//! The state machine on SQLite: tables, the applier and its verdicts, readers, checkpoints, snapshot files, the start rules for the database; the only crate that names `rusqlite`. Owned by track S.
+//! The state machine on SQLite: tables, the applier and its verdicts, readers, checkpoints,
+//! snapshot files, the start rules for the database; the only crate that names `rusqlite`.
+//! Owned by track S.
+//!
+//! Slice S1 builds the tables, the applier with its verdicts, and the readers. The store knows
+//! no kind and never decodes a field value: fields are kept as one encoded column, each value
+//! keyed by its field identity (PLAN.md, open decision 1). Checkpoints off the commit, snapshot
+//! files and the start rules are S2 and S3.
+//!
+//! No system call here needs `unsafe`.
+#![forbid(unsafe_code)]
+
+pub mod payload;
+mod read;
+
+pub use read::{OpenReadError, Readers, SqlReader, file_reader};
+
+use ng_model::{
+    Body, Class, Committed, FieldId, Fields, Hash, Id, Index, Obligation, Op, Proposal, Raw, RowOp,
+    State, Verdict,
+};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::fmt;
+use std::path::Path;
+
+/// The release of this build's applier, written in each entry and in the stamp.
+pub const RELEASE: u32 = 1;
+/// The layout of the state database.
+pub const FORMAT: i64 = 1;
+/// `replaced_at` and `until` of a row that is still current.
+pub(crate) const NEVER: i64 = i64::MAX;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta (
+  one INTEGER PRIMARY KEY CHECK (one = 1),
+  store BLOB NOT NULL,
+  format INTEGER NOT NULL,
+  applied_index INTEGER, applied_term INTEGER,
+  change INTEGER NOT NULL,
+  chain BLOB,
+  membership_index INTEGER, membership_term INTEGER, membership BLOB,
+  time INTEGER NOT NULL, running INTEGER NOT NULL,
+  cluster_version INTEGER NOT NULL,
+  stamp_release INTEGER NOT NULL, stamp_index INTEGER
+);
+CREATE TABLE IF NOT EXISTS objects (
+  id BLOB PRIMARY KEY, tenant BLOB NOT NULL, kind BLOB NOT NULL, kind_rev INTEGER NOT NULL,
+  class INTEGER NOT NULL, state INTEGER NOT NULL, name TEXT NOT NULL, rev INTEGER NOT NULL,
+  idx INTEGER NOT NULL, writer BLOB NOT NULL, target BLOB, fields BLOB NOT NULL
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS objects_live_name ON objects (tenant, kind, name) WHERE state = 0;
+CREATE TABLE IF NOT EXISTS history (
+  id BLOB NOT NULL, rev INTEGER NOT NULL, op INTEGER NOT NULL, changed BLOB NOT NULL,
+  tenant BLOB NOT NULL, kind BLOB NOT NULL, kind_rev INTEGER NOT NULL, class INTEGER NOT NULL,
+  state INTEGER NOT NULL, name TEXT NOT NULL, writer BLOB NOT NULL, target BLOB,
+  fields BLOB NOT NULL, written_at INTEGER NOT NULL, replaced_at INTEGER NOT NULL,
+  PRIMARY KEY (id, rev)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS history_by_name ON history (tenant, kind, name, id);
+CREATE INDEX IF NOT EXISTS history_by_target ON history (target) WHERE target IS NOT NULL;
+CREATE INDEX IF NOT EXISTS history_by_written ON history (written_at);
+CREATE TABLE IF NOT EXISTS refs (
+  holder BLOB NOT NULL, field INTEGER NOT NULL, pos INTEGER NOT NULL, kind BLOB NOT NULL,
+  tenant BLOB NOT NULL, name TEXT NOT NULL, target BLOB, obligation INTEGER NOT NULL,
+  since INTEGER NOT NULL,
+  PRIMARY KEY (holder, field, pos)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS refs_by_target ON refs (target, obligation) WHERE target IS NOT NULL;
+CREATE INDEX IF NOT EXISTS refs_waiting ON refs (tenant, kind, name) WHERE target IS NULL;
+CREATE TABLE IF NOT EXISTS ref_history (
+  holder BLOB NOT NULL, field INTEGER NOT NULL, pos INTEGER NOT NULL, kind BLOB NOT NULL,
+  tenant BLOB NOT NULL, name TEXT NOT NULL, target BLOB, obligation INTEGER NOT NULL,
+  since INTEGER NOT NULL, until INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ref_history_by_holder ON ref_history (holder, field, pos, since);
+CREATE INDEX IF NOT EXISTS ref_history_by_target ON ref_history (target, since);
+CREATE INDEX IF NOT EXISTS ref_history_waiting ON ref_history (tenant, kind, name) WHERE target IS NULL;
+CREATE TABLE IF NOT EXISTS requests (
+  actor BLOB NOT NULL, id BLOB NOT NULL, content BLOB NOT NULL, idx INTEGER NOT NULL,
+  reply BLOB NOT NULL,
+  PRIMARY KEY (actor, id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS entries (
+  idx INTEGER PRIMARY KEY, time INTEGER NOT NULL, running INTEGER NOT NULL,
+  tenant BLOB NOT NULL, actor BLOB NOT NULL, body_type INTEGER NOT NULL, body BLOB NOT NULL,
+  verdict INTEGER NOT NULL, bytes INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS entries_by_time ON entries (time);
+CREATE INDEX IF NOT EXISTS entries_by_tenant ON entries (tenant, verdict, body_type);
+";
+
+/// The applied membership: the entry that carried it, and its payload as the log holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppliedMembership {
+    pub index: u64,
+    pub term: u64,
+    pub payload: Vec<u8>,
+}
+
+/// The `meta` row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Meta {
+    pub store: [u8; 16],
+    /// The last entry applied, of any kind: index and term.
+    pub applied: Option<(u64, u64)>,
+    /// The last entry Applied: the read point's `change`.
+    pub change: u64,
+    /// The log's chain at the applied index.
+    pub chain: Option<[u8; 32]>,
+    pub membership: Option<AppliedMembership>,
+    pub time: i64,
+    pub running: i64,
+    pub cluster_version: u32,
+    /// The release of the applier that applied the last entry, and that entry's index.
+    pub stamp_release: u32,
+    pub stamp_index: Option<u64>,
+}
+
+/// Why the state database could not be opened.
+#[derive(Debug)]
+pub enum DbError {
+    OtherStore { found: [u8; 16] },
+    Format(i64),
+    Sql(String),
+}
+
+impl fmt::Display for DbError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DbError::OtherStore { found } => write!(f, "the state database belongs to store {}", hex(found)),
+            DbError::Format(v) => write!(f, "the state database has layout {v}, this build reads {FORMAT}"),
+            DbError::Sql(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+fn sqlerr(e: rusqlite::Error) -> DbError {
+    DbError::Sql(e.to_string())
+}
+
+pub fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// One entry for the applier.
+pub enum Item<'a> {
+    Blank,
+    /// A membership entry's payload, kept as the log holds it.
+    Membership(&'a [u8]),
+    /// A normal entry's payload: format byte, release, JSON.
+    Normal(&'a [u8]),
+}
+
+pub struct ApplyEntry<'a> {
+    pub index: u64,
+    pub term: u64,
+    pub item: Item<'a>,
+}
+
+/// An entry the applier could not apply for a reason outside the named verdicts. The member
+/// halts, naming it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Halt {
+    pub index: u64,
+    pub why: String,
+}
+
+impl fmt::Display for Halt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "entry {}: {}", self.index, self.why)
+    }
+}
+
+/// The state database and its only writer.
+pub struct Db {
+    conn: Connection,
+    meta: Meta,
+}
+
+fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
+    let c = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    // WAL and synchronous=NORMAL, never OFF. The checkpointer of PLAN.md is S2: until then
+    // SQLite's automatic checkpoint runs on the applier's commit.
+    c.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;
+         PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;",
+    )?;
+    c.set_prepared_statement_cache_capacity(64);
+    Ok(c)
+}
+
+fn i(v: u64) -> i64 {
+    v as i64
+}
+
+fn read_meta(c: &Connection) -> rusqlite::Result<Option<(Meta, i64)>> {
+    c.query_row(
+        "SELECT store, format, applied_index, applied_term, change, chain, membership_index,
+                membership_term, membership, time, running, cluster_version, stamp_release, stamp_index
+         FROM meta WHERE one = 1",
+        [],
+        |r| {
+            let ai: Option<i64> = r.get(2)?;
+            let at: Option<i64> = r.get(3)?;
+            let mi: Option<i64> = r.get(6)?;
+            let mt: Option<i64> = r.get(7)?;
+            let mp: Option<Vec<u8>> = r.get(8)?;
+            let membership = match (mi, mt, mp) {
+                (Some(index), Some(term), Some(payload)) => Some(AppliedMembership { index: index as u64, term: term as u64, payload }),
+                _ => None,
+            };
+            Ok((
+                Meta {
+                    store: r.get(0)?,
+                    applied: ai.zip(at).map(|(a, b)| (a as u64, b as u64)),
+                    change: r.get::<_, i64>(4)? as u64,
+                    chain: r.get(5)?,
+                    membership,
+                    time: r.get(9)?,
+                    running: r.get(10)?,
+                    cluster_version: r.get(11)?,
+                    stamp_release: r.get(12)?,
+                    stamp_index: r.get::<_, Option<i64>>(13)?.map(|v| v as u64),
+                },
+                r.get(1)?,
+            ))
+        },
+    )
+    .optional()
+}
+
+fn write_meta(c: &Connection, m: &Meta) -> rusqlite::Result<()> {
+    let (ai, at) = match m.applied {
+        Some((a, b)) => (Some(i(a)), Some(i(b))),
+        None => (None, None),
+    };
+    let (mi, mt, mp) = match &m.membership {
+        Some(x) => (Some(i(x.index)), Some(i(x.term)), Some(x.payload.as_slice())),
+        None => (None, None, None),
+    };
+    c.prepare_cached(
+        "UPDATE meta SET applied_index = ?1, applied_term = ?2, change = ?3, chain = ?4,
+           membership_index = ?5, membership_term = ?6, membership = ?7, time = ?8, running = ?9,
+           cluster_version = ?10, stamp_release = ?11, stamp_index = ?12 WHERE one = 1",
+    )?
+    .execute(params![
+        ai,
+        at,
+        i(m.change),
+        m.chain.as_ref().map(|c| &c[..]),
+        mi,
+        mt,
+        mp,
+        m.time,
+        m.running,
+        m.cluster_version,
+        m.stamp_release,
+        m.stamp_index.map(i)
+    ])?;
+    Ok(())
+}
+
+impl Db {
+    /// Opens the state database at `path`, making it for `store` when it does not exist. A
+    /// database of another store refuses.
+    pub fn open(path: &Path, store: [u8; 16]) -> Result<Db, DbError> {
+        let conn = open_conn(path).map_err(sqlerr)?;
+        conn.execute_batch(SCHEMA).map_err(sqlerr)?;
+        let meta = match read_meta(&conn).map_err(sqlerr)? {
+            Some((m, format)) => {
+                if format != FORMAT {
+                    return Err(DbError::Format(format));
+                }
+                if m.store != store {
+                    return Err(DbError::OtherStore { found: m.store });
+                }
+                m
+            }
+            None => {
+                conn.execute(
+                    "INSERT INTO meta (one, store, format, change, time, running, cluster_version, stamp_release)
+                     VALUES (1, ?1, ?2, 0, 0, 0, 0, 0)",
+                    params![&store[..], FORMAT],
+                )
+                .map_err(sqlerr)?;
+                read_meta(&conn).map_err(sqlerr)?.map(|(m, _)| m).ok_or_else(|| DbError::Sql("meta row missing".into()))?
+            }
+        };
+        Ok(Db { conn, meta })
+    }
+
+    pub fn meta(&self) -> &Meta {
+        &self.meta
+    }
+
+    /// Applies one group of committed entries in one transaction: `BEGIN IMMEDIATE`, a savepoint
+    /// per normal entry, `meta` written once, `COMMIT`. Returns each entry's answer, `None` for a
+    /// blank or membership entry. `chain` is the log's chain at the group's last entry.
+    pub fn apply_group(&mut self, entries: &[ApplyEntry<'_>], chain: [u8; 32]) -> Result<Vec<Option<Committed>>, Halt> {
+        let Some(last) = entries.last() else {
+            return Ok(Vec::new());
+        };
+        let first_index = entries[0].index;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| Halt { index: first_index, why: format!("begin: {e}") })?;
+        let mut meta = self.meta.clone();
+        let mut out = Vec::with_capacity(entries.len());
+        for e in entries {
+            if let Some((ai, _)) = meta.applied
+                && e.index <= ai
+            {
+                return Err(Halt { index: e.index, why: format!("already applied through {ai}") });
+            }
+            match e.item {
+                Item::Blank => out.push(None),
+                Item::Membership(p) => {
+                    meta.membership = Some(AppliedMembership { index: e.index, term: e.term, payload: p.to_vec() });
+                    out.push(None);
+                }
+                Item::Normal(p) => {
+                    let c = apply_normal(&tx, e.index, p, &mut meta).map_err(|why| Halt { index: e.index, why })?;
+                    out.push(Some(c));
+                }
+            }
+            meta.applied = Some((e.index, e.term));
+        }
+        meta.chain = Some(chain);
+        meta.stamp_release = RELEASE;
+        meta.stamp_index = Some(last.index);
+        write_meta(&tx, &meta).map_err(|e| Halt { index: last.index, why: format!("meta: {e}") })?;
+        tx.commit().map_err(|e| Halt { index: last.index, why: format!("commit: {e}") })?;
+        self.meta = meta;
+        Ok(out)
+    }
+}
+
+pub(crate) fn class_code(c: Class) -> i64 {
+    match c {
+        Class::Declared => 0,
+        Class::Decision => 1,
+    }
+}
+pub(crate) fn class_of(v: i64) -> rusqlite::Result<Class> {
+    match v {
+        0 => Ok(Class::Declared),
+        1 => Ok(Class::Decision),
+        _ => Err(bad_code("class", v)),
+    }
+}
+pub(crate) fn state_code(s: State) -> i64 {
+    match s {
+        State::Live => 0,
+        State::Retiring => 1,
+        State::Retired => 2,
+    }
+}
+pub(crate) fn state_of(v: i64) -> rusqlite::Result<State> {
+    match v {
+        0 => Ok(State::Live),
+        1 => Ok(State::Retiring),
+        2 => Ok(State::Retired),
+        _ => Err(bad_code("state", v)),
+    }
+}
+pub(crate) fn op_code(o: Op) -> i64 {
+    match o {
+        Op::Insert => 0,
+        Op::Update => 1,
+        Op::Retire => 2,
+        Op::Tombstone => 3,
+    }
+}
+pub(crate) fn op_of(v: i64) -> rusqlite::Result<Op> {
+    match v {
+        0 => Ok(Op::Insert),
+        1 => Ok(Op::Update),
+        2 => Ok(Op::Retire),
+        3 => Ok(Op::Tombstone),
+        _ => Err(bad_code("op", v)),
+    }
+}
+pub(crate) fn obligation_code(o: Obligation) -> i64 {
+    match o {
+        Obligation::Dependency => 0,
+        Obligation::BelongsTo => 1,
+        Obligation::Evidence => 2,
+    }
+}
+pub(crate) fn obligation_of(v: i64) -> rusqlite::Result<Obligation> {
+    match v {
+        0 => Ok(Obligation::Dependency),
+        1 => Ok(Obligation::BelongsTo),
+        2 => Ok(Obligation::Evidence),
+        _ => Err(bad_code("obligation", v)),
+    }
+}
+pub(crate) fn verdict_code(v: Verdict) -> i64 {
+    match v {
+        Verdict::Applied => 0,
+        Verdict::Replayed => 1,
+        Verdict::FailedStale => 2,
+        Verdict::FailedRequest => 3,
+        Verdict::FailedPrev => 4,
+        Verdict::FailedIdentity => 5,
+        Verdict::FailedName => 6,
+        Verdict::FailedHeld => 7,
+    }
+}
+pub(crate) fn verdict_of(v: i64) -> rusqlite::Result<Verdict> {
+    match v {
+        0 => Ok(Verdict::Applied),
+        1 => Ok(Verdict::Replayed),
+        2 => Ok(Verdict::FailedStale),
+        3 => Ok(Verdict::FailedRequest),
+        4 => Ok(Verdict::FailedPrev),
+        5 => Ok(Verdict::FailedIdentity),
+        6 => Ok(Verdict::FailedName),
+        7 => Ok(Verdict::FailedHeld),
+        _ => Err(bad_code("verdict", v)),
+    }
+}
+pub(crate) fn body_code(b: &Body) -> i64 {
+    match b {
+        Body::Bootstrap { .. } => 0,
+        Body::Changeset { .. } => 1,
+        Body::Decision { .. } => 2,
+        Body::Finalize { .. } => 3,
+    }
+}
+fn bad_code(what: &str, v: i64) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(format!("{what} code {v}").into())
+}
+
+/// Fields as one column: for each, the field identity `u32`, the length `u32`, the value. The
+/// store does not decode a value.
+pub(crate) fn encode_fields(f: &Fields) -> Vec<u8> {
+    let mut out = Vec::with_capacity(f.values().map(|v| v.0.len() + 8).sum());
+    for (k, v) in f {
+        out.extend_from_slice(&k.0.to_le_bytes());
+        out.extend_from_slice(&(v.0.len() as u32).to_le_bytes());
+        out.extend_from_slice(&v.0);
+    }
+    out
+}
+
+pub(crate) fn decode_fields(b: &[u8]) -> Result<Fields, String> {
+    let mut f = Fields::new();
+    let mut at = 0usize;
+    while at < b.len() {
+        if b.len() - at < 8 {
+            return Err("a field header runs past the column".into());
+        }
+        let k = u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+        let n = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]) as usize;
+        at += 8;
+        if b.len() - at < n {
+            return Err("a field value runs past the column".into());
+        }
+        f.insert(FieldId(k), Raw(b[at..at + n].to_vec()));
+        at += n;
+    }
+    Ok(f)
+}
+
+fn encode_changed<'a>(ids: impl Iterator<Item = &'a FieldId>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for k in ids {
+        out.extend_from_slice(&k.0.to_le_bytes());
+    }
+    out
+}
+
+pub(crate) fn decode_changed(b: &[u8]) -> Vec<FieldId> {
+    b.as_chunks::<4>().0.iter().map(|c| FieldId(u32::from_le_bytes(*c))).collect()
+}
+
+fn s<T>(r: rusqlite::Result<T>) -> Result<T, String> {
+    r.map_err(|e| e.to_string())
+}
+
+fn opt_id(t: &Option<Id>) -> Option<&[u8]> {
+    t.as_ref().map(|x| &x.0[..])
+}
+
+/// One normal entry, under its own savepoint. Its verdict is decided in PLAN.md's order: the
+/// request, then `base`, then the rows (previous revision, identity, live name), then the hold.
+fn apply_normal(tx: &Connection, index: u64, p: &[u8], meta: &mut Meta) -> Result<Committed, String> {
+    let release = payload::release_of(p)?;
+    if release > RELEASE {
+        return Err(format!("written by release {release}, this applier is release {RELEASE}"));
+    }
+    let st = payload::decode(p)?;
+    if st.time < meta.time || st.running < meta.running {
+        return Err(format!(
+            "the stamp goes back: time {} running {} after time {} running {}",
+            st.time, st.running, meta.time, meta.running
+        ));
+    }
+    meta.time = st.time;
+    meta.running = st.running;
+    let prop = &st.proposal;
+    let answer = |verdict: Verdict, reply: Option<Vec<u8>>| Committed {
+        index: Index(index),
+        time: st.time,
+        running: st.running,
+        verdict,
+        reply,
+    };
+
+    // 1. The request.
+    if let Some(r) = &prop.request {
+        let found: Option<(Vec<u8>, Vec<u8>)> = s(tx
+            .prepare_cached("SELECT content, reply FROM requests WHERE actor = ?1 AND id = ?2")
+            .and_then(|mut q| q.query_row(params![&r.actor.0[..], &r.id.0[..]], |row| Ok((row.get(0)?, row.get(1)?))).optional()))?;
+        if let Some((content, reply)) = found {
+            if content == r.content.0 {
+                record_entry(tx, index, &st, prop, Verdict::Replayed, p.len())?;
+                return Ok(answer(Verdict::Replayed, Some(reply)));
+            }
+            record_entry(tx, index, &st, prop, Verdict::FailedRequest, p.len())?;
+            return Ok(answer(Verdict::FailedRequest, None));
+        }
+    }
+
+    // 2. The read point it was evaluated at.
+    if let Some(base) = prop.base
+        && base.0 != meta.change
+    {
+        record_entry(tx, index, &st, prop, Verdict::FailedStale, p.len())?;
+        return Ok(answer(Verdict::FailedStale, None));
+    }
+
+    // 3. The rows, the references, the resolves and the hold, under a savepoint.
+    s(tx.execute_batch("SAVEPOINT entry"))?;
+    match apply_changes(tx, index, prop)? {
+        Some(failed) => {
+            s(tx.execute_batch("ROLLBACK TO entry; RELEASE entry"))?;
+            record_entry(tx, index, &st, prop, failed, p.len())?;
+            Ok(answer(failed, None))
+        }
+        None => {
+            s(tx.execute_batch("RELEASE entry"))?;
+            let mut reply = None;
+            if let Some(r) = &prop.request {
+                s(tx.prepare_cached("INSERT INTO requests (actor, id, content, idx, reply) VALUES (?1, ?2, ?3, ?4, ?5)")
+                    .and_then(|mut q| q.execute(params![&r.actor.0[..], &r.id.0[..], &r.content.0[..], i(index), &r.reply[..]])))?;
+                reply = Some(r.reply.clone());
+            }
+            if let Body::Bootstrap { cluster_version } = &prop.body {
+                meta.cluster_version = *cluster_version;
+            }
+            meta.change = index;
+            record_entry(tx, index, &st, prop, Verdict::Applied, p.len())?;
+            Ok(answer(Verdict::Applied, reply))
+        }
+    }
+}
+
+fn record_entry(tx: &Connection, index: u64, st: &payload::Stamped, p: &Proposal, v: Verdict, bytes: usize) -> Result<(), String> {
+    let body = serde_json::to_vec(&p.body).map_err(|e| e.to_string())?;
+    s(tx.prepare_cached(
+        "INSERT INTO entries (idx, time, running, tenant, actor, body_type, body, verdict, bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .and_then(|mut q| {
+        q.execute(params![
+            i(index),
+            st.time,
+            st.running,
+            &p.tenant.0[..],
+            &p.actor.0[..],
+            body_code(&p.body),
+            body,
+            verdict_code(v),
+            bytes as i64
+        ])
+    }))?;
+    Ok(())
+}
+
+/// The current row of an object, as the applier needs it.
+struct Current {
+    rev: u64,
+    state: State,
+    name: String,
+    fields: Fields,
+}
+
+fn current(tx: &Connection, id: &Id) -> Result<Option<Current>, String> {
+    let row: Option<(i64, i64, String, Vec<u8>)> = s(tx
+        .prepare_cached("SELECT rev, state, name, fields FROM objects WHERE id = ?1")
+        .and_then(|mut q| q.query_row([&id.0[..]], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()))?;
+    match row {
+        None => Ok(None),
+        Some((rev, state, name, fields)) => Ok(Some(Current {
+            rev: rev as u64,
+            state: s(state_of(state))?,
+            name,
+            fields: decode_fields(&fields)?,
+        })),
+    }
+}
+
+fn name_taken(tx: &Connection, op: &RowOp, except: Option<&Id>) -> Result<bool, String> {
+    let holder: Option<Vec<u8>> = s(tx
+        .prepare_cached("SELECT id FROM objects WHERE tenant = ?1 AND kind = ?2 AND name = ?3 AND state = 0")
+        .and_then(|mut q| q.query_row(params![&op.tenant.0[..], &op.kind.0[..], &op.name], |r| r.get(0)).optional()))?;
+    Ok(match (holder, except) {
+        (None, _) => false,
+        (Some(h), Some(me)) => h != me.0,
+        (Some(_), None) => true,
+    })
+}
+
+fn put_object(tx: &Connection, index: u64, op: &RowOp, state: State, fields: &Fields, insert: bool) -> Result<(), String> {
+    // A plain insert or update: a conflict on the live-name index is an error that halts, never
+    // a row replaced in silence.
+    let sql = if insert {
+        "INSERT INTO objects (id, tenant, kind, kind_rev, class, state, name, rev, idx, writer, target, fields)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+    } else {
+        "UPDATE objects SET tenant = ?2, kind = ?3, kind_rev = ?4, class = ?5, state = ?6, name = ?7, rev = ?8,
+           idx = ?9, writer = ?10, target = ?11, fields = ?12 WHERE id = ?1"
+    };
+    s(tx.prepare_cached(sql).and_then(|mut q| {
+        q.execute(params![
+            &op.id.0[..],
+            &op.tenant.0[..],
+            &op.kind.0[..],
+            i(op.kind_rev),
+            class_code(op.class),
+            state_code(state),
+            &op.name,
+            i(op.rev),
+            i(index),
+            &op.writer.0[..],
+            opt_id(&op.target),
+            encode_fields(fields)
+        ])
+    }))?;
+    Ok(())
+}
+
+fn put_history(tx: &Connection, index: u64, op: &RowOp, state: State, fields: &Fields) -> Result<(), String> {
+    s(tx.prepare_cached("UPDATE history SET replaced_at = ?2 WHERE id = ?1 AND replaced_at = ?3")
+        .and_then(|mut q| q.execute(params![&op.id.0[..], i(index), NEVER])))?;
+    s(tx.prepare_cached(
+        "INSERT INTO history (id, rev, op, changed, tenant, kind, kind_rev, class, state, name, writer, target, fields, written_at, replaced_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+    )
+    .and_then(|mut q| {
+        q.execute(params![
+            &op.id.0[..],
+            i(op.rev),
+            op_code(op.op),
+            encode_changed(op.set.keys()),
+            &op.tenant.0[..],
+            &op.kind.0[..],
+            i(op.kind_rev),
+            class_code(op.class),
+            state_code(state),
+            &op.name,
+            &op.writer.0[..],
+            opt_id(&op.target),
+            encode_fields(fields),
+            i(index),
+            NEVER
+        ])
+    }))?;
+    Ok(())
+}
+
+fn close_refs(tx: &Connection, index: u64, holder: &Id, field: Option<FieldId>) -> Result<(), String> {
+    match field {
+        Some(f) => {
+            s(tx.prepare_cached("UPDATE ref_history SET until = ?3 WHERE holder = ?1 AND field = ?2 AND until = ?4")
+                .and_then(|mut q| q.execute(params![&holder.0[..], f.0, i(index), NEVER])))?;
+            s(tx.prepare_cached("DELETE FROM refs WHERE holder = ?1 AND field = ?2")
+                .and_then(|mut q| q.execute(params![&holder.0[..], f.0])))?;
+        }
+        None => {
+            s(tx.prepare_cached("UPDATE ref_history SET until = ?2 WHERE holder = ?1 AND until = ?3")
+                .and_then(|mut q| q.execute(params![&holder.0[..], i(index), NEVER])))?;
+            s(tx.prepare_cached("DELETE FROM refs WHERE holder = ?1").and_then(|mut q| q.execute([&holder.0[..]])))?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn put_ref(
+    tx: &Connection,
+    index: u64,
+    holder: &Id,
+    field: FieldId,
+    pos: u32,
+    kind: &Id,
+    tenant: &Id,
+    name: &str,
+    target: &Option<Id>,
+    obligation: Obligation,
+) -> Result<(), String> {
+    s(tx.prepare_cached(
+        "INSERT INTO refs (holder, field, pos, kind, tenant, name, target, obligation, since)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .and_then(|mut q| {
+        q.execute(params![&holder.0[..], field.0, pos, &kind.0[..], &tenant.0[..], name, opt_id(target), obligation_code(obligation), i(index)])
+    }))?;
+    s(tx.prepare_cached(
+        "INSERT INTO ref_history (holder, field, pos, kind, tenant, name, target, obligation, since, until)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )
+    .and_then(|mut q| {
+        q.execute(params![
+            &holder.0[..],
+            field.0,
+            pos,
+            &kind.0[..],
+            &tenant.0[..],
+            name,
+            opt_id(target),
+            obligation_code(obligation),
+            i(index),
+            NEVER
+        ])
+    }))?;
+    Ok(())
+}
+
+/// Applies the rows, reference sets and resolves. `Some(verdict)` names the first check that
+/// failed; an error is a reason to halt.
+fn apply_changes(tx: &Connection, index: u64, p: &Proposal) -> Result<Option<Verdict>, String> {
+    let mut tombstoned: Vec<Id> = Vec::new();
+    for op in &p.rows {
+        match op.op {
+            Op::Insert => {
+                if op.prev != 0 {
+                    return Ok(Some(Verdict::FailedPrev));
+                }
+                let exists: Option<i64> = s(tx
+                    .prepare_cached("SELECT 1 FROM history WHERE id = ?1 LIMIT 1")
+                    .and_then(|mut q| q.query_row([&op.id.0[..]], |r| r.get(0)).optional()))?;
+                if exists.is_some() {
+                    return Ok(Some(Verdict::FailedIdentity));
+                }
+                if name_taken(tx, op, None)? {
+                    return Ok(Some(Verdict::FailedName));
+                }
+                put_object(tx, index, op, State::Live, &op.set, true)?;
+                put_history(tx, index, op, State::Live, &op.set)?;
+            }
+            Op::Update | Op::Retire => {
+                let Some(cur) = current(tx, &op.id)? else {
+                    return Ok(Some(Verdict::FailedPrev));
+                };
+                if cur.rev != op.prev {
+                    return Ok(Some(Verdict::FailedPrev));
+                }
+                let state = match op.op {
+                    Op::Retire => State::Retiring,
+                    Op::Insert | Op::Update | Op::Tombstone => cur.state,
+                };
+                if state == State::Live && op.name != cur.name && name_taken(tx, op, Some(&op.id))? {
+                    return Ok(Some(Verdict::FailedName));
+                }
+                let mut fields = cur.fields;
+                for (k, v) in &op.set {
+                    fields.insert(*k, v.clone());
+                }
+                put_object(tx, index, op, state, &fields, false)?;
+                put_history(tx, index, op, state, &fields)?;
+            }
+            Op::Tombstone => {
+                let Some(cur) = current(tx, &op.id)? else {
+                    return Ok(Some(Verdict::FailedPrev));
+                };
+                if cur.rev != op.prev {
+                    return Ok(Some(Verdict::FailedPrev));
+                }
+                let mut fields = cur.fields;
+                for (k, v) in &op.set {
+                    fields.insert(*k, v.clone());
+                }
+                s(tx.prepare_cached("DELETE FROM objects WHERE id = ?1").and_then(|mut q| q.execute([&op.id.0[..]])))?;
+                put_history(tx, index, op, State::Retired, &fields)?;
+                close_refs(tx, index, &op.id, None)?;
+                tombstoned.push(op.id);
+            }
+        }
+    }
+    for rs in &p.refs {
+        close_refs(tx, index, &rs.from, Some(rs.field))?;
+        for r in &rs.refs {
+            put_ref(tx, index, &rs.from, rs.field, r.pos, &r.kind, &r.tenant, &r.name, &r.target, r.obligation)?;
+        }
+    }
+    for rv in &p.resolves {
+        let row: Option<(Vec<u8>, Vec<u8>, String, i64)> = s(tx
+            .prepare_cached("SELECT kind, tenant, name, obligation FROM refs WHERE holder = ?1 AND field = ?2 AND pos = ?3 AND target IS NULL")
+            .and_then(|mut q| {
+                q.query_row(params![&rv.from.0[..], rv.field.0, rv.pos], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .optional()
+            }))?;
+        let Some((kind, tenant, name, obligation)) = row else {
+            return Err(format!("a resolve of {} field {} position {} names no waiting reference", hex(&rv.from.0), rv.field.0, rv.pos));
+        };
+        let kind = Id(kind.try_into().map_err(|_| "a reference's kind is not 16 bytes".to_string())?);
+        let tenant = Id(tenant.try_into().map_err(|_| "a reference's tenant is not 16 bytes".to_string())?);
+        let obligation = s(obligation_of(obligation))?;
+        s(tx.prepare_cached("UPDATE ref_history SET until = ?4 WHERE holder = ?1 AND field = ?2 AND pos = ?3 AND until = ?5")
+            .and_then(|mut q| q.execute(params![&rv.from.0[..], rv.field.0, rv.pos, i(index), NEVER])))?;
+        s(tx.prepare_cached("DELETE FROM refs WHERE holder = ?1 AND field = ?2 AND pos = ?3")
+            .and_then(|mut q| q.execute(params![&rv.from.0[..], rv.field.0, rv.pos])))?;
+        put_ref(tx, index, &rv.from, rv.field, rv.pos, &kind, &tenant, &name, &Some(rv.target), obligation)?;
+    }
+    for id in &tombstoned {
+        let held: Option<i64> = s(tx
+            .prepare_cached("SELECT 1 FROM refs WHERE target = ?1 AND obligation = 0 LIMIT 1")
+            .and_then(|mut q| q.query_row([&id.0[..]], |r| r.get(0)).optional()))?;
+        if held.is_some() {
+            return Ok(Some(Verdict::FailedHeld));
+        }
+    }
+    Ok(None)
+}
+
+/// The digest of PLAN.md's `Reader::digest`, over a state database file.
+pub fn digest_file(path: &Path) -> Result<(u64, Hash), String> {
+    use ng_storeapi::Reader;
+    let r = file_reader(path)?;
+    let d = r.digest().map_err(|e| format!("{e:?}"))?;
+    Ok((r.point().index.0, d))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ng_model::{Gen, Request};
+
+    fn id(b: u8) -> Id {
+        Id([b; 16])
+    }
+
+    fn insert(obj: u8, name: &str, req: Option<u8>) -> Proposal {
+        Proposal {
+            base: None,
+            generation: Gen(1),
+            tenant: id(1),
+            actor: id(2),
+            body: Body::Changeset { id: id(obj), agent: None, diff: Hash([0; 32]), changes: 1 },
+            request: req.map(|r| Request { actor: id(2), id: id(r), content: Hash([r; 32]), reply: vec![obj] }),
+            rows: vec![RowOp {
+                op: Op::Insert,
+                id: id(obj),
+                tenant: id(1),
+                kind: id(3),
+                kind_rev: 1,
+                class: Class::Declared,
+                name: name.into(),
+                rev: 1,
+                prev: 0,
+                writer: id(2),
+                target: None,
+                set: Fields::from([(FieldId(1), Raw(vec![obj]))]),
+                old: Fields::new(),
+            }],
+            refs: vec![],
+            resolves: vec![],
+        }
+    }
+
+    #[test]
+    fn verdicts_in_order() {
+        let dir = std::env::temp_dir().join(format!("ng-sqlstate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut db = Db::open(&dir.join("state.db"), [5; 16]).unwrap();
+        let props = [
+            insert(10, "a", Some(1)),
+            insert(11, "a", Some(1)),  // the same request: Replayed
+            insert(12, "b", None),
+            insert(12, "c", None),     // the same identity
+            insert(13, "b", None),     // the same live name
+        ];
+        let mut stale = insert(14, "d", None);
+        stale.base = Some(Index(1));
+        let pays: Vec<Vec<u8>> =
+            props.iter().chain([&stale]).enumerate().map(|(n, p)| payload::encode(RELEASE, 100 + n as i64, n as i64, p).unwrap()).collect();
+        let entries: Vec<ApplyEntry<'_>> =
+            pays.iter().enumerate().map(|(n, p)| ApplyEntry { index: n as u64 + 1, term: 1, item: Item::Normal(p) }).collect();
+        let got: Vec<Verdict> = db.apply_group(&entries, [0; 32]).unwrap().into_iter().map(|c| c.unwrap().verdict).collect();
+        assert_eq!(
+            got,
+            vec![
+                Verdict::Applied,
+                Verdict::Replayed,
+                Verdict::Applied,
+                Verdict::FailedIdentity,
+                Verdict::FailedName,
+                Verdict::FailedStale
+            ]
+        );
+        assert_eq!(db.meta().change, 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

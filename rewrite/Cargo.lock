@@ -576,6 +576,7 @@ dependencies = [
 name = "ng-member"
 version = "0.0.0"
 dependencies = [
+ "futures-core",
  "ng-model",
  "ng-seglog",
  "ng-sqlstate",

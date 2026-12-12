@@ -4,15 +4,18 @@
 //! Typed in by slice 0 from PLAN.md, "The contract between the store and the core". The store
 //! never decodes a field value and knows no kind: a kind is an object like any other (ADR 0001).
 //! Every type derives `Clone`, `Debug`, `PartialEq`, `Eq`, `Serialize` and `Deserialize`
-//! (`deny_unknown_fields`). The identities and indexes also derive `Copy`, `Hash` and `Ord`,
-//! and the enums with no data `Copy`.
+//! (`deny_unknown_fields`), but for the three byte types `Id`, `Hash` and `Raw`: they serialise
+//! as lowercase hex strings and deserialise only from that form, by hand below. The identities
+//! and indexes also derive `Copy`, `Hash` and `Ord`, and the enums with no data `Copy`.
 #![forbid(unsafe_code)]
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
 
-/// An identity, in the UUIDv7 layout, made by the leader's admission.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// An identity, in the UUIDv7 layout, made by the leader's admission. 32 lowercase hex digits
+/// in serde's forms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Id(pub [u8; 16]);
 
 /// A log index.
@@ -30,15 +33,107 @@ pub struct Gen(pub u32);
 #[serde(deny_unknown_fields)]
 pub struct FieldId(pub u32);
 
-/// One encoded field value, made by ng-kinds, opaque to the store.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One encoded field value, made by ng-kinds, opaque to the store. Lowercase hex in serde's
+/// forms, two digits a byte.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raw(pub Vec<u8>);
 
-/// A SHA-256.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A SHA-256. 64 lowercase hex digits in serde's forms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Hash(pub [u8; 32]);
+
+/// Lowercase hex, two digits a byte.
+fn to_hex(b: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        s.push(char::from(DIGITS[usize::from(x >> 4)]));
+        s.push(char::from(DIGITS[usize::from(x & 15)]));
+    }
+    s
+}
+
+fn hex_digit(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes lowercase hex of an even length; `None` for any other form.
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = s.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    pairs.iter().map(|[hi, lo]| Some((hex_digit(*hi)? << 4) | hex_digit(*lo)?)).collect()
+}
+
+/// Reads a hex string of `len` bytes, or of any length when `len` is `None`.
+struct HexVisitor {
+    len: Option<usize>,
+}
+
+impl Visitor<'_> for HexVisitor {
+    type Value = Vec<u8>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.len {
+            Some(n) => write!(f, "a string of {} lowercase hex digits", n * 2),
+            None => write!(f, "a string of lowercase hex digits, two a byte"),
+        }
+    }
+
+    fn visit_str<E: de::Error>(self, s: &str) -> Result<Vec<u8>, E> {
+        let b = from_hex(s).ok_or_else(|| E::invalid_value(Unexpected::Str(s), &self))?;
+        match self.len {
+            Some(n) if b.len() != n => Err(E::invalid_length(b.len(), &self)),
+            Some(_) | None => Ok(b),
+        }
+    }
+}
+
+fn de_hex<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[u8; N], D::Error> {
+    let v = d.deserialize_str(HexVisitor { len: Some(N) })?;
+    v.try_into().map_err(|v: Vec<u8>| de::Error::invalid_length(v.len(), &HexVisitor { len: Some(N) }))
+}
+
+impl Serialize for Id {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&to_hex(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Id {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Id, D::Error> {
+        de_hex::<D, 16>(d).map(Id)
+    }
+}
+
+impl Serialize for Hash {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&to_hex(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Hash {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Hash, D::Error> {
+        de_hex::<D, 32>(d).map(Hash)
+    }
+}
+
+impl Serialize for Raw {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&to_hex(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Raw {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Raw, D::Error> {
+        d.deserialize_str(HexVisitor { len: None }).map(Raw)
+    }
+}
 
 /// Field values keyed by field identity.
 pub type Fields = std::collections::BTreeMap<FieldId, Raw>;

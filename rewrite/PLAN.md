@@ -60,6 +60,7 @@ pub struct Index(pub u64);       // a log index
 pub struct Gen(pub u32);         // the recovery generation: 1 until a restore exists
 pub struct FieldId(pub u32);     // a field's identity within its kind, never reused
 pub struct Raw(pub Vec<u8>);     // one encoded field value, made by ng-kinds, opaque to the store
+// Id, Hash and Raw are written as lowercase hex strings and read back only from that form.
 pub struct Hash(pub [u8; 32]);
 pub type Fields = std::collections::BTreeMap<FieldId, Raw>;
 
@@ -164,7 +165,7 @@ New, format 1. **Kept from the Go format's ideas:** append-only segments, CRC-32
   - 6 `base`: the first record of every segment: the log id before the segment's first entry, the chain there, the newest vote, the newest commit and the floor. Any suffix of segments can be verified and started from without the ones before it.
 - **Payloads.** A normal entry: `v u8` = 1, the release that wrote it `u32`, then the entry as strict JSON (the proposal plus `time` and `running`). A member reads `v` and the release before the rest and stops, before applying, at an entry from a release above its own (ADR 0020). A membership entry: `v u8` = 1, then `{"configs": [[ids]], "nodes": {id: address}}`, converted to and from `openraft`'s type inside `ng-member`. The applied membership is also a row in the state database, so a snapshot carries it.
 - **A snapshot and the cut behind it.** A snapshot is a file `snap/INDEX-TERM.db` with `INDEX-TERM.sum` (its size and SHA-256), written, synced and renamed, the folder synced. Its index, term, membership and chain are rows inside it. Two are kept. The cut is the `floor` record. A segment leaves `log/` only when every entry in it is at or below both the floor and the older kept snapshot; it moves to `log/history/`, which is capped by size (1 GiB), oldest removed first, and is read by `verify` and never by a start.
-- **At start,** reading only: a group that fails its checksum or runs past the end of the file is a torn tail when it is in the last segment and no whole group follows it, searched byte by byte to the file's end, and is cut; anywhere else it is damage and the start is refused, naming the segment and offset. So is a broken chain, a missing segment, and a log that ends below the applied index of a database the start trusts (below). `--accept-log-loss` starts anyway and names what it dropped.
+- **At start,** reading only: a group that fails its checksum or runs past the end of the file is a torn tail when it is in the last segment and no whole group follows it, searched byte by byte to the file's end, and is cut; anywhere else it is damage and the start is refused, naming the segment and offset. So is a broken chain, a missing segment, and a log that ends below any of three marks: the clean-stop marker's applied index, the applied index in the database's main file read without its write-ahead log, and the log's own commit record. The second is what catches a lost last segment after a kill. `--accept-log-loss` starts anyway and names what it dropped.
 
 ## The entry, and who evaluates
 

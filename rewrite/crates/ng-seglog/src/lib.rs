@@ -1,8 +1,9 @@
 //! The log's files: groups, records, checksums, the chain, segments, the torn-tail rule and
-//! `verify`. Owned by track S. Format 1 of PLAN.md, "The log format", as far as slice S1 needs:
-//! one segment, the header, groups, and the entry, vote, commit and cut-back records. The floor
-//! and base records, a segment's roll and history are S2 and S3; their record types are
-//! reserved here and refused when read.
+//! `verify`. Owned by track S. Format 1 of PLAN.md, "The log format", as far as slice S2 needs:
+//! segments that roll at 8 MiB, each starting with its header and a base record, groups, and the
+//! entry, vote, commit, cut-back and base records. The floor record and history are S3: the
+//! floor's record type is reserved here and refused when read, and a base that names a floor is
+//! refused.
 //!
 //! All integers are little-endian.
 //!
@@ -12,6 +13,13 @@
 //!   `len` and the records. One group is one write and one sync, and no record is written
 //!   outside a group.
 //! - Record: `len u32 | type u8 | body`; `len` counts the body, not the type byte.
+//! - Base, the first record of every segment, in a group of its own written with the header:
+//!   the log id before the segment's first entry, the chain there, the newest vote, the newest
+//!   commit and the floor. A log id, vote or floor that does not exist is `u64::MAX` in each
+//!   integer and zeros in its chain.
+//!
+//! The read pass streams each segment group by group and holds one group in memory at a time;
+//! it keeps each entry's place, term, kind and chain, about 64 bytes an entry.
 //!
 //! No system call here needs `unsafe`: syncs and reads at an offset are in the standard library.
 #![forbid(unsafe_code)]
@@ -19,7 +27,7 @@
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 
@@ -46,8 +54,12 @@ pub const REC_COMMIT: u8 = 3;
 pub const REC_CUT_BACK: u8 = 4;
 /// Reserved for S3: a log id and its chain below which a snapshot covers the log.
 pub const REC_FLOOR: u8 = 5;
-/// Reserved for S2: the first record of every segment.
+/// The first record of every segment.
 pub const REC_BASE: u8 = 6;
+/// A segment rolls once it holds this many bytes, between groups.
+pub const SEGMENT_ROLL: u64 = 8 << 20;
+/// A base record's body: prev (16), chain (32), vote (17), commit (16), floor (16 + 32).
+pub const BASE_LEN: usize = 16 + 32 + 17 + 16 + 16 + 32;
 
 /// The kind of an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +177,74 @@ pub fn put_cut_back(out: &mut Vec<u8>, index: u64) {
     put_u64(out, index);
 }
 
+/// A segment's base record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Base {
+    /// The log id before the segment's first entry; `None` when that entry is index 0.
+    pub prev: Option<LogId>,
+    /// The chain at `prev`, or the chain before index 0.
+    pub chain: Hash,
+    pub vote: Option<Vote>,
+    pub commit: Option<LogId>,
+    /// The floor and its chain. Always `None` before S3.
+    pub floor: Option<(LogId, Hash)>,
+}
+
+fn put_log_id(out: &mut Vec<u8>, l: Option<LogId>) {
+    let l = l.unwrap_or(LogId { index: NONE, term: NONE });
+    put_u64(out, l.index);
+    put_u64(out, l.term);
+}
+
+fn log_id_at(b: &[u8], at: usize) -> Option<LogId> {
+    let (index, term) = (u64_at(b, at), u64_at(b, at + 8));
+    if index == NONE && term == NONE { None } else { Some(LogId { index, term }) }
+}
+
+pub fn put_base(out: &mut Vec<u8>, b: &Base) {
+    record_header(out, REC_BASE, BASE_LEN);
+    put_log_id(out, b.prev);
+    out.extend_from_slice(&b.chain);
+    match &b.vote {
+        Some(v) => {
+            put_u64(out, v.term);
+            put_u64(out, v.node);
+            out.push(u8::from(v.committed));
+        }
+        None => {
+            put_u64(out, NONE);
+            put_u64(out, NONE);
+            out.push(0);
+        }
+    }
+    put_log_id(out, b.commit);
+    match &b.floor {
+        Some((l, c)) => {
+            put_log_id(out, Some(*l));
+            out.extend_from_slice(c);
+        }
+        None => {
+            put_log_id(out, None);
+            out.extend_from_slice(&[0u8; 32]);
+        }
+    }
+}
+
+fn read_base(b: &[u8]) -> Option<Base> {
+    if b.len() != BASE_LEN {
+        return None;
+    }
+    let mut chain = [0u8; 32];
+    chain.copy_from_slice(&b[16..48]);
+    let vote = match (u64_at(b, 48), u64_at(b, 56)) {
+        (NONE, NONE) => None,
+        (term, node) => Some(Vote { term, node, committed: b[64] != 0 }),
+    };
+    let mut fchain = [0u8; 32];
+    fchain.copy_from_slice(&b[97..129]);
+    Some(Base { prev: log_id_at(b, 0), chain, vote, commit: log_id_at(b, 65), floor: log_id_at(b, 81).map(|l| (l, fchain)) })
+}
+
 /// A buffer for one group, with room for its header at the front.
 pub fn new_group() -> Vec<u8> {
     vec![0u8; GROUP_HEADER_LEN]
@@ -227,26 +307,42 @@ pub struct Torn {
     pub bytes: u64,
 }
 
-/// One entry as the read pass found it: where its payload lies, and its chain.
+/// One entry as the read pass found it: which segment holds it, where its payload lies, and its
+/// chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slot {
     pub term: u64,
     pub kind: EntryKind,
     pub chain: Hash,
+    /// The segment's SEQ.
+    pub seg: u64,
     /// The payload's offset in the segment file.
     pub off: u64,
     pub len: u32,
 }
 
+/// One segment as the read pass found it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Segment {
+    pub seq: u64,
+    pub path: PathBuf,
+    /// The index of its first entry, from its header.
+    pub first: u64,
+    /// Where its last whole group ends: its length once a torn tail is cut.
+    pub end: u64,
+}
+
 /// What the read pass found in a log folder. Nothing was written to find it.
 #[derive(Debug)]
 pub struct Loaded {
+    pub dir: PathBuf,
     pub store: StoreId,
-    /// The one segment.
-    pub path: PathBuf,
-    /// Where the last whole group ends: the length the file has once a torn tail is cut.
-    pub end: u64,
+    /// Every segment, in order; the last is the one written to.
+    pub segments: Vec<Segment>,
     pub torn: Option<Torn>,
+    /// The log id before `first`, and the chain there.
+    pub before: Option<LogId>,
+    pub before_chain: Hash,
     /// The index of the first slot.
     pub first: u64,
     /// The entries, contiguous from `first`, after every cut-back.
@@ -255,6 +351,8 @@ pub struct Loaded {
     pub commit: Option<LogId>,
     pub groups: u64,
     pub records: u64,
+    /// Bytes read, the torn tail's included.
+    pub bytes: u64,
 }
 
 impl Loaded {
@@ -263,15 +361,24 @@ impl Loaded {
         let n = self.slots.len() as u64;
         self.slots.last().map(|s| LogId { index: self.first + n - 1, term: s.term })
     }
+
+    /// The index after the last entry.
+    pub fn end(&self) -> u64 {
+        self.first + self.slots.len() as u64
+    }
+
+    /// The chain at the last entry, or before the first when there is none.
+    pub fn last_chain(&self) -> Hash {
+        self.slots.last().map(|s| s.chain).unwrap_or(self.before_chain)
+    }
+
+    /// The segment written to.
+    pub fn tail(&self) -> Option<&Segment> {
+        self.segments.last()
+    }
 }
 
-/// A group's records at a known place in a segment.
-struct Group<'a> {
-    off: u64,
-    records: &'a [u8],
-}
-
-/// Whether a whole, valid group starts at `at`.
+/// Whether a whole, valid group starts at `at` of `data`; its records' length if so.
 fn group_at(data: &[u8], at: usize) -> Option<usize> {
     if data.len() < at + GROUP_HEADER_LEN {
         return None;
@@ -288,32 +395,6 @@ fn group_at(data: &[u8], at: usize) -> Option<usize> {
     Some(len)
 }
 
-/// Splits a segment's bytes after the header into groups. A group that fails its checksum or
-/// runs past the end is a torn tail when `last` and no whole group follows it, searched byte by
-/// byte to the end; otherwise it is damage.
-fn split_groups<'a>(path: &Path, data: &'a [u8], last: bool) -> Result<(Vec<Group<'a>>, usize, Option<usize>), Damage> {
-    let mut groups = Vec::new();
-    let mut at = HEADER_LEN;
-    while at < data.len() {
-        match group_at(data, at) {
-            Some(len) => {
-                groups.push(Group { off: at as u64, records: &data[at + GROUP_HEADER_LEN..at + GROUP_HEADER_LEN + len] });
-                at += GROUP_HEADER_LEN + len;
-            }
-            None => {
-                if let Some(next) = (at + 1..data.len()).find(|&i| group_at(data, i).is_some()) {
-                    return Err(damage(path, at as u64, format!("a bad group with a whole group after it at offset {next}")));
-                }
-                if !last {
-                    return Err(damage(path, at as u64, "a bad group in a segment that is not the last"));
-                }
-                return Ok((groups, at, Some(at)));
-            }
-        }
-    }
-    Ok((groups, at, None))
-}
-
 /// One record as read: its type and body.
 pub struct RecordRef<'a> {
     pub typ: u8,
@@ -322,22 +403,22 @@ pub struct RecordRef<'a> {
     pub off: u64,
 }
 
-fn split_records<'a>(path: &Path, g: &Group<'a>) -> Result<Vec<RecordRef<'a>>, Damage> {
+/// Splits a group's records; `goff` is the group's offset in the file.
+fn split_records<'a>(path: &Path, goff: u64, b: &'a [u8]) -> Result<Vec<RecordRef<'a>>, Damage> {
     let mut out = Vec::new();
     let mut at = 0usize;
-    let b = g.records;
     while at < b.len() {
-        let here = g.off + (GROUP_HEADER_LEN + at) as u64;
+        let here = goff + (GROUP_HEADER_LEN + at) as u64;
         if b.len() - at < RECORD_HEADER_LEN {
             return Err(damage(path, here, "a record header runs past its group"));
         }
-        let len = u32::from_le_bytes(b[at..at + 4].try_into().map_err(|_| damage(path, here, "short"))?) as usize;
+        let len = u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
         let typ = b[at + 4];
         let start = at + RECORD_HEADER_LEN;
         if b.len() - start < len {
             return Err(damage(path, here, "a record runs past its group"));
         }
-        out.push(RecordRef { typ, body: &b[start..start + len], off: g.off + (GROUP_HEADER_LEN + start) as u64 });
+        out.push(RecordRef { typ, body: &b[start..start + len], off: goff + (GROUP_HEADER_LEN + start) as u64 });
         at = start + len;
     }
     Ok(out)
@@ -369,8 +450,9 @@ fn read_header(path: &Path, data: &[u8]) -> Result<(StoreId, u64, u64), Damage> 
     Ok((store, u64_at(data, 28), u64_at(data, 36)))
 }
 
-/// The segments in a log folder, in order. S1 writes one.
-fn list_segments(dir: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+/// The segments in a log folder, in order. A name that is not 20 digits and `.seg` is not a
+/// segment (a `.tmp` left by a roll that did not finish is ignored).
+pub fn list_segments(dir: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
     let mut segs = Vec::new();
     let rd = match fs::read_dir(dir) {
         Ok(rd) => rd,
@@ -407,48 +489,190 @@ impl fmt::Display for OpenError {
     }
 }
 
-/// The read pass: reads the log folder without writing, checks every group's checksum, every
-/// record, every payload hash and the chain, applies cut-backs, and finds a torn tail. `None`
-/// when the folder holds no segment.
+impl From<Damage> for OpenError {
+    fn from(d: Damage) -> OpenError {
+        OpenError::Damage(d)
+    }
+}
+
+impl From<io::Error> for OpenError {
+    fn from(e: io::Error) -> OpenError {
+        OpenError::Io(e)
+    }
+}
+
+/// Fills `buf` from `r` as far as it can; returns how many bytes it read.
+fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// The read pass: reads every segment of the log folder without writing, group by group, and
+/// checks the headers, the order of the segments, every group's checksum, every record, every
+/// payload hash, every base record and the chain; applies cut-backs; and finds a torn tail. A
+/// group that fails its checksum or runs past the end of its file is a torn tail when it is in
+/// the last segment and no whole group follows it, searched byte by byte to the end; anywhere
+/// else it is damage. `None` when the folder holds no segment.
 pub fn read(dir: &Path) -> Result<Option<Loaded>, OpenError> {
-    let segs = list_segments(dir).map_err(OpenError::Io)?;
+    let segs = list_segments(dir)?;
     if segs.is_empty() {
         return Ok(None);
     }
-    if segs.len() > 1 {
-        // A segment's roll is S2.
-        return Err(OpenError::Damage(damage(&segs[1].1, 0, "more than one segment: this build writes and reads one")));
+    for w in segs.windows(2) {
+        if w[1].0 != w[0].0 + 1 {
+            return Err(damage(&w[1].1, 0, format!("segment {} is missing before it", segment_name(w[0].0 + 1))).into());
+        }
     }
-    let path = segs[0].1.clone();
-    let data = fs::read(&path).map_err(OpenError::Io)?;
-    let (store, seq, first) = read_header(&path, &data).map_err(OpenError::Damage)?;
-    if seq != segs[0].0 {
-        return Err(OpenError::Damage(damage(&path, 28, format!("the header names segment {seq}"))));
-    }
-    let (groups, end, torn_at) = split_groups(&path, &data, true).map_err(OpenError::Damage)?;
     let mut l = Loaded {
-        store,
-        path: path.clone(),
-        end: end as u64,
-        torn: torn_at.map(|at| Torn { segment: path.clone(), offset: at as u64, bytes: (data.len() - at) as u64 }),
-        first,
+        dir: dir.to_path_buf(),
+        store: [0u8; 16],
+        segments: Vec::with_capacity(segs.len()),
+        torn: None,
+        before: None,
+        before_chain: [0u8; 32],
+        first: 0,
         slots: Vec::new(),
         vote: None,
         commit: None,
-        groups: groups.len() as u64,
+        groups: 0,
         records: 0,
+        bytes: 0,
     };
-    let genesis = chain_genesis(&store);
-    for g in &groups {
-        for r in split_records(&path, g).map_err(OpenError::Damage)? {
-            l.records += 1;
-            apply_record(&mut l, &path, &r, &genesis).map_err(OpenError::Damage)?;
-        }
+    let mut buf: Vec<u8> = Vec::new();
+    let n = segs.len();
+    for (i, (seq, path)) in segs.iter().enumerate() {
+        read_segment(&mut l, *seq, path, i == 0, i + 1 == n, &mut buf)?;
     }
     Ok(Some(l))
 }
 
-fn apply_record(l: &mut Loaded, path: &Path, r: &RecordRef<'_>, genesis: &Hash) -> Result<(), Damage> {
+fn read_segment(l: &mut Loaded, seq: u64, path: &Path, first_seg: bool, last_seg: bool, buf: &mut Vec<u8>) -> Result<(), OpenError> {
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    let mut r = BufReader::with_capacity(1 << 20, &file);
+    let mut head = [0u8; HEADER_LEN];
+    let got = read_full(&mut r, &mut head)?;
+    let (store, hseq, first_index) = read_header(path, &head[..got])?;
+    if hseq != seq {
+        return Err(damage(path, 28, format!("the header names segment {hseq}")).into());
+    }
+    if first_seg {
+        l.store = store;
+    } else {
+        if store != l.store {
+            return Err(damage(path, 12, "a segment of another store").into());
+        }
+        if first_index != l.end() {
+            return Err(damage(path, 36, format!("the header's first index is {first_index}, the log ends before {}", l.end())).into());
+        }
+    }
+    let mut at = HEADER_LEN as u64;
+    let mut seen_base = false;
+    loop {
+        let mut gh = [0u8; GROUP_HEADER_LEN];
+        let got = read_full(&mut r, &mut gh)?;
+        if got == 0 {
+            break;
+        }
+        let len = u32::from_le_bytes([gh[0], gh[1], gh[2], gh[3]]) as usize;
+        let whole = got == GROUP_HEADER_LEN && (RECORD_HEADER_LEN..=GROUP_MAX).contains(&len) && {
+            buf.resize(len, 0);
+            read_full(&mut r, buf)? == len
+                && crc32c::crc32c_append(crc32c::crc32c(&gh[0..4]), buf) == u32::from_le_bytes([gh[4], gh[5], gh[6], gh[7]])
+        };
+        if !whole {
+            return bad_group(l, &file, path, seq, first_index, at, size, last_seg);
+        }
+        for rec in split_records(path, at, buf)? {
+            if !seen_base {
+                if rec.typ != REC_BASE {
+                    return Err(damage(path, rec.off, "the segment's first record is not its base").into());
+                }
+                seen_base = true;
+                apply_base(l, path, &rec, first_seg, first_index)?;
+            } else {
+                apply_record(l, path, seq, &rec)?;
+            }
+            l.records += 1;
+        }
+        l.groups += 1;
+        at += (GROUP_HEADER_LEN + len) as u64;
+    }
+    if !seen_base {
+        return Err(damage(path, HEADER_LEN as u64, "a segment with no base record").into());
+    }
+    l.bytes += at;
+    l.segments.push(Segment { seq, path: path.to_path_buf(), first: first_index, end: at });
+    Ok(())
+}
+
+/// A group at `at` of segment `seq` that failed its checksum or ran past the end of the file.
+#[allow(clippy::too_many_arguments)]
+fn bad_group(l: &mut Loaded, file: &File, path: &Path, seq: u64, first_index: u64, at: u64, size: u64, last_seg: bool) -> Result<(), OpenError> {
+    if !last_seg {
+        return Err(damage(path, at, "a bad group in a segment that is not the last").into());
+    }
+    if at == HEADER_LEN as u64 {
+        // The base group is written with the header before the segment is renamed into place.
+        return Err(damage(path, at, "the segment's base group is not whole").into());
+    }
+    // The rest of the last segment, searched byte by byte for a whole group.
+    let mut rest = vec![0u8; (size - at) as usize];
+    file.read_exact_at(&mut rest, at)?;
+    if let Some(next) = (1..rest.len()).find(|&i| group_at(&rest, i).is_some()) {
+        return Err(damage(path, at, format!("a bad group with a whole group after it at offset {}", at + next as u64)).into());
+    }
+    l.torn = Some(Torn { segment: path.to_path_buf(), offset: at, bytes: size - at });
+    l.bytes += size;
+    l.segments.push(Segment { seq, path: path.to_path_buf(), first: first_index, end: at });
+    Ok(())
+}
+
+fn apply_base(l: &mut Loaded, path: &Path, r: &RecordRef<'_>, first_seg: bool, first_index: u64) -> Result<(), Damage> {
+    let b = read_base(r.body).ok_or_else(|| damage(path, r.off, "a base record of the wrong length"))?;
+    if b.floor.is_some() {
+        return Err(damage(path, r.off, "a base that names a floor, which this build does not read"));
+    }
+    let expect_first = b.prev.map(|p| p.index + 1).unwrap_or(0);
+    if expect_first != first_index {
+        return Err(damage(path, r.off, format!("the base's entry before is {:?}, the header's first index is {first_index}", b.prev)));
+    }
+    if first_seg {
+        if let Some(p) = b.prev {
+            // Only a floor lets the log start above index 0, and floors are S3.
+            return Err(damage(path, r.off, format!("the log starts after entry {} with no floor: segments before it are missing", p.index)));
+        }
+        if b.chain != chain_genesis(&l.store) {
+            return Err(damage(path, r.off, "the base's chain is not the store's first"));
+        }
+        l.before = None;
+        l.before_chain = b.chain;
+        l.first = 0;
+        l.vote = b.vote;
+        l.commit = b.commit;
+        return Ok(());
+    }
+    if b.prev != l.last() || b.chain != l.last_chain() {
+        return Err(damage(path, r.off, format!("the base names entry {:?} and its chain, which are not where the log before it ends ({:?})", b.prev, l.last())));
+    }
+    if b.vote != l.vote {
+        return Err(damage(path, r.off, "the base's vote is not the newest vote before it"));
+    }
+    if b.commit.map(|c| c.index) > l.commit.map(|c| c.index) {
+        l.commit = b.commit;
+    }
+    Ok(())
+}
+
+fn apply_record(l: &mut Loaded, path: &Path, seq: u64, r: &RecordRef<'_>) -> Result<(), Damage> {
     let at = r.off;
     let b = r.body;
     match r.typ {
@@ -464,22 +688,17 @@ fn apply_record(l: &mut Loaded, path: &Path, r: &RecordRef<'_>, genesis: &Hash) 
             let mut chain = [0u8; 32];
             chain.copy_from_slice(&b[49..81]);
             let payload = &b[ENTRY_FIXED..];
-            let end = l.first + l.slots.len() as u64;
+            let end = l.end();
             if index != end {
                 return Err(damage(path, at, format!("entry {index} where the log ends before {end} and no cut-back moved it")));
             }
             if sha256(payload) != ph {
                 return Err(damage(path, at, format!("entry {index}: the payload hash does not match")));
             }
-            let prev = match l.slots.last() {
-                Some(s) => s.chain,
-                None if index == 0 => *genesis,
-                None => return Err(damage(path, at, format!("entry {index} first in a log with no floor"))),
-            };
-            if chain_next(&prev, index, term, kind, &ph) != chain {
+            if chain_next(&l.last_chain(), index, term, kind, &ph) != chain {
                 return Err(damage(path, at, format!("entry {index}: the chain does not follow")));
             }
-            l.slots.push(Slot { term, kind, chain, off: at + ENTRY_FIXED as u64, len: payload.len() as u32 });
+            l.slots.push(Slot { term, kind, chain, seg: seq, off: at + ENTRY_FIXED as u64, len: payload.len() as u32 });
         }
         REC_VOTE => {
             if b.len() != 17 {
@@ -491,55 +710,71 @@ fn apply_record(l: &mut Loaded, path: &Path, r: &RecordRef<'_>, genesis: &Hash) 
             if b.len() != 16 {
                 return Err(damage(path, at, "a commit record of the wrong length"));
             }
-            let (index, term) = (u64_at(b, 0), u64_at(b, 8));
-            l.commit = if index == NONE && term == NONE { None } else { Some(LogId { index, term }) };
+            l.commit = log_id_at(b, 0);
         }
         REC_CUT_BACK => {
             if b.len() != 8 {
                 return Err(damage(path, at, "a cut-back record of the wrong length"));
             }
             let index = u64_at(b, 0);
-            let end = l.first + l.slots.len() as u64;
+            let end = l.end();
             if index < l.first || index > end {
                 return Err(damage(path, at, format!("a cut-back to {index} outside the log, which holds {} to {end}", l.first)));
             }
             l.slots.truncate((index - l.first) as usize);
         }
-        REC_FLOOR | REC_BASE => {
-            return Err(damage(path, at, format!("record type {} is not read by this build", r.typ)));
-        }
+        REC_BASE => return Err(damage(path, at, "a base record that is not the first record of its segment")),
+        REC_FLOOR => return Err(damage(path, at, format!("record type {} is not read by this build", r.typ))),
         t => return Err(damage(path, at, format!("unknown record type {t}"))),
     }
     Ok(())
 }
 
-/// Makes a new log folder with its first segment: the header written to a temporary file,
-/// synced, renamed, and the folder synced.
-pub fn create(dir: &Path, store: &StoreId) -> io::Result<Loaded> {
-    fs::create_dir_all(dir)?;
-    let name = segment_name(1);
+/// Makes segment `seq` in `dir`: the header and the base group are written to a temporary file,
+/// synced, renamed into place, and the folder synced. A roll that stops part-way leaves a
+/// `.tmp` the read pass ignores, or a whole segment.
+pub fn create_segment(dir: &Path, store: &StoreId, seq: u64, base: &Base) -> io::Result<Segment> {
+    let first = base.prev.map(|p| p.index + 1).unwrap_or(0);
+    let name = segment_name(seq);
     let tmp = dir.join(format!("{name}.tmp"));
     let path = dir.join(&name);
+    let mut g = new_group();
+    put_base(&mut g, base);
+    seal_group(&mut g);
+    let mut bytes = header_bytes(store, seq, first).to_vec();
+    bytes.extend_from_slice(&g);
     let mut f = File::create(&tmp)?;
-    f.write_all(&header_bytes(store, 1, 0))?;
+    f.write_all(&bytes)?;
     f.sync_all()?;
     drop(f);
     fs::rename(&tmp, &path)?;
     sync_dir(dir)?;
+    Ok(Segment { seq, path, first, end: bytes.len() as u64 })
+}
+
+/// Makes a new log folder with its first segment.
+pub fn create(dir: &Path, store: &StoreId) -> io::Result<Loaded> {
+    fs::create_dir_all(dir)?;
+    let base = Base { prev: None, chain: chain_genesis(store), vote: None, commit: None, floor: None };
+    let seg = create_segment(dir, store, 1, &base)?;
     if let Some(parent) = dir.parent() {
         sync_dir(parent)?;
     }
+    let bytes = seg.end;
     Ok(Loaded {
+        dir: dir.to_path_buf(),
         store: *store,
-        path,
-        end: HEADER_LEN as u64,
+        segments: vec![seg],
         torn: None,
+        before: None,
+        before_chain: base.chain,
         first: 0,
         slots: Vec::new(),
         vote: None,
         commit: None,
-        groups: 0,
-        records: 0,
+        groups: 1,
+        records: 1,
+        bytes,
     })
 }
 
@@ -550,22 +785,40 @@ pub fn cut_torn(t: &Torn) -> io::Result<()> {
     f.sync_all()
 }
 
-/// Appends sealed groups to the segment: one write and one data sync a group.
+/// Removes what a roll that did not finish left: `.seg.tmp` files. Run only after the read pass
+/// has accepted the log.
+pub fn remove_leftovers(dir: &Path) -> io::Result<u64> {
+    let mut n = 0;
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_name().to_string_lossy().ends_with(".seg.tmp") {
+            fs::remove_file(e.path())?;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        sync_dir(dir)?;
+    }
+    Ok(n)
+}
+
+/// Appends sealed groups to a segment: one write and one data sync a group.
 pub struct Writer {
     file: File,
     len: u64,
+    pub seq: u64,
     pub groups: u64,
 }
 
 impl Writer {
-    /// Opens the segment for appending. `end` is where its last whole group ends.
-    pub fn open(path: &Path, end: u64) -> io::Result<Writer> {
-        let file = OpenOptions::new().write(true).open(path)?;
+    /// Opens a segment for appending. `end` is where its last whole group ends.
+    pub fn open(seg: &Segment) -> io::Result<Writer> {
+        let file = OpenOptions::new().write(true).open(&seg.path)?;
         let len = file.metadata()?.len();
-        if len != end {
-            return Err(io::Error::other(format!("{} is {len} bytes, the log ends at {end}: cut its tail first", path.display())));
+        if len != seg.end {
+            return Err(io::Error::other(format!("{} is {len} bytes, the log ends at {}: cut its tail first", seg.path.display(), seg.end)));
         }
-        Ok(Writer { file, len, groups: 0 })
+        Ok(Writer { file, len, seq: seg.seq, groups: 0 })
     }
 
     /// Writes one group sealed by `seal_group` at the end of the segment and syncs it. Returns
@@ -600,8 +853,10 @@ pub fn read_payload(file: &File, off: u64, len: u32) -> io::Result<Vec<u8>> {
 #[derive(Debug)]
 pub struct Summary {
     pub store: StoreId,
+    pub segments: u64,
     pub groups: u64,
     pub records: u64,
+    pub bytes: u64,
     pub first: u64,
     pub last: Option<LogId>,
     pub commit: Option<LogId>,
@@ -613,8 +868,10 @@ pub struct Summary {
 pub fn verify(dir: &Path) -> Result<Option<Summary>, OpenError> {
     Ok(read(dir)?.map(|l| Summary {
         store: l.store,
+        segments: l.segments.len() as u64,
         groups: l.groups,
         records: l.records,
+        bytes: l.bytes,
         first: l.first,
         last: l.last(),
         commit: l.commit,
@@ -634,25 +891,63 @@ mod tests {
         d
     }
 
-    /// Writes `n` entries, one group each, and returns the segment's path and each group's
-    /// offset.
-    fn write_entries(dir: &Path, store: &StoreId, n: u64) -> (PathBuf, Vec<u64>) {
-        let l = create(dir, store).unwrap();
-        let mut w = Writer::open(&l.path, l.end).unwrap();
-        let mut prev = chain_genesis(store);
-        let mut offs = Vec::new();
-        for i in 0..n {
-            let payload = format!("payload {i}").into_bytes();
-            let ph = sha256(&payload);
-            let c = chain_next(&prev, i, 1, EntryKind::Normal, &ph);
-            let mut g = new_group();
-            put_entry(&mut g, i, 1, EntryKind::Normal, &ph, &c, &payload);
-            put_commit(&mut g, Some(LogId { index: i, term: 1 }));
-            seal_group(&mut g);
-            offs.push(w.write_group(&g).unwrap());
-            prev = c;
+    /// A log being written by a test: the writer, the chain, and each group's offset.
+    struct T {
+        dir: PathBuf,
+        store: StoreId,
+        w: Writer,
+        prev: Hash,
+        next: u64,
+        offs: Vec<(u64, u64)>,
+    }
+
+    impl T {
+        fn new(dir: &Path, store: StoreId) -> T {
+            let l = create(dir, &store).unwrap();
+            let w = Writer::open(&l.segments[0]).unwrap();
+            T { dir: dir.to_path_buf(), store, w, prev: chain_genesis(&store), next: 0, offs: Vec::new() }
         }
-        (l.path, offs)
+
+        /// Writes `n` entries, one group each.
+        fn entries(&mut self, n: u64) {
+            for _ in 0..n {
+                let i = self.next;
+                let payload = format!("payload {i}").into_bytes();
+                let ph = sha256(&payload);
+                let c = chain_next(&self.prev, i, 1, EntryKind::Normal, &ph);
+                let mut g = new_group();
+                put_entry(&mut g, i, 1, EntryKind::Normal, &ph, &c, &payload);
+                put_commit(&mut g, Some(LogId { index: i, term: 1 }));
+                seal_group(&mut g);
+                self.offs.push((self.w.seq, self.w.write_group(&g).unwrap()));
+                self.prev = c;
+                self.next += 1;
+            }
+        }
+
+        /// Rolls to the next segment.
+        fn roll(&mut self) {
+            let base = Base {
+                prev: self.next.checked_sub(1).map(|i| LogId { index: i, term: 1 }),
+                chain: self.prev,
+                vote: None,
+                commit: self.next.checked_sub(1).map(|i| LogId { index: i, term: 1 }),
+                floor: None,
+            };
+            let seg = create_segment(&self.dir, &self.store, self.w.seq + 1, &base).unwrap();
+            self.w = Writer::open(&seg).unwrap();
+        }
+
+        fn path(&self, seq: u64) -> PathBuf {
+            self.dir.join(segment_name(seq))
+        }
+    }
+
+    fn expect_damage(dir: &Path) -> Damage {
+        match read(dir) {
+            Err(OpenError::Damage(d)) => d,
+            other => panic!("expected damage, got {other:?}"),
+        }
     }
 
     #[test]
@@ -677,30 +972,42 @@ mod tests {
     }
 
     #[test]
+    fn base_round_trips() {
+        let b = Base {
+            prev: Some(LogId { index: 9, term: 2 }),
+            chain: [4; 32],
+            vote: Some(Vote { term: 2, node: 1, committed: true }),
+            commit: None,
+            floor: None,
+        };
+        let mut out = Vec::new();
+        put_base(&mut out, &b);
+        assert_eq!(out.len(), RECORD_HEADER_LEN + BASE_LEN);
+        assert_eq!(read_base(&out[RECORD_HEADER_LEN..]), Some(b));
+    }
+
+    #[test]
     fn chain_is_checked_on_read() {
         let d = tmpdir("chain");
-        let store = [7u8; 16];
-        write_entries(&d, &store, 5);
+        let mut t = T::new(&d, [7u8; 16]);
+        t.entries(5);
         let l = read(&d).unwrap().unwrap();
         assert_eq!(l.slots.len(), 5);
         assert_eq!(l.last(), Some(LogId { index: 4, term: 1 }));
         assert_eq!(l.commit, Some(LogId { index: 4, term: 1 }));
         // A group whose checksum is right but whose chain is wrong is damage, not a torn tail.
-        let l2 = create(&tmpdir("chain2"), &store).unwrap();
-        let mut w = Writer::open(&l2.path, l2.end).unwrap();
+        let d2 = tmpdir("chain2");
+        let mut t2 = T::new(&d2, [7u8; 16]);
         let payload = b"x".to_vec();
         let ph = sha256(&payload);
         let wrong = chain_next(&[0u8; 32], 0, 1, EntryKind::Normal, &ph);
         let mut g = new_group();
         put_entry(&mut g, 0, 1, EntryKind::Normal, &ph, &wrong, &payload);
         seal_group(&mut g);
-        w.write_group(&g).unwrap();
-        match read(l2.path.parent().unwrap()) {
-            Err(OpenError::Damage(dmg)) => assert!(dmg.why.contains("chain"), "{dmg}"),
-            other => panic!("expected damage, got {other:?}"),
-        }
+        t2.w.write_group(&g).unwrap();
+        assert!(expect_damage(&d2).why.contains("chain"));
         let _ = fs::remove_dir_all(&d);
-        let _ = fs::remove_dir_all(l2.path.parent().unwrap());
+        let _ = fs::remove_dir_all(&d2);
     }
 
     #[test]
@@ -708,35 +1015,36 @@ mod tests {
         let store = [9u8; 16];
         // A last group cut part-way is a torn tail: the four whole groups before it stay.
         let d = tmpdir("torn");
-        let (path, offs) = write_entries(&d, &store, 5);
+        let mut t = T::new(&d, store);
+        t.entries(5);
+        let path = t.path(1);
         let full = fs::metadata(&path).unwrap().len();
-        let f = OpenOptions::new().write(true).open(&path).unwrap();
-        f.set_len(full - 3).unwrap();
-        drop(f);
+        OpenOptions::new().write(true).open(&path).unwrap().set_len(full - 3).unwrap();
         let l = read(&d).unwrap().unwrap();
         assert_eq!(l.slots.len(), 4);
-        let t = l.torn.clone().unwrap();
-        assert_eq!(t.offset, offs[4]);
-        cut_torn(&t).unwrap();
+        let torn = l.torn.clone().unwrap();
+        assert_eq!(torn.offset, t.offs[4].1);
+        assert_eq!(l.tail().unwrap().end, t.offs[4].1);
+        cut_torn(&torn).unwrap();
         let l = read(&d).unwrap().unwrap();
         assert!(l.torn.is_none());
         assert_eq!(l.slots.len(), 4);
 
         // A byte flipped in a group with a whole group after it is damage, named by offset.
         let d = tmpdir("damage");
-        let (path, offs) = write_entries(&d, &store, 5);
+        let mut t = T::new(&d, store);
+        t.entries(5);
+        let path = t.path(1);
         let mut data = fs::read(&path).unwrap();
-        data[offs[2] as usize + 20] ^= 0xff;
+        data[t.offs[2].1 as usize + 20] ^= 0xff;
         fs::write(&path, &data).unwrap();
-        match read(&d) {
-            Err(OpenError::Damage(dmg)) => assert_eq!(dmg.offset, offs[2]),
-            other => panic!("expected damage, got {other:?}"),
-        }
+        assert_eq!(expect_damage(&d).offset, t.offs[2].1);
 
         // Garbage after the last whole group, with no whole group in it, is a torn tail.
         let d = tmpdir("garbage");
-        let (path, _) = write_entries(&d, &store, 3);
-        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        let mut t = T::new(&d, store);
+        t.entries(3);
+        let mut f = OpenOptions::new().append(true).open(t.path(1)).unwrap();
         f.write_all(&[0xab; 100]).unwrap();
         drop(f);
         let l = read(&d).unwrap().unwrap();
@@ -748,11 +1056,54 @@ mod tests {
     }
 
     #[test]
+    fn segments_roll_and_the_chain_runs_across() {
+        let store = [5u8; 16];
+        let d = tmpdir("roll");
+        let mut t = T::new(&d, store);
+        t.entries(3);
+        t.roll();
+        t.entries(2);
+        t.roll();
+        t.entries(2);
+        let l = read(&d).unwrap().unwrap();
+        assert_eq!(l.segments.len(), 3);
+        assert_eq!(l.segments.iter().map(|s| s.first).collect::<Vec<_>>(), vec![0, 3, 5]);
+        assert_eq!(l.last(), Some(LogId { index: 6, term: 1 }));
+        assert_eq!(l.slots[4].seg, 2);
+
+        // A torn tail in a segment that is not the last is damage.
+        let p2 = t.path(2);
+        let len2 = fs::metadata(&p2).unwrap().len();
+        let keep = fs::read(&p2).unwrap();
+        OpenOptions::new().write(true).open(&p2).unwrap().set_len(len2 - 2).unwrap();
+        let dmg = expect_damage(&d);
+        assert_eq!(dmg.segment, segment_name(2));
+        fs::write(&p2, &keep).unwrap();
+
+        // A missing middle segment is damage; so is a missing first one.
+        fs::rename(&p2, d.join("aside")).unwrap();
+        assert!(expect_damage(&d).why.contains("missing"));
+        fs::rename(d.join("aside"), &p2).unwrap();
+        fs::rename(t.path(1), d.join("aside")).unwrap();
+        assert!(expect_damage(&d).why.contains("missing"));
+        fs::rename(d.join("aside"), t.path(1)).unwrap();
+
+        // A roll that stopped before its rename leaves a `.tmp`, which is not a segment.
+        fs::write(d.join(format!("{}.tmp", segment_name(4))), b"half a header").unwrap();
+        assert_eq!(read(&d).unwrap().unwrap().segments.len(), 3);
+        assert_eq!(remove_leftovers(&d).unwrap(), 1);
+
+        // A deleted last segment leaves a log that reads: the start's evidence must refuse it.
+        fs::remove_file(t.path(3)).unwrap();
+        assert_eq!(read(&d).unwrap().unwrap().last(), Some(LogId { index: 4, term: 1 }));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn cut_back_drops_entries_and_the_chain_resumes() {
         let d = tmpdir("cutback");
         let store = [3u8; 16];
-        let l = create(&d, &store).unwrap();
-        let mut w = Writer::open(&l.path, l.end).unwrap();
+        let mut t = T::new(&d, store);
         let mut chains = vec![chain_genesis(&store)];
         let mut g = new_group();
         for i in 0..3u64 {
@@ -766,7 +1117,7 @@ mod tests {
         let c = chain_next(&chains[1], 1, 2, EntryKind::Blank, &ph);
         put_entry(&mut g, 1, 2, EntryKind::Blank, &ph, &c, b"new");
         seal_group(&mut g);
-        w.write_group(&g).unwrap();
+        t.w.write_group(&g).unwrap();
         let l = read(&d).unwrap().unwrap();
         assert_eq!(l.last(), Some(LogId { index: 1, term: 2 }));
         let _ = fs::remove_dir_all(&d);

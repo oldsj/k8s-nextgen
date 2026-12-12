@@ -56,3 +56,62 @@ pub fn stamp_of(payload: &[u8]) -> Result<(i64, i64), String> {
     let s = decode(payload)?;
     Ok((s.time, s.running))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ng_model::{Body, Class, FieldId, Fields, Gen, Hash, Id, Op, Raw, RowOp};
+
+    fn proposal() -> Proposal {
+        Proposal {
+            base: None,
+            generation: Gen(1),
+            tenant: Id([0xab; 16]),
+            actor: Id([1; 16]),
+            body: Body::Changeset { id: Id([2; 16]), agent: None, diff: Hash([0xcd; 32]), changes: 1 },
+            request: None,
+            rows: vec![RowOp {
+                op: Op::Insert,
+                id: Id([2; 16]),
+                tenant: Id([0xab; 16]),
+                kind: Id([3; 16]),
+                kind_rev: 1,
+                class: Class::Declared,
+                name: "a".into(),
+                rev: 1,
+                prev: 0,
+                writer: Id([1; 16]),
+                target: None,
+                set: Fields::from([(FieldId(1), Raw(vec![0x0f, 0xa0]))]),
+                old: Fields::new(),
+            }],
+            refs: vec![],
+            resolves: vec![],
+        }
+    }
+
+    /// Identities, hashes and field values are lowercase hex strings in an entry, and only that
+    /// form is read back.
+    #[test]
+    fn byte_strings_are_lowercase_hex() {
+        let p = proposal();
+        let enc = encode(1, 7, 8, &p).unwrap();
+        let text = std::str::from_utf8(&enc[PREFIX..]).unwrap();
+        assert!(text.contains(r#""tenant":"abababababababababababababababab""#), "{text}");
+        assert!(text.contains(&format!(r#""diff":"{}""#, "cd".repeat(32))), "{text}");
+        assert!(text.contains(r#""set":{"1":"0fa0"}"#), "{text}");
+        assert_eq!(decode(&enc).unwrap().proposal, p);
+        let refuse = |from: &str, to: &str| {
+            let bad = text.replacen(from, to, 1);
+            assert_ne!(bad, text, "{from} is not in the entry");
+            let mut b = enc[..PREFIX].to_vec();
+            b.extend_from_slice(bad.as_bytes());
+            assert!(decode(&b).is_err(), "{to} was read");
+        };
+        refuse(r#""0fa0""#, r#""0FA0""#);
+        refuse(r#""0fa0""#, r#""0fa""#);
+        refuse(r#""0fa0""#, "[15,160]");
+        refuse(r#""tenant":"abababababababababababababababab""#, r#""tenant":"abab""#);
+        refuse(r#""tenant":"abababababababababababababababab""#, &format!(r#""tenant":{:?}"#, [0xabu8; 16]));
+    }
+}

@@ -5,6 +5,7 @@ use crate::{db_path, log_dir};
 use ng_seglog::EntryKind;
 use ng_sqlstate::{ApplyEntry, Db, Item};
 use ng_storeapi::Reader;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
 
@@ -35,7 +36,10 @@ pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, 
         return Err(format!("the log starts at {}; a rebuild from a snapshot is S3", l.first));
     }
     let mut db = Db::open(out, l.store).map_err(|e| e.to_string())?;
-    let f = File::open(&l.path).map_err(|e| e.to_string())?;
+    let mut files = BTreeMap::new();
+    for s in &l.segments {
+        files.insert(s.seq, File::open(&s.path).map_err(|e| e.to_string())?);
+    }
     let end = match (l.last(), through) {
         (None, _) => 0,
         (Some(last), None) => last.index + 1,
@@ -48,7 +52,8 @@ pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, 
         let mut owned = Vec::with_capacity((stop - index) as usize);
         for i in index..stop {
             let s = &l.slots[(i - l.first) as usize];
-            let p = ng_seglog::read_payload(&f, s.off, s.len).map_err(|e| e.to_string())?;
+            let f = files.get(&s.seg).ok_or_else(|| format!("segment {} is not in the log", s.seg))?;
+            let p = ng_seglog::read_payload(f, s.off, s.len).map_err(|e| e.to_string())?;
             owned.push((i, s.term, s.kind, p));
         }
         let items: Vec<ApplyEntry<'_>> = owned
@@ -65,6 +70,8 @@ pub fn rebuild(dir: &Path, out: &Path, through: Option<u64>) -> Result<Rebuilt, 
             .collect();
         let chain = l.slots[(stop - 1 - l.first) as usize].chain;
         db.apply_group(&items, chain).map_err(|h| format!("halted: {h}"))?;
+        // The applier's own checkpoints keep the write-ahead log bounded; no checkpointer runs.
+        db.after_commit()?;
         n += items.len() as u64;
         index = stop;
     }
@@ -98,8 +105,10 @@ pub fn verify(dir: &Path) -> Result<String, String> {
     match ng_seglog::verify(&log_dir(dir)) {
         Ok(None) => Err(format!("{} holds no log", dir.display())),
         Ok(Some(s)) => Ok(format!(
-            "store={} groups={} records={} first={} last={} commit={} vote={} torn={}",
+            "store={} segments={} bytes={} groups={} records={} first={} last={} commit={} vote={} torn={}",
             ng_sqlstate::hex(&s.store),
+            s.segments,
+            s.bytes,
             s.groups,
             s.records,
             s.first,
@@ -110,4 +119,9 @@ pub fn verify(dir: &Path) -> Result<String, String> {
         )),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// The root page of a database's `meta` table and its page size.
+pub fn meta_page(db: &Path) -> Result<(u32, u64), String> {
+    ng_sqlstate::meta_page(db)
 }

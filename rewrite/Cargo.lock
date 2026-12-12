@@ -582,6 +582,7 @@ dependencies = [
  "ng-seglog",
  "ng-sqlstate",
  "ng-storeapi",
+ "ng-storecheck",
  "openraft",
  "serde",
  "serde_json",

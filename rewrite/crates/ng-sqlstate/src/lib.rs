@@ -2,26 +2,30 @@
 //! snapshot files, the start rules for the database; the only crate that names `rusqlite`.
 //! Owned by track S.
 //!
-//! Slice S1 builds the tables, the applier with its verdicts, and the readers. The store knows
-//! no kind and never decodes a field value: fields are kept as one encoded column, each value
-//! keyed by its field identity (PLAN.md, open decision 1). Checkpoints off the commit, snapshot
-//! files and the start rules are S2 and S3.
+//! Slice S1 built the tables, the applier with its verdicts, and the readers; S2 the checkpoints
+//! off the commit and the database's side of the start rules (`start`). The store knows no kind
+//! and never decodes a field value: fields are kept as one encoded column, each value keyed by
+//! its field identity (PLAN.md, open decision 1). Snapshot files are S3.
 //!
 //! No system call here needs `unsafe`.
 #![forbid(unsafe_code)]
 
 pub mod payload;
 mod read;
+mod start;
 
 pub use read::{OpenReadError, Readers, SqlReader, file_reader};
+pub use start::{Checkpointer, Marker, Probe, file_sum, meta_page, probe, remove_database, remove_marker, side_files, trust};
 
 use ng_model::{
     Body, Class, Committed, FieldId, Fields, Hash, Id, Index, Obligation, Op, Proposal, Raw, RowOp,
     State, Verdict,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use start::Wal;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The release of this build's applier, written in each entry and in the stamp.
 pub const RELEASE: u32 = 1;
@@ -175,6 +179,8 @@ impl fmt::Display for Halt {
 pub struct Db {
     conn: Connection,
     meta: Meta,
+    path: PathBuf,
+    wal: Arc<Wal>,
 }
 
 fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
@@ -182,8 +188,8 @@ fn open_conn(path: &Path) -> rusqlite::Result<Connection> {
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    // WAL and synchronous=NORMAL, never OFF. The checkpointer of PLAN.md is S2: until then
-    // SQLite's automatic checkpoint runs on the applier's commit.
+    // WAL and synchronous=NORMAL, never OFF. The automatic checkpoint is turned off where the
+    // applier's hook is set (start.rs).
     c.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-65536;
          PRAGMA foreign_keys=OFF; PRAGMA busy_timeout=5000;",
@@ -267,7 +273,10 @@ impl Db {
     /// Opens the state database at `path`, making it for `store` when it does not exist. A
     /// database of another store refuses.
     pub fn open(path: &Path, store: [u8; 16]) -> Result<Db, DbError> {
-        let conn = open_conn(path).map_err(sqlerr)?;
+        let mut conn = open_conn(path).map_err(sqlerr)?;
+        let page: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).map_err(sqlerr)?;
+        let wal = Wal::new(u64::try_from(page).unwrap_or(4096));
+        start::hook(&mut conn, wal.clone()).map_err(sqlerr)?;
         conn.execute_batch(SCHEMA).map_err(sqlerr)?;
         let meta = match read_meta(&conn).map_err(sqlerr)? {
             Some((m, format)) => {
@@ -289,11 +298,35 @@ impl Db {
                 read_meta(&conn).map_err(sqlerr)?.map(|(m, _)| m).ok_or_else(|| DbError::Sql("meta row missing".into()))?
             }
         };
-        Ok(Db { conn, meta })
+        Ok(Db { conn, meta, path: path.to_path_buf(), wal })
     }
 
     pub fn meta(&self) -> &Meta {
         &self.meta
+    }
+
+    /// Starts the checkpointer on its own connection.
+    pub fn start_checkpointer(&self) -> Result<Checkpointer, String> {
+        Checkpointer::start(&self.path, self.wal.clone())
+    }
+
+    /// The applier's own checkpoints, run after its commit and its answers: past 16 MiB of
+    /// write-ahead log not yet copied one passive checkpoint, past 64 MiB until it is below.
+    pub fn after_commit(&self) -> Result<(), String> {
+        start::after_commit(&self.wal, &self.conn)
+    }
+
+    /// Bytes of write-ahead log not yet copied to the database file, at most.
+    pub fn wal_pending(&self) -> u64 {
+        self.wal.pending_bytes()
+    }
+
+    /// The clean stop: the whole write-ahead log checkpointed and truncated, the connection
+    /// closed, the database synced and hashed, and the marker written at `marker`. Stop the
+    /// checkpointer first. Any error leaves no marker, and the next start rebuilds.
+    pub fn close_clean(self, marker: &Path) -> Result<Marker, String> {
+        let Db { conn, meta, path, wal: _ } = self;
+        start::close_clean(conn, &path, marker, &meta)
     }
 
     /// Applies one group of committed entries in one transaction: `BEGIN IMMEDIATE`, a savepoint
@@ -908,6 +941,15 @@ mod tests {
             ]
         );
         assert_eq!(db.meta().change, 3);
+        assert_eq!((db.meta().stamp_release, db.meta().stamp_index), (RELEASE, Some(6)), "the stamp names this release and the last entry");
+
+        // An entry written by a later release halts the applier before it applies, and the
+        // transaction is rolled back whole.
+        let later = payload::encode(RELEASE + 1, 200, 10, &insert(15, "e", None)).unwrap();
+        let h = db.apply_group(&[ApplyEntry { index: 7, term: 1, item: Item::Normal(&later) }], [0; 32]).unwrap_err();
+        assert_eq!(h.index, 7);
+        assert!(h.why.contains(&format!("release {}", RELEASE + 1)), "{}", h.why);
+        assert_eq!(db.meta().applied, Some((6, 1)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

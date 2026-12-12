@@ -14,6 +14,8 @@ workspace = true
 [features]
 # PLAN.md, S1's break, passed through to the member: the answer before the apply.
 break-ack-early = ["ng-member/break-ack-early"]
+# PLAN.md, S2's break, passed through to the member: the marker test removed.
+break-trust-db = ["ng-member/break-trust-db"]
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]

@@ -1,30 +1,50 @@
 #!/usr/bin/env bash
-# PLAN.md, slice S1: one member under load, killed with kill -9 again and again.
+# PLAN.md, slices S1 and S2: one member under load, killed with kill -9 again and again, and in
+# the damage mode its files damaged between the kills.
 #
-# Each round starts the load client for a few seconds of new writes, kills the member with
+# kill: each round starts the load client for a few seconds of new writes, kills the member with
 # kill -9 at a random moment, starts it again, and waits for the client, which retries every
-# write under its request ID until the write has a definite answer. After the last round it
-# takes the live digest, stops the member, rebuilds a state database from the log alone, and
-# passes only when:
+# write under its request ID until the write has a definite answer.
+#
+# damage: kill rounds until the log has at least three segments, then four steps, with kill
+# rounds between them:
+#   1. a byte flipped in the middle of the first segment: the start is refused, naming that
+#      segment and an offset at or before the byte, and the folder is byte for byte as it was;
+#      the byte is put back and the member starts;
+#   2. the first half of a group appended after the last whole group of the last segment, as a
+#      write torn by the kill leaves it: the start cuts it and the member starts;
+#   3. after a clean stop, the last segment moved away: the start is refused, the folder is as
+#      it was, and once the segment is back the member starts and trusts the database;
+#   4. the database's pages put back to a copy taken at an earlier clean stop, all but the page
+#      that holds its applied index, under a later clean stop's marker: the member starts, and
+#      its digest equals a rebuild from the log through the same index.
+#
+# After the last round both modes take the live digest, kill the member, rebuild a state database
+# from the log alone, and pass only when:
 #   - the live digest equals the rebuild's, at the same index;
 #   - every acknowledged write is in the rebuilt state at the index it was acknowledged at;
 #   - no write landed twice, and the tenant's Applied entries are exactly the objects made.
 # The last line says PASS or FAIL.
 #
-# Usage: fault-one.sh kill --data DIR [--rounds 20] [--clients 32] [--port 47800]
-#                          [--seconds 3] [--ngstore PATH] [--loadgen PATH]
+# Usage: fault-one.sh kill|damage --data DIR [--rounds 20] [--clients 32] [--port 47800]
+#                                 [--seconds 3] [--ngstore PATH] [--loadgen PATH]
 # NGSTORE and LOADGEN in the environment stand for the last two flags. DIR is removed first.
+# In the damage mode --rounds is the number of kill rounds between two steps (default 2).
 set -uo pipefail
 
 usage() {
-    echo "usage: fault-one.sh kill --data DIR [--rounds N] [--clients N] [--port P] [--seconds S] [--ngstore PATH] [--loadgen PATH]" >&2
+    echo "usage: fault-one.sh kill|damage --data DIR [--rounds N] [--clients N] [--port P] [--seconds S] [--ngstore PATH] [--loadgen PATH]" >&2
     echo "FAIL"
     exit 2
 }
 
-[ "${1:-}" = kill ] || usage
+MODE=${1:-}
+case "$MODE" in
+    kill) ROUNDS=20 ;;
+    damage) ROUNDS=2 ;;
+    *) usage ;;
+esac
 shift
-ROUNDS=20
 CLIENTS=32
 PORT=47800
 EACH=3
@@ -46,7 +66,7 @@ while [ "$#" -gt 0 ]; do
     shift 2
 done
 [ -n "$DATA" ] || usage
-for tool in timeout od awk; do
+for tool in timeout od awk dd stat sha256sum find; do
     command -v "$tool" >/dev/null 2>&1 || { echo "fault-one: $tool not found"; echo "FAIL"; exit 2; }
 done
 [ -x "$NGSTORE" ] || { echo "fault-one: ngstore not found at '$NGSTORE' (--ngstore or NGSTORE)"; echo "FAIL"; exit 2; }
@@ -79,7 +99,7 @@ fail() {
 start_member() {
     "$NGSTORE" run --dir "$DATA/member" --listen "127.0.0.1:$PORT" >>"$DATA/ngstore.log" 2>&1 &
     PID=$!
-    if ! timeout 60 "$LOADGEN" wait-ready --url "$URL" --timeout 30s >>"$DATA/ready.log" 2>&1; then
+    if ! timeout 150 "$LOADGEN" wait-ready --url "$URL" --timeout 120s >>"$DATA/ready.log" 2>&1; then
         tail -n 5 "$DATA/ngstore.log"
         fail "the member was not ready after a start; see $DATA/ngstore.log"
     fi
@@ -96,11 +116,15 @@ wait_for() {
     wait "$pid"
 }
 
-echo "fault-one: kill, $ROUNDS rounds, $CLIENTS clients, ${EACH}s of new writes a round, port $PORT"
-start_member
-grep -m1 'features:' "$DATA/ngstore.log" | sed 's/^/fault-one: /'
+ROUND=0
+MEMBER=$DATA/member
+LOG=$MEMBER/log
 
-for r in $(seq 1 "$ROUNDS"); do
+# One round: new writes for $EACH seconds, a kill -9 at a random moment, a start, and the wait
+# for the client's every write to have an answer.
+kill_round() {
+    ROUND=$((ROUND + 1))
+    local r=$ROUND
     "$LOADGEN" run --url "$URL" --clients "$CLIENTS" --duration "${EACH}s" --grace 40s \
         --out "$DATA/acks/round-$r.txt" --actor "$ACTOR" --tenant "$TENANT" --kind "$KIND" \
         >"$DATA/acks/round-$r.out" 2>&1 &
@@ -108,18 +132,155 @@ for r in $(seq 1 "$ROUNDS"); do
     pause=$(awk -v s="$RANDOM" 'BEGIN { srand(s); printf "%.2f", 0.3 + rand() * 2.2 }')
     sleep "$pause"
     kill -0 "$PID" 2>/dev/null || fail "round $r: the member had stopped before the kill; see $DATA/ngstore.log"
-    kill -9 "$PID"
-    wait "$PID" 2>/dev/null
-    PID=""
-    KILLS=$((KILLS + 1))
+    kill_member
     start_member
     wait_for "$LPID" 120
     st=$?
     LPID=""
     [ "$st" -eq 0 ] || fail "round $r: the load client ended $st: $(tail -n 3 "$DATA/acks/round-$r.out")"
     kill -0 "$PID" 2>/dev/null || fail "round $r: the member stopped under load; see $DATA/ngstore.log"
-    echo "fault-one: round $r: killed after ${pause}s; $(grep -o 'acknowledged=[0-9]* unknown=[0-9]* failed=[0-9]*' "$DATA/acks/round-$r.out")"
-done
+    echo "fault-one: round $r: killed after ${pause}s; $(grep -o 'acknowledged=[0-9]* unknown=[0-9]* failed=[0-9]*' "$DATA/acks/round-$r.out"); $(start_line)"
+}
+
+# New writes for $EACH seconds with no kill.
+load_round() {
+    ROUND=$((ROUND + 1))
+    local r=$ROUND
+    "$LOADGEN" run --url "$URL" --clients "$CLIENTS" --duration "${EACH}s" --grace 40s \
+        --out "$DATA/acks/round-$r.txt" --actor "$ACTOR" --tenant "$TENANT" --kind "$KIND" \
+        >"$DATA/acks/round-$r.out" 2>&1 || fail "round $r: the load client failed: $(tail -n 3 "$DATA/acks/round-$r.out")"
+    echo "fault-one: round $r: no kill; $(grep -o 'acknowledged=[0-9]* unknown=[0-9]* failed=[0-9]*' "$DATA/acks/round-$r.out")"
+}
+
+kill_member() {
+    kill -9 "$PID"
+    wait "$PID" 2>/dev/null
+    PID=""
+    KILLS=$((KILLS + 1))
+}
+
+# The clean stop, and the wait for the process to end.
+stop_member() {
+    out=$(timeout 150 "$LOADGEN" stop --url "$URL" 2>&1) || fail "the clean stop failed: $out"
+    wait_for "$PID" 30 || fail "the member did not end after its clean stop"
+    PID=""
+    [ -f "$MEMBER/state.clean" ] || fail "no clean-stop marker after a clean stop"
+}
+
+# How the last start went, from the member's log.
+start_line() {
+    grep 'ngstore: start:' "$DATA/ngstore.log" | tail -n 1 \
+        | sed -e 's/^ngstore: start: //' -e 's/^\(.*\); \([0-9]* entries\) in [^;]*; [^;]*; \([0-9]* ms\)$/\1; \2; started in \3/'
+}
+
+# A start that must be refused: exit status 3, and every file in the member folder as it was.
+refused_start() {
+    local what=$1 before after line
+    before=$(cd "$MEMBER" && find . -type f -printf '%p %s\n' | sort && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+    timeout 120 "$NGSTORE" run --dir "$MEMBER" --listen "127.0.0.1:$PORT" >"$DATA/refused.log" 2>&1
+    st=$?
+    cat "$DATA/refused.log" >>"$DATA/ngstore.log"
+    line=$(grep 'the start is refused' "$DATA/refused.log" | tail -n 1)
+    [ "$st" -eq 3 ] || fail "$what: the start ended $st, not 3 (refused): $(tail -n 2 "$DATA/refused.log")"
+    after=$(cd "$MEMBER" && find . -type f -printf '%p %s\n' | sort && find . -type f -print0 | sort -z | xargs -0 sha256sum)
+    [ "$before" = "$after" ] || fail "$what: the refused start changed the member folder"
+    REFUSAL=${line#ngstore: }
+}
+
+segments() { find "$LOG" -maxdepth 1 -name '*.seg' | sort; }
+
+if [ "$MODE" = kill ]; then
+    echo "fault-one: kill, $ROUNDS rounds, $CLIENTS clients, ${EACH}s of new writes a round, port $PORT"
+    start_member
+    grep -m1 'features:' "$DATA/ngstore.log" | sed 's/^/fault-one: /'
+    for _ in $(seq 1 "$ROUNDS"); do
+        kill_round
+    done
+else
+    echo "fault-one: damage, $ROUNDS kill rounds between steps, $CLIENTS clients, ${EACH}s of new writes a round, port $PORT"
+    start_member
+    grep -m1 'features:' "$DATA/ngstore.log" | sed 's/^/fault-one: /'
+    while [ "$(segments | wc -l)" -lt 3 ]; do
+        [ "$ROUND" -lt 40 ] || fail "the log has fewer than three segments after 40 rounds"
+        kill_round
+    done
+    echo "fault-one: the log has $(segments | wc -l) segments"
+
+    # 1. A byte flipped in the middle of the first segment.
+    kill_member
+    seg1=$(segments | head -n 1)
+    name1=$(basename "$seg1")
+    size1=$(stat -c %s "$seg1")
+    flip=$((size1 / 2))
+    cp "$seg1" "$DATA/segment-1.copy"
+    byte=$(od -An -tu1 -j "$flip" -N1 "$seg1" | tr -d ' ')
+    printf "$(printf '\\%03o' $((byte ^ 255)))" | dd of="$seg1" bs=1 seek="$flip" conv=notrunc status=none
+    refused_start "step 1, a flipped byte"
+    named=$(printf '%s\n' "$REFUSAL" | grep -o "$name1 at offset [0-9]*" | awk '{ print $4 }')
+    [ -n "$named" ] || fail "step 1: the refusal does not name $name1 and an offset: $REFUSAL"
+    [ "$named" -le "$flip" ] || fail "step 1: the refusal names offset $named, after the flipped byte at $flip"
+    echo "fault-one: step 1: byte $flip of $name1 flipped: $REFUSAL"
+    cp "$DATA/segment-1.copy" "$seg1"
+    start_member
+    echo "fault-one: step 1: the byte put back, the member starts: $(start_line)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+
+    # 2. A write torn by the kill: the first half of a group after the last whole one.
+    kill_member
+    last=$(segments | tail -n 1)
+    lsize=$(stat -c %s "$last")
+    # The segment's base group starts after the 48-byte header and is 142 bytes long.
+    dd if="$last" bs=1 skip=48 count=71 status=none >>"$last"
+    start_member
+    torn=$(grep 'cut a torn tail' "$DATA/ngstore.log" | tail -n 1)
+    printf '%s\n' "$torn" | grep -q "71 bytes at offset $lsize of $(basename "$last")" \
+        || fail "step 2: the start did not cut the 71 torn bytes at offset $lsize: ${torn:-nothing cut}"
+    echo "fault-one: step 2: ${torn#ngstore: }; $(start_line)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+
+    # 3. After a clean stop, the last segment moved away.
+    stop_member
+    last=$(segments | tail -n 1)
+    mv "$last" "$DATA/last.seg"
+    refused_start "step 3, a deleted last segment"
+    printf '%s\n' "$REFUSAL" | grep -q "below the clean-stop marker's applied index" \
+        || fail "step 3: the refusal does not name the marker's applied index: $REFUSAL"
+    echo "fault-one: step 3: $(basename "$last") moved away: $REFUSAL"
+    mv "$DATA/last.seg" "$last"
+    start_member
+    start_line | grep -q '^the database was trusted' || fail "step 3: the start after the segment came back did not trust the database: $(start_line)"
+    echo "fault-one: step 3: the segment put back, the member starts: $(start_line)"
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+
+    # 4. The database's pages put back to an older copy, all but its meta page.
+    stop_member
+    cp "$MEMBER/state.db" "$DATA/old.db"
+    old_page=$("$NGSTORE" meta-page --db "$DATA/old.db") || fail "step 4: $old_page"
+    start_member
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+    load_round
+    stop_member
+    new_page=$("$NGSTORE" meta-page --db "$MEMBER/state.db") || fail "step 4: $new_page"
+    [ "$old_page" = "$new_page" ] || fail "step 4: the meta page moved: $old_page then $new_page"
+    psize=$(printf '%s\n' "$new_page" | sed 's/.*page_size=\([0-9]*\).*/\1/')
+    root=$(printf '%s\n' "$new_page" | sed 's/.*root=\([0-9]*\).*/\1/')
+    cp "$DATA/old.db" "$DATA/mixed.db"
+    dd if="$MEMBER/state.db" of="$DATA/mixed.db" bs="$psize" skip=$((root - 1)) seek=$((root - 1)) count=1 conv=notrunc status=none
+    old_index=$("$NGSTORE" digest --db "$DATA/old.db" | sed 's/^index=\([0-9]*\).*/\1/')
+    cp "$DATA/mixed.db" "$MEMBER/state.db"
+    start_member
+    echo "fault-one: step 4: pages from index $old_index under the meta page of a later stop ($new_page): $(start_line)"
+    STEP4=$(timeout 120 "$LOADGEN" digest --url "$URL") || fail "step 4: the live digest could not be read"
+    kill_member
+    at=$(printf '%s\n' "$STEP4" | sed 's/^index=\([0-9]*\).*/\1/')
+    out=$("$NGSTORE" rebuild --dir "$MEMBER" --out "$DATA/step4.db" --through "$at" 2>&1) || fail "step 4: the rebuild failed: $out"
+    WANT=$("$NGSTORE" digest --db "$DATA/step4.db" 2>&1) || fail "step 4: $WANT"
+    echo "fault-one: step 4: live    $STEP4"
+    echo "fault-one: step 4: rebuilt $WANT"
+    [ "$STEP4" = "$WANT" ] || fail "step 4: the member served a digest other than the log's at index $at"
+    start_member
+    for _ in $(seq 1 "$ROUNDS"); do kill_round; done
+fi
 
 timeout 60 "$LOADGEN" wait-ready --url "$URL" --timeout 30s >>"$DATA/ready.log" 2>&1 || fail "the member was not ready after the last round"
 LIVE=$(timeout 120 "$LOADGEN" digest --url "$URL") || fail "the live digest could not be read"
@@ -145,7 +306,7 @@ lost=$(printf '%s\n' "$summary" | grep -o 'lost=[0-9]*' | cut -d= -f2)
 twice=$(printf '%s\n' "$summary" | grep -o 'twice=[0-9]*' | cut -d= -f2)
 digests=equal
 [ "$LIVE" = "$REBUILT" ] || digests=differ
-line="rounds=$ROUNDS kills=$KILLS acknowledged=$acked lost=${lost:-?} twice=${twice:-?} digests=$digests"
+line="mode=$MODE rounds=$ROUND kills=$KILLS acknowledged=$acked lost=${lost:-?} twice=${twice:-?} digests=$digests"
 if [ "$checked" -eq 0 ] && [ "$digests" = equal ]; then
     echo "PASS $line"
 else

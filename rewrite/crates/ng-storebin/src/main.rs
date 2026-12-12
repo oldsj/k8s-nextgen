@@ -1,5 +1,6 @@
 //! The binary `ngstore`: a member served over HTTP for the fault scripts and the measurements,
-//! with `rebuild`, `verify`, `digest` and `check` commands on files. Owned by track S.
+//! with `rebuild`, `verify`, `digest`, `check` and `meta-page` commands on files. Owned by track
+//! S. `POST /stop` makes a clean stop, answers, and ends the process.
 //!
 //! ```text
 //! ngstore run --dir DIR --listen 127.0.0.1:PORT [--id N] [--commit-timeout-ms MS]
@@ -7,6 +8,7 @@
 //! ngstore verify --dir DIR
 //! ngstore digest --db FILE
 //! ngstore check --db FILE --actor HEX --tenant HEX ACKFILE...
+//! ngstore meta-page --db FILE
 //! ```
 #![forbid(unsafe_code)]
 
@@ -28,7 +30,8 @@ const USAGE: &str = "usage:
   ngstore rebuild --dir DIR --out FILE [--through INDEX]
   ngstore verify --dir DIR
   ngstore digest --db FILE
-  ngstore check --db FILE --actor HEX --tenant HEX ACKFILE...";
+  ngstore check --db FILE --actor HEX --tenant HEX ACKFILE...
+  ngstore meta-page --db FILE";
 
 /// Flags of the form `--name value`, every name known, and the words left over.
 struct Args {
@@ -89,6 +92,7 @@ fn main() -> ExitCode {
         "verify" => verify(rest),
         "digest" => digest(rest),
         "check" => check(rest),
+        "meta-page" => meta_page(rest),
         _ => Err(format!("unknown command {cmd:?}\n{USAGE}")),
     };
     match r {
@@ -125,9 +129,11 @@ async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig) -> Result<ExitCo
             return Ok(ExitCode::from(3));
         }
     };
-    if let Some(t) = member.status().torn {
+    let st = member.status();
+    if let Some(t) = st.torn {
         eprintln!("ngstore: cut a torn tail: {t}");
     }
+    eprintln!("ngstore: start: {}", st.start);
     if member.init().await? {
         eprintln!("ngstore: made a new store with this member as its only voter");
     }
@@ -147,6 +153,7 @@ async fn serve(dir: PathBuf, listen: String, cfg: MemberConfig) -> Result<ExitCo
         .route("/commit", post(commit))
         .route("/status", get(status))
         .route("/digest", get(live_digest))
+        .route("/stop", post(stop))
         .layer(DefaultBodyLimit::max(ng_member::MAX_PAYLOAD + (1 << 20)))
         .with_state(member);
     axum::serve(listener, app).await.map_err(|e| e.to_string())?;
@@ -173,6 +180,29 @@ async fn commit(State(m): State<Member>, Json(p): Json<Proposal>) -> Response {
 
 async fn status(State(m): State<Member>) -> Response {
     Json(m.status()).into_response()
+}
+
+/// The clean stop: answers once the marker is written, then ends the process.
+async fn stop(State(m): State<Member>) -> Response {
+    let r = m.stop().await;
+    let code = match &r {
+        Ok(line) => {
+            eprintln!("ngstore: {line}");
+            0
+        }
+        Err(e) => {
+            eprintln!("ngstore: the clean stop failed: {e}");
+            1
+        }
+    };
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::process::exit(code);
+    });
+    match r {
+        Ok(line) => Json(serde_json::json!({ "stopped": line })).into_response(),
+        Err(e) => refused(StatusCode::INTERNAL_SERVER_ERROR, &e),
+    }
 }
 
 async fn live_digest(State(m): State<Member>) -> Response {
@@ -206,6 +236,14 @@ fn digest(words: &[String]) -> Result<ExitCode, String> {
     let a = Args::parse(words, &["db"])?;
     let (index, d) = offline::digest(&PathBuf::from(a.need("db")?))?;
     println!("index={index} digest={}", hex(&d));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The page size and the root page of the `meta` table, for the fault script.
+fn meta_page(words: &[String]) -> Result<ExitCode, String> {
+    let a = Args::parse(words, &["db"])?;
+    let (root, page) = offline::meta_page(&PathBuf::from(a.need("db")?))?;
+    println!("page_size={page} root={root}");
     Ok(ExitCode::SUCCESS)
 }
 

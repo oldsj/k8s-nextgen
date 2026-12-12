@@ -1,4 +1,4 @@
-// Command loadgen is the load client of PLAN.md's slice S1: clients that commit through
+// Command loadgen is the load client of PLAN.md's slices S1 and S2: clients that commit through
 // ngstore's POST /commit and retry under request IDs until each write has a definite answer.
 //
 // Each logical write has a request ID and a content hash that stay the same across its retries.
@@ -17,6 +17,9 @@
 //	loadgen run --url URL --clients N --duration D --grace D --out FILE --actor HEX --tenant HEX --kind HEX
 //	loadgen wait-ready --url URL --timeout D
 //	loadgen digest --url URL
+//	loadgen stop --url URL
+//
+// stop asks the member for a clean stop and waits for its answer.
 //
 // Standard library only.
 package main
@@ -52,6 +55,8 @@ func main() {
 		err = waitReady(os.Args[2:])
 	case "digest":
 		err = digest(os.Args[2:])
+	case "stop":
+		err = stop(os.Args[2:])
 	default:
 		usage()
 	}
@@ -65,11 +70,12 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   loadgen run --url URL --clients N --duration D --grace D --out FILE --actor HEX --tenant HEX --kind HEX
   loadgen wait-ready --url URL --timeout D
-  loadgen digest --url URL`)
+  loadgen digest --url URL
+  loadgen stop --url URL`)
 	os.Exit(2)
 }
 
-// nums is a byte string as serde reads a fixed array or a Vec<u8>: a JSON array of numbers.
+// nums is a byte string as serde reads a Vec<u8>: a JSON array of numbers.
 func nums(b []byte) []int {
 	out := make([]int, len(b))
 	for i, x := range b {
@@ -102,41 +108,43 @@ func id16(s string) ([]byte, error) {
 	return b, nil
 }
 
+// Identities, hashes and field values (ng-model's Id, Hash and Raw) are lowercase hex strings.
+// Other byte strings (a request's reply) are JSON arrays of numbers, as serde writes a Vec<u8>.
 type request struct {
-	Actor   []int `json:"actor"`
-	ID      []int `json:"id"`
-	Content []int `json:"content"`
-	Reply   []int `json:"reply"`
+	Actor   string `json:"actor"`
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Reply   []int  `json:"reply"`
 }
 
 type rowOp struct {
-	Op      string           `json:"op"`
-	ID      []int            `json:"id"`
-	Tenant  []int            `json:"tenant"`
-	Kind    []int            `json:"kind"`
-	KindRev uint64           `json:"kind_rev"`
-	Class   string           `json:"class"`
-	Name    string           `json:"name"`
-	Rev     uint64           `json:"rev"`
-	Prev    uint64           `json:"prev"`
-	Writer  []int            `json:"writer"`
-	Target  *[]int           `json:"target"`
-	Set     map[string][]int `json:"set"`
-	Old     map[string][]int `json:"old"`
+	Op      string            `json:"op"`
+	ID      string            `json:"id"`
+	Tenant  string            `json:"tenant"`
+	Kind    string            `json:"kind"`
+	KindRev uint64            `json:"kind_rev"`
+	Class   string            `json:"class"`
+	Name    string            `json:"name"`
+	Rev     uint64            `json:"rev"`
+	Prev    uint64            `json:"prev"`
+	Writer  string            `json:"writer"`
+	Target  *string           `json:"target"`
+	Set     map[string]string `json:"set"`
+	Old     map[string]string `json:"old"`
 }
 
 type changeset struct {
-	ID      []int  `json:"id"`
-	Agent   *[]int `json:"agent"`
-	Diff    []int  `json:"diff"`
-	Changes uint32 `json:"changes"`
+	ID      string  `json:"id"`
+	Agent   *string `json:"agent"`
+	Diff    string  `json:"diff"`
+	Changes uint32  `json:"changes"`
 }
 
 type proposal struct {
 	Base       *uint64              `json:"base"`
 	Generation uint32               `json:"generation"`
-	Tenant     []int                `json:"tenant"`
-	Actor      []int                `json:"actor"`
+	Tenant     string               `json:"tenant"`
+	Actor      string               `json:"actor"`
 	Body       map[string]changeset `json:"body"`
 	Request    *request             `json:"request"`
 	Rows       []rowOp              `json:"rows"`
@@ -176,16 +184,17 @@ func (l *load) attempt(reqID, content, obj []byte) (c committed, ok bool, err er
 	diff := sha256.Sum256(obj)
 	value := make([]byte, 64)
 	copy(value, obj)
+	h := hex.EncodeToString
 	p := proposal{
 		Generation: 1,
-		Tenant:     nums(l.tenant),
-		Actor:      nums(l.actor),
-		Body:       map[string]changeset{"Changeset": {ID: nums(obj), Diff: nums(diff[:]), Changes: 1}},
-		Request:    &request{Actor: nums(l.actor), ID: nums(reqID), Content: nums(content), Reply: nums(obj)},
+		Tenant:     h(l.tenant),
+		Actor:      h(l.actor),
+		Body:       map[string]changeset{"Changeset": {ID: h(obj), Diff: h(diff[:]), Changes: 1}},
+		Request:    &request{Actor: h(l.actor), ID: h(reqID), Content: h(content), Reply: nums(obj)},
 		Rows: []rowOp{{
-			Op: "Insert", ID: nums(obj), Tenant: nums(l.tenant), Kind: nums(l.kind), KindRev: 1,
-			Class: "Declared", Name: "o-" + hex.EncodeToString(obj), Rev: 1, Prev: 0,
-			Writer: nums(l.actor), Set: map[string][]int{"1": nums(value)}, Old: map[string][]int{},
+			Op: "Insert", ID: h(obj), Tenant: h(l.tenant), Kind: h(l.kind), KindRev: 1,
+			Class: "Declared", Name: "o-" + h(obj), Rev: 1, Prev: 0,
+			Writer: h(l.actor), Set: map[string]string{"1": h(value)}, Old: map[string]string{},
 		}},
 		Refs:     []struct{}{},
 		Resolves: []struct{}{},
@@ -408,5 +417,31 @@ func digest(args []string) error {
 		return err
 	}
 	fmt.Printf("index=%d digest=%s\n", d.Index, d.Digest)
+	return nil
+}
+
+func stop(args []string) error {
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
+	url := fs.String("url", "", "the member's URL")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 || *url == "" {
+		return errors.New("stop needs --url and no other words")
+	}
+	c := &http.Client{Timeout: 120 * time.Second}
+	resp, err := c.Post(strings.TrimRight(*url, "/")+"/stop", "application/json", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, b)
+	}
+	fmt.Printf("%s\n", strings.TrimSpace(string(b)))
 	return nil
 }

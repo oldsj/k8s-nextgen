@@ -10,6 +10,8 @@ workspace = true
 [features]
 # PLAN.md, S1's break: the answer before the apply. Off in every default build.
 break-ack-early = []
+# PLAN.md, S2's break: the marker test removed, so the database is trusted after any stop.
+break-trust-db = []
 
 # checks/deps.sh holds the edges between workspace crates and the bans on external ones.
 [dependencies]
@@ -22,3 +24,6 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures-core.workspace = true
+
+[dev-dependencies]
+ng-storecheck.workspace = true

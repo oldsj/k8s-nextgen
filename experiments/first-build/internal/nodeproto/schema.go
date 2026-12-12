@@ -34,6 +34,11 @@ type Msg struct {
 	// output, and the node answers in parts. Neither is sent on a session of an earlier version.
 	OutputRequest *OutputRequest `json:"output_request,omitempty"`
 	Output        *Output        `json:"output,omitempty"`
+	// Version 15 (plans/release-11.md, decision 9): the node asks for a declared file's content
+	// it does not hold, and the control plane answers. Neither is sent on a session of an
+	// earlier version.
+	FileRequest *FileRequest `json:"file_request,omitempty"`
+	FileContent *FileContent `json:"file_content,omitempty"`
 }
 
 // Hello is the agent's first frame on a connection.
@@ -235,10 +240,18 @@ type BackupOrder struct {
 
 // RestoreOrder is one restore (version 14): make the volume from the backup named Backup at
 // the repository, "newest" for the newest the repository lists, in place of an empty volume.
+//
+// KeyID (version 15; plans/release-11.md, Part 2) names the root key's version the volume's
+// key was derived from, as BackupOrder.KeyID does, so a restore that fails can say whether the
+// cluster's key changed or another cluster wrote the backup. It is a pointer, left out when
+// nil, so that a restore order sent to a session below 15 is byte for byte release 10's (the
+// schema's rule 3 allows omitempty on a pointer). Release 11's slice B fills it for a session
+// at 15 and leaves it nil below.
 type RestoreOrder struct {
 	Run        ident.ID   `json:"run"`
 	Repository Repository `json:"repository"`
 	Backup     string     `json:"backup"`
+	KeyID      *string    `json:"key_id,omitempty"`
 }
 
 // Attach is one volume an instance attaches, read-write, at a path inside it.
@@ -294,11 +307,44 @@ type Assignment struct {
 // directory of the execution that only root can reach, owned by User (-1: the user the
 // instance's process runs as) with permission bits Mode, and binds it read-only at Path. The
 // node checks the set itself before anything of the instance is made (CheckFiles).
+//
+// Digest (version 15; plans/release-11.md, decision 9) names the file's content by its SHA-256
+// and size, in place of Content: the node uses the content it holds of that digest in the
+// instance's tenant, or asks for it (FileRequest) and checks the bytes against the digest before
+// it writes anything. Absent, Content holds the bytes, as at every version before. A session
+// below 15 is sent none, so its frames are what release 10 sent (FileDigestSince).
 type File struct {
-	Path    string `json:"path"`
+	Path    string      `json:"path"`
+	Content []byte      `json:"content"`
+	Mode    int         `json:"mode"` // 292 is 0444
+	User    int64       `json:"user"`
+	Digest  *FileDigest `json:"digest,omitempty"`
+}
+
+// FileDigest is a declared file's content by digest (version 15): the SHA-256 of the decoded
+// bytes, as 64 lower-case hex digits, and their size.
+type FileDigest struct {
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+// FileRequest asks the control plane for one declared file's content (version 15): the content
+// of digest SHA256, which the instance at Generation, assigned to this node, declares. The
+// control plane answers with one FileContent of the same digest, and answers only for a digest
+// an instance in the node's own current assignment set uses, read in that instance's tenant.
+type FileRequest struct {
+	Instance   ident.ID `json:"instance"`
+	Generation int64    `json:"generation"`
+	SHA256     string   `json:"sha256"`
+}
+
+// FileContent is the control plane's answer to a FileRequest (version 15): the content's bytes,
+// at most 512 KiB, base64 in the frame's JSON, or Error, without the bytes, saying why there
+// are none, such as a digest no instance of the node uses.
+type FileContent struct {
+	SHA256  string `json:"sha256"`
 	Content []byte `json:"content"`
-	Mode    int    `json:"mode"` // 292 is 0444
-	User    int64  `json:"user"`
+	Error   string `json:"error"`
 }
 
 // SecretDelivery is one secret reference of an instance and the values it resolves to

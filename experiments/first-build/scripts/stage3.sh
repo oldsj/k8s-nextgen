@@ -609,8 +609,8 @@ EOF
 		# 3. The two changed kinds at revision 2, the new kind and every other at 1.
 		nx 0 "$bin" list kind --tenant root
 		LIST=$OUT
-		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 26 ] || fail "$name: list kind shows: $LIST"
-		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 24 ] || fail "$name: not 24 kinds at revision 1: $LIST"
+		[ "$(say "$LIST" | wc -l | tr -d ' ')" = 27 ] || fail "$name: list kind shows: $LIST"
+		[ "$(say "$LIST" | grep -c 'kind revision 1$')" = 25 ] || fail "$name: not 25 kinds at revision 1: $LIST"
 		[ "$(say "$LIST" | grep -c 'kind revision 2$')" = 2 ] || fail "$name: not 2 kinds at revision 2: $LIST"
 		for k in domain workload; do
 			say "$LIST" | grep -q "^$k .*kind revision 2\$" || fail "$name: $k is not at kind revision 2: $LIST"
@@ -1329,7 +1329,7 @@ if wants 3; then
 	L=$(field last)
 	wk '' ', "migration": [{"step": "rename", "field": "label", "to": "tag"}]' | sed 's/"name":"label"/"name":"tag"/' >"$WORK/m-wk2.json"
 	nx 0 "$BIN" plan -f "$WORK/m-wk2.json" --tenant root
-	need "~ label (field 38): renamed to tag" "the workload rename's plan"
+	need "~ label (field 40): renamed to tag" "the workload rename's plan"
 	need "  0 objects rewritten" "the workload rename's plan"
 	nx 0 "$BIN" apply -f "$WORK/m-wk2.json" --tenant root
 	need committed "the workload rename"
@@ -1349,11 +1349,11 @@ if wants 3; then
 	start "$BIN" "$D"
 	tail -n +$((n0 + 1)) "$D.out" | grep -q 'brings this store forward' && fail "the restart planned a finalize: $(tail -n +$((n0 + 1)) "$D.out")"
 	nx 0 "$BIN" get kind workload --tenant root
-	say "$OUT" | grep -Eq '^ +38 tag +string' || fail "after a restart workload has no field 38 tag: $OUT"
+	say "$OUT" | grep -Eq '^ +40 tag +string' || fail "after a restart workload has no field 40 tag: $OUT"
 	stop
 	[ "$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')" = "$E0" ] || fail "the restart added an entry"
 	start "$BIN" "$D"
-	say "7. workload: label added by changeset and renamed to tag (field 38), front still at revision $FREV, 0 decisions name it in 5 s, and a restart keeps tag and writes no entry; renaming image: $R7"
+	say "7. workload: label added by changeset and renamed to tag (field 40), front still at revision $FREV, 0 decisions name it in 5 s, and a restart keeps tag and writes no entry; renaming image: $R7"
 
 	# 8. A migration above the size limit.
 	cat >"$WORK/m-kblob.json" <<'EOF'

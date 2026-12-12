@@ -63,14 +63,19 @@ type SeedSet struct {
 var seedKinds = []struct{ name, def string }{
 	// A tenant's write budgets (plans/write-budgets.md, slice 2): bytes of log a minute, for
 	// its people's and agents' changes and for its controllers' decisions; 0 is none of its
-	// own. Only write_budget is enforced yet (store/budget.go, admission/budget.go).
+	// own. Only write_budget is enforced yet (store/budget.go, admission/budget.go). files
+	// (release 11, plans/release-11.md, decision 8) is the tenant's quota of declared files'
+	// content: the distinct contents its live workloads use, each counted once; a parent's quota
+	// does not bound its children's. Plan refuses any value but the default until F1 enforces it
+	// (admission/shapes11.go), and then a changeset that passes it (Q0203).
 	{"tenant", `{"class":"declared","converges":"commit","fields":[
 		{"name":"description","type":{"base":"string","max_len":1024},"effect":"live"},
 		{"name":"gateway","type":{"base":"ref","ref":"gateway"},"effect":"live"},
 		{"name":"write_budget","type":{"base":"int","min":0,"max":1099511627776},"default":0,"effect":"live"},
 		{"name":"decision_budget","type":{"base":"int","min":0,"max":1099511627776},"default":0,"effect":"live"},
 		{"name":"hostnames","type":{"base":"list","elem":{"base":"string","max_len":253}},"default":[],"effect":"live"},
-		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":0,"max":17592186044416},"default":0,"effect":"live"}],
+		{"name":"memory","type":{"base":"quantity","unit":"bytes","min":0,"max":17592186044416},"default":0,"effect":"live"},
+		{"name":"files","type":{"base":"quantity","unit":"bytes","min":0,"max":1073741824},"default":"64Mi","effect":"live"}],
 		"diagnoses":` + tenantDiagnoses + `}`},
 	// Actors and grants (foundation slice 1). An actor object's name is its identity as text,
 	// so a person, an agent and a node may share a display name, and an agent's name is
@@ -427,6 +432,18 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"made_from","type":{"base":"string","max_len":128},"default":"","effect":"live"},
 		{"name":"made_from_at","type":{"base":"string","max_len":40},"default":"","effect":"live"},
 		{"name":"made_from_store","type":{"base":"string","max_len":36},"default":"","effect":"live"}]}`},
+	// Release 11 (plans/release-11.md, decisions 1 to 6): one declared file's content, stored
+	// once in a tenant. Its name is the SHA-256 of the decoded bytes in lower-case base32 with no
+	// padding, 52 characters; sha256 is the same digest in hex, size the decoded bytes, and one
+	// of text and base64 the bytes as the first declaration gave them. A workload's file refers
+	// to it (fileRecord's content). Only the turn writes one, from a workload's declared files,
+	// and removes it with its last use: a person's put or delete is refused (P0409). Nothing
+	// writes one until F1 (admission/shapes11.go).
+	{"file_content", `{"class":"declared","converges":"commit","fields":[
+		{"name":"sha256","type":{"base":"string","max_len":64},"required":true,"effect":"live"},
+		{"name":"size","type":{"base":"int","min":0,"max":524288},"required":true,"effect":"live"},
+		{"name":"text","type":{"base":"string","max_len":524288},"default":"","effect":"live"},
+		{"name":"base64","type":{"base":"string","max_len":699052},"default":"","effect":"live"}]}`},
 }
 
 // A secret reference (design.md, "Secrets"): the secret's name, one field or the whole secret,
@@ -460,12 +477,21 @@ const secretRefRecord = `{"base":"list","elem":{"base":"record","fields":[
 // a path, its content as text or as base64 (plan refuses both or neither), its mode as octal
 // digits and its owner's uid (absent: the process's). The bounds here are each one file's at
 // most; plan holds a workload to 64 files and 512 KiB in all once decoded (admission/files.go).
+//
+// Release 11 (plans/release-11.md, decision 4): content refers to the file's file_content and
+// size is its decoded bytes, which the turn sets in place of text or base64; a person sets
+// neither (P0409). They are the record's last sub-fields, not required and with no default: the
+// one change to a list of records the release compiler brings forward (kinds.subFieldsAdded),
+// so a record stored before reads as it did. Plan refuses both until F1 builds the turn's half
+// (admission/shapes11.go).
 const fileRecord = `{"base":"list","elem":{"base":"record","fields":[
 	{"name":"path","type":{"base":"string","max_len":255},"required":true},
 	{"name":"text","type":{"base":"string","max_len":524288}},
 	{"name":"base64","type":{"base":"string","max_len":699052}},
 	{"name":"mode","type":{"base":"string","max_len":4},"default":"0444"},
-	{"name":"user","type":{"base":"int","min":0,"max":4294967294}}]}}`
+	{"name":"user","type":{"base":"int","min":0,"max":4294967294}},
+	{"name":"content","type":{"base":"ref","ref":"file_content"}},
+	{"name":"size","type":{"base":"int","min":0,"max":524288}}]}}`
 
 const workloadSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"default":[],"effect":"restart"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"default":{},"effect":"restart"}`
@@ -473,8 +499,11 @@ const workloadSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"
 const placementSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"effect":"live"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"effect":"live"}`
 
-// workloadDiagnoses are the fifteen declarations on the workload kind (plans/stage2.md, "The
+// workloadDiagnoses are the sixteen declarations on the workload kind (plans/stage2.md, "The
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
+// R0117 is release 11's (plans/release-11.md, "What the second node asks", 3a): the workload's
+// node is silent, opened by controller:diagnoses once plans/second-node.md slice P builds it;
+// then is that slice's words for what follows, that the instance stays or is placed again.
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"image","type":{"base":"string"},"required":true},
@@ -554,7 +583,12 @@ const workloadDiagnoses = `[
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
 	          {"name":"total","type":{"base":"string"},"required":true},{"name":"cap","type":{"base":"string"},"required":true}],
 	 "message":"{workload}'s declared files are not sent to node {node}: with them the node's assignment set would encode to {total} bytes, past the {cap} bytes one 4 MiB frame of the node protocol carries\nthe instance that runs keeps running; a new one, or this one after a restart, does not start until its files fit",
-	 "help":"every declared file of every instance on a node travels in one frame, as base64: about 3 MiB of declared files in all, about five workloads at the 512 KiB cap. The instance new to the node loses its files first. Place the workload on another node, or put the files in its image or on a volume"}]`
+	 "help":"every declared file of every instance on a node travels in one frame, as base64: about 3 MiB of declared files in all, about five workloads at the 512 KiB cap. The instance new to the node loses its files first. Place the workload on another node, or put the files in its image or on a volume. A node whose agent speaks node protocol 15 is sent each file by its digest and fetches it, so this bound does not apply to it"},
+	{"code":"R0117","title":"the workload's node is silent",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
+	          {"name":"since","type":{"base":"string"},"required":true},{"name":"then","type":{"base":"string"},"required":true}],
+	 "message":"{workload}'s node {node} has been silent since {since}\n{then}",
+	 "help":"bring node {node} back. A workload with no volume is placed again on another node; one that mounts a volume waits for its node, where its data is, until the node returns or is removed (node remove)"}]`
 
 // volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
 // secretDiagnoses are the secret kind's. The secrets controller opens R0501 at start for each
@@ -655,10 +689,10 @@ const routeDiagnoses = `[
 	 "facts":[{"name":"host","type":{"base":"string"},"required":true},{"name":"gateway","type":{"base":"string"},"required":true}],
 	 "message":"{host} is gateway {gateway}'s sign-in host",
 	 "help":"give the route another host; the gateway serves only the provider's callback at its sign-in host"},
-	{"code":"R0210","title":"no identity provider is declared",
+	{"code":"R0210","title":"a route's groups need an identity provider, and none is declared",
 	 "facts":[{"name":"tenant","type":{"base":"string"}}],
-	 "message":"who signed-in needs an identity provider, and none is declared",
-	 "help":"declare an identity_provider in the root tenant, with its issuer, client ID and client secret"},
+	 "message":"groups are read from an identity provider, and none is declared: the cluster's own sign-in knows no groups",
+	 "help":"declare an identity_provider in the root tenant, with its issuer, client ID and client secret, or remove groups: with no provider, who signed-in admits each person the cluster's own sign-in admits"},
 	{"code":"R0211","title":"the route's gateway has no sign-in host",
 	 "facts":[{"name":"gateway","type":{"base":"string"},"required":true},{"name":"instead","type":{"base":"string"}},
 	          {"name":"callback","type":{"base":"string"}}],

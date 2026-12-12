@@ -41,6 +41,10 @@ var namedReads = []Read{
 	// (plans/release-10-shapes.md).
 	{"sign_in", 0, "", "plan's refusal of a write (P0408); the admit path (plans/first-fifteen-minutes.md, slice 7)"},
 	{"backup_target", 0, "", "plan's backup target checks; controller:backups (plans/lose-the-machine.md, L1)"},
+	// Release 11's declared kind is the release's as a whole: a content object is written and
+	// removed only by the turn, and read whole by plan, view and the node's assignment
+	// (plans/release-11.md, decisions 4 to 7).
+	{"file_content", 0, "", "plan's refusal of a person's write (P0409); the turn's files (plans/release-11.md, F1); the node's files (F2)"},
 }
 
 // ReadField is a declared kind's field that this release reads: the only way its code may read one.
@@ -87,6 +91,9 @@ var (
 	BackupTargetAddress = reads("backup_target", "address", "plan's backup target checks (R0903)")
 	TenantHostnames     = reads("tenant", "hostnames", "plan's check of the names' form; the name rules (plans/two-tenants.md, G3)")
 )
+
+// Release 11's field that plan reads (plans/release-11.md, decision 8).
+var TenantFiles = reads("tenant", "files", "plan, which refuses it until F1 (P0525); the files quota (Q0203, F1)")
 
 // The secret's fields that this release reads.
 var (

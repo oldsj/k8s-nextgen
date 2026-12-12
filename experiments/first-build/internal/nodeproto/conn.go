@@ -69,6 +69,14 @@ const (
 	TenantSince  = 14
 	BackupSince  = 14
 
+	// FileDigestSince is the first protocol version that carries a declared file by its digest
+	// (File.digest) and the node's fetch of what it lacks (FileRequest, FileContent; plans/
+	// release-11.md, decisions 9 and 10). Release 11's slice F2 sends a session at 15 and above
+	// each file by digest, and a session below 15 the bytes inline, as release 10 did. Until F2,
+	// every session is sent the bytes inline. RestoreOrder.key_id is version 15's too, left out
+	// for a session below it (schema.go).
+	FileDigestSince = 15
+
 	// BindingLabel and BindingSize are RFC 9266's tls-exporter channel binding: the TLS
 	// connection's exporter value under this label, with an empty context, 32 bytes. The
 	// hello's proof signs it (protocol 10), so a proof made on one TLS connection fails on any
@@ -175,7 +183,8 @@ func (c *Conn) RemoteAddr() string { return c.nc.RemoteAddr().String() }
 func (m Msg) count() int {
 	n := 0
 	for _, set := range []bool{m.Hello != nil, m.Welcome != nil, m.Refused != nil, m.Assign != nil,
-		m.Report != nil, m.Ack != nil, m.Ping != nil, m.OutputRequest != nil, m.Output != nil} {
+		m.Report != nil, m.Ack != nil, m.Ping != nil, m.OutputRequest != nil, m.Output != nil,
+		m.FileRequest != nil, m.FileContent != nil} {
 		if set {
 			n++
 		}
@@ -204,6 +213,10 @@ func (m Msg) Kind() string {
 		return "output_request"
 	case m.Output != nil:
 		return "output"
+	case m.FileRequest != nil:
+		return "file_request"
+	case m.FileContent != nil:
+		return "file_content"
 	}
 	return ""
 }

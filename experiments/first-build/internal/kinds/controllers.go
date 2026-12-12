@@ -573,7 +573,13 @@ func SeedDeclarations() []Declaration {
 				rd("volume_node", "field:volume", true, FieldState, "volume", "node", "replacement", "contents", "state"),
 				rd("volume_node", "field:volume/referrers:workload.mounts", true, FieldState, "node", "replacement", "contents"),
 				// A node's record changes when it joins, is taken over or is removed.
-				rd("node_session", "all", false, FieldState, "node", "state", "incarnation", "agent", "key", "boot", "replaced")),
+				rd("node_session", "all", false, FieldState, "node", "state", "incarnation", "agent", "key", "boot", "replaced"),
+				// Release 11 (plans/release-11.md, "What the second node asks", 4): the memory
+				// placed on each node, from every placement, so that a workload is placed on a
+				// node with room and one that waits for room is invoked when a placement goes
+				// (plans/second-node.md, slice P). Each placement this controller writes then
+				// invokes it for every workload; one already placed decides nothing.
+				rd("placement", "all", true, FieldState, "node", "memory")),
 			Observes: []string{"instance.readiness", "instance.state", "instance.execution", "volume.state", "node.session"},
 			Writes:   []string{"instance", "placement", "volume_node"},
 			Due: []DeclDue{
@@ -620,7 +626,9 @@ func SeedDeclarations() []Declaration {
 				{Kind: "workload", Field: "ready_within", Form: "report", Clock: "running"},
 				{Kind: "diagnosis", Field: "code", Form: "report", Clock: "running", Duration: "child_oom"},
 				{Kind: "diagnosis", Field: FieldState, Form: "entry", Clock: "running", Duration: "refill"}},
-			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115"}},
+			// R0117 (release 11): the workload's node is silent (plans/second-node.md, slice P). It
+			// needs no new read: whether a node is heard is the node.session observation above.
+			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115", "R0117"}},
 		{Name: "retirement", Runs: RunsRuntime, ActsOn: []string{AnyKind},
 			Reads: cat(
 				rd(AnyKind, "self", false, FieldState),
@@ -650,7 +658,9 @@ func SeedDeclarations() []Declaration {
 		{Name: "sign-in", Runs: RunsRuntime, ActsOn: []string{"identity_provider", "route", "gateway", "sign_in"},
 			Reads: cat(
 				rd("gateway", "self", false, FieldState, "sign_in_host"),
-				rd("sign_in", "self", false, FieldState, "ends"),
+				// made (release 11, plans/release-11.md, Part 2): a code's five minutes run from
+				// when the sign-in was made, not from its end less its lifetime.
+				rd("sign_in", "self", false, FieldState, "ends", "made"),
 				// attempt_rev compares the provider's revision, so any change to it is read.
 				rd("identity_provider", "self", false, FieldAny, FieldState, "issuer", "ca", "key_rotations"),
 				rd("provider_metadata", "field:provider", true, FieldState, "provider", "issuer", "authorization_endpoint", "token_endpoint",
@@ -688,19 +698,28 @@ func SeedDeclarations() []Declaration {
 // volume_backup rows and diagnoses; observes volume.backup and store.backup; writes
 // volume_backup and diagnosis; and waits on volume_backup.due_ms on the wall clock, so a
 // control plane that was stopped does not hide a missed run.
+//
+// Release 11 (plans/release-11.md, Part 2) adds what L1 and L6 found it lacked: the volume's
+// node's contents, so that a volume's first run is ordered only once its node reports it made;
+// the hold and mounts of each workload that mounts the volume, reached from the workload by
+// what it refers to, so that no run is ordered while every such workload is held; and the
+// target's own wall-clock due time, at which R0901 opens.
 func BackupsDeclaration() Declaration {
 	return Declaration{Name: "backups", Runs: RunsRuntime, ActsOn: []string{"volume", "backup_target"},
 		Reads: cat(
 			rd("volume", "self", false, FieldState, "backup", "backup_every", "backup_keep", "from_backup"),
 			rd("backup_target", "self", false, FieldState, "protocol", "address", "credential", "ca", "continues"),
 			rd("backup_target", "all", false, FieldState, "address", "credential", "ca", "continues"),
-			rd("volume_node", "field:volume", false, FieldState, "volume", "node", "state"),
+			rd("volume_node", "field:volume", false, FieldState, "volume", "node", "state", "contents"),
+			rd("workload", "targets", false, FieldState, "hold", "mounts"),
 			rd("volume_backup", "field:volume", true, FieldState, "volume", "newest", "newest_at", "newest_bytes", "listed", "run", "run_at",
 				"failures", "last_error", "due_ms", "made_from", "made_from_at", "made_from_store"),
 			rd("diagnosis", "field:target", true, FieldState, "target", "code", "state", "facts")),
-		Observes:  []string{"volume.backup", "store.backup"},
-		Writes:    []string{"volume_backup", "diagnosis"},
-		Due:       []DeclDue{{Kind: "volume_backup", Field: "due_ms", Form: "field", Clock: "wall"}},
+		Observes: []string{"volume.backup", "store.backup"},
+		Writes:   []string{"volume_backup", "diagnosis"},
+		Due: []DeclDue{
+			{Kind: "volume_backup", Field: "due_ms", Form: "field", Clock: "wall"},
+			{Kind: "backup_target", Field: FieldState, Form: "field", Clock: "wall"}},
 		Diagnoses: []string{"R0307", "R0308", "R0901"},
 		Budget:    DefaultBudget, RefillMs: DefaultRefillMs}
 }

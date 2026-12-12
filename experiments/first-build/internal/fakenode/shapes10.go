@@ -34,8 +34,14 @@ func (n *Node) noteOrders(vols []nodeproto.Volume) {
 		}
 		if v.Restore != nil && !n.backups.noted[v.Restore.Run] {
 			n.backups.noted[v.Restore.Run] = true
-			fmt.Fprintf(&b, "restore %s run %s backup %s repository %s key %s\n", v.Name, v.Restore.Run, v.Restore.Backup,
-				v.Restore.Repository.Address, keyName(v.Restore.Repository.Key))
+			// key_id is protocol 15's (plans/release-11.md, Part 2): "none" when absent, as it is
+			// until slice B fills it and below version 15.
+			keyID := ""
+			if v.Restore.KeyID != nil {
+				keyID = *v.Restore.KeyID
+			}
+			fmt.Fprintf(&b, "restore %s run %s backup %s repository %s key %s key_id %s\n", v.Name, v.Restore.Run, v.Restore.Backup,
+				v.Restore.Repository.Address, keyName(v.Restore.Repository.Key), orNone(keyID))
 		}
 	}
 	if b.Len() == 0 {

@@ -135,6 +135,7 @@ func CheckStored(v store.View) ([]kinds.Rejection, error) {
 // declaration, and extensions are not built.
 func (a *Admitter) checkControllers(v store.View, root store.Tenant, objs []*pending, add func(kinds.Rejection)) error {
 	checkShapes10(root, objs, add) // release 10's shapes, declared and not built (shapes10.go)
+	checkShapes11(root, objs, add) // release 11's shapes, declared and not built (shapes11.go)
 	var stored []StoredDeclaration
 	for _, pd := range objs {
 		if pd.newKR != nil || pd.kr.Name != "controller" || pd.kr.Tenant != root.ID {

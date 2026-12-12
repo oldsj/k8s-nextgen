@@ -260,6 +260,21 @@ func fieldChanges(f, t Field) []PlanLine {
 	if sameField(f, t) {
 		return nil
 	}
+	if added, refused, ok := subFieldsAdded(name, f.Type, t.Type); ok {
+		if len(refused) > 0 {
+			return refused
+		}
+		for _, s := range added {
+			out = append(out, PlanLine{Text: fmt.Sprintf("+ sub-field %s (field %d) of %s: %s, not required, no default", s.Name, s.ID, name, shortType(s.Type))})
+		}
+		// The rest of the field is compared as if its records had held the new sub-fields all
+		// along: anything else that changes is judged by the rules below.
+		rest := f
+		elem := *f.Type.Elem
+		elem.Fields = t.Type.Elem.Fields
+		rest.Type.Elem = &elem
+		return append(out, fieldChanges(rest, t)...)
+	}
 	if !sameKind(f.Type, t.Type) {
 		if subs := subFieldTypeChanges(name, f.Type, t.Type); len(subs) > 0 {
 			return subs
@@ -296,6 +311,44 @@ func fieldChanges(f, t Field) []PlanLine {
 		out = append(out, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("~ %s: changes in a way this build does not bring forward", name)})
 	}
 	return out
+}
+
+// subFieldsAdded is release 11's compatible change to a list of records (plans/release-11.md,
+// decision 11): the records gain sub-fields. ok says the change has that form: both are lists of
+// records, the new list holds more sub-fields, and the stored ones come first, each the same by
+// identity, name, type, required and default. added are the new sub-fields; refused names each
+// that is required or has a default, which the release does not bring forward.
+//
+// It is sound because of how a record is stored and read. A stored record is one JSON object
+// keyed by sub-field identity (RecordsByID), in the field's one column, whose type does not
+// change, so the store's extending revision is accepted (store.extendTable) and no row is
+// rewritten. A record written before holds no key for a new sub-field, and an absent sub-field
+// holds nothing, so the record reads as it did: by identity, by name and through a reference
+// (none is set). A new sub-field's identity is the stored revision's next one, and the
+// compiler never gives an identity a field or sub-field has held (compile). What it does not
+// allow is why the two conditions hold: a required sub-field would be absent from every older
+// record, and a sub-field's default is filled only when a record is written (record), so an
+// older record would read none where a newer one reads the default.
+func subFieldsAdded(name string, f, t Type) (added []SubField, refused []PlanLine, ok bool) {
+	if !IsRecordList(f) || !IsRecordList(t) || len(t.Elem.Fields) <= len(f.Elem.Fields) {
+		return nil, nil, false
+	}
+	for i, s := range f.Elem.Fields {
+		if !sameJSON(s, t.Elem.Fields[i]) {
+			return nil, nil, false
+		}
+	}
+	for _, s := range t.Elem.Fields[len(f.Elem.Fields):] {
+		switch {
+		case s.Required:
+			refused = append(refused, PlanLine{Code: CodeFieldRequired, Text: fmt.Sprintf("+ sub-field %s (field %d) of %s: required: the records made before it would have no value", s.Name, s.ID, name)})
+		case s.Default != nil:
+			refused = append(refused, PlanLine{Code: CodeNotCompatible, Text: fmt.Sprintf("+ sub-field %s (field %d) of %s: has a default, which is filled only when a record is written, so the records made before it would read none; not brought forward in this build", s.Name, s.ID, name)})
+		default:
+			added = append(added, s)
+		}
+	}
+	return added, refused, true
 }
 
 // subFieldTypeChanges names, for two lists of records whose sub-fields keep their identities
@@ -495,6 +548,16 @@ var SeedPins = map[int]string{
 	// finalize entry writes both declarations with the kinds (plans/carry-forward.md, "Build
 	// log: controller declarations"); before that it was refused at start (P0522).
 	10: "sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20",
+	// Release 11 (plans/release-11.md, slice S0), its whole seed first: the kind file_content;
+	// the file record's last two sub-fields, content and size, on workload and placement, which
+	// the release compiler brings forward (subFieldsAdded); tenant.files; R0117 on workload; R0210
+	// and R0115 reworded; controller:backups reads volume_node.contents, workload.hold and
+	// workload.mounts and has a due on the target; controller:sign-in reads sign_in.made;
+	// controller:instances reads every placement's node and memory; controller:diagnoses lists
+	// R0117. Plan refuses what is declared and not built (admission/shapes11.go). A release 10
+	// store is carried forward in one finalize entry. This is S0's first pin: release 11 stays
+	// open, amended in place, until an install that keeps its store takes it.
+	11: "sha256:e3360f54c304c8faf86ad9359168295cd8a7e5e2b8c47c856b7fae34dbd53f84",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

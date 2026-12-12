@@ -355,3 +355,195 @@ These are for the supervisor. This plan never touches the standing install.
 - **The kind's name and the name's encoding** (decisions 1 and 3).
 - **Not run:** `carry-forward.sh`, the rehearsal, a real node, and any second run of the measurement. The fake node's 255 file lines are a lower bound on what a session carries.
 - **The search for named lines** was by the words "seed change", "protocol change", "declaration", "pin" and "not this slice's" in the build logs of the three plans in progress, home-cluster, what-if and carry-forward. A line named in other words may be missing from Part 2.
+
+## Build log: S0
+
+Release 11's whole seed and node protocol 15's schema, with the path between nodes OUT. Nothing new is served: every shape that is declared and not built is refused at plan by name.
+
+### The first job: a list of records gains a sub-field
+
+The compiler can do it soundly, and does. Read from the code first:
+
+- **Identities.** `compile` (`internal/kinds/kindkind.go`) gives a sub-field the identity it holds by name in the stored revision, and a new one the revision's next free identity, as it does a new field. No identity a field or sub-field has held is given again.
+- **Storage.** A record is one JSON object keyed by sub-field identity, in the field's one column. The column's type does not change, so the store's extending revision is accepted (`store.extendTable`) and no row is rewritten.
+- **Reads.** A record written before holds no key for the new sub-field. An absent sub-field holds nothing, so the record reads as it did, by identity and by name. A reference inside a record is computed by admission from the keys present, so an old record refers to nothing new.
+- **Defaults.** A sub-field's default is filled only when a record is written (`record`). An old record would read none where a new one reads the default.
+
+So the rule (`subFieldsAdded` in `internal/kinds/release.go`, called from `fieldChanges`): a change is brought forward when both types are lists of records, the new list holds more sub-fields, and the stored ones come first, each the same in identity, name, type, required and default. Each extra sub-field must be not required (else P0510) and have no default (else P0516). Its plan line is `+ sub-field NAME (field N) of FIELD: TYPE, not required, no default`. The rest of the field is then compared as if its records had held the new sub-fields all along, so any other change to it is judged by the rules that were there.
+
+### What was built
+
+- **The compiler's rule,** above.
+- **The seed** (`internal/kinds/seed.go`):
+  - a new declared kind, `file_content`, last: `sha256` (64 characters, required), `size` (0 to 524288, required), `text` (512 KiB) and `base64` (699052 characters), each live;
+  - the file record, on `workload` and on `placement`, gains `content` (a reference to `file_content`) and `size` (0 to 524288), last, not required, no default;
+  - `tenant.files`, a quantity of bytes, 0 to 1 GiB, default `64Mi`, live;
+  - R0117 on `workload`, "the workload's node is silent", with facts `workload`, `node`, `since` and `then`;
+  - R0210's title, message and help reworded for groups only; R0115's help says an agent at protocol 15 fetches each file by digest and has no such bound.
+- **Declarations** (`internal/kinds/controllers.go`):
+  - `controller:backups` reads `volume_node.contents`, and `workload.hold` and `workload.mounts` by `targets` (a changed workload invokes it for the volumes it mounts). It gains a `Due` on `backup_target`, wall clock.
+  - `controller:sign-in` reads `sign_in.made`.
+  - `controller:instances` reads every placement's `node` and `memory`, by `all`. That is second-node's slice P: the memory placed on each node.
+  - `controller:diagnoses` lists R0117. It needs no new read, since `node.session` is already observed.
+- **Reads** (`internal/kinds/reads.go`): `file_content` is the release's as a whole, as `sign_in` is; `TenantFiles` is the declared read of `tenant.files`.
+- **Release 11 and its pin** (`internal/release/release.go`, `internal/kinds/release.go`).
+- **Node protocol 15** (`internal/nodeproto`):
+  - `File.digest`, a pointer to `FileDigest` (`sha256`, `size`), left out when absent;
+  - `Msg.file_request` (`FileRequest`: instance, generation, `sha256`) and `Msg.file_content` (`FileContent`: `sha256`, `content`, `error`);
+  - `RestoreOrder.key_id`, a pointer to a string, left out when absent;
+  - `ProtocolMax` 15, `Pinned[15]`, and `FileDigestSince`.
+
+  Nothing fills or answers any of them yet.
+- **Plan's refusals** (`internal/admission/shapes11.go`, new; called beside `checkShapes10` in `internal/admission/controllers.go`):
+  - P0409 for a person's put or delete of a `file_content`, and for a declared file that sets `content` or `size`, at `files[i].content` or `files[i].size`;
+  - P0525 for `tenant.files` set to anything but 64Mi.
+
+  Q0203 is named there as a constant for F1.
+- **The fake node** (`internal/fakenode/shapes10.go`): a restore order's line in `DIR/orders` ends `key_id ID`, or `key_id none` when absent. It decodes protocol 15 with the schema's own types, so nothing else changed.
+- **Scripts:**
+  - `scripts/release-11-shapes.sh`, new;
+  - `scripts/stage1.sh` counts 26 seed kinds and names `file_content`;
+  - `scripts/release-10-shapes.sh` prints `SKIP` and exits 0 on a tree that is not release 10;
+  - `scripts/sign-in-cp.sh` expects R0210's new words;
+  - `scripts/two-tenants.d/80-cpu.sh` takes an agent's session at protocol 14 or 15 as its newest.
+
+### Differences from the plan, and why
+
+- **`key_id` is a pointer, left out when absent,** as the plan says. It is not a string like `BackupOrder.key_id`, which is on the wire at every version. The schema's rule 3 forbids omitempty only on a scalar that is not a pointer. So a restore order sent to a session below 15 stays release 10's, byte for byte, once slice B fills it for 15.
+- **A file's digest and size are one object, `digest`,** and not two fields of `File`. One pointer is either there or not, and a version 14 frame is release 10's byte for byte.
+- **R0117's facts are `workload`, `node`, `since` and `then`.** This plan named the title only. [second-node.md](second-node.md), decision 6, names the node, since when, and whether the workload stays or was placed again, which `then` carries as words. A diagnosis's facts are fixed once a store holds one (P0514), so slice P should change them in place while release 11 is open if they are wrong.
+- **The release 10 binary** is built from the newest commit that is release 10. In this worktree that is HEAD, `259d451`. After S0 merges, it is the parent of the commit that raised the release. `carry-forward.sh` with no binaries took `main` at the time, `03cd05c`, also release 10.
+- **`release-10-shapes.sh` skips on release 11** in place of failing at its first step. It tests release 10's own raise and shapes, and it fails on any later tree. The alternative is to remove it.
+
+### Shortcuts
+
+- **The hook is outside this slice's files** again: one added line in `internal/admission/controllers.go`.
+- **`controller:instances`'s new read triggers it today.** A placement written invokes it for every workload, though its code reads no placement's memory until slice P. One already placed decides nothing. The cost was not measured.
+- **Nothing exercises a delete of a `file_content`** (none can exist), nor the refusal of one. The put's refusal and the delete's share one branch.
+- **`80-cpu.sh` was edited and not run.** It needs a real node.
+
+### Pins
+
+- Release 11's seed: `sha256:e3360f54c304c8faf86ad9359168295cd8a7e5e2b8c47c856b7fae34dbd53f84`.
+- Node protocol 15's schema: `sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`.
+
+Both are first pins. Release 11 stays open and is amended in place, so each moves with the slice that changes the seed or the schema. Unmoved, as checked by step 1:
+
+| Pin | Value |
+|---|---|
+| release 10 | `sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20` |
+| protocol 10 | `sha256:7fa0c5f3…8779ae28` |
+| protocol 11 | `sha256:a9a7ea71…fe58150679` |
+| protocol 12 | `sha256:c565300c…f79ff26b` |
+| protocol 13 | `sha256:3094d3c3…35ef6fa7e6` |
+| protocol 14 | `sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a` |
+
+### Results
+
+`scripts/release-11-shapes.sh`, with `NEXTGEN` unset, on a laptop. It builds the binary, and builds release 10 from this repository's history:
+
+```text
+PASS pins: release 11's seed and protocol 15's schema are their pins; release 10's seed and protocol versions 10 to 14 are what they were
+PASS a release 11 server starts on a fresh store (cluster version 11, seed sha256:e3360f54c304c8faf86ad9359168295cd8a7e5e2b8c47c856b7fae34dbd53f84, no failed entry)
+PASS nextgen debug release-plan on a copy of the release 10 store prints the plan the server then prints, and writes no entry (24 lines, line for line; the copy's 7 entries unchanged, no finalize entry; the store's own directory untouched)
+PASS a release 10 store is carried forward in one finalize entry: the plan's lines; a workload with declared files reads the same, byte for byte, and its instance keeps its identity, generation and start time (the entries before it unchanged, cluster version 11, no failed entry, no undeclared read; scripts/carry-forward.sh --expect carried with the same binaries: 24 checks passed, CARRIED, release 11 on a store of release 10)
+PASS a fake node held to version 14 is sent what release 10 sent it (its instances, each with its assignment as the node decodes it with protocol 15's types, the same byte for byte before and after the raise; no file sent by digest)
+PASS the file record's new sub-fields have the same identities on the carried store and on a fresh one (workload.files: content=38 size=39; placement.files: content=37 size=38; every other sub-field the same too)
+PASS declared and not built, each refused at plan by name: a put of a file_content, a file that sets content, a tenant's files quota (P0409 for a file_content, a file's content and its size, P0525 for files 1Gi, by plan and by apply, the index staying 7; a workload's files as before and a quota of 64Mi plan)
+PASS all steps
+```
+
+The raise's plan, as the server printed it and as `debug release-plan` printed it first:
+
+```text
+release 11 brings this store forward from cluster version 10, in one finalize entry that adds 5 schema objects. The plan:
+  ~ kind tenant revision 1 -> 2
+    + files (field 7): quantity (bytes), default 67108864
+  ~ kind workload revision 1 -> 2
+    + sub-field content (field 38) of files (field 17): ref to file_content, not required, no default
+    + sub-field size (field 39) of files (field 17): int, not required, no default
+    ~ diagnosis R0115: reworded
+    + diagnosis R0117
+  ~ kind route revision 1 -> 2
+    ~ diagnosis R0210: reworded
+  ~ kind placement revision 1 -> 2
+    + sub-field content (field 37) of files (field 19): ref to file_content, not required, no default
+    + sub-field size (field 38) of files (field 19): int, not required, no default
+  + kind file_content: declared, 4 fields
+  ~ controller instances: its declaration changes in reads
+      reads: + placement [(exists) node memory] by all (its own rows)
+  ~ controller diagnoses: its declaration changes in diagnoses
+      diagnoses: + R0117
+  ~ controller sign-in: its declaration changes in reads
+      reads: + sign_in [made] by self
+  ~ controller backups: its declaration changes in due, reads
+      due: + backup_target (field, wall clock)
+      reads: + volume_node [contents] by field:volume; + workload [(exists) hold mounts] by targets
+  cluster version 10 -> 11
+```
+
+Also run on this tree, each with `NEXTGEN` unset:
+
+- `scripts/precheck.sh scripts/release-11-shapes.sh`: build, vet, imports, `stage1`, `stage1-symlink` and `release-11-shapes` passed; `PRECHECK PASS (logs removed)`.
+- `scripts/carry-forward.sh --expect carried`, from `03cd05c`, the newest commit on `main` below release 11: `PASS carry-forward: CARRIED, release 11 on a store of release 10, in 20 s`.
+- `scripts/stage2.sh`: steps 1 to 19, `PASS`.
+- `scripts/files.sh` (the fake node steps): `PASS the fake node steps`.
+- `scripts/backup-restore.sh`: `PASS all steps`.
+- `scripts/controllers.sh`, run because four declarations change: `PASS`.
+- `scripts/release-10-shapes.sh` prints its `SKIP` line and exits 0.
+- `gofmt -l cmd internal` printed nothing.
+
+**The break.** The compiler's new rule was turned off (`ok && false` at its call in `fieldChanges`). `scripts/carry-forward.sh --expect carried` then failed:
+
+```text
+REFUSED: release 11 on a store of release 10
+FAIL the outcome is REFUSED, --expect carried
+      error[P0508] ~ files (field 17): its type changes from list of record {path, text, base64, mode, user} to list of record {path, text, base64, mode, user, content, size}
+      error[P0508] ~ files (field 19): its type changes from list of record {path, text, base64, mode, user} to list of record {path, text, base64, mode, user, content, size}
+PASS the store's entries are unchanged, byte for byte (34 entries)
+PASS no finalize entry
+FAIL carry-forward: REFUSED with 1 failed checks, in 20 s
+```
+
+The rule was restored and the script passed.
+
+**A second break, of the refusals.** With the call to `checkShapes11` taken out, `SHAPES_CARRY=0 scripts/release-11-shapes.sh` passed steps 1 to 3 and failed at step 4: a person's put of a `file_content` planned with exit 0. The call was restored.
+
+**Not run here:** `scripts/raise-rehearsal.sh`, a real node, the agent at protocol 15 (nothing in it uses 15 yet), `two-tenants.d/80-cpu.sh`, and every script not named above.
+
+### Limits
+
+- Nothing new is served. A tenant's files quota is accepted only at its default and is inert. No content object can be written. Every session is sent each file's bytes inline, as release 10 sent them.
+- `FileRequest` and `FileContent` are in the schema and nothing sends or answers them. An agent at 15 that asked would get nothing back.
+- A diagnosis's facts are fixed once a store holds one (P0514). R0117 is opened by nothing yet, so its facts can change while release 11 is open.
+
+### Assumptions, each new: for the owner to overturn
+
+1. A list of records may gain sub-fields that are last, not required and without a default. A default or a required sub-field stays refused (design).
+2. `File.digest` is one optional object, and `RestoreOrder.key_id` is an optional pointer, so a session below 15 sees release 10's frames (code).
+3. `file_content` is the release's as a whole: no person changes its kind (code).
+4. `tenant.files` is refused at any value but its default, P0525, until F1 (code).
+5. A declared file that sets `content` or `size` is refused with P0409, the same code as a put of a content (code).
+6. `controller:instances` reads every placement's `node` and `memory` by `all` now, and pays its invocations before slice P uses them (code).
+7. `controller:diagnoses` reads a silent node from the `node.session` observation, with no new read (code: second-node's question, answered here).
+8. R0117's facts are `workload`, `node`, `since` and `then` (code).
+9. `controller:backups`'s due on the target is on its whole state (`FieldState`), wall clock. The target has no due field of its own (code).
+10. `release-10-shapes.sh` skips on a later release (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0020: "A list of records may gain sub-fields that come after the stored ones, are not required and have no default. A record stored before holds no key for them and reads as it did. Release 11 brings a release 10 store forward in one finalize entry."
+- ADR 0028: "Protocol version 15 adds a declared file by its digest and size, the node's request for a content it lacks and the control plane's answer, and a restore order's root key identifier. Each is a pointer left out when absent, so a session below 15 is sent what release 10 sent it."
+- ADR 0017: "R0117 is declared in release 11 and raised by second-node's slice P. P0409 refuses a person's write of a file's content."
+- CONTEXT.md, a new term for the content object, as the plan's "What would change the documents" says. The kind is `file_content`.
+
+### Invariants
+
+- Every shape release 11 declares and does not build is refused at plan by name.
+- A release 10 store is carried forward in one finalize entry. Every object reads the same but for added fields, and a running instance keeps its identity, generation and start time.
+- The new sub-fields have the same identities on a carried store as on a fresh one: `workload.files` content 38 and size 39, `placement.files` content 37 and size 38.
+- A session at protocol 14 is sent what release 10 sent it.
+
+### The feature-table sentence
+
+Release 11 (node protocol 15) declares declared files stored once by digest and a tenant's files quota, and refuses at plan each one it does not build. It carries a release 10 store forward in one finalize entry, with the file record's two new sub-fields.

@@ -1577,3 +1577,120 @@ Run by the supervisor with `scripts/first/measure.sh`, twice, each on a machine 
 - **Two wording changes after walk 2**, no command changed: `--yes` goes at the end of the command; wait a second after a token is removed.
 - **Not done:** a browser; a person; a real hosts file; arm64; a third walk after the two wording changes.
 
+## Build log: first10
+
+This slice reshapes `docs/getting-started.md` so that a reader with no terminal reaches the outcome (a private page served, a stranger refused, the page back after a reboot) in at most twelve typed steps, with no guess. It changes no code: no Go file, no script, no seed, release or protocol file, so no pin moved. It is built on `febb4ab`, release 10.
+
+**Built.** Only the page changed.
+
+- **Every command is literal.** Each command a reader types is in a command block, in the form that works with a terminal and without one:
+  - `sudo nextgen apply -f page.ts --wait`, with one sentence that apply waits in a terminal without it, and without it elsewhere prints no plan and returns at the commit;
+  - `sudo nextgen sign-in admit CODE --yes`, with one sentence that without `--yes` admit asks `admit? [y/N]` first.
+
+  The prose forms ("where there is no terminal, add ...") are gone.
+- **The path is six numbered steps.** Make the cluster, host a page, save the cluster's root and where its names are, see that a stranger is refused, sign in, reboot and fetch again. The second person is a section after the path's end marker, headed as optional, with its commands as before plus `--yes`. Its removed person's fetch is now `sleep 1 && curl ...`, so the wait of a second is a command.
+- **No fetch carries the address.** Step 3 is one command that writes two files:
+
+  ```sh
+  sudo nextgen authority root > root.pem && cat > page.curl <<EOF
+  cacert = root.pem
+  resolve = page.home.internal:443:$(sudo nextgen get gateway home --tenant root --field address)
+  resolve = sign-in.home.internal:443:$(sudo nextgen get gateway home --tenant root --field address)
+  EOF
+  ```
+
+  - `page.curl` holds the options of the curl line apply prints, as curl reads them with `-K`.
+  - The address comes from the gateway install declared, through `get --field address`, the read install itself makes.
+  - Every fetch is then `curl -K page.curl https://page.home.internal/`, or that with `-s`, the page-load header, the cookie file and `-L`.
+  - A file, not a shell variable, carries the address, because a person's shell loses its variables at the reboot and the last fetch comes after it. `./m` keeps exports in a file, so a variable would have passed the measurement and failed a person.
+- The paragraph that told the reader to put the address in place of `ADDRESS` is gone. The placeholders line names `CODE` only.
+- **Smaller changes.**
+  - The note at the top says the path was walked through the measurement, and that `first-join.sh` runs the same path with its own commands; it no longer says the commands were copied from `first-join.sh`, since `page.curl`, `--wait` and `--yes` are not its forms.
+  - "When it did not work" names `apply ... --wait`. "Taking it away" lists `page.curl` among the files left.
+  - One sentence in step 3 says the command was walked on IPv4 only, and that an IPv6 address needs square brackets in `page.curl`.
+  - One sentence in the optional section says an admit run straight after `token add` can be refused with `A0101` and works when run again (see Results).
+- **"Measured runs".** Every row is as recorded, and the builder's row is added. The reading paragraphs changed only where the page's shape did: step 7 became step 6, "the last row" became "the fourth row" and "the fifth and sixth rows", and one paragraph on the reshaped page and its row was added.
+
+**Files.** `docs/getting-started.md`; this build log.
+
+**Differences from the brief, and why.**
+
+- **Step 3 is two commands joined by `&&`, with a heredoc.** With the root and `page.curl` as two steps the path is 13. Saving a step elsewhere did not work:
+  - `tar ... && sudo ./nextgen/install` on one line would leave the page with no `sudo ./nextgen/install` command, so `score.py` would find no install step and the row's Install column would read 0. The scoring rules are not this slice's to change.
+  - The `sleep 30` wait happens while the machine is down, so no command on the machine can stand in for it.
+  - The stranger's fetch is one of the outcomes.
+
+  **New: for the owner to overturn. Design.**
+- **The curl options go in a file, `page.curl`.** The brief offered a shell variable as an example. A variable does not outlive the reboot in a person's terminal (above). **New: for the owner to overturn. Design.**
+- **The sign-in code is still copied by hand.** It could be cut out of the fetch's output and passed to admit in one command, which would save a step. That would teach admitting whatever code a page shows, and decision 4 rests on the person reading the code from the browser they hold. **New: for the owner to overturn. Design.**
+- **A sentence on `A0101` after `token add`.** It was seen once, on the rehearsal machine. `first-join.sh` waits for the new credential to read `status` before it admits for this reason. **New: for the owner to overturn. Design.**
+
+**Shortcuts.** One walk, as the brief says. The optional section was run by hand over ssh, not through `./m`, so it is not scored.
+
+**Pins.** None moved.
+
+**Results.** Each command runs from `experiments/first-build`. The machine was made for the walk with `vm.sh create` (2 GiB, 2 CPUs, no data disk) under the lock.
+
+- **A rehearsal, discarded.** On the first machine I typed one stray `./m --local true` partway through. `steps.tsv` recorded it, so that run cannot give a clean row, and I did not edit the log. I finished the page over plain ssh as a rehearsal:
+  - step 3 wrote `page.curl` with the address in it;
+  - the stranger got `sign-in required`, the code page showed a code, admit with `--yes` admitted it, and the page printed `hello`;
+  - in the optional section, the second person's admit, run within a second of `token add` and a fetch, was refused: `error[A0101] second may not read in tenant root: it has no grant of the role admin on the root tenant`. On the same machine, with the token added again, it was admitted first time.
+
+  The machine was then deleted and made again.
+- **The builder's walk.** `FIRST_SSH=... scripts/first/measure.sh --bundle BUNDLE --work DIR`, with BUNDLE from `scripts/first/bundle.sh --arch amd64` on this tree. Then each of the page's twelve commands through `./m`, as written, with only the code put in. Then `scripts/first/measure.sh --check --work DIR --by builder`:
+
+  ```text
+  step 1 ... step 12: page (steps 3 and 5: page file)
+  PASS 1.1 the bundle unpacks on the clean machine and its sums check (nextgen-10-linux-amd64.tar.gz, the one prepared)
+  PASS 1.3 the script's own check: the cluster answers, the workload converged, the page is fetched from the node (it says "hello")
+    the pull: -15.8 s from the apply's end to the instance's first start
+  PASS 1.4 after a reboot the page is fetched again with no command but the fetch: at 11.61 s from the kernel's start (the instance started at 11.193624 s; firmware time not counted); 17 s from the reboot command, by this computer's clock
+  PASS 1.5 the row is printed ...
+  PASS 1.6 the parts this check does not make are named ...
+  OPEN 1.2 needs the supervisor's agent: this run was walked by the builder, not a fresh agent (its last step reached: yes)
+  ```
+
+  The row:
+
+  | Release | Commit | Walked by | Steps | Files | Copied | Retries | Guesses | Minutes | Install | Pull | Reboot | Thinking |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 10 | febb4ab63d36 | the builder, not a fresh agent | 12 | 2 | 0 | 0 | 0 | 1:24 | 0:26 | 0:-15 | 0:31 | 0:12 |
+
+  - Install took 26.4 s, of it the packages 22.8 s. The apply with `--wait` took 17.9 s, ending `converged`.
+  - The commit is `febb4ab63d36` with no `+changes`, because `bundle.sh` marks a tree dirty only by what is under `experiments/first-build`. The page walked was this slice's, uncommitted.
+  - After the walk, the page gained only prose: the IPv6 sentence, the `A0101` sentence and the measured paragraph. Its command blocks are identical to the walked copy's, checked with `diff`.
+- **The optional section after the reboot.** On the walked machine, after `--check` had rebooted it, I ran its commands as written over plain ssh, with the code read out of the fetch. The token was added, the second browser got a code, the second credential admitted it, and the fetch printed `hello`. The token was removed, `sleep 1 && curl ...` printed `sign-in required`, and the owner's cookie file still printed `hello`.
+- **The break.** With the heredoc's `EOF` quoted, the shell does not put the address in, and `page.curl` holds `$(sudo ...)` as text. On the walked machine, `curl -s -S -K broken.curl https://page.home.internal/` failed with `curl: (49) Couldn't parse CURLOPT_RESOLVE entry 'page.home.internal:443:$(sudo'`, exit 49. The real `page.curl` then still gave `sign-in required`, exit 0. Also, the walk's `steps.tsv`, scored against the page at `febb4ab` with `python3 -I scripts/first/score.py OLD_PAGE WORK`, gives `guesses 5`, `retries 2`, `last no`. The twelve commands are this page's and not the old one's.
+- **The pre-check.** From the worktree with NEXTGEN and FIRST_SSH unset, `scripts/precheck.sh scripts/first/measure.sh --selftest` printed `PRECHECK PASS (logs removed)`. This slice has no script of its own, and the measurement's selftest is the nearest. `gofmt -l cmd internal` prints nothing.
+
+**What would cut more, each a code change.**
+
+- **A bundle that unpacks and installs in one command**, such as `sh nextgen-10-linux-amd64.run`. Saves one step (11). It needs `bundle.sh` changed, and `score.py`'s install rule, which finds the install by the command `sudo ./nextgen/install`.
+- **A command that writes the curl options**, such as `nextgen authority root --curl page.curl`, writing the root and `page.curl` with the address in the printed line's form. Saves no step. Step 3 becomes one short command with no heredoc and no `$(...)`, and an IPv6 address gets its brackets.
+- **`token add` that returns once the server has taken the token**, as `first-join.sh` waits for. Saves the retry the optional section may meet. That section is outside the count.
+- **Apply waiting by default when its output is not a terminal.** Saves no step, since `--wait` is now on the page. It would make the page's command and a person's habit the same.
+- **The code copy** goes only with a sign-in that needs no code typed, such as a passkey, which this release does not have.
+
+**Limits.**
+
+- Walked by the builder, not a fresh agent: 9.8's row is met here (12 steps, 0 guesses, 1:24), and is open for the supervisor's agent.
+- **Copied 0 is the scoring's count.** It looks for addresses, UUIDs and values of 24 characters or more. The eight-character code is still copied by hand once, in step 5.
+- Not run with an IPv6 address, on arm64, in a real terminal, or in a browser.
+- The rehearsal's `A0101` was seen once and not chased. Whether it is the token's take-up or something else was not found.
+- `curl` without `-s` (step 4) prints its progress meter when its output is not a terminal, as before. It is noise on standard error.
+
+**Assumptions for the owner.** Each is marked new above:
+- step 3 is one command with `&&` and a heredoc;
+- the options go in a file;
+- the code stays copied by hand;
+- the `A0101` sentence.
+
+**Sentences for the ADRs and `CONTEXT.md`.** None. The page's shape is not a decision of the design.
+
+**Invariants the step proves.**
+
+- The path's commands are exactly what a reader types: the builder's twelve steps all matched the page, with no guess and no retry.
+- No fetch on the path carries a value copied from another command's output. The one value copied by hand is the sign-in code, by design.
+- The path survives the reboot for a person as well as for `./m`: what the fetches need is in files in the home folder.
+
+**The feature-table sentence.** The getting-started path is six numbered steps and twelve typed commands, each in a command block that works with and without a terminal, with the address carried in a file. The builder walked it on a fresh machine in 1:24 with no guess and no copied address. A fresh agent has not yet walked it.

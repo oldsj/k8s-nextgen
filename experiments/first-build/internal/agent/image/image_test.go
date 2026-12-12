@@ -4,8 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -86,12 +88,13 @@ func putIndex(t *testing.T, dir, name, digest string) {
 // blob's bytes changed with its size intact) is removed, so the next start makes it
 // again; one that umoci takes is kept. A copy reached through a link is not removed.
 func TestRefusedCopyRemoved(t *testing.T) {
-	const ref = "ghcr.io/example/zstd@sha256:00"
+	var ref string
 	setup := func(t *testing.T) (Cache, string) {
 		cache := t.TempDir()
 		cfg := put(t, cache, "application/vnd.oci.image.config.v1+json", []byte(`{"rootfs":{}}`))
 		z := put(t, cache, "application/vnd.oci.image.layer.v1.tar+zstd", []byte("zstd"))
 		d := putManifest(t, cache, manifest{Config: cfg, Layers: []descriptor{z}})
+		ref = "ghcr.io/example/zstd@" + d
 		putIndex(t, cache, tag(ref), d)
 		cp := filepath.Join(cache, gzipDir, d[len("sha256:"):])
 		put(t, cp, cfg.MediaType, []byte(`{"rootfs":{}}`))
@@ -146,4 +149,79 @@ func TestRefusedCopyRemoved(t *testing.T) {
 			t.Fatalf("a folder reached through the link was removed: %v", err)
 		}
 	})
+}
+
+// TestUnpackBoundToDigest: the unpack is bound to the digest the pull returned. A name
+// pointed at another image before a start (the pull skipped) or between the pull and the
+// unpack is refused with both digests; a blob that does not hash to its digest is refused
+// before umoci runs; a reference to an index takes the manifest the kept index lists.
+func TestUnpackBoundToDigest(t *testing.T) {
+	cache := t.TempDir()
+	img := func(mark string) string {
+		cfg := put(t, cache, "application/vnd.oci.image.config.v1+json", []byte(`{"rootfs":{"mark":"`+mark+`"}}`))
+		l := put(t, cache, gzipLayer, []byte("layer "+mark))
+		return putManifest(t, cache, manifest{Config: cfg, Layers: []descriptor{l}})
+	}
+	a, b := img("a"), img("b")
+	ran := filepath.Join(t.TempDir(), "ran")
+	umoci := filepath.Join(t.TempDir(), "umoci")
+	if err := os.WriteFile(umoci, []byte("#!/bin/sh\necho \"$@\" >> "+ran+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := Cache{Dir: cache, Skopeo: "/nonexistent/skopeo", Umoci: umoci}
+	refA := "example.invalid/x@" + a
+	bundle := filepath.Join(t.TempDir(), "bundle")
+	both := func(what string, err error, d1, d2 string) {
+		t.Helper()
+		var rf *Refused
+		if !errors.As(err, &rf) || !strings.Contains(err.Error(), d1) || !strings.Contains(err.Error(), d2) {
+			t.Fatalf("%s: %v, want refused with %s and %s", what, err, d1, d2)
+		}
+	}
+	putIndex(t, cache, tag(refA), a)
+	if d, cached, err := c.Pull(refA); err != nil || !cached || d != a {
+		t.Fatalf("Pull = %s %v %v, want %s from the cache", d, cached, err, a)
+	}
+	putIndex(t, cache, tag(refA), b)
+	if err := c.UnpackDigest(refA, a, bundle); err == nil {
+		t.Fatal("UnpackDigest: no refusal with the name pointed at another image between the pull and the unpack")
+	} else {
+		both("between the pull and the unpack", err, a, b)
+	}
+	_, _, err := c.Pull(refA)
+	both("the pull skipped", err, a, b)
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Fatal("umoci ran for a refused start")
+	}
+	putIndex(t, cache, tag(refA), a)
+	if err := c.UnpackDigest(refA, a, bundle); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cache, viewDir)); !os.IsNotExist(err) {
+		t.Fatalf("the layout made for the unpack is left: %v", err)
+	}
+	var m manifest
+	mb, _ := os.ReadFile(blobPath(cache, a))
+	json.Unmarshal(mb, &m)
+	lp := blobPath(cache, m.Layers[0].Digest)
+	lb, _ := os.ReadFile(lp)
+	lb[0] ^= 1
+	os.WriteFile(lp, lb, 0o644)
+	os.Remove(ran)
+	err = c.UnpackDigest(refA, a, bundle)
+	both("a blob flipped", err, m.Layers[0].Digest, sum(lb))
+	if _, err := os.Stat(ran); !os.IsNotExist(err) {
+		t.Fatal("umoci ran on a blob that does not hash to its digest")
+	}
+	idx, _ := json.Marshal(map[string]any{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+		"manifests": []any{map[string]any{"digest": b, "platform": map[string]string{"os": "linux", "architecture": runtime.GOARCH}}}})
+	i := put(t, cache, "", idx).Digest
+	refI := "example.invalid/x@" + i
+	putIndex(t, cache, tag(refI), b)
+	if d, _, err := c.Pull(refI); err != nil || d != b {
+		t.Fatalf("Pull of an index = %s %v, want %s, the manifest it lists", d, err, b)
+	}
+	putIndex(t, cache, tag(refI), a)
+	_, _, err = c.Pull(refI)
+	both("a manifest the index does not list", err, a, i)
 }

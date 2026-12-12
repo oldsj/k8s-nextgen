@@ -1809,3 +1809,81 @@ None for the ADRs: a measuring script is not a decision of the design. For `docs
 ### The feature-table sentence
 
 The nearest row is the one for operating a household install (outcome E). Proposed: "An install is measured from outside, changing nothing on it. `scripts/measure.sh` records availability per name with each outage, idle memory and CPU per component, disk growth per day, reboots, restarts and executable changes, and every manual intervention, and prints a one-minute report."
+
+## Build log: the unpack is bound to the pulled digest
+
+Built on `555778c`, release 8. One builder, in its own worktree; nothing committed. Shown on the laptop's test VM (`STAGE4_VM`, arm64) with a real node, runsc release-20261130.0, skopeo 1.13.3 and umoci 0.4.7. No seed change, no release raise, no node protocol change, no package change, no new diagnosis code. The owner asked for no more proof than needed ("dont over test, we are going to rewrite this anyways"), so this log is short.
+
+### Said first, before the build
+
+1. **Where the cache was read by name between a pull and a running root.** A reference's name in the cache is a hash of the qualified reference, digest included, so `repo@sha256:A` and `repo@sha256:B` have different names.
+   - `Pull` with the image already cached, which is every start after the first on a node: it returned the digest under the name, with sizes checked and no comparison with the declared digest.
+   - `Pull` after skopeo: the digest was read back from the name. For a declared digest that is an index's (busybox 1.37's `sha256:a7dbc319…`), skopeo writes the manifest it picks for the machine (`sha256:d82c2ab9…` on arm64) under the name; nothing compared the two.
+   - `Unpack(ref)`: the name read again, under a second take of the lock, then umoci given `cache:NAME` and resolving it itself. The zstd copy was made by skopeo from `oci:cache:NAME`.
+   - `sandbox.ImageUser` read the config by the pulled digest, so the user check and the unpack could read different images.
+   - `nextgen agent try` (`cmd/nextgen`, not held here) still calls `Unpack(ref, bundle)`.
+2. **The rule.** `Pull` agrees the digest with the reference: for a reference by digest, the manifest under the name must be the declared digest, or one the declared index lists for linux and this architecture. That index is read from the registry before the first pull (`skopeo inspect --raw`), hashed, and kept in the cache under its own digest. `UnpackDigest(ref, digest, bundle)` refuses when the name no longer holds the pulled digest, checks the same agreement, makes a layout for this unpack only (`unpack/HEX` in the cache: that one manifest, its blobs hard links), hashes the manifest, config and every layer there, and only then runs umoci on it. The zstd copy is made from that layout, and its blobs are hashed too. Refusals are R0109 with both digests in the node's words. **umoci already checks blobs as it reads**, shown on the VM: a changed layer (gzip MTIME byte), config and manifest were each refused, "verified reader digest mismatch", the layer's only at its end. The hash here comes before anything is written, names both digests, and covers the zstd blobs, which umoci never reads. **A reference by tag** is not refused, and plan does not refuse one today (the examples name tags). The node trusts its first pull of a tag, and the unpack is then bound to that digest.
+3. **What an attacker could still do.** Root on the node can replace the unpacked root or the agent; this closes confusion and races in the cache, not a root attacker. A workload never writes the cache, so without root the open case was the race between `Pull` and `Unpack`: another reference's short image empties the cache (`reset`), and the reference is pulled again with a moved tag. That start would have been reported as one digest and unpacked another. It is now refused. This is inference, not shown.
+4. **Cost, measured once on the VM** with the build's own hash: `home-assistant:stable` arm64 (646 MiB compressed), 0.54 s cold and 0.37 s warm; `postgres:17.12-alpine3.25` (112 MiB), 0.09 s cold and 0.06 s warm. That is under a second, so the hash runs at every start and nothing is remembered per boot. It holds the cache's lock while it runs.
+
+### What was built
+
+- `internal/agent/image/image.go`: `Refused`; `Pull`'s agreement check (`agrees`) and the kept index (`keepIndex`); `UnpackDigest` with the name check, the per-unpack layout (`view`) and the hash of every blob (`verify`); `gzipCopy`, which was `unpackable`, made from that layout, hashing the copy and making it again if it fails; a digest is checked as `sha256:` and 64 hex digits before any path is made from it. `Unpack(ref, bundle)` stays for `agent try`, through the same checks.
+- `internal/agent/agent/exe.go`, the image lines of the start path: a `Refused` from `Pull` is a start error (R0109), not a pull error (R0101); `UnpackDigest` is called with the pulled digest; an unpack error also goes to the instance's log. A test hook, on only with `NEXTGEN_TEST_HOOKS=1` and `NEXTGEN_TEST_HOLD_UNPACK=FILE`, holds a start between its pull and its unpack.
+- `internal/agent/image/image_test.go`: `TestUnpackBoundToDigest`; `TestRefusedCopyRemoved` names its image by its real digest.
+- `scripts/unpack-digest.sh` (new): six steps on a real node. Every image is made in the run's own cache under `nextgen.invalid/digest`, each with a `/mark` file.
+
+### Results
+
+From `experiments/first-build`, `NEXTGEN` unset, `STAGE4_VM` exported:
+
+- `scripts/unpack-digest.sh`: `unpack-digest.sh: 6 of 6 passed`.
+  - DG.1: the name moved to B while the start was held between its pull of A and its unpack. Refused, R0109: "the node's image cache now holds manifest [B's digest] under it, not [A's digest], the manifest the pull returned for this start; the cache changed between the pull and the unpack; nothing was unpacked". Nothing ran.
+  - DG.2: the name moved before a start, so the pull was skipped. Refused, both digests named. Nothing ran.
+  - DG.3: two workloads naming the repository with digests A and B ran at once, each printing its own mark and reporting its own digest.
+  - DG.4: a layer with one byte of its gzip header changed (still a gzip of the same files), and a config with one digit changed. Each refused before umoci ran: "blob X, its layer 2 of manifest M, hashes to Y (140 bytes) in the node's image cache, not X (140 bytes); nothing was unpacked".
+  - DG.5, the zstd path, with zstd images made on the node, not pulled: two ran from their gzip copies. A copy swapped for the other image's was not used: it was made again, and the image ran its own files. A zstd layer changed in the cache was refused although its copy was whole.
+  - DG.6: busybox 1.37 named by its index's digest was pulled from Docker Hub and ran `sha256:d82c2ab9…`, the arm64 manifest the index lists, and ran again with the pull skipped.
+- `go test ./internal/agent/image/`: ok. `GOOS=linux go vet ./internal/agent/...`: clean. `gofmt -l cmd internal`: nothing.
+- `scripts/precheck.sh scripts/unpack-digest.sh`: `PRECHECK PASS` (build, vet, imports, stage1 twice, unpack-digest). A first run failed in `stage1.sh` step 6 ("the old second was not retired"), code this slice does not touch; `stage1.sh` alone then passed, and the precheck passed on its next run.
+- `scripts/stage4.sh`: `PASS`.
+- `scripts/no-root.sh`: `no-root.sh: 4 of 4 passed`.
+- `scripts/zstd-image.sh` without `ZSTD_SSH`: its unit test passed and the node steps were SKIPPED. They need an amd64 machine; DG.5 stands in for them on arm64.
+
+### Breaks
+
+Each break was a `go build -overlay` of `image.go`, run through `NEXTGEN_LINUX_BIN=… scripts/unpack-digest.sh`:
+
+- **B1, the by-digest lookup removed** (`UnpackDigest` unpacks whatever the name holds, unchecked, as before this slice): FAIL in DG.1, "a1 runs, where it should be refused: it reports image digest sha256:1cea1e0c… [A's], and its output is: … mark B". This is the defect: one digest reported, another image's files run.
+- Run before the owner's change, not required: hashing nothing failed DG.4 (umoci refused instead, with its own words, "verified reader digest mismatch", not both digests named). Removing the agreement check from `Pull` alone did not fail, because `UnpackDigest` checks the same agreement. Removing it from both failed DG.2 ("a2 runs … reports … B's digest … mark B"). Keeping no index failed DG.6 at the first start, so every reference to an index would be refused without it.
+
+### Limits
+
+- One arm64 machine, one passing run, one cost measurement. No independent check.
+- A root attacker is out of scope. A reference by tag is trusted on the node's first pull. For an index, the variant (`v8`) is not compared.
+- A refusal because the name holds another image lasts until the cache is put right; the agent does not repair it.
+- The hash holds the cache's lock: about 0.5 s for 650 MiB.
+- `agent try` is not given the pulled digest; that needs `cmd/nextgen/agent_try.go`, held by another builder.
+- The first pull of every reference by digest makes one more request to the registry.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). A refusal from the cache is R0109**, the nearest existing code. A code of its own ("the node's image cache does not hold the image the workload names", both digests as facts) would fit better, and none was allocated.
+2. **New: for the owner to overturn (code). A name moved between the pull and the unpack refuses the start**, though unpacking by digest alone would run the right image.
+3. **New: for the owner to overturn (code). An index named by digest is kept in the cache**, read from the registry before the first pull.
+4. **New: for the owner to overturn (design). A reference by tag stays allowed.** Refusing tags at plan would make "images are content-addressed" (design.md, Artifacts) hold in the first build.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+For `docs/design.md`, Artifacts, the first build's paragraph: "The node unpacks exactly the manifest its pull returned, by digest. It hashes the manifest, config and every layer before the unpack, and refuses the start, naming both digests, when a blob does not hash, when the cache holds another image under the reference, or when the cache changed between the pull and the unpack. A reference to an index runs the manifest the index lists for the node's platform; a reference by tag runs what the node's first pull of it brought. Cost: about 0.5 s per 650 MiB at every start." Also, "The node reports the digest the workload named" is not so for an index, then or now: it reports the platform's manifest. `CONTEXT.md`: no new term.
+
+### The invariants the steps prove
+
+1. The image unpacked is the image the pull returned (DG.1; broken by B1).
+2. With the pull skipped, a name is taken only when it holds the declared image (DG.2).
+3. Every blob is hashed before the unpack, the zstd original's included (DG.4, DG.5).
+4. Two digests of one repository are two images, on one node at once (DG.3).
+
+### The feature-table sentence
+
+The nearest row is the one for images and the workload unit: "The node runs exactly the image its pull returned, by digest: every blob is hashed before the unpack, and a cache that holds another image under the reference refuses the start with both digests named."

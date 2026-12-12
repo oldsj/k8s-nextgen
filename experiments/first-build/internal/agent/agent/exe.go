@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/oldsj/k8s-nextgen/internal/agent/image"
 	"github.com/oldsj/k8s-nextgen/internal/agent/netns"
 	"github.com/oldsj/k8s-nextgen/internal/agent/outlog"
 	"github.com/oldsj/k8s-nextgen/internal/agent/probe"
@@ -245,16 +246,27 @@ func (x *exe) start() bool {
 	dg, _, err := ag.cache.Pull(a.Image)
 	if err != nil {
 		msg := strings.TrimSpace(err.Error())
+		// The cache holds another image than the one the reference declares: not a failed
+		// pull but a refused start (R0109), with both digests in the node's words.
+		var rf *image.Refused
+		if errors.As(err, &rf) {
+			os.WriteFile(filepath.Join(x.dir, "log"), []byte("image "+a.Image+": "+msg+"\n"), 0o600)
+			return fail(func() { x.startErr = msg })
+		}
 		os.WriteFile(filepath.Join(x.dir, "log"), []byte("pulling "+a.Image+"\npull failed: "+msg+"\n"), 0o600)
 		return fail(func() { x.pullErr = msg })
 	}
 	x.set(func() { x.digest = dg })
 	r.Digest = dg
+	holdAfterPull(a.Image, dg)
 	// The image is unpacked before anything else of the instance is made, so its own user is
 	// known first: no instance runs as uid 0 (ADR 0013). A refused execution gets no volume,
 	// cgroup, address, namespace or sandbox; the node's words go to the instance's log and to
-	// its start error (R0109).
-	if err := ag.cache.Unpack(a.Image, r.Bundle); err != nil {
+	// its start error (R0109). What is unpacked is the manifest the pull returned, dg, by
+	// digest, with every blob hashed first (plans/home-cluster.md, "Build log: the unpack is
+	// bound to the pulled digest").
+	if err := ag.cache.UnpackDigest(a.Image, dg, r.Bundle); err != nil {
+		os.WriteFile(filepath.Join(x.dir, "log"), []byte("image "+a.Image+": "+err.Error()+"\n"), 0o600)
 		return fail(func() { x.startErr = err.Error() })
 	}
 	if err := sandbox.CheckNotRoot(r.Bundle, a.User, sandbox.ImageUser(ag.cache.Dir, dg)); err != nil {
@@ -881,4 +893,25 @@ func secretDeliveries(ds []nodeproto.SecretDelivery) (files []sandbox.SecretFile
 		files = append(files, f)
 	}
 	return files, env
+}
+
+// holdAfterPull is a test hook for scripts/unpack-digest.sh: with NEXTGEN_TEST_HOOKS=1 and
+// NEXTGEN_TEST_HOLD_UNPACK=FILE, a start of the image FILE names waits between its pull and
+// its unpack while FILE exists, at most 120 s, after writing the digest the pull returned to
+// FILE.pulled. The script changes the cache in that gap. It is off unless both are set.
+func holdAfterPull(ref, digest string) {
+	f := os.Getenv("NEXTGEN_TEST_HOLD_UNPACK")
+	if os.Getenv("NEXTGEN_TEST_HOOKS") != "1" || f == "" {
+		return
+	}
+	b, err := os.ReadFile(f)
+	if err != nil || strings.TrimSpace(string(b)) != ref {
+		return
+	}
+	os.WriteFile(f+".pulled", []byte(digest+"\n"), 0o600)
+	for end := time.Now().Add(120 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		if _, err := os.Stat(f); os.IsNotExist(err) {
+			return
+		}
+	}
 }

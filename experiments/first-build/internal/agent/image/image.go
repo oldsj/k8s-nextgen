@@ -14,6 +14,11 @@
 // digest, refuses when the cache's name for the reference no longer holds it, makes a
 // layout of that one manifest for umoci, and hashes the manifest, its config and each
 // layer there before umoci reads any of them.
+//
+// A cache an agent before that check filled (release 8) holds, under a reference to an index by
+// digest, the manifest skopeo chose, and no index. The cache cannot vouch for that manifest, so a
+// start takes it as a miss and pulls the reference again, with every check a first pull makes
+// (plans/home-cluster.md, "Build log: a cache that cannot vouch is a miss").
 package image
 
 import (
@@ -21,6 +26,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -39,6 +45,16 @@ func (e *Refused) Error() string { return e.Msg }
 
 func refuse(format string, a ...any) error { return &Refused{Msg: fmt.Sprintf(format, a...)} }
 
+// unvouched is a manifest the cache holds under a reference by digest that is not the declared
+// digest, with no blob of the declared digest in the cache to vouch for it: what an agent before
+// the declared digest was checked left behind for a reference to an index. Pull takes it as a
+// miss and pulls again; UnpackDigest, after a pull, refuses it.
+type unvouched struct{ ref, held, declared string }
+
+func (u *unvouched) Error() string {
+	return fmt.Sprintf("the node's image cache holds manifest %s under %s, not the declared %s, and no index %s that lists it", u.held, u.ref, u.declared, u.declared)
+}
+
 // declared is the digest ref names after its "@", or "" for a reference by tag.
 func declared(ref string) string {
 	_, d, ok := strings.Cut(ref, "@")
@@ -53,6 +69,17 @@ type Cache struct {
 	Dir    string
 	Skopeo string // "" is "skopeo"
 	Umoci  string // "" is "umoci"
+	// Logf takes one event line, such as a pull made again because the cache could not vouch
+	// for what it held. nil writes the line to standard error, which is the agent's output.
+	Logf func(format string, args ...any)
+}
+
+func (c Cache) logf(format string, args ...any) {
+	if c.Logf != nil {
+		c.Logf(format, args...)
+		return
+	}
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
 }
 
 // Qualify turns a short reference into one skopeo resolves without a
@@ -118,55 +145,103 @@ func layoutDigest(dir, name string) string {
 
 // Pull copies ref into the layout unless it is already there. It returns the
 // manifest digest and whether the image was cached.
+//
+// What the cache holds under ref's name is taken without a pull only when it is the digest ref
+// declares, or a manifest the declared index, kept in the cache whole, lists. When the cache holds
+// another manifest and no blob of the declared digest (unvouched), that is a miss, not a refusal:
+// ref is pulled again as if never seen, the index read from the registry and hashed against the
+// declared digest before it is kept, the manifest skopeo writes checked against that index. A
+// different image cannot come in through the miss: what the registry serves must hash to the
+// declared digest, or nothing is kept. When the pull fails, the error says both, and the cache is
+// as it was, so the next start tries again. Anything else the cache contradicts is refused.
 func (c Cache) Pull(ref string) (digest string, cached bool, err error) {
 	unlock, err := c.lock()
 	if err != nil {
 		return "", false, err
 	}
 	defer unlock()
+	var miss *unvouched
 	if d := c.Digest(ref); d != "" && c.check(d) == nil {
 		// The pull is skipped. What the cache holds under ref's name is taken only when it is
 		// the digest ref declares, or a manifest of the declared index kept in the cache.
-		if err := c.agrees(ref, d); err != nil {
+		err := c.agrees(ref, d)
+		if err == nil {
+			return d, true, nil
+		}
+		if !errors.As(err, &miss) {
 			return "", true, err
 		}
-		return d, true, nil
 	}
+	d, err := c.pull(ref, miss)
+	if err != nil {
+		if miss != nil {
+			return "", false, fmt.Errorf("%v, so the cache cannot vouch for it; it was pulled again, and the pull failed: %w", miss, err)
+		}
+		return "", false, err
+	}
+	if miss != nil {
+		got := fmt.Sprintf("the registry served index %s, which lists manifest %s for linux/%s, and the cache now holds both", miss.declared, d, runtime.GOARCH)
+		if d == miss.declared {
+			got = fmt.Sprintf("the registry served the declared manifest %s itself, and the cache now holds it under the reference", d)
+		}
+		c.logf("image %s: %v, so the cache could not vouch for it; pulled it again: %s", ref, miss, got)
+	}
+	return d, false, nil
+}
+
+// pull copies ref into the layout, under the cache's lock, and returns the manifest digest it
+// wrote, checked. miss is the manifest the cache could not vouch for, or nil.
+func (c Cache) pull(ref string, miss *unvouched) (string, error) {
 	// skopeo does not sync what it writes. After a power cut the layout can hold empty
 	// or short files: index.json, oci-layout or blobs. When the layout does not parse,
 	// or ref's image in it is short, start the cache again. Its images are pulled again.
-	if c.damaged() || c.Digest(ref) != "" {
+	// A miss is a whole manifest the cache cannot vouch for: the cache is kept, and skopeo
+	// writes the pulled manifest under ref's name in its place.
+	if miss == nil && (c.damaged() || c.Digest(ref) != "") {
 		if err := c.reset(); err != nil {
-			return "", false, err
+			return "", err
 		}
 	}
 	// A reference by digest may name an index. skopeo then writes the manifest it chooses
 	// from it for this machine, under another digest. So the index is kept in the cache first,
 	// by its digest, and a later start, which skips the pull, checks the two against it.
+	kept := false
 	if a := declared(ref); a != "" {
-		if err := c.keepIndex(ref, a); err != nil {
-			return "", false, err
+		var err error
+		if kept, err = c.keepIndex(ref, a); err != nil {
+			return "", err
 		}
 	}
+	d, err := c.copyIn(ref)
+	if err != nil && miss != nil && kept {
+		// The index kept for a miss was not in the cache before it: it goes, so the next start
+		// meets the same miss and pulls again.
+		os.Remove(blobPath(c.Dir, miss.declared))
+	}
+	return d, err
+}
+
+// copyIn runs skopeo for ref and checks what it wrote under ref's name.
+func (c Cache) copyIn(ref string) (string, error) {
 	if err := run(or(c.Skopeo, "skopeo"), "copy", "--retry-times", "2",
 		"docker://"+Qualify(ref), "oci:"+c.Dir+":"+tag(ref)); err != nil {
-		return "", false, err
+		return "", err
 	}
 	d := c.Digest(ref)
 	if d == "" {
-		return "", false, fmt.Errorf("skopeo copy %s: no manifest in the layout afterwards", ref)
+		return "", fmt.Errorf("skopeo copy %s: no manifest in the layout afterwards", ref)
 	}
 	if err := c.check(d); err != nil {
-		return "", false, fmt.Errorf("skopeo copy %s: %v", ref, err)
+		return "", fmt.Errorf("skopeo copy %s: %v", ref, err)
 	}
-	if err := c.agrees(ref, d); err != nil {
-		return "", false, err
+	if err := c.vouched(ref, d); err != nil {
+		return "", err
 	}
 	// The pull is on disk before any execution uses it.
 	if err := syncfs(c.Dir); err != nil {
-		return "", false, err
+		return "", err
 	}
-	return d, false, nil
+	return d, nil
 }
 
 // damaged is whether the layout's own files exist but do not parse.
@@ -262,6 +337,8 @@ func verify(dir, d string) (manifest, int64, error) {
 // agrees is whether d, the manifest the cache holds under ref's name, is the image ref names:
 // any manifest for a reference by tag; for a reference by digest, that digest, or a manifest
 // for this machine that the index with that digest lists, the index kept in the cache whole.
+// With no blob of the declared digest in the cache, it is *unvouched; any other disagreement
+// is refused (*Refused).
 func (c Cache) agrees(ref, d string) error {
 	a := declared(ref)
 	if a == "" || a == d {
@@ -272,13 +349,27 @@ func (c Cache) agrees(ref, d string) error {
 	}
 	const why = "the cache was changed after the pull, or by something other than the node agent; nothing was unpacked"
 	b, err := os.ReadFile(blobPath(c.Dir, a))
+	if errors.Is(err, os.ErrNotExist) {
+		return &unvouched{ref: ref, held: d, declared: a}
+	}
 	if err != nil {
-		return refuse("the node's image cache holds manifest %s under %s, not the declared %s, and no index %s that lists it; %s", d, ref, a, a, why)
+		return refuse("the node's image cache holds manifest %s under %s, not the declared %s, and the index %s cannot be read (%v); %s", d, ref, a, a, err, why)
 	}
 	if err := indexLists(b, a, d); err != nil {
 		return refuse("the node's image cache holds manifest %s under %s, not the declared %s (%v); %s", d, ref, a, err, why)
 	}
 	return nil
+}
+
+// vouched is agrees after a pull, when there is no miss to take: a manifest the cache cannot
+// vouch for is refused, with agrees' words.
+func (c Cache) vouched(ref, d string) error {
+	err := c.agrees(ref, d)
+	var u *unvouched
+	if errors.As(err, &u) {
+		return refuse("%v; the cache was changed after the pull, or by something other than the node agent; nothing was unpacked", u)
+	}
+	return err
 }
 
 // indexLists is whether b, kept as digest a, is an index that lists manifest d for linux on
@@ -309,35 +400,39 @@ func indexLists(b []byte, a, d string) error {
 
 // keepIndex reads what the registry serves for ref, declared as digest a, checks that it
 // hashes to a, and keeps it in the cache as blob a when it is an index. Cost: one more request
-// to the registry at the first pull of every reference by digest.
-func (c Cache) keepIndex(ref, a string) error {
+// to the registry at the first pull of every reference by digest. kept is whether it kept an
+// index.
+func (c Cache) keepIndex(ref, a string) (kept bool, err error) {
 	if !validDigest(a) {
-		return fmt.Errorf("image %s declares digest %q, which is not sha256 and 64 hex digits", ref, a)
+		return false, fmt.Errorf("image %s declares digest %q, which is not sha256 and 64 hex digits", ref, a)
 	}
 	var out, errb bytes.Buffer
 	cmd := exec.Command(or(c.Skopeo, "skopeo"), "inspect", "--raw", "docker://"+Qualify(ref))
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("skopeo inspect %s: %v: %s", ref, err, strings.TrimSpace(errb.String()))
+		return false, fmt.Errorf("skopeo inspect %s: %v: %s", ref, err, strings.TrimSpace(errb.String()))
 	}
 	if got := sum(out.Bytes()); got != a {
-		return fmt.Errorf("image %s: the registry served %s, not the declared %s", ref, got, a)
+		return false, fmt.Errorf("image %s: the registry served %s, not the declared %s", ref, got, a)
 	}
 	var idx struct {
 		Manifests []json.RawMessage `json:"manifests"`
 	}
 	if json.Unmarshal(out.Bytes(), &idx) != nil || len(idx.Manifests) == 0 {
-		return nil // a manifest: skopeo writes it under a itself
+		return false, nil // a manifest: skopeo writes it under a itself
 	}
 	if err := os.MkdirAll(filepath.Join(c.Dir, "blobs", "sha256"), 0o755); err != nil {
-		return err
+		return false, err
 	}
 	p := blobPath(c.Dir, a)
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, out.Bytes(), 0o644); err != nil {
-		return err
+		return false, err
 	}
-	return os.Rename(tmp, p)
+	if err := os.Rename(tmp, p); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func blobPath(dir, dg string) string {
@@ -471,7 +566,7 @@ func (c Cache) UnpackDigest(ref, d, bundle string) error {
 	if now := c.Digest(ref); now != d {
 		return refuse("image %s: the node's image cache now holds manifest %s under it, not %s, the manifest the pull returned for this start; the cache changed between the pull and the unpack; nothing was unpacked", ref, or(now, "none"), d)
 	}
-	if err := c.agrees(ref, d); err != nil {
+	if err := c.vouched(ref, d); err != nil {
 		return err
 	}
 	defer os.RemoveAll(filepath.Join(c.Dir, viewDir))

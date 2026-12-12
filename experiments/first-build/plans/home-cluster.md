@@ -2141,3 +2141,73 @@ The independent check found that a change to a route's groups reached the gatewa
 - The wait measured for a route withdrawn from a node below version 13.
 - `scripts/home-sign-in.sh`, the conformance suite, `files.sh`, `stage3.sh` and `typed-refs.sh`, since the gateway, the seed and the protocol did not change.
 - A sign-in key rotation or a client secret change, timed.
+
+## Build log: a cache that cannot vouch is a miss
+
+Built on `382d8f2`, release 10 (open). One builder, in its own worktree; nothing committed. A defect found on the install that keeps its store: an agent of release 9 or later refused every start of an image named by its index's digest when the cache had been filled by a release 8 agent. That agent wrote the manifest skopeo chose under the reference, and no index. The newer agent found no index to vouch for that manifest, refused ("... and no index sha256:D that lists it; the cache was changed after the pull ..."), and never pulled again. On the install carried from release 8 to 9, eight instances stayed down at the first reboot until the cache was set aside by hand. No seed change, no release raise, no node protocol change, no new diagnosis code, no new controller.
+
+### What was built
+
+- `internal/agent/image/image.go`. `agrees` returns `*unvouched` when the cache holds a manifest under a reference by digest that is not the declared digest and holds **no blob** of the declared digest. `Pull` takes that as a miss: it does not reset the cache, it reads the index from the registry (`keepIndex`, hashed against the declared digest before it is kept), runs skopeo, and checks what skopeo wrote against the kept index (`vouched`), exactly as for a first pull. On success it writes one line: "image REF: the node's image cache holds manifest M under REF, not the declared D, and no index D that lists it, so the cache could not vouch for it; pulled it again: the registry served index D, which lists manifest M for linux/ARCH, and the cache now holds both". On failure the error says both: "..., so the cache cannot vouch for it; it was pulled again, and the pull failed: ERROR". That is a failed pull (R0101), retried with the usual backoff. An index kept for the miss is removed again if skopeo then fails, so the cache is left as it was. `UnpackDigest`, after a pull, still refuses an unvouched manifest (`vouched`): the index vanished between the pull and the unpack. `Cache.Logf` takes the line; nil writes it to standard error.
+- `internal/agent/image/image_test.go`: `TestUnvouchedIsAMiss`, with skopeo played by a script. Twice with the registry down: a failed pull naming both digests, the cache unchanged, one try each time. Then with it back: pulled, index kept, one line, then served from the cache.
+- `scripts/unpack-digest.sh`: steps U.a, U.b and U.c; a `DIGEST_SSH` mode (with `DIGEST_SSH_CONFIG`) that runs the node part over ssh, as `zstd-image.sh` does. U.b makes the registry unreachable with a `skopeo` wrapper first on the agent's PATH, which sends the real skopeo through a proxy that nothing serves while a file exists.
+- `scripts/carry-forward.sh`: **not changed.** The fake node cannot show this. It has no image cache: it reports the SHA-256 of the image's name as the digest (`internal/fakenode/sim.go`, `fakeDigest`) and never pulls or unpacks. So restarting an instance on it passes with the defect or without it. A real-node step would be this. A real node's agent of the old release starts a workload named by an index's digest. The store and the agent are then raised. The agent restarts on the new binary with its cache kept, and the step checks that the instance runs again with the same `image_digest`, that the cache now holds the index, and that the agent's output has one "pulled it again" line. Not built.
+
+### Miss or refusal, case by case
+
+A reference by digest, `REPO@D`, with manifest M under its name in the cache:
+
+- **M is D**: taken, no pull (unchanged).
+- **M is not D, and the cache holds no blob D**: **miss**. This is the release 8 cache. A different image cannot come in through it. The index the registry serves must hash to D, or nothing is kept and the pull fails. skopeo copies by digest. The manifest it writes must be one the kept index lists for linux and this architecture, or the start is refused. The manifest is hashed by `check`, and every blob is hashed again at the unpack (`verify`). So the miss trusts nothing the cache held that a first pull would not.
+- **M is not D, blob D is in the cache and is an index that does not list M**: **refusal** (R0109), as before. The cache contradicts itself. U.c.
+- **M is not D, blob D is in the cache and does not hash to D, or is not an index**: **refusal**, as before (DG.2 is the second: blob D is image A's manifest, under a name pointed at B). No agent leaves this state, since a release 8 agent never wrote an index and a manifest named by its own digest sits under that digest.
+- **Blob D is there but cannot be read** for a reason other than absence: refusal, as before.
+- **A blob of M that does not hash to its digest**: refusal (DG.4, DG.5), as before.
+- **A declared digest that is not sha256 and 64 hex digits**: refusal, as before.
+- **The name moved between the pull and the unpack**, or the index vanished in that gap: refusal (DG.1), as before. The next start meets a miss and pulls again.
+
+### Results
+
+From `experiments/first-build`, `NEXTGEN` and `STAGE4_VM` unset, on a fresh amd64 test VM (Ubuntu 24.04, runsc, skopeo 1.13.3, umoci 0.4.7) reached through the supervisor's ssh configuration:
+
+- `DIGEST_SSH=… DIGEST_SSH_CONFIG=… NEXTGEN_LINUX_BIN=… scripts/unpack-digest.sh`: `unpack-digest.sh: 9 of 9 passed`, run three times (once inside the precheck). The new lines:
+  - `PASS U.a a cache holding busybox's manifest under its index's digest and no index: one more pull, the agent says why, the instance runs sha256:66a6306d…, and the cache now holds the index`
+  - `PASS U.b the same with the registry unreachable: the start fails saying the cache cannot vouch and the pull failed, the cache is left as it was, and with the registry back the next start succeeds`. The view said "error[R0101] ub: image docker.io/library/busybox@sha256:a7dbc319… cannot be pulled / the node said: the node's image cache holds manifest sha256:66a6306d… under …, not the declared sha256:a7dbc319…, and no index sha256:a7dbc319… that lists it, so the cache cannot vouch for it; it was pulled again, and the pull failed: skopeo inspect …: proxyconnect tcp: … connection refused".
+  - `PASS U.c an index in the cache that does not list the manifest under its name is still refused (R0109), and nothing is unpacked`
+  - DG.1 to DG.6 passed unchanged.
+- `scripts/precheck.sh scripts/unpack-digest.sh` (with the ssh variables set): build, vet, imports, stage1, stage1-symlink, unpack-digest passed; `PRECHECK PASS (logs removed)`.
+- `go test ./internal/agent/... ./cmd/...`: ok. `go vet ./...`, `GOOS=linux go vet ./internal/agent/...`: clean. `gofmt -l cmd internal`: nothing.
+
+### Breaks
+
+- **The main one, the miss turned back into the refusal** (a `go build -overlay` of `image.go` whose `Pull` returns `vouched`'s refusal for an unvouched manifest, which is what the code did before): `FAIL in step "U.a …": ua: ready is "unknown" after 120 s, want "ready"`. The view showed the incident's own words: R0109, "the node's image cache holds manifest sha256:66a6306d… under docker.io/library/busybox@sha256:a7dbc319…, not the declared …, and no index … that lists it", failures in a row 5, backoff 80 s. DG.1 to DG.6 passed with the break.
+- By `go test -overlay`, not on a node: a cache index that does not list M taken as a miss failed `TestUnpackBoundToDigest` ("the pull skipped", which wants a refusal). The failed pull's error without the miss's words failed `TestUnvouchedIsAMiss` ("want sha256:… in it").
+
+### Limits
+
+- The release 8 cache was made by removing the kept index from a cache this agent filled. A release 8 agent ran the same skopeo copy into the same layout, so the two should be the same layout, but that is inference: no release 8 agent was run.
+- One amd64 machine. arm64 was not run. No independent check.
+- Not shown: the kept index removed after a skopeo copy that fails once the index was read (in U.b the read itself fails first).
+- `nextgen agent try` takes the same path, but it was not run.
+- The line goes to the agent's standard error, which is its output and journal, not `DIR/log`, until the agent wires `Cache.Logf` (below).
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). Only a missing blob of the declared digest is a miss.** A blob of the declared digest that is there and does not vouch is refused, as before. This keeps DG.2 a refusal: there the cache holds image A's manifest by its own digest, under a name pointed at B. The brief's words, "no index with the declared digest in the cache", would also make that case a miss. A miss would still be safe there, since the pull re-verifies.
+2. **New: for the owner to overturn (code). A miss keeps the cache.** It does not empty it as a short image does. Other images stay, which matters when the registry is unreachable.
+3. **New: for the owner to overturn (code). The line goes to standard error when no `Logf` is set.** One line outside this slice's files would put it in `DIR/log` too: in `internal/agent/agent/agent.go`, after `ag.logw` is opened, `ag.cache.Logf = ag.logf`.
+4. **New: for the owner to overturn (code). A failed pull after a miss is R0101**, the code for any failed pull, with both facts in the node's words. No new code.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+For `docs/design.md`, Artifacts, the first build's paragraph, after the sentence on refusals: "A cache that holds, under a reference by digest, a manifest it cannot vouch for, with no index of the declared digest, is a miss: the node pulls again with every check of a first pull. A cache that contradicts itself is refused." `CONTEXT.md`: no new term.
+
+### The invariants the steps prove
+
+1. A cache an older agent filled does not stop a start: the node pulls again, and runs the manifest the declared index lists (U.a; broken by the main break).
+2. A failed pull after a miss leaves nothing that stops a later pull, and says both causes (U.b).
+3. A cache that contradicts itself is still refused, and nothing is unpacked (U.c, DG.2).
+
+### The feature-table sentence
+
+The row for images and the workload unit gains: "A cache filled by an older agent is pulled again, not refused: what the cache cannot vouch for is a miss, and what contradicts it is refused."

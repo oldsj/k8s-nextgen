@@ -21,9 +21,26 @@
 #   DG.6  busybox 1.37 named by its index's digest is pulled from the registry and runs the
 #         manifest the index lists for this machine, again with the pull skipped. Docker Hub
 #         refusing the pull is a SKIP for this step alone.
+# A cache an agent before the declared digest was checked filled (release 8) holds, under a
+# reference to an index by digest, the manifest skopeo chose and no index. The cache cannot vouch
+# for it, so that is a miss and the agent pulls again (plans/home-cluster.md, "Build log: a cache
+# that cannot vouch is a miss"):
+#   U.a   busybox's manifest under its index's digest and no index: the instance starts after one
+#         more pull, the agent says why it pulled again, and the cache then holds the index.
+#   U.b   the same with the registry unreachable: the start fails and says both (the cache cannot
+#         vouch, the pull failed), the cache is left as it was, and with the registry back the
+#         next start succeeds. U.a and U.b are SKIPPED with DG.6.
+#   U.c   an index in the cache that does not list the manifest under its name: still refused
+#         (R0109), and nothing is unpacked.
 #
 #   . ../local.env; scripts/unpack-digest.sh       # on the laptop: build, then run inside STAGE4_VM
+#   DIGEST_SSH=HOST [DIGEST_SSH_CONFIG=FILE] scripts/unpack-digest.sh   # or on a machine over ssh
 #   DIGEST_REQUIRE=1 scripts/unpack-digest.sh      # a missing machine is a failure, not a SKIP
+#
+# With DIGEST_SSH naming a machine (root or passwordless sudo, Linux with runsc, skopeo, umoci,
+# python3 and flock), it copies the binary and itself to /var/tmp/nextgen-digest there and runs
+# inside as root, as scripts/zstd-image.sh does; the folder is removed after a pass and kept after
+# a failure. DIGEST_SSH_CONFIG is an ssh configuration file to read for that host.
 #
 # On the laptop it runs the image package's tests, builds the Linux binary for the machine's
 # architecture (or takes NEXTGEN_LINUX_BIN) and runs itself inside the test VM named by
@@ -39,7 +56,9 @@
 # diagnosis.code, image_digest; `view workload`; `logs workload`; the agent's log DIR/log;
 # runsc's root /run/nextgen/runsc; a supervisor's command line `nextgen supervise DIR/exec/ID`;
 # namespaces `ng-...`; the test hook NEXTGEN_TEST_HOLD_UNPACK (with NEXTGEN_TEST_HOOKS=1); the
-# cache's folders gzip/ and unpack/.
+# cache's folders gzip/ and unpack/; the agent's output line "... pulled it again ..."; the agent
+# finding skopeo on its PATH, which U.b puts a wrapper ahead of to send it through a proxy that
+# nothing serves.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -58,6 +77,36 @@ skip() {
 if [ "${DIGEST_INSIDE:-0}" != 1 ]; then
 	(cd "$ROOT" && nice -n 19 go test -p 2 -count=1 ./internal/agent/image/) || { say "FAIL: go test ./internal/agent/image/" >&2; exit 1; }
 	say "PASS image the unpack is bound to the pulled digest, and refuses a blob that does not hash to its digest (go test ./internal/agent/image/)"
+	if [ -n "${DIGEST_SSH:-}" ]; then
+		H=$DIGEST_SSH RD=/var/tmp/nextgen-digest
+		SSHO=(-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8)
+		[ -n "${DIGEST_SSH_CONFIG:-}" ] && SSHO=(-F "$DIGEST_SSH_CONFIG" "${SSHO[@]}")
+		SU="S=''; [ \"\$(id -u)\" = 0 ] || S='sudo -n';"
+		case $(ssh "${SSHO[@]}" "$H" uname -m) in
+		aarch64 | arm64) ARCH=arm64 ;;
+		x86_64 | amd64) ARCH=amd64 ;;
+		*) say "FAIL: the machine does not answer ssh, or is neither arm64 nor amd64" >&2; exit 1 ;;
+		esac
+		BINL=${NEXTGEN_LINUX_BIN:-}
+		if [ -z "$BINL" ]; then
+			BINL=$ROOT/bin/nextgen-digest-linux-$ARCH
+			(cd "$ROOT" && GOOS=linux go vet ./internal/agent/... &&
+				GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 nice -n 19 go build -p 2 -o "$BINL" ./cmd/nextgen) || { say "FAIL: go vet or go build" >&2; exit 1; }
+		fi
+		ssh "${SSHO[@]}" "$H" "$SU [ -e $RD ] && { echo '$RD exists on the machine: another run is in progress, or a failed one left it' >&2; exit 1; }; \$S mkdir -p $RD/bin && \$S chown -R \$(id -u) $RD" &&
+			ssh "${SSHO[@]}" "$H" "cat > $RD/bin/nextgen && chmod 755 $RD/bin/nextgen" <"$BINL" &&
+			ssh "${SSHO[@]}" "$H" "cat > $RD/unpack-digest.sh" <"$ROOT/scripts/unpack-digest.sh" || { say "FAIL: copying to the machine" >&2; exit 1; }
+		[ -z "${NEXTGEN_LINUX_BIN:-}" ] && rm -f "$BINL"
+		say "running on the machine over ssh ($ARCH)"
+		ssh "${SSHO[@]}" "$H" "$SU timeout 1200 \$S env DIGEST_INSIDE=1 NEXTGEN=$RD/bin/nextgen TMPDIR=$RD bash $RD/unpack-digest.sh"
+		rc=$?
+		if [ $rc = 0 ]; then
+			ssh "${SSHO[@]}" "$H" "$SU \$S rm -rf $RD" && say "removed $RD on the machine"
+		else
+			say "kept $RD on the machine, with the run's work directory; remove it with: sudo rm -rf $RD" >&2
+		fi
+		exit $rc
+	fi
 	command -v orb >/dev/null 2>&1 || skip "no orb"
 	VM=${STAGE4_VM:-}
 	[ -n "$VM" ] || skip "STAGE4_VM is not set (export it from experiments/local.env)"
@@ -107,7 +156,7 @@ BIN=$NEXTGEN
 CACHE=$WORK/images
 NODE=node-a T=digest
 D=$WORK/main A=$WORK/agent TOK=$WORK/tokens HOLD=$WORK/hold
-STEP="" PID="" NPID="" PASSED=0 OUT="" CODE=0 NPASS=0 NSKIP=0
+STEP="" PID="" NPID="" PASSED=0 OUT="" CODE=0 NPASS=0 NSKIP=0 SKIPPED=""
 step() { STEP=$1; say ""; say "== $1"; }
 fail() {
 	say "FAIL in step \"$STEP\": $*" >&2
@@ -330,7 +379,13 @@ until [ -f "$D/nextgen.addr" ]; do
 done
 URL="https://$(cat "$D/nextgen.tls-addr")"
 PIN=$("$BIN" authority --dir "$D" --secret-key "$D.secrets.key") || fail "nextgen authority: $PIN"
-NEXTGEN_TOKEN="$TOKEN_node" NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_HOLD_UNPACK=$HOLD "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" >>"$A.out" 2>&1 &
+# The registry, unreachable while $DOWN exists (U.b): the agent finds this skopeo first on its
+# PATH, and it sends the real one through a proxy that nothing serves.
+DOWN=$WORK/registry-down
+mkdir -p "$WORK/bin"
+printf '#!/bin/sh\nif [ -e %s ]; then unset NO_PROXY no_proxy; export HTTPS_PROXY=http://127.0.0.1:9 HTTP_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9; fi\nexec %s "$@"\n' "$DOWN" "$(command -v skopeo)" >"$WORK/bin/skopeo"
+chmod 755 "$WORK/bin/skopeo"
+PATH="$WORK/bin:$PATH" NEXTGEN_TOKEN="$TOKEN_node" NEXTGEN_TEST_HOOKS=1 NEXTGEN_TEST_HOLD_UNPACK=$HOLD "$BIN" agent --server "$URL" --authority "$PIN" --node "$NODE" --dir "$A" --image-cache "$CACHE" >>"$A.out" 2>&1 &
 NPID=$!
 printf '{"changes":[{"op":"put","kind":"tenant","name":"%s","fields":{"description":"made by scripts/unpack-digest.sh"}}]}' $T >"$WORK/tenant.json"
 nx 0 apply -f "$WORK/tenant.json" --tenant root
@@ -476,7 +531,85 @@ assert any(m["digest"] == sys.argv[2] and m["platform"]["architecture"] == arch 
 	NPASS=$((NPASS + 1))
 fi
 
+IB=$(blob "$CACHE" "$BUSYBOX_INDEX")
+# older: the cache as a release 8 agent left it for $IREF: busybox's manifest $IM under the
+# reference's name, and no index.
+older() {
+	flock "$CACHE/.lock" rm -f "$IB"
+	[ ! -e "$IB" ] && [ "$(ldigest "$CACHE" "$(ltag "$IREF")")" = "$IM" ] || fail "the cache is not as an older agent left it"
+}
+step "U.a A cache an older agent filled: a manifest under an index's digest, and no index"
+if [ "$NSKIP" = 1 ]; then
+	say "SKIP U.a the registry refused DG.6's pull"
+	SKIPPED="$SKIPPED, U.a"
+else
+	older
+	say "  the cache holds $IM under $IREF and no index $BUSYBOX_INDEX, as a release 8 agent left it"
+	n0=$(grep -c 'pulled it again' "$A.out")
+	put ua "$IREF"
+	waitv 120 ua ready ready
+	[ "$(vf ua image_digest)" = "$IM" ] || fail "ua reports $(vf ua image_digest), not $IM"
+	[ -f "$IB" ] || fail "ua runs, and the index was not kept in the cache"
+	[ "$(grep -c 'pulled it again' "$A.out")" = $((n0 + 1)) ] || fail "the agent's output has $(($(grep -c 'pulled it again' "$A.out") - n0)) new lines saying it pulled again, want 1: $(tail -3 "$A.out")"
+	L=$(grep 'pulled it again' "$A.out" | tail -1)
+	for w in "$IREF" "$IM" "could not vouch" "the registry served index $BUSYBOX_INDEX"; do
+		case $L in *"$w"*) ;; *) fail "the agent's line lacks \"$w\": $L" ;; esac
+	done
+	say "  the agent: $(say "$L" | cut -c1-400)"
+	del ua
+	gone
+	say "PASS U.a a cache holding busybox's manifest under its index's digest and no index: one more pull, the agent says why, the instance runs $IM, and the cache now holds the index"
+	NPASS=$((NPASS + 1))
+fi
+
+step "U.b The same with the registry unreachable"
+if [ "$NSKIP" = 1 ]; then
+	say "SKIP U.b the registry refused DG.6's pull"
+	SKIPPED="$SKIPPED, U.b"
+else
+	older
+	: >"$DOWN"
+	put ub "$IREF"
+	waitv 120 ub diagnosis.code R0101
+	nx 0 view workload ub --tenant $T
+	for w in "$IM" "$BUSYBOX_INDEX" "so the cache cannot vouch for it" "the pull failed" "proxyconnect"; do
+		need "$w" "the view of ub"
+	done
+	say "$OUT" | grep -E 'R0101|node said' | head -2 | cut -c1-500 | sed 's/^/  /'
+	[ "$(vf ub ready)" != ready ] || fail "ub is ready with the registry unreachable"
+	nothing_runs ub
+	[ ! -e "$IB" ] && [ "$(ldigest "$CACHE" "$(ltag "$IREF")")" = "$IM" ] || fail "the failed pull changed the cache"
+	say "  the start failed, saying both; the cache is as it was"
+	rm -f "$DOWN"
+	waitv 180 ub ready ready
+	[ "$(vf ub image_digest)" = "$IM" ] || fail "ub reports $(vf ub image_digest), not $IM"
+	[ -f "$IB" ] || fail "ub runs, and the index was not kept in the cache"
+	say "  with the registry back the next start ran $IM, and the cache holds the index"
+	del ub
+	gone
+	say "PASS U.b the same with the registry unreachable: the start fails saying the cache cannot vouch and the pull failed, the cache is left as it was, and with the registry back the next start succeeds"
+	NPASS=$((NPASS + 1))
+fi
+
+step "U.c An index in the cache that does not list the manifest under its name"
+# An index of image B for this machine, kept in the cache; the cache's name for REPO@INDEX holds A.
+python3 -I -c 'import json, sys
+arch = {"x86_64": "amd64", "aarch64": "arm64"}[sys.argv[2]]
+json.dump({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": sys.argv[1], "size": 1, "platform": {"os": "linux", "architecture": arch}}]}, open(sys.argv[3], "w"))' "$DIG_B" "$(uname -m)" "$WORK/index-b.json" || fail "writing the index"
+DIG_I=$(hsum "$WORK/index-b.json")
+flock "$CACHE/.lock" cp "$WORK/index-b.json" "$(blob "$CACHE" "$DIG_I")"
+NAME_I=$(ltag "$REPO@$DIG_I")
+name_as "$NAME_I" "$DIG_A"
+say "  index $DIG_I lists $DIG_B; the cache's name for $REPO@${DIG_I:0:19}… holds $DIG_A"
+put uc "$REPO@$DIG_I"
+refused uc "the index $DIG_I does not list $DIG_A"
+[ "$(ldigest "$CACHE" "$NAME_I")" = "$DIG_A" ] && [ -f "$(blob "$CACHE" "$DIG_I")" ] || fail "the refusal changed the cache"
+del uc
+gone
+say "PASS U.c an index in the cache that does not list the manifest under its name is still refused (R0109), and nothing is unpacked"
+NPASS=$((NPASS + 1))
+
 STEP=end
 PASSED=1
 say ""
-say "unpack-digest.sh: $NPASS of 6 passed$([ "$NSKIP" = 1 ] && printf ', DG.6 skipped')"
+say "unpack-digest.sh: $NPASS of 9 passed$([ "$NSKIP" = 1 ] && printf ', DG.6 skipped')$SKIPPED"

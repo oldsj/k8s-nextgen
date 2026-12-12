@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -224,4 +225,68 @@ func TestUnpackBoundToDigest(t *testing.T) {
 	putIndex(t, cache, tag(refI), a)
 	_, _, err = c.Pull(refI)
 	both("a manifest the index does not list", err, a, i)
+}
+
+// TestUnvouchedIsAMiss: a cache an older agent filled holds, under a reference to an index by
+// digest, the manifest skopeo chose and no index. That is a miss: the reference is pulled again.
+// With the registry unreachable the start fails saying both, and the cache is left as it was, so
+// the next start tries again; with the registry back the pull keeps the index.
+func TestUnvouchedIsAMiss(t *testing.T) {
+	cache := t.TempDir()
+	cfg := put(t, cache, "application/vnd.oci.image.config.v1+json", []byte(`{"rootfs":{}}`))
+	l := put(t, cache, gzipLayer, []byte("layer"))
+	m := putManifest(t, cache, manifest{Config: cfg, Layers: []descriptor{l}})
+	idx, _ := json.Marshal(map[string]any{"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
+		"manifests": []any{map[string]any{"digest": m, "platform": map[string]string{"os": "linux", "architecture": runtime.GOARCH}}}})
+	i := sum(idx)
+	ref := "example.invalid/x@" + i
+	putIndex(t, cache, tag(ref), m)
+	// skopeo, played by a script: inspect prints the index, or fails while the file down exists;
+	// copy writes the layout's index.json naming m under the reference, as skopeo would.
+	fx := t.TempDir()
+	os.WriteFile(filepath.Join(fx, "index"), idx, 0o644)
+	lay, _ := os.ReadFile(filepath.Join(cache, "index.json"))
+	os.WriteFile(filepath.Join(fx, "layout"), lay, 0o644)
+	sk := filepath.Join(fx, "skopeo")
+	os.WriteFile(sk, []byte("#!/bin/sh\necho \"$1\" >> "+fx+"/calls\n"+
+		"[ -e "+fx+"/down ] && { echo 'dial tcp: connection refused' >&2; exit 1; }\n"+
+		"case $1 in inspect) cat "+fx+"/index ;; copy) cp "+fx+"/layout "+cache+"/index.json ;; esac\n"), 0o755)
+	var lines []string
+	c := Cache{Dir: cache, Skopeo: sk, Logf: func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }}
+
+	os.WriteFile(filepath.Join(fx, "down"), nil, 0o644)
+	for n := 1; n <= 2; n++ {
+		_, _, err := c.Pull(ref)
+		var rf *Refused
+		if err == nil || errors.As(err, &rf) {
+			t.Fatalf("attempt %d with the registry down: %v, want a failed pull, not a refusal", n, err)
+		}
+		for _, w := range []string{m, i, "cannot vouch for it", "the pull failed", "connection refused"} {
+			if !strings.Contains(err.Error(), w) {
+				t.Fatalf("attempt %d: %v, want %q in it", n, err, w)
+			}
+		}
+		if _, err := os.Stat(blobPath(cache, i)); !os.IsNotExist(err) || c.Digest(ref) != m {
+			t.Fatalf("attempt %d left the cache changed: index kept %v, name holds %s", n, err == nil, c.Digest(ref))
+		}
+	}
+	calls, _ := os.ReadFile(filepath.Join(fx, "calls"))
+	if string(calls) != "inspect\ninspect\n" {
+		t.Fatalf("skopeo calls %q, want one inspect for each attempt", calls)
+	}
+
+	os.Remove(filepath.Join(fx, "down"))
+	d, cached, err := c.Pull(ref)
+	if err != nil || cached || d != m {
+		t.Fatalf("Pull with the registry back = %s %v %v, want %s pulled again", d, cached, err, m)
+	}
+	if _, err := os.Stat(blobPath(cache, i)); err != nil {
+		t.Fatalf("the index was not kept: %v", err)
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "could not vouch") || !strings.Contains(lines[0], "pulled it again") {
+		t.Fatalf("log lines %q, want one saying the cache could not vouch and it was pulled again", lines)
+	}
+	if d, cached, err := c.Pull(ref); err != nil || !cached || d != m {
+		t.Fatalf("the next Pull = %s %v %v, want %s from the cache", d, cached, err, m)
+	}
 }

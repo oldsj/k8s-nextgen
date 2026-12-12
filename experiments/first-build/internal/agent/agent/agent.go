@@ -140,6 +140,8 @@ func Run(o Options) int {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
 		return ExitError
 	}
+	// The image cache says in the agent's log when it pulls an image again (image.Cache.Logf).
+	ag.cache.Logf = ag.logf
 	if err := ag.identity(); err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
 		return ExitError

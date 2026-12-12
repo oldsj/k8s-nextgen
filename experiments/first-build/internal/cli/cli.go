@@ -691,7 +691,7 @@ func Token(args []string) int {
 	agent := fs.String("agent", "", "an agent acting for the person")
 	node := fs.String("node", "", "a node agent's token, for this node; its role is node")
 	dir := fs.String("dir", "", "the store's directory, to see whether the node was given as lost at a restore (default: looked for beside the token file and where install.sh puts it)")
-	tenant := fs.String("tenant", "", "a person's roles hold on this tenant (default root). Below the root the token is read only: it reads that tenant and the ones below it, through get, list, history and diff, never a secret, and nothing else, whatever other tokens the person holds")
+	tenant := fs.String("tenant", "", "a person's roles hold on this tenant (default root). Below the root the token reads and writes, as its role allows, within that tenant and the ones below it, and nowhere else, whatever other tokens the person holds")
 	out := fs.String("out", "", "write a credential file here (new, mode 0600: the server, its pin and the token) and print no token (plans/two-tenants.md, decision 7)")
 	server := fs.String("server", "", "with --out: the server the credential is for (default: --dir's nextgen.addr, else the install's)")
 	pin := fs.String("authority", "", "with --out and an https:// server: the cluster authority's pin, as `nextgen authority --dir DIR` prints it")
@@ -765,7 +765,7 @@ func Token(args []string) int {
 	}
 	on := ""
 	if p.Below() {
-		on = " on " + p.Tenant + ", read only, below the root"
+		on = " on " + p.Tenant + ", reading and writing within that tenant and those below it"
 	}
 	if *out != "" {
 		cred.Token, cred.Actor, cred.Roles, cred.Made = tok, p.Actor(), roles, madeNow()

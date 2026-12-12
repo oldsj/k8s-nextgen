@@ -226,7 +226,7 @@ until [ -f "$D/nextgen.addr" ]; do
 	sleep 0.1
 done
 ADDR=$(cat "$D/nextgen.addr")
-"$BIN" fake run --server "http://$ADDR" --node "$NODE" --token "$TOKEN_node" --dir "$WORK/node" \
+NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$ADDR" --node "$NODE" --dir "$WORK/node" \
 	--script "$FAKE" --time-scale 10 >>"$WORK/node.out" 2>&1 &
 NPID=$!
 say "server at $ADDR; fake node $NODE with the script \"$FAKE\""

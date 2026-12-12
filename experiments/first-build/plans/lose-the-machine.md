@@ -1228,3 +1228,122 @@ The ADR on backups: "Before each run the node reads the store tag of the newest 
 ### The feature-table sentence
 
 "A real node makes a volume from the backup its control plane names, with the key the order carries; it refuses to write a repository another store wrote last until `backup continue`; a node too old for restore orders is not sent such a volume; and a new, empty volume backs up as empty."
+
+## Build log: L8
+
+Built on `49739dd`, release 10, node protocol 14. One builder, in its own worktree, on the laptop and two fresh virtual machines (2 GiB, 2 CPUs, Ubuntu 24.04, an empty second disk each); nothing committed. No seed, release, controller declaration or node protocol change: `debug seed --check` prints `ok sha256:8b24b768...` and `debug protocol --check` prints `ok sha256:86e44a6b...`. The machine runs that reached the restore used the other builder's first part of the real agent's restore (bakL6b), applied with `git apply` to `internal/agent/agent`, `internal/session/serve.go`, `internal/cli/backups.go` and `internal/api/volumes.go`. Those files are not this slice's and are not changed here.
+
+### What was built
+
+- **`scripts/lose-the-machine.sh`.** Four modes:
+  - `fake`: D.0. It builds the binary and runs today's fake-node scripts with `NEXTGEN` set to it. The plan's names map to them: backup-shapes is `release-10-shapes.sh`; backup-fake is `backup-schedule.sh` and `backup-restore.sh`; backup-plan is `backup-plan.sh`. `store-backup.sh` and `backup-offline.sh` run beside them and print SKIP where no rest-server binary is installed (the laptop has none).
+  - No argument: D.0, then D.1 to D.15 on the machines named by `LOSE_A_SSH` and `LOSE_B_SSH` (`LOSE_SSH_CONFIG` names the ssh configuration file). Their values come from the environment or `experiments/local.env` and are never printed. Without them, D.1 to D.15 print SKIP.
+  - `machines`: D.1 to D.15 only.
+  - `clean`: after a failed run, `h destroy` on each machine that holds this script's helper. A machine without it is not touched.
+  - It refuses a machine marked live, one with an installation (`/etc/nextgen`, `/var/lib/nextgen`, `/usr/local/bin/nextgen`) or with this script's work folder, one that is not amd64, and one with no empty second disk. It never creates, starts or stops a machine. The target's name is `backup.lose.test`, in each machine's `/etc/hosts`, with a certificate from an authority made for the run. No DNS record or real credential is touched.
+  - On the laptop: a work folder under `TMPDIR`, kept after a failure and removed after a pass. In it, `kept/` holds the three things (D.5).
+  - On each machine: `/var/tmp/nextgen-lose` holds the bundle, a helper `h` (field, diag, acked, sampler, list, count, journal, destroy), and `restore-fresh.sh` beside the bundle's `install.sh`.
+  - `LOSE_TEST_BREAK=nohold` names the writer to `--run` as well, so it is not held.
+- **`scripts/home-trial/restore-fresh.sh`.** Decision 3's steps 1 to 6 as one command, run as root on the fresh machine.
+  - It takes `--key`, `--declarations DIR` (one file per tenant: `root.json` and `root.NAME.json`), `--credential` and `--run NAME...`. Optional: `--bin`, `--node`, `--volume-group`, `--store-repo`, `--server-env` and `--wait`.
+  - It prints each command as a person would type it (`$ ...`) and each step's seconds.
+  - It stops before the lift. It writes the lift's changeset for each tenant, each held workload put again with `hold: none`. It prints the `plan`, `apply` and `backup continue --store ID` commands and runs none of them.
+  - It refuses a machine marked live or one with an installation. A wrong key stops it at step 1: its own folder is removed and nothing else is changed.
+
+### Results
+
+From `experiments/first-build`:
+
+- `env -u NEXTGEN bash scripts/lose-the-machine.sh fake` (with the bakL6b patch applied): `PASS D.0 the fake-node steps: backup-shapes, backup-fake, backup-plan (today's scripts: release-10-shapes (pass) backup-schedule (pass) backup-plan (pass) backup-restore (pass) store-backup (SKIP L4.1 to L4.5, no rest-server here) backup-offline (SKIP L7.1 to L7.3, no rest-server here))`.
+- `LOSE_SSH_CONFIG=... LOSE_A_SSH=... LOSE_B_SSH=... bash scripts/lose-the-machine.sh machines`, period one minute:
+  - `PASS D.1 the target runs on B and refuses a delete from the cluster's credential (rest-server 0.15.0, its release's SHA-256, append-only with private repositories, over TLS from the run's authority as backup.lose.test; a DELETE of a repository's config with the cluster's credential: HTTP 403, and the repository still opens)`
+  - `PASS D.2 A is installed fresh; pg and its writer run; the plan of the app warned of nothing, because a target is declared (install.sh install --backup from the bundle; the writer at row 28)`
+  - `PASS D.3 on a period of one minute, three backups of home/pg-data and one of the store are at the target; get backup names the newest (3 of pg-data; get volume_backup pg-data's newest is ce6fa59ae5c7..., the target's newest)`
+  - `PASS D.4 the target's files hold no row of the writer's and no secret's value; restic with a wrong key opens nothing (30 files at the target hold neither a line of pg_hba.conf, plain in the volume, nor the tenant's marker, plain in the store's files, nor the pg password's value; the writer's rows are integers and times in Postgres's own format, so the volume's text stands for them; backup list under a wrong key reads no backup)`
+  - `PASS D.5 the laptop holds the three things and nothing else: the key (its identifier equals the running one), the declarations, the target's address and credential (./credential ./declarations/root.home.json ./declarations/root.json ./recovery.key ; the address and the target's authority are in root.json's backup_target; key 1efc2699977f4813)`
+  - `PASS D.6 the target stops answering: [stale] opens on home/pg-data and [store-stale] on the target within two periods of the last good backup; S seconds, measured (R0307 S = 121.5 s after pg-data's last good backup, R0901 S = 120.5 s after the store's, the period 60 s; the target stopped 17.6 s after pg-data's last good backup)`
+  - `PASS D.7 the target answers again: the next run is good and both close; the writer's last acknowledged row before this backup began is N1, the first after it ended is N2 (N1 = 2314, N2 = 2354)`
+  - `PASS D.8 the writer goes on to row N3; then A is destroyed: the installation purged, the volume group and its signatures removed, and A is not contacted again (N3 = 2772; 0 backups of pg-data were made after 23a107f67ed2... before the agent stopped)`
+  - `PASS D.9 on B, with a wrong key: fetch brings nothing and says the key is not the one; an install under that key makes no volume and starts nothing, and R0112 says why (the wrong key a13b5a40b0ad8258: fetch wrote nothing, restore-fresh.sh stopped at its first step with the machine unchanged; an install that runs under a key not the one, the server's own new key 71ddf86f2f6bbffc: no logical volume, pg not started; then removed with --purge)`
+  - `PASS D.10 on B, with the right key: install, fetch, secrets adopted (no value typed or printed), apply --recover with pg named to run (restore-fresh.sh, 7 adoption lines, the credential's value in none of its output)`
+  - `PASS D.11 pg-data is made from the newest backup; pg starts and replays; the writer is held and has written nothing (made from 23a107f67ed2..., the newest the target lists; the writer held (recovering), never placed)`
+  - `PASS D.12 the rows are 1 to K with no gap and N1 <= K < N2; rows K+1 to N3 are not there: the gap is stated as a count of rows and as seconds between the backup and the loss (rows 1 to 2316, 2314 <= 2316 < 2354; rows 2317 to 2772 lost: 456 rows, 44.0 s from the backup's time to the writer's last acknowledged row on A)`
+  - `PASS D.13 the plan of the lift names the writer; after the lift it signs in with the adopted password and goes on from K+1 ("writer: from 2316", then ack 2317)`
+  - `PASS D.14 backup continue: B's first backup is good; before it, [other-writer] was open and nothing was sent (B's backup a26e1438c7d6...; R0308 ended; the target now holds 5)`
+  - `PASS D.15 the time to recover, from the install's first line to the writer's first acknowledged row, with each part's seconds (28.8 s from restore-fresh.sh's first line: fetch 1.3 s, install 2.4 s, tenants and adoption 0.2 s, apply --recover 0.1 s, the volume made and pg ready 7.5 s, the checks 0.1 s, the row check and the lift's plan 12.6 s, the lift to the first row 4.1 s)`
+  - `lose-the-machine.sh: D.1 to D.15 passed. A was destroyed; B holds the restored cluster, the target and the volume group nglose: give it back fresh`
+- `scripts/precheck.sh scripts/lose-the-machine.sh fake`, `NEXTGEN` unset: `stage1 passed`, `stage1-symlink passed`, `lose-the-machine passed`, `PRECHECK PASS (logs removed)`.
+- `gofmt -l cmd internal`: nothing.
+
+### The break
+
+The hold on the writer was skipped: with `LOSE_TEST_BREAK=nohold`, `restore-fresh.sh` is given `--run pg --run pg-writer`, so `apply --recover` starts the writer as well as pg. Run on the same two machines after `clean`:
+
+- `LOSE_TEST_BREAK=nohold LOSE_SSH_CONFIG=... LOSE_A_SSH=... LOSE_B_SSH=... bash scripts/lose-the-machine.sh machines`: D.1 to D.10 pass, then `FAIL in step "D.11 pg-data is made from the newest backup; pg starts and replays; the writer is held": the writer is not held: hold "none", placed on "node-b"`.
+- The hook is off unless the variable is set, so the code is unchanged. The passing run above (m8) is a run without it.
+
+The break is in what the demonstration asks of `apply --recover`, not in the code of `apply --recover`. That `apply --recover` holds every workload `--run` does not name is L6's, shown by `backup-restore.sh`.
+
+### Defects found by running, and fixed in the two new files
+
+- `apply` does not print the plan, so D.2 runs `nextgen plan` before it applies.
+- A transient unit (`systemd-run`) is gone once it is stopped, so D.7 could not start the target again. The target is now a unit file.
+- The writer is OOM-killed about every two minutes at its 64Mi under gVisor, and starts again as a new generation. The sampler read only the first generation's log, so N3 stayed at the row where that generation died and D.8 failed. It now reads the newest generation's log each time.
+- The store's backup holds the sealed file at `server/secrets.sealed`, not at its top.
+- A check by command line (`pgrep -f runsc`) matched its own shell. It now matches the process name.
+- awk printed the loss time as `1.7971e+09`, so the gap in seconds came out as -2031 s. It is now printed with three decimals.
+- B's journal outlives `remove --purge`, so lines from an earlier run on the same machine were read as this run's. B's journal reads now start at the time of D.10.
+
+### Differs from the plan
+
+- **D.9's install under a wrong key is an install with the server's own new key.** The server refuses a root key file that has no `secrets.sealed` and no `secrets.adopt` beside it (`internal/secrets/file.go`). So no server starts under a wrong key file alone. The install that does run under a key that is not the one is a fresh install that makes its own key. Its node is ordered to make pg-data from the backup and makes nothing (R0112, in the node's words). The wrong key file itself is shown twice: `backup fetch` writes nothing and names the key's identifier, and `restore-fresh.sh` stops at step 1 with the machine unchanged.
+- **D.15 starts at `restore-fresh.sh`'s first line**, which fetches the store's backup before the install. The parts are restore-fresh's six steps, then the row check and the lift's plan, then the lift to the writer's first acknowledged row. Two things are not in it: finding the three things, and the first image pull on B, which happened during D.9.
+- **Decision 3, step 3, needs the tenants first.** `secret adopt --tenant root/home` needs the tenant to exist. So restore-fresh applies `root.json`'s tenants alone and adopts the secrets of the root and of each tenant. Then it applies `root.json` whole, whose backup target names the adopted credential.
+- **The row check is a job.** `pg-check` (lifecycle job, the postgres image) calls pg, reads the adopted pg password, and runs `select count(*), min(n), max(n) from acks`. Its output is read with `nextgen logs`. It is applied on its own, not under `--recover`.
+- **D.4's markers stand for the rows.** The writer's rows are integers and times inside Postgres's own pages. The script greps the target's files for three markers, each first shown plain where it was made:
+  - a line of `pg_hba.conf` in the volume;
+  - the tenant's description in the store's files;
+  - the pg password's value, read from the node's secrets ramfs, sent to B on stdin and never printed.
+- **N1 and N2 come from two sources on one machine.** The agent's journal gives the run's start and end. A sampler on A reads the writer's last acknowledged row every 100 ms. Both use A's clock. If a run ended after D.7's and before A's agent stopped, D.12 takes N1 and N2 from the run that made the backup B was restored from.
+- **"Get backup" is `get volume_backup pg-data --field newest`.** The target's count is read with `nextgen backup list` on A, which needs no server.
+- **The store's repository is the target's address with `/store`**, set in A's `backup.env`. B's store backup is not turned on, so B writes nothing into A's store repository.
+- **Both the target and the restored cluster are on B**, as decision 5 says.
+
+### Shortcuts
+
+- The period is one minute. The server's test hooks set it (`NEXTGEN_BACKUP_PERIOD`, `NEXTGEN_STORE_BACKUP_PERIOD`), and a timer drop-in runs the store's backup every minute.
+- The sampler and the target are systemd units the script makes. `h destroy` removes them.
+
+### Not verified
+
+- Whether main without the bakL6b patch makes a volume from the control plane's restore order on a real agent. The one run on the unpatched build stopped at D.8, before the restore.
+- The real agent's one-writer tag check (bakL6b's). B carried on after `backup continue`, and A never came back.
+- A target that outlives both machines (decision 5).
+- A larger volume. pg-data held about 48 MB, and the restore's time grows with the data.
+- The empty-volume refusal bakL6b noted (restic 0.16 refuses an empty snapshot). pg-data is never empty once Postgres starts, and no D step backed up an empty volume.
+- Only the writer's hold was broken on purpose. The other sub-steps each failed once on a real defect while being built (above), not on a planned break.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** D.9's "install under that key" is an install with the server's own new key, since a key file with no sealed file is refused when the server starts.
+2. **New: for the owner to overturn (code).** The store's repository is the target's address with `/store`. `restore-fresh.sh` reads it there unless `--store-repo` says otherwise.
+3. **New: for the owner to overturn (code).** `restore-fresh.sh` takes the declarations as one file per tenant, named by its path (`root.json`, `root.home.json`). It reads only tenants directly under the root, and takes the target's address and authority from `root.json`'s backup target.
+4. **New: for the owner to overturn (code).** `restore-fresh.sh` applies the root's tenants before `secret adopt`, then the root's file whole.
+5. **New: for the owner to overturn (code).** The demonstration's destroy of A leaves the distribution's packages installed (skopeo, umoci, nftables, lvm2, restic).
+6. **New: for the owner to overturn (code).** `lose-the-machine.sh clean` touches only a machine that holds its helper.
+
+### For the ADRs and `CONTEXT.md`
+
+The ADR on backups: "A lost machine is brought back on a fresh one from three things a person keeps: the recovery key, the saved declarations, and the target's credential. The store's newest backup gives the sealed secrets, which the fresh store adopts. Each backed-up volume is made from its newest backup. Every workload but the databases named is held until a person lifts it. The fresh store writes into the old repositories only after `backup continue`." No new term.
+
+### Invariants the steps prove
+
+1. A volume comes back from the newest good backup, whole. Its rows run from 1 to K with no gap, and K lies between the last row acknowledged before that backup began and the first acknowledged after it ended (D.12).
+2. A wrong key makes nothing: no file fetched, no volume, no instance (D.9).
+3. The writer writes nothing until a person lifts its hold. Then it goes on from K+1 with the adopted password (D.11, D.13; the break).
+4. The target holds nothing plain and refuses a delete from the cluster's credential (D.1, D.4).
+5. The fresh store sends nothing to the old repositories until `backup continue` (D.14).
+
+### The feature-table sentence
+
+"A lost machine comes back: on a fresh machine, `restore-fresh.sh` takes the recovery key, the saved declarations and the target's credential. It fetches the store's newest backup, adopts its secrets, makes each volume from its newest backup and starts the databases named. It holds everything else until a person lifts it, and prints how old each backup is."

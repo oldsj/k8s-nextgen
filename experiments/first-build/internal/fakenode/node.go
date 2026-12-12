@@ -261,8 +261,9 @@ func (n *Node) Assign(set []nodeproto.Assignment, now time.Time) error {
 	return n.save()
 }
 
-// withoutValues is a with each secret's values dropped and only their fields' names kept. The
-// fake node keeps its assignments in a file, so it keeps no secret's value.
+// withoutValues is a with each secret's values dropped and only their fields' names kept, and
+// each declared file's content dropped. The fake node keeps its assignments in a file, so it
+// keeps no secret's value.
 func withoutValues(a nodeproto.Assignment) nodeproto.Assignment {
 	a.Secrets = slices.Clone(a.Secrets)
 	for i := range a.Secrets {
@@ -271,6 +272,12 @@ func withoutValues(a nodeproto.Assignment) nodeproto.Assignment {
 			vs[j] = nodeproto.SecretValue{Field: v.Field}
 		}
 		a.Secrets[i].Values = vs
+	}
+	// A declared file's content is not kept either: the fake node runs nothing, and its state
+	// file would carry up to 512 KiB for each instance.
+	a.Files = slices.Clone(a.Files)
+	for i := range a.Files {
+		a.Files[i].Content = nil
 	}
 	return a
 }

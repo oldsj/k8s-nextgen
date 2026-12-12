@@ -510,7 +510,7 @@ func CheckDeclarations(ds []Declaration, kind func(name string) (KindRev, bool),
 
 // copied are the workload facts a placement copies (derive.Copies): what "runs this revision"
 // compares.
-var copied = []string{"image", "command", "ports", "isolation", "lifecycle", "memory", "env", "mounts", "secrets", "secret_versions", "user"}
+var copied = []string{"image", "command", "ports", "isolation", "lifecycle", "memory", "env", "mounts", "secrets", "secret_versions", "user", "files"}
 
 func rd(kind, path string, own bool, fields ...string) []DeclRead {
 	var out []DeclRead
@@ -617,7 +617,7 @@ func SeedDeclarations() []Declaration {
 				{Kind: "workload", Field: "ready_within", Form: "report", Clock: "running"},
 				{Kind: "diagnosis", Field: "code", Form: "report", Clock: "running", Duration: "child_oom"},
 				{Kind: "diagnosis", Field: FieldState, Form: "entry", Clock: "running", Duration: "refill"}},
-			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113"}},
+			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113", "R0114", "R0115"}},
 		{Name: "retirement", Runs: RunsRuntime, ActsOn: []string{AnyKind},
 			Reads: cat(
 				rd(AnyKind, "self", false, FieldState),

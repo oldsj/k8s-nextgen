@@ -373,6 +373,15 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		return nil, err
 	}
 	checkOutside(objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	fileLines, filesSet := checkFiles(objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
+	frame, frameWarns, err := frameLines(v, filesSet)
+	if err != nil {
+		return nil, err
+	}
+	for name, ls := range frame {
+		fileLines[name] = append(fileLines[name], ls...)
+	}
+	ev.plan.Warnings = append(ev.plan.Warnings, frameWarns...)
 	if err := a.checkControllers(v, root, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }); err != nil {
 		return nil, err
 	}
@@ -643,13 +652,22 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			if !ok {
 				continue
 			}
-			fd := FieldDiff{ID: f.ID, Name: f.Name, New: kinds.Display(f, nv)}
+			// A declared file's content is not printed (files.go): the field shows its count and
+			// bytes, and the lines under the workload each file's size and digest.
+			files := pd.kr.Name == "workload" && f.Name == kinds.WorkloadFiles.Name
+			display := kinds.Display
+			if files {
+				display = filesDisplay
+			}
+			fd := FieldDiff{ID: f.ID, Name: f.Name, New: display(f, nv)}
 			if pd.newKR == nil && pd.change > 0 && pd.row.Op != entry.Retire {
 				fd.Default, fd.DefaultIn = kinds.Defaulted(f, cs.Changes[pd.change-1].Fields)
 			}
 			if ov, ok := pd.row.Old[f.ID]; ok {
-				fd.Old = kinds.Display(f, ov)
-				fd.Elements = kinds.ElementChanges(f, ov, nv)
+				fd.Old = display(f, ov)
+				if !files {
+					fd.Elements = kinds.ElementChanges(f, ov, nv)
+				}
 				if pd.kr.Converges == "controller" {
 					fd.Effect = derive.Effect(f)
 				}
@@ -683,6 +701,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				od.Derives = append(od.Derives, derive.MemoryLine(*pd.vals[f.ID].Int))
 			}
 			od.Derives = append(od.Derives, volumeLines[pd.row.Name]...)
+			od.Derives = append(od.Derives, fileLines[pd.row.Name]...)
 		}
 		if pd.kr.Name == "route" {
 			od.Derives = append(od.Derives, routeLines[pd.row.Name]...)

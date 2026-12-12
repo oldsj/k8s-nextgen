@@ -1166,3 +1166,257 @@ The gate on main with this patch failed the whole `scripts/stage2.sh` at step 16
   - The agent's other saved files (`ipv4.json`, volume records, its key, incarnation and boot) hold no assignment.
   - The first independent check looked on the spike machine for the same thing, raw and as base64: no value was on disk under the agent's folder or `/run/nextgen` after the end. It was not looked at again here.
 - **Results.** `bash scripts/stage2.sh`, whole, NEXTGEN unset: PASS. Step 16 says "the marker, raw or as base64, is in no file under the work directory (the store, its kept log and snapshots, the sealed file, the server's log, the fake node's log and state) and not in log read". `bash scripts/logs.sh fake`: `logs.sh (fake): 10 of 10 passed`. `gofmt -l` and `GOOS=linux go vet` on the fake node and the command: clean.
+
+## Build log: 1.2, files in a workload
+
+Built on `bdd18b6`, release 7, and raised to release 8. One builder, in its own worktree; nothing committed. Shown on the laptop with fake nodes, and on the spike machine with a real node, runsc, the gateway and the example's web server. Release 8, node protocol version 12 and diagnosis code R0114 were given by the supervisor, and R0115 for the fix round.
+
+### A release 7 store under release 8 (answered before building further)
+
+- **Release 8 refuses a release 7 store, writing nothing, in two steps.** First **P0512**: the placement's copies change, from the eleven workload fields release 7 copies to those and `workload.files`. With that refusal set aside (a scratch build that does not copy the files), it refuses next with **P0522**: the stored declarations of the instances, outcomes and diagnoses controllers differ from release 8's (each now reads or acts on the files, and diagnoses names R0114). The declarations are compared only when nothing else refuses, so the server prints P0512 alone.
+- **The field numbers are not the cause.** Compiled against a stored release 7 revision, `files` would take workload field 32 and placement field 31, after every number in use: release 7's workload has top-level fields 1 to 16 and sub-fields 17 to 31, so its `next_field` is 32, and the placement's is 31. A fresh store's seed gives the workload's `files` field 17 and its sub-fields 33 to 37, and the sub-fields after `hold` move up by one: ports 18 and 19, mounts 20 and 21, secrets 22 to 29, outside 30 to 32. The workload's `next_field` is 38.
+- **What bringing the store forward would have cost.** Three things, none built:
+  1. The placement would not copy the files, against decision 4: the session would read them from the workload's revision at each assignment, so the placement would no longer say exactly what its generation runs.
+  2. The release compiler would have to let a kind's copies and a controller's declarations change on a finalize. It refuses both today (P0512, P0522), and decision 2 says the compatible path is not relied on.
+  3. Every instance on the store would restart once, since the placement's copies change.
+- **Kept as the design**, on the supervisor's word: the owner decided no freeze, and the stand is raised by a fresh store that adopts what is on the machine. Nothing was built to bring copies or declarations forward.
+- `scripts/stage3.sh` step 1's sub-step 14 (A on a store an earlier release wrote) now expects P0512 from release 8 on release 5's store, and no longer reaches the declarations. Sub-step 15, added in the fix round, does: a store made by an overlay of this tree whose kinds and copies are release 8's and whose diagnoses controller does not declare R0114 is refused with P0522 alone (below).
+
+### What was built
+
+- **The seed (release 8).**
+  - `workload.files`, field 17: a list of records `{path string, text string, base64 string, mode string, user int}`, default `[]`, effect `restart`.
+  - The placement copies it: its copies list gains `workload.files`, and the placement gains `files`.
+  - **R0114** on the workload, "the node could not deliver a declared file", with the facts workload, path, node and error: "{workload} is not started: node {node} could not deliver its file {path}" and "the node said: {error}". The instances controller reads a failed delivery as a failed start (backoff), not a plain stop; the diagnoses controller opens R0114; an instance's last end gives the reason "declared file P was not delivered: …".
+- **Plan.**
+  - Under a workload: `files: N, B bytes in all of a cap of 524288 (512 KiB); each is a read-only file in every instance`, then `file PATH: B bytes, sha256 H, mode M, owner O` for each file. For an update: `unchanged`, `changed, A -> B bytes, sha256 OLD -> NEW` (with the mode or the owner when they change), `added` or `removed`.
+  - The field's own line shows a summary, `"7 files, 11346 bytes (listed above)"`, and never content. The approval's hash covers the rows, not the display.
+  - Refusals, each `error[P0104] NAME.files[I].FIELD` (or `NAME.files` for a cap), writing nothing:
+    - a path that is not absolute, has a `.` or `..` component, a `//`, a trailing `/` or a control character, or is over 255 bytes;
+    - a path at or below `/proc`, `/sys`, `/dev`, `/etc/hosts` or `/etc/resolv.conf`, or at, below or above `/run/secrets`;
+    - a path at, above or beneath another file, a mount, or a secret delivered as a file;
+    - both `text` and `base64`, or neither; base64 that does not decode (strict);
+    - a mode with any bit but read and execute (`0444` by default, `0555` for a program);
+    - more than 64 files, or more than 512 KiB in all once decoded.
+- **Node protocol version 12.**
+  - `Assignment.files`: each file's path, content (bytes), mode and owner (-1 for the process's user).
+  - `Execution.file_path` and `file_error`: the file the node could not deliver, and why.
+  - A session below version 12 is sent no file. An instance that declares any is sent with, in their place, a secret delivery `declared-files` whose error reads "the instance's N declared files were not sent: the node's agent speaks protocol version 11, below 12, and cannot deliver them; …". Every agent since version 7 refuses to start an instance with a secret it cannot deliver, so an old agent fails the start (R0109) and never runs it without its files.
+  - An assignment set that would pass one frame (4 MiB) withholds files the same way, one instance at a time, so only those instances stay unstarted and the session stays open. Since the fix round the instance new to the node loses its files first, and its workload carries **R0115** at once (below).
+- **The agent.**
+  - After the secrets, it checks the files with the plan's own rules (`nodeproto.CheckFiles`), against the instance's mounts and secret files.
+  - It writes each file into the execution's folder, `files/N`. The folder `files` is 0700 and root's. Each file is created new (`O_EXCL`) with the declared owner, or the process's user, and the declared mode.
+  - It makes each file's mount point inside the image's root with `beneath.MountPoint`. Each parent is walked one component at a time with `openat2` (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`). A missing parent is made, 0755. A parent that is a symlink, or not a directory, is an error that names the path as the image has it. At the path itself a symlink is removed, never followed, and an empty 0444 file is made in its place; a directory there is an error.
+  - Each file is bound read-only at its path in the spec, served by runsc's gofer. Nothing of it is mounted in the node's mount table.
+  - A failure fails the start, with `file_path` and `file_error`, and the log says "file PATH: why".
+  - `record.json` keeps a note of each file (path, bytes, sha256) and no content. At the end, `cleanup` removes the folder `files`.
+- **The fake node** prints `file NAME generation G: PATH B bytes sha256 H mode M user U` for each file it is sent, and keeps no content in the records it keeps for ended executions.
+- **`examples/home4`**: `docker.io/nginxinc/nginx-unprivileged:1.30.6-alpine-slim`, its config as a file (`listen 8080;` and `listen [::]:8080;`, mode 0440), and a site of six files: a page, a second page, a style sheet, a script (owner 0, to show the field), a JSON list and a 64 by 64 PNG (9373 bytes). `make.py` builds `web.json` from the folder, choosing text or base64 for each file. 11346 bytes in all.
+- **`scripts/files.sh`**: the fake steps, then the real steps over ssh on `FILES_SSH`, or a SKIP for them.
+
+### Files
+
+- `internal/kinds/seed.go` (the field, the copies, R0114), `controllers.go` (the declarations), `reads.go` (`WorkloadFiles`), `release.go` (the pin for 8); `internal/release/release.go` (8).
+- `internal/nodeproto/schema.go` (`File`, the two execution fields), `filerule.go` (new: the caps and the rules), `conn.go` (`FilesSince`), `check.go` (version 12 and its pin).
+- `internal/admission/files.go` (new: the refusals and plan's lines), `evaluate.go` (the call and the field's display).
+- `internal/view/files.go` (new: reading the placement's files), `read.go` (the assignment).
+- `internal/session/files.go` (new: withholding below version 12 and past one frame), `serve.go`.
+- `internal/derive/derive.go` (the copied fields), `internal/controllers/diagnoses.go` and `instances.go` (R0114, a failed delivery as a failed start), `internal/evidence/evidence.go` (the file fields in an execution's key).
+- `internal/agent/agent/exe.go` (the check, the write, the bind, the notes, the clean-up), `internal/agent/state/state.go` (`FileNote`), `internal/agent/sandbox/files.go` (new: `WriteFiles`, `RemoveFiles`), `internal/agent/beneath/mountpoint_linux.go` (new: `MountPoint`).
+- `internal/fakenode/node.go` (no content in ended records), `cmd/nextgen/fake_run.go` (the file lines).
+- `examples/home4/` (new), `scripts/files.sh` (new); `scripts/stage3.sh` and `scripts/typed-refs.sh` (below).
+
+Not touched: `internal/cli`, `internal/secrets`, `scripts/home-trial/install.sh`, `scripts/home-stand.sh`, `verify/attack/`, the documents.
+
+### Differences from the plan, and why
+
+1. **`scripts/files.sh`, not `scripts/home-cluster.sh`**: the brief named it.
+2. **Seven paths, not six.** The example declares its config and a site of six files; 1.2.1's PASS line in the script says so.
+3. **Plan's lines are made in `internal/admission`, not `internal/cli`.** They are the workload's derived lines, printed by the plan printer that exists.
+4. **The refusals use P0104**, the code for a field's value outside its range, so no code was asked for.
+5. **More refusals than the plan lists**: the places the node fills or the sandbox's kernel owns, a path above the secrets' place or above another file, a mode with a write bit, and neither text nor base64. Each is a file the node could not bind safely, or one that would hide another.
+6. **The fallback for a missing parent is the main path.** A missing parent is made in the execution's own copy of the image's root, 0755, before the bind. The second fallback (all files under one directory) was not needed.
+7. **Steps beyond the PASS lines**: held, a job and an old agent on the fake node; the ended execution's kept folder on the real node.
+8. **1.2.10 is not in the script**: the raise on the standing install is the supervisor's.
+9. **The real steps read inside the sandbox with `runsc exec` on the node, as root**, as `restore-hold.sh` does: no command runs a process in an instance through the API.
+
+### Shortcuts
+
+- The fake node does not refuse a secret delivery that carries an error, so on a fake node a version-11 session runs the instance without its files. The real agent refuses it (R0109). That was not shown with a real version-11 agent.
+- Each execution gets its own copy of the files; nothing is shared between generations.
+
+### Pins
+
+- **The seed**: `nextgen debug seed --check` prints `ok sha256:76eb7574f16901e4806deece66b2400467ad5de1e86c8944ba152353ac299d22`, pinned as release 8 in `internal/kinds/release.go` with a note that release 8 refuses a release 7 store (P0512, then P0522). It moved in the fix round, from `sha256:164caa42…`, for R0115 on the workload and in the diagnoses controller's declaration. Release 7's pin is unchanged.
+- **Node protocol version 12**: `sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b`; `nextgen debug protocol --check` prints `ok` and that hash. Versions 10 (`sha256:7fa0c5f3…`) and 11 (`sha256:a9a7ea71…`) are unchanged. `ProtocolMin` stays 10.
+
+### Mixed versions
+
+- **This control plane with a version-11 or version-10 agent**: served at that version and sent no file. An instance that declares files is sent with the refusing delivery, so it does not start; one that declares none is sent as before. Shown with this binary's fake node offering 10 to 11.
+- **A version-12 agent against a release 7 control plane**: refused S0105, as a version-11 agent was against a version-10 control plane (`Negotiate`; read, not run). Install the control plane first, as `install.sh` does.
+- **Release 8 against a release 7 store**: refused (above).
+
+### Results
+
+From `experiments/first-build`, base `bdd18b6`.
+
+- **`bash scripts/files.sh fake`**, NEXTGEN unset: PASS the fake node steps.
+  - 1.2.1: plan printed the seven paths, each with its size and the digest computed by the script, and `files: 7, 11346 bytes in all of a cap of 524288 (512 KiB)`; the field's line `"7 files, 11346 bytes (listed above)"`; no content. The fake node was sent each file with that digest.
+  - 1.2.2: `file /usr/share/nginx/html/index.html: changed, 412 -> 421 bytes, sha256 ced61482… -> dc640ccb…` and `restart: a restart at a new placement generation`; generation 2 was sent the new bytes; `get --at 1.8 --field files` gave the old digest.
+  - Held: while held at generation 2, a changed file sent the node nothing; at the lift generation 3 started with the file declared while held.
+  - Job: the job `once` was sent `/etc/once.conf` (9 bytes, mode 0400) and was done after its exit 0.
+  - Old agent: with `--protocol 10-11`, "secret web/0 generation 3: declared-files version 0: not sent: the instance's 7 declared files were not sent: the node's agent speaks protocol version 11, below 12, and cannot deliver them; the instance starts once the agent is upgraded", and no file line.
+  - 1.2.4: thirteen refusals, each refused at plan and at apply with its field named (relative, `..`, a second file at one path, `/run/secrets/pw`, `/etc/hosts`, a mount's path, beneath a mount, both, neither, bad base64, 65 files, 600000 bytes, mode 0644); the store's index stayed 27.
+  - 1.2.9: the placement's entry is 18153 bytes, 15476 more than the same workload's with no files (2677 bytes), for 11346 bytes of files. The workload's own put is 17059 bytes, and the change of one file 32060 bytes, about twice the put (inference: the entry carries the row before and after). Across runs the placement entry was 18151 to 18153 bytes.
+- **The real steps** on the spike machine, `. ../local.env; FILES_SSH=$MICROVM_SSH bash scripts/files.sh` (the fake steps first, then the phases): `PASS all steps`. The image was pulled from Docker Hub.
+  - 1.2.1: each site file fetched through the gateway (`https://web.files.test:8443/…`, a test certificate, on loopback) had plan's digest; the config read in the sandbox had plan's digest.
+  - 1.2.3: `cmp` of `logo.png`, 9373 bytes.
+  - 1.2.5: the process runs as 101; `default.conf` 440 101 101, `app.js` 444 0 101, `logo.png` 444 101 101 (mode, owner, group). As the file's owner: chmod and touch of `default.conf` gave "Read-only file system"; an append to `index.html` "Permission denied". As root with `CAP_DAC_OVERRIDE` and `CAP_FOWNER` (`CapEff: 000000002000042a`): an append gave "Read-only file system". The execution's folder and its `files` are 0700 and root's; the node's mount table holds nothing of them.
+  - 1.2.8: the gateway dialled the instance at its IPv6 address on 8080, no diagnosis open. Without the IPv6 line: "error[R0110] web has run 11.9 s (ready_within 10 s); port 8080 accepts connections on IPv4 only, and the cluster reaches instances over IPv6". With the line back, converged and served.
+  - 1.2.2: both digests in plan, the new bytes served, `get --at 20` the old digest.
+  - The kept folder of the ended generation 3: `exit.json hosts log log.pos out record.json supervise.log`, the record's notes `default.conf:339 about.html:481 app.js:411 index.html:412 links.json:112 logo.png:9373 style.css:218`; no `files`, no bundle, nothing mounted, the page's text in no file there.
+  - 1.2.7: "error[R0114] trap is not started: node node-a could not deliver its file /var/run/nextgen-files-probe/x.conf; the node said: /var/run is a symbolic link in the image; a declared file is not written through it"; the instance in backoff; nothing at `/run/nextgen-files-probe` on the node.
+  - 1.2.6: after the agent restart the same execution and supervisor, the files served with the same digests; after the reboot (back with a new boot ID), generation 4 -> 5 with each file served with its digest. The execution the reboot ended keeps `hosts log log.pos out record.json supervise.log` and no `files`.
+  - The whole script passed twice on the machine; the last run is with the script as it stands. Each run rebooted the machine once, at 1.2.6.
+  - Three earlier runs failed in the script, not the code: `runsc exec` runs as the image's user, so "as root" needed `--user 0:0`, and root without capabilities is refused by the modes before the read-only bind is reached, so the step now writes as the file's owner and as root with the two capabilities; the image's `/var/run` is `../run`, not `/run`; and R0114's first line names the path while the node's words are on its second.
+- **The other scripts**, NEXTGEN unset:
+  - `bash experiments/conformance/run.sh`: `CONFORMANCE PASS 20/20`.
+  - `bash scripts/hold.sh`: `hold.sh (fake): 8 of 8 passed`.
+  - `bash scripts/logs.sh fake`: `logs.sh (fake): 10 of 10 passed`.
+  - `bash scripts/stage3.sh`: PASS, after two changes. Step 7's added field `label` is now workload field 38 (lines 1279, 1299 and 1303). Step 14 expects P0512 (above).
+  - `bash scripts/typed-refs.sh`: PASS, after one change that predates this slice. Step 2 runs this tree's fake node against a release 2 control plane, which speaks node protocol version 10 only. Since `8ea8003` (version 11) the fake offered its own newest schema and was refused S0105; the same failure was seen with a binary built from `bdd18b6`. The fake now offers `--protocol 10-10`, naming version 10's pin. Its expected text says release 8.
+  - A grep of `scripts/`, `verify/attack/` and `experiments/conformance` for workload sub-field numbers, seed counts and the release found nothing else this release moves (`stage1.sh`'s 22 kinds still hold: no kind was added).
+- `go test ./...`: ok. `go vet ./...` and `GOOS=linux go vet ./...`: clean. `GOOS=linux go test -c ./internal/agent/agent/`: compiles. `gofmt -l cmd internal`: nothing.
+- `env -u NEXTGEN -u FILES_SSH bash scripts/precheck.sh scripts/files.sh`: build 3 s, vet 0 s, imports, stage1 52 s, stage1-symlink 53 s, files 14 s (the fake steps and the SKIP), `PRECHECK PASS`, with the script as it stands.
+
+### Each new sub-step broken once
+
+Each break was a `go build -overlay` of one changed file, so the tree was never edited. The fake ones ran through `NEXTGEN=<broken binary> bash scripts/files.sh fake`. The real ones ran through `GOFLAGS=-overlay=<file> FILES_SSH=$MICROVM_SSH bash scripts/files.sh`. Each failed before the reboot, and each clean-up left the machine as before. Each failed where it should:
+
+- **1.2.1**, plan without the files' lines (`evaluate.go` appends none): FAIL in 1.2.1 on the fake node, "plan of the example lacks "file /etc/nginx/conf.d/default.conf: 339 bytes, sha256 2bf70334…"".
+- **1.2.1 on the machine**, the files written but not bound (`exe.go`): FAIL in 1.2.1, "web: outcome.state is "failed" after 180 s, want "converged"". The image's own config listens on IPv4 only.
+- **1.2.2**, a changed file's line with the new digest only (`admission/files.go`): FAIL in 1.2.2, "the plan of a changed file lacks "sha256 ced61482… -> dc640ccb…"".
+- **1.2.2**, the files left out of the fields `derive` compares (`derive.go`): FAIL in 1.2.2, "web: instance.generation is "1" after 60 s, want "2"". A changed file gave no new generation.
+- **1.2.3**, base64 sent to the node undecoded (`view/files.go`): FAIL in 1.2.1 on the fake node, "file web/0 generation 1: /usr/share/nginx/html/logo.png 9373 bytes sha256 09b1732a… is not in agent.out". The machine's `cmp` reads the same bytes after the gateway, and was not broken on the machine.
+- **1.2.4**, `/etc/hosts` not refused (`filerule.go`): FAIL in 1.2.4, "nextgen plan -f …/bad.json --tenant files exited 0, want 2".
+- **1.2.5**, the files bound read-write, in the volumes' list (`exe.go`): FAIL in 1.2.5, "the file's owner in the sandbox changed default.conf's mode".
+- **1.2.6**, the agent's start removing a running execution's `files` as it takes it back (`adopt.go`): FAIL in 1.2.6's first half, "the files directory is gone after the agent restart".
+- **1.2.7**, a plain `MkdirAll` and create through whatever links the image has (`sandbox/files.go`): FAIL in 1.2.7, "trap: diagnosis.code is "R0110" after 120 s, want "R0114"". The instance started. The write went through the image's relative `/var/run` into the image's own `/run`; nothing appeared on the node (Limits).
+- **Ended**, no `RemoveFiles` at the end (`exe.go`): FAIL in ended, "the ended execution still has its files directory".
+- **Job**, no files for a job (`view/read.go`): FAIL in job, "file once/0 generation 1: /etc/once.conf 9 bytes sha256 is not in agent.out after 30 s".
+- **Old agent**, files sent to every version from 10 (`session/files.go`): FAIL in old agent, the refusing delivery's line not in the log after 30 s, and "file web/0 generation 3: …" in its place.
+- **Not broken:**
+  - Held. It checks release 7's hold, which this slice did not change: a held workload has no assignment, so no file reaches its node. The files' part of it is what the job's and 1.2.1's breaks break.
+  - 1.2.9. The placement's entry is smaller than its files only if the placement does not carry them, and the node's files come from the placement alone, so 1.2.1 fails first.
+  - 1.2.8. It checks the example's config and R0110, which this slice did not change. Its own second half takes the line out and sees R0110 open.
+
+### What is left on disk after an end, and for how long
+
+- **While an execution runs**: the node holds a copy of each declared file under the execution's folder, in `files`, a folder that is 0700 and root's, so only root on the node can read them, whatever each file's own mode. Inside the sandbox each file has its declared owner and mode and is read-only.
+- **At the end**, `cleanup` deletes the sandbox, removes the bundle, removes `files`, and then marks the record ended. Nothing of the files stays bound or mounted: the binds were runsc's, in its own mount namespace, and end with the sandbox.
+- **After the end**: the kept folder holds `record.json` (the assignment with each file's content cleared, and a note of each file's path, size and sha256), `exit.json`, `hosts`, `log` (at most 1 MiB), `log.pos`, `out` and `supervise.log`. No copy of a file's content, unless the workload printed it to its own output. The agent keeps the last three ended generations of each instance, so a kept folder lasts until three newer generations of that instance have ended. The kept folders of a deleted workload are never removed (1.1's limit).
+- **A reboot** ends the execution without `cleanup`. Its `files` stays on disk, 0700 and root's, until the agent's next start, which cleans every execution the boot ended (shown at 1.2.6).
+- **A failed start** (R0114 or any other) cleans up the same way, so a half-written `files` does not stay.
+
+### Limits
+
+- **The image's `/var/run` is a relative link** (`../run`), so a write through it would have landed inside the image's own root, not on the node. 1.2.7 shows the refusal and the diagnosis. That nothing reaches the node through an absolute link rests on the same walk, which refuses any link before it is followed; no image with an absolute link in a declared path was run.
+- **The files are in the store three times for each revision**: the workload's revision, each placement generation, and the log's entries (1.2.9). A change of one file writes all of them again.
+- **A file is bound over a path; a directory is not.** A path where the image has a directory is refused at the start (R0114), not at plan: plan does not read the image.
+- **Plan does not read the image**, so a symlink in a parent directory is found only by the node, at the start.
+- **The fake node's old-agent step shows the refusing delivery, not its effect** (Shortcuts).
+- One machine, one node, two runs that passed whole. No second machine. The frame filled by files was run on the fake node in the fix round, and by the independent check on the real node before it.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). Below version 12 no file is sent**, and a refusing secret delivery takes their place, so an old agent fails the start with R0109, not R0114. To overturn: `ProtocolMin = 12`, so an old agent is refused at its session and its node is away until it is upgraded.
+2. **New: for the owner to overturn (code). An assignment set that would pass one frame withholds files** rather than ending the session: since the fix round the instance new to the node first, with R0115 on its workload at once, and plan warns.
+3. **New: for the owner to overturn (design). A declared file's mode holds read and execute bits only**: an instance cannot change a declared file, and the mode says so.
+4. **New: for the owner to overturn (design). The refused places**: `/proc`, `/sys`, `/dev`, `/etc/hosts`, `/etc/resolv.conf`, and at, below or above `/run/secrets`. A file at, above or beneath another file, a mount or a secret file is refused.
+5. **New: for the owner to overturn (design). A symlink in a parent directory refuses the start (R0114)**; a symlink at the path itself is replaced, not followed; a directory at the path is refused.
+6. **New: for the owner to overturn (code). The refusals use P0104**; no new code.
+7. **New: for the owner to overturn (code). The copies live in the execution's folder** (`files`, 0700 root), removed at the end; the record keeps notes only.
+8. **New: for the owner to overturn (code). The field's display in plan is a summary**, with the files listed as derived lines above it.
+9. **New: for the owner to overturn (design). The example has seven files**, the config and a site of six.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for a documents pass. **`docs/design.md`** ("Configuration files are part of the workload") and the ADR on the workload's shape:
+
+> A workload declares up to 64 files, 512 KiB in all, each a path, its content as text or base64, a read-only mode and an owner. The placement copies them, so each generation runs with exactly the files its revision declared; plan prints each file's size and digest and refuses a path the node could not bind safely. The node writes them where only root reaches them and binds each read-only, never through a link in the image; an instance it cannot give every file to does not start (R0114). Every file of every instance on a node travels in one assignment set of at most 4 MiB, as base64, so a node carries about 3 MiB of declared files; the instance new to the node is not sent files that do not fit, its workload says so at once (R0115), and plan warns before. Cost: the files are written to the log again with each placement, and a change of one restarts the workload.
+
+**ADR 0028** (the node protocol): version 12 adds the files to the assignment and a failed delivery to the execution; a control plane sends an older agent no file and refuses its start in their place. `CONTEXT.md` needs no new term: a declared file is part of the workload.
+
+### The invariants the steps prove
+
+1. **An instance runs with exactly the files its workload's revision declared, or it does not start**: the digests at 1.2.1, 1.2.2 and 1.2.6; an old agent is sent a refusal in their place; a failed delivery does not start (1.2.7).
+2. **A declared file is never written outside its declared path**: 1.2.7, by the walk that follows no link.
+3. **An instance cannot change a declared file**: 1.2.5, as the owner and as root with the capabilities that pass over modes.
+4. **A refused changeset writes nothing**: 1.2.4, the index unmoved over fourteen refusals.
+5. **No instance's files are withheld in silence** (fix round): the frame step, R0115 at once on the workload new to the node, and plan's warning before it.
+
+### Fix round, after the independent check
+
+The check said merge, with one item to settle first (finding 4) and two worth closing now (findings 1 and 3). R0115 was given by the supervisor. Laptop and fake nodes only; the spike machine was not used.
+
+**1. P0522 is reached again (finding 4).** `scripts/stage3.sh`, step 1, sub-step 15, beside 14:
+
+- An overlay of this tree's `internal/kinds/controllers.go` drops R0114 from the diagnoses controller's declaration, and nothing else. Its `debug seed --check` fails (the seed's hash covers the declarations). Its store gets the demo tenant.
+- This tree's binary refuses that store, exit 1, its 3 store entries unchanged and no finalize entry, and the overlay build opens it again at cluster version 8. The plan and the refusal:
+  - `error[P0522] controller diagnoses: its stored declaration differs from this release's in diagnoses`
+  - `this store was made by another build of release 8: the stored declarations of 1 controllers differ from this build's (P0522): diagnoses; start it with the build that made it, or start this build on a new directory`
+- No P0507 and no P0512: P0507 compares the seed's kinds, not the declarations, so a build of the same release whose kinds are the same reaches the declarations' guard and nothing else.
+- **Broken once**: a build whose `declarationsRefusal` never refuses (`case len(names) == 0` made `case true`, by overlay) fails sub-step 15: `a-on-decl: the server served`.
+- Sub-step 14's comment and the script's header now say what 14 proves: the refusal of an earlier release's store before any write, by P0512 since release 8, with the declarations' guard left to 15.
+
+**2. The silence (finding 1).** What was chosen, the smallest that ends it:
+
+- **(a) R0115 at once.** The session records each instance whose files its node's last assignment set withheld for the frame, with the node, what the set would encode to with every file, and what one set may encode to (4128768 bytes: the 4 MiB frame less 64 KiB for the session's numbers). The diagnoses controller reads that record as an observation it already declares (`node.session`, keyed by instance), and the session invokes it when the record of an instance begins or ends. While the instance is placed and its files are withheld, R0115 is open on its workload: "cap6's declared files are not sent to node fake-a: with them the node's assignment set would encode to 4214646 bytes, past the 4128768 bytes one 4 MiB frame of the node protocol carries", then "the instance that runs keeps running; a new one, or this one after a restart, does not start until its files fit". It ends when a set carries the files again. A what-if reads the record once and its hypothesis does not change it.
+- **(b) Plan warns; it does not refuse.** Under each workload whose files the changeset sets, plan prints a `frame:` line, and when files would be withheld a `warning[R0115]` that names them. What plan can know: the control plane chooses a node after plan, so plan knows the node only of a workload that runs now, and takes its next generation to start there. For it, plan sums the declared files, as the set carries them, of every workload placed on that node, with this changeset's, and names the workloads the session would withhold, in the session's order. For a workload that runs nowhere yet, plan names each node where its files would not fit beside the files there, and warns when that is every node. Plan counts the declared files alone: certificates and secret values in the set are not counted, so a node near the frame can withhold more than plan says. Why not refuse: the changeset is valid on another node or after another workload moves, and placement is not plan's to decide; a refusal would also fall on whichever workload came last, not on the one that could move. The build's usual refusal is for a change that cannot run anywhere; the warning for "fits on no node now" is that case, and stays a warning because the nodes' content can change before placement.
+- **The order: the newcomer loses.** Changed, since it is small and deterministic: each node keeps, in memory, the instance generations whose files a set sent to its current incarnation carried; when a set must withhold, those keep their files and the others give them up first, the most bytes first, then the first in the set (name order). A changed file is a new generation, so the workload a person just changed is the newcomer. After a reboot (a new incarnation) or a control-plane restart nothing is known, and the order is the most bytes first.
+- **The per-node figure**, as the check measured it: every declared file of every workload on one node travels in one assignment set, in one 4 MiB frame, as base64, so a node carries about 3 MiB of declared files in all, about five workloads at the cap. Measured again on the fake node: plan counts 699111 bytes of base64 for a workload at the 512 KiB cap, so 3495555 for five; with a sixth the session's set would encode to 4214646 bytes, past 4128768.
+- Shown by `scripts/files.sh fake`, a new step "Frame": five workloads at the cap run with their files; plan of a sixth prints the `frame:` line and "warning[R0115]: workload cap6's declared files fit beside the declared files of no node now (fake-a)"; applied, the sixth is sent the refusing delivery in place of its file and R0115 opens on it at once, while the five keep their files and open nothing; when one of the five is deleted, the sixth is sent its file and R0115 ends.
+- **Broken once each**, by overlay, through `NEXTGEN=<broken binary> bash scripts/files.sh fake`:
+  - the diagnoses controller never opening R0115 (`diagnoses.go`): the sixth is sent no files and nothing opens, and the step fails, `cap6: diagnosis.code is "" after 30 s, want "R0115"`.
+  - the old order, the most bytes first whatever the node holds (`session/files.go`): the session withholds cap1's files, which ran with them, R0115 opens on cap1, and the step fails at the same wait for cap6. That run also shows R0115 on a workload whose instance runs.
+
+**3. The user range (finding 3).** Plan refuses a file's `user` above 2147483647, or below 0: `error[P0104] bad.files[0].user: file /etc/app.conf: user 2147483648 is not a user id the node takes (0 to 2147483647); leave user out for the process's own`. The kind's type still admits up to 4294967294, as a secret's does; plan's own check refuses the rest, with the field named, so the seed's type did not change for it. 1.2.4 now has fourteen refusals.
+
+**Files changed in the fix round:** `internal/nodeproto/filerule.go` (`AssignBudget`), `internal/session/files.go` (`Framed`, the newcomer order), `session.go` (the record, `FilesWithheld`, `OnFramed`), `serve.go` (the record and the instance generations a set carried); `internal/controllers/diagnoses.go` (R0115), `runtime.go` (`filesWithheld`, `FramedChanged`), `whatif.go` (the record read once); `cmd/nextgen/server.go` (the hook); `internal/kinds/seed.go` (R0115), `controllers.go` (the declaration), `release.go` (the pin for 8); `internal/admission/files.go` (the user refusal, `frameLines`), `evaluate.go` (the call); `internal/view/files.go` (`FilesSent`, `NodeFilesSent`); `scripts/files.sh` (the frame step, the fourteenth refusal); `scripts/stage3.sh` (sub-step 15, the words of 14).
+
+**Listed, as the check words them, not fixed:**
+
+- **Every restart writes the files to the log again, and a workload that cannot start does so for ever** (finding 2). A workload at the cap adds about 0.53 MB as text (0.7 MB as base64) for its put, the same for each placement generation, and about 1 MiB to the store's folder for each restart. The two withheld workloads of finding 1 retried on the backoff; the store grew 6 MB in two minutes; at the 5 minute cap that is up to 288 placements a day for each such workload. No budget refused it: a tenant has no write budget unless one is set, and 14 MB of decisions were charged. One changeset may hold 8 MiB: eight workloads at the cap were accepted in one, twenty were refused.
+- **A workload that can write the parent directory can put its own file at the path** (finding 5). As uid 1000 owning the parent, the directory was renamed aside and a new file made at the path; the declared bytes stay intact at the moved place. The invariant holds for the file's bytes, not for what is at its path. That rename also copied the declared bytes into the sandbox's own overlay file in the bundle (0644, under 0700 folders, removed with the bundle): the one place besides `log` that held content, and the workload's doing.
+- **Copies stay on the node's disk until the agent next starts** after a drain, `agent clean` or a reboot (finding 6). 0700 root throughout. A node that never runs its agent again keeps them.
+- **A path may hold Unicode direction and control characters** (U+202E, U+0085, U+FFFD); plan prints them as they are (finding 7).
+- **Small** (finding 8): base64 with a newline inside is accepted; a `user` written as the string "0" is taken as 0; refusals made by the schema (an over-long path, a five-digit mode, a negative user, a wrong type) name `NAME.files` with the index in the message, and two use P0102 and P0103, not `NAME.files[I].FIELD` with P0104.
+- **Predates the slice** (finding 9): a store folder not made 0700 leaves `state.db` readable by any user of that machine, and it now holds the files; the install script makes the folder 0700 (read). A token scoped to a tenant was refused every read of its own tenant in one run; not looked into.
+- **New with the fix round:** a withheld instance that is not running (its start failed) leaves the set while in backoff, so its diagnosis is R0109 naming the frame then, and R0115 again when it is placed: each change damped by the workload's bucket. The record of what a node holds is in memory: after a control-plane restart the order is the most bytes first until sets are sent again. Plan's warning counts files alone, assumes an updated workload stays on its node, and takes each workload of the changeset as new to the node even when its change does not restart it, so the names it gives can differ from the session's. A secret delivered as a file has the same gap finding 3 had (its `user` admits up to 4294967294 at plan; the node takes up to 2147483647; read, not run); not changed here.
+
+**Results of the fix round**, from `experiments/first-build`, NEXTGEN unset:
+
+- `go test ./...`: ok. `GOOS=linux go vet ./...` and `gofmt -l cmd internal`: nothing.
+- `nextgen debug seed --check`: `ok sha256:76eb7574f16901e4806deece66b2400467ad5de1e86c8944ba152353ac299d22`. `nextgen debug protocol --check`: `ok sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b`, unchanged (protocol version 12 did not change in the fix round).
+- `scripts/files.sh fake`: PASS the fake node steps, the frame step among them (26 s).
+- `scripts/stage3.sh`, whole: PASS; sub-step 14 refused with P0512, sub-step 15 with P0522 alone, step 7's rename at field 38 (63 s).
+- `scripts/typed-refs.sh`: PASS (21 s). `experiments/conformance/run.sh`: 20 of 20 (18 s).
+- `scripts/precheck.sh scripts/files.sh` and `scripts/precheck.sh scripts/stage3.sh`: PRECHECK PASS, each.
+- Not run again in the fix round: `scripts/files.sh` on a real node; the fix round changed the control plane and plan, not the agent, and R0115 is the control plane's.
+
+### Second fix round: write-budgets.sh, the same cause as stage3's sub-step 14
+
+The supervisor's gate on main with this change found `scripts/write-budgets.sh` failing in sub-step 1.8. A store made by a release 4 binary from before usage was counted (`d448e69`) is still refused at start, before serving, its entries unchanged. Since release 8 the refusal is P0512, for the placement's copies, which is asked before usage, and the sub-step looked for P0521.
+
+- **Sub-step 1.8 now says what is true.** The store is refused with "release 8 does not bring this store forward from cluster version 4: 1 changes are refused (P0512), and nothing is written". Its entries are unchanged, and the binary that made it opens it again (new). The header and the comment say that 1.8 no longer reaches the usage guard.
+- **Sub-step 1.9 reaches P0521 for real.** An overlay of this tree changes two files and nothing else. In `store/usage.go`, its bootstrap makes no usage or budget tables. In `admission/usage.go`, its own check does not ask for them. Its `debug seed --check` passes: its kinds, copies and controller declarations are this tree's, so nothing else is refused first. Its store, with the two tenants, is cleanly stopped. This build refuses it at start, before serving, its entries unchanged, with "this store was made before usage was counted: its database has no usage tables, and this build counts usage from the bootstrap only (P0521)". No other code comes with it, and the overlay build opens the store again.
+- **Broken once.** A build that never asks `usageRefusal` (overlay of `admission/release.go`) serves that store, and 1.9 fails: `this build opened the API on a store a build of this release made without the usage tables`.
+- **Sub-step 2.8 still holds** (release 4, `8a4ac8f`, on this build's store): P0506, exit 1, entries unchanged; the killed store the same. That check is the older binary's own, and it does not depend on this build's refusal order. Its words still say "a release 5 store"; the store is now at cluster version 8.
+- **Looked for the same thing elsewhere** (scripts and verify, for an earlier release's store or binary):
+  - `stage3.sh` sub-steps 14 and 15 were done in the first fix round.
+  - `typed-refs.sh` step 8 (a release 2 store) passes under release 8; its check does not name a code.
+  - `raise-interrupted.sh` (release 6 to this tree, on a test machine) raises to a fresh store that adopts, and names no code. It was not run under release 8.
+  - Two of the verifier's older attacks expect P0521 from an older binary's store and would now see P0512: `verify/attack/write-budgets-slice1-attacks.sh` (old-refused) and `write-budgets-slice2-attacks.sh` (rel-r4-store). They are not in the gate and were not edited (the builder may not edit them).
+  - The P0506 and P0507 in `stage2.sh`, `cp-shown.sh` and `sign-in-cp.sh` are plan refusals of a changeset, not of a store.
+
+Results: `scripts/write-budgets.sh` whole, NEXTGEN unset: PASS (273 s), with 1.8 refused with P0512, 1.9 refused with P0521 alone, and 2.8's refusal P0506 as before. No Go code changed in this round; `debug seed --check` and `debug protocol --check` print the pins above.

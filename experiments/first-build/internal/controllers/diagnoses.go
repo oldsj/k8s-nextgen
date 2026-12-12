@@ -256,6 +256,14 @@ func (c *Controllers) candidate(in *invocation, w, inst store.Object) candidate 
 	gen := view.Int(k.Instance, inst, "generation")
 	ms := func(n int64) string { return strconv.FormatInt(n, 10) }
 	facts := map[string]string{"workload": w.Name}
+	// Files withheld from the node's assignment set for the frame (plans/home-cluster.md, 1.2,
+	// fix round): said at once, while the instance still runs, not only once a restart fails.
+	if view.Str(k.Instance, inst, "state") == "placed" {
+		if fr, ok := in.filesWithheld(inst.ID, gen); ok {
+			facts["node"], facts["total"], facts["cap"] = fr.Node, strconv.Itoa(fr.Total), strconv.Itoa(fr.Cap)
+			return candidate{code: "R0115", facts: facts}
+		}
+	}
 	if end, ok := in.ended(inst.ID, gen); ok && !end.Lost {
 		x := end.Exec
 		p, _ := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
@@ -272,6 +280,10 @@ func (c *Controllers) candidate(in *invocation, w, inst store.Object) candidate 
 				facts["volume"] = vol.Name
 			}
 			return candidate{code: "R0112", facts: facts}
+		case x.FileError != "":
+			// A declared file the node could not deliver (plans/home-cluster.md, 1.2).
+			facts["path"], facts["node"], facts["error"] = x.FilePath, end.Node, x.FileError
+			return candidate{code: "R0114", facts: facts}
 		case x.Exit == nil:
 			return candidate{} // stopped
 		case x.Exit.OOMKilled:

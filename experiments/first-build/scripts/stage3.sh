@@ -21,10 +21,13 @@
 # tree's, B1 as this tree's release with B's seed. It needs the source tree
 # even when NEXTGEN is given. Step 2 builds B too, unless step 1 left it.
 #
-# Step 1's last sub-step needs a binary of an earlier release whose controller
-# declarations are not this tree's. It builds one from PREV_REF (default: the
-# last commit of release 5) as step R does, or takes NEXTGEN_PREV, a prebuilt
-# one. This build refuses its store before it writes anything (P0522).
+# Step 1's sub-step 14 needs a binary of an earlier release whose seed is not
+# this tree's. It builds one from PREV_REF (default: the last commit of release
+# 5) as step R does, or takes NEXTGEN_PREV, a prebuilt one. This build refuses
+# its store before it writes anything (P0512 since release 8, P0522 before).
+# Sub-step 15 builds one more overlay of this tree, its release with one
+# controller declaration changed and every kind as it is, whose store this build
+# refuses for the declarations alone (P0522).
 #
 # Step 3 needs a binary from before slice 3 (release 1). It builds one from
 # SLICE2_REF (default: the commit slice 3 was built on) as step R does, or takes
@@ -835,12 +838,13 @@ EOF
 	wants 2 || rm -f "$B" # step 2 uses B
 	say "13. stages 1, 2 and 4: run on their own (scripts/stage1.sh, stage2.sh, stage4.sh)"
 
-	# 14. A store an earlier release wrote, whose controller declarations are not this
-	# tree's. A declaration is written at the bootstrap, and no finalize entry rewrites
-	# one. A refuses the store before it writes anything (P0522), naming each controller
-	# whose declaration differs, and the release that made the store opens it again.
-	# A build that fails: one that does not compare the stored declarations with its own
-	# writes its finalize entry and then cannot start, and no build opens the store after.
+	# 14. A store an earlier release wrote. A refuses it before it writes anything, and the
+	# release that made the store opens it again. Since release 8 the refusal is for the
+	# placement's copies (P0512), which is asked before the controller declarations, so
+	# this sub-step no longer reaches the declarations' guard: sub-step 15 does (P0522).
+	# A build that fails: one that serves the store, or writes an entry to it before it
+	# refuses; a finalize entry would leave the store at a cluster version the release that
+	# made it refuses (P0506).
 	PREV=${NEXTGEN_PREV:-}
 	if [ -z "$PREV" ]; then
 		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel) || fail "not in a git checkout; give NEXTGEN_PREV"
@@ -861,9 +865,10 @@ EOF
 	C14=$CODE
 	OUT=$(cat "$WORK/a-on-prev.out" "$WORK/a-on-prev.err")
 	need "release $RA refuses this store at cluster version $RP, and writes no store entry" "A on the earlier release's store"
-	need "error[P0522] controller " "A's plan for the earlier release's store"
-	need ": its stored declaration differs from this release's in " "A's plan for the earlier release's store"
-	need "(P0522)" "A's refusal of the earlier release's store"
+	# Since release 8 the placement copies the workload's files, a change no finalize entry
+	# makes (P0512); the declarations are compared only when nothing else refuses (P0522).
+	need "error[P0512] copies change from [" "A's plan for the earlier release's store"
+	need "(P0512)" "A's refusal of the earlier release's store"
 	has "finalize written" && fail "A wrote its finalize entry on the earlier release's store: $OUT"
 	[ "$(entries "$D")" = "$L" ] || fail "A wrote $(($(entries "$D") - L)) entries on the earlier release's store"
 	[ "$(finalizes "$D")" = 0 ] || fail "A wrote a finalize entry on the earlier release's store"
@@ -876,6 +881,54 @@ EOF
 	say "14. A on a store release $RP wrote: exit $C14, its $L store entries unchanged and no finalize entry; release $RP opens it again at cluster version $RP:"
 	say "    ${REF14#nextgen server: }"
 	rm -rf "$WORK/prev" "$WORK/nextgen-prev"
+
+	# 15. A store a build of this release made whose kinds and copies are this tree's and
+	# whose controller declarations are not: an overlay of this tree whose diagnoses
+	# controller does not declare R0114. Its seed is not the pin (the hash covers the
+	# declarations), and A finds no kind that differs (no P0507, no P0512), so the
+	# declarations' guard is the only one asked. A refuses the store before it writes
+	# anything (P0522, naming the controller and the field that differs), and the build
+	# that made the store opens it again. A build that fails: one that does not compare the
+	# stored declarations with its own serves the store, and its controllers run on
+	# declarations they were not built for.
+	OVD=$WORK/overlay-decl
+	KC=$ROOT/internal/kinds/controllers.go
+	mkdir -p "$OVD"
+	sed 's/"R0113", "R0114"/"R0113"/' "$KC" >"$OVD/controllers.go"
+	cmp -s "$KC" "$OVD/controllers.go" && fail "the declarations overlay changed nothing: controllers.go is not as expected"
+	printf '{"Replace": {"%s": "%s"}}\n' "$KC" "$OVD/controllers.go" >"$OVD/decl.json"
+	(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$OVD/decl.json" -o "$WORK/nextgen-decl" ./cmd/nextgen) >"$OVD/build.txt" 2>&1 ||
+		fail "the declarations build failed: $(cat "$OVD/build.txt")"
+	DB=$WORK/nextgen-decl
+	OUT=$("$DB" debug seed --check 2>&1) && fail "debug seed --check passed a seed whose declarations are not the pin's: $OUT"
+	need "release $RA's pin is" "the declarations build's debug seed --check"
+	D=$WORK/decl
+	start "$DB" "$D"
+	[ "$(field cluster_version "$DB")" = "$RA" ] || fail "the declarations build makes a store at cluster version $(field cluster_version "$DB"), not $RA"
+	nx 0 "$DB" apply -f "$WORK/demo.json" --tenant root
+	stop
+	L=$(entries "$D")
+	refused "$A" "$D" a-on-decl
+	C15=$CODE
+	OUT=$(cat "$WORK/a-on-decl.out" "$WORK/a-on-decl.err")
+	need "release $RA refuses this store at cluster version $RA, and writes no store entry" "A on the declarations build's store"
+	need "error[P0522] controller diagnoses: its stored declaration differs from this release's in diagnoses" "A's plan for the declarations build's store"
+	need "this store was made by another build of release $RA: the stored declarations of 1 controllers differ from this build's (P0522): diagnoses;" "A's refusal of the declarations build's store"
+	has "P0507" && fail "A refused the declarations build's store for its seed kinds (P0507): $OUT"
+	has "P0512" && fail "A refused the declarations build's store for a kind's copies (P0512): $OUT"
+	has "finalize written" && fail "A wrote its finalize entry on the declarations build's store: $OUT"
+	[ "$(entries "$D")" = "$L" ] || fail "A wrote $(($(entries "$D") - L)) entries on the declarations build's store"
+	[ "$(finalizes "$D")" = 0 ] || fail "A wrote a finalize entry on the declarations build's store"
+	REF15=$(tail -1 "$WORK/a-on-decl.err")
+	start "$DB" "$D"
+	[ "$(field cluster_version "$DB")" = "$RA" ] || fail "the declarations build's store is at cluster version $(field cluster_version "$DB") after A's refusal, not $RA"
+	nx 0 "$DB" get tenant demo --tenant root
+	stop
+	D=$WORK/s
+	say "15. A on a store a build of release $RA made with the diagnoses controller's declaration changed and every kind as it is: exit $C15, its $L store entries unchanged and no finalize entry; that build opens it again:"
+	say "    $(grep -F 'error[P0522]' "$WORK/a-on-decl.out" | sed 's/^ *//')"
+	say "    ${REF15#nextgen server: }"
+	rm -rf "$OVD" "$WORK/decl" "$WORK/decl.secrets.key" "$DB"
 fi
 
 if wants 2; then
@@ -1276,7 +1329,7 @@ if wants 3; then
 	L=$(field last)
 	wk '' ', "migration": [{"step": "rename", "field": "label", "to": "tag"}]' | sed 's/"name":"label"/"name":"tag"/' >"$WORK/m-wk2.json"
 	nx 0 "$BIN" plan -f "$WORK/m-wk2.json" --tenant root
-	need "~ label (field 32): renamed to tag" "the workload rename's plan"
+	need "~ label (field 38): renamed to tag" "the workload rename's plan"
 	need "  0 objects rewritten" "the workload rename's plan"
 	nx 0 "$BIN" apply -f "$WORK/m-wk2.json" --tenant root
 	need committed "the workload rename"
@@ -1296,11 +1349,11 @@ if wants 3; then
 	start "$BIN" "$D"
 	tail -n +$((n0 + 1)) "$D.out" | grep -q 'brings this store forward' && fail "the restart planned a finalize: $(tail -n +$((n0 + 1)) "$D.out")"
 	nx 0 "$BIN" get kind workload --tenant root
-	say "$OUT" | grep -Eq '^ +32 tag +string' || fail "after a restart workload has no field 32 tag: $OUT"
+	say "$OUT" | grep -Eq '^ +38 tag +string' || fail "after a restart workload has no field 38 tag: $OUT"
 	stop
 	[ "$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')" = "$E0" ] || fail "the restart added an entry"
 	start "$BIN" "$D"
-	say "7. workload: label added by changeset and renamed to tag (field 32), front still at revision $FREV, 0 decisions name it in 5 s, and a restart keeps tag and writes no entry; renaming image: $R7"
+	say "7. workload: label added by changeset and renamed to tag (field 38), front still at revision $FREV, 0 decisions name it in 5 s, and a restart keeps tag and writes no entry; renaming image: $R7"
 
 	# 8. A migration above the size limit.
 	cat >"$WORK/m-kblob.json" <<'EOF'

@@ -19,6 +19,7 @@
 #
 # Sub-step 1.8 needs a binary from before usage was counted: NEXTGEN_WB_BASE, or
 # one built from commit d448e69 with git archive (BASE_REF to choose another).
+# Sub-step 1.9 builds one more binary, an overlay of this tree, with go build.
 #
 # Tenant root/quiet applies two workloads; tenant root/loop is the runaway
 # writer: six workloads, each deleted and put again every 5 s for 60 s. The
@@ -47,8 +48,18 @@
 #     and "type"; a changeset's "cs", an approval's "ap" and a decision's "dec"
 #     begin with "id" and "t", then "w" and "agent", or "target" and "c"; a
 #     bootstrap's or finalize's first row has "w".
-#   - a server of this build refuses a store made before usage was counted, at
-#     start, before serving, with "(P0521)" in its error.
+#   - a server of this build refuses a store an earlier release made before
+#     usage was counted at start, before serving: since release 8 with "(P0512)"
+#     in its error, "does not bring this store forward from cluster version 4"
+#     and "nothing is written", for the placement's copies, which is asked
+#     before usage (sub-step 1.8); and a store a build of this release made
+#     without the usage tables with "(P0521)" and "this store was made before
+#     usage was counted: its database has no usage tables" (sub-step 1.9).
+#   - a build of this tree by `go build -overlay` whose store makes no usage
+#     tables at its bootstrap (store/usage.go's "case e.Type !=
+#     entry.Bootstrap:") and does not ask for them (admission/usage.go's "case
+#     u.From.I == 0:", "case u.From.I != bootstrap:" and "if !bg.Kept {")
+#     passes `debug seed --check`.
 #   - `usage` prints, for a tenant with a write budget, "  write budget
 #     (changes): R bytes a minute, C at most; level now L bytes"; with --json,
 #     the budget's "rate", "level", "above_in_ms" and "running" at ten spaces,
@@ -509,7 +520,12 @@ if wants 1; then
 	say "7. usage --tenant root at index $UI against the sum over log read of each entry's bytes plus 1024, by tenant, share and actor, for the $(cat "$WORK/log.count") entries with a payload up to that index, with no failed entry: $(grep -c '^S ' "$WORK/totals.usage") share totals and actor counts equal; the $NA actor rows the reply names, of the log's $LA, equal"
 	say "PASS 1.7"
 
-	# A store made before usage was counted: refused at start.
+	# 8. A store an earlier release made before usage was counted (release 4, BASE_REF): this
+	# build refuses it at start, before serving and before it writes an entry, and the binary
+	# that made it opens it again. Since release 8 the refusal is for the placement's copies
+	# (P0512), which is asked before usage, so this sub-step no longer reaches the usage
+	# guard: sub-step 1.9 does (P0521). A build that fails: one that serves the store, or
+	# writes an entry to it before it refuses.
 	if [ -z "$BASE" ]; then
 		TOP=$(cd "$ROOT" && git rev-parse --show-toplevel 2>/dev/null) || fail "not in a git checkout; give NEXTGEN_WB_BASE"
 		mkdir -p "$WORK/basesrc"
@@ -543,15 +559,88 @@ if wants 1; then
 	C8=$?
 	PID=""
 	[ "$C8" != 0 ] || fail "this build exited 0 on a store made before usage was counted"
-	REF=$(tail -n +$((n0 + 1)) "$O.err" | grep '(P0521)')
-	[ -n "$REF" ] || fail "the refusal does not name P0521: $(tail -n +$((n0 + 1)) "$O.err")"
+	REF=$(tail -n +$((n0 + 1)) "$O.err" | grep '(P0512)')
+	[ -n "$REF" ] || fail "the refusal does not name P0512: $(tail -n +$((n0 + 1)) "$O.err")"
+	case $REF in *"does not bring this store forward from cluster version 4"*"nothing is written"*) ;; *) fail "the refusal is not release 8's for a cluster version 4 store: $REF" ;; esac
 	E1=$("$BIN" log read --dir "$O" | grep -c '"entry":')
 	[ "$E1" = "$E0" ] || fail "the refused start changed the store's entries from $E0 to $E1"
+	SBIN=$BASE start "$O"
+	D=$O
+	nx 0 get tenant loop --tenant root --field id
+	D=$DMAIN
+	stop
+	SBIN=""
 	PID=$MAINPID
 	MAINPID=""
-	say "8. a store made by the binary before usage was counted ($BASE_REF), cleanly stopped, is refused by this build at start, exit $C8, before serving, its $E0 store entries unchanged:"
+	say "8. a store made by the binary before usage was counted ($BASE_REF, release 4), cleanly stopped, is refused by this build at start, exit $C8, before serving, its $E0 store entries unchanged, for the placement's copies (asked before usage since release 8); that binary opens it again:"
 	say "   $REF"
 	say "PASS 1.8"
+
+	# 9. A store a build of this release made without the usage tables: an overlay of this
+	# tree whose store makes no usage or budget tables at its bootstrap and does not ask for
+	# them at start, as a build from before usage was counted did. Its kinds, copies and
+	# controller declarations are this tree's (its debug seed --check passes), so no other
+	# refusal comes first. This build refuses its store at start, before serving, with P0521,
+	# its entries unchanged, and the overlay build opens it again. A build that fails: one
+	# that does not ask whether usage counts from the bootstrap serves the store, and its
+	# usage and write budgets leave out every entry the store holds.
+	OVU=$WORK/overlay-usage
+	SU=$ROOT/internal/store/usage.go
+	AU=$ROOT/internal/admission/usage.go
+	mkdir -p "$OVU"
+	sed 's/case e.Type != entry.Bootstrap:/case true:/' "$SU" >"$OVU/store-usage.go"
+	sed -e 's/case u.From.I == 0:/case u.From.I == 0 \&\& false:/' -e 's/case u.From.I != bootstrap:/case u.From.I != bootstrap \&\& false:/' \
+		-e 's/if !bg.Kept {/if !bg.Kept \&\& false {/' "$AU" >"$OVU/admission-usage.go"
+	[ "$(diff "$SU" "$OVU/store-usage.go" | grep -c '^>')" = 1 ] || fail "the usage overlay did not change store/usage.go's bootstrap case: it is not as expected"
+	[ "$(diff "$AU" "$OVU/admission-usage.go" | grep -c '^>')" = 3 ] || fail "the usage overlay did not change admission/usage.go's three checks: it is not as expected"
+	printf '{"Replace": {"%s": "%s", "%s": "%s"}}\n' "$SU" "$OVU/store-usage.go" "$AU" "$OVU/admission-usage.go" >"$OVU/usage.json"
+	(cd "$ROOT" && nice -n 19 go build -p 2 -overlay "$OVU/usage.json" -o "$WORK/nextgen-nousage" ./cmd/nextgen) >"$OVU/build.txt" 2>&1 ||
+		fail "the usage overlay build failed: $(cat "$OVU/build.txt")"
+	UB=$WORK/nextgen-nousage
+	OUT=$("$UB" debug seed --check 2>&1) || fail "the usage overlay's debug seed --check failed, so its seed is not this tree's: $OUT"
+	MAINPID=$PID
+	U=$WORK/nousage
+	SBIN=$UB start "$U"
+	DMAIN=$D
+	D=$U
+	at "$WORK/tenants.json" root
+	D=$DMAIN
+	stop
+	SBIN=""
+	E0=$("$BIN" log read --dir "$U" | grep -c '"entry":')
+	n0=$(wc -l <"$U.err")
+	rm -f "$U/nextgen.addr"
+	NEXTGEN_TEST_HOOKS=1 "$BIN" server --dir "$U" --tokens "$TOK" --secret-key "$U.secrets.key" --time-scale "$SCALE" >>"$U.out" 2>>"$U.err" &
+	PID=$!
+	i=0
+	while kill -0 "$PID" 2>/dev/null; do
+		[ -f "$U/nextgen.addr" ] && fail "this build opened the API on a store a build of this release made without the usage tables"
+		i=$((i + 1))
+		[ $i -gt 300 ] && fail "this build neither served nor exited within 30 s on a store made without the usage tables"
+		sleep 0.1
+	done
+	wait "$PID"
+	C19=$?
+	PID=""
+	[ "$C19" != 0 ] || fail "this build exited 0 on a store made without the usage tables"
+	REF9=$(tail -n +$((n0 + 1)) "$U.err" | grep '(P0521)')
+	[ -n "$REF9" ] || fail "the refusal does not name P0521: $(tail -n +$((n0 + 1)) "$U.err")"
+	case $REF9 in *"this store was made before usage was counted: its database has no usage tables"*) ;; *) fail "the refusal is not for the missing usage tables: $REF9" ;; esac
+	tail -n +$((n0 + 1)) "$U.err" | grep -E '\((P0506|P0507|P0512|P0522)' && fail "another refusal came with P0521"
+	E1=$("$BIN" log read --dir "$U" | grep -c '"entry":')
+	[ "$E1" = "$E0" ] || fail "the refused start changed the store's entries from $E0 to $E1"
+	SBIN=$UB start "$U"
+	D=$U
+	nx 0 get tenant loop --tenant root --field id
+	D=$DMAIN
+	stop
+	SBIN=""
+	PID=$MAINPID
+	MAINPID=""
+	say "9. a store a build of this release made with no usage or budget tables (an overlay of this tree; its seed is the pin), cleanly stopped, is refused by this build at start, exit $C19, before serving, its $E0 store entries unchanged; that build opens it again:"
+	say "   ${REF9#nextgen server: }"
+	rm -rf "$OVU" "$U" "$U.secrets.key" "$U.out" "$U.err" "$UB"
+	say "PASS 1.9"
 	nested_reads
 	say "PASS 1"
 fi

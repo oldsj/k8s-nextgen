@@ -74,6 +74,22 @@ type reading struct {
 	ends      map[instGen]endRead
 	volumes   map[string]nodeproto.VolumeReport // by node and volume
 	placeable map[string][]string               // by isolation class
+	frames    map[instGen]framedRead
+}
+
+type framedRead struct {
+	f  session.Framed
+	ok bool
+}
+
+func (f *reading) framed(inst ident.ID, gen int64, read func(ident.ID, int64) (session.Framed, bool)) (session.Framed, bool) {
+	k := instGen{inst, gen}
+	if r, ok := f.frames[k]; ok {
+		return r.f, r.ok
+	}
+	x, ok := read(inst, gen)
+	f.frames[k] = framedRead{x, ok}
+	return x, ok
 }
 
 type instGen struct {
@@ -88,7 +104,8 @@ type endRead struct {
 
 func newReading(running, resume runclock.Running) *reading {
 	return &reading{running: running, resume: resume, wall: time.Now(), healths: map[instGen]evidence.Health{},
-		ends: map[instGen]endRead{}, volumes: map[string]nodeproto.VolumeReport{}, placeable: map[string][]string{}}
+		ends: map[instGen]endRead{}, volumes: map[string]nodeproto.VolumeReport{}, placeable: map[string][]string{},
+		frames: map[instGen]framedRead{}}
 }
 
 // health is the report about inst at gen as first read, with its age at the what-if's reading

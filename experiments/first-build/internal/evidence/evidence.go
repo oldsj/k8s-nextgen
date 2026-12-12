@@ -115,8 +115,8 @@ func execKey(e nodeproto.Execution) string {
 	if e.Exit != nil {
 		exit = fmt.Sprintf("%d/%v/%d/%v", e.Exit.Code, e.Exit.OOMKilled, e.Exit.Signal, e.Exit.LostStatus)
 	}
-	return fmt.Sprintf("%s|%v|%v|%v|%v|%s|%d|%s|%s|%s", e.State, e.Ready, e.EverReady, e.PortsAccepting, e.Listening, exit, e.OOMKills,
-		e.PullError, e.StartError, e.VolumeMissing)
+	return fmt.Sprintf("%s|%v|%v|%v|%v|%s|%d|%s|%s|%s|%q|%q", e.State, e.Ready, e.EverReady, e.PortsAccepting, e.Listening, exit, e.OOMKills,
+		e.PullError, e.StartError, e.VolumeMissing, e.FilePath, e.FileError)
 }
 
 // Store holds the counted evidence per instance.

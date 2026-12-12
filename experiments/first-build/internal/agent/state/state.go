@@ -161,9 +161,19 @@ type Record struct {
 	// Assignment is the agent's whole assignment for this execution, kept as the agent
 	// received it, so that adoption can report and reconcile it.
 	Assignment json.RawMessage `json:"assignment,omitempty"`
+	// Files notes each declared file (plans/home-cluster.md, 1.2) without its content, which is
+	// in the execution's files directory while it runs and is removed at its cleanup.
+	Files []FileNote `json:"files,omitempty"`
 
 	EverReady  bool  `json:"ever_ready,omitempty"`
 	MaxReadyMs int64 `json:"max_ready_for_ms,omitempty"`
+}
+
+// FileNote is one declared file of an execution: its path, size and SHA-256 (hex).
+type FileNote struct {
+	Path   string `json:"path"`
+	Bytes  int    `json:"bytes"`
+	SHA256 string `json:"sha256"`
 }
 
 // Exit is what a supervisor writes when its execution ends.

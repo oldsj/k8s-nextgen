@@ -110,7 +110,7 @@ func HoldLines(op, workload, old, new string, inst Instance) []string {
 // generation. Live fields (calls, ready_within, stop_grace) are read from the workload when used.
 var Copies = []kinds.ReadField{kinds.WorkloadImage, kinds.WorkloadCommand, kinds.WorkloadPorts, kinds.WorkloadIsolation,
 	kinds.WorkloadLifecycle, kinds.WorkloadMemory, kinds.WorkloadEnv, kinds.WorkloadMounts,
-	kinds.WorkloadSecrets, kinds.WorkloadSecretVers, kinds.WorkloadUser}
+	kinds.WorkloadSecrets, kinds.WorkloadSecretVers, kinds.WorkloadUser, kinds.WorkloadFiles}
 
 // Runs says whether a placement runs a workload revision: its copied facts equal the
 // revision's, by name. A fact missing on either side reads as absent.

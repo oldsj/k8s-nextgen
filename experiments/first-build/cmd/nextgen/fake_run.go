@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -238,7 +240,7 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 		}
 	}()
 	var echo, version uint64
-	lastGateways, lastOutside, lastSecrets := "", "", ""
+	lastGateways, lastOutside, lastSecrets, lastFiles := "", "", "", ""
 	var vols []nodeproto.Volume
 	var gws []nodeproto.Gateway
 	volState := map[ident.ID]string{} // each volume's last reported state, to print changes
@@ -295,6 +297,10 @@ func (a *agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (code int, 
 				}
 				if o := secretLines(m.Assign.Instances); o != lastSecrets {
 					lastSecrets = o
+					fmt.Print(o)
+				}
+				if o := fileLines(m.Assign.Instances); o != lastFiles {
+					lastFiles = o
 					fmt.Print(o)
 				}
 				inv, _ := a.n.Changed(now)
@@ -529,6 +535,20 @@ func outsideLines(insts []nodeproto.Assignment) string {
 			ds = append(ds, fmt.Sprintf("%s %s:%d/%s", o.Kind, o.Destination, o.Port, o.Protocol))
 		}
 		fmt.Fprintf(&b, "outside %s: %s\n", a.Name, strings.Join(ds, ", "))
+	}
+	return b.String()
+}
+
+// fileLines is what the fake node prints when the declared files its instances are given
+// change (plans/home-cluster.md, 1.2): one line per file, with its size, SHA-256, mode and
+// owner. It prints no content.
+func fileLines(insts []nodeproto.Assignment) string {
+	var b strings.Builder
+	for _, a := range insts {
+		for _, f := range a.Files {
+			s := sha256.Sum256(f.Content)
+			fmt.Fprintf(&b, "file %s generation %d: %s %d bytes sha256 %s mode %04o user %d\n", a.Name, a.Generation, f.Path, len(f.Content), hex.EncodeToString(s[:]), f.Mode, f.User)
+		}
 	}
 	return b.String()
 }

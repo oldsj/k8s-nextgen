@@ -22,6 +22,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/runclock"
+	"github.com/oldsj/k8s-nextgen/internal/session"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -910,6 +911,17 @@ func (in *invocation) placeableFor(class string) []string {
 	return nodes
 }
 
+// filesWithheld says whether the node's last assignment set withheld inst's files at gen for
+// the frame (R0115). A what-if reads it once, and its hypothesis does not change it: what a
+// set withholds follows from the store, not from whether the node is heard.
+func (in *invocation) filesWithheld(inst ident.ID, gen int64) (session.Framed, bool) {
+	in.observe("node.session", "f:"+inst.String())
+	if in.reading != nil {
+		return in.reading.framed(inst, gen, in.c.o.Sessions.FilesWithheld)
+	}
+	return in.c.o.Sessions.FilesWithheld(inst, gen)
+}
+
 // EvidenceChanged invokes the controllers that read an observation a report has changed.
 func (c *Controllers) EvidenceChanged(ch evidence.Change) {
 	key := "i:" + ch.Instance.String()
@@ -923,6 +935,14 @@ func (c *Controllers) EvidenceChanged(ch evidence.Change) {
 // session opens or ends.
 func (c *Controllers) SessionsChanged() {
 	c.observed("sessions", entry.Trigger{Kind: entry.TriggerReport, Observation: "node.session"})
+}
+
+// FramedChanged invokes the controllers that read whether an instance's files were withheld
+// from its node's assignment set for the frame (R0115), when that changes.
+func (c *Controllers) FramedChanged(insts []ident.ID) {
+	for _, id := range insts {
+		c.observed("f:"+id.String(), entry.Trigger{Kind: entry.TriggerReport, Observation: "node.session"})
+	}
 }
 
 func (c *Controllers) observed(key string, t entry.Trigger) {

@@ -303,7 +303,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		}
 		x := end.Exec
 		plainStop := ""
-		if !end.Lost && x.Exit == nil && x.State == "stopped" && x.PullError == "" && x.StartError == "" && x.VolumeMissing.IsZero() {
+		if !end.Lost && x.Exit == nil && x.State == "stopped" && x.PullError == "" && x.StartError == "" && x.VolumeMissing.IsZero() && x.FileError == "" {
 			// A plain stop: the node stopped the execution itself, with no exit to report. When
 			// the workload was held after this generation was placed and is lifted now, the
 			// node's set had left it out: the hold was lifted before the stop was recorded, which
@@ -700,6 +700,8 @@ func describe(e evidence.End) string {
 		return "the sandbox did not start: " + x.StartError
 	case !x.VolumeMissing.IsZero():
 		return "a pinned volume is missing: " + x.VolumeError
+	case x.FileError != "":
+		return "declared file " + x.FilePath + " was not delivered: " + x.FileError
 	case x.Exit != nil && x.Exit.OOMKilled:
 		return fmt.Sprintf("out of memory after %s", secs(time.Duration(x.Exit.RanMs)*time.Millisecond))
 	case x.Exit != nil && x.EverReady:
@@ -741,6 +743,8 @@ func lastEnd(e evidence.End) map[string]string {
 		m["reason"], m["error"] = "start", x.StartError
 	case !x.VolumeMissing.IsZero():
 		m["reason"], m["error"] = "volume", x.VolumeError
+	case x.FileError != "":
+		m["reason"], m["error"], m["path"] = "file", x.FileError, x.FilePath
 	case x.Exit != nil && x.Exit.OOMKilled:
 		m["reason"] = "oom"
 	case x.Exit != nil:

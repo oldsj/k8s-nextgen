@@ -208,6 +208,22 @@ type Assignment struct {
 	// bundle's default. A pinned volume the node makes for this instance has its root owned by
 	// this user; one made before keeps its owner.
 	User string `json:"user"`
+	// Files are the files the workload declares (version 12), as its placement copied them: the
+	// instance runs with each of them or does not start. A session below version 12 is sent
+	// none, and an instance that declares any is sent with a secret delivery that carries an
+	// Error in their place, so an agent that cannot deliver them does not start it.
+	Files []File `json:"files"`
+}
+
+// File is one declared file of an instance (version 12). The node writes Content into a
+// directory of the execution that only root can reach, owned by User (-1: the user the
+// instance's process runs as) with permission bits Mode, and binds it read-only at Path. The
+// node checks the set itself before anything of the instance is made (CheckFiles).
+type File struct {
+	Path    string `json:"path"`
+	Content []byte `json:"content"`
+	Mode    int    `json:"mode"` // 292 is 0444
+	User    int64  `json:"user"`
 }
 
 // SecretDelivery is one secret reference of an instance and the values it resolves to
@@ -365,6 +381,10 @@ type Execution struct {
 	// (R0112).
 	VolumeMissing ident.ID `json:"volume_missing"`
 	VolumeError   string   `json:"volume_error"`
+	// A declared file could not be delivered: the execution failed before its process ran
+	// (version 12, R0114). FilePath is the file's declared path, FileError why.
+	FilePath  string `json:"file_path"`
+	FileError string `json:"file_error"`
 }
 
 // PortResult is one declared port's check.

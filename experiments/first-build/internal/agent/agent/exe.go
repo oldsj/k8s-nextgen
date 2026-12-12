@@ -3,7 +3,10 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -70,6 +73,8 @@ type exe struct {
 	unclean    bool       // ended at adoption; cleaned up after the welcome
 	volMissing ident.ID   // a volume it attaches could not be made or mounted
 	volErr     string
+	filePath   string // a declared file that could not be delivered (R0114), and why
+	fileErr    string
 
 	// after is closed when the previous generation is gone, before this one starts. Only its
 	// channel is kept: a pointer to the previous execution kept every generation in memory,
@@ -115,7 +120,7 @@ func (x *exe) execution(now int64) nodeproto.Execution {
 		PortsAccepting: []nodeproto.PortResult{}, Listening: []int{}, Output: []string{},
 		MemoryLimit: x.limit, MemoryPeak: x.peak, PullError: x.pullErr, StartError: x.startErr,
 		ImageDigest: x.digest, Address: x.a.Address, EverReady: x.everReady, MaxReadyForMs: x.maxReadyMs,
-		Exit: x.exit, VolumeMissing: x.volMissing, VolumeError: x.volErr}
+		Exit: x.exit, VolumeMissing: x.volMissing, VolumeError: x.volErr, FilePath: x.filePath, FileError: x.fileErr}
 	if x.r != nil {
 		e.Address, e.IPv4 = x.r.Address, x.r.IPv4
 	}
@@ -183,13 +188,15 @@ func (x *exe) start() bool {
 	}
 	ns, veth := netns.Names(x.id)
 	// The record is a file on the node's disk, so it holds the assignment without any
-	// secret's value: the names, versions and paths stay, for adoption.
+	// secret's value: the names, versions and paths stay, for adoption. A declared file's
+	// content is left out of it too; each file's path, size and digest are kept beside it.
 	raw, _ := json.Marshal(withoutSecretValues(a))
 	r := &state.Record{ID: x.id, Instance: a.Instance.String(), Generation: uint64(a.Generation), Phase: state.Preparing,
 		Image: a.Image, Args: a.Command, Env: envList(a.Env), Memory: a.Memory, Ports: portList(a.Ports),
 		Address: addr.String(), NetNS: ns, Veth: veth, Cgroup: sandbox.CgroupPath(x.id),
 		Bundle: filepath.Join(x.dir, "bundle"), Runsc: ag.rs.Path, RunscRoot: ag.rs.Root,
-		RunscArgs: rootfsArgs(ag.o.RootfsWrites), CreatedBoot: state.BootNanos(), Assignment: raw}
+		RunscArgs: rootfsArgs(ag.o.RootfsWrites), CreatedBoot: state.BootNanos(), Assignment: raw,
+		Files: fileNotes(a.Files)}
 	fail := func(f func()) bool {
 		x.cleanup(r)
 		clearSecretValues(a)
@@ -199,8 +206,17 @@ func (x *exe) start() bool {
 			x.output = lastLines(filepath.Join(x.dir, "log"), 5)
 			x.a = withoutSecretValues(x.a)
 		})
-		ag.logf("failed %s: %s%s%s", x.id, x.pullErr, x.startErr, x.volErr)
+		ag.logf("failed %s: %s%s%s%s", x.id, x.pullErr, x.startErr, x.volErr, ifs(x.fileErr != "", "file "+x.filePath+": "+x.fileErr))
 		return false
+	}
+	// A declared file the node cannot deliver: the execution fails before its process runs,
+	// and the report names the file (R0114).
+	fileFail := func(path, msg string) bool {
+		if path == "" {
+			path = "(all)" // a count or a total, not one file
+		}
+		os.WriteFile(filepath.Join(x.dir, "log"), []byte("file "+path+": "+msg+"\n"), 0o600)
+		return fail(func() { x.filePath, x.fileErr = path, msg })
 	}
 	if err := ag.d.WriteRecord(r); err != nil {
 		return fail(func() { x.startErr = err.Error() })
@@ -221,6 +237,10 @@ func (x *exe) start() bool {
 			os.WriteFile(filepath.Join(x.dir, "log"), []byte(msg+"\n"), 0o600)
 			return fail(func() { x.startErr = msg })
 		}
+	}
+	// The files, checked by the node itself as plan checked them (nodeproto.CheckFiles).
+	if p, err := nodeproto.CheckFiles(a.Files, mountPaths(a.Volumes), secretPaths(a.Secrets)); err != nil {
+		return fileFail(p, "the node refuses this instance's files: "+err.Error())
 	}
 	dg, _, err := ag.cache.Pull(a.Image)
 	if err != nil {
@@ -290,9 +310,27 @@ func (x *exe) start() bool {
 				r.Spec = o.SpecDir
 			}
 		}
+		// Declared files: written into the execution's own directory, which only root can
+		// reach, each with its mount point made beneath the image's root with no symlink
+		// followed, and bound read-only (sandbox.WriteFiles).
+		if len(a.Files) > 0 {
+			uid, gid, err := sandbox.SpecUserAs(r.Bundle, a.User)
+			if err != nil {
+				return err
+			}
+			fb, err := sandbox.WriteFiles(filepath.Join(x.dir, "files"), r.Bundle, uid, gid, a.Files)
+			if err != nil {
+				return err
+			}
+			o.ReadOnly = append(o.ReadOnly, fb...)
+		}
 		return sandbox.PatchSpec(r.Bundle, o)
 	}
 	if err := step(); err != nil {
+		var fe *sandbox.FileError
+		if errors.As(err, &fe) {
+			return fileFail(fe.Path, fe.Err.Error())
+		}
 		return fail(func() { x.startErr = err.Error() })
 	}
 	// The record says started before the supervisor exists, so an agent killed in between
@@ -565,6 +603,9 @@ func cleanup(d *state.Dir, rs sandbox.Runsc, r *state.Record) {
 		os.RemoveAll(r.Bundle)
 	}
 	sandbox.RemoveSecrets(r.ID) // every value the node held for the execution
+	// The declared files' copies (plans/home-cluster.md, 1.2): the record keeps each one's
+	// path, size and digest, and no content stays on the node once the execution ended.
+	sandbox.RemoveFiles(filepath.Join(d.ExecDir(r.ID), "files"))
 	// The log is cut to its last MiB, and log.1 goes: an ended execution's output stays
 	// readable through the API under that cap, at the same positions (outlog;
 	// plans/home-cluster.md, 1.1).
@@ -770,7 +811,45 @@ func withoutSecretValues(a nodeproto.Assignment) nodeproto.Assignment {
 		ds[i] = d
 	}
 	a.Secrets = ds
+	// A declared file's content is in the execution's own files directory while it runs, and
+	// nowhere else on the node: not in the record, and not kept in memory once it started.
+	fs := make([]nodeproto.File, len(a.Files))
+	for i, f := range a.Files {
+		f.Content = nil
+		fs[i] = f
+	}
+	a.Files = fs
 	return a
+}
+
+// fileNotes is what the record keeps of each declared file: its path, size and SHA-256.
+func fileNotes(fs []nodeproto.File) []state.FileNote {
+	var out []state.FileNote
+	for _, f := range fs {
+		s := sha256.Sum256(f.Content)
+		out = append(out, state.FileNote{Path: f.Path, Bytes: len(f.Content), SHA256: hex.EncodeToString(s[:])})
+	}
+	return out
+}
+
+// mountPaths are the paths of the volumes an instance attaches; secretPaths those of its
+// secret files and directories. A declared file meets neither (nodeproto.CheckFiles).
+func mountPaths(vs []nodeproto.Attach) []string {
+	var out []string
+	for _, v := range vs {
+		out = append(out, v.Path)
+	}
+	return out
+}
+
+func secretPaths(ds []nodeproto.SecretDelivery) []string {
+	var out []string
+	for _, d := range ds {
+		if d.Deliver == "file" {
+			out = append(out, d.Path)
+		}
+	}
+	return out
 }
 
 // secretDeliveries turns an assignment's secrets into the files to write and the

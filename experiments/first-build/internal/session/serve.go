@@ -295,7 +295,7 @@ func (r *Registry) open(n *node, nc *nodeproto.Conn, h *nodeproto.Hello, tok Tok
 	}
 	n.hello = helloFacts{key: key, run: h.Run, classes: classes, runtime: rt, capability: h.Capability}
 	if n.inc != h.Incarnation {
-		n.inc, n.told = h.Incarnation, map[instGen]bool{}
+		n.inc, n.told, n.filed = h.Incarnation, map[instGen]bool{}, map[instGen]bool{}
 	}
 	r.mu.Unlock()
 	if old != nil {
@@ -585,6 +585,32 @@ func (r *Registry) writer(n *node, c *conn) {
 	}
 }
 
+// setFramed records the instances whose files node's set now withholds for the frame, and
+// returns each instance whose record began, ended or changed.
+func (r *Registry) setFramed(node string, now map[ident.ID]Framed) []ident.ID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var changed []ident.ID
+	for id, f := range r.framed {
+		if f.Node != node {
+			continue
+		}
+		if g, ok := now[id]; !ok || g.Generation != f.Generation {
+			delete(r.framed, id)
+			changed = append(changed, id)
+		}
+	}
+	for id, f := range now {
+		if g, ok := r.framed[id]; !ok || g.Generation != f.Generation || g.Node != f.Node {
+			if !slices.Contains(changed, id) {
+				changed = append(changed, id)
+			}
+		}
+		r.framed[id] = f
+	}
+	return changed
+}
+
 // assign sends the node's assignment set if it differs from the last one sent.
 func (r *Registry) assign(n *node, c *conn) {
 	v, err := r.o.Store.Read(r.ctx, r.o.Budget)
@@ -718,6 +744,31 @@ func (r *Registry) assign(n *node, c *conn) {
 	// The last set sent is remembered as a digest, so no second copy of a key or a secret's
 	// value is kept for the comparison.
 	signIns := r.signIns(n, sis, signKey, withheld)
+	// Declared files (files.go): none to an agent below version 12, and none for the instances
+	// whose files would take the set past one frame.
+	filesForVersion(set, c.protocol)
+	r.mu.Lock()
+	filed := maps.Clone(n.filed)
+	r.mu.Unlock()
+	over, total := fitFrame(set, func() int {
+		b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns})
+		defer clear(b)
+		return len(b)
+	}, func(a nodeproto.Assignment) bool { return filed[instGen{a.Instance, a.Generation}] })
+	framed := map[ident.ID]Framed{}
+	if len(over) > 0 {
+		var names []string
+		for _, i := range over {
+			framed[set[i].Instance] = Framed{Node: n.name, Generation: set[i].Generation, Total: total, Cap: nodeproto.AssignBudget}
+			names = append(names, set[i].Name)
+		}
+		slices.Sort(names)
+		r.o.Logf("node %s: the declared files of %s were not sent: with them the assignment set would encode to %d bytes, past the %d one frame carries", n.name, strings.Join(names, ", "), total, nodeproto.AssignBudget)
+	}
+	changed := r.setFramed(n.name, framed)
+	if len(changed) > 0 && r.o.OnFramed != nil {
+		r.o.OnFramed(changed)
+	}
 	b, _ := json.Marshal(nodeproto.Assign{Instances: set, Gateways: gws, Volumes: vols, Certificates: certs, SignIns: signIns})
 	sum := sha256.Sum256(b)
 	clear(b)
@@ -727,6 +778,17 @@ func (r *Registry) assign(n *node, c *conn) {
 		r.mu.Unlock()
 		return
 	}
+	// The instance generations whose files this set carries, and those an earlier set to this
+	// incarnation carried, while they are still in the set: they keep their files when a
+	// later set must withhold some.
+	keep := map[instGen]bool{}
+	for _, a := range set {
+		k := instGen{a.Instance, a.Generation}
+		if n.filed[k] || len(a.Files) > 0 {
+			keep[k] = true
+		}
+	}
+	n.filed = keep
 	c.lastSet = digest
 	c.version++
 	for _, a := range set {

@@ -1,0 +1,4 @@
+[
+  {"name": "About this site", "href": "about.html"},
+  {"name": "The links, as data", "href": "links.json"}
+]

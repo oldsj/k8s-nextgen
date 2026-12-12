@@ -288,6 +288,11 @@ func server(args []string) error {
 			if ctrls != nil {
 				ctrls.SessionsChanged()
 			}
+		},
+		OnFramed: func(insts []ident.ID) {
+			if ctrls != nil {
+				ctrls.FramedChanged(insts)
+			}
 		}})
 	if err := reg.Start(ctx); err != nil {
 		return err

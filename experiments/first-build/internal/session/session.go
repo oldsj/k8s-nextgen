@@ -53,6 +53,10 @@ type Options struct {
 	// OnPlaceable is called, outside the registry's lock, when a node's connection opens or
 	// closes, so the controllers can place what waited for a node.
 	OnPlaceable func()
+	// OnFramed is called, outside the registry's lock, with each instance whose files a node's
+	// assignment set began or stopped withholding for the frame (files.go), so the diagnoses
+	// controller opens or ends R0115.
+	OnFramed func(insts []ident.ID)
 	// Keys reads a recorded version of a secret: the certificate keys sent to gateway nodes,
 	// and every field of each secret an instance on the node runs. Without it, no certificate
 	// is sent, and an instance that names a secret is sent an error in place of its values.
@@ -93,6 +97,9 @@ type Registry struct {
 	cluster int          // the cluster version, read at Start; the handshake refuses releases below it minus one
 	prefix  netip.Prefix // the cluster's /48, from the root tenant's identity
 	startAt time.Time    // when Start ran, for `node`
+	// framed is each instance whose files its node's last assignment set withheld because the
+	// set would pass one frame (files.go), held in memory only.
+	framed map[ident.ID]Framed
 }
 
 type instGen struct {
@@ -117,6 +124,9 @@ type node struct {
 	// say it enforces sign-in, and signInNote why a gateway's sign-in was not sent, if it was not.
 	withheld   []string
 	signInNote string
+	// filed is each instance generation whose declared files a set sent to this incarnation
+	// carried: when a set must withhold files, these keep theirs (files.go, fitFrame).
+	filed map[instGen]bool
 	// seen is when the recorded key was last seen live, by the wall clock (token times are wall
 	// clock): set at each welcome, whose key is then the recorded one, at each frame on the
 	// current connection, and at that connection's end from the agent's side. A silent
@@ -172,7 +182,7 @@ func New(o Options) *Registry {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	return &Registry{o: o, nodes: map[string]*node{}}
+	return &Registry{o: o, nodes: map[string]*node{}, framed: map[ident.ID]Framed{}}
 }
 
 // Start loads the recorded nodes, then ends the record of each node given as lost at a
@@ -240,7 +250,7 @@ func (r *Registry) load(ctx context.Context) (lost []string, err error) {
 func (r *Registry) nodeLocked(name string) *node {
 	n := r.nodes[name]
 	if n == nil {
-		n = &node{name: name, told: map[instGen]bool{}}
+		n = &node{name: name, told: map[instGen]bool{}, filed: map[instGen]bool{}}
 		r.nodes[name] = n
 	}
 	return n
@@ -401,6 +411,15 @@ func (r *Registry) placeableChanged() {
 func (r *Registry) logf(format string, args ...any) { r.o.Logf(format, args...) }
 
 func secs(d time.Duration) string { return fmt.Sprintf("%.1f s", d.Seconds()) }
+
+// FilesWithheld says whether the last assignment set sent to inst's node withheld the files of
+// inst at generation gen because, with them, the set would pass one frame (R0115).
+func (r *Registry) FilesWithheld(inst ident.ID, gen int64) (Framed, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f, ok := r.framed[inst]
+	return f, ok && f.Generation == gen
+}
 
 // EnforcesSignIn says whether a node's agent enforces sign-in. known is false for a node with
 // no session since the control plane started: nothing is known of its agent, and it is sent

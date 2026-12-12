@@ -470,6 +470,12 @@ var SeedPins = map[int]string{
 	// controllers' declarations read the hold (instances also stop_grace, outcomes an
 	// instance's last_end), so a release 6 store is refused at start (P0522).
 	7: "sha256:fc30f37089892d73baf2712f960891d19c44b8ac74987378ec1193b2a7a0ded2",
+	// Files in a workload (plans/home-cluster.md, 1.2): the workload gains files and the
+	// placement copies them; R0114, and R0115 for files a node's assignment set withholds
+	// for the frame. The placement's copies change, so a release 7 store is refused at start
+	// (P0512), and with that set aside the instances, outcomes and diagnoses controllers'
+	// declarations read the files (and diagnoses R0114 and R0115) (P0522).
+	8: "sha256:76eb7574f16901e4806deece66b2400467ad5de1e86c8944ba152353ac299d22",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

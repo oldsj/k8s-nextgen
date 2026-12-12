@@ -430,6 +430,8 @@ func assignment(v store.View, k Kinds, w, in, p store.Object) nodeproto.Assignme
 		}
 		a.Secrets = append(a.Secrets, d)
 	}
+	// The files the placement copied (version 12), their content decoded.
+	a.Files = nodeFiles(Files(k.Placement, p))
 	// outside is live, as plan checked it (admission.OutsideDestination); here each is only
 	// sorted into its kind and canonical form.
 	a.Outside = []nodeproto.Outside{}

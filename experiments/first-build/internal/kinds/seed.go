@@ -127,7 +127,8 @@ var seedKinds = []struct{ name, def string }{
 		` + workloadSecretFields + `,
 		{"name":"outside","type":{"base":"list","elem":{"base":"record","fields":[{"name":"destination","type":{"base":"string","max_len":253},"required":true},{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"default":[],"effect":"live"},
 		{"name":"user","type":{"base":"string","max_len":21},"effect":"restart"},
-		{"name":"hold","type":{"base":"enum","values":["none","recovering"]},"default":"none","effect":"live"}],
+		{"name":"hold","type":{"base":"enum","values":["none","recovering"]},"default":"none","effect":"live"},
+		{"name":"files","type":` + fileRecord + `,"default":[],"effect":"restart"}],
 		"diagnoses":` + workloadDiagnoses + `}`},
 	// A volume (plans/home-trial.md, C1). Pinned is the one class built: a thick LV on one node,
 	// which its volume_node decision fixes at the first placement of a workload that attaches it.
@@ -241,7 +242,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"state","type":{"base":"enum","values":["joined","removed"]},"default":"joined","effect":"live"},
 		{"name":"boot","type":{"base":"string","max_len":36},"default":"","effect":"live"}]}`},
 	{"placement", `{"class":"decision","converges":"commit",
-		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts","workload.secrets","workload.secret_versions","workload.user"],"fields":[
+		"copies":["workload.image","workload.command","workload.ports","workload.isolation","workload.lifecycle","workload.memory","workload.env","workload.mounts","workload.secrets","workload.secret_versions","workload.user","workload.files"],"fields":[
 		{"name":"instance","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
@@ -258,7 +259,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"indexed":true,"effect":"live"},
 		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"ref","ref":"volume"},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"effect":"live"},
 		` + placementSecretFields + `,
-		{"name":"user","type":{"base":"string","max_len":21},"effect":"live"}]}`},
+		{"name":"user","type":{"base":"string","max_len":21},"effect":"live"},
+		{"name":"files","type":` + fileRecord + `,"effect":"live"}]}`},
 	// volume_node fixes a Pinned volume's node, once, at the first placement that needs it.
 	// replacement is the volume's replacements when it was fixed: `volume replace --empty`
 	// raises the volume's count, and the next placement fixes the volume again, empty.
@@ -397,13 +399,24 @@ const secretRefRecord = `{"base":"list","elem":{"base":"record","fields":[
 	{"name":"mode","type":{"base":"string","max_len":4},"default":"0400"},
 	{"name":"user","type":{"base":"int","min":0,"max":4294967294}}]}}`
 
+// fileRecord is a workload's files and its placement's copy (plans/home-cluster.md, 1.2): each
+// a path, its content as text or as base64 (plan refuses both or neither), its mode as octal
+// digits and its owner's uid (absent: the process's). The bounds here are each one file's at
+// most; plan holds a workload to 64 files and 512 KiB in all once decoded (admission/files.go).
+const fileRecord = `{"base":"list","elem":{"base":"record","fields":[
+	{"name":"path","type":{"base":"string","max_len":255},"required":true},
+	{"name":"text","type":{"base":"string","max_len":524288}},
+	{"name":"base64","type":{"base":"string","max_len":699052}},
+	{"name":"mode","type":{"base":"string","max_len":4},"default":"0444"},
+	{"name":"user","type":{"base":"int","min":0,"max":4294967294}}]}}`
+
 const workloadSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"default":[],"effect":"restart"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"default":{},"effect":"restart"}`
 
 const placementSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"effect":"live"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"effect":"live"}`
 
-// workloadDiagnoses are the thirteen declarations on the workload kind (plans/stage2.md, "The
+// workloadDiagnoses are the fifteen declarations on the workload kind (plans/stage2.md, "The
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
@@ -474,7 +487,17 @@ const workloadDiagnoses = `[
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"since","type":{"base":"string"},"required":true},
 	          {"name":"by","type":{"base":"string"},"required":true}],
 	 "message":"{workload} is held (recovering) since {since}, set by {by}: its instance is stopped and none is placed",
-	 "help":"a hold is set while the workload's data is restored. Lift it with a changeset that sets hold to none: its plan shows what starts"}]`
+	 "help":"a hold is set while the workload's data is restored. Lift it with a changeset that sets hold to none: its plan shows what starts"},
+	{"code":"R0114","title":"the node could not deliver a declared file",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"path","type":{"base":"string"},"required":true},
+	          {"name":"node","type":{"base":"string"},"required":true},{"name":"error","type":{"base":"string"},"required":true}],
+	 "message":"{workload} is not started: node {node} could not deliver its file {path}\nthe node said: {error}",
+	 "help":"the instance runs with every declared file or does not start. Change the file's path, or the image, so that the path's parent directories are directories in the image and none is a symbolic link"},
+	{"code":"R0115","title":"the node's assignment set cannot carry the workload's declared files",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
+	          {"name":"total","type":{"base":"string"},"required":true},{"name":"cap","type":{"base":"string"},"required":true}],
+	 "message":"{workload}'s declared files are not sent to node {node}: with them the node's assignment set would encode to {total} bytes, past the {cap} bytes one 4 MiB frame of the node protocol carries\nthe instance that runs keeps running; a new one, or this one after a restart, does not start until its files fit",
+	 "help":"every declared file of every instance on a node travels in one frame, as base64: about 3 MiB of declared files in all, about five workloads at the 512 KiB cap. The instance new to the node loses its files first. Place the workload on another node, or put the files in its image or on a volume"}]`
 
 // volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
 // secretDiagnoses are the secret kind's. The secrets controller opens R0501 at start for each

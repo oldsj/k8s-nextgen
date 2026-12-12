@@ -196,11 +196,15 @@ func isScalar(t reflect.Type) bool {
 // still serves a version-10 agent, whose schema is 10's pin: it sends such an agent neither
 // message, and `logs` says the agent carries no output (OutputSince). An agent sends this
 // binary's own schema hash, so a version-11 agent is refused S0105 by a version-10 control
-// plane: install the control plane first. Earlier versions stay pinned so their hashes are on
-// record.
+// plane: install the control plane first. Version 12 is the files slice's
+// (plans/home-cluster.md, 1.2): each instance's declared files (Assignment.files), and a file
+// the node could not deliver (Execution.file_path, file_error). The control plane still serves
+// versions 10 and 11: it sends such an agent no file, and an instance that declares any is
+// sent with a secret delivery whose Error says why, which every agent since version 7 refuses
+// to start (FilesSince). Earlier versions stay pinned so their hashes are on record.
 const (
 	ProtocolMin = 10
-	ProtocolMax = 11
+	ProtocolMax = 12
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -225,6 +229,8 @@ var Pinned = map[int]string{
 	10: "sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28",
 	// 11 adds Msg.output_request and Msg.output.
 	11: "sha256:a9a7ea71bb130327123449407ffb1ba8ff99a2ba046e40fcd031a2fe58150679",
+	// 12 adds Assignment.files (File), and Execution.file_path and file_error.
+	12: "sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

@@ -1671,3 +1671,141 @@ The check ran about 40 attacks and found nothing ran as uid 0 and a refused star
 - **The documents sentence.** The brief asked for one sentence of `docs/build-plan.md`'s Status paragraph to be replaced. That sentence came to main after this worktree's base (`f20e0f5`), so it is not in this tree and was not edited here. The sentence for the merge, in its place: "The node agent refuses to start an execution whose process would run as uid 0, from the workload's `user` or from the image, and reports R0109 with the fix; group 0 is allowed, and so is a user name that the image's own `/etc/passwd` maps to a number other than 0."
 
 Results of the round, from `experiments/first-build`, `NEXTGEN` unset: see the hand-back's PASS lines (`scripts/no-root.sh` on the test VM, and `scripts/precheck.sh scripts/no-root.sh`).
+
+## Build log: measuring an install
+
+Built on `7fe0503`, release 8. One builder, in its own worktree; nothing committed. It serves outcome E of the goal, in the owner's words: "A small household install, run and measured: one page, one proxy, one database app on the standing install, with availability, idle memory and CPU, disk growth and every manual intervention recorded across a reboot, a release and a recovery drill." It is the tool for decision 14 ("The week is measured from a second machine"). No Go change, no seed change, no release raise, no node protocol change.
+
+### What was built
+
+`scripts/measure.sh` measures a running install from the laptop and changes nothing on it. Its verbs:
+
+- **`probe`** runs until stopped. Every `PROBE_EVERY` seconds (10) it sends one GET to each target of a targets file (`LABEL URL STATUS [TEXT]`), all at once, each with `PROBE_TIMEOUT` (5, always below the interval). It appends one line per request to `probe.tsv`: the UTC time, the label, the HTTP status or `curl:N`, the seconds, and ok or fail. `CODE:body` means the status was right and the body lacked the text. Each round starts with a heartbeat line, so the report can tell no samples from down. Rounds keep a fixed schedule; after a laptop sleep the schedule starts again from the time it wakes. curl gets the settings' root (`--cacert`) and `--resolve` entries. It is given `--max-redirs 0` and `--proto =http,https`, and no request body.
+- **`sample`** runs until stopped, or once with `--once`. Every `SAMPLE_EVERY` seconds (300) it pipes one bash script into `$MEASURE_SSH bash -s`, so each sample is one ssh call. The script only reads, and writes no file on the machine (What it reads, below). The laptop prefixes each `component<TAB>figure<TAB>value` line with the sample's UTC time and appends it to `sample.tsv`. A sample that fails, or outruns `SAMPLE_TIMEOUT` (120 s), is recorded as `sample error`, with the exit code and the start of its error output.
+- **`note "TEXT"`** appends the UTC time and the text to `interventions.tsv`.
+- **`report [--since T] [--until T] [--tsv]`** reads the three files alone, through `scripts/measure_report.py` (standard library, `python3 -I`). Availability, per label: the requests, the share ok, each outage with its start and length, and the longest. An outage runs from the first failed request to the first ok one after it, so it is measured to within one interval. Then the gaps. A gap is two heartbeats further apart than 1.5 intervals plus 2 s. It is never counted as an outage, and an outage that spans one says so. Resources, per component: the median memory when idle and the largest, and CPU as a share of one core between two samples of the same process or execution. That is the median when idle and the largest. Disk per item: first, last and growth per day. Then the reboots (a changed boot id), the restarts (a changed pid or start time) and the executable changes (a changed hash) of the server, the agent and the gateway, samples where one of them was not running, and the interventions in order. `--tsv` prints the same figures as `section, key, figure, value` lines.
+- **`start`, `stop`, `status`.** `start` runs `probe`, and `sample` when `MEASURE_SSH` is set, under `nohup` in the background. Each holds a `caffeinate -i -w PID` assertion on its own PID, so the assertion ends with it. Their pid files go in the output folder, and a second `start` is refused while either runs. `stop` ends them.
+- **`selftest`** runs the prober and the report against a local `python3 -m http.server` on a random high port, in a folder of its own under `TMPDIR`. It takes the server down for 8 s and stops the prober for 8 s, and checks four things: one outage of 6 to 12 s, one gap that is not an outage, a body without its text never ok, and a second start refused. The pre-check runs this.
+
+Settings come from the environment or from a file given with `-c`. The output folder is `MEASURE_OUT`, by default `~/.nextgen-measure`, and a folder under the repository is refused. The script names no host, address, domain or application; its examples use `example.test` and documentation addresses.
+
+### What the sampler reads, and where the names come from
+
+Nothing was guessed. Each name below is read from the place given:
+
+| What | How it is found | Source |
+|---|---|---|
+| The server, the agent, the gateway | `ps -eo pid=,args=`: an executable whose name starts `nextgen`, first argument `server`, `agent` (not `agent drain`, `volumes` or `clean`) or `gateway`. Folders come from the arguments `--dir`, `--image-cache` and `--volume-group`. | `scripts/home-trial/nextgen-{server,agent,gateway}.service`, `ExecStart` |
+| Their units' cgroups | `/proc/PID/cgroup`. It is read only when the path ends in `nextgen*.service`, so the process has a unit of its own: `memory.current` and `cpu.stat` `usage_usec`. Anything else is recorded as `unit shared` and not read. | the same units; systemd puts each service in `system.slice/<unit>` |
+| Each process | `/proc/PID/stat` (utime + stime, and the start time for its identity) and `/proc/PID/status` `VmRSS`. `sha256sum /proc/PID/exe`, its first 12 hex digits. | |
+| Supervisors | `nextgen supervise DIR/exec/ID`, one per execution: their number and summed RSS. They live in the agent's unit cgroup (`KillMode=process`). | `internal/agent/sandbox/supervise.go` |
+| Each running instance's sandbox | `/sys/fs/cgroup/nextgen/<execution id>` with at least one process in `cgroup.procs`: `memory.current`, `memory.peak`, `cpu.stat` `usage_usec`, and the summed RSS of its processes. It is named by `"instance"` in the agent's `DIR/exec/<id>/record.json`. | `internal/agent/sandbox/cgroup.go`, `internal/agent/state/state.go` |
+| The machine | `/proc/sys/kernel/random/boot_id` (8 characters), `/proc/uptime`, `/proc/loadavg`, `/proc/meminfo` (`MemTotal`, `MemAvailable`), the CPU count. | |
+| Disk | One `du -sbx` per sample, over each server's `--dir`, each image cache (`--image-cache`, else the agent's `DIR/images`), and each child of the agent's `--dir` but `volumes/` and the cache. `-x` keeps it out of every other filesystem, so it never enters a volume, which the agent mounts at `DIR/volumes/<id>`. Then `df -B1 /` for the root filesystem. | `internal/agent/agent/volumes.go`, `internal/agent/agent/agent.go` |
+| The store | Regular files directly in `raft/` and `raft/history/`, which hold the log, counted as `member.Sizes` counts them. `state.db*`, `snap/`. The last index comes from the server's own executable: `/proc/PID/exe log verify --dir DIR`, which "never writes, so it can run beside a server". `MEASURE_LOG_INDEX=0` leaves it out. | `internal/store/member/sizes.go`, `cmd/nextgen/log.go` |
+| Volumes | The agent's own executable: `agent volumes --volume-group VG --json` ("It reads only, and needs no agent running"), giving each LV's label, size and mount. `df -B1` on each mount (statfs, no walk). `vgs` for the group's size and free space. | `cmd/nextgen/agent.go`, `internal/agent/volume` |
+
+**Differences from the brief, and why.**
+
+- **No thin pool.** The build's volumes are thick logical volumes, `ngv-<id>`, one per volume (`internal/agent/volume/volume.go`), so there is no pool and no data percent. In their place the sampler records the volume group's size and free space, and each volume's LV size and its filesystem's used and total bytes.
+- **The release number is not read.** Every route of the server needs a token (`internal/api/server.go`), and no read-only command prints the release. The sampler records `release needs a token`, and a short hash of each running executable. The report reads a changed hash as a release change, and a changed pid or start time as a restart.
+- **The store's index is read without a token,** from the kept log by `nextgen log verify`. It reads the whole kept log at every sample.
+- **Redirects are never followed,** not even to a host in the targets file. A target whose answer is a redirect declares the status it expects (302 for a signed-in route).
+- **`selftest`** is added so that the pre-check has a check to run that needs no machine.
+- **`MEASURE_SSH` is a command, not a host:** `ssh host` or `orb -m VM -u root`, given `bash -s`.
+
+**Idle, decided this way:** a sample is idle when no note falls in the `MEASURE_IDLE_GUARD` seconds before it (900). A CPU interval between two samples is idle when no note falls inside it, nor in the guard before its start. A reboot, a release or a drill is to be marked by a note, and the 15 minutes after it are not idle. A reboot without a note shows in EVENTS, and its samples still count as idle. A process restart breaks the CPU series: no share is taken across two identities.
+
+### Access: what needs root
+
+The sampler runs as the user `MEASURE_SSH` logs in as. If that is not root, it uses `sudo -n` where it works (`MEASURE_SUDO=auto`). Otherwise it reads what it can and records each thing it could not as `sample unreadable`. As an ordinary user, by the modes the build sets:
+
+- **Readable without root:** `/proc/PID/stat`, `status` and `cgroup`; the cgroup files (`memory.current`, `memory.peak`, `cpu.stat`, `cgroup.procs`); the machine's figures; `df /`.
+- **Root, or `sudo -n`:**
+  - `sha256sum /proc/PID/exe` for processes of another user;
+  - the server's folder (made 0700 by `install.sh`): `du`, `find raft/`, and `nextgen log verify`;
+  - the agent's folder (its `exec/` is 0700): `ls`, `record.json` for the instance names, and `du`;
+  - the image cache, probably, by the same rule;
+  - `nextgen agent volumes`, `vgs`, and `df` on the volume mounts under the agent's folder.
+
+  Without them a sample still has every process's memory and CPU, every sandbox's cgroup figures under the execution id, and the machine. It loses disk use, the index, the volumes, the instance names and the executable hashes. The supervisor's `TRIAL_SSH` is root or passwordless sudo (`scripts/home-stand.sh`), so on the standing install everything is read.
+
+### Files
+
+- `scripts/measure.sh` (new), `scripts/measure_report.py` (new), this log. Nothing else.
+
+### Results
+
+From `experiments/first-build`, on the laptop:
+
+- `bash -n scripts/measure.sh` and `shellcheck scripts/measure.sh`: clean. The sampler's script, taken out of the heredoc, passes `bash -n`, and `shellcheck -s bash` with SC2086 and SC2046 excluded (word splitting is meant there). `python3 -I -m py_compile scripts/measure_report.py`: ok.
+- **Try 1, the prober against a local web server.** `python3 -m http.server` on a high port on 127.0.0.1, one target `page http://127.0.0.1:PORT/ 200 hello measure`, defaults (`PROBE_EVERY=10`, `PROBE_TIMEOUT=5`). The server ran 40 s, was down 30 s, and ran again. The prober was stopped for 20 s with `stop` and started again, and one note was written. The second `start` was refused ("already running"). The report: `page: 16 requests, 13 ok (81.25%), 1 outage(s)`, the outage at 14:24:19 for 30 s (first failure `curl:7`; the server went down at 14:24:10 and came back at 14:24:40), and `gaps with no samples (not outages): 1` of 21 s, the prober's stop. An earlier run at `PROBE_EVERY=2` with a second target gave the same outage, 30 s, and a gap of 21 s.
+- **`scripts/measure.sh selftest`:** `measure selftest: PASS` (one outage of 8 s, one gap of 9 s, the body check, the second start refused).
+- **Try 2, the sampler against the laptop's test VM,** `MEASURE_SSH="orb -m $STAGE4_VM -u root"`, `sample --once`, six times between 14:13 and 14:21 UTC. Another agent held the VM and ran its tests there; nothing was started, stopped, written or removed on it. Each sample took 6 to 93 ms on the VM.
+  - Five samples found no build process: machine figures, `df /`, and `processes server 0`.
+  - One, at 14:19:02, found a server and an agent of the other agent's test: their identity, CPU, RSS (42 MiB and 26 MiB), `unit shared` (not systemd units, so no cgroup was read), their executable's hash (one binary), the server's folder (2.7 MiB), its log (213 KiB), database (2.5 MiB) and snapshots (0), `store:server last_index 43` from `log verify`, the agent's folder and image cache, and `volume_group none`.
+  - No instance cgroup, gateway, supervisor or volume was there in any sample.
+  - Twice more as the VM's ordinary user with `MEASURE_SUDO=no`: `sample access plain`, the same machine figures. No build process was running then, so the reads that need root were not seen refused (Access, above, is from the modes).
+- **The report against those samples** printed both processes' memory, each disk item, `store:server last index 43 -> 43`, and `no server process in 5 of 6 samples`.
+- **The sampler's failure paths, on the laptop:** `MEASURE_SSH=false` writes `sample error exit 1`. A stand-in that sleeps 30 s with `SAMPLE_TIMEOUT=3` is killed at 3 s and writes `sample error exit 143`.
+- **The parsers on synthetic input,** on the laptop:
+  - The `ps` parser picks two servers (one `--dir=X`), two agents (one with `--volume-group` empty, as `${NEXTGEN_VOLUME_GROUP}` empty leaves it), the gateway and a supervisor. It skips `agent drain`, `agent volumes`, `python3 nextgen server` and `grep nextgen server`.
+  - The volumes parser reads `agent volumes --json` output, labelled and unlabelled.
+- `scripts/precheck.sh scripts/measure.sh selftest`, NEXTGEN unset: build 4 s, vet 1 s, imports, stage1 55 s, stage1-symlink 52 s, measure 38 s, `PRECHECK PASS`.
+- `gofmt -l cmd internal`: nothing (no Go file changed).
+
+### Each new sub-step broken once
+
+Each break was made in a copy of the two files with `sed`, in a scratch folder, so the tree was never edited. Each was run through the check that guards it, and each failed:
+
+- **B1, the body check** (the `grep -F` of the text never runs): `CHECK FAIL: a body without the text is not ok`.
+- **B2, the heartbeat** (the heartbeat line not written): the prober's 8 s stop no longer shows. `CHECK FAIL: one gap of about 8 s`.
+- **B3, the end of an outage** (an ok request does not close it): `page: 15 requests, 11 ok (73.33%), 8 outage(s)` and `CHECK FAIL: one closed outage of about 8 s for page`.
+- **B4, the refusal of an output folder under the repository** (the pattern made unreachable): `CHECK FAIL: an output folder under the repository is refused`.
+- **B5, the refusal of a second start** (the check removed): `CHECK FAIL: a second start is refused (one prober running, found 2)`.
+- **B6, the reboot** (the boot id comparison removed), against a synthetic `sample.tsv` with a restart, a changed executable, a reboot and a note: `reboots seen: none` and `CHECK FAIL: the reboot is reported`. The same file, unbroken, passes three checks. They are the reboot, the restart with the executable change, and CPU 1.00% between the first two samples (3 s of CPU in 300 s), which is idle because the note comes later.
+- Not broken: the sampler's `du -x` and its exclusion of `volumes/`. The test VM has no volume and no instance, so a break could not be seen there.
+
+### Limits
+
+- **The sampler has not met a real node.** On the test VM it met a bare server and agent for one sample, and no instance, gateway, systemd unit, supervisor or volume. Those paths ran only on synthetic input, or not at all. The supervisor's first run against the standing install is their first test. Read its first sample line by line, and look for `sample unreadable` lines.
+- **One place probes.** The laptop's own network outages count as the target's. So does its first round after waking from sleep, if its network is not back yet: that shows as failures, not as a gap. A note around a known laptop outage keeps it apart in the reading.
+- **An outage is measured to one interval** (10 s by default). An outage shorter than one interval can fall between two requests and not be seen.
+- **The release number is not recorded** (it needs a token); a changed executable hash stands for it. A rebuild of the same release also changes the hash.
+- **`nextgen log verify` reads the whole kept log at every sample.** On the test VM's 213 KiB log the whole sample took 93 ms. The standing install's log was not measured.
+- **The `du` walks the instances' unpacked roots** under the agent's `exec/`, once per sample. A root mounted from another filesystem is not counted (`-x`).
+- **An instance's RSS sum counts shared pages once per process.** `memory.current`, the cgroup's own figure, is the one to read for an instance. RSS is kept to compare with the processes outside a cgroup.
+- **CPU of a process is in clock ticks** (10 ms at the usual 100 Hz). Over 300 s that is a share of 0.003% of one core.
+- Times are the laptop's clock, not the machine's.
+- `start` keeps no restart: if the laptop reboots, the prober and sampler stay stopped until `start` again. The gap shows in the report.
+- Laptop-side tools: bash 3.2 or later, curl, python3 for the report. Machine-side: bash, GNU coreutils (`du -b`, `df --output`, `date +%3N`), procps `ps`, and lvm2 where there is a volume group.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). The output folder defaults to `~/.nextgen-measure`** on the laptop, and a folder under the repository is refused.
+2. **New: for the owner to overturn (code). No redirect is followed;** a target declares the redirect status it expects.
+3. **New: for the owner to overturn (design). Idle means no note in the interval, nor in the 15 minutes before it.** The supervisor's notes mark the reboot, the release and the drill.
+4. **New: for the owner to overturn (code). A changed executable hash stands for a release change,** because the release needs a token. A token on the machine would give the number. The sampler does not use one, so it holds no credential.
+5. **New: for the owner to overturn (code). The sampler uses `sudo -n` when it is not root,** and records what it could not read rather than fail.
+6. **New: for the owner to overturn (code). The store's index comes from `nextgen log verify`,** which reads the whole kept log every 5 minutes; `MEASURE_LOG_INDEX=0` turns it off.
+
+No diagnosis code was needed.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+None for the ADRs: a measuring script is not a decision of the design. For `docs/build-plan.md`, where the home cluster's week is described, a documents pass could add:
+
+> The week is measured from the laptop by `scripts/measure.sh`. It sends GET requests to each name every 10 s, reads the machine read-only over ssh every 5 minutes, and keeps a log of manual interventions. Its report gives availability with each outage, idle memory and CPU per component, disk growth per day, and the reboots, restarts and releases it saw.
+
+`CONTEXT.md`: no new term.
+
+### The invariants the steps prove
+
+1. **A gap is never counted as an outage.** A stopped prober shows as a gap with no requests in it, and the outage count is unchanged (try 1, `selftest`). With the heartbeat broken (B2), the stop disappears from the report.
+2. **An outage is closed by the first ok request after it** and measured from the first failure (try 1, `selftest`). Broken (B3), one outage becomes eight.
+3. **A wrong body is a failure, whatever the status** (`selftest`, B1).
+4. **The tool writes nothing on the install's machine.** By construction, not by test: the probe sends GET with no body and follows no redirect. The sampler's script has no output redirection to a file and makes no temporary file. It runs only the reads listed above and the build's two read-only commands.
+
+### The feature-table sentence
+
+The nearest row is the one for operating a household install (outcome E). Proposed: "An install is measured from outside, changing nothing on it. `scripts/measure.sh` records availability per name with each outage, idle memory and CPU per component, disk growth per day, reboots, restarts and executable changes, and every manual intervention, and prints a one-minute report."

@@ -236,10 +236,11 @@ for X in a b; do
 	Y=$(other "$X") W=$(writer "$X")
 	put_json "s1-steal-$X" '{"changes":[{"op":"put","kind":"route","name":"s1-steal","fields":{"host":"s1-'"$Y"'.d.example.com","to":"s1-web","port":8080,"who":"public","gateway":"edge"}}]}' >/dev/null
 	as "$W" 2 plan -f "$WORK/s1-steal-$X.json" --tenant "$X"
-	need "error[R0203] s1-steal.host: s1-$Y.d.example.com is already routed by root/$Y/s1-web" "$X's route to $Y's host"
+	need "error[R0203] s1-steal.host: s1-$Y.d.example.com is already routed by a route in another tenant" "$X's route to $Y's host"
+	lacks "root/$Y/s1-web" "$X's route to $Y's host"
 	put_json "s1-free-$X" '{"changes":[{"op":"put","kind":"route","name":"s1-free","fields":{"host":"s1-free-'"$X"'.d.example.com","to":"s1-web","port":8080,"who":"public","gateway":"edge"}}]}' >/dev/null
 	as "$W" 0 plan -f "$WORK/s1-free-$X.json" --tenant "$X"
-	say "from $X: s1-$Y.d.example.com is refused R0203, naming root/$Y/s1-web; a free host plans"
+	say "from $X: s1-$Y.d.example.com is refused R0203, which says only that a route in another tenant holds it; a free host plans"
 done
 pass S1.8 "a host the other tenant routes is refused R0203 from both sides"
 

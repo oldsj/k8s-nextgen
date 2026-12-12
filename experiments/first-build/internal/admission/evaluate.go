@@ -362,10 +362,14 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	// References are resolved once, here, for the entry and for the checks that read a
 	// reference's target.
 	rr := newRefResolver(v, t, root, creates, deletes)
+	rr.line = p.LinePath()
 	// The edge: every route the changeset puts or leaves behind is checked against the store
 	// after it, and what plan prints under each route is found.
 	routeLines, err := a.checkRoutes(v, t, rr, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
+		return nil, err
+	}
+	if err := checkNames(v, t, rr, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }); err != nil { // names.go
 		return nil, err
 	}
 	volumeLines, err := a.checkVolumes(v, t, rr, objs, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
@@ -399,6 +403,11 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 	// the workloads that run it. This may add and remove pending objects.
 	secretLines, err := a.checkSecrets(v, t, rr, p, cs, writer, gen, &objs, ev, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 	if err != nil {
+		return nil, err
+	}
+	// What the two-tenants checks print under an object (secretwriters.go, quota.go).
+	more := map[string][]string{}
+	if err := checkSecretWriters(v, rr, p, objs, more, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }); err != nil {
 		return nil, err
 	}
 
@@ -577,6 +586,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			if w.From.State != store.Live {
 				continue
 			}
+			secretWaiting(v, pd, w, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) })
 			e.Resolves = append(e.Resolves, entry.Resolve{From: w.From.ID, Field: w.Field, Pos: w.Pos, Target: pd.row.ID})
 		}
 	}
@@ -622,6 +632,9 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 		}
 	}
 	if err := a.budgetTree(v, t, root.ID, objs, reject); err != nil {
+		return nil, err
+	}
+	if err := checkMemory(v, t, rr, objs, more, func(r kinds.Rejection) { ev.rej = append(ev.rej, r) }); err != nil { // quota.go
 		return nil, err
 	}
 	if len(ev.rej) > 0 {
@@ -724,6 +737,7 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			od.Derives = append(od.Derives, backupLines[pd.kr.Name+"/"+pd.row.Name]...)
 		}
 		od.Derives = append(od.Derives, secretLines[pd.kr.Name+"/"+pd.row.Name]...)
+		od.Derives = append(od.Derives, more[pd.kr.Name+"/"+pd.row.Name]...)
 		ev.plan.Objects = append(ev.plan.Objects, od)
 
 		// The object's earlier progressing outcome, if any, is superseded by this changeset:

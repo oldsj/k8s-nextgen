@@ -1303,3 +1303,173 @@ One: the agent never puts an execution in a group (`exe.go`: `sandbox.Group(a.Te
 - A node raised from 13 to 14 with executions running (they stay where they are, each one more peer of the groups until replaced); a tenant two levels down beside its parent on a real node (its path is shown on the fake node only); the root's group under contention.
 - One machine, 2 CPUs, one run per figure; a node with more CPUs, and a sandbox with a CPU limit, were not tried.
 - Processes and memory, only CPU. `agent clean` (`cmd/nextgen/agent_try.go`, not this slice's) removes a group only through its last execution's cgroup; an empty group with no execution is left to the agent's orphan pass.
+## Build log: G2, a secret is attached only by its writer
+
+Built on `964d386`, release 10, node protocol 14, by one builder that built G2, G3 and G4 in that order in one worktree; nothing committed. No seed change, no release raise, no protocol change, no new controller. On the laptop with the frame's fake node.
+
+### What was built
+
+- **`internal/admission/secretwriters.go` (new).** For every object that this changeset's own changes insert or update, every reference to a secret that resolves after the change is checked: the secret's writer must be the object's writer, or plan refuses P0407 on the field, naming both writers. The control plane's own secrets are skipped, because P0507 already refuses them. An agent writes as its person, so its change passes, and plan prints one line under the object: "an agent's token attaches secret g2-key: agent helper, writing as alice, who wrote it; the agent can read the value from inside". A new secret that would resolve a waiting reference written by another actor is refused P0407 too.
+- **`internal/admission/evaluate.go`.** The call after `checkSecrets`, the waiting-reference check in the resolves loop, and the lines printed under an object. The map of lines is shared with `quota.go`.
+- **`scripts/two-tenants.d/20-secrets.sh` (new).** It claims `writes.attach=G2.1`, and runs alone through the frame.
+
+### Differences from the plan, and why
+
+- The code is P0407, which release 10 gave out.
+- Every secret reference the object holds after the change is checked, not only the fields the change writes. So a second admin who changes another field of a workload that holds alice's secret is refused.
+
+### Results
+
+Every command was run from `experiments/first-build`, with `NEXTGEN` set to a binary of this tree.
+
+- `scripts/two-tenants.d/20-secrets.sh`, run alone, exits 0:
+  - `PASS G2.1 a second admin of a is refused attaching the first admin's secret, and the plan names both writers`
+  - `PASS G2.2 the root is refused attaching a's admin's secret to a workload it writes in a`
+  - `PASS G2.3 the secret's writer attaches it, and its agent does too: the plan prints one line saying an agent's token did it`
+  - `PASS G2.4 home3's and sign-in's examples still plan: one writer wrote both sides`
+
+  The refusal reads: "error[P0407] g2-avery.secrets[0].secret: secret g2-key was written by alice, and this workload's writer is avery: an object refers only to a secret its own writer wrote". Its help: "alice applies this workload, or avery sets a secret of their own and names it; handing a secret to another writer is not designed (ADR 0029, Open)".
+- `TWO_TENANTS_FILES="10 20 30 40" bash scripts/two-tenants.sh` exits 0. Every PASS of the four files prints, then "two tenants: 8 shown, 21 gaps, 11 listed, of 40 rows".
+- **The break.** The check's loop was skipped (`if true || ...`) in a binary built from a changed copy, and the file was restored before the run. G2.1 failed: "nextgen plan -f .../g2-avery.json --tenant a exited 0, want 2".
+
+### Decisions, each new: for the owner to overturn
+
+- **G2-a (design).** Every secret reference the object holds after the change is checked, not only the written fields.
+- **G2-b (code).** Only objects that the changeset's own changes put are checked. Objects a roll moves are not checked again, because `secret roll` already refuses to move another actor's workload.
+- **G2-c (code).** The control plane's own secrets are skipped, because P0507 refuses them.
+- **G2-d (code).** A new secret that would resolve another actor's waiting reference is refused.
+- **G2-e (code).** The wording of the agent's line. It prints once for each secret under each object.
+
+### Limits and what was not verified
+
+- Objects already in a store are not checked until they are written. A store carried forward with a workload that refers to another writer's secret keeps running it. The next change to that workload, by anyone but the secret's writer, is refused.
+- Not run: a refusal for the identity provider's `client_secret` or a domain's `credential`. Both are secret references, so the same check covers them, but no script shows it. `secret roll`, and an approval applied for its proposer, were not run either.
+
+### For the ADRs and CONTEXT.md
+
+ADR 0029, Open, "Who may attach a secret": "An object refers only to a secret its own writer wrote, or plan refuses it (P0407). An agent writes as its person, so its person's secrets are its own. Handing a secret to another writer is not designed."
+
+**Invariant shown:** every object an admitted changeset writes refers only to secrets its writer wrote (G2.1, G2.2 and the break).
+
+**Feature-table sentence:** "A secret is attached only by its writer: a second admin of the tenant, or the root, is refused P0407, and the refusal names both writers (G2, `scripts/two-tenants.d/20-secrets.sh`)."
+
+## Build log: G3, names given to a tenant
+
+Built with G2, in the same way.
+
+### What was built
+
+- **`internal/admission/names.go` (new).** `checkNames` runs after `checkRoutes`. It reads every live tenant object from the root down, with the changeset's tenant changes laid over them.
+  - **R0217 (route).** The host is under a name given to a tenant that the route's tenant is not at or below. The most particular name wins. The refusal names the tenant that holds the name, as the plan asks.
+  - **R0218 (route).** A tenant given names, or below one, routes only under the names of the nearest named tenant at or above it. The refusal names that tenant when the token reads it, and otherwise the route's own tenant.
+  - **R0219 (tenant).** A name the changeset adds lies under the names of the nearest named tenant at or above the child's parent.
+  - **R0220 (tenant).** No live route of a tenant outside the child sits under a name the changeset adds. The changeset's own routes count. A route outside the token's line is named only as "a route in another tenant".
+- **`internal/admission/routes.go`.** `routedBy` (R0203) names a route outside the writer's line as "a route in another tenant", and nothing else of it. R0201 lists the declared domains only to a token that reads the root. The certificate lines were not touched.
+- **`internal/admission/refs.go`.** The resolver carries the writer's line, and a hint names no tenant above it. **`admit.go`:** an approval applied for its proposer carries the approver's line. **`evaluate.go`:** the call.
+- **`scripts/two-tenants.d/30-names.sh` (new).** It claims `names.given=G3.2`, and runs alone through the frame. At its end, a's name is taken back.
+
+### Differences from the plan, and why
+
+- Decision 11 says each name is "under a declared domain". This is not checked, because no code was given out for it. Release 10 gave out R0217 to R0220.
+- "A child's suffixes must lie inside its parent's" is checked against the nearest named tenant at or above the child. A parent given no names, below a named grandparent, passes on the grandparent's names.
+
+### Results
+
+- `scripts/two-tenants.d/30-names.sh`, run alone, exits 0:
+  - `PASS G3.1 a is given a.test.example; a routes app.a.test.example`
+  - `PASS G3.2 b is refused app2.a.test.example, and the refusal names a`
+  - `PASS G3.3 a, given names, is refused a host outside them`
+  - `PASS G3.4 a tenant given nothing routes a free host, as before`
+  - `PASS G3.5 giving b a suffix that a's live route sits under is refused and names the route`
+  - `PASS G3.6 b is refused a domain, a gateway and the host a already routes (P0209, R0203)`
+
+  Among its lines:
+  - "error[R0217] g3-steal.host: app2.a.test.example is under a.test.example, which is given to tenant root/a"
+  - "error[R0218] g3-out.host: tenant root/a may route only under the names given to it, and app.free.test.example is under none of them"
+  - "error[R0220] b.hostnames[0]: route g3-app of tenant root/a is live under test.example"
+  - "error[R0219] g3-kid.hostnames[0]: kid.free.test.example is not under a name given to tenant root/a, the parent of tenant root/a/g3-kid"
+  - "error[R0203] g3-take.host: app.a.test.example is already routed by a route in another tenant". The owner's plan of the same route names root/a/g3-app.
+- `scripts/sign-in-cp.sh` and `scripts/typed-refs.sh` on this binary each exit 0.
+- **The break.** R0217 was skipped (`if false && held != nil`) in a binary built from a changed copy, and the file was restored. G3.2 failed: "nextgen apply -f .../g3-steal.json --tenant b exited 0, want 2: committed at index 1.21".
+
+### Found, not fixed (not this slice's files)
+
+- **`scripts/two-tenants.d/05-today.sh` fails at S1.8, as the R0203 change means it to.** Line 239 expects R0203 to name root/$Y/s1-web to $X's token. It should expect "error[R0203] s1-steal.host: s1-$Y.d.example.com is already routed by a route in another tenant", with `lacks "root/$Y/s1-web"`, and line 242's words should change with it. Until then, the whole `two-tenants.sh` stops at S1.8.
+
+### Decisions, each new: for the owner to overturn
+
+- **G3-a (design).** A tenant's names are those of the nearest named tenant at or above it. The root is never given names.
+- **G3-b (code).** R0219 and R0220 check only the names a changeset adds. Narrowing a parent's names is not checked against its children or their routes. Giving a tenant names does not check its own routes outside them.
+- **G3-c (design).** R0217 names the tenant that holds the name to any token, as the plan asks. It tells a tenant's token another tenant's path.
+- **G3-d (code).** R0218 names the restricting tenant when the token reads it, and otherwise the route's own tenant.
+- **G3-e (design).** R0203 and R0220 name a route outside the token's line only as "a route in another tenant". R0201 leaves out the domains for a token below the root. A hint stops at the line.
+- **G3-f (code).** An approval applied for its proposer is bounded by the approver's line.
+
+### Limits and what was not verified
+
+- Names given to two tenants that are not nested may overlap, and this is not refused. A host under both can then be routed by neither.
+- Every route plan reads every tenant object, within the turn's budget of 10,000 rows. Its cost at the tenant budget was not measured.
+- Not shown by a script: the hint bound in `refs.go`, R0201 to a tenant's token beyond the one plan in G3.6, and the approval path.
+
+### For the ADRs and CONTEXT.md
+
+ADR 0023 or 0025: "A tenant may be given hostnames, DNS suffixes set where its object lives. A host under a name given to a tenant is routed only from that tenant or below it. A tenant given names, or below one, routes only under them. A child's names lie under its parent's, and a name is not given while another tenant's live route sits under it. With no names given, any tenant routes any free host." CONTEXT.md needs a term for a name given to a tenant.
+
+**Invariant shown:** a host under a name given to a tenant is routed by no tenant outside it (G3.2 and the break).
+
+**Feature-table sentence:** "Names given to a tenant: the root gives a tenant DNS suffixes, a host under them is refused to every other tenant (R0217), and a tenant given names routes only under them (G3, `scripts/two-tenants.d/30-names.sh`)."
+
+## Build log: G4, a memory quota
+
+Built with G2 and G3, in the same way.
+
+### What was built
+
+- **`internal/admission/quota.go` (new).** `checkMemory` runs after `budgetTree`, in plan and in the turn. A tenant's charge is the declared memory of the live workloads in it and below it, down to the nearest tenants below that have a quota. Those tenants count by their quota instead, as write budgets do.
+  - **Q0201: a workload change.** The changeset is checked against the nearest tenant with a quota at or above its own. It is refused when it would leave that tenant above its quota and holding more than before. The refusal gives the quota, what is held and what the changeset asks: "tenant root/a has a memory quota of 1 GiB: its workloads hold 768 MiB, and this changeset asks 512 MiB more".
+  - **Q0201: a quota.** A quota set below what its tenant already holds is refused.
+  - **Q0202.** A child's quota that is more than the nearest quota above it has left is refused, and so is the removal of a child's quota that would push that tenant over.
+  - Plan prints, under a tenant given a quota, "memory quota Q: its workloads hold H". Under a workload that a quota counts, it prints "memory quota: tenant T holds X of its Q after this changeset".
+- **`scripts/two-tenants.d/40-quota.sh` (new).** It claims `res.memory=G4.1`. It reads what a holds before it, from the line plan prints under a, and gives a that much plus 1 GiB. Alone, that is exactly 1 GiB. At its end it takes the quota back and deletes its workloads.
+
+### Differences from the plan, and why
+
+- **`usage` does not print the figure beside the log's.** It lives in `internal/api/usage.go` and `internal/cli/usage.go`, which this builder did not hold. Plan prints it instead.
+- The tenant kind's `memory` is read by its name (`kr.FieldByName`), as `budgettree.go` reads `write_budget`. `internal/kinds/reads.go` has no `TenantMemory`. Whether adding one moves a pin was not checked.
+
+### Results
+
+- `scripts/two-tenants.d/40-quota.sh`, run alone, exits 0:
+  - `PASS G4.1 a, with 1 GiB, applies three workloads of 256 MiB and is refused a fourth of 512 MiB with all three figures`
+  - `PASS G4.2 raising a workload's memory past the quota is refused; deleting one makes room`
+  - `PASS G4.3 two applies that each take the last 256 MiB: one commits, one is refused`
+  - `PASS G4.4 b's applies are not refused while a is at its quota`
+  - `PASS G4.5 a tenant with no quota is not refused`
+
+  G4.3 holds both applies with the test hook, after their check at the request, then lets them go. The run printed: "committed: q4-r2; refused: q4-r1: error[Q0201] q4-r1.memory: tenant root/a has a memory quota of 1 GiB: its workloads hold 1 GiB, and this changeset asks 256 MiB more". The Q0202 step printed: "error[Q0202] q4-kid.memory: tenant root/a/q4-kid would be given a memory quota of 512 MiB, and tenant root/a has 256 MiB left of its quota of 1 GiB: its workloads hold 768 MiB".
+- In the run of files 10 to 40 together, it printed "a's workloads held 1536 MiB before this file; the root gives a a quota of 2560 MiB: 1 GiB free", and every PASS.
+- **The break.** The workload refusal was skipped (`if false && ...`) in a binary built from a changed copy, and the file was restored. G4.1 failed: "nextgen apply -f .../q4-fourth.json --tenant a exited 0, want 2: committed at index 1.17".
+
+### Decisions, each new: for the owner to overturn
+
+- **G4-a (design).** A quota holds the quotas of the tenants below it that have one, and the workloads of those that do not, as write budgets do.
+- **G4-b (design).** A quota set below what its tenant holds is refused Q0201.
+- **G4-c (design).** A changeset that leaves a tenant over its quota, but holding less than before, is admitted.
+- **G4-d (code).** A retiring workload is not charged. A held workload, or a job that is done, is charged while its object lives.
+- **G4-e (code).** The root's `memory` is not read, so a quota on the root does nothing.
+- **G4-f (code).** Removing a child's quota so that the tenant above passes its own is refused Q0202.
+- **G4-g (code).** Q0201 is printed on the first workload in the changeset that grows.
+
+### Limits and what was not verified
+
+- Nothing is checked against the nodes (decision 12). A quota larger than any node fits is admitted.
+- A store whose tenants are already over a quota cannot arise from an earlier release, because no quota existed before release 10. That was not run.
+- Not run: a quota two levels up, with a quota'd child between; a roll or an approval charged against a quota.
+
+### For the ADRs and CONTEXT.md
+
+ADR 0027, Open: "A tenant's memory quota is charged in the write's turn, against the declared memory of the live workloads in the tenant and below it, down to the tenants below that have a quota, which count by their quota. A child's quota is held to what its parent has left. Nothing is checked against the nodes." CONTEXT.md, Tenant: "memory, a quota in bytes; 0 is none."
+
+**Invariant shown:** no admitted changeset leaves a tenant above its memory quota while holding more than before (G4.1 to G4.3 and the break).
+
+**Feature-table sentence:** "A memory quota on a tenant: the declared memory of the live workloads in it and below may not pass it, and two applies that race for the last of it are decided in their turn (G4, `scripts/two-tenants.d/40-quota.sh`)."

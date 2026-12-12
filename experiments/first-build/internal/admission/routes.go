@@ -255,7 +255,12 @@ func (e *edge) checkRoute(pd *pending) error {
 		}
 		e.refuse(name, "certificate", "R0215", facts)
 	case domain == "":
-		e.refuse(name, "host", "R0201", map[string]string{"host": host, "domain": parentDomain(host), "domains": jsonList(names)})
+		// The declared domains are the root's: a token below it is not shown them (G3).
+		facts := map[string]string{"host": host, "domain": parentDomain(host)}
+		if e.rr.sees(e.root.Path) {
+			facts["domains"] = jsonList(names)
+		}
+		e.refuse(name, "host", "R0201", facts)
 	case !covered && (choice == "shared" || choice == "cluster"):
 		e.refuse(name, "host", "R0202", map[string]string{"host": host, "domain": domain, "instead": derive.Instead(host, domain)})
 	default:
@@ -567,6 +572,8 @@ func (e *edge) domains() ([]store.Object, error) {
 }
 
 // routedBy names the other route that holds host after the changeset, as "tenant/name", or "".
+// A route in a tenant the writer's token may not read is "a route in another tenant", with
+// nothing of it (plans/two-tenants.md, G3).
 func (e *edge) routedBy(host string, self *pending) (string, error) {
 	for k, pd := range e.byName {
 		if k[0] == "route" && pd != self && view.FStr(e.route, pd.object(), kinds.RouteHost) == host {
@@ -586,6 +593,9 @@ func (e *edge) routedBy(host string, self *pending) (string, error) {
 		t, err := e.v.TenantByID(o.Tenant)
 		if err != nil {
 			return "", err
+		}
+		if !e.rr.sees(t.Path) {
+			return "a route in another tenant", nil
 		}
 		return t.Path + "/" + o.Name, nil
 	}

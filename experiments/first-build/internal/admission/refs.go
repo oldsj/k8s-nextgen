@@ -30,6 +30,9 @@ type refResolver struct {
 	deletes map[ident.ID]*pending
 	kinds   map[string]kinds.KindRev
 	done    map[*pending][]resolvedRef
+	// line is the writer's token's line, a tenant's path (authz.Principal.LinePath): a
+	// refusal names nothing of a tenant outside it (plans/two-tenants.md, G1 and G3).
+	line string
 
 	// The refusal's hints, bounded per changeset (hints).
 	chain  []store.Tenant // the tenants above t, its parent first; read once
@@ -179,8 +182,9 @@ const MaxHinted = 8
 // and a kind is not looked up again in each of them: a tenant above sees it exactly when the
 // kind is declared there or higher.
 //
-// Only a token that may plan in the tenant is ever shown a refusal, and in this build that is
-// an admin of the root, who may read every tenant (attack 5 of the plan).
+// Only a token that may plan in the tenant is ever shown a refusal. Since plans/two-tenants.md,
+// slice G1, that may be a token whose line is below the root: a hint names no tenant above
+// its line (G3).
 func (r *refResolver) hints(kind, name string) ([]string, error) {
 	key := [2]string{kind, name}
 	if h, ok := r.hinted[key]; ok {
@@ -245,6 +249,9 @@ func (r *refResolver) hints(kind, name string) ([]string, error) {
 			return nil, err
 		}
 		for _, up := range chain {
+			if !r.sees(up.Path) { // a tenant the token may not read, and every one above it
+				break
+			}
 			ok, err := live(up.ID, tk)
 			if err != nil {
 				return nil, err

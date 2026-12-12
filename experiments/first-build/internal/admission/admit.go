@@ -145,7 +145,8 @@ func (a *Admitter) Approve(ctx context.Context, p authz.Principal, r ApproveRequ
 			if forID, err = proposer(v, r.For); err != nil {
 				return nil, Result{}, err
 			}
-			as = authz.Principal{Person: r.For, ID: forID}
+			// The approver's line bounds what a refusal names (names.go, routes.go).
+			as = authz.Principal{Person: r.For, ID: forID, Tenant: p.Tenant}
 		}
 		ev, err := a.evaluate(v, as, r.Tenant, r.Changeset, ident.ID{})
 		if err != nil {

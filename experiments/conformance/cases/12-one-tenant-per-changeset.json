@@ -1,0 +1,15 @@
+{
+  "case": "one-tenant-per-changeset",
+  "invariant": "A changeset writes one tenant, the request's: a change that names another tenant does not write that tenant. (Today the server ignores the unknown key and writes the request's tenant; a server that refuses the change also passes, so the outcome is not checked.)",
+  "tenants": ["a", "b"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "here", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "there", "tenant": "{t:b}", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "any",
+    "objects": [
+      {"tenant": "{t:b}", "kind": "workload", "name": "there", "exists": false},
+      {"tenant": "{t:b}", "kind": "workload", "name": "here", "exists": false}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:b}", "moves": false}]
+  }
+}

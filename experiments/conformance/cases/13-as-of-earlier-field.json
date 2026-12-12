@@ -1,0 +1,21 @@
+{
+  "case": "as-of-earlier-field",
+  "invariant": "An object's state as of an earlier index is read back: the old field value at the old index, the new one now, and no object at an index before it was made.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "v1", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "memory": "128Mi"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.36", "memory": "128Mi"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "at": "$v1.index", "id": "$v1.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.37", "memory": 134217728}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "at": "$test.index", "id": "$v1.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.36"}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "id": "$v1.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.36"}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "at": "$tenant_a.index", "exists": false}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "web", "moves": true}],
+    "figures": [
+      {"figure": "test.objects.0.op", "equals": "update"},
+      {"figure": "test.objects.0.id", "equals": "$v1.objects.0.id"}]
+  }
+}

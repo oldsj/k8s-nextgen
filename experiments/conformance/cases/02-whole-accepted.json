@@ -1,0 +1,25 @@
+{
+  "case": "whole-accepted",
+  "invariant": "A changeset of several objects commits whole: every object, one changeset, one outcome each; a reference to an object new in the same changeset resolves.",
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}},
+  "after": [{"method": "GET", "path": "/v1/changesets", "query": {"tenant": "{t:a}"}, "save": "cs"}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$test.objects.name=api.id", "state": "live"},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "id": "$test.objects.name=web.id", "state": "live",
+       "refs": [{"field": "calls", "pos": 0, "name": "api", "target": "$test.objects.name=api.id"}]}],
+    "indexes": [
+      {"figure": "store.last", "moves": true},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [
+      {"figure": "test.outcomes", "equals": 2},
+      {"figure": "cs.-1.id", "equals": "$test.changeset"},
+      {"figure": "cs.-1.changes", "equals": 2},
+      {"figure": "cs.-1.outcomes", "equals": 2},
+      {"figure": "cs.-1.index", "equals": "$test.index"}]
+  }
+}

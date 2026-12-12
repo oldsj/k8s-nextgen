@@ -1,0 +1,28 @@
+{
+  "case": "request-id-replays",
+  "invariant": "A repeated request with the same request ID changes nothing twice: it replays the first answer, the same changeset and the same identities.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}},
+  "after": [{"method": "GET", "path": "/v1/changesets", "query": {"tenant": "{t:a}"}, "save": "cs"}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.name=api.id"},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "id": "$first.objects.name=web.id"}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "web", "moves": false}],
+    "figures": [
+      {"figure": "test.replayed", "equals": true},
+      {"figure": "test.changeset", "equals": "$first.changeset"},
+      {"figure": "test.index", "equals": "$first.index"},
+      {"figure": "test.objects", "same_as": "first.objects", "keys": ["op", "kind", "name", "id", "rev"]},
+      {"figure": "cs.-1.request_id", "equals": "$new:r"}]
+  }
+}

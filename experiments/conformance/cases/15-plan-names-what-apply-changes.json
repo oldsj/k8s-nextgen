@@ -1,0 +1,41 @@
+{
+  "case": "plan-names-what-apply-changes",
+  "invariant": "A plan names exactly what an apply of the same changeset then changes: the same objects, the same identities for existing ones, and the same diff hash on the changeset.",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "x", "fields": {"image": "docker.io/library/busybox:1.37"}},
+      {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}},
+      {"op": "put", "kind": "workload", "name": "same", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+    {"method": "POST", "path": "/v1/plan", "save": "p", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "x", "fields": {"image": "docker.io/library/busybox:1.36"}},
+      {"op": "delete", "kind": "workload", "name": "web"},
+      {"op": "put", "kind": "workload", "name": "z", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "x", "fields": {"image": "docker.io/library/busybox:1.36"}},
+    {"op": "delete", "kind": "workload", "name": "web"},
+    {"op": "put", "kind": "workload", "name": "z", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "after": [{"method": "GET", "path": "/v1/changesets", "query": {"tenant": "{t:a}"}, "save": "cs"}],
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "x", "id": "$p.objects.name=x.id", "fields": {"image": "docker.io/library/busybox:1.36"}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "z", "id": "$test.objects.name=z.id"},
+      {"tenant": "{t:a}", "kind": "workload", "name": "same", "id": "$s.objects.name=same.id"}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "same", "moves": false}],
+    "figures": [
+      {"figure": "test.objects", "same_as": "p.objects", "keys": ["kind", "name"]},
+      {"figure": "p.objects.name=x.op", "equals": "update"},
+      {"figure": "test.objects.name=x.op", "equals": "update"},
+      {"figure": "p.objects.name=z.op", "equals": "insert"},
+      {"figure": "test.objects.name=z.op", "equals": "insert"},
+      {"figure": "p.objects.name=web.op", "equals": "retire"},
+      {"figure": "test.objects.name=web.op", "equals": "retired"},
+      {"figure": "test.objects.name=x.id", "equals": "$p.objects.name=x.id"},
+      {"figure": "test.objects.name=web.id", "equals": "$p.objects.name=web.id"},
+      {"figure": "cs.-1.id", "equals": "$test.changeset"},
+      {"figure": "cs.-1.diff_hash", "equals": "$p.diff_hash"},
+      {"figure": "cs.-1.changes", "equals": 3}]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "case": "whole-refused-delete-missing",
+  "invariant": "A changeset that puts one object and deletes one that is not there is refused whole: the put is not written.",
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "fresh", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "delete", "kind": "workload", "name": "ghost"}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0205"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "fresh", "exists": false}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "case": "whole-refused-field",
+  "invariant": "A changeset of several objects commits whole or not at all: one object missing a required field refuses the lot.",
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "good", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "bad", "fields": {"command": ["sleep", "1"]}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0101"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "good", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "bad", "exists": false}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

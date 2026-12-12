@@ -1,0 +1,35 @@
+{
+  "case": "delete-depended-across-tenants",
+  "invariant": "A changeset writes one tenant: a delete in the root of a gateway that a route in another tenant depends on is refused, since the referrer cannot be changed in the same changeset.",
+  "tenants": ["a"],
+  "setup": [
+    {"method": "POST", "path": "/v1/apply", "save": "root", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "put", "kind": "gateway", "name": "edge-{run}", "fields": {"node": "fake-{run}", "address": "192.0.2.10"}},
+      {"op": "put", "kind": "domain", "name": "dom-{run}", "fields": {"domain": "{run}.example.com",
+        "dns": "rfc2136", "dns_server": "127.0.0.1:1", "dns_key_name": "nextgen-update", "credential": "dns",
+        "directory": "https://127.0.0.1:1/directory"}}]}}},
+    {"method": "POST", "path": "/v1/apply", "save": "route", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}]}},
+      {"op": "put", "kind": "route", "name": "api", "fields": {"host": "api.{run}.example.com", "to": "api", "port": 8080, "who": "public", "gateway": "edge-{run}"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+    {"op": "delete", "kind": "gateway", "name": "edge-{run}"}]}}},
+  "after": [
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+      {"op": "delete", "kind": "route", "name": "api"}]}}},
+    {"method": "POST", "path": "/v1/apply", "body": {"tenant": "root", "changeset": {"changes": [
+      {"op": "delete", "kind": "gateway", "name": "edge-{run}"},
+      {"op": "delete", "kind": "domain", "name": "dom-{run}"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0301"],
+    "objects": [
+      {"tenant": "root", "kind": "gateway", "name": "edge-{run}", "id": "$root.objects.name=edge-{run}.id", "state": "live"},
+      {"tenant": "{t:a}", "kind": "route", "name": "api", "refs": [
+        {"field": "gateway", "pos": 0, "name": "edge-{run}", "target": "$root.objects.name=edge-{run}.id"},
+        {"field": "to", "pos": 0, "name": "api", "target": "$route.objects.name=api.id"}]}],
+    "indexes": [
+      {"figure": "tenant.changesets", "tenant": "root", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "root", "kind": "gateway", "name": "edge-{run}", "moves": false}]
+  }
+}

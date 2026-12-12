@@ -1,0 +1,23 @@
+{
+  "case": "plan-refusal-is-data",
+  "invariant": "A plan of a changeset that would be refused lists the same diagnosis an apply would give, and writes nothing.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "api"}]}}},
+  "after": [{"method": "POST", "path": "/v1/apply", "save": "applied", "outcome": "refused", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "api"}]}}}],
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0301"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$s.objects.name=api.id", "state": "live"}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.rejections", "same_as": "applied.rejections", "keys": ["code", "object"]},
+      {"figure": "test.rejections.0.object", "equals": "api"}]
+  }
+}

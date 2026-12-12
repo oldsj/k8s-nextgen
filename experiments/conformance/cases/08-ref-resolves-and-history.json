@@ -1,0 +1,17 @@
+{
+  "case": "ref-resolves-and-history",
+  "invariant": "A waiting reference resolves in the entry that makes its target, without a new revision of the referrer; read as of the index before, it shows unresolved.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "w", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "worker", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["queue"]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "queue", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "worker", "refs": [{"field": "calls", "pos": 0, "name": "queue", "target": "$test.objects.0.id"}]},
+      {"tenant": "{t:a}", "kind": "workload", "name": "worker", "at": "$w.index", "refs": [{"field": "calls", "pos": 0, "name": "queue", "target": null}]},
+      {"tenant": "{t:a}", "kind": "workload", "name": "worker", "at": "$test.index", "refs": [{"field": "calls", "pos": 0, "name": "queue", "target": "$test.objects.0.id"}]}],
+    "indexes": [{"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "worker", "moves": false}]
+  }
+}

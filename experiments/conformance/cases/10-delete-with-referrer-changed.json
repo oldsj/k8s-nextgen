@@ -1,0 +1,22 @@
+{
+  "case": "delete-with-referrer-changed",
+  "invariant": "A delete is accepted when the same changeset changes the referrer so no reference is left dangling; the delete's own entry retires the target.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "api"},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "id": "$s.objects.name=web.id", "fields": {"calls": []}, "refs": []}],
+    "indexes": [{"figure": "tenant.changesets", "tenant": "{t:a}", "moves": true, "by": 1}],
+    "figures": [
+      {"figure": "test.objects.name=api.op", "equals": "retired"},
+      {"figure": "test.objects.name=api.id", "equals": "$s.objects.name=api.id"},
+      {"figure": "test.objects.name=web.op", "equals": "update"}]
+  }
+}

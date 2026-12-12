@@ -1,0 +1,21 @@
+{
+  "case": "delete-depended-refused",
+  "invariant": "A delete that would leave a dangling reference is refused; the target stays live and nothing is written.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "web", "fields": {"image": "docker.io/library/busybox:1.37", "calls": ["api"]}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "api"}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0301"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$s.objects.name=api.id", "state": "live"},
+      {"tenant": "{t:a}", "kind": "workload", "name": "web", "refs": [{"field": "calls", "pos": 0, "name": "api", "target": "$s.objects.name=api.id"}]}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}]
+  }
+}

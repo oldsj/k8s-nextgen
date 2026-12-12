@@ -1,0 +1,20 @@
+{
+  "case": "unchanged-put-writes-nothing",
+  "invariant": "Putting an object again exactly as it is, without a request ID, changes nothing: no entry, no changeset, no new revision.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.0.id"}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}],
+    "figures": [
+      {"figure": "test.unchanged", "equals": true},
+      {"figure": "test.objects", "equals": []}]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "case": "request-id-other-content",
+  "invariant": "A request ID used again for other content is refused: the first write stands and nothing new is written.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "first", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "request_id": "$new:r", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0701"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$first.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.37"}}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}]
+  }
+}

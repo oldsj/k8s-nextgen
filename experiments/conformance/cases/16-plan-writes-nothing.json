@@ -1,0 +1,20 @@
+{
+  "case": "plan-writes-nothing",
+  "invariant": "A plan writes nothing: no object, no changeset, no log index; it names what it would insert, with the defaults filled.",
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/plan", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "z", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "z", "exists": false}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}],
+    "figures": [
+      {"figure": "test.objects.0.op", "equals": "insert"},
+      {"figure": "test.objects.0.name", "equals": "z"},
+      {"figure": "test.objects.0.fields.name=memory.new", "equals": 268435456},
+      {"figure": "test.objects.0.fields.name=memory.default", "equals": true},
+      {"figure": "test.rejections", "equals": []}]
+  }
+}

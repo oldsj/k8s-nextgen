@@ -1,0 +1,20 @@
+{
+  "case": "whole-refused-update",
+  "invariant": "A refused changeset leaves an existing object it would have updated exactly as it was: same identity, same fields, same index.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "api", "fields": {"image": "docker.io/library/busybox:1.36"}},
+    {"op": "put", "kind": "workload", "name": "bad", "fields": {"image": 7}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0102"],
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "api", "id": "$s.objects.0.id", "fields": {"image": "docker.io/library/busybox:1.37"}},
+      {"tenant": "{t:a}", "kind": "workload", "name": "bad", "exists": false}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "object.index", "tenant": "{t:a}", "kind": "workload", "name": "api", "moves": false}]
+  }
+}

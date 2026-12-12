@@ -1,0 +1,16 @@
+{
+  "case": "whole-refused-twice",
+  "invariant": "A changeset that names one object twice is refused whole.",
+  "tenants": ["a"],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "twin", "fields": {"image": "docker.io/library/busybox:1.37"}},
+    {"op": "put", "kind": "workload", "name": "twin", "fields": {"image": "docker.io/library/busybox:1.36"}}]}}},
+  "expect": {
+    "outcome": "refused",
+    "codes": ["P0201"],
+    "objects": [{"tenant": "{t:a}", "kind": "workload", "name": "twin", "exists": false}],
+    "indexes": [
+      {"figure": "store.last", "moves": false},
+      {"figure": "tenant.changesets", "tenant": "{t:a}", "moves": false}]
+  }
+}

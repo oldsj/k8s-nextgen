@@ -1,0 +1,16 @@
+{
+  "case": "as-of-after-delete",
+  "invariant": "A deleted object is gone from the current read, and still read back as of an index before its delete.",
+  "tenants": ["a"],
+  "setup": [{"method": "POST", "path": "/v1/apply", "save": "s", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "put", "kind": "workload", "name": "old", "fields": {"image": "docker.io/library/busybox:1.37"}}]}}}],
+  "test": {"method": "POST", "path": "/v1/apply", "body": {"tenant": "{t:a}", "changeset": {"changes": [
+    {"op": "delete", "kind": "workload", "name": "old"}]}}},
+  "expect": {
+    "outcome": "accepted",
+    "objects": [
+      {"tenant": "{t:a}", "kind": "workload", "name": "old", "exists": false},
+      {"tenant": "{t:a}", "kind": "workload", "name": "old", "at": "$s.index", "id": "$s.objects.0.id", "state": "live", "fields": {"image": "docker.io/library/busybox:1.37"}}],
+    "figures": [{"figure": "test.objects.0.op", "equals": "retired"}]
+  }
+}

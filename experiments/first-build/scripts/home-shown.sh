@@ -248,7 +248,7 @@ churn)
 		printf 'store files: %s\n' "$(find /var/lib/nextgen/server -type f -size +64k -printf '%f %k KiB, ' | sed 's/, $//')"
 	}
 	# The churned workload prints 40 KiB at each start, so its logs are not empty.
-	churn() { printf '{"changes":[{"op":"put","kind":"workload","name":"churn","fields":{"image":"docker.io/library/busybox:1.37","command":["sh","-c","i=0; while [ $i -lt 640 ]; do echo churn %s line $i 0123456789012345678901234567890123456789012345678901; i=$((i+1)); done; exec sleep 2147483647"]}}]}' "$1" >"$ST/churn.json"; }
+	churn() { printf '{"changes":[{"op":"put","kind":"workload","name":"churn","fields":{"image":"docker.io/library/busybox:1.37","user":"1000","command":["sh","-c","i=0; while [ $i -lt 640 ]; do echo churn %s line $i 0123456789012345678901234567890123456789012345678901; i=$((i+1)); done; exec sleep 2147483647"]}}]}' "$1" >"$ST/churn.json"; }
 	churn 0
 	nx apply -f "$ST/churn.json" --tenant $T || { say "FAIL churn: $OUT"; exit 1; }
 	for i in $(seq 120); do nx view workload churn --tenant $T --field ready; [ "$OUT" = ready ] && break; sleep 0.5; done
@@ -317,7 +317,7 @@ esac
 EOF
 chmod 755 /tmp/h.sh; exec nc -n -lk -p 8080 -e /tmp/h.sh"""
 print(json.dumps({"changes": [
-    {"op": "put", "kind": "workload", "name": "stream", "fields": {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", script], "ports": [{"port": 8080}]}},
+    {"op": "put", "kind": "workload", "name": "stream", "fields": {"image": "docker.io/library/busybox:1.37", "user": "1000", "command": ["sh", "-c", script], "ports": [{"port": 8080}]}},
     {"op": "put", "kind": "route", "name": "stream", "fields": {"host": "stream." + zone, "to": "stream", "port": 8080, "who": "signed-in"}}]}))
 PY
 	nx apply -f "$ST/stream.json" --tenant $T || { say "FAIL stream: $OUT"; exit 1; }

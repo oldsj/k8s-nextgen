@@ -250,6 +250,17 @@ func (x *exe) start() bool {
 	}
 	x.set(func() { x.digest = dg })
 	r.Digest = dg
+	// The image is unpacked before anything else of the instance is made, so its own user is
+	// known first: no instance runs as uid 0 (ADR 0013). A refused execution gets no volume,
+	// cgroup, address, namespace or sandbox; the node's words go to the instance's log and to
+	// its start error (R0109).
+	if err := ag.cache.Unpack(a.Image, r.Bundle); err != nil {
+		return fail(func() { x.startErr = err.Error() })
+	}
+	if err := sandbox.CheckNotRoot(r.Bundle, a.User, sandbox.ImageUser(ag.cache.Dir, dg)); err != nil {
+		os.WriteFile(filepath.Join(x.dir, "log"), []byte(err.Error()+"\n"), 0o600)
+		return fail(func() { x.startErr = err.Error() })
+	}
 	// Volumes are made and mounted on the node before anything else of the sandbox exists.
 	var binds []sandbox.Bind
 	for _, v := range a.Volumes {
@@ -282,9 +293,6 @@ func (x *exe) start() bool {
 		}
 		// The rules know the new veth before its sandbox can send.
 		if err := ag.rulesNow(); err != nil {
-			return err
-		}
-		if err := ag.cache.Unpack(a.Image, r.Bundle); err != nil {
 			return err
 		}
 		host := hostName(a)

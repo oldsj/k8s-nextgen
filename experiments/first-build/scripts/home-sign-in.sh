@@ -443,7 +443,7 @@ echo x >> /tmp/reqs
 printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\napp: NAME\\n%s' "$b"
 EOF
 chmod 755 /tmp/app.sh; : > /tmp/reqs; exec nc -n -v -lk -p 8080 -e /tmp/app.sh 2>>/tmp/nc.log""".replace("NAME", name)
-    f = {"image": "docker.io/library/busybox:1.37", "command": ["sh", "-c", script], "ports": [{"port": 8080}]}
+    f = {"image": "docker.io/library/busybox:1.37", "user": "1000", "command": ["sh", "-c", script], "ports": [{"port": 8080}]}
     if calls:
         f["calls"] = list(calls)
     return {"op": "put", "kind": "workload", "name": name, "fields": f}

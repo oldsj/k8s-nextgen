@@ -1,4 +1,4 @@
 {"changes": [
-  {"op": "put", "kind": "workload", "name": "page", "fields": {"image": "docker.io/library/busybox:1.37",
+  {"op": "put", "kind": "workload", "name": "page", "fields": {"image": "docker.io/library/busybox:1.37", "user": "1000",
     "command": ["sh", "-c", "echo hello from the home trial > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"], "ports": [{"port": 8080}]}},
   {"op": "put", "kind": "route", "name": "page", "fields": {"host": "page.trial.example.test", "to": "page", "port": 8080, "who": "public"}}]}

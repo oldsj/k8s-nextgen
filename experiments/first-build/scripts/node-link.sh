@@ -359,7 +359,7 @@ marked() {
 $(printf '%s' "${t:0:$((${#t} / 3 * 3))}" | base64 | tr -d '\n')"
 	done
 	nx 0 secret set marker value=- --tenant nl < <(printf '%s' "$M")
-	printf '{"changes":[{"op":"put","kind":"workload","name":"marked","fields":{"image":"docker.io/library/busybox:1.37","command":["sh","-c","sleep 3600"],"secrets":[{"secret":"marker","field":"value","path":"/run/secrets/marker"}]}}]}' >"$WORK/marked.json"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"marked","fields":{"image":"docker.io/library/busybox:1.37","user":"1000","command":["sh","-c","sleep 3600"],"secrets":[{"secret":"marker","field":"value","path":"/run/secrets/marker"}]}}]}' >"$WORK/marked.json"
 	nx 0 apply -f "$WORK/marked.json" --tenant nl
 	waitfor 90 '^converged$' view workload marked --tenant nl --field outcome.state
 }
@@ -1021,7 +1021,7 @@ if wants 4; then
 	printf '{"changes":[{"op":"put","kind":"tenant","name":"nl4","fields":{"description":"made by scripts/node-link.sh, step 4"}}]}' >"$WORK/tenant4.json"
 	cx 0 "https://$AADDR" apply -f "$WORK/tenant4.json" --tenant root
 	say "  apply: $(say "$OUT" | head -1)"
-	printf '{"changes":[{"op":"put","kind":"workload","name":"w4","fields":{"image":"docker.io/library/busybox:1.37","command":["sh","-c","sleep 3600"]}}]}' >"$WORK/w4.json"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"w4","fields":{"image":"docker.io/library/busybox:1.37","user":"1000","command":["sh","-c","sleep 3600"]}}]}' >"$WORK/w4.json"
 	cx 0 "https://$AADDR" apply -f "$WORK/w4.json" --tenant nl4
 	cx 0 "https://$AADDR" view workload w4 --tenant nl4
 	say "  view workload w4: $(say "$OUT" | head -1)"

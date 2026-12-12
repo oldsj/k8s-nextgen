@@ -85,7 +85,7 @@ readlog() {
 	done
 }
 wl() { # wl NAME SECRETS-JSON SHELL
-	printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","command":["sh","-c",%s],"secrets":%s}}]}' \
+	printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","user":"1000","command":["sh","-c",%s],"secrets":%s}}]}' \
 		"$1" "$IMAGE" "$(printf '%s' "$3" | sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$/"/')" "$2" >"$WORK/$1.json"
 }
 
@@ -139,14 +139,14 @@ wl whole '[{"secret":"db","path":"/run/secrets/db","mode":"0440","user":1000}]' 
 wl envy '[{"secret":"db","field":"password","deliver":"environment","variable":"DB_PASSWORD"}]' \
 	'echo "read $(printf %s "$DB_PASSWORD" | sha256sum | cut -c1-64)"; sleep 3600'
 nx 0 plan -f "$WORK/reader.json" --tenant sec
-need "secret db field password: version 1, a file at /run/secrets/db-password, mode 0400, owner the user the image's process runs as, read-only, in memory" "reader's plan"
+need "secret db field password: version 1, a file at /run/secrets/db-password, mode 0400, owner the workload's user, 1000, read-only, in memory" "reader's plan"
 nx 0 plan -f "$WORK/envy.json" --tenant sec
 need "environment: 1 secret values are delivered as environment variables (DB_PASSWORD), which leak into logs and crash reports" "envy's plan"
 for w in reader held whole envy; do nx 0 apply -f "$WORK/$w.json" --tenant sec; done
 P1=$(sha "p1-$M")
 readlog reader "$P1" 60
 log=$A/exec/$(eid reader)/log
-grep -qx "stat 400 0" "$log" || fail "reader's file is not mode 0400 owned by the process's user: $(cat "$log")"
+grep -qx "stat 400 1000" "$log" || fail "reader's file is not mode 0400 owned by the process's user: $(cat "$log")"
 grep -qx "write refused" "$log" || fail "reader could write its secret file: $(cat "$log")"
 readlog held "$P1" 60
 readlog envy "$P1" 60

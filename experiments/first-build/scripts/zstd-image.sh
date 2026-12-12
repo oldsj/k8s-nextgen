@@ -156,7 +156,7 @@ waitv() { # waitv SECS NAME FIELD WANT
 eid() { printf '%s-%010d' "$(vf "$1" instance.id)" "$(vf "$1" instance.generation)"; }
 # put NAME IMAGE: a service in the Sandbox class running a shell that sleeps.
 put() {
-	printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","isolation":"sandbox","lifecycle":"service","env":{},"stop_grace":"2s","command":["sh","-c","echo started; exec sleep 100000"]}}]}' \
+	printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","user":"1000","isolation":"sandbox","lifecycle":"service","env":{},"stop_grace":"2s","command":["sh","-c","echo started; exec sleep 100000"]}}]}' \
 		"$1" "$2" >"$WORK/$1.json"
 	nx 0 apply -f "$WORK/$1.json" --tenant $T
 	need committed "apply $1"

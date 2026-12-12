@@ -232,7 +232,7 @@ write("sub", [{"op": "put", "kind": "domain", "name": "sub", "fields": dict(d, d
 write("edge", [{"op": "put", "kind": "gateway", "name": "edge", "fields": {"node": node, "address": addr}},
                {"op": "put", "kind": "tenant", "name": "home", "fields": {"description": "made by scripts/recoverable.sh", "gateway": "edge"}}])
 route = lambda n: {"op": "put", "kind": "route", "name": n, "fields": {"host": "%s.%s" % (n, zone), "to": "page", "port": 8080, "who": "public"}}
-write("page", [{"op": "put", "kind": "workload", "name": "page", "fields": {"image": "docker.io/library/busybox:1.37",
+write("page", [{"op": "put", "kind": "workload", "name": "page", "fields": {"image": "docker.io/library/busybox:1.37", "user": "1000",
                 "command": ["sh", "-c", "echo served by scripts/recoverable.sh > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"], "ports": [{"port": 8080}]}},
                route("page"), route("www")])
 write("forged", [route("forged")])

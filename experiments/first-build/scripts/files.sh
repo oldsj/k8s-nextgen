@@ -509,7 +509,7 @@ if [ "$MODE" = fake ]; then
 	say "PASS held: while held (generation $G), a changed file sends nothing to the node; at the lift, generation $G2 starts with the file declared while held"
 
 	step "A job gets its files like a service"
-	printf '{"changes":[{"op":"put","kind":"workload","name":"once","fields":{"image":"docker.io/library/busybox:1.37","lifecycle":"job","files":[{"path":"/etc/once.conf","text":"run once\\n","mode":"0400"}]}}]}' >"$WORK/once.json"
+	printf '{"changes":[{"op":"put","kind":"workload","name":"once","fields":{"image":"docker.io/library/busybox:1.37","user":"1000","lifecycle":"job","files":[{"path":"/etc/once.conf","text":"run once\\n","mode":"0400"}]}}]}' >"$WORK/once.json"
 	apply_ok "$WORK/once.json"
 	inlog 30 "$A.out" "file once/0 generation 1: /etc/once.conf 9 bytes sha256 "
 	waitv 60 once instance.state done

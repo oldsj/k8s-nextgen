@@ -203,7 +203,7 @@ wl() {
 	esac
 	[ -n "$cmd" ] && extra=",\"command\":[\"sh\",\"-c\",$cmd]"
 	[ "$name" = writer ] && extra="$extra,\"mounts\":[{\"volume\":\"wdata\",\"path\":\"/data\"}]"
-	printf '{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","lifecycle":"%s",%s"env":%s,"stop_grace":"%ss"%s}}' \
+	printf '{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","user":"1000","lifecycle":"%s",%s"env":%s,"stop_grace":"%ss"%s}}' \
 		"$name" "$IMAGE" "$lc" "$hold" "$env" "$grace" "$extra" >"$WORK/$name.part"
 }
 # cs FILE PART...: a changeset of the parts.

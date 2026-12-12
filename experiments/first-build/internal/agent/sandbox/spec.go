@@ -41,13 +41,95 @@ type SpecOptions struct {
 	SecretEnv []string
 	SpecDir   string
 	// User is the workload's user, nodeproto.Assignment.User: "" keeps the image's own;
-	// "UID" or "UID:GID" sets the process's uid and gid, with no additional groups. The
-	// capabilities stay umoci's default (three), none of them usable by a user other than root.
+	// "UID" or "UID:GID" sets the process's uid and gid, with no additional groups. Either way
+	// PatchSpec refuses uid 0 (CheckNotRoot says why first). The capabilities stay umoci's
+	// default, three in every set, ambient included, so a user other than root holds them too
+	// (plans/home-cluster.md, "Build log: no instance starts as uid 0").
 	User string
 }
 
 // Bind is one host directory at a path inside the sandbox.
 type Bind struct{ Source, Dest string }
+
+// RootError is a start refused because the process would run as uid 0.
+type RootError struct{ Msg string }
+
+func (e *RootError) Error() string { return e.Msg }
+
+// CheckNotRoot refuses an execution whose process would run as uid 0 (ADR 0013: "An image
+// that must start as root ... does not run. It runs only if it also works as a fixed user set
+// by number"). The user is the workload's user field, when set; else the image's own, which umoci
+// has written into the bundle's config.json as a number, a name looked up in the image's own
+// /etc/passwd. imageUser is the USER line of the image's config, as ImageUser reads it, used
+// only in the words. Group 0, primary or additional, is not refused. The error is a
+// *RootError whose text names the workload's user field as the fix.
+func CheckNotRoot(bundle, user, imageUser string) error {
+	uid, _, err := SpecUserAs(bundle, user)
+	if err != nil {
+		return err
+	}
+	if uid < 0 || int64(uid) > maxUID {
+		return &RootError{Msg: fmt.Sprintf("the process's uid %d is not a uid from 1 to %d; no instance runs as root: set the workload's user to a number other than 0, such as \"user\": \"1000\"", uid, int64(maxUID))}
+	}
+	if uid != 0 {
+		return nil
+	}
+	const fix = `; no instance runs as root: set the workload's user to a number other than 0, such as "user": "1000", one the image's files allow`
+	switch {
+	case user != "":
+		return &RootError{Msg: fmt.Sprintf("the workload's user %q is uid 0%s", user, fix)}
+	case imageUser == "":
+		return &RootError{Msg: "the image declares no user, so its process would run as uid 0" + fix}
+	default:
+		return &RootError{Msg: fmt.Sprintf("the image declares user %q, which is uid 0%s", imageUser, fix)}
+	}
+}
+
+// maxUID is the largest uid the kernel and runsc take (uid_t is 32 bits; -1 is never a uid).
+const maxUID = 1<<32 - 2
+
+// nonRootUID is whether v, a config.json uid as encoding/json or PatchSpec left it, is a whole
+// number from 1 to maxUID.
+func nonRootUID(v any) bool {
+	switch n := v.(type) {
+	case int:
+		return n >= 1 && int64(n) <= maxUID
+	case float64:
+		return n >= 1 && n <= maxUID && n == float64(int64(n))
+	}
+	return false
+}
+
+// ImageUser is the User of the image's config, read from the OCI layout in cacheDir by the
+// manifest digest the pull returned: "" when the image declares none, or when the layout
+// cannot be read (it only colours CheckNotRoot's words).
+func ImageUser(cacheDir, manifestDigest string) string {
+	blob := func(d string) []byte {
+		alg, hx, ok := strings.Cut(d, ":")
+		if !ok || alg != "sha256" || len(hx) != 64 || strings.Trim(hx, "0123456789abcdef") != "" {
+			return nil
+		}
+		b, _ := os.ReadFile(filepath.Join(cacheDir, "blobs", "sha256", hx))
+		return b
+	}
+	var m struct {
+		Config struct {
+			Digest string `json:"digest"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(blob(manifestDigest), &m) != nil {
+		return ""
+	}
+	var c struct {
+		Config struct {
+			User string `json:"User"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(blob(m.Config.Digest), &c) != nil {
+		return ""
+	}
+	return c.Config.User
+}
 
 // PatchSpec patches bundle/config.json and writes /etc/hosts and /etc/resolv.conf into the
 // rootfs; resolv.conf names the agent's resolver, or is empty. Files are written before the sandbox
@@ -72,6 +154,12 @@ func PatchSpec(bundle string, o SpecOptions) error {
 		proc["user"] = map[string]any{"uid": uid, "gid": gid}
 	} else if o.User != "" {
 		return fmt.Errorf("user %q is not UID or UID:GID", o.User)
+	}
+	// No spec leaves here with uid 0 (ADR 0013), whatever the caller checked before: the
+	// workload's user, or the image's as umoci wrote it. The uid is compared as a number, and
+	// one that runsc could read as 0 (-0, 0.0, 2^32 and above) is refused too.
+	if u, _ := proc["user"].(map[string]any); u == nil || !nonRootUID(u["uid"]) {
+		return &RootError{Msg: "no instance runs as root: the process's user is uid 0, unset, or not a uid from 1 to 4294967294 in config.json"}
 	}
 	if len(o.Args) > 0 {
 		proc["args"] = o.Args

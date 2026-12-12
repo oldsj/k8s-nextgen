@@ -73,7 +73,7 @@ EOF
 	# Outbound in play: a workload that declares the internet on 443 and a name, so the node
 	# keeps its outbound rules, its resolver and IPv4 forwarding on through every cut. It sends
 	# nothing.
-	printf '%s' '{"changes":[{"op":"put","kind":"workload","name":"out","fields":{"image":"docker.io/library/busybox:1.37","command":["sh","-c","exec sleep 2147483647"],"outside":[{"destination":"internet","port":443},{"destination":"example.org","port":443}]}}]}' >"$ST/out.json"
+	printf '%s' '{"changes":[{"op":"put","kind":"workload","name":"out","fields":{"image":"docker.io/library/busybox:1.37","user":"1000","command":["sh","-c","exec sleep 2147483647"],"outside":[{"destination":"internet","port":443},{"destination":"example.org","port":443}]}}]}' >"$ST/out.json"
 	nx apply -f "$ST/out.json" --tenant home || die "out: $OUT"
 	# At every boot, before the agent starts: is IPv4 forwarding on, is the agent's marker
 	# there, is its nft table there? One line per boot in boot-probe.

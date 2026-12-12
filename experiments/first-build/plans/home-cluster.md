@@ -1560,3 +1560,114 @@ Same worktree, same base (`9c57f46`), nothing committed. The independent check s
 ### Chosen, for the owner to overturn
 
 1. **New: for the owner to overturn (code). A copy umoci refuses is removed at once, and that start fails.** The next start, after the agent's backoff, makes the copy again. A copy whose blobs keep changing (a failing disk) is therefore made again at every start, at the copy's cost each time.
+
+## Build log: no instance starts as uid 0
+
+Built on `f20e0f5`, release 8. One builder, in its own worktree; nothing committed. No seed change, no release raise, no node protocol change.
+
+### Said first, before the build
+
+1. **Where uid 0 is refused, and with what words.** On the node, at the start of an execution, after umoci has unpacked the image and before anything of the instance runs: the agent reads the user the process would run as (the workload's `user` when set, else the image's own, which umoci has already turned into a number from the image's `/etc/passwd`). If that uid is 0 the execution fails, no supervisor and no sandbox are made, what was prepared is removed, and the node reports a start error. The control plane shows it as R0109, "the sandbox did not start", whose message carries the node's words: which user it was (the image declares none, or declares a user that is uid 0, or the workload's `user` is uid 0), and the fix, set the workload's `user` to a number other than 0. R0109 because a person reads "the sandbox did not start" and then the reason; R0101 is about a pull. No new code, no plan-time refusal: plan does not read images. A plan-time refusal of `user: "0"` and a code of its own are listed for a later slice.
+2. **Gid 0 and supplementary groups.** Refused: uid 0 only. A gid of 0, as primary group or among the additional groups umoci reads from the image's `/etc/group`, is allowed. Images made to run as any uid (the OpenShift convention) rely on group 0 owning their writable folders. Group 0 grants no capability; inside the sandbox it opens only files whose group is 0 and whose group bits allow it, as any other group would. The workload's `user` field already sets no additional groups. **New: for the owner to overturn (design).**
+3. **A person with a running uid 0 workload.** A volume's root is given to the workload's user only when the node makes the volume (`volume.dataDir` through `MountOwned`, from `nodeproto.Volume.Owner`, the workload's `user`). The Postgres example declares `user: "70:70"`, so its fresh volume's root was `70:70` from the start and Postgres wrote into it. A volume made for a workload with no `user` has a root owned by root, mode 0755, and its files were written by uid 0. When that workload gains `user: N`, nothing changes the owner: the node never changes an existing volume's owner, and this slice adds no recursive change. The process as uid N then cannot write what root wrote. The honest answer is a restore into a fresh volume made for the new user (a dump, then `restore` under the hold), or the later slice that puts a file into a volume. Until the workload gains a `user`, it does not start on this build at all.
+4. **Capabilities inside the sandbox.** umoci 0.4.7's spec gives the process three capabilities in all five sets, ambient included: `CAP_AUDIT_WRITE`, `CAP_KILL`, `CAP_NET_BIND_SERVICE` (0x20000420). With ambient set, a process that is not root keeps them across exec, so a uid 1000 instance holds the same three (measured in `no-root.sh` NR.2: CapInh, CapPrm, CapEff, CapBnd and CapAmb all `0000000020000420` as uid 1000). What they give inside the sandbox: binding ports below 1024, signalling the instance's other processes whatever their uid, writing audit records to gVisor's kernel. None reaches the node. Nothing is dropped in this slice: dropping the ambient set is one line, but it takes away a non-root web server's port 80, and ADR 0013's "no added capabilities" reads these three as the baseline. Listed for the owner.
+
+### What was built
+
+- **The refusal, on the node.** `exe.start` now unpacks the image straight after the pull, before any volume, cgroup, address, namespace or sandbox of the instance is made, and calls `sandbox.CheckNotRoot`. It reads the uid the process would run as: the workload's `user` when set (`nodeproto.ParseUser`), else the image's own from the unpacked `config.json`, where umoci 0.4.7 has already written a number (a name is looked up in the image's own `/etc/passwd`). Uid 0 fails the execution: the node's words go to the instance's log and to the execution's start error, the control plane shows R0109, and the agent's backoff tries again later with the same result. The image's declared USER, read from the config blob in the node's cache by the manifest digest the pull returned (`sandbox.ImageUser`), only chooses the words.
+- **The words.** R0109's message is fixed by the seed ("{workload}: the sandbox did not start / the node said: {error}"); the node's error is one of:
+  - `the image declares no user, so its process would run as uid 0; no instance runs as root: set the workload's user to a number other than 0, such as "user": "1000", one the image's files allow`
+  - `the image declares user "root", which is uid 0; ...` (and `"0"`, or any name that is uid 0 in the image)
+  - `the workload's user "0:0" is uid 0; ...`
+- **A backstop.** `sandbox.PatchSpec`, the last write of the spec before runsc, refuses a spec whose process user is uid 0, missing, or not a whole number from 1 to 4294967294 (as amended in the fix round below). It also covers the hidden `nextgen agent try`, which has no user option, so `try` no longer runs an image that declares no user.
+- **Group 0 is allowed**, primary or additional (answer 2).
+- **No change to** the seed, R0109's text, the node protocol, the session, plan, any pin, the release, `internal/agent/image` or the volume code.
+- **`scripts/no-root.sh`** (new): on the laptop it builds and runs itself inside `STAGE4_VM` as `stage4.sh` does. It makes its images in the run's own cache: busybox 1.37 (copied read-only from the machine's shared cache, else pulled), and three made from it with `umoci config --config.user` under `nextgen.invalid` names, which the agent finds in its cache and never pulls: USER `0`, USER `root`, USER `nobody`.
+- **Workloads given a user** so the scripts still run (answer to "name every image"): every busybox workload in `examples/stage4/` (20 workloads in 11 files, `"user": "1000"`, and `/www` moved to `/tmp/www`, since uid 1000 cannot make a folder in `/`); `examples/home1/page.json` (`"user": "1000"`; it already wrote `/tmp`); `examples/home2/counter.json` (`"user": "1000"`, `/www` to `/tmp/www`; its volume is made for uid 1000); `scripts/home-trial/stand/page.json`, the standing install's page (`"user": "1000"`); and the inline busybox workloads in `secrets-node.sh` (`wl`), `hold.sh` (`part`), `logs.sh` (`put`), `zstd-image.sh` (`put`, which also covers its zstd image, which declares no user), `recoverable.sh` (`page`), `files.sh` (`once`), `home-shown.sh` (`churn`, `stream`) and `home2-node.sh` (`out`). Already set, unchanged: `examples/postgres` (`70:70`), `examples/home3/app.json` (`1000:1000`), `examples/home4/web.json` and `files.sh`'s other real images (nginx-unprivileged declares USER 101), `drain.sh` (`70:70`). Left as they are, because only a fake node runs them, which does not check the user: `examples/stage1`, `stage2`, `stage3`, `stage5`, `controllers`, `referrers`, `typed-refs`, and the inline workloads of `stage5.sh` and `dbstart.sh`. They would be refused on a real node.
+- **`secrets-node.sh`'s expected words changed with its input**, not weakened: its workloads now run as uid 1000, so the plan says `owner the workload's user, 1000` where it said `owner the user the image's process runs as`, and the reader's file is `stat 400 1000` where it was `stat 400 0`. Its "write refused" now has two reasons, the read-only bind and mode 0400, where for root it had only the bind. So that line no longer shows the bind is read-only by itself; the reader prints a mount count, which the script does not check. Listed, not changed: the step could check the `ro` flag of that mount in `/proc/mounts`.
+
+### Files
+
+- `internal/agent/sandbox/spec.go` (`RootError`, `CheckNotRoot`, `ImageUser`, the backstop in `PatchSpec`, the `User` comment corrected: it said none of the three capabilities is usable by a user other than root, which NR.2 shows is not so).
+- `internal/agent/agent/exe.go` (the start path only: unpack and check moved before volumes and the sandbox's preparation).
+- `scripts/no-root.sh` (new); the examples and scripts listed above; this log.
+
+### Results
+
+From `experiments/first-build`, on the laptop, `NEXTGEN` unset, base `f20e0f5`:
+
+- `. ../local.env; scripts/no-root.sh`: `no-root.sh: 4 of 4 passed`, with
+  - `PASS NR.1 an image that declares no user, with no workload user, is refused (R0109, the words name user and say the image declares none); nothing ran`
+  - `PASS NR.2 the same workload with user "1000" runs as uid 1000; it holds CapEff 0000000020000420 (CAP_AUDIT_WRITE, CAP_KILL, CAP_NET_BIND_SERVICE)`
+  - `PASS NR.3 an image with USER 0 or USER root, and a workload with user "0" or "0:0", are refused the same way (R0109), each saying which; nothing ran`
+  - `PASS NR.4 an image whose USER is the name nobody runs as 65534, read by umoci from the image's own /etc/passwd; user "1000:0" runs, group 0 allowed`
+- `. ../local.env; scripts/stage4.sh`: `PASS` (every step, 0 to 6 and the end, on the test VM).
+- `. ../local.env; export STAGE4_VM; scripts/secrets-node.sh`: `PASS`, after its two expected words were changed as above. Its first two runs failed on exactly those words.
+- `gofmt -l cmd internal`: nothing. `GOOS=linux go vet ./internal/agent/... ./cmd/...`: clean.
+- The first run of `no-root.sh` failed NR.3: with the check after the namespace was made, four refused workloads in backoff each had a namespace for a moment. The check was moved before any of it, which is the build above, and the rerun passed.
+
+Not run, and why:
+
+- `hold.sh node` on the test VM: refused at its top, `FAIL: needs lvm2 (vgcreate), for the writer's Pinned volume`; the test VM has no lvm2, and installing it is not this slice's.
+- `files.sh`, `logs.sh` and `zstd-image.sh` real steps: they run on the spike machine (`*_SSH=$MICROVM_SSH`), which this slice may not touch.
+- `recoverable.sh`: it runs on the test VM, but its steps take long and it shares the VM's `/var/tmp/recoverable.YkMM9K`, which is not this slice's; not run for time.
+- `home1.sh`, `home-sign-in.sh`, `home3.sh`, `home2-powercut.sh`, `home2-node.sh`, `home-shown.sh`, `home-stand.sh`, `restore-hold.sh`, `raise-interrupted.sh`, `drain.sh`: the trial machine (the standing install) or the spike machine, neither this slice's.
+- The fake-node scripts were not rerun beyond `stage1.sh` in the pre-check: nothing they run changed (the fake node does not read the user), and their examples were not edited.
+
+### Breaks
+
+- **The guard and its backstop both off** (`CheckNotRoot` returning nil whatever the uid, and `PatchSpec`'s check made false): NR.1 FAILS, `w: diagnosis.code is "" after 90 s, want "R0109"`; the view says `ready ... running, ready for 83.7 s`, and the instance's log on the node says `ran as uid=0(root) gid=0(root) groups=10(wheel)`. This is the defect as it was before the slice.
+- **The guard off, the backstop on**: NR.1 FAILS, `the view of w lacks "set the workload's user to a number other than 0"`; the node said `no instance runs as root: the process's user is uid 0 or unset in config.json`. Nothing ran; only the words that name the fix were missing.
+- Both restored from a saved copy and the file compared; the passing run above is after.
+
+### Limits
+
+- The refusal is on the node, after the pull and the unpack: plan accepts a workload that will be refused, and `user: "0"` passes plan. A plan-time refusal of `user` 0, and a code of its own in place of R0109 (whose help line says "the runtime refused the instance", which is not quite this), are left for a later slice: both are seed changes.
+- A refused workload is retried at the agent's backoff, each time unpacking the image again, until its declaration changes.
+- R0109's help line is fixed by the seed and generic; the node's words carry the fix.
+- The image's words come from the config blob in the cache; if it cannot be read the words fall back to "declares no user" when the workload has none, even when umoci resolved a name to 0. The refusal itself reads the unpacked `config.json` and does not depend on it.
+- A name in USER that the image's `/etc/passwd` lacks fails umoci's unpack, an R0109 with umoci's words, as before.
+- An existing volume whose files root wrote stays root's (answer 3).
+- The three capabilities stay, for every user (answer 4).
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design). Uid 0 only is refused; group 0 runs** (answer 2).
+2. **New: for the owner to overturn (design). A USER that is a name runs, when the image's own `/etc/passwd` makes it a number other than 0.** ADR 0013 says "a fixed user set by number". umoci resolves the name at unpack from the image the digest fixes, so the number is fixed by the image; the plan cannot show it, since plan does not read images. The other choice, refusing a name unless the workload's `user` gives a number, would turn away images such as those that declare `USER nobody` or `USER app`.
+3. **New: for the owner to overturn (code). The image is unpacked before the volumes are made** (it was after the namespace), so a refused workload gets no volume. An image that cannot be unpacked now fails before a missing volume is reported, where before R0112 could come first.
+4. **New: for the owner to overturn (code). R0109 carries the refusal**, with no new code, as the brief asked.
+5. **New: for the owner to overturn (design). The three capabilities stay** (answer 4).
+
+### What the standing install needs before it is updated to this build
+
+- The stand's own page, `scripts/home-trial/stand/page.json`, now declares `"user": "1000"`; without it the page would be refused at the update. The example Postgres app (`examples/postgres`, `70:70`; `examples/home3`, `1000:1000`) already names its users.
+- The home's own declarations, read in the private folder: the family app declares `1000:1000`, its Postgres and backup `70:70`, and the static pages use an image whose USER is 101. So both apps start under this build as they are. Their volumes were made for those users, so nothing needs a change of owner.
+- Any workload on the stand applied by hand with no `user`, from an image that declares none, stops at its next start with R0109; it needs a `user`, and a volume it wrote as root needs a dump and a restore into a fresh volume (answer 3).
+
+### What this means for the ADRs and `CONTEXT.md`
+
+- ADR 0013, Decision, could read: "A workload states the user it runs as, by number; left out, it runs as the image's own configured user, which must not be root. The node agent refuses to start a process whose user is uid 0, from the workload or from the image, and says which and that `user` is the fix." And, under Consequences, beside the three capabilities: "umoci's default spec gives every process three capabilities in all five sets, ambient included, so a user other than root holds them too: binding a port below 1024, signalling the instance's own processes, writing audit records inside the sandbox."
+- `CONTEXT.md` needs no new term.
+
+### The invariants the steps prove
+
+- No process of an instance starts with uid 0, whether the uid comes from the workload's `user` or from the image (NR.1, NR.3, and the first break).
+- A refused execution leaves no supervisor, sandbox or namespace on the node, watched across its restarts (NR.1, NR.3).
+- The same declaration with a `user` other than 0 runs as that user (NR.2, NR.4).
+
+### The feature-table sentence
+
+The node agent refuses to start any instance whose process would run as uid 0, from the workload's user or the image's own, and says which and that the workload's `user` is the fix; shown on a real node, with the refusal broken once.
+
+### Fix round, after the independent check
+
+The check ran about 40 attacks and found nothing ran as uid 0 and a refused start left nothing behind. Three findings were mended or written down here.
+
+- **Finding 1: two more real-node scripts had busybox workloads with no user.** `scripts/node-link.sh` (`marked`, `w4`) and `scripts/home-sign-in.sh` (`app()`: web, other, pub, caller, stranger) now declare `"user": "1000"`. Their commands write only `/tmp` or nothing, so no path moved. Neither was run: both need the trial machine. `bash -n` passes on both. A sweep then looked for every workload with an image and no `user`, in every JSON file under `examples/` and `scripts/` (parsed) and in every inline workload in `scripts/*.sh` (grep). What is left, and why each is not refused on a real node:
+  - Run on a real node, but not as uid 0: `examples/home4/web.json` and `files.sh`'s `trap` (nginx-unprivileged declares USER 101); `examples/stage4/s1.json`'s `missing` (its image cannot be pulled, R0101, before the user is read).
+  - Run only by fake nodes, which do not read the user (the complete list): the examples under `examples/controllers`, `examples/referrers`, `examples/stage1`, `examples/stage2`, `examples/stage5` and `examples/typed-refs`; the inline workloads of `cp-shown.sh`, `cp-scale.sh`, `certs-testbed.sh`, `controllers.sh`, `dbstart.sh`, `referrers.sh`, `sign-in-cp.sh`, `stage1.sh`, `stage2.sh` (its step 5 is what `node-link.sh` step 3.4 runs, on fake nodes), `stage5.sh`, `typed-refs.sh`, `what-if.sh` and `write-budgets.sh`; and `files.sh`'s `refusal` (plan only) and `cap` (its fake-node steps). Each would be refused on a real node.
+- **Finding 2: the backstop compared the printed uid with "0".** A crafted `config.json` with uid `-0` passed it, and `4294967296` passed both checks; runsc keeps 32 bits of a uid, so the second would be uid 0. `PatchSpec` now reads the uid as a number and refuses one that is not a whole number from 1 to 4294967294 (`nonRootUID`; 4294967295 is -1, never a uid). `CheckNotRoot` refuses the same range, with the fix in its words. Shown with the check's own tools on the test VM: its case S (`verify/attack/noroot/speccheck`, built for the VM and run in a scratch folder there) now prints a refusal from both checks for uid absent, `"0"`, `-0.0`, `0.0` and `4294967296`, and `ok` for 1000 and for `1000:0`; workload users with signs, spaces, hex or out of range are refused by `PatchSpec` as before. Its `NOROOT_ONLY=backstop` case, with a binary built with `CheckNotRoot` returning nil (the source restored after): R0109, `the node said: no instance runs as root: the process's user is uid 0, unset, or not a uid from 1 to 4294967294 in config.json`, and nothing running (netns, cgroups, supervisors and sandboxes 0). As the check found before, the backstop alone leaves the refused instance's address in `ipv4.json`; the first check runs before an address is taken.
+- **Finding 3, a limit, not changed: an execution started as uid 0 by an earlier build keeps running after the agent is updated.** Adoption (`agent/adopt.go`) takes back a running execution without reading its user, so the instance runs on as uid 0 until its next start, which this build refuses with R0109. What a person does before or after updating a node: set a `user` other than 0 on each such workload, which restarts it as that user. A workload left without one keeps running as root until it next restarts, then stays down with R0109 until it gets one.
+- **The documents sentence.** The brief asked for one sentence of `docs/build-plan.md`'s Status paragraph to be replaced. That sentence came to main after this worktree's base (`f20e0f5`), so it is not in this tree and was not edited here. The sentence for the merge, in its place: "The node agent refuses to start an execution whose process would run as uid 0, from the workload's `user` or from the image, and reports R0109 with the fix; group 0 is allowed, and so is a user name that the image's own `/etc/passwd` maps to a number other than 0."
+
+Results of the round, from `experiments/first-build`, `NEXTGEN` unset: see the hand-back's PASS lines (`scripts/no-root.sh` on the test VM, and `scripts/precheck.sh scripts/no-root.sh`).

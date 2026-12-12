@@ -199,7 +199,7 @@ put() {
 		esac
 		extra=",\"command\":[\"sh\",\"-c\",$(js "$cmd")]"
 	fi
-	printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","lifecycle":"service","hold":"%s","env":{},"stop_grace":"2s"%s}}]}' \
+	printf '{"changes":[{"op":"put","kind":"workload","name":"%s","fields":{"image":"%s","user":"1000","lifecycle":"service","hold":"%s","env":{},"stop_grace":"2s"%s}}]}' \
 		"$name" "$IMAGE" "$hold" "$extra" >"$WORK/$name.json"
 	nx 0 apply -f "$WORK/$name.json" --tenant logs
 	need committed "apply $name"

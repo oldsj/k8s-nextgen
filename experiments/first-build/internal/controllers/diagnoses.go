@@ -40,7 +40,10 @@ type candidate struct {
 //   - the same code with different facts writes nothing;
 //   - it ends `ready` on a fresh counted report showing the instance ready, if the bucket holds
 //     two; otherwise the end waits and the view says it is damped;
-//   - it ends `retired` when retirement starts, whatever the bucket.
+//   - it ends `retired` when retirement starts, whatever the bucket;
+//   - while the workload is held, the candidate is R0113, whatever the reports say, and R0113
+//     ends `lifted` when the hold is lifted, whatever the bucket (release 7);
+//   - a job whose process exited 0 reads as ready: what was open ends.
 func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	v, w, wid := store.View(in.v), in.o, in.obj
 	// The damping buckets: the workload's own, or a copy when the invocation is only
@@ -85,7 +88,26 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	if err != nil {
 		return err
 	}
-	if !has {
+	// A held workload (release 7): R0113 says since when and by whom, whatever the reports
+	// say. Once the hold is lifted it ends, whatever the bucket, as a retirement's does: it
+	// is a person's change, not a reading of evidence that could flap.
+	hold, held, err := view.HoldOf(v, k, w)
+	if err != nil {
+		return err
+	}
+	var cand candidate
+	switch {
+	case held:
+		cand = candidate{code: "R0113", facts: map[string]string{"workload": w.Name, "since": hold.Since, "by": hold.By}}
+	case hasOpen && view.Str(k.Diagnosis, open, "code") == "R0113":
+		d.Reason = fmt.Sprintf("%s: the hold is lifted at rev %s; R0113 ends", w.Name, w.Rev)
+		d.Rows = []admission.DecisionRow{end("lifted")}
+		if err := in.decide(d); err != nil {
+			return err
+		}
+		bk.Spend(wid, 1, now)
+		return nil
+	case !has:
 		return in.nothing("%s has no instance, so no report is there to judge", w.Name)
 	}
 	// A report is about the generation the instance's placement started, and that generation
@@ -93,8 +115,9 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	// controller:instances owes a new generation, and no report judges the new revision: a
 	// diagnosis stored now would name a revision that has not run (plans/controllers.md,
 	// "After the independent check of slice 3", finding 5). A revision that changes only
-	// fields taken live needs no new generation, and its reports are judged as before.
-	if st := view.Str(k.Instance, inst, "state"); st == "placed" || st == "backoff" {
+	// fields taken live needs no new generation, and its reports are judged as before. A job
+	// that is done runs again at a new generation (release 7).
+	if st := view.Str(k.Instance, inst, "state"); !held && (st == "placed" || st == "backoff" || st == "done") {
 		p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			return err
@@ -112,7 +135,9 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 				inst.Name, w.Rev, view.Int(k.Instance, inst, "generation"), view.Str(k.Placement, p, "workload_rev"), w.Rev, held)
 		}
 	}
-	cand := c.candidate(in, w, inst)
+	if !held {
+		cand = c.candidate(in, w, inst)
+	}
 	switch {
 	case cand.ready:
 		if !hasOpen {
@@ -147,6 +172,9 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	if hasOpen && view.Str(k.Diagnosis, open, "code") == cand.code && view.Str(k.Diagnosis, open, "target_rev") == w.Rev.String() {
 		bk.ClearDamped(wid)
 		// The same code: the view shows the live facts.
+		if held {
+			return in.nothing("R0113 is open for revision %s: %s is held (%s)", w.Rev, w.Name, hold.Line())
+		}
 		return in.nothing("%s is open for revision %s, and the reports about %s still show it", cand.code, w.Rev, inst.Name)
 	}
 	if hasOpen {
@@ -169,6 +197,12 @@ func (c *Controllers) reconcileDiagnosis(in *invocation) error {
 	ins := admission.DecisionRow{Op: "insert", Kind: "diagnosis", ID: newID, Name: inst.Name, Fields: map[string]json.RawMessage{
 		"target": raw(wid.String()), "target_rev": raw(w.Rev.String()), "instance": raw(inst.ID.String()),
 		"generation": raw(gen), "code": raw(cand.code), "state": raw("open"), "facts": raw(cand.facts)}}
+	if !has {
+		// A workload held before its first placement (R0113 only): no instance to name.
+		ins.Name = w.Name + "/0"
+		delete(ins.Fields, "instance")
+		delete(ins.Fields, "generation")
+	}
 	line := ""
 	if decl, ok := k.Workload.Diagnosis(cand.code); ok {
 		line = diag.Render(decl, cand.facts).Line()
@@ -244,8 +278,9 @@ func (c *Controllers) candidate(in *invocation, w, inst store.Object) candidate 
 			facts["memory"], facts["ran"] = ms(view.Int(k.Placement, p, "memory")), ms(x.Exit.RanMs)
 			return candidate{code: "R0106", facts: facts}
 		case view.Str(k.Placement, p, "lifecycle") == "job":
-			if x.Exit.Code == 0 {
-				return candidate{}
+			if x.Exit.Code == 0 && !x.Exit.LostStatus && x.Exit.Signal == 0 {
+				// The job finished (release 7: its instance is done): what was open ends.
+				return candidate{ready: true}
 			}
 			facts["code"], facts["ran"] = strconv.Itoa(x.Exit.Code), ms(x.Exit.RanMs)
 			return candidate{code: "R0103", facts: facts}

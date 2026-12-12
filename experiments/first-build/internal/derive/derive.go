@@ -37,6 +37,9 @@ func Effect(f kinds.Field) string {
 	case "restart":
 		return "restart: a restart at a new placement generation"
 	case "live":
+		if f.Name == "hold" { // the workload's hold: what it stops or starts is its own line, above
+			return "live: needs no new generation of its own; see holds or starts above"
+		}
 		return "live: applies without a restart"
 	}
 	return f.Effect
@@ -55,6 +58,52 @@ func Lines(op, workload, lifecycle string) []string {
 		}
 	}
 	return out
+}
+
+// Instance is what plan reads of a workload's instance before the change, for HoldLines.
+type Instance int
+
+const (
+	NoInstance Instance = iota // none was placed yet
+	Stoppable                  // placed, held, waiting or in backoff: a lift places a new generation
+	DoneStays                  // a job that is done, and the revision after the change needs no new generation
+	DoneRuns                   // a job that is done, and the revision after the change needs a new generation
+)
+
+// HoldLines are what Plan prints under a workload whose hold changes (release 7,
+// plans/recoverable.md, B1), from the hold before and after the change ("" reads as none) and
+// the instance before it. A hold stops the instance and places none; its lift places a new
+// generation, except for a job that is done, which runs again only when its revision needs a
+// new generation. The field's own line says live, since nothing restarts in place.
+func HoldLines(op, workload, old, new string, inst Instance) []string {
+	if old == "" {
+		old = "none"
+	}
+	if new == "" {
+		new = "none"
+	}
+	name := workload + "/0"
+	switch {
+	case op == "retire" || old == new && op != "insert":
+		return nil
+	case op == "insert" && new == "none":
+		return nil
+	case op == "insert":
+		return []string{fmt.Sprintf("held (%s): instance %s is not placed until the hold is lifted", new, name)}
+	case new != "none" && (inst == DoneStays || inst == DoneRuns):
+		return []string{fmt.Sprintf("holds (%s): instance %s is a job that is done, so nothing is stopped; none is placed until the hold is lifted", new, name)}
+	case new != "none" && inst == NoInstance:
+		return []string{fmt.Sprintf("holds (%s): instance %s is not placed until the hold is lifted", new, name)}
+	case new != "none":
+		return []string{fmt.Sprintf("holds (%s): instance %s is stopped with its stop grace, and none is placed until the hold is lifted; its volumes stay where they are", new, name)}
+	case inst == DoneStays:
+		return []string{fmt.Sprintf("lifted (%s): instance %s is a job that is done, and this revision needs no new generation, so nothing starts", old, name)}
+	case inst == DoneRuns:
+		return []string{fmt.Sprintf("starts: instance %s, a job that is done, runs once more as a new generation: the hold (%s) is lifted and the revision needs one", name, old)}
+	case inst == NoInstance:
+		return []string{fmt.Sprintf("starts: instance %s, placed for the first time now that the hold (%s) is lifted", name, old)}
+	}
+	return []string{fmt.Sprintf("starts: instance %s, placed again as a new generation now that the hold (%s) is lifted", name, old)}
 }
 
 // Copies are the workload facts a placement copies: every field whose change needs a new

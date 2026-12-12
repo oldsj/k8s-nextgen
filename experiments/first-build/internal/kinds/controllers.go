@@ -558,7 +558,9 @@ func SeedDeclarations() []Declaration {
 		{Name: "sessions", Runs: RunsSession, Writes: []string{"node_session"}},
 		{Name: "instances", Runs: RunsRuntime, ActsOn: []string{"workload", "volume"},
 			Reads: cat(
-				rd("workload", "self", false, append([]string{FieldState}, copied...)...),
+				// hold: a held workload's instance is stopped and none is placed (release 7); its
+				// wait names the stop grace the node stops it with.
+				rd("workload", "self", false, append([]string{FieldState, "hold", "stop_grace"}, copied...)...),
 				// A retired workload no longer refers to its volumes: a deleted one may then be set aside.
 				rd("workload", "targets", false, FieldState),
 				rd("volume", "self", false, FieldState, "class", "replacements"),
@@ -577,9 +579,11 @@ func SeedDeclarations() []Declaration {
 		{Name: "outcomes", Runs: RunsRuntime, ActsOn: []string{AnyKind},
 			Reads: cat(
 				rd(AnyKind, "self", false, FieldState),
-				rd("workload", "self", false, copied...),
+				// hold: a hold's outcome converges once the instance is held.
+				rd("workload", "self", false, append([]string{"hold"}, copied...)...),
 				rd("outcome", "field:target", true, FieldState, "changeset", "target", "target_rev", "state"),
-				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
+				// last_end: a job's outcome converges on its exit 0, which last_end records.
+				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node", "last_end"),
 				rd("placement", "field:workload", false, append([]string{FieldState}, copied...)...),
 				// target_rev: an outcome copies an open diagnosis only when it names the outcome's
 				// revision.
@@ -595,7 +599,9 @@ func SeedDeclarations() []Declaration {
 				// A diagnosis is keyed by code and revision, so any change to the workload is read.
 				// It also reads the facts a placement copies, to tell whether the instance's
 				// placement runs the current revision: a report judges only a revision that runs.
-				rd("workload", "self", false, append([]string{FieldAny, FieldState, "ready_within", "calls"}, copied...)...),
+				// hold: R0113 is open while the workload is held, and the workload's history says
+				// since when and by whom.
+				rd("workload", "self", false, append([]string{FieldAny, FieldState, "ready_within", "calls", "hold"}, copied...)...),
 				// A workload that is made or goes is read by the workloads that call it.
 				rd("workload", "referrers:workload.calls", false, FieldState),
 				rd("instance", "field:workload", false, FieldState, "generation", "state", "placement", "node"),
@@ -611,7 +617,7 @@ func SeedDeclarations() []Declaration {
 				{Kind: "workload", Field: "ready_within", Form: "report", Clock: "running"},
 				{Kind: "diagnosis", Field: "code", Form: "report", Clock: "running", Duration: "child_oom"},
 				{Kind: "diagnosis", Field: FieldState, Form: "entry", Clock: "running", Duration: "refill"}},
-			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112"}},
+			Diagnoses: []string{"R0101", "R0102", "R0103", "R0104", "R0105", "R0106", "R0107", "R0108", "R0109", "R0110", "R0111", "R0112", "R0113"}},
 		{Name: "retirement", Runs: RunsRuntime, ActsOn: []string{AnyKind},
 			Reads: cat(
 				rd(AnyKind, "self", false, FieldState),

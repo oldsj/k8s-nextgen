@@ -415,7 +415,7 @@ if wants 2; then
 	pgsetup
 	at "$X/pg.json" demo >/dev/null
 	# A cluster at version 2 gives no work to an agent above release 3, and this
-	# tree is release 6: the same fake node says release 3.
+	# tree is release 7: the same fake node says release 3.
 	FAKEFLAGS="--release 3" fake "$WORK/f2r" "$D"
 	waitlog "$WORK/f2r/log" '^volume demo/db attached$'
 	waitlog "$WORK/f2r/log" '^secret pg/0 generation 1: pgpass version 1 '
@@ -435,7 +435,7 @@ if wants 2; then
 	[ "$C8" != 0 ] || fail "this build served the release 2 store"
 	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on the release 2 store"
 	OUT=$(tail -n +$((n0 + 1)) "$D.out")
-	need "release 6 refuses this store at cluster version 2, and writes no store entry. The plan:" "the start on the release 2 store"
+	need "release 7 refuses this store at cluster version 2, and writes no store entry. The plan:" "the start on the release 2 store"
 	need "error[P0508] ~ mounts (field 11): its sub-field volume (field 18) changes type from string to ref to volume" "the start on the release 2 store"
 	need "error[P0508] ~ secrets (field 12): its sub-field secret (field 20) changes type from string to ref to secret" "the start on the release 2 store"
 	ERR=$(grep 'does not bring this store forward' "$D.err" | tail -1)

@@ -64,6 +64,7 @@ var (
 	WorkloadSecrets     = reads("workload", "secrets", "plan's secret checks; the node's assignment")
 	WorkloadSecretVers  = reads("workload", "secret_versions", "plan's secret checks; the node's assignment")
 	WorkloadUser        = reads("workload", "user", "the process's uid and gid; plan's line on a pinned volume's owner")
+	WorkloadHold        = reads("workload", "hold", "controller:instances, which stops a held workload's instance; R0113; the node's assignment set; plan's line on a lift")
 	VolumeClass         = reads("volume", "class", "plan's volume checks; the node's volumes")
 	VolumeSize          = reads("volume", "size", "plan's volume checks; the node's volumes")
 	VolumeReplacements  = reads("volume", "replacements", "volume replace; a fixed node that is stale")

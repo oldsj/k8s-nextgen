@@ -126,7 +126,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"mounts","type":{"base":"list","elem":{"base":"record","fields":[{"name":"volume","type":{"base":"ref","ref":"volume"},"required":true},{"name":"path","type":{"base":"string","max_len":255},"required":true}]}},"default":[],"effect":"replace"},
 		` + workloadSecretFields + `,
 		{"name":"outside","type":{"base":"list","elem":{"base":"record","fields":[{"name":"destination","type":{"base":"string","max_len":253},"required":true},{"name":"port","type":{"base":"int","min":1,"max":65535},"required":true},{"name":"protocol","type":{"base":"enum","values":["tcp"]},"default":"tcp"}]}},"default":[],"effect":"live"},
-		{"name":"user","type":{"base":"string","max_len":21},"effect":"restart"}],
+		{"name":"user","type":{"base":"string","max_len":21},"effect":"restart"},
+		{"name":"hold","type":{"base":"enum","values":["none","recovering"]},"default":"none","effect":"live"}],
 		"diagnoses":` + workloadDiagnoses + `}`},
 	// A volume (plans/home-trial.md, C1). Pinned is the one class built: a thick LV on one node,
 	// which its volume_node decision fixes at the first placement of a workload that attaches it.
@@ -245,7 +246,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"node","type":{"base":"string","max_len":253},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
 		{"name":"workload_rev","type":{"base":"string","max_len":32},"effect":"live"},
-		{"name":"reason","type":{"base":"enum","values":["first","failure","lost","revision"]},"required":true,"effect":"live"},
+		{"name":"reason","type":{"base":"enum","values":["first","failure","lost","revision","lifted"]},"required":true,"effect":"live"},
 		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"image","type":{"base":"string","max_len":512},"effect":"live"},
 		{"name":"command","type":{"base":"list","elem":{"base":"string"}},"effect":"live"},
@@ -271,11 +272,17 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"replacement","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"contents","type":{"base":"enum","values":["new","existing"]},"default":"new","effect":"live"},
 		{"name":"state","type":{"base":"enum","values":["fixed","aside","lost"]},"default":"fixed","effect":"live"}]}`},
+	// An instance's state (release 7, plans/recoverable.md, B1): placed while the node is told
+	// to run its generation; backoff after a counted failure; waiting for a node after its
+	// node was removed; held once the node reported the stop of a held workload's generation,
+	// with none placed until the hold is lifted; done once a job's process exited 0, with
+	// nothing started again until a revision needs a new generation; stopped once its
+	// workload retires.
 	{"instance", `{"class":"decision","converges":"commit","fields":[
 		{"name":"workload","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
 		{"name":"generation","type":{"base":"int","min":1},"required":true,"effect":"live"},
 		{"name":"placement","type":{"base":"string","max_len":36},"required":true,"effect":"live"},
-		{"name":"state","type":{"base":"enum","values":["placed","backoff","stopped","done","waiting"]},"required":true,"effect":"live"},
+		{"name":"state","type":{"base":"enum","values":["placed","backoff","stopped","done","waiting","held"]},"required":true,"effect":"live"},
 		{"name":"failures","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"backoff_ms","type":{"base":"int","min":0},"default":0,"effect":"live"},
 		{"name":"last_end","type":{"base":"map","elem":{"base":"string"}},"effect":"live"},
@@ -298,7 +305,7 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"code","type":{"base":"string","max_len":16},"required":true,"effect":"live"},
 		{"name":"state","type":{"base":"enum","values":["open","ended"]},"required":true,"effect":"live"},
 		{"name":"facts","type":{"base":"map","elem":{"base":"string"}},"default":{},"effect":"live"},
-		{"name":"end_reason","type":{"base":"enum","values":["ready","replaced","retired"]},"effect":"live"},
+		{"name":"end_reason","type":{"base":"enum","values":["ready","replaced","retired","lifted"]},"effect":"live"},
 		{"name":"replaced_by","type":{"base":"string","max_len":36},"effect":"live"}]}`},
 	// A domain's shared certificate (slice 6): the chain is public and kept here; its key is
 	// the secret key_secret, version key_version, and never in the store.
@@ -396,7 +403,7 @@ const workloadSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"
 const placementSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,"effect":"live"},
 		{"name":"secret_versions","type":{"base":"map","elem":{"base":"int","min":1}},"effect":"live"}`
 
-// workloadDiagnoses are the twelve declarations on the workload kind (plans/stage2.md, "The
+// workloadDiagnoses are the thirteen declarations on the workload kind (plans/stage2.md, "The
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
@@ -462,7 +469,12 @@ const workloadDiagnoses = `[
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"volume","type":{"base":"string"},"required":true},
 	          {"name":"node","type":{"base":"string"},"required":true},{"name":"error","type":{"base":"string"}}],
 	 "message":"{workload} is not started: node {node} reports its pinned volume {volume} missing\nthe node said: {error}",
-	 "help":"the volume's data is not where the node keeps it; check the node's volume group. The instance does not start without it"}]`
+	 "help":"the volume's data is not where the node keeps it; check the node's volume group. The instance does not start without it"},
+	{"code":"R0113","title":"the workload is held",
+	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"since","type":{"base":"string"},"required":true},
+	          {"name":"by","type":{"base":"string"},"required":true}],
+	 "message":"{workload} is held (recovering) since {since}, set by {by}: its instance is stopped and none is placed",
+	 "help":"a hold is set while the workload's data is restored. Lift it with a changeset that sets hold to none: its plan shows what starts"}]`
 
 // volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
 // secretDiagnoses are the secret kind's. The secrets controller opens R0501 at start for each

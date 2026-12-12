@@ -345,8 +345,8 @@ func NodeSessions(v store.View, k Kinds) ([]NodeSession, error) {
 }
 
 // Assignments is the node's assignment set: every instance placed on it, at its current
-// generation, whose workload is live. A retiring workload's instance leaves the set, which is
-// how the node is told to stop it.
+// generation, whose workload is live and not held. A retiring or held workload's instance
+// leaves the set, which is how the node is told to stop it, with its stop grace.
 func Assignments(v store.View, k Kinds, node string) ([]nodeproto.Assignment, error) {
 	insts, err := v.ByIndex(k.Instance.Kind, kinds.StrValue(node))
 	if err != nil {
@@ -359,6 +359,9 @@ func Assignments(v store.View, k Kinds, node string) ([]nodeproto.Assignment, er
 		}
 		w, err := v.ObjectByID(ID(k.Instance, in, "workload"))
 		if err != nil || w.State != store.Live {
+			continue
+		}
+		if h := FStr(k.Workload, w, kinds.WorkloadHold); h != "" && h != "none" {
 			continue
 		}
 		p, err := v.ObjectByID(ID(k.Instance, in, "placement"))

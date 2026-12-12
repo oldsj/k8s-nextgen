@@ -56,6 +56,25 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 	if err != nil {
 		return err
 	}
+	// A held workload's revision converges once no execution of it runs: the instance is
+	// held, or a job is done, or none was ever placed (release 7). Until then a ready report
+	// converges nothing: it is about the generation being stopped.
+	hold := view.FStr(k.Workload, w, kinds.WorkloadHold)
+	held := hold != "" && hold != "none"
+	if held {
+		st := view.Str(k.Instance, inst, "state")
+		if !has || st == "held" || st == "done" {
+			what := "none was placed"
+			if has {
+				what = fmt.Sprintf("instance %s is %s at generation %d on %s", inst.Name, st, view.Int(k.Instance, inst, "generation"), view.Str(k.Instance, inst, "node"))
+			}
+			d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid,
+				Reason: fmt.Sprintf("%s: held (%s); %s", w.Name, hold, what),
+				Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: out.ID, Prev: out.Rev, Fields: map[string]json.RawMessage{
+					"state": raw("converged"), "evidence": raw(map[string]string{"hold": hold, "instance": what})}}}}
+			return in.decide(d)
+		}
+	}
 	var gen int64
 	var h evidence.Health
 	started := false // a generation that runs this revision was started
@@ -67,7 +86,19 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 			return err
 		}
 		started = derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w))
-		runs := view.Str(k.Instance, inst, "state") == "placed" && started
+		if st := view.Str(k.Instance, inst, "state"); st == "done" && started && !held {
+			// A job converges when its process exits 0 (release 7): it is done.
+			var end map[string]string
+			view.JSON(k.Instance, inst, "last_end", &end)
+			ev := map[string]string{"finished": "exit " + end["code"], "node": end["node"], "session": end["session"],
+				"done_generation": strconv.FormatInt(gen, 10)}
+			d := admission.Decision{Tenant: w.Tenant, RequestID: ident.New(), Target: wid,
+				Reason: fmt.Sprintf("%s: the job finished at generation %d on %s (exit %s)", w.Name, gen, end["node"], end["code"]),
+				Rows: []admission.DecisionRow{{Op: "update", Kind: "outcome", ID: out.ID, Prev: out.Rev, Fields: map[string]json.RawMessage{
+					"state": raw("converged"), "evidence": raw(ev)}}}}
+			return in.decide(d)
+		}
+		runs := view.Str(k.Instance, inst, "state") == "placed" && started && !held
 		readyFor := time.Duration(h.Exec.ReadyForMs) * time.Millisecond
 		if runs && h.State == evidence.Ready && readyFor < c.o.Timing.Settle {
 			// A due time computed from the report: convergence is due once it has stayed ready
@@ -123,6 +154,9 @@ func (c *Controllers) reconcileOutcome(in *invocation) error {
 		ev["missing"] = m
 	} else {
 		m := missing(has, view.Str(k.Instance, inst, "state"), gen, h)
+		if held {
+			m = fmt.Sprintf("the workload is held, and node %s has not reported the stop of generation %d", view.Str(k.Instance, inst, "node"), gen)
+		}
 		reason += "; " + m
 		ev["missing"] = m
 	}

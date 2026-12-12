@@ -15,6 +15,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/netaddr"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
 )
@@ -34,10 +35,18 @@ func raw(x any) json.RawMessage { b, _ := json.Marshal(x); return b }
 //   - one counted fresh report showing the instance ready for ResetAfter resets the failures
 //     in a row (the reset rule);
 //   - a retiring workload's instance is stopped once the node reports the stop or the
-//     execution is gone, or at once if none is running.
+//     execution is gone, or at once if none is running;
+//   - a held workload's instance (release 7, plans/recoverable.md, B1) leaves the node's set,
+//     and is held once the node reports the stop, or at once if none is running; none is
+//     placed while the hold stands, no failure is counted and no backoff runs. Lifting the
+//     hold places a new generation on the same node, with reason lifted;
+//   - a job whose process exits 0 is done: nothing is started again until a revision needs a
+//     new generation, which runs it once more. A non-zero exit is a failure, as for a
+//     service.
 func (c *Controllers) reconcileInstance(in *invocation) error {
 	v, w, wid := store.View(in.v), in.o, in.obj
 	if w.State == store.Retired {
+		c.noteOnHold(v, w, false)
 		return in.nothing("%s is retired", w.Name)
 	}
 	k := c.k
@@ -46,6 +55,11 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			return c.reconcileVolume(in, w)
 		}
 		return in.nothing("it acts on a workload, and on a volume while it retires")
+	}
+	hold := view.FStr(k.Workload, w, kinds.WorkloadHold)
+	held := hold != "" && hold != "none" && w.State == store.Live
+	if in.dry == nil {
+		c.noteOnHold(v, w, held)
 	}
 	inst, has, err := view.InstanceOf(v, k, wid)
 	if err != nil {
@@ -58,6 +72,10 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 	if !has {
 		if w.State != store.Live {
 			return in.nothing("%s is %s and has no instance", w.Name, w.State)
+		}
+		if held {
+			return in.waitRead("workload", "hold", "for the hold on %s to be lifted, to place it for the first time: it is held (%s), and none is placed while it is",
+				w.Name, c.holdLine(in, w))
 		}
 		nodes := in.placeableFor(isolation(k, w))
 		if len(nodes) == 0 {
@@ -150,6 +168,10 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			}
 			d.Reason = fmt.Sprintf("%s: stopped; execution %d %s on %s", inst.Name, gen, describe(end), node)
 			observed = true
+		case "held":
+			// An instance is held only once no execution of it runs: its node reported the
+			// stop, or none ran (backoff, waiting).
+			d.Reason = fmt.Sprintf("%s: stopped; its workload is retiring and it was held, with no execution running since the hold began", inst.Name)
 		default:
 			return in.nothing("%s is retiring and %s is %s: nothing is left to stop", w.Name, inst.Name, state)
 		}
@@ -157,6 +179,25 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		if observed {
 			return in.decideObserved(d)
 		}
+		return in.decide(d)
+	}
+
+	if held {
+		return c.holdInstance(in, w, inst, d, update)
+	}
+	if state == "held" {
+		// The hold is lifted. A removed node's instance waits for a node, as below.
+		if ns, rec, err := view.ReadNodeSession(v, k, node); err != nil {
+			return err
+		} else if rec && ns.Removed {
+			d.Reason = fmt.Sprintf("%s: the hold is lifted at rev %s; node %s was removed, so it waits for a node", inst.Name, w.Rev, node)
+			d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("waiting")})}
+			return in.decide(d)
+		}
+		d.Reason = fmt.Sprintf("%s: the hold is lifted at rev %s; placed again as generation %d on %s", inst.Name, w.Rev, gen+1, node)
+		d.Rows = restart("lifted", 0)
+		d.Rows[0].Fields["failures"] = raw(0)
+		d.Rows[0].Fields["backoff_ms"] = raw(0)
 		return in.decide(d)
 	}
 
@@ -202,7 +243,7 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		return in.decide(d)
 	}
 
-	if state == "placed" || state == "backoff" {
+	if state == "placed" || state == "backoff" || state == "done" {
 		p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
 		if err != nil {
 			return err
@@ -210,6 +251,10 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		if !derive.Runs(view.Named(k.Placement, p), view.Named(k.Workload, w)) {
 			d.Reason = fmt.Sprintf("%s: revision %s needs a new generation; restart as generation %d on %s, failures in a row reset",
 				inst.Name, w.Rev, gen+1, node)
+			if state == "done" {
+				d.Reason = fmt.Sprintf("%s: the job is done, and revision %s needs a new generation: it runs again as generation %d on %s",
+					inst.Name, w.Rev, gen+1, node)
+			}
 			d.Rows = restart("revision", 0)
 			d.Rows[0].Fields["failures"] = raw(0)
 			d.Rows[0].Fields["backoff_ms"] = raw(0)
@@ -256,6 +301,50 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			d.Rows[0].Fields["last_end"] = raw(lastEnd(end))
 			return in.decide(d)
 		}
+		x := end.Exec
+		plainStop := ""
+		if !end.Lost && x.Exit == nil && x.State == "stopped" && x.PullError == "" && x.StartError == "" && x.VolumeMissing.IsZero() {
+			// A plain stop: the node stopped the execution itself, with no exit to report. When
+			// the workload was held after this generation was placed and is lifted now, the
+			// node's set had left it out: the hold was lifted before the stop was recorded, which
+			// is not a failure. Otherwise the control plane did not ask for the stop, and it is a
+			// failure like any other end, with backoff.
+			p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+			if err != nil {
+				return err
+			}
+			h, ok, err := heldSince(v, k, wid, p.Index)
+			if err != nil {
+				return err
+			}
+			if ok {
+				d.Reason = fmt.Sprintf("%s: execution %d was stopped by node %s, whose set had left it out while the workload was held (rev %s, index %s, after generation %d was placed at %s); the hold is lifted, so it is placed again at once as generation %d, with no failure counted",
+					inst.Name, gen, node, h.Rev, h.Index, gen, p.Index, gen+1)
+				d.Rows = restart("lifted", 0)
+				d.Rows[0].Fields["failures"] = raw(0)
+				d.Rows[0].Fields["backoff_ms"] = raw(0)
+				d.Rows[0].Fields["last_end"] = raw(lastEnd(end))
+				return in.decide(d)
+			}
+			plainStop = fmt.Sprintf("execution %d was stopped by node %s, and the control plane did not ask for it: %s was not held since generation %d was placed at %s",
+				gen, node, w.Name, gen, p.Index)
+		}
+		if x.Exit != nil && x.Exit.Code == 0 && !x.Exit.OOMKilled && !x.Exit.LostStatus && x.Exit.Signal == 0 {
+			p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+			if err != nil {
+				return err
+			}
+			if view.Str(k.Placement, p, "lifecycle") == "job" {
+				// A job that exits 0 has finished (plans/stage2.md counts a failure only on a
+				// job's non-zero exit). Before release 7 this was counted as a failure, and the
+				// job was started again after a backoff, generation after generation.
+				d.Reason = fmt.Sprintf("%s: execution %d finished (%s); the job is done, and is not started again until a revision needs a new generation",
+					inst.Name, gen, describe(end))
+				d.Rows = []admission.DecisionRow{update(map[string]json.RawMessage{"state": raw("done"), "failures": raw(0),
+					"backoff_ms": raw(0), "last_end": raw(lastEnd(end))})}
+				return in.decide(d)
+			}
+		}
 		failures++
 		backoff := c.o.Timing.BackoffBase
 		for i := int64(1); i < failures && backoff < c.o.Timing.BackoffCap; i++ {
@@ -263,6 +352,9 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 		}
 		backoff = min(backoff, c.o.Timing.BackoffCap)
 		d.Reason = fmt.Sprintf("%s: execution %d ended (%s); failures %d, backoff %s", inst.Name, gen, describe(end), failures, secs(backoff))
+		if plainStop != "" {
+			d.Reason = fmt.Sprintf("%s: %s; failures %d, backoff %s", inst.Name, plainStop, failures, secs(backoff))
+		}
 		// due_ms is the due time of the restart, in the cluster's running time: a field of this
 		// decision. The entry that records it invokes this controller again, which registers it.
 		due := time.Duration(c.running()) + backoff
@@ -288,8 +380,105 @@ func (c *Controllers) reconcileInstance(in *invocation) error {
 			secs(time.Duration(b)*time.Millisecond), failures, gen+1, node)
 		d.Rows = restart("failure", b)
 		return in.decide(d)
+	case "done":
+		return in.nothing("%s: the job is done (generation %d exited 0), and is not started again until a revision needs a new generation", inst.Name, gen)
 	}
 	return in.nothing("%s is %s", inst.Name, state)
+}
+
+// holdInstance is controller:instances for a held workload's instance. The instance left the
+// node's set when the hold was set (view.Assignments), so the node stops its execution with
+// the workload's stop grace. Once the node reports the stop, or at once when no execution
+// runs, the instance is held: none is placed while the hold stands, its failures in a row and
+// backoff are cleared, and its volumes stay fixed where they are. A job that is done stays
+// done.
+func (c *Controllers) holdInstance(in *invocation, w, inst store.Object, d admission.Decision,
+	update func(map[string]json.RawMessage) admission.DecisionRow) error {
+	v, k := store.View(in.v), c.k
+	state := view.Str(k.Instance, inst, "state")
+	gen := view.Int(k.Instance, inst, "generation")
+	node := view.Str(k.Instance, inst, "node")
+	fields := map[string]json.RawMessage{"state": raw("held"), "failures": raw(0), "backoff_ms": raw(0)}
+	switch state {
+	case "placed":
+		end, ok := in.ended(inst.ID, gen)
+		if !ok {
+			ns, rec, err := view.ReadNodeSession(v, k, node)
+			if err != nil {
+				return err
+			}
+			if !rec || !ns.Removed {
+				in.waitObs("instance.execution", "for node %s to report that execution %d of %s has stopped: %s is held (%s), so the node is told to stop it with its stop grace of %s, and none is placed after it until the hold is lifted. `node remove %s` also ends the wait",
+					node, gen, inst.Name, w.Name, c.holdLine(in, w), secs(time.Duration(view.FInt(k.Workload, w, kinds.WorkloadStopGrace))*time.Millisecond), node)
+				in.orRead("node_session", "state")
+				return nil
+			}
+			d.Reason = fmt.Sprintf("%s: held; node %s was removed, so the stop of execution %d is not waited for, and none is placed until the hold is lifted", inst.Name, node, gen)
+			d.Rows = []admission.DecisionRow{update(fields)}
+			return in.decide(d)
+		}
+		// The node drops the execution once one report has shown it stopped, so this
+		// observation is not repeated: the decision is never held (hold.go).
+		d.Reason = fmt.Sprintf("%s: held; execution %d %s on %s, and none is placed until the hold is lifted; no failure is counted", inst.Name, gen, describe(end), node)
+		fields["last_end"] = raw(lastEnd(end))
+		d.Rows = []admission.DecisionRow{update(fields)}
+		return in.decideObserved(d)
+	case "backoff", "waiting":
+		d.Reason = fmt.Sprintf("%s: held; no execution runs (it was in %s), and none is placed until the hold is lifted; its failures in a row and backoff are cleared", inst.Name, state)
+		d.Rows = []admission.DecisionRow{update(fields)}
+		return in.decide(d)
+	case "done":
+		return in.nothing("%s is held (%s); the job is done, and nothing runs", w.Name, c.holdLine(in, w))
+	}
+	return in.waitRead("workload", "hold", "for the hold on %s to be lifted: it is held (%s); generation %d of %s is stopped, none is placed, and it is not failing and not in backoff",
+		w.Name, c.holdLine(in, w), gen, inst.Name)
+}
+
+// heldSince is the first revision of the workload, written after index since, that held it,
+// and false when none did: its history is read, which is a read of the declared hold field.
+func heldSince(v store.View, k view.Kinds, wid ident.ID, since rev.Index) (store.Object, bool, error) {
+	hist, err := v.History(wid)
+	if err != nil {
+		return store.Object{}, false, err
+	}
+	for _, h := range hist {
+		if h.Index.Compare(since) <= 0 {
+			continue
+		}
+		if st := view.FStr(k.Workload, h, kinds.WorkloadHold); st != "" && st != "none" {
+			return h, true, nil
+		}
+	}
+	return store.Object{}, false, nil
+}
+
+// holdLine is a held workload's hold in words. Only explain's evaluation reads the history
+// that says since when and by whom; an invocation names the reason alone.
+func (c *Controllers) holdLine(in *invocation, w store.Object) string {
+	st := view.FStr(c.k.Workload, w, kinds.WorkloadHold)
+	if in.dry == nil {
+		return st
+	}
+	if h, ok, err := view.HoldOf(in.v, c.k, w); err == nil && ok {
+		return h.Line()
+	}
+	return st
+}
+
+// noteOnHold keeps the held workloads for status, from controller:instances' invocations: every
+// workload is invoked at the start, and again at each change to it.
+func (c *Controllers) noteOnHold(v store.View, w store.Object, held bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !held {
+		delete(c.onHold, w.ID)
+		return
+	}
+	name := w.Name
+	if t, err := v.TenantByID(w.Tenant); err == nil {
+		name = t.Path + "/" + w.Name
+	}
+	c.onHold[w.ID] = name
 }
 
 // pin is one pinned volume a workload attaches, with its node: "" until the first placement

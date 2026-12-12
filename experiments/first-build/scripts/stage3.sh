@@ -1276,7 +1276,7 @@ if wants 3; then
 	L=$(field last)
 	wk '' ', "migration": [{"step": "rename", "field": "label", "to": "tag"}]' | sed 's/"name":"label"/"name":"tag"/' >"$WORK/m-wk2.json"
 	nx 0 "$BIN" plan -f "$WORK/m-wk2.json" --tenant root
-	need "~ label (field 31): renamed to tag" "the workload rename's plan"
+	need "~ label (field 32): renamed to tag" "the workload rename's plan"
 	need "  0 objects rewritten" "the workload rename's plan"
 	nx 0 "$BIN" apply -f "$WORK/m-wk2.json" --tenant root
 	need committed "the workload rename"
@@ -1296,11 +1296,11 @@ if wants 3; then
 	start "$BIN" "$D"
 	tail -n +$((n0 + 1)) "$D.out" | grep -q 'brings this store forward' && fail "the restart planned a finalize: $(tail -n +$((n0 + 1)) "$D.out")"
 	nx 0 "$BIN" get kind workload --tenant root
-	say "$OUT" | grep -Eq '^ +31 tag +string' || fail "after a restart workload has no field 31 tag: $OUT"
+	say "$OUT" | grep -Eq '^ +32 tag +string' || fail "after a restart workload has no field 32 tag: $OUT"
 	stop
 	[ "$("$BIN" log read --dir "$D" --from 1 | grep -c '"entry":')" = "$E0" ] || fail "the restart added an entry"
 	start "$BIN" "$D"
-	say "7. workload: label added by changeset and renamed to tag (field 31), front still at revision $FREV, 0 decisions name it in 5 s, and a restart keeps tag and writes no entry; renaming image: $R7"
+	say "7. workload: label added by changeset and renamed to tag (field 32), front still at revision $FREV, 0 decisions name it in 5 s, and a restart keeps tag and writes no entry; renaming image: $R7"
 
 	# 8. A migration above the size limit.
 	cat >"$WORK/m-kblob.json" <<'EOF'

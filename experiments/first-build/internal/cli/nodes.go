@@ -84,7 +84,7 @@ func Node(args []string) int {
 func View(args []string) int {
 	fs := flag.NewFlagSet("view", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
-	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, diagnosis.target_rev, diagnosis.declared, flips, address, ipv4, oom_kills, memory_peak, image_digest")
+	field := fs.String("field", "", "print one value alone: ready, instance.id, instance.generation, instance.failures, instance.backoff_ms, instance.node, outcome.state, outcome.changeset, diagnosis.code, diagnosis.line, diagnosis.target_rev, diagnosis.declared, flips, address, ipv4, oom_kills, memory_peak, image_digest, instance.state, instance.finished, now, hold, hold.since, hold.by, hold.line")
 	cf := connFlags(fs)
 	pos, err := Parse(fs, args)
 	if err != nil || len(pos) != 2 {
@@ -115,9 +115,16 @@ func View(args []string) int {
 			h.Seq, h.Node, h.Session, float64(h.AgeMs)/1000, h.State, float64(h.ReadyForMs)/1000)
 	}
 	fmt.Fprintf(Out, "  ready     %s\n", ready)
+	if h := w.Hold; h != nil {
+		fmt.Fprintf(Out, "  hold      %s\n", h.Line())
+	}
 	if in := w.Instance; in != nil {
-		fmt.Fprintf(Out, "  instance  %s %s on %s, generation %d, %s at %s; failures in a row %d",
-			in.Name, in.ID, in.Node, in.Generation, in.State, in.PlacedAt, in.Failures)
+		at := " at "
+		if in.State == "held" || in.State == "done" {
+			at = ", placed at " // the index is the placement's, not the hold's or the end's
+		}
+		fmt.Fprintf(Out, "  instance  %s %s on %s, generation %d, %s%s%s; failures in a row %d",
+			in.Name, in.ID, in.Node, in.Generation, in.State, at, in.PlacedAt, in.Failures)
 		if in.BackoffMs > 0 {
 			fmt.Fprintf(Out, ", backoff %.1f s", float64(in.BackoffMs)/1000)
 			if in.State == "backoff" {
@@ -125,6 +132,9 @@ func View(args []string) int {
 			}
 		}
 		fmt.Fprintln(Out)
+		if in.Finished != "" {
+			fmt.Fprintf(Out, "  finished  %s\n", in.Finished)
+		}
 		if in.NotKnown != "" {
 			fmt.Fprintf(Out, "            that state is %s\n", in.NotKnown)
 		}
@@ -137,6 +147,10 @@ func View(args []string) int {
 			line = fmt.Sprintf("  outcome   changeset %s %s at %s for rev %s", o.Changeset, o.State, o.DecidedAt, o.TargetRev)
 		}
 		switch e := o.Evidence; {
+		case e != nil && e["hold"] != "":
+			line += fmt.Sprintf(": held (%s); %s", e["hold"], e["instance"])
+		case e != nil && e["finished"] != "":
+			line += fmt.Sprintf(": the job finished at generation %s on %s (%s)", e["done_generation"], e["node"], e["finished"])
 		case e != nil && e["generation"] != "":
 			line += fmt.Sprintf(": generation %s on %s, session %s, report %s, ready for %s ms", e["generation"], e["node"], e["session"], e["seq"], e["ready_for_ms"])
 		case o.Reason != "":
@@ -258,6 +272,16 @@ func viewField(w view.Workload, name string) (string, bool) {
 		return shownPosition(w.Diagnosis.Declared), true
 	case "flips":
 		return strconv.Itoa(w.Flips), true
+	case "now":
+		return w.Now, true
+	case "instance.finished":
+		return in.Finished, true
+	case "hold", "hold.since", "hold.by", "hold.line":
+		h := w.Hold
+		if h == nil {
+			return map[string]string{"hold": "none"}[name], true
+		}
+		return map[string]string{"hold": h.State, "hold.since": h.Since, "hold.by": h.By, "hold.line": h.Line()}[name], true
 	}
 	return "", false
 }

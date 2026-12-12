@@ -429,3 +429,158 @@ Each break was made in the tree, run with the one command that should catch it, 
 ### The feature-table sentence
 
 No row of design.md's feature table is this slice's. Nearest: "Knowing at declaration what a stateful workload can and cannot do" (volume classes). The slice shows that a Pinned volume's data outlives its store on one machine, and comes back to a fresh store only by the node's label and the owner's leave.
+
+## Build log: B1 (the hold, and a job's exit 0)
+
+Release 7. The night's one seed change. Built on the laptop from `4f22f51`, then shown on the laptop with a fake node and on the spike machine with a real node.
+
+### What was built
+
+- **The hold.** The workload gains `hold`, an enum of `none` and `recovering`, default `none`, effect `live`. For a held workload `controller:instances` places none and stops the instance it has:
+  - A placed instance leaves the node's set at once (`view.Assignments` leaves out the instances of a held workload), so the node stops its execution with the stop grace it was given. The instance becomes `held` when the node reports the stop, in the decision that records that observation, with its failures in a row and backoff cleared and its last end kept. An instance in backoff or waiting becomes `held` at once; so does one whose node was removed. A job that is done stays `done`.
+  - A held instance holds nothing for a retirement: retiring a held workload stops it from the store alone.
+  - Its volumes stay where they are. Nothing in the volume path reads the hold: a volume's node comes from `volume_node` and the workload's references, not from the set.
+  - A new workload declared held is not placed until the hold is lifted.
+- **Lifting it** is a changeset that names `"hold": "none"`. The held instance is placed again on its node as a new generation, with the placement reason `lifted`, no failure counted and no backoff. If its node was removed it waits for a node, as any instance does. If the node's stop report had not been recorded when the hold was lifted, the plain stop that follows is not a failure either: it is placed again at once with reason `lifted`. That holds only when the workload's history shows a hold written after that generation was placed. Any other plain stop is a failure with backoff (fix round, below).
+- **A put that leaves `hold` out while the workload is held is refused, P0523** (fix round, below). Its default `none` would lift the hold. `plan` and `apply` exit 2 and nothing is written.
+- **What says held.**
+  - `view workload`: a `hold` line, `recovering since TIME (index I, rev R), set by ACTOR`, read from the workload's history (the oldest revision of the current run of that value, its commit time and its writer). The `now` line says `held: generation N is stopped, and none is placed until the hold is lifted; not failing, not in backoff`, or that the stop is pending, with the stop grace. The instance line reads `held, placed at I`, since the index is the placement's. New `--field` names: `hold`, `hold.since`, `hold.by`, `hold.line`, `instance.finished`, `now`.
+  - `status`: `workloads_on_hold` (a count) and `on_hold` (tenant paths and names), kept in memory by `controller:instances`, which invokes every workload at start.
+  - `explain`: `controller:instances` evaluated now names the hold with since and by.
+  - One diagnosis, **R0113** "the workload is held": `error[R0113] web is held (recovering) since TIME, set by owner: its instance is stopped and none is placed`, with help that says how to lift it. It replaces whatever diagnosis was open on the workload, and ends with the reason `lifted` when the hold is lifted.
+  - The outcome of the changeset that sets the hold converges once no execution runs: `held (recovering); instance web/0 is held at generation 1 on NODE`. While the stop is pending, a ready report converges nothing.
+- **The plan.** Under a workload whose hold changes, `plan` prints one line: `holds (recovering): instance W/0 is stopped with its stop grace, and none is placed until the hold is lifted; its volumes stay where they are`, or for a lift `starts: instance W/0, placed again as a new generation now that the hold (recovering) is lifted`, or for a new held workload `held (recovering): instance W/0 is not placed until the hold is lifted`. The field line reads `hold (field 16): "recovering" -> "none"    live: needs no new generation of its own; see holds or starts above`. Since the fix round, plan reads the instance: a job that is done gets `lifted (recovering): instance W/0 is a job that is done, and this revision needs no new generation, so nothing starts`, or a `starts:` line that says it runs once more when the revision needs a new generation. A workload never placed gets `placed for the first time`.
+- **A job's exit 0 ends it.** A `lifecycle: job` instance whose execution exits 0 (no signal, no OOM kill, its status not lost) goes to the new instance state `done`: nothing is restarted, its failures and backoff are 0, and its last end is kept. `view workload` prints `finished  exit 0 after D s, at TIME (index I)` and a `now` line saying it finished. The outcome converges: `the job finished at generation 1 on NODE (exit 0)`. An open diagnosis on it ends `ready`. A change to the declaration that needs a new generation (`derive.Runs`) runs it again as the next generation. A non-zero exit is a failure with backoff, as before. A service's exit 0 is still a failure.
+  - **What the code did before, and why.** Before release 7, the placed-and-ended branch of `controller:instances` had no lifecycle check: every end that was not a loss counted as a failure, so a job that exited 0 got `failures 1, backoff 5 s` and was placed again as the next generation, and again after that. `plans/stage2.md` counts a failure only on a job's non-zero exit; the code did not read the lifecycle there, and no script declared a job. The instance kind had no state for "finished".
+- **Seed.** Workload field `hold`; instance state `held` and `done` (the comment above the instance kind now lists every state); placement reason `lifted`; diagnosis end reason `lifted`; R0113. Declarations: `controller:instances` reads the workload's `hold` and `stop_grace`; `controller:outcomes` reads the workload's `hold` and the instance's `last_end`; `controller:diagnoses` reads the workload's `hold` and may write R0113. `kinds.ReleaseReads` lists `workload.hold`. `release.Version` is 7 with `SeedPins[7]`.
+
+### Files
+
+`internal/kinds/seed.go`, `internal/kinds/release.go`, `internal/kinds/controllers.go`, `internal/kinds/reads.go`, `internal/release/release.go`, `internal/controllers/instances.go`, `diagnoses.go`, `outcomes.go`, `controllers.go`, `runtime.go`, `internal/view/workload.go`, `internal/view/read.go`, `internal/derive/derive.go`, `internal/admission/evaluate.go`, `internal/cli/nodes.go`; new `scripts/hold.sh`.
+
+### Differences from the plan, and why
+
+- **The instance gains two states, `held` and `done`,** and the placement a reason, `lifted`. The plan named none. A held instance could have stayed `stopped`, but `stopped` already means retired (evidence refuses reports about it, E0106); a separate state keeps the two apart and survives a server restart from the store alone.
+- **The plan line needed `internal/derive` and `internal/admission/evaluate.go`,** outside the files this slice held. The change there is one call under the workload's existing derive lines and one wording case in `derive.Effect`.
+- **`controller:instances` also reads `stop_grace`** (to name it in its wait) and **`controller:outcomes` reads `last_end`** (to say how the job finished). Both are declaration reads beyond the hold.
+- **A plain stop of a placed instance is not a failure when a hold explains it** (above). It covers a lift that comes before the stop was recorded. The first build took every plain stop of a live workload as that. Since the fix round, `controller:instances` reads the workload's history for a revision that held it after the generation was placed. Without one, the plain stop is a failure with backoff.
+- **P0523 is new:** a put that leaves `hold` out while the workload is held is refused. The plan had a lift as any changeset that ends with `hold: none`, and a put replaces the whole object, so re-applying the original declaration lifted the hold (the independent check's finding 1).
+- **The word.** `held` already names the decision-budget holds in the view and the `held_<ctl>` figures, and the control plane's restore hold in `status`. The new view line is `hold`, and the figures are `workloads_on_hold` and `on_hold`, so no existing name changes meaning.
+- **Step 2 on the laptop** cannot count rows: the fake node runs no process. There it shows that no generation was placed, the instance stayed held and the volume stayed on its node. `scripts/hold.sh node` counts the writer's rows on a real node.
+- **The plan's steps 2.1 to 2.6** are for `scripts/recoverable.sh`, which this slice does not create. `scripts/hold.sh` shows the hold on its own: steps 1 to 4 are 2.2, 2.4, 2.5 and 2.6 without the raise and the restore.
+
+### Shortcuts
+
+- **`status` reads a map in memory,** filled by `controller:instances`' invocations, not a store query. It is right after the start scan; an explain's evaluation does not change it.
+- **The hold's since and by are read from history** at each `view workload`, `explain` and diagnosis decision: a walk back over the workload's revisions while `hold` keeps its value. A workload with a long history reads more of it.
+
+### Pins
+
+- Seed: release 7, `sha256:fc30f37089892d73baf2712f960891d19c44b8ac74987378ec1193b2a7a0ded2`.
+- Protocol: unchanged, `sha256:7fa0c5f344bac1ff2b8ddd29f4af9a09ddcd8c6cc9857400e3fd22438779ae28`. `internal/nodeproto` was not touched; the node is told about a hold only by the set it already receives.
+
+### Results
+
+On the laptop (Darwin arm64), one run each unless said:
+
+- `nice -n 19 go build -p 2 ./...`, `go vet ./internal/... ./cmd/...`, `gofmt -l cmd internal`: clean. `go test ./internal/kinds/... ./internal/controllers/... ./internal/admission/... ./internal/derive/... ./internal/view/... ./internal/release/...`: ok (only `internal/controllers` has tests).
+- `nextgen debug seed --check`: `ok sha256:fc30f370...`. `nextgen debug protocol --check`: `ok sha256:7fa0c5f3...`.
+- **A release 6 store is refused.** A store made by the `4f22f51` binary (built from `git archive`), then this build started on it: exit 1, `release 7 does not bring this store forward from cluster version 6: the stored declarations of 3 controllers differ from this release's (P0522): instances, outcomes, diagnoses. ... nothing is written`. A store made by this build opens again after a stop.
+- `scripts/hold.sh` (fake node, time scale 10): 7 of 7 passed. Its lines:
+  1. One changeset holds `web` and `writer`. Each instance reads `held` at its generation, failures 0, backoff 0; R0113 is open; the outcome of the hold's changeset converges; `status` gives `workloads_on_hold 2` and `on_hold root/hold/web, root/hold/writer`; `explain` names the hold, since and by.
+  2. Held for 5 s (two of the writer's 2 s periods and one more): no generation placed, still held, volume `wdata` still on node `fake-a` and its file still there.
+  3. The plan of the lift shows `hold (field 16): "recovering" -> "none"` and `starts: instance NAME/0, ...` for both; `status --field applied` is the same before and after.
+  4. After the lift both run generation 2 and converge, R0113 ends, `workloads_on_hold 0`.
+  5. `job0` (`exit:0`) is `done` at generation 1 with `finished exit 0 after 0.1 s, at ...`, no failure, no diagnosis, its outcome converged, and still generation 1 after 30 s.
+  6. `job1` (`exit:1`) is in backoff, failures 1, backoff 500 ms (5 s at scale 10), R0103 open.
+  7. `env RUN=2` on `job0` runs it as generation 2, done again, and still generation 2 after 5 s.
+- **Each step broken once,** with `scripts/hold.sh` run on the broken build and the code restored after:
+  1. A held instance's state written as `backoff` in place of `held`: step 1 fails, `web: instance.state is "backoff" after 60 s, want "held"`.
+  2. The hold lapses 3 s after the instance is held (a due time, then a restart): step 1 passes and step 2 fails on `web` no longer held. (A first try at 6 s lapsed after step 2 had looked: the step's window starts when the instance is held.)
+  3. The plan's hold lines dropped in `evaluate.go`: step 3 fails, `plan lacks "starts: instance web/0, ..."`.
+  4. The lift places nothing: step 4 fails, `writer: instance.generation is "1" after 60 s, want "2"`.
+  5. The job check in the exit branch never matching (the code before this slice): step 5 fails, `job0: instance.state is "backoff" ..., want "done"`.
+  6. Any job exit taken as done (`Code >= 0`): steps 1 to 5 pass and step 6 fails, `job1: instance.state is "done" ..., want "backoff"`.
+  7. `done` left out of the revision check: steps 1 to 6 pass and step 7 fails, `job0: instance.generation is "1" after 60 s, want "2"`.
+- `scripts/precheck.sh scripts/hold.sh`, with `NEXTGEN` unset, on the final script: build, vet and imports passed; `stage1` passed in 54 s, `stage1-symlink` in 51 s, `hold` in 48 s; `PRECHECK PASS (logs removed)`.
+- **On a real node.** `HOLD_SSH=$MICROVM_SSH scripts/hold.sh node`, on the spike machine (Ubuntu 24.04, amd64, runsc, gVisor sandboxes, a 1 GiB loop-file volume group `nghold` in the run's work directory), three runs, each 7 of 7. The form for the laptop's test VM named by STAGE4_VM was kept and not run. The last run's lines:
+  - setup: `web and writer converged; the writer writes: rows 8, then 10 after 4 s`.
+  - 1, the stop: `the writer took TERM after row 10 and was held 448 ms after the apply (grace 10 s); web ignores TERM and was held 3757 ms after it (grace 3 s, then KILL)`. The other runs: 452 and 3551 ms, 431 and 3481 ms. The rest of step 1 as on the laptop.
+  - 2: `5 s held: no row written (rows 10, then 10 after 5 s); generations 1 and 1 unchanged; volume wdata still on node node-a`. The row count was still 10 just before the lift, after step 3.
+  - 4: `rows 10 through the hold, then 18; the first row after the lift is "row 11", and rows 1 to 18 have no gap`.
+  - 5: `job0` printed `the job ran`, was done at generation 1 (`exit 0 after 0.1 s`), its outcome converged, and it was still generation 1 after 30 s.
+  - 6: `job1 exited 1: backoff, failures 1, backoff 5000 ms, R0103 open`.
+  - 7: generation 2, done again, still generation 2 after 5 s.
+  - The image: the first run pulled `busybox:1.37` from Docker Hub; the next two took it from `mirror.gcr.io/library/busybox:1.37` into the run's own cache under Docker Hub's name (`HOLD_IMAGE_MIRROR=1`). The machine's shared image cache was not used.
+  - **One node check broken:** the set's stop grace written as 1 ms (`view.Assignments`): step 1 fails, `web was held 458 ms after the hold's apply, before its stop grace of 3 s ended: it ignores TERM`. Restored, and the third run passed.
+  - **The machine afterwards:** no volume group, logical volume, loop device, mount, network namespace, nft table, process, cgroup or folder of the run. The first run left the node's address device `nextgen0`, `/run/nextgen` with runsc's null-netns mount and the empty cgroup `nextgen`; the journal and the cgroup's time put their making inside that run, so they were removed by hand, and the script now removes each of them when it was absent before the run, as `scripts/node-link.sh` does.
+
+### Fix round (after the independent check)
+
+The check's verdict was "merge", with findings. Three were fixed here, still as release 7, on the laptop only. The seed pin did not move: P0523 is an admission code, not a seed object, and history is read through the fields `controller:instances` already declares.
+
+1. **A lift nobody reviewed (high, design).** Before, a put that left `hold` out lifted the hold by the default. So did the original declaration applied again, a put of one workload, a put that changed only the image, and `"hold": null`. The apply's output said nothing of it.
+   - **The fix:** admission refuses a put of a held workload that leaves `hold` out or sets it to null, with P0523. The sentence names the workload, its hold since when and by whom, and what to do: `error[P0523] web.hold: web is held: recovering since TIME (index I, rev R), set by owner. This put leaves "hold" out, and its default "none" would lift the hold, so it is refused and nothing is written. Lifting the hold takes a changeset that sets "hold": "none"; to change web and keep it held, set "hold": "recovering"`. `plan` gives the same refusal. Code: `internal/admission/evaluate.go`, in the put path, using `kinds.Defaulted`, the same test that marks `(default)` in a plan.
+   - **Chosen: refuse, not accept with the hold kept.** It is smaller: one check, no change to what a put means, and no new wording in plan or reply. Nothing changes without the person seeing why: the refusal writes nothing and says how to lift the hold or keep it. Keeping the hold would make `hold` the one field a put does not replace, which a reader of the declaration cannot see. The cost: a script that applies every declaration fails, exit 2, while a hold stands, until the held workloads' files name `hold`. No exception is made for a put that changes nothing else, so there is one rule.
+2. **A plain stop for a workload never held was recorded as a lift (medium, code).** The "placed again at once, reason lifted" branch now applies only when the workload's history has a revision that held it after the stopped generation's placement. Any other plain stop is a failure with backoff, with the reason `execution N was stopped by node X, and the control plane did not ask for it: W was not held since generation N was placed at I`. Code: `internal/controllers/instances.go` (`heldSince`).
+3. **The plan's `starts:` line for a done job (low, code).** Plan now reads the workload's instance and its placement: a done job whose revision needs no new generation gets `lifted (recovering): ... so nothing starts`. A done job whose revision does need one gets `starts: ... runs once more as a new generation`. Code: `derive.HoldLines` takes the instance as read (`internal/derive/derive.go`), and `instanceNow` in `evaluate.go`.
+
+`scripts/hold.sh` gains step 4. The original declaration, which now leaves `hold` out, is applied again while both workloads are held. `plan` and `apply` each exit 2 with P0523 for `web` and `writer`, `status --field applied` is unchanged, and 2 s later both are still held at their generations; on a real node the rows are unchanged too. Step 5 is the lift, a changeset that names `"hold": "none"`. The steps after it are renumbered, 8 in all.
+
+Results, on the laptop, one run each:
+
+- The check's own scripts, copied to a folder of this slice's and pointed at the rebuilt binary (the originals were not changed; their SHA-256 matched the check's list):
+  - `a2-lift.sh`: the original file, the put of one workload, and the put that changes only the image are each refused with P0523, and `plan` too. Both workloads stay held at generation 1 and `workloads_on_hold` stays 2. A delete followed by a new put makes a new workload that is not held, as before.
+  - `a6-plainstop.sh`: the first plain stop gives `failures 1, backoff 0.5 s` with the reason above. After the loop: generation 5, failures 4, backoff 4000 ms, `undeclared_reads=0`. Two of the loop's five rounds printed a Python traceback: the instance was in backoff, so the fake node held no execution to mark stopped.
+  - `a4-job.sh` step 4d: `lifted (recovering): instance jobh/0 is a job that is done, and this revision needs no new generation, so nothing starts`. The job stayed done at generation 1. Held with a new image and then lifted, it ran as generation 2.
+- `scripts/hold.sh` (fake node): 8 of 8 passed.
+- **The new step broken once:** the P0523 check never matching. Step 4 fails, `nextgen plan -f .../up.json --tenant hold exited 0, want 2`. Restored; the binary rebuilt from the restored code is byte for byte the one the runs above used.
+- `nextgen debug seed --check`: `ok sha256:fc30f370...ded2`, unchanged. `debug protocol --check`: `ok sha256:7fa0c5f3...`, unchanged.
+- `experiments/conformance/run.sh` (the same as main's), with this binary: `CONFORMANCE PASS 20/20`.
+- `scripts/precheck.sh scripts/hold.sh`, with `NEXTGEN` unset: `stage1` passed in 53 s, `stage1-symlink` in 54 s, `hold` in 51 s; `PRECHECK PASS (logs removed)`.
+- Not run in this round: `scripts/hold.sh node`. The real-node runs above are of the 7-step script, before this round.
+- **The gate, after the fix round:** `hold` is workload field 16. Sub-field identities come after every top-level field, so the workload's sub-fields each moved up by one (ports 17 and 18, mounts 19 and 20, secrets 21 to 28, outside 29 to 31), and its `next_field` is now 32. `scripts/stage3.sh` lines 1279, 1299 and 1303 now expect the added `label` at field 32, not 31, and `env -u NEXTGEN bash scripts/stage3.sh` gives `PASS`. A grep of `scripts/` and `verify/attack/` found nothing else that carries a workload sub-field identity, an instance state list, a placement reason list or a seed count this release moved. A later release that brings a store forward instead of refusing it would need a new top-level field to take an explicit identity after the sub-fields; release 7 refuses a release 6 store (P0522), so its move is harmless.
+- **Seen, not fixed (the check's finding 3, left for later):** in one `a4-job.sh` run, `job1`'s backoff ended just before its hold, so a new generation was placed as the hold landed. The instance read `placed` with hold `recovering` 2 s later. After the lift that generation ran, exited 1, and counted as failure 7 with a 30 s backoff.
+
+### Not run
+- The scripts that say `release 6`: `scripts/typed-refs.sh:438` checks the text `release 6 refuses this store at cluster version 2` and will fail under release 7 until it says `release 7`; line 418's comment says the tree is release 6. Left as asked. Nothing else in `scripts/` or `verify/attack/` names release 6 or its seed pin.
+- `scripts/stage2.sh`, `stage3.sh`, `stage4.sh`, the controller and write-budget scripts, and the home scripts. No script but `hold.sh` declares a job; no script expected a job's exit 0 to restart it.
+
+### Limits
+
+- **A server restart between the hold and the stop report** can leave the instance `placed` while its workload is held: nothing runs, the workload counts as on hold, but the instance does not read `held`. At the lift it goes back through the rules for a missing execution. Read from the code, not run.
+- **A done job is run again only by a change that needs a new generation.** A change to a live field does not run it, and nor does a lift: a job that finished before or during a hold stays done.
+- **R0113 replaces the workload's open diagnosis,** through the same damping as any change of code. While held, the diagnosis of what was failing before is not shown; it comes back, if it still holds, after the lift.
+- **A held workload's route answers as for a workload with no ready instance,** and the control plane goes on writing its records and certificate (the plan's "What could go wrong" 8). Not shown by the script.
+- **The fake node's step 2** shows no execution, not no rows; the node mode counts the rows.
+- **R0113 hides the workload's other diagnoses while it is held,** R0112 (a volume missing) among them. A volume lost during a hold is seen in `view workload`'s volume line and by the node's report, not as R0112, until the lift.
+- **Volumes while held** (read from the code, not run): nothing in the volume path reads the hold. The node's volume list comes from `volume_node` and references, so a held workload's volume stays in the Assign and can be adopted there (slice A1's adoption, not in this tree, acts on that list). `volume replace --empty` works while held: `volumeContents` runs before the hold is read, and fixes the volume again, empty, on the instance's node. Nothing runs to restore into it: a restore goes through a workload that is not held, the database in the plan's order (decision 8).
+- **A plain stop is not a loop.** A plain stop is placed again at once only when the workload's history shows a hold written after the stopped generation was placed, so each one needs a person's changeset. Any other plain stop is a failure with backoff, such as a stop the node makes on its own at shutdown (the drain slice). A process killed from outside is reported `exited` with its code or signal and takes the failure path too.
+
+### Assumptions for the owner
+
+- A plain stop report (no exit code, no error) for a live workload is not a failure only when its history shows a hold after the generation was placed. Otherwise it is a failure with backoff. If another cause of a node stopping an execution is added, such as a drain, it is a failure until it gets its own branch. *New: for the owner to overturn; code.*
+- A put that leaves `hold` out while the workload is held is refused (P0523), not accepted with the hold kept. *New: for the owner to overturn; design.*
+- A held workload's outcome converges once nothing runs, not when the hold is committed. *New: for the owner to overturn; code.*
+- R0113 replaces any open diagnosis rather than standing beside it. *New: for the owner to overturn; design.*
+- The two new instance states, `held` and `done`, rather than a flag on `stopped`. *New: for the owner to overturn; design.*
+
+### Sentences for the documents
+
+- **ADR 0028 (evidence, outcomes and watches):** "A job's instance whose execution exits 0 is done: no failure is counted, nothing is restarted, and its outcome converges with the exit as evidence. A change that needs a new generation runs it again." And: "A held workload's outcome converges once no execution of it runs."
+- **ADR 0017 (diagnoses are declared):** "R0113, the workload is held, replaces the workload's open diagnosis while the hold stands and ends `lifted`."
+- **ADR 0030 (controllers):** "`controller:instances` reads a workload's `hold`: a held workload's instance leaves the node's set, is `held` once its stop is reported, and is placed again as a new generation when the hold is lifted."
+- **docs/design.md, Workloads:** "A workload may be held (`hold: recovering`) while its data is restored: its instance is stopped with its stop grace, none is placed, its volumes stay where they are, and it is neither failing nor in backoff. Lifting the hold takes a changeset that sets `hold: none`, and its plan says what starts. A put that leaves `hold` out while the workload is held is refused (P0523), so applying the original declaration again does not lift it."
+- **CONTEXT.md:** a new term, **Hold**: "A workload's field that keeps it stopped, with its volumes in place, while its data is restored. A held workload is not failing." _Avoid_: pause, suspend, scale to zero, cordon. **Job** gains: "A job whose process exits 0 is done and is not started again until its declaration changes."
+
+### Invariants the step proves
+
+- A held workload runs no execution and is placed nowhere until a changeset that names `"hold": "none"` lifts the hold; while held it counts no failure and has no backoff. A put that leaves `hold` out is refused, and writes nothing.
+- A hold moves no volume.
+- A plan of the lift writes nothing.
+- A job runs once per generation that its declaration needs: an exit 0 ends it, a non-zero exit is retried with backoff.
+- A release 6 store is refused by this build before anything is written (P0522).
+
+### The feature-table sentence
+
+"A workload can be held while its data is restored: one changeset stops it and its writer with their stop grace and keeps their volumes in place, `view workload`, `status`, `explain` and R0113 say held, since when and by whom, the original declaration applied again while held is refused, the lift's plan says what starts, and after the lift the writer goes on; a job that exits 0 is done and is not run again until its declaration changes (on the laptop with a fake node, and on a real node with gVisor sandboxes and a Pinned volume)."

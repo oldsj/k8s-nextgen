@@ -70,6 +70,9 @@ type Controllers struct {
 	// workload, and every retiring object of another kind.
 	workloads map[ident.ID]bool
 	retiring  map[ident.ID]bool
+	// onHold is every live workload that is held, as its tenant path and name, for status
+	// (release 7). controller:instances keeps it: every workload is invoked at the start.
+	onHold map[ident.ID]string
 
 	// How often an outside system was asked (status): the secret provider about one secret,
 	// and an identity provider's issuer for its description and keys.
@@ -96,7 +99,7 @@ func New(o Options) *Controllers {
 	if o.AuditEvery <= 0 {
 		o.AuditEvery = time.Hour
 	}
-	return &Controllers{o: o, rt: newRuntime(), workloads: map[ident.ID]bool{}, retiring: map[ident.ID]bool{}}
+	return &Controllers{o: o, rt: newRuntime(), workloads: map[ident.ID]bool{}, retiring: map[ident.ID]bool{}, onHold: map[ident.ID]string{}}
 }
 
 // Start reads the declarations, follows the store's changes, and invokes every runtime

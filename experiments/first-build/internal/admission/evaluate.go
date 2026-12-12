@@ -36,7 +36,47 @@ const (
 	CodeRequestID    = "P0701" // a request ID reused for other content
 	CodeApprovalDiff = "P0702" // the approved diff is not the diff now
 	CodeNoApproval   = "P0703" // no such approval, or one for another tenant
+	CodeHoldLeftOut  = "P0523" // a put that leaves hold out while the workload is held (release 7)
 )
+
+// holdLeftOut is P0523's sentence: the workload is held, since when and by whom, and what
+// lifts the hold or keeps it.
+func holdLeftOut(v store.View, kr kinds.KindRev, cur store.Object, st string) string {
+	since := st
+	if h, ok, err := view.HoldOf(v, view.Kinds{Workload: kr}, cur); err == nil && ok {
+		since = h.Line()
+	}
+	return fmt.Sprintf(`%s is held: %s. This put leaves "hold" out, and its default "none" would lift the hold, so it is refused and nothing is written. Lifting the hold takes a changeset that sets "hold": "none"; to change %s and keep it held, set "hold": %q`,
+		cur.Name, since, cur.Name, st)
+}
+
+// instanceNow is what a workload's instance is before the change, for plan's hold lines: none
+// placed, a job that is done (and whether the revision after the change runs it again), or
+// one a lift places again.
+func instanceNow(v store.View, pd *pending) (derive.Instance, error) {
+	if pd.row.Op == entry.Insert {
+		return derive.NoInstance, nil
+	}
+	k, err := view.LoadKinds(v)
+	if err != nil {
+		return 0, err
+	}
+	inst, has, err := view.InstanceOf(v, k, pd.row.ID)
+	if err != nil || !has {
+		return derive.NoInstance, err
+	}
+	if view.Str(k.Instance, inst, "state") != "done" {
+		return derive.Stoppable, nil
+	}
+	p, err := v.ObjectByID(view.ID(k.Instance, inst, "placement"))
+	if err != nil {
+		return 0, err
+	}
+	if derive.Runs(view.Named(k.Placement, p), view.Named(pd.kr, store.Object{Fields: pd.vals})) {
+		return derive.DoneStays, nil
+	}
+	return derive.DoneRuns, nil
+}
 
 // evaluation is one changeset checked against one view, and the entry it would write.
 type evaluation struct {
@@ -279,6 +319,18 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 			objs = append(objs, pd)
 			creates[nameKey{kr.Kind, c.Name}] = pd.row.ID
 			continue
+		}
+		if kr.Name == "workload" {
+			// A held workload is lifted only by a changeset that names "hold": "none" (release
+			// 7). A put that leaves hold out would lift it by the default, so it is refused.
+			if f, ok := kr.FieldByName(kinds.WorkloadHold.Name); ok {
+				if hv := cur.Fields[f.ID]; hv.Str != nil && *hv.Str != "" && *hv.Str != "none" {
+					if whole, _ := kinds.Defaulted(f, c.Fields); whole {
+						reject(CodeHoldLeftOut, c.Name, f.Name, "%s", holdLeftOut(v, kr, cur, *hv.Str))
+						continue
+					}
+				}
+			}
 		}
 		set, old := map[kinds.FieldID]kinds.Value{}, map[kinds.FieldID]kinds.Value{}
 		for _, f := range kr.Fields {
@@ -610,6 +662,23 @@ func (a *Admitter) evaluate(v store.View, p authz.Principal, tenantPath string, 
 				lc = *pd.vals[f.ID].Str
 			}
 			od.Derives = derive.Lines(string(pd.row.Op), pd.row.Name, lc)
+			// A hold set or lifted (release 7): what stops, and what starts.
+			if f, ok := pd.kr.FieldByName(kinds.WorkloadHold.Name); ok {
+				if nv, set := pd.row.Set[f.ID]; set {
+					old, nw := "", ""
+					if ov, ok := pd.row.Old[f.ID]; ok && ov.Str != nil {
+						old = *ov.Str
+					}
+					if nv.Str != nil {
+						nw = *nv.Str
+					}
+					inst, err := instanceNow(v, pd)
+					if err != nil {
+						return nil, err
+					}
+					od.Derives = append(od.Derives, derive.HoldLines(string(pd.row.Op), pd.row.Name, old, nw, inst)...)
+				}
+			}
 			if f, ok := pd.kr.FieldByName(kinds.WorkloadMemory.Name); ok && pd.vals[f.ID].Int != nil && pd.row.Op != entry.Retire {
 				od.Derives = append(od.Derives, derive.MemoryLine(*pd.vals[f.ID].Int))
 			}

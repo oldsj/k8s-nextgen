@@ -2,6 +2,7 @@ package view
 
 import (
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/oldsj/k8s-nextgen/internal/diag"
@@ -73,6 +74,9 @@ type Workload struct {
 	Flips     int        `json:"flips"`
 	Output    []string   `json:"output,omitempty"` // the last lines the node reported, any generation
 	Volumes   []Volume   `json:"volumes,omitempty"`
+	// Hold is the workload's own hold while it is held (release 7). It is not Held below,
+	// which is about controllers' decision budgets.
+	Hold *Hold `json:"hold,omitempty"`
 
 	// Held is one line for each decision a controller would make about the workload now that
 	// is held, as "held by controller:NAME's decision budget until T ms on the running clock,
@@ -119,6 +123,9 @@ type Instance struct {
 	PlacedAt   string            `json:"placed_at"` // the log index of the current placement
 	Address    string            `json:"address"`   // its IPv6 address, kept across generations
 	LastEnd    map[string]string `json:"last_end,omitempty"`
+	// Finished is set for a job whose process exited 0 (state done): "exit 0 after 1.2 s, at
+	// 2026-12-11T23:50:01.000Z (index 1.234)".
+	Finished string `json:"finished,omitempty"`
 	// NotKnown is set while the state above was decided before this control plane started
 	// (or before a restore) and the instance's node has not connected since.
 	NotKnown string `json:"not_known,omitempty"`
@@ -159,6 +166,55 @@ type Diagnosis struct {
 	Declared string `json:"declared,omitempty"`
 	// NotKnown is as an outcome's: the diagnosis was opened before the start or the restore.
 	NotKnown string `json:"not_known,omitempty"`
+}
+
+// Hold is a held workload's hold (release 7, plans/recoverable.md, B1): its reason, since when
+// and who set it, read from the workload's history.
+type Hold struct {
+	State string `json:"state"` // recovering
+	// Since is the commit time of the revision that set the hold, UTC; SinceIndex is that
+	// revision's log index, and Rev the revision.
+	Since      string `json:"since"`
+	SinceIndex string `json:"since_index"`
+	Rev        string `json:"rev"`
+	By         string `json:"by"` // the actor that wrote that revision, as `history` names it
+}
+
+// Line is the hold in words: "recovering since T (index I, rev R), set by A".
+func (h Hold) Line() string {
+	return fmt.Sprintf("%s since %s (index %s, rev %s), set by %s", h.State, h.Since, h.SinceIndex, h.Rev, h.By)
+}
+
+// HoldOf reads a workload's hold, and false when it is not held. The hold began at the oldest
+// revision of the newest run of revisions that hold it for the same reason: a change to
+// another field while held does not move it, and a hold lifted and set again starts again.
+func HoldOf(v store.View, k Kinds, w store.Object) (Hold, bool, error) {
+	st := FStr(k.Workload, w, kinds.WorkloadHold)
+	if st == "" || st == "none" || w.State == store.Retired {
+		return Hold{}, false, nil
+	}
+	hist, err := v.History(w.ID)
+	if err != nil {
+		return Hold{}, false, err
+	}
+	first := w
+	for i := len(hist) - 1; i >= 0; i-- {
+		h := hist[i]
+		if h.Rev.Compare(w.Rev) > 0 {
+			continue // after the revision read
+		}
+		if FStr(k.Workload, h, kinds.WorkloadHold) != st {
+			break
+		}
+		first = h
+	}
+	out := Hold{State: st, SinceIndex: first.Index.String(), Rev: first.Rev.String(), By: v.ActorName(first.Writer)}
+	if ms, err := v.CommitTimeAt(first.Index); err == nil {
+		out.Since = store.FormatTime(ms)
+	} else {
+		out.Since = "index " + first.Index.String()
+	}
+	return out, true, nil
 }
 
 // BuildWorkload reads one workload's view.
@@ -204,6 +260,15 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		if p, err := v.ObjectByID(ID(k.Instance, inst, "placement")); err == nil {
 			in.PlacedAt = p.Index.String()
 		}
+		if in.State == "done" {
+			in.Finished = fmt.Sprintf("exit %s", in.LastEnd["code"])
+			if ran, err := strconv.ParseInt(in.LastEnd["ran_ms"], 10, 64); err == nil {
+				in.Finished += " after " + diag.Seconds(ran)
+			}
+			if ms, err := v.CommitTimeAt(inst.Index); err == nil {
+				in.Finished += fmt.Sprintf(", at %s (index %s)", store.FormatTime(ms), inst.Index)
+			}
+		}
 		in.NotKnown = live.notKnown(in.Node, inst.Index)
 		out.Instance = in
 		if live.Evidence != nil {
@@ -222,6 +287,27 @@ func BuildWorkload(v store.View, k Kinds, live Live, w store.Object) (Workload, 
 		}
 	} else if w.State == store.Live {
 		out.Now = "waiting for a node with a session"
+	}
+	// The workload's own hold, and what it means for the instance now. A finished job says
+	// so in place of the last report.
+	if h, held, err := HoldOf(v, k, w); err != nil {
+		return out, err
+	} else if held && w.State == store.Live {
+		out.Hold = &h
+		switch in := out.Instance; {
+		case in == nil:
+			out.Now = "held: none is placed until the hold is lifted"
+		case in.State == "placed":
+			out.Now = fmt.Sprintf("held: node %s is told to stop generation %d with its stop grace, and has not reported the stop yet; none is placed after it until the hold is lifted",
+				in.Node, in.Generation)
+		case in.State == "done":
+			out.Now = "held: the job is done, and nothing runs"
+		default:
+			out.Now = fmt.Sprintf("held: generation %d is stopped, and none is placed until the hold is lifted; not failing, not in backoff", in.Generation)
+		}
+	}
+	if in := out.Instance; in != nil && in.State == "done" && out.Hold == nil {
+		out.Now = "finished: " + in.Finished + "; the job is not started again until a revision needs a new generation"
 	}
 	if o, ok, err := CurrentOutcome(v, k, w); err != nil {
 		return out, err

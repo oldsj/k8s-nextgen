@@ -464,6 +464,12 @@ var SeedPins = map[int]string{
 	// declarations are filled in and run on the runtime, and provider_metadata gains the
 	// fields of a step record (attempt_rev, failures, last_error, due_ms, waiting_on).
 	6: "sha256:0ee8a35926254fc005c1d6fd2935f6a1545ff90328cc40ee8e15ffcc8a880f71",
+	// The hold (plans/recoverable.md, B1): the workload gains hold (none, recovering) and
+	// R0113; an instance may be held, and a job's that exited 0 is done; a placement's reason
+	// may be lifted, and a diagnosis may end lifted. The instances, outcomes and diagnoses
+	// controllers' declarations read the hold (instances also stop_grace, outcomes an
+	// instance's last_end), so a release 6 store is refused at start (P0522).
+	7: "sha256:fc30f37089892d73baf2712f960891d19c44b8ac74987378ec1193b2a7a0ded2",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

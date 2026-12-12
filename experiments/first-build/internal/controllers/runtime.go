@@ -1170,6 +1170,14 @@ func (c *Controllers) ReportWaits() []WaitInfo {
 
 // Figures are the runtime's figures for status.
 func (c *Controllers) Figures() []store.Figure {
+	// The held workloads (release 7), read first: c.mu is never taken while r.mu is held.
+	c.mu.Lock()
+	onHold := make([]string, 0, len(c.onHold))
+	for _, n := range c.onHold {
+		onHold = append(onHold, n)
+	}
+	c.mu.Unlock()
+	sort.Strings(onHold)
 	r := c.rt
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1222,6 +1230,12 @@ func (c *Controllers) Figures() []store.Figure {
 	}
 	if r.scanNotRun != "" {
 		out = append(out, store.Figure{Name: "audit_scan_not_run_last", Value: r.scanNotRun})
+	}
+	// A workload's own hold: not the decision holds above (held_NAME), nor the control
+	// plane's restore hold (held). Each is stopped, with none placed, until its hold is lifted.
+	out = append(out, store.Figure{Name: "workloads_on_hold", Value: uint64(len(onHold))})
+	if len(onHold) > 0 {
+		out = append(out, store.Figure{Name: "on_hold", Value: strings.Join(onHold, ", ")})
 	}
 	return out
 }

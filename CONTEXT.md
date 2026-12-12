@@ -63,7 +63,7 @@ What invoked a controller for one object: a change to a declared read at a log i
 _Avoid_: Event, edge, resync, evaluation
 
 **Due time**:
-A time at which a controller looks at an object again, such as the end of a restart's backoff, a progress deadline or a certificate's renewal. It takes one of four forms: a field of a decision, an entry's running time plus a declared duration, a record's last entry plus whole periods, or a time computed from a report. The first three are recorded in the store; the last is computed again from the next report or at a start.
+A time at which a controller looks at an object again, such as the end of a restart's backoff, a progress deadline or a certificate's renewal. It takes one of four forms: a field of a decision, an entry's running time plus a declared duration, a record's last entry plus whole periods, or a time computed from a report. The first three are recorded in the store; the last is computed again from the next report or at a start. A check of an outside system on a declared period is a due time counted from the object's last entry.
 _Avoid_: Timer, requeue, resync period, timeout
 
 **Decision budget**:
@@ -157,8 +157,12 @@ What a tenant has been charged for, by resource, share and actor. The first buil
 _Avoid_: Metrics, billing, consumption
 
 **Write budget**:
-A tenant's rate of writing to the control plane's log, in bytes a minute, with ten minutes of it in hand, set by its parent. Its level refills at the rate on the running clock and is charged what usage charges. Admission refuses a person's or agent's write while the level is at or below zero, and never refuses a delete or a parent's change to a child's budget. A debt is paid back at the rate and by nothing else but the parent's change of rate. It is one part of the control-plane quota, and not the decision budget, which counts one controller's decisions about one object.
+A tenant's rate of writing to the control plane's log, in bytes a minute, with ten minutes of it in hand, set by its parent and shared with the tenants below it that have none of their own. The budgets of a tenant's children may not total more than its own, and its level refills at its budget less theirs, on the running clock, and is charged what usage charges. Admission refuses a person's or agent's write while the level is at or below zero. A delete or a parent's change to a child's budget is refused only while the budget's allowance, a second level that refills at the whole budget, is spent too. A debt is paid back at the rate; inside a budgeted subtree no change of budgets forgives it. It is one part of the control-plane quota, and not the decision budget, which counts one controller's decisions about one object.
 _Avoid_: Rate limit, throttle, token bucket, write quota
+
+**Allowance**:
+A write budget's second level. It refills at the tenant's whole budget, holds ten minutes of it, and is charged only for the writes a spent budget never refuses: a changeset of deletes, or one that only changes child tenants' budgets. Admission refuses such a write while the allowance is at or below zero (Q0104).
+_Avoid_: Burst, reserve, overdraft
 
 **Query worker**:
 A process outside the control plane that runs one tenant's queries under operating-system limits, and says what time its data is from. Where it reads is not yet decided. A query is charged to the tenant its actor authenticated as.
@@ -246,7 +250,7 @@ A network outside the cluster, present on certain nodes, that a workload with a 
 _Avoid_: Second interface, VLAN attachment, host network
 
 **Exit**:
-A workload that carries the outbound traffic of workloads that declare it.
+A tunnel to an outside VPN provider that carries all the outbound traffic, name lookups included, of the workloads that declare it. The node holds the tunnel, outside every instance, and a workload that declares an exit has no other way out.
 _Avoid_: Egress gateway, VPN sidecar, proxy
 
 **Cut-off behavior**:

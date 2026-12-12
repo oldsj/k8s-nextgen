@@ -79,7 +79,7 @@ It prints the plan first, for `root/home`: `+ workload page (new)` and `+ route 
 - `who: members: ...; today 1: owner`: you are the one member. Its limits: everyone who can sign in today is a member of every route.
 - `sign-in: at https://sign-in.home.internal ...`: how a browser is signed in, and that a sign-in lasts 12 hours.
 
-Then `committed at index ...`, and, in a terminal, apply waits for the page to come up, one line each time where it stands changes: `no instance placed yet`, `pulling`, `running, not ready`, `running, ready`. It ends with `converged: workload page rev 1.1: ready for ...`, the route's lines again, and `converged: every outcome of changeset ...`. On a fresh machine this takes about half a minute, most of it the image's pull. If the page does not come up, apply ends with a code instead, and says why (see "When it did not work"). When its output is not a terminal, as in a script, apply returns at the commit and the page comes up a little later; `--wait` makes it wait there too.
+Then `committed at index ...`, and, in a terminal, apply waits for the page to come up, one line each time where it stands changes: `no instance placed yet`, `pulling`, `running, not ready`, `running, ready`. It ends with `converged: workload page rev 1.1: ready for ...`, the route's lines again, and `converged: every outcome of changeset ...`. On a fresh machine this takes about half a minute, most of it the image's pull. If the page does not come up, apply ends with a code instead, and says why (see "When it did not work"). When its output is not a terminal, as in a script or under an agent, apply prints no plan and returns at the commit, and the page comes up a little later. There, type `sudo nextgen apply -f page.ts --wait` instead: it prints the plan and waits, as above.
 
 In the commands below, `ADDRESS` is the machine's address: the one install printed after `gateway home at`, and apply printed in its `curl` line. Put it in place of `ADDRESS` each time.
 
@@ -117,7 +117,7 @@ Admit it, with the code in place of `CODE`:
 sudo nextgen sign-in admit CODE
 ```
 
-It says who is being signed in, until when and on which gateway, `admit the browser that shows this code as owner, until ..., on gateway home`, and asks `admit? [y/N]`. Type `y`. It prints `admitted: sign-in si-... for owner, until ...; 1 live`, and the command that ends it sooner.
+It says who is being signed in, until when and on which gateway, `admit the browser that shows this code as owner, until ..., on gateway home`, and asks `admit? [y/N]`. Type `y`. Where there is no terminal to answer in, add `--yes` to the command: it admits without asking. It prints `admitted: sign-in si-... for owner, until ...; 1 live`, and the command that ends it sooner.
 
 Now the same command as before:
 
@@ -143,7 +143,7 @@ Their browser, with its own cookie file:
 curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b second.txt -c second.txt -L https://page.home.internal/
 ```
 
-It shows another code. They admit it with their own credential, not yours, with the code in place of `CODE`, and answer `y`:
+It shows another code. They admit it with their own credential, not yours, with the code in place of `CODE`, and answer `y` (or add `--yes` where there is no terminal):
 
 ```sh
 NEXTGEN_CREDENTIAL=second.cred nextgen sign-in admit CODE

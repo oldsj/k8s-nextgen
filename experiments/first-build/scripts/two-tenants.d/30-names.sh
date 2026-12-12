@@ -5,8 +5,13 @@
 # (R0219), and a name is not given while another tenant's live route sits under it (R0220).
 # With the slice, the refusal of a host already routed (R0203) names a route in a tenant the
 # token may not read as "a route in another tenant", and R0201 lists the root's domains only
-# to a token that reads the root. Sourced by scripts/two-tenants.sh after its setup; run alone,
-# it runs the frame with this file only:
+# to a token that reads the root. Its fix adds three rules on a tenant's names, each R0219:
+# a name overlaps no name given outside the tenant's line, its parents and the tenants below
+# it (G3.7); a name lies under the nearest named tenant's above it (G3.8); and a tenant's
+# names are not narrowed or taken back while a tenant below holds a name they would no longer
+# cover (G3.9). R0217 to a token outside the holder's line names no tenant below one beside
+# the token's own (G3.7). Sourced by scripts/two-tenants.sh after its setup; run alone, it
+# runs the frame with this file only:
 #
 #   scripts/two-tenants.d/30-names.sh
 #   NEXTGEN=/path/to/nextgen scripts/two-tenants.d/30-names.sh   # a prebuilt binary
@@ -14,8 +19,10 @@
 # rows: names.given=G3.2
 #
 # Every object it makes is named g3-*: in the root a secret, a gateway on NODE and three
-# domains under test.example; in a and in b a workload g3-web; routes; a tenant g3-kid in a.
-# It gives a the name a.test.example and takes it back at the end; b is never given a name.
+# domains under test.example; in a and in b a workload g3-web; routes; tenants g3-kid and
+# g3-mid in a and g3-low in a/g3-mid, which stay. It gives a the name a.test.example and a's
+# tenants names under it, and takes each back at the end; b and its tenants are never given a
+# name.
 #
 # What it relies on from nextgen: the refusals print "error[CODE] OBJECT.FIELD: MESSAGE" with
 # the route kind's and the tenant kind's declared messages for R0217 to R0220.
@@ -117,6 +124,62 @@ need "the declared domains: " "the owner's plan of b's route under no domain"
 say "  the owner's plan of the same route names root/a/g3-app; R0201 lists the declared domains to the owner and not to b"
 pass G3.6 "b is refused a domain, a gateway and the host a already routes (P0209, R0203)"
 
-# a's name is taken back, so the files after this one find a as the setup left it.
+# g3tenant FILE NAME NAMES-JSON: a tenant NAME given NAMES-JSON, in $WORK/FILE.json, whose path
+# it prints.
+g3tenant() { put_json "$1" '{"changes":[{"op":"put","kind":"tenant","name":"'"$2"'","fields":{"description":"made by scripts/two-tenants.d/30-names.sh","hostnames":'"$3"'}}]}'; }
+
+step "G3.7 b's child given a name that overlaps one given to a"
+I0=$(index)
+as "$WRITER_b" 2 apply -f "$(g3tenant g3-bkid-under g3-bkid '["z.a.test.example"]')" --tenant b
+need "error[R0219] g3-bkid.hostnames[0]: z.a.test.example overlaps a name given to another tenant" "b's child given a name under a's"
+for x in root/a g3-kid g3-app kid.a.test.example; do lacks "$x" "b's child given a name under a's"; done
+[ "$(index)" = "$I0" ] || fail "the refused name moved the index from $I0"
+say "  $(say "$OUT" | grep 'R0219' | head -1)"
+for n in a.test.example test.example; do
+	as "$WRITER_b" 2 plan -f "$(g3tenant "g3-bkid-$n" g3-bkid '["'"$n"'"]')" --tenant b
+	need "error[R0219] g3-bkid.hostnames[0]: $n overlaps a name given to another tenant" "b's child given $n"
+	for x in root/a g3-kid g3-app; do lacks "$x" "b's child given $n"; done
+done
+say "  the same name as a's, a.test.example, and one above it, test.example: refused the same way"
+# R0217 to b names the tenant beside b's line that holds the host's outermost name.
+g3route g3-deep x.kid.a.test.example
+as "$WRITER_b" 2 plan -f "$WORK/g3-deep.json" --tenant b
+need "error[R0217] g3-deep.host: x.kid.a.test.example is under a.test.example, which is given to tenant root/a" "b's route under a's child's name"
+lacks "g3-kid" "b's route under a's child's name"
+say "  $(say "$OUT" | grep 'R0217' | head -1)"
+nx 2 plan -f "$WORK/g3-deep.json" --tenant b
+need "error[R0217] g3-deep.host: x.kid.a.test.example is under kid.a.test.example, which is given to tenant root/a/g3-kid" "the owner's plan of b's route under a's child's name"
+say "  the owner's plan of the same route names root/a/g3-kid, which the owner's token reads"
+pass G3.7 "b's child is refused a name under a's, the same or above it, and the refusal names nothing of a; R0217 to b names a, not a's child"
+
+step "G3.8 a tenant below a child of a that has no names"
+g3apply "$WRITER_a" a g3-mid '{"changes":[{"op":"put","kind":"tenant","name":"g3-mid","fields":{"description":"made by scripts/two-tenants.d/30-names.sh"}}]}'
+as "$WRITER_a" 2 plan -f "$(g3tenant g3-low-out g3-low '["low.free.test.example"]')" --tenant a/g3-mid
+need "error[R0219] g3-low.hostnames[0]: low.free.test.example is not under a name given to tenant root/a, the nearest tenant above tenant root/a/g3-mid/g3-low that has names" "a's grandchild named outside a's names"
+need "the names given to root/a: a.test.example" "a's grandchild named outside a's names"
+say "  $(say "$OUT" | grep 'R0219' | head -1)"
+g3apply "$WRITER_a" a/g3-mid g3-low '{"changes":[{"op":"put","kind":"tenant","name":"g3-low","fields":{"description":"made by scripts/two-tenants.d/30-names.sh","hostnames":["low.a.test.example"]}}]}'
+say "  the same tenant given low.a.test.example: committed"
+pass G3.8 "a tenant below a child given no names is held to a's names, the nearest named tenant above it"
+
+step "G3.9 narrowing or taking back a's names while tenants below a hold names under them"
+I0=$(index)
+nx 2 apply -f "$(g3names a '["app.a.test.example"]')" --tenant root
+need "error[R0219] a.hostnames: tenant root/a/g3-kid holds kid.a.test.example, which would be under none of the names given to tenant root/a" "the root narrowing a's names"
+need "tenant root/a/g3-mid/g3-low holds low.a.test.example" "the root narrowing a's names"
+[ "$(index)" = "$I0" ] || fail "the refused narrowing moved the index from $I0"
+say "  $(say "$OUT" | grep 'R0219' | head -1)"
+nx 2 plan -f "$(g3names a '[]')" --tenant root
+need "error[R0219] a.hostnames: tenant root/a/g3-kid holds kid.a.test.example, and tenant root/a, above it, would hold no name" "the root taking back a's names"
+say "  $(say "$OUT" | grep 'R0219' | head -1)"
+# alice, who wrote them, takes back the names of the tenants below a (a tenant cannot be
+# deleted yet); the root then takes a's name back, so the files after this one find a given
+# no name, as the setup left it.
+as "$WRITER_a" 0 apply -f "$(g3tenant g3-low-none g3-low '[]')" --tenant a/g3-mid
+need committed "alice taking back g3-low's name"
+as "$WRITER_a" 0 apply -f "$(g3tenant g3-kid-none g3-kid '[]')" --tenant a
+need committed "alice taking back g3-kid's name"
 nx 0 apply -f "$(g3names a '[]')" --tenant root
-need committed "the root takes back a's name"
+need committed "the root takes back a's name once no tenant below a holds one"
+say "  alice takes back the names below a; the root then takes a's name back: committed"
+pass G3.9 "narrowing or taking back a's names while a tenant below a holds a name under them is refused and names that tenant"

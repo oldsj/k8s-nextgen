@@ -1473,3 +1473,81 @@ ADR 0027, Open: "A tenant's memory quota is charged in the write's turn, against
 **Invariant shown:** no admitted changeset leaves a tenant above its memory quota while holding more than before (G4.1 to G4.3 and the break).
 
 **Feature-table sentence:** "A memory quota on a tenant: the declared memory of the live workloads in it and below may not pass it, and two applies that race for the last of it are decided in their turn (G4, `scripts/two-tenants.d/40-quota.sh`)."
+
+## Build log: G3's fix, names that overlap between lines
+
+G3's independent check found this, and G3's own limits listed it. a held `a.test.example`. b's admin gave b's child `b/c` the name `z.a.test.example`, inside a's, and it committed. After that, a's own route at `z.a.test.example` was refused R0217 "is given to tenant root/b/c". So a token of b narrowed what a may route, and the refusal told a the name of b's child. This fix closes that, and the two items listed with it: names that overlap between tenants that are not nested, and a parent's names narrowed under its children's. No seed change, no release, no new controller and no node protocol change.
+
+A tenant's **line** here is the tenant, the tenants above it and the tenants below it. Two names **overlap** when they are the same or one is under the other.
+
+### What was built
+
+- **`internal/admission/names.go`.** Three rules on a tenant object's names, each refused R0219, checked in `checkNames`, which `evaluate` runs at plan and again in the turn:
+  - **Rule 1.** A name a changeset gives a tenant overlaps no name given to a tenant outside its line, after the changeset: tenants beside it in the same changeset count. The refusal says only "NAME overlaps a name given to another tenant". It names no tenant, route or name of the other line, and not whether the other name is above or below. That holds for every token, the root's included.
+  - **Rule 2.** A name given to a tenant lies under the names of the nearest named tenant above it. This was G3's R0219. It now has its own words when that tenant is not the parent: the declared message says "the parent", which was wrong for a grandparent. Example: "low.free.test.example is not under a name given to tenant root/a, the nearest tenant above tenant root/a/g3-mid/g3-low that has names".
+  - **Rule 3.** When a changeset changes a tenant's names, every name given to a tenant below it must still lie under one of the new names. Taking them all back counts. The refusal names each tenant below and the name it holds, since both are in the writer's line: "tenant root/a/g3-kid holds kid.a.test.example, which would be under none of the names given to tenant root/a". Its help says who can take that name back.
+  - **R0217's words.** To a token that reads the tenant holding the name, R0217 names that tenant and the most particular name, as before. To a token that does not read it, R0217 names the outermost tenant holding a name the host is under, with that name. It does so only when that tenant's object lives in a tenant at or above the token's line, which makes it a sibling of the token's tenant or of a tenant above it. Otherwise R0217 says "HOST is under a name given to another tenant" and names neither tenant nor name.
+- **`scripts/two-tenants.d/30-names.sh`.** Three new steps, G3.7 to G3.9. G3.1 to G3.6 are unchanged and pass as they were. The file used to end with the root taking a's name back. That now happens inside G3.9, after alice takes back the names of a's tenants. A tenant cannot be deleted yet (P0504), so `g3-kid`, `g3-mid` and `g3-low` stay, holding no names.
+
+**Which code carries which.** R0217 and R0218 are on `route` and R0219 and R0220 are on `tenant`, all as before. R0219 now carries all three rules. Its declared words are used for rule 2 when the nearest named tenant is the parent. New words under the same code are used for rule 2 further up, for rule 1 and for rule 3. R0220 already did the same for "a route in another tenant". No code was allocated.
+
+### Differences from the brief, and why
+
+- **R0217 still names the holding tenant to a token outside its line, in one case: when that tenant sits beside the token's line.** The brief asked R0217 to name no tenant below what the asking token reads, and asked whether it should still name the holder at all. G3.2 must pass as it is, and it needs b told "root/a". Rule 1 does not remove the case. b can still route under a name held by a's child, and b holds no names, so R0218 does not refuse it. Naming the outermost holder tells b "root/a" there, not a's child. G3.7 shows it.
+- **Rule 1 names nothing even to the root.** The brief says the refusal "says only" that the name overlaps. R0220 still names the route and its tenant to a token that reads them. So the root, giving b a name above a's live route, learns about a from R0220 (G3.5).
+
+### Results
+
+- `NEXTGEN=<this tree's binary> TWO_TENANTS_FILES=30 scripts/two-tenants.sh` (the same as `scripts/two-tenants.d/30-names.sh` run alone) exits 0:
+  - `PASS G3.1 a is given a.test.example; a routes app.a.test.example`
+  - `PASS G3.2 b is refused app2.a.test.example, and the refusal names a`
+  - `PASS G3.3 a, given names, is refused a host outside them`
+  - `PASS G3.4 a tenant given nothing routes a free host, as before`
+  - `PASS G3.5 giving b a suffix that a's live route sits under is refused and names the route`
+  - `PASS G3.6 b is refused a domain, a gateway and the host a already routes (P0209, R0203)`
+  - `PASS G3.7 b's child is refused a name under a's, the same or above it, and the refusal names nothing of a; R0217 to b names a, not a's child`
+  - `PASS G3.8 a tenant below a child given no names is held to a's names, the nearest named tenant above it`
+  - `PASS G3.9 narrowing or taking back a's names while a tenant below a holds a name under them is refused and names that tenant`
+
+  Among its lines:
+  - "error[R0219] g3-bkid.hostnames[0]: z.a.test.example overlaps a name given to another tenant": bob's apply, with the index unchanged. The output holds none of "root/a", "g3-kid", "g3-app" or "kid.a.test.example". The same is refused for `a.test.example` and for `test.example`, and each of those also gets R0220's "a route in another tenant is live under ...".
+  - "error[R0217] g3-deep.host: x.kid.a.test.example is under a.test.example, which is given to tenant root/a": the same plan by the owner names "kid.a.test.example, which is given to tenant root/a/g3-kid".
+  - "error[R0219] a.hostnames: tenant root/a/g3-kid holds kid.a.test.example, and tenant root/a, above it, would hold no name": the root taking back a's names.
+  - G3.5's refusal of the root giving b `test.example` now prints rule 1's R0219 beside the R0220 it needs.
+- `NEXTGEN=<this tree's binary> scripts/two-tenants.sh`, every file, exits 0. Every PASS from S1.1 to R2.6 and N2.0 printed, and 70-node.sh and 80-cpu.sh did not run here. The last line was "two tenants: 24 shown, 5 gaps, 11 listed, of 40 rows", the same as before.
+- `scripts/precheck.sh scripts/two-tenants.sh` from this worktree with `NEXTGEN` unset: build, vet, imports, stage1, stage1-symlink and two-tenants each passed, and it printed "PRECHECK PASS (logs removed)".
+- `gofmt -l cmd internal` prints nothing.
+
+### Each sub-step broken once
+
+Each break was built as its own binary from a changed copy of `names.go`, and the file was then restored.
+
+- **Rule 1 skipped** (`if false && ...`): G3.7 failed: "nextgen apply -f .../g3-bkid-under.json --tenant b exited 0, want 2: committed at index 1.23". This is the break the brief asked for.
+- **R0217 always names the most particular holder:** G3.7 failed. b was told "x.kid.a.test.example is under kid.a.test.example, which is given to tenant root/a/g3-kid".
+- **Rule 2 checked only when the nearest named tenant is the parent:** G3.8 failed: "nextgen plan -f .../g3-low-out.json --tenant a/g3-mid exited 0, want 2".
+- **Rule 3 skipped:** G3.9 failed: "nextgen apply -f .../g3-names-a.json --tenant root exited 0, want 2: committed at index 1.25".
+
+### Decisions, each new: for the owner to overturn
+
+- **N-a (design).** Taking back all of a tenant's names counts as narrowing. Rule 2 alone would allow it: the tenant below would then stand on the next named tenant above, or on none. Cost: the root cannot narrow or take back a name that a tenant has passed down to a tenant below it until that tenant's admin takes the name back first. P0401 stops the root changing an object another actor wrote. G3.9 shows the order: alice, then the root.
+- **N-b (design).** R0217, to a token that may not read the holder, names the outermost holder and its name only when that holder sits beside the token's line: its object lives at or above the token's own tenant. Otherwise it names nothing. Decision 11 holds for that case. G3-c is narrowed by this.
+- **N-c (design).** Rule 1 names nothing of the other line to any token, the root's included, as the brief asks. A tenant's admin can still learn, one plan at a time, that some name overlapping a candidate is held elsewhere, but never by whom. R0217 already tells a tenant the holder beside it.
+- **N-d (code).** R0219 carries rules 1 to 3, with new words for rule 1, rule 3 and rule 2 above the parent, and no code was allocated. If release 10 is amended again, these could be declared on `tenant` with their own facts. Rule 1's message would be "{suffix} overlaps a name given to another tenant" with the facts suffix and tenant. Rule 3's would be "tenant {below} holds {suffix}, which would be under none of the names given to tenant {tenant}" with the facts below, suffix, tenant and given. R0219's own message would say "the nearest tenant above ... that has names" rather than "the parent".
+- **N-e (code).** For one name, rule 2 stops the checks that follow, as it did before. Rule 1 and R0220 are both reported. Rule 3 gives one refusal for each name below that would fall outside, on the field `hostnames` with no index.
+- **N-f (code).** Rules 1 and 2 check only the names a changeset adds, as G3-b did. Rule 3 checks every change to a tenant's names. Rule 3 replaces the half of G3-b that said "narrowing a parent's names is not checked against its children".
+
+### Limits and what was not verified
+
+- A store that already holds overlapping names, such as the check's `b/c` with `z.a.test.example`, is not repaired. Its names are checked only when they next change. No store that keeps its data has taken release 10.
+- The turn's check was not shown by a race. It is the same `evaluate` that plan runs; G4.3 shows the turn checking again for quotas.
+- Rule 3 does not check routes. A narrowed tenant's own routes, and those of the tenants below it, may sit outside the new names. R0218 refuses them only at their next write. That half of G3-b stands.
+- Not shown by a script: R0217's branch that names nothing. It needs the holder to sit below a tenant beside the token's line that holds no names itself, such as a child of a named while a holds none. In the script, a holds names throughout. Also not shown: names that overlap between two tenants put in one changeset.
+- Rules 1 and 3 read nothing more than the walk of every tenant that G3 already made. A changeset that only takes names back now walks the tenants too, where before it read nothing. The cost at the tenant budget was not measured.
+
+### For the ADRs and CONTEXT.md
+
+ADR 0025, beside "a tenant cannot claim a hostname under a domain granted to another tenant": "A name given to a tenant overlaps no name given to a tenant that is neither above it nor below it. It lies under the names of the nearest tenant above it that has some. A tenant's names are not narrowed or taken back while a tenant below holds a name they would no longer cover. A refusal names nothing of a tenant outside the writer's line, except that a host under another tenant's name names the tenant beside the writer's line that holds it." CONTEXT.md needs a word for "the tenant, the tenants above it and the tenants below it". The plan says "line", but "line" also means a line of the token file and the tenant a token's line holds on. The owner should choose the word.
+
+**Invariants shown:** no name given after this change overlaps a name held by a tenant outside the line of the tenant it is given to (G3.7 and its break). Every name a tenant holds lies under the names of the nearest named tenant above it, both when names are given and when the names above change (G3.8, G3.9 and their breaks).
+
+**Feature-table sentence:** "Names given to a tenant: the root gives a tenant DNS suffixes, a host under them is refused to every other tenant (R0217), a tenant given names routes only under them (R0218), a name overlaps no name given outside the tenant's line, lies under the nearest named tenant's names above it, and is not left uncovered when those change (R0219) (G3, `scripts/two-tenants.d/30-names.sh`)."

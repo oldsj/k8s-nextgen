@@ -523,3 +523,81 @@ None is changed by this plan. Each changes in the documents pass after its slice
 - That gVisor's licence and its release's layout allow the bundle to carry `runsc` with its sidecars as `stage4-vm.sh` installs them.
 - Whether a release 10 with these seed changes could bring a release 8 store forward instead of refusing it. The plan assumes a raise because the controller declarations change.
 - Debian, and any distribution but Ubuntu 24.04.
+
+## Build log: slice 1
+
+The rough path, measured, with no change to the product. Built at `46bfec0`, release 8. One walk of the page, by the builder, on a freshly made Ubuntu 24.04 amd64 machine (2 CPUs, 2 GiB, 20 GiB), through `m`. Depth was cut on the owner's word ("dont over test, we are going to rewrite this anyways"): one walk, no second architecture on a machine.
+
+**Built.**
+
+- `scripts/first/bundle.sh [--arch amd64|arm64] [--out DIR]`: builds the binary (`-trimpath`, CGO off) and writes `bin/nextgen-8-linux-<arch>.tar.gz`, one folder `nextgen/`: `install`, `bin/nextgen`, `lib/install.sh` with the six unit files and `backup.sh` beside it, `lib/prepare.sh`, `RELEASE` and `SHA256SUMS`. The archive is written in a fixed order, owned by root, with no extended attributes.
+- `install`, the wrapper: checks the sums, runs `lib/prepare.sh setup` (packages, `runsc`, the machine's checks), then `lib/install.sh install --bin`, and prints the seconds of each part.
+- `scripts/first/m`: `./m COMMAND` runs one shell line on the machine, keeping the folder and the exported variables between calls in `~/.m` (mode 700); `./m --local COMMAND` runs here. Each call appends a line to `steps.tsv` (number, began, ended, where, exit, command) and keeps the output in `out/N.txt`.
+- `scripts/first/measure.sh`: prepare (refuses a machine that is not clean, builds the bundle for the machine's architecture, makes the work folder with the page, the bundle, `m`, `agent-brief.txt` and `run.env`, copies the bundle to the machine's home folder, timed, and prints the brief); `--check --work DIR [--by agent|builder]` (scores, checks the machine with its own commands, prints the row and the PASS lines); `--selftest` (the scoring rules on a made-up run, no machine). `FIRST_SSH` is a command prefix (`ssh -F CONFIG HOST`), from the environment or `experiments/local.env`.
+- `scripts/first/score.py`: the scoring rules, in its header.
+- `docs/getting-started.md`: install, a token, a workload with no route, its address from `nextgen view`, a fetch from the machine, a reboot, the fetch again; a box at the top naming what is not there (a route, a refusal, a sign-in); a table at the foot for the rows.
+
+**Differences from the plan, and why.**
+
+- `install` does not run `stage4-vm.sh` whole: that script fills an image cache of its own with two busybox images the agent never reads. `bundle.sh` cuts its inside part out word for word into `lib/prepare.sh` and runs it with no image list, so the steps are stage4-vm.sh's and the pull stays the agent's. New: for the owner to overturn. Code.
+- The bundle is copied by the script before the agent starts, timed, and counted in the minutes but not as a step. The agent is told where it is. A step of `scp` would have put the machine's name on a public page.
+- The plan's fallback is the main path: the script prints the brief, the supervisor starts the agent, `--check --by agent` scores it. `FIRST_AGENT` is honoured if set.
+- A retry is an identical command run more times than the page gives it: step 6's fetch is step 5's, given twice, and is not a retry. New: for the owner to overturn. Code.
+- The pull is read from the agent's journal: the apply step's end to its first `started` line, on the machine's clock (offset measured over one ssh round trip, about 0.3 s of noise).
+
+**Results.**
+
+- `FIRST_SSH=... scripts/first/measure.sh --work DIR`, the page walked through `./m`, then `scripts/first/measure.sh --check --work DIR --by builder`:
+
+  ```text
+  PASS 1.1 the bundle unpacks on the clean machine and its sums check (nextgen-8-linux-amd64.tar.gz, the one prepared)
+  PASS 1.3 the script's own check: the cluster answers, the workload converged, the page is fetched from the node (it says "hello")
+    the pull: 1.2 s from the apply's end to the instance's first start
+  PASS 1.4 after a reboot the page is fetched again with no command but the fetch: at 9.08 s from the kernel's start (the instance started at 8.668266 s; firmware time not counted); 13 s from the reboot command, by this computer's clock
+  PASS 1.5 the row is printed: steps, files, copied values, retries, guesses, minutes, and the minutes inside install, the pull and the reboot
+  PASS 1.6 the outcome's parts not shown are printed by name: a route (the page has no name and is reached from the machine only), a refusal (nothing stands in front of the page to refuse anyone), a sign-in (nobody signs in)
+  OPEN 1.2 needs the supervisor's agent: this run was walked by the builder, not a fresh agent (its last step reached: yes)
+  ```
+
+- The row (by the builder, not a fresh agent; it does not count for 1.2):
+
+  | Release | Commit | Walked by | Steps | Files | Copied | Retries | Guesses | Minutes | Install | Pull | Reboot | Thinking |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 8 | 46bfec0cab79 | the builder, not a fresh agent | 12 | 1 | 2 | 1 | 0 | 1:03 | 0:29 | 0:01 | 0:31 | 0:20 |
+
+  Seconds: total 63.0, of it the copy 0.9, install 28.5 (packages and `runsc` 26, units 2), pull 1.2, reboot 30.9 of which 30 are the page's `sleep 30`.
+- `scripts/first/measure.sh --selftest`: `PASS selftest: the scoring rules hold on the made-up run`.
+- The bundle: amd64 about 25 MB (the binary 49,814,728 bytes); arm64 builds (about 23 MB) and was not run on a machine.
+- The packages install added on the clean machine: `skopeo`, `umoci`, `bzip2` and five they pull in (`netavark`, `aardvark-dns`, `containernetworking-plugins`, `golang-github-containers-image`, `golang-github-containers-common`). `nftables`, `iproute2`, `curl` and `ca-certificates` were there already. With `runsc` fetched and checked: 25 to 26 s on the home network.
+- The eight steps a person does today, counted from the scripts, hold as listed above.
+- The sub-steps were each broken once before the owner's word on depth (a byte added to the bundle on the machine: 1.1 fails; a file of the unpacked bundle changed: install refuses before anything; the server stopped: 1.3 fails; the agent's unit moved aside: 1.4 fails after the reboot; the last step taken away, and a `stuck.txt`: 1.2 fails; the retry rule and the file rule changed: the selftest fails). Each passed again once restored.
+
+**Found by the walk.**
+
+- The first bundle, made with macOS tar, carried the provenance attribute on each file, and GNU tar printed a warning for each of 16 entries. Fixed (`--no-xattrs --no-acls --no-fflags`), and the run made again on a fresh machine; the row above is the second run.
+- The page said `ready unknown`; release 8 says `not ready ... pulling`. The prose was corrected after the run; no command changed.
+
+**Limits.**
+
+- One walk, by the builder, who wrote the page. A fresh agent's run is 1.2, and it is open.
+- Guesses, copied values and files are heuristics read from the log alone (`score.py`'s header). A copied value is counted again each time it is typed.
+- Through `m`, curl prints its progress meter, since its output is a pipe. In a terminal it prints only `hello`.
+- Seconds from power-on are from the kernel's start; firmware time is not counted.
+- The minutes depend on the network of the day: the package step and the pull are given apart.
+- `remove --purge` leaves `runsc`, the packages and an empty `/var/tmp/nextgen-images` (seen on an unmeasured run; the page says so).
+
+**Friction, in order of cost** (the list later slices are judged by):
+
+1. Install's 29 s are almost all packages and `runsc` from the network (26 s). Carrying them in the bundle (slice 4) moves them to the build.
+2. Step 6's fixed `sleep 30`: the page was back 9 s after the kernel started. A wait that ends when the page answers would take the reboot from 31 s to about 13.
+3. Two values copied by hand: the instance's IPv6 address, 35 characters, into each curl. A route and a name (slices 5 to 7) take it away.
+4. One retry: `apply` does not wait, so the view is run twice (slice 8).
+5. `--server http://127.0.0.1:7600 --tenant root` on every command, and the token exported from a root-only file into the shell (slice 3).
+6. Install's output: `curl: (22) ... 404` from the gVisor fetch, which is expected and reads as a failure, and a screen of apt output.
+7. One file made by hand, `page.ts`.
+
+**Sentences for the ADRs and `CONTEXT.md`.** None: nothing in the product changed.
+
+**Invariants the step shows.** The agent's brief gives the page's location, the bundle's location on the machine and `./m`, and nothing else. The check's commands are its own: it reads the token from the file inside a root shell, never from the agent's environment, and fetches at the address read before its own reboot.
+
+**The feature-table sentence.** Release 8 serves a declared page on a fresh Ubuntu 24.04 machine from one bundle and one install command, in about a minute of commands, and serves it again after a reboot with nothing run; the page has no name, refuses nobody and signs nobody in.

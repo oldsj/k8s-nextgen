@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# m: run one command of the getting-started page and record it (plans/first-fifteen-minutes.md,
+# decision 15). scripts/first/measure.sh copies it into a measurement's work folder.
+#
+#   ./m COMMAND...           on the machine. The words are joined with spaces into one shell line,
+#                            as ssh joins them, and run by bash in your home folder there. A cd
+#                            and an export carry over to the next ./m, as in one terminal.
+#   ./m --local COMMAND...   on this computer, in the work folder (for a wait the page asks for)
+#
+# Each call appends one line to steps.tsv beside it: the step's number, when it began and when it
+# ended (seconds since 1970, to the millisecond, this computer's clock), where it ran (machine or
+# local), its exit code, and the command (a backslash, a tab and a newline written \\, \t and \n).
+# The output, both streams together, is printed and kept in out/N.txt. Nothing else is recorded:
+# the measurement scores what was typed from this file alone.
+#
+# The machine is reached with FIRST_SSH from m.env beside it, a command prefix such as
+# "ssh -F CONFIG HOST". On the machine m keeps the folder and the exported variables between
+# calls in ~/.m (mode 700): an exported token is in that folder's env file, readable by the user
+# only, as it would be in a terminal's memory.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+where=machine
+if [ "${1:-}" = --local ]; then
+	where=local
+	shift
+fi
+if [ $# -eq 0 ]; then
+	echo "usage: ./m COMMAND...   or   ./m --local COMMAND..." >&2
+	exit 2
+fi
+cmd="$*"
+FIRST_SSH=""
+# shellcheck disable=SC1091
+[ -f "$here/m.env" ] && . "$here/m.env"
+if [ "$where" = machine ] && [ -z "$FIRST_SSH" ]; then
+	echo "m: no FIRST_SSH in $here/m.env" >&2
+	exit 2
+fi
+
+now() {
+	if [ -n "${EPOCHREALTIME:-}" ]; then
+		printf '%s\n' "${EPOCHREALTIME/,/.}" | cut -c1-14
+	else
+		perl -MTime::HiRes=time -e 'printf "%.3f\n", time'
+	fi
+}
+esc() { printf '%s' "$1" | awk 'BEGIN { ORS = "" } { gsub(/\\/, "\\\\"); gsub(/\t/, "\\t"); if (NR > 1) print "\\n"; print }'; }
+
+mkdir -p "$here/out"
+[ -f "$here/steps.tsv" ] || printf '#n\tbegan\tended\twhere\texit\tcommand\n' >"$here/steps.tsv"
+n=$(($(grep -vc '^#' "$here/steps.tsv") + 1))
+out=$here/out/$n.txt
+
+# The machine's side: decode the command, restore the folder and the exports, run it, save them.
+# shellcheck disable=SC2016
+remote='c=$(printf %s "$1" | base64 -d)
+d=$(cat ~/.m/cwd 2>/dev/null)
+cd "${d:-$HOME}" 2>/dev/null || cd
+[ -f ~/.m/env ] && . ~/.m/env
+eval "$c"
+rc=$?
+(umask 077 && mkdir -p ~/.m && pwd >~/.m/cwd && export -p | grep -Ev "^declare -x (SSH_[A-Z_]*|PWD|OLDPWD|SHLVL|_|XDG_[A-Z_]*|MOTD_SHOWN)=" >~/.m/env)
+exit $rc'
+b64() { base64 | tr -d '\n'; }
+
+began=$(now)
+if [ "$where" = local ]; then
+	(cd "$here" && bash -c "$cmd") 2>&1 | tee "$out"
+	rc=${PIPESTATUS[0]}
+else
+	# shellcheck disable=SC2086 # FIRST_SSH is a command prefix, split on purpose
+	$FIRST_SSH "bash -c \"\$(printf %s $(printf '%s' "$remote" | b64) | base64 -d)\" m $(printf '%s' "$cmd" | b64)" 2>&1 | tee "$out"
+	rc=${PIPESTATUS[0]}
+fi
+ended=$(now)
+printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$began" "$ended" "$where" "$rc" "$(esc "$cmd")" >>"$here/steps.tsv"
+exit "$rc"

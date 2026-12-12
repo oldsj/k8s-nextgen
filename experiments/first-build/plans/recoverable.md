@@ -276,3 +276,156 @@ Proposed text, for a documents pass.
 ### The feature-table sentence
 
 No row was given. Proposed: "A fresh store on a machine with real data keeps people's secrets: under the kept root key, `secret adopt` takes each by tenant path and name from the earlier store's sealed file, as version 1, imported, and no value is printed."
+
+## Build log: A1
+
+Built on `4f22f51`. One builder, in its own worktree; nothing committed.
+
+### What was built
+
+- **The label.** Each time the agent makes a volume ready (`volumes.go`, `ready`), after the mount and before it records the volume made, it sets two LVM tags on the logical volume when they are missing or differ: `nextgen.name=` the volume's name from the Assign (`home/pg-data`; a root tenant's volume is its bare name) and `nextgen.fs=` the filesystem's UUID. An adopted volume carries a third, `nextgen.was=` the identity it had before. The agent caches what it wrote, so it runs `lvs` once per volume per start and `lvchange` only on a change, and logs `labelled ...` when it changes a tag. A label that cannot be written is logged, and the volume is still made ready. Volumes made before this build are labelled at the first start of this agent under the store that made them. `schema.go` is not touched.
+- **The list.** `nextgen agent volumes --volume-group VG [--json]`, on the node, reads only, refuses nothing (a live marker included). Each `ngv-` logical volume: its path, identity, label or "unlabelled", size in bytes, the filesystem and whether it is the labelled one, where it is mounted or whether it is open elsewhere, set aside, and the identity it was adopted from. `--json` prints an array (`[]` when there is none) with the fields `volume_group`, `lv`, `id`, `aside`, `name`, `fs_label`, `fs_uuid`, `size_bytes`, `open`, `mounted`, `was`.
+- **Never empty beside labelled data.** Told to make a new volume (`existing` false) whose logical volume is not there, set aside or not, the agent first lists the group. A candidate is a logical volume labelled with the same name, not set aside, not the volume's own, and claimed by no volume in the Assign. An inactive candidate is activated to read its filesystem. With no candidate it goes on as before. With one or more it makes nothing unless it adopts, and the sentence it reports names what it found and the ways on. Each refusal ends up in R0112 through the existing path (`exe.go` to `diagnoses.go`, "the node said: ..."); no new code.
+- **Adopt, by name.** `nextgen agent --adopt-volume NAME`, repeatable, names a volume; it is checked as `[a-z0-9-/]` with no `/` at either end. For a named volume the agent adopts only when every one of these holds, in this order, and otherwise refuses with the first that fails:
+  1. exactly one candidate (two or more: each is named);
+  2. leave for that name;
+  3. the logical volume is not open (`lv_attr`'s sixth character), not mounted on the node, and not attached by a running instance;
+  4. the filesystem's UUID is the labelled one, and there is a filesystem;
+  5. the logical volume is at least the declared size.
+
+  To adopt, it adds `nextgen.was=<old identity>` (replacing an earlier one), then renames `ngv-<old>` to `ngv-<new>`, logs one line with both identities and the filesystem, and goes on down the existing path as a volume that exists: mounted with format off, checked against the labelled UUID, recorded made, relabelled. The tag goes first, so a rename that does not happen leaves only a tag.
+- **`install.sh`.** `install --adopt-volume NAME` writes `NEXTGEN_AGENT_FLAGS=--adopt-volume NAME ...` into `/etc/nextgen/agent.env` at every install, empty without the flag, and the agent's unit passes `$NEXTGEN_AGENT_FLAGS` unbraced, so it splits into zero or more arguments. A leave lasts until the next install. The new verb **`fresh --bin PATH [--adopt-volume NAME]... [install's flags]`**:
+  1. refuses a machine marked live, and a machine with no installation; it keeps the node's name, the listen address, the volume group and the server flags of the installation it replaces, unless they are given;
+  2. with a volume group, reads the node's list; when the old server answers with the owner's token, walks every tenant from the root, lists each tenant's volumes, and prints each volume against the node's label. A volume of the running store on this node that is unlabelled, or labelled with another name or filesystem, refuses `fresh` with nothing changed. A labelled volume the store does not know is listed as a candidate. When the server does not answer, the labels alone are listed as the evidence, and the script says so;
+  3. stops the backup timer and service, the gateway, the agent and the server, runs `agent clean`, and waits up to 10 s for no `nextgen supervise` and no container under the agent's runsc root; any left refuses, with nothing moved;
+  4. unmounts everything under `/var/lib/nextgen/`, deepest first, and refuses if any `ngv-` logical volume is still open;
+  5. moves `/var/lib/nextgen` and `/etc/nextgen` aside as `.old-<date>-<time>`, deletes nothing, and syncs;
+  6. installs a new store with the kept settings, any `--secret-key` given, and the leave.
+- **`home-stand.sh down --yes [--volumes]`.** Without `--volumes`, down removes the stand and its store and keeps every logical volume, listing them with their tags. It also keeps the stand's record of the volumes that were there before its first install, so the volumes kept now stay the stand's: a later `down --volumes` removes them, and the next `up` does not count them as there before. With `--volumes` it removes the stand's volumes as before.
+- **`scripts/recoverable.sh`**, steps 1.1 to 1.6, on the test VM (`STAGE4_VM`), as the plan words them.
+
+### Files
+
+- `internal/agent/volume/candidate.go` (new, every platform): the label's tag names, `LV`, `Candidates`, `Want`, `Choose` (the rule and its sentences), `ParseTags`, `Relabel`; `Prefix` and `AsidePrefix`, moved here from `volume.go` so the rule builds and is tested on any machine.
+- `internal/agent/volume/label.go` (new, Linux): `Inventory` (one `lvs`, then `blkid` and `findmnt` per device that exists), `Label`, `Beside` (the rule against the group), `adopt`.
+- `internal/agent/volume/candidate_test.go` (new): the candidate rule, 14 cases; the relabel arguments and the tag parser.
+- `internal/agent/volume/volume.go`: the two constants out, 4 lines.
+- `internal/agent/agent/volumes.go`: `ready` calls `Beside` before it makes a volume, and `label` after it mounts one; `claimed`, `label`, `adoptable`, `attachedVolumes`; the label cache.
+- `internal/agent/agent/agent.go`: `Options.AdoptVolumes`.
+- `cmd/nextgen/agent.go`: `agent volumes`, `--adopt-volume`; `cmd/nextgen/agent_usage.go`: the usage line.
+- `scripts/home-trial/install.sh`: `--adopt-volume`, `fresh`, the header.
+- `scripts/home-trial/nextgen-agent.service`: `$NEXTGEN_AGENT_FLAGS`.
+- `scripts/home-stand.sh`: `down --yes [--volumes]`, its header, usage and the node half.
+- `scripts/recoverable.sh` (new).
+
+Not touched: `internal/kinds/seed.go`, `internal/kinds/release.go`, `internal/nodeproto`, `internal/release`, `schema.go`, any controller, any pin. The build opens a release 6 store.
+
+### Differences from the plan, and why
+
+1. **A candidate is never the volume's own logical volume or one set aside**, besides "claimed by no volume in the Assign". The plan's words would count `ngv-aside-<id>` and the volume's own; neither is data of an earlier store.
+2. **"Open" is a fourth refusal beside mounted and attached.** A sandbox's gofer binds a volume in a mount namespace of its own, which `findmnt` on the host does not show; after the host's mount is gone the device is still open. LVM's `lv_attr` shows an open device whatever the namespace. Attached by a running instance names the new store's identities, which no candidate has, so in practice open and mounted carry the check.
+3. **`fresh` refuses on a running store's volume that is unlabelled or mislabelled.** The plan says compare; refusing is what keeps a fresh store from making an empty volume beside data that was never labelled (What could go wrong, 4).
+4. **`fresh` refuses a machine marked live.** It stops every execution, as `agent clean` does, and `agent clean` refuses there. C1 has to take the stand's marker away first, or pass its own note.
+5. **The second life applies `examples/postgres/postgres.json` alone.** The writer and the dump workload sign in with the old store's password over TCP, which a fresh store has only with A2; the rows are read through pg's socket with `runsc exec`, as the plan says.
+6. **Too small is shown by the unit test only.** Step 1.4 shows the mounted refusal and the wrong-filesystem refusal on the machine. Showing too small there needs the fresh store's `pg-data` declared larger than 512 MiB and then put back before the adoption; whether admission lets a new volume's size go down was not tried. The unit test holds the sentence.
+7. **`home-stand.sh down` without `--volumes` keeps the stand's record of the volumes there before it.** Without that, the next `up` would count the kept volumes as not the stand's, and no later `down --volumes` would remove them.
+
+### Shortcuts
+
+- **Leave lives in the agent's settings** (`agent.env`) and is given at install. A second install drops it. The store records no adoption; the agent's log and the `nextgen.was` tag do.
+- **The candidate rule lists the whole group** each time a new volume's logical volume is missing: one `lvs`, and one `blkid` and one `findmnt` per active `ngv-` device. A group of a few hundred volumes makes that a few hundred short commands per new volume.
+- **The check against the running store** walks every tenant with one `list tenant` and one `list volume` each, from the script. A large tree is slow; nothing is cached.
+
+### Found wrong
+
+- **The first run looped in `fresh`'s tenant walk**: `list tenant --tenant root` lists the root tenant in itself, so the walk went `root/root/root/...`. Killed by hand inside the VM; the script's clean step removed what it had made. The walk now skips `root/root`.
+- **`lvcreate` failed in step 1.6** with "device not cleared ... Failed to wipe start of new LV" on the test VM: LVM zeroes the start of a new logical volume through its device node, and udev had not made it yet. It fails about one time in two to four on this machine, whatever the flags (`-qq` or `-q -y --type linear`, the agent's own). The script now makes its second candidate with `-Zn -Wn` and lets `mkfs` write it after `udevadm settle`. The agent's own `lvcreate` (`volume.go`, `Ensure`) has the same exposure, and is not changed here: a failure is reported missing and tried again at the next Assign.
+- **The registry's pull limit.** The third run failed in 1.1: Docker Hub refused `postgres:17.12-alpine3.25` ("toomanyrequests: You have reached your unauthenticated pull rate limit"). Each store pulls the image into its own cache, `remove --purge` deletes it, and other work on the same network pulls too. The script now gives the second store a copy of the first's cache, and copies `RECOVERABLE_IMAGES` into the first's when it is set. For these runs that folder was filled once on the VM with `skopeo copy` from a public mirror of the same image (`mirror.gcr.io/library/postgres:17.12-alpine3.25`) under the cache's name for the Docker Hub reference, and removed afterwards. `fresh` does not carry the image cache; it could, as the cache checks every blob.
+- **A rebuilt binary was unreadable inside the VM** once ("install: cannot open ... for reading"), though the laptop had just written it: the VM sees the worktree through a share. The laptop half now builds to a new name each run and removes it after, and the machine copies it once and checks its hash.
+- **`testbed.sh down` once left `named` running** (started by `testbed.sh up` at the start of the work), after the stand test below had run a second `testbed.sh down` with another `TESTBED_DIR`. It was stopped by its process number. When the script brought the test bed up and down itself, nothing was left. The cause was not looked for.
+
+### Pins
+
+None changed. The seed pin, the release number (6), `internal/nodeproto` and the store's schema are as at `4f22f51`: `git diff 4f22f51 -- internal/kinds internal/nodeproto internal/release` is empty.
+
+### Results
+
+On the laptop and the test VM (`STAGE4_VM`: arm64, runsc release-20261130.0, LVM 2.03.16, the volume group `ngtestbed` on a loop file from `testbed.sh up`), from `experiments/first-build`, NEXTGEN unset, `STAGE4_VM` and `RECOVERABLE_IMAGES` exported (the second names a folder on the VM with the Postgres image; Found wrong).
+
+- `scripts/precheck.sh scripts/recoverable.sh`: build, vet, imports, stage1, stage1-symlink and recoverable passed; `PRECHECK PASS (logs removed)`.
+- `scripts/recoverable.sh`, once more after it, from clean:
+
+  ```text
+  PASS 1.1 first life: pg, its dump workload and the writer are ready; 102 rows acknowledged
+  PASS 1.2 the node lists each volume with its label, and each label matches the running store (tenant, name, identity)
+  PASS 1.3 a fresh store with the declarations applied again and no leave to adopt: pg is not started, R0112 names the labelled volume, and no new logical volume was made
+  PASS 1.4 with leave to adopt home/pg-data: the node adopted it (old identity, new identity, the same filesystem); pg is ready
+  PASS 1.5 the rows are there: the highest row is at least the last one acknowledged before the fresh store, with no gap
+  PASS 1.6 a volume named by no leave, and one with two candidates, are left exactly as they were
+  PASS
+  ```
+
+  The figures it judged: `fresh` found both volumes "agrees", `agent clean: removed 12`, no execution left, none open; the writer's last acknowledged row 126; through pg's socket the highest row 126, 126 rows, the lowest 1. pg's R0112: "the node said: the logical volume ngtestbed/ngv-<old> is labelled home/pg-data and holds that volume's data from an earlier store; no empty volume is made beside it: give the agent leave to adopt it (--adopt-volume home/pg-data), or set it aside by hand (lvrename ngtestbed ngv-<old> ngv-aside-<old>) for an empty volume". The refusals in 1.4: "... is mounted at <work>/held; it is not adopted while something may write to it, ..." and "... is labelled home/pg-data with filesystem "00000000-0000-4000-8000-000000000000", but holds filesystem <uuid>; it is not adopted, ...". The adoption: "volume home/pg-data (<new>): adopted ngtestbed/ngv-<old> by leave of --adopt-volume: old identity <old>, new identity <new>, filesystem <uuid>"; pg ready at generation 2. In 1.6: "2 logical volumes are labelled home/pg-dumps: ngtestbed/ngv-<old>, ngtestbed/ngv-<other>; none is adopted, ...".
+- Earlier runs: the first looped in `fresh` (Found wrong); the second passed 1.1 to 1.5 and failed in 1.6 at `lvcreate` (Found wrong); the third met the registry's pull limit (Found wrong). With the cache, every run of the script from clean passed in about 40 s.
+- `go test ./internal/agent/volume/`: ok. `GOOS=linux go vet ./internal/agent/... ./cmd/nextgen/`: nothing. `gofmt -l cmd internal`: nothing.
+- `home-stand.sh`, on the laptop with `TRIAL_SSH=none.invalid`, which reaches no machine: `down` refuses ("run it as down --yes [--volumes]"), `down --yes --bogus` refuses with the usage line. The machine's half, on the test VM only, against a volume group of its own (`ngstandtest`, a loop file) and a copy of the scripts in the stand's folder, with one logical volume recorded as there before and one labelled `home/pg-data`: `VG=ngstandtest home-stand.sh node down` kept both ("kept the logical volumes, as --volumes was not given: ...") and left only `state/lvs-before`; `node down --volumes` then removed the labelled one, left the one there before, and removed the folder. The laptop half's `down --yes [--volumes]` with a real `TRIAL_SSH` was not run: it would reach the trial machine.
+
+### Each sub-step broken once
+
+Each break was made in the tree, run with the one command that should catch it, and taken out again (the files compared equal to the kept copies).
+
+1. **1.2, the label**: `v.label(...)` taken out of `ready`. `scripts/recoverable.sh`: PASS 1.1, then `FAIL in step "1.2 ...": the node's ngv-<id> is labelled "", not home/pg-data`.
+2. **1.3, never empty beside**: `Beside` returns at once. `scripts/recoverable.sh`: PASS 1.1, 1.2, then `FAIL in step "1.3 ...": no R0112 on pg in 240 s`; pg was ready on a new empty volume made beside the labelled one.
+3. **1.3, `fresh` stops every execution**: `agent clean` taken out of `fresh`. `scripts/recoverable.sh`: PASS 1.1, 1.2, then `FAIL in step "1.3 ..."`; `fresh` itself refused: "an execution still runs after agent clean; nothing was moved: <pid> /usr/local/bin/nextgen supervise ...", and the old store stayed where it was.
+4. **1.4, not while something may write**: the open, mounted and attached case taken out of `Choose`. `scripts/recoverable.sh`: PASS 1.1 to 1.3, then `FAIL in step "1.4 ...": the agent did not refuse the mounted volume`. The agent had renamed the mounted logical volume to the new identity; only the mount ("already mounted or mount point busy") stopped it. `go test ./internal/agent/volume/`: the cases mounted, open elsewhere and attached fail.
+5. **1.6, two candidates**: `len(cs) > 1` made `> 2`. `scripts/recoverable.sh` (bringing the test bed up and down itself): PASS 1.1 to 1.5, then `FAIL in step "1.6 ...": the agent did not refuse two candidates: volume home/pg-dumps (<new>): adopted ngtestbed/ngv-<old> ...`. `go test`: "two candidates: got ok true".
+6. **The filesystem and size checks**, each taken out of `Choose`: `go test ./internal/agent/volume/` fails "a filesystem that is not the labelled one" and "no filesystem", then "too small". The filesystem refusal is also step 1.4's second.
+7. **1.5 was not broken.** The agent formats no device that carries a signature (`MountOwned`), so no change in this slice's code reaches the rows; a break would need one outside it. 1.1 is the first life and has nothing of this slice's to break but the label (break 1).
+
+### Not verified in the plan, now checked
+
+- **LVM's tag characters**, on the test VM, LVM 2.03.16: `nextgen.name=home/pg-data`, `nextgen.fs=<uuid>` and `nextgen.was=<identity>` are accepted together, and so are `/ = : # & !` and a leading `-` (`a/b=c:d#e&f!g`, `-bad`); a space or a comma is refused ("Invalid argument for --addtag"). `lvs -o lv_tags` returns them sorted, joined by commas. An object's name is lower-case letters, digits and `-`, and a path joins them with `/`, so every name fits.
+- **What `agent clean` stops** (`internal/agent/agent/adopt.go`, `Clean`, read and run): it refuses on a live marker, sends KILL to every container under `/run/nextgen/runsc`, removes the orphaned containers, `ng-` namespaces and veths, cgroups, secrets folders, the nft table and the forwarding it turned on. It does not unmount any volume and does not touch `/var/lib/nextgen`; `fresh` unmounts after it. In step 1.3 it printed `removed 12` or `removed 13`, and `fresh` then found no `nextgen supervise` and no container left. Without it (break 3) the supervisors were still there after the units stopped, as the agent's unit stops only the agent.
+- **`runsc list -quiet`** under the agent's root works on the test VM (exit 0, nothing printed when no container runs).
+- **An open logical volume** shows `o` in `lv_attr`'s sixth place while mounted (`-wi-ao----`), and not after the unmount.
+- Still not verified: a fresh store with the kept token file. `fresh` moves `/etc/nextgen` aside and takes a new install's tokens, as `home-stand.sh up` does.
+
+### Limits
+
+- One node and one volume group. A label does not travel with a copy of the device to another group (decision 2).
+- A volume is labelled only when this build's agent makes it ready. A volume whose workload never ran under this build has no label: `fresh` refuses while the old server answers, and when it does not, the volume is listed as unlabelled and a fresh store makes an empty one beside it if one of its name is declared.
+- Between the rule's check and the rename the agent holds its volume lock, so no other volume of this node is made or adopted in between; an instance of an earlier store could still start in that window only if something other than the agent started it.
+- The refusals are words in R0112, not fields. A script reads them by their text.
+- `agent volumes` reads the group and each device; it does not read the store, so "the labelled one" is the node's own evidence only.
+- On the trial machine nothing was run, as the brief says; `home-stand.sh` was tested in part on the test VM (Results).
+
+### Assumed, for the owner to overturn
+
+1. **The tags are `nextgen.name=`, `nextgen.fs=` and `nextgen.was=`.** *Code.* One tag a value, readable with `lvs -o lv_tags`; the prefix keeps them apart from anyone else's tags.
+2. **Open is read from `lv_attr`.** *Code.* It is the one check that sees a sandbox's bind of a volume after the node's own mount is gone.
+3. **Leave lasts until the next install**, through `NEXTGEN_AGENT_FLAGS` in `agent.env`. *Design.* An install without `--adopt-volume` takes it away; the plan said only "in the agent's settings".
+4. **`fresh` refuses a machine marked live.** *Design.* The stand is marked live, so C1 must take the marker away, or `fresh` must learn the stand's note.
+5. **`fresh` refuses when a running store's volume on this node is unlabelled or mislabelled.** *Design.* The way on is one start of this build's agent under the old store.
+6. **`fresh` carries the node's name, the listen address, the volume group and the server flags, and nothing else.** *Code.* The secret key is the new install's unless `--secret-key` is given (A2's matter), and other lines in `server.env`, such as `home-stand.sh`'s `NEXTGEN_TEST_HOOKS`, are dropped. C1 must give them again.
+7. **A label that cannot be written does not stop the volume.** *Code.* The workload runs; the agent logs it, and tries again at its next start.
+8. **The way to set a volume aside by hand is `lvrename VG ngv-ID ngv-aside-ID`**, the name the agent already treats as set aside. *Code.*
+9. **The second life does not apply the writer**, until A2 brings the old password. *Code.*
+10. **`home-stand.sh down` keeps the stand's record of the volumes there before it when it keeps the volumes.** *Code.* (Difference 7.)
+11. **`agent volumes` refuses nothing**, a live machine included. *Code.* It only reads.
+
+### What this means for the ADRs and `CONTEXT.md`
+
+- **ADR 0006 (volumes)**: "A node labels each logical volume it makes ready with the volume's tenant path and name and its filesystem's UUID, as LVM tags. Told to make a new volume, a node first looks for a logical volume labelled with the same name; if it finds one it makes nothing. It adopts such a volume only with leave given at the node for that name, and only when it is the one candidate, is not open, mounted or attached, holds the labelled filesystem and is at least the declared size."
+- **design.md, Volumes**: "A Pinned volume's data outlives its store. A fresh store on the same machine gets it back by the node's label and the owner's leave, never as an empty volume made beside it."
+- **CONTEXT.md**: a term for a volume's label (the node's record, on the volume, of the name it was made for), with "tag" on its Avoid list except when quoting LVM. The word for a fresh store taking up a volume is decision 11's: "adopt" collides with Adoption, admitting a machine.
+
+### The invariants step 1 proves
+
+1. **A node never makes an empty volume beside labelled data of the same name**: a fresh store's declarations applied with no leave leave the group's logical volumes exactly as they were, and pg is reported R0112 with the labelled volume named (1.3); pg-dumps, named by no leave, likewise (1.6).
+2. **A volume is never adopted while something may write to it**: mounted beside the agent, it is refused and left as it was (1.4); the unit test holds open and attached.
+3. **A volume is never adopted when its filesystem is not the labelled one** (1.4), **nor when two logical volumes carry the name** (1.6), and each is left as it was.
+4. **An adopted volume keeps its data**: the rows a writer had acknowledged before the fresh store are all there, with no gap (1.5).
+
+### The feature-table sentence
+
+No row of design.md's feature table is this slice's. Nearest: "Knowing at declaration what a stateful workload can and cannot do" (volume classes). The slice shows that a Pinned volume's data outlives its store on one machine, and comes back to a fresh store only by the node's label and the owner's leave.

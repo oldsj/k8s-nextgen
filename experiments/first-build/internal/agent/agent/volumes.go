@@ -34,6 +34,8 @@ type vols struct {
 	kick  chan struct{}
 
 	noGroup bool // the group was not there at the last try: logged once until it is
+
+	labelled map[ident.ID]string // the label last written or found on each volume, "name fs"; under op
 }
 
 type volState struct {
@@ -43,7 +45,7 @@ type volState struct {
 
 func newVols(ag *Agent) *vols {
 	v := &vols{ag: ag, lvm: volume.LVM{VG: ag.o.VolumeGroup}, want: map[ident.ID]nodeproto.Volume{},
-		state: map[ident.ID]volState{}, kick: make(chan struct{}, 1)}
+		state: map[ident.ID]volState{}, kick: make(chan struct{}, 1), labelled: map[ident.ID]string{}}
 	return v
 }
 
@@ -185,7 +187,22 @@ func (v *vols) ready(id ident.ID) (string, error) {
 	if create {
 		uuid = "" // new, or a loss acknowledged: what was recorded no longer binds
 	}
-	dev, err := v.lvm.Ensure(id.String(), x.SizeBytes, create)
+	var err error
+	if create {
+		// Never an empty volume beside labelled data of the same name (plans/recoverable.md,
+		// A1): with a candidate the agent adopts it, given leave and every check passed, or
+		// makes nothing and reports the volume missing with the reason.
+		var got *volume.LV
+		if got, err = v.lvm.Beside(volume.Want{ID: id.String(), Name: x.Name, Size: x.SizeBytes}, v.claimed(), v.ag.adoptable(x.Name), v.ag.attachedVolumes()); err == nil && got != nil {
+			v.ag.logf("volume %s (%s): adopted %s by leave of --adopt-volume: old identity %s, new identity %s, filesystem %s",
+				x.Name, id, got.Path(), got.ID, id, got.FSUUID)
+			create, uuid = false, got.FSUUID // from here the existing path: mounted as it is, never formatted
+		}
+	}
+	var dev string
+	if err == nil {
+		dev, err = v.lvm.Ensure(id.String(), x.SizeBytes, create)
+	}
 	if err == nil {
 		var data string
 		was := volume.Mounted(v.dir(id))
@@ -197,7 +214,8 @@ func (v *vols) ready(id ident.ID) (string, error) {
 			if !was {
 				v.ag.logf("volume %s (%s): mounted", x.Name, id) // after a boot, before its instance starts
 			}
-			if fs := volume.FSUUID(dev); !wasMade || fs != rec.FSUUID {
+			fs := volume.FSUUID(dev)
+			if !wasMade || fs != rec.FSUUID {
 				if wasMade {
 					v.ag.logf("volume %s (%s): made again empty, as the control plane says it is new; the record of %s is replaced",
 						x.Name, id, rec.At.Format(time.RFC3339))
@@ -211,6 +229,7 @@ func (v *vols) ready(id ident.ID) (string, error) {
 				}
 			}
 			if err == nil {
+				v.label(id, x.Name, fs)
 				v.record(id, volState{state: "made"})
 				return data, nil
 			}
@@ -237,6 +256,69 @@ func (v *vols) ready(id ident.ID) (string, error) {
 	v.ag.logf("volume %s (%s): %v", x.Name, id, err)
 	v.record(id, volState{state: "missing", err: err.Error()})
 	return "", err
+}
+
+// claimed is the identity of every volume in the Assign, whatever its state: none of them is a
+// candidate for adoption.
+func (v *vols) claimed() map[string]bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	out := map[string]bool{}
+	for id := range v.want {
+		out[id.String()] = true
+	}
+	return out
+}
+
+// label writes the volume's name and its filesystem's UUID on its logical volume, if they are
+// not there (plans/recoverable.md, A1). It runs each time a volume is made ready, so volumes
+// made before are labelled at the first start of an agent that labels; once done for a name and
+// a filesystem it is not asked of LVM again in this process. A failure is logged, and the
+// volume is ready all the same: the label is evidence for a later store, not a condition now.
+// The caller holds v.op.
+func (v *vols) label(id ident.ID, name, fs string) {
+	key := name + " " + fs
+	if v.labelled[id] == key {
+		return
+	}
+	changed, err := v.lvm.Label(id.String(), name, fs)
+	if err != nil {
+		v.ag.logf("volume %s (%s): %v", name, id, err)
+		return
+	}
+	v.labelled[id] = key
+	if changed {
+		v.ag.logf("volume %s (%s): labelled %s%s, %s%s", name, id, volume.TagName, name, volume.TagFS, fs)
+	}
+}
+
+// adoptable says the agent was given leave to adopt the volume called name (--adopt-volume).
+func (ag *Agent) adoptable(name string) bool {
+	for _, n := range ag.o.AdoptVolumes {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
+// attachedVolumes is the identity of every volume a running instance on this node attaches.
+func (ag *Agent) attachedVolumes() map[string]bool {
+	ag.mu.Lock()
+	defer ag.mu.Unlock()
+	out := map[string]bool{}
+	xs := append([]*exe{}, ag.old...)
+	for _, x := range ag.execs {
+		xs = append(xs, x)
+	}
+	for _, x := range xs {
+		if x.state == "running" {
+			for _, a := range x.a.Volumes {
+				out[a.Volume.String()] = true
+			}
+		}
+	}
+	return out
 }
 
 // aside unmounts a deleted volume and renames its logical volume. An instance still running

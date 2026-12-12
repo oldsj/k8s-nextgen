@@ -3,9 +3,11 @@
 package main
 
 // `nextgen agent` is the node agent (plans/stage4.md, "The agent"); `agent clean` removes
-// this stage's names from the machine; `agent try` is slice 1's hidden runner.
+// this stage's names from the machine; `agent volumes` lists the node's volumes with their
+// labels (plans/recoverable.md, A1); `agent try` is slice 1's hidden runner.
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/netip"
@@ -14,6 +16,7 @@ import (
 	"strings"
 
 	nodeagent "github.com/oldsj/k8s-nextgen/internal/agent/agent"
+	"github.com/oldsj/k8s-nextgen/internal/agent/volume"
 	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
 	"github.com/oldsj/k8s-nextgen/internal/release"
 )
@@ -25,6 +28,8 @@ func runAgent(args []string) int {
 			return agentTry(args[1:])
 		case "clean":
 			return agentClean(args[1:])
+		case "volumes":
+			return agentVolumes(args[1:])
 		}
 	}
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
@@ -44,6 +49,8 @@ func runAgent(args []string) int {
 	gwCert := fs.String("gateway-test-cert", "", "test hook: a certificate chain (PEM) for the gateway to serve")
 	gwKey := fs.String("gateway-test-key", "", "test hook: its key (PEM)")
 	bootFile := fs.String("boot-id-file", "", "test hook: read the boot ID from this file instead of /proc/sys/kernel/random/boot_id")
+	var adopt names
+	fs.Var(&adopt, "adopt-volume", "leave to adopt the labelled logical volume of the volume NAME (\"home/db\") from an earlier store, when told to make it new; repeatable")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
 		fmt.Fprintln(os.Stderr, "usage: nextgen "+agentUsage)
 		return exitError
@@ -103,8 +110,80 @@ func runAgent(args []string) int {
 	return nodeagent.Run(nodeagent.Options{Server: strings.TrimSuffix(*server, "/"), Pins: pins, Node: *node, Token: *token,
 		Dir: *dir, ImageCache: *cache, Runsc: rp, IPv4Pool: p4.Masked(), Prefix: p6.Masked(),
 		Release: release.Version, RootfsWrites: release.RootfsWrites, Version: fmt.Sprintf("nextgen-agent release %d", release.Version),
-		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile, VolumeGroup: *vg,
+		DieAfterReady: *die, MachineID: *machine, BootIDFile: *bootFile, VolumeGroup: *vg, AdoptVolumes: adopt,
 		GatewayUser: *gwUser, GatewayTestCert: *gwCert, GatewayTestKey: *gwKey})
+}
+
+// names is a repeatable flag of volume names as the Assign gives them.
+type names []string
+
+func (n *names) String() string { return strings.Join(*n, ",") }
+func (n *names) Set(s string) error {
+	if s == "" || strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789-/") != "" || strings.HasPrefix(s, "/") || strings.HasSuffix(s, "/") {
+		return fmt.Errorf("%q is not a volume's name as the Assign gives it: the tenant's path below the root, then the volume, such as home/db", s)
+	}
+	*n = append(*n, s)
+	return nil
+}
+
+// agentVolumes is `agent volumes`: every ngv- logical volume in the group, with its identity,
+// its label, its size, whether its filesystem is the labelled one, and whether it is mounted,
+// open or set aside. It reads only, and needs no agent running.
+func agentVolumes(args []string) int {
+	fs := flag.NewFlagSet("agent volumes", flag.ContinueOnError)
+	vg := fs.String("volume-group", "", "the LVM volume group that holds this node's Pinned volumes")
+	asJSON := fs.Bool("json", false, "print a JSON array")
+	if err := fs.Parse(args); err != nil || fs.NArg() > 0 || *vg == "" {
+		fmt.Fprintln(os.Stderr, "usage: nextgen agent volumes --volume-group VG [--json]")
+		return exitError
+	}
+	all, err := volume.LVM{VG: *vg}.Inventory()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "nextgen agent volumes:", err)
+		return exitError
+	}
+	if *asJSON {
+		if all == nil {
+			all = []volume.LV{}
+		}
+		b, _ := json.MarshalIndent(all, "", "  ")
+		fmt.Println(string(b))
+		return exitOK
+	}
+	if len(all) == 0 {
+		fmt.Printf("no ngv- logical volumes in %s\n", *vg)
+	}
+	for _, l := range all {
+		label := "unlabelled"
+		if l.Name != "" {
+			label = "labelled " + l.Name
+		}
+		fsys := "no filesystem read (not active, or blank)"
+		switch {
+		case l.FSUUID != "" && l.FSMatches():
+			fsys = "filesystem " + l.FSUUID + ", the labelled one"
+		case l.FSUUID != "" && l.FSLabel != "":
+			fsys = "filesystem " + l.FSUUID + ", NOT the labelled " + l.FSLabel
+		case l.FSUUID != "":
+			fsys = "filesystem " + l.FSUUID
+		}
+		use := "not mounted"
+		switch {
+		case l.Mounted != "":
+			use = "mounted at " + l.Mounted
+		case l.Open:
+			use = "open (mounted in another namespace, or held by a process)"
+		}
+		if l.Aside {
+			use += "; set aside"
+		}
+		was := ""
+		if l.Was != "" {
+			was = "; adopted, was " + l.Was
+		}
+		fmt.Printf("%s  identity %s  %s  %d bytes  %s  %s%s\n", l.Path(), l.ID, label, l.Size, fsys, use, was)
+	}
+	return exitOK
 }
 
 func agentClean(args []string) int {

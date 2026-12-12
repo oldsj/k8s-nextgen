@@ -53,12 +53,16 @@ type Options struct {
 	RootfsWrites        int64  // bytes an instance may write to its root filesystem (runsc --overlay2 size)
 	BootIDFile          string // test hook: read the boot ID here instead of the kernel's
 	VolumeGroup         string // the LVM volume group for Pinned volumes; "" for none
-	GatewayUser         string // the gateway's user, for its socket and its output rule; "" for no gateway
-	GatewayTestCert     string // test hook: a certificate chain (PEM) the gateway serves
-	GatewayTestKey      string // test hook: its key (PEM)
-	DieAfterReady       string // test hook: exit after the first report showing this workload ready
-	MachineID           string // test hook
-	Out                 io.Writer
+	// AdoptVolumes is the names ("home/db") whose labelled logical volume, from an earlier
+	// store, the agent may adopt when told to make the volume new (--adopt-volume;
+	// plans/recoverable.md, A1). Without a name here a candidate is reported, never adopted.
+	AdoptVolumes    []string
+	GatewayUser     string // the gateway's user, for its socket and its output rule; "" for no gateway
+	GatewayTestCert string // test hook: a certificate chain (PEM) the gateway serves
+	GatewayTestKey  string // test hook: its key (PEM)
+	DieAfterReady   string // test hook: exit after the first report showing this workload ready
+	MachineID       string // test hook
+	Out             io.Writer
 }
 
 // Agent is one agent process on its state directory.

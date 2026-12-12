@@ -39,8 +39,8 @@ import (
 )
 
 const (
-	Prefix      = "ngv-"
-	AsidePrefix = "ngv-aside-"
+	// Prefix and AsidePrefix are in candidate.go, which builds on every system.
+
 	// DataDir is the subdirectory of the filesystem an instance sees at its mount path. The
 	// root of the filesystem holds lost+found, which stops initdb and other tools that want an
 	// empty directory, so it is never passed in.

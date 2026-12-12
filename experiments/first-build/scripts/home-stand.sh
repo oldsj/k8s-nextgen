@@ -8,8 +8,16 @@
 #   . ../local.env; scripts/home-stand.sh up        build, copy, install or update, declare
 #   . ../local.env; scripts/home-stand.sh check [--wait SECS]
 #                                                   from the laptop: one PASS or FAIL line each
-#   . ../local.env; scripts/home-stand.sh down --yes
-#                                                   remove all of it, the store and the volumes too
+#   . ../local.env; scripts/home-stand.sh down --yes [--volumes]
+#                                                   remove all of it with the store; the volumes
+#                                                   stay unless --volumes (plans/recoverable.md,
+#                                                   decision 10)
+#
+# down keeps the stand's logical volumes, labelled by the agent with each volume's name, so
+# Postgres's data outlives the store. A later up then makes a new store whose agent finds each
+# labelled volume and makes no empty one beside it: pg is reported missing (R0112) until the
+# volume is adopted (install.sh install --adopt-volume home/pg-data) or set aside by hand. Every
+# check that starts from clean passes --volumes, which removes them as before.
 #
 # From local.env: TRIAL_SSH (the machine, root or passwordless sudo). HOME_STAND_VG is the
 # machine's volume group (default nextgen). On the laptop, up writes HOME_STAND_DIR (default
@@ -175,12 +183,13 @@ if [ "${1:-}" != node ]; then
 		exit $?
 		;;
 	down)
-		[ "${2:-}" = --yes ] || die "down removes the stand with its store, its volumes and Postgres's data: run it as down --yes"
-		r down || die "down on the machine"
+		[ "${2:-}" = --yes ] || die "down removes the stand with its store (and with --volumes, its volumes and Postgres's data): run it as down --yes [--volumes]"
+		case ${3:-} in "" | --volumes) ;; *) die "usage: home-stand.sh down --yes [--volumes]" ;; esac
+		r down ${3:-} || die "down on the machine"
 		rm -rf "$LD"
 		say "removed $LD"
 		;;
-	*) die "usage: home-stand.sh up | check [--wait SECS] | down --yes" ;;
+	*) die "usage: home-stand.sh up | check [--wait SECS] | down --yes [--volumes]" ;;
 	esac
 	exit 0
 fi
@@ -400,8 +409,16 @@ down)
 	rm -f "$LIVE" "$ST/live-ours"
 	export NEXTGEN_STAND_DOWN=1
 	say "down: $(bash "$INSTALL" remove --purge 2>&1 | tail -1)"
-	# Only the stand's volumes: never one that was in the group before its first install.
-	if [ -f "$ST/lvs-before" ]; then
+	# Only the stand's volumes, and only with --volumes: never one that was in the group before
+	# its first install.
+	# Without it the record of the volumes that were there before stays, so that the volumes kept
+	# now are still the stand's to a later down --volumes, and are not counted as there before by
+	# the next up.
+	keep=""
+	if [ "${3:-}" != --volumes ]; then
+		say "down: kept the logical volumes, as --volumes was not given: $(lvs --noheadings -o lv_name,lv_tags "$VG" 2>/dev/null | grep 'ngv-' | awk '{ print $1 (NF > 1 ? " (" $2 ")" : "") }' | tr '\n' ' ')"
+		[ -f "$ST/lvs-before" ] && keep=$(cat "$ST/lvs-before") && keep=${keep:-none}
+	elif [ -f "$ST/lvs-before" ]; then
 		for lv in $(lvs --noheadings -o lv_name "$VG" 2>/dev/null | tr -d ' ' | grep '^ngv-' | grep -vxF -f "$ST/lvs-before"); do
 			lvremove -q -y "$VG/$lv" >/dev/null && say "down: removed logical volume $lv"
 		done
@@ -411,10 +428,15 @@ down)
 	fi
 	bash "$TB" down >/dev/null 2>&1 && say "down: the test bed is down" || say "down: testbed.sh down failed"
 	rm -rf "$SD"
-	say "down: removed $SD"
+	if [ -n "$keep" ]; then
+		mkdir -p -m 700 "$SD" "$ST" && { [ "$keep" = none ] || say "$keep"; } >"$ST/lvs-before"
+		say "down: removed $SD but its record of the logical volumes that were there before the stand"
+	else
+		say "down: removed $SD"
+	fi
 	;;
 *)
-	say "usage: home-stand.sh node up | down | provider-post | authorize" >&2
+	say "usage: home-stand.sh node up | down [--volumes] | provider-post | authorize" >&2
 	exit 2
 	;;
 esac

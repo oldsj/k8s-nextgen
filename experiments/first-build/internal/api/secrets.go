@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -125,9 +126,12 @@ func (s *Server) secretShow(w http.ResponseWriter, r *http.Request, p authz.Prin
 	if q.Get("name") == "" || q.Get("tenant") == "" {
 		return bad("tenant and name are required")
 	}
+	if err := s.mayListSecrets(r, p, q.Get("tenant")); err != nil {
+		return err
+	}
 	in, err := s.Secrets.Show(r.Context(), q.Get("tenant"), q.Get("name"))
 	if err != nil {
-		return err
+		return hide(r, false, err)
 	}
 	return writeJSON(w, in)
 }
@@ -139,11 +143,34 @@ func (s *Server) secretList(w http.ResponseWriter, r *http.Request, p authz.Prin
 	if r.URL.Query().Get("tenant") == "" {
 		return bad("tenant is required")
 	}
-	is, err := s.Secrets.List(r.Context(), r.URL.Query().Get("tenant"))
-	if err != nil {
+	if err := s.mayListSecrets(r, p, r.URL.Query().Get("tenant")); err != nil {
 		return err
 	}
+	is, err := s.Secrets.List(r.Context(), r.URL.Query().Get("tenant"))
+	if err != nil {
+		return hide(r, false, err)
+	}
 	return writeJSON(w, is)
+}
+
+// mayListSecrets is the check of secret show and secret list for a token whose line holds below
+// the root (plans/two-tenants.md, slice R2): a tenant it may not read gets H0101, the answer for
+// one that does not exist; in its own tenants it needs the role admin, the role that writes
+// secrets there, and a reader is refused A0101. A token that reads everything passes.
+func (s *Server) mayListSecrets(r *http.Request, p authz.Principal, tenant string) error {
+	if !scoped(r) {
+		return nil
+	}
+	if err := s.readsTenant(r, tenant); err != nil {
+		return err
+	}
+	if err := s.Authz.Authorize(r.Context(), authz.Request{Principal: p, Tenant: tenant, Op: authz.Apply}); err != nil {
+		if errors.Is(err, authz.ErrDenied) {
+			return fmt.Errorf("error[%w] %s may not read the secrets of %s: secret show and secret list need the role admin there or above it", authz.ErrDenied, p.Actor(), tenant)
+		}
+		return err
+	}
+	return nil
 }
 
 // secretErr answers a secret command's refusal with its own status: 403 for an agent asking

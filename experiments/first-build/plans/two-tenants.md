@@ -1130,3 +1130,113 @@ PASS G1.3 a's reader reads a and is refused every write and every secret command
 ### The feature-table sentence
 
 Added to the row for tenants: "A person's or agent's token expires (90 days by default, `never` only when asked); `token list` shows each line without its token, and `token remove --hash` ends one; a `reader` token reads its tenant and writes nothing."
+## Build log: R1 and R2
+
+Built on `964d386`, release 10, node protocol 14, in one builder's worktree; nothing committed. Laptop only, fake nodes. No seed change, no new or changed controller declaration, no release raise, no pin moved, no protocol change, no diagnosis code allocated.
+
+### What was built
+
+- **`internal/api/scope.go` (new).** Helpers for a read by a token whose line holds below the root. `tenantIn` gives H0101 whether the tenant does not exist or is not the token's. `objectIn` adds the kind (never `secret`) and the object, with the same answer. `readsTenant` opens its own view for routes that read none. `scoped` and `mayShow`.
+- **`internal/api/server.go`.** These routes now check a read's scope (`authAs(authz.Read, true, …)`): changesets, decisions, subscribe, what-if, view, explain, secret show and secret list. Reads by the root are unchanged.
+  - Changesets: of the token's tenant, else H0101.
+  - Decisions: a token below the root that names no tenant gets its line's tenant. A tenant or a target outside its scope gets H0101. A decision whose cause is a change to an object the token may not read, such as the node's session in the root, says "a change at I to an object this token may not read". Its trigger keeps the index and loses the row.
+  - Subscribe: each change is checked in a view of its own. A change outside the token's tenants, or to a secret, is not sent, and nothing says so. A failed check ends the stream. One actor holds at most four subscriptions, through all its tokens, root included. A fifth is answered 429 at once: "carol holds 4 subscriptions open, the most one actor may: end one before opening another".
+- **`internal/api/nodes.go`.**
+  - View: `objectIn`.
+  - Explain by identity or name: the object's tenant.
+  - Explain by changeset: the changeset's tenant.
+  - Explain by request: the token's own actor only, then the changeset's tenant.
+  - A secret in an explained changeset is named by kind and name, and its story is left out, because a token below the root reads no secret object.
+- **`internal/api/secrets.go`.** For a token below the root, `secret show` and `secret list` first get H0101 outside its tenants, then need the role admin, which is checked as the op apply: "error[A0101] carol may not read the secrets of root/a: secret show and secret list need the role admin there or above it".
+- **`internal/api/whatif.go` and `internal/controllers/whatif.go`.** A `WhatIfScope` goes to `WhatIf` and `WhatIfVolume`; it is nil for the root.
+  - An object of another tenant is skipped before evaluation, so it reaches no list, no count and no line.
+  - Volumes are filtered by owner, and so are a gateway's routes. A gateway that carries none of the token's routes is left out.
+  - A node that does not exist is refused without the list of nodes.
+  - A what-if about a volume of another tenant gets H0101.
+  - The bound's refusal gives no count.
+  - The first limit line says: "answers about tenants other than root/a and those below it are not shown, and nothing here says whether there are any".
+- **`internal/view/explain.go`.**
+  - `CauseIn`: `Cause` with a predicate that withholds an unreadable row.
+  - A workload's story gains `secrets`, one line for each secret it uses, with names and version numbers only: "secret r1-key: runs version 1; version 2 is staged and waits for `nextgen secret roll r1-key` to move it". A version held by a reference, and a secret that is gone, each say so.
+- **`scripts/two-tenants.d/60-reads.sh` (new), R1.** It claims `reads.explain`. It runs under the frame or alone: alone, it starts the frame with itself only.
+- **`scripts/two-tenants.d/65-lists.sh` (new), R2.** It claims `reads.changesets`, `reads.secrets` and `cp.subscribe`, and runs the same two ways.
+
+**Differences from the plan.**
+- R2's file is `65-lists.sh`, not `61-reads.sh`, as the brief's note named it.
+- R1.5: a workload cannot wait on a secret that does not exist, because admission refuses it (P0501). Nothing in the instances controller waits on a secret either. So "waits on a secret" is shown as a staged version that waits for `secret roll`. explain had no line about secrets before, so the `secrets` lines were added for this step.
+- The plan's fallback for a line of an explanation that names another tenant's object ("an object this token may not read") is used in decisions' causes. It is not used in the controller section of an explanation, which is `controllers/explain.go`, not this slice's file (below).
+
+### Results
+
+Every command was run from `experiments/first-build` on a binary of this tree.
+
+- `NEXTGEN=<binary> TWO_TENANTS_FILES="60 65" scripts/two-tenants.sh`: exit 0.
+  - `PASS R1.1 a's reader explains a's workload and its changeset`
+  - `PASS R1.2 the same for b's gives H0101, by name, by identity and by changeset`
+  - `PASS R1.3 a's what-if for the node lists a's instances and none of b's; b's names appear nowhere in the answer`
+  - `PASS R1.4 the root's what-if lists both`
+  - `PASS R1.5 a's explain of a workload that waits on a secret names the secret and no value`
+  - `PASS R2.1 a's reader lists a's changesets and decisions and reads a workload's view`
+  - `PASS R2.2 each of those for b gives H0101 or an empty list, the same as for a tenant that does not exist`
+  - `PASS R2.3 a's subscription sees a's entries and none of b's while b applies`
+  - `PASS R2.4 a fifth subscription by one actor is refused`
+  - `PASS R2.5 a's admin lists a's secrets; a's reader and b's admin do not`
+  - `PASS R2.6 a search of every answer given to b's token finds no name, identity or output byte of a`
+- `NEXTGEN=<binary> scripts/two-tenants.sh`, every file: exit 0, every S1, G1, C1 and credential line still PASS, and "two tenants: 21 shown, 8 gaps, 11 listed, of 40 rows". The four rows above moved from gap to shown. In that run a's what-if counted 21 objects and the root's 63.
+- R2.2 gives H0101 in every case, never an empty list. For a's reader and a's admin, b's changesets, b's decisions (by tenant, by workload and by identity), b's workload's view and a subscription to b each give the same bytes as for a tenant that does not exist. b's admin gets the same for a's.
+- R2.6 searched 21 answers given to b's token (116,139 bytes, b's subscription included) for a's names, `root/a`, alice, carol, a's identities, a's changeset, `started r2-alpha` and the secret's value. None was found.
+- `env -u NEXTGEN scripts/precheck.sh scripts/two-tenants.sh`: build, vet, imports, `stage1` twice and the whole two-tenants script passed, "PRECHECK PASS (logs removed)". `gofmt -l cmd internal` prints nothing.
+
+### Each step broken once
+
+Each break was a copy given to `go build -overlay`. The tree was never edited, and the tree as it is passes.
+
+| Break | Fails at |
+|---|---|
+| **The main claim:** what-if evaluates every tenant's objects (the scope's skip in `evaluateAll` removed) | R1.3: "a's what-if holds "r1-bravo"" |
+| explain by changeset does not check the changeset's tenant | R1.2: b's changeset explained to a |
+| no `secrets` lines in a workload's story | R1.5 |
+| a secret's story kept in an explained changeset | R1.5: "holds "applied"" |
+| changesets read the tenant without the scope | R2.2: a's reader lists b's changesets |
+| subscribe sends a change of any tenant | R2.3: a's subscription holds `r2-bravo` |
+| no cap on subscriptions | R2.4: the fifth was not refused |
+| secret list does not check for admin | R2.5: a's reader lists a's secrets |
+
+Not broken: the withheld cause in decisions, which no step reaches with a name of the other tenant; the filtering of what-if's volumes and gateways; explain by request.
+
+### Decisions, each new: for the owner to overturn
+
+- **R-a (design).** A decision whose cause is a change to an object the token may not read keeps its index and says "an object this token may not read". The node's session in the root is such an object.
+- **R-b (design).** For a token below the root, a what-if leaves out the volumes and gateway routes of other tenants. It also leaves out a gateway that carries none of the token's routes. A node it names that does not exist is refused without the cluster's list of nodes.
+- **R-c (design).** `secret show` and `secret list` need admin, checked as the op apply, which only admin allows. A reader of the tenant gets A0101, and a token of another tenant gets H0101 first.
+- **R-d (design).** A token below the root that names no tenant to `decisions` gets its line's tenant only, not the tenants below it.
+- **R-e (design).** A token below the root is sent no change to a secret object by subscribe.
+- **R-f (code).** The cap of four subscriptions counts every actor, the root's owner included, across all its tokens.
+- **R-g (code).** The fifth subscription is answered 429 with no diagnosis code. Should it have one? A code is asked for here, not allocated.
+- **R-h (code).** A subscription whose check cannot be read ends, rather than sending the change unchecked.
+- **R-i (design).** A workload's explanation lists each secret it uses, by name, with the version it runs and a newer one waiting.
+- **R-j (code).** R2's file is `65-lists.sh`.
+
+### Found, not fixed (not this slice's files)
+
+- **`scripts/what-if.sh` lines 397 and 698** (steps 1.7 and 3.6) need a token below the root to be refused what-if, with the words "below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff". R1 opens what-if, so step 1.7 now fails: "a token below the root: what-if exited 0, want 2". This was run, and it stopped at 1.7. Step 3.6 will fail the same way. Both lines should instead show a tenant's what-if leaving the other tenant out, or be removed.
+- **`internal/authz/authz.go` line 166**, the refusal to a token below the root, still lists the reads as "get, list, history and diff". It now reads more.
+- **`internal/controllers/explain.go`**, the controller section of an explanation, uses the unscoped `view.Cause` for a controller's last decision, and names the rows that last invoked it. For a's own workloads every line seen names a's objects or the node. A row of the root (a node session) or of a gateway could appear there. The fix is `view.CauseIn` with the same predicate.
+
+### Limits and what was not verified
+
+- No run showed a line of the controller section of an explanation naming another tenant. That was not searched for beyond R1's and R2.6's answers.
+- Log indexes in every answer show how many entries the whole cluster has written. `took_ms` and what-if's busy refusal show a neighbour's what-if. These were not hidden.
+- Subscribe with `--tenant a` sends a's own entries, not those of a's child tenants, as the store's filter is exact. Without `--tenant` it sends all of the token's tenants.
+- Not run: R1 and R2 against a real node; a child tenant of a; explain by request with a's token.
+- No property test and no fuzzing.
+
+### For the ADRs and CONTEXT.md
+
+- The ADR on identity and grants: "A token whose line holds below the root reads explain, what-if, changesets, decisions, the workload view and subscribe for its tenants, and `secret show` and `secret list` there when it holds admin. An answer leaves every other tenant out, says that it may have, and gives no count."
+- The ADR on the control plane's share: "One actor holds at most four subscriptions open."
+- CONTEXT.md, What-if: "Asked with a token below the root, it answers about the token's tenants only."
+
+**Invariants shown:** an answer to a tenant's token names no object, identity, person or output byte of another tenant (R1.2, R1.3, R2.2, R2.3, R2.6). "Not yours" and "absent" are the same bytes on every route this slice opened (R1.2, R2.2, R2.5).
+
+**Feature-table sentence:** "Two tenants: a tenant's token explains, asks what-if, lists changesets and decisions, reads a workload's view and subscribes for its own tenants, each leaving the other out with no count; a tenant's admin lists its secrets; one actor holds four subscriptions (R1 and R2, `scripts/two-tenants.d/60-reads.sh` and `65-lists.sh`)."

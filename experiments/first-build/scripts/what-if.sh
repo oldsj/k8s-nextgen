@@ -393,10 +393,12 @@ until bounded 10 env NEXTGEN_TOKEN="$TOKEN_wi" "$BIN" list workload --tenant wi 
 	sleep 0.2
 done
 bounded "$BOUND" env NEXTGEN_TOKEN="$TOKEN_wi" "$BIN" what-if node a silent --dir "$D"
-[ "$CODE" = 2 ] || fail "a token below the root: what-if exited $CODE, want 2: $OUT"
-need "below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff" "a token below the root"
-say "1.7 refused, exit 2, each saying what may be asked"
-say "PASS 1.7 a node the store does not know, a form it does not know and a token below the root are each refused, and the refusal says what may be asked"
+# Since two-tenants R1 a token below the root is answered, for its own tenant only.
+[ "$CODE" = 0 ] || fail "a token below the root: what-if exited $CODE, want 0: $OUT"
+need "answers about tenants other than" "a token below the root"
+need "are not shown, and nothing here says whether there are any" "a token below the root"
+say "1.7 the two refused, exit 2, each saying what may be asked; the token below the root answered for its tenant, with the line that other tenants are not shown"
+say "PASS 1.7 a node the store does not know and a form it does not know are each refused, and the refusal says what may be asked; a token below the root is answered for its own tenant and told that other tenants are not shown"
 
 # a comes back on its state directory, as after a network cut: its executions are adopted.
 fakenode a
@@ -694,11 +696,11 @@ need "what-if volume NAME missing --tenant T" "an unknown form"
 nx 1 what-if volume db missing
 need "a what-if about a volume names its tenant" "no tenant"
 bounded "$BOUND" env NEXTGEN_TOKEN="$TOKEN_wi" "$BIN" what-if volume db missing --tenant wi --dir "$D"
-[ "$CODE" = 2 ] || fail "a token below the root: what-if volume exited $CODE, want 2: $OUT"
-need "below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff" "a token below the root"
-lacks "pg/0" "a token below the root"
-say "3.6 refused: an unknown volume (the asked tenant's pinned volumes listed), another tenant's (nothing of root/wi shown), an unknown tenant, an unknown form, no tenant, a token below the root"
-say "PASS 3.6 a volume that does not exist, another tenant's volume, an unknown tenant or form and a token below the root are each refused, the refusal says what may be asked, and nothing of another tenant is shown"
+# Since two-tenants R1 a token below the root is answered about its own tenant's volume.
+[ "$CODE" = 0 ] || fail "a token below the root: what-if volume in its own tenant exited $CODE, want 0: $OUT"
+need "answers about tenants other than" "a token below the root"
+say "3.6 refused: an unknown volume (the asked tenant's pinned volumes listed), another tenant's (nothing of root/wi shown), an unknown tenant, an unknown form, no tenant; a token below the root answered about its own tenant's volume"
+say "PASS 3.6 a volume that does not exist, another tenant's volume and an unknown tenant or form are each refused, the refusal says what may be asked, and nothing of another tenant is shown; a token below the root is answered about its own tenant's volume"
 
 step "3.7 A held workload that mounts the volume stays held"
 pgput ',"env":{"STEP":"3.2"},"hold":"recovering"' >"$WORK/pgh.json"

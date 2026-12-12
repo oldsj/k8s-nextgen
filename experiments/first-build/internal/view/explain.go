@@ -1,6 +1,7 @@
 package view
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"github.com/oldsj/k8s-nextgen/internal/diag"
 	"github.com/oldsj/k8s-nextgen/internal/entry"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/rev"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 )
@@ -56,6 +58,10 @@ type Story struct {
 	// state, and each decision that belongs to it and still holds something. Empty once
 	// nothing holds it: its tombstone is next.
 	HeldBy []string `json:"held_by,omitempty"`
+	// Secrets says, for a workload, each secret it uses by name: the version it runs, and a
+	// newer version that waits for `secret roll` or that a hold keeps it from. Names and
+	// version numbers only: an explanation never holds a value (plans/two-tenants.md, R1.5).
+	Secrets []string `json:"secrets,omitempty"`
 	// Controllers says, for an object explained by itself, why each controller that acts on
 	// its kind has or has not acted (slice 3 of plans/controllers.md).
 	Controllers *ControllerSection `json:"controllers,omitempty"`
@@ -106,12 +112,22 @@ type ControllerAnswer struct {
 // Cause is a decision's cause in words, as `decisions --cause` and explain print it: what
 // invoked the controller, the index it read at and its declaration's revision. "" for a
 // decision that recorded none.
-func Cause(v store.View, d store.DecisionRecord) string {
+func Cause(v store.View, d store.DecisionRecord) string { return CauseIn(v, d, nil) }
+
+// CauseIn is Cause for a reader that may not read every tenant: a change to an object of a
+// tenant may refuses is named "an object this token may not read", with its index and without
+// its identity (plans/two-tenants.md, slice R1, its fallback). A nil may reads every tenant.
+func CauseIn(v store.View, d store.DecisionRecord, may func(tenant ident.ID) bool) string {
 	if d.Trigger == nil {
 		return ""
 	}
 	t := *d.Trigger
 	what := t.String()
+	if t.Kind == entry.TriggerChange && may != nil {
+		if tn, _, err := v.Owner(t.Row); err != nil || !may(tn) {
+			return fmt.Sprintf("a change at %s to an object this token may not read; read at %s; declaration revision %s", t.Index, d.ReadAt, d.DeclRev)
+		}
+	}
 	if t.Kind == entry.TriggerChange {
 		what = fmt.Sprintf("a change at %s to %s", t.Index, t.Row)
 		if o, err := v.ObjectByID(t.Row); err == nil {
@@ -316,6 +332,9 @@ func (e Explainer) story(v store.View, k Kinds, target, cs ident.ID, out *store.
 		st.Decisions = append(st.Decisions, DecisionFact{Index: r.Index.String(), Controller: v.ActorName(r.Controller), Reason: r.Reason, Rows: r.Rows})
 	}
 	if kr.Name == "workload" {
+		if st.Secrets, err = secretLines(v, k, kr, o); err != nil {
+			return st, err
+		}
 		e.ran(v, k, target, &st, gens, from, until, outEv)
 		ds, err := Diagnoses(v, k, target)
 		if err != nil {
@@ -435,6 +454,44 @@ func (e Explainer) ran(v store.View, k Kinds, target ident.ID, st *Story, gens m
 type placed struct {
 	node string
 	at   rev.Index
+}
+
+// secretLines are a workload's Story.Secrets: for each secret it uses, the version the store
+// recorded for it and the secret's newest, read from the secret object in the workload's own
+// tenant (a reference resolves nowhere else). A secret that is gone says so.
+func secretLines(v store.View, k Kinds, kr kinds.KindRev, w store.Object) ([]string, error) {
+	refs, rec := FSecretRefs(kr, w)
+	var out []string
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		if seen[ref.Secret] {
+			continue
+		}
+		seen[ref.Secret] = true
+		runs := rec[ref.Secret]
+		so, err := v.Object(w.Tenant, k.Secret.Kind, ref.Secret)
+		if errors.Is(err, store.ErrNotFound) {
+			out = append(out, fmt.Sprintf("secret %s: runs version %d; the secret is gone", ref.Secret, runs))
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		skr, err := v.KindRev(so.KindRev)
+		if err != nil {
+			return nil, err
+		}
+		latest, _ := SecretVersions(skr, so)
+		switch {
+		case ref.Version > 0 && latest > runs:
+			out = append(out, fmt.Sprintf("secret %s: held at version %d by its reference; version %d is newer", ref.Secret, runs, latest))
+		case latest > runs:
+			out = append(out, fmt.Sprintf("secret %s: runs version %d; version %d is staged and waits for `nextgen secret roll %s` to move it", ref.Secret, runs, latest, ref.Secret))
+		default:
+			out = append(out, fmt.Sprintf("secret %s: runs version %d, its newest", ref.Secret, runs))
+		}
+	}
+	return out, nil
 }
 
 func lateWhy(code string) string {

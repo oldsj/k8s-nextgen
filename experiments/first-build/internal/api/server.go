@@ -89,6 +89,9 @@ type Server struct {
 	follows  map[string]bool
 	// hold is the test hooks' hold of one actor's writes (POST /v1/test/hold).
 	hold testHold
+	// subs is how many subscriptions each actor holds open (subscribe).
+	subsMu sync.Mutex
+	subs   map[ident.ID]int
 }
 
 func (s *Server) Handler() http.Handler {
@@ -105,15 +108,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/referrers", s.authAs(authz.Read, true, s.referrers)) // plans/referrers.md
 	mux.HandleFunc("GET /v1/usage", s.authAs(authz.Read, true, s.usage))         // plans/write-budgets.md
 	mux.HandleFunc("GET /v1/diff", s.authAs(authz.Read, true, s.diff))
-	mux.HandleFunc("GET /v1/changesets", s.auth(authz.Read, s.changesets))
-	mux.HandleFunc("GET /v1/decisions", s.auth(authz.Read, s.decisions))
-	mux.HandleFunc("GET /v1/subscribe", s.auth(authz.Read, s.subscribe))
+	// These check a read's scope too, and leave every other tenant out with no count
+	// (plans/two-tenants.md, decision 14, slices R1 and R2; scope.go).
+	mux.HandleFunc("GET /v1/changesets", s.authAs(authz.Read, true, s.changesets))
+	mux.HandleFunc("GET /v1/decisions", s.authAs(authz.Read, true, s.decisions))
+	mux.HandleFunc("GET /v1/subscribe", s.authAs(authz.Read, true, s.subscribe))
 	mux.HandleFunc("GET /v1/status", s.auth(authz.Read, s.status))
 	mux.HandleFunc("GET /v1/view/volume", s.auth(authz.Read, s.viewVolume)) // plans/lose-the-machine.md, L2 (backups.go)
 	mux.HandleFunc("GET /v1/controllers", s.auth(authz.Read, s.controllersRoute))
 	if s.Controllers != nil {
 		mux.HandleFunc("GET /v1/waits", s.auth(authz.Read, s.waitsRoute))
-		mux.HandleFunc("GET /v1/what-if", s.auth(authz.Read, s.whatIf)) // plans/what-if.md, W1
+		mux.HandleFunc("GET /v1/what-if", s.authAs(authz.Read, true, s.whatIf)) // plans/what-if.md, W1
 		mux.HandleFunc("POST /v1/audit", s.auth(authz.Admin, s.auditRoute))
 	}
 	mux.HandleFunc("POST /v1/snapshot", s.auth(authz.Admin, s.snapshot))
@@ -130,15 +135,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/secret/adopt/plan", s.auth(authz.Admin, s.secretAdopt(true))) // plans/recoverable.md, A2
 	mux.HandleFunc("POST /v1/secret/adopt/apply", s.auth(authz.Admin, s.secretAdopt(false)))
 	mux.HandleFunc("POST /v1/secret/reveal", s.auth(authz.Apply, s.secretReveal))
-	mux.HandleFunc("GET /v1/secret/show", s.auth(authz.Read, s.secretShow))
-	mux.HandleFunc("GET /v1/secret/list", s.auth(authz.Read, s.secretList))
+	mux.HandleFunc("GET /v1/secret/show", s.authAs(authz.Read, true, s.secretShow)) // for admin only (secrets.go)
+	mux.HandleFunc("GET /v1/secret/list", s.authAs(authz.Read, true, s.secretList))
 	if s.Nodes != nil {
 		mux.HandleFunc("GET "+nodeproto.Path, s.connect)
 		mux.HandleFunc("GET /v1/node", s.auth(authz.Read, s.node))
 		mux.HandleFunc("POST /v1/node/remove", s.auth(authz.Admin, s.nodeRemove))
 		mux.HandleFunc("POST /v1/volume/replace", s.auth(authz.Admin, s.volumeReplace))
-		mux.HandleFunc("GET /v1/view", s.auth(authz.Read, s.view))
-		mux.HandleFunc("GET /v1/explain", s.auth(authz.Read, s.explain))
+		mux.HandleFunc("GET /v1/view", s.authAs(authz.Read, true, s.view))
+		mux.HandleFunc("GET /v1/explain", s.authAs(authz.Read, true, s.explain))
 		mux.HandleFunc("GET /v1/logs", s.authAs(authz.Read, true, s.logs)) // plans/home-cluster.md, 1.1
 	}
 	if s.TestHooks {
@@ -547,7 +552,8 @@ func (s *Server) changesets(w http.ResponseWriter, r *http.Request, _ authz.Prin
 		return err
 	}
 	defer v.Close()
-	t, err := v.Tenant(q.Get("tenant"))
+	// A token below the root lists its own tenants' changesets, and gets H0101 for any other.
+	t, err := tenantIn(v, r, q.Get("tenant"))
 	if err != nil {
 		return err
 	}
@@ -617,8 +623,14 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 		}
 		f.Controller = id
 	}
-	if t := q.Get("tenant"); t != "" {
-		tn, err := v.Tenant(t)
+	// A token below the root lists the decisions of one of its tenants, its line's own when it
+	// names none, and gets H0101 for a tenant or a target it may not read.
+	tq := q.Get("tenant")
+	if sc := scopeOf(r); tq == "" && sc != nil && !sc.All {
+		tq = sc.Path
+	}
+	if tq != "" {
+		tn, err := tenantIn(v, r, tq)
 		if err != nil {
 			return err
 		}
@@ -628,6 +640,9 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 		id, err := ident.Parse(t)
 		if err != nil {
 			return bad("target: %v", err)
+		}
+		if err := scopeID(v, r, id); err != nil {
+			return err
 		}
 		f.Target = id
 	}
@@ -645,7 +660,7 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 		}
 		o, err := v.Object(f.Tenant, kr.Kind, wl)
 		if err != nil {
-			return err
+			return hide(r, false, err)
 		}
 		if !f.Target.IsZero() && f.Target != o.ID {
 			return bad("workload %s is %s, not the target %s", wl, o.ID, f.Target)
@@ -660,6 +675,17 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 	for _, d := range recs {
 		x := Decision{ID: d.ID, Index: d.Index, Controller: v.ActorName(d.Controller), ControllerID: d.Controller, Target: d.Target, RequestID: d.RequestID,
 			Reason: d.Reason, Rows: d.Rows, Trigger: d.Trigger, ReadAt: d.ReadAt, DeclRev: d.DeclRev, Cause: cause(v, d)}
+		if scoped(r) {
+			// The change that invoked the controller may be to an object of a tenant this
+			// token does not read, such as a node's session in the root: its cause says so,
+			// and the trigger keeps its index and leaves the row out.
+			x.Cause = view.CauseIn(v, d, func(t ident.ID) bool { return mayShow(v, r, t) })
+			if d.Trigger != nil && x.Cause != cause(v, d) {
+				tr := *d.Trigger
+				tr.Row = ident.ID{}
+				x.Trigger = &tr
+			}
+		}
 		if t, err := v.TenantByID(d.Tenant); err == nil {
 			x.Tenant = t.Path
 		}
@@ -676,7 +702,14 @@ func (s *Server) decisions(w http.ResponseWriter, r *http.Request, _ authz.Princ
 	return writeJSON(w, out)
 }
 
-func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, _ authz.Principal) error {
+// maxSubscriptions is how many subscriptions one actor holds open at once, through all its
+// tokens (plans/two-tenants.md, slice R2). A fifth is refused at once with 429.
+const maxSubscriptions = 4
+
+// subscribe streams each change after from, filtered by tenant and kind. A token whose line
+// holds below the root is sent the changes to objects of its own tenants only, never a
+// secret's, and gets H0101 for a tenant it may not read (plans/two-tenants.md, slice R2).
+func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
 	q := r.URL.Query()
 	from := rev.Index{Gen: rev.First}
 	if f := q.Get("from"); f != "" {
@@ -693,16 +726,17 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, _ authz.Princ
 			return err
 		}
 		tenant := q.Get("tenant")
+		var t store.Tenant
 		if tenant == "" {
-			tenant = kinds.RootTenant
-		}
-		t, err := v.Tenant(tenant)
-		if err == nil && q.Get("tenant") != "" {
+			t, err = v.Tenant(kinds.RootTenant)
+		} else if t, err = tenantIn(v, r, tenant); err == nil {
 			filter.Tenant = t.ID
 		}
 		if err == nil && q.Get("kind") != "" {
 			var kr kinds.KindRev
-			if kr, err = v.Kind(t.ID, q.Get("kind")); err == nil {
+			if !mayReadKind(r, q.Get("kind")) {
+				err = hidden{}
+			} else if kr, err = v.Kind(t.ID, q.Get("kind")); err == nil {
 				filter.Kind = kr.Kind
 			}
 		}
@@ -711,6 +745,24 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, _ authz.Princ
 			return err
 		}
 	}
+	s.subsMu.Lock()
+	if s.subs[p.ID] >= maxSubscriptions {
+		s.subsMu.Unlock()
+		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("%s holds %d subscriptions open, the most one actor may: end one before opening another", p.Actor(), maxSubscriptions))
+		return nil
+	}
+	if s.subs == nil {
+		s.subs = map[ident.ID]int{}
+	}
+	s.subs[p.ID]++
+	s.subsMu.Unlock()
+	defer func() {
+		s.subsMu.Lock()
+		if s.subs[p.ID]--; s.subs[p.ID] <= 0 {
+			delete(s.subs, p.ID)
+		}
+		s.subsMu.Unlock()
+	}()
 	ch, err := s.Store.Subscribe(r.Context(), from, filter)
 	if err != nil {
 		return err
@@ -718,11 +770,33 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, _ authz.Princ
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	enc := json.NewEncoder(w)
 	fl, _ := w.(http.Flusher)
+	narrow := scoped(r)
 	for c := range ch {
 		out := Change{Index: c.Index, Op: string(c.Op), Object: Object{ID: c.Object.ID, TenantID: c.Object.Tenant,
 			KindID: c.Object.Kind, KindRev: c.Object.KindRev, Name: c.Object.Name, Rev: c.Object.Rev, Index: c.Object.Index,
 			WriterID: c.Object.Writer, Changeset: c.Object.Changeset, State: c.Object.State.String(), Fields: []Field{}}}
-		if v, err := s.read(r); err == nil {
+		if narrow {
+			// Each change is checked against the token's scope in a view of its own: a change it
+			// may not read is not sent, and nothing says it was left out. A change whose check
+			// cannot be read ends the stream, so nothing is sent unchecked.
+			v, err := s.read(r)
+			if err != nil {
+				return nil
+			}
+			full, err := Show(v, c.Object)
+			show := err == nil && mayShow(v, r, c.Object.Tenant) && mayReadKind(r, full.Kind)
+			if show {
+				err = scopeRefs(v, r, &full)
+			}
+			v.Close()
+			if err != nil {
+				return nil
+			}
+			if !show {
+				continue
+			}
+			out.Object = full
+		} else if v, err := s.read(r); err == nil {
 			if full, err := Show(v, c.Object); err == nil {
 				out.Object = full
 			}

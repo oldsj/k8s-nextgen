@@ -333,11 +333,9 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 	if kind != "workload" {
 		return bad("view shows workloads only in this stage")
 	}
-	t, kr, err := kindIn(v, q.Get("tenant"), kind)
-	if err != nil {
-		return err
-	}
-	o, err := v.Object(t.ID, kr.Kind, q.Get("name"))
+	// A token below the root reads the view of its own tenants' workloads (plans/two-tenants.md,
+	// slice R2), and gets H0101 for any other, as for one that does not exist.
+	o, err := objectIn(v, r, q.Get("tenant"), kind, q.Get("name"))
 	if err != nil {
 		return err
 	}
@@ -362,6 +360,11 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, _ authz.Principal)
 // explain answers GET /v1/explain?changeset= | request=&actor= | id= | tenant=&kind=&name=:
 // what happened, as data (view.Explanation). A request is looked up under actor, or under the
 // caller's own actor when none is given.
+//
+// A token whose line holds below the root explains what is in its tenants (plans/two-tenants.md,
+// slice R1): an object by identity or name, by the object's tenant; a changeset by its tenant;
+// a request by its own actor only, and the changeset's tenant. Anything else gets H0101, the
+// answer for what does not exist.
 func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Principal) error {
 	q := r.URL.Query()
 	v, err := s.read(r)
@@ -397,9 +400,18 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 		if err != nil {
 			return err
 		}
+		if scoped(r) {
+			rec, ok, err := v.Changeset(cs)
+			if err != nil {
+				return err
+			}
+			if !ok || !mayShow(v, r, rec.Tenant) {
+				return hidden{}
+			}
+		}
 		out, err = e.ByChangeset(v, k, cs)
 		if err != nil {
-			return err
+			return hide(r, false, err)
 		}
 	case q.Get("request") != "":
 		req, err := id("request")
@@ -410,25 +422,32 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 		if actor == "" {
 			actor = p.Actor()
 		}
+		if scoped(r) && actor != p.Actor() {
+			return hidden{} // another actor's requests are not this token's to look up
+		}
 		out, err = e.ByRequest(v, k, actor, req)
 		if err != nil {
-			return err
+			return hide(r, false, err)
+		}
+		if scoped(r) && out.Changeset != nil {
+			if _, err := tenantIn(v, r, out.Changeset.Tenant); err != nil {
+				return err
+			}
 		}
 	case q.Get("id") != "":
 		x, err := id("id")
 		if err != nil {
 			return err
 		}
+		if err := scopeID(v, r, x); err != nil {
+			return err
+		}
 		out, err = e.ByObject(v, k, x)
 		if err != nil {
-			return err
+			return hide(r, false, err)
 		}
 	case q.Get("name") != "":
-		t, kr, err := kindIn(v, q.Get("tenant"), q.Get("kind"))
-		if err != nil {
-			return err
-		}
-		o, err := v.Object(t.ID, kr.Kind, q.Get("name"))
+		o, err := objectIn(v, r, q.Get("tenant"), q.Get("kind"), q.Get("name"))
 		if err != nil {
 			return err
 		}
@@ -438,6 +457,17 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 		}
 	default:
 		return bad("explain needs changeset, request, id, or tenant, kind and name")
+	}
+	if scoped(r) {
+		// A token below the root never reads a secret object through these routes, not even
+		// its record (mayReadKind): a changeset's secret is named by kind and name, and its
+		// story is left out.
+		for i, t := range out.Targets {
+			if t.Object.Kind == secretKind {
+				out.Targets[i] = view.Story{Object: view.ObjectFacts{Kind: t.Object.Kind, Name: t.Object.Name},
+					Decisions: []view.DecisionFact{}, Ran: []string{}, Missing: []string{}}
+			}
+		}
 	}
 	return writeJSON(w, out)
 }

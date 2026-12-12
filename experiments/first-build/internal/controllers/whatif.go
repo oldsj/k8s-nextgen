@@ -188,6 +188,9 @@ type hypothesis struct {
 	volName  string // as answers print it, wi/db
 	told     bool
 	mounters map[ident.ID]bool
+
+	// scope narrows the answer to the tenants a token reads; nil is the whole answer.
+	scope *WhatIfScope
 }
 
 // nodeWords is what a hypothesis about a volume says the node reported of it: what a node says
@@ -436,10 +439,52 @@ func refuse(format string, a ...any) error {
 	return fmt.Errorf("%w: %s", ErrWhatIf, fmt.Sprintf(format, a...))
 }
 
+// WhatIfScope narrows a what-if's answer to the tenants a token may read (plans/two-tenants.md,
+// decision 14 and slice R1). The answer then holds the instances, diagnoses, outcomes and
+// other answers about objects of those tenants only, and the volumes and routes on the node
+// of those tenants only; its counts are of those objects, and the first line of its limits
+// says that answers about other tenants are not shown, without saying whether there are any.
+// Nil is the whole answer, for a token that reads every tenant.
+type WhatIfScope struct {
+	// Path is the token's line, as root/a: the tenant it reads, with those below it.
+	Path string
+	// May says whether the token reads tenant, in the what-if's own view.
+	May func(v store.View, tenant ident.ID) (bool, error)
+}
+
+// shows says whether the answer may show what belongs to tenant.
+func (s *WhatIfScope) shows(v store.View, tenant ident.ID) (bool, error) {
+	if s == nil {
+		return true, nil
+	}
+	return s.May(v, tenant)
+}
+
+// showsID says whether the answer may show the object id: whether its tenant is shown. An
+// object that is not there is not shown.
+func (s *WhatIfScope) showsID(v store.View, id ident.ID) (bool, error) {
+	if s == nil {
+		return true, nil
+	}
+	t, _, err := v.Owner(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return s.May(v, t)
+}
+
+// line is the one line a narrowed answer says about what it leaves out, first in its limits.
+func (s *WhatIfScope) line() string {
+	return fmt.Sprintf("answers about tenants other than %s and those below it are not shown, and nothing here says whether there are any: this token reads %s and the tenants below it (plans/two-tenants.md, decision 14)", s.Path, s.Path)
+}
+
 // WhatIf answers what controller:instances, controller:diagnoses and controller:outcomes would
 // decide at once if node were silent or rebooted. It holds one of the store's readers while it
-// evaluates, and changes nothing.
-func (c *Controllers) WhatIf(ctx context.Context, node, form string) (*WhatIfAnswer, error) {
+// evaluates, and changes nothing. A scope narrows the answer to the tenants a token reads.
+func (c *Controllers) WhatIf(ctx context.Context, node, form string, scope *WhatIfScope) (*WhatIfAnswer, error) {
 	r := c.rt
 	if c.ctx == nil || c.o.Sessions == nil || c.o.Evidence == nil {
 		return nil, refuse("the controllers have not started, or this control plane keeps no reports or sessions: a what-if needs the running control plane")
@@ -480,6 +525,10 @@ func (c *Controllers) WhatIf(ctx context.Context, node, form string) (*WhatIfAns
 		}
 	}
 	k := c.k
+	if !known && scope != nil {
+		// The nodes are the cluster's own: a token below the root is not told their names.
+		return nil, refuse("node %q is not known to this control plane: no node_session records it and no agent under that name has connected. Ask `what-if node NAME silent|rebooted` with the node an instance of yours runs on", node)
+	}
 	if !known {
 		names := []string{}
 		if nss, err := view.NodeSessions(v, k); err == nil {
@@ -495,7 +544,7 @@ func (c *Controllers) WhatIf(ctx context.Context, node, form string) (*WhatIfAns
 		return nil, refuse("node %q is not known to this control plane: no node_session records it and no agent under that name has connected. The nodes it knows: %s. Ask `what-if node NAME silent|rebooted` with one of them", node, list)
 	}
 
-	h := &hypothesis{node: node, form: form, onNode: map[ident.ID]bool{}, placed: map[ident.ID]evidence.Placed{}}
+	h := &hypothesis{node: node, form: form, onNode: map[ident.ID]bool{}, placed: map[ident.ID]evidence.Placed{}, scope: scope}
 	if info.Run != "" {
 		h.classes = info.Classes
 	}
@@ -517,9 +566,20 @@ func (c *Controllers) WhatIf(ctx context.Context, node, form string) (*WhatIfAns
 		return nil, err
 	}
 
-	// What is on the node as the store records it: facts, not predictions.
-	if ans.Volumes, err = view.NodeVolumes(v, k, node); err != nil {
+	// What is on the node as the store records it: facts, not predictions. A narrowed answer
+	// keeps the volumes and routes of the tenants it shows, and a gateway only when it serves
+	// one of their routes.
+	nvs, err := view.NodeVolumes(v, k, node)
+	if err != nil {
 		return nil, err
+	}
+	ans.Volumes = []nodeproto.Volume{}
+	for _, nv := range nvs {
+		if ok, err := scope.showsID(v, nv.ID); err != nil {
+			return nil, err
+		} else if ok {
+			ans.Volumes = append(ans.Volumes, nv)
+		}
 	}
 	gws, err := view.Gateways(v, k, node)
 	if err != nil {
@@ -528,7 +588,14 @@ func (c *Controllers) WhatIf(ctx context.Context, node, form string) (*WhatIfAns
 	for _, g := range gws {
 		hosts := []string{}
 		for _, rt := range g.Routes {
-			hosts = append(hosts, rt.Host)
+			if ok, err := scope.showsID(v, rt.ID); err != nil {
+				return nil, err
+			} else if ok {
+				hosts = append(hosts, rt.Host)
+			}
+		}
+		if scope != nil && len(hosts) == 0 {
+			continue
 		}
 		line := fmt.Sprintf("%s (%s), address %s", g.Name, g.Class, g.Address)
 		if len(hosts) > 0 {
@@ -538,6 +605,9 @@ func (c *Controllers) WhatIf(ctx context.Context, node, form string) (*WhatIfAns
 	}
 	ans.TookMs = time.Since(began).Milliseconds()
 	ans.Limits = whatIfLimits(ans, h, info)
+	if scope != nil {
+		ans.Limits = append([]string{scope.line()}, ans.Limits...)
+	}
 	return ans, nil
 }
 
@@ -545,7 +615,8 @@ func (c *Controllers) WhatIf(ctx context.Context, node, form string) (*WhatIfAns
 // would decide at once if the node volume name of tenant is fixed on reported it missing when
 // told it exists (plans/what-if.md, W3). It holds one of the store's readers while it
 // evaluates, and changes nothing.
-func (c *Controllers) WhatIfVolume(ctx context.Context, tenant, name, form string) (*WhatIfAnswer, error) {
+// A scope narrows the answer; the API checks that it reads tenant before it asks.
+func (c *Controllers) WhatIfVolume(ctx context.Context, tenant, name, form string, scope *WhatIfScope) (*WhatIfAnswer, error) {
 	if c.ctx == nil || c.o.Sessions == nil || c.o.Evidence == nil {
 		return nil, refuse("the controllers have not started, or this control plane keeps no reports or sessions: a what-if needs the running control plane")
 	}
@@ -605,7 +676,7 @@ func (c *Controllers) WhatIfVolume(ctx context.Context, tenant, name, form strin
 	// digits and hyphens; asName changes none of them, and is kept as a guard.
 	display := asName(strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + name)
 	h := &hypothesis{form: form, vol: vol.ID, volName: display, onNode: map[ident.ID]bool{}, placed: map[ident.ID]evidence.Placed{},
-		mounters: map[ident.ID]bool{}}
+		mounters: map[ident.ID]bool{}, scope: scope}
 	told := &WhatIfTold{Tenant: t.Path, Volume: name, Class: class, Change: fmt.Sprintf("volume replace %s --empty --tenant %s", asName(name), asName(t.Path))}
 	// The node is told the contents exist when the volume's node record says existing and no
 	// `volume replace --empty` came after it (view.NodeVolumes, the flag every Assign carries).
@@ -721,6 +792,9 @@ func (c *Controllers) WhatIfVolume(ctx context.Context, tenant, name, form strin
 	}
 	ans.TookMs = time.Since(began).Milliseconds()
 	ans.Limits = whatIfVolumeLimits(ans, h, len(hit))
+	if scope != nil {
+		ans.Limits = append([]string{scope.line()}, ans.Limits...)
+	}
 	return ans, nil
 }
 
@@ -776,6 +850,10 @@ func (c *Controllers) evaluateAll(ctx context.Context, v store.View, clk *readin
 	if err != nil {
 		return nil, err
 	}
+	if len(ids) > WhatIfMaxObjects && h.scope != nil {
+		// A narrowed answer gives no count of what the whole store holds.
+		return nil, refuse("the store holds more objects a start invokes the controllers for than the %d one what-if evaluates; nothing was evaluated", WhatIfMaxObjects)
+	}
 	if len(ids) > WhatIfMaxObjects {
 		return nil, refuse("the store holds %d objects a start invokes the controllers for, above the %d one what-if evaluates; nothing was evaluated", len(ids), WhatIfMaxObjects)
 	}
@@ -792,6 +870,9 @@ func (c *Controllers) evaluateAll(ctx context.Context, v store.View, clk *readin
 			ctls = append(ctls, r.byName[name])
 		}
 	}
+	if h.scope != nil {
+		ans.Objects = 0 // counted below: the objects of the tenants shown
+	}
 	for _, id := range ids {
 		o, err := v.ObjectByID(id)
 		if err != nil {
@@ -799,6 +880,18 @@ func (c *Controllers) evaluateAll(ctx context.Context, v store.View, clk *readin
 				continue
 			}
 			return nil, err
+		}
+		if h.scope != nil {
+			// An object of a tenant the answer does not show is not evaluated, so nothing of it
+			// reaches a list, a count or a line.
+			ok, err := h.scope.shows(v, o.Tenant)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+			ans.Objects++
 		}
 		kr, err := c.kindRev(v, o.KindRev)
 		if err != nil {

@@ -456,3 +456,158 @@ Nothing changes in them. ADR 0014's first-build limits may add, from the check o
 **Invariant shown:** a session at protocol 14 is sent each declared file's bytes across the raise to release 11, an empty file and one of several KiB among them (step 3, and the break).
 
 **Feature-table sentence:** none new; slice J's stands.
+
+## Build log: N0
+
+The node's half of the path between nodes (decision 3, option A), built ahead of release 12 and driven by hand from a description in a file, so that release 12's slice N only has to feed it from the assignment. Built on release 11, open: no kind, no field of the seed, no protocol message and no diagnosis code moved or was added, and nothing in `internal/kinds`, `internal/release`, `internal/nodeproto`, `internal/session`, `internal/view`, `internal/controllers`, `internal/admission` or the agent's main loop changed. The agent does not call it. Nothing in the store knows of it.
+
+### What was built
+
+- **A package of its own, `internal/agent/nodepath`, beside `internal/agent/netns`.** It makes the device, its key file, its peers, a route for each allowed address and one nft table, and nothing else.
+- **The description (`desc.go`).** JSON, close to what slice C will send:
+
+  ```json
+  {"name": "node-1", "prefix": "<the cluster /48>", "node": "<this node's address>", "listen_port": 51820, "mtu": 1420,
+   "peers": [{"name": "node-2", "public_key": "<base64>", "endpoint": "<underlay address>:51820",
+              "node": "<its node address>", "instances": ["<each instance there this node may reach or be reached by>"]}],
+   "instances": [{"address": "<a local instance>", "interface": "<its host veth, ngh...>",
+                  "callers": [{"address": "<a source across>", "port": 8080}],
+                  "calls": [{"address": "<a callee across>", "port": 8080}]}],
+   "node_calls": [{"address": "<a callee across>", "port": 8080}]}
+  ```
+
+  `mtu` defaults to 1420. `node_calls` is what the node itself may open across: the gateway's backends on other nodes. A description is checked before anything changes, and each fault is named by its field. The faults:
+  - a prefix that is not a /48, or an address outside it;
+  - a caller, call or node call whose address no peer allows ("allowed from no peer, so it can never arrive" or "so it has no route");
+  - an address that is this node's own, on two peers or two instances, or both local and allowed from a peer;
+  - a public key used twice or not 32 bytes;
+  - an endpoint that is not an address and a port;
+  - a port outside 1 to 65535;
+  - an MTU outside 1280 to 9000;
+  - a peer name or interface name that is malformed or used twice.
+- **The device and its peers (`apply.go`).** One kernel WireGuard device, `nextgen-wg`, with MTU 1420 and listen port 51820. There is one peer for each other node: its key, its endpoint, persistent keepalive 25 s, and as allowed addresses only its node address and the instances the description names, each a /128. Each allowed address has a route, `ip -6 route replace A/128 dev nextgen-wg src NODE proto static`. The node's address stays on the agent's `nextgen0`: apply refuses a description whose node address is not on the machine, or one that names this node's own key as a peer. `wg` and `ip` are run with only `PATH` in their environment, and their output is never printed. `wg show` is read field by field (`public-key`, `listen-port`, `allowed-ips`, `endpoints`, `persistent-keepalive`), never `dump` or `showconf`.
+- **The key (`key.go`).** `D/path.key`, beside the node key in the agent's state directory, mode 0600. It is made in Go (X25519 through `crypto/ecdh`, clamped), written with `O_EXCL` and renamed into place, and given to the kernel with `wg set nextgen-wg private-key FILE`. So the key is never printed and never on a command line or in an environment. A key file with any group or other bit set is refused, with the words to delete it.
+- **The rules (`rules.go`).** One table, `inet nextgen-path`, apart from the agent's `inet nextgen`, replaced whole in one `nft -f` transaction. It has three sets of concatenations:
+  - `calls`: the instance's veth, its address, the callee's address and port;
+  - `callers`: the caller's address, the instance's veth, its address and port;
+  - `nodecalls`: an address and port.
+
+  Its chains:
+  - `forward`, on hook forward at priority filter:
+    1. A packet to a cluster address that leaves by anything other than the device or an instance's veth is dropped, counted in `drop_leak`.
+    2. Anything that does not touch the device is accepted.
+    3. SYNs crossing the device have their segment size clamped to MTU less 60, so 1360.
+    4. ICMPv6 related to a tracked connection is accepted.
+    5. Out to the device: the original direction must match `@calls` and the reply direction `@callers`, or the packet is counted in `drop_out` and dropped.
+    6. In from the device: the original direction must match `@callers` and the reply direction `@calls`, or it is counted in `drop_in` and dropped.
+  - `input`: from the device, only replies to a node call, addressed to the node, are accepted; anything else is counted in `drop_node_in`.
+  - `output`: the leak rule, with loopback also allowed; the clamp; to the device, only a node call from the node's address, otherwise `drop_node_out`.
+
+  Every packet across is checked, in both directions, not only a connection's first.
+- **Apply, show, remove.** Apply reads what is on the machine and changes only what differs, in this order: the rules; then the device, its MTU, key and port; then the peers, gone ones removed first; then up; then the routes. It prints one line per change, or "no change: the path is as described". It records the description, the ruleset's hash and the table as `nft -s` lists it in `D/path.applied.json`. A second apply reloads a table that was changed by hand even when the description did not change. Remove takes the device first, with its peers and routes, then the table and the record. It keeps the key and says so: "kept: D/path.key: the node's WireGuard key, kept so that its public half stays what the peers know; delete it and the next apply makes a new one". Show prints the public key, the device, each peer named from the record, the routes, the device's `rx_frame_errors`, the sets' sizes, each counter with who dropped what, and whether the machine is as applied. Everything is kernel state, so it stays when the process that applied it exits.
+- **`nextgen debug path key | check FILE | apply FILE | show | remove | addresses NODES INSTANCES` (`cmd/nextgen/debug_path.go`)**, hidden from the usage line, with one `case` in `cmd/nextgen/debug.go`. Each takes `--dir D`, the agent's state directory by default. `check` runs on any system and prints the allowed addresses and the ruleset. `addresses` prints a cluster prefix, node addresses and instance addresses as `internal/netaddr` gives them for new identities.
+- **`scripts/second-path.sh` (new).** P.0 runs on the laptop, with no machine, and so in `precheck.sh`. P.1 to P.10 run on two machines named by `PATH_A_SSH` and `PATH_B_SSH` (with `PATH_SSH_CONFIG`), and print SKIP without them. P.7s runs only with `PATH_RUNSC=1`. Network namespaces stand for instances. Each is made as `internal/agent/netns` makes one: a veth `ngh` plus 12 hex characters, `eth0` inside with the instance's /128 (`nodad`), `fe80::1` as next hop, the /48 through it, and a host route `/128 dev veth src NODE`. The addresses come from `nextgen debug path addresses 2 4`, so they are in one cluster /48 as `internal/netaddr` gives them: nodes in subnet 0, instances in subnet 1. The script stands in for the agent by putting the node's address on `nextgen0` and turning IPv6 forwarding on. node-1 (A) holds i1 and i4, each serving TCP 8080. node-2 (B) holds i2, which calls i1:8080, and i3, which calls i4:8080 only. Addresses, host names and keys are masked in what it prints. Its header says what each step does.
+
+### Differences from the plan, and why
+
+- **A package beside `internal/agent/netns`, not in it.** The brief allowed either. A package of its own owns its table, which is replaced whole without touching the agent's.
+- **`node_calls`, a field slice C does not send.** "From the device to the node itself, nothing new" holds in `input`. But the gateway is a process on the node, and it is the caller for a route whose backend is on another node. So the node's own traffic out is limited too, to what `node_calls` names.
+- **Persistent keepalive, 25 s.** When the description dropped the only peer and an apply then put it back on node-1 alone, i2 did not reach i1 within 5 s; later steps reached it (the one run before the change). node-2 still held its session and node-1's new peer could not decrypt it; nothing crossed until node-2's own timers started a handshake. That is inference from WireGuard's timers; the gap's length was not measured. The kernel sends a keepalive when one is set on a running device, and to each such peer when the device comes up, so the node that puts a peer back starts the handshake at once. The next run passed.
+- **P.4's first part shows "WireGuard accepts its source" by where the packet was counted.** node-1's `drop_in` counted it, a rule that sees only packets WireGuard has already let through, and `rx_frame_errors` did not move. Each part also captures on i1's veth and shows that nothing from I3 reached it. A missing SYN-ACK alone would not show that, since the SYN can arrive while the reply is dropped.
+- **P.7s, the optional step, is run last**, so every step before it runs with the plain servers.
+
+### Results
+
+- **The laptop,** `scripts/second-path.sh` with no machine, exit 0:
+  - `PASS P.0 a description is checked before anything changes: a caller allowed from no peer and an address outside the cluster's prefix are refused, each by its field`
+  - `SKIP P.1 to P.10: PATH_A_SSH and PATH_B_SSH are not set: no machines`
+- **Two machines,** `PATH_A_SSH=A PATH_B_SSH=B PATH_SSH_CONFIG=FILE PATH_RUNSC=1 scripts/second-path.sh`. They were two fresh VMs of the default size, Ubuntu 24.04, amd64, kernel 6.8, nftables 1.0.9 and wireguard-tools 1.0.20210914, reaching each other directly over IPv4. Exit 0:
+  - `PASS P.1 each node's device lists one peer with the allowed addresses the description names and no other`
+  - `PASS P.2 a declared call from an instance on node-2 reaches an instance on node-1, and the reply returns`
+  - `PASS P.3 an instance on node-2 with no declared call does not reach it, on the same port`
+  - `PASS P.4 the three checks each hold alone: with node-2's own rule removed by hand node-1 still drops P.3's packet though WireGuard accepts its source (node-1's drop_in counts it), with node-1's rule removed and node-2's back node-2 drops it (node-2's drop_out), and with both rules removed and the instance's address taken out of the allowed addresses WireGuard drops it (node-1's rx_frame_errors)`
+  - `PASS P.5 from node-2 itself, outside any instance, a connection to an instance on node-1 is dropped`
+  - `PASS P.6 a capture between the machines during the calls holds the path's UDP port and nothing readable: a marker sent in the call is in none of it`
+  - `PASS P.7 a 1 MiB body crosses whole in both directions with the TCP segment size clamped for a device MTU of 1420`
+  - `PASS P.8 an address removed from the description is unreachable after the next apply, and a connection open before it stops (the last line 29 ms after the apply began; the apply took 54 ms)`
+  - `PASS P.9 apply twice changes nothing; remove leaves nothing`
+  - `PASS P.10 a machine that is not a peer, with a key of its own, reaches no instance`
+  - `PASS P.7s with i1's server in a runsc sandbox, a 1 MiB body crosses whole in both directions and gVisor keeps to the clamped segment size: node-1 sends it no "packet too big"`
+
+  What the steps printed, addresses masked:
+  - setup: A made 10 changes: the table, the device, MTU 1420, the key from `state/path.key`, port 51820, one peer, up, and three routes. B made 10 too. Each key file is mode 600, owner root.
+  - P.1: "A: peer KEY-B allowed N2 I2 I3; B: peer KEY-A allowed N1 I1 I4; no apply process is running: 0 on A, 0 on B".
+  - P.2: "20 of 20 answered"; i1 logged 20 connections from I2.
+  - P.3: i3 to i4, its call, answered; i3 to i1 "no answer: timed out"; "node-2's drop_out counted 3; node-1's drop_in 0".
+  - P.4, part 1: node-1's `drop_in` counted 3 and `rx_frame_errors` 0, and nothing from I3 reached i1's interface. Part 2: node-2's `drop_out` counted 3. Part 3: node-1's `rx_frame_errors` counted 3 and nothing reached i1's interface. Before part 2, B's apply said "rules: table inet nextgen-path loaded again: the table is not as the last apply left it".
+  - P.5: "node-2's drop_node_out counted 3; i1 logged nothing from N2".
+  - P.6: a capture on A's underlay interface, filtered to B's address, ran from P.2 to P.5. It held 231 packets, all UDP from port 51820 to port 51820. The marker was in 20 lines of i1's log and in none of the capture's bytes.
+  - P.7: both transfers matched by SHA-256. On A's device 4 SYN and SYN-ACK segments were captured, each with mss 1360.
+  - P.8 (the figure the plan wants): i2 streamed one line every 10 ms to i1, and A applied a description without i2. In the run above, the last line reached i1 29 ms after the apply process began, and the apply took 54 ms. This step passed in ten runs, three of them break runs. In nine, the last line came 23 to 41 ms after the apply began, the apply taking 45 to 65 ms. The first run was the exception: 227 ms, with an apply of 440 ms. The figure is good to within the stream's 10 ms. By the order of the changes, the connection stops when the new table is loaded, the apply's first change; that is inference. After it, I2 was in no allowed address, route or set on node-1, and a new call from i2 got no answer. Then a description with no peer made 4 changes, among them "peer node-2 removed": the device stayed, with no peer, no route and no caller.
+  - P.9: a second apply on each machine printed "no change: the path is as described", and the device, peers, routes, address and table listed the same before and after. A stream from i2 running through it delivered 393 lines, the longest gap 12 ms. Remove printed "removed: device nextgen-wg, with its peers and routes; removed: rules; removed: state/path.applied.json; kept: state/path.key". Afterwards only `path.key`, mode 600, was left on each machine. Applied again, the path had the same public keys and i2 reached i1.
+  - P.10: a WireGuard device on B, in a namespace of its own with its own key, claimed I2 and had node-1's key and endpoint as its peer. Its calls to i1 and to i4 got no answer. A's port received 3 of its handshake packets and sent nothing back, its latest handshake was "never", node-1 still listed one peer, and i1 logged no connection.
+  - P.7s: runsc of the release `scripts/stage4-vm.sh` pins was fetched into the work folder, its sha512 checked. i1's server was moved into a runsc sandbox in i1's namespace, from an OCI bundle with the namespace's path, the host's root read-only and the work folder bound. No socket listened on 8080 in the namespace's own kernel, so gVisor's netstack held it. With the clamp: both transfers whole. The sandbox offered mss 1440, node-1 sent it on as mss 1360, the SYNs reached it with mss 1360, and node-1 sent it no "packet too big". The script then removed the clamp rules by hand, 2 on each node. The SYNs then reached the sandbox with mss 1440, node-1 sent it 1 "packet too big" (mtu 1420), and both transfers were still whole: gVisor followed it.
+  - cleanup: nothing left on either machine (links, tables, work folder, processes, mounts).
+- `scripts/precheck.sh scripts/second-path.sh`, with `NEXTGEN` unset: `PRECHECK PASS` (build, vet, imports, stage1, stage1-symlink, second-path). `gofmt -l cmd internal` prints nothing. `GOOS=linux go vet` on the two packages prints nothing. `shellcheck -x scripts/second-path.sh` is clean.
+- `nextgen debug seed --check`: `ok sha256:e3360f54c304c8faf86ad9359168295cd8a7e5e2b8c47c856b7fae34dbd53f84`. `nextgen debug protocol --check`: `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`. These are the pins of the base this was built on; neither moved.
+- **Earlier runs** failed on the script's own checks, each fixed in the script:
+  - P.0 expected a refusal's two lines in the other order;
+  - P.4 judged its parts by the allowed addresses and by the missing answer, and the first break run showed that a SYN can pass while its reply is dropped (a capture on i1's veth replaced both);
+  - a variable in P.1 was unset when its check failed;
+  - the description with no peer was not sent to the machine.
+
+  One fault showed in the code: the stall after a peer was put back (above).
+- **The break.** `allowedArg` was made to return the cluster's /48 for every peer. P.1 failed: "A allows PREFIX/48 where its description names N2/128 I2/128 I3/128". P.4's third part failed: "3 packets from I3 at i1's interface; node-1 allows from node-2: PREFIX/48", with `rx_frame_errors` +0. Parts 1 and 2 still passed, since each node's own rule dropped the packet. The file was restored from a copy and compared byte for byte. The break was run on the final code.
+
+### Decisions, each new: for the owner to overturn
+
+- **N0-a (code).** A package of its own, `internal/agent/nodepath`, and a table of its own, `inet nextgen-path`, apart from the agent's. A drop in either table is final, so the agent's table must still let crossing traffic through (below).
+- **N0-b (design).** The node's own traffic is limited both ways. It opens across only what `node_calls` names (`output`, `drop_node_out`), and it takes from the device only the replies to those (`input`, `drop_node_in`). Release 12 must send the field for the gateway's backends on other nodes.
+- **N0-c (design).** A packet to a cluster address leaves the node only through the device, an instance's veth or loopback (`drop_leak`, in `forward` and `output`). A missing route then drops a workload's packet instead of sending it in clear on the underlay.
+- **N0-d (code).** Every packet across is checked in both directions with `ct direction`, so a call removed from the description stops a connection that is open (P.8). The cost is a set lookup on every packet that crosses the device.
+- **N0-e (code).** TCP only. Calls, callers and node calls are TCP ports. UDP across is dropped, and so is ICMPv6, except when it is related to a tracked connection, which lets "packet too big" through.
+- **N0-f (code).** Every SYN that crosses the device, and every SYN the node sends, has its segment size clamped to the MTU less 60.
+- **N0-g (code).** The key is made in Go, not with `wg genkey`, at `D/path.key` beside the node key. A file with group or other bits is refused, not repaired.
+- **N0-h (code).** The node's address is not put on the device. Apply requires it on the machine already, and every route has it as source.
+- **N0-i (code).** The order of changes. Apply loads the rules first, then the device and its peers, then the routes. Remove takes the device first, then the rules. So the device never exists without the rules.
+- **N0-j (code).** A record of the last apply. It holds the description, the ruleset's hash and the table as `nft -s` lists it. A table changed by hand is loaded again even when the description did not change.
+- **N0-k (code).** Persistent keepalive of 25 s on every peer (above). It costs one empty packet each way per idle peer per period.
+- **N0-l (design).** A peer's allowed addresses always include its node address, as slice C has it ("allowing B's node address"), even when nothing on this node accepts a call from that node. The rules decide what that address may reach.
+- **N0-m (code).** `nextgen debug path` is hidden, and `addresses` makes test addresses from new identities.
+
+### Limits and what was not verified
+
+- **Nothing feeds it.** There is no mesh key or endpoint in the Hello, no peers or callers in an assignment, and no call from the agent. **With the agent running, nothing would cross.** The agent's forward chain ends with `iifname "ngh*" drop` and `oifname "ngh*" drop` for anything that is not a local call. This was read, not run with an agent.
+- **The instances were network namespaces with Linux's own stack.** The one exception is P.7s's runsc sandbox, and that only as the callee: it is not an image run by the agent, it runs without the agent's rules, and gVisor as the caller was not run.
+- **Not run:** IPv4 across (the path carries IPv6 only, and an instance's IPv4 has no route and no allowed address); UDP across; a declared node call across (only P.5's drop); more than one peer on a node, or three nodes; a reboot (the device, routes and table are kernel state and do not survive one, so the agent must apply at its start); a peer's endpoint, key or listen port changing; an underlay over IPv6; a firewall between the machines; many instances, and the sets' and apply's cost with them.
+- **"Drops no packet in flight" is inferred.** It rests on P.9's longest gap of 12 ms in a stream of a line every 10 ms. A lost segment would show as a gap of a retransmission timeout, about 200 ms on Linux. That is inference.
+- **The fix was checked by one run.** The keepalive was shown by one run before the change and one after, not by a break of its own.
+- **The independent check** that slice N asks for, together with C, was not run.
+
+### What release 12's slice N must still do
+
+- **The agent's table.** In `internal/agent/netns/rules.go`, let traffic between `ngh*` and `nextgen-wg` through the agent's forward chain and leave the decision to `inet nextgen-path`. Let the gateway's own output reach backends across.
+- **The key and the Hello.** Make the key at the agent's start with `EnsureKey`, and send its public half and the endpoint in the Hello.
+- **The description.** Build it from the assignment: the node's address, the peers, each instance's callers and calls from slice C's fields, the veth names from `internal/agent/netns`, and `node_calls` from the gateway's backends on other nodes. Call `Apply` when it changes and at the agent's start.
+- **Removal.** Call `Remove` when the node is removed, and make `install remove` delete the key.
+- **Install.** Install `wireguard-tools` on install and join (decision 2), and check that the UDP port answers.
+- **Readiness.** Make a backend on another node ready as it was sent.
+
+### Found in slice N as written
+
+- **N's break names the wrong half.** "Leave the peer's allowed addresses as the whole prefix; N.6's first half fails." With node-2's rule removed, node-1's own rule still drops the packet, whatever WireGuard allows. The whole prefix shows only with both rules removed and the address taken out (P.4's third part), as the break run showed.
+- **N.6 tests two of the three checks.** WireGuard's check alone needs both rules removed; P.4's third part is that test.
+- **"From the device to the node itself: nothing new" does not cover the node's own traffic out.** The gateway on the node is a caller across, so N0 adds `node_calls`.
+- **The gVisor risk is answered,** for one sandbox as the callee: it keeps to a clamped segment size, and with no clamp it follows "packet too big" (P.7s).
+- **The stall after a peer is put back** belongs in "What could go wrong".
+
+### For the ADRs and CONTEXT.md
+
+- **ADR 0024, a first-build line:** "In the first build a node's half of the mesh is built and driven by hand from a file: one kernel WireGuard device, a peer for each other node whose allowed addresses are that node's address and its instances' /128s, a route for each with the node's address as source, persistent keepalive, no preshared key, and an nft table that checks every packet across at the caller's node and at the callee's node. Nothing feeds it until release 12 (second-node plan, N0)."
+- **ADR 0023, part 2:** after "Each end blocks on its own": "Across nodes WireGuard's allowed addresses are a third check, and each of the three was shown to drop an undeclared call alone, on two machines. A declaration removed stops a connection that is open across nodes within one apply." Part 2's "a changed declaration applies from the next connection" then says "at the latest from the next connection".
+- **ADR 0023, part 6:** "TCP's segment size across the mesh is clamped to the device's MTU less 60. A Sandbox-class instance keeps to it, and without it follows a packet too big."
+- **CONTEXT.md:** no new term.
+
+**Invariant shown:** a packet from an instance on one node reaches an instance on another only when the caller's node, WireGuard's allowed addresses and the callee's node all allow it, and each of the three alone drops what is not declared (P.3, P.4 and the break). Nothing of a call is readable on the link between the machines (P.6).
+
+**Feature-table sentence:** "A node's half of the encrypted path between nodes, driven by hand from a file: one kernel WireGuard device, a peer for each node with /128 allowed addresses, and rules at both ends that each hold alone; nothing feeds it until release 12 (N0, `scripts/second-path.sh`)."

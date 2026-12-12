@@ -1,0 +1,518 @@
+//go:build linux
+
+package agent
+
+// The node's half of a volume's backup (plans/lose-the-machine.md, L3). For one order: take an
+// LVM snapshot of the volume, mount it read-only at a path fixed by the volume's label, run
+// restic over its data directory with the ordering store's identity and the root key's
+// identifier as tags, ask the target on a new connection for the backup by its identifier,
+// unmount and remove the snapshot, and report. The repository's address, the credential and
+// the volume's key are held in memory and given to restic down pipes (internal/restic): none is
+// written to disk, logged or reported.
+//
+// One run at a time on a node: a run holds DIR/backup.lock for its length. A run's record,
+// DIR/backup-runs/RUN.json, is written when it starts and when it ends, and kept until a
+// report has carried it and the control plane's Assign no longer orders it. At the agent's
+// start, with no run holding the lock, a record still "running" is a run that was cut: it is
+// marked failed, and every snapshot in the group and every mount under BackupBase is removed,
+// after any process still working in one (a restic orphaned by the kill) is ended.
+//
+// `nextgen agent backup` runs one backup with the same code and needs no control plane; its
+// records go to DIR/backup-runs-by-hand, which the agent cleans the same way and never reports.
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/oldsj/k8s-nextgen/internal/agent/state"
+	"github.com/oldsj/k8s-nextgen/internal/agent/volume"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
+	"github.com/oldsj/k8s-nextgen/internal/nodeproto"
+	"github.com/oldsj/k8s-nextgen/internal/restic"
+)
+
+// BackupBase is where a volume's snapshot is mounted for a run, at BackupBase/LABEL. The path is
+// the same for every run of a volume, on any machine, so restic finds the volume's last backup
+// as the parent and reads only the files that changed. It is on /run, so a boot clears it.
+const BackupBase = "/run/nextgen/backup"
+
+// The record directories under the agent's state directory.
+const (
+	runsDir       = "backup-runs"         // ordered runs, reported
+	runsByHandDir = "backup-runs-by-hand" // `nextgen agent backup`, never reported
+	cutWords      = "the run was cut: the process running it stopped before it ended; its snapshot was removed at the next start"
+)
+
+// BackupJob is one backup run.
+type BackupJob struct {
+	Dir     string   // the agent's state directory: the run's record, the lock, restic's cache
+	ByHand  bool     // `nextgen agent backup`: the record goes to runsByHandDir
+	VG      string   // the node's volume group
+	Volume  ident.ID // the volume's identity: its logical volume is ngv-ID
+	Name    string   // the volume's label, "home/pg-data"
+	Run     ident.ID
+	Repo    restic.Repo // the volume's repository, the credential and the key; CacheDir defaults to DIR/restic-cache
+	Store   string      // the identity of the store that orders the run, a tag of the backup
+	KeyID   string      // the root key's identifier, a tag of the backup
+	Restic  string      // restic's path; "" for restic on PATH
+	Timeout time.Duration
+	Wait    bool // wait for a run that holds the lock; else refuse at once
+	Logf    func(format string, args ...any)
+}
+
+func (j *BackupJob) logf(format string, args ...any) {
+	if j.Logf != nil {
+		j.Logf(format, args...)
+	}
+}
+
+func (j *BackupJob) recordPath() string {
+	d := runsDir
+	if j.ByHand {
+		d = runsByHandDir
+	}
+	return filepath.Join(j.Dir, d, j.Run.String()+".json")
+}
+
+// BackupMount is where the snapshot of the volume labelled name is mounted for a run. A label
+// that is not a volume's name as the Assign gives it is replaced by the identity.
+func BackupMount(name string, id ident.ID) string {
+	ok := name != "" && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-/") == "" &&
+		!strings.HasPrefix(name, "/") && !strings.HasSuffix(name, "/") && !strings.Contains(name, "//")
+	if !ok {
+		name = id.String()
+	}
+	return filepath.Join(BackupBase, name)
+}
+
+// RepoKey reads an order's key: 64 hex digits, 32 bytes.
+func RepoKey(s string) ([]byte, error) {
+	k, err := hex.DecodeString(s)
+	if err != nil || len(k) != 32 {
+		return nil, errors.New("the order's repository key is not 64 hex digits")
+	}
+	return k, nil
+}
+
+// lockBackups takes the node's backup lock, waiting for it when wait is set. The lock goes
+// with the process: a kill releases it, and a child does not inherit it.
+func lockBackups(dir string, wait bool) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(dir, "backup.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	how := syscall.LOCK_EX
+	if !wait {
+		how |= syscall.LOCK_NB
+	}
+	if err := syscall.Flock(int(f.Fd()), how); err != nil {
+		f.Close()
+		return nil, errors.New("another backup run holds this node's backup lock")
+	}
+	return f, nil
+}
+
+// RunBackup runs one backup and returns its report. It never returns an error: a failure is
+// the report's state and line, which hold no secret, no file's name and nothing of the volume's
+// contents.
+func RunBackup(j BackupJob) nodeproto.BackupRun {
+	r := nodeproto.BackupRun{Volume: j.Volume, Run: j.Run, Order: "backup", State: "running", Store: j.Store}
+	fail := func(format string, a ...any) nodeproto.BackupRun {
+		r.State, r.Error = "failed", fmt.Sprintf(format, a...)
+		j.logf("backup run %s of %s: failed: %s", j.Run, j.Name, r.Error)
+		writeRunRecord(j.recordPath(), r)
+		return r
+	}
+	if err := os.MkdirAll(filepath.Dir(j.recordPath()), 0o700); err != nil {
+		return fail("making the run's record: %v", err)
+	}
+	lk, err := lockBackups(j.Dir, j.Wait)
+	if err != nil {
+		return fail("%v", err)
+	}
+	defer lk.Close()
+	cleanBackupsLocked(j.Dir, j.VG, j.Logf)
+	if err := writeRunRecord(j.recordPath(), r); err != nil {
+		return fail("recording the run: %v", err)
+	}
+	t0 := time.Now()
+	j.logf("backup run %s of %s: started", j.Run, j.Name)
+	tool, err := restic.Find(j.Restic)
+	if err != nil {
+		return fail("%v", err)
+	}
+	lvm := volume.LVM{VG: j.VG}
+	id := j.Volume.String()
+	dev, err := lvm.Snapshot(id)
+	if err != nil {
+		if dev != "" {
+			lvm.RemoveSnapshot(id)
+		}
+		return fail("%v", err)
+	}
+	mnt := BackupMount(j.Name, j.Volume)
+	// release unmounts and removes the snapshot, once, and says whether it filled.
+	released := false
+	release := func() error {
+		if released {
+			return nil
+		}
+		released = true
+		uerr := volume.Unmount(mnt)
+		filled, ferr := lvm.SnapshotFilled(id)
+		rerr := lvm.RemoveSnapshot(id)
+		switch {
+		case uerr != nil:
+			return fmt.Errorf("unmounting the snapshot: %v", uerr)
+		case rerr != nil:
+			return fmt.Errorf("removing the snapshot: %v", rerr)
+		case ferr != nil:
+			return fmt.Errorf("reading the snapshot's state: %v", ferr)
+		case filled:
+			return fmt.Errorf("the snapshot filled during the run (it had %d bytes for the volume's changes): what was read is not the volume at one instant, and the backup is not counted; give the group more free room", volume.SnapNeed(mustSize(lvm, id)))
+		}
+		return nil
+	}
+	defer release()
+	if err := volume.MountRO(dev, mnt); err != nil {
+		return fail("%v", err)
+	}
+	data := filepath.Join(mnt, volume.DataDir)
+	if fi, err := os.Lstat(data); err != nil || !fi.IsDir() {
+		return fail("the volume holds no data directory: nothing to back up")
+	}
+	timeout := j.Timeout
+	if timeout <= 0 {
+		timeout = 6 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	repo := j.Repo
+	if repo.CacheDir == "" {
+		repo.CacheDir = filepath.Join(j.Dir, "restic-cache")
+	}
+	c := &restic.Client{Tool: tool, Repo: repo}
+	made, err := c.Ensure(ctx)
+	if err != nil {
+		return fail("%v", err)
+	}
+	if made {
+		j.logf("backup run %s of %s: made the volume's repository at the target", j.Run, j.Name)
+	}
+	if err := c.Unlock(ctx); err != nil {
+		return fail("%v", err)
+	}
+	store := j.Store
+	if store == "" {
+		store = "none"
+	}
+	sum, err := c.Backup(ctx, data, []string{"store=" + store, "key=" + j.KeyID, "volume=" + j.Name})
+	if err != nil {
+		return fail("%v", err)
+	}
+	if err := release(); err != nil {
+		return fail("%v", err)
+	}
+	// Good: the target lists it, asked again on a new connection (a new restic process).
+	ss, err := c.Snapshots(ctx)
+	if err != nil {
+		return fail("the backup %s was sent, and listing the target's backups then failed: %v", short(sum.ID), err)
+	}
+	var got *restic.Snapshot
+	for i := range ss {
+		if ss[i].ID == sum.ID {
+			got = &ss[i]
+		}
+	}
+	if got == nil {
+		return fail("the backup %s was sent, and the target does not list it", short(sum.ID))
+	}
+	r.State, r.Backup, r.TakenAt, r.SizeBytes, r.Listed = "done", sum.ID, got.Time.UTC().Format(time.RFC3339Nano), sum.BytesAdded, int64(len(ss))
+	writeRunRecord(j.recordPath(), r)
+	j.logf("backup run %s of %s: done: backup %s, %d bytes added of %d read, %d backups listed at the target, %.1f s (restic %s)",
+		j.Run, j.Name, short(sum.ID), sum.BytesAdded, sum.BytesProcessed, len(ss), time.Since(t0).Seconds(), tool.Version)
+	return r
+}
+
+func mustSize(l volume.LVM, id string) int64 {
+	n, _ := l.Size(id)
+	return n
+}
+
+func short(id string) string {
+	if len(id) > 8 {
+		return id[:8]
+	}
+	return id
+}
+
+func writeRunRecord(path string, r nodeproto.BackupRun) error {
+	return state.WriteJSON(path, r)
+}
+
+func readRunRecords(dir string) map[ident.ID]nodeproto.BackupRun {
+	out := map[ident.ID]nodeproto.BackupRun{}
+	ents, _ := os.ReadDir(dir)
+	for _, e := range ents {
+		if !strings.HasSuffix(e.Name(), ".json") || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		var r nodeproto.BackupRun
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil || json.Unmarshal(b, &r) != nil {
+			continue
+		}
+		out[r.Run] = r
+	}
+	return out
+}
+
+// CleanBackups is the agent's start: when no run holds the lock, it marks each record of a run
+// that was cut as failed, and removes what a cut run left (cleanBackupsLocked). It returns the
+// runs it marked.
+func CleanBackups(dir, vg string, logf func(string, ...any)) []nodeproto.BackupRun {
+	lk, err := lockBackups(dir, false)
+	if err != nil {
+		return nil // a run is live: what is there is its own
+	}
+	defer lk.Close()
+	return cleanBackupsLocked(dir, vg, logf)
+}
+
+func cleanBackupsLocked(dir, vg string, logf func(string, ...any)) []nodeproto.BackupRun {
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	var cut []nodeproto.BackupRun
+	for _, d := range []string{runsDir, runsByHandDir} {
+		for _, r := range readRunRecords(filepath.Join(dir, d)) {
+			if r.State != "running" {
+				continue
+			}
+			r.State, r.Error = "failed", cutWords
+			if err := writeRunRecord(filepath.Join(dir, d, r.Run.String()+".json"), r); err != nil {
+				logf("backup run %s: marking it failed: %v", r.Run, err)
+				continue
+			}
+			logf("backup run %s of volume %s: failed: %s", r.Run, r.Volume, cutWords)
+			cut = append(cut, r)
+		}
+	}
+	// A process still working under a snapshot's mount holds it: a restic orphaned when the
+	// process that ran it was killed. It is ended first.
+	if n := killUnder(BackupBase); n > 0 {
+		logf("backup: ended %d processes left working in a snapshot of a cut run", n)
+	}
+	for _, m := range volume.MountsUnder(BackupBase) {
+		if err := volume.Unmount(m); err != nil {
+			logf("backup: unmounting %s, left by a cut run: %v", m, err)
+		} else {
+			logf("backup: unmounted %s, left by a cut run", m)
+		}
+	}
+	if vg != "" {
+		lvm := volume.LVM{VG: vg}
+		if lvm.Check() == nil {
+			ids, _ := lvm.Snapshots()
+			for _, id := range ids {
+				if err := lvm.RemoveSnapshot(id); err != nil {
+					logf("backup: removing the snapshot %s/%s%s, left by a cut run: %v", vg, volume.SnapPrefix, id, err)
+				} else {
+					logf("backup: removed the snapshot %s/%s%s, left by a cut run", vg, volume.SnapPrefix, id)
+				}
+			}
+		}
+	}
+	// Empty directories under the base, deepest first.
+	var dirs []string
+	filepath.WalkDir(BackupBase, func(p string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && p != BackupBase {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		os.Remove(dirs[i])
+	}
+	return cut
+}
+
+// killUnder ends, with SIGKILL, every process whose working directory is at or below dir, and
+// waits up to 5 s for them to go. It returns how many it signalled.
+func killUnder(dir string) int {
+	ents, _ := os.ReadDir("/proc")
+	var pids []int
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		cwd, err := os.Readlink(filepath.Join("/proc", e.Name(), "cwd"))
+		if err != nil {
+			continue
+		}
+		cwd = strings.TrimSuffix(cwd, " (deleted)")
+		if cwd == dir || strings.HasPrefix(cwd, dir+"/") {
+			if syscall.Kill(pid, syscall.SIGKILL) == nil {
+				pids = append(pids, pid)
+			}
+		}
+	}
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		left := 0
+		for _, p := range pids {
+			if syscall.Kill(p, 0) == nil {
+				left++
+			}
+		}
+		if left == 0 {
+			break
+		}
+	}
+	return len(pids)
+}
+
+// ---- the agent's side: orders from the Assign, runs in the report ----
+
+// backups is the agent's ordered runs, by run.
+type backups struct {
+	mu   sync.Mutex
+	runs map[ident.ID]*runEntry
+}
+
+type runEntry struct {
+	r    nodeproto.BackupRun
+	sent bool // a report has carried the run as it is now
+}
+
+// backupStart cleans what a cut run left and loads the records of ordered runs, before the
+// first report. It runs once, at the agent's start.
+func (ag *Agent) backupStart() {
+	ag.bk = &backups{runs: map[ident.ID]*runEntry{}}
+	CleanBackups(ag.o.Dir, ag.o.VolumeGroup, ag.logf)
+	for id, r := range readRunRecords(filepath.Join(ag.o.Dir, runsDir)) {
+		ag.bk.runs[id] = &runEntry{r: r}
+	}
+}
+
+// backupAssign takes the Assign's volumes: a backup order not yet known starts a run; a run that
+// has ended, has been reported, and is no longer ordered is let go, with its record.
+func (ag *Agent) backupAssign(vols []nodeproto.Volume) {
+	ordered := map[ident.ID]bool{}
+	ag.bk.mu.Lock()
+	defer ag.bk.mu.Unlock()
+	for _, x := range vols {
+		o := x.Backup
+		if o == nil || x.State != "active" {
+			continue
+		}
+		ordered[o.Run] = true
+		if _, ok := ag.bk.runs[o.Run]; ok {
+			continue
+		}
+		e := &runEntry{r: nodeproto.BackupRun{Volume: x.ID, Run: o.Run, Order: "backup", State: "running", Store: o.Store}}
+		ag.bk.runs[o.Run] = e
+		go ag.backupRun(x, *o, e)
+	}
+	for id, e := range ag.bk.runs {
+		if !ordered[id] && e.r.State != "running" && e.sent {
+			delete(ag.bk.runs, id)
+			os.Remove(filepath.Join(ag.o.Dir, runsDir, id.String()+".json"))
+		}
+	}
+}
+
+// backupRun runs one ordered backup and records its end for the next report.
+func (ag *Agent) backupRun(x nodeproto.Volume, o nodeproto.BackupOrder, e *runEntry) {
+	done := func(r nodeproto.BackupRun) {
+		ag.bk.mu.Lock()
+		e.r, e.sent = r, false
+		ag.bk.mu.Unlock()
+		ag.poke()
+	}
+	j := BackupJob{Dir: ag.o.Dir, VG: ag.o.VolumeGroup, Volume: x.ID, Name: x.Name, Run: o.Run, Store: o.Store, KeyID: o.KeyID,
+		Wait: true, Logf: ag.logf}
+	if ag.o.VolumeGroup == "" {
+		r := e.r
+		r.State, r.Error = "failed", "this node has no volume group"
+		done(r)
+		return
+	}
+	ag.vols.mu.Lock()
+	st := ag.vols.state[x.ID].state
+	ag.vols.mu.Unlock()
+	if st != "made" {
+		r := e.r
+		r.State, r.Error = "failed", "the volume is not made on this node: nothing to back up"
+		writeRunRecord(j.recordPath(), r)
+		ag.logf("backup run %s of %s: failed: %s", o.Run, x.Name, r.Error)
+		done(r)
+		return
+	}
+	key, err := RepoKey(o.Repository.Key)
+	if err != nil {
+		r := e.r
+		r.State, r.Error = "failed", err.Error()
+		writeRunRecord(j.recordPath(), r)
+		ag.logf("backup run %s of %s: failed: %s", o.Run, x.Name, r.Error)
+		done(r)
+		return
+	}
+	defer clear(key)
+	j.Repo = restic.Repo{Address: o.Repository.Address, Username: o.Repository.Username, Password: o.Repository.Password, Key: key}
+	if o.Repository.CAPEM != "" {
+		// The target's authority is not secret; restic reads it from a file.
+		ca := filepath.Join(ag.o.Dir, "backup-ca", o.Run.String()+".pem")
+		os.MkdirAll(filepath.Dir(ca), 0o700)
+		if err := state.WriteFile(ca, []byte(o.Repository.CAPEM), 0o600); err == nil {
+			j.Repo.CACert = ca
+			defer os.Remove(ca)
+		}
+	}
+	done(RunBackup(j))
+}
+
+// backupReports is every run the agent holds, for the report, sorted by run.
+func (ag *Agent) backupReports() []nodeproto.BackupRun {
+	if ag.bk == nil {
+		return nil
+	}
+	ag.bk.mu.Lock()
+	defer ag.bk.mu.Unlock()
+	var out []nodeproto.BackupRun
+	for _, e := range ag.bk.runs {
+		out = append(out, e.r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Run.String() < out[j].Run.String() })
+	return out
+}
+
+// backupSent marks the runs a report carried, as they were.
+func (ag *Agent) backupSent(rs []nodeproto.BackupRun) {
+	if ag.bk == nil {
+		return
+	}
+	ag.bk.mu.Lock()
+	defer ag.bk.mu.Unlock()
+	for _, r := range rs {
+		if e := ag.bk.runs[r.Run]; e != nil && e.r == r {
+			e.sent = true
+		}
+	}
+}
+
+func backupSig(rs []nodeproto.BackupRun) string {
+	b, _ := json.Marshal(rs)
+	return string(b)
+}

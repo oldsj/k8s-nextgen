@@ -6,7 +6,8 @@ package main
 // this stage's names from the machine; `agent volumes` lists the node's volumes with their
 // labels (plans/recoverable.md, A1); `agent drain` stops every instance cleanly at machine
 // shutdown, run by its own unit once the agent has stopped (plans/home-cluster.md, 2.1);
-// `agent try` is slice 1's hidden runner.
+// `agent backup` runs one backup of a volume, as the agent does for an order
+// (plans/lose-the-machine.md, L3; agent_backup.go); `agent try` is slice 1's hidden runner.
 
 import (
 	"encoding/json"
@@ -36,6 +37,8 @@ func runAgent(args []string) int {
 			return agentVolumes(args[1:])
 		case "drain":
 			return agentDrain(args[1:])
+		case "backup":
+			return agentBackup(args[1:])
 		}
 	}
 	if tokenArg(args) {

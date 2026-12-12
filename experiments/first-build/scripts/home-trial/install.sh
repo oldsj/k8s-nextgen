@@ -3,7 +3,7 @@
 # slice 8). Run as root on the machine.
 #
 #   install.sh install --bin PATH [--node NAME] [--listen ADDR] [--volume-group VG]
-#                      [--secret-key FILE] [--server-flags "FLAGS"] [--live] [--adopt-volume NAME]...
+#                      [--secret-key FILE] [--server-flags "FLAGS"] [--live] [--adopt-volume NAME]... [--backup]
 #   install.sh fresh --bin PATH [--adopt-volume NAME]... [--allow-live] [--no-old-server [--allow-unlabelled]] [install's flags]
 #   install.sh remove [--purge]
 #
@@ -64,6 +64,12 @@
 # cleanly at machine shutdown, after the agent (plans/home-cluster.md, 2.1). It is never
 # restarted: a restart of it would drain every instance, so an upgrade leaves it running.
 #
+# restic, for volumes' backups (plans/lose-the-machine.md, L3). install --backup, for a cluster
+# that declares a backup target, installs restic from the distribution when it is missing and
+# refuses, before anything else changes, when it cannot or when restic is older than 0.16.4.
+# Without --backup install installs nothing for it: it prints restic's version, or one line
+# saying no volume can be backed up from this node without it. fresh passes --backup on.
+#
 # remove stops and disables the units and removes them and the binary, so nothing of
 # nextgen starts by itself. Stopping the agent leaves its instances running (KillMode=process);
 # stopping nextgen-drain.service after it stops each one cleanly, within its stop grace; remove
@@ -103,7 +109,7 @@ fresh)
 	# holds what the finish needs, and a run that finds it carries on from the stage it reached.
 	R=/var/lib/nextgen-raise
 	oldv() { { sed -n "s/^$2=//p" "$1" 2>/dev/null || true; } | tail -1; }
-	node=$(oldv /etc/nextgen/agent.env NEXTGEN_NODE) vg=$(oldv /etc/nextgen/agent.env NEXTGEN_VOLUME_GROUP)
+	node=$(oldv /etc/nextgen/agent.env NEXTGEN_NODE) vg=$(oldv /etc/nextgen/agent.env NEXTGEN_VOLUME_GROUP) backup=()
 	listen=$(oldv /etc/nextgen/server.env NEXTGEN_LISTEN) sflags=$(oldv /etc/nextgen/server.env NEXTGEN_SERVER_FLAGS)
 	key=$(oldv /etc/nextgen/server.env NEXTGEN_SECRET_KEY)
 	leave=()
@@ -123,7 +129,8 @@ fresh)
 		--allow-live) allow_live=1; shift ;;
 		--allow-unlabelled) allow_unlabelled=1; shift ;;
 		--no-old-server) no_old=1; shift ;;
-		*) die "unknown flag $1 (fresh takes --bin, --node, --listen, --volume-group, --server-flags, --secret-key, --adopt-volume, --allow-live, --allow-unlabelled, --no-old-server)" ;;
+		--backup) backup=(--backup); shift ;;
+		*) die "unknown flag $1 (fresh takes --bin, --node, --listen, --volume-group, --server-flags, --secret-key, --adopt-volume, --allow-live, --allow-unlabelled, --no-old-server, --backup)" ;;
 		esac
 	done
 	rv() { oldv "$R/settings" "$1"; }
@@ -345,7 +352,7 @@ PY
 		# 5. Install a new store, then give it back what install writes afresh. The old units may
 		#    have failed to start since the moves; the start limit is cleared first (F6).
 		systemctl reset-failed nextgen-server.service nextgen-agent.service nextgen-gateway.service 2>/dev/null || true
-		bash "$0" install --bin "$src" --node "$node" --listen "$listen" --volume-group "$vg" --server-flags "$sflags" --secret-key "$key" "${leave[@]}" ||
+		bash "$0" install --bin "$src" --node "$node" --listen "$listen" --volume-group "$vg" --server-flags "$sflags" --secret-key "$key" "${leave[@]}" ${backup[@]+"${backup[@]}"} ||
 			die "install after the old store was set aside; it is in $OLDV and $OLDE. Run the same command again to carry on"
 		putlive
 		# The old settings' other lines, each once, however many runs.
@@ -454,7 +461,7 @@ for o in json.load(open(sys.argv[1])).get("offers") or []:
 	say "fresh: the raise is done; its record is kept at $R.done-$stamp"
 	;;
 install)
-	src="" node=node-1 listen=127.0.0.1:7600 listen_tls=127.0.0.1:7643 live=0 vg="" key=/etc/nextgen/secrets.key sflags="" aflags=""
+	src="" node=node-1 listen=127.0.0.1:7600 listen_tls=127.0.0.1:7643 live=0 vg="" key=/etc/nextgen/secrets.key sflags="" aflags="" backup=0
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--bin) src=$2; shift 2 ;;
@@ -469,10 +476,24 @@ install)
 			shift 2
 			;;
 		--live) live=1; shift ;;
+		--backup) backup=1; shift ;;
 		*) die "unknown flag $1" ;;
 		esac
 	done
 	[ -n "$src" ] && [ -x "$src" ] || die "--bin PATH: the Linux binary for this machine"
+	# restic (plans/lose-the-machine.md, L3): with --backup, installed when missing and checked
+	# before anything else changes; without it, only said.
+	if [ "$backup" = 1 ] && ! command -v restic >/dev/null 2>&1; then
+		DEBIAN_FRONTEND=noninteractive apt-get install -y -q restic >/dev/null 2>&1 || die "--backup: restic could not be installed from the distribution (apt-get install restic); nothing was changed"
+	fi
+	rmin=0.16.4 rver=$({ restic version 2>/dev/null || true; } | awk '$1 == "restic" { sub(/^v/, "", $2); print $2 }')
+	if [ -n "$rver" ] && [ "$(printf '%s\n%s\n' "$rmin" "$rver" | sort -V | head -1)" = "$rmin" ]; then
+		say "restic $rver, for volumes' backups"
+	elif [ "$backup" = 1 ]; then
+		die "--backup: restic ${rver:-is not there or does not run}${rver:+ is older than $rmin, the lowest this build runs}; nothing was changed"
+	else
+		say "restic ${rver:-is not installed}${rver:+ is older than $rmin}: no volume can be backed up from this node (install --backup installs it)"
+	fi
 	install -d -m 700 /etc/nextgen /var/lib/nextgen /var/lib/nextgen/server /var/lib/nextgen/agent
 	install -d -m 755 /var/lib/nextgen/images
 	install -m 755 "$src" "$BIN.new" && mv -f "$BIN.new" "$BIN"

@@ -87,6 +87,7 @@ type Agent struct {
 	adopt    *adoption // what adoption found, acted on at the first welcome
 	bootID   string    // this boot's ID
 	vols     *vols     // the node's volumes
+	bk       *backups  // the node's backup runs (backup.go)
 	gw       *gwState  // the gateway's socket; nil with no gateway user
 	out      *outside  // the resolver and its answers (outside.go)
 	// gwReports is each gateway of the last Assign, served or refused (Report.gateways).
@@ -146,6 +147,8 @@ func Run(o Options) int {
 	}
 	ag.vols = newVols(ag)
 	ag.vols.scan()
+	// Before the first report: a backup run cut by a kill is reported failed (backup.go).
+	ag.backupStart()
 	ag.adoptRead() // reads only: the machine changes after a welcome
 	if err := ag.gatewayStart(); err != nil {
 		fmt.Fprintln(os.Stderr, "nextgen agent:", err)
@@ -384,19 +387,21 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 	}
 	var echo, version, seq uint64
 	last := map[ident.ID]string{}
-	lastVols, lastGws := "", ""
+	lastVols, lastGws, lastBk := "", "", ""
 	report := func() bool {
 		defer timed("report", time.Now())
 		inv := ag.inventory()
 		seq++
 		vr := ag.volReports()
 		gr := ag.gatewayReports()
-		r := nodeproto.Report{Session: sess, Seq: seq, Echo: echo, AssignVersion: version, Executions: inv, Volumes: vr, Gateways: gr}
+		br := ag.backupReports()
+		r := nodeproto.Report{Session: sess, Seq: seq, Echo: echo, AssignVersion: version, Executions: inv, Volumes: vr, Gateways: gr, Backups: br}
 		if err := c.Send(nodeproto.Msg{Report: &r}); err != nil {
 			return false
 		}
-		last, lastVols, lastGws = signatures(inv), volSig(vr), fmt.Sprint(gr)
+		last, lastVols, lastGws, lastBk = signatures(inv), volSig(vr), fmt.Sprint(gr), backupSig(br)
 		ag.sent(inv)
+		ag.backupSent(br)
 		return true
 	}
 	if !report() {
@@ -415,6 +420,7 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 			case m.Assign != nil:
 				t0 := time.Now()
 				ag.vols.set(m.Assign.Volumes) // before the instances: their starts read it
+				ag.backupAssign(m.Assign.Volumes)
 				ag.assign(m.Assign.Instances)
 				ag.gatewaySet(m.Assign)
 				ag.rulesLater()
@@ -445,7 +451,8 @@ func (ag *Agent) session(c *nodeproto.Conn, sess nodeproto.SessionNo) (int, bool
 		case <-ag.changed:
 		case <-tick.C:
 			// A change is a change of state, readiness, exit, ports or kills; times are not.
-			if (!sameSigs(last, signatures(ag.inventory())) || volSig(ag.volReports()) != lastVols || fmt.Sprint(ag.gatewayReports()) != lastGws) && !report() {
+			if (!sameSigs(last, signatures(ag.inventory())) || volSig(ag.volReports()) != lastVols || fmt.Sprint(ag.gatewayReports()) != lastGws ||
+				backupSig(ag.backupReports()) != lastBk) && !report() {
 				return 0, false
 			}
 		}

@@ -301,7 +301,7 @@ func size(n int64) string {
 	return fmt.Sprintf("%d bytes", n)
 }
 
-func short(id string) string {
+func backupShort(id string) string {
 	if len(id) > 8 {
 		return id[:8]
 	}
@@ -326,13 +326,13 @@ func (o offline) list() int {
 			fmt.Printf("%s: no backups\n", r)
 			return nil
 		}
-		fmt.Printf("%s: %d backups, the newest %s taken %s, %s\n", r, len(ss), short(n.ID), n.Time.UTC().Format(time.RFC3339), age(o.now.Sub(n.Time)))
+		fmt.Printf("%s: %d backups, the newest %s taken %s, %s\n", r, len(ss), backupShort(n.ID), n.Time.UTC().Format(time.RFC3339), age(o.now.Sub(n.Time)))
 		for _, s := range ss {
 			sz, err := c.SnapshotSize(ctx, s)
 			if err != nil {
 				return err
 			}
-			fmt.Printf("  %s %s %s tags=%s\n", short(s.ID), s.Time.UTC().Format(time.RFC3339), size(sz), strings.Join(s.Tags, ","))
+			fmt.Printf("  %s %s %s tags=%s\n", backupShort(s.ID), s.Time.UTC().Format(time.RFC3339), size(sz), strings.Join(s.Tags, ","))
 		}
 		total += len(ss)
 		return nil
@@ -365,10 +365,10 @@ func (o offline) status(maxAge time.Duration) int {
 			fmt.Printf("STALE %s: no backup at the target\n", r)
 			bad = append(bad, r.String())
 		case o.now.Sub(n.Time) > maxAge:
-			fmt.Printf("STALE %s: the newest backup %s was taken %s, %s, over --max-age %s\n", r, short(n.ID), n.Time.UTC().Format(time.RFC3339), age(o.now.Sub(n.Time)), maxAge)
+			fmt.Printf("STALE %s: the newest backup %s was taken %s, %s, over --max-age %s\n", r, backupShort(n.ID), n.Time.UTC().Format(time.RFC3339), age(o.now.Sub(n.Time)), maxAge)
 			bad = append(bad, r.String())
 		default:
-			fmt.Printf("ok %s: the newest backup %s was taken %s, %s\n", r, short(n.ID), n.Time.UTC().Format(time.RFC3339), age(o.now.Sub(n.Time)))
+			fmt.Printf("ok %s: the newest backup %s was taken %s, %s\n", r, backupShort(n.ID), n.Time.UTC().Format(time.RFC3339), age(o.now.Sub(n.Time)))
 		}
 		return nil
 	})
@@ -450,10 +450,10 @@ func (o offline) pruneOne(ctx context.Context, r repoSpec, c *restic.Client, kee
 	}
 	n2, _ := restic.Newest(after)
 	if !ok || n2.ID != newest.ID || len(after) != keep {
-		return fmt.Errorf("after the prune the repository holds %d backups, newest %s; wanted %d, newest %s", len(after), short(n2.ID), keep, short(newest.ID))
+		return fmt.Errorf("after the prune the repository holds %d backups, newest %s; wanted %d, newest %s", len(after), backupShort(n2.ID), keep, backupShort(newest.ID))
 	}
 	fmt.Printf("%s: kept the newest %d of %d backups, the newest %s taken %s; forgot %d and pruned what they alone used\n",
-		r, keep, len(before), short(newest.ID), newest.Time.UTC().Format(time.RFC3339), len(before)-keep)
+		r, keep, len(before), backupShort(newest.ID), newest.Time.UTC().Format(time.RFC3339), len(before)-keep)
 	return nil
 }
 
@@ -476,7 +476,7 @@ func (o offline) fetch(id, to string) int {
 		if err := c.Restore(ctx, want, to); err != nil {
 			return err
 		}
-		fmt.Printf("%s: restored backup %s into %s, every file checked by restic\n", r, short(want), to)
+		fmt.Printf("%s: restored backup %s into %s, every file checked by restic\n", r, backupShort(want), to)
 		return nil
 	})
 	if failed > 0 {

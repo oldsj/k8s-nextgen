@@ -724,3 +724,87 @@ From `experiments/first-build`:
 "Plan, `view volume` and `status` say what is backed up and what is not: each volume's target, repository, period and count wanted, or why it has none. A volume backed up to nothing warns W0302 at every change, and the target cannot be deleted while volumes are backed up to it."
 
 At the merge of L2, two lines changed by the supervisor. A volume's repository is named flat, `ADDRESS/root.home.pg-data` (the tenant's full path with a dot for each "/", a dot and the volume), not `ADDRESS/TENANT-PATH/VOLUME`: slice L3 measured that the backup server makes no repository deeper than two path segments. New: for the owner to overturn. The class warning's code is W0303.
+## Build log: L3
+
+Built on `964d386`, release 10, node protocol 14. One builder, in its own worktree, on one fresh test machine (Ubuntu 24.04, amd64, 2 CPUs, 2 GiB, a 20 GiB data disk); nothing committed. No seed, release or protocol change; no new seeded controller. Protocol 14's `Volume.Backup` (a `BackupOrder`) and `Report.Backups` (`BackupRun`) are used as declared.
+
+### What was built
+
+- `internal/agent/volume/snapshot.go` (new): a snapshot of a volume's logical volume, `ngsnap-ID` beside `ngv-ID`, so the volume list, the inventory and the candidate rule do not see it. Its size is a tenth of the volume's, at least 64 MiB, rounded up to 4 MiB; with less free room in the group the call refuses with both figures and makes nothing. Also: whether a snapshot filled, its removal, the list of snapshots left, and a read-only mount (`ro,nodev,nosuid,noexec,noatime`).
+- `internal/agent/agent/backup.go` (new): one run, in order: take the node's backup lock, clean what a cut run left, write a record "running", find restic, snapshot, mount it at `/run/nextgen/backup/<label>`, make or open the volume's repository, remove stale locks, run restic over `data` with the tags `store=<store's identity>`, `key=<root key's identifier>` and `volume=<label>`, unmount and remove the snapshot (a snapshot that filled fails the run), ask the target for its list on a new restic process and find the backup in it, write the record "done" with the backup's identifier, time, bytes added and the number listed. Each failure is one line in the record and the log. For an order, the agent starts a run for each order it has not seen on a volume it holds, keeps the record in its state directory, reports it in `Report.Backups` (to a server at protocol 14 or later), and forgets it once it has been sent and the order is gone. At start, before the first report, it marks a record left "running" failed, kills a restic still working under `/run/nextgen/backup`, unmounts and removes what is left there, and says each in its log.
+- `internal/agent/agent/agent.go`: four lines: the cleanup before the first report, the runs in each report, a new report when they change, the orders read from each assignment.
+- `cmd/nextgen/agent_backup.go` (new), and one line each in `agent.go` and `agent_usage.go`: `nextgen agent backup --volume-group VG --volume LABEL|ID --repo URL --credential FILE --secret-key FILE [--store ID] [--dir DIR] [--restic PATH] [--cacert FILE] [--timeout D]`, run as root. It runs the same code an order runs, derives the volume's repository key from the root key's file in memory (tenant path `root/<label's directory>`, as the assignment names volumes), keeps its record apart, in `DIR/backup-runs-by-hand`, which is never reported, and logs to the agent's log.
+- `scripts/home-trial/install.sh`: `install --backup` (passed on by `fresh`) installs restic from the distribution when it is missing, and refuses before anything changes when it cannot or when restic is older than 0.16.4. Without `--backup`, install installs nothing and prints one line: restic's version, or that no volume can be backed up from this node. On a machine already installed nothing changes: without `--backup` the new lines only run `restic version`. The line that writes a new `/etc/nextgen/backup.env` is not touched.
+- `scripts/backup-node.sh` (new): the slice's script. `BACKUP_SSH` names the command that reaches a test machine; without it, SKIP. It starts a server and an agent by hand, `examples/postgres`'s pg on a 256 MiB volume with its writer, and rest-server 0.15.0 (the release binary, checked against a pinned SHA-256) on loopback with `--append-only --private-repos`.
+
+### Thin pool, and what a snapshot is here
+
+The build has no thin pool: every volume is a thick linear logical volume (`lvcreate --type linear`). A snapshot is a classic LVM copy-on-write snapshot, made for one run in the group's free room and removed when the run ends. While it exists, the first write to each block of the volume copies the old block into it, so the running app pays a write cost for the run's length and the snapshot fills with what the app writes. It is the volume as a power cut at that instant would leave it: `lvcreate` suspends the device, which freezes the filesystem, and Postgres replays its own log (L3.2).
+
+### Results
+
+From `experiments/first-build`, `BACKUP_SSH=<the machine> BACKUP_VG=<a group on its data disk> scripts/backup-node.sh`, twice, both passing L3.1 to L3.6 (figures from the second, with `BACKUP_MEASURE_MIB=1024`):
+
+- `PASS L3.1 Postgres takes writes; a backup is taken; the snapshot is gone afterwards and the writer never stopped`. The run took 6.8 s and sent 27 550 828 bytes; the writer went from row 62 to 126 during it, its longest gap between acknowledgements 242 ms (224 ms in the first run). The target lists the backup with the three tags.
+- `PASS L3.2 the backup restored into a scratch directory starts a scratch Postgres that replays its log and shows rows 1 to K with no gap, K between the last row acknowledged before the run and the first after it`. "database system was not properly shut down; automatic recovery in progress", "redo starts at ..."; rows 1 to 65, with 62 acknowledged before and 127 the first after.
+- `PASS L3.3 the agent is killed during a run: at its restart the snapshot is removed, the run is reported failed, and the next run is good`. The process running the backup gets SIGKILL while restic works in the mounted snapshot (the target held with SIGSTOP so the run cannot end first). The snapshot, its mount and the orphaned restic are left; at the agent's restart all three are gone, the log says "failed: the run was cut: ...", the record says failed, and the next run is the third backup listed.
+- `PASS L3.4 a volume group with no room: the run fails with the two figures and the volume is untouched`. "no room for a snapshot: the volume group ... has 0 bytes free, and a snapshot of this volume needs 67108864 (a tenth of its 268435456 bytes, at least 67108864); nothing was changed".
+- `PASS L3.5 a wrong credential: the run fails with one line, and neither the credential, the key nor a file's name is in the line, the agent's log or a file on disk`. "restic open: the target refused the credential (HTTP 401)". The credential, the wrong one, the root key and the volume's repository key were searched for in every file from `/` but `/proc`, `/sys` and `/dev`, the script's own inputs and the scratch restore excepted. File names were searched for in the line and the log only.
+- `PASS L3.6 a second backup of a 256 MiB volume with a few changed rows sends under 16 MiB`. 534 522 bytes (534 747 in the first run), against 27 550 828 for the first backup.
+- L3.7 not run: it waits for L1 to order a run. The agent's half of an order is built and compiles, and was not run against a server.
+- **Measured once, 1 GiB.** A volume holding 1 073 741 824 bytes of random data: the first backup sent 1 073 793 249 bytes in 17.6 s; the second, after 1 MiB of one file was rewritten, sent 3 941 042 bytes in 3.7 s. The target was on the same machine, over loopback; across a network the link bounds it.
+- `scripts/precheck.sh scripts/backup-node.sh`, NEXTGEN unset: `PRECHECK PASS`. `gofmt -l cmd internal`: nothing.
+
+### Break
+
+The run left its snapshot in place (the removal replaced by no error, the unmount kept). The script with that binary: "FAIL in step "L3.1 a backup while Postgres takes writes": a snapshot is still in ngbackup after the run". Restored; the passing runs are of the restored code.
+
+### Facts found
+
+- **rest-server 0.15.0 makes no repository deeper than two path segments.** With restic 0.16.4, `init` at `/USER/NAME` works; at `/USER/root/home/pg-data` or `/USER/home/pg-data` the server answers 404, with or without `--private-repos`. So a repository address of the form `ADDRESS/TENANT-PATH/VOLUME` fails on this server whenever the tenant path has a `/`, and under `--private-repos` always. The script names its repositories `/USER/root-home-pg-data`, as L0b's did. Run once; later rest-server versions not tried.
+- A SIGKILL of the process running restic leaves restic running, orphaned, in the snapshot's mount: `internal/restic` sets no parent-death signal. The cleanup at start kills it.
+
+### Differs from the plan
+
+- The node takes the repository's whole address from the order (`Repository.Address`) and builds none itself, so it follows whatever form the control plane gives. See the fact above about that form.
+- install cannot know whether a target is declared (that is in the store), so it refuses a node without restic only when given `--backup`, not "when a target is declared".
+- The script's variable is `BACKUP_SSH`, not `STAGE4_VM`.
+- The plan says the credential and the key are "in the agent's memory and the child's environment". They go down inherited pipes, as L0b built, not in the environment. The root command reads the credential from a file the person gives. For an order with a private certificate authority, the agent writes the authority (public) to `DIR/backup-ca/<run>.pem` and removes it after the run.
+
+### Not verified
+
+- A snapshot that fills during a run (the check is built: the run fails, and nothing is counted).
+- An order through a server and a report back (L3.7, after L1), including the agent forgetting a record once sent.
+- A target with a private certificate authority (`--cacert`, `CAPEM`).
+- restic 0.17 or later on the node; an arm64 node; a target across a network.
+- Two volumes' runs at once (the node runs one at a time; the others wait on the lock).
+- File names in files on disk (searched for in the line and the log only).
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** `install --backup` installs and checks restic; without it, install says and does nothing.
+2. **New: for the owner to overturn (code).** `agent backup` names a volume's tenant `root/<label's directory>`, the inverse of the assignment's naming, to derive the key.
+3. **New: for the owner to overturn (code).** The order's `Repository.Key` is the volume's repository key as 64 hex digits; anything else fails the run.
+4. **New: for the owner to overturn (design).** A node runs one backup at a time; the others wait. Snapshots of several volumes at once would need the room of all of them.
+5. **New: for the owner to overturn (code).** An empty store identity is tagged `store=none`.
+6. **New: for the owner to overturn (code).** A run by hand is recorded apart and never reported to the control plane.
+7. **New: for the owner to overturn (code).** The tags `store=`, `key=` and `volume=<label>`, and the mount at `/run/nextgen/backup/<label>`, fixed by the label so that restic finds the previous backup as its parent.
+8. **New: for the owner to overturn (code).** The cleanup at start kills any process whose working directory is under `/run/nextgen/backup`.
+9. **New: for the owner to overturn (code).** `BackupRun.SizeBytes` carries the bytes the run added at the target, not the volume's size.
+
+A line outside this slice's files: in `internal/restic/restic.go`, set a parent-death signal on the child (Linux: `cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}`), so that a killed agent takes restic with it; the cleanup at start would then be the second guard.
+
+### For the ADRs and `CONTEXT.md`
+
+The ADR on volumes: "A backup reads a copy-on-write snapshot of the volume, made in the volume group's free room for the run's length (a tenth of the volume, at least 64 MiB) and removed after; the copy is crash-consistent, as a power cut leaves it. With no room the run fails and the volume is untouched." `CONTEXT.md`: no new term; a snapshot is only the run's temporary copy, never a kept backup.
+
+### Invariants the steps prove
+
+1. A run leaves no snapshot and no mount, whether it ends well, fails, or is killed (the last at the agent's next start) (L3.1, L3.3, L3.4).
+2. A backup is the volume at one instant: restored, the app recovers it as after a power cut and holds every acknowledged row up to that instant, with no gap (L3.2).
+3. A run does not stop or restart the running app (L3.1).
+4. No secret reaches the line, the agent's log or a file (L3.5).
+
+### The feature-table sentence
+
+"A node backs up a volume from a copy-on-write snapshot with restic to a target that cannot delete, without stopping the app; a second backup sends only what changed, and a killed run leaves nothing behind once the agent restarts."

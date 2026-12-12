@@ -1,0 +1,357 @@
+# Release 11: declared files stored once, and every other seed change gathered
+
+Release 10 is closed: an install that keeps its store took it. So any change to the seed is now release 11, and release 11 must carry a release 10 store forward ([carry-forward.md](carry-forward.md)). Seed changes are gathered into as few releases as possible, so this plan decides, once, everything release 11 holds, before anything is built.
+
+It has three parts. Part 1 is the piece the goal in force names next: "declared files stored once by digest (before pages multiply)". Part 2 lists every other line a builder named as needing a seed or protocol change, each in or out. Part 3 is the build and the raise.
+
+It was written on 12 December 2026 at commit `4663769`, release 10, node protocol 14. No code was written for it. Every "today" below was read from the code at that commit, and the place is named. One measurement was run, on a laptop with a fake node, and is given with what it does not show. Codes written `P0409`, `Q0203`, `R0117` and `R0118` are **placeholders**: no code was allocated. Release 11 and node protocol 15 are the next numbers; the supervisor gives them.
+
+## Part 1. Declared files stored once by digest
+
+### What happens today, checked against the code
+
+| What | Where | Fact |
+|---|---|---|
+| A workload's files are inline in the workload | `internal/kinds/seed.go`, `fileRecord`, `workload.files` (field 17) | A list of records: `path`, `text` or `base64`, `mode`, `user`. One file is bounded by the type: 524288 characters of text or 699052 of base64 |
+| A workload's cap | `internal/nodeproto/filerule.go`, `internal/admission/files.go` | 64 files, 512 KiB in all once decoded, refused at plan (P0104) and again by the node |
+| The placement copies them | `seed.go`, the placement kind's `copies`; `internal/admission/decide.go` | Admission copies `workload.files` into `placement.files` from the workload revision it reads, whatever the controller's row says. Every placement generation is a new placement object |
+| An update carries the old value | measured below | A put that changes a file writes the whole `files` field twice to the log: the old value and the new |
+| History keeps every version | the store's `h_` table of each kind | Every revision of a workload and every placement is a whole row in history. The store has no history horizon: nothing in `internal/store` removes a history row (read, not run) |
+| Earlier placements stay | measured below | After three generations each, all thirty placement rows were still live rows in the placement table, each with its copy of the files |
+| What a node is sent | `internal/view/read.go` (`nodeFiles`), `internal/session/files.go` | Every file of every instance on the node, decoded and sent as base64, in every assignment set. One set is one frame of at most 4 MiB less 64 KiB (`AssignBudget`, 4128768 bytes), so a node carries about 3 MiB of declared files, about five workloads at the cap |
+| Past the frame | `session/files.go`, `fitFrame` | The instance newest to the node is sent no files and does not start; R0115 opens on its workload; plan warns |
+| An agent below protocol 12 | `session/files.go`, `filesForVersion` | It is sent a delivery that refuses the start in place of the files |
+| One changeset | [home-cluster.md](home-cluster.md), "Build log: 1.2", fix round | At most 8 MiB: eight workloads at the cap were accepted in one, twenty refused |
+| What the design says | `docs/design.md`, "Configuration files are part of the workload" | "Storing content once by digest, and sending a node only what it lacks is the intended correction; it is not built and not decided." This plan decides it |
+
+So a workload at revision R with G placement generations holds, of each file: in the log about 2R - 1 copies from its puts and G from its placements; in the store's tables one current copy, R in the workload's history, and 2G in the placements and their history.
+
+### Measured once
+
+On a laptop, a throwaway store, one fake node, the tree's binary at `4663769`. A script of the plan's own, not in the tree, applied ten workloads in one tenant, each with one text file of 204800 bytes that does not repeat, and waited for each to converge on the fake node. Three runs, each a single run:
+
+| Run | What was applied | Bytes of file content | Log segment | `state.db` | Both, less the run with no files | For each byte of content |
+|---|---|---|---|---|---|---|
+| A | each page applied three times, its file changed each time | 6,144,000 declared in all; 2,048,000 live at the end | 16,722,042 | 21,676,032 | **36.9 MB** | 6.0 bytes stored for each byte declared; 18 for each live byte |
+| B | each page applied once, then restarted twice by a change to another field | 2,048,000, never changed | 8,529,149 | 21,676,032 | **28.7 MB** | 14 |
+| none | the same thirty applies with no file | 0 | 335,403 | 1,155,072 | - | - |
+
+Sizes are after a clean stop. While the server ran, the database's write-ahead file held about 10 MB more in runs A and B.
+
+Where run A's bytes are:
+
+- **The log, 16.4 MB more than with no files.** The workloads' changesets are 10.28 MB: the first put carries the file once, each later put carries the old file and the new. The placements are 6.22 MB: one copy for each generation.
+- **`state.db`, 20.5 MB more.** The workload table holds 2.06 MB (the ten live rows). The workload's history holds 6.17 MB (thirty revisions). The placement table holds 6.17 MB (thirty rows, all live). The placement's history holds 6.17 MB.
+
+Run B is the case that grows without anyone changing a file: the two restarts added 4.1 MB to the log and 8.2 MB of placement rows and history, and the workload's history took a whole copy of the unchanged files at each revision.
+
+The fake node printed 255 file lines in each run. It prints every file it holds each time the set of files it is sent changes, so thirty distinct files were carried in sets at least 255 times: 52 MB before base64. That is a lower bound; sets sent for other reasons are not counted.
+
+**Not shown by this:** a real node; more than one tenant; files as base64; what a snapshot of the log gives back; a workload that fails and restarts on its backoff (the fix round of 1.2 measured 6 MB in two minutes for two such workloads).
+
+### What it should cost instead
+
+A content stored once costs the store three copies in this build: its insert in the log, its row, and its row in history. Nothing more is written when a workload that uses it restarts, when another field of the workload changes, or when a second workload in the tenant declares the same file. Run B should come to about 6 MB in place of 28.7, and run A to about 18 MB in place of 36.9. Slice F1's script measures both again and fails above a bound (Part 3).
+
+### Decisions
+
+Each is **new: for the owner to overturn**, and says design or code.
+
+#### 1. The bytes are held by a kind of their own, in the store. **Design.**
+
+- **A. A declared kind, `file_content`, one object for each distinct content.** Its fields: `sha256` (the digest of the decoded bytes, 64 hex digits, required), `size` (bytes, required), and one of `text` and `base64`, as the first declaration gave it. It is in the store, so it is in the log, in history, in an as-of read, in the store's backup and in a restore, with no new mechanism.
+- **B. A folder of files beside the store, named by digest,** as the sealed secrets file sits beside it. The log would carry digests only. Rejected: a second place that the store's backup, a restore, a later second member and an as-of read would each have to learn, and a write that is not in the changeset's transaction.
+- **C. Keep the bytes in the workload and stop copying them to the placement.** The placement would name its workload's revision and the session would read the files as of it. It removes the placement's copies, about half of run A. Rejected: a changed file still writes old and new, a restart of the control plane's reads still loads every file with every workload, and two workloads still hold two copies.
+
+**Recommended: A.** Cost: three copies of each content in the store's files, where B would hold one; and the bytes of a content that is no longer used stay in history and in the log, as every revision of every object does, until the store has a history horizon. It is not the design's artifact: an artifact is large data in the artifact registry, which is not built. A file's content stays capped at 512 KiB.
+
+The kind's name is the plan's. `content` and `file` are the other candidates; `blob` is on the glossary's Avoid list.
+
+#### 2. One copy for each tenant, never shared across a tenant line. **Design. Isolation.**
+
+A content object lives in the tenant of the workload that declares it. A reference resolves in the referrer's own tenant, as every reference but the four root-only kinds does (`internal/admission/refs.go`), and a child tenant holds its own copy.
+
+- **What a tenant can observe of another tenant's files: nothing.** Its plan of a file another tenant holds says "new", because plan reads only its own tenant. Its write budget is charged the same. Its token gets the not-found answer for the other tenant's object, by name and by identity, as for any object (ADR 0022). Knowing a digest gives no way to refer to another tenant's content.
+- **On a node** the agent keeps fetched content in a folder for each tenant (decision 9), so a start in one tenant is not made faster by another tenant's file.
+- **Rejected: one copy for the cluster.** It saves the second copy when two tenants declare the same file. It costs a rule for what plan, the write budget, the quota and the time of an apply may show, since each can say "someone already holds this"; a reference that resolves outside the tenant; and a delete that must count referrers in tenants the writer cannot read. A home cluster's pages sit in one tenant or a few.
+
+Cost: the same file in two tenants is stored twice.
+
+#### 3. The object's name is the digest in base32. **Code.**
+
+An object's name is at most 63 characters of lower-case letters, digits and hyphens (`internal/kinds/validate.go`), and a SHA-256 in hex is 64. The name is the digest's 32 bytes in lower-case base32 without padding: 52 characters. The `sha256` field holds the hex, and plan, view and the fake node print the hex, as today, so a person compares with `shasum` and never types the name. The turn computes both from the bytes; a declared digest is never trusted.
+
+Rejected: the first 63 hex digits as the name. It can be read against `shasum`, but it is a digest cut short used as a name. Rejected: a longer name for one kind.
+
+#### 4. A file refers to its content by a typed reference inside the file record. **Code.**
+
+`workload.files` and `placement.files` keep their record, and the record gains two sub-fields, last: `content`, a reference to `file_content`, and `size`. A stored file then holds `path`, `mode`, `user`, `content` and `size`, and neither `text` nor `base64`: about 150 bytes.
+
+- **The workload's reference is a dependency reference,** stored and indexed by target like a mount's reference to its volume. So "which workloads use this content" is a lookup (`nextgen referrers`), and a delete of a content that a live workload uses is refused (P0301).
+- **The placement's copy is copied by admission as today,** by the same `copies` entry, so the kind's `copies` does not change. It is a name, not a stored reference: a decision's row writes only its belongs-to reference today (`internal/admission/decide.go`), and this plan does not change that. A generation is a placement, so it refers the same way.
+- **Rejected: a second field beside `files`,** a list of references by position. The placement would have to copy it, and a change to a kind's `copies` is refused by the release compiler (P0512).
+
+Cost: the release compiler must learn one more compatible change, a list of records that gains a sub-field that is not required (decision 11). Today it refuses that with P0508.
+
+#### 5. Content is collected: removed in the entry that drops its last use. **Design.**
+
+Deletion is both refused and collected. A content that a live workload refers to cannot be deleted. A content that no live workload refers to is deleted by the turn itself:
+
+- **A put that changes a workload's files** deletes, in the same entry, each content the old revision used that no live workload in the tenant uses after the changeset. Nothing holds it then, so the entry carries its retire and its tombstone, as a person's delete does.
+- **A delete of a workload** deletes its contents the same way. The retiring workload keeps its references until its tombstone, so each content waits for the workload and goes after it, by the retirement controller, as a volume deleted with its workload does.
+- **A rollback** is the old declaration applied again. Its content is written again if it was removed.
+
+What "removed" gives back in this build: the object is gone from lists, from the quota and from the name. Its bytes stay in history and in the log. What the store's tables give back at a tombstone was not measured.
+
+Options not taken: never collect, and let a person delete (`P0301` guards a used one), which fills the quota with dead content; keep the last unused revision for a rollback, which doubles what an edited page holds.
+
+Cost: a rollback after a change writes the old content to the log again. And one window, for an agent below protocol 15 only: between a put that removes a content and the instance's next generation, an assignment set built for the old generation cannot carry the removed file, so that generation, if it restarts in that window, does not start. The next generation follows as soon as the instances controller decides it. An agent at 15 holds the file by digest and is not affected.
+
+#### 6. The turn does it; a person still declares content inline. **Code.**
+
+A declaration does not change: a file is a path and its `text` or `base64`. At the start of its evaluation the turn expands the changeset: for each workload put it hashes each file, adds a put of the content object when the tenant holds none of that name, rewrites the file to its reference and size, and adds the deletes of decision 5. Then evaluation runs as for any changeset, so references, the plan's lines, the write budget and the entry are the ordinary ones.
+
+- A person's own put or delete of a `file_content`, and a file that sets `content` or `size`, are refused (`P0409`), as a `sign_in` is written only by its command (P0408). So a content object's name is always the digest of its bytes.
+- The writer rule (P0401) does not apply to the kind: a content has one writer in the store, and a second person who changes the workload would otherwise be refused the delete of what the first wrote. What protects a content in use is its reference.
+- Rejected: the command line splits the files out before it posts. A caller of the API that sends inline content would then store it inline.
+
+Cost: a changeset's entry holds rows the person did not write. Plan names each one (decision 7).
+
+#### 7. What plan and view print. **Code.**
+
+Plan keeps today's lines under a workload: each file's path, size, SHA-256, mode and owner, both digests of a changed file, the total against the cap, and never a file's content. It adds:
+
+- after each file, `stored: new, N bytes` or `stored: already in this tenant`;
+- a line for each content the changeset removes: `content sha256 H, N bytes: no longer used, removed`;
+- one line for the tenant: bytes of content after this changeset, of its quota;
+- for a workload carried from release 10 that still holds its files inline: `files stored inline since release 10; stored once at their next change`.
+
+`view workload` lists the files with their digests. `get workload --field files` prints references, not content. A new read-only command, `nextgen files --tenant T`, lists the tenant's contents: digest, size and how many files use each. A person who may read the tenant reads a content with `get file_content NAME`, as they read it inside the workload today.
+
+#### 8. The limits. **Design.**
+
+- **One file:** 512 KiB once decoded, as today, by the content kind's own types.
+- **One workload:** 64 files and 512 KiB in all, as today. Both are plan's, not the seed's, so they can be raised later with no release, once protocol 15 has removed the frame's bound.
+- **One tenant: a quota, `tenant.files`,** a quantity of bytes, default `64Mi`, at most 1 GiB. It counts the distinct contents the tenant's live workloads use after the changeset, each once. A changeset that would pass it is refused at plan (`Q0203`), naming the bytes held, the bytes asked and the quota. Each tenant has its own; a parent's quota does not bound its children's.
+- **Rate:** the tenant's write budget, unchanged. A new content is charged once, to the line that wrote it.
+
+Options not taken for the quota: none (the store's disk is then bounded only by the write budget's rate); a fixed figure in code (a second release to make it a field); the memory quota's tree, where the nearest tenant with a quota holds the sum of those below. The tree is the model two tenants built; it is more code than a prototype's file quota needs, and it is the choice to make if the owner wants one rule for both.
+
+Cost: a parent that makes many child tenants gives each 64 MiB.
+
+#### 9. A node is sent digests and asks for what it lacks: node protocol 15. **Design.**
+
+- **A. The session resolves each reference and sends the bytes, as today.** No protocol change. The frame's bound stays: about 3 MiB of files for each node, so about fifteen pages of 200 KiB, and R0115 past it.
+- **B. Protocol 15: an assignment's file carries its digest and size and no content.** The agent asks for a content it does not hold with a new message, `FileRequest` (the instance, its generation, the digest), and the control plane answers with `FileContent` (the digest, the bytes, or an error), one frame for each file. The session answers only for a digest that an instance in that node's own current assignment set uses, and reads it in that instance's tenant. The agent checks the bytes against the digest before it writes anything, keeps each content in a folder only root reaches, one folder for each tenant, for as long as an instance it is assigned uses it, and starts no instance that lacks a file (R0114, in the node's words).
+
+**Recommended: both, B as the last slices.** A is built first, inside the control plane, and is what every agent is sent until B lands. B removes the bound that pages meet first: ten pages of 200 KiB are 2.7 MB of base64 in a 4.1 MB set today. This is the design's "sending a node only what it lacks".
+
+Cost of B: a start now waits for a fetch when the node holds no copy, the agent keeps a cache it must clean, and one more message pair to keep in step. A set no longer needs any file's bytes to be built, so the window of decision 5 closes.
+
+#### 10. What an older agent sees. **Code.**
+
+A session below 15 is sent what release 10 sends it: the bytes inline, under the frame's bound, with R0115 past it. A session below 12 is refused the start, as today. The session computes the digest of a carried placement's inline file itself, so an agent at 15 is sent every file by digest, whatever form the store holds. R0115's help gains a sentence: an agent at protocol 15 has no such bound. A reworded diagnosis is a compatible change.
+
+#### 11. A release 10 store is carried forward additively, and old objects are read both ways. **Design. Data safety.**
+
+- **A. Additive.** The finalize entry adds the kind, the two sub-fields, the tenant's field, the diagnoses and the changed declarations, and rewrites no object. A workload and a placement made under release 10 keep their inline bytes and read exactly as before. Every reader takes both forms: `internal/view/files.go` gives a file's bytes from its `text` or `base64`, or from its content object. A workload is stored the new way at the next put that changes its files, which restarts it as that change already does.
+- **B. Rewritten at finalize.** One entry would move every workload's files into content objects and rewrite every placement. Rejected: the old bytes stay in history and the log, so it gives nothing back; it writes people's objects under the release's actor; it is the largest entry the standing install would ever take, at the moment a mistake costs most; and `carry-forward.sh` could no longer hold "every object reads the same but for added fields".
+
+**Recommended: A.** Cost: two forms in the readers for as long as this build lives. A carried workload whose files never change keeps writing them at each restart. Plan says which workloads those are (decision 7), and the raise's last step lists them, so the owner can change each once.
+
+The compiler's new rule (`internal/kinds/release.go`): a list of records may gain a sub-field that is not required. A stored record is keyed by sub-field identity and an absent sub-field holds nothing, so an old row reads as before. The new sub-fields are the last of the record, and `files` is the last field of both kinds, so a carried store and a fresh one give them the same identities. That last sentence is read from the seed's order, not run: slice S0 shows it.
+
+#### 12. One slice lands the whole seed and protocol 15 first, and release 11 stays open until the standing install takes it. **Code.**
+
+Part 3 says why and what release 10's shapes taught.
+
+## Part 2. What else goes into release 11
+
+A controller's declaration no longer refuses an older store: since "Build log: controller declarations" in [carry-forward.md](carry-forward.md), the one finalize entry writes a new declaration and updates a changed one. So a changed read costs the seed pin and nothing else, when it is gathered into a release that is open anyway. P0522 still refuses two things: a store made by another build of the same release, and a declaration that would strand rows. The first matters only while release 11 is open and amended (Part 3).
+
+A seed field cannot be taken out again (P0509) and a diagnosis's facts are fixed once a store holds one (P0514). So a line is IN only when its code is built before release 11 closes.
+
+### The lines builders named
+
+| Line | Named in | Seed | Protocol | In release 11? | Why |
+|---|---|---|---|---|---|
+| `controller:backups` reads `volume_node.contents`, and orders a volume's first run only once its node reports it made | [lose-the-machine.md](lose-the-machine.md), "Build log: bak1st", assumed 3; "Build log: L1", limits | one read in the declaration | - | **IN** | The agent's five-minute hold covers a current agent. This covers every node, an older agent and the fake node, and costs one read now or a release later |
+| `controller:backups` reads `workload.hold` and `workload.mounts`: no run while every workload that mounts the volume is held | "Build log: L1"; "Build log: L6", "Only one of L1's two gaps is closed" | two reads in the declaration | - | **IN** | Data safety: a backup taken while data is being restored under a hold is listed as good |
+| `controller:backups`'s `Due` names the target's wall-clock due time for R0901 | "Build log: L1", for others' files | one `Due` entry | - | **IN** | The declaration then says what the runtime already does; one line |
+| `RestoreOrder` carries the root key's identifier | "Build log: bakL6b", shortcuts | - | one field, `key_id`, left out when empty | **IN** | R0112 can then say whether the cluster's key changed or another cluster wrote the backup, without a second command |
+| `controller:sign-in` reads `sign_in.made` | [first-fifteen-minutes.md](first-fifteen-minutes.md), "Build log: sign1", F3 | one read in the declaration | - | **IN** | The code's five minutes are computed today from `ends` less the lifetime; a sign-in with a shortened life skips its due |
+| R0210's title, "no identity provider is declared", which now applies to groups only | "Build log: slice 7" | words of one diagnosis | - | **IN** | A reworded diagnosis is compatible, and the words are wrong today |
+| The stored sign-in's code cleared once admitted, or held as a keyed digest | "Build log: sign1", "can the stored code be cleared" | none needed: a keyed digest cut to 16 characters fits the field | a new meaning for `LiveSignIn.code` | **OUT** | A stored code opens nothing: it is sent for five minutes, admits one browser once, and needs the browser's own cookie. It needs no seed change later, only a protocol version and a gateway change. For the rewrite: store a keyed digest of anything a person types as proof |
+| Own codes for the two rules R0219 carries in new words | [two-tenants.md](two-tenants.md), "G3's fix", N-d | two diagnoses on `tenant` | - | **OUT** | The refusals say the right words under R0219 today; a code of its own changes nothing a person does |
+| A diagnosis when a route's groups are withheld from a node below protocol 13 | [home-cluster.md](home-cluster.md), 1.3, "What it rules out" | a read and a code | - | **OUT** | After the raise no agent of the install is below 13; the session's log line stands |
+| R0704 judged by a controller of its own | first-fifteen-minutes, "Build log: slice 5" | a new declaration | - | **OUT** | It is judged in the certificates pass and works |
+| A file's and a secret file's `user` held to 2147483647 by the type | home-cluster, 1.2, fix round | a narrowed bound | - | **OUT** | The compiler refuses a narrowed constraint (P0511), and plan already refuses the value by name |
+
+### What the second node asks
+
+[second-node.md](second-node.md) was written beside this plan and asks four things of release 11 (its decision 6). Two of them depend on a decision the owner has not made: its decision 3, a WireGuard path between nodes, departs from `docs/build-plan.md`, "Direction", which leaves the mesh to the rewrite. So each is answered for both cases.
+
+| Ask | Seed | Protocol | If the path is IN | If the path is OUT |
+|---|---|---|---|---|
+| 1. `node_session` gains `mesh_key` and `mesh_endpoint` | two fields with defaults on a decision kind; the sessions controller writes that kind already, so no declaration changes | - | **IN** | **OUT** |
+| 2. Protocol 15: `Hello` gains `mesh_key` and `mesh_endpoint`; `Assign` gains `peers`; `Assignment` gains `callers`; `Call` and `Backend` gain `node`; `Backend` gains `ready`; capability 3 | - | seven fields and a capability, in the same version as this plan's files and `key_id` | **IN** | **OUT** |
+| 3a. A diagnosis on `workload`: its node is silent (`R0117`) | one diagnosis, and its code in `controller:diagnoses`'s list | - | **IN** | **IN**: wanted either way |
+| 3b. A diagnosis on `workload`: its instance is on a node another node has no path to (`R0118`) | one diagnosis, and its code in the list | - | **IN** | **OUT** |
+| 4. `controller:instances` reads the memory of the placements on each node; `controller:diagnoses` raises the new codes | two changed declarations | - | **IN** | **IN**: placement by memory and the silent node are wanted either way |
+
+**Whether P0522 applies to ask 4, settled from the code.** Both are changed declarations. `controller:instances` reads placements today only through the workload it acts on (`rd("placement", "field:workload", ...)` in `internal/kinds/controllers.go`); the memory placed on each node is a read of every placement, a new read. `controller:diagnoses` lists its codes in `Diagnoses`, so a new code changes it; whether the silent node is read from the `node.session` observation it already declares, or needs `node_session` as a read, is its builder's to say. Neither refuses a release 10 store: `planDeclarations` (`internal/admission/declarations.go`) puts a changed declaration into the finalize entry. P0522 would refuse only a store made by an earlier build of release 11 itself.
+
+**Can the path's shapes be declared ahead at no cost, as release 10's were? No.** Release 10's shapes were not free (Part 3, "What release 10's shapes taught"), and two costs are permanent here:
+
+- a field of `node_session` cannot be removed by a later release (P0509), so two key fields that nothing fills would stay in every store, in history, for ever;
+- protocol 15's schema is pinned when an install takes it. A `peers` message that the path's builders then find wrong is protocol 16.
+
+**Recommended (new: for the owner to overturn; design).** Release 11 holds asks 3a and 4 whatever the owner decides. Asks 1, 2 and 3b go in only if the owner takes the path before release 11 closes, and then their code (second-node's slices C and N) is built and run on two real nodes before the raise. If the path is not decided by the time Part 1's slices and the lines above are shown, release 11 closes without it, and a path taken later is release 12 and protocol 16. Second-node's own fallback for ask 1, keys held in the control plane's memory, needs no seed.
+
+### What release 11 holds, in one list
+
+Either way: the kind `file_content`; the two sub-fields of the file record on `workload` and `placement`; `tenant.files`; `P0409` and `Q0203` (codes in Go); the three reads and the `Due` entry of `controller:backups`; `controller:sign-in`'s read of `made`; R0210 and R0115 reworded; `R0117` on `workload`; the changed declarations of `controller:instances` and `controller:diagnoses`; the compiler's new rule. Protocol 15: a file's `digest` and `size`, `FileRequest`, `FileContent`, and `RestoreOrder.key_id`.
+
+Only if the path is IN: `node_session.mesh_key` and `mesh_endpoint`; `R0118`; and in protocol 15, second-node's seven fields and capability 3.
+
+## Part 3. The build
+
+### What release 10's shapes taught
+
+[release-10-shapes.md](release-10-shapes.md) declared three plans' shapes in one slice, ahead of their code. What it gave: five builders worked side by side and none shared `internal/kinds` or `internal/nodeproto`. What it cost:
+
+1. **Shapes were wrong, and were found wrong only when their code was built.** The decision kind was renamed. `controller:backups`'s declaration lacked three reads and one `Due` entry. `controller:sign-in`'s lacked `made`. `LiveSignIn` gained a code. `RestoreOrder` still lacks the key's identifier. The declarations and the restore order are in Part 2 because release 10 closed before they were fixed.
+2. **The seed's pin moved at least twice and protocol 14's once,** each time by the supervisor, and each move of the seed's refused every test store made by the build before.
+3. **Fields were accepted and did nothing.** A tenant took names and a quota that nothing checked, and a volume read `backup: on` while nothing backed it up, until plan was taught to say so.
+4. **The hook was outside the slice's files:** one line in a package another builder held.
+5. **The owner had overturned "declare ahead, refuse at plan"** a day earlier ([home-cluster.md](home-cluster.md), decision 3), and allowed it again only inside one release, hours ahead, by the plan that uses the shapes.
+
+So, for release 11:
+
+- **One slice, S0, lands the whole seed and protocol 15 first** (decision 12). The alternative, each slice amending an open release 11, has every slice hold `internal/kinds` and the pin, one after the other. Recommended: S0 first.
+- **Only shapes whose code is built in this release are declared.** Each one is refused at plan until its slice lands (P0525).
+- **Release 11 stays open, and its seed and protocol 15 are amended in place, until the standing install takes it.** A slice that finds a shape wrong says so in its hand-back and does not edit `internal/kinds` or `internal/nodeproto`.
+- **The supervisor computes the pin:** a first pin when S0 merges, again at each amendment, and the final one when every IN slice has merged and passed its script, real-node steps included. The rehearsal and the raise use only the final pin.
+- **Each slice is given its hook line** in the package it does not hold, by name, in its brief.
+
+### Slices
+
+Sizes are **S** (one build and its script) and **M** (two of those). Every size is a guess.
+
+| Slice | Holds | Size | A separate check? |
+|---|---|---|---|
+| **S0. The shapes** | `internal/kinds`, `internal/release`, `internal/nodeproto`; a new `internal/admission/shapes11.go` and its one call; the fake node's decoding of protocol 15; `scripts/release-11-shapes.sh`; the kind count in `scripts/stage1.sh` | M | **Yes, one short pass,** on the claim that a release 10 store is carried unchanged: data safety |
+| **F1. Stored once** | `internal/admission/files.go` and its one call in `evaluate.go`; `internal/view/files.go` and the file lines of `read.go`; new files `internal/api/files.go` and `internal/cli/files.go`; `scripts/files.sh` | M | **Yes, one short pass,** on decision 2: isolation |
+| **F2. The control plane's half of protocol 15** | `internal/session`; `internal/fakenode`; `cmd/nextgen/fake_run.go` | M | **Yes, one short pass,** on "a node is given only content its own instances use": isolation |
+| **F3. The node's half** | `internal/agent` | M | No. The builder's break covers the digest check; the rest is delivery |
+| **B. Backups' reads, and the sign-in's** | `internal/controllers/backups.go` and `signin.go` | S | **Yes, one short pass,** on "no backup is ordered of a volume whose workloads are held": data safety |
+
+The order: S0 alone; then F1 and B side by side; then F2; then F3. F2 follows F1 because both read `internal/view`'s assignment.
+
+**Where this plan meets the second node's.** Its slice P holds `internal/controllers`, its slice C holds `internal/session`, `internal/view` and `internal/fakenode`, and its slice N holds `internal/agent`. So no two of these run at once: B and P; F1, F2 and C; F3 and N. Recommended: one builder holds `internal/controllers` for the release and builds B then P; C follows F2; N follows F3.
+
+#### S0. The shapes
+
+- **PASS lines:**
+  - `PASS pins: release 11's seed and protocol 15's schema are their pins; release 10's seed and protocol versions 10 to 14 are what they were`
+  - `PASS a release 11 server starts on a fresh store`
+  - `PASS a release 10 store is carried forward in one finalize entry: the plan's lines; a workload with declared files reads the same, byte for byte, and its instance keeps its identity, generation and start time` (`scripts/carry-forward.sh --expect carried`, from release 10's last commit)
+  - `PASS the file record's new sub-fields have the same identities on the carried store and on a fresh one`
+  - `PASS nextgen debug release-plan on a copy of the release 10 store prints the plan the server then prints, and writes no entry`
+  - `PASS declared and not built, each refused at plan by name: a put of a file_content, a file that sets content, a tenant's files quota`
+  - `PASS a fake node held to version 14 is sent what release 10 sent it`
+- **The break:** the compiler's new rule turned off. `carry-forward.sh --expect carried` then fails: the store is refused, P0508, with nothing written.
+
+#### F1. Stored once
+
+- **PASS lines:**
+  - `PASS ten pages of 200 KiB applied once and restarted twice: the store grows by under 4 bytes for each byte of content` (measured here at 14)
+  - `PASS the same ten pages applied three times, each file changed each time: the store grows by under 3.5 bytes for each byte declared` (measured here at 6.0)
+  - `PASS a restart of a page writes no file content: its placement's entry is under 4 KiB`
+  - `PASS plan prints each file's size and digest as before, says which contents are new and which the tenant holds, and prints no content`
+  - `PASS two workloads in one tenant that declare the same file share one content; when one drops it the content stays; when the last drops it the content goes in the same entry`
+  - `PASS a deleted workload's contents wait for it and go after it`
+  - `PASS tenant b declares a file tenant a holds: b's plan says new, b is charged for it, b holds its own object, and b's token gets the not-found answer for a's`
+  - `PASS a changeset that passes the tenant's files quota is refused, Q0203, and writes nothing`
+  - `PASS a person's put or delete of a file_content is refused, P0409`
+  - `PASS a workload carried from release 10 runs and restarts with its inline files, plan says they are inline, and a change to one stores them once`
+- **The break:** the content lookup made by name alone, without the tenant. The step for tenant b then fails: b's plan says "already", and b's workload refers to a's object.
+
+#### F2. The control plane's half of protocol 15
+
+- **PASS lines:**
+  - `PASS twenty-five pages of 200 KiB run on one fake node at version 15: every file is delivered, no R0115, and the assignment set encodes to under 64 KiB`
+  - `PASS the fake node is sent each content once, however many sets carry its digest`
+  - `PASS a node that asks for a digest no instance in its set uses is answered with an error and no bytes, and the server's log names the node`
+  - `PASS a fake node held to version 14 is sent the bytes inline, and the sixth workload at the cap opens R0115, as before`
+  - `PASS a restore order carries the root key's identifier`
+- **The break:** the session's check that the digest is in that node's set removed. The refusal step fails: the node is given another node's content.
+
+#### F3. The node's half
+
+On a real node, with `scripts/files.sh` and its `FILES_SSH` steps.
+
+- **PASS lines:**
+  - `PASS the real steps of files.sh pass on an agent at version 15: each file fetched once, written where only root reaches, bound read-only`
+  - `PASS a content whose bytes do not match its digest is not written, and the instance does not start (R0114, the node's words)`
+  - `PASS an instance restarted with the control plane stopped starts from the node's copy`
+  - `PASS the node's copies of a deleted workload's files are removed`
+  - `PASS R0112 names the cluster's key by the identifier the order gave`
+- **The break:** the digest check removed. The second step fails: the instance starts with the wrong file.
+
+#### B. Backups' reads, and the sign-in's
+
+- **PASS lines:**
+  - `PASS a volume its node has not reported made has no run ordered and no failure counted; the run is ordered when the node reports it made`
+  - `PASS a volume whose every workload is held has no run ordered; one is ordered when a hold lifts`
+  - `PASS a sign-in with a shortened life stops sending its code at the code's end`
+  - `PASS status reads undeclared_reads 0`
+- **The break:** the read of `hold` ignored. The second step fails: a run is ordered under the hold.
+
+### The rehearsal, and the steps from release 10 to release 11
+
+These are for the supervisor. This plan never touches the standing install.
+
+1. **The final pin.** Every IN slice merged and passed; `nextgen debug seed --check` and `debug protocol --check` print the pins the supervisor wrote.
+2. **`scripts/carry-forward.sh --expect carried`** from release 10's last commit, on a laptop. It makes a release 10 store with a workload that declares files, raises it, and holds every read to "the same but for added fields".
+3. **The plan of the real store, with nothing written.** Take a copy of the standing install's store directory from its newest store backup, and run `nextgen debug release-plan --dir COPY`. Expected: exit 0, and lines for one new kind, the changed `workload`, `placement`, `tenant` and (if the path is IN) `node_session`, the new and reworded diagnoses, and four changed declarations. Any refusal stops here, and the standing install is untouched.
+4. **`scripts/raise-rehearsal.sh`** on a fresh test machine, with `REHEARSAL_OLD_TREE` the release 10 tree: H.1 to H.5 as for release 10. Read also: a workload with declared files keeps its execution through the raise, the reboot and the agent's restart.
+5. **Before the raise:** a store backup taken and listed at the target, and every volume's newest backup good (no R0307). Release 10 refuses a raised store (P0506), so the way back is this backup, and what it loses is every write after it.
+6. **The raise,** as the rehearsal ran it: the control plane first. The agent at protocol 14 keeps its session and is sent the bytes inline. Then the agent, which then speaks 15.
+7. **After:** the install's own check; `controllers --order`; `status` reads `undeclared_reads` 0; `nextgen files` for each tenant; plan's line names each workload that still holds inline files.
+8. **Optional, the owner's:** change each such workload's files once, which restarts it once.
+9. **Release 11 is closed.** A later seed change is release 12.
+
+### What could go wrong
+
+1. **A carried store gives the new sub-fields other identities than a fresh one.** Code reads sub-fields by name, so it should not matter; S0 has a PASS line for it, and its check looks there.
+2. **A shape is found wrong after the raise,** as three of release 10's were. Guard: the raise waits for every IN slice's real-node steps. What is left is release 12.
+3. **The path's decision holds the release open.** Files that grow the store keep growing it while release 11 waits. Guard: the closing rule in Part 2.
+4. **A test store made by an earlier build of release 11 is refused** (P0507, P0522) each time the pin moves. Only throwaway stores are made before the final pin.
+5. **Controllers that act on every declared kind act on contents too.** The outcomes and retirement controllers will decide for each content object. That is a few small entries for each new content; F1's first two PASS lines bound it.
+6. **The session reads every content to build a set for an agent below 15,** at every change to the node's set. Guard: it keeps what it last sent a node, by digest, at most the frame's 4 MiB for each node.
+7. **A rollback writes the old bytes again** (decision 5), and nothing is ever given back to the disk (decision 1). A page edited a hundred times holds a hundred contents in history. The answer is a history horizon, which is the store's and not this release's.
+8. **An as-of read changes its answer's shape.** `get workload --at` before the raise prints inline content, and after it prints references. A script that reads `files` from `get` must take both.
+9. **A changeset of many new files meets the 8 MiB entry cap sooner than the quota.** Plan's refusal names the entry's size; nothing changes here.
+
+### What would change the documents
+
+- `docs/design.md`, "Configuration files are part of the workload": the files are stored once for each tenant by digest, the placement copies references, a node at protocol 15 is sent digests and asks for what it lacks, and the first-build limit of about 3 MiB for each node holds for an older agent only.
+- `CONTEXT.md`, **Declared file**: "the placement copies its reference". A new term for the content object, with `blob` on its Avoid list. **Assignment set** and **Frame** lose "its declared files among them".
+- ADR 0020: one more compatible change, a list of records that gains a sub-field that is not required; release 11 carries a release 10 store forward.
+- ADR 0028: protocol 15.
+- ADR 0008: a reference inside a decision's copy is not a stored reference; a content is held by its workloads and collected by the turn.
+- ADR 0022: the tenant's files quota, and that the writer rule does not apply to a content.
+
+## Not settled
+
+- **Whether the path between nodes is in this build.** The owner's. Part 2 answers for both.
+- **Codes.** `P0409`, `Q0203`, `R0117`, `R0118`, release 11 and protocol 15 are asked of the supervisor.
+- **What the tombstone of a content gives back in the store's tables,** and whether the entry that deletes one carries its bytes. Not measured. An update carries old values; a retire was not read.
+- **Whether the compiler's `compile` gives a new sub-field the next free identity on a stored revision,** as it does a new field. Read for fields, not for sub-fields; S0's first job.
+- **Whether a carried workload could be stored the new way without a restart.** `files` has effect `restart`, and a change of form is a change to the field. Not read further; decision 11 pays one restart for each such workload, or none if they are left.
+- **How `controller:diagnoses` reads a silent node:** from the observation it declares or from `node_session`. Second-node's builder says.
+- **Whether a content's text and base64 forms should be one stored form.** Decision 1 keeps whichever came first.
+- **The kind's name and the name's encoding** (decisions 1 and 3).
+- **Not run:** `carry-forward.sh`, the rehearsal, a real node, and any second run of the measurement. The fake node's 255 file lines are a lower bound on what a session carries.
+- **The search for named lines** was by the words "seed change", "protocol change", "declaration", "pin" and "not this slice's" in the build logs of the three plans in progress, home-cluster, what-if and carry-forward. A line named in other words may be missing from Part 2.

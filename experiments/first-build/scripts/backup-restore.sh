@@ -218,6 +218,8 @@ elif cmd == "notes":  # notes FROM: volume notes made from backup FROM, its back
     out(put("volume", "notes", {"class": "pinned", "size": "1Gi", "from_backup": args[0], "backup": "on", "backup_every": "2h", "backup_keep": 3}),
         put("workload", "notes", {"image": BUSY, "ports": [{"port": 8081}],
                                   "mounts": [{"volume": "notes", "path": "/notes"}]}))
+elif cmd == "notes-cleared":  # volume notes as notes declares it, with no from_backup
+    out(put("volume", "notes", {"class": "pinned", "size": "1Gi", "backup": "on", "backup_every": "2h", "backup_keep": 3}))
 elif cmd == "late":  # volume late made from its newest backup, and a workload on it
     out(put("volume", "late", {"class": "pinned", "size": "1Gi", "from_backup": "newest"}),
         put("workload", "late", {"image": BUSY, "ports": [{"port": 8082}],
@@ -491,6 +493,31 @@ ERR=$(waitf $((P + 20)) "notes's last_error" fieldq volume_backup notes $T last_
 case $ERR in *"holds no backup"*) ;; *) fail "notes's last_error: $ERR" ;; esac
 [ "$(vf notes ready)" = ready ] && fail "notes is ready with no volume"
 say "  last_error: $ERR"
+
+# ---- L6.7a, inside L6.7: notes's restore has not finished (its backup is not at the target) --
+step "L6.7a (added) with the restore not finished, a put that clears from_backup is refused [made] and nothing is written"
+FROM_NOTES=$(field volume notes $T from_backup)
+nx 0 get volume notes --tenant $T --field rev
+REV_NOTES=$OUT
+NODE_NOTES=$(waitf 20 "notes fixed on a node" vf notes instance.node)
+py notes-cleared >"$WORK/notes-cleared.json"
+nx 2 apply -f "$WORK/notes-cleared.json" --tenant $T
+need "R0309" "the put that clears from_backup"
+need "notes is fixed on node $NODE_NOTES and is being made there from backup" "the put that clears from_backup"
+need "the restore has not finished, and from_backup cannot be cleared" "the put that clears from_backup"
+lacks "already made" "the put that clears from_backup"
+RL=$(say "$OUT" | grep -F R0309 | head -1)
+nx 0 get volume notes --tenant $T --field rev
+[ "$OUT" = "$REV_NOTES" ] || fail "notes's revision moved from $REV_NOTES to $OUT: the refused put was written"
+[ "$(field volume notes $T from_backup)" = "$FROM_NOTES" ] || fail "notes's from_backup is no longer $FROM_NOTES"
+# R0309's words for a volume fixed and not made, when from_backup is set again: not "already made".
+py volume notes newest >"$WORK/notes-newest.json"
+nx 2 apply -f "$WORK/notes-newest.json" --tenant $T
+need "R0309" "the put that changes from_backup"
+lacks "already made" "the put that changes from_backup"
+say "  $RL"
+say "PASS L6.7a (added) with the restore not finished, a put that clears from_backup is refused [made] and nothing is written (R0309 says notes is fixed on node $NODE_NOTES and being made there, not that it is made; notes's revision $REV_NOTES and from_backup unchanged; a put that sets it to newest is refused, and its words do not say made either)"
+STEP="L6.7 (added) from_backup the target lacks, volume replace --empty, and [made]"
 nx 0 volume replace notes --empty --tenant $T
 nx 0 get volume notes --tenant $T --field from_backup
 [ -z "$OUT" ] || [ "$OUT" = '""' ] || fail "replace --empty left from_backup $OUT"

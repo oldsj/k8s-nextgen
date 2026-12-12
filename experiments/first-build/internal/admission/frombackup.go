@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/oldsj/k8s-nextgen/internal/entry"
+	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
 	"github.com/oldsj/k8s-nextgen/internal/store"
 	"github.com/oldsj/k8s-nextgen/internal/view"
@@ -19,8 +20,10 @@ import (
 //     it, and which workloads start on it and which are held.
 //   - from_backup set, or changed, on a volume already fixed on a node is refused, R0309 [made]:
 //     the node may have made it already, and a node reads the order only when it first makes a
-//     volume. A changeset that also raises replacements (volume replace --empty) is not refused:
-//     the node makes the volume again, from the backup.
+//     volume. So is from_backup cleared while the node has not made the volume, that is while
+//     its restore has not finished: the node would hold a half-made volume that nothing
+//     finishes. A changeset that also raises replacements (volume replace --empty) is not
+//     refused: the node makes the volume again, from the backup or empty.
 //   - from_backup with no backup target after the changeset is refused: no node could restore
 //     it, and it would be made empty in its place. Release 10 gave this case no code; R0904,
 //     the target's code for the volumes that need it, is used with these words.
@@ -53,7 +56,7 @@ func checkFromBackup(v store.View, t, root store.Tenant, objs, vols []*pending, 
 		name, key := pd.row.Name, "volume/"+pd.row.Name
 		o := pd.object()
 		from := view.FStr(pd.kr, o, kinds.VolumeFromBackup)
-		if from == "" {
+		if from == "" && pd.row.Op != entry.Update {
 			continue
 		}
 		was, wasR := "", int64(0)
@@ -75,12 +78,23 @@ func checkFromBackup(v store.View, t, root store.Tenant, objs, vols []*pending, 
 			if err := kindsOnce(); err != nil {
 				return err
 			}
-			if rec, fixed, err := view.VolumeNodeRecord(v, k, pd.row.ID); err != nil {
+			rec, fixed, err := view.VolumeNodeRecord(v, k, pd.row.ID)
+			if err != nil {
 				return err
-			} else if fixed {
-				refuseDeclared(pd.kr, name, "from_backup", "R0309", map[string]string{"volume": name, "node": view.Str(k.VolumeNode, rec, "node")}, add)
+			}
+			if fixed {
+				made, err := volumeMade(v, k, rec, pd.row.ID)
+				if err != nil {
+					return err
+				}
+				if from != "" || !made {
+					refuseMade(pd.kr, name, view.Str(k.VolumeNode, rec, "node"), from, was, made, add)
+				}
 				continue
 			}
+		}
+		if from == "" {
+			continue // cleared on a volume no node holds, or with replacements raised: made empty
 		}
 		if !has {
 			add(kinds.Rejection{Code: CodeTargetInUse, Object: name, Field: "from_backup",
@@ -169,7 +183,54 @@ func checkFromBackup(v store.View, t, root store.Tenant, objs, vols []*pending, 
 		slices.Sort(let)
 		lines[key] = append(lines[key], fmt.Sprintf("it lets %d volumes write: %s", len(let), strings.Join(let, "; ")))
 	}
+	lines[key] = append(lines[key], fmt.Sprintf("the store's own backup carries on too: nextgen backup push sends to the store's repository when its newest backup is this store's or store %s's", now))
 	return nil
+}
+
+// volumeMade says whether volume id, fixed on a node by rec, is made there: its node reported it
+// made or attached (volume_node's contents existing), or the backups controller recorded the
+// backup it was made from (volume_backup's made_from).
+func volumeMade(v store.View, k view.Kinds, rec store.Object, id ident.ID) (bool, error) {
+	if view.Str(k.VolumeNode, rec, "contents") == "existing" {
+		return true, nil
+	}
+	b, ok, err := ReadVolumeBackup(v, id)
+	if err != nil {
+		return false, err
+	}
+	return ok && b.MadeFrom != "", nil
+}
+
+// refuseMade refuses from_backup set, changed or cleared on a volume fixed on node, R0309. A made
+// volume gets the declared words ("already made"). One not made yet gets words of its own: the
+// declared ones would say it is made when it is not, and the seed, which holds them, does not
+// move in this release ("Build log: losefix"). Clearing from_backup while the restore has not
+// finished is refused too: the node holds a half-made volume that only the restore finishes,
+// and it would then hold it with no order to finish it and no volume to start on.
+func refuseMade(kr kinds.KindRev, name, node, from, was string, made bool, add func(kinds.Rejection)) {
+	facts := map[string]string{"volume": name, "node": node}
+	if made {
+		refuseDeclared(kr, name, "from_backup", "R0309", facts, add)
+		return
+	}
+	var msg, help string
+	switch {
+	case was != "":
+		which := "backup " + was
+		if was == "newest" {
+			which = "the newest backup"
+		}
+		verb := "changed"
+		if from == "" {
+			verb = "cleared"
+		}
+		msg = fmt.Sprintf("%s is fixed on node %s and is being made there from %s; the restore has not finished, and from_backup cannot be %s until it has: the node would be left with a half-made volume that nothing finishes", name, node, which, verb)
+		help = fmt.Sprintf("leave from_backup as it is and wait: get volume_backup %s --field made_from names the backup once the restore has finished, and view volume %s says what the node is doing; to give the backup up and make the volume empty, run nextgen volume replace %s --empty, which acknowledges the data lost", name, name, name)
+	default:
+		msg = fmt.Sprintf("%s is fixed on node %s and not made there yet; from_backup is read only when a node first makes a volume, and this node may be making it now", name, node)
+		help = fmt.Sprintf("remove from_backup, or run nextgen volume replace %s --empty, which acknowledges the data lost, in the same changeset", name)
+	}
+	add(kinds.Rejection{Code: "R0309", Object: name, Field: "from_backup", Message: msg, Help: help, Facts: facts})
 }
 
 // mountersAfter is the workloads of tenant t that attach volume name after the changeset: those

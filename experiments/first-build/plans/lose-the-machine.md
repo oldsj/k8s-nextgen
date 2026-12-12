@@ -1418,3 +1418,82 @@ The ADR on backups: "A node holds a backup order for a volume it is still making
 ### The feature-table sentence
 
 "A new volume's first backup is taken within seconds of its node making it, with no failed run, though the order comes while the node is still making it."
+
+## Build log: losefix
+
+Built on `a79cbf9`, release 10, node protocol 14. One builder, in its own worktree, on the laptop and on two machines made for the run and deleted after it (Ubuntu 24.04, amd64, 2 GiB, a data disk each); nothing committed. No change to a kind, the release, the node protocol or a controller's declaration, and no diagnosis code allocated: the seed and protocol pins are unmoved.
+
+### Fix round
+
+An independent check of the demonstration found two defects; both are fixed here.
+
+- **F1. The store's own backup had no one-writer rule.** `nextgen backup push` tagged no store and read no tag. A fresh store pushed into the lost machine's store repository before `backup continue` (four backups to five), and `backup fetch` then took the fresh store's. Nothing was deleted, as the target is append-only.
+- **F2. A put that cleared `from_backup` during the restore was accepted.** Admission skipped a volume whose `from_backup` was empty after the changeset, so clearing it was never checked. The node was left with a volume it had started to make and no order to finish it. No command got out: R0309 said "already made", which was not true, and `volume replace --empty` did not move it.
+
+### What was built
+
+- **The store's backup carries its store** (`cmd/nextgen/backup_store.go`). Each push tags its backup `store=ID`, the store's identity (the root tenant's), as a volume's backup is tagged. Before it sends to a repository it did not make in this run, push lists the backups and reads the newest one tagged `nextgen-store`. It sends nothing when that backup names another store and this store does not carry on from it. The line names both stores and gives the command: "the newest backup in the store's repository at the target, 25047c73 taken ..., was written by store A, and this store, B, does not carry on from it; nothing was sent. If this store replaces store A: nextgen backup continue --store A". The rule is the node's for a volume (`otherWriter`): a backup tagged with no store or `store=none`, as every backup made before this was, stops nobody.
+- **What the store carries on from is L6's record.** Push reads the backup target's `continues` and the store's identity from its own server (`internal/cli/backupself.go`, `cli.StoreSelf`, with the install's credential or `NEXTGEN_TOKEN`). So `nextgen backup continue --store ID` now covers the store's repository too, and its plan says so in one more line: "the store's own backup carries on too: nextgen backup push sends to the store's repository when its newest backup is this store's or store ID's". `scripts/home-trial/backup.sh` passes the owner's token to push through the environment, as it does for `nextgen snapshot`. A push whose server does not answer sends nothing, and backup.last says why. The local backup is still made.
+- **Fetch says who wrote what it took.** `backup fetch` prints "fetched backup ID, taken T, written by store S (made ...)", or "which names no store that wrote it". The offline `backup fetch --repo` says the same. `scripts/home-trial/restore-fresh.sh` step 1 prints the writer, and step 8 lists that store first among the `backup continue --store` lines (once, when the volumes name the same store).
+- **A restore under way cannot be cleared** (`internal/admission/frombackup.go`). Take a put on a volume fixed on a node that does not raise `replacements`, while the volume is not made there. Not made means its `volume_node` record is not `existing` and `volume_backup` records no `made_from`. Such a put is refused, R0309, when it changes or clears `from_backup`: "notes is fixed on node fake-b and is being made there from backup ab..ab; the restore has not finished, and from_backup cannot be cleared until it has: the node would be left with a half-made volume that nothing finishes". The help says to wait for `get volume_backup NAME --field made_from`, or to run `nextgen volume replace NAME --empty`, which acknowledges the data lost. Clearing `from_backup` on a made volume, or on one no node holds, is accepted as before, and so is `volume replace --empty`.
+- **R0309's words for a volume not made.** A made volume gets the seed's words, "already made", unchanged. One fixed on a node and not made gets words built in admission: "fixed on node N and not made there yet", or the restore words above when it is being made from a backup. The seed holds R0309's declared words, so they could not change in this release. These words are built in admission with the same code, as R0904's are for a target that is missing.
+- **Steps.** `scripts/backup-restore.sh` gains L6.7a, inside L6.7, with fake nodes. Volume notes is waiting on a backup the target lacks, so its restore has not finished. A put that clears `from_backup` is refused with R0309's restore words. Its revision and `from_backup` are unchanged. A put that sets it to newest is refused too, without "already made". `scripts/lose-the-machine.sh` gains D.14a and D.14b. D.14a runs before `backup continue`: B's store backup is turned on as A's was, the timer stopped, and the unit started by hand. It must fail with the line above in its journal and in backup.last, with the store repository's count and newest unchanged and the newest tagged A's store. D.14b runs after D.14: the unit must succeed, the count goes up by one, and the newest is tagged B's store.
+
+### Results
+
+From `experiments/first-build`:
+
+- `LOSE_SSH_CONFIG=<config> LOSE_A_SSH=<A> LOSE_B_SSH=<B> bash scripts/lose-the-machine.sh machines`, on two fresh machines, rc 0, ending "D.1 to D.15 passed". Every earlier step passed unchanged. D.3's backup of the store is tagged A's store. The new steps:
+  - `PASS D.14a before backup continue: the store's own backup, pushed by its unit, is refused, and the store's repository keeps its count (4 backups, the newest 25047c73 tagged A's store ..., before and after; backup.last on B says not ok, with the line)`.
+  - `PASS D.14b after backup continue: the store's own backup is good, tagged with B's store, and the count goes up by one (4 to 5; the newest 20bbebee tagged store <B's>, A's was <A's>; backup.last on B says ok)`.
+  - restore-fresh.sh's step 1 said: "the store's newest backup was written by store <A's>"; its step 8 listed `nextgen backup continue --store <A's>` once.
+  - D.12: rows 1 to 2297 back; 531 rows and 51.2 s lost, inside the 60 s period. D.15: 26.6 s from restore-fresh.sh's first line to the writer's first row.
+- `NEXTGEN=<binary> bash scripts/backup-restore.sh`: `PASS all steps`, with `PASS L6.7a (added) with the restore not finished, a put that clears from_backup is refused [made] and nothing is written (R0309 says notes is fixed on node fake-b and being made there, not that it is made; notes's revision 1.1 and from_backup unchanged; ...)`. L6.7 then passes as before: `volume replace --empty` makes the volume empty, and `from_backup` on the made volume is refused with "already made".
+- `scripts/store-backup.sh` (L4.1 to L4.5) and `scripts/backup-offline.sh` (L7.1 to L7.3), with rest-server 0.15.0 and restic on the laptop: `PASS all steps` each. A push now prints "tagged store ID". Its second push into the same repository passes the check, since the same store wrote the first. The offline fetch prints "restored backup 1cec4434, written by store s1".
+- `scripts/precheck.sh scripts/backup-restore.sh` and `scripts/precheck.sh scripts/lose-the-machine.sh`, NEXTGEN unset: `PRECHECK PASS` each (build, vet, the import rule, stage 1 twice, then the script). The second ran D.0, the fake-node steps; with no machines named, the script skips D.1 to D.15.
+- The import rules (stage 4's three: the store's member and the driver, the fake node, the agent): nothing printed. `gofmt -l cmd internal`: nothing. `go vet` on the changed packages: clean.
+- Pins: `nextgen debug seed --check`: `ok sha256:8b24b768f5f32fbe8e37fb700daf4b1f733f3fd77dcfc3738eef5cf731591f20`; `nextgen debug protocol --check`: `ok sha256:86e44a6b934af2d57b17b0c5d15e5e30dd493bf2efb7ca669bc310a0ed71a85a`.
+
+### The breaks
+
+- **F2.** In admission the refusal of a clear was taken out: the put was refused only when `from_backup` was set, on a binary built with that one change, and the source was restored after (`cmp` against a copy). `scripts/backup-restore.sh` passed L6.0 to L6.3a, then failed at L6.7a: "nextgen apply -f .../notes-cleared.json --tenant root/home exited 0, want 2: committed at index 1.32".
+- **F1.** In push, the check of the newest backup's store was taken out (its condition made false), and the source was kept that way until the run's bundle was built from it, then restored (`cmp` against a copy). `scripts/lose-the-machine.sh machines` ran on two fresh machines. It passed D.1 to D.13, then failed at D.14a: "B's store backup unit ended well before backup continue". After it, the store's repository held 5 backups, the newest tagged B's store. That is the defect the check found: a restored store wrote into the lost one's repository before anyone said it carries on.
+
+### Differs from the brief
+
+- `scripts/home-trial/backup.sh`, not among the files named, gains one line. It passes the owner's token to push through the environment, so a run with `--owner-token` (store-backup.sh's) reaches the server. On an install the credential lookup's fallback to the install's owner token would also serve.
+- `scripts/stage4.sh` has no `importcheck` mode. Its function's three checks were run as plain commands.
+
+### Other ways a volume could be stranded, seen in the code and not chased
+
+- `volume replace --empty` while a restore is running on a real node: the check saw it change nothing after the strand. It is now the help's way out, and it was not run on a real node mid-restore.
+- A volume made from a backup, then `volume replace --empty`, then `from_backup` set again with `replacements` raised. If `volume_backup.made_from` from the first restore is still there, admission takes the volume as made, and a clear during the second restore is let through.
+- `nextgen backup try push --store`, a tool for tests by hand, writes into the store's repository with any tags and no check. `nextgen backup prune` and `agent backup --store S` by hand are the check's F3 and are not touched.
+
+### Not verified
+
+- A push whose server is stopped: by the code it sends nothing and backup.last says why. Not run.
+- A third store, neither A nor the one carried on from, pushing after `backup continue`: by the rule it is refused. Not run.
+- Fetch of a backup with no store tag, on a real target: the words were read, and only the offline fetch on tagged backups was run.
+- The words for `from_backup` set on a volume fixed and not made that had none before ("not made there yet"): read, not run. L6.7a's second put changes one already set.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code).** `nextgen backup push` needs the store's server to answer. Before, it sent with the server stopped. A store whose server is down now makes its local backup and sends nothing, and backup.last says why.
+2. **New: for the owner to overturn (code).** The store's tag is `store=ID` with the root tenant's identity, the form a volume's backups use.
+3. **New: for the owner to overturn (design).** The store's repository follows the volumes' one-writer rule and the same record, `backup_target.continues`. There is no separate record for the store, and no diagnosis: the refusal is in the unit's journal and backup.last, and [store-stale] opens if it goes on.
+4. **New: for the owner to overturn (code).** "Made" is the node's record `existing`, or a `made_from` recorded by the backups controller. Clearing `from_backup` on a volume fixed on a node and not made is refused, even where the node never started a restore.
+
+### For the ADRs and `CONTEXT.md`
+
+The ADR on backups: "The store's own backup is tagged with its store, and push sends nothing to a repository whose newest backup another store wrote, unless the store carries on from it (backup continue)." The ADR on a volume made from a backup: "from_backup cannot be cleared or changed while its restore has not finished; volume replace --empty is the way out." `CONTEXT.md`: no new term.
+
+### Invariants the steps prove
+
+1. Before `backup continue`, a restored store sends nothing to the store repository another store wrote last, and the repository is unchanged (D.14a; the F1 break).
+2. After it, the restored store's backup is good and is tagged with its own store (D.14b).
+3. A restore that has not finished cannot be cleared, and nothing is written (L6.7a; the F2 break).
+
+### The feature-table sentence
+
+"One store writes the store's own repository, as one writes each volume's: a restored store sends nothing there until a person says it carries on from the lost one."

@@ -305,4 +305,8 @@ fi
 pa=(backup push --from "$part" --dir "$dir" --target "$repo" --credential "$cred" --secret-key "$key" --cache "${cache:-$(dirname "$rd")/backup-cache}")
 [ -z "$cacert" ] || pa+=(--cacert "$cacert")
 [ -z "$restic" ] || pa+=(--restic "$restic")
-"$bin" "${pa[@]}" || die "the backup did not leave the machine${rt:+ (the backup in $rt is made)}: backup.last in $dir says why"
+# The push reads this store's identity and the backup target's continues from the server, with
+# the owner's token (in the environment, never on the command line): one store writes the
+# store's repository, as one writes each volume's (plans/lose-the-machine.md, "Build log:
+# losefix"). With no server answering it sends nothing, and backup.last says why.
+NEXTGEN_TOKEN=${NEXTGEN_TOKEN:-} "$bin" "${pa[@]}" || die "the backup did not leave the machine${rt:+ (the backup in $rt is made)}: backup.last in $dir says why"

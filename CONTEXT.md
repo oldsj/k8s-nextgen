@@ -414,7 +414,7 @@ The node's record, written on a volume it made ready, of the tenant path and nam
 _Avoid_: Tag, except when quoting LVM; label on its own
 
 **Backup target**:
-Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key. Each backup is tagged with the store that ordered it, and one store writes a repository.
+Where the cluster sends volumes' backups and the store's own. A cluster has one, named `default`, in the root tenant: a restic REST server, written by a credential that cannot delete. Each volume has its own repository there, under its own key. Each backup, the store's own included, is tagged with the store that ordered it, and one store writes a repository.
 _Avoid_: Backup location, repository (the restic word for what is at the target)
 
 **Carries on from**:

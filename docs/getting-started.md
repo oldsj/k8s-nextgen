@@ -1,14 +1,14 @@
 # Getting started
 
-One machine, one cluster, one page served by it, and the page back after a reboot. Read it top to bottom and run each command as it is written.
+One machine, one cluster, one private page served by it at a name over HTTPS, a stranger refused, you signed in, and the page back after a reboot. Read it top to bottom and run each command as it is written.
 
-> **This is release 10, the rough path. What is not here yet:**
+> **This is release 10. What is not here yet:**
 >
-> - **No route, so no name.** The page is reached at its instance's own address, from the machine itself. Nothing on the network can reach it.
-> - **Nobody is refused.** Install declares a gateway, but no route through it is built yet, so nothing stands in front of the page to refuse a request.
-> - **Nobody signs in.** There is no sign-in yet, built in or from an outside provider.
+> - **No browser was used to write this page.** Every request below is made with `curl` on the machine itself, standing in for a browser. What a browser on another device needs is in "In a browser", and it was not run.
+> - **The name is in no DNS.** Each `curl` below is told where the name is with `--resolve`. A device with a browser needs a line in its hosts file.
+> - **No passkeys.** You sign a browser in by typing the code it shows into the command line.
 >
-> Each of these is planned in `experiments/first-build/plans/first-fifteen-minutes.md`. The commands below were copied from measured runs on releases 8 and 10 (see "Measured runs" at the foot). The first build is a prototype that tests a design; do not put anything on it that you need to keep.
+> The commands below were copied from a run of `experiments/first-build/scripts/first-join.sh` on a fresh machine, and walked again by the builder through the measurement (see "Measured runs" at the foot). The first build is a prototype that tests a design; do not put anything on it that you need to keep.
 
 ## What you need
 
@@ -17,9 +17,9 @@ One machine, one cluster, one page served by it, and the page back after a reboo
 - The bundle, `nextgen-10-linux-amd64.tar.gz`, in that user's home folder. Copy it there with `scp` or any other way. It holds the program, its install script, its systemd units and gVisor's `runsc`, the sandbox the page runs in.
 - The network, during the install and the first start of the page: install fetches packages from Ubuntu's archive, and the page's image comes from Docker Hub.
 
-What you do not need: a domain, an account anywhere, a DNS credential, or a checkout of the source.
+What you do not need: a domain, an account anywhere, a DNS credential, an identity provider, or a checkout of the source.
 
-All the commands below run on the machine, in your home folder, except one wait in step 6.
+All the commands below run on the machine, in your home folder, except one wait in step 7.
 
 ## 1. Make the cluster
 
@@ -34,28 +34,21 @@ It takes about twenty seconds, most of them the packages. What it prints, in ord
 
 - `the bundle's sums check`: no file of the bundle was changed. If one was, install names it and stops before it changes anything.
 - One `met` line for each thing the machine must have: Ubuntu 24.04, cgroup v2, IPv6, free memory and disk, and the machine's address with ports 443 and 80 free on it. A `missing` line names what is missing, with a `fix:` line under it; install lists every one, then stops having changed nothing. Fix them and run it again.
-- `from Ubuntu's archive: skopeo umoci ...`, then `added skopeo umoci, and what they need: ...`. Skopeo pulls images and umoci unpacks them; the packages they need are named on the same line. Apt's own output is not shown. Install records what it added, so that `remove --purge` can take it away.
+- `from Ubuntu's archive: skopeo umoci ...`, then `added skopeo umoci, and what they need: ...`. Skopeo pulls images and umoci unpacks them. Apt's own output is not shown. Install records what it added, so that `remove --purge` can take it away.
 - `runsc ... copied from the bundle into /usr/local/bin`.
-- Two indented lines from the units' install: `made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token`, the one token that may change everything on this cluster, in a file only root can read; and `installed and started`, with the four systemd units: the server, the node's agent, the gateway, and a drain that stops the page cleanly when the machine shuts down.
+- Three indented lines from the units' install: `restic is not installed`, which matters only for backing up volumes and not for this page; `made /etc/nextgen/tokens; the owner's token is in /etc/nextgen/owner.token`, the one token that may change everything on this cluster, in a file only root can read; and `installed and started`, with the four systemd units: the server, the node's agent, the gateway, and a drain that stops the page cleanly when the machine shuts down.
 - `node node-1 is enrolled`: the agent on this machine has joined the cluster.
-- The first-run changeset and its plan: `+ gateway home (new)` at the machine's address, and `+ tenant home (new)`, whose routes will go through that gateway. Then `committed at index ...`.
-- `done in`, with the minutes and the seconds of each part, and four lines: what it made, where the token is, the next command and how to take it all away.
+- The first-run changeset and its plan, three objects, then `committed at index ...`:
+  - `+ domain home (new)`: the cluster's own domain, `home.internal`. Its certificates come from the cluster itself, with no outside call. Its plan says the limits: a certificate under it is trusted only where you have installed the cluster's root, the root vouches for names under `home.internal` and for nothing else, and no DNS holds any name under it.
+  - `+ gateway home (new)`: the gateway at the machine's address, on ports 443 and 80, with its sign-in host `sign-in.home.internal`, where a browser that is not signed in is shown a code.
+  - `+ tenant home (new)`, whose routes go through that gateway.
+- `done in`, with the minutes and the seconds of each part, and five lines: what it made, with the machine's address after `gateway home at`; where the token is; the next command; and how to take it all away.
 
-## 2. Give the command-line tool its token
+From here, `sudo nextgen` finds the server and the owner's token by itself, and acts in the tenant `home` when no tenant is named. No token is typed, and none goes into your shell.
 
-The tool reads the token from the variable `NEXTGEN_TOKEN`. Set it for this shell from the file install made:
+## 2. Host a page
 
-```sh
-export NEXTGEN_TOKEN=$(sudo cat /etc/nextgen/owner.token)
-```
-
-The token is now in this shell's environment until you close it. Treat it as a password.
-
-Run with `sudo`, the tool would find the token and the server by itself, as install's last lines say. This page was measured giving them by hand: every command below names the server with `--server http://127.0.0.1:7600`, which is reached only from the machine. Every command also names the tenant, `--tenant root`: the cluster's own tenant, where the owner's token may write.
-
-## 3. Host a page
-
-A page is a workload: an image, the user it runs as (never root), the command it runs, and the port it serves. Save this as `page.ts`:
+A page is two objects: a workload (an image, the user it runs as, never root, the command it runs, and the port it serves) and a route (the name it is served at). Save this as `page.ts`:
 
 ```sh
 cat > page.ts <<'EOF'
@@ -65,42 +58,124 @@ export const page = workload("page", {
   command: ["sh", "-c", "echo hello > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"],
   ports: [{ port: 8080 }],
 });
+export const front = route("page", { host: "page.home.internal", to: page, port: 8080, certificate: "cluster" });
 EOF
 ```
+
+The route names no gateway, no domain and no one who may see it. It goes through the gateway install declared, under the cluster's own domain. `certificate: "cluster"` says you know a browser warns until the cluster's root is trusted. With no `who`, the page is for the cluster's members only, and with no `where`, it is private.
 
 Apply it:
 
 ```sh
-nextgen apply -f page.ts --tenant root --server http://127.0.0.1:7600
+sudo nextgen apply -f page.ts
 ```
 
-It prints `committed at index ...`, the changeset and `insert workload page`. The declaration is stored; the node now pulls the image and starts the page in a gVisor sandbox. `apply` does not wait for that.
+It prints the plan first, for `root/home`: `+ workload page (new)` and `+ route page (new)`. Under the route:
 
-## 4. See that it runs
+- `served: https://page.home.internal on ADDRESS port 443 (private)`, and the certificate's limits.
+- `no DNS holds page.home.internal`, then the line that saves the root, and the `curl` line with the machine's address filled in. Step 4 uses it.
+- `in a browser on another device, ... its hosts file holds this line:`, then the line. See "In a browser".
+- `record: none written; ... so DNS must already answer page.home.internal with ADDRESS`. This line is wrong under the cluster's own domain: nothing needs to answer for the name, and the `--resolve` below stands in for DNS.
+- `who: members: ...; today 1: owner`: you are the one member. Its limits: everyone who can sign in today is a member of every route.
+- `sign-in: at https://sign-in.home.internal ...`: how a browser is signed in, and that a sign-in lasts 12 hours.
+
+Then `committed at index ...`, and, in a terminal, apply waits for the page to come up, one line each time where it stands changes: `no instance placed yet`, `pulling`, `running, not ready`, `running, ready`. It ends with `converged: workload page rev 1.1: ready for ...`, the route's lines again, and `converged: every outcome of changeset ...`. On a fresh machine this takes about half a minute, most of it the image's pull. If the page does not come up, apply ends with a code instead, and says why (see "When it did not work"). When its output is not a terminal, as in a script, apply returns at the commit and the page comes up a little later; `--wait` makes it wait there too.
+
+In the commands below, `ADDRESS` is the machine's address: the one install printed after `gateway home at`, and apply printed in its `curl` line. Put it in place of `ADDRESS` each time.
+
+## 3. Save the cluster's root
 
 ```sh
-nextgen view workload page --tenant root --server http://127.0.0.1:7600
+sudo nextgen authority root > root.pem
 ```
 
-The second line is indented and begins with `ready`. When it reads `ready     ready`, followed by the report in brackets, the page is up; on a fresh machine this takes a few seconds, most of them the image's pull. If it says anything else, such as `not ready` and `pulling` while the image comes down, wait a few seconds and run the same command again. When something is wrong, the view says what, with a code and a fix (see "When it did not work").
+It saves the root certificate that vouches for names under `home.internal`, and prints one line about it: `the cluster's route authority root, for names under home.internal only, sha256:..., valid until 2046-12-01`. Each `curl` below checks the page's certificate against it in full. Nothing is skipped and there is no `-k`.
 
-## 5. Fetch the page
+## 4. See that a stranger is refused
 
-The page has no name yet, so read its instance's address:
+This is the `curl` line apply printed:
 
 ```sh
-nextgen view workload page --tenant root --server http://127.0.0.1:7600 --field address
+curl --cacert root.pem --resolve page.home.internal:443:ADDRESS https://page.home.internal/
 ```
 
-It prints one IPv6 address. Put it in place of `ADDRESS` in the command below, and keep the brackets in the command, `[` and `]`, around it:
+It prints `sign-in required: open https://page.home.internal/ in a browser, and admit the code that sign-in.home.internal shows`. The gateway answered 401, and the page never saw the request: a request that is not a page load, from a script or a program, is refused and never sent anywhere else.
+
+## 5. Sign in
+
+Now ask as a browser does: a page load (`Accept: text/html`), keeping cookies in a file, following where the gateway sends it. The sign-in host's name needs a `--resolve` too:
 
 ```sh
-curl -s "http://[ADDRESS]:8080/"
+curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b cookies.txt -c cookies.txt -L https://page.home.internal/
 ```
 
-It prints `hello`, which the page's command wrote.
+It prints a short HTML page from `sign-in.home.internal`, titled `Sign in to page.home.internal`. In it is this browser's code, eight letters and digits, in a line `nextgen sign-in admit CODE`. The code belongs to the cookie in `cookies.txt`: in any other browser it opens nothing, and it lasts five minutes.
 
-## 6. Reboot, and fetch it again
+Admit it, with the code in place of `CODE`:
+
+```sh
+sudo nextgen sign-in admit CODE
+```
+
+It says who is being signed in, until when and on which gateway, `admit the browser that shows this code as owner, until ..., on gateway home`, and asks `admit? [y/N]`. Type `y`. It prints `admitted: sign-in si-... for owner, until ...; 1 live`, and the command that ends it sooner.
+
+Now the same command as before:
+
+```sh
+curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b cookies.txt -c cookies.txt -L https://page.home.internal/
+```
+
+It prints `hello`, which the page's command wrote. The gateway sent the request to the sign-in host, which saw the code was admitted and sent it back with a ticket, and the gateway set the sign-in's cookie. From now on `cookies.txt` opens the page straight away, for 12 hours.
+
+## 6. A second person, and taking them away
+
+Give a second person a token of their own, in a credential file only they can read. It can read the cluster and change nothing, and it makes them a member:
+
+```sh
+sudo nextgen token add --file /etc/nextgen/tokens --person second --role reader --out second.cred
+```
+
+It prints `token for second, ... roles [reader], expires ...: written to second.cred (mode 0600, given to uid 1000, who ran sudo)`. The token is in that file only.
+
+Their browser, with its own cookie file:
+
+```sh
+curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b second.txt -c second.txt -L https://page.home.internal/
+```
+
+It shows another code. They admit it with their own credential, not yours, with the code in place of `CODE`, and answer `y`:
+
+```sh
+NEXTGEN_CREDENTIAL=second.cred nextgen sign-in admit CODE
+```
+
+It says `as second`. The same `curl` with `second.txt` now prints `hello`:
+
+```sh
+curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b second.txt -c second.txt -L https://page.home.internal/
+```
+
+Take their token away:
+
+```sh
+sudo nextgen token remove --file /etc/nextgen/tokens --person second
+```
+
+It prints `removed 1 token(s) for second`. Within a second their sign-in is no longer sent to the gateway, and their cookie file opens nothing:
+
+```sh
+curl --cacert root.pem --resolve page.home.internal:443:ADDRESS -b second.txt https://page.home.internal/
+```
+
+It prints `sign-in required: ...`, as for a stranger. Yours still opens the page:
+
+```sh
+curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b cookies.txt -c cookies.txt -L https://page.home.internal/
+```
+
+It prints `hello`.
+
+## 7. Reboot, and fetch it again
 
 ```sh
 sudo reboot
@@ -112,36 +187,47 @@ It may print nothing, or the connection to the machine may close; either way the
 sleep 30
 ```
 
-Then, on the machine, fetch the page with the same command as in step 5. Nothing else needs to run first:
+Then, on the machine, fetch the page with your cookie file. Nothing else needs to run first:
 
 ```sh
-curl -s "http://[ADDRESS]:8080/"
+curl -s --cacert root.pem --resolve page.home.internal:443:ADDRESS --resolve sign-in.home.internal:443:ADDRESS -H 'Accept: text/html' -b cookies.txt -c cookies.txt -L https://page.home.internal/
 ```
 
-It prints `hello`. The server, the agent and the page came back by themselves, at the same address. This is the last step.
+It prints `hello`. The server, the agent, the gateway, its certificate, your sign-in and the page came back by themselves, at the same address. This is the last step.
 
 <!-- end of the path: the measurement scores the commands above this line -->
-<!-- placeholders: ADDRESS -->
+<!-- placeholders: ADDRESS CODE -->
 
 ## When it did not work
 
-`nextgen view workload page --tenant root --server http://127.0.0.1:7600` says why a page is not ready, in one line that begins with a code, followed by the facts and a fix. The five a first page meets:
+`sudo nextgen apply -f page.ts` waits for the page and, when it does not come up, ends with one line that begins with a code, the facts and a fix, the last lines the page printed, and the commands that show more. It exits 5 then, and 6 when it stopped waiting before the page was decided (a pull still running). The codes a first page meets:
 
 | Code | What it means |
 |---|---|
 | R0101 | The image cannot be pulled: a wrong name, or no network to the registry |
-| R0102 | The process exits as it starts, before it was ever ready. The view shows its last lines of output |
+| R0102 | The process exits as it starts, before it was ever ready. Apply shows its last lines of output |
 | R0105 | The process runs, and nothing accepts connections on the declared port |
 | R0110 | The port accepts connections on IPv4 only. A server must listen on `[::]` |
-| R0109 | The sandbox did not start. The view shows what the node said |
+| R0109 | The sandbox did not start, with what the node said. On a first page it is most often an image that declares no user: the node refuses to run it as root, and says so. Give the workload a `user`, as `page.ts` does |
 
-The instance's own output:
+Plan refuses a route it cannot serve before anything is written, with the fix, and apply exits 2. Two a first route meets: R0216, a route under `home.internal` that does not say `certificate: "cluster"`; and R0215, `certificate: "cluster"` on a name outside `home.internal`.
+
+What the page itself printed:
 
 ```sh
-nextgen logs workload page --tenant root --server http://127.0.0.1:7600
+sudo nextgen logs workload page
 ```
 
 If install stopped at a `missing` line, do what its `fix:` line says and run `sudo ./nextgen/install` again.
+
+## In a browser
+
+Not run for this page. From what the plan of the route prints, a browser on another device needs two things:
+
+- **The names.** The device's hosts file needs a line with the machine's address and both names, the page's and the sign-in host's: `ADDRESS page.home.internal sign-in.home.internal`. The plan of the route prints the line with the page's name only; the browser is sent to the sign-in host too.
+- **The root.** Copy `root.pem` to the device and trust it. Until then the browser warns that the certificate is not trusted. The root vouches only for names under `home.internal`, so trusting it gives the cluster no power over any other name.
+
+The browser then shows the sign-in page with its code, and loads it again every five seconds. Admit the code from the machine with `sudo nextgen sign-in admit CODE`, and the browser goes on to the page by itself.
 
 ## Taking it away
 
@@ -149,21 +235,22 @@ If install stopped at a `missing` line, do what its `fix:` line says and run `su
 sudo ./nextgen/install remove --purge
 ```
 
-It asks for the cluster's name, `home`, typed back: the secrets root key goes with the store, and every backup of the store becomes unreadable. Then it stops the page and removes the units, the program, the store, `/etc/nextgen` with the token and the key, the gateway's system user, `runsc`, and the packages install added. It leaves nothing else that install added.
+It asks for the cluster's name, `home`, typed back: the secrets root key goes with the store, and every backup of the store becomes unreadable. Then it stops the page and removes the units, the program, the store, `/etc/nextgen` with the tokens and the key, the gateway's system user, `runsc`, and the packages install added. It leaves nothing else that install added. The files you made in your home folder (`page.ts`, `root.pem`, the cookie files, `second.cred`) stay; remove them yourself.
 
-Without `--purge`, `sudo ./nextgen/install remove` stops the page and removes the units and the program, and keeps the store, the settings, the token, the key, `runsc` and the packages: `sudo ./nextgen/install` then serves what was declared again.
+Without `--purge`, `sudo ./nextgen/install remove` stops the page and removes the units and the program, and keeps the store, the settings, the tokens, the key, `runsc` and the packages: `sudo ./nextgen/install` then serves what was declared again.
 
 ## Next
 
 - A larger page: `experiments/first-build/examples/home4` is a real web server with its configuration declared as files.
-- What a route, a name, a refusal and a sign-in will look like on the first day: `experiments/first-build/plans/first-fifteen-minutes.md`.
+- A domain of your own, with its DNS method: the route's `host` moves under it and its `certificate` line goes. The plan of the first fifteen minutes says how: `experiments/first-build/plans/first-fifteen-minutes.md`.
 
 ## Measured runs
 
-Each row is one run of `experiments/first-build/scripts/first/measure.sh` on a fresh machine. Steps are the commands typed; files, those that made or changed a file; copied, values copied by hand from one command's output into another; retries, a command run again; guesses, a command the page did not give, or a stop. Times are minutes and seconds: the commands' own time plus the copy of the bundle, with install, the pull and the reboot as parts of it (the reboot includes the half minute step 6 asks for). Thinking is the time between commands, beside the total.
+Each row is one run of `experiments/first-build/scripts/first/measure.sh` on a fresh machine. Steps are the commands typed; files, those that made or changed a file; copied, values copied by hand from one command's output into another; retries, a command run again; guesses, a command the page did not give, or a stop. Times are minutes and seconds: the commands' own time plus the copy of the bundle, with install, the pull and the reboot as parts of it (the reboot includes the half minute step 7 asks for). Thinking is the time between commands, beside the total. The rows of release 8 and the first of release 10 are of the earlier page, which served the page with no route, no name and no sign-in. The last row is of this page, walked by its builder on the machine where `first-join.sh` had just run and removed everything: apt had kept the packages it fetched then, so its install is about eight seconds shorter than on a fresh machine (`first-join.sh` measured 18.8 s there). Through `./m` apply has no terminal and returns at the commit, so the pull is from the commit to the start.
 
 | Release | Commit | Walked by | Steps | Files | Copied | Retries | Guesses | Minutes | Install | Pull | Reboot | Thinking |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 8 | 46bfec0cab79 | the builder, not a fresh agent | 12 | 1 | 2 | 1 | 0 | 1:03 | 0:29 | 0:01 | 0:31 | 0:20 |
 | 8 | 46bfec0cab79 | a fresh agent | 11 | 1 | 2 | 0 | 0 | 1:04 | 0:29 | 0:01 | 0:31 | 0:18 |
 | 10 | 964d386a2e58 | the builder, not a fresh agent | 12 | 1 | 2 | 1 | 0 | 0:58 | 0:20 | 0:02 | 0:31 | 0:23 |
+| 10 | 382d8f2e0a20+changes | the builder, not a fresh agent | 19 | 2 | 8 | 0 | 0 | 0:48 | 0:08 | 0:01 | 0:31 | 0:28 |

@@ -1,3 +1,4 @@
 {"changes": [
-  {"op": "put", "kind": "gateway", "name": "NAME", "fields": {"node": "NODE", "address": "ADDRESS"}},
+  {"op": "put", "kind": "domain", "name": "NAME", "fields": {"domain": "NAME.internal", "certificates": "cluster"}},
+  {"op": "put", "kind": "gateway", "name": "NAME", "fields": {"node": "NODE", "address": "ADDRESS", "sign_in_host": "sign-in.NAME.internal"}},
   {"op": "put", "kind": "tenant", "name": "NAME", "fields": {"description": "made by install: the cluster's first tenant, whose routes go through the gateway install declared", "gateway": "NAME"}}]}

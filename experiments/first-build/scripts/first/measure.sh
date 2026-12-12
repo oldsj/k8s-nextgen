@@ -28,17 +28,19 @@
 # checks the machine with its own commands, none of the agent's:
 #   1.1 the bundle on the machine is the one prepared, and it unpacks in a fresh folder with its
 #       sums checked
-#   1.3 the cluster answers; the workload page in the root tenant converged; its page is fetched
-#       from the node at the address the view gives
+#   1.3 the cluster answers; the workload page in the tenant root/home, the one install declared,
+#       converged; its page is fetched from the node at the address the view gives
 #   1.4 it reboots the machine itself; once ssh answers it runs only the fetch, at the address read
 #       before the reboot, until it answers; it prints the seconds from the kernel's start to the
 #       answer, and to the agent's line that started the instance
 #   1.5 the row, which it also writes to WORK/row.md
-#   1.6 the parts of the outcome this release does not show, by name
+#   1.6 the parts of the outcome the page shows and the machine check does not, by name
 #   1.2 PASS only with --by agent, when the page's last step exited 0 and nothing was stuck;
 #       otherwise OPEN, with why. WHO is agent or builder (default builder).
 # The pull is the time from the end of the apply step to the agent's first "started" line, both
-# on the machine's clock (the laptop's step times are moved by the offset measured over ssh).
+# on the machine's clock (the laptop's step times are moved by the offset measured over ssh). Only a
+# "started" line after the apply step began counts, so a journal kept from an earlier install on the
+# same machine does not give a pull below zero.
 # It leaves the machine rebooted, with the page served; nothing is removed. FIRST_STEPS="1.1 1.3"
 # runs only those of the machine's sub-steps (default "1.1 1.3 1.4"); the scoring always runs.
 #
@@ -250,23 +252,25 @@ fi
 leader=$(ask status --field leader 2>/dev/null)
 state="" addr="" body=""
 for _ in $(seq 60); do
-	state=$(ask view workload page --tenant root --field outcome.state 2>/dev/null)
+	state=$(ask view workload page --tenant root/home --field outcome.state 2>/dev/null)
 	[ "$state" = converged ] && break
 	sleep 2
 done
-addr=$(ask view workload page --tenant root --field address 2>/dev/null)
+addr=$(ask view workload page --tenant root/home --field address 2>/dev/null)
 [ -n "$addr" ] && body=$(on "curl -fsS -m 5 'http://[$addr]:8080/'" 2>/dev/null)
 if ! want 1.3; then
 	say "  1.3 not run (FIRST_STEPS)"
 elif [ -n "$leader" ] && [ "$state" = converged ] && [ -n "$body" ]; then
 	pass "1.3 the script's own check: the cluster answers, the workload converged, the page is fetched from the node (it says \"$body\")"
 else
-	failp "1.3 the cluster answers: ${leader:-no}; the workload page in root: ${state:-no outcome}; the page: ${body:-not fetched}"
+	failp "1.3 the cluster answers: ${leader:-no}; the workload page in root/home: ${state:-no outcome}; the page: ${body:-not fetched}"
 fi
 
 # The pull: the apply step's end to the agent's first "started" line, on the machine's clock.
-applied=$(awk -F'\t' '!/^#/ && $6 ~ /^nextgen apply / && $5 == 0 { print $3; exit }' "$work/steps.tsv")
-started=$(on "sudo journalctl -u nextgen-agent -o short-unix --no-pager | awk '/ started / { print \$1; exit }'")
+applied=$(awk -F'\t' '!/^#/ && $6 ~ /^(sudo )?nextgen apply / && $5 == 0 { print $3; exit }' "$work/steps.tsv")
+began=$(awk -F'\t' '!/^#/ && $6 ~ /^(sudo )?nextgen apply / && $5 == 0 { print $2; exit }' "$work/steps.tsv")
+after=$(awk -v b="${began:-0}" -v o="$off" 'BEGIN { printf "%.3f", b + o }')
+started=$(on "sudo journalctl -u nextgen-agent -o short-unix --no-pager | awk -v t=$after '/ started / && \$1 >= t { print \$1; exit }'")
 pull=none
 if [ -n "$applied" ] && [ -n "$started" ]; then
 	pull=$(awk -v s="$started" -v a="$applied" -v o="$off" 'BEGIN { printf "%.1f", s - (a + o) }')
@@ -312,7 +316,7 @@ say "  $row"
 say "  (seconds: total $total, of it the copy $copy, install $(sv install_s), pull $pull, reboot $(sv reboot_s); thinking $(sv thinking_s))"
 
 # 1.6
-pass "1.6 the outcome's parts not shown are printed by name: a route (the page has no name and is reached from the machine only), a refusal (nothing stands in front of the page to refuse anyone), a sign-in (nobody signs in)"
+pass "1.6 the parts this check does not make are named: the route, the refusal and the sign-in are the page's own steps (2, 4 and 5), checked by scripts/first-join.sh, not here; a browser on another device is not walked by anyone"
 
 # 1.2
 if [ "$by" = agent ] && [ "$(sv last)" = yes ] && [ "$(sv stuck)" = no ]; then

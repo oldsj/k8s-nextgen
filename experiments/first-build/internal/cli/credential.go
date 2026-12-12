@@ -14,7 +14,11 @@ package cli
 //     ~/.config/nextgen/credential.
 //  5. The install's owner token on this machine, /etc/nextgen/owner.token (root's), with the
 //     server from /var/lib/nextgen/server/nextgen.addr and the tenant from the token's line in
-//     /etc/nextgen/tokens. So `sudo nextgen list workload` names no server, token or tenant.
+//     /etc/nextgen/tokens. A token whose roles hold on the root acts, when no --tenant is given,
+//     in the tenant the bundle's install declared in its first run (tenant=NAME in
+//     /etc/nextgen/bundle.record; plans/first-fifteen-minutes.md, decision 10 and slice 4's
+//     fallback), else in the root. So `sudo nextgen list workload` names no server, token or
+//     tenant.
 //
 // A token from a file (2, 4, 5) is sent only to that file's server: --server or --dir naming
 // another is refused, naming both (decision 8). A file readable by group or others is refused
@@ -57,7 +61,28 @@ const (
 	installOwnerToken = "/etc/nextgen/owner.token"
 	installTokens     = "/etc/nextgen/tokens"
 	installAddr       = "/var/lib/nextgen/server/nextgen.addr"
+	installRecord     = "/etc/nextgen/bundle.record" // the bundle's install (scripts/first/install)
 )
+
+// firstRunTenant is where the install's owner token acts when no --tenant is given: the tenant
+// the bundle's install declared in its first run, as root/NAME, else the root. A record that
+// cannot be read, or names no tenant, or a name that is not a name, leaves the root.
+func firstRunTenant() string {
+	b, err := readPrivate(installPath(installRecord), "install record")
+	if err != nil {
+		return "root"
+	}
+	name := ""
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "tenant="); ok {
+			name = v
+		}
+	}
+	if name == "" || tenantPathOK(TenantPath(name)) != nil {
+		return "root"
+	}
+	return TenantPath(name)
+}
 
 func installPath(p string) string {
 	if r := os.Getenv("NEXTGEN_TEST_ROOT"); r != "" && os.Getenv("NEXTGEN_TEST_HOOKS") == "1" {
@@ -155,8 +180,8 @@ func (c conn) lookup(r *resolved) error {
 		if t, terr := authz.LoadTokens(installPath(installTokens)); terr == nil {
 			if p, ok := t.Principal(tok); ok {
 				tenant = p.Tenant
-				if tenant == "" {
-					tenant = "root"
+				if tenant == "" || tenant == "root" {
+					tenant = firstRunTenant()
 				}
 			}
 		}

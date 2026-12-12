@@ -1192,3 +1192,153 @@ One command, and its undoing. Built on `964d386`, release 10, with no Go change 
 - No code is in a log line or a decision (7.8).
 
 **The feature-table sentence.** Release 10 lets a person who holds a token admit a browser's code with `nextgen sign-in admit`. The sign-in is sent to every gateway with a sign-in host within a second, and is withdrawn within a second of its end, of `sign-in end`, or of the removal of the person's token. A route with no `who` is `members`: served to persons with a grant on its tenant or a tenant above it.
+
+## Build log: the join
+
+Slices 3 to 8 joined on one real machine, and `docs/getting-started.md` rewritten to the path they make. Built on `382d8f2`, release 10, on one fresh Ubuntu 24.04 amd64 virtual machine. No seed, kind, release or protocol file changed, so no pin moved.
+
+**Built.**
+
+- **The first-run changeset declares the cluster's own domain** (`scripts/first/first-run.json`). Install's first run now puts three objects, each named for the cluster (NAME, `home` by default):
+  - `domain NAME {domain: "NAME.internal", certificates: "cluster"}`;
+  - `gateway NAME {node, address, sign_in_host: "sign-in.NAME.internal"}`;
+  - `tenant NAME`, whose routes go through that gateway, as before.
+- **Install** (`scripts/first/install`):
+  - The first-run message names the domain and the sign-in host. The closing lines say what was made, that `sudo nextgen authority root` prints the root, and that `sudo nextgen` acts in tenant NAME when no `--tenant` is given. `next:` is now `sudo nextgen list workload`.
+  - A second install still proposes nothing. It looks for the domain as well as the gateway and the tenant, and prints `unchanged: domain home, gateway home and tenant home are declared already; nothing is proposed`. A declared domain or sign-in host that differs from what install would declare is noted and left alone.
+  - After the first run commits, install records `tenant=NAME` in `/etc/nextgen/bundle.record`, beside what it added.
+- **The tenant default** (`internal/cli/credential.go`, `firstRunTenant`). When the tool uses the owner's token from its file (source 5) and no `--tenant` is given, it acts in the tenant the install record names (`root/NAME`), not `root`. With no record, an unreadable one, or a name that is not a tenant path, it acts in `root` as before. A credential file, `NEXTGEN_TOKEN` and `--tenant` are untouched.
+- **`scripts/first-join.sh`** runs J.1 to J.6 on one clean machine reached by `FIRST_SSH`; with none, it prints SKIP for each. It prints every hop of each browser-like fetch: the status, the URL with any query shown only by its length, and the cookies set. Nothing it prints names the machine or its address.
+- **`scripts/first/measure.sh`** follows the new page:
+  - its own check reads the workload in `root/home`;
+  - the pull matches `sudo nextgen apply`, and counts only an agent `started` line after the apply step began (a journal kept from an earlier install had given a pull of minus 279 s);
+  - 1.6 names what it leaves to `first-join.sh`.
+- **`docs/getting-started.md`**, rewritten. Every command on it was copied from the run below, and `CODE` joins `ADDRESS` as a placeholder. The path:
+  1. install;
+  2. the seven-line `page.ts` with its route, then `sudo nextgen apply -f page.ts`;
+  3. `sudo nextgen authority root > root.pem`;
+  4. the stranger's 401;
+  5. the code page, `sudo nextgen sign-in admit CODE`, then the page;
+  6. a second person added, admitted and taken away;
+  7. the reboot and the fetch.
+
+  After the path come "When it did not work" (R0109 corrected), "In a browser" (not run), "Taking it away", and the measured rows with this page's row added.
+
+**Every hop a browser makes, as seen.** The fetches use `curl -L`, cookies kept in a file, and `Accept: text/html`, which is the gateway's page-load test when no `Sec-Fetch-Mode` is sent. From run 2's J.2 and J.3 lines:
+
+1. Not signed in, `GET https://page.home.internal/`: **302**. It sets `__Host-nextgen-sign-in-start`, with Location the sign-in host.
+2. `GET https://sign-in.home.internal/.nextgen/sign-in/code?…` (a query of 246 characters): **200**, the code page. It sets `__Host-nextgen-browser`. The page shows `nextgen sign-in admit CODE` with an 8-character code, and reloads itself every 5 s.
+3. The person runs `sudo nextgen sign-in admit CODE` and answers `y`.
+4. The same request as in 1: **302** again, setting `__Host-nextgen-sign-in-start` again.
+5. The code page: **303** now. It sets `__Host-nextgen-browser`, with Location the route's host.
+6. `GET https://page.home.internal/.nextgen/sign-in/done?…` (a query of 330 characters): **303**. It sets `__Host-nextgen-sign-in` and clears `__Host-nextgen-sign-in-start`, with Location the page.
+7. `GET https://page.home.internal/`: **200**, the page.
+
+From then on, the cookie file gets **200** on the first request.
+
+The second person's browser (J.4) went the browser's way instead. After admit, the code page's own reload (5) answered 303 and went on through 6 to 7, with no new request to the page.
+
+A request that is not a page load, with no cookie, gets **401** with no Location and the body `sign-in required: open https://page.home.internal/ in a browser, and admit the code that sign-in.home.internal shows`. A removed person's cookie file gets the same.
+
+**Differences from the plan, and why.**
+
+- The domain is named for the cluster (`home`). The sign-in host is `sign-in.NAME.internal`, one label below the domain, as R0701 requires. **New: for the owner to overturn. Design.**
+- The tenant default is read from install's record: `tenant=` in `/etc/nextgen/bundle.record`, which only root can read, like the token beside it. It applies only to the owner's token found in its file. A credential file given to a person keeps `root` as its default, so a second person's commands act where they did before. **New: for the owner to overturn. Design (who gets the default) and code (where it is read).**
+- J.4's second person is given `--role reader` on the root, the least a person needs to admit (slice 7). **New: for the owner to overturn. Design.**
+- J.5 reboots with `sudo systemctl reboot`, as `measure.sh` does. The page says `sudo reboot`, and the walk below used the page's command.
+- The plan's page fetches over HTTPS with one `--resolve`. A members route sends the browser to the sign-in host, so every page-load fetch needs a second `--resolve`, for `sign-in.home.internal`. Only the stranger's fetch and the removed person's fetch work with the line apply prints.
+- **The page now has 19 steps, against decision 16's target of twelve.** Each `curl` carries the address because no name resolves, and the second person's seven commands are in the path. Moving step 6 below the end marker would give twelve. **New: for the owner to overturn. Design.**
+
+**Defects found in files this slice does not hold.** None was edited; each has a one-line fix.
+
+- `internal/derive/routes.go:163` (`ClusterRouteLines`). The hosts line names only the route's host, and the curl line has one `--resolve`. For a `members` or `signed-in` route served by the built-in sign-in, the browser is sent to the sign-in host too. Fix: when the route needs a sign-in, add the gateway's sign-in host to the hosts line (`ADDRESS page.home.internal sign-in.home.internal`), and name it in the curl line's limits.
+- `internal/admission/routes.go:836-838` (`recordLine`). Under a domain with `certificates: cluster` it prints `record: none written; domain home has no records half, so DNS must already answer page.home.internal with ADDRESS`, two lines after `no DNS holds page.home.internal`. Fix: put `if view.FStr(e.dom, dom, kinds.DomainCertificates) == "cluster" { return "" }` before the records check. The page tells the reader the line is wrong.
+- Apply waits only when its output is a terminal. Through `./m`, or any script, `sudo nextgen apply -f page.ts` returns at the commit, and the page's "converged" lines are not seen. This is not a defect, but the measurement walks a different apply than a person at a terminal. The page says so and names `--wait`.
+
+**Shortcuts.**
+
+- The tool parses the install record for one line. If tenant `home` is renamed or deleted after install, the default still points at it, and the server refuses the tool's requests there. **New: for the owner to overturn. Code.**
+- `first-join.sh` gives apply a terminal with `script(1)`, to see it wait. It does not test `--wait`.
+
+**Pins.** None moved. Release 10's seed and protocol 14 are as `382d8f2` left them.
+
+**Results.** Each command runs from `experiments/first-build`, with `FIRST_SSH` set to reach the machine.
+
+- `bash scripts/first-join.sh --bundle BUNDLE --work DIR` on a freshly made machine. This is run 2; the bundle was built by run 1 from this tree, `382d8f2e0a20+changes`.
+
+  ```text
+  PASS J.1 after one install, the page of decision 12 (2 objects, 7 lines, no who) applied with one command ends converged
+  PASS J.2 a request for the page with no cookie is redirected to the code page and a request that is not a page load gets 401
+  PASS J.3 after nextgen sign-in admit CODE with the installed credential, the same cookie file gets the page, over HTTPS checked against nextgen authority root
+  PASS J.4 a second person's token is added, they admit a second cookie file, their token is removed, and their cookie file gets 401 while the first still gets the page
+  PASS J.5 after a reboot the first cookie file gets the page with no command but the fetch
+  PASS J.6 remove --purge leaves the machine as the list taken before install
+  PASS first-join: slices 3 to 8 hold together on this machine
+  ```
+
+  Measured once:
+  - install took 18.8 s (packages 15.5 s, enrolment 0.6 s, first run 0.1 s);
+  - the page was ready 11.6 s after the commit;
+  - the removed person's cookie file got 401 0.7 s after `token remove` returned;
+  - after the reboot, the page answered 14 s from the reboot command, at 10.6 s of the machine's uptime, on the third fetch.
+
+  Run 1, on the machine before it, passed the same seven lines.
+- **A second install**, on the walked machine, printed `unchanged: domain home, gateway home and tenant home are declared already; nothing is proposed` and exited 0. The record still holds one `tenant=` line, and `sudo nextgen list workload` lists the page.
+- **The builder's walk.** `scripts/first/measure.sh --bundle BUNDLE --work DIR`, then every page command through `./m` as written, with the address put in, then `measure.sh --check --work DIR --by builder`.
+  - PASS 1.1, 1.3 (the instance's own fetch), 1.4 (the page at 8.6 s from the kernel's start, 11 s from the reboot command), 1.5 and 1.6. 1.2 is OPEN, as no fresh agent walked it.
+  - The pull was scored again with `FIRST_STEPS=1.3` after the fix above.
+
+  The row:
+
+  | Release | Commit | Walked by | Steps | Files | Copied | Retries | Guesses | Minutes | Install | Pull | Reboot | Thinking |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 10 | 382d8f2e0a20+changes | the builder, not a fresh agent | 19 | 2 | 8 | 0 | 0 | 0:48 | 0:08 | 0:01 | 0:31 | 0:28 |
+
+  The machine was the one run 2 had just purged, so apt already had its packages: install took 7.7 s, not about 19. The steps went from 12 to 19, and the copied values from 2 to 8, because the address is in eight of the fetches. One wait of a second, between `token remove` and the removed person's fetch, was mine and outside `./m`.
+- From `experiments/first-build` with NEXTGEN and FIRST_SSH unset, `scripts/precheck.sh scripts/first-join.sh` printed `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` prints nothing. `shellcheck` is clean on `first-join.sh` and `measure.sh`, and `measure.sh --selftest` passes.
+- **The break.** With the `domain` line taken out of `first-run.json` and the sign-in host left in, a run on the same machine failed:
+
+  ```text
+  FAIL J.1 install exit 1, apply exit 2; curl line: none; hosts line: none; objects 2, lines 7
+  ```
+
+  - Install's first run was refused: `error[R0701] home.sign_in_host: sign-in host sign-in.home.internal is not one label below a declared domain that obtains certificates`.
+  - Apply was refused R0206: no gateway serves it in tenant root. No tenant had been made, so the default fell back to `root`.
+  - Apply was also refused R0215: no domain has `certificates: cluster`.
+
+  The file was restored and compared byte for byte with `cmp`. Run 2 followed on a fresh machine.
+
+**Limits.**
+
+- No browser was used. Each fetch is `curl` on the machine itself, with `--resolve` in place of DNS or a hosts file. The hops above are what a browser would be sent. A browser's own behaviour was not exercised: the meta refresh, `Sec-Fetch-Mode`, and the `__Host-` cookie rules.
+- One architecture (amd64) and one machine. The gateway's address was the machine's IPv4 address; the IPv6 path the old page used was not run.
+- The tenant default reaches only the owner's token from its file. `NEXTGEN_TOKEN` and a credential file default to `root`.
+- `measure.sh`'s own checks (1.3, 1.4) still fetch the instance on port 8080 from the node. The route, the refusal and the sign-in are checked by `first-join.sh` only.
+- Not run:
+  - a fresh agent's walk (1.2);
+  - arm64;
+  - a second install between the first install and the page;
+  - tenant `home` renamed or removed;
+  - a `--name` other than `home`.
+
+**Assumptions for the owner.** Each is marked new above:
+- the domain and the sign-in host are named for the cluster;
+- the default is read from install's record, and only for the owner's file;
+- the second person is a reader;
+- the page has 19 steps;
+- a renamed tenant leaves the default pointing at nothing.
+
+**Sentences for the ADRs and `CONTEXT.md`.**
+
+- ADR 0025: "Install's first run declares the cluster's own domain, NAME.internal, with certificates from the cluster; a gateway with the sign-in host sign-in.NAME.internal; and a tenant NAME whose routes go through it. With the owner's token from its file, the tool acts in that tenant when no tenant is named. A browser reaching a members route is sent to the sign-in host and back, so a device that finds the route by its hosts file needs the sign-in host's name too."
+- CONTEXT.md, **Sign-in host**: "the host, one label below a domain that obtains certificates, where a gateway shows its code to a browser that is not signed in. Avoid: login page."
+
+**Invariants the join shows.**
+
+- A request that is not a page load is never redirected: it gets 401 (J.2, J.4).
+- A cookie file whose person's token was removed opens nothing within a second, and another person's still does (J.4).
+- The page, its certificate and a sign-in survive a reboot with no command run (J.5).
+- `remove --purge` leaves the machine's list as it was before install (J.6).
+- A second install proposes nothing (run by hand).
+
+**The feature-table sentence.** Release 10's install declares a cluster domain and a sign-in host. A two-object page with no `who` is then served at `https://page.home.internal`, with a certificate from the cluster. A stranger gets 401 or the code page, a person who admits the code gets the page, and the page is back after a reboot. This was walked once on a real machine, with no browser yet.

@@ -25,12 +25,18 @@
 #      units are active: then nothing is restarted.
 #   6. Waits for the node to enrol (60 s at most).
 #   7. Applies the first-run changeset, lib/first-run.json with the name, the node and the
-#      address filled in: a gateway named NAME on the node at the address, and a tenant named
-#      NAME whose routes go through it. The root tenant's own object is the release's and takes
-#      no default gateway (P0401), so the tenant is the plan's fallback (slice 4, "Could go
-#      wrong"). It declares only an object that is not there: one that is declared is left as
-#      it is, so a second install proposes nothing and never undoes a change made since. A
-#      gateway whose address is no longer the machine's is left as it is and named.
+#      address filled in: the cluster's own domain, NAME.internal, whose certificates come from
+#      the cluster's route authority (decision 1); a gateway named NAME on the node at the
+#      address, with its sign-in host sign-in.NAME.internal, where a browser is shown the code
+#      that `nextgen sign-in admit` takes (decision 4); and a tenant named NAME whose routes go
+#      through it. So a route under NAME.internal with no who (members, private) is served over
+#      HTTPS with the built-in sign-in, and the person declares nothing more. The root tenant's
+#      own object is the release's and takes no default gateway (P0401), so the tenant is the
+#      plan's fallback (slice 4, "Could go wrong"); install records it (tenant=NAME), and
+#      `sudo nextgen` with no --tenant acts there. It declares only an object that is not
+#      there: one that is declared is left as it is, so a second install proposes nothing and
+#      never undoes a change made since. A gateway whose address or sign-in host is not what
+#      install would declare is left as it is and named.
 #   8. Prints what it made, where the token is (never the token), the next command, and the
 #      seconds of each part.
 #
@@ -55,7 +61,8 @@ rel=$(sed -n 's/^release //p' "$here/RELEASE")
 arch=$(sed -n 's/^arch //p' "$here/RELEASE")
 gv=$(sed -n 's/^gvisor //p' "$here/RELEASE")
 [ "$(id -u)" = 0 ] || die "run it as root: sudo $0${*:+ $*}"
-# The record's lines: name=, node=, address=, package=NAME (one each), runsc=added.
+# The record's lines: name=, node=, address=, package=NAME (one each), runsc=added, tenant=NAME
+# (the tenant the first run declared; the command-line tool reads it, internal/cli/credential.go).
 rec() { { sed -n "s/^$1=//p" "$RECORD" 2>/dev/null || true; } | tail -1; }
 addrec() { install -d -m 700 /etc/nextgen && { grep -qxF -- "$1" "$RECORD" 2>/dev/null || printf '%s\n' "$1" >>"$RECORD"; } && chmod 600 "$RECORD"; }
 runsc_ok() { /usr/local/bin/runsc --version 2>/dev/null | grep -q "release-$gv"; }
@@ -295,35 +302,45 @@ t5=$(now)
 fr=$(mktemp /run/nextgen-first-run.XXXXXX)
 trap 'rm -f "$fr"' EXIT
 have=""
+if d=$(ng get domain "$name" --tenant root --field domain 2>/dev/null); then
+	have="$have domain"
+	c=$(ng get domain "$name" --tenant root --field certificates 2>/dev/null)
+	[ "$d" = "$name.internal" ] && [ "$c" = cluster ] || say "install: note: domain $name is declared as $d with certificates ${c:-none}, not $name.internal with certificates cluster; it is left as it is"
+fi
 if a=$(ng get gateway "$name" --tenant root --field address 2>/dev/null); then
 	have="$have gateway"
 	[ "$a" = "$address" ] || say "install: note: gateway $name is declared at $a, and this machine's address is $address; it is left as it is. Change its address with plan and apply to serve at the new one"
+	h=$(ng get gateway "$name" --tenant root --field sign_in_host 2>/dev/null)
+	[ "$h" = "sign-in.$name.internal" ] || say "install: note: gateway $name has sign-in host ${h:-none}, not sign-in.$name.internal; it is left as it is"
 fi
 if g=$(ng get tenant "$name" --tenant root --field gateway 2>/dev/null); then
 	have="$have tenant"
 	[ "$g" = "$name" ] || say "install: note: tenant $name is declared with gateway ${g:-none}, not $name; it is left as it is"
 fi
-sed -e "s/\"NAME\"/\"$name\"/g; s/\"NODE\"/\"$node\"/g; s/\"ADDRESS\"/\"$address\"/g" "$here/lib/first-run.json" |
+sed -e "s/NAME/$name/g; s/NODE/$node/g; s/ADDRESS/$address/g" "$here/lib/first-run.json" |
 	python3 -I -c 'import json, sys
 have = sys.argv[1].split()
 cs = json.load(sys.stdin)
 cs["changes"] = [c for c in cs["changes"] if c["kind"] not in have]
 json.dump(cs, sys.stdout)' "$have" >"$fr" || die "the first-run changeset could not be made from lib/first-run.json"
-say "install: the first-run changeset (lib/first-run.json: gateway $name on node $node at $address, and tenant $name whose routes go through it):"
+say "install: the first-run changeset (lib/first-run.json: domain $name, $name.internal, with certificates from the cluster; gateway $name on node $node at $address, with sign-in host sign-in.$name.internal; and tenant $name whose routes go through it):"
 if grep -q '"op"' "$fr"; then
 	plan=$(ng plan -f "$fr" --tenant root 2>&1) || { printf '%s\n' "$plan" | sed 's/^/  /'; die "the first-run changeset was refused (above)"; }
 	printf '%s\n' "$plan" | sed 's/^/  /'
 	ng apply -f "$fr" --tenant root 2>&1 | sed 's/^/  /' || die "the first-run changeset was not applied (above)"
 else
-	say "  unchanged: gateway $name and tenant $name are declared already; nothing is proposed"
+	say "  unchanged: domain $name, gateway $name and tenant $name are declared already; nothing is proposed"
 fi
+addrec "tenant=$name"
 t6=$(now)
 
 el=$(secs "$t0" "$t6")
 say "install: done in $(awk -v s="$el" 'BEGIN { t = int(s + 0.5); printf "%d:%02d", t / 60, t % 60 }') ($el s: checks $(secs "$t0" "$t1") s, packages $(secs "$t1" "$t2") s, runsc $(secs "$t2" "$t3") s, units $(secs "$t3" "$t4") s, enrolment $(secs "$t4" "$t5") s, first run $(secs "$t5" "$t6") s)"
 say ""
-say "made:  a one-node cluster named $name on this machine; node $node; gateway $name at $address (443 and 80);"
-say "       tenant $name, whose routes go through gateway $name"
+say "made:  a one-node cluster named $name on this machine; node $node; gateway $name at $address (443 and 80),"
+say "       with sign-in host sign-in.$name.internal; the cluster's own domain, $name.internal, whose certificates"
+say "       the cluster issues itself (sudo nextgen authority root prints the root that vouches for them);"
+say "       tenant $name, whose routes go through gateway $name, and where sudo nextgen acts when no --tenant is given"
 say "token: the owner's token is in /etc/nextgen/owner.token, readable by root only; sudo nextgen finds it by itself"
-say "next:  sudo nextgen list workload --tenant $name"
+say "next:  sudo nextgen list workload"
 say "undo:  sudo $0 remove (keeps the store), or remove --purge (takes everything install added)"

@@ -1,0 +1,525 @@
+# The first fifteen minutes
+
+This plan makes the design's sixth principle, "It works with nothing set", something a script shows. The outcome, in the owner's words:
+
+> On a fresh VM with a stock supported Linux and a prebuilt binary, by a written install path with no source checkout: one command makes a cluster, a short declaration hosts a private service, a request from someone not allowed is refused, and after a reboot the page is back with no help. No outside identity provider, no domain, no DNS credential. Every manual step is counted and the minutes are measured, by an agent that was given only the written path.
+
+It is planned at commit `9be6143`, release 8. No code was written or run for it. Every "exists" below was read from the code at that commit; nothing was started on any machine. Paths are under `experiments/first-build` unless they start with `docs/`.
+
+It answers the first two of the four questions in [intent.md](../../../docs/intent.md): is the first cluster still easy, and is it safe with nothing set. Where the two pull apart, this plan takes the safe side and counts the step it costs.
+
+Sizes are **S** (one build and one check, a few hours of one builder) and **M** (two of those). Every size is a guess.
+
+**Numbers given out after the plan was written.** Release 9 and node protocol version 13 went to a route narrowed to groups ([home-cluster.md](home-cluster.md), slice 1.3), which carries a release 8 store forward. The seed changes of this plan, of [two-tenants.md](two-tenants.md) and of [lose-the-machine.md](lose-the-machine.md) are built together by one builder as **release 10**, and their node protocol changes as **version 14**, in one slice that lands first ("the shapes of release 10"); it allocates every placeholder code of the three plans and writes them here. Where this plan says a release 8 store is refused, read: the store of the release before.
+
+## Where the build stands against the outcome
+
+| Part of the outcome | Today |
+|---|---|
+| A stock Linux, a prebuilt binary, no source checkout | **Not met.** The scripts build from the tree, and a second script prepares the machine |
+| One command makes a cluster | **Half met.** `scripts/home-trial/install.sh install --bin PATH` makes the units, a token and a store. It installs none of the programs the agent runs, and declares no gateway |
+| A short declaration hosts a private page | **Not met.** A route needs a declared domain with a DNS method and a credential (R0201, R0208) |
+| A request from someone not allowed is refused | **Not met.** The default `who: members` is refused at plan (R0205). `signed-in` needs an outside identity provider (R0210) |
+| After a reboot the page is back with no help | **Met on the standing install**, with a test certificate authority and a test identity provider beside it. Not shown on a machine that has neither |
+| Every step counted, by an agent given only the written path | **Not met.** There is no written path |
+
+## What exists today, checked against the code
+
+| What | Where it is | Shown by |
+|---|---|---|
+| An install as systemd units: the server, the agent, the gateway as an unprivileged user, a drain at shutdown, an hourly backup timer with no target | `scripts/home-trial/install.sh:456-523`, `scripts/home-trial/nextgen-*.service` | `home-stand.sh`, `drain.sh` |
+| The first install makes one owner token, saved root-only in `/etc/nextgen/owner.token`, and the node's token in `/etc/nextgen/agent.env`. The secrets root key is made by the server's first start in `/etc/nextgen/secrets.key` | `install.sh:481-486` | `home-stand.sh` |
+| `install.sh remove [--purge]` stops and removes the units and the binary; with `--purge`, the store and the settings. It keeps logical volumes | `install.sh:524-560` | `home-stand.sh down` |
+| The machine is prepared by another script: `skopeo`, `umoci`, `nftables`, `iproute2`, `bzip2`, `curl`, `ca-certificates` from apt, and `runsc` at a pinned gVisor release checked against its sha512 | `scripts/stage4-vm.sh:21-22, 66-88` | `stage4.sh` |
+| What that script checks: arm64 or amd64, cgroup v2 with the memory controller, IPv6 on, 1 GiB of free memory | `stage4-vm.sh:95-106` | `stage4-vm.sh check` |
+| The programs the agent runs. Always: `runsc`, `skopeo`, `umoci`, `nft`, `ip`. Only when the node has a volume group: `vgs`, `lvs`, `lvcreate`, `lvchange`, `lvrename`, `blkid`, `findmnt`, `mkfs.ext4`, `mount`, `umount` | `internal/agent/image/image.go:112, 222, 305`, `internal/agent/netns`, `internal/agent/volume` | `stage4.sh`, `home2-node.sh` |
+| The command-line tool takes the server from `--dir` or `--server`, and the token from `--token` or `NEXTGEN_TOKEN`. It reads no file for either, and `--tenant` is required on every write | `internal/cli/cli.go:66-95`, `internal/api/client.go:55-65`, `internal/cli/write.go:247` | every script |
+| The server's plain listener is on loopback (7600) and its TLS listener on loopback (7643); the agent dials TLS with the cluster authority's pin | `install.sh:457`, `nextgen-server.service` | `node-link.sh` |
+| A route's `who` is `public`, `signed-in` or `members`, default `members`. `members` is refused at plan with R0205: "the tenant's member list" is not built | `internal/kinds/seed.go:159`, `internal/derive/routes.go:97-104`, `internal/admission/routes.go:181-184` | `home1.sh` |
+| A route's `certificate` is `shared`, `own`, `supplied` or `cluster`, default `shared`. Only `shared` is built: the other three are refused with R0207 | `seed.go:161`, `derive/routes.go:141-151` | `home1.sh` |
+| A route under no declared domain is refused (R0201). A domain whose `certificates` is not `dns-challenge` gives its routes no certificate (R0208) | `admission/routes.go:241-250` | `home1.sh` |
+| `signed-in` needs a declared `identity_provider` (R0210) and a `sign_in_host` on the gateway (R0211) | `internal/admission/signin.go:274-305` | `home-sign-in.sh` |
+| Sign-in at the gateway: a start cookie on the route's host, a sealed state, a callback on the sign-in host, a one-minute ticket, a sign-in cookie bound to the route. A request that is not a page load gets 401 and is never redirected. A page load is a GET with `Sec-Fetch-Mode: navigate`, or with `text/html` in `Accept` when the browser sent no such header | `internal/agent/gateway/signin.go:8-22, 247-253` | `home-sign-in.sh` |
+| A sign-in lasts its declared time and cannot be ended earlier: the cookie is sealed and the gateway keeps no list | `internal/admission/signin.go:173`, `gateway/signin.go:93-98` | `home-sign-in.sh` |
+| The sign-in key is a secret the control plane makes when an identity provider is declared; each gateway is sent keys derived from it | `internal/kinds/controllers.go:56`, `seed.go:190` | `sign-in-cp.sh` |
+| The cluster authority: a P-384 key derived from the secrets root key. It signs only the control plane's certificate; its own certificate is made again at each start, and clients pin the key | `internal/authority/authority.go:1-17` | `node-link.sh` |
+| A gateway is declared by hand, with its node's name and the machine's address. A tenant's default gateway is a field of the tenant; the root tenant's own object can carry it | `examples/home1/edge.json`, `admission/routes.go:477-489` | `home1.sh` (a tenant below the root; the root's own default was read, not run) |
+| Grants: two roles, `admin` and `node`, both on the root tenant. A token removed ends its sessions and open requests within a second | `seed.go:80-83`, [design.md](../../../docs/design.md) "Access" | `stage2.sh` |
+| The authoring language has one function for each kind: `workload(...)`, `route(...)`, `gateway(...)` | `internal/authoring/prelude.go:203-207`, `examples/stage5/demo.ts` | `stage5.sh` |
+| `apply` returns when the changeset commits and prints the count of outcomes. It does not wait for the workload | `internal/cli/write.go:243-363` | every script |
+| Diagnoses for a workload that does not start: R0101 (pull), R0102 (exits on start), R0105 (port), R0106 (memory), R0109 (sandbox), R0110 (IPv4 only), R0114 (a declared file) | `internal/kinds` | `stage4.sh`, `files.sh` |
+| The node protocol is spoken at versions 10 to 12 | `internal/nodeproto/check.go:206-207` | `typed-refs.sh` |
+
+**What a person does today**, counted from the scripts and not run for this plan: eight steps, three of which need something outside the machine.
+
+1. Check the tree out on a laptop with a Go toolchain and build for Linux.
+2. Prepare the machine: `scripts/stage4-vm.sh install`.
+3. Copy the binary, `install.sh`, six unit files and the backup script to the machine.
+4. `install.sh install --bin PATH` as root.
+5. Give every command the token and the server: `NEXTGEN_TOKEN=$(cat /etc/nextgen/owner.token)` and `--server http://127.0.0.1:7600`.
+6. Have a DNS server the cluster may write, set its key as a secret, and fill five values into `examples/home1/domain.json`. The scripts run BIND and a test certificate authority for this (`scripts/home-trial/testbed.sh`).
+7. Fill the node's name and the machine's address into `examples/home1/edge.json`.
+8. Declare the page with `who: public`, or run an identity provider for `signed-in`. The scripts run a test provider.
+
+## Why the default route is refused today
+
+Four refusals stand between a fresh cluster and its first route. Each is correct for what is built.
+
+- **R0201.** No declared domain covers the host. The fixes it names are the ADR's: declare the domain, choose the cluster authority, or supply a certificate. The second and third are not built.
+- **R0207.** `certificate: cluster` is in the kind and refused as unbuilt.
+- **R0205.** `who: members` is refused because nothing lists a tenant's members and nothing signs a person in without an outside provider.
+- **R0210.** `who: signed-in` needs an `identity_provider` object, and the only kind of provider is an outside OIDC one.
+
+The design saw the first one coming: "A private name cannot be both trusted and free of set-up" ([design.md](../../../docs/design.md), Gateway). It also says how the first person signs in, "built-in passkeys", and its own research found that a passkey needs HTTPS with a trusted certificate, or `http://localhost` ([access-and-delegation.md](../../../docs/research/access-and-delegation.md), 5.3). On a fresh machine with no domain there is neither. So the design's two answers for the first day do not meet, and this plan has to pick what the first day is.
+
+## Decisions
+
+Each is recommended and built unless the owner overturns it. Nothing waits for the owner.
+
+### 1. A private page with no domain is at a name under the cluster's own domain, over HTTPS, with a certificate from the cluster authority. **New: for the owner to overturn. Design.**
+
+The options, weighed:
+
+| Option | What the person does first | Cost |
+|---|---|---|
+| The machine's address and a port, plain HTTP | Nothing. `http://ADDRESS:PORT` opens in any browser on the network | [ADR 0025](../../../docs/adr/0025-sign-in-and-route-reach.md) rejects it: "a route is never served without TLS". A sign-in cookie would cross the network in clear, so the default `members` would mean nothing against anyone on the same network. Every route on one address shares its cookies, since cookies ignore the port. Nothing of it is kept when a domain comes |
+| The address over HTTPS, with a certificate for the address | Nothing to resolve; a warning until the root is trusted | One address, so routes differ only by port, and cookies are shared across them as above. Nothing of it is kept |
+| **A name under a domain the cluster makes for itself, with the cluster authority** | Resolve the name (one flag on curl, or one line in a device's hosts file), and trust the root once (one flag on curl, or one step on a device) | Two set-up steps for each device that uses a browser. A browser warns until the root is trusted |
+| A name by mDNS | Nothing to resolve, on devices that answer `.local` | A listener on the node for multicast DNS. It does not cross a router or a VPN. Whether a name with more than one label under `.local` resolves on every system was not checked. The domain would have to end in `.local` from the first day |
+| TLS with a certificate the browser warns about | Click through | It is the third option without the trust step. It teaches people to click through warnings, which is why the ADR rejects the cluster authority as a default |
+
+**Recommended: the third.** The install makes one domain object, `<name>.internal`, where `<name>` is the cluster's name given at install and `home` when not given. Its certificates come from the cluster authority. A route under it says `certificate: "cluster"`.
+
+- **With curl,** on the machine or anywhere that can reach it: `curl --cacert root.pem --resolve page.home.internal:443:ADDRESS https://page.home.internal/`. The certificate is checked in full. Nothing is skipped and there is no `-k`. The plan of the route prints this line with the address filled in.
+- **In a browser on another device:** the name does not resolve until the device has one line in its hosts file, and the browser warns until the root is trusted. The plan of the route prints the hosts line and `nextgen authority root`, which prints the root to install. A person who clicks through the warning reaches the page and can sign in (decision 4 does not use a passkey). This is said in the plan when the route is declared, not found in a browser later (principle 4).
+- **The next step up** is declaring a domain the person owns, with its DNS method. The route's `host` changes to a name under it and the `certificate` line is dropped. The workload, the gateway, the sign-in host's pages and the person's grant do not change. The cluster's own domain stays for routes that never need a public name.
+
+**Where it stands against the ADR.** It follows ADR 0025: the cluster authority is one of the route's four certificates, "only when the route chooses it", and the route chooses it in one explicit line. It does not make the cluster authority a default. It adds one thing the ADR does not have: a domain whose certificates come from the cluster authority, made by the install. **Cost:** the first declaration carries a line whose only job is to say "I know browsers will warn". An alternative for the owner: let a route under the cluster's own domain need no line. That is one line shorter and makes the cluster authority a default for those names, which changes the ADR.
+
+`.internal` is the name reserved for private use (from memory; not checked for this plan).
+
+### 2. The root a person trusts can vouch only for the cluster's own domain. **New: for the owner to overturn. Design.**
+
+Routes get their certificates from a second key, derived from the secrets root key under its own label, not from the key that signs the control plane's certificate. Its root certificate carries a name constraint: it is valid only for names under `<name>.internal`. A person who trusts it on a laptop has not given the cluster, or anyone who takes the cluster, the power to pose as their bank. `certificate: "cluster"` on a route outside the cluster's own domain is refused at plan.
+
+- **Cost.** A second derived key and a second thing called an authority; the glossary's "Cluster authority" needs a sentence. A route with a public name cannot use the cluster authority at all, which the ADR allows today. Renaming the cluster's domain means every device trusts a new root.
+- **Not verified.** That every current browser and operating system enforces a name constraint on a root a person added. If one does not, the constraint is still worth having and the plan's sentence about it must say which systems honour it.
+
+### 3. Nothing resolves the name on the first day; the plan of a route prints how. **New: for the owner to overturn. Design.**
+
+No DNS record is written and no mDNS is answered. The plan of a route under the cluster's own domain prints three lines: the curl line, the hosts line, and that the name is in no DNS. ADR 0025 leaves "where a private route's record is written" open, and this plan does not close it.
+
+- **Cost.** A hosts line for each name on each device. It is the largest piece of friction left for a person with a browser, and the measurement, which uses curl, does not feel it. That is said in the getting-started page.
+- **Next.** An experiment, outside this plan, on whether the node can answer its routes' names by mDNS on the systems a home has. If yes, the cluster's own domain may need to end in `.local`, and that would be decided before anyone has trusted a root.
+
+### 4. The first person is recognised by admitting their browser from the command line. **New: for the owner to overturn. Design.**
+
+The options, weighed:
+
+| Option | Cost |
+|---|---|
+| A passkey from the first day, as ADR 0025 has it | It cannot work here: a passkey needs a certificate the browser trusts, so it would need the root installed before the first sign-in, on every device. It is also the largest to build |
+| A sign-in link the command-line tool prints | The link is a bearer secret. It lands in the terminal's scrollback, in an agent's transcript, and in the browser's history |
+| A one-time code the tool prints, typed into the sign-in page | No secret in a URL. The code is still a bearer secret shown to whoever ran the command, an agent included, and principle 3's one exception is that an agent is not shown a secret |
+| **The browser shows a short code; a person who holds a token admits it** | The code is not a secret. A person can be talked into admitting someone else's code |
+| Reach limited to the local network, with no person | It is `who: public` with `where: private`, which exists. It is not `members`: nobody is recognised, so every device on the network is admitted, and no grant can be removed |
+
+**Recommended: the fourth.** The cluster is its own small provider, served by the gateway at its sign-in host, and its first proof of a person is a token.
+
+1. A page load at a route with no sign-in gets a start cookie and goes to the sign-in host, as today. With no identity provider declared, the sign-in host answers with a page that shows a code of eight characters and the command to run.
+2. The person runs `nextgen sign-in admit CODE`. The tool reads their token from its file (decision 10). The control plane writes a sign-in object: the person, the code and when it ends.
+3. The gateway's node is sent the sign-in. The page, loaded again, finds it, and the browser is sent back to the route with a ticket, as today.
+
+Security, in the task's terms:
+
+- **No password on a command line.** The only thing typed is the code, which names a waiting browser and opens nothing by itself. It is derived, under the gateway's key, from a random value in a cookie the sign-in host gave that browser. Whoever reads the code off a screen or out of a shell history cannot use it without that cookie.
+- **No secret in a URL.** The URL carries the sealed state it carries today. The code is in the page's body.
+- **A sign-in ends when its grant is removed** (decision 6).
+- **What is left.** Someone on the private network can load the page, read their own code, and ask the owner to run the command. `admit` prints who is being signed in and for how long and asks for a yes; it cannot show which browser asked, because the gateway keeps nothing between requests. A code lives five minutes. This is the known weakness of approving a code from another device, and a passkey removes it.
+
+**What changes later.** With a domain declared and a trusted certificate, the same page registers a passkey after the first admit, and `admit` becomes how a first or a lost passkey is replaced, which is the design's recommended bootstrap with a code in place of a link ([design.md](../../../docs/design.md), "Passkey bootstrap and recovery"). With an identity provider declared, the sign-in host sends people to the provider as it does today. Passkeys are not in this plan.
+
+**Words.** The glossary's "Session" is a node's, and "Approval" is a changeset's. This plan says a **sign-in** for the thing a browser holds, and **admit** for the command, after the glossary's Claim, which admits a machine "by approving a short code it displays". Both words are for the owner to change.
+
+### 5. `members` means people with a grant on the route's tenant or a tenant above it. **New: for the owner to overturn. Design.**
+
+It is the ADR's sentence, read against what the build has. On a one-person cluster the members of every tenant are one person: the owner, whose token carries `admin` on the root.
+
+- `who: members` admits a sign-in whose person holds a grant, of any role but `node`, on the route's tenant or above. The control plane works the list out and sends each route its members; the gateway compares.
+- `who: signed-in` with no identity provider admits any person with a sign-in. Today that is the same people, since only a token's holder can be admitted.
+- **Limit, stated in the plan of a `members` route:** every person's grant is `admin` on the root, so `members` cannot yet tell two people apart by tenant. A signed-in person who is not a member (403) can be shown only once grants below the root exist. This plan shows the two refusals it can: no sign-in, and a sign-in whose grant was removed.
+- **With an identity provider declared later:** `signed-in` admits anyone the provider signs in, as today. `members` admits them only when an actor with a grant stands for them. How a provider's name becomes an actor is not designed ([cluster-needs.md](../../../docs/research/cluster-needs.md), "An identity provider's groups as grants") and is not in this plan; until it is, a `members` route with a provider declared is still reached through `admit`.
+
+### 6. A sign-in is an object, and the gateway serves only the sign-ins it was sent. **New: for the owner to overturn. Design.**
+
+Today a sign-in cannot be ended early. A built-in sign-in can: its cookie names the sign-in object, and the gateway refuses a cookie whose sign-in is not in what the node was last sent.
+
+- `nextgen sign-in list` shows each, with the person, when it was made and when it ends. `nextgen sign-in end ID` deletes one. A person's sign-ins are no longer sent once their grant is gone, so removing a token ends them.
+- A sign-in lasts 12 hours, the identity provider's default, and at most 64 are live for one person.
+- **Cost.** The gateway's node holds the list of live sign-ins, and each admit and each end is a write to the store and a new assignment for the node. A gateway cut off from the control plane serves the sign-ins it last heard of until each one's end, as it does its routes. A sign-in through an outside provider still cannot be ended early; that stays as it is.
+
+### 7. The one command is `sudo ./install` from an unpacked bundle. **New: for the owner to overturn. Code.**
+
+- **The bundle** is one file, `nextgen-<release>-linux-<arch>.tar.gz`, made from the tree by `scripts/first/bundle.sh` on a build machine. It holds the binary, the unit files, the install script, `runsc` with its sidecars at the pinned gVisor release (fetched and checked against its sha512 when the bundle is made), and a file of SHA-256 sums the install checks before it copies anything.
+- **The path** is three commands: copy the bundle to the machine, unpack it, `sudo ./nextgen/install`. Publishing a download is not in this plan, so "copy" is `scp`.
+- **What install does,** in order: checks the machine and stops with every unmet need named and its fix (decision 8); installs the distribution's packages that are missing and records which it added; copies `runsc`; calls today's `install.sh install`; waits for the node to enrol; applies the first-run changeset (a gateway on this node at the machine's address with a sign-in host, the cluster's own domain, and the root tenant's default gateway); prints what it made, where the token is, and the next command.
+- **The machine's address** is the source address of its default route. `--address` overrides it. Install refuses when something already listens on 443 or 80 of it.
+- **The first-run objects are declared objects,** written through the API with the owner's token. They are in history, in a backup, and changed by plan and apply like anything else. Install prints their plan.
+- **Cost.** Install needs the network for the packages. A second run is the path for a newer bundle of the same release; a release that refuses the store is still a raise (`install.sh fresh`), and this plan does not shorten that.
+
+### 8. "Supported Linux" is Ubuntu 24.04, amd64 or arm64. **New: for the owner to overturn. Code.**
+
+It is what every test machine of the build runs. Install checks `/etc/os-release` and refuses anything else by name, unless `--unsupported`, which runs the same checks and promises nothing. The checks are `stage4-vm.sh`'s, each with its fix: the architecture, systemd, cgroup v2 with the memory controller, IPv6 on, 1 GiB of free memory, 2 GB of free disk, and 443 and 80 free.
+
+- **Cost.** One distribution. Debian 12 packages the same `umoci` and an older `skopeo`; it was not run.
+
+### 9. Five programs are needed for the first page: install copies one, fetches three and checks for one. **New: for the owner to overturn. Code.**
+
+| Program | For | Install |
+|---|---|---|
+| `runsc` | the Sandbox class | copies it from the bundle |
+| `skopeo` | pulling an image | apt, if missing |
+| `umoci` | unpacking an image | apt, if missing |
+| `nft` | each instance's network rules | apt (`nftables`), if missing |
+| `ip` | each instance's network namespace | checks for it (`iproute2` is on a stock install) |
+| `lvm2`'s five programs, `mkfs.ext4`, `blkid`, `findmnt`, `mount`, `umount` | volumes | checked only when `--volume-group` is given; the first page needs none |
+
+**Could be folded in later:** `skopeo` and `umoci`, by pulling and unpacking in the binary, which would take the package step and the network away from install and close the zstd copy ([home-cluster.md](home-cluster.md), 4.2). `runsc` stays a program of its own; the bundle already carries it. Neither is in this plan.
+
+### 10. The token stays in a root-only file, and the tool finds it and the server by itself. **New: for the owner to overturn. Design.**
+
+- The owner's token is where it is today: `/etc/nextgen/owner.token`, mode 600, owned by root.
+- With no `--token` and no `NEXTGEN_TOKEN`, the tool reads the file named by `NEXTGEN_TOKEN_FILE`, then `/etc/nextgen/owner.token`. With no `--server` and no `--dir`, it reads the server's address file under `/var/lib/nextgen/server`. So on the machine a command is `sudo nextgen apply -f page.ts`, with no secret on the line or in the environment.
+- `--token` stays for the scripts and prints a warning when its value did not come from a file. Removing the flag is for the owner.
+- With no `--tenant`, a write goes to the token's tenant: the root for the owner's token.
+- **Cost.** Every command on the first day runs as root on the machine. Using the tool from a laptop needs the TLS listener off loopback, the pin and a token copied by hand; that is the next step and not in this plan. Nothing here gives a second person a token of their own with less than `admin`.
+
+### 11. Uninstall is `sudo ./nextgen/install remove`, and `--purge` takes the data. **New: for the owner to overturn. Code.**
+
+It calls today's `install.sh remove`: the units and the binary go, every instance is stopped, and the store, the settings, the secrets root key and the image cache stay. `--purge` removes those too, then `runsc` and the packages install recorded that it added. Logical volumes are never removed. It refuses on a machine marked live, as today.
+
+- **Cost.** After `--purge` the secrets root key is gone, and with it every backup of that store is unreadable. Remove says so and asks for the cluster's name typed back.
+
+### 12. The first declaration is two objects in seven lines, and nothing more is defaulted in this plan. **New: for the owner to overturn. Design.**
+
+```ts
+export const page = workload("page", {
+  image: "docker.io/library/busybox:1.37",
+  command: ["sh", "-c", "echo hello > /tmp/index.html && exec httpd -f -p 8080 -h /tmp"],
+  ports: [{ port: 8080 }],
+});
+export const front = route("page", { host: "page.home.internal", to: page, port: 8080, certificate: "cluster" });
+```
+
+Today the same page needs five objects in three files, with eight values filled in by hand and one secret set (`examples/home1/domain.json`, `edge.json`, `page.json`). The gateway, the domain and the tenant's default come from install. `who` and `where` are left out, so the route is `members` and `private`, and the plan prints both.
+
+**What could be defaulted, and why not now:**
+
+- `port` on a route, when its workload declares one port. A default that reads another object is a derivation, not a default "stated in the kind". Later.
+- `host`, as the route's name under the cluster's own domain. It would hide the one name the person must type into curl. Later, with decision 3's answer.
+- `certificate`, under the cluster's own domain. Decision 1 says why not.
+
+The image is the one `home1.sh` runs. `examples/home4`'s web server is the better page and is 15 KiB of JSON; the getting-started page links to it as the second thing to try.
+
+### 13. The one command that applies it is `sudo nextgen apply -f page.ts`, and it says whether the page came up. **New: for the owner to overturn. Design.**
+
+`apply` prints the plan, commits, and then waits for each workload's outcome, up to the workload's `ready_within` and three minutes for a first pull. It ends with one of two things: the route's address lines (the curl line of decision 1), or the open diagnosis with its code, its facts and its fix, and the `nextgen logs` command that shows the instance's output. `--no-wait` returns at the commit, as today. The exit code is 0 only when every outcome converged, and a failed outcome has a code of its own, apart from a refusal's.
+
+- **Cost.** A changed default for `apply`: scripts that apply and go on now wait. The build's own scripts pass `--no-wait` where they depend on the old behaviour; that is a search and a list in the slice.
+
+### 14. The written path is `docs/getting-started.md`. **New: for the owner to overturn. Design.**
+
+One page, read top to bottom, with nothing to choose. Its outline:
+
+1. **What you need.** One machine with Ubuntu 24.04, a user with sudo, and the bundle. What you do not need: a domain, an account anywhere, a DNS credential.
+2. **Make the cluster.** Copy, unpack, `sudo ./nextgen/install`. What it printed, line by line.
+3. **Host a page.** The seven lines, saved as `page.ts`, and `sudo nextgen apply -f page.ts`. How to read the plan it prints.
+4. **See that a stranger is refused.** The curl line; it answers 401.
+5. **Sign in.** The same curl line as a page load with a cookie file; it prints a code. `sudo nextgen sign-in admit CODE`. The curl line again; it prints the page.
+6. **Reboot.** `sudo reboot`, wait, the curl line with the same cookie file.
+7. **When it did not work.** What `apply` prints, and the five diagnoses a first page meets.
+8. **In a browser.** The hosts line, the root, and what the warning means if you skip the root.
+9. **Next.** A domain of your own; a better page (`examples/home4`); a second person; taking it all away.
+
+Every command in it is copied from a run of the measurement, not typed from memory. The page says which release it was measured on.
+
+### 15. The measurement gives a fresh agent the page and nothing else, and counts what it types. **New: for the owner to overturn. Code.**
+
+`scripts/first/measure.sh` takes a clean machine reachable by ssh as a user with sudo, in `FIRST_SSH`, and the bundle's path. Making and deleting the machine is the supervisor's.
+
+- It makes a work folder that holds the page, the bundle and one program, `m`. The agent is started by the command in `FIRST_AGENT` (the supervisor's; with none, the script prints the brief to hand over) with one brief: do what the page says, run every command through `./m`, ask nothing, and when the page does not say what to do, write what was missing to `stuck.txt` and stop.
+- `m` runs a command on the laptop or the machine and appends one line to `steps.tsv`: when it began, when it ended, where it ran, its exit code and the command.
+- The script then checks the outcome from outside, with its own commands: the cluster answers, the route is served, a request with no cookie gets 401, a request with the agent's cookie file gets the page, and the same after a reboot the script times.
+- **A manual step** is one command the reader types. Also counted, each in its own column: a file made or edited; a value copied from one command's output into another; a command run again after a failure or a wait; a place the agent guessed or stopped. The last column is the page's defects, and its target is zero.
+- **The report** is one row for each run: release, commit, steps, files, copied values, retries, guesses, minutes in all, and of those the minutes inside install, inside the first pull, and inside the reboot. Rows are kept in the plan's build log, so each slice is judged by the row it changes.
+
+### 16. The target is fifteen minutes and twelve steps, from the first command on the machine to the page after the reboot. **New: for the owner to overturn. Code.**
+
+- **Counted:** copying the bundle, install with its packages, the pull, the sign-in, and the reboot itself.
+- **Not counted:** making the machine and its first boot; building the bundle; the agent's own thinking between commands, which is reported beside the total. Minutes are the sum of the commands' own time and the waits the page asks for.
+- **Honest about it:** the package step and the pull depend on the network of the day. The row gives both, so a slow mirror reads as a slow mirror.
+
+### 17. What a request that is not allowed gets. **New: for the owner to overturn. Design.**
+
+| Request | Answer |
+|---|---|
+| No sign-in, not a page load (curl, a script, an API call) | 401, with a body of one sentence and the sign-in host's name. Never redirected. As today |
+| No sign-in, a page load | To the sign-in host's page with the code. Nothing of the app is shown |
+| A sign-in that has ended, or whose grant was removed | The same two answers: the cookie is no longer one the gateway serves |
+| A sign-in whose person is not a member of the route's tenant | 403 with a page that names no tenant. Built, and reached only when grants below the root exist |
+| A name no route has, on the gateway's address | 404 from the gateway, and no certificate for the name |
+| Any request from outside the gateway's private address | Nothing listens there |
+
+The app sees none of these requests. The gateway's log names the route and the reason, and no code or cookie.
+
+### 18. What must be true for the page to come back after a reboot. **New: for the owner to overturn. Code.**
+
+Nothing new is built; the slice shows it on a machine with no test bed beside it.
+
+- The units are enabled, and install syncs before it starts them, as today.
+- The store, the secrets root key and the sealed file are on disk. The certificate is a decision and its key a secret, so the control plane issues nothing at boot. The sign-in is an object and the sign-in key a secret, so the cookie from before the reboot still opens.
+- The image is in the node's cache, so the instance starts with no network.
+- The address must be the same. A machine whose address changed serves nothing until the gateway object is changed; the server says so with a diagnosis on the gateway that names both addresses. The diagnosis is new and small.
+
+### 19. What a person reads when the first page does not start. **New: for the owner to overturn. Design.**
+
+Three places, and each names the next.
+
+- **Install** stops before it changes anything, with every unmet need and its fix in one list.
+- **Plan** refuses a route it cannot serve, with the fix. After this plan the four refusals above are gone for the declaration of decision 12, and a route outside the cluster's own domain is still told to declare a domain.
+- **Apply** waits and prints the diagnosis (decision 13). The page lists the five a first page meets: the image cannot be pulled (R0101), the process exits on start (R0102), the port does not accept connections (R0105), the port accepts IPv4 only (R0110), the sandbox did not start (R0109).
+
+Not in this plan: a `nextgen doctor`. The three places are where a person already is.
+
+### 20. The shapes of release 10 land in one small slice before the slices that use them. **New: for the owner to overturn. Code.**
+
+The seed changes of the whole plan go into one release, release 10, and one slice (slice 2) carries all of them with the node protocol's new version. It serves nothing by itself: each new value is refused as unbuilt until its slice lands, as `certificate: cluster` is today. That is what lets five builders work side by side without sharing `internal/kinds` or `internal/nodeproto`.
+
+- **Where it departs.** The owner overturned "declare ahead, refuse at plan" on 11 December ([home-cluster.md](home-cluster.md), decision 3), because a shape declared ahead was wrong a day later. Here the shapes are declared hours ahead, inside one release, by the plan that uses them, and any slice may change its shape before the supervisor writes the pin. If the owner overturns this too, slices 5 and 7 each carry their own seed change and run one after the other.
+- **Cost.** Release 10 refuses a release 8 store (three controllers' declarations change), so the standing install is raised to it, by the supervisor, under what runs there. This plan never touches the standing install. If another plan has a seed change ready, it shares release 10.
+
+## Slices
+
+One script for the piece, `scripts/first.sh`, has a step for each slice; its PASS lines carry the slice's number. Steps run with fake nodes on the laptop where they can, and on the clean machine in `FIRST_SSH` where they cannot. A step that needs the machine says so and is skipped, by name, when the variable is not set.
+
+| # | Slice | Size | Seed | Release | Node protocol | Packages and files | Runs beside | Needs |
+|---|---|---|---|---|---|---|---|---|
+| 1 | The rough path, measured | M | no | no | no | `scripts/first/` (new), `docs/getting-started.md` (a documents pass) | 2, 3 | nothing |
+| 2 | Release 10's shapes | S | **yes: all of the plan's** | **9** | **13** | `internal/kinds`, `internal/release`, `internal/nodeproto`, `internal/fakenode` | 1, 3 | nothing |
+| 3 | The tool finds the cluster | S | no | no | no | `internal/cli/cli.go`, `internal/api/client.go` | 1, 2, 4, 5, 6, 7 | nothing |
+| 4 | One command, and its undoing | M | no | no | no | `scripts/first/` | 3, 5, 6, 7, 8 | 1 |
+| 5 | A certificate from the cluster authority | M | in 2 | 9 | no | `internal/authority`, `internal/controllers/certificates.go`, `internal/admission/routes.go`, `internal/derive/routes.go`, `cmd/nextgen/authority.go` | 3, 4, 6, 7, 8 | 2 |
+| 6 | The gateway admits a browser | M | no | no | in 2 | `internal/agent/gateway`, `internal/agent/agent/gateway.go` | 3, 4, 5, 7, 8 | 2 |
+| 7 | `sign-in admit`, and members | M | in 2 | 9 | no | `internal/admission/signin.go`, `internal/derive/signin.go`, `internal/view/signin.go`, `internal/controllers/signin.go`, `internal/api` (a new file), `internal/cli` (a new file), `cmd/nextgen/main.go` | 3, 4, 5, 6, 8 | 2 |
+| 8 | Apply says whether it worked | S | no | no | no | `internal/cli/write.go` | 4, 5, 6, 7 | 3 |
+| 9 | The whole path, measured by an agent | S | no | no | no | `scripts/first/`, `scripts/first.sh`, `docs/getting-started.md` (a documents pass) | nothing | 4 to 8 |
+
+**Side by side.** Three builders start at once on 1, 2 and 3. When 2 has landed, five work at once on 4, 5, 6, 7 and 8. Then one finishes with 9. Two places are shared, and both are small:
+
+- Slices 5 and 7 each change one function of `internal/derive/routes.go` (`CertificateUnbuilt` and `Unserved`) and different files of `internal/admission`. Slice 2 moves `Unserved` into `internal/derive/signin.go`, so the two slices share no file.
+- Slices 3, 7 and 8 are all in `internal/cli`, each in its own file.
+
+Slices 6 and 7 meet only at the node protocol's fields, which slice 2 fixes. Each is shown alone: 6 with the gateway's snapshot test hook, 7 with a fake node.
+
+### 1. The rough path, measured
+
+The thinnest path that works end to end with no change to the product. It exists so the measurement starts on the first day and every later slice is judged by the row it changes.
+
+- **Built.**
+  - `scripts/first/bundle.sh`: builds the binary for one architecture and packs it with the unit files, `install.sh` and a wrapper, `install`, that runs `stage4-vm.sh`'s package and `runsc` steps and then `install.sh install`.
+  - `scripts/first/measure.sh` and `m`, as decision 15 says.
+  - `docs/getting-started.md`, a first draft that tells the truth about release 8: install, declare a workload with no route, read the instance's address with `nextgen view`, fetch the page from the machine itself, reboot, fetch it again. It says in a box at the top what is not yet there: no route, so no name, nobody refused and nobody signed in.
+- **Done when:**
+  - `PASS 1.1 the bundle unpacks on the clean machine and its sums check`
+  - `PASS 1.2 an agent given only the page reaches the page's last step; steps.tsv has a line for each command`
+  - `PASS 1.3 the script's own check: the cluster answers, the workload converged, the page is fetched from the node`
+  - `PASS 1.4 after a reboot the page is fetched again with no command but the fetch; the seconds from power-on are printed`
+  - `PASS 1.5 the row is printed: steps, files, copied values, retries, guesses, minutes, and the minutes inside install, the pull and the reboot`
+  - `PASS 1.6 the outcome's parts not shown are printed by name: a route, a refusal, a sign-in`
+- **Invariants.** The agent is given nothing but the page, the bundle and `m`. The measurement's check uses none of the agent's commands.
+- **Could go wrong.** The agent cannot be started from a script. **Fallback:** the script prints the brief and the folder, the supervisor starts the agent, and the script is run again with `--check` to score what was done.
+- **Not in this slice.** Any change to the product.
+
+### 2. Release 10's shapes
+
+- **Built.** Nothing is served. Each new value is refused at plan as unbuilt until its slice lands.
+  - `domain.certificates` gains `cluster`.
+  - A kind `sign_in`, in the root tenant: `person` (an actor's identity), `code`, `made`, `ends`. Written only by the control plane's admit path, as only enrolment writes actors and grants.
+  - The controller declarations that read the sign-in key read it when a gateway has a sign-in host, not only when an identity provider is declared.
+  - The node protocol's version 14: the sign-in entry for a gateway gains a mode (`provider` or `built-in`) and the list of live sign-ins (each an identity, a person's identity and name, and its end); a route gains its members, a list of persons' identities, and `who` gains `members`. Versions 10 to 12 are still spoken; a node below 13 is sent no built-in sign-in and no `members` route, and plan says so (R0212's rule).
+  - The fake node speaks 13.
+  - `Unserved` moves to `internal/derive/signin.go`, unchanged.
+- **Files.** `internal/kinds/seed.go`, `internal/kinds/controllers.go`, `internal/kinds/release.go` and `internal/release` (the version and the pin, by the supervisor), `internal/nodeproto/schema.go`, `check.go` and `conn.go`, `internal/fakenode`, `internal/derive`.
+- **Done when:**
+  - `PASS 2.1 a release 10 server starts on a fresh store and its seed is the pin`
+  - `PASS 2.2 a release 8 store is refused by name, and nothing in it changes`
+  - `PASS 2.3 a domain with certificates cluster, and a route with who members, are each refused at plan as unbuilt, and the store's index does not move`
+  - `PASS 2.4 a fake node at version 12 and one at 13 both hold a session; the first is sent nothing it does not know`
+  - `PASS 2.5 scripts/stage1.sh, scripts/sign-in-cp.sh and scripts/home-sign-in.sh in its hook mode pass as before`
+- **Seed and release.** All of the plan's, release 10, protocol 14.
+- **Could go wrong.** A later slice finds a shape wrong. **Fallback:** it changes the shape and the supervisor rewrites the pin; nothing has been raised yet.
+
+### 3. The tool finds the cluster
+
+- **Built.** Decision 10: the token from `NEXTGEN_TOKEN_FILE` or `/etc/nextgen/owner.token`, the server from the address file under `/var/lib/nextgen/server`, the tenant from the token. One message when none is found: which files were tried and that the command may need `sudo`. A token file that others can read is refused, with the `chmod` that fixes it.
+- **Done when:**
+  - `PASS 3.1 with a token file and an address file in a test root, list and apply run with no flag and no variable`
+  - `PASS 3.2 the token is in no process's arguments and no child's environment during the command`
+  - `PASS 3.3 a token file readable by others is refused, and the message names the mode`
+  - `PASS 3.4 with no file found, the message names each path tried`
+  - `PASS 3.5 --token, NEXTGEN_TOKEN, --dir and --server work as before, and --token with a literal value prints the warning`
+  - `PASS 3.6 a write with no --tenant goes to the token's tenant, and the plan's first line names it`
+- **Invariants.** A flag or a variable given wins over a file. The tool never writes a token.
+- **Not in this slice.** A token for a person who is not root; the tool on another machine.
+
+### 4. One command, and its undoing
+
+- **Built.** Decisions 7, 8, 9 and 11: `install` in full, with `runsc` in the bundle, the checks with their fixes, the packages recorded, the first-run changeset, and `remove` with `--purge`.
+  - The first-run changeset is a file in the bundle with the node, the address and the name filled in by install. Until slice 5 lands it holds the gateway and the root tenant's default only; slice 5 adds the domain to the file.
+  - Install can be run again: it changes nothing that is as it should be, and the first-run changeset proposes nothing the second time.
+- **Done when:**
+  - `PASS 4.1 on the clean machine, sudo ./nextgen/install ends with the node enrolled and a gateway declared at the machine's address; the minutes are printed`
+  - `PASS 4.2 on a machine made to fail three checks, install lists all three with their fixes and changes nothing: no package, no file, no unit`
+  - `PASS 4.3 a bundle with one byte changed is refused before anything is copied`
+  - `PASS 4.4 a second install proposes nothing and restarts no instance`
+  - `PASS 4.5 remove leaves the store and the key; a second install serves what was declared`
+  - `PASS 4.6 remove --purge leaves no file, unit, user, package or program that install added, checked against a list taken before the first install`
+  - `PASS 4.7 the measurement's row: steps and minutes before this slice and after`
+- **Invariants.** A refused install changes nothing. Remove never deletes a logical volume. Install never prints a token.
+- **Could go wrong.** The root tenant's own gateway default does not apply as read. **Fallback:** install makes a tenant named after the cluster with the default, and decision 10's tenant default points the tool there.
+- **Not in this slice.** A download; a raise; a second node.
+
+### 5. A certificate from the cluster authority
+
+- **Built.** Decisions 1, 2 and 3.
+  - The route authority: a key derived from the secrets root key under its own label, and a root certificate with a fixed start date and a name constraint to the cluster's own domain. `nextgen authority root` prints it.
+  - A domain with `certificates: cluster` gets its shared certificate, for the domain and its wildcard, issued by the control plane at once and recorded as the certificate decision the gateway already serves. It is renewed at two thirds of 30 days.
+  - A route under such a domain must say `certificate: "cluster"`; with `shared` it is refused, and the refusal names the line to add. `certificate: "cluster"` outside such a domain is refused.
+  - The plan of the route prints: the certificate's limits (trusted only where the root is installed; the root vouches only for this domain), the curl line, the hosts line, and that no DNS holds the name.
+  - Install's first-run changeset gains the domain.
+- **Done when:**
+  - `PASS 5.1 the first-run changeset declares the domain, and its certificate decision exists within seconds with no outside call`
+  - `PASS 5.2 a public route under it is served: the curl line the plan printed, copied as it is, returns the page with the certificate checked`
+  - `PASS 5.3 the same request without --cacert fails on the certificate`
+  - `PASS 5.4 a certificate the route authority signs for a name outside the domain is refused by a client that trusts the root` (the script signs one with a test hook)
+  - `PASS 5.5 certificate cluster on a route outside the domain, and shared on a route inside it, are each refused at plan with the fix`
+  - `PASS 5.6 after a server restart and after a restore with the same root key, authority root prints a root that validates the certificate served before`
+  - `PASS 5.7 the domain's plan and the route's plan each state the limits`
+  - `PASS 5.8 the measurement's row`
+- **Invariants.** No certificate from the route authority names anything outside the cluster's own domain. The route authority's key is never stored and never leaves the control plane. No route gets the cluster authority without saying so.
+- **Could go wrong.** A client does not enforce the name constraint. **Fallback:** the control plane's own refusal still holds, and the limit is stated in the plan by system.
+- **Codes asked for.** Two refusals on the route: `certificate: cluster` outside the cluster's own domain (`R02XA`), and `shared` under it (`R02XB`). One diagnosis on the gateway: its address is not on its node (`R02XC`, decision 18).
+- **Not in this slice.** Any DNS answer for the name; a certificate of the route's own from the cluster authority; installing the root on a device.
+
+### 6. The gateway admits a browser
+
+- **Built.** The gateway's half of decisions 4, 6 and 17, shown with the gateway's snapshot test hook and no control plane.
+  - With a sign-in entry in mode `built-in`, the sign-in host serves the code page in place of a redirect to a provider. The sign-in host sets a cookie of its own with a random value when it first shows the page, and the code is eight characters derived under the gateway's key from that value. So the code belongs to one browser: a copy of the page's URL, which carries the sealed state as today, shows another browser a different code. The page says the command and loads itself again every few seconds.
+  - When the snapshot holds a live sign-in with that code, the sign-in host answers with the ticket to the route, as the provider's callback does today, and marks its own cookie as admitted, naming the sign-in, so the next route needs no second code. The done path on the route still checks the start cookie the sign-in began with.
+  - The sign-in cookie on a route names the sign-in. A cookie whose sign-in is not in the snapshot, or is past its end, is treated as no cookie.
+  - A `members` route is served only to a sign-in whose person is in the route's members; otherwise 403.
+  - The bounds sign-in has today apply to the code page: by source address and overall.
+- **Done when:**
+  - `PASS 6.1 a page load with no cookie reaches the code page; a request that is not a page load gets 401 and no redirect`
+  - `PASS 6.2 the code is in the page's body and in no URL, header or log line`
+  - `PASS 6.3 with the sign-in in the snapshot, the same browser reaches the page; a second browser given the first one's URL is shown another code and does not`
+  - `PASS 6.4 the sign-in taken out of the snapshot: the same cookie gets 401 within a second`
+  - `PASS 6.5 a members route: a person in the list is served, a signed-in person not in it gets 403, and the app saw no request from the second`
+  - `PASS 6.6 a second route asks for no second code`
+  - `PASS 6.7 a snapshot from before version 14 is served as it was, and scripts/home-sign-in.sh in its hook mode passes as before`
+  - `PASS 6.8 ten thousand page loads from one address: the gateway's memory does not grow by them, and a load from another address is still answered`
+- **Break first.** For each sub-step the builder breaks the code it guards once, sees it fail, restores it, and names the break in the build log.
+- **Invariants.** Nothing is served on a `members` or `signed-in` route without a sign-in the node was sent. A code opens nothing without the cookie it was derived from. The gateway keeps nothing between requests but what it keeps today.
+- **Could go wrong.** A page that loads itself again reads as a page load each time and trips the bound. **Fallback:** the page has a button and no timer.
+
+### 7. `sign-in admit`, and members
+
+- **Built.** The control plane's half of decisions 4, 5 and 6, shown with a fake node.
+  - `nextgen sign-in admit CODE`, `sign-in list` and `sign-in end ID`. `admit` prints who is admitted, until when, and on which gateway, and asks for a yes; `--yes` is for scripts. It writes the sign-in object as the token's person. A token that is an agent's, a node's or bound below the root is refused.
+  - With no identity provider declared, a gateway that has a sign-in host is sent a `built-in` sign-in entry with its keys and the live sign-ins. R0210 no longer refuses `signed-in`.
+  - `who: members` is no longer refused. Each `members` route is sent its members: persons with a grant, of a role other than `node`, on its tenant or above.
+  - A sign-in past its end is retired by a controller at its due time. A person's sign-ins stop being sent when their grant is retired.
+  - The plan of a `members` route says who its members are today, by name, and decision 5's limit.
+- **Done when:**
+  - `PASS 7.1 a route with no who is planned as members and private, and the plan names the owner as its one member`
+  - `PASS 7.2 admit writes one sign-in; the fake node is sent it within a second; list shows it with its end`
+  - `PASS 7.3 end, and separately the sign-in's own end, take it out of what the node is sent`
+  - `PASS 7.4 a second person's token is added and they admit a browser; their token is removed; their sign-in is no longer sent, and the owner's is`
+  - `PASS 7.5 admit with an agent's token, a node's token and a made-up code of the wrong form are each refused, and nothing is written`
+  - `PASS 7.6 the sixty-fifth live sign-in of one person is refused`
+  - `PASS 7.7 with an identity provider declared, a signed-in route is sent the provider's entry as before, and scripts/sign-in-cp.sh passes`
+  - `PASS 7.8 history shows who admitted each sign-in and when; no code is in any diagnosis or log line`
+- **Invariants.** Only a person's own token makes a sign-in for that person. A node is sent only live sign-ins of persons who hold a grant. A refused admit writes nothing.
+- **Could go wrong.** Each admit is a new assignment for the gateway's node, and a busy sign-in host makes many. **Fallback:** the cap, and one assignment for a burst.
+- **Not in this slice.** A role other than `admin` for a person; a grant below the root; a provider's person as a member; a passkey.
+
+### 8. Apply says whether it worked
+
+- **Built.** Decisions 13 and 19: the wait, the two endings, `--no-wait`, and the exit code. The build's scripts that need the old behaviour gain `--no-wait`; the slice lists them.
+- **Done when:**
+  - `PASS 8.1 a workload that starts: apply ends with converged and the route's lines, and exits 0`
+  - `PASS 8.2 an image that does not exist: apply ends with R0101, its fix and the logs command, and exits with the code the usage names for an outcome that failed`
+  - `PASS 8.3 a process that exits on start: apply ends with R0102 and the last lines the instance printed`
+  - `PASS 8.4 a server that listens on IPv4 only: apply ends with R0110 and names the port`
+  - `PASS 8.5 --no-wait returns at the commit; every script of the build passes as before`
+  - `PASS 8.6 apply interrupted during the wait leaves the changeset committed and says so`
+- **Invariants.** The wait changes nothing in the store. The exit code is 0 only when every outcome converged.
+- **Could go wrong.** A first pull is slower than the wait. **Fallback:** the wait ends by saying the pull is still running and how to watch it, and exits with a code of its own.
+
+### 9. The whole path, measured by an agent
+
+- **Built.** The page in full (decision 14), with every command copied from a run. `scripts/first.sh all` on the clean machine. The table of rows in this plan's build log.
+- **Done when:**
+  - `PASS 9.1 an agent given only the page makes the cluster with one command`
+  - `PASS 9.2 it declares the page of decision 12 with one file and one command, and apply ends with converged`
+  - `PASS 9.3 a request with no sign-in gets 401`
+  - `PASS 9.4 the agent's cookie file, after admit, gets the page`
+  - `PASS 9.5 after a reboot the same cookie file gets the page with no command but the fetch`
+  - `PASS 9.6 a second person's token removed: their cookie file gets 401`
+  - `PASS 9.7 the machine reached no identity provider and wrote no DNS record: its outbound connections during the run are the package mirror and the image registry, listed`
+  - `PASS 9.8 the row: steps at most twelve, guesses zero, minutes at most fifteen, or the row and what would bring it under`
+  - `PASS 9.9 remove --purge leaves the machine as the list taken before install`
+- **Invariants.** The page holds no command that was not run. A row is never edited after its run.
+- **Not in this slice.** A browser. The page's eighth section is written from what the plan of the route prints, and says it was not run in a browser.
+
+## What could go wrong
+
+1. **The measurement flatters the path.** An agent with curl never needs the hosts line or the root, which are the two steps a person with a browser cannot skip. The row would say twelve steps and a person would count fifteen. **Guard:** the page's eighth section counts the browser's steps in words, and "not run in a browser" stays in the row until one is.
+2. **Admitting a code from another screen is the wrong first sign-in.** It is safe against a stranger who cannot make the owner run a command, and weak against one who can. If the owner reads decision 4 and wants a passkey first, slices 6 and 7 are still the bootstrap, and the first day gains "install the root".
+3. **The cluster authority on the first day becomes the habit.** A person who clicks through the warning once will do it again. The ADR's reason for refusing it as a default is this one. **Guard:** the explicit line, the limit in the plan, and the next step named in the page.
+4. **Release 10 is raised under real data for a plan that serves a test page.** The raise is shown to work; it is still a morning on the standing install. **Guard:** release 10 is shared with whatever seed change is next in [home-cluster.md](home-cluster.md).
+5. **A registry refuses an anonymous pull** on the day of a run. **Guard:** the row gives the pull's minutes, and apply's diagnosis names the registry's answer.
+6. **The first-run objects surprise a later raise.** A fresh store on the same machine must make them again or adopt them. **Guard:** install's second run proposes them, and `install.sh fresh` already runs install.
+
+## What this plan does not cover
+
+- A browser, a passkey, and installing the root on a device.
+- A name that resolves by itself: DNS for private names, or mDNS.
+- A role below `admin`, a grant below the root, and a second person with a token of their own on another machine.
+- The tool on a laptop.
+- A download of the bundle, signed releases, and upgrades of the agent.
+- A second node, and a volume. The first page needs neither.
+- Pulling and unpacking in the binary.
+
+## What would change the ADRs
+
+- **[ADR 0025](../../../docs/adr/0025-sign-in-and-route-reach.md).** A domain whose certificates come from the cluster authority, made at install (decision 1). The cluster authority for routes is a second derived key whose root is constrained to that domain (decision 2). The first sign-in is an admitted browser, and passkeys come after a trusted certificate (decision 4). `members` on a build with grants on the root only (decision 5). A built-in sign-in can be ended; one through a provider cannot (decision 6).
+- **[design.md](../../../docs/design.md), principle 6.** It says "a domain is declared once" and then a route needs nothing set. With this plan the install declares the first domain, and the principle could say what a route gets before the person declares their own.
+- **[ADR 0022](../../../docs/adr/0022-control-plane-quota-and-authorization.md) and "Access".** Where the owner's token lives and how the tool finds it (decision 10).
+- **`CONTEXT.md`.** "Sign-in" and "Admit" as terms; a sentence under "Cluster authority" for the route authority; "Session" keeps its one meaning.
+
+None is changed by this plan. Each changes in the documents pass after its slice is shown.
+
+## Not verified
+
+- Nothing was run. Every line of "What exists today" was read at `9be6143`; the eight steps a person does today were counted from the scripts.
+- That the root tenant's own object carries a default gateway for routes in the root. The code reads as if it does (`admission/routes.go:477-489`); every script uses a tenant below the root.
+- That `to: page` in the authoring language takes a workload's handle on a route as `calls` does on a workload.
+- That browsers and operating systems enforce a name constraint on a root a person added.
+- That `.internal` is reserved for private use, and how browsers treat a name under it typed with no scheme.
+- That a browser keeps and sends the gateway's cookies on a page whose certificate warning was clicked through. The plan says a person who clicks through can sign in; that rests on this.
+- Multicast DNS for names of more than one label, on any system.
+- That `skopeo`, `umoci` and `nftables` install from Ubuntu 24.04's own archive on arm64 as on amd64, and how long the package step takes on a clean machine. The fifteen minutes rest on it.
+- That gVisor's licence and its release's layout allow the bundle to carry `runsc` with its sidecars as `stage4-vm.sh` installs them.
+- Whether a release 10 with these seed changes could bring a release 8 store forward instead of refusing it. The plan assumes a raise because the controller declarations change.
+- Debian, and any distribution but Ubuntu 24.04.

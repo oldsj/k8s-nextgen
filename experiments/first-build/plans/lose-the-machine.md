@@ -1,0 +1,401 @@
+# Lose the machine: backups that leave, a diagnosis when they stop, a restore onto a fresh machine
+
+The outcome, in the owner's words: "Survive losing the machine. Before any app gets real data: an encrypted backup that leaves the machine on a schedule, a diagnosis when the newest good one is too old, and a Postgres app restored onto a fresh VM from the backup, the saved declarations and the recovery key alone."
+
+Both research notes report the same failure: a backup that stopped, and nobody was told for weeks ([operating-a-shared-platform.md](../../../docs/research/operating-a-shared-platform.md), section 2 and requirement 1; [cluster-needs.md](../../../docs/research/cluster-needs.md), "A backup of a volume or database", marked Absent). This plan is the smallest work that closes it for a Pinned volume on one node, and for the store itself.
+
+It is planned at commit `9be6143`, release 8, node protocol version 12. No code was written or run for it. Every "exists" below was read from the code at that commit. Sizes are **S** (one build and one check) and **M** (two of those), as in [home-cluster.md](home-cluster.md). Every size is a guess. Diagnosis and refusal codes are placeholders in square brackets: the supervisor allots them.
+
+**Numbers given out after the plan was written.** Release 9 and node protocol version 13 went to a route narrowed to groups ([home-cluster.md](home-cluster.md), slice 1.3), which carries a release 8 store forward. The seed changes of this plan, of [two-tenants.md](two-tenants.md) and of [first-fifteen-minutes.md](first-fifteen-minutes.md) are built together by one builder as **release 10**, and their node protocol changes as **version 14**, in one slice that lands first ("the shapes of release 10"); it allocates every placeholder code of the three plans and writes them here. Where this plan says a release 8 store is refused, read: the store of the release before.
+
+## The six answers, in short
+
+1. **A backup is a property of the volume, with one object for where backups go and one decision for each volume's backups.** A volume is backed up unless it says `backup: off`. The cluster has one `backup_target`. `controller:backups` keeps one step record for each volume and opens a diagnosis when the newest good backup is older than the schedule allows. The first source is a Pinned volume; the store itself is the second, by its existing timer.
+2. **The first target is a restic repository behind restic's REST server, written by a credential that cannot delete.** The node shells out to `restic`. Each volume has its own repository and its own key, derived from the secrets root key. **The recovery key is the root key.** A person keeps three things: the root key, the declarations, and the target's address with a credential.
+3. **The restore is a fresh store with the saved declarations, not a restored store.** Secrets come from the backed-up sealed file under the root key, as a raise already adopts them. Each volume is made from its newest backup by the node, before its workload starts. The app's other workloads are held, and a person lifts the hold after the checks.
+4. **The bytes stay on the node.** The agent snapshots the volume and sends it to the target itself. Nothing passes through the control plane. Volume put and get (home-cluster.md, 3.3) are still wanted for a person's own files, and are not on this plan's path.
+5. **The demonstration is `scripts/lose-the-machine.sh`** on two fresh machines, with fake-node steps for the schedule and the diagnosis.
+6. **It supersedes home-cluster.md's slice 3.1 and the whole-machine drill as the way back from a lost machine.** Nothing of recoverable.md's A1 to A4 or B1 is replaced: this plan stands on them.
+
+## What exists today, checked against the code
+
+Paths are under `experiments/first-build`.
+
+**The store's own backup**
+
+1. **It is a timer that runs a script, to a directory.** `scripts/home-trial/nextgen-backup.timer` runs `backup.sh` hourly. The script copies the newest snapshot, the log segments, `secrets.sealed`, the token file and the node key to `TARGET/nextgen-<time>/`, with a MANIFEST that carries a MAC under a key derived from the root key (`scripts/home-trial/backup.sh:1-55`; `internal/secrets/restore.go:106-111`). It never copies the root key.
+2. **The target is a path on the machine. Nothing sends it anywhere.** `--target DIR` is the only form (`backup.sh:5`). The unit's comment says "best on another device" (`nextgen-backup.service:10`).
+3. **With no target set, the run is skipped and nothing says so.** `install.sh` writes an empty `NEXTGEN_BACKUP_TARGET` (`scripts/home-trial/install.sh:494-499`), and the unit's condition makes an unconfigured backup "quiet: with no target, the run is skipped, not failed" (`nextgen-backup.service:15-17`). `docs/design.md` says "the plan warns when no external target is set". **No such warning is in the code**: no Go file outside the restore command and the server's restore notice mentions a backup (searched `internal` and `cmd` for "backup"). The brief for this plan says the timer has "a warning when it has no outside target"; the code has none.
+4. **A run that fails marks a systemd unit failed.** Nothing in the store, in `nextgen status` or in a diagnosis records a backup's time, so a backup that stops is seen only by someone who looks at the unit.
+5. **A backup is not encrypted** (`docs/design.md`, "Backup is a timer": "Costs: the backup is not encrypted, and it holds the node key"). The secret values in it are sealed; the store's contents are plain.
+
+**A workload's data**
+
+6. **A database's backup is a second workload.** `examples/postgres/backup.sh` loops, dumps the database to a second Pinned volume on the same disk, keeps the newest seven, and now and then restores the newest into a scratch server and checks the tables. With `UPLOAD_URL` set it POSTs each dump with a bearer token; nothing in the build receives it, and no example sets it.
+7. **A stalled dump loop shows only as an old report file inside the volume** (`examples/postgres/backup.sh`, its header: "A stalled loop shows only as an old /dumps/report"). A failed dump exits 1 and opens the ordinary restart diagnosis.
+8. **Only one live workload may attach a volume** (R0302, `internal/kinds/seed.go:518`). So a backup workload cannot mount the volume it backs up; it can only reach the database over the network.
+9. **Nothing copies a file into or out of a volume from outside.** home-cluster.md's slice 3.3 (`volume put` and `get`) is not built. A dump reaches a volume by root's copy on the node (home-cluster.md, decision 18).
+10. **A volume has three fields:** `class`, `size` and `replacements` (`seed.go:136-140`). Pinned is the one class built: a thick logical volume, `lvcreate --type linear`, formatted ext4 and mounted on the node (`internal/agent/volume/volume.go:1-22`, `:143`). The sandbox sees its `data` directory.
+11. **The node reports a volume's state and nothing else about it** (`internal/nodeproto/schema.go:351-355`). The control plane tells the node each volume's identity, name, class, size and whether it exists (`schema.go:156-168`).
+
+**Restore and recovery**
+
+12. **A restore from a dump runs with the writers held** (`scripts/restore-hold.sh`; recoverable.md, "Build log: C1b"). `pg_restore` runs in the database's own instance, started by root on the node, as one transaction.
+13. **A workload held from its first apply is never placed** (`internal/controllers/instances.go:76-78`: "to place it for the first time: it is held"). A Pinned volume's node is fixed at the first placement of a workload that attaches it (`seed.go:134-135`). So a volume whose only workload is held does not exist on any node, and nothing can be restored into it. This shapes decision 3.
+14. **A release raised on the same machine adopts what is there** (`scripts/recoverable.sh`; `install.sh fresh`): volumes by the node's label, people's secrets from the kept sealed file placed beside the new store as `secrets.adopt` (`install.sh:338-342`), a controller's own secrets by their mark, DNS records by their ownership token. `install.sh install` takes `--secret-key FILE` (`install.sh:6`, `:464`).
+15. **The whole-machine drill was changed and never run.** recoverable.md's C1b log: "`home-restore-drill.sh` was not run", only `bash -n` and a read. It restores the store with `nextgen restore`, replaces each volume empty and restores a dump.
+16. **`nextgen restore` opens only a store of its own release** (`cmd/nextgen/restore.go:429`: "the backup's store is not one this release opens"). With no freeze, a release may refuse the earlier store, and releases 3 to 8 each did.
+
+**The root key**
+
+17. One file outside the store's directory. Its identifier is a hash under a fixed label (`internal/secrets/file.go:356-358`). Three other keys are derived from it by HKDF, each under its own label: the cluster authority's seed, the mark key and the DNS ownership key (`file.go:311-340`), and a fourth for the backup MANIFEST's MAC. The owner keeps one copy by hand. **No command checks the hand copy against the running key** (`docs/design.md`, Still open).
+
+**The controller model**
+
+18. A controller declares what it reads, observes, writes and waits for (`internal/kinds/controllers.go`). A due time's clock is `running` or `wall` (`controllers.go:86`, `:463`). **Every declared due time today is `running`** (`controllers.go:577-660`): running time does not count while the control plane is stopped. A backup's age must count that time, so this plan's controller is the first to use `wall`.
+19. The observations a controller may read are five (`controllers.go:41`): none is about a backup.
+20. A new controller, a new kind or a new field a controller reads changes the seed, and release 8 then refuses the store (P0512, P0522): a release, raised with a fresh store.
+
+## The shape
+
+One declared kind is new, one decision kind is new, the volume gains four fields, and the node gains two orders.
+
+**`backup_target`**, declared, in the root tenant only, one for a cluster in the first version, named `default`:
+
+| Field | What |
+|---|---|
+| `protocol` | `restic-rest`, the one value |
+| `address` | An `https` address of the server |
+| `credential` | A reference to a secret with `username` and `password`. It may write and read, and not delete (decision 2) |
+| `ca` | Optional: the certificate authority that signed the target's certificate, for a target with a private one |
+| `continues` | The identity of an earlier store whose backups this store carries on from. Empty by default (decision 1, "One writer") |
+
+**`volume`** gains:
+
+| Field | Default | What |
+|---|---|---|
+| `backup` | `on` | `on` or `off`. `off` is a person saying this data needs no backup |
+| `backup_every` | `24h` | The period. At least one minute |
+| `backup_keep` | `14` | How many good backups are wanted. The cluster does not remove any (decision 2) |
+| `from_backup` | empty | A backup's identifier, or `newest`. Read once, when a node first makes the volume for this store |
+
+**`backup`**, a decision, one for each volume that is backed up, written only by `controller:backups`. It is a step record ([ADR 0030](../../../docs/adr/0030-controllers-run-on-declared-reads-and-due-times.md)): the newest good backup's identifier, time and size; how many backups the target lists; the run that is ordered and when; failures in a row and the last error; the next due time, on the wall clock; and, for a volume made from a backup, which backup and which store wrote it.
+
+**The node** is sent, with a volume, an order to back it up (a run's identifier, the repository's address, the credential and the volume's key, all held in memory only) or an order to make it from a backup. It reports each run: running, done with the backup's identifier, time, size and the count the target lists, or failed with one line that holds nothing of the volume's contents.
+
+## Slices
+
+Three waves. Inside a wave no two slices share a package, so each wave's slices are built side by side, each by one builder in its own worktree. Each slice owns one script file of its own; `scripts/lose-the-machine.sh` belongs to L8 and runs the others' fake steps first.
+
+**The seed changes of the whole plan are in one release, release 10, carried by L0.** The node protocol changes of the whole plan are in one version, 14, also carried by L0. L0 lands alone and first, as the run's rule asks. The plan allows for one more release at the end (L8) for what the slices find wrong in L0's shapes; if they find nothing, there is none.
+
+| # | Slice | Size | Seed | Release | Node protocol | Packages | Can run beside |
+|---|---|---|---|---|---|---|---|
+| L0 | The shapes: kinds, fields, diagnoses, the controller's declaration, the two orders and the report | S | **yes** | **9** | **13** | `internal/kinds`, `internal/nodeproto`, `internal/release`, pins | L0b |
+| L0b | The restic wrapper, the key for a repository, and a check of the key's hand copy | S | no | no | no | `internal/restic` (new), `internal/secrets`, `cmd/nextgen` (one new file) | L0 |
+| L1 | The schedule and the diagnosis, on fake nodes | M | no | no | no | `internal/controllers`, `internal/view`, `internal/evidence`, `internal/session`, `internal/fakenode`, `cmd/nextgen/server.go` | L2, L3, L4 |
+| L2 | Plan and view say what is backed up and what is not | S | no | no | no | `internal/admission`, `internal/cli`, `internal/api` | L1, L3, L4 |
+| L3 | The node takes a backup: snapshot, send, report | M | no | no | no | `internal/agent/volume`, `internal/agent/agent`, `cmd/nextgen` (agent files), `install.sh` | L1, L2, L4 |
+| L4 | The store's own backup leaves the machine | S | no | no | no | `scripts/home-trial/backup.sh` and its unit, `cmd/nextgen/restore.go`, `internal/restore` | L1, L2, L3 |
+| L5 | The node makes a volume from a backup | M | no | no | no | `internal/agent/volume`, `internal/agent/agent` | L6, L7 |
+| L6 | The control plane's half of a restore, and one writer for a repository | M | no | no | no | `internal/controllers`, `internal/view`, `internal/admission`, `internal/cli` | L5, L7 |
+| L7 | What a person runs with no cluster: list, fetch, age, prune | S | no | no | no | `cmd/nextgen` (one new file), `internal/restic` | L5, L6 |
+| L8 | The demonstration on two machines, and the restore script | M | only if L0 was wrong | at most one | no | scripts only | nothing: it is last |
+| L9 | The standing install's two apps under it | S | no | no | no | scripts, the home's private folder | after L8; needs the owner's target |
+
+Wave 0 is L0 and L0b. Wave 1 is L1 to L4. Wave 2 is L5 to L7. Then L8, then L9.
+
+Two interfaces are fixed here so that wave 1's builders need not wait for each other:
+
+- **Between L1 and L4:** a file beside the store, `backup.last`, one JSON object: the time, the store's log index, the backup's identifier at the target, `ok`, and one line of error. The timer writes it by rename after each run. The server reads it as an observation.
+- **Between L1 and L3:** the order and the report in `internal/nodeproto`, from L0. L3 shows its steps with a root command on the node, `nextgen agent backup`, which runs one backup with the same code and needs no control plane. The step through the control plane is added when both have merged.
+
+### L0. The shapes
+
+- **Built.** The kinds, fields and decision of "The shape". The diagnoses, each declared on its kind ([ADR 0017](../../../docs/adr/0017-diagnoses-are-declared.md)). `controller:backups`'s declaration: it acts on a volume and on the backup target; reads the volume's four fields, the target, the volume's node and its own `backup` rows; observes `volume.backup` and `store.backup`, both new; writes `backup` and `diagnosis`; and waits on `backup.due_ms` on the **wall** clock. In `internal/nodeproto`: a volume's backup order and restore order, and the report. Versions 10 to 12 are still spoken and their pins do not move. An agent below 13 is sent no order.
+- **Done when** (`scripts/backup-shapes.sh`, fake nodes):
+  - `PASS L0.1 release 10 refuses a release 8 store, with words`
+  - `PASS L0.2 a volume put with nothing set reads backup on, every 24h, keep 14, and nothing more had to be written`
+  - `PASS L0.3 a backup_target outside the root tenant, a second one, an address that is not https and a period under one minute are each refused at plan with nothing written`
+  - `PASS L0.4 the pins of node protocol versions 10, 11 and 12 are what they were, and a fake node held to 12 is sent no order`
+  - `PASS L0.5 stage2.sh, typed-refs.sh, hold.sh, logs.sh fake and files.sh fake pass against this build`
+- **Needs from the supervisor.** Release 10 and its pin; node protocol version 14; four diagnosis codes, one warning code and three refusal codes.
+
+### L0b. The restic wrapper and the key
+
+- **Built.**
+  - `internal/restic`: runs the `restic` binary with its settings in the environment and never in arguments, reads its JSON, and offers: make a repository if it is not there, back up one directory with tags, list backups, restore one into a directory, remove stale locks, and forget and prune. It turns restic's failures into one line with no file name and no contents.
+  - `internal/secrets`: `BackupRepoKey`, HKDF from the root key under a new label of its own, over the tenant's path and the volume's name; and one for the store's own repository. The label uses the path, not the tenant's identity, because a fresh store gives every tenant a new identity (recoverable.md, fact 9).
+  - `nextgen backup key check --secret-key FILE`: prints the identifier of the key in a file. `nextgen status` already runs on the server; it gains the running key's identifier. A hand copy is right when the two are equal. This closes the design's "none checks the hand copy".
+- **Done when** (`scripts/backup-restic.sh`, on a Linux test machine, against a REST server the script starts on the same machine):
+  - `PASS L0b.1 a directory is backed up twice; the second run sends less than a tenth of the first's bytes`
+  - `PASS L0b.2 a restore of the first backup has the same SHA-256 for every file, and the same owner and mode`
+  - `PASS L0b.3 the repository's files hold no byte string of a marker written in the directory`
+  - `PASS L0b.4 a wrong key opens nothing and the line says the key is wrong; no setting appears in the process list or in the line`
+  - `PASS L0b.5 two volumes' keys differ; the same path and name under the same root key give the same key on another machine`
+  - `PASS L0b.6 key check prints the same identifier for the key file and for a copy of it, and another for another key`
+
+### L1. The schedule and the diagnosis, on fake nodes
+
+- **Built.** `controller:backups`, a function of one volume.
+  - **Due.** A volume that is `on`, has a target and has been reported made is due a run when its newest good backup is one period old, or at once if it has none. The controller writes the run's identifier into the `backup` row, and the next Assign carries the order. One run at a time for a volume.
+  - **Good.** A backup is good when the node reports it done and listed: after the run the node asks the target, on a new connection, for the backup by its identifier, and the target has it (decision 1, "Good").
+  - **The diagnosis.** [stale] opens on the volume when a run was due and one whole period later there is no good backup newer than that due time. It says the target, when the newest good one was made or "never", how old that is against the period, how many runs failed in a row, and the node's last line. It closes at the next good backup. It opens the same way whether the run failed, the node is silent, the node's agent is too old to be sent the order, or the target refuses.
+  - **The store's own.** The server reads `backup.last` on a period and gives it to the controller as `store.backup`. [store-stale] opens on the backup target by the same rule against the timer's hour.
+  - **No run** is ordered while a volume is being made from a backup, while every workload that mounts it is held, or while the control plane is held after `nextgen restore`; the volume's line in `view` says which, and [stale] does not open for that time.
+  - The fake node answers an order from its script: done, failed with a line, or nothing.
+- **Done when** (`scripts/backup-fake.sh`, fake nodes, a period of a few seconds):
+  - `PASS L1.1 a volume with a target is ordered a run within one period of being made, and get backup shows the newest good one's identifier, time and size`
+  - `PASS L1.2 over five periods there are five runs, one at a time, none earlier than a period after the last`
+  - `PASS L1.3 the node fails every run from now: [stale] opens within two periods of the last good backup, and names the target, the newest good time and the node's line`
+  - `PASS L1.4 the node answers nothing: [stale] opens within the same bound`
+  - `PASS L1.5 the next good run closes it, and history shows when it was open`
+  - `PASS L1.6 the control plane is stopped for three periods: at its start [stale] is open before any new run reports` (the wall clock)
+  - `PASS L1.7 backup.last older than its hour opens [store-stale] on the target; a newer one closes it`
+  - `PASS L1.8 a volume with backup off, and a volume with no target, are ordered nothing and have no diagnosis`
+  - `PASS L1.9 what-if with the node silent names the volumes whose backups would stop` (only if what-if.md's first slice carries a new controller without work; else the line is dropped and said so)
+- **Each sub-step is broken once** and the break named, as the other plans' logs do.
+
+### L2. Plan and view say it
+
+- **Built.** In admission, lines and warnings on any changeset that touches a volume or the target; in `view volume` and `status`, the facts.
+- **Done when** (`scripts/backup-plan.sh`, fake nodes):
+  - `PASS L2.1 with no target declared, the plan of a new volume warns [no-backup]: the data will be on one disk only, and names the two ways on (declare a target; say backup off)`
+  - `PASS L2.2 with a target, the plan of a new volume says where it is backed up, how often and how many are wanted; a volume declared off is listed as off, by its own words`
+  - `PASS L2.3 a change that turns backup off on a backed-up volume says how many backups the target holds, that they stay, and that no new one is made`
+  - `PASS L2.4 deleting the target while volumes are backed up to it is refused and names them; deleting a volume says its backups stay at the target and names the repository`
+  - `PASS L2.5 a change of a volume's class keeps its backup fields; the plan says the new class has no way to be backed up yet` (shown at plan only: Pinned is the one class a node makes)
+  - `PASS L2.6 status says how many volumes are backed up, how many are off and how many have no target; view volume says the newest good backup and the next due time`
+  - `PASS L2.7 nothing of a credential or a key is in any plan, view, status, history or log line`
+
+### L3. The node takes a backup
+
+- **Built.** For an order: the agent makes an LVM snapshot of the volume's logical volume, mounts it read-only at a path fixed by the volume's label, runs restic over its `data` directory with the store's identity and the root key's identifier as tags, asks the target for the new backup by identifier, unmounts and removes the snapshot, and reports. `install.sh` installs restic, checks its version, and refuses a node without it only when a target is declared. The credential and the key are in the agent's memory and the child's environment, never on disk.
+  - **A crash-consistent copy.** The snapshot is the volume as a power cut at that instant would leave it. The filesystem's journal and Postgres's own log recover it, as `home2-powercut.sh` shows for a real power cut. It is not a dump.
+  - **Room.** The snapshot needs free space in the volume group while the run lasts: a tenth of the volume's size, at least 64 MiB. With no room the run fails with the two figures. A snapshot that fills during the run fails the run.
+  - **After a kill.** At its start the agent removes any snapshot it finds mounted or left, and reports the run failed. A run's result is kept in the agent's state directory until the control plane has taken it.
+- **Done when** (`scripts/backup-node.sh`, a real node from `STAGE4_VM`, a REST server the script starts on that machine):
+  - `PASS L3.1 Postgres takes writes; a backup is taken; the snapshot is gone afterwards and the writer never stopped`
+  - `PASS L3.2 the backup restored into a scratch directory starts a scratch Postgres that replays its log and shows rows 1 to K with no gap, K between the last row acknowledged before the run and the first after it`
+  - `PASS L3.3 the agent is killed during a run: at its restart the snapshot is removed, the run is reported failed, and the next run is good`
+  - `PASS L3.4 a volume group with no room: the run fails with the two figures and the volume is untouched`
+  - `PASS L3.5 a wrong credential: the run fails with one line, and neither the credential, the key nor a file's name is in the line, the agent's log or a file on disk`
+  - `PASS L3.6 a second backup of a 256 MiB volume with a few changed rows sends under 16 MiB` (measured once; the figure is written down)
+  - `PASS L3.7 after L1 merges: the same through the control plane, and get backup shows it`
+
+### L4. The store's own backup leaves the machine
+
+- **Built.** `backup.sh` gains a last stage: after the sealed backup is checked in its directory target, `nextgen backup push` sends that directory to the store's own repository at the declared target, under the store's own key, and writes `backup.last`. With no directory target set, the staging copy is pushed and removed. The store's contents, plain on disk today, are encrypted at the target. `nextgen backup fetch --target ... --secret-key FILE --to DIR` brings the newest one back on any machine, and a wrong key brings nothing. The push refuses on a held control plane, as the script does today.
+- **Done when** (`scripts/backup-store.sh`, the laptop's test machine):
+  - `PASS L4.1 one run of the timer's unit: the target lists the store's backup, and backup.last names it`
+  - `PASS L4.2 fetch on another directory with the key: the files match the MANIFEST and its MAC verifies`
+  - `PASS L4.3 fetch with another key: nothing is written, and the line names the key's identifier and says it is not the one`
+  - `PASS L4.4 the target unreachable: the unit fails, backup.last says not ok with one line, and the local backup is still made`
+  - `PASS L4.5 with no target declared the run makes its local backup as today and says the backup has not left the machine`
+
+### L5. The node makes a volume from a backup
+
+- **Built.** Told to make a new volume with a restore order, the agent makes the logical volume and the filesystem, restores the named backup (or the newest) into `data`, checks restic's own verification of every file, writes the label, and only then reports the volume made, with the backup's identifier, its time, its size and the store that wrote it. Until then the volume is not ready and no instance starts on it.
+  - **Half way.** A logical volume without its label is not a volume. After a kill, the agent finds it, removes the filesystem's contents and starts the restore again.
+  - **Never beside labelled data.** If a labelled volume of that name is on the node, the agent makes nothing and reports the volume missing with the existing sentence (recoverable.md, decision 4): adopt it or set it aside first.
+  - **No backup, or a wrong key.** The volume is not made. The report's line says which: "the target holds no backup of home/pg-data", or "the backups of home/pg-data do not open under this cluster's key (identifier ...)". R0112 carries it, as it carries the node's words today. Nothing starts empty.
+- **Done when** (`scripts/backup-node.sh restore`, a real node):
+  - `PASS L5.1 a volume made from a backup: every file has the SHA-256, owner and mode it had in the snapshot, and Postgres starts on it`
+  - `PASS L5.2 the agent is killed half way: the instance never started, and after the restart the volume is whole`
+  - `PASS L5.3 a wrong key: no volume is ready, no instance started, and R0112 says the key is not the one`
+  - `PASS L5.4 no backup at the target: the same, and the line says so`
+  - `PASS L5.5 a labelled volume of the same name on the node: nothing is made, and the sentence names it`
+  - `PASS L5.6 the restore's rate is written down: bytes, seconds`
+
+### L6. The control plane's half of a restore, and one writer
+
+- **Built.**
+  - **`from_backup`.** A volume that names a backup is fixed to a node at its first placement as today, and the Assign carries the restore order. The controller records what the node reports in the `backup` row. `view volume` says "made from backup ... taken ...". A plan that sets `from_backup` says the volume will be made from a backup, that writes after that backup are not in it, and which workloads start on it. Setting it on a volume the node already made is refused [made]. `volume replace --empty` clears it in the same changeset.
+  - **`nextgen apply --recover [--run NAME]...`** rewrites a file of saved declarations before it plans it: `from_backup: newest` on every volume whose `backup` is on, and `hold: recovering` on every workload not named by `--run`. The plan shows each rewrite. The saved file is not changed.
+  - **One writer.** Each backup is tagged with the identity of the store that ordered it. Before a run the node reads the newest backup's tag. If it is another store's and the target's `continues` does not name that store, the node sends nothing, and [other-writer] opens on the volume: it names the other store and its newest backup's time, and says the two ways on. `nextgen backup continue` is a changeset that sets `continues`; its plan names every volume it lets write. A volume made from another store's backup opens [other-writer] at once, so a drill's cluster cannot write into the live cluster's repositories by itself. `install.sh fresh` runs `backup continue` for the store it sets aside, and records it in the raise's record.
+- **Done when** (`scripts/backup-fake.sh restore`, fake nodes, then one real step):
+  - `PASS L6.1 apply --recover: the plan names each volume made from a backup and each workload held; pg is placed, the app is not`
+  - `PASS L6.2 the volume's row says which backup it was made from, when that was taken and which store wrote it`
+  - `PASS L6.3 before backup continue: no run is ordered, [other-writer] is open on each restored volume, and the fake target saw no write`
+  - `PASS L6.4 after backup continue: the next run is good and the diagnosis closes`
+  - `PASS L6.5 another tenant's token cannot set from_backup on this tenant's volume, and cannot run backup continue; nothing is written`
+  - `PASS L6.6 a raise on a real machine: the fresh store adopts the volume, carries on its backups, and no backup is lost from the target`
+
+### L7. What a person runs with no cluster
+
+- **Built.** `nextgen backup list`, `status` and `prune`, each given the target, a credential and the key file, and needing no server. `list` prints each volume's backups by tenant path and name, with times and sizes, and the store's own. `status --max-age` exits 1 when any newest backup is older, for a check that runs on another machine. `prune --keep N` forgets and prunes with a credential that may delete; with the cluster reachable it reads each volume's `backup_keep`.
+- **Done when** (`scripts/backup-offline.sh`):
+  - `PASS L7.1 list on a machine that has only the three things names every volume's backups and the store's own`
+  - `PASS L7.2 status --max-age exits 0 while backups arrive and 1 once they stop, with the volume named`
+  - `PASS L7.3 prune with the cluster's own credential is refused by the target; with the second credential it leaves keep backups, and the newest still restores`
+
+### L8. The demonstration
+
+`scripts/lose-the-machine.sh`, on two fresh machines given in `LOSE_A_SSH` and `LOSE_B_SSH` (their values come from `local.env` and are never printed). `scripts/lose-the-machine.sh fake` runs only the fake-node steps and needs no machine. The script refuses a machine that is marked live or has an installation. It never creates, starts or stops a machine. It uses test names, the test bed's authority and no real DNS credential.
+
+- **The restore script.** `scripts/home-trial/restore-fresh.sh`, the steps of decision 3 as one command that prints each step as the person would type it, and stops before the lift.
+- **Done when:**
+  - `PASS D.0 the fake-node steps: backup-shapes, backup-fake, backup-plan`
+  - `PASS D.1 the target runs on B and refuses a delete from the cluster's credential`
+  - `PASS D.2 A is installed fresh; pg and its writer run; the plan of the app warned of nothing, because a target is declared`
+  - `PASS D.3 on a period of one minute, three backups of home/pg-data and one of the store are at the target; get backup names the newest`
+  - `PASS D.4 the target's files hold no row of the writer's and no secret's value; restic with a wrong key opens nothing`
+  - `PASS D.5 the laptop holds the three things and nothing else: the key (its identifier equals the running one), the declarations, the target's address and credential`
+  - `PASS D.6 the target stops answering: [stale] opens on home/pg-data and [store-stale] on the target within two periods of the last good backup; S seconds, measured`
+  - `PASS D.7 the target answers again: the next run is good and both close; the writer's last acknowledged row before this backup began is N1, the first after it ended is N2`
+  - `PASS D.8 the writer goes on to row N3; then A is destroyed: the installation purged, the volume group and its signatures removed, and A is not contacted again`
+  - `PASS D.9 on B, with a wrong key: fetch brings nothing and says the key is not the one; an install under that key makes no volume and starts nothing, and R0112 says why`
+  - `PASS D.10 on B, with the right key: install, fetch, secrets adopted (no value typed or printed), apply --recover with pg named to run`
+  - `PASS D.11 pg-data is made from the newest backup; pg starts and replays; the writer is held and has written nothing`
+  - `PASS D.12 the rows are 1 to K with no gap and N1 <= K < N2; rows K+1 to N3 are not there: the gap is stated as a count of rows and as seconds between the backup and the loss`
+  - `PASS D.13 the plan of the lift names the writer; after the lift it signs in with the adopted password and goes on from K+1`
+  - `PASS D.14 backup continue: B's first backup is good; before it, [other-writer] was open and nothing was sent`
+  - `PASS D.15 the time to recover, from the install's first line to the writer's first acknowledged row, with each part's seconds`
+- **If L0's shapes were wrong,** the corrections go into one release here, and the script is run again from clean.
+
+### L9. The standing install's two apps
+
+After L8, and only with a target and a credential from the owner. Decision 6 says what each app needs. `PASS L9.1` to `L9.3`: the raise to the release kept both apps' data; each app's volumes have a good backup at the owner's target; `backup status --max-age` runs from a second machine.
+
+## Decisions
+
+Each is new and the owner's to overturn. None waits for the owner: the recommendation is what is built.
+
+### 1. A backup belongs to the volume. **New: for the owner to overturn. Design.**
+
+- **What it names.** A volume. A database is backed up as its data volume, crash-consistent, and its dump volume is backed up the same way where there is one. The store itself is the second source, by its own timer. **Not built:** a database through a declared dump command.
+  - *Why not the dump command.* It needs a process run for the platform inside a tenant's sandbox, with the database's credential and a network path. home-cluster.md's decision 18 says no process is run in an instance. The dump workload already does this as an ordinary workload, and its volume is now backed up like any other.
+  - *Cost.* A crash-consistent copy of a database restores only under the same major version and architecture. The declarations pin the image, so the fresh machine runs the same one. Going back across a version, or before a bad migration, stays the dump's job (`scripts/restore-hold.sh`).
+- **Where the policy lives.** Options: (a) fields of the volume, on by default; (b) a `backup` object that names a volume or selects volumes. **Recommended: (a).** The notes' second failure was data that moved out of a selection and lost its backup with no sign. A policy on the volume cannot be left behind by a selection, and a volume with nothing written is backed up. It is also one object fewer. *Cost:* a schedule shared by many volumes is written on each, or as a constant in the source.
+- **With nothing set.** A volume is `on`. With no target declared the plan warns at every change that touches the volume, `status` counts it, and **no diagnosis opens.** A diagnosis is for a promise that broke; with no target, nothing was promised, and a first cluster does not start with a standing diagnosis. *To overturn:* open a diagnosis on every volume with no target. Cost: every one-machine trial shows it for ever.
+- **The schedule.** A period, `backup_every`, from the newest good backup. Not a calendar. *Cost:* backups drift through the day.
+- **The target.** One `backup_target` for the cluster, in the root tenant. *Cost:* a tenant cannot name its own. It can be added as a reference on the volume without changing what exists.
+- **The retention.** `backup_keep` is declared and reported; the cluster does not delete (decision 2).
+- **One writer.** For the decision row: `controller:backups` ([ADR 0004](../../../docs/adr/0004-one-writer-per-object.md)). For a repository: the node that holds the volume, one run at a time, ordered by the controller; and one store, checked at the target before each run (L6). *Cost:* one more command after a restore or a raise before backups go on; the raise script runs it.
+- **What runs it.** The controller decides when and records what is known; the agent does the work. Rejected: a job workload (it cannot attach the volume, fact 8, and its failure is a restart diagnosis that says nothing of a backup's age); the agent on its own timer (nothing would notice a silent node, and a fake node could not show the schedule).
+- **Good.** Finished, and held by the target: the node's run ended well, and the target then listed the backup by its identifier on a new connection. *Not checked:* that an application can use it. **Cost, stated plainly: a good backup here is one the target has, not one that was restored.** The demonstration restores one. A restore test on a schedule is the first thing left out ("What this plan does not cover").
+- **The diagnosis.** Within one missed run: a run was due, and a whole period later no good backup is newer than that due time. On the wall clock, so a stopped control plane does not hide it.
+- **What plan says.** L2's lines: no backup, declared off, turned off, the target deleted, the volume deleted, the class changed.
+- **Departs from** nothing in the origin, which does not mention backups. It adds to [ADR 0006](../../../docs/adr/0006-volume-classes.md): Pinned's abilities are "None", and this uses a snapshot on the node for the length of a run. The snapshot is the provider's own means and is not offered to the workload.
+
+### 2. The target is a restic repository, the cluster cannot delete from it, and the recovery key is the root key. **New: for the owner to overturn. Design.**
+
+- **The tool.** Options: (a) the agent shells out to `restic`; (b) the build's own format, a sealed archive in pieces, with its own client for a bucket.
+  - **Recommended: (a).** It sends only what changed, so a short schedule on a large volume is possible; (b)'s first version is a whole copy each run. Its repositories are read by a stock tool that will outlive this prototype: the owner means to rewrite the build, and real data should not sit in a format that dies with it. The node already shells out to `runsc`, `umoci`, `skopeo` and LVM.
+  - *Cost.* One more binary on every node, at a version the install checks. Its cipher is not the baseline of [ADR 0018](../../../docs/adr/0018-p384-and-ml-kem-1024-crypto-baseline.md): that ADR is about key exchange and signatures between the system's parts, and this is data at rest under a symmetric key, but it is a second set of algorithms and the ADR should say so. Its key is symmetric, so the node that writes a volume's backups can also read them. Its cache takes disk on the node.
+- **The protocol.** Options: (a) restic's REST server; (b) an S3-compatible bucket; (c) SSH to another machine.
+  - **Recommended: (a) first.** It is the one common target that can refuse deletes (only locks may be removed), so root on a node, or a mistaken drill, cannot destroy the backups. It is one binary on the second machine. *Cost:* the owner runs a service; nothing rents one. (b) is the same code with another address and credential, and one more value of `protocol`; a bucket refuses deletes only where its provider has object lock.
+- **The cluster's credential may not delete.** Options: (a) append-only, and a person prunes with a second credential from outside the cluster (L7); (b) the node forgets and prunes after each good backup.
+  - **Recommended: (a).** The research notes' failure was silence; the next one is a compromised or mistaken cluster removing its own backups. *Cost:* the target grows until someone prunes; `view volume` says how many backups are beyond `backup_keep`, and nothing nags. Two credentials to keep.
+- **What is encrypted with which key.** Every byte at the target, by restic, under a key for each repository. A volume's key is derived from the root key by HKDF over the tenant's path and the volume's name; the store's own repository has its own. The control plane derives them and sends a node only the keys of the volumes it holds, in memory, as it sends a workload's secrets. *Cost:* the root key now derives a fifth thing, and a node holds a derived key ([ADR 0029](../../../docs/adr/0029-secrets.md) gains text).
+- **The recovery key is the secrets root key.** Options: (a) the root key; (b) a second key made for backups.
+  - **Recommended: (a).** The design already has the owner keep one copy of it by hand, and a restore already asks for it. One key to keep, not two. L0b's check closes "nobody checks the hand copy". *Cost:* whoever holds the copy can read every secret as well as every backup. With (b), a lost root key would still lose every secret, so the owner would keep both.
+- **What a person keeps.** Three things, and nothing else restores:
+  1. **The recovery key**: the root key's file, one copy by hand, its identifier noted.
+  2. **The declarations**: the home's folder (home-cluster.md, decision 12), which includes the `backup_target`.
+  3. **The target**: its address, and a credential that may read. This is the "backup" of the owner's sentence: the volumes' repositories and the store's own, which holds the sealed secrets file.
+- **A real target off the premises changes** the address and the credential, the time (a restore is bounded by the link, not the disk), money, and who can refuse a delete. It changes no code if it speaks the REST protocol, and one enum value if it is a bucket. The demonstration's target is on the second machine, which then also becomes the restored cluster: after the restore its backups go to its own disk, and the script says so.
+
+### 3. A lost machine is restored as a fresh store with the saved declarations. **New: for the owner to overturn. Design.**
+
+- **Options.** (a) A fresh store, the declarations applied again, secrets adopted from the backed-up sealed file, volumes made from their backups. (b) `nextgen restore` of the store's backup, then volumes replaced empty and filled.
+- **Recommended: (a).** It is the owner's sentence ("the saved declarations"). It is the path every raise already takes and every release exercises, so it is tested weekly and not once a year. It works when the release has moved on since the backup; (b) opens only a store of its own release (fact 16). (b) stays, for getting history back on the same release.
+- **The steps a person runs, in order** (`restore-fresh.sh` prints them):
+  1. Put the recovery key on the fresh machine. `nextgen backup fetch` brings the store's newest backup. A wrong key stops here.
+  2. Install, with `--secret-key` and the fetched `secrets.sealed` beside the new store as `secrets.adopt`. The node enrols, new.
+  3. `secret adopt` for each tenant, as a raise does.
+  4. `nextgen apply --recover --run <each database>` on the declarations: its plan names every volume made from a backup and every workload held. Apply.
+  5. Wait: each volume is made from its newest backup; each database starts on its own.
+  6. **Check, before the lift:** every restored volume names its backup and that backup's time; the gap from then to the loss is printed for each; each database answers; the app's own check passes where it has one (row counts, as home-cluster.md's 2.4 does). Nothing is lifted by a script.
+  7. Lift: a changeset that names `hold: none`, whose plan says what starts.
+  8. `nextgen backup continue`, once the lost machine is known to be gone.
+- **Why the database is not held.** A held workload is never placed, so its volume is never made (fact 13). The volume is safe without a hold: it is not ready until the restore has finished, so nothing starts on half of it. The hold is for everything else: the app, its writers and its timed work, which must not run until a person has looked.
+- **What happens to each thing.**
+  - *People's secrets:* adopted by tenant path and name from the sealed file, at the highest version it holds. A value staged and never rolled cannot be told from the one that ran (recoverable.md, "What could go wrong", 3).
+  - *The certificate and the ACME account:* adopted by the certificates controller by their mark, so nothing is ordered again, if the certificate was issued since A3.
+  - *DNS records:* recognised by their ownership token and rewritten under the new store. The new machine's address differs, so each record changes. **In a drill beside a live cluster this must not happen:** the drill leaves the DNS credential unadopted and uses test names. A fresh store is not a held control plane; only `nextgen restore` holds.
+  - *Identities:* all new. Tokens are made again. People sign in again. History stays in the store's backup and is not put back.
+  - *The node:* a new enrolment. Nothing of the old node's key is used.
+- **The time to recover is made of:** finding the three things; the install; the fetch and the adoption; the apply; each volume's restore, which is its size over the slower of the link and the disk; each database's replay of its log; the checks; the lift; and the first start of each app with its image pulled again. L8 prints each part. Only the restore grows with the data.
+- **Cost.** History and identities are lost. A person must hold the declarations: they are not in the backup. Every sign-in session ends.
+
+### 4. The bytes stay on the node; put and get are a separate slice. **New: for the owner to overturn. Design.**
+
+- **Options.** (a) The agent reads the volume and writes to the target itself. (b) Volume put and get over the node's session, with the control plane sending to the target.
+- **Recommended: (a).** A backup is as large as the volume and runs on a schedule. Through the session it would pass in 4 MiB frames through the process that holds the store, and the control plane would need the tool, the room and the time. With (a) the control plane carries an order and a report.
+- *Cost.* A node holds the target's credential and its volumes' keys, and needs a path to the target. On a cluster with nodes in a lower trust tier that is a reason for a target for each tenant, later.
+- **Put and get are still wanted,** for a person's own files: an owner's existing dump into a fresh dump volume, and the second app's few files. They are home-cluster.md's 3.3 and its task note, unchanged, with one correction: **they are no longer how a backup leaves or how a restore arrives**, so they wait for nothing here and nothing here waits for them. They take a node protocol version of their own after 13. They should be built after wave 2, because they touch `internal/session` and `internal/agent/agent`, which L1, L3 and L5 hold.
+
+### 5. The demonstration. **New: for the owner to overturn. Code.**
+
+As L8. Three choices in it:
+
+- **Both the target and the restored cluster are on the second machine.** The brief gives two machines. *Cost:* the demonstration does not show a target that outlives both.
+- **"Destroyed" is what a script may do:** the installation purged, the volume group and its signatures removed, the machine not contacted again. Deleting the machine itself is the supervisor's.
+- **The wrong key comes first on the second machine,** so that a wrong key is shown to make nothing before the right key makes anything.
+
+### 6. What this supersedes, and what the standing install's two apps need. **New: for the owner to overturn. Code.**
+
+- **Superseded.**
+  - home-cluster.md, slice 3.1: "the sealed control-plane backup and each app's dumps are copied to a target off the machine" by the dump workload's POST, with an age file for production's monitoring. L1 to L4 and L7 take its place. Its PASS lines 3.1.1 to 3.1.4 are met by D.3, D.4, D.6 and D.10 to D.13.
+  - `scripts/home-restore-drill.sh` as the drill for a lost machine. It was changed and never run. It stays as the only drill of `nextgen restore`, and this plan does not run it. `lose-the-machine.sh` is the drill for a lost machine, and home-cluster.md's 3.5.4 means it.
+  - recoverable.md's "Not in this plan": "adoption … of a volume from another machine". A volume made from a backup is that.
+- **Not superseded.** recoverable.md's A1 to A4, B1 and C1: each is used. home-cluster.md's decision 7 (nightly dumps) and decision 18 (no process run in an instance). `scripts/restore-hold.sh`: a restore from a dump under the hold is still the way back across a version or a migration.
+- **The first app** (a web app, its Postgres and its dump workload). Nothing in its declarations: both volumes are on by default. It needs: release 10 raised under it; restic on the node; room in the volume group for a snapshot; the owner's target; the key's hand copy checked. A shorter period on the data volume is one field.
+- **The second app** (its data is files on a Pinned volume, with a backup loop and a one-shot restore job inside its own workload). Its volume is backed up by snapshot like any other. Its restore job goes: it lifts the hold by becoming the job, so a plain apply during it could start the app on half-restored files; a volume made from a backup has no such window. Its loop stays until one restore of that app from a snapshot has been shown, then goes.
+
+## What could go wrong
+
+1. **The diagnosis opens and nobody reads it.** The build has no way to tell a person anything; a diagnosis is seen by whoever runs `status` or `view`. This is the notes' failure with one step removed. **Guard:** L7's `backup status --max-age`, run from a second machine by whatever already watches the home. It also covers a control plane that is down, which opens no diagnosis at all.
+2. **A crash-consistent snapshot is not what the application expects.** Postgres is built for it. An application that keeps state in memory and writes it without syncing is not. The sandbox's file cache is between the application and the disk; `home2-powercut.sh` showed acknowledged rows survive a real power cut, and L3.2 shows the same for a snapshot. Other applications are shown one by one (L9).
+3. **No room for a snapshot.** A volume group filled by thick volumes cannot snapshot any of them. Every run fails, and [stale] says so with the figures. The standing install's free space was not looked at.
+4. **A snapshot slows the writer.** While it stands, the first write to each region of the volume is copied. The run's length bounds it. Not measured.
+5. **A drill writes into the live cluster's repositories.** Same tenant path, same name, same root key: the same repository and key. L6's one-writer check is the guard, and the append-only credential is the second. Both are new code; the independent check should attack this first.
+6. **`newest` is not the backup wanted.** After a bad migration the newest backup holds the damage. `from_backup` takes an identifier, and `backup list` shows the times. The append-only target keeps the older ones.
+7. **A restic version on a node that differs from the one that wrote the repository.** The install checks a floor. A fresh machine a year later installs a newer restic; restic reads older repositories, by its own promise, which was not tested here.
+8. **The root key's hand copy is wrong or lost.** Then nothing restores. L0b's check and D.5 are the guard; they must be run on the standing install before real data, not only in the demonstration.
+9. **Stale locks.** A killed run leaves a lock in the repository. The agent removes stale locks before a run; the REST server allows that under append-only. Shown by L3.3.
+10. **A tenant renamed or moved.** The repository is named by tenant path and volume name, so the volume starts a new repository and the old backups are left under the old name. Rename is not built; the plan line for it is not written.
+11. **A held workload's volume is backed up while a person restores a dump into it.** A good backup of half-restored data, which then counts as the newest. The controller orders no run for a volume while every workload that mounts it is held; a database that runs while its writers are held is still backed up. `from_backup` with an identifier is the way round a bad newest.
+12. **L0's shapes are wrong.** They are written before the code that uses them. The plan allows one more release for it, at L8.
+13. **Wall-clock due times are declared and unused today.** The runtime may not carry them yet; L1 finds out first, and says so before building on it.
+14. **The store's backup holds the node key and the token hashes** and is now at a target. It is encrypted there; the cost is that the target's reader, with the recovery key, holds a node's key. That was already true of the directory target.
+
+## What this plan does not cover
+
+- **A restore test on a schedule:** a backup restored into a scratch volume and checked, so that "good" means "restores". The first thing to add.
+- **A database through a declared dump command,** and continuous archiving of a database's log. The gap is one period.
+- **A backup taken before a rollout,** and a rollout tied to it (the notes' forward-only migrations).
+- **A target for a tenant,** a tenant's quota at the target, and who pays for the room.
+- **Portable and Shared volumes.** Neither is made by a node today.
+- **Telling a person:** any notice that leaves the cluster.
+- **Pruning by the cluster,** a calendar schedule, a limit on a run's rate, and a pause for a metered link.
+- **Restoring over data that is there.** A volume is made from a backup only where the node holds none of that name. Before a restore over live data, the volume is set aside first; the command for that with the app running is not designed.
+- **Volume put and get** (decision 4).
+- **A second node.** The volume's node is the one that runs its backups; nothing here moves a volume.
+- **The declarations in the backup.** A person keeps them. The export bundle is left to a rewrite.
+
+## What would change the documents
+
+- **`docs/design.md`.** Volumes: a volume is backed up unless it says not, and each class says how. The control plane itself: "Backup is a timer" gains the push, the age diagnosis, and that the store's contents are encrypted at the target; "the plan warns when no external target is set" becomes true. Secrets: the root key derives the repositories' keys, and its hand copy can be checked. Still open: "Nothing moves a backup off the machine" and "A dump is put back by hand" close in part.
+- **ADR 0006.** Backup as something every class answers; Pinned's snapshot for the length of a run.
+- **ADR 0018.** A second set of algorithms, for data at rest at a backup target.
+- **ADR 0029.** A fifth derived key; a node holds a derived key for each volume it holds.
+- **ADR 0030.** The first wall-clock due time; a backup's step record.
+- **`CONTEXT.md`.** Backup, Backup target, Recovery key (the root key, by another name: one term should be chosen), Good backup. "Restore" is on Adopt's Avoid list as "that brings back a whole store"; a volume "made from a backup" is the wording used here for that reason.
+- The design's Bucket is "reached over the network with credentials", with an outside service as a provider. A backup target may be a bucket with an outside provider, not a kind of its own. This plan makes it a kind because the bucket kind is not built. For the rewrite.
+
+## Not verified
+
+- No code was run. Every fact under "What exists today" is from reading at `9be6143`.
+- **restic and its REST server were read about, not run.** From their documentation: `restic backup --json` ends with a summary that carries the backup's identifier; settings can be given in the environment; in append-only mode the REST server refuses every delete but a lock's; `forget` and `prune` need a credential that may delete. Not checked: which restic version the nodes' distribution ships and whether it is new enough; how the REST server reaches the second machine (a package, a release file checked by its hash, or built from source on the laptop); restic's memory and cache on a 4 GiB machine; its speed.
+- **That an LVM snapshot of a mounted thick volume works on the test machines:** the kernel module, the free space in each volume group, and that the node's labelling and adoption code (recoverable.md, A1) ignores a snapshot. The adoption code was not read for how it lists candidates.
+- **What the sandbox's file cache holds at the instant of a snapshot.** The claim rests on `home2-powercut.sh`'s result for a power cut, not on reading runsc's settings: none are set for file access in `internal/agent/sandbox`.
+- That `install.sh install` on a machine with no earlier store starts under a given key with `secrets.adopt` beside the new store. `install.sh fresh` does this on the same machine; the plain install path was read for its flags only.
+- That the controller runtime carries a `wall` due time. The declaration's check accepts the word; no controller uses it.
+- That what-if carries a new controller without work (L1.9).
+- Whether `volume replace --empty` can be run on a volume that is present, and so whether "set aside first" has a command today.
+- The brief's statement that the store's backup has "a warning when it has no outside target" was checked and **not found** in the code (fact 3).
+- The standing install: its volume group's free space, its two apps' declarations and the second app's file format were not read. They are private and on a machine this plan did not touch.
+- The next free codes. At this commit the highest declared are R0115, P0523 and Q0104.
+- `docs/design.md` and the ADRs were searched for backup, restore and the root key and read in those places, not read through.

@@ -6,7 +6,7 @@ This plan was written on 12 December 2026 at commit `9be6143`, release 8, node p
 
 Sizes are **S** (one build and one check), **M** (two of those) and **L** (three or more), as in [home-cluster.md](home-cluster.md). Every size is a guess. Refusal codes written `A01xx`, `P04xx`, `R02xx` and `Q02xx` are **placeholders**: no code was allocated.
 
-**Numbers given out after the plan was written.** Release 9 and node protocol 13 went to a route narrowed to groups ([home-cluster.md](home-cluster.md), slice 1.3), which carries a release 8 store forward. This plan's seed changes are release 10 and its node protocol change is version 14. Each placeholder code is allocated when its slice is given to a builder.
+**Numbers given out after the plan was written.** Release 9 and node protocol 13 went to a route narrowed to groups ([home-cluster.md](home-cluster.md), slice 1.3), which carries a release 8 store forward. This plan's seed changes are **release 10** and its node protocol change is **version 14**, built together with those of [first-fifteen-minutes.md](first-fifteen-minutes.md) and [lose-the-machine.md](lose-the-machine.md) by one builder, in one slice that lands first ("the shapes of release 10") and stands in for T0; it allocates every placeholder code of the three plans and writes them here.
 
 One word is used with care. A **credential file** here is a file on a person's or an agent's machine that holds a bearer token and the server it is for. It is not the glossary's issued credential, which is short-lived and belongs to an instance.
 

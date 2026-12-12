@@ -1,0 +1,3 @@
+{"changes": [
+  {"op": "put", "kind": "gateway", "name": "NAME", "fields": {"node": "NODE", "address": "ADDRESS"}},
+  {"op": "put", "kind": "tenant", "name": "NAME", "fields": {"description": "made by install: the cluster's first tenant, whose routes go through the gateway install declared", "gateway": "NAME"}}]}

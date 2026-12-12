@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+# install: a one-node cluster on this machine, from the unpacked bundle, and its undoing
+# (plans/first-fifteen-minutes.md, decisions 7, 8, 9 and 11, slice 4). As root:
+#
+#   sudo ./nextgen/install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported]
+#   sudo ./nextgen/install remove [--purge]
+#
+# install, in order. Nothing on the machine changes before step 3.
+#   1. Checks the bundle's sums (SHA256SUMS). A file changed or missing stops it.
+#   2. Checks the machine, every check before any change, and stops with each unmet need and its
+#      fix: Ubuntu 24.04 (--unsupported runs the same checks on another system and promises
+#      nothing), the bundle's architecture, systemd, cgroup v2 with the memory controller, IPv6,
+#      1 GiB of free memory, 2 GB free under /var/lib, the address with 443 and 80 free on it,
+#      iproute2, and apt when a package is missing. The address is the source address of the
+#      default route (IPv4, else IPv6) unless --address names one this machine holds. A
+#      listener on 443 or 80 that is this cluster's own gateway is not in the way.
+#   3. Installs the packages that are missing, skopeo, umoci and nftables, from the
+#      distribution with no recommended packages, and records each package that was not
+#      installed before, its dependencies included, in /etc/nextgen/bundle.record. apt's own
+#      output goes to a file that is removed when apt succeeds and named when it fails.
+#   4. Copies runsc and its sidecars (gvisor-bin) from the bundle into /usr/local/bin, unless
+#      the pinned release is there already, and records that it did.
+#   5. Runs lib/install.sh install (the units, the binary, the tokens, the store), unless the
+#      binary, the unit files and the backup script installed are the bundle's and the four
+#      units are active: then nothing is restarted.
+#   6. Waits for the node to enrol (60 s at most).
+#   7. Applies the first-run changeset, lib/first-run.json with the name, the node and the
+#      address filled in: a gateway named NAME on the node at the address, and a tenant named
+#      NAME whose routes go through it. The root tenant's own object is the release's and takes
+#      no default gateway (P0401), so the tenant is the plan's fallback (slice 4, "Could go
+#      wrong"). It declares only an object that is not there: one that is declared is left as
+#      it is, so a second install proposes nothing and never undoes a change made since. A
+#      gateway whose address is no longer the machine's is left as it is and named.
+#   8. Prints what it made, where the token is (never the token), the next command, and the
+#      seconds of each part.
+#
+# remove calls lib/install.sh remove: the units and the binary go, every instance stops, and
+# the store, the settings, the tokens, the secrets root key, runsc and the packages stay; a
+# second install serves what was declared. remove --purge first asks for the cluster's name
+# typed back (read from standard input), since the secrets root key goes with it and every
+# backup of the store becomes unreadable; then lib/install.sh remove --purge, then runsc and
+# the packages the record says install added. A package that something installed since depends
+# on is kept, and named. lib/install.sh refuses on a machine marked live and on the standing
+# install, and logical volumes are never removed.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+RECORD=/etc/nextgen/bundle.record
+UNITS="nextgen-server.service nextgen-agent.service nextgen-gateway.service nextgen-drain.service"
+PACKAGES="skopeo umoci nftables"
+say() { printf '%s\n' "$*"; }
+die() { say "install: $*" >&2; exit 1; }
+now() { date +%s.%N | cut -c1-14; }
+secs() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
+rel=$(sed -n 's/^release //p' "$here/RELEASE")
+arch=$(sed -n 's/^arch //p' "$here/RELEASE")
+gv=$(sed -n 's/^gvisor //p' "$here/RELEASE")
+[ "$(id -u)" = 0 ] || die "run it as root: sudo $0${*:+ $*}"
+# The record's lines: name=, node=, address=, package=NAME (one each), runsc=added.
+rec() { { sed -n "s/^$1=//p" "$RECORD" 2>/dev/null || true; } | tail -1; }
+addrec() { install -d -m 700 /etc/nextgen && { grep -qxF -- "$1" "$RECORD" 2>/dev/null || printf '%s\n' "$1" >>"$RECORD"; } && chmod 600 "$RECORD"; }
+runsc_ok() { /usr/local/bin/runsc --version 2>/dev/null | grep -q "release-$gv"; }
+
+# ---- remove --------------------------------------------------------------------------------
+if [ "${1:-}" = remove ]; then
+	shift
+	purge=0
+	case ${1:-} in --purge) purge=1 ;; "") ;; *) die "usage: install remove [--purge]" ;; esac
+	if [ "$purge" = 0 ]; then
+		bash "$here/lib/install.sh" remove
+		say "kept: the store (/var/lib/nextgen), the settings, the tokens and the secrets root key (/etc/nextgen), runsc and the packages install added. sudo $0 serves what was declared again; sudo $0 remove --purge takes all of it"
+		exit 0
+	fi
+	name=$(rec name)
+	pkgs=$(sed -n 's/^package=//p' "$RECORD" 2>/dev/null | tr '\n' ' ' || true)
+	runsc_added=$(rec runsc)
+	word=${name:-purge}
+	say "remove --purge deletes the store, the tokens and the secrets root key: every backup of this store becomes unreadable, and nothing brings it back."
+	say "then it removes${runsc_added:+ runsc and} the packages install added: ${pkgs:-none recorded}"
+	printf 'type the cluster'"'"'s name (%s) to go on: ' "$word" >&2
+	read -r answer || answer=""
+	[ "$answer" = "$word" ] || die "the name typed is not $word: nothing was changed"
+	bash "$here/lib/install.sh" remove --purge
+	if [ "$runsc_added" = added ] && runsc_ok; then
+		rm -rf /usr/local/bin/runsc /usr/local/bin/gvisor-bin
+		say "removed runsc release-$gv and gvisor-bin from /usr/local/bin"
+	fi
+	# skopeo, run by the agent as root, keeps a cache of what it learnt about blobs. When
+	# install added skopeo, nothing else on the machine made that cache.
+	case " $pkgs " in *" skopeo "*)
+		rm -f /var/lib/containers/cache/blob-info-cache-v1.sqlite
+		rmdir /var/lib/containers/cache /var/lib/containers 2>/dev/null || true ;;
+	esac
+	if [ -n "${pkgs// /}" ]; then
+		# apt purges whatever depends on a package it purges: a package installed since that
+		# needs one of these would go too. Simulate first and keep them all if so.
+		# shellcheck disable=SC2086 # a list of package names
+		other=$(apt-get -s purge $pkgs 2>/dev/null | awk '/^(Purg|Remv) / { print $2 }' | grep -vxF -f <(printf '%s\n' $pkgs) || true)
+		if [ -n "$other" ]; then
+			say "kept the packages install added ($pkgs): purging them would also remove $(printf '%s' "$other" | tr '\n' ' ')which install did not add. Remove them by hand: sudo apt-get purge $pkgs"
+		else
+			log=$(mktemp /var/tmp/nextgen-apt.XXXXXX)
+			# shellcheck disable=SC2086
+			if DEBIAN_FRONTEND=noninteractive apt-get purge -yq $pkgs >"$log" 2>&1; then
+				rm -f "$log"
+				say "removed the packages install added: $pkgs"
+			else
+				say "apt-get purge failed; its output is in $log. The packages: $pkgs"
+				exit 1
+			fi
+		fi
+	fi
+	say "removed what install added. Logical volumes are never removed."
+	exit 0
+fi
+
+# ---- install -------------------------------------------------------------------------------
+name="" address="" node="" unsupported=0
+while [ $# -gt 0 ]; do
+	case $1 in
+	--name) name=$2; shift 2 ;;
+	--address) address=$2; shift 2 ;;
+	--node) node=$2; shift 2 ;;
+	--unsupported) unsupported=1; shift ;;
+	*) die "unknown flag $1. usage: install [--name NAME] [--address ADDRESS] [--node NODE] [--unsupported] | install remove [--purge]" ;;
+	esac
+done
+# A second install keeps the first one's name and node unless told otherwise.
+name=${name:-$(rec name)} name=${name:-home}
+node=${node:-$( { sed -n 's/^NEXTGEN_NODE=//p' /etc/nextgen/agent.env 2>/dev/null || true; } | tail -1)} node=${node:-node-1}
+for v in "$name" "$node"; do
+	case $v in [a-z]*) ;; *) die "$v: a name is lower-case letters, digits and hyphens, and begins with a letter" ;; esac
+	case $v in *[!a-z0-9-]*) die "$v: a name is lower-case letters, digits and hyphens, and begins with a letter" ;; esac
+	[ ${#v} -le 63 ] || die "$v: a name is at most 63 characters"
+done
+
+t0=$(now)
+say "install: release $rel (commit $(sed -n 's/^commit //p' "$here/RELEASE")), linux/$arch"
+(cd "$here" && sha256sum --quiet --strict -c SHA256SUMS 2>&1 | sed 's/^/  /') ||
+	die "the bundle's sums do not check (the files named above): nothing was changed. Unpack the bundle again from its file"
+say "install: the bundle's sums check"
+
+# 2. The machine. Each check prints met or missing, and a missing one its fix on the next line.
+installed=0
+systemctl is-active --quiet nextgen-server.service 2>/dev/null && installed=1
+missing=0
+met() { say "  met      $1"; }
+miss() { say "  missing  $1"; say "           fix: $2"; missing=$((missing + 1)); }
+# shellcheck disable=SC1091 # the machine's own file
+osid=$( (. /etc/os-release 2>/dev/null && printf '%s %s' "${ID:-?}" "${VERSION_ID:-?}") || echo "unknown")
+if [ "$osid" = "ubuntu 24.04" ]; then met "Ubuntu 24.04"
+elif [ "$unsupported" = 1 ]; then met "$osid, not supported: --unsupported was given, and nothing is promised"
+else miss "Ubuntu 24.04 (this is $osid)" "use Ubuntu 24.04; or give --unsupported to run the same checks here, with no promise that it works"
+fi
+case $arch:$(uname -m) in
+amd64:x86_64 | arm64:aarch64) met "$arch ($(uname -m))" ;;
+*) miss "$arch, the bundle's architecture (this machine is $(uname -m))" "use the bundle for this machine's architecture, nextgen-$rel-linux-$( [ "$(uname -m)" = aarch64 ] && echo arm64 || echo amd64).tar.gz" ;;
+esac
+if [ -d /run/systemd/system ] && command -v systemctl >/dev/null; then met "systemd"
+else miss "systemd" "boot the machine with systemd as its init; the cluster runs as systemd units"
+fi
+if [ -f /sys/fs/cgroup/cgroup.controllers ] && grep -qw memory /sys/fs/cgroup/cgroup.subtree_control 2>/dev/null; then
+	met "cgroup v2, with the memory controller"
+elif [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+	miss "the memory controller in cgroup v2" "remove cgroup_disable=memory from the kernel command line (/etc/default/grub), run update-grub, and reboot"
+else
+	miss "cgroup v2" "add systemd.unified_cgroup_hierarchy=1 to the kernel command line (/etc/default/grub), run update-grub, and reboot"
+fi
+if [ ! -f /proc/net/if_inet6 ]; then
+	miss "IPv6" "remove ipv6.disable=1 from the kernel command line (/etc/default/grub), run update-grub, and reboot"
+elif [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" != 0 ]; then
+	miss "IPv6 (net.ipv6.conf.all.disable_ipv6 is 1)" "sudo sysctl -w net.ipv6.conf.all.disable_ipv6=0, and remove the line that sets it from /etc/sysctl.conf or /etc/sysctl.d"
+else met "IPv6"
+fi
+memk=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
+if [ "${memk:-0}" -ge 1048576 ]; then met "1 GiB of free memory ($((memk / 1024)) MiB)"
+else miss "1 GiB of free memory (this machine has $((${memk:-0} / 1024)) MiB)" "stop what uses the memory, or give the machine more"
+fi
+diskk=$(df -Pk /var/lib | awk 'NR == 2 { print $4 }')
+if [ "${diskk:-0}" -ge 2000000 ]; then met "2 GB free under /var/lib ($((diskk / 1000000)) GB)"
+else miss "2 GB free under /var/lib (this machine has $((${diskk:-0} / 1000)) MB)" "free space on the disk that holds /var/lib, or give the machine a larger disk"
+fi
+if ip netns list >/dev/null 2>&1; then met "iproute2, with network namespaces"
+else miss "iproute2, with network namespaces" "sudo apt-get install iproute2"
+fi
+# The address: the default route's source address, or the one given, which must be this machine's.
+how="the default route's source address"
+if [ -n "$address" ]; then
+	how="given with --address"
+else
+	address=$(ip -o -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+	[ -n "$address" ] || address=$(ip -o -6 route get 2001:db8::1 2>/dev/null | sed -n 's/.* src \([0-9a-f:]*\).*/\1/p')
+fi
+if [ -z "$address" ]; then
+	miss "an address for the gateway" "this machine has no default route: give the address the gateway listens on with --address ADDRESS"
+elif ! ip -o addr show | awk '{ sub(/\/.*/, "", $4); print $4 }' | grep -qxF -- "$address"; then
+	miss "the address $address ($how) on this machine" "give one of this machine's addresses with --address (ip -brief addr lists them)"
+else
+	# A listener on 443 or 80 at the address, or at every address, is in the way unless it is
+	# this cluster's own gateway (a second install).
+	busy=""
+	for port in 443 80; do
+		l=$(ss -Htlnp "sport = :$port" 2>/dev/null | awk -v a="$address" '{ h = $4; sub(/:[0-9]+$/, "", h); gsub(/[][]/, "", h); if (h == a || h == "0.0.0.0" || h == "*" || h == "::") print }')
+		[ -z "$l" ] && continue
+		if [ "$installed" = 1 ] && ! printf '%s\n' "$l" | grep -qv 'users:(("nextgen"'; then continue; fi
+		busy="$busy $port ($(printf '%s\n' "$l" | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | sort -u | tr '\n' ' ' | sed 's/ $//'))"
+	done
+	if [ -z "$busy" ]; then met "the address $address ($how), with 443 and 80 free"
+	else miss "443 and 80 free at $address; in use:$busy" "stop what listens there (sudo ss -tlnp names it), or give another address of this machine with --address"
+	fi
+fi
+need=""
+for p in $PACKAGES; do dpkg -s "$p" >/dev/null 2>&1 || need="$need $p"; done
+need=${need# }
+if [ -n "$need" ] && ! command -v apt-get >/dev/null; then
+	miss "apt, to install $need" "install $need with this system's package manager, then run install again"
+fi
+if [ "$missing" -gt 0 ]; then
+	die "$missing of the machine's needs are missing (above, each with its fix): nothing was changed"
+fi
+say "install: the machine has what it needs"
+t1=$(now)
+
+# 3. The packages, recorded. apt's output goes to a file, shown only when apt fails.
+if [ -n "$need" ]; then
+	say "install: from Ubuntu's archive: $need ..."
+	before=$(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' 2>/dev/null | awk '$1 == "ii" { print $2 }' | sort)
+	log=$(mktemp /var/tmp/nextgen-apt.XXXXXX)
+	export DEBIAN_FRONTEND=noninteractive
+	apt=(apt-get -yq -o Acquire::Languages=none install --no-install-recommends)
+	# The archive's lists first only when they are not there yet or do not know a package.
+	# shellcheck disable=SC2086
+	if ! "${apt[@]}" $need >>"$log" 2>&1; then
+		# shellcheck disable=SC2086
+		{ apt-get -q -o Acquire::Languages=none update && "${apt[@]}" $need; } >>"$log" 2>&1 || {
+			tail -5 "$log" | sed 's/^/  /'
+			die "apt-get could not install $need; its whole output is in $log. Nothing of the cluster was installed; the packages it did add are recorded in $RECORD"
+		}
+	fi
+	rm -f "$log"
+	added=$(comm -13 <(printf '%s\n' "$before") <(dpkg-query -W -f '${db:Status-Abbrev} ${Package}\n' | awk '$1 == "ii" { print $2 }' | sort))
+	for p in $added; do addrec "package=$p"; done
+	# shellcheck disable=SC2086 # lists of package names, one word each
+	extra=$(printf '%s\n' $added | grep -vxF -f <(printf '%s\n' $need) | tr '\n' ' ' | sed 's/ $//' || true)
+	say "install: added $need${extra:+, and what they need: $extra}; recorded in $RECORD"
+fi
+t2=$(now)
+
+# 4. runsc from the bundle.
+if runsc_ok; then
+	say "install: runsc release-$gv is in /usr/local/bin already"
+else
+	[ -e /usr/local/bin/runsc ] || addrec "runsc=added"
+	rm -rf /usr/local/bin/gvisor-bin.new
+	cp -a "$here/runsc/gvisor-bin" /usr/local/bin/gvisor-bin.new
+	install -m 755 "$here/runsc/runsc" /usr/local/bin/runsc.new
+	rm -rf /usr/local/bin/gvisor-bin && mv /usr/local/bin/gvisor-bin.new /usr/local/bin/gvisor-bin
+	mv -f /usr/local/bin/runsc.new /usr/local/bin/runsc
+	runsc_ok || die "runsc from the bundle does not run here: $(/usr/local/bin/runsc --version 2>&1 | head -1)"
+	say "install: runsc release-$gv copied from the bundle into /usr/local/bin"
+fi
+addrec "name=$name"
+t3=$(now)
+
+# 5. The units. Nothing is restarted when what is installed is the bundle's and runs.
+same=1
+cmp -s "$here/bin/nextgen" /usr/local/bin/nextgen || same=0
+for f in nextgen-server.service nextgen-agent.service nextgen-gateway.service nextgen-drain.service nextgen-backup.service nextgen-backup.timer; do
+	cmp -s "$here/lib/$f" "/etc/systemd/system/$f" || same=0
+done
+cmp -s "$here/lib/backup.sh" /usr/local/lib/nextgen/backup.sh || same=0
+for u in $UNITS; do systemctl is-active --quiet "$u" || same=0; done
+if [ "$same" = 1 ]; then
+	say "install: the binary and the units are the bundle's and running: nothing restarted"
+else
+	say "install: the server, the agent and the gateway"
+	bash "$here/lib/install.sh" install --bin "$here/bin/nextgen" --node "$node" 2>&1 | sed 's/^/  /' ||
+		die "lib/install.sh install failed (above)"
+fi
+t4=$(now)
+
+# 6. The node's enrolment. The tool finds the server and the owner's token by itself.
+ng() { /usr/local/bin/nextgen "$@"; }
+up=0
+for _ in $(seq 120); do
+	[ -n "$(ng node "$node" --field session 2>/dev/null)" ] && up=1 && break
+	sleep 0.5
+done
+[ "$up" = 1 ] || die "node $node did not enrol within 60 s: journalctl -u nextgen-agent says why"
+say "install: node $node is enrolled"
+t5=$(now)
+
+# 7. The first-run changeset: lib/first-run.json filled in, with only the objects that are not
+#    declared yet. One that is declared is left as it is, whatever it holds, and named when it
+#    differs from what install would declare.
+fr=$(mktemp /run/nextgen-first-run.XXXXXX)
+trap 'rm -f "$fr"' EXIT
+have=""
+if a=$(ng get gateway "$name" --tenant root --field address 2>/dev/null); then
+	have="$have gateway"
+	[ "$a" = "$address" ] || say "install: note: gateway $name is declared at $a, and this machine's address is $address; it is left as it is. Change its address with plan and apply to serve at the new one"
+fi
+if g=$(ng get tenant "$name" --tenant root --field gateway 2>/dev/null); then
+	have="$have tenant"
+	[ "$g" = "$name" ] || say "install: note: tenant $name is declared with gateway ${g:-none}, not $name; it is left as it is"
+fi
+sed -e "s/\"NAME\"/\"$name\"/g; s/\"NODE\"/\"$node\"/g; s/\"ADDRESS\"/\"$address\"/g" "$here/lib/first-run.json" |
+	python3 -I -c 'import json, sys
+have = sys.argv[1].split()
+cs = json.load(sys.stdin)
+cs["changes"] = [c for c in cs["changes"] if c["kind"] not in have]
+json.dump(cs, sys.stdout)' "$have" >"$fr" || die "the first-run changeset could not be made from lib/first-run.json"
+say "install: the first-run changeset (lib/first-run.json: gateway $name on node $node at $address, and tenant $name whose routes go through it):"
+if grep -q '"op"' "$fr"; then
+	plan=$(ng plan -f "$fr" --tenant root 2>&1) || { printf '%s\n' "$plan" | sed 's/^/  /'; die "the first-run changeset was refused (above)"; }
+	printf '%s\n' "$plan" | sed 's/^/  /'
+	ng apply -f "$fr" --tenant root 2>&1 | sed 's/^/  /' || die "the first-run changeset was not applied (above)"
+else
+	say "  unchanged: gateway $name and tenant $name are declared already; nothing is proposed"
+fi
+t6=$(now)
+
+el=$(secs "$t0" "$t6")
+say "install: done in $(awk -v s="$el" 'BEGIN { t = int(s + 0.5); printf "%d:%02d", t / 60, t % 60 }') ($el s: checks $(secs "$t0" "$t1") s, packages $(secs "$t1" "$t2") s, runsc $(secs "$t2" "$t3") s, units $(secs "$t3" "$t4") s, enrolment $(secs "$t4" "$t5") s, first run $(secs "$t5" "$t6") s)"
+say ""
+say "made:  a one-node cluster named $name on this machine; node $node; gateway $name at $address (443 and 80);"
+say "       tenant $name, whose routes go through gateway $name"
+say "token: the owner's token is in /etc/nextgen/owner.token, readable by root only; sudo nextgen finds it by itself"
+say "next:  sudo nextgen list workload --tenant $name"
+say "undo:  sudo $0 remove (keeps the store), or remove --purge (takes everything install added)"

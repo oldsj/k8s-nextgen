@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The bundle of the first fifteen minutes (plans/first-fifteen-minutes.md, slice 1 and decision 7):
+# The bundle of the first fifteen minutes (plans/first-fifteen-minutes.md, decision 7; slices 1 and 4):
 # one file a person copies to a fresh machine, unpacks, and installs from with one command.
 #
 #   scripts/first/bundle.sh [--arch amd64|arm64] [--out DIR]
@@ -8,29 +8,28 @@
 # DIR/nextgen-<release>-linux-<arch>.tar.gz (DIR is bin/ by default, which git ignores). The last
 # line it prints is the bundle's path. Unpacked, the bundle is one folder, nextgen/:
 #
-#   nextgen/install            the one command: sudo ./nextgen/install
+#   nextgen/install            the one command: sudo ./nextgen/install (scripts/first/install;
+#                              its header says what it does, and what remove and --purge do)
 #   nextgen/bin/nextgen        the binary
 #   nextgen/lib/install.sh     scripts/home-trial/install.sh, as it is, with the six unit files and
 #                              backup.sh beside it, where it looks for them
-#   nextgen/lib/prepare.sh     the part of scripts/stage4-vm.sh that runs inside the machine, cut
-#                              out of it as it is: the packages from apt, runsc at the pinned gVisor
-#                              release checked against its sha512, then stage4-vm.sh's checks
+#   nextgen/lib/first-run.json the first-run changeset, with NAME, NODE and ADDRESS for install
+#                              to fill in (scripts/first/first-run.json)
+#   nextgen/runsc/             runsc and its sidecars (gvisor-bin/) at the gVisor release pinned in
+#                              scripts/stage4-vm.sh, from the release's gvisor.tar.bz2, checked
+#                              against its sha512 here, when the bundle is made
 #   nextgen/RELEASE            the release, the commit, the architecture and the gVisor pin
 #   nextgen/SHA256SUMS         the SHA-256 of every other file, which install checks first
 #
-# install, as root on the machine: checks the sums; runs prepare.sh with no image list, so it
-# fills no image cache (the agent pulls its own); runs install.sh install with the binary; prints
-# the seconds each part took. It changes nothing in the product and adds no step of its own: the
-# node's enrolment, a gateway and the first-run objects are slice 4's. Run again, it is
-# install.sh's own second run (the binary and the units replaced, the store kept).
-#
-# runsc is not in the bundle: prepare.sh fetches it, as stage4-vm.sh does (slice 4 carries it).
-# The build is -trimpath with CGO off, so the binary names no folder of the machine it was built
-# on. The archive lists its files in a fixed order, owned by root, with no extended attributes
-# (a macOS tar otherwise adds its provenance attribute, which GNU tar warns about at each file).
+# The gVisor archive is fetched once for each release and architecture into bin/gvisor/ (git
+# ignores it) and checked against its sha512 each time a bundle is made. The build is -trimpath
+# with CGO off, so the binary names no folder of the machine it was built on. The archive lists
+# its files in a fixed order, owned by root, with no extended attributes (a macOS tar otherwise
+# adds its provenance attribute, which GNU tar warns about at each file).
 set -euo pipefail
 
-ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
 arch=amd64 out=$ROOT/bin
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -70,49 +69,34 @@ done
 chmod 755 "$B/lib/install.sh" "$B/lib/backup.sh"
 chmod 644 "$B"/lib/*.service "$B"/lib/*.timer
 
-# stage4-vm.sh's inside part, between "cat <<'IN'" and "IN", word for word.
-{
-	echo '#!/usr/bin/env bash'
-	echo "# Cut by scripts/first/bundle.sh from scripts/stage4-vm.sh (its inside part, as it is)."
-	echo '# Usage, as root: prepare.sh setup|check GVISOR_RELEASE CACHE "IMAGES"'
-	sed -n "/^cat <<'IN'\$/,/^IN\$/p" "$s4" | sed '1d;$d'
-} >"$B/lib/prepare.sh"
-chmod 755 "$B/lib/prepare.sh"
-if ! grep -q 'apt-get install' "$B/lib/prepare.sh" || ! grep -q 'sha512sum -c' "$B/lib/prepare.sh" ||
-	! grep -q '^req "runsc release-' "$B/lib/prepare.sh"; then
-	die "stage4-vm.sh's inside part was not found as expected"
+for f in install first-run.json; do
+	[ -f "$HERE/$f" ] || die "missing $HERE/$f"
+done
+cp "$HERE/install" "$B/install" && chmod 755 "$B/install"
+cp "$HERE/first-run.json" "$B/lib/first-run.json" && chmod 644 "$B/lib/first-run.json"
+
+# runsc and its sidecars, from the pinned gVisor release, checked against its sha512.
+case $arch in amd64) garch=x86_64 ;; arm64) garch=aarch64 ;; esac
+G=$ROOT/bin/gvisor/$gv/$garch
+url=https://storage.googleapis.com/gvisor/releases/release/$gv/$garch
+mkdir -p "$G"
+if [ ! -f "$G/gvisor.tar.bz2" ] || [ ! -f "$G/gvisor.tar.bz2.sha512" ]; then
+	echo "fetching gVisor release $gv for $garch (once; kept in bin/gvisor/)"
+	if ! curl -fsSL -o "$G/gvisor.tar.bz2.new" "$url/gvisor.tar.bz2" || ! curl -fsSL -o "$G/gvisor.tar.bz2.sha512" "$url/gvisor.tar.bz2.sha512"; then
+		die "could not fetch $url/gvisor.tar.bz2"
+	fi
+	mv -f "$G/gvisor.tar.bz2.new" "$G/gvisor.tar.bz2"
 fi
+if command -v sha512sum >/dev/null; then sum512() { sha512sum "$@"; }; else sum512() { shasum -a 512 "$@"; }; fi
+want=$(awk '{ print $1 }' "$G/gvisor.tar.bz2.sha512")
+got=$(sum512 "$G/gvisor.tar.bz2" | awk '{ print $1 }')
+[ -n "$want" ] && [ "$want" = "$got" ] || die "gvisor.tar.bz2 does not match its sha512: delete $G and run again"
+mkdir -p "$B/runsc"
+tar -xjf "$G/gvisor.tar.bz2" -C "$B/runsc" runsc gvisor-bin || die "gvisor.tar.bz2 does not hold runsc and gvisor-bin"
+chmod 755 "$B/runsc/runsc"
+echo "runsc and gvisor-bin from gVisor release $gv ($garch), sha512 checked"
 
 printf 'release %s\ncommit %s\narch %s\ngvisor %s\n' "$rel" "$commit" "$arch" "$gv" >"$B/RELEASE"
-
-cat >"$B/install" <<'INSTALL'
-#!/usr/bin/env bash
-# install: a one-node cluster on this machine, from the unpacked bundle (the rough path of
-# plans/first-fifteen-minutes.md, slice 1). Run it as root: sudo ./nextgen/install
-#   1. checks the bundle's sums;
-#   2. installs the packages and runsc (lib/prepare.sh, from stage4-vm.sh) and checks the machine;
-#   3. installs the server, the agent and the gateway as systemd units (lib/install.sh install).
-# Extra arguments go to install.sh install, such as --node NAME.
-set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
-die() { echo "install: $*" >&2; exit 1; }
-[ "$(id -u)" = 0 ] || die "run it as root: sudo $0"
-gv=$(sed -n 's/^gvisor //p' "$here/RELEASE")
-now() { date +%s; }
-t0=$(now)
-echo "install: release $(sed -n 's/^release //p' "$here/RELEASE"), commit $(sed -n 's/^commit //p' "$here/RELEASE")"
-(cd "$here" && sha256sum --quiet --strict -c SHA256SUMS) || die "the bundle's sums do not check: nothing was changed"
-echo "install: the bundle's sums check"
-echo "install: packages and runsc, then the machine's checks"
-t1=$(now)
-bash "$here/lib/prepare.sh" setup "$gv" /var/tmp/nextgen-images "" || die "the machine is missing what is named above"
-t2=$(now)
-echo "install: the server, the agent and the gateway"
-bash "$here/lib/install.sh" install --bin "$here/bin/nextgen" "$@"
-t3=$(now)
-echo "install: done in $((t3 - t0)) s (packages and runsc $((t2 - t1)) s, units $((t3 - t2)) s)"
-INSTALL
-chmod 755 "$B/install"
 
 (cd "$B" && find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | while read -r f; do
 	if command -v sha256sum >/dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi

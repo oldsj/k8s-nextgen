@@ -979,3 +979,69 @@ A certificate from the cluster authority: decisions 1, 2 and 3, and the diagnosi
 - a stored route under it does not say `certificate: cluster`.
 
 **The feature-table sentence.** Release 10 gives a private page a name under the cluster's own domain, `home.internal`, with a certificate the control plane issues at once from a route authority derived from the secrets root key, whose root vouches only for that domain. A route takes that certificate only by saying `certificate: "cluster"`, and its plan prints the curl line, the hosts line and the limits.
+## Build log: slice 4
+
+One command, and its undoing. Built on `964d386`, release 10, with no Go change and no change to `scripts/home-trial/install.sh` or its units: install calls `install.sh install`, `remove` and `remove --purge` as they are, so nothing changes on a machine already installed. Run on freshly made Ubuntu 24.04 amd64 machines (2 CPUs, 2 GiB, 20 GiB), one per run.
+
+**Built.**
+
+- `scripts/first/install`, the bundle's `install`, in eight steps, in the order its header gives: the sums; every check of the machine before any change, each `missing` line with a `fix:` line; the missing packages from apt, recorded; `runsc` copied from the bundle; `install.sh install`; the wait for the node; the first-run changeset; what it made, where the token is, the next command and the seconds of each part. Then `install remove` and `install remove --purge` (decision 11).
+- `scripts/first/first-run.json`: a gateway named after the cluster on the node at the machine's address, and a tenant of the same name whose default gateway it is. Install fills in the name, the node and the address.
+- `scripts/first/bundle.sh`: the bundle carries `runsc` and `gvisor-bin` at the gVisor release `stage4-vm.sh` pins. They are fetched once, checked against the release's sha512 and kept under `bin/gvisor` (ignored by git). `lib/prepare.sh` is gone. The bundle is about 100 MB (25 MB before).
+- `scripts/first/one-command.sh [--bundle FILE] [--work DIR] [--row FILE]`: steps 4.1 to 4.7 on a clean machine named by `FIRST_SSH`. Before anything, it takes a list of the machine: every path on the root filesystem but the folders the system and apt change by themselves, the unit files, users, groups, installed packages, and the programs `nextgen`, `runsc`, `skopeo` and `umoci` on the path. It compares the list after each step with it. Forwarding, nftables tables, links and mounts are printed beside the list, not judged. Without `FIRST_SSH`, 4.1 to 4.6 print SKIP.
+- `docs/getting-started.md`: release 10; step 1 rewritten for install's new output; the page declares `user: "1000"`; "Taking it away" is `remove --purge`, with plain `remove` beside it; the fresh agent's findings on wording (the token line, the packages named, the indented `ready` line, the brackets in the command, `curl -s`, a reboot that may print nothing); the after row.
+
+**Differences from the plan, and why.**
+
+- The root tenant's object is the release's, and a put to it is refused (P0401), so the first run uses the plan's fallback: a tenant named after the cluster (`home`) with the default gateway. Decision 10's tenant default does not point the tool there yet. That is `internal/cli/credential.go`, about lines 151 to 157, which is not this slice's file. Install's `next:` line names `--tenant home`.
+- The first-run file holds no sign-in host, as the slice says, until slices 5 and 7.
+- The first run declares only an object that is not there, so a second install proposes nothing and does not undo a change made since. A gateway whose address is no longer the machine's is named and left as it is. New: for the owner to overturn. Code.
+- Install skips `install.sh install` when the binary, the six unit files and `backup.sh` are the bundle's and the four units are active, so a second install restarts nothing. New: for the owner to overturn. Code.
+- apt runs with `--no-install-recommends` and tries the install before an update. Its output goes to a file that is removed when apt succeeds and named when it fails. Three packages come with skopeo and umoci now, not six: `bzip2` (`runsc` is no longer fetched), `netavark` and `aardvark-dns` are not installed. New: for the owner to overturn. Code.
+- The record is `/etc/nextgen/bundle.record`, mode 600: `name=`, `node=`, `address=`, one `package=` line each, `runsc=added`. New: for the owner to overturn. Code.
+- Only `--purge` asks for the name typed back, read from standard input; plain `remove` asks nothing. A wrong name changes nothing. New: for the owner to overturn. Code.
+- `--purge` keeps the recorded packages, and names them, when apt would also take a package install did not add. When install added skopeo, `--purge` removes `/var/lib/containers`: skopeo, run by the agent, keeps a blob cache there. New: for the owner to overturn. Code.
+- The page's workload declares `user: "1000"`. The no-root rule refuses an image that declares no user (R0109), and busybox declares none. Decision 12's seven lines need the same line. New: for the owner to overturn. Design.
+
+**Results.**
+
+- `FIRST_SSH=... scripts/first/one-command.sh --work DIR` on a fresh machine, then again with `--row` and the row of a walk:
+
+  ```text
+  PASS 4.3 a bundle with one byte changed is refused before anything is copied (exit 1; it names bin/nextgen; the list is as before)
+  PASS 4.2 on a machine made to fail three checks, install lists all three with their fixes and changes nothing: no package, no file, no unit
+  PASS 4.1 on the clean machine, sudo ./nextgen/install ends with the node enrolled and a gateway declared at the machine's address; the minutes are printed
+    install: done in 0:20 (19.8 s: checks 0.2 s, packages 16.6 s, runsc 0.1 s, units 2.3 s, enrolment 0.6 s, first run 0.1 s)
+  PASS 4.4 a second install proposes nothing and restarts no instance (the same instance, generation, supervisor and unit start times)
+  PASS 4.5 remove leaves the store and the key; a second install serves what was declared (workload page, the same object, converged and fetched; the same secrets root key)
+  PASS 4.6 remove --purge leaves no file, unit, user, package or program that install added, checked against a list taken before the first install
+  PASS 4.7 the measurement's row: steps and minutes before this slice and after
+  ```
+
+  4.2's three: IPv6 off, 999 MB free under `/var/lib`, and a process listening on port 80.
+- Install's seconds on a fresh machine: 29 before this slice (main's bundle; packages and `runsc` 27), 19.4 to 25.0 after, in four runs. Of those, 16 to 21 s are apt, nearly all of it the update. A second install takes 0.3 to 0.5 s.
+- What `remove` leaves: `/var/lib/nextgen`, `/etc/nextgen` (the tokens, the key, the record), `/var/lib/containers`, `/usr/local/bin/runsc` and `gvisor-bin`, the five packages and their files, and the user and group `nextgen-gw`. What `remove --purge` leaves: nothing in the list. At runtime it leaves the mount `/run/netns`, which a reboot takes away.
+- The row, walked by the builder through `m` (it does not count for 1.2). The commit is the base; the slice's changes were not committed:
+
+  | Release | Commit | Walked by | Steps | Files | Copied | Retries | Guesses | Minutes | Install | Pull | Reboot | Thinking |
+  |---|---|---|---|---|---|---|---|---|---|---|---|---|
+  | 10 | 964d386a2e58 | the builder, not a fresh agent | 12 | 1 | 2 | 1 | 0 | 0:58 | 0:20 | 0:02 | 0:31 | 0:23 |
+
+- One break: with the package purge in `remove --purge` taken out, 4.6 fails. It names the five packages, `skopeo` and `umoci` as programs, the two `cni-dhcp` units and the packages' files. Restored, it passes.
+
+**Found by the runs.**
+
+- The busybox page of slice 1 is refused at release 10 (R0109, no user).
+- Transient `session-N.scope` units come and go with each ssh login, so the list skips transient units.
+- After `remove` and a second install, the stored outcome reads `converged` before the new instance answers, so 4.5 waits for the fetch.
+- apt's update leaves its catalogue under `/var/lib/swcatalog`, and PackageKit leaves a database under `/var/lib/PackageKit`. The list skips both as apt's own.
+
+**For other slices** (lines this slice does not hold):
+
+- `internal/cli/credential.go`, about lines 151 to 157: the owner's token defaults to the tenant `root`, and the fallback needs the cluster's tenant.
+- `internal/cli/write.go`, `PrintResult`: "1 outcomes".
+- `docs/getting-started.md`: under `sudo`, step 2's export and every `--server` and `--tenant root` are no longer needed (slice 9). "When it did not work" gives R0109 as "the sandbox did not start", but at release 10 R0109 refuses an image with no user.
+
+**Not verified.** arm64; `--unsupported` on another system; `--address`; an IPv6-only machine; a machine with some of the packages already installed; apt failing part way; `--purge` keeping packages that another package needs; the refusal on a machine marked live; that a logical volume is never removed (there is no volume group on the machine; `install.sh` is unchanged and never removes one); a newer bundle of the same release over an older one; the enrolment timeout.
+
+**Sentences for the ADRs and `CONTEXT.md`.** None.

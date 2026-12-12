@@ -44,6 +44,11 @@ type Gateway struct {
 	// travel under their own name so that a gateway process from before sign-in was built,
 	// which does not know the name, serves 404 for them and never the app.
 	SignedInRoutes []Route `json:"signed_in_routes,omitempty"`
+	// GroupRoutes holds the signed-in routes narrowed to groups (plans/home-cluster.md, 1.3):
+	// a person must sign in, and the provider must list them in one of the route's Groups. They
+	// travel under their own name for the same reason: a gateway process from before groups
+	// were built serves 404 for them, and never admits every signed-in person.
+	GroupRoutes []Route `json:"group_routes,omitempty"`
 }
 
 // Route is one host and the instances it reaches.
@@ -57,6 +62,9 @@ type Route struct {
 	// ID is the route object's identity, in its text form. A sign-in is bound to it, so a
 	// signed-in route with no ID answers 503.
 	ID string `json:"id,omitempty"`
+	// Groups is a route's under GroupRoutes: at least one. A person is admitted when the groups
+	// their sign-in holds include one of them, compared byte for byte.
+	Groups []string `json:"groups,omitempty"`
 }
 
 // Backend is one instance: "[v6]:port", and whether it is ready now.

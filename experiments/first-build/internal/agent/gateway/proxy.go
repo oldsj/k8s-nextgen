@@ -93,12 +93,45 @@ type route struct {
 	id    string      // a signed-in route's identity
 	si    *signIn     // its gateway's sign-in settings; nil: not ready, and it answers 503
 	seals *routeSeals // nil with si, or when the route has no usable identity
-	ready []string
-	rr    atomic.Uint64
-	// done is closed when a snapshot loads without this route: the same name, kind, address
-	// and host. Its open connections, WebSockets and other upgraded ones among them, end
-	// then. A route kept from one snapshot to the next keeps its channel.
+	// groups narrow a signed-in route (plans/home-cluster.md, 1.3): a person is admitted only
+	// when their sign-in lists one of them. nil: every signed-in person is admitted. Never
+	// logged and never shown: a refusal names the route only.
+	groups map[string]bool
+	ready  []string
+	rr     atomic.Uint64
+	// done is closed when a snapshot loads without this route: the same name, kind, address,
+	// host and groups. Its open connections, WebSockets and other upgraded ones among them, end
+	// then. A route kept from one snapshot to the next keeps its channel; one whose groups
+	// changed does not, so a person a change of groups leaves out loses an open WebSocket too.
 	done chan struct{}
+}
+
+// admits says whether a signed-in person may reach the route: always on a route with no
+// groups, and on one with groups only when the person's sign-in lists one of them. A person
+// whose provider sent no groups claim is in no group.
+func (r *route) admits(p *person) bool {
+	if r.groups == nil {
+		return true
+	}
+	for _, g := range p.Groups {
+		if r.groups[g] {
+			return true
+		}
+	}
+	return false
+}
+
+// sameGroups says whether two routes are narrowed to the same groups.
+func sameGroups(a, b map[string]bool) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for g := range a {
+		if !b[g] {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *route) pick() string {
@@ -374,9 +407,9 @@ func (g *gw) load(s *Snapshot) {
 			t.byAddr[addr] = hosts
 		}
 		ready := 0
-		add := func(r Route, kind int) *route {
-			rt := &route{name: r.Name, kind: kind, host: strings.ToLower(r.Host)}
-			if was := old.byAddr[addr][rt.host]; was != nil && was.name == rt.name && was.kind == kind && was.done != nil {
+		add := func(r Route, kind int, groups map[string]bool) *route {
+			rt := &route{name: r.Name, kind: kind, host: strings.ToLower(r.Host), groups: groups}
+			if was := old.byAddr[addr][rt.host]; was != nil && was.name == rt.name && was.kind == kind && sameGroups(was.groups, groups) && was.done != nil {
 				rt.done = was.done
 			} else {
 				rt.done = make(chan struct{})
@@ -397,29 +430,46 @@ func (g *gw) load(s *Snapshot) {
 				g.logf("gateway %s: route %s says who %q among the public routes; not served", gwy.Name, r.Name, r.Who)
 				continue
 			}
-			add(r, routePublic)
+			add(r, routePublic, nil)
 		}
 		si := signIns[gwy.Name]
-		for _, r := range gwy.SignedInRoutes {
-			if r.Who != "signed-in" {
-				g.logf("gateway %s: route %s says who %q among the signed-in routes; not served", gwy.Name, r.Name, r.Who)
-				continue
+		signedIn := func(r Route, groups map[string]bool) {
+			if was := hosts[strings.ToLower(r.Host)]; was != nil && (was.kind == routePublic || was.groups == nil && groups != nil) {
+				g.logf("gateway %s: host %s is both route %s and route %s; served as %s, which admits fewer", gwy.Name, r.Host, was.name, r.Name, r.Name)
 			}
-			if was := hosts[strings.ToLower(r.Host)]; was != nil && was.kind == routePublic {
-				g.logf("gateway %s: host %s is both public (route %s) and signed-in (route %s); served as signed-in", gwy.Name, r.Host, was.name, r.Name)
-			}
-			rt := add(r, routeSignedIn)
+			rt := add(r, routeSignedIn, groups)
 			rt.id, rt.si = r.ID, si
 			if si == nil {
-				continue
+				return
 			}
 			if !validRouteID(r.ID) {
 				g.logf("gateway %s: route %s has no usable identity; it answers 503", gwy.Name, r.Name)
-				continue
+				return
 			}
 			if rt.seals, err = newRouteSeals(si.keys, r.ID); err != nil {
 				g.logf("gateway %s: route %s: %v; it answers 503", gwy.Name, r.Name, err)
 			}
+		}
+		for _, r := range gwy.SignedInRoutes {
+			if r.Who != "signed-in" || len(r.Groups) > 0 {
+				g.logf("gateway %s: route %s says who %q with %d groups among the signed-in routes; not served", gwy.Name, r.Name, r.Who, len(r.Groups))
+				continue
+			}
+			signedIn(r, nil)
+		}
+		// A route narrowed to groups comes last, so that of two routes at one host the one
+		// that admits fewer people is served. One with no group would admit every signed-in
+		// person, so it is not served.
+		for _, r := range gwy.GroupRoutes {
+			if r.Who != "signed-in" || len(r.Groups) == 0 {
+				g.logf("gateway %s: route %s says who %q with %d groups among the routes narrowed to groups; not served", gwy.Name, r.Name, r.Who, len(r.Groups))
+				continue
+			}
+			groups := make(map[string]bool, len(r.Groups))
+			for _, gr := range r.Groups {
+				groups[gr] = true
+			}
+			signedIn(r, groups)
 		}
 		// The sign-in host is its own entry. It takes its host from any route: no route's
 		// app is ever served where the provider sends codes.
@@ -433,8 +483,8 @@ func (g *gw) load(s *Snapshot) {
 			t.signIns = append(t.signIns, si)
 			notes = append(notes, si.String())
 		}
-		notes = append(notes, fmt.Sprintf("%s on %s: %d routes, %d of them signed-in, %d with a ready instance", gwy.Name, addr,
-			len(gwy.Routes)+len(gwy.SignedInRoutes), len(gwy.SignedInRoutes), ready))
+		notes = append(notes, fmt.Sprintf("%s on %s: %d routes, %d of them signed-in, %d of those narrowed to groups, %d with a ready instance", gwy.Name, addr,
+			len(gwy.Routes)+len(gwy.SignedInRoutes)+len(gwy.GroupRoutes), len(gwy.SignedInRoutes)+len(gwy.GroupRoutes), len(gwy.GroupRoutes), ready))
 	}
 	g.t.Store(t)
 	// End the connections of every route this snapshot dropped or changed in kind.

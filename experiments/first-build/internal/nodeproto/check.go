@@ -201,10 +201,14 @@ func isScalar(t reflect.Type) bool {
 // the node could not deliver (Execution.file_path, file_error). The control plane still serves
 // versions 10 and 11: it sends such an agent no file, and an instance that declares any is
 // sent with a secret delivery whose Error says why, which every agent since version 7 refuses
-// to start (FilesSince). Earlier versions stay pinned so their hashes are on record.
+// to start (FilesSince). Version 13 is the route groups slice's (plans/home-cluster.md, 1.3):
+// a signed-in route's groups (Route.groups). The control plane still serves versions 10 to 12:
+// it sends such an agent no route that has groups, since that agent would admit every signed-in
+// person, and logs which routes it left out (GroupsSince). Earlier versions stay pinned so
+// their hashes are on record.
 const (
 	ProtocolMin = 10
-	ProtocolMax = 12
+	ProtocolMax = 13
 )
 
 // Pinned maps each protocol version to its schema hash.
@@ -231,6 +235,8 @@ var Pinned = map[int]string{
 	11: "sha256:a9a7ea71bb130327123449407ffb1ba8ff99a2ba046e40fcd031a2fe58150679",
 	// 12 adds Assignment.files (File), and Execution.file_path and file_error.
 	12: "sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b",
+	// 13 adds Route.groups.
+	13: "sha256:3094d3c3c78f65763ae3e1dd11fce168725a9627744c93ae94750d35ef6fa7e6",
 }
 
 // Newest is the newest pinned version. Stage 2's step 8 asks for a version above it.

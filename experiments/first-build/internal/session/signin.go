@@ -22,26 +22,35 @@ import (
 //
 // Nothing here is logged but names, versions and errors that hold no value.
 
-// withhold removes every route that is not public from gws when the node's agent does not
-// say it enforces a route's who (Hello.capability below nodeproto.CapabilitySignIn), and
-// returns one line per route removed. Such an agent would serve the route to everyone.
-func (r *Registry) withhold(n *node, gws []nodeproto.Gateway) []string {
+// withhold removes from gws every route the node's agent would serve to more people than the
+// route admits, and returns one line per route removed:
+//   - every route that is not public, when the agent does not say it enforces a route's who
+//     (Hello.capability below nodeproto.CapabilitySignIn): it would serve the route to everyone;
+//   - every route that has groups, when the session's protocol is below nodeproto.GroupsSince:
+//     its agent does not know the field and would admit every signed-in person.
+//
+// A line names the route and its host, and never its groups.
+func (r *Registry) withhold(n *node, gws []nodeproto.Gateway, protocol int) []string {
 	r.mu.Lock()
 	capability := n.hello.capability
 	r.mu.Unlock()
-	if capability >= nodeproto.CapabilitySignIn {
+	if capability >= nodeproto.CapabilitySignIn && protocol >= nodeproto.GroupsSince {
 		return nil
 	}
 	var out []string
 	for gi := range gws {
 		kept := []nodeproto.Route{}
 		for _, rt := range gws[gi].Routes {
-			if rt.Who == "public" {
+			switch {
+			case rt.Who != "public" && capability < nodeproto.CapabilitySignIn:
+				out = append(out, fmt.Sprintf("route %s (%s, who %s) on gateway %s is not sent to node %s and not served there: its agent does not support sign-in yet (capability %d, needs %d)",
+					rt.Name, rt.Host, rt.Who, gws[gi].Name, n.name, capability, nodeproto.CapabilitySignIn))
+			case len(rt.Groups) > 0 && protocol < nodeproto.GroupsSince:
+				out = append(out, fmt.Sprintf("route %s (%s, who %s, narrowed to %d groups) on gateway %s is not sent to node %s and not served there: its agent speaks protocol version %d, below %d, and would admit every signed-in person; the route is served once the agent is upgraded",
+					rt.Name, rt.Host, rt.Who, len(rt.Groups), gws[gi].Name, n.name, protocol, nodeproto.GroupsSince))
+			default:
 				kept = append(kept, rt)
-				continue
 			}
-			out = append(out, fmt.Sprintf("route %s (%s, who %s) on gateway %s is not sent to node %s and not served there: its agent does not support sign-in yet (capability %d, needs %d)",
-				rt.Name, rt.Host, rt.Who, gws[gi].Name, n.name, capability, nodeproto.CapabilitySignIn))
 		}
 		gws[gi].Routes = kept
 	}

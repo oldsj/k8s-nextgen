@@ -158,7 +158,8 @@ var seedKinds = []struct{ name, def string }{
 		{"name":"gateway","type":{"base":"ref","ref":"gateway"},"effect":"live"},
 		{"name":"who","type":{"base":"enum","values":["public","signed-in","members"]},"default":"members","effect":"live"},
 		{"name":"where","type":{"base":"enum","values":["private","internet"]},"default":"private","effect":"live"},
-		{"name":"certificate","type":{"base":"enum","values":["shared","own","supplied","cluster"]},"default":"shared","effect":"live"}],
+		{"name":"certificate","type":{"base":"enum","values":["shared","own","supplied","cluster"]},"default":"shared","effect":"live"},
+		{"name":"groups","type":{"base":"list","elem":{"base":"string","max_len":128}},"default":[],"effect":"live"}],
 		"diagnoses":` + routeDiagnoses + `}`},
 	// A domain is declared once, with two independent halves: certificates (how the domain's
 	// certificates are obtained) and records (whether the cluster writes DNS records for its

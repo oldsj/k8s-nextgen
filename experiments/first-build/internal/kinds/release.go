@@ -476,6 +476,10 @@ var SeedPins = map[int]string{
 	// (P0512), and with that set aside the instances, outcomes and diagnoses controllers'
 	// declarations read the files (and diagnoses R0114 and R0115) (P0522).
 	8: "sha256:76eb7574f16901e4806deece66b2400467ad5de1e86c8944ba152353ac299d22",
+	// A route narrowed to groups (plans/home-cluster.md, 1.3): the route gains groups, an
+	// optional list with an empty default that no controller reads. Nothing else in the seed
+	// changes, so a release 8 store is carried forward by one finalize entry.
+	9: "sha256:fa29b3f39356c1b73eb4fd6780dd5de96d104e77de5d4adb58e2c4fc1c0b7ef6",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

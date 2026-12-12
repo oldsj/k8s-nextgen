@@ -628,9 +628,11 @@ func (r *Registry) assign(n *node, c *conn) {
 	}
 	// Sign-in at the gateway (plans/c4-sign-in.md). An agent that does not say it enforces a
 	// route's who is sent public routes only: it would serve a signed-in route to everyone.
+	// One below protocol version 13 is sent no route that has groups (plans/home-cluster.md,
+	// 1.3): it would admit every signed-in person.
 	var withheld []string
 	if err == nil {
-		withheld = r.withhold(n, gws)
+		withheld = r.withhold(n, gws, c.protocol)
 	}
 	var refs []view.CertRef
 	if err == nil && r.o.Keys != nil {

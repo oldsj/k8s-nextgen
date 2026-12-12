@@ -143,7 +143,13 @@ func (c *Controllers) dispatch(ctx context.Context, batch []store.Change) {
 		case c.k.Route.Kind, c.k.Gateway.Kind, c.k.Domain.Kind, c.k.DNSRecord.Kind, c.k.Diagnosis.Kind, c.k.Tenant.Kind:
 			c.recordsChanges.Add(1)
 		}
-		if chg.Op == entry.Tombstone || o.Kind == c.k.Workload.Kind || o.Kind == c.k.Instance.Kind {
+		// A change to a route, a gateway, an identity provider or a tenant (its default gateway)
+		// can narrow who a node's gateway admits (plans/home-cluster.md, 1.3, fix round), so it is
+		// sent at once, not at the next keepalive. A kick is a send on each session's channel of
+		// one: many rows in one burst make one assignment set per node, sent only to a node whose
+		// set changed.
+		if chg.Op == entry.Tombstone || o.Kind == c.k.Workload.Kind || o.Kind == c.k.Instance.Kind ||
+			o.Kind == c.k.Route.Kind || o.Kind == c.k.Gateway.Kind || o.Kind == c.k.IdentityProvider.Kind || o.Kind == c.k.Tenant.Kind {
 			c.o.Sessions.Kick()
 		}
 		c.mu.Lock()

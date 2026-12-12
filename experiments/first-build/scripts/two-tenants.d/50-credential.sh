@@ -351,10 +351,11 @@ for t in $TOKENS $FRAME_TOKENS; do
 done
 FLAGGED=$(grep -E -- '--token([= ]|$)' "$WORK/ps.log" | grep -v -- "$DECOY" | grep -v 'grep ' | head -3)
 [ -z "$FLAGGED" ] || fail "a process ran with --token: $(say "$FLAGGED" | cut -c1-120)"
-# Then the lines under scripts/ that hold --token. Two are let through, by name: the earlier
+# Then the lines under scripts/ that hold --token. Three are let through, by name: the earlier
+# release's fake node in carry-forward.sh (the same reason as logs.sh's), the earlier
 # release's fake node in logs.sh, whose binary takes its token no other way, and this script's
 # own refusals, which pass a decoy.
-LEFT=$(grep -rnE -- '--token([^s-]|$)' "$SCRIPTS" | grep -v "^$SCRIPTS/two-tenants.d/50-credential.sh:" | grep -v '"\$LOGS_OLD_NEXTGEN" fake run ')
+LEFT=$(grep -rnE -- '--token([^s-]|$)' "$SCRIPTS" | grep -v "^$SCRIPTS/two-tenants.d/50-credential.sh:" | grep -v '"\$LOGS_OLD_NEXTGEN" fake run ' | grep -v "^$SCRIPTS/carry-forward.sh:.*\"\\\$OLD\" fake run ")
 [ -z "$LEFT" ] || fail "lines under scripts/ hold --token: $LEFT"
 [ "$(grep -rnE -- '--token([^s-]|$)' "$SCRIPTS/logs.sh" | wc -l | tr -d ' ')" = 1 ] || fail "logs.sh holds more than the one earlier-release line"
 ok C1.6 "no line under scripts/ holds --token, and during a run of this script no process's arguments held a token ($(sort -u "$WORK/ps.log" | wc -l | tr -d ' ') distinct command lines sampled; let through by name: logs.sh's earlier-release fake node under LOGS_OLD_NEXTGEN, and this script's decoy)"

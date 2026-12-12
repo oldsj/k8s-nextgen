@@ -92,6 +92,7 @@ var (
 	RouteGateway                 = reads("route", "gateway", "plan's route checks; the node's gateways")
 	RouteWho                     = reads("route", "who", "plan's route checks; the node's gateways")
 	RouteWhere                   = reads("route", "where", "plan's route checks; the node's gateways")
+	RouteGroups                  = reads("route", "groups", "plan's route checks; the node's gateways")
 	RouteCertificate             = reads("route", "certificate", "plan's route checks")
 	DomainName                   = reads("domain", "domain", "plan's route checks; the certificates controller")
 	DomainDNS                    = reads("domain", "dns", "plan's domain checks; the certificates controller")

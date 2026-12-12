@@ -11,7 +11,11 @@ package main
 //
 //   GET  /.well-known/openid-configuration, /keys, /authorize, /end-session
 //   POST /token
-//   POST /test/person?sub=S[&username=U][&email=E]   who the next sign-in is
+//   POST /test/person?sub=S[&username=U][&email=E][&groups=G1,G2|&groups=|&no-groups=1]
+//                                                    who the next sign-in is, and the groups
+//                                                    its ID token lists: family and admins when
+//                                                    groups is not given, none for "groups=",
+//                                                    and no groups claim with no-groups=1
 //   POST /test/fault?name=N                           the lie to tell; "none" stops lying
 //   GET  /test/count                                  token requests so far
 //
@@ -89,7 +93,12 @@ var oidcFaults = map[string]string{
 
 type oidcPerson struct {
 	Sub, Username, Email string
+	Groups               []string // the groups claim; nil with NoGroups
+	NoGroups             bool     // the ID token has no groups claim
 }
+
+// oidcDefaultGroups are the groups of a person set without groups=, as before groups could be set.
+var oidcDefaultGroups = []string{"family", "admins"}
 
 type oidcCode struct {
 	challenge, nonce, redirect string
@@ -144,7 +153,7 @@ func debugOIDCProvider(args []string) int {
 	}
 	p := &oidcProvider{issuer: *issuer, clientID: *clientID, clientSecret: strings.TrimRight(string(sec), "\r\n"),
 		redirectURI: *redirectURI, fault: "none", codes: map[string]*oidcCode{},
-		person: oidcPerson{Sub: "test-person-1", Username: "tester", Email: "tester@example.test"}}
+		person: oidcPerson{Sub: "test-person-1", Username: "tester", Email: "tester@example.test", Groups: oidcDefaultGroups}}
 	if p.clientSecret == "" {
 		return fail("the client secret is empty")
 	}
@@ -324,8 +333,17 @@ func (p *oidcProvider) setPerson(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "sub is required", http.StatusBadRequest)
 		return
 	}
+	person := oidcPerson{Sub: q.Get("sub"), Username: q.Get("username"), Email: q.Get("email"), Groups: oidcDefaultGroups}
+	switch {
+	case q.Get("no-groups") == "1":
+		person.Groups, person.NoGroups = nil, true
+	case q.Has("groups") && q.Get("groups") == "":
+		person.Groups = []string{}
+	case q.Has("groups"):
+		person.Groups = strings.Split(q.Get("groups"), ",")
+	}
 	p.mu.Lock()
-	p.person = oidcPerson{Sub: q.Get("sub"), Username: q.Get("username"), Email: q.Get("email")}
+	p.person = person
 	p.mu.Unlock()
 	fmt.Fprintln(w, "the next sign-in is", q.Get("sub"))
 }
@@ -468,8 +486,10 @@ func (p *oidcProvider) token(w http.ResponseWriter, r *http.Request) {
 // idToken makes the ID token, with the lie asked for.
 func (p *oidcProvider) idToken(c *oidcCode, fault string) string {
 	now := time.Now().Unix()
-	cl := map[string]any{"iss": p.issuer, "aud": p.clientID, "sub": c.person.Sub, "iat": now, "exp": now + 300, "nonce": c.nonce,
-		"groups": []string{"family", "admins"}}
+	cl := map[string]any{"iss": p.issuer, "aud": p.clientID, "sub": c.person.Sub, "iat": now, "exp": now + 300, "nonce": c.nonce}
+	if !c.person.NoGroups {
+		cl["groups"] = c.person.Groups
+	}
 	if c.person.Username != "" {
 		cl["preferred_username"] = c.person.Username
 	}

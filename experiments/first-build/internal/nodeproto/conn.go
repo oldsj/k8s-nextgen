@@ -53,6 +53,11 @@ const (
 	// (Assignment.files, Execution.file_path and file_error; plans/home-cluster.md, 1.2).
 	FilesSince = 12
 
+	// GroupsSince is the first protocol version that carries a signed-in route's groups
+	// (Route.groups; plans/home-cluster.md, 1.3). A route that has groups is sent to no session
+	// below it.
+	GroupsSince = 13
+
 	// BindingLabel and BindingSize are RFC 9266's tls-exporter channel binding: the TLS
 	// connection's exporter value under this label, with an empty context, 32 bytes. The
 	// hello's proof signs it (protocol 10), so a proof made on one TLS connection fails on any

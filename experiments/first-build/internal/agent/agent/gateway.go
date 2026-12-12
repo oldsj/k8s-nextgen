@@ -12,7 +12,8 @@ package agent
 //
 // Sign-in (plans/c4-sign-in.md, protocol version 9). A route is written by what it asks:
 // who public among the gateway's routes, who signed-in among its signed-in routes with its
-// identity, and anything else is left out. Each gateway's sign-in settings are passed on with
+// identity, a signed-in route with groups (protocol version 13) among its group routes with its
+// identity and groups, and anything else is left out. Each gateway's sign-in settings are passed on with
 // the addresses of the provider's token endpoint, which the agent resolves at each assignment
 // and every 30 s, keeping the last addresses when a lookup fails; the output rule lets the
 // gateway's user reach those addresses on that one port. The settings hold the client secret
@@ -28,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"os/user"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -453,10 +455,16 @@ func (ag *Agent) gatewayPush() {
 			}
 			// A route is served only as what it asks for. One that asks for anything this
 			// agent does not enforce is left out: never served to anyone as if it were public.
-			switch r.Who {
-			case "public":
+			// A route with groups goes under its own name (plans/home-cluster.md, 1.3).
+			switch {
+			case len(r.Groups) > 0 && r.Who != "signed-in":
+				notes = append(notes, fmt.Sprintf("gateway %s: route %s has groups and asks for who %q; groups narrow only a signed-in route; not served", g.Name, r.Name, r.Who))
+			case r.Who == "public":
 				sg.Routes = append(sg.Routes, sr)
-			case "signed-in":
+			case r.Who == "signed-in" && len(r.Groups) > 0:
+				sr.ID, sr.Groups = r.ID.String(), slices.Clone(r.Groups)
+				sg.GroupRoutes = append(sg.GroupRoutes, sr)
+			case r.Who == "signed-in":
 				sr.ID = r.ID.String()
 				sg.SignedInRoutes = append(sg.SignedInRoutes, sr)
 			default:

@@ -328,6 +328,10 @@ func (g *gw) serveSignedIn(w http.ResponseWriter, r *http.Request, rt *route) {
 	}
 	now := time.Now()
 	if c, ok := rt.signedIn(r, now); ok {
+		if !rt.admits(&c.Who) {
+			g.notInGroups(w, rt, c.Who.Sub)
+			return
+		}
 		ctx := r.Context()
 		if upgrades(r) { // an open WebSocket ends when its sign-in does
 			var cancel context.CancelFunc
@@ -342,6 +346,18 @@ func (g *gw) serveSignedIn(w http.ResponseWriter, r *http.Request, rt *route) {
 		return
 	}
 	g.serveStart(w, r, rt, now)
+}
+
+// notInGroups answers a signed-in person whom a route narrowed to groups does not admit: 403,
+// on a page that names no group, neither the route's nor the person's. Their sign-in cookie for
+// the route is cleared, so the next page load signs them in again and takes their groups from
+// the provider as they are then. The log line names the route and the person's subject, and no
+// group.
+func (g *gw) notInGroups(w http.ResponseWriter, rt *route, sub string) {
+	setCookie(w, SignInCookie, "", 0)
+	g.refusal(w, http.StatusForbidden, rt.name, "in none of the route's groups", sub,
+		"forbidden: you are signed in, but "+rt.host+" admits only people in certain groups at the identity provider, and your sign-in lists none of them",
+		"if you were added to one just now, open https://"+rt.host+"/ again: you will be signed in afresh")
 }
 
 // serveStart begins a sign-in: the start cookie on R, and a 302 to the provider.
@@ -544,6 +560,13 @@ func (g *gw) serveDone(w http.ResponseWriter, r *http.Request, rt *route) {
 			return
 		}
 		g.refusal(w, http.StatusBadRequest, rt.name, "browser", "", "this sign-in was not started in this browser", home)
+		return
+	}
+	// A route narrowed to groups (plans/home-cluster.md, 1.3): a person in none of them gets
+	// no sign-in cookie, so their next page load signs in again and reads their groups afresh.
+	if !rt.admits(&tk.Who) {
+		setCookie(w, SignInStartName, "", 0)
+		g.notInGroups(w, rt, tk.Who.Sub)
 		return
 	}
 	cookie, err := rt.seals.cookie.seal(rt.cookieParts(), &cookieBox{Route: rt.id, Who: tk.Who, Iat: now.Unix(), Exp: now.Add(rt.si.lifetime).Unix()})

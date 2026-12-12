@@ -49,6 +49,7 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 X=$ROOT/examples/typed-refs
+RA=$(sed -n 's/^const Version = \([0-9][0-9]*\)$/\1/p' "$ROOT/internal/release/release.go") # this tree's release
 TMPROOT=${TMPDIR:-/tmp}
 TMPROOT=${TMPROOT%/} # macOS's TMPDIR ends in /; no path below depends on it
 WORK=$(mktemp -d "$TMPROOT/typed-refs.XXXXXX")
@@ -415,7 +416,7 @@ if wants 2; then
 	pgsetup
 	at "$X/pg.json" demo >/dev/null
 	# A cluster at version 2 gives no work to an agent above release 3, and this
-	# tree is release 8: the same fake node says release 3. The release 2 binary
+	# tree is release $RA: the same fake node says release 3. The release 2 binary
 	# speaks node protocol version 10 only, so the fake offers 10 with its pin.
 	FAKEFLAGS="--release 3 --protocol 10-10" fake "$WORK/f2r" "$D"
 	waitlog "$WORK/f2r/log" '^volume demo/db attached$'
@@ -436,7 +437,7 @@ if wants 2; then
 	[ "$C8" != 0 ] || fail "this build served the release 2 store"
 	[ -f "$D/nextgen.addr" ] && fail "this build opened the API on the release 2 store"
 	OUT=$(tail -n +$((n0 + 1)) "$D.out")
-	need "release 8 refuses this store at cluster version 2, and writes no store entry. The plan:" "the start on the release 2 store"
+	need "release $RA refuses this store at cluster version 2, and writes no store entry. The plan:" "the start on the release 2 store"
 	need "error[P0508] ~ mounts (field 11): its sub-field volume (field 18) changes type from string to ref to volume" "the start on the release 2 store"
 	need "error[P0508] ~ secrets (field 12): its sub-field secret (field 20) changes type from string to ref to secret" "the start on the release 2 store"
 	ERR=$(grep 'does not bring this store forward' "$D.err" | tail -1)

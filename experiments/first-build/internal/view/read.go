@@ -602,6 +602,7 @@ func route(v store.View, k Kinds, t store.Tenant, r store.Object) nodeproto.Rout
 	out := nodeproto.Route{Name: strings.TrimPrefix(t.Path+"/", kinds.RootTenant+"/") + r.Name, Host: FStr(k.Route, r, kinds.RouteHost),
 		Who: FStr(k.Route, r, kinds.RouteWho), Where: FStr(k.Route, r, kinds.RouteWhere), Workload: to,
 		Port: int(FInt(k.Route, r, kinds.RoutePort)), Backends: []nodeproto.Backend{}, ID: r.ID}
+	FJSON(k.Route, r, kinds.RouteGroups, &out.Groups) // a route stored before release 9 has none
 	w, err := v.Object(t.ID, k.Workload.Kind, to)
 	if err != nil {
 		return out

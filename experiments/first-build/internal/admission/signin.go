@@ -282,6 +282,7 @@ func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Objec
 	if g, taken := hosts[host]; taken {
 		e.refuse(name, "host", "R0209", map[string]string{"host": host, "gateway": g})
 	}
+	groups := e.checkRouteGroups(pd) // P0524 on a route that is not signed-in (groups.go)
 	if view.FStr(pd.kr, o, kinds.RouteWho) != "signed-in" {
 		return nil, nil
 	}
@@ -316,8 +317,19 @@ func (e *edge) checkRouteSignIn(pd *pending, host, gwName string, gw store.Objec
 	if err != nil {
 		return nil, err
 	}
+	// Whether the gateway asks the provider for the scope groups: it does when the provider's
+	// recorded description lists it. Not known for a provider whose description is not read.
+	noScope := false
+	if len(groups) > 0 {
+		m, ok, err := view.ProviderMetadata(e.v, e.k, ps[0].ID)
+		if err != nil {
+			return nil, err
+		}
+		noScope = ok && m.Read() && !slices.Contains(m.Scopes, "groups")
+	}
 	return derive.RouteSignInLines(derive.SignIn{Provider: p.Object.Name, Issuer: p.Issuer, Gateway: gwName, Host: signInHost,
-		NameClaim: p.NameClaim, SignedInForMs: p.SignedInForMs, Workload: to, Callers: callers}), nil
+		NameClaim: p.NameClaim, SignedInForMs: p.SignedInForMs, Workload: to, Callers: callers,
+		Groups: groups, NoGroupsScope: noScope}), nil
 }
 
 // callers names the workloads in the route's tenant that declare a call to workload, after

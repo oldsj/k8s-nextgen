@@ -1887,3 +1887,257 @@ For `docs/design.md`, Artifacts, the first build's paragraph: "The node unpacks 
 ### The feature-table sentence
 
 The nearest row is the one for images and the workload unit: "The node runs exactly the image its pull returned, by digest: every blob is hashed before the unpack, and a cache that holds another image under the reference refuses the start with both digests named."
+
+## Build log: 1.3, a route narrowed to groups
+
+Built on `f20e0f5`, release 8, and raised to release 9. One builder, in its own worktree; nothing committed. The plan's line "the same release as 1.2" is superseded: the supervisor gave release 9 on 12 December, since release 8 was merged with files in a workload and is being raised on the standing install, so release 8's seed pin and the pins of node protocol versions 10, 11 and 12 do not move. The node protocol gains the field as version 13, and version 12 is still spoken.
+
+### A release 8 store under release 9 (answered before building further)
+
+- **Carried forward, in one finalize entry.** The only seed change is `route.groups`: an optional list of strings, default `[]`, effect `live`. No kind's copies change, no diagnosis is added, removed or reworded, and no controller's declaration changes: no controller reads the field. Plan's checks and the session read it, and neither is a controller. So the release compiler takes it as compatible, and release 9 starting on a release 8 store prints:
+
+  ```text
+  release 9 brings this store forward from cluster version 8, in one finalize entry that adds 0 schema objects. The plan:
+    ~ kind route revision 1 -> 2
+      + groups (field 8): list of string, default []
+    cluster version 8 -> 9
+  finalize written at index 1.6: cluster version 9
+  ```
+
+  then serves at cluster version 9 with `failed_entries` 0. The field is number 8 both in a fresh store and in a store brought forward, since the route has seven fields and no sub-fields.
+- **What this costs.** The standing install keeps its store across the raise to release 9: no fresh store and no adoption. Every route already stored reads `groups` as `[]`, and a signed-in route with no groups admits every signed-in person, as it did. No instance restarts: the placement's copies do not change.
+- **What it rules out.** A diagnosis that a controller opens when a node cannot serve a route's groups would need that controller to read `route.groups`. Its declaration would change, and a release 8 store would then be refused (P0522). So a route with groups that a node below version 13 is not sent gets a log line from the session, and no diagnosis (below, "Assumed").
+
+### Where groups come from, how long a sign-in keeps them, and what a removal costs
+
+- **From the ID token's `groups` claim, read once, at sign-in.** The gateway takes the claim when it is a JSON list of strings: at most 64, each 1 to 128 bytes of UTF-8 with no control character, no comma and no space at either end (`internal/agent/gateway/oidc.go`, since C4). Anything else refuses the sign-in. No claim at all is a person in no group. The gateway asks for the scope `groups` only when the provider's recorded description lists it (`derive.SignInScopes`). It never calls the provider's userinfo endpoint, so a provider that puts groups only there gives everyone no group.
+- **Kept with the sign-in.** The groups are sealed into the 60-second ticket and then into the route's sign-in cookie, with the subject, the name and the email. The cookie lasts the identity provider's `signed_in_for`: 12 hours by default, at least 1 minute and at most 30 days.
+- **Compared on every request**, against the route's groups as the gateway holds them now.
+- **So a group added at the provider admits at the person's next sign-in**, and the next sign-in comes at once: a person refused at a route is given no cookie there (or loses the one they had), so their next page load goes to the provider, which signs them in again without a prompt when its own session is alive, and the gateway reads their groups afresh (1.3.3).
+- **A person taken out of a group at the provider keeps the route until their sign-in ends**, up to `signed_in_for`. Plan says so under each route with groups. Ways to make a removal bite sooner, none of which needs a seed change:
+  1. Take the group off the route. Groups are compared per request, and since the fix round a route's change is sent to its node at once, so it bites at the person's next request: the first 403 came 12 to 13 ms after `apply` returned ("Fix round" below). Before the fix round it waited for the next keepalive, up to 5 s. The route's open connections, WebSockets included, end when the gateway loads the change, for everyone on the route (by the code; not shown). It also shuts out everyone else who was admitted only by that group.
+  2. Rotate the sign-in key twice, in two changes (`key_rotations` on the identity provider, up by one each time). Only the latest key and the one before it are sent, so every sign-in made before the first rotation stops opening, on every route of the cluster, and everyone signs in again.
+  3. Lower `signed_in_for`. That bounds sign-ins made from then on, not those already made.
+  4. The person signs out at the route (`/.nextgen/sign-out`) and signs in again: this takes the new groups, but only the person can do it.
+- A revocation list of one person's sign-ins, or a lifetime per route, would each need a seed change. Not built.
+
+### What was built
+
+- **The seed (release 9).** `route.groups`, field 8: a list of strings, each at most 128 bytes, default `[]`, effect `live`. Read by plan's route checks and by the session (`kinds.RouteGroups`), and by no controller.
+- **Plan.**
+  - Under a signed-in route with groups: `who: signed-in: anyone that identity provider P (H) signs in and lists in one of the groups "a" or "b"; any other signed-in person gets 403, on a page that names no group`. Each name is quoted, so a space or a character that prints as nothing shows.
+  - Its limits: a person's groups are the provider's claim at sign-in, kept with the sign-in; one added is admitted at their next sign-in; one taken out keeps the route until their sign-in ends, up to `signed_in_for`; a person with no groups claim is in no group.
+  - A warning line when the provider's recorded description does not list the scope `groups`: unless the provider sends a groups claim anyway, nobody is admitted.
+  - The reach line: a node whose agent does not enforce sign-in, or speaks node protocol below version 13, is not sent the route.
+  - Under a signed-in route with no groups, the first line now ends `every signed-in person is admitted, since the route lists no groups`, where it said `no member list is checked`.
+  - **P0524**, at `NAME.groups`, for groups on a route whose `who` is not `signed-in`: "groups narrow a signed-in route to some of the people the identity provider signs in, and this route's who is public: set who to signed-in, or remove groups". Plan and apply refuse it and write nothing.
+  - **P0104**, at `NAME.groups[I]` or `NAME.groups`, for a name the gateway could never match: empty, over 128 bytes (the seed's own `max_len` refuses it first), not UTF-8, a space at either end, a comma, a control character, listed twice, or more than 64 groups.
+- **Node protocol version 13.** `Route.groups`. A session below 13 is sent no route that has groups (`GroupsSince`), and the server logs, once per change, "route T/NAME (HOST, who signed-in, narrowed to N groups) on gateway G is not sent to node N and not served there: its agent speaks protocol version V, below 13, and would admit every signed-in person; the route is served once the agent is upgraded". The same line is in the node's view under `not served`. Neither names a group. Versions 10 to 12 are still spoken.
+- **The agent** passes a signed-in route with groups to the gateway in a new list of the snapshot, `group_routes`, with its identity and groups; a route with groups and any other `who` is left out with a note.
+- **The gateway.**
+  - It reads `group_routes` after the signed-in routes, so that of two routes at one host the one that admits fewer is served. It refuses an entry of `signed_in_routes` that carries groups, and one of `group_routes` with no group or another `who`.
+  - On a request with a valid sign-in cookie, a route with groups admits the person only if their sign-in lists one of the route's groups, matched byte for byte. Otherwise: 403, the cookie cleared, and a page that says the host admits only people in certain groups and that a person just added should open the page again. The log line is `sign-in refused: T/NAME: in none of the route's groups (SUB)`.
+  - At the hand-over after a sign-in, a person the route does not admit gets the same 403 and no cookie.
+  - A route whose groups change gets a new connection channel, so its open connections end at the change.
+  - The `loaded:` line counts the routes narrowed to groups.
+- **The test provider** (`nextgen debug oidc-provider`): `POST /test/person` takes `groups=G1,G2`, `groups=` (an empty list) or `no-groups=1` (no claim). Without them the person has `family` and `admins`, as every token had before, so earlier scripts see no change.
+- **The fake node** prints `    narrowed to N groups: one of the groups "a" or "b"` under such a route.
+- **`scripts/groups.sh`**: the fake steps, then the real steps over ssh on `GROUPS_SSH`, or a SKIP for them.
+
+### Files
+
+- In the files this slice held: `internal/kinds/seed.go` (the field), `reads.go` (`RouteGroups`), `release.go` (the pin for 9); `internal/admission/groups.go` (new: P0524 and the names), `signin.go` (the call, the scope check, the lines' inputs); `internal/nodeproto/schema.go` (`Route.Groups`), `conn.go` (`GroupsSince`), `check.go` (version 13 and its pin); `internal/session/signin.go` (`withhold` by protocol), `serve.go` (the call); `internal/agent/gateway/snapshot.go` (`GroupRoutes`, `Route.Groups`), `proxy.go` (`admits`, the load), `signin.go` (`notInGroups`, the two checks).
+- **Outside the files held**, each a line or a few:
+  - `internal/release/release.go` (9), as the brief told.
+  - `internal/view/read.go`: the route's groups into the node's route.
+  - `internal/derive/signin.go`: plan's lines and `GroupList`.
+  - `internal/agent/agent/gateway.go`: the route under `group_routes`.
+  - `cmd/nextgen/fake_run.go` (the fake node's line) and `cmd/nextgen/debug_oidc.go` (a person's groups).
+  - `scripts/groups.sh` (new); `scripts/typed-refs.sh` (below); this log.
+- Not touched: `internal/controllers` (`signin.go` included: no controller reads the field), `internal/cli`, `scripts/home-trial/install.sh`, `scripts/home-stand.sh`, `verify/attack/`, the documents.
+
+### Differences from the plan, and why
+
+1. **Release 9, not release 8**, on the supervisor's word: release 8 was merged with 1.2 and is being raised on the standing install.
+2. **`scripts/groups.sh`**, as the brief named it.
+3. **Plan refuses names the gateway could never match** (P0104), beside P0524, which the plan asks for. A route with such a name would admit nobody, in silence.
+4. **A node below protocol version 13 is not sent the route at all**, rather than sent it without its groups: its agent would admit every signed-in person. The plan did not say what an older node does.
+5. **A refused person gets no cookie**, and loses one they had. That is how "at their next sign-in" in 1.3.3 comes at their next page load, not when a cookie ends.
+6. **Steps beyond the PASS lines**: the release 8 store carried forward; a node of version 12 and then 13 again; a person whose token has no groups claim; a removal at the provider and at the route.
+7. **The app's log is read through the API** (`logs workload`, slice 1.1): the stock web server's access log names the host, the path and the subject header the gateway sent.
+
+### Shortcuts
+
+- **No diagnosis** for a route a node is not sent because its agent is below version 13: a log line and the node's view only (above, and "Assumed").
+- **No real agent of release 8** was run against this control plane. The fake node offering versions 10 to 12 shows what such a session is sent. A gateway process from release 8 given a release 9 snapshot would not read `group_routes` and so would answer 404 on those hosts (read, not run).
+- **The test provider signs one person in at a time**, set before each sign-in; it has no login page.
+
+### Pins
+
+- **The seed**: `nextgen debug seed --check` prints `ok sha256:fa29b3f39356c1b73eb4fd6780dd5de96d104e77de5d4adb58e2c4fc1c0b7ef6`, pinned as release 9 in `internal/kinds/release.go` with a note that a release 8 store is carried forward by one finalize entry. Release 8's pin, `sha256:76eb7574f16901e4806deece66b2400467ad5de1e86c8944ba152353ac299d22`, did not move.
+- **Node protocol version 13**: `sha256:3094d3c3c78f65763ae3e1dd11fce168725a9627744c93ae94750d35ef6fa7e6`; `nextgen debug protocol --check` prints `ok` and that hash. Versions 10 (`sha256:7fa0c5f3…`), 11 (`sha256:a9a7ea71…`) and 12 (`sha256:c565300c4a5806681360e905831c2f1e74be9c995d6782920291773ff79ff26b`) did not move. `ProtocolMin` stays 10, `ProtocolMax` is 13.
+
+### Mixed versions
+
+- **This control plane with an agent of version 10 to 12**: served at that version; every route with groups is left out of its assignment, with the server's line and the node view's `not served` line; every other route is sent as before. Shown with this binary's fake node offering 10 to 12, then 13 again, which is sent the route.
+- **A version-13 agent against a release 8 control plane**: refused S0105, as a version-12 agent was against release 7 (`Negotiate`; read, not run). Install the control plane first, as `install.sh` does.
+- **Release 9 on a release 8 store**: carried forward (above), shown by `scripts/groups.sh` on a store a release 8 binary made, with a signed-in route.
+- **Release 8 on a release 9 store**: refused as any release below the cluster version is (P0506; not run).
+
+### Results
+
+From `experiments/first-build`, base `f20e0f5`.
+
+- **`bash scripts/groups.sh fake`**, NEXTGEN unset: PASS the fake node steps.
+  - Release 8 store: a release 8 binary built from `f20e0f5` made the store (the test provider declared and read, a gateway with a sign-in host, three workloads and route `old`, signed-in, no groups); release 9 printed the plan quoted above ("finalize written at index 1.15: cluster version 9"), cluster version 9, no failed entry, and `get route old --field groups` printed `[]`.
+  - 1.3.4: `error[P0524] web.groups: groups narrow a signed-in route to some of the people the identity provider signs in, and this route's who is public: set who to signed-in, or remove groups`, at plan and at apply; and P0104 at plan and at apply for a comma, an empty name, a name listed twice, a space at an end, 129 bytes, 65 groups and a control character. The index stayed 20.
+  - 1.3.2: `who: signed-in: anyone that identity provider home (127.0.0.1:19643) signs in and lists in one of the groups "family" or "admins"; any other signed-in person gets 403, on a page that names no group`, and for route `other`: `who: signed-in: anyone that identity provider home (127.0.0.1:19643) signs in; every signed-in person is admitted, since the route lists no groups`.
+  - Version 13: the fake node printed `route groups/web web.g.example.com -> web port 8080, who signed-in, where private, 1 backends` and `narrowed to 2 groups: one of the groups "family" or "admins"`; route `other` with no such line.
+  - Version 12: routes `other` and `old` sent, `web` not; the server logged and `node fake-a` showed `not served   route groups/web (web.g.example.com, who signed-in, narrowed to 2 groups) on gateway home is not sent to node fake-a and not served there: its agent speaks protocol version 12, below 13, and would admit every signed-in person; the route is served once the agent is upgraded`.
+  - Version 13 again: route `web` sent with its groups; no `not served` line.
+- **The real steps** on the spike machine, `. ../local.env; GROUPS_SSH=$MICROVM_SSH bash scripts/groups.sh` (the fake steps first, then the phases): `PASS all steps`, and the clean-up left the link, `/run/nextgen` and the cgroup as found, with no nextgen process. The image was pulled from Docker Hub.
+  - 1.3.1: alice (`family`) signed in at `https://web.groups.test/` through the gateway on loopback and was served; the app printed `app: web.groups.test /?as=alice 200 subject=alice-1`. bob (`guests`) got 403 at the hand-over, held no cookie for `web`, and his next page load went to the provider (302). The page: "forbidden: you are signed in, but web.groups.test admits only people in certain groups at the identity provider, and your sign-in lists none of them" and "if you were added to one just now, open https://web.groups.test/ again: you will be signed in afresh". bob was served at `other`, which lists no groups. The app behind `web` printed one request line, alice's.
+  - No claim: carol, whose ID token has no `groups` claim, got 403 at `web`; the app saw nothing of hers.
+  - 1.3.3: with bob given `guests,family` at the provider, his next page load at `web` signed him in again and he was served (`subject=bob-2` in the app's output). The gateway's log had `gateway: sign-in refused: groups/web: in none of the route's groups (bob-2)` and the same for carol, and no group name anywhere; the agent's log had none of bob's groups.
+  - Removal: with `family` taken from bob at the provider, his cookie still served him (200). With route `web`'s groups changed to `admins`, his next request got 403 as soon as the gateway loaded the change, his cookie was cleared, his next page load went to the provider, and the app saw nothing. In round 1 the step waited for the load before it asked, and the load came at the next keepalive; the fix round measures from `apply` (below).
+- **The other scripts**, with this build (`NEXTGEN` set to it; each builds what else it needs):
+  - `bash experiments/conformance/run.sh`: `CONFORMANCE PASS 20/20`.
+  - `bash scripts/files.sh fake`: PASS the fake node steps (held, job, old agent, 1.2.4, 1.2.9, frame).
+  - `bash scripts/sign-in-cp.sh`: `sign-in-cp: every step passed`. The test provider's tokens are unchanged for it.
+  - `bash scripts/stage3.sh`: PASS.
+  - `bash scripts/typed-refs.sh`: PASS, after one change: its step 2 expected "release 8 refuses this store at cluster version 2"; the release is now read from `internal/release/release.go`, as `stage3.sh` reads it.
+  - `MODE=hook NEXTGEN=<this build> bash scripts/home-sign-in.sh`, as root on the spike machine (the gateway alone, on loopback): `163 passed, 0 failed, 1 not shown`. The one not shown is the gateway from before sign-in (`OLD_NEXTGEN` not set).
+  - A grep of `scripts/`, `verify/attack/` and `experiments/conformance` for a release number before "refuses", the protocol range and `ProtocolMax` found nothing else written as 8 or 12: the attack tools read the protocol range and the release from the tree.
+- `go test ./...`: ok. `go vet ./...` and `GOOS=linux go vet ./...`: clean. `gofmt -l cmd internal`: nothing.
+- From the worktree with `NEXTGEN` and `GROUPS_SSH` unset, `bash scripts/precheck.sh scripts/groups.sh`: build, vet, imports, stage1, stage1-symlink and groups passed, then `PRECHECK PASS (logs removed)`.
+
+### Each new sub-step broken once
+
+Each break was a `go build -overlay` of one changed file, so the tree was never edited. The fake ones ran through `NEXTGEN=<broken binary> GROUPS_NO_R8=1 bash scripts/groups.sh fake`. The real ones ran through `NEXTGEN_LINUX=<broken Linux binary> GROUPS_NO_FAKE=1 GROUPS_SSH=$MICROVM_SSH bash scripts/groups.sh`, and each clean-up left the machine as before. Each failed where it should:
+
+- **1.3.4**, P0524's check taken out (`admission/groups.go`): FAIL in 1.3.4, "nextgen plan -f …/case.json --tenant groups exited 0, want 2".
+- **1.3.2**, plan's line for a route with groups made the line for one with none (`derive/signin.go`): FAIL in 1.3.2, "plan of route web lacks "signs in and lists in one of the groups "family" or "admins"; any other signed-in person gets 403, on a page that names no group"".
+- **Version 12**, the session's withholding by protocol taken out (`session/signin.go`): FAIL in 12, "a node of version 12 was sent route web: route groups/web web.g.example.com -> web port 8080, who signed-in, where private, 1 backends", that is, the route without its groups.
+- **The agent**, a route with groups put among the signed-in routes (`agent/agent/gateway.go`): FAIL at setup on the machine, "1 of those narrowed to groups" not in the gateway's log after 30 s; the gateway refused the entry ("0 of those narrowed to groups"), so the route was not served at all rather than served to everyone.
+- **1.3.1**, `admits` always true (`agent/gateway/proxy.go`): FAIL in 1.3.1, "bob, in none of web's groups, got 303 at the hand-over, want 403".
+- **1.3.3**, the refusal line naming the person's groups (`agent/gateway/signin.go`): FAIL in 1.3.3, "the gateway's log has no refusal of bob at route groups/web: gateway: sign-in refused: groups/web: in none of the route's groups (bob-2 guests)".
+- **Removal**, the 403 not clearing the cookie (`agent/gateway/signin.go`): FAIL in removal, "bob still holds his sign-in cookie for web after the 403".
+- **Not broken:** the release 8 store (it checks the finalize, which this slice did not write: one field with a default gives it); no claim (the same `admits` as 1.3.1, which fails first); 13 again (the same withholding as 12).
+
+### Limits
+
+- **A removal at the provider bites only when the person's sign-in ends**, up to `signed_in_for` (12 hours by default). The ways to make it bite sooner are above; none ends one person's sign-in alone.
+- **Groups come only from the ID token.** A provider that sends them only from its userinfo endpoint, or names the claim otherwise, gives everyone no group, and the route admits nobody. Plan warns when the provider's recorded description lacks the scope `groups`; it cannot tell what claim a provider will send.
+- **Names are matched byte for byte.** `Family` and `family` are two groups, and a provider that sends a group's path or its identifier, not its name, matches nothing. Plan quotes each name so the owner sees what is compared.
+- **A refused person makes a round trip to the provider at each page load**, since they hold no cookie at that route, and each refusal is a line in the gateway's log. A script that reloads a refused page can fill the log at the rate it reloads. No limit is set.
+- **A node below version 13 does not serve the route at all**, and says so only in the server's log and the node's view. No diagnosis opens on the route (Shortcuts).
+- **A gateway from release 8 under an agent from release 9** does not arise in an install made by `install.sh`, which installs one binary for the server, the agent and the gateway and restarts their units together. A gateway handed a snapshot with `group_routes` that it does not know answers 404 on those hosts (read, not run).
+- **A change of a route's groups ends every open connection to the route**, the ones of people still admitted too.
+- **"The route that admits fewer is served" holds within one gateway entry of a snapshot, not across two entries at one address** (the independent check's finding 2). The gateway keys its hosts by address, and a second gateway entry at the same address that lists the host as signed-in with no groups, or as public, replaces the narrower route without a log line: the check got 200 for a person in no listed group, and for anyone. The control plane does not make such a snapshot today: plan refuses a second route at one host anywhere in the cluster (R0203, tried from another tenant). Plan does accept a second gateway at the first one's address on the same node (exit 0, tried by the check; it predates this slice), so two gateways each with a route at one host are refused only by R0203. Someone on the node link could send the route as public anyway, so this gives them nothing new. The gateway was not changed.
+- One machine, one node, one gateway, the test provider, two whole runs of the real steps that passed in round 1 and two in the fix round. No real provider, no real browser.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (code). A route with groups is not sent to a node below version 13, with a log line and the node view's `not served` line, and no diagnosis.** A diagnosis would need a controller to read `route.groups`, and that would change its declaration and refuse a release 8 store (P0522). To overturn: a controller reads it, and the next raise takes a fresh store.
+2. **New: for the owner to overturn (code). The snapshot carries routes with groups in a list of their own, `group_routes`**, so a gateway that does not know them serves nothing there (404), never every signed-in person.
+3. **New: for the owner to overturn (design). A refused person is given no cookie at that route, and loses the one they had**, so each page load of a refused person signs in again at the provider. That is what lets a group added at the provider admit at once. The cost is a provider round trip per refused page load.
+4. **New: for the owner to overturn (code). Each 403 is logged**, with the route and the person's subject, and never a group.
+5. **New: for the owner to overturn (design). Group names are matched byte for byte**, case and all; no folding, no prefix and no path matching.
+6. **New: for the owner to overturn (code). Of two routes at one host within one gateway entry, the one that admits fewer is served.** Plan already refuses two routes at one host (R0203); this is the gateway's own defence against a snapshot that has them. Across two gateway entries at one address it does not hold (Limits).
+7. **New: for the owner to overturn (code). A change of a route's groups ends its open connections**, as a change of its kind does, so a person a change leaves out loses an open WebSocket too.
+8. **New: for the owner to overturn (code). Names the gateway could never match are refused with P0104**, with the gateway's own rule for a person's groups: 1 to 128 bytes of UTF-8, no control character, no comma, no space at either end, at most 64, none twice. No new code.
+9. **New: for the owner to overturn (code). Plan prints each group name quoted, with every character outside ASCII escaped** (since the fix round).
+10. **New: for the owner to overturn (code). Plan warns when the provider's recorded description does not list the scope `groups`**, and does not refuse: some providers send the claim without the scope.
+11. **New: for the owner to overturn (code). The test provider's groups per person** (`groups=`, `no-groups=1`); without them every token keeps `family` and `admins`, as before.
+12. **New: for the owner to overturn (code). `scripts/groups.sh` takes `NEXTGEN_LINUX` (a prebuilt Linux binary) and `GROUPS_NO_FAKE=1`**, so a break can run the real steps alone.
+13. **New, fix round: for the owner to overturn (code). A change to a route, a gateway, an identity provider or a tenant asks every node's session to resend its set at once**, as a workload, an instance or a removal already did, so nothing that narrows a route waits for the keepalive. The cost is below ("Fix round").
+
+### What this means for the ADRs and `CONTEXT.md`
+
+Proposed text, for a documents pass. **ADR 0025** (sign-in and route reach), in the decision:
+
+> A signed-in route may list groups. The gateway then admits a signed-in person only when the provider's groups claim, read at sign-in and kept with the sign-in, lists one of them, matched exactly; anyone else gets 403 on a page that names no group, and no cookie at that route, so their next page load signs in again. A group added at the provider admits at the person's next sign-in; one taken away keeps the route until the sign-in ends, up to the provider's sign-in lifetime, unless the group is taken off the route, which bites at the next request. Plan refuses groups on a route that is not signed-in (P0524). A node whose agent does not know groups is not sent the route.
+
+**`docs/design.md`** (Gateway, who a route admits): "public, signed-in, or signed-in and in one of the route's groups at the identity provider". **ADR 0028** (the node protocol): version 13 adds a route's groups; a control plane sends an older agent no route that has groups. **`CONTEXT.md`**, the entry for Route: "who may use it (public, signed-in, or signed-in and in one of its groups)". No new term: a group is the identity provider's, and this design does not keep a list of people.
+
+### The invariants the steps prove
+
+1. **A person in none of a route's groups never reaches its app**: 1.3.1, no claim and removal, each by the app's own access log.
+2. **No node serves a route with groups to every signed-in person**: version 12 is not sent it, the gateway refuses it among the signed-in routes (the agent's break), and a version-13 node enforces it.
+3. **No group is written to a log or a refusal page**: 1.3.3 on the gateway's and the agent's logs, the 403's page, and the session's line at version 12.
+4. **A refused changeset writes nothing**: 1.3.4, the index unmoved over eight refusals.
+5. **A release 8 store is carried forward with every route reading `groups` as `[]`**, which admits as before.
+
+### The feature table
+
+The nearest row is the one for sign-in at the gateway. Proposed: "A signed-in route can be narrowed to the identity provider's groups: a person in none gets 403 and the app sees nothing; a group added admits at the next sign-in, one removed keeps the route until the sign-in ends (12 hours by default)."
+
+### Fix round, after the independent check
+
+The independent check found that a change to a route's groups reached the gateway at the session's next keepalive, up to about 5 s later, not at the person's next request. It measured a person shut out being served 5, 42 and 42 more times (over up to 4.8 s), and every one of those requests reached the app. On a node below version 13, a route that gained groups was withdrawn only after 41 and 42 more requests, the same wait. The cause is in the change feed: it asked the sessions to resend their sets only for a removal, a workload or an instance. The check also found two low points (below). This round changed `internal/controllers/feed.go`, `internal/derive/signin.go`, `scripts/groups.sh` and this log. The seed and the node protocol did not change.
+
+**What the kick costs.** The change feed now asks every node's session to resend its set when a route, a gateway, an identity provider or a tenant changes, as it already did for a workload, an instance or a removal.
+
+- **One kick.** A kick is a send, without waiting, on each open session's channel, and the channel holds one. The session then reads the store once and works out the node's whole set: assignments, gateways and their routes, volumes, certificates and sign-in keys. It sends the set only when it differs from the last one sent. Each session already does that work at every keepalive, every 5 s.
+- **What a route change costs.** One more of those reads for each connected node. One snapshot goes to each node whose set changed, which means the nodes with a gateway that serves the route.
+- **No storm.** The feed kicks once per row, not once per commit. A changeset of many routes therefore kicks many times, but each session's channel holds one kick. A burst gives at most one set being made and one waiting for each node, whatever the number of rows.
+- **Who writes these rows.** Routes, gateways, identity providers and tenants are written by people, so these kinds add few kicks beside those that instance rows already caused.
+
+**What else narrows access, and what it waits for.** Each item comes from reading the code. Only a route's groups were measured.
+
+- Groups narrowed, `who` changed from public to signed-in, or `where` changed from internet to private: at once, through the route kick. For groups, measured at 12 to 13 ms (below).
+- A route removed: at once. Its tombstone kicked before this round. A route that something still holds is first marked retiring, and that row now kicks too. A retiring route is not sent.
+- A route that gains groups is withdrawn from a node below version 13: through the same kick. Not measured since this change.
+- A gateway's reach or address changed: at once, through the gateway kick. A gateway removed: at once, through its tombstone.
+- An identity provider's issuer, client or `signed_in_for` changed: at once, through the identity provider kick. A lower `signed_in_for` bounds only sign-ins made from then on, since each cookie carries its own end.
+- A tenant's default gateway changed: at once, through the tenant kick.
+- A sign-in key rotation: the key before it is still sent for one sign-in lifetime after the newest version is written, on purpose. It is dropped when the next set is made, at the next keepalive, so up to 5 s after that lifetime ends. Listed, not changed: the drop follows the clock, not a change, so no kick fits it.
+- A new version of the identity provider's client secret: sent at the next keepalive, up to 5 s. It does not narrow who is admitted. Listed, not changed.
+- An API grant removed: at the next API request, since each request reads the grants from the store.
+- A node's role grant removed: checked only when the node's session opens (read, not run). A node token taken out of the token file ends that node's sessions.
+
+**The change.** In `dispatch` (`internal/controllers/feed.go`), the condition for a kick gains the route, gateway, identity provider and tenant kinds. That is one line of the condition and its comment. Nothing else in `internal/controllers` changed.
+
+**Measured** on the spike machine. After each change to route `web`'s groups that left bob out, he asked every 0.1 s from the moment `apply` returned, each request with a path of its own, until his first 403. The step runs three rounds, letting him back in between them.
+
+- **With the kick:** 13, 12 and 12 ms, with no request served before the 403 (the final whole run). The run before the tenant kind was added: 13, 13 and 12 ms.
+- **Without the kick** (break b8, below): the first round failed at 1156 ms with 10 requests served. Before the tenant kind was added, the same break failed at 1046 ms with 9 served. Earlier runs of it gave 936, 1043 and 1047 ms. On this machine some other change kicked the sessions about 1 s after each apply (not traced). The check's 4.8 s is the keepalive.
+
+**The script's removal step** now measures the time itself.
+
+- After `apply` returns, bob asks every 0.1 s until his first 403. The step fails at 7 s.
+- It asserts that his first 403 came in under 500 ms, in each of three rounds.
+- It asserts that the gateway logged a new load, that the app logged exactly the requests that were served (counted by their paths) and not the refused one, and that bob's cookie was cleared.
+- The bound is 500 ms, not 1 s. Without the kick the first 403 came at about 1 s on this machine, and with a 1 s bound and one round the break once passed (936 ms).
+
+**Round 1's claims, corrected.** Round 1 said, in "Where groups come from", item 1, that a group taken off the route "bites at the person's next request (shown)". It did not until this round, because the step waited up to 20 s for the gateway to load before it asked. That item and the Results bullet now say so.
+
+**Finding 2, written as a limit.** "The route that admits fewer is served" holds within one gateway entry, not across two entries at one address (Limits, above). The gateway was not changed.
+
+**Finding 4, fixed.**
+
+- Plan printed a zero-width space and a no-break space escaped, but a decomposed letter raw. So "café" with a composed letter and "cafe" with a combining accent looked the same, though the gateway compares them as two names.
+- Plan's who line now quotes each group name with every character outside ASCII escaped (`strconv.QuoteToASCII` in `derive.GroupList`): `"caf\u00e9", "cafe\u0301" or "zero\u200bwidth"`. Step 1.3.2 plans a route with those three names and checks the line.
+- Not fixed: plan's field line, `groups (field 8) = [...]`, still prints the names raw. It is written by `internal/cli`, which this round could not touch. It sits beside the who line, which tells the names apart.
+
+**Results of this round**, from `experiments/first-build`:
+
+- `GROUPS_SSH=$MICROVM_SSH bash scripts/groups.sh` (the fake steps, then the real steps on the spike machine) printed `PASS all steps`, and the clean-up left the machine as found. Two PASS lines are new:
+  - 1.3.2 ends "(names that look alike are told apart: every non-ASCII character escaped)".
+  - Removal reads "his first 403 came 13 ms with 0 served, 12 ms with 0 served, 12 ms with 0 served after apply returned, in three rounds (bound 500 ms each, asking every 0.1 s)".
+- With `NEXTGEN` set to this build, `bash scripts/sign-in-cp.sh` printed `sign-in-cp: every step passed` and `bash scripts/controllers.sh` printed `PASS` (46 steps, 1.1 to 5.10, none failed).
+- From the worktree with `NEXTGEN` and `GROUPS_SSH` unset, `bash scripts/precheck.sh scripts/groups.sh`: build, vet, imports, stage1, stage1-symlink and groups passed, then `PRECHECK PASS (logs removed)`.
+- `go test ./...`: ok. `go vet ./...` and `GOOS=linux go vet ./...`: clean. `gofmt -l cmd internal`: nothing.
+- The pins did not move: `nextgen debug seed --check` prints `ok sha256:fa29b3f39356c1b73eb4fd6780dd5de96d104e77de5d4adb58e2c4fc1c0b7ef6` and `nextgen debug protocol --check` prints `ok sha256:3094d3c3c78f65763ae3e1dd11fce168725a9627744c93ae94750d35ef6fa7e6`.
+
+**Each change broken once**, by a `go build -overlay` as before:
+
+- **b8**, the four new kinds taken out of the kick's condition: FAIL in removal, "round 1: bob's first 403 at web came 1156 ms after apply returned, want under 500 ms (10 requests served before it)".
+- **b9**, `strconv.Quote` in place of `strconv.QuoteToASCII`: FAIL in 1.3.2, "plan of route web with names that look alike lacks "lists in one of the groups "caf\u00e9", "cafe\u0301" or "zero\u200bwidth"; any other"". The plan printed the three names raw.
+
+**Not run in this round:**
+
+- The check's three attack scripts under `verify/attack/`.
+- The wait measured for a route withdrawn from a node below version 13.
+- `scripts/home-sign-in.sh`, the conformance suite, `files.sh`, `stage3.sh` and `typed-refs.sh`, since the gateway, the seed and the protocol did not change.
+- A sign-in key rotation or a client secret change, timed.

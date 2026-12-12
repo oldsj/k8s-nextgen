@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -128,6 +129,12 @@ type SignIn struct {
 	SignedInForMs    int64    // how long a sign-in lasts
 	Workload         string   // the route's workload
 	Callers          []string // the workloads in the route's tenant that declare a call to it
+	// Groups narrow the route (plans/home-cluster.md, 1.3): a signed-in person is admitted only
+	// if the provider lists them in one of these. Empty admits every signed-in person.
+	Groups []string
+	// NoGroupsScope: the provider's recorded description does not list the scope groups, so
+	// the gateway does not ask for it.
+	NoGroupsScope bool
 }
 
 // RouteSignInLines are what plan prints under a route that requires sign-in, below
@@ -142,20 +149,50 @@ func RouteSignInLines(s SignIn) []string {
 			callers = s.Callers[0] + " declares a call to it"
 		}
 	}
+	who := fmt.Sprintf("who: signed-in: anyone that identity provider %s (%s) signs in; every signed-in person is admitted, since the route lists no groups", s.Provider, issuerHost(s.Issuer))
+	if len(s.Groups) > 0 {
+		who = fmt.Sprintf("who: signed-in: anyone that identity provider %s (%s) signs in and lists in %s; any other signed-in person gets 403, on a page that names no group",
+			s.Provider, issuerHost(s.Issuer), GroupList(s.Groups))
+	}
 	lines := []string{
-		fmt.Sprintf("who: signed-in: anyone that identity provider %s (%s) signs in; no member list is checked", s.Provider, issuerHost(s.Issuer)),
+		who,
 		fmt.Sprintf("sign-in: at https://%s on gateway %s; its redirect URI, registered once at the provider, is %s", s.Host, s.Gateway, SignInCallback(s.Host)),
 		fmt.Sprintf("  its limits: a person stays signed in for %s, then signs in again; a person removed at the provider keeps this route for up to %s; a request that is not a page load gets 401, never a redirect; a WebSocket is closed when its sign-in ends", life, life),
-		fmt.Sprintf("the app receives: %s (the provider's %s claim), %s, %s, %s when the provider says it is verified, %s when the provider sends groups",
-			HeaderUser, s.NameClaim, HeaderSubject, HeaderIssuer, HeaderEmail, HeaderGroups),
 	}
+	if len(s.Groups) > 0 {
+		lines = append(lines, fmt.Sprintf("  its limits: a person's groups are the provider's groups claim at sign-in, kept with the sign-in; a person added to a group at the provider is admitted at their next sign-in, and one taken out of every listed group keeps this route until their sign-in ends, up to %s; a person the provider sends no groups claim for is in no group", life))
+		if s.NoGroupsScope {
+			lines = append(lines, "  the provider's recorded description does not list the scope groups, so the gateway does not ask for it: unless the provider sends a groups claim anyway, nobody is admitted here")
+		}
+	}
+	lines = append(lines, fmt.Sprintf("the app receives: %s (the provider's %s claim), %s, %s, %s when the provider says it is verified, %s when the provider sends groups",
+		HeaderUser, s.NameClaim, HeaderSubject, HeaderIssuer, HeaderEmail, HeaderGroups))
 	if s.NameClaim == "preferred_username" {
 		lines = append(lines, "  the provider may let a person change this name or give it to another person; an app that keys its accounts on it would then hand one person's account to another")
+	}
+	reach := "  a node whose agent does not enforce sign-in is not sent this route, and does not serve it"
+	if len(s.Groups) > 0 {
+		reach = "  a node whose agent does not enforce sign-in, or speaks node protocol below version 13 and so does not know groups, is not sent this route, and does not serve it"
 	}
 	return append(lines,
 		fmt.Sprintf("  its limits: the app must trust these headers only from the gateway; workloads that call %s directly can send them too: %s", s.Workload, callers),
 		fmt.Sprintf("  the gateway keeps the path %s on this host for itself", SignInPrefix),
-		"  a node whose agent does not enforce sign-in is not sent this route, and does not serve it")
+		reach)
+}
+
+// GroupList writes a route's groups for plan: each quoted with every character outside ASCII
+// escaped, so a space, a character that prints as nothing and a letter written in two ways
+// (composed, or a letter and a combining accent) each show as what the gateway compares,
+// joined with "or": `group "family"`, `one of the groups "a" or "b"`.
+func GroupList(gs []string) string {
+	q := make([]string, len(gs))
+	for i, g := range gs {
+		q[i] = strconv.QuoteToASCII(g)
+	}
+	if len(q) == 1 {
+		return "group " + q[0]
+	}
+	return "one of the groups " + strings.Join(q[:len(q)-1], ", ") + " or " + q[len(q)-1]
 }
 
 func issuerHost(issuer string) string {

@@ -315,6 +315,11 @@ type Route struct {
 	// ID is the route object's identity (version 9): what a sign-in is bound to, so a value
 	// sealed for one route does not open on a later route that reuses its name or host.
 	ID ident.ID `json:"id"`
+	// Groups narrows a signed-in route (version 13): the gateway admits a signed-in person only
+	// if the provider lists them in one of these groups. Empty admits every signed-in person.
+	// A session below version 13 is not sent a route that has any, since its agent would serve
+	// the route to every signed-in person (GroupsSince).
+	Groups []string `json:"groups,omitempty"`
 }
 
 // Backend is one instance a route reaches.

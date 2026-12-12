@@ -250,7 +250,7 @@ func (c *Controllers) match(read func() (store.View, error), chg store.Change) e
 			if !changed(kr, chg, rd.Field) {
 				continue
 			}
-			ids, err := c.follow(read, kr, chg, ctl, rd.Path)
+			ids, err := c.follow(read, kr, chg, ctl, rd.Path, rd.Field)
 			if err != nil {
 				return err
 			}
@@ -291,7 +291,7 @@ func changed(kr kinds.KindRev, chg store.Change, field string) bool {
 
 // follow walks a read's path from the changed row to the objects the controller is invoked
 // for. A row that is no longer there leads nowhere; any other failed read is an error.
-func (c *Controllers) follow(read func() (store.View, error), kr kinds.KindRev, chg store.Change, ctl *controller, path string) ([]ident.ID, error) {
+func (c *Controllers) follow(read func() (store.View, error), kr kinds.KindRev, chg store.Change, ctl *controller, path, field string) ([]ident.ID, error) {
 	steps, err := kinds.ParsePath(path)
 	if err != nil {
 		return nil, nil
@@ -367,7 +367,7 @@ func (c *Controllers) follow(read func() (store.View, error), kr kinds.KindRev, 
 				}
 			}
 		case "targets":
-			if next, err = c.released(read, kr, chg); err != nil {
+			if next, err = c.released(read, kr, chg, field); err != nil {
 				return nil, err
 			}
 		case "fn":
@@ -425,15 +425,32 @@ func (c *Controllers) pathFn(read func() (store.View, error), fn string, o store
 	return out, err
 }
 
-// released lists the objects a row stopped referring to with this change: every one it
-// referred to when its tombstone is written. A retiring object keeps its references until its
-// tombstone. The update half (the ones an update dropped) is written and cannot run yet: every
-// `targets` read in the seed is on the row's state, and a state read matches no update.
-func (c *Controllers) released(read func() (store.View, error), kr kinds.KindRev, chg store.Change) ([]ident.ID, error) {
+// released lists the objects a `targets` step leads to from the changed row.
+//
+// For a read of the row's existence and state: the objects the row stopped referring to with
+// this change, every one it referred to when its tombstone is written. A retiring object keeps
+// its references until its tombstone. The update half (the ones an update dropped) is written
+// and cannot run: a state read matches no update.
+//
+// For a read of a named field, at an insert or at an update that set the field: every object
+// the row refers to now or just before the change. controller:backups reads workload.hold and
+// workload.mounts so (release 11): a changed hold reaches each volume the workload mounts, and a
+// changed mounts reaches the volumes it mounts and those it stopped mounting. At a tombstone it
+// is the objects it referred to, as for a state read.
+func (c *Controllers) released(read func() (store.View, error), kr kinds.KindRev, chg store.Change, field string) ([]ident.ID, error) {
 	o := chg.Object
+	named := field != kinds.FieldState && field != kinds.FieldAny
 	switch chg.Op {
 	case entry.Tombstone:
+		named = false
+	case entry.Insert:
+		if !named {
+			return nil, nil
+		}
 	case entry.Update:
+		if named {
+			break
+		}
 		holds := false
 		for _, f := range kr.Fields {
 			if _, set := o.Fields[f.ID]; set && kinds.HoldsRefs(f) {
@@ -446,28 +463,33 @@ func (c *Controllers) released(read func() (store.View, error), kr kinds.KindRev
 	default:
 		return nil, nil
 	}
-	if chg.Index.I == 0 {
+	if chg.Index.I == 0 && !named {
 		return nil, nil
 	}
 	v, err := read()
 	if err != nil {
 		return nil, err
 	}
-	before, err := v.RefsFromAt(rev.Index{Gen: chg.Index.Gen, I: chg.Index.I - 1}, o.ID)
-	if err != nil {
-		return nil, err
+	var before []store.Referrer
+	if chg.Index.I > 0 {
+		if before, err = v.RefsFromAt(rev.Index{Gen: chg.Index.Gen, I: chg.Index.I - 1}, o.ID); err != nil {
+			return nil, err
+		}
 	}
 	now := map[ident.ID]bool{}
-	if chg.Op == entry.Update {
+	var out []ident.ID
+	if chg.Op != entry.Tombstone {
 		refs, err := v.RefsFrom(o.ID)
 		if err != nil {
 			return nil, err
 		}
 		for _, ref := range refs {
+			if named && !ref.Target.IsZero() && !now[ref.Target] {
+				out = append(out, ref.Target)
+			}
 			now[ref.Target] = true
 		}
 	}
-	var out []ident.ID
 	for _, ref := range before {
 		if !ref.Target.IsZero() && !now[ref.Target] {
 			now[ref.Target] = true

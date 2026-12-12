@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,9 @@ import (
 //     ordered a run at due_ms, or at once if it has no record. The run's identifier goes into
 //     the record, and the session sends the order in the node's next Assign while the record
 //     names it. One run at a time: none is ordered while one is.
+//   - Not made, or held (release 11). No run is ordered, and none is counted failed, until the
+//     node reports the volume made (its volume_node's contents existing), nor while every live
+//     workload that mounts it is held. A run in flight then is withdrawn with no failure.
 //   - Good. A run is good when its node reports it done with a backup the target lists. The
 //     record takes it, the run ends, and due_ms moves to one period after it was taken.
 //   - Failed. A run reported failed, reported done with nothing listed, or not ended within one
@@ -233,11 +237,11 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	if !hasTarget {
 		return stop("there is no backup target, so no backup is ordered", "lifted")
 	}
-	node := ""
+	node, contents := "", ""
 	if vn, ok, err := view.VolumeNodeRecord(v, k, o.ID); err != nil {
 		return err
 	} else if ok && view.Str(k.VolumeNode, vn, "state") == "fixed" {
-		node = view.Str(k.VolumeNode, vn, "node")
+		node, contents = view.Str(k.VolumeNode, vn, "node"), view.Str(k.VolumeNode, vn, "contents")
 	}
 	if node == "" {
 		return in.waitRead("volume_node", kinds.FieldState, "until volume %s is fixed on a node: a volume is backed up once a node holds it", name)
@@ -326,6 +330,27 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		blocked = fmt.Sprintf("it was made from a backup store %s wrote, and this store does not carry on from it", madeFromStore)
 	}
 
+	// Not made, and held (release 11). Until the node reports the volume made (controller:
+	// instances then writes its contents existing), there is nothing on the node to back up: no
+	// run is ordered and none is counted failed. While every live workload that mounts it is
+	// held, its data may be half restored: no run is ordered, so no backup of it is listed as
+	// good. A run in flight when either begins is withdrawn with no failure counted; a node that
+	// already started it is not stopped, and its report is not taken.
+	notMade, onHold := "", ""
+	if making == "" && contents != "existing" {
+		notMade = fmt.Sprintf("node %s has not reported it made", node)
+	}
+	if names, all, err := c.mountersHeld(v, o); err != nil {
+		return err
+	} else if all {
+		onHold = fmt.Sprintf("every workload that mounts it is held (%s)", strings.Join(names, ", "))
+	}
+	if why := cmp.Or(onHold, notMade); why != "" && runID != "" {
+		fields["run"] = raw("")
+		said = append(said, fmt.Sprintf("run %s is withdrawn, and no failure is counted: %s", short(runID), why))
+		runID = ""
+	}
+
 	// 1. The run in flight: good, failed, or not ended within one period.
 	if runID != "" {
 		run, _ := ident.Parse(runID)
@@ -379,9 +404,10 @@ func (c *Controllers) backupVolume(in *invocation) error {
 			fields["run"] = raw("")
 		}
 	}
-	// While the volume is being made from a backup, or R0308 holds its runs, nothing is owed: its
-	// period starts again when that ends, from its newest good backup or, with none, then.
-	held := making != "" || blocked != ""
+	// While the volume is being made from a backup or is not yet made, while every workload that
+	// mounts it is held, or while R0308 holds its runs, nothing is owed: its period starts again
+	// when that ends, from its newest good backup or, with none, then.
+	held := making != "" || notMade != "" || onHold != "" || blocked != ""
 	switch {
 	case held && dueMs != 0 && newestAt.IsZero():
 		fields["due_ms"] = raw(0)
@@ -462,6 +488,11 @@ func (c *Controllers) backupVolume(in *invocation) error {
 		switch {
 		case making != "":
 			in.waitObs(evidence.ObsVolumeBackup, "volume %s: %s; no backup is ordered and R0307 does not open until it is made", name, making)
+		case notMade != "":
+			in.waitRead("volume_node", "contents", "volume %s: %s; no backup is ordered, none is counted failed and R0307 does not open until it does", name, notMade)
+		case onHold != "":
+			in.waitRead("workload", "hold", "volume %s: %s; no backup is ordered and R0307 does not open until a hold is lifted", name, onHold)
+			in.orRead("workload", "mounts")
 		case blocked != "":
 			in.waitRead("backup_target", "continues", "volume %s: %s; no backup is ordered until it does, or the target changes", name, blocked)
 		case !at.IsZero():
@@ -485,6 +516,42 @@ func (c *Controllers) backupVolume(in *invocation) error {
 	// registers what is owed next. It is registered here too, so the volume is never without it.
 	waitFor()
 	return nil
+}
+
+// mountersHeld lists the live workloads that mount the volume o, by name, and says whether
+// every one of them is held. A volume that no live workload mounts is not held. A retiring
+// workload is not counted, held or not.
+func (c *Controllers) mountersHeld(v store.View, o store.Object) ([]string, bool, error) {
+	refs, err := v.Referrers(o.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	var names []string
+	seen := map[ident.ID]bool{}
+	for _, ref := range refs {
+		w := ref.From
+		if w.State != store.Live || seen[w.ID] {
+			continue
+		}
+		wkr, err := c.kindRev(v, w.KindRev)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		} else if err != nil {
+			return nil, false, err
+		}
+		if wkr.Name != "workload" {
+			continue
+		}
+		if n, _ := kinds.RefFieldName(wkr, ref.Field); n != "mounts" && !strings.HasPrefix(n, "mounts.") {
+			continue
+		}
+		seen[w.ID] = true
+		if h := view.FStr(wkr, w, kinds.WorkloadHold); h == "" || h == "none" {
+			return nil, false, nil
+		}
+		names = append(names, w.Name)
+	}
+	return names, len(names) > 0, nil
 }
 
 // otherWriterRow opens R0308 on the volume o: store writer wrote the newest backup at its

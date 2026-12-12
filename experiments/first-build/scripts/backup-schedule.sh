@@ -9,8 +9,13 @@
 #   NEXTGEN=/path/to/nextgen scripts/backup-schedule.sh      # a prebuilt binary
 #   BACKUP_PERIOD_S=5 scripts/backup-schedule.sh             # the period, in whole seconds (3)
 #
-# Everything runs on this machine: a server on loopback and a fake node. No machine is used.
+# Everything runs on this machine: a server on loopback and fake nodes. No machine is used.
 # PASS L1.9 (what-if) is not shown: what-if evaluates instances, diagnoses and outcomes only.
+#
+# Steps B.1 and B.2 are release 11's slice B (plans/release-11.md): no run of a volume its node
+# has not reported made, and none while every workload that mounts it is held. B.1 starts a
+# second fake node, fake-0, whose folder for volumes is a file, so it can make none and reports
+# each missing; it is first by name, so a new workload is placed there.
 #
 # It needs bash 3.2 and python3, prints each step's result, and on any failure prints the step
 # and exits 1. The server runs with the test hooks; an undeclared read by a controller fails it.
@@ -24,7 +29,12 @@
 #   - controller:backups's reasons: "orders run R", "run R made backup B", "run R failed: LINE",
 #     "opens error[R0307] ...", "R0307 ends", "opens error[R0901] ...", "R0901 ends";
 #   - the fake node's file DIR/backup-script (done, done-unlisted, failed:LINE, nothing) and its
-#     file DIR/orders, one line for each backup order it is sent (internal/fakenode/backups.go).
+#     file DIR/orders, one line for each backup order it is sent (internal/fakenode/backups.go);
+#   - a fake node keeps each volume as the file DIR/volumes/ID and reports a volume it cannot
+#     stat missing; the first node by name is placed first (session.PlaceableFor);
+#   - controller:instances's reason "its data now exists there", and controller:backups's
+#     "run R is withdrawn" and its waits in `explain`: "has not reported it made", "every
+#     workload that mounts it is held".
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -35,10 +45,10 @@ TMPROOT=${TMPROOT%/}
 WORK=$(mktemp -d "$TMPROOT/backup-schedule.XXXXXX")
 BIN=${NEXTGEN:-$WORK/nextgen}
 TOK=$WORK/tokens
-D=$WORK/main A=$WORK/agent
-NODE=fake-a
+D=$WORK/main A=$WORK/agent A0=$WORK/agent0
+NODE=fake-a NODE0=fake-0
 TARGET=https://backup.example.com/nextgen
-STEP="" PID="" NPID="" PASSED=0 OUT="" CODE=0 TOKEN_owner=""
+STEP="" PID="" NPID="" NPID0="" PASSED=0 OUT="" CODE=0 TOKEN_owner=""
 
 say() { printf '%s\n' "$*"; }
 step() { STEP=$1; say ""; say "== $1"; }
@@ -53,9 +63,9 @@ trap 'exit 1' TERM
 export NEXTGEN_READ_CHECK=$WORK/nested-reads
 cleanup() {
 	local p
-	for p in $NPID $PID; do kill -TERM "$p" 2>/dev/null; done
+	for p in $NPID0 $NPID $PID; do kill -TERM "$p" 2>/dev/null; done
 	sleep 0.3
-	for p in $NPID $PID; do kill -9 "$p" 2>/dev/null; done
+	for p in $NPID0 $NPID $PID; do kill -9 "$p" 2>/dev/null; done
 	wait 2>/dev/null
 	[ "$PASSED" = 1 ] && rm -rf "$WORK"
 }
@@ -89,6 +99,12 @@ fake_down() {
 	kill -TERM "$NPID" 2>/dev/null
 	wait "$NPID" 2>/dev/null
 	NPID=""
+}
+fake0_up() { # the second fake node, fake-0, for B.1
+	mkdir -p "$A0"
+	NEXTGEN_TOKEN="$(cat "$WORK/token.node0")" "$BIN" fake run --server "http://$(cat "$D/nextgen.addr")" --node "$NODE0" --dir "$A0" \
+		--script "late=listen:8082" >>"$WORK/fake0.log" 2>&1 &
+	NPID0=$!
 }
 answer() { printf '%s\n' "$1" >"$A/backup-script"; } # what the fake node answers each new run
 nx() {
@@ -170,10 +186,15 @@ elif cmd == "app":  # app: workload app mounting data (backed up) and cold (back
         put("volume", "cold", {"class": "pinned", "size": "1Gi", "backup": "off"}),
         put("workload", "app", {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8080}],
                                 "mounts": [{"volume": "data", "path": "/data"}, {"volume": "cold", "path": "/cold"}]}))
-elif cmd == "early":  # early: workload early mounting volume early
-    out(put("volume", "early", {"class": "pinned", "size": "1Gi"}),
-        put("workload", "early", {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8081}],
-                                 "mounts": [{"volume": "early", "path": "/early"}]}))
+elif cmd == "early":  # early [HOLD]: workload early mounting volume early, held when HOLD is given
+    w = {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8081}], "mounts": [{"volume": "early", "path": "/early"}]}
+    if args:
+        w["hold"] = args[0]
+    out(put("volume", "early", {"class": "pinned", "size": "1Gi"}), put("workload", "early", w))
+elif cmd == "late":  # late: workload late mounting volume late (B.1)
+    out(put("volume", "late", {"class": "pinned", "size": "1Gi"}),
+        put("workload", "late", {"image": "docker.io/library/busybox:1.37", "ports": [{"port": 8082}],
+                                "mounts": [{"volume": "late", "path": "/late"}]}))
 elif cmd == "now":
     print("%.3f" % time.time())
 elif cmd == "since":  # since T: seconds from T (a Unix time or RFC 3339) to now
@@ -226,6 +247,7 @@ say "running on $(uname -s) $(uname -m), a period of $P s"
 step "0 A server, a tenant, the backup target and a fake node"
 TOKEN_owner=$("$BIN" token add --file "$TOK" --person owner --role admin | tail -1)
 "$BIN" token add --file "$TOK" --node "$NODE" | tail -1 >"$WORK/token.node"
+"$BIN" token add --file "$TOK" --node "$NODE0" | tail -1 >"$WORK/token.node0"
 [ -n "$TOKEN_owner" ] && [ -s "$WORK/token.node" ] || fail "token add printed no token"
 start
 py tenant a >"$WORK/tenant.json"
@@ -465,8 +487,101 @@ say "PASS L1.8 a volume with backup off, and a volume with no target, are ordere
 say ""
 say "SKIP L1.9 what-if with the node silent names the volumes whose backups would stop: what-if evaluates controller:instances, diagnoses and outcomes only (internal/controllers/whatif.go), so the line is dropped, as the plan allows"
 
+# ======================================================================================
+step "B.1 A volume its node has not reported made"
+# fake-0's folder for volumes is a file: it can make no volume, and reports each one missing.
+# Its answer to a backup order, were one sent, is a failure, so a run ordered would be counted.
+mkdir -p "$A0"
+: >"$A0/volumes"
+printf '%s\n' "failed:the volume is not made on this node: nothing to back up" >"$A0/backup-script"
+fake0_up
+inlog 30 "$WORK/fake0.log" "welcomed "
+py late >"$WORK/late.json"
+nx 0 apply -f "$WORK/late.json" --tenant a
+nx 0 get volume late --tenant a --field id
+LID=$OUT
+end=$((SECONDS + 30))
+until [ "$(fieldq volume_node late a node)" = "$NODE0" ]; do
+	[ "$SECONDS" -ge "$end" ] && fail "volume late is not fixed on $NODE0 within 30 s (node: $(fieldq volume_node late a node)): $(decs "$LID" 0.0 | tail -3)"
+	sleep 0.2
+done
+inlog 30 "$WORK/fake0.log" "volume a/late missing"
+WAIT=$((2 * P + SLACK))
+sleep $WAIT
+decs "$LID" 0.0 >"$WORK/b1.txt"
+grep -F 'controller:backups' "$WORK/b1.txt" && fail "controller:backups decided about volume late before its node reported it made"
+nx any get volume_backup late --tenant a
+[ "$CODE" != 0 ] || fail "volume late has a volume_backup record before its node reported it made: $OUT"
+grep -F "backup a/late run" "$A0/orders" 2>/dev/null && fail "$NODE0 was sent a backup order for volume late before it reported it made"
+CONTENTS=$(field volume_node late a contents)
+[ "$CONTENTS" = new ] || fail "volume late's contents read $CONTENTS while $NODE0 reports it missing"
+nx 0 explain volume late --tenant a
+need "has not reported it made" "explain volume late"
+say "$OUT" | grep -F 'has not reported it made' | head -1 | sed 's/^ */  /'
+say "  volume late, fixed on $NODE0 and reported missing there, contents $CONTENTS: in $WAIT s no decision of controller:backups, no volume_backup record, no order"
+printf 'done\n' >"$A0/backup-script"
+rm -f "$A0/volumes"
+T1=$(py now)
+MADEL=$(waitdec 90 "$LID" 0.0 "its data now exists there")
+MADE_IX=${MADEL%% *}
+say "  $MADEL" | cut -c1-200
+ORDL=$(waitdec $((P + SLACK + 5)) "$LID" "$MADE_IX" " orders run ")
+ORD_IX=${ORDL%% *}
+FIRST=$(decs "$LID" 0.0 | grep -F ' orders run ' | head -1)
+[ "${FIRST%% *}" = "$ORD_IX" ] || fail "volume late's first run was ordered before its contents read existing: $FIRST"
+GOODL=$(waitdec $((P + SLACK + 5)) "$LID" "$ORD_IX" " made backup ")
+say "  $ORDL" | cut -c1-200
+say "  $GOODL" | cut -c1-200
+FAILS=$(field volume_backup late a failures)
+[ "$FAILS" = 0 ] || fail "volume late's record counts $FAILS failures"
+MADE_S=$(py since "$T1")
+say "PASS a volume its node has not reported made has no run ordered and no failure counted; the run is ordered when the node reports it made (on $NODE0 with the volume missing: $WAIT s with no decision of controller:backups, no record, no order; once the node could make it, the volume read existing at index $MADE_IX, the first run was ordered at $ORD_IX and was good, failures $FAILS; $MADE_S s from the fix to now, most of it the instance's restart backoff)"
+
+# ======================================================================================
+step "B.2 A volume whose every workload is held"
+# Volume early, mounted by workload early alone and backed up every period since L1.8.
+py early recovering >"$WORK/early-held.json"
+nx 0 apply -f "$WORK/early-held.json" --tenant a
+nx 0 get workload early --tenant a --field index
+HIX=$OUT
+sleep 1
+N1=$(grep -cF "backup a/early run" "$A/orders")
+sleep $((WAIT - 1))
+N2=$(grep -cF "backup a/early run" "$A/orders")
+decs "$EID" "$HIX" >"$WORK/b2.txt"
+grep -F ' orders run ' "$WORK/b2.txt" && fail "a run of volume early was ordered under the hold"
+grep -F 'opens error[R0307]' "$WORK/b2.txt" && fail "R0307 opened on volume early under the hold"
+[ "$N1" = "$N2" ] || fail "fake-a was sent $((N2 - N1)) backup orders for volume early under the hold"
+WD=$(grep -F ' is withdrawn' "$WORK/b2.txt" | head -1)
+nx 0 explain volume early --tenant a
+need "every workload that mounts it is held" "explain volume early"
+say "$OUT" | grep -F 'every workload that mounts it is held' | head -1 | sed 's/^ */  /'
+[ -n "$WD" ] && say "  $WD" | cut -c1-200
+say "  held at index $HIX: in $WAIT s no run ordered, no R0307, and fake-a sent no new order ($N2 orders for a/early before and after)"
+py early none >"$WORK/early-lift.json" # a lift sets "hold": "none" (P0523 refuses a put that leaves it out)
+T2=$(py now)
+nx 0 apply -f "$WORK/early-lift.json" --tenant a
+nx 0 get workload early --tenant a --field index
+LIX=$OUT
+ORDL=$(waitdec $((P + SLACK)) "$EID" "$LIX" " orders run ")
+ORD_IX=${ORDL%% *}
+nx 0 get volume_backup early --tenant a --at "$ORD_IX" --field run_at
+LIFTED=$(py diff "$T2" "$OUT")
+py le "$LIFTED" "$P" || fail "volume early's run was ordered $LIFTED s after the hold was lifted, past a period ($P s): $ORDL"
+GOODL=$(waitdec $((P + SLACK + 5)) "$EID" "$ORD_IX" " made backup ")
+say "  $ORDL" | cut -c1-240
+say "  $GOODL" | cut -c1-200
+STALE="R0307 did not open"
+case $ORDL in *"opens error[R0307]"*)
+	waitdec $((P + SLACK + 5)) "$EID" "$ORD_IX" "R0307 ends" >/dev/null
+	STALE="R0307 opened with the order, the newest good backup being more than two periods old, and ended at the good run"
+	;;
+esac
+say "PASS a volume whose every workload is held has no run ordered; one is ordered when a hold lifts (held $WAIT s from index $HIX with no order; lifted at $LIX, a run ordered $LIFTED s after and good; $STALE)"
+
 nx 0 status --field undeclared_reads
 [ "$OUT" = 0 ] || fail "undeclared reads: $OUT"
+say "PASS status reads undeclared_reads 0"
 grep -i 'panic' "$D.err" "$D.out" && fail "the server panicked"
 stop
 [ -s "$NEXTGEN_READ_CHECK" ] && fail "a nested read of the store: $(head -3 "$NEXTGEN_READ_CHECK")"

@@ -549,3 +549,114 @@ The rule was restored and the script passed.
 ### The feature-table sentence
 
 Release 11 (node protocol 15) declares declared files stored once by digest and a tenant's files quota, and refuses at plan each one it does not build. It carries a release 10 store forward in one finalize entry, with the file record's two new sub-fields.
+
+## Build log: B
+
+Slice B, built on `9e4c785` (release 11, open). No seed, protocol or pin changed: S0 had declared every read this slice uses.
+
+### What was built
+
+- **`controller:backups` waits for a volume to be made** (`internal/controllers/backups.go`). It reads the volume's `volume_node.contents`. Until that reads `existing`, no run is ordered, none is counted failed, no record is written and R0307 does not open. `controller:instances` writes `existing` once the node reports the volume made or attached. `explain` names the wait: "node N has not reported it made".
+- **It orders no run while every workload that mounts the volume is held.** It lists the volume's referrers and keeps the live workloads whose `mounts` refer to it. When there is at least one, and every one has a `hold` other than `none`, no run is ordered and R0307 does not open. `explain` says "every workload that mounts it is held (NAMES)". A volume that no live workload mounts is backed up as before. A retiring workload is not counted.
+- **A run in flight when either rule begins is withdrawn,** with no failure counted: "run R is withdrawn, and no failure is counted: WHY". The node is not told to stop a run it has started, and its report of that run is not taken.
+- **Both rules join the pause that already held runs** while a volume is made from a backup and while R0308 is open. The period then starts again from the newest good backup, or, for a volume with none, when the pause ends. So a lifted hold, or a volume just made, gets a run at once when one is owed.
+- **A `targets` read of a named field now invokes the controller** (`internal/controllers/feed.go`). S0's log says a changed workload invokes `controller:backups` for the volumes it mounts. The runtime did not do this: a `targets` step led only to the references an update dropped, and only when the update set a field that holds references. So a change of `hold` invoked nothing. Now, at an insert or at an update that sets the read field, the step leads to every object the row refers to, now and just before the change. A `targets` read of a row's state, which `controller:instances` and `controller:retirement` declare, behaves as before.
+- **`controller:sign-in` computes the code's end from `made`** (`internal/controllers/signin.go`): made plus the code's life, as `view.LiveSignIns` computes it. The gateways are kicked then, if that is before the sign-in's end. A sign-in whose life was shortened now keeps its due. Before, the due was computed from the end less the full lifetime, fell before made and was skipped, and the code went only at the sessions' own resend, up to 5 s late.
+
+**How the control plane's rule and the node's own hold meet.** The control plane now orders a backup only once the node has reported the volume made. That holds for every node: an agent at any protocol version, an agent older than bak1st, and the fake node. The agent's own hold stays ("Build log: bak1st"): it holds an ordered run for up to five minutes while it is still making the volume. It covers what the control plane cannot see from its record. Examples are the gap between the node's report and `controller:instances` writing `existing`, and a record that reads `existing` while the node no longer has the volume. Each check covers the other's gaps. With the control plane's rule in place, the agent's hold should rarely be reached. Neither the agent nor a real node was run in this slice.
+
+Files: `internal/controllers/backups.go`, `signin.go` and `feed.go`; `scripts/backup-schedule.sh` (steps B.1 and B.2, a second fake node and the undeclared-reads line as a PASS line); `scripts/first-admit.sh` (step 10, the fake-node half).
+
+### Differences from the plan, and why
+
+- **`feed.go` changed.** The brief gave this slice `backups.go` and `signin.go`. Without the change, a hold set or lifted invokes nothing, so a lift would order no run until some other change came. The file is in the package that this slice and slice P hold. No declaration changed.
+- **The sign-in line is in `first-admit.sh`, step 10.** That step already runs a server with a 6 s code life, a fake node and the dump of what the node was sent, and it measures the full-life case.
+- **The not-made window comes from a fake node that cannot make volumes.** fake-0's folder for volumes is a file, so `stat` fails and it reports each volume missing. It is first by name, so the new workload `late` is placed there. Removing the file lets the next generation make the volume.
+
+### Shortcuts
+
+- The change outside the named files, `feed.go`, as above.
+- The step's figure from the fix to the first run (7.8 s) is mostly the instance's restart backoff on fake-0. What is shown is the order of entries: contents `existing` at one index, and the first run ordered at the next.
+- The code's due is registered under the declared due on `sign_in.ends`, as before. The declaration has no due on `made`, and none was needed to kick the gateways.
+
+### Pins
+
+Unchanged. `nextgen debug seed --check` printed `ok sha256:e3360f54c304c8faf86ad9359168295cd8a7e5e2b8c47c856b7fae34dbd53f84` and `nextgen debug protocol --check` printed `ok sha256:9d95bb373a5fc0877a71155c45610d7b56e34f99cbe53d6257641b92d37d881d`, the same as on `9e4c785`.
+
+### Results
+
+`scripts/backup-schedule.sh`, on a laptop with fake nodes and a 3 s period. Every earlier step passed unchanged, then:
+
+```text
+PASS a volume its node has not reported made has no run ordered and no failure counted; the run is ordered when the node reports it made (on fake-0 with the volume missing: 8 s with no decision of controller:backups, no record, no order; once the node could make it, the volume read existing at index 1.143, the first run was ordered at 1.144 and was good, failures 0; 7.81 s from the fix to now, most of it the instance's restart backoff)
+PASS a volume whose every workload is held has no run ordered; one is ordered when a hold lifts (held 8 s from index 1.150 with no order; lifted at 1.163, a run ordered 0.032 s after and good; R0307 opened with the order, the newest good backup being more than two periods old, and ended at the good run)
+PASS status reads undeclared_reads 0
+PASS all steps
+```
+
+`scripts/first-admit.sh`, step 10, with the code's life at 6 s under the test hook:
+
+```text
+PASS 7.10 five minutes after the admit the node is sent the sign-in without its code
+    a sign-in admitted with a life of 20 s: fake-b is sent it until 2026-12-12T22:26:02Z, with no code 10 ms after its code's end (2026-12-12T22:25:42Z + 6 s)
+PASS a sign-in with a shortened life stops sending its code at the code's end (life 20 s, code 6 s: the code gone 10 ms after its end)
+```
+
+The same step against a binary built from `9e4c785` failed, as the rule says it should: "the sign-in with a life of 20 s was sent without its code 3248 ms after its code's end (2026-12-12T22:26:16Z + 6 s), not within a second". That is the sessions' 5 s resend. One run; a base run can pass by chance about one time in five.
+
+In step B.1, `explain volume late` printed: "waiting volume a/late: node fake-0 has not reported it made; no backup is ordered, none is counted failed and R0307 does not open until it does. No due time: the wait ends with a change to volume_node.contents, a read it declared". In B.2, `explain volume early` printed: "waiting volume a/early: every workload that mounts it is held (early); no backup is ordered and R0307 does not open until a hold is lifted. No due time: the wait ends with a change to workload.hold, a read it declared, or to workload.mounts, a read it declared".
+
+Also run on this tree:
+
+- `scripts/precheck.sh scripts/backup-schedule.sh`, with `NEXTGEN` unset: build, vet, imports, `stage1`, `stage1-symlink` and `backup-schedule` passed; `PRECHECK PASS (logs removed)`.
+- The rest were run with `NEXTGEN` set to a binary built from this tree, after the pre-check had built and vetted it:
+- `scripts/first-admit.sh` (the fake-node steps, step 7 running `scripts/sign-in-cp.sh`): every step passed.
+- `scripts/backup-restore.sh`: `PASS all steps`.
+- `scripts/stage2.sh`: `PASS`.
+- `scripts/controllers.sh`, run because the runtime's `targets` step changed: `PASS`.
+- `scripts/sign-in-cp.sh`, on its own as well: `sign-in-cp: every step passed`.
+- `go test ./internal/controllers/` passed; `gofmt -l cmd internal` printed nothing.
+
+**The break.** The read of `hold` was ignored, with `mountersHeld` taking every hold as `none`. `scripts/backup-schedule.sh` then passed every step through B.1 and failed B.2:
+
+```text
+1.158 controller:backups volume early: volume a/early: orders run 27b10c0d on node fake-a [update volume_backup early]
+1.165 controller:backups volume early: volume a/early: orders run e0e8da42 on node fake-a [update volume_backup early]
+FAIL in step "B.2 A volume whose every workload is held": a run of volume early was ordered under the hold
+```
+
+The read was restored, and the script passed.
+
+**Not run here:** a real agent or node; a real five-minute code; `scripts/raise-rehearsal.sh`; and every script not named above. `feed.go` without its change was not run. That a lift would then order nothing is read from the code.
+
+### Limits
+
+- A run the node has already started when a hold begins is not stopped. Its backup reaches the target and is not recorded. A volume made later with `from_backup: newest` could take it, since `newest` is the target's newest. This is inferred from ADR 0006's wording and was not run.
+- A volume that one held workload and one unheld workload mount is backed up, by the plan's rule "every workload".
+- `existing` is written by `controller:instances` only for a volume that a workload with an instance mounts. A volume fixed on a node whose workload was deleted before the node reported it made is never backed up. The node holds nothing of it to back up.
+- When a hold, or a volume not yet made, outlasts two periods from the newest good backup, R0307 opens at the lift together with the run ordered then, and ends at that run's good report. B.2 shows this.
+- The `targets` change invokes `controller:backups` for every object a workload refers to when its `hold` or `mounts` changes: secrets, file contents, the volumes. For anything but a volume the controller does nothing. The cost was not measured.
+
+### Assumptions, each new: for the owner to overturn
+
+1. "Every workload is held" needs at least one live workload that mounts the volume. A retiring workload is not counted (design).
+2. A run in flight when a hold begins, or when a volume is found not made, is withdrawn with no failure counted. Its report is not taken even if it says done, and the node is not told to stop it (design).
+3. After a hold or a not-made volume, the period starts again from the newest good backup, as after R0308 and a restore. So a long hold opens R0307 at its lift until the run ordered then is good. The alternative is a clock paused by the hold, measured from the lift. It needs state that the record does not hold: a field, and so a change to the seed (design).
+4. A `targets` read of a named field leads to every object the row refers to now and just before the change, at an insert or at an update that sets the field. A state read is unchanged (code).
+5. A sign-in whose `made` does not parse gets no code due. A code whose end falls at or after the sign-in's end is left to the end's due (code).
+
+### Sentences for the ADRs and CONTEXT.md
+
+- ADR 0006, after the sentence on the node's hold: "The control plane orders no backup of a volume until its node has reported it made, and counts no failure for it. The node's own hold covers what the control plane's record cannot see. No backup is ordered while every workload that mounts the volume is held, so a half-restored volume is not listed as backed up. A run already ordered is withdrawn; one the node has started is not stopped."
+- ADR 0025: "A gateway is sent a sign-in's code for five minutes from the sign-in's made time, whatever its life."
+- ADR 0030: "A `targets` read of a named field leads to every object the row refers to, now and just before the change. A `targets` read of a row's state leads only to the objects it stopped referring to."
+
+### Invariants
+
+- No backup is ordered for a volume whose node has not reported it made, and no failure is counted for it.
+- No backup is ordered while every live workload that mounts the volume is held.
+- A gateway is not sent a sign-in's code after made plus the code's life.
+
+### The feature-table sentence
+
+`controller:backups` orders no run of a volume its node has not reported made, nor while every workload that mounts it is held, and orders one when the hold lifts. `controller:sign-in` drops a sign-in's code at the code's end whatever the sign-in's life.

@@ -195,8 +195,9 @@ func (g Grants) Authorize(ctx context.Context, r Request) error {
 	if r.Principal.Below() && r.Op != Plan && r.Op != Apply && r.Op != Approve {
 		// The token's own line limits it, so an actor that also holds a grant on the root
 		// gains nothing through this token: it reads through Scope, and writes through Check.
-		// scripts/what-if.sh matches the words up to "history and diff".
-		return fmt.Errorf("error[%w] %s may not %s: this token holds on %s, below the root, so it may only read that tenant and the tenants below it, through get, list, history and diff; it writes there through plan, apply, approve and the secret commands but adopt", ErrDenied, r.Principal.Actor(), r.Op, r.Principal.Tenant)
+		// The reads named are the commands of the routes that check a read's scope
+		// (internal/api, server.go, authAs with scoped true).
+		return fmt.Errorf("error[%w] %s may not %s: this token holds on %s, below the root, so it may only read that tenant and the tenants below it, through get, list, history, diff, types, referrers, usage, changesets, decisions, subscribe, view workload, explain, logs, what-if and the secret lists; it writes there through plan, apply, approve and the secret commands but adopt", ErrDenied, r.Principal.Actor(), r.Op, r.Principal.Tenant)
 	}
 	held, err := g.Store.GrantsOf(ctx, r.Principal.ID)
 	if err != nil {

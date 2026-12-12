@@ -23,12 +23,12 @@ var modes = map[string]mode{
 	"test":       {"test crash POINT[@N]   (the server needs NEXTGEN_TEST_HOOKS=1)", cli.Test},
 	"check":      {"check outcomes", cli.Check},
 	"plan":       {"plan -f FILE --tenant T [--timing]", cli.Plan},
-	"apply":      {"apply -f FILE --tenant T [--request-id ID] [--timing] | apply --approval A --tenant T", cli.Apply},
+	"apply":      {"apply -f FILE --tenant T [--request-id ID] [--timing] [--wait|--no-wait] | apply --approval A --tenant T [--request-id ID] [--wait|--no-wait]   (" + cli.ApplyExits + ")", cli.Apply},
 	"approve":    {"approve -f FILE --tenant T [--request-id ID]", cli.Approve},
 	"delete":     {"delete KIND NAME --tenant T [--request-id ID]", cli.Delete},
 	"volume":     {cli.VolumeUsage, cli.Volume},
 	"server":     {serverUsage, runServer},
-	"view":       {"view workload NAME --tenant T [--field F]", cli.View},
+	"view":       {"view workload NAME --tenant T [--field F] | view volume NAME --tenant T", cli.View},
 	"node":       {"node NAME [--field incarnation|session|refusals|key|run|classes|runtime] | node remove NAME", cli.Node},
 	"explain":    {"explain --changeset C | --request R [--actor A] | --id ID | KIND NAME --tenant T [--json] [--field F]", cli.Explain},
 	"get":        {"get KIND NAME --tenant T [--at INDEX|TIME] [--field F] | get --id ID [--at INDEX|TIME]", cli.Get},
@@ -43,7 +43,7 @@ var modes = map[string]mode{
 	"id":         {"id", cli.ID},
 	"secret":     {cli.SecretUsage, cli.Secret},
 	"sign-in":    {cli.SignInUsage, cli.SignIn},
-	"token":      {"token add --file F (--person P [--agent A] --role admin [--tenant T] | --node NAME) [--out CREDENTIAL [--server URL] [--authority PIN]] | token remove --file F (--person P [--agent A] | --node NAME)", cli.Token},
+	"token":      {"token add --file F (--person P [--agent A] --role admin|reader [--tenant T] [--expires D] | --node NAME) [--out CREDENTIAL [--server URL] [--authority PIN]] | token list --file F | token remove --file F (--person P [--agent A] | --node NAME | --hash PREFIX)", cli.Token},
 	"log":        {logUsage, runLog},
 	"logs":       {cli.LogsUsage, cli.Logs},
 	"restore":    {restoreUsage, runRestore},
@@ -55,7 +55,8 @@ var modes = map[string]mode{
 	"supervise":  {superviseUsage, runSupervise},
 }
 
-// Exit codes: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost.
+// Exit codes: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost; apply's wait adds
+// 5, an outcome failed or a diagnosis is open, and 6, the wait ended first (cli.ApplyExits).
 const (
 	exitOK       = 0
 	exitError    = 1

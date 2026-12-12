@@ -62,7 +62,8 @@ const (
 	// release 10's shapes (plans/release-10-shapes.md): a gateway's built-in sign-in
 	// (SignIn.built_in) and a members route (Route.members); an instance's tenant path
 	// (Assignment.tenant); and a volume's backup and restore orders and the node's runs
-	// (Volume.backup, Volume.restore, Report.backups). Release 10 fills none of them. The slice
+	// (Volume.backup, Volume.restore, Report.backups). Two tenants' slice N2 fills the tenant
+	// path, and the sign-in, members and backup slices fill theirs, each only for a session at 14 and above. The slice
 	// that fills one withholds it from a session below its version, as GroupsSince does.
 	BuiltInSince = 14
 	TenantSince  = 14

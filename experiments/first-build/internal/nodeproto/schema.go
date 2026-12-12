@@ -285,7 +285,8 @@ type Assignment struct {
 	// plans/two-tenants.md, N2): ["a"] for an instance of tenant a, empty for the root's. The
 	// node places the instance's cgroup under one for each tenant on the path, so tenants share
 	// the node's CPU by weight. An older agent ignores it and keeps today's layout, so it may
-	// be sent to any session. Release 10 fills none.
+	// be sent to any session. The control plane fills it for a session at version 14 and above
+	// (internal/session, tenant.go) and sends a session below 14 none (TenantSince).
 	Tenant []string `json:"tenant,omitempty"`
 }
 

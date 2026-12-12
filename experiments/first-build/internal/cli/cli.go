@@ -1,5 +1,6 @@
 // Package cli holds the command-line tool's client commands. Each returns the process's exit
-// code: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost.
+// code: 0 ok, 1 error, 2 rejected, 3 over its share, 4 connection lost; apply's wait adds 5 and 6
+// (applywait.go, ApplyExits).
 package cli
 
 import (
@@ -795,6 +796,9 @@ func Token(args []string) int {
 	}
 	if *out != "" {
 		cred.Token, cred.Actor, cred.Roles, cred.Made = tok, p.Actor(), roles, madeNow()
+		if !until.IsZero() {
+			cred.Expires = until.UTC().Format(time.RFC3339Nano)
+		}
 		cred.Tenant = "root"
 		if p.Below() {
 			cred.Tenant = p.Tenant

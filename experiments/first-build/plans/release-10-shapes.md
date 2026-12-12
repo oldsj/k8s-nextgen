@@ -75,7 +75,7 @@ A finalize entry carries a new kind, a new field with a default, a widened enum 
 
 ## 4. A protocol 13 agent
 
-It holds a session at 13, as before, and versions 10 to 12 are still spoken. Every new field is a pointer or a list left out when empty, and release 10 fills none, so a session of any version is sent what release 9 sent it. The slice that fills one gates it in `internal/session` beside `GroupsSince` (`BuiltInSince`, `TenantSince`, `BackupSince`, all 14). If a 13 agent were sent each new field anyway:
+It holds a session at 13, as before, and versions 10 to 12 are still spoken. Every new field is a pointer or a list left out when empty. Release 10 as declared filled none; since two tenants' slice N2 the tenant path is filled, for a session at 14 and above only, so a session below 14 is still sent what release 9 sent it. The slice that fills one gates it in `internal/session` beside `GroupsSince` (`BuiltInSince`, `TenantSince`, `BackupSince`, all 14). If a 13 agent were sent each new field anyway:
 
 - `built_in`: ignored, so the sign-in host sends browsers nowhere. This fails closed, but by accident.
 - A `members` route: not served, so it fails closed.
@@ -209,7 +209,7 @@ The raise's plan gives each new field the compiled seed's number (tenant 5 and 6
 ### Invariants
 
 - Every shape release 10 declares and does not build is refused at plan by name. Nothing half-built is applied.
-- Release 10 fills no field of protocol 14, so every session is sent what release 9 sent it.
+- Release 10 as declared filled no field of protocol 14, so every session was sent what release 9 sent it. Since two tenants' slice N2 it fills the tenant path for a session at 14 and above, and a session below 14 is still sent what release 9 sent it.
 - A release 9 store and a release 8 store are each carried forward in one finalize entry. Release 9 then refuses the raised store (P0506) and writes nothing.
 - `BackupsDeclaration` is checked against the seed on every `debug seed --check`, so its names cannot drift before L1 seeds it.
 

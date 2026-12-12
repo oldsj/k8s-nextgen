@@ -177,8 +177,10 @@ func (in *invocation) buckets() *diag.Buckets {
 // Explain answers, for the object id, why each controller that acts on its kind has or has
 // not acted. It reads the store only through v, which the caller closes, and it changes
 // nothing: no decision is proposed, no due time or observation is registered, and no damping
-// bucket is touched.
-func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*view.ControllerSection, error) {
+// bucket is touched. may is the reader's scope, as the decisions route gives it (internal/api,
+// scope.go): a last decision's cause that names an object of a tenant may refuses names no
+// identity (view.CauseIn). A nil may reads every tenant.
+func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID, may func(tenant ident.ID) bool) (*view.ControllerSection, error) {
 	r := c.rt
 	if c.ctx == nil {
 		return nil, nil // the controllers have not started
@@ -233,7 +235,7 @@ func (c *Controllers) Explain(ctx context.Context, v store.View, id ident.ID) (*
 		}
 		if last != nil {
 			a.Last = &view.DecisionFact{Index: last.Index.String(), Controller: ctl.p.Controller, Reason: last.Reason, Rows: last.Rows}
-			a.LastCause = view.Cause(v, *last)
+			a.LastCause = view.CauseIn(v, *last, may)
 		}
 
 		// Evaluated now, and not applied.

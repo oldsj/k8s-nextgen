@@ -307,3 +307,37 @@ func holdsText(h held) string {
 	}
 	return fmt.Sprintf("its workloads hold %s and the quotas of the tenants below it %s", diag.Bytes(h.workloads), diag.Bytes(h.quotas))
 }
+
+// MemoryQuota is tenant t's memory quota and what it holds of it, charged as checkMemory
+// charges it before a changeset: the declared memory of the live workloads in t and below it,
+// down to the quota'd tenants below it, and those tenants' quotas (below). quota 0 is none,
+// and then nothing is read past t's own object. The root has none. `nextgen usage` prints it
+// (internal/api, usage.go).
+func MemoryQuota(v store.View, t store.Tenant) (quota, workloads, below int64, err error) {
+	if t.Parent == t.ID {
+		return 0, 0, 0, nil // the root
+	}
+	o, err := v.ObjectByID(t.ID)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	root, err := v.Tenant(kinds.RootTenant)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	m := &memoryTree{v: v, t: t, wls: map[ident.ID]*pending{}, tenants: map[ident.ID]*pending{}, krs: map[ident.ID]kinds.KindRev{}}
+	if quota, err = m.quota(o, overlay{}); err != nil || quota == 0 {
+		return 0, 0, 0, err
+	}
+	if m.tk, err = v.Kind(root.ID, "tenant"); err != nil {
+		return 0, 0, 0, err
+	}
+	if m.wk, err = v.Kind(root.ID, "workload"); err != nil {
+		return 0, 0, 0, err
+	}
+	h, err := m.charge(t.ID, overlay{})
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	return quota, h.workloads, h.quotas, nil
+}

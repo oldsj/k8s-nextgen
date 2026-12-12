@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/oldsj/k8s-nextgen/internal/admission"
 	"github.com/oldsj/k8s-nextgen/internal/authz"
 	"github.com/oldsj/k8s-nextgen/internal/ident"
 	"github.com/oldsj/k8s-nextgen/internal/kinds"
@@ -65,6 +66,19 @@ type TenantUsage struct {
 	// Draws is the tenant whose budget a write in this one is charged to: itself, the nearest
 	// above it with a budget, or "" if none (slice 3).
 	Draws string `json:"draws,omitempty"`
+	// Memory is the tenant's memory quota, if it has one (plans/two-tenants.md, slice G4).
+	Memory *MemoryUsage `json:"memory,omitempty"`
+}
+
+// MemoryUsage is a tenant's memory quota and what it holds of it, as plan charges it
+// (admission.MemoryQuota): the declared memory of the live workloads in it and below it, down
+// to the tenants below it with a quota, and those tenants' quotas. Nothing here is what the
+// nodes hold.
+type MemoryUsage struct {
+	Quota     int64 `json:"quota"`     // bytes
+	Workloads int64 `json:"workloads"` // bytes: the workloads' declared memory
+	Below     int64 `json:"below"`     // bytes: the quotas of the tenants below it that have one
+	Left      int64 `json:"left"`      // bytes: the quota less both, or 0 when they pass it
 }
 
 // BudgetUsage is one write budget's level, refilled to the running time of the reply.
@@ -172,7 +186,7 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ authz.Principal
 		pos   store.Position
 	}
 	var stack []frame
-	// visit reads one tenant's usage and levels, and adds it to the page if it has either.
+	// visit reads one tenant's usage, levels and memory quota, and adds it to the page if it has any.
 	visit := func(id ident.ID, path string, state store.State, depth int, draws string, asked bool) (frame, error) {
 		out.Visited++
 		u, err := v.Usage(id)
@@ -187,9 +201,24 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ authz.Principal
 		if len(bg.Levels) > 0 {
 			draws = path
 		}
-		if len(u.Rows) > 0 || len(bg.Levels) > 0 || asked {
+		// Its memory quota, charged as plan charges it (admission/quota.go).
+		var mem *MemoryUsage
+		if state == store.Live {
+			tt, err := v.TenantByID(id)
+			if err != nil {
+				return frame{}, err
+			}
+			q, wl, below, err := admission.MemoryQuota(v, tt)
+			if err != nil {
+				return frame{}, err
+			}
+			if q > 0 {
+				mem = &MemoryUsage{Quota: q, Workloads: wl, Below: below, Left: max(0, q-wl-below)}
+			}
+		}
+		if len(u.Rows) > 0 || len(bg.Levels) > 0 || mem != nil || asked {
 			tu := tenantUsage(v, id, path, state, u.Rows)
-			tu.Draws = draws
+			tu.Draws, tu.Memory = draws, mem
 			for i, l := range bg.Levels {
 				bu := BudgetUsage{Share: store.ShareChanges, Rate: l.Rate, Capacity: store.Bytes(l.Capacity()),
 					Level: store.Bytes(l.At(run)), AboveInMS: l.AboveIn(run), Running: run, Budget: l.Rate}

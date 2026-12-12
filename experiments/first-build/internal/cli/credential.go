@@ -37,7 +37,9 @@ import (
 )
 
 // Credential is a credential file: a bearer token and the one server it is for. Actor, Tenant,
-// Roles and Made are for the person reading it; the server is the judge of what the token may do.
+// Roles, Made and Expires are for the person reading it; the server is the judge of what the
+// token may do. Expires is also read before anything is sent: an expired credential is refused
+// here, with the next command, rather than by the server.
 type Credential struct {
 	Server    string   `json:"server"`              // http://127.0.0.1:PORT, or https://HOST:PORT with Authority
 	Authority string   `json:"authority,omitempty"` // the cluster authority's pin(s), sha256:HEX[,sha256:HEX]
@@ -45,7 +47,8 @@ type Credential struct {
 	Actor     string   `json:"actor,omitempty"`
 	Tenant    string   `json:"tenant,omitempty"` // where the token's roles hold, as a path
 	Roles     []string `json:"roles,omitempty"`
-	Made      string   `json:"made,omitempty"` // RFC 3339
+	Made      string   `json:"made,omitempty"`    // RFC 3339
+	Expires   string   `json:"expires,omitempty"` // RFC 3339, when the token's line expires; none, never
 }
 
 // The install's paths (scripts/home-trial/install.sh). Under NEXTGEN_TEST_HOOKS=1,
@@ -302,6 +305,15 @@ func ReadCredential(path string) (Credential, error) {
 		return cr, fmt.Errorf("credential file %s holds no token", path)
 	case cr.Server == "":
 		return cr, fmt.Errorf("credential file %s names no server", path)
+	}
+	if cr.Expires != "" {
+		at, err := time.Parse(time.RFC3339Nano, cr.Expires)
+		if err != nil {
+			return cr, fmt.Errorf("credential file %s: expires %q is not a time (RFC 3339)", path, cr.Expires)
+		}
+		if !time.Now().Before(at) {
+			return cr, fmt.Errorf("credential file %s has expired: its token's line expired at %s, so the server would refuse it, and nothing was sent. Ask whoever runs the cluster for a new credential (`nextgen token add --file TOKENS --person NAME --role ROLE --out FILE`), then remove this file", path, at.UTC().Format(authz.ShowTime))
+		}
 	}
 	return cr, nil
 }

@@ -383,7 +383,7 @@ func (s *Server) explain(w http.ResponseWriter, r *http.Request, p authz.Princip
 	}
 	if s.Controllers != nil {
 		e.Controllers = func(v store.View, id ident.ID) (*view.ControllerSection, error) {
-			return s.Controllers.Explain(r.Context(), v, id)
+			return s.Controllers.Explain(r.Context(), v, id, func(t ident.ID) bool { return mayShow(v, r, t) })
 		}
 	}
 	id := func(name string) (ident.ID, error) {

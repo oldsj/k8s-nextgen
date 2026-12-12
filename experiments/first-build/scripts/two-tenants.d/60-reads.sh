@@ -182,3 +182,22 @@ if [ -n "$R1_CS_STAGE" ]; then
 	lacks '"applied"' "a's reader explains the staged version's changeset: a secret's story is left out"
 fi
 pass R1.5 "a's explain of a workload that waits on a secret names the secret and no value"
+
+step "R1.6 a controller's cause in a's explain names no row of the root"
+# The fake node restarts as after a reboot: its session, a row of the root, changes, and the
+# instances controller places r1-alpha again, so its last decision was invoked by a row a may
+# not read.
+kill "$NPID" 2>/dev/null
+wait "$NPID" 2>/dev/null
+NEXTGEN_TOKEN="$TOKEN_node" "$BIN" fake run --server "http://$ADDR" --node "$NODE" --dir "$WORK/node" \
+	--script "$FAKE" --time-scale 10 --reboot >>"$WORK/node.out" 2>&1 &
+NPID=$!
+end=$((SECONDS + 30))
+until nx any explain workload r1-alpha --tenant a --json && [ "$CODE" = 0 ] && has '"last_cause": "a change at' && ! has "to workload r1-alpha"; do
+	[ "$SECONDS" -ge "$end" ] && fail "the root's explain of r1-alpha names no change to another row after the node restarted: $OUT"
+	sleep 0.5
+done
+say "the root's: $(say "$OUT" | grep -m1 '"last_cause"' | sed 's/^ *//')"
+as "$R1_READER" 0 explain workload r1-alpha --tenant a --json
+need "to an object this token may not read" "a's reader explains r1-alpha after the node restarted"
+pass R1.6 "a's explain of r1-alpha gives its controller's last cause without the root's row that invoked it"

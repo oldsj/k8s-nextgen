@@ -6,13 +6,15 @@ import (
 	"fmt"
 
 	"github.com/oldsj/k8s-nextgen/internal/api"
+	"github.com/oldsj/k8s-nextgen/internal/diag"
 )
 
 const UsageUsage = "usage --tenant T [--limit N] [--after ID] [--json]"
 
 // Usage prints what a tenant and each tenant below it have been charged for writing to the
 // control plane's log: entries and bytes, by share, with the heaviest actors in each
-// (plans/write-budgets.md, slice 1), one page of the tree at a time (slice 3).
+// (plans/write-budgets.md, slice 1), one page of the tree at a time (slice 3); and a tenant's
+// memory quota, what it holds and what is left (plans/two-tenants.md, slice G4).
 func Usage(args []string) int {
 	fs := flag.NewFlagSet("usage", flag.ContinueOnError)
 	tenant := fs.String("tenant", "", "the tenant's path, root/... (a bare name is under root)")
@@ -69,6 +71,13 @@ func PrintUsage(rep api.UsageReply) {
 		}
 		if t.Draws != "" {
 			fmt.Fprintf(Out, "  draws on the budget of %s\n", t.Draws)
+		}
+		if m := t.Memory; m != nil {
+			held := "its workloads hold " + diag.Bytes(m.Workloads)
+			if m.Below > 0 {
+				held += " and the quotas of the tenants below it " + diag.Bytes(m.Below)
+			}
+			fmt.Fprintf(Out, "  memory quota %s: %s; %s left\n", diag.Bytes(m.Quota), held, diag.Bytes(m.Left))
 		}
 		for _, b := range t.Budgets {
 			fmt.Fprintf(Out, "  write budget (%s): %d bytes a minute, %d at most; level now %d bytes", b.Share, b.Rate, b.Capacity, b.Level)

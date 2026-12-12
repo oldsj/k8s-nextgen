@@ -103,6 +103,7 @@ as "$WRITER_a" 0 plan -f "$WORK/q4-three.json" --tenant a
 need "memory quota: tenant root/a holds $(fig 768) of its $(q4fig "$Q") after this changeset" "alice's plan of three workloads"
 as "$WRITER_a" 0 apply -f "$WORK/q4-three.json" --tenant a
 need committed "alice's three workloads"
+as "$TOKEN_a" 0 usage --tenant a; need "memory quota $(q4fig "$Q"): its workloads hold $(fig 768); 256 MiB left" "a's own usage, read with a's token"
 put_json q4-fourth "$(q4wl q4-4 512Mi)" >/dev/null
 as "$WRITER_a" 2 apply -f "$WORK/q4-fourth.json" --tenant a
 need "error[Q0201] q4-4.memory: tenant root/a has a memory quota of $(q4fig "$Q"): its workloads hold $(fig 768), and this changeset asks 512 MiB more" "alice's fourth workload"

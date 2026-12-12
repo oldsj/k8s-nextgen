@@ -282,14 +282,18 @@ EOF
 o processes server $ns; o processes agent $na; o processes gateway $ng
 o supervisors count $nsup; o supervisors rss_b $suprss
 
-# Each running instance's sandbox: its cgroup, /sys/fs/cgroup/nextgen/<execution id>
-# (internal/agent/sandbox/cgroup.go), named by the instance in the agent's
-# DIR/exec/<id>/record.json (internal/agent/state). A cgroup with no process (an ended
-# execution not yet cleaned up) is not running and is left out.
+# Each running instance's sandbox: its cgroup, /sys/fs/cgroup/nextgen/<execution id> for a
+# session below protocol 14, or one level down in its tenant's group from 14,
+# /sys/fs/cgroup/nextgen/tenant-NAME/<execution id> or /sys/fs/cgroup/nextgen/root/<execution id>
+# (internal/agent/sandbox/cgroup.go; plans/two-tenants.md, N2), named by the instance in the
+# agent's DIR/exec/<id>/record.json (internal/agent/state). The groups themselves are not
+# executions. A cgroup with no process (an ended execution not yet cleaned up) is not running
+# and is left out.
 seen=" "
-for d in /sys/fs/cgroup/nextgen/*/; do
+for d in /sys/fs/cgroup/nextgen/*/ /sys/fs/cgroup/nextgen/root/*/ /sys/fs/cgroup/nextgen/tenant-*/*/; do
 	[ -d "$d" ] || continue
 	id=$(basename "$d")
+	case $(basename "$(dirname "$d")")/$id in nextgen/root | nextgen/tenant-*) continue ;; esac
 	procs=$(cat "$d/cgroup.procs" 2>/dev/null)
 	[ -n "$procs" ] || continue
 	name=

@@ -209,8 +209,10 @@ func isScalar(t reflect.Type) bool {
 // (SignIn.built_in) and a route's members (Route.members); an instance's tenant path
 // (Assignment.tenant); and a volume's backup and restore orders (Volume.backup,
 // Volume.restore) and the node's runs (Report.backups). Each is a pointer or a list left out
-// when empty, and release 10 fills none, so every session is sent what release 9 sent it. The
-// control plane still serves versions 10 to 13 (BuiltInSince, TenantSince, BackupSince).
+// when empty. Release 10 declared them and filled none; two tenants' slice N2 fills the tenant
+// path, for a session at 14 and above only, so a session below 14 is still sent what release 9
+// sent it. The control plane still serves versions 10 to 13 (BuiltInSince, TenantSince,
+// BackupSince).
 // Earlier versions stay pinned so their hashes are on record.
 const (
 	ProtocolMin = 10

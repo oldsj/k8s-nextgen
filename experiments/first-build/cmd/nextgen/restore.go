@@ -618,9 +618,25 @@ func doRestore(o restoreOpts) error {
 	say("    nextgen restore live")
 	say("  A drill never says it. Until it is said, `nextgen status` shows held, and every domain, certificate, route and DNS record shown by `nextgen get` says why.")
 	say("")
-	say("TOKENS ARE AS OF THE BACKUP (made %s). The restored token file holds exactly these %d lines, and each works again from the server's start, whatever was removed since:", m.Made, len(toks.Lines()))
+	// An expired line is restored as it was and is still refused, so it is not said to work.
+	now := time.Now()
+	var live, expired []authz.Line
 	for _, l := range toks.Lines() {
+		if l.Expired(now) {
+			expired = append(expired, l)
+		} else {
+			live = append(live, l)
+		}
+	}
+	say("TOKENS ARE AS OF THE BACKUP (made %s). The restored token file holds exactly %d lines, and each of these %d works again from the server's start, whatever was removed since:", m.Made, len(toks.Lines()), len(live))
+	for _, l := range live {
 		say("    %s", tokenLine(l))
+	}
+	if len(expired) > 0 {
+		say("  These %d have expired and stay refused (A0100): make a new token for each that is still wanted.", len(expired))
+		for _, l := range expired {
+			say("    %s; expired %s", tokenLine(l), l.Expires)
+		}
 	}
 	for _, name := range lost {
 		say("  Left out: the %d token line(s) of node %s, given as lost. The marker in the store names it: the server refuses every token of that node added before this restore (%s), whatever token file it reads.", lostLines[name], name, mk.At.Format(time.RFC3339Nano))
@@ -630,7 +646,7 @@ func doRestore(o restoreOpts) error {
 	}
 	if curRead {
 		var back, gone []string
-		for _, l := range toks.Lines() {
+		for _, l := range live {
 			if !had(cur, l) {
 				back = append(back, tokenLine(l))
 			}
@@ -671,7 +687,7 @@ func doRestore(o restoreOpts) error {
 			c = fmt.Sprintf("nextgen token add --file %s --node %s   # then give it to that node's agent (install.sh keeps it in /etc/nextgen/agent.env)", tokens, l.Name)
 		}
 		if l.Tenant != "" && l.Tenant != "root" && l.Type != "node" {
-			c += " --tenant " + l.Tenant + "   # read only, below the root" // the token stays bound to its tenant
+			c += " --tenant " + l.Tenant + "   # below the root: bound to that tenant and those below it" // the token stays bound to its tenant
 		}
 		if !seen[c] {
 			seen[c] = true

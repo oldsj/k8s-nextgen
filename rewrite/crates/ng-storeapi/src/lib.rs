@@ -18,6 +18,8 @@ pub enum StoreError {
     NotYet,
     Busy,
     Stopped,
+    /// The engine under the store failed in a way no other variant names: what it said.
+    Engine(String),
 }
 
 /// Why a call on a reader failed.

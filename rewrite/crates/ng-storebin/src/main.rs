@@ -175,6 +175,7 @@ async fn commit(State(m): State<Member>, Json(p): Json<Proposal>) -> Response {
         Err(StoreError::NotYet) => refused(StatusCode::TOO_EARLY, "not yet"),
         Err(StoreError::Busy) => refused(StatusCode::SERVICE_UNAVAILABLE, "busy"),
         Err(StoreError::Stopped) => refused(StatusCode::SERVICE_UNAVAILABLE, "stopped"),
+        Err(StoreError::Engine(_)) => refused(StatusCode::INTERNAL_SERVER_ERROR, "engine"),
     }
 }
 

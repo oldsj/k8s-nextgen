@@ -112,7 +112,7 @@ pub enum Caller { System, Tenant(Id) }                            // whose share
 pub struct Budget { pub caller: Caller, pub millis: u32 }
 
 // ng-storeapi: both errors derive Clone, Debug, PartialEq, Eq.
-pub enum StoreError { NotLeader { leader: Option<u64> }, Unknown, TooLarge, NotYet, Busy, Stopped }
+pub enum StoreError { NotLeader { leader: Option<u64> }, Unknown, TooLarge, NotYet, Busy, Stopped, Engine(String) }
 pub enum ReadError { Expired, Reset, Engine(String) }
 
 pub trait Store: Send + Sync + 'static {

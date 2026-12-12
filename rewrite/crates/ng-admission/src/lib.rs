@@ -165,7 +165,7 @@ fn fault(msg: &str) -> Reply {
 fn store_fault(e: &StoreError) -> Reply {
     match e {
         StoreError::NotLeader { .. } | StoreError::Busy => refusal(503, "S0503", &format!("the store cannot take a write now: {e:?}")),
-        StoreError::Unknown | StoreError::TooLarge | StoreError::NotYet | StoreError::Stopped => fault(&format!("the store failed: {e:?}")),
+        StoreError::Unknown | StoreError::TooLarge | StoreError::NotYet | StoreError::Stopped | StoreError::Engine(_) => fault(&format!("the store failed: {e:?}")),
     }
 }
 

@@ -173,7 +173,12 @@ impl Reads {
         };
         r.map_err(|e| match e {
             StoreError::NotYet => Fail::Bad("that index is not applied yet".into()),
-            StoreError::NotLeader { .. } | StoreError::Unknown | StoreError::TooLarge | StoreError::Busy | StoreError::Stopped => {
+            StoreError::NotLeader { .. }
+            | StoreError::Unknown
+            | StoreError::TooLarge
+            | StoreError::Busy
+            | StoreError::Stopped
+            | StoreError::Engine(_) => {
                 Fail::Fault(format!("the store cannot read: {e:?}"))
             }
         })

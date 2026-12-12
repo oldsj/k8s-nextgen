@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,6 +85,7 @@ type Agent struct {
 	prefix   netip.Prefix
 	node     netip.Addr
 	welcomed bool
+	proto    int       // the protocol version of the session last welcomed
 	adopt    *adoption // what adoption found, acted on at the first welcome
 	bootID   string    // this boot's ID
 	vols     *vols     // the node's volumes
@@ -103,6 +105,8 @@ type Agent struct {
 	rulesOff  bool // set when the agent stops everything: no rebuild after the table is removed
 
 	outputs atomic.Int32 // output requests being answered (output.go)
+
+	cpuWarned atomic.Bool // the tenants' CPU share was found not held (exe.go, cpuCheck)
 
 	// dialErr is the last connection failure logged: each distinct one is logged once, so an
 	// unknown token (401) says so in the agent's log, and a server that is down does not
@@ -248,9 +252,13 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 	}
 	ag.dialErr = ""
 	defer c.Close()
+	pmax, schema := nodeproto.ProtocolMax, nodeproto.SchemaHash()
+	if p, s, ok := testProtocolMax(); ok {
+		pmax, schema = p, s
+	}
 	hello := nodeproto.Hello{Node: ag.o.Node, Incarnation: ag.inc, Agent: ag.o.Version, Capability: nodeproto.CapabilitySignIn,
-		Schema: nodeproto.SchemaHash(), Inventory: ag.inventory(),
-		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: nodeproto.ProtocolMax, Release: ag.o.Release,
+		Schema: schema, Inventory: ag.inventory(),
+		ProtocolMin: nodeproto.ProtocolMin, ProtocolMax: pmax, Release: ag.o.Release,
 		Run: ag.run, Classes: []string{"sandbox"}, Runtime: ag.runtime}
 	// The boot (version 5): a new one tells the server the node restarted, so it counts the
 	// missing executions as lost at a restart, with no failure. A boot ID that does not parse
@@ -287,7 +295,7 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 		ag.logf("takes no work: release %d is above the cluster version %d plus one", ag.o.Release, w.ClusterVersion)
 		return ag.t.ReconnectCap, 0, false
 	}
-	ag.logf("welcomed %s", w.Session)
+	ag.logf("welcomed %s, protocol %d", w.Session, w.Protocol)
 	ag.attempt = 0
 	if w.ReconnectMs > 0 && w.ReconnectCapMs > 0 {
 		ag.t.ReconnectBase = time.Duration(w.ReconnectMs) * time.Millisecond
@@ -305,6 +313,22 @@ func (ag *Agent) connect() (time.Duration, int, bool) {
 	return ag.jitter(), 0, false
 }
 
+// testProtocolMax is a test hook (plans/two-tenants.md, N2.3): with NEXTGEN_TEST_HOOKS=1 and
+// NEXTGEN_TEST_PROTOCOL_MAX=P, a version this release still speaks below its newest, the agent
+// offers versions up to P only and names P's pinned schema, as `fake run --protocol` does, so
+// its session speaks P and it is sent nothing newer.
+func testProtocolMax() (int, string, bool) {
+	if os.Getenv("NEXTGEN_TEST_HOOKS") != "1" {
+		return 0, "", false
+	}
+	p, err := strconv.Atoi(os.Getenv("NEXTGEN_TEST_PROTOCOL_MAX"))
+	if err != nil || p < nodeproto.ProtocolMin || p >= nodeproto.ProtocolMax {
+		return 0, "", false
+	}
+	s, ok := nodeproto.Pinned[p]
+	return p, s, ok
+}
+
 func (ag *Agent) jitter() time.Duration {
 	d := ag.t.ReconnectBase << min(ag.attempt, 20)
 	if d <= 0 || d > ag.t.ReconnectCap {
@@ -320,6 +344,7 @@ func (ag *Agent) welcome(w *nodeproto.Welcome) error {
 	ag.mu.Lock()
 	first := !ag.welcomed
 	ag.welcomed = true
+	ag.proto = w.Protocol
 	if p, err := netip.ParsePrefix(w.Prefix); err == nil && p.Addr().Is6() {
 		ag.prefix = p.Masked()
 	} else if first {

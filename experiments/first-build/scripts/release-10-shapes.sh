@@ -419,17 +419,9 @@ for p in 13; do
 	say "fake-a offering 10 to $p: $(grep -F 'welcomed ' "$WORK/fake.$p.log" | tail -1); volume a/data made and attached; $(say "$OUT" | grep -F 'session ' | head -1 | sed 's/^ *//')"
 	fake_down
 done
-# The code that builds what a node is sent (internal/session and internal/view, and the agent's
-# own reports in internal/agent) names no field version 14 adds, and each is left out when
-# empty, so no session of any version is sent one.
-P=internal/session
-SETS=$(cd "$ROOT" && {
-	grep -rnwE 'BuiltIn|BuiltInSignIn|LiveSignIn|BackupOrder|RestoreOrder|Repository|BackupRun|Backups|Members' $P internal/view internal/agent
-	grep -rnE '\.(Backup|Restore)[[:space:]]*=[^=]|(Backup|Restore):[[:space:]]' $P internal/view internal/agent
-	grep -rnE '\.Tenant[[:space:]]*=[^=]|Tenant:[[:space:]]' $P
-})
-[ -z "$SETS" ] || fail "the code that builds a node's messages fills a version 14 field: $SETS"
-say "internal/session, internal/view and internal/agent fill none of SignIn.built_in, Route.members, Assignment.tenant, Volume.backup, Volume.restore and Report.backups"
+# The slices that build these fields now fill them (the node takes a backup, a tenant's CPU
+# share, the gateway's built-in sign-in), so the search of the code for a filled field is gone:
+# the fake node held to version 13, above, is the check that an older node is sent none.
 say "PASS 2.4 L0.4 a fake node held to version 13 holds a session against release 10 and is sent nothing version 14 adds: no instance's tenant, no backup or restore order (the pins of versions 10 to 13 are unmoved, step 1)"
 nx 0 status --field undeclared_reads
 [ "$OUT" = 0 ] || fail "undeclared reads: $OUT"

@@ -45,6 +45,9 @@ type exe struct {
 	id  string
 	dir string
 	r   *state.Record
+	// group is the cgroup group of the execution's tenant (sandbox.Group): "" when the session
+	// that sent it speaks a protocol below nodeproto.TenantSince, which keeps the layout before.
+	group string
 
 	state      string // pulling, running, exited, failed, stopped
 	pullErr    string
@@ -91,6 +94,7 @@ type oomSample struct{ boot, count int64 }
 func (ag *Agent) newExe(a nodeproto.Assignment, after *exe) *exe {
 	id := ExecID(a.Instance, a.Generation)
 	x := &exe{ag: ag, a: a, id: id, dir: ag.d.ExecDir(id), state: "pulling",
+		group: sandbox.Group(a.Tenant, ag.proto >= nodeproto.TenantSince),
 		limit: a.Memory, stopc: make(chan struct{}), done: make(chan struct{})}
 	if after != nil {
 		x.after = after.done
@@ -194,7 +198,7 @@ func (x *exe) start() bool {
 	raw, _ := json.Marshal(withoutSecretValues(a))
 	r := &state.Record{ID: x.id, Instance: a.Instance.String(), Generation: uint64(a.Generation), Phase: state.Preparing,
 		Image: a.Image, Args: a.Command, Env: envList(a.Env), Memory: a.Memory, Ports: portList(a.Ports),
-		Address: addr.String(), NetNS: ns, Veth: veth, Cgroup: sandbox.CgroupPath(x.id),
+		Address: addr.String(), NetNS: ns, Veth: veth, Cgroup: sandbox.CgroupPathIn(x.group, x.id),
 		Bundle: filepath.Join(x.dir, "bundle"), Runsc: ag.rs.Path, RunscRoot: ag.rs.Root,
 		RunscArgs: rootfsArgs(ag.o.RootfsWrites), CreatedBoot: state.BootNanos(), Assignment: raw,
 		Files: fileNotes(a.Files)}
@@ -288,8 +292,11 @@ func (x *exe) start() bool {
 		if err := sandbox.EnsureParent(); err != nil {
 			return err
 		}
-		if err := sandbox.CreateCgroup(r.ID, r.Memory); err != nil {
+		if err := sandbox.CreateCgroupIn(x.group, r.ID, r.Memory); err != nil {
 			return err
+		}
+		if x.group != "" {
+			ag.cpuCheck()
 		}
 		v4, err := ag.d.AllocIPv4(pool, r.Instance)
 		if err != nil {
@@ -380,6 +387,16 @@ func (x *exe) start() bool {
 	ag.mu.Unlock()
 	ag.logf("started %s", x.id)
 	return true
+}
+
+// cpuCheck logs, once for the process, that tenants do not share the node's CPU equally when
+// an execution was put in a tenant's group and the cpu controller is not on for the groups
+// (sandbox.CPUShared). The execution runs all the same: nothing is declared, so nothing is
+// refused (plans/two-tenants.md, decision 13).
+func (ag *Agent) cpuCheck() {
+	if ok, why := sandbox.CPUShared(); !ok && ag.cpuWarned.CompareAndSwap(false, true) {
+		ag.logf("tenants do not share this node's CPU equally: %s", why)
+	}
 }
 
 // watch polls memory every 200 ms, probes every 1 s, reads listening ports while not ready,

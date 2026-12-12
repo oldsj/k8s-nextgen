@@ -1240,3 +1240,66 @@ Not broken: the withheld cause in decisions, which no step reaches with a name o
 **Invariants shown:** an answer to a tenant's token names no object, identity, person or output byte of another tenant (R1.2, R1.3, R2.2, R2.3, R2.6). "Not yours" and "absent" are the same bytes on every route this slice opened (R1.2, R2.2, R2.5).
 
 **Feature-table sentence:** "Two tenants: a tenant's token explains, asks what-if, lists changesets and decisions, reads a workload's view and subscribes for its own tenants, each leaving the other out with no count; a tenant's admin lists its secrets; one actor holds four subscriptions (R1 and R2, `scripts/two-tenants.d/60-reads.sh` and `65-lists.sh`)."
+## Build log: N2, equal CPU between tenants on a node
+
+Built on `964d386`, release 10, node protocol 14. One builder, in its own worktree; nothing committed. No seed change, no release raise, no protocol change, no pin moved: `Assignment.tenant` was already in protocol 14 (release-10-shapes.md). No diagnosis code was needed.
+
+### What was built
+
+- **The control plane** (`internal/session/tenant.go`, new, and a gate in `serve.go`): a session at protocol 14 or above (`TenantSince`) is sent each instance's tenant path below the root, `["a"]` for tenant a, `["a","x"]` for a's tenant x, nothing for the root's. A session below 14 is sent none.
+- **The node** (`internal/agent/sandbox/cgroup.go`, `internal/agent/agent`): an execution assigned by a session at 14 gets its cgroup under a group for its tenant path's first name, `nextgen/tenant-a/<execution>`, or `nextgen/root/<execution>` for the root's own. The agent makes the group, turns the cpu controller on in `nextgen` for its children and gives the group `cpu.weight` 100. The group goes when its last execution's cgroup goes; the orphan pass at start removes an empty one. An execution assigned by a session below 14 keeps today's layout, `nextgen/<execution>`. If the cpu controller cannot be turned on, the execution runs and the agent logs once that tenants do not share the node's CPU equally.
+- **A test hook:** with `NEXTGEN_TEST_HOOKS=1`, `NEXTGEN_TEST_PROTOCOL_MAX=P` makes the agent offer versions up to P and name P's pinned schema, as `fake run --protocol` does. The agent's welcome line names the protocol: `welcomed SESSION, protocol N`.
+- **`scripts/two-tenants.d/80-cpu.sh`**, claiming `res.cpu=N2.1`. On the frame's fake node it always prints N2.0. With `TWO_TENANTS_SSH` it copies itself and a Linux binary to the machine and starts a server and an agent there, as `70-node.sh` does; without, it says so and exits 2. A share is the execution cgroup's `cpu.stat` `usage_usec` over the window, divided by the window times the machine's CPUs. Beside it the file prints the node's busy time from `/proc/stat` and the part the `nextgen` cgroup accounts for, and the processes that name the execution but sit outside its cgroup.
+
+### Results
+
+From `experiments/first-build`, against a test VM made a node by `scripts/stage4-vm.sh install` (Ubuntu, amd64, 2 CPUs, 3 GiB, runsc release-20261130.0, busybox 1.37 from the shared cache). A busy workload runs one shell loop for each CPU.
+
+- `TWO_TENANTS_SSH="<ssh command>" TWO_TENANTS_FILES=80 bash scripts/two-tenants.sh`: exit 0, "1 shown, 28 gaps, 11 listed, of 40 rows". The lines, word for word:
+  - `PASS N2.0 the control plane sends each instance its tenant path below the root at node protocol 14, as the frame's fake node holds it: ["a"] for a's n2-a, ["a","n2-x"] for a's tenant n2-x's n2-ax, ["b"] for b's n2-b, and none for the root's n2-root`
+  - `PASS N2.2 with b idle, a's instance uses every CPU (97.2% of the node's 2 CPUs over 10.05 s, b's eight idle instances 0.0%)`
+  - `PASS N2.1 b runs eight busy instances and a runs one: over 30 s a's instance gets between 40% and 60% of the node's CPU (45.5% over 30.06 s; b's eight 51.9%; the node busy 100.0%, of which the nextgen cgroup accounts for 97.4%)`
+  - `PASS N2.3 an agent at protocol 12 runs both tenants as before (a's one and b's eight instances ready, each execution's cgroup directly under the node's, no tenant's group; with b's eight busy, a's instance got 11.1% of the node's CPU over 30.04 s and b's 86.3%, against 45.5% with the groups: before protocol 14 the node's CPU is shared by execution)`
+- **Measured once, as asked:** a with one busy instance, b with four busy and four idle, over 30 s: a 47.5%, b 49.9%. Over three runs of the file, a against b: one against eight 45.2/51.8, 48.1/49.0, 45.5/51.9; one against four 48.3/48.8, 45.0/52.4, 47.5/49.9; at protocol 12, one against eight 11.2/85.8, 11.1/86.3. The rest of the node, about 3%, was the server, the agent and the machine.
+- Without `TWO_TENANTS_SSH`: N2.0 passes, then "80-cpu.sh: TWO_TENANTS_SSH is not set: no test machine, so the node steps (N2.1 to N2.3) are not run here"; `res.cpu` stays GAP; exit 0.
+- `gofmt -l cmd internal`: nothing. `go vet` for linux and darwin: clean. `env -u NEXTGEN bash scripts/precheck.sh scripts/two-tenants.sh`: `PRECHECK PASS (logs removed)`.
+- `scripts/release-10-shapes.sh` fails at its step 6 on its line 429 (below). A copy with that one line left out passed every step, its 2.4 included: a fake node held to 13 is sent no tenant.
+
+### What surprised me
+
+- **runsc turns every controller on.** Given a `cgroupsPath`, runsc turns on every controller in each cgroup above the execution's (observed: `nextgen` and each group hand down `cpuset cpu io memory hugetlb pids rdma misc`, while the agent writes only `+memory +pids` and, for the groups, `+cpu`). So before protocol 14 the cpu controller was already on, each execution had the default weight, and the node's CPU was shared by execution, not by thread: at protocol 12, b's eight instances got 86% and a's one 11%. The groups move the equal share from execution to tenant; inside a group executions still share equally. The plan's "inside a group threads share as before" was never the case. `nextgen` lists `cpuset` and `io`, which the root cgroup did not list before or after the run; how was not looked into.
+- **Two host processes of each execution sit outside its cgroup:** the supervisor (`nextgen supervise`) and one runsc process stay in the agent's cgroup (here the ssh session's scope). Their CPU is not the tenant's. The `nextgen` cgroup accounted for 97% of the node's busy time, so they used little. This answers "Not verified", item 7: the sandbox itself (its sentry and gofer, 9 processes for a busy instance on 2 CPUs) is in the execution's cgroup.
+
+### The break
+
+One: the agent never puts an execution in a group (`exe.go`: `sandbox.Group(a.Tenant, false)`), built with `go build -overlay`, run with `TWO_TENANTS_LINUX_BIN`. N2.2 passed (97.0%); N2.1 failed: "b runs eight busy instances and a one: a's instance got 10.8% of the node's CPU over 30.04 s, want between 40% and 60% (b's 86.5%)". The script checks the share before the layout, so that a node without groups fails on the figure. The tree was not changed for the break.
+
+### Differences from the plan, and why
+
+1. **The file is `80-cpu.sh`, not `71-cpu.sh`,** as the brief named it.
+2. **N2.0, a fifth line not in the plan,** shows the tenant path on the fake node, so the protocol half runs on every run without a machine. It claims no row.
+3. **N2.3 uses the test hook, not a release 8 agent:** a release 8 agent cannot join a release 10 server (S0107, a release below the cluster version minus one). The hook gives a release 10 agent whose session speaks 12.
+4. **N2.3 does not check that the cpu controller is off,** since runsc turns it on below 14 too (above). It checks the layout, with no group, and prints the share.
+5. **N2.2's bar is 90% of every CPU,** set before the run and not changed; measured 97%.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design). The root's own instances share one group, `root`,** one equal share beside each tenant.
+2. **New: for the owner to overturn (design). Inside a group, executions share the tenant's part equally,** one weight each. This is runsc's doing; the agent does not change it.
+3. **New: for the owner to overturn (design). With no cpu controller the instance still runs,** and the agent logs once. Nothing is declared, so nothing is refused.
+4. **New: for the owner to overturn (code). Group names are `tenant-<first name>` and `root`.** An execution identity is hexadecimal digits and hyphens, so it never meets a group's name.
+5. **New: for the owner to overturn (code). A session below 14 is sent no tenant,** and its executions keep today's layout. The comments in `internal/nodeproto` say it "may be sent to any session".
+6. **New: for the owner to overturn (code). The test hook `NEXTGEN_TEST_PROTOCOL_MAX`,** and the protocol in the agent's welcome line.
+7. **New: for the owner to overturn (code). An empty group is removed** when its last execution's cgroup goes, and by the orphan pass.
+
+### Lines outside this slice's files that now need a change (not edited)
+
+- `scripts/release-10-shapes.sh` line 429 greps `internal/session` for `.Tenant =` and fails, by design, on `tenant.go`: "the code that builds a node's messages fills a version 14 field: internal/session/tenant.go:36". That grep should go, and line 432's sentence should leave `Assignment.tenant` out. The same step's dynamic check, a fake node held to 13 is sent no tenant (line 414), passes; it is now the guard on the gate.
+- "Release 10 fills none" in `internal/nodeproto` (`schema.go` line 286, `conn.go` line 65, `check.go` line 212) and in release-10-shapes.md (lines 77 and 211) is stale for the tenant.
+- `scripts/measure.sh` reads `/sys/fs/cgroup/nextgen/*/` as executions; one in a group is at `nextgen/*/*/`.
+
+### Not verified
+
+- A node raised from 13 to 14 with executions running (they stay where they are, each one more peer of the groups until replaced); a tenant two levels down beside its parent on a real node (its path is shown on the fake node only); the root's group under contention.
+- One machine, 2 CPUs, one run per figure; a node with more CPUs, and a sandbox with a CPU limit, were not tried.
+- Processes and memory, only CPU. `agent clean` (`cmd/nextgen/agent_try.go`, not this slice's) removes a group only through its last execution's cgroup; an empty group with no execution is left to the agent's orphan pass.

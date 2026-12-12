@@ -680,6 +680,10 @@ func (r *Registry) assign(n *node, c *conn) {
 			}
 		}
 	}
+	// Each instance's tenant path (tenant.go), from protocol version 14.
+	if err == nil && c.protocol >= nodeproto.TenantSince {
+		err = tenantPaths(v, set)
+	}
 	v.Close()
 	if err != nil {
 		return

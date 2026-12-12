@@ -503,7 +503,8 @@ const placementSecretFields = `{"name":"secrets","type":` + secretRefRecord + `,
 // seven declarations"). Durations are milliseconds and memory is bytes, rendered when read.
 // R0117 is release 11's (plans/release-11.md, "What the second node asks", 3a): the workload's
 // node is silent, opened by controller:diagnoses once plans/second-node.md slice P builds it;
-// then is that slice's words for what follows, that the instance stays or is placed again.
+// then is that slice's words for what follows. Nothing is placed again while a node is only
+// silent (the owner's decision of 12 December: Replace now is declared, and comes in release 12).
 const workloadDiagnoses = `[
 	{"code":"R0101","title":"the image cannot be pulled",
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"image","type":{"base":"string"},"required":true},
@@ -588,7 +589,7 @@ const workloadDiagnoses = `[
 	 "facts":[{"name":"workload","type":{"base":"string"},"required":true},{"name":"node","type":{"base":"string"},"required":true},
 	          {"name":"since","type":{"base":"string"},"required":true},{"name":"then","type":{"base":"string"},"required":true}],
 	 "message":"{workload}'s node {node} has been silent since {since}\n{then}",
-	 "help":"bring node {node} back. A workload with no volume is placed again on another node; one that mounts a volume waits for its node, where its data is, until the node returns or is removed (node remove)"}]`
+	 "help":"bring node {node} back. While a node is only silent nothing is placed again: the workload waits for it. After node remove, a workload with no volume is placed on another node, and one that mounts a volume is held until its volume is replaced (volume replace --empty)"}]`
 
 // volumeDiagnoses are the volume's declarations. Plan raises each one and refuses the change.
 // secretDiagnoses are the secret kind's. The secrets controller opens R0501 at start for each

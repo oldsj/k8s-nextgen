@@ -557,7 +557,7 @@ var SeedPins = map[int]string{
 	// R0117. Plan refuses what is declared and not built (admission/shapes11.go). A release 10
 	// store is carried forward in one finalize entry. This is S0's first pin: release 11 stays
 	// open, amended in place, until an install that keeps its store takes it.
-	11: "sha256:e3360f54c304c8faf86ad9359168295cd8a7e5e2b8c47c856b7fae34dbd53f84",
+	11: "sha256:04761b6dd2ef084b9797543418953cf0d5d3c3da5fcb53c145fe886491434226",
 }
 
 // SeedHash is "sha256:" and the hex SHA-256 of the seed's canonical form.

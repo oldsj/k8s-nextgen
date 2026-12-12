@@ -1,0 +1,66 @@
+# Intent
+
+What the author wants from this project, in their own words, with the date each was said. [origin.md](origin.md) is the first answer the design grew from. This page is what the author has said since. Where a choice in the design or the build is unclear, read this page first, then the [principles](design.md#principles). It is a direction, not a rulebook: the project is an experiment, and nothing here is rigid.
+
+The quotes are word for word, typing errors included. New ones are added at the end of "In the author's words" when the author gives them. Nothing is removed: a later statement that changes an earlier one says so under "What changed".
+
+## The aim today
+
+A successor to Kubernetes, built from nothing, for small clusters first. The author's home cluster is its first user. Lessons from operating Kubernetes at work are evidence for the design, not a second target yet. The project is early and experimental, and says so.
+
+## Four questions
+
+Each comes from a statement below. They are questions to ask of a design choice, a default or a slice of the build, not gates. An experiment may answer no to one of them on purpose; it helps to say so.
+
+1. **Is the first cluster still easy?** One machine, one command, one service hosted, with nothing to learn first. Complexity appears only when someone asks for what needs it.
+2. **Is it safe with nothing set?** The safe behavior is the default and needs nothing remembered: what a workload may reach, what it runs as, where a secret's value can appear. Where a document states a safety rule and the build does not yet enforce it, that is worth knowing and usually worth closing.
+3. **Does it hold with several tenants?** Isolation, quota, and who may read and change what are part of the first version of a feature, not a later layer.
+4. **Is it simpler than what it replaces?** Fewer objects to write, fewer tools holding part of the truth, fewer things to operate. A feature that copies Kubernetes' shape needs a reason.
+
+## In the author's words
+
+**9 December 2026**
+
+> i basically want to build the best possible, completely greenfield implementation of a cluster orchestrator
+
+Of [origin.md](origin.md):
+
+> origin isnt dogma but i think itd be cool to include and sorta be a north star
+
+**10 December 2026**
+
+> i want to get this go based experiment done so i can start running it as my home cluster, and take learnings forward to the potential rust rewrite
+
+**11 December 2026**, asked where they want to be:
+
+> (run all my current setvices on the mew cluster architecture) woth a rust rewrite from all our learnings later
+
+On whether to freeze the store's seed:
+
+> yea no freeze were still very experimental
+
+On the end of the first build:
+
+> im thinking my goal at the end of this will be a clean rewrite if that makes sense but we'll see
+
+**12 December 2026**, after reading notes from operating a shared Kubernetes platform at work:
+
+> in general i guess i want to build next gen k8s and just started with my home and am now including work notes. i do strongly feel we should start with and target smaller clusters of course and with that id love more simplicity than k8s and should be really easy to get a cluster up and running and a service hosted (progressive disclosure of complexity / caddy / apple approach). also security is super important more than ever and k8s drops the ball in every step from network policy, container escapes, encouraging secrets on cli etc so thats why i want it thought of at the start including multi tenancy so nothings bolted on later like k8s. (but understanding were still early and experimental and just figuring everything out)
+
+Of those notes:
+
+> it should inform us but we'll need to figure out priorities
+
+Of this page's first draft, which called the questions above tests:
+
+> good i just dont want any rule to be too rigid at this stage while we experiement
+
+## What changed
+
+- **10 December.** The first build gained a finish line: running the author's home services. Before that the order of work followed the origin's ideas alone.
+- **11 December.** The finish line became every service the home runs today, with a rewrite from the learnings afterwards.
+- **12 December.** The scope was said plainly: a successor to Kubernetes, small clusters first, with ease of the first cluster, security by default and several tenants thought of from the start. The home stays the first user and the first build's finish line.
+
+## What this page is not
+
+It decides nothing. [design.md](design.md) and the ADRs are the decisions, and a statement here that the design does not yet meet is a gap to close in them. It is not a plan: [build-plan.md](build-plan.md) holds the order of work.

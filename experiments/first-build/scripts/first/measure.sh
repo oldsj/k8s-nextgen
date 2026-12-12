@@ -15,7 +15,7 @@
 # prepare and --check print SKIP with the reason and exit 0.
 #
 # prepare: refuses a machine that is not clean (any of the program, its settings, its store,
-# runsc, skopeo, umoci, a bundle or ~/.m there already). Builds the bundle for the machine's
+# runsc, skopeo, umoci, a bundle, ~/.m or a recorder there already). It starts the recorder (below). Builds the bundle for the machine's
 # architecture with scripts/first/bundle.sh unless --bundle is given. Makes the work folder (DIR,
 # else a new folder under TMPDIR, printed) holding getting-started.md, the bundle, m, m.env,
 # agent-brief.txt and run.env, and copies the bundle into the machine user's home folder, timed:
@@ -41,11 +41,27 @@
 # on the machine's clock (the laptop's step times are moved by the offset measured over ssh). Only a
 # "started" line after the apply step began counts, so a journal kept from an earlier install on the
 # same machine does not give a pull below zero.
-# It leaves the machine rebooted, with the page served; nothing is removed. FIRST_STEPS="1.1 1.3"
-# runs only those of the machine's sub-steps (default "1.1 1.3 1.4"); the scoring always runs.
+#   1.7 the machine's outbound connections during the run (the plan's 9.7), from the recorder
+#       below, listed by what they are and by name: PASS when each is the distribution's package
+#       archive (a host of the machine's apt sources), the image registry of the page's image and
+#       its blob store, the machine's own resolver, time source and DHCP server, or one of five
+#       services the distribution reaches by itself, printed apart; FAIL naming any other.
+#       scripts/first/egress.py holds the rules.
+# The recorder: prepare, once the machine is found clean, writes one systemd unit,
+# /etc/systemd/system/first-egress.service, enables and starts it. It runs the tcpdump the
+# distribution ships on the "any" interface and keeps, in /var/log/first-egress/BOOT-ID.pcap, one
+# file a boot: every DNS and UDP packet, the first packet of each TCP connection (IPv4 and IPv6) and
+# ICMP echo requests; no payload of a TCP connection. It starts before the network at each boot, so
+# connections after a reboot are recorded too. It installs no package and touches nothing install
+# reads; the page's install finds nothing of it. 1.7 reads the files, saves what tcpdump prints of
+# them in WORK/egress.txt and the facts it judges by in WORK/egress-facts.txt, then stops and
+# disables the unit and removes it and the folder, so the machine holds nothing of the recorder
+# after --check. With 1.7 not run, the recorder is left.
+# It leaves the machine rebooted, with the page served; nothing else is removed. FIRST_STEPS="1.1 1.3"
+# runs only those of the machine's sub-steps (default "1.1 1.3 1.4 1.7"); the scoring always runs.
 #
-# --selftest runs m locally on made-up steps and checks each scoring rule on them. precheck runs
-# it. It needs no machine.
+# --selftest runs m locally on made-up steps and checks each scoring rule on them, and 1.7's rules
+# on a made-up capture. precheck runs it. It needs no machine.
 set -u
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -129,6 +145,30 @@ EOF" >/dev/null
 	got=$(python3 -I "$HERE/score.py" "$T/page.md" "$T")
 	chk guesses 5 "stuck.txt counts one more"
 	chk stuck yes "stuck.txt is read"
+	# 1.7's rules on a made-up capture: an answer and a connection for the archive, one for
+	# another name, and the resolver; the other name fails, named; without it the rest passes; one of
+	# the distribution's own services then passes, printed apart.
+	cat >"$T/eg.txt" <<'CAP'
+1.0 lo    In  IP (proto UDP (17), length 99)
+    127.0.0.53.53 > 127.0.0.1.4000: 7 1/0/1 archive.ubuntu.com. A 192.0.2.10 (60)
+1.1 eth0  Out IP (proto UDP (17), length 64)
+    10.0.0.5.4001 > 10.0.0.1.53: 8+ A? example.com. (29)
+1.2 lo    In  IP (proto UDP (17), length 99)
+    127.0.0.53.53 > 127.0.0.1.4002: 8 2/0/1 example.com. CNAME edge.example.net., edge.example.net. A 198.51.100.7 (60)
+1.3 eth0  Out IP (proto TCP (6), length 60)
+    10.0.0.5.4003 > 192.0.2.10.80: Flags [S], length 0
+1.4 eth0  Out IP (proto TCP (6), length 60)
+    10.0.0.5.4004 > 198.51.100.7.443: Flags [S], length 0
+CAP
+	printf 'default via 10.0.0.1 dev eth0 proto dhcp\nresolver 10.0.0.1\narchive archive.ubuntu.com\n' >"$T/eg.facts"
+	printf '  image: "docker.io/library/busybox:1.37",\n' >"$T/eg.page"
+	eg() { python3 -I "$HERE/egress.py" "$T/eg.txt" "$T/eg.facts" "$T/eg.page" | sed -n 's/^verdict //p'; }
+	if [ "$(eg)" = "fail: example.com (1)" ]; then say "PASS selftest 1.7 a connection to another name fails, named by the name asked"; else say "FAIL selftest 1.7 gave '$(eg)' for a connection to example.com"; ok=0; fi
+	head -n 8 "$T/eg.txt" >"$T/eg.short" && mv "$T/eg.short" "$T/eg.txt"
+	case $(eg) in "pass: the cluster's install and pull reached only the package archive (archive.ubuntu.com); the operating system reached no service of its own;"*) say "PASS selftest 1.7 the archive and the resolver pass" ;; *) say "FAIL selftest 1.7 gave '$(eg)' for the archive and the resolver"; ok=0 ;; esac
+	printf '%s\n' "1.5 lo    In  IP (proto UDP (17), length 99)" "    127.0.0.53.53 > 127.0.0.1.4005: 9 1/0/1 api.snapcraft.io. A 203.0.113.9 (60)" \
+		"1.6 eth0  Out IP (proto TCP (6), length 60)" "    10.0.0.5.4006 > 203.0.113.9.443: Flags [S], length 0" >>"$T/eg.txt"
+	case $(eg) in *"the operating system reached 1 service of its own (api.snapcraft.io)"*) say "PASS selftest 1.7 one of the distribution's own services passes, printed apart" ;; *) say "FAIL selftest 1.7 gave '$(eg)' for api.snapcraft.io"; ok=0 ;; esac
 	[ $ok = 1 ] && { say "PASS selftest: the scoring rules hold on the made-up run"; exit 0; }
 	exit 1
 fi
@@ -144,13 +184,18 @@ if [ -z "${FIRST_SSH:-}" ]; then
 fi
 # shellcheck disable=SC2086 # FIRST_SSH is a command prefix
 on() { $FIRST_SSH "$@"; }
+# The recorder's folder and its capture filter (header, "The recorder"): every UDP and DNS packet, the
+# first packet of each TCP connection over IPv4 and IPv6 (no extension headers), ICMP echo requests.
+EG_DIR=/var/log/first-egress
+EG_FILTER='udp or tcp port 53 or (tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn) or (ip6 and ip6[6] == 6 and ip6[53] & 0x12 == 0x02) or icmp[icmptype] == icmp-echo or (icmp6 and ip6[40] == 128)'
+
 # As root on the machine, with the owner's token read from its file inside the shell, so it is in
 # no command line: ask 'nextgen ARGS' runs the tool against the server's directory.
 ask() { on "sudo sh -c 'NEXTGEN_TOKEN=\$(cat /etc/nextgen/owner.token) nextgen $* --dir /var/lib/nextgen/server'"; }
 
 if [ "$mode" = prepare ]; then
 	# shellcheck disable=SC2016 # expanded on the machine
-	dirty=$(on 'for p in /usr/local/bin/nextgen /etc/nextgen /var/lib/nextgen /usr/local/bin/runsc ~/.m; do [ -e "$p" ] && echo "$p"; done
+	dirty=$(on 'for p in /usr/local/bin/nextgen /etc/nextgen /var/lib/nextgen /usr/local/bin/runsc ~/.m /etc/systemd/system/first-egress.service /var/log/first-egress; do [ -e "$p" ] && echo "$p"; done
 		for c in skopeo umoci; do command -v "$c" >/dev/null && echo "$c"; done
 		ls -d ~/nextgen* 2>/dev/null; true') || die "the machine does not answer over FIRST_SSH"
 	[ -z "$dirty" ] || die "the machine is not clean; it holds: $(printf '%s' "$dirty" | tr '\n' ' ')"
@@ -161,6 +206,32 @@ if [ "$mode" = prepare ]; then
 	fi
 	[ -f "$bundle" ] || die "no bundle at $bundle"
 	case $(basename "$bundle") in *-linux-$arch.tar.gz) ;; *) die "the bundle is not for $arch: $bundle" ;; esac
+	# The recorder of outbound connections, started before anything of the run reaches the
+	# machine. The filter keeps no payload of a TCP connection: SYNs only, and DNS whole.
+	egress=on
+	if on 'command -v tcpdump >/dev/null'; then
+		on "sudo mkdir -p -m 700 $EG_DIR && sudo tee /etc/systemd/system/first-egress.service >/dev/null" <<UNIT
+[Unit]
+Description=measure.sh: the outbound connections of a measured run (removed by its --check)
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+ExecStart=/usr/bin/tcpdump -i any -nn -s 1500 -U -Z root -w $EG_DIR/%b.pcap "$EG_FILTER"
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+		on 'sudo systemctl daemon-reload && sudo systemctl enable --now -q first-egress.service' || die "the recorder did not start"
+		sleep 1
+		on 'systemctl is-active -q first-egress.service' || die "the recorder is not running: $(on 'systemctl status --no-pager first-egress.service 2>&1 | tail -3')"
+		say "the recorder of outbound connections runs on the machine (first-egress.service); --check removes it"
+	else
+		egress=none
+		say "no tcpdump on the machine: its outbound connections will not be recorded, and 1.7 will say so"
+	fi
 	if [ -z "$work" ]; then work=$(mktemp -d "${TMPDIR:-/tmp}/nextgen-first.XXXXXX"); fi
 	mkdir -p "$work"
 	[ ! -e "$work/steps.tsv" ] || die "$work holds a run already"
@@ -179,6 +250,7 @@ if [ "$mode" = prepare ]; then
 	{
 		printf 'bundle=%s\nsha256=%s\nrelease=%s\ncommit=%s\narch=%s\n' "$bn" "$sum" "$rel" "$commit" "$arch"
 		printf 'copy_s=%s\n' "$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.1f", b - a }')"
+		printf 'egress=%s\n' "$egress"
 		printf 'page_sha256=%s\nprepared=%s\n' "$(shasum -a 256 "$PAGE" | cut -d' ' -f1)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	} >"$work/run.env"
 	cat >"$work/agent-brief.txt" <<BRIEF
@@ -233,7 +305,7 @@ off=$(awk -v a="$a" -v b="$b" -v m="$m" 'BEGIN { printf "%.3f", m - (a + b) / 2 
 say "  the machine's clock is $off s from this computer's (one round trip: $(awk -v a="$a" -v b="$b" 'BEGIN { printf "%.2f", b - a }') s)"
 
 # FIRST_STEPS chooses the machine's sub-steps (default all three), to run one again alone.
-steps=${FIRST_STEPS:-1.1 1.3 1.4}
+steps=${FIRST_STEPS:-1.1 1.3 1.4 1.7}
 want() { case " $steps " in *" $1 "*) return 0 ;; esac; return 1; }
 
 # 1.1
@@ -301,6 +373,41 @@ elif [ -n "$addr" ]; then
 	fi
 else
 	failp "1.4 no address to fetch after a reboot"
+fi
+
+# 1.7: the outbound connections, from the recorder prepare started; then the recorder is removed.
+if ! want 1.7; then
+	say "  1.7 not run (FIRST_STEPS); the recorder is left on the machine"
+elif [ "$(rv egress)" != on ]; then
+	failp "1.7 the machine's outbound connections were not recorded: it had no tcpdump at prepare"
+else
+	# What the recorder saw, boot by boot, and the facts the rules need, read before it goes.
+	# shellcheck disable=SC2016 # expanded on the machine
+	on 'boot=$(cat /proc/sys/kernel/random/boot_id | tr -d -); echo "# active $(systemctl is-active first-egress.service) boot $boot"
+		for f in $(sudo ls -tr '"$EG_DIR"'); do echo "# file ${f%.pcap}"; sudo tcpdump -r '"$EG_DIR"'/"$f" -nn -v -tt 2>/dev/null; done' >"$work/egress.txt"
+	# shellcheck disable=SC2016 # expanded on the machine
+	facts=$(on 'ip -o route show default; ip -o -6 route show default
+		sed -n "s/^nameserver /resolver /p" /run/systemd/resolve/resolv.conf
+		sudo sed -n "s/^SERVER_ADDRESS=/dhcp /p" /run/systemd/netif/leases/* 2>/dev/null
+		timedatectl show-timesync -p ServerAddress -p ServerName -p LinkNTPServers -p SystemNTPServers -p FallbackNTPServers --value | tr " " "\n" | sed "/^$/d; s/^/time /"
+		grep -rhoE "^(URIs:|deb(-src)?( \[[^]]*\])?) +[a-z]+://[^/ ]+" /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null | sed -E "s#.*://#archive #"')
+	printf "%s\n" "$facts" >"$work/egress-facts.txt"
+	on 'sudo systemctl disable --now -q first-egress.service; sudo rm -f /etc/systemd/system/first-egress.service; sudo systemctl daemon-reload; sudo rm -rf '"$EG_DIR"
+	left=$(on "systemctl is-active first-egress.service 2>/dev/null; ls -d /etc/systemd/system/first-egress.service $EG_DIR 2>/dev/null; true" | grep -Evx 'inactive|unknown')
+	files=$(grep -c '^# file ' "$work/egress.txt")
+	cur=$(sed -n 's/^# active .* boot //p' "$work/egress.txt")
+	grep -q "^# file $cur\$" "$work/egress.txt" && atboot=yes || atboot=no
+	list=$(python3 -I "$HERE/egress.py" "$work/egress.txt" "$work/egress-facts.txt" "$work/getting-started.md")
+	verdict=$(printf '%s
+' "$list" | sed -n 's/^verdict //p')
+	say "  the recorder: $files boot(s) recorded, the current boot's included: $atboot; it was $(sed -n 's/^# active \([a-z]*\) .*/\1/p' "$work/egress.txt") when read; removed from the machine: $([ -z "$left" ] && echo yes || echo "no, left: $left")"
+	printf '%s
+' "$list" | grep -v '^verdict ' | sed 's/^/  /'
+	if [ "${verdict%%:*}" = pass ] && [ "$atboot" = yes ] && [ -z "$left" ]; then
+		pass "1.7 the machine reached no identity provider and wrote no DNS record, before or after a reboot: ${verdict#pass: } (the plan's 9.7)"
+	else
+		failp "1.7 the machine's outbound connections: ${verdict:-not judged}; the current boot recorded: $atboot; the recorder removed: $([ -z "$left" ] && echo yes || echo no)"
+	fi
 fi
 
 # 1.5: the row.

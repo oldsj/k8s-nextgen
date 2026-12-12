@@ -1704,3 +1704,118 @@ Run by the supervisor with `scripts/first/measure.sh`, on a machine made for the
 - One value was put in by hand, the sign-in code, which the scoring does not count as copied.
 - Noted by the agent, not changed: step 4's fetch prints curl's progress meter; the `curl` line apply prints writes the root without `sudo` and step 3 with it.
 - **Not done:** the optional section by a fresh agent; a browser; a person; arm64; IPv6. 9.7, the machine's outbound connections listed, is still not built.
+
+## Build log: first11
+
+This slice builds the one line of slice 9 that was not built, 9.7: the machine's outbound connections during a measured run, listed and judged. It changes `scripts/first/measure.sh` and adds `scripts/first/egress.py`. The five services the operating system reaches by itself were allowed after the walk, as a group of their own, by the supervisor's decision (below). No Go file, no seed, release or protocol file, so no pin moved. It is built on `a79cbf9`, release 10.
+
+**Built.**
+
+- **The recorder.** Once prepare has found the machine clean, it writes one systemd unit, `/etc/systemd/system/first-egress.service`, and enables and starts it. The unit runs the `tcpdump` that Ubuntu 24.04's cloud image already ships, on the `any` interface, and writes one capture file a boot, named by the boot's ID, in `/var/log/first-egress` (mode 700). It keeps every DNS and UDP packet, the first packet of each TCP connection (SYN without ACK, IPv4 and IPv6), and ICMP echo requests. It keeps no payload of a TCP connection, so the pull's blobs are not in it. The unit starts before `network-pre.target` at each boot, so connections after a reboot are recorded, the page's reboot and the measurement's own both.
+- **What the recorder leaves.** While it runs: the unit, its enable link, the folder and a `tcpdump` process. It installs no package and touches no file install reads; install found nothing of it. Prepare's clean check now also refuses a machine that holds the unit or the folder, so a recorder left by an unfinished run is found. At `--check`, 1.7 reads the files, then disables and stops the unit and removes it and the folder, and checks that none is left.
+- **1.7, the plan's 9.7.** `--check` reads the capture with `tcpdump -r` into `WORK/egress.txt`, and the facts it judges by into `WORK/egress-facts.txt`: the interfaces of the default routes, the resolver's addresses, the time servers timesyncd names, the DHCP lease's server and the hosts of the apt sources. `python3 -I egress.py WORK/egress.txt WORK/egress-facts.txt WORK/getting-started.md` then lists every connection sent out of an uplink, grouped by what it is and by name; the same command judges a saved run again:
+  - a destination's name is the owner name in the last DNS answer, on any interface, that held its address before the connection, followed back through its CNAMEs to the name that was asked;
+  - allowed: the distribution's package archive (a host of the machine's apt sources); the image registry of the page's image and its blob store (for `docker.io`, five names of Docker Hub's in `egress.py`); the machine's resolver (port 53 to a resolver address); its time source (port 123 to a timesyncd server); its DHCP server (port 67 to the lease's server); and, printed apart, the distribution's own services, reached by the operating system and not by the cluster: exactly `api.snapcraft.io`, `contracts.canonical.com`, `esm.ubuntu.com`, `livepatch.canonical.com` and `motd.ubuntu.com`, no pattern;
+  - broadcast, multicast and link-local packets are counted apart and not judged;
+  - anything else fails 1.7, named, an address with no name included.
+
+  1.7 passes when every destination is in one of the groups. Its PASS line says what the cluster's install and pull reached, and how many services of its own the operating system reached, by name. It also fails when the current boot has no capture file (the recorder did not come back after a reboot) or when the recorder could not be removed. It runs after 1.4 and is in the default `FIRST_STEPS`.
+- **The selftest** gains three lines: on a made-up capture, a connection to `example.com` reached by a CNAME fails named `example.com`; with it gone the archive and the resolver pass; and a connection to `api.snapcraft.io` then passes, counted as one service of the operating system's own.
+
+**Files.** `scripts/first/measure.sh`, `scripts/first/egress.py` (new); two sentences and the builder's row in `docs/getting-started.md`, "Measured runs", where the paragraph on the fresh agent's row now says "the eighth row" for "the last row"; this build log.
+
+**Differences from the brief, and why.**
+
+- **The machine's DHCP server is allowed** beside its resolver and time source. The machine renews its lease from the subnet's gateway at each boot, port 67 to the server its lease names. It is the machine's own network, as the resolver is. **New: for the owner to overturn. Design.**
+- **Docker Hub's blob store has a fifth name**, `production.cloudfront.docker.com`. The walk's blobs came from it; the list had `production.cloudflare.docker.com` only.
+- **Ubuntu's own services are allowed, as a group of their own.** The brief's list named the archive, the registry, the resolver and the time source, and the walk's capture held five more names, none of them the cluster's. The builder did not widen the list. The supervisor decided to allow exactly those five, printed apart, with no wider pattern, so that a sixth still fails by name. **New, the supervisor's decision: for the owner to overturn. Design.**
+- **The walk's 1.7 was judged again from its saved capture.** In the walk, 1.7 read and removed the recorder, and then judged with a registry and an uplink each read as a control character: two `\1` in `sed` had been written as a byte by the tool that edited the script. It printed `FAIL 1.7 ... the registry '\x01' is not one this check knows the names of`. Those lines are gone: `egress.py` now reads the facts file and the page itself, and 1.7 saves the facts in the work folder. The walk's facts were read again from the walked machine, unchanged since, and its `egress.txt` judged with the command 1.7 runs. The break's run ran 1.7 end to end on a fresh machine before the five services were allowed, and its saved capture was judged again after.
+
+**Shortcuts.** One walk and one break, as the brief says. The judge's names come from the capture's DNS answers, not from the program that opened each connection; which program opened a connection is inferred from when it was opened, by the steps' times.
+
+**Pins.** None moved.
+
+**Results.** Each command runs from `experiments/first-build`. Each machine was made for its run with `vm.sh create` (2 GiB, 2 CPUs, no data disk) under the lock, and deleted after.
+
+- **The walk.** `FIRST_SSH=... scripts/first/measure.sh --work DIR`, which built the bundle from this tree, started the recorder and copied the bundle. Then each of the page's twelve commands through `./m`, as written, the sign-in code put in by hand. Then `scripts/first/measure.sh --check --work DIR --by builder`:
+
+  ```text
+  PASS 1.1 the bundle unpacks on the clean machine and its sums check (nextgen-10-linux-amd64.tar.gz, the one prepared)
+  PASS 1.3 the script's own check: the cluster answers, the workload converged, the page is fetched from the node (it says "hello")
+    the pull: -15.6 s from the apply's end to the instance's first start
+  PASS 1.4 after a reboot the page is fetched again with no command but the fetch: at 8.33 s from the kernel's start (the instance started at 7.655138 s; firmware time not counted); 11 s from the reboot command, by this computer's clock
+    the recorder: 3 boot(s) recorded, the current boot's included: yes; it was active when read; removed from the machine: yes
+  FAIL 1.7 the machine's outbound connections: fail: the registry '\x01' is not one this check knows the names of; ...
+  PASS 1.5 ... PASS 1.6 ... OPEN 1.2 needs the supervisor's agent: this run was walked by the builder, not a fresh agent (its last step reached: yes)
+  ```
+
+  The row: `| 10 | a79cbf951899 | the builder, not a fresh agent | 12 | 2 | 0 | 0 | 0 | 1:13 | 0:19 | 0:-15 | 0:31 | 0:17 |`. Install took 18.6 s and the apply with `--wait` 17.6 s.
+- **The walk's list**, judged as above with `egress.py` as it now stands, the resolver's and the DHCP server's private address left out here:
+
+  ```text
+  the distribution's package archive:
+    archive.ubuntu.com: 3 connections, tcp 80, to 3 addresses
+  the image registry and its blob store (docker.io):
+    auth.docker.io: 1 connection, tcp 443, to 1 address
+    production.cloudfront.docker.com: 1 connection, tcp 443, to 1 address
+    registry-1.docker.io: 2 connections, tcp 443, to 2 addresses
+  the machine's resolver:
+    (the subnet's gateway): 46 connections, udp 53, to 1 address
+  the machine's DHCP server:
+    (the subnet's gateway): 1 connection, udp 67, to 1 address
+  the distribution's own services, reached by the operating system and not by the cluster:
+    api.snapcraft.io: 3 connections, tcp 443, to 2 addresses
+    contracts.canonical.com: 1 connection, tcp 443, to 1 address
+    esm.ubuntu.com: 1 connection, tcp 443, to 1 address
+    livepatch.canonical.com: 1 connection, tcp 443, to 1 address
+    motd.ubuntu.com: 1 connection, tcp 443, to 1 address
+  connections 61; broadcast, multicast and link-local packets, not counted: 1
+  ```
+
+  With the walk's recorder found for the current boot and removed, as its run printed, 1.7's line is:
+
+  ```text
+  PASS 1.7 the machine reached no identity provider and wrote no DNS record, before or after a reboot: the cluster's install and pull reached only the package archive (archive.ubuntu.com) and the image registry and its blob store (auth.docker.io, production.cloudfront.docker.com, registry-1.docker.io); the operating system reached 5 services of its own (api.snapcraft.io, contracts.canonical.com, esm.ubuntu.com, livepatch.canonical.com, motd.ubuntu.com); and the rest went to the machine's own resolver and DHCP server (the plan's 9.7)
+  ```
+
+  By the steps' times: the archive and the four Canonical names within a second of each other, during install (step 2), while its apt ran (only this timing suggests the distribution's apt hooks open the four); the three Docker Hub names during the apply (step 4); the DHCP server and `api.snapcraft.io` within three seconds of each boot, the page's reboot and the measurement's. No connection was opened in steps 5 to 9 or 12, the fetches and the sign-in: they stay on the machine. No time-source packet was seen in this run; timesyncd had synchronised before the recorder started. A connection counts once for each source port, destination and port, so the two boots' DHCP renewals are one.
+- **The break.** On a second machine made for it: `measure.sh --bundle BUNDLE --work DIR2`, then `./m 'tar -xzf nextgen-10-linux-amd64.tar.gz'` and `./m 'curl -s -o /dev/null https://example.com'`, then `FIRST_STEPS=1.7 measure.sh --check --work DIR2 --by builder`:
+
+  ```text
+    the recorder: 1 boot(s) recorded, the current boot's included: yes; it was active when read; removed from the machine: yes
+    the machine's resolver:
+      (the subnet's gateway): 68 connections, udp 53, to 1 address
+    the machine's time source:
+      (the subnet's gateway): 3 connections, udp 123, to 1 address
+    not allowed:
+      api.snapcraft.io: 4 connections, tcp 443, to 3 addresses
+      example.com: 1 connection, tcp 443, to 1 address
+  FAIL 1.7 the machine's outbound connections: fail: api.snapcraft.io (4), example.com (1); the current boot recorded: yes; the recorder removed: yes
+  ```
+
+  That was before the five services were allowed. Its saved capture judged again with `egress.py` as it now stands puts `api.snapcraft.io` in the distribution's group and ends `verdict fail: example.com (1)`: `example.com` is named, and only it. `api.snapcraft.io` is there with no install and no reboot: snapd reaches it in a machine's first minutes, as at every boot. Afterwards the unit, its enable link, the folder and the process were all gone from the machine.
+- **The pre-check.** From the worktree with NEXTGEN and FIRST_SSH unset, `scripts/precheck.sh scripts/first/measure.sh --selftest` printed `PRECHECK PASS (logs removed)`. `gofmt -l cmd internal` prints nothing.
+
+**What the owner may choose instead.**
+
+- **Stop the five rather than allow them**: have install's apt skip the distribution's hooks for its own run, if the four come from them (not checked), or measure on an image without snapd and the Pro client. The page asks for Ubuntu 24.04, whose cloud image has both.
+- **A sixth service of the distribution's** fails 1.7 by name until it is added to `DISTRIBUTION` in `egress.py`, on purpose.
+
+**Limits.**
+
+- The name is the last DNS answer that held the address. An address two names share, with the second asked between the first's answer and its connection, is given the second's name. A program that resolves without the machine's resolver, or connects to a literal address, shows as an address with no name, which fails.
+- IPv6 was not exercised: the machines had no IPv6 default route. The IPv6 SYN filter assumes no extension header.
+- Not recorded: the copy of the bundle, which comes in over ssh before the recorder's file is read, and any connection after 1.7 has read the files.
+- The page's commands and its other prose are unchanged.
+
+**Assumptions for the owner.** Each is marked new above: the DHCP server is allowed; the five services of the distribution's are allowed as a group of their own, the supervisor's decision.
+
+**Sentences for the ADRs and `CONTEXT.md`.** None. Which services a stock Ubuntu machine reaches is not a decision of the design. The page's "What you do not need" (an account anywhere, a DNS credential, an identity provider) holds: none of the five is an account the reader holds, an identity provider or a DNS service.
+
+**Invariants the step proves.**
+
+- The path's fetches and its sign-in open no connection off the machine: no identity provider is reached and no DNS record is written.
+- The cluster's own outbound connections in the walk are the archive, during install, and Docker Hub, during the pull.
+- The recorder survives a reboot and leaves nothing on the machine after `--check`.
+
+**The feature-table sentence.** The measurement records every outbound connection of a run, across its reboots, and lists them by name. On Ubuntu 24.04 the cluster's install and pull reached only Ubuntu's archive and Docker Hub, and no identity provider or DNS service; the operating system reached five services of its own, listed apart, and 9.7 passes.

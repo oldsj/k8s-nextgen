@@ -403,6 +403,9 @@ type Snapshot struct {
 	Time time.Time `json:"time"`
 	Host string    `json:"hostname"`
 	Tags []string  `json:"tags"`
+	// Summary is what restic 0.17 and later keep with each backup; nil from 0.16 (Size reads
+	// it then).
+	Summary *SnapshotSummary `json:"summary,omitempty"`
 }
 
 // Snapshots lists the repository's backups, oldest first.

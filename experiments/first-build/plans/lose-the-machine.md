@@ -576,3 +576,74 @@ ADR 0029: "The store's own repository at the backup target is opened by a key de
 ### The feature-table sentence
 
 "The store's own backup leaves the machine each hour: backup.sh sends the sealed backup through restic to an append-only REST target under a key derived from the root key and writes backup.last; `nextgen backup fetch` brings the newest back on any machine with the root key; with no target the timer says the backup has not left the machine."
+## Build log: L7
+
+Built on `964d386`, release 10. One builder, in its own worktree, on the laptop only; nothing committed. No seed, release or node protocol change. Kept short, as the owner asked: the PASS lines, one break, and what was not run.
+
+### What was built
+
+- `cmd/nextgen/backup_offline.go` (new): `nextgen backup list`, `status`, `prune` and `fetch`, each given the repositories' addresses, a credential file and the root key's file, and needing no server. Put in front of the `backup` mode by an `init`, as L0b's commands are, since `restore.go` is L4's.
+  - `list` prints each repository's backups, oldest first, by tenant path and volume name (`volume root/home/pg-data: 3 backups, the newest ID taken TIME, AGE old`), and the store's own (`the store's own: ...`); under each, one line per backup with its identifier, time, size and tags. A repository the target does not hold is listed as having no backups. It exits 1 if any repository could not be read.
+  - `status --max-age D` prints `ok` or `STALE` for each, and exits 1 when any newest backup is older than D, when any has none, or when any could not be read; its last line names each stale one.
+  - `prune --keep N` forgets every backup but the newest N of each repository and prunes. It stops at the first refused delete or refused credential, saying so, and leaves the rest untried. After each prune it lists the repository again and fails unless exactly N are left and the newest is the one that was newest. `--from-cluster` (with `--dir`, or `--server` and `--authority`) reads each volume's `backup_keep` from the cluster first, by the same read as `nextgen get volume NAME --tenant T --field backup_keep`, before anything is deleted; a volume the cluster does not hold, and the store's own, take `--keep`.
+  - `fetch --repo ... --id ID|newest --to D` restores one backup into an empty directory with restic's check of every file. With no `--repo` the words go on to the `backup` mode behind it, where L4's store fetch will be.
+- `internal/restic`: one field added to `Snapshot`, `Summary` (restic 0.17 and later keep it in each backup); no existing function changed. New file `sizes.go`: `Size` (`stats --json --mode restore-size ID`, for restic 0.16, which keeps no summary), `SnapshotSize` (the summary where there is one, else `Size`) and `Newest`.
+- `scripts/backup-offline.sh` (new): on this machine, against two rest-server processes over one directory on loopback, each with `--private-repos`: A in append-only mode with the cluster's credential, B without it and with a second credential. Backups are written through A by L0b's `backup try push`, standing in for the node's run (L3) and the store's push (L4). Without restic or rest-server it prints SKIP and exits 0.
+
+### Results
+
+From `experiments/first-build`, with `REST_SERVER=<rest-server 0.15.0>`:
+
+- `bash scripts/backup-offline.sh` (restic 0.19.1): `PASS all steps`. L7.2 with `--max-age 20s`: exit 0 in 5 rounds; exit 1 naming `root/home/pg-data` alone 26 s after its last backup. L7.3: the refused prune ended in 4 s.
+- `RESTIC=<restic 0.16.4> bash scripts/backup-offline.sh`: `PASS all steps`; the sizes came from `stats` and matched; the refused prune ended after 62 s of restic's retries.
+- `go test ./internal/restic`: ok. `gofmt -l cmd internal`: nothing.
+- `scripts/precheck.sh scripts/backup-offline.sh`, `NEXTGEN` unset: build 3 s, vet 0 s, imports, stage1 55 s, stage1-symlink 65 s, backup-offline 95 s, `PRECHECK PASS`.
+
+The PASS lines, as printed:
+
+- `PASS L7.1 list on a machine that has only the three things names every volume's backups and the store's own (3 volumes and the store, 3 backups each, each with its time and the size of its files; a declared volume never backed up is listed as having none; a clean environment, no server or token given)`
+- `PASS L7.2 status --max-age exits 0 while backups arrive and 1 once they stop, with the volume named (--max-age 20s: 0 in 5 rounds; exit 1 naming root/home/pg-data alone 26 s after its backups stopped, the others still arriving)`
+- `PASS L7.3 prune with the cluster's own credential is refused by the target; with the second credential it leaves keep backups, and the newest still restores (refused, nothing removed; then pg-data kept 3 and pg-dumps 2 by their backup_keep read from the cluster, files and the store 2 by --keep; each newest stayed; pg-data's newest restored, 9 files with the SHA-256 they had)`
+
+### The break
+
+**`status` that does not compare the age** (the `maxAge` case made false): L7.1 passes, and L7.2 fails with "pg-data's backups stopped 70 s ago and status still exits 0: ok volume root/home/pg-data: the newest backup ... 1m8s old". Restored, and the script passes again.
+
+### Differs from the plan
+
+- **The person gives each repository's address**: `--repo PATH/NAME=URL`, `--repo store=URL`, or a file of such lines (`--repos`). How a repository is named by tenant path and volume is L3's and L6's; when it is fixed, `list` can take one target address and the declarations' volumes. Until then, "the target's address" of the three things is that list.
+- **`fetch`** was in the slice's task and not in the plan's line; it is built for a volume's repository, and is how L7.3 shows the newest still restores.
+- The script runs on the laptop, not on a test machine.
+
+### Not verified
+
+- Linux; a target over TLS with a private authority (`--cacert`); `--from-cluster` over `https` with `--server` and `--authority` (only `--dir` on loopback was run).
+- `list` on restic 0.16 runs `stats` once for each backup: not timed on a repository with many backups.
+- A prune while the node writes the same repository (restic's exclusive lock), and a silent target under `status` (the wrapper's deadline, `--timeout`, 5 minutes by default).
+- Clocks that differ: an age is the checking machine's time less the time restic wrote on the node.
+
+### Assumed, for the owner to overturn
+
+1. **New: for the owner to overturn (design).** Until L3 and L6 name repositories, a person gives each repository's address.
+2. **New: for the owner to overturn (design).** The second credential is a second rest-server process over the same directory, without `--append-only`: rest-server's append-only mode is for the whole server, so one process cannot give one credential the right to delete and refuse it to another. In a home, the owner runs it on the target's machine and reaches it alone.
+3. **New: for the owner to overturn (design).** `status` exits 1 for a repository with no backup and for one it could not read, not only for an old one: each is a backup that may have stopped, and a check run by cron treats them the same.
+4. **New: for the owner to overturn (design).** With `--from-cluster`, a volume the cluster does not hold, and the store's own (which has no `backup_keep`), take `--keep`; with no `--keep` they are left as they are.
+5. **New: for the owner to overturn (code).** `prune` stops at the first refused delete, and checks after each prune that the newest backup stays and exactly N are left.
+6. **New: for the owner to overturn (code).** A backup's size in `list` is the size of its files (restic's `total_bytes_processed`, or `stats --mode restore-size` on 0.16), not what it added at the target.
+7. **New: for the owner to overturn (code).** A tenant path not starting at `root` is read under it, so `home/pg-data` and `root/home/pg-data` derive one key.
+8. **New: for the owner to overturn (code).** `fetch` with `--repo` is this file's, and without it goes to the `backup` mode behind it (L4's store fetch). The two should become one command when both have merged.
+9. **New: for the owner to overturn (code).** `--from-cluster` reads through `cli.Get` in the same process. The CLI takes `NEXTGEN_TOKEN` out of the environment at its first read, so it is put back for each volume's read and taken out after. A read of several objects with one resolved connection, in `internal/cli`, would be cleaner.
+
+### For the ADRs and `CONTEXT.md`
+
+`docs/design.md` ("Backup"): "With no cluster, a person lists every volume's backups and the store's own, checks from another machine that none is older than an age (`nextgen backup status --max-age`, exit 1 naming each one), and prunes with a credential the cluster does not hold." ADR 0029: nothing new. `CONTEXT.md`: no new term from this slice.
+
+### Invariants the steps prove
+
+1. The cluster's credential removes no backup: a prune under it is refused and every backup stays (L7.3).
+2. A prune leaves exactly the number kept, and the newest backup of each repository stays and restores (L7.3).
+3. `status` exits 0 only while every named repository has a backup newer than the age (L7.2).
+
+### The feature-table sentence
+
+"With only the recovery key, the target's addresses and a credential, a person lists every volume's backups and the store's own, has a check on another machine exit 1 naming any volume whose newest backup is too old, and prunes with a second credential, which the cluster does not hold; the cluster's own is refused."
